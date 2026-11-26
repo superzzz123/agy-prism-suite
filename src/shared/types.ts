@@ -1,9 +1,24 @@
+import type { LocalePack, LocaleSummaryItem, ReservedLocaleSlot } from '../i18n/types.js';
+
 export type PrismThemeMode = 'obsidian' | 'crystal' | 'host';
 
 export type FastToolLoadingMode = 'eager' | 'lazy';
 export type FastEditsFormatMode = 'auto' | 'array' | 'string';
 export type FastUpstreamChannel = 'release' | 'main';
 export type AutoTitleEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface LocalizationSettings {
+  enabled: boolean;
+  locale: string;
+  translateHostUi: boolean;
+  translatePluginUi: boolean;
+}
+
+export interface LocalizationOverviewInfo {
+  localesDir: string;
+  available: LocaleSummaryItem[];
+  reservedFuture: ReservedLocaleSlot[];
+}
 
 export interface AutoTitleSettings {
   enabled: boolean;
@@ -71,6 +86,7 @@ export interface PluginSettings {
   };
   autoTitle: AutoTitleSettings;
   fastSuite: FastSuiteSettings;
+  localization: LocalizationSettings;
   quota: {
     foregroundIntervalSec: number;
     backgroundIntervalSec: number;
@@ -345,6 +361,8 @@ export interface OverviewPayload {
   hookAudits?: HookAuditItem[];
   layer2Status?: Layer2StatusInfo;
   agyFastUpstream?: AgyFastUpstreamState;
+  localizationInfo?: LocalizationOverviewInfo;
+  activeCustomLocalePack?: LocalePack | null;
   complianceChecks: Array<{
     id: string;
     label: string;

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
 import { QuotaService } from '../core/quota-service.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
@@ -37,11 +38,16 @@ function resolveClientBundlePath(): string {
 }
 
 function buildInjectSource(settings: PluginSettings, docGen: string): string {
+  const customLocalePack = settings.localization.enabled
+    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+    : null;
   const bootConfig = JSON.stringify({
     docGen,
     themeMode: settings.appearance.theme,
     vialAnimation: settings.appearance.vialAnimation,
-    flags: settings.layer2Cdp
+    flags: settings.layer2Cdp,
+    localization: settings.localization,
+    customLocalePack
   });
   const bundleCode = readFileSync(resolveClientBundlePath(), 'utf8');
   return `window.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\n${bundleCode}`;
@@ -101,7 +107,8 @@ async function listHubTargets(port: number): Promise<CdpTarget[]> {
         Boolean(t.webSocketDebuggerUrl) &&
         !t.url.startsWith('devtools://') &&
         !t.url.startsWith('plugin://') &&
-        !t.url.startsWith('vscode-webview://')
+        !t.url.startsWith('vscode-webview://') &&
+        !t.url.startsWith('data:')
     );
   } catch {
     return [];
@@ -236,7 +243,17 @@ async function pollLoop(): Promise<void> {
     return;
   }
 
-  const fp = JSON.stringify({ appearance: settings.appearance, l2: settings.layer2Cdp });
+  const activeCustomPack = settings.localization.enabled
+    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+    : null;
+  const fp = JSON.stringify({
+    appearance: settings.appearance,
+    l2: settings.layer2Cdp,
+    localization: settings.localization,
+    customPackTag: activeCustomPack
+      ? `${activeCustomPack.code}:${Object.keys(activeCustomPack.exact).length}:${activeCustomPack.patterns.length}`
+      : ''
+  });
   if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
     detachAll();
   }

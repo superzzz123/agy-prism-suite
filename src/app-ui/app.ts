@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type {
   AutoTitleEffort,
+  LocalizationOverviewInfo,
   OverviewPayload,
   PluginSettings,
   PrismThemeMode,
@@ -20,6 +21,13 @@ import {
   DEFAULT_AUTO_TITLE_PROMPT,
   resolveCliModelAndEffort
 } from '../shared/auto-title-presets.js';
+import {
+  BUILTIN_LOCALE_PACKS,
+  RESERVED_FUTURE_LOCALES,
+  registerLocalePack,
+  tPlugin
+} from '../i18n/registry.js';
+import type { LocalePack } from '../i18n/types.js';
 import { ContextVialCanvas } from './flask-vial.js';
 import { ModelLabWidget } from './model-lab.js';
 
@@ -54,6 +62,21 @@ function esc(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function resolveUiLocale(data?: OverviewPayload | null): string {
+  const loc = data?.settings?.localization;
+  if (loc && loc.enabled && loc.translatePluginUi) {
+    return loc.locale || 'zh-CN';
+  }
+  return 'zh-CN';
+}
+
+function uiText(key: string, params?: Record<string, string | number>, fallback?: string): string {
+  if (overview?.activeCustomLocalePack) {
+    registerLocalePack(overview.activeCustomLocalePack);
+  }
+  return tPlugin(resolveUiLocale(overview), key, params, fallback);
 }
 
 function fmtNum(n: number): string {
@@ -214,12 +237,27 @@ async function runSessionSearch(query: string): Promise<void> {
 }
 
 async function updateSettingPatch(patch: Record<string, unknown>): Promise<void> {
-  const res = await callAppTool<{ settings: PluginSettings; dataDir: string }>('app_settings', {
+  const res = await callAppTool<{
+    settings: PluginSettings;
+    dataDir: string;
+    localizationInfo?: LocalizationOverviewInfo;
+    activeCustomLocalePack?: LocalePack | null;
+  }>('app_settings', {
     action: 'update',
     patch
   });
   if (res && overview) {
-    overview = { ...overview, settings: res.settings };
+    if (res.activeCustomLocalePack) {
+      registerLocalePack(res.activeCustomLocalePack);
+    }
+    overview = {
+      ...overview,
+      settings: res.settings,
+      localizationInfo: res.localizationInfo ?? overview.localizationInfo,
+      activeCustomLocalePack: res.activeCustomLocalePack !== undefined
+        ? res.activeCustomLocalePack
+        : overview.activeCustomLocalePack
+    };
     applyPrismTheme(res.settings.appearance.theme);
     activeModelLab?.setAnimated(res.settings.appearance.vialAnimation);
     render();
@@ -675,22 +713,91 @@ function renderSettingsTab(data: OverviewPayload): string {
   const upBadgeCls = up?.installed ? 'available' : 'low';
   const upBadgeTxt = up?.installed ? `${up.version}${up.commit ? ` (${up.commit.slice(0, 7)})` : ''}` : '未同步';
   const syncedTimeTxt = up?.syncedAtMs ? fmtTime(up.syncedAtMs) : '尚未同步';
+  const loc = s.localization;
+  const locInfo: LocalizationOverviewInfo = data.localizationInfo ?? {
+    localesDir: `${data.dataDir}/locales`,
+    available: BUILTIN_LOCALE_PACKS.map((p) => ({
+      code: p.code,
+      name: p.name,
+      nativeName: p.nativeName,
+      source: 'builtin' as const,
+      exactCount: Object.keys(p.exact).length,
+      patternCount: p.patterns.length
+    })),
+    reservedFuture: [...RESERVED_FUTURE_LOCALES]
+  };
+  const activeLocaleItem = locInfo.available.find((item) => item.code.toLowerCase() === loc.locale.toLowerCase());
+  const activeLocaleDisplay = activeLocaleItem ? `${activeLocaleItem.nativeName} (${activeLocaleItem.code})` : loc.locale;
 
   return `
     <div class="card">
       <div class="card-head">
-        <div class="card-title">光学外观与动效设置</div>
+        <div class="card-title">${esc(uiText('settings.i18n.title'))}</div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span class="badge ${loc.enabled ? 'available' : 'unknown'}">${loc.enabled ? esc(activeLocaleDisplay) : '已关闭'}</span>
+        </div>
+      </div>
+      ${
+        !s.layer2Cdp.enabled
+          ? `<div class="card-meta" style="margin-bottom:8px;color:#d97706;">提示：插件看板语言已即时生效；如需实时汉化 Antigravity 宿主界面，请同时开启下方「Layer 2 独立 Sidecar」（关闭汉化或切回 English 将 100% 还原原版英文）。</div>`
+          : `<div class="card-meta" style="margin-bottom:8px;">Layer 2 已连接：切换简体中文 / 繁體中文 / English 或关闭开关后，宿主界面数秒内自动实时切换或 100% 还原（零修改客户端程序文件）。</div>`
+      }
+      ${renderToggle('localization.enabled', uiText('settings.i18n.enabled'), uiText('settings.i18n.enabled.desc'), loc.enabled)}
+      ${renderToggle('localization.translateHostUi', uiText('settings.i18n.hostUi'), uiText('settings.i18n.hostUi.desc'), loc.translateHostUi)}
+      ${renderToggle('localization.translatePluginUi', uiText('settings.i18n.pluginUi'), uiText('settings.i18n.pluginUi.desc'), loc.translatePluginUi)}
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">${esc(uiText('settings.i18n.lang'))}</div>
+          <div class="card-meta">${esc(uiText('settings.i18n.lang.desc'))}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          ${locInfo.available
+            .map((item) => {
+              const isSelected = loc.locale.toLowerCase() === item.code.toLowerCase();
+              const metaTip = `${item.name} (${item.code}) · ${item.exactCount} 条精确词条 / ${item.patternCount} 条动态模板`;
+              const customTag = item.source === 'custom' ? ' · 外挂' : '';
+              return `<button class="btn i18n-locale-btn ${isSelected ? 'is-primary' : ''}" data-locale="${esc(item.code)}" title="${esc(metaTip)}">${esc(item.nativeName)} <span class="mono" style="opacity:.75;font-size:10.5px;">${esc(item.code)}${customTag}</span></button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+
+      <div style="padding-top:10px;">
+        <div style="font-weight:600;font-size:12.5px;margin-bottom:4px;">${esc(uiText('settings.i18n.future'))}</div>
+        <div class="card-meta" style="margin-bottom:8px;">
+          外挂目录：<span class="mono">${esc(locInfo.localesDir)}</span> · 将 <span class="mono">&lt;lang&gt;.json</span>（如 <span class="mono">ja.json</span>）放入此目录即可零编译扩展新语言，无需修改插件源码。
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+          ${locInfo.reservedFuture
+            .map(
+              (slot) =>
+                `<span class="badge unknown" title="预留语言扩展槽：放入 ${esc(slot.code)}.json 即可启用">${esc(slot.nativeName)} (${esc(slot.code)}) · 预留</span>`
+            )
+            .join('')}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="i18n-export-template-btn" class="btn">${esc(uiText('settings.i18n.exportBtn'))}</button>
+          <button id="i18n-rescan-btn" class="btn">重新扫描外挂语言包</button>
+        </div>
+        <div id="i18n-action-out" class="card-meta mono" style="margin-top:6px;white-space:pre-wrap;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">${esc(uiText('settings.appearance.title'))}</div>
         <span class="card-meta">保存至 PLUGIN_DATA/settings.json</span>
       </div>
       <div class="toggle-row">
         <div>
-          <div style="font-weight:600;font-size:12.5px;">面板视觉主题</div>
-          <div class="card-meta">净室自绘光学主题，支持即时切换并持久化</div>
+          <div style="font-weight:600;font-size:12.5px;">${esc(uiText('settings.appearance.theme'))}</div>
+          <div class="card-meta">${esc(uiText('settings.appearance.theme.desc'))}</div>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'obsidian' ? 'is-primary' : ''}" data-theme="obsidian">暗黑曜石</button>
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'crystal' ? 'is-primary' : ''}" data-theme="crystal">日光水晶</button>
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'host' ? 'is-primary' : ''}" data-theme="host">跟随宿主</button>
+          <button class="btn theme-pick-btn ${s.appearance.theme === 'obsidian' ? 'is-primary' : ''}" data-theme="obsidian">${esc(uiText('settings.theme.obsidian'))}</button>
+          <button class="btn theme-pick-btn ${s.appearance.theme === 'crystal' ? 'is-primary' : ''}" data-theme="crystal">${esc(uiText('settings.theme.crystal'))}</button>
+          <button class="btn theme-pick-btn ${s.appearance.theme === 'host' ? 'is-primary' : ''}" data-theme="host">${esc(uiText('settings.theme.host'))}</button>
         </div>
       </div>
       ${renderToggle('appearance.vialAnimation', '物理水瓶与烧瓶动效', '开启浅水波浪、气泡与抛物线投料动画（页面失焦自动降 0fps）', s.appearance.vialAnimation)}
@@ -698,7 +805,7 @@ function renderSettingsTab(data: OverviewPayload): string {
     </div>
 
     <div class="card">
-      <div class="card-head"><div class="card-title">Layer 1 官方功能总开关</div></div>
+      <div class="card-head"><div class="card-title">${esc(uiText('settings.layer1.title'))}</div></div>
       ${renderToggle('modules.quotaMonitor', '模型额度监控', '本机只读 LS RPC 5h/7d 双窗口余量与倒计时', s.modules.quotaMonitor)}
       ${renderToggle('modules.usageDashboard', '上下文与用量看板', '只读 node:sqlite 统计、53 周热力图与参考费用', s.modules.usageDashboard)}
       ${renderToggle('modules.autoTitle', '会话后台自动命名（净室原生）', 'Stop Hook 非阻塞后台命名，支持切换模型、思考等级与自定义规则', at.enabled)}
@@ -709,7 +816,7 @@ function renderSettingsTab(data: OverviewPayload): string {
 
     <div class="card">
       <div class="card-head">
-        <div class="card-title">会话自动命名引擎（模型 / 思考等级 / 自定义命名规则）</div>
+        <div class="card-title">${esc(uiText('settings.autoTitle.title'))}</div>
         <div style="display:flex;gap:6px;align-items:center;">
           <span class="badge ${usingCustomRule ? 'low' : 'available'}">${usingCustomRule ? '自定义规则生效' : '默认规则生效'}</span>
           <span class="badge ${at.enabled ? 'available' : 'unknown'}">${at.enabled ? '已开启' : '已关闭'}</span>
@@ -794,7 +901,7 @@ function renderSettingsTab(data: OverviewPayload): string {
 
     <div class="card">
       <div class="card-head">
-        <div class="card-title">agy-fast 加速引擎细粒度开关与上游同步（INK-Q/agy-fast · MIT）</div>
+        <div class="card-title">${esc(uiText('settings.fastSuite.title'))}</div>
         <span class="badge ${upBadgeCls}">${esc(upBadgeTxt)}</span>
       </div>
       <div class="card-meta" style="margin-bottom:8px;">
@@ -852,7 +959,7 @@ function renderSettingsTab(data: OverviewPayload): string {
 
     <div class="card">
       <div class="card-head">
-        <div class="card-title">Layer 2 可选 CDP 美化与快捷交互（Phase 4 解耦层）</div>
+        <div class="card-title">${esc(uiText('settings.layer2.title'))}</div>
         <span class="badge ${s.layer2Cdp.enabled ? 'low' : 'unknown'}">${s.layer2Cdp.enabled ? '已预设启用' : '默认关闭'}</span>
       </div>
       ${renderToggle('layer2Cdp.enabled', '启用 Layer 2 独立 Sidecar', '仅在检测到调试端口时挂载，绝不静默杀进程，关闭不影响 Layer 1', s.layer2Cdp.enabled)}
@@ -882,12 +989,12 @@ function render(): void {
   root.classList.toggle('is-compact', overview.settings.appearance.compactDensity || activeTab === 'monitor');
 
   const tabs: Array<{ id: TabId; label: string }> = [
-    { id: 'monitor', label: '实时浮窗' },
-    { id: 'quota', label: 'Model Lab 与额度' },
-    { id: 'analytics', label: '用量与热力图' },
-    { id: 'search', label: '全文搜索管理' },
-    { id: 'hooks', label: '合规与 Hooks' },
-    { id: 'settings', label: '设置总开关' }
+    { id: 'monitor', label: uiText('tab.monitor') },
+    { id: 'quota', label: uiText('tab.quota') },
+    { id: 'analytics', label: uiText('tab.analytics') },
+    { id: 'search', label: uiText('tab.search') },
+    { id: 'hooks', label: uiText('tab.hooks') },
+    { id: 'settings', label: uiText('tab.settings') }
   ];
 
   let bodyHtml = '';
@@ -904,12 +1011,12 @@ function render(): void {
         <div class="brand-mark">✦</div>
         <div>
           <div class="brand-title">Agy Prism Suite</div>
-          <div class="brand-sub mono">Layer 1 官方合规引擎 · 更新于 ${fmtTime(overview.quota.fetchedAtMs)}</div>
+          <div class="brand-sub mono">${esc(uiText('brand.subtitle', { time: fmtTime(overview.quota.fetchedAtMs) }))}</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="quick-theme-btn" class="btn">主题: ${overview.settings.appearance.theme}</button>
-        <button id="refresh-btn" class="btn is-primary">${loadingOverview ? '刷新中...' : '刷新额度'}</button>
+        <button id="quick-theme-btn" class="btn">${esc(uiText('topbar.theme', { theme: overview.settings.appearance.theme }))}</button>
+        <button id="refresh-btn" class="btn is-primary">${esc(loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'))}</button>
       </div>
     </div>
 
@@ -917,7 +1024,7 @@ function render(): void {
       ${tabs
         .map(
           (t) =>
-            `<button class="tab-btn ${activeTab === t.id ? 'is-active' : ''}" data-tab="${t.id}">${t.label}</button>`
+            `<button class="tab-btn ${activeTab === t.id ? 'is-active' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`
         )
         .join('')}
     </div>
@@ -1037,6 +1144,61 @@ function bindEvents(data: OverviewPayload): void {
       }
     });
   }
+
+  // 全局汉化：语言切换、模板导出与重新扫描外挂包
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.i18n-locale-btn')) {
+    btn.addEventListener('click', () => {
+      const locale = btn.dataset.locale;
+      if (locale) {
+        void updateSettingPatch({ localization: { locale } });
+      }
+    });
+  }
+
+  const i18nOutEl = document.getElementById('i18n-action-out');
+  document.getElementById('i18n-export-template-btn')?.addEventListener('click', async () => {
+    if (i18nOutEl) i18nOutEl.textContent = '正在导出自定义语言包模板...';
+    const res = await callAppTool<{
+      ok: boolean;
+      filePath?: string;
+      localizationInfo?: LocalizationOverviewInfo;
+      error?: string;
+    }>('app_locale_control', { action: 'export_template' });
+    if (res?.ok) {
+      if (res.localizationInfo && overview) {
+        overview = { ...overview, localizationInfo: res.localizationInfo };
+      }
+      if (i18nOutEl) {
+        i18nOutEl.textContent = `模板已导出：${res.filePath}（复制重命名为如 ja.json 并编辑后点击「重新扫描外挂语言包」即可启用）`;
+      }
+    } else if (i18nOutEl) {
+      i18nOutEl.textContent = `导出失败：${res?.error || '未知错误'}`;
+    }
+  });
+
+  document.getElementById('i18n-rescan-btn')?.addEventListener('click', async () => {
+    if (i18nOutEl) i18nOutEl.textContent = '正在扫描 PLUGIN_DATA/locales 外挂语言包...';
+    const res = await callAppTool<{
+      ok: boolean;
+      localizationInfo?: LocalizationOverviewInfo;
+      activeCustomLocalePack?: LocalePack | null;
+    }>('app_locale_control', { action: 'list' });
+    if (res?.ok && res.localizationInfo && overview) {
+      if (res.activeCustomLocalePack) {
+        registerLocalePack(res.activeCustomLocalePack);
+      }
+      overview = {
+        ...overview,
+        localizationInfo: res.localizationInfo,
+        activeCustomLocalePack: res.activeCustomLocalePack ?? null
+      };
+      render();
+      const nextOut = document.getElementById('i18n-action-out');
+      if (nextOut) {
+        nextOut.textContent = `扫描完成：当前共识别 ${res.localizationInfo.available.length} 套可用语言包，预留 ${res.localizationInfo.reservedFuture.length} 个未来扩展槽。`;
+      }
+    }
+  });
 
   // 主题与开关设置
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-pick-btn')) {

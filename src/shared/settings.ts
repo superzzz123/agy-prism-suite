@@ -51,6 +51,12 @@ export const DEFAULT_SETTINGS: PluginSettings = {
       runChecks: true
     }
   },
+  localization: {
+    enabled: true,
+    locale: 'zh-CN',
+    translateHostUi: true,
+    translatePluginUi: true
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -126,6 +132,16 @@ function normalizeCustomPrompt(val: unknown): string {
   return val.slice(0, 8000);
 }
 
+function normalizeLocaleCode(val: unknown): string {
+  if (typeof val === 'string') {
+    const cleaned = val.trim().slice(0, 24);
+    if (/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return DEFAULT_SETTINGS.localization.locale;
+}
+
 export function mergeSettings(raw: unknown): PluginSettings {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const app = obj.appearance && typeof obj.appearance === 'object'
@@ -142,6 +158,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
     : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === 'object'
     ? (fsRaw.tools as Record<string, unknown>)
+    : {};
+  const locRaw = obj.localization && typeof obj.localization === 'object'
+    ? (obj.localization as Record<string, unknown>)
     : {};
   const q = obj.quota && typeof obj.quota === 'object'
     ? (obj.quota as Record<string, unknown>)
@@ -214,6 +233,16 @@ export function mergeSettings(raw: unknown): PluginSettings {
         readSlices: typeof fsToolsRaw.readSlices === 'boolean' ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
         runChecks: typeof fsToolsRaw.runChecks === 'boolean' ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
       }
+    },
+    localization: {
+      enabled: typeof locRaw.enabled === 'boolean' ? locRaw.enabled : DEFAULT_SETTINGS.localization.enabled,
+      locale: normalizeLocaleCode(locRaw.locale),
+      translateHostUi: typeof locRaw.translateHostUi === 'boolean'
+        ? locRaw.translateHostUi
+        : DEFAULT_SETTINGS.localization.translateHostUi,
+      translatePluginUi: typeof locRaw.translatePluginUi === 'boolean'
+        ? locRaw.translatePluginUi
+        : DEFAULT_SETTINGS.localization.translatePluginUi
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -298,6 +327,10 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
         ...current.fastSuite.tools,
         ...patchFastTools
       }
+    },
+    localization: {
+      ...current.localization,
+      ...(patchObj.localization && typeof patchObj.localization === 'object' ? patchObj.localization : {})
     },
     quota: {
       ...current.quota,

@@ -18,6 +18,11 @@ import {
   syncAgyFastUpstream,
   syncMcpToolLoadingConfig
 } from '../core/agy-fast-sync.js';
+import {
+  buildLocalizationOverviewInfo,
+  exportCustomLocaleTemplate,
+  loadActiveCustomLocalePack
+} from '../core/locale-loader.js';
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
 import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
@@ -280,6 +285,20 @@ const TOOLS: McpToolDefinition[] = [
     },
     _meta: { ui: { visibility: ['app'] } }
   },
+  {
+    name: 'app_locale_control',
+    title: 'Localization Pack Control',
+    description: '内部视图工具：扫描 PLUGIN_DATA/locales 外挂自定义语言包列表，或导出标准 JSON 语言包模板以扩展未来新语言。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'export_template'] }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 
@@ -353,6 +372,10 @@ async function buildOverview(
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
     agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
+    localizationInfo: buildLocalizationOverviewInfo(dataDir),
+    activeCustomLocalePack: settings.localization.enabled
+      ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+      : null,
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -461,7 +484,41 @@ startStdioMcpServer({
         }
         return {
           content: [{ type: 'text', text: 'ok' }],
-          structuredContent: { settings, dataDir, agyFastUpstream: readAgyFastUpstreamState(pluginRoot) }
+          structuredContent: {
+            settings,
+            dataDir,
+            agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
+            localizationInfo: buildLocalizationOverviewInfo(dataDir),
+            activeCustomLocalePack: settings.localization.enabled
+              ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+              : null
+          }
+        };
+      }
+      case 'app_locale_control': {
+        const action = String(args.action || 'list');
+        if (action === 'export_template') {
+          const res = exportCustomLocaleTemplate(dataDir);
+          return {
+            content: [{ type: 'text', text: res.ok ? res.filePath : (res.error || 'export_failed') }],
+            structuredContent: {
+              ...res,
+              localizationInfo: buildLocalizationOverviewInfo(dataDir)
+            },
+            isError: !res.ok
+          };
+        }
+        const info = buildLocalizationOverviewInfo(dataDir);
+        const settings = loadSettings(dataDir);
+        return {
+          content: [{ type: 'text', text: `${info.available.length} locales` }],
+          structuredContent: {
+            ok: true,
+            localizationInfo: info,
+            activeCustomLocalePack: settings.localization.enabled
+              ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+              : null
+          }
         };
       }
       case 'app_agy_fast_control': {

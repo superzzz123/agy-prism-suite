@@ -2,8 +2,8 @@
 
 
 // src/mcp/server.ts
-import { existsSync as existsSync10, readFileSync as readFileSync9 } from "node:fs";
-import { dirname as dirname3, join as join10, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync11, readFileSync as readFileSync10 } from "node:fs";
+import { dirname as dirname3, join as join11, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/quota-service.ts
@@ -1583,6 +1583,12 @@ var DEFAULT_SETTINGS = {
       runChecks: true
     }
   },
+  localization: {
+    enabled: true,
+    locale: "zh-CN",
+    translateHostUi: true,
+    translatePluginUi: true
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -1647,6 +1653,15 @@ function normalizeCustomPrompt(val) {
   if (typeof val !== "string") return "";
   return val.slice(0, 8e3);
 }
+function normalizeLocaleCode(val) {
+  if (typeof val === "string") {
+    const cleaned = val.trim().slice(0, 24);
+    if (/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return DEFAULT_SETTINGS.localization.locale;
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
@@ -1654,6 +1669,7 @@ function mergeSettings(raw) {
   const atRaw = obj.autoTitle && typeof obj.autoTitle === "object" ? obj.autoTitle : {};
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
+  const locRaw = obj.localization && typeof obj.localization === "object" ? obj.localization : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
   const hasModFast = typeof mod.fastTools === "boolean";
@@ -1699,6 +1715,12 @@ function mergeSettings(raw) {
         readSlices: typeof fsToolsRaw.readSlices === "boolean" ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
         runChecks: typeof fsToolsRaw.runChecks === "boolean" ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
       }
+    },
+    localization: {
+      enabled: typeof locRaw.enabled === "boolean" ? locRaw.enabled : DEFAULT_SETTINGS.localization.enabled,
+      locale: normalizeLocaleCode(locRaw.locale),
+      translateHostUi: typeof locRaw.translateHostUi === "boolean" ? locRaw.translateHostUi : DEFAULT_SETTINGS.localization.translateHostUi,
+      translatePluginUi: typeof locRaw.translatePluginUi === "boolean" ? locRaw.translatePluginUi : DEFAULT_SETTINGS.localization.translatePluginUi
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -1769,6 +1791,10 @@ function saveSettings(dataDir2, patch) {
         ...current.fastSuite.tools,
         ...patchFastTools
       }
+    },
+    localization: {
+      ...current.localization,
+      ...patchObj.localization && typeof patchObj.localization === "object" ? patchObj.localization : {}
     },
     quota: {
       ...current.quota,
@@ -2870,20 +2896,926 @@ ${stderr}` : ""}`.replace(/\x1b\[[0-9;]*m/g, "").trim();
   }
 }
 
+// src/core/locale-loader.ts
+import { existsSync as existsSync9, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join9 } from "node:path";
+
+// src/i18n/locales/en.ts
+var LOCALE_EN = {
+  code: "en",
+  name: "English",
+  nativeName: "English",
+  direction: "ltr",
+  builtin: true,
+  // 英文为 Antigravity 源语言，宿主文本保持原貌零改写
+  exact: {},
+  patterns: [],
+  pluginUi: {
+    "brand.subtitle": "Layer 1 Official Compliant Engine \xB7 Updated {time}",
+    "topbar.theme": "Theme: {theme}",
+    "topbar.refresh": "Refresh Quota",
+    "topbar.refreshing": "Refreshing...",
+    "tab.monitor": "Live Monitor",
+    "tab.quota": "Model Lab & Quota",
+    "tab.analytics": "Usage & Heatmap",
+    "tab.search": "Session Search",
+    "tab.hooks": "Compliance & Hooks",
+    "tab.settings": "Settings & Toggles",
+    "settings.appearance.title": "Optical Appearance & Motion",
+    "settings.appearance.theme": "Visual Theme",
+    "settings.appearance.theme.desc": "Clean-room optical themes persisted immediately",
+    "settings.theme.obsidian": "Obsidian Dark",
+    "settings.theme.crystal": "Daylight Crystal",
+    "settings.theme.host": "Follow Host",
+    "settings.i18n.title": "Global Localization & Multi-Language (i18n)",
+    "settings.i18n.enabled": "Enable Global Localization",
+    "settings.i18n.enabled.desc": "Reversible live UI translation without modifying client binaries; turn off to restore original text immediately",
+    "settings.i18n.hostUi": "Translate Antigravity Host UI",
+    "settings.i18n.hostUi.desc": "Safely localize sidebar, menus, toolbars, placeholders & tooltips while never touching code or chat content",
+    "settings.i18n.pluginUi": "Sync Plugin Dashboard Language",
+    "settings.i18n.pluginUi.desc": "Apply the selected language to Agy Prism Suite tabs, controls and labels",
+    "settings.i18n.lang": "Display Language",
+    "settings.i18n.lang.desc": "Switch Simplified Chinese, Traditional Chinese, English, or custom packs in PLUGIN_DATA/locales/",
+    "settings.i18n.future": "Reserved Future Language Slots & Custom Pack Entry",
+    "settings.i18n.exportBtn": "Export Custom Locale Template",
+    "settings.layer1.title": "Layer 1 Official Module Toggles",
+    "settings.autoTitle.title": "Auto-Title Engine (Model / Effort / Custom Prompt)",
+    "settings.fastSuite.title": "agy-fast Acceleration Suite & Upstream Sync (MIT)",
+    "settings.layer2.title": "Layer 2 Optional CDP Enhancements (Decoupled)"
+  }
+};
+
+// src/i18n/locales/zh-CN.ts
+var LOCALE_ZH_CN = {
+  code: "zh-CN",
+  name: "Simplified Chinese",
+  nativeName: "\u7B80\u4F53\u4E2D\u6587",
+  direction: "ltr",
+  builtin: true,
+  exact: {
+    // 顶栏与导航
+    "Overview": "\u6982\u89C8",
+    "Projects": "\u9879\u76EE",
+    "Project": "\u9879\u76EE",
+    "Workspace": "\u5DE5\u4F5C\u533A",
+    "Workspaces": "\u5DE5\u4F5C\u533A",
+    "Inbox": "\u6536\u4EF6\u7BB1",
+    "Automations": "\u81EA\u52A8\u5316",
+    "Customizations": "\u81EA\u5B9A\u4E49",
+    "Plugins": "\u63D2\u4EF6",
+    "Plugin": "\u63D2\u4EF6",
+    "Marketplace": "\u63D2\u4EF6\u5E02\u573A",
+    "Installed": "\u5DF2\u5B89\u88C5",
+    "Browse": "\u6D4F\u89C8",
+    "Skills": "\u6280\u80FD",
+    "Rules": "\u89C4\u5219",
+    "Hooks": "\u94A9\u5B50",
+    "Workflows": "\u5DE5\u4F5C\u6D41",
+    "MCP Servers": "MCP \u670D\u52A1",
+    "Settings": "\u8BBE\u7F6E",
+    "Preferences": "\u504F\u597D\u8BBE\u7F6E",
+    "Account": "\u8D26\u53F7",
+    "Sign in": "\u767B\u5F55",
+    "Sign out": "\u9000\u51FA\u767B\u5F55",
+    "Help": "\u5E2E\u52A9",
+    "Documentation": "\u6587\u6863",
+    "Feedback": "\u53CD\u9988",
+    "Changelog": "\u66F4\u65B0\u65E5\u5FD7",
+    "About": "\u5173\u4E8E",
+    // 侧栏与会话管理
+    "New Conversation": "\u65B0\u5EFA\u5BF9\u8BDD",
+    "New conversation": "\u65B0\u5EFA\u5BF9\u8BDD",
+    "New Chat": "\u65B0\u5EFA\u5BF9\u8BDD",
+    "New Conversation in Project": "\u5728\u9879\u76EE\u4E2D\u65B0\u5EFA\u5BF9\u8BDD",
+    "New tab": "\u65B0\u5EFA\u6807\u7B7E\u9875",
+    "New Tab": "\u65B0\u5EFA\u6807\u7B7E\u9875",
+    "Create New Project": "\u521B\u5EFA\u65B0\u9879\u76EE",
+    "Open Project": "\u6253\u5F00\u9879\u76EE",
+    "Open Folder": "\u6253\u5F00\u6587\u4EF6\u5939",
+    "Recent": "\u6700\u8FD1",
+    "Pinned": "\u5DF2\u7F6E\u9876",
+    "Starred": "\u5DF2\u661F\u6807",
+    "Archived": "\u5DF2\u5F52\u6863",
+    "All conversations": "\u5168\u90E8\u5BF9\u8BDD",
+    "Search Conversations": "\u641C\u7D22\u5BF9\u8BDD",
+    "Search conversations": "\u641C\u7D22\u5BF9\u8BDD",
+    "Search conversations...": "\u641C\u7D22\u5BF9\u8BDD\u2026",
+    "No conversations yet": "\u6682\u65E0\u5BF9\u8BDD",
+    "No results found": "\u672A\u627E\u5230\u5339\u914D\u7ED3\u679C",
+    "Conversation Log": "\u5BF9\u8BDD\u65E5\u5FD7",
+    "Conversation turns": "\u5BF9\u8BDD\u8F6E\u6B21",
+    "Load older messages": "\u52A0\u8F7D\u66F4\u65E9\u7684\u6D88\u606F",
+    "Scroll to Bottom": "\u6EDA\u52A8\u5230\u5E95\u90E8",
+    "Pin conversation": "\u7F6E\u9876\u5BF9\u8BDD",
+    "Unpin conversation": "\u53D6\u6D88\u7F6E\u9876",
+    "Star conversation": "\u661F\u6807\u5BF9\u8BDD",
+    "Unstar conversation": "\u53D6\u6D88\u661F\u6807",
+    "Archive conversation": "\u5F52\u6863\u5BF9\u8BDD",
+    "Unarchive conversation": "\u53D6\u6D88\u5F52\u6863",
+    "Delete conversation": "\u5220\u9664\u5BF9\u8BDD",
+    "Rename conversation": "\u91CD\u547D\u540D\u5BF9\u8BDD",
+    "Duplicate conversation": "\u590D\u5236\u5BF9\u8BDD",
+    "Project options": "\u9879\u76EE\u9009\u9879",
+    "Customize Sections": "\u81EA\u5B9A\u4E49\u5206\u533A",
+    "Display Options": "\u663E\u793A\u9009\u9879",
+    "Show or Hide Plugins": "\u663E\u793A\u6216\u9690\u85CF\u63D2\u4EF6",
+    "Toggle Sidebar": "\u5207\u6362\u4FA7\u8FB9\u680F",
+    "Toggle sidebar": "\u5207\u6362\u4FA7\u8FB9\u680F",
+    "Toggle Side Panel": "\u5207\u6362\u53F3\u4FA7\u9762\u677F",
+    "Toggle Overview Panel": "\u5207\u6362\u6982\u89C8\u9762\u677F",
+    "Go Back": "\u540E\u9000",
+    "Go Forward": "\u524D\u8FDB",
+    // 对话工作区、面板与工具栏
+    "Files": "\u6587\u4EF6",
+    "Changes": "\u53D8\u66F4",
+    "Terminal": "\u7EC8\u7AEF",
+    "Search": "\u641C\u7D22",
+    "Review": "\u5BA1\u67E5",
+    "Diff": "\u5DEE\u5F02",
+    "View Diff": "\u67E5\u770B\u5DEE\u5F02",
+    "History": "\u5386\u53F2\u8BB0\u5F55",
+    "Background Tasks": "\u540E\u53F0\u4EFB\u52A1",
+    "Subagents": "\u5B50\u4EE3\u7406",
+    "Artifacts": "\u4EA7\u7269",
+    "Plan": "\u8BA1\u5212",
+    "Planning": "\u89C4\u5212\u6A21\u5F0F",
+    "Fast": "\u6781\u901F\u6A21\u5F0F",
+    "Turbo": "\u52A0\u901F\u6A21\u5F0F",
+    "Auto": "\u81EA\u52A8\u6A21\u5F0F",
+    "Ask": "\u8BE2\u95EE\u6A21\u5F0F",
+    "Agent": "\u667A\u80FD\u4F53",
+    "Agents": "\u667A\u80FD\u4F53",
+    "Swarm": "\u8702\u7FA4\u534F\u540C",
+    "Browser": "\u6D4F\u89C8\u5668",
+    "Editor": "\u7F16\u8F91\u5668",
+    "Explorer": "\u8D44\u6E90\u7BA1\u7406\u5668",
+    "Outline": "\u5927\u7EB2",
+    "Timeline": "\u65F6\u95F4\u7EBF",
+    "Problems": "\u95EE\u9898",
+    "Output": "\u8F93\u51FA",
+    "Console": "\u63A7\u5236\u53F0",
+    "Debug": "\u8C03\u8BD5",
+    // 对话状态与角色提示
+    "You said": "\u4F60\u63D0\u95EE",
+    "Agent said": "\u52A9\u624B\u56DE\u590D",
+    "Agent working": "\u52A9\u624B\u5904\u7406\u4E2D",
+    "Thinking": "\u601D\u8003\u4E2D",
+    "Thinking...": "\u6B63\u5728\u601D\u8003\u2026",
+    "Working": "\u5904\u7406\u4E2D",
+    "Working...": "\u6B63\u5728\u5904\u7406\u2026",
+    "Running": "\u8FD0\u884C\u4E2D",
+    "Running...": "\u6B63\u5728\u8FD0\u884C\u2026",
+    "In progress": "\u8FDB\u884C\u4E2D",
+    "Not started": "\u672A\u5F00\u59CB",
+    "Pending": "\u7B49\u5F85\u4E2D",
+    "Queued": "\u6392\u961F\u4E2D",
+    "Completed": "\u5DF2\u5B8C\u6210",
+    "Done": "\u5B8C\u6210",
+    "Failed": "\u5931\u8D25",
+    "Error": "\u9519\u8BEF",
+    "Warning": "\u8B66\u544A",
+    "Cancelled": "\u5DF2\u53D6\u6D88",
+    "Canceled": "\u5DF2\u53D6\u6D88",
+    "Paused": "\u5DF2\u6682\u505C",
+    "Waiting": "\u7B49\u5F85\u4E2D",
+    "Idle": "\u7A7A\u95F2",
+    "Ready": "\u5C31\u7EEA",
+    "Connected": "\u5DF2\u8FDE\u63A5",
+    "Disconnected": "\u5DF2\u65AD\u5F00",
+    "Loading...": "\u52A0\u8F7D\u4E2D\u2026",
+    "Saving...": "\u4FDD\u5B58\u4E2D\u2026",
+    // 输入框与操作按钮
+    "Ask anything": "\u8F93\u5165\u4EFB\u4F55\u95EE\u9898",
+    "Ask anything...": "\u8F93\u5165\u4EFB\u4F55\u95EE\u9898\u2026",
+    "Ask a follow-up...": "\u7EE7\u7EED\u8FFD\u95EE\u2026",
+    "Type a message...": "\u8F93\u5165\u6D88\u606F\u2026",
+    "Message Antigravity...": "\u7ED9 Antigravity \u53D1\u6D88\u606F\u2026",
+    "Add context": "\u6DFB\u52A0\u4E0A\u4E0B\u6587",
+    "Attach file": "\u9644\u52A0\u6587\u4EF6",
+    "Upload image": "\u4E0A\u4F20\u56FE\u7247",
+    "Record voice memo": "\u5F55\u5236\u8BED\u97F3\u5907\u5FD8",
+    "Start Voice mode": "\u5F00\u542F\u8BED\u97F3\u6A21\u5F0F",
+    "Send": "\u53D1\u9001",
+    "Stop": "\u505C\u6B62",
+    "Stop execution": "\u505C\u6B62\u6267\u884C",
+    "Cancel": "\u53D6\u6D88",
+    "Cancel (\u2303C)": "\u53D6\u6D88 (\u2303C)",
+    "Confirm": "\u786E\u8BA4",
+    "Continue": "\u7EE7\u7EED",
+    "Proceed": "\u7EE7\u7EED\u6267\u884C",
+    "Submit": "\u63D0\u4EA4",
+    "Save": "\u4FDD\u5B58",
+    "Apply": "\u5E94\u7528",
+    "Reset": "\u91CD\u7F6E",
+    "Restore": "\u6062\u590D",
+    "Clear": "\u6E05\u7A7A",
+    "Close": "\u5173\u95ED",
+    "Open": "\u6253\u5F00",
+    "Edit": "\u7F16\u8F91",
+    "Delete": "\u5220\u9664",
+    "Remove": "\u79FB\u9664",
+    "Add": "\u6DFB\u52A0",
+    "Create": "\u521B\u5EFA",
+    "Update": "\u66F4\u65B0",
+    "Refresh": "\u5237\u65B0",
+    "Reload": "\u91CD\u65B0\u52A0\u8F7D",
+    "Retry": "\u91CD\u8BD5",
+    "Copy": "\u590D\u5236",
+    "Copied": "\u5DF2\u590D\u5236",
+    "Paste": "\u7C98\u8D34",
+    "Download": "\u4E0B\u8F7D",
+    "Export": "\u5BFC\u51FA",
+    "Import": "\u5BFC\u5165",
+    "Share": "\u5206\u4EAB",
+    "Enable": "\u542F\u7528",
+    "Disable": "\u505C\u7528",
+    "Enabled": "\u5DF2\u542F\u7528",
+    "Disabled": "\u5DF2\u505C\u7528",
+    "Install": "\u5B89\u88C5",
+    "Uninstall": "\u5378\u8F7D",
+    "Accept": "\u63A5\u53D7",
+    "Accept all": "\u5168\u90E8\u63A5\u53D7",
+    "Accept All": "\u5168\u90E8\u63A5\u53D7",
+    "Reject": "\u62D2\u7EDD",
+    "Reject all": "\u5168\u90E8\u62D2\u7EDD",
+    "Reject All": "\u5168\u90E8\u62D2\u7EDD",
+    "Allow": "\u5141\u8BB8",
+    "Always allow": "\u59CB\u7EC8\u5141\u8BB8",
+    "Deny": "\u62D2\u7EDD",
+    "Approve": "\u6279\u51C6",
+    "Dismiss": "\u5FFD\u7565",
+    "Skip": "\u8DF3\u8FC7",
+    "Undo": "\u64A4\u9500",
+    "Undo to this point": "\u56DE\u9000\u5230\u6B64\u6B65\u9AA4",
+    "Redo": "\u91CD\u505A",
+    "Expand": "\u5C55\u5F00",
+    "Collapse": "\u6536\u8D77",
+    "Show more": "\u5C55\u5F00\u66F4\u591A",
+    "Show less": "\u6536\u8D77\u5185\u5BB9",
+    "See all": "\u67E5\u770B\u5168\u90E8",
+    "More actions": "\u66F4\u591A\u64CD\u4F5C",
+    "More options": "\u66F4\u591A\u9009\u9879",
+    "Good response": "\u8D5E\u4E00\u4E2A",
+    "Bad response": "\u8E29\u4E00\u4E0B",
+    "Fold code block": "\u6298\u53E0\u4EE3\u7801\u5757",
+    "Unfold code block": "\u5C55\u5F00\u4EE3\u7801\u5757",
+    "Add inline comment": "\u6DFB\u52A0\u884C\u5185\u8BC4\u8BBA",
+    "Ran": "\u5DF2\u8FD0\u884C",
+    "Read": "\u5DF2\u8BFB\u53D6",
+    "Edited": "\u5DF2\u7F16\u8F91",
+    "Created": "\u5DF2\u521B\u5EFA",
+    "Deleted": "\u5DF2\u5220\u9664",
+    "Searched": "\u5DF2\u641C\u7D22",
+    // 模型与设置常用项
+    "Model": "\u6A21\u578B",
+    "Models": "\u6A21\u578B",
+    "Select model": "\u9009\u62E9\u6A21\u578B",
+    "Reasoning": "\u63A8\u7406",
+    "Effort": "\u601D\u8003\u5F3A\u5EA6",
+    "Low": "\u4F4E",
+    "Medium": "\u4E2D",
+    "High": "\u9AD8",
+    "Extra High": "\u6781\u9AD8",
+    "Theme": "\u4E3B\u9898",
+    "Appearance": "\u5916\u89C2",
+    "Light": "\u6D45\u8272",
+    "Dark": "\u6DF1\u8272",
+    "System": "\u8DDF\u968F\u7CFB\u7EDF",
+    "General": "\u901A\u7528",
+    "Permissions": "\u6743\u9650",
+    "Security": "\u5B89\u5168",
+    "Privacy": "\u9690\u79C1",
+    "Notifications": "\u901A\u77E5",
+    "Shortcuts": "\u5FEB\u6377\u952E",
+    "Keyboard Shortcuts": "\u952E\u76D8\u5FEB\u6377\u952E",
+    "Language": "\u8BED\u8A00",
+    "Advanced": "\u9AD8\u7EA7",
+    "Experimental": "\u5B9E\u9A8C\u6027\u529F\u80FD",
+    "CLI Project": "CLI \u9879\u76EE",
+    "Local": "\u672C\u5730",
+    "Remote": "\u8FDC\u7A0B",
+    "Default": "\u9ED8\u8BA4",
+    "Custom": "\u81EA\u5B9A\u4E49",
+    "None": "\u65E0",
+    "On": "\u5F00",
+    "Off": "\u5173",
+    "Yes": "\u662F",
+    "No": "\u5426",
+    "OK": "\u786E\u5B9A",
+    "Analyzed": "\u5DF2\u5206\u6790",
+    "Executed": "\u5DF2\u6267\u884C",
+    "Sidebar": "\u4FA7\u8FB9\u680F",
+    "Breadcrumb": "\u9762\u5305\u5C51\u5BFC\u822A",
+    "Response actions": "\u56DE\u590D\u64CD\u4F5C",
+    "File Viewer": "\u6587\u4EF6\u67E5\u770B\u5668",
+    "File Viewer header": "\u6587\u4EF6\u67E5\u770B\u5668\u9876\u680F",
+    "File path breadcrumbs": "\u6587\u4EF6\u8DEF\u5F84\u5BFC\u822A"
+  },
+  patterns: [
+    { pattern: "^See all \\((\\d+)\\)$", replace: "\u67E5\u770B\u5168\u90E8 ($1)" },
+    { pattern: "^(\\d+) files? changed$", replace: "\u5DF2\u4FEE\u6539 $1 \u4E2A\u6587\u4EF6" },
+    { pattern: "^Worked for (.+)$", replace: "\u5DF2\u8017\u65F6 $1" },
+    { pattern: "^Thought for (.+)$", replace: "\u5DF2\u601D\u8003 $1" },
+    { pattern: "^Turn (\\d+) of (\\d+)$", replace: "\u7B2C $1 / $2 \u8F6E" },
+    { pattern: "^Plan, (\\d+) of (\\d+) steps done$", replace: "\u8BA1\u5212\u8FDB\u5EA6\uFF1A\u5DF2\u5B8C\u6210 $1 / $2 \u6B65" },
+    { pattern: "^(\\d+)/(\\d+) steps\\. Show plan$", replace: "$1/$2 \u6B65 \xB7 \u67E5\u770B\u8BA1\u5212" },
+    { pattern: "^(\\d+)/(\\d+) steps$", replace: "\u8FDB\u5EA6 $1/$2 \u6B65" },
+    { pattern: "^(\\d+) lines? added, (\\d+) lines? removed$", replace: "\u65B0\u589E $1 \u884C\uFF0C\u5220\u9664 $2 \u884C" },
+    { pattern: "^Load older messages, showing (\\d+) of (\\d+)$", replace: "\u52A0\u8F7D\u66F4\u65E9\u6D88\u606F\uFF08\u5F53\u524D\u663E\u793A $1 / $2\uFF09" },
+    { pattern: "^Fold lines (\\d+)-(\\d+)$", replace: "\u6298\u53E0\u7B2C $1-$2 \u884C" },
+    { pattern: "^Unfold lines (\\d+)-(\\d+)$", replace: "\u5C55\u5F00\u7B2C $1-$2 \u884C" },
+    { pattern: "^Close (.+)$", replace: "\u5173\u95ED $1" },
+    { pattern: "^Project: (.+)$", replace: "\u9879\u76EE\uFF1A$1" },
+    { pattern: "^Conversation: (.+)$", replace: "\u5BF9\u8BDD\uFF1A$1" },
+    { pattern: "^Select model, current: (.+)\\. Applies to /btw and messages sent after this turn$", replace: "\u9009\u62E9\u6A21\u578B\uFF0C\u5F53\u524D\uFF1A$1\uFF08\u5E94\u7528\u4E8E /btw \u4E0E\u4E0B\u4E00\u8F6E\u6D88\u606F\uFF09" },
+    { pattern: "^Select model, current: (.+)$", replace: "\u9009\u62E9\u6A21\u578B\uFF0C\u5F53\u524D\uFF1A$1" },
+    { pattern: "^(\\d+)s ago$", replace: "$1 \u79D2\u524D" },
+    { pattern: "^(\\d+)m ago$", replace: "$1 \u5206\u949F\u524D" },
+    { pattern: "^(\\d+)h ago$", replace: "$1 \u5C0F\u65F6\u524D" },
+    { pattern: "^(\\d+)d ago$", replace: "$1 \u5929\u524D" },
+    { pattern: "^Just now$", flags: "i", replace: "\u521A\u521A" },
+    { pattern: "^(\\d+) results?$", replace: "$1 \u6761\u7ED3\u679C" },
+    { pattern: "^(\\d+) items?$", replace: "$1 \u9879" },
+    { pattern: "^(\\d+) errors?$", replace: "$1 \u4E2A\u9519\u8BEF" },
+    { pattern: "^(\\d+) warnings?$", replace: "$1 \u4E2A\u8B66\u544A" }
+  ],
+  pluginUi: {
+    "brand.subtitle": "Layer 1 \u5B98\u65B9\u5408\u89C4\u5F15\u64CE \xB7 \u66F4\u65B0\u4E8E {time}",
+    "topbar.theme": "\u4E3B\u9898: {theme}",
+    "topbar.refresh": "\u5237\u65B0\u989D\u5EA6",
+    "topbar.refreshing": "\u5237\u65B0\u4E2D...",
+    "tab.monitor": "\u5B9E\u65F6\u6D6E\u7A97",
+    "tab.quota": "Model Lab \u4E0E\u989D\u5EA6",
+    "tab.analytics": "\u7528\u91CF\u4E0E\u70ED\u529B\u56FE",
+    "tab.search": "\u5168\u6587\u641C\u7D22\u7BA1\u7406",
+    "tab.hooks": "\u5408\u89C4\u4E0E Hooks",
+    "tab.settings": "\u8BBE\u7F6E\u603B\u5F00\u5173",
+    "settings.appearance.title": "\u5149\u5B66\u5916\u89C2\u4E0E\u52A8\u6548\u8BBE\u7F6E",
+    "settings.appearance.theme": "\u9762\u677F\u89C6\u89C9\u4E3B\u9898",
+    "settings.appearance.theme.desc": "\u51C0\u5BA4\u81EA\u7ED8\u5149\u5B66\u4E3B\u9898\uFF0C\u652F\u6301\u5373\u65F6\u5207\u6362\u5E76\u6301\u4E45\u5316",
+    "settings.theme.obsidian": "\u6697\u9ED1\u66DC\u77F3",
+    "settings.theme.crystal": "\u65E5\u5149\u6C34\u6676",
+    "settings.theme.host": "\u8DDF\u968F\u5BBF\u4E3B",
+    "settings.i18n.title": "\u5168\u5C40\u6C49\u5316\u4E0E\u591A\u8BED\u8A00\u8BBE\u7F6E\uFF08i18n\uFF09",
+    "settings.i18n.enabled": "\u542F\u7528\u5168\u5C40\u6C49\u5316\u4E0E\u591A\u8BED\u8A00\u5207\u6362",
+    "settings.i18n.enabled.desc": "\u96F6\u4FB5\u5165\u3001100% \u53EF\u9006\u5B9E\u65F6\u7FFB\u8BD1\uFF08\u7EDD\u4E0D\u4FEE\u6539\u5BA2\u6237\u7AEF\u7A0B\u5E8F\u6587\u4EF6\uFF09\uFF1B\u5173\u95ED\u540E\u7ACB\u5373\u8FD8\u539F\u539F\u7248\u754C\u9762",
+    "settings.i18n.hostUi": "\u6C49\u5316 Antigravity \u5BA2\u6237\u7AEF\u754C\u9762",
+    "settings.i18n.hostUi.desc": "\u7CBE\u51C6\u7FFB\u8BD1\u4FA7\u8FB9\u680F\u3001\u83DC\u5355\u3001\u5DE5\u5177\u680F\u3001\u5360\u4F4D\u63D0\u793A\u4E0E\u6C14\u6CE1\uFF0C\u4E25\u683C\u8DF3\u8FC7\u4EE3\u7801\u533A\u4E0E\u804A\u5929\u6B63\u6587",
+    "settings.i18n.pluginUi": "\u540C\u6B65\u5207\u6362\u63D2\u4EF6\u770B\u677F\u754C\u9762\u8BED\u8A00",
+    "settings.i18n.pluginUi.desc": "\u8BA9 Agy Prism Suite \u770B\u677F\u9875\u7B7E\u4E0E\u8BBE\u7F6E\u9762\u677F\u540C\u6B65\u5207\u6362\u4E3A\u6240\u9009\u8BED\u8A00",
+    "settings.i18n.lang": "\u5F53\u524D\u754C\u9762\u8BED\u8A00",
+    "settings.i18n.lang.desc": "\u652F\u6301\u7B80\u4F53\u4E2D\u6587\u3001\u7E41\u4F53\u4E2D\u6587\u3001\u82F1\u6587\uFF0C\u5E76\u81EA\u52A8\u8BC6\u522B PLUGIN_DATA/locales/*.json \u6269\u5C55\u8BED\u8A00\u5305",
+    "settings.i18n.future": "\u9884\u7559\u5176\u4ED6\u8BED\u8A00\u6269\u5C55\u5165\u53E3\u4E0E\u5916\u6302\u8BED\u8A00\u5305",
+    "settings.i18n.exportBtn": "\u5BFC\u51FA\u81EA\u5B9A\u4E49\u8BED\u8A00\u5305\u6A21\u677F",
+    "settings.layer1.title": "Layer 1 \u5B98\u65B9\u529F\u80FD\u603B\u5F00\u5173",
+    "settings.autoTitle.title": "\u4F1A\u8BDD\u81EA\u52A8\u547D\u540D\u5F15\u64CE\uFF08\u6A21\u578B / \u601D\u8003\u7B49\u7EA7 / \u81EA\u5B9A\u4E49\u547D\u540D\u89C4\u5219\uFF09",
+    "settings.fastSuite.title": "agy-fast \u52A0\u901F\u5F15\u64CE\u7EC6\u7C92\u5EA6\u5F00\u5173\u4E0E\u4E0A\u6E38\u540C\u6B65\uFF08INK-Q/agy-fast \xB7 MIT\uFF09",
+    "settings.layer2.title": "Layer 2 \u53EF\u9009 CDP \u7F8E\u5316\u4E0E\u5FEB\u6377\u4EA4\u4E92\uFF08Phase 4 \u89E3\u8026\u5C42\uFF09"
+  }
+};
+
+// src/i18n/locales/zh-TW.ts
+var LOCALE_ZH_TW = {
+  code: "zh-TW",
+  name: "Traditional Chinese",
+  nativeName: "\u7E41\u9AD4\u4E2D\u6587",
+  direction: "ltr",
+  builtin: true,
+  exact: {
+    // 頂欄與導覽
+    "Overview": "\u7E3D\u89BD",
+    "Projects": "\u5C08\u6848",
+    "Project": "\u5C08\u6848",
+    "Workspace": "\u5DE5\u4F5C\u5340",
+    "Workspaces": "\u5DE5\u4F5C\u5340",
+    "Inbox": "\u6536\u4EF6\u5323",
+    "Automations": "\u81EA\u52D5\u5316",
+    "Customizations": "\u81EA\u8A02\u9805\u76EE",
+    "Plugins": "\u5916\u639B\u7A0B\u5F0F",
+    "Plugin": "\u5916\u639B\u7A0B\u5F0F",
+    "Marketplace": "\u5916\u639B\u5E02\u96C6",
+    "Installed": "\u5DF2\u5B89\u88DD",
+    "Browse": "\u700F\u89BD",
+    "Skills": "\u6280\u80FD",
+    "Rules": "\u898F\u5247",
+    "Hooks": "\u639B\u9264",
+    "Workflows": "\u5DE5\u4F5C\u6D41\u7A0B",
+    "MCP Servers": "MCP \u670D\u52D9",
+    "Settings": "\u8A2D\u5B9A",
+    "Preferences": "\u504F\u597D\u8A2D\u5B9A",
+    "Account": "\u5E33\u6236",
+    "Sign in": "\u767B\u5165",
+    "Sign out": "\u767B\u51FA",
+    "Help": "\u8AAA\u660E",
+    "Documentation": "\u6587\u4EF6",
+    "Feedback": "\u610F\u898B\u56DE\u994B",
+    "Changelog": "\u66F4\u65B0\u65E5\u8A8C",
+    "About": "\u95DC\u65BC",
+    // 側邊欄與對話管理
+    "New Conversation": "\u65B0\u589E\u5C0D\u8A71",
+    "New conversation": "\u65B0\u589E\u5C0D\u8A71",
+    "New Chat": "\u65B0\u589E\u5C0D\u8A71",
+    "New Conversation in Project": "\u5728\u5C08\u6848\u4E2D\u65B0\u589E\u5C0D\u8A71",
+    "New tab": "\u65B0\u5206\u9801",
+    "New Tab": "\u65B0\u5206\u9801",
+    "Create New Project": "\u5EFA\u7ACB\u65B0\u5C08\u6848",
+    "Open Project": "\u958B\u555F\u5C08\u6848",
+    "Open Folder": "\u958B\u555F\u8CC7\u6599\u593E",
+    "Recent": "\u6700\u8FD1\u4F7F\u7528",
+    "Pinned": "\u5DF2\u91D8\u9078",
+    "Starred": "\u5DF2\u52A0\u661F\u865F",
+    "Archived": "\u5DF2\u5C01\u5B58",
+    "All conversations": "\u6240\u6709\u5C0D\u8A71",
+    "Search Conversations": "\u641C\u5C0B\u5C0D\u8A71",
+    "Search conversations": "\u641C\u5C0B\u5C0D\u8A71",
+    "Search conversations...": "\u641C\u5C0B\u5C0D\u8A71\u2026",
+    "No conversations yet": "\u5C1A\u7121\u5C0D\u8A71\u7D00\u9304",
+    "No results found": "\u627E\u4E0D\u5230\u7B26\u5408\u7684\u7D50\u679C",
+    "Conversation Log": "\u5C0D\u8A71\u8A18\u9304",
+    "Conversation turns": "\u5C0D\u8A71\u8F2A\u6B21",
+    "Load older messages": "\u8F09\u5165\u8F03\u820A\u8A0A\u606F",
+    "Scroll to Bottom": "\u6372\u52D5\u81F3\u5E95\u90E8",
+    "Pin conversation": "\u91D8\u9078\u5C0D\u8A71",
+    "Unpin conversation": "\u53D6\u6D88\u91D8\u9078",
+    "Star conversation": "\u52A0\u4E0A\u661F\u865F",
+    "Unstar conversation": "\u53D6\u6D88\u661F\u865F",
+    "Archive conversation": "\u5C01\u5B58\u5C0D\u8A71",
+    "Unarchive conversation": "\u53D6\u6D88\u5C01\u5B58",
+    "Delete conversation": "\u522A\u9664\u5C0D\u8A71",
+    "Rename conversation": "\u91CD\u65B0\u547D\u540D\u5C0D\u8A71",
+    "Duplicate conversation": "\u8907\u88FD\u5C0D\u8A71",
+    "Project options": "\u5C08\u6848\u9078\u9805",
+    "Customize Sections": "\u81EA\u8A02\u5206\u5340",
+    "Display Options": "\u986F\u793A\u9078\u9805",
+    "Show or Hide Plugins": "\u986F\u793A\u6216\u96B1\u85CF\u5916\u639B",
+    "Toggle Sidebar": "\u5207\u63DB\u5074\u908A\u6B04",
+    "Toggle sidebar": "\u5207\u63DB\u5074\u908A\u6B04",
+    "Toggle Side Panel": "\u5207\u63DB\u53F3\u5074\u9762\u677F",
+    "Toggle Overview Panel": "\u5207\u63DB\u7E3D\u89BD\u9762\u677F",
+    "Go Back": "\u8FD4\u56DE",
+    "Go Forward": "\u524D\u9032",
+    // 對話工作區、面板與工具列
+    "Files": "\u6A94\u6848",
+    "Changes": "\u8B8A\u66F4",
+    "Terminal": "\u7D42\u7AEF\u6A5F",
+    "Search": "\u641C\u5C0B",
+    "Review": "\u6AA2\u95B1",
+    "Diff": "\u5DEE\u7570\u6BD4\u8F03",
+    "View Diff": "\u6AA2\u8996\u5DEE\u7570",
+    "History": "\u6B77\u53F2\u7D00\u9304",
+    "Background Tasks": "\u80CC\u666F\u5DE5\u4F5C",
+    "Subagents": "\u5B50\u4EE3\u7406",
+    "Artifacts": "\u7522\u51FA\u7269",
+    "Plan": "\u8A08\u756B",
+    "Planning": "\u898F\u5283\u6A21\u5F0F",
+    "Fast": "\u6975\u901F\u6A21\u5F0F",
+    "Turbo": "\u52A0\u901F\u6A21\u5F0F",
+    "Auto": "\u81EA\u52D5\u6A21\u5F0F",
+    "Ask": "\u8A62\u554F\u6A21\u5F0F",
+    "Agent": "\u4EE3\u7406",
+    "Agents": "\u4EE3\u7406",
+    "Swarm": "\u8702\u7FA4\u5354\u4F5C",
+    "Browser": "\u700F\u89BD\u5668",
+    "Editor": "\u7DE8\u8F2F\u5668",
+    "Explorer": "\u6A94\u6848\u7E3D\u7BA1",
+    "Outline": "\u5927\u7DB1",
+    "Timeline": "\u6642\u9593\u8EF8",
+    "Problems": "\u554F\u984C",
+    "Output": "\u8F38\u51FA",
+    "Console": "\u4E3B\u63A7\u53F0",
+    "Debug": "\u5075\u932F",
+    // 對話狀態與角色提示
+    "You said": "\u4F60\u7684\u63D0\u554F",
+    "Agent said": "\u52A9\u624B\u56DE\u8986",
+    "Agent working": "\u52A9\u624B\u8655\u7406\u4E2D",
+    "Thinking": "\u601D\u8003\u4E2D",
+    "Thinking...": "\u6B63\u5728\u601D\u8003\u2026",
+    "Working": "\u8655\u7406\u4E2D",
+    "Working...": "\u6B63\u5728\u8655\u7406\u2026",
+    "Running": "\u57F7\u884C\u4E2D",
+    "Running...": "\u6B63\u5728\u57F7\u884C\u2026",
+    "In progress": "\u9032\u884C\u4E2D",
+    "Not started": "\u5C1A\u672A\u958B\u59CB",
+    "Pending": "\u7B49\u5F85\u4E2D",
+    "Queued": "\u6392\u968A\u4E2D",
+    "Completed": "\u5DF2\u5B8C\u6210",
+    "Done": "\u5B8C\u6210",
+    "Failed": "\u5931\u6557",
+    "Error": "\u932F\u8AA4",
+    "Warning": "\u8B66\u544A",
+    "Cancelled": "\u5DF2\u53D6\u6D88",
+    "Canceled": "\u5DF2\u53D6\u6D88",
+    "Paused": "\u5DF2\u66AB\u505C",
+    "Waiting": "\u7B49\u5F85\u4E2D",
+    "Idle": "\u9592\u7F6E",
+    "Ready": "\u5C31\u7DD2",
+    "Connected": "\u5DF2\u9023\u7DDA",
+    "Disconnected": "\u5DF2\u4E2D\u65B7\u9023\u7DDA",
+    "Loading...": "\u8F09\u5165\u4E2D\u2026",
+    "Saving...": "\u5132\u5B58\u4E2D\u2026",
+    // 輸入框與操作按鈕
+    "Ask anything": "\u8F38\u5165\u4EFB\u4F55\u554F\u984C",
+    "Ask anything...": "\u8F38\u5165\u4EFB\u4F55\u554F\u984C\u2026",
+    "Ask a follow-up...": "\u7E7C\u7E8C\u8FFD\u554F\u2026",
+    "Type a message...": "\u8F38\u5165\u8A0A\u606F\u2026",
+    "Message Antigravity...": "\u50B3\u9001\u8A0A\u606F\u7D66 Antigravity\u2026",
+    "Add context": "\u52A0\u5165\u4E0A\u4E0B\u6587",
+    "Attach file": "\u9644\u52A0\u6A94\u6848",
+    "Upload image": "\u4E0A\u50B3\u5716\u7247",
+    "Record voice memo": "\u9304\u88FD\u8A9E\u97F3\u5099\u5FD8",
+    "Start Voice mode": "\u555F\u52D5\u8A9E\u97F3\u6A21\u5F0F",
+    "Send": "\u50B3\u9001",
+    "Stop": "\u505C\u6B62",
+    "Stop execution": "\u505C\u6B62\u57F7\u884C",
+    "Cancel": "\u53D6\u6D88",
+    "Cancel (\u2303C)": "\u53D6\u6D88 (\u2303C)",
+    "Confirm": "\u78BA\u8A8D",
+    "Continue": "\u7E7C\u7E8C",
+    "Proceed": "\u7E7C\u7E8C\u57F7\u884C",
+    "Submit": "\u9001\u51FA",
+    "Save": "\u5132\u5B58",
+    "Apply": "\u5957\u7528",
+    "Reset": "\u91CD\u8A2D",
+    "Restore": "\u9084\u539F",
+    "Clear": "\u6E05\u9664",
+    "Close": "\u95DC\u9589",
+    "Open": "\u958B\u555F",
+    "Edit": "\u7DE8\u8F2F",
+    "Delete": "\u522A\u9664",
+    "Remove": "\u79FB\u9664",
+    "Add": "\u65B0\u589E",
+    "Create": "\u5EFA\u7ACB",
+    "Update": "\u66F4\u65B0",
+    "Refresh": "\u91CD\u65B0\u6574\u7406",
+    "Reload": "\u91CD\u65B0\u8F09\u5165",
+    "Retry": "\u91CD\u8A66",
+    "Copy": "\u8907\u88FD",
+    "Copied": "\u5DF2\u8907\u88FD",
+    "Paste": "\u8CBC\u4E0A",
+    "Download": "\u4E0B\u8F09",
+    "Export": "\u532F\u51FA",
+    "Import": "\u532F\u5165",
+    "Share": "\u5206\u4EAB",
+    "Enable": "\u555F\u7528",
+    "Disable": "\u505C\u7528",
+    "Enabled": "\u5DF2\u555F\u7528",
+    "Disabled": "\u5DF2\u505C\u7528",
+    "Install": "\u5B89\u88DD",
+    "Uninstall": "\u89E3\u9664\u5B89\u88DD",
+    "Accept": "\u63A5\u53D7",
+    "Accept all": "\u5168\u90E8\u63A5\u53D7",
+    "Accept All": "\u5168\u90E8\u63A5\u53D7",
+    "Reject": "\u62D2\u7D55",
+    "Reject all": "\u5168\u90E8\u62D2\u7D55",
+    "Reject All": "\u5168\u90E8\u62D2\u7D55",
+    "Allow": "\u5141\u8A31",
+    "Always allow": "\u4E00\u5F8B\u5141\u8A31",
+    "Deny": "\u62D2\u7D55",
+    "Approve": "\u6838\u51C6",
+    "Dismiss": "\u7565\u904E",
+    "Skip": "\u7565\u904E",
+    "Undo": "\u5FA9\u539F",
+    "Undo to this point": "\u5FA9\u539F\u81F3\u6B64\u6B65\u9A5F",
+    "Redo": "\u91CD\u505A",
+    "Expand": "\u5C55\u958B",
+    "Collapse": "\u647A\u758A",
+    "Show more": "\u986F\u793A\u66F4\u591A",
+    "Show less": "\u986F\u793A\u8F03\u5C11",
+    "See all": "\u6AA2\u8996\u5168\u90E8",
+    "More actions": "\u66F4\u591A\u52D5\u4F5C",
+    "More options": "\u66F4\u591A\u9078\u9805",
+    "Good response": "\u512A\u8CEA\u56DE\u8986",
+    "Bad response": "\u4E0D\u4F73\u56DE\u8986",
+    "Fold code block": "\u647A\u758A\u7A0B\u5F0F\u78BC\u5340\u584A",
+    "Unfold code block": "\u5C55\u958B\u7A0B\u5F0F\u78BC\u5340\u584A",
+    "Add inline comment": "\u65B0\u589E\u884C\u5167\u8A3B\u89E3",
+    "Ran": "\u5DF2\u57F7\u884C",
+    "Read": "\u5DF2\u8B80\u53D6",
+    "Edited": "\u5DF2\u7DE8\u8F2F",
+    "Created": "\u5DF2\u5EFA\u7ACB",
+    "Deleted": "\u5DF2\u522A\u9664",
+    "Searched": "\u5DF2\u641C\u5C0B",
+    // 模型與設定常用項
+    "Model": "\u6A21\u578B",
+    "Models": "\u6A21\u578B",
+    "Select model": "\u9078\u64C7\u6A21\u578B",
+    "Reasoning": "\u63A8\u7406",
+    "Effort": "\u601D\u8003\u5F37\u5EA6",
+    "Low": "\u4F4E",
+    "Medium": "\u4E2D",
+    "High": "\u9AD8",
+    "Extra High": "\u6975\u9AD8",
+    "Theme": "\u4F48\u666F\u4E3B\u984C",
+    "Appearance": "\u5916\u89C0",
+    "Light": "\u6DFA\u8272",
+    "Dark": "\u6DF1\u8272",
+    "System": "\u8DDF\u96A8\u7CFB\u7D71",
+    "General": "\u4E00\u822C",
+    "Permissions": "\u6B0A\u9650",
+    "Security": "\u5B89\u5168\u6027",
+    "Privacy": "\u96B1\u79C1\u6B0A",
+    "Notifications": "\u901A\u77E5",
+    "Shortcuts": "\u5FEB\u6377\u9375",
+    "Keyboard Shortcuts": "\u9375\u76E4\u5FEB\u6377\u9375",
+    "Language": "\u8A9E\u8A00",
+    "Advanced": "\u9032\u968E",
+    "Experimental": "\u5BE6\u9A57\u6027\u529F\u80FD",
+    "CLI Project": "CLI \u5C08\u6848",
+    "Local": "\u672C\u6A5F",
+    "Remote": "\u9060\u7AEF",
+    "Default": "\u9810\u8A2D",
+    "Custom": "\u81EA\u8A02",
+    "None": "\u7121",
+    "On": "\u958B",
+    "Off": "\u95DC",
+    "Yes": "\u662F",
+    "No": "\u5426",
+    "OK": "\u78BA\u5B9A",
+    "Analyzed": "\u5DF2\u5206\u6790",
+    "Executed": "\u5DF2\u57F7\u884C",
+    "Sidebar": "\u5074\u908A\u6B04",
+    "Breadcrumb": "\u9EB5\u5305\u5C51\u5C0E\u89BD",
+    "Response actions": "\u56DE\u8986\u64CD\u4F5C",
+    "File Viewer": "\u6A94\u6848\u6AA2\u8996\u5668",
+    "File Viewer header": "\u6A94\u6848\u6AA2\u8996\u5668\u9802\u6B04",
+    "File path breadcrumbs": "\u6A94\u6848\u8DEF\u5F91\u5C0E\u89BD"
+  },
+  patterns: [
+    { pattern: "^See all \\((\\d+)\\)$", replace: "\u6AA2\u8996\u5168\u90E8 ($1)" },
+    { pattern: "^(\\d+) files? changed$", replace: "\u5DF2\u8B8A\u66F4 $1 \u500B\u6A94\u6848" },
+    { pattern: "^Worked for (.+)$", replace: "\u5DF2\u8017\u6642 $1" },
+    { pattern: "^Thought for (.+)$", replace: "\u5DF2\u601D\u8003 $1" },
+    { pattern: "^Turn (\\d+) of (\\d+)$", replace: "\u7B2C $1 / $2 \u8F2A" },
+    { pattern: "^Plan, (\\d+) of (\\d+) steps done$", replace: "\u8A08\u756B\u9032\u5EA6\uFF1A\u5DF2\u5B8C\u6210 $1 / $2 \u6B65" },
+    { pattern: "^(\\d+)/(\\d+) steps\\. Show plan$", replace: "$1/$2 \u6B65 \xB7 \u6AA2\u8996\u8A08\u756B" },
+    { pattern: "^(\\d+)/(\\d+) steps$", replace: "\u9032\u5EA6 $1/$2 \u6B65" },
+    { pattern: "^(\\d+) lines? added, (\\d+) lines? removed$", replace: "\u65B0\u589E $1 \u884C\uFF0C\u79FB\u9664 $2 \u884C" },
+    { pattern: "^Load older messages, showing (\\d+) of (\\d+)$", replace: "\u8F09\u5165\u8F03\u820A\u8A0A\u606F\uFF08\u76EE\u524D\u986F\u793A $1 / $2\uFF09" },
+    { pattern: "^Fold lines (\\d+)-(\\d+)$", replace: "\u647A\u758A\u7B2C $1-$2 \u884C" },
+    { pattern: "^Unfold lines (\\d+)-(\\d+)$", replace: "\u5C55\u958B\u7B2C $1-$2 \u884C" },
+    { pattern: "^Close (.+)$", replace: "\u95DC\u9589 $1" },
+    { pattern: "^Project: (.+)$", replace: "\u5C08\u6848\uFF1A$1" },
+    { pattern: "^Conversation: (.+)$", replace: "\u5C0D\u8A71\uFF1A$1" },
+    { pattern: "^Select model, current: (.+)\\. Applies to /btw and messages sent after this turn$", replace: "\u9078\u64C7\u6A21\u578B\uFF0C\u76EE\u524D\uFF1A$1\uFF08\u5957\u7528\u65BC /btw \u8207\u4E0B\u4E00\u8F2A\u8A0A\u606F\uFF09" },
+    { pattern: "^Select model, current: (.+)$", replace: "\u9078\u64C7\u6A21\u578B\uFF0C\u76EE\u524D\uFF1A$1" },
+    { pattern: "^(\\d+)s ago$", replace: "$1 \u79D2\u524D" },
+    { pattern: "^(\\d+)m ago$", replace: "$1 \u5206\u9418\u524D" },
+    { pattern: "^(\\d+)h ago$", replace: "$1 \u5C0F\u6642\u524D" },
+    { pattern: "^(\\d+)d ago$", replace: "$1 \u5929\u524D" },
+    { pattern: "^Just now$", flags: "i", replace: "\u525B\u525B" },
+    { pattern: "^(\\d+) results?$", replace: "$1 \u7B46\u7D50\u679C" },
+    { pattern: "^(\\d+) items?$", replace: "$1 \u500B\u9805\u76EE" },
+    { pattern: "^(\\d+) errors?$", replace: "$1 \u500B\u932F\u8AA4" },
+    { pattern: "^(\\d+) warnings?$", replace: "$1 \u500B\u8B66\u544A" }
+  ],
+  pluginUi: {
+    "brand.subtitle": "Layer 1 \u5B98\u65B9\u5408\u898F\u5F15\u64CE \xB7 \u66F4\u65B0\u65BC {time}",
+    "topbar.theme": "\u4E3B\u984C: {theme}",
+    "topbar.refresh": "\u91CD\u65B0\u6574\u7406\u984D\u5EA6",
+    "topbar.refreshing": "\u66F4\u65B0\u4E2D...",
+    "tab.monitor": "\u5373\u6642\u6D6E\u7A97",
+    "tab.quota": "Model Lab \u8207\u984D\u5EA6",
+    "tab.analytics": "\u7528\u91CF\u8207\u71B1\u529B\u5716",
+    "tab.search": "\u5168\u6587\u641C\u5C0B\u7BA1\u7406",
+    "tab.hooks": "\u5408\u898F\u8207 Hooks",
+    "tab.settings": "\u8A2D\u5B9A\u7E3D\u958B\u95DC",
+    "settings.appearance.title": "\u5149\u5B78\u5916\u89C0\u8207\u52D5\u6548\u8A2D\u5B9A",
+    "settings.appearance.theme": "\u9762\u677F\u8996\u89BA\u4E3B\u984C",
+    "settings.appearance.theme.desc": "\u6DE8\u5BA4\u81EA\u7E6A\u5149\u5B78\u4E3B\u984C\uFF0C\u652F\u63F4\u5373\u6642\u5207\u63DB\u4E26\u6301\u4E45\u5316",
+    "settings.theme.obsidian": "\u6697\u9ED1\u66DC\u77F3",
+    "settings.theme.crystal": "\u65E5\u5149\u6C34\u6676",
+    "settings.theme.host": "\u8DDF\u96A8\u5BBF\u4E3B",
+    "settings.i18n.title": "\u5168\u57DF\u6F22\u5316\u8207\u591A\u8A9E\u8A00\u8A2D\u5B9A\uFF08i18n\uFF09",
+    "settings.i18n.enabled": "\u555F\u7528\u5168\u57DF\u6F22\u5316\u8207\u591A\u8A9E\u8A00\u5207\u63DB",
+    "settings.i18n.enabled.desc": "\u96F6\u4FB5\u5165\u3001100% \u53EF\u9006\u5373\u6642\u7FFB\u8B6F\uFF08\u7D55\u4E0D\u4FEE\u6539\u7528\u6236\u7AEF\u7A0B\u5F0F\u6A94\u6848\uFF09\uFF1B\u95DC\u9589\u5F8C\u7ACB\u5373\u9084\u539F\u539F\u7248\u4ECB\u9762",
+    "settings.i18n.hostUi": "\u6F22\u5316 Antigravity \u7528\u6236\u7AEF\u4ECB\u9762",
+    "settings.i18n.hostUi.desc": "\u7CBE\u6E96\u7FFB\u8B6F\u5074\u908A\u6B04\u3001\u9078\u55AE\u3001\u5DE5\u5177\u5217\u3001\u9810\u7559\u6587\u5B57\u8207\u6C23\u6CE1\uFF0C\u56B4\u683C\u8DF3\u904E\u7A0B\u5F0F\u78BC\u8207\u5C0D\u8A71\u6B63\u6587",
+    "settings.i18n.pluginUi": "\u540C\u6B65\u5207\u63DB\u5916\u639B\u770B\u677F\u4ECB\u9762\u8A9E\u8A00",
+    "settings.i18n.pluginUi.desc": "\u8B93 Agy Prism Suite \u770B\u677F\u5206\u9801\u8207\u8A2D\u5B9A\u9762\u677F\u540C\u6B65\u5207\u63DB\u70BA\u6240\u9078\u8A9E\u8A00",
+    "settings.i18n.lang": "\u76EE\u524D\u4ECB\u9762\u8A9E\u8A00",
+    "settings.i18n.lang.desc": "\u652F\u63F4\u7C21\u9AD4\u4E2D\u6587\u3001\u7E41\u9AD4\u4E2D\u6587\u3001\u82F1\u6587\uFF0C\u4E26\u81EA\u52D5\u5075\u6E2C PLUGIN_DATA/locales/*.json \u64F4\u5145\u8A9E\u8A00\u5305",
+    "settings.i18n.future": "\u9810\u7559\u5176\u4ED6\u8A9E\u8A00\u64F4\u5145\u5165\u53E3\u8207\u5916\u639B\u8A9E\u8A00\u5305",
+    "settings.i18n.exportBtn": "\u532F\u51FA\u81EA\u8A02\u8A9E\u8A00\u5305\u7BC4\u672C",
+    "settings.layer1.title": "Layer 1 \u5B98\u65B9\u529F\u80FD\u7E3D\u958B\u95DC",
+    "settings.autoTitle.title": "\u5C0D\u8A71\u81EA\u52D5\u547D\u540D\u5F15\u64CE\uFF08\u6A21\u578B / \u601D\u8003\u7B49\u7D1A / \u81EA\u8A02\u547D\u540D\u898F\u5247\uFF09",
+    "settings.fastSuite.title": "agy-fast \u52A0\u901F\u5F15\u64CE\u7D30\u7C92\u5EA6\u958B\u95DC\u8207\u4E0A\u6E38\u540C\u6B65\uFF08INK-Q/agy-fast \xB7 MIT\uFF09",
+    "settings.layer2.title": "Layer 2 \u53EF\u9078 CDP \u7F8E\u5316\u8207\u5FEB\u6377\u4E92\u52D5\uFF08Phase 4 \u89E3\u8026\u5C64\uFF09"
+  }
+};
+
+// src/i18n/registry.ts
+var BUILTIN_LOCALE_PACKS = [
+  LOCALE_ZH_CN,
+  LOCALE_ZH_TW,
+  LOCALE_EN
+];
+var RESERVED_FUTURE_LOCALES = [
+  { code: "ja", name: "Japanese", nativeName: "\u65E5\u672C\u8A9E", status: "planned" },
+  { code: "ko", name: "Korean", nativeName: "\uD55C\uAD6D\uC5B4", status: "planned" },
+  { code: "de", name: "German", nativeName: "Deutsch", status: "planned" },
+  { code: "fr", name: "French", nativeName: "Fran\xE7ais", status: "planned" },
+  { code: "es", name: "Spanish", nativeName: "Espa\xF1ol", status: "planned" }
+];
+var packRegistry = new Map(
+  BUILTIN_LOCALE_PACKS.map((p) => [p.code, p])
+);
+
+// src/core/locale-loader.ts
+var LOCALE_CODE_RE = /^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/;
+function resolveLocalesDir(dataDir2) {
+  return join9(dataDir2, "locales");
+}
+function sanitizeStringRecord(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof k === "string" && typeof v === "string" && k.trim() && v.trim()) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+function sanitizePatternRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    if (typeof obj.pattern !== "string" || typeof obj.replace !== "string") continue;
+    const flags = typeof obj.flags === "string" ? obj.flags.replace(/[^gimsuy]/g, "") : void 0;
+    try {
+      new RegExp(obj.pattern, flags);
+      out.push({ pattern: obj.pattern, flags, replace: obj.replace });
+    } catch {
+    }
+  }
+  return out;
+}
+function parseLocalePackFile(filePath) {
+  try {
+    const raw = JSON.parse(readFileSync8(filePath, "utf8"));
+    if (!raw || typeof raw !== "object") return null;
+    const code = typeof raw.code === "string" ? raw.code.trim() : "";
+    if (!code || !LOCALE_CODE_RE.test(code)) return null;
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : code;
+    const nativeName = typeof raw.nativeName === "string" && raw.nativeName.trim() ? raw.nativeName.trim() : name;
+    const direction = raw.direction === "rtl" ? "rtl" : "ltr";
+    return {
+      code,
+      name,
+      nativeName,
+      direction,
+      builtin: false,
+      exact: sanitizeStringRecord(raw.exact),
+      patterns: sanitizePatternRules(raw.patterns),
+      pluginUi: sanitizeStringRecord(raw.pluginUi)
+    };
+  } catch {
+    return null;
+  }
+}
+function scanCustomLocalePacks(dataDir2) {
+  const dir = resolveLocalesDir(dataDir2);
+  if (!existsSync9(dir)) return [];
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  try {
+    const entries = readdirSync3(dir).sort();
+    for (const name of entries) {
+      if (!name.endsWith(".json") || name.endsWith(".example.json")) continue;
+      const pack = parseLocalePackFile(join9(dir, name));
+      if (!pack || seen.has(pack.code)) continue;
+      seen.add(pack.code);
+      result.push(pack);
+    }
+  } catch {
+  }
+  return result;
+}
+function loadActiveCustomLocalePack(dataDir2, localeCode) {
+  const clean = (localeCode || "").trim();
+  if (!clean) return null;
+  const customPacks = scanCustomLocalePacks(dataDir2);
+  const hit = customPacks.find((p) => p.code.toLowerCase() === clean.toLowerCase());
+  if (!hit) return null;
+  const builtinBase = BUILTIN_LOCALE_PACKS.find((b) => b.code.toLowerCase() === hit.code.toLowerCase());
+  if (!builtinBase) return hit;
+  return {
+    ...builtinBase,
+    name: hit.name || builtinBase.name,
+    nativeName: hit.nativeName || builtinBase.nativeName,
+    direction: hit.direction || builtinBase.direction,
+    builtin: false,
+    exact: { ...builtinBase.exact, ...hit.exact },
+    patterns: [...hit.patterns, ...builtinBase.patterns],
+    pluginUi: { ...builtinBase.pluginUi, ...hit.pluginUi }
+  };
+}
+function buildLocalizationOverviewInfo(dataDir2) {
+  const localesDir = resolveLocalesDir(dataDir2);
+  const customPacks = scanCustomLocalePacks(dataDir2);
+  const customByLower = new Map(customPacks.map((p) => [p.code.toLowerCase(), p]));
+  const available = [];
+  const builtinLowerSet = /* @__PURE__ */ new Set();
+  for (const b of BUILTIN_LOCALE_PACKS) {
+    const lower = b.code.toLowerCase();
+    builtinLowerSet.add(lower);
+    const override = customByLower.get(lower);
+    available.push({
+      code: b.code,
+      name: override?.name || b.name,
+      nativeName: override?.nativeName || b.nativeName,
+      source: override ? "custom" : "builtin",
+      exactCount: Object.keys(override ? { ...b.exact, ...override.exact } : b.exact).length,
+      patternCount: b.patterns.length + (override ? override.patterns.length : 0)
+    });
+  }
+  for (const c of customPacks) {
+    if (builtinLowerSet.has(c.code.toLowerCase())) continue;
+    available.push({
+      code: c.code,
+      name: c.name,
+      nativeName: c.nativeName,
+      source: "custom",
+      exactCount: Object.keys(c.exact).length,
+      patternCount: c.patterns.length
+    });
+  }
+  const activeCodesLower = new Set(available.map((item) => item.code.toLowerCase()));
+  const reservedFuture = RESERVED_FUTURE_LOCALES.filter(
+    (slot) => !activeCodesLower.has(slot.code.toLowerCase())
+  );
+  return {
+    localesDir,
+    available,
+    reservedFuture
+  };
+}
+function exportCustomLocaleTemplate(dataDir2) {
+  const localesDir = resolveLocalesDir(dataDir2);
+  const filePath = join9(localesDir, "custom-locale.example.json");
+  try {
+    mkdirSync6(localesDir, { recursive: true });
+    const template = {
+      _readme: [
+        "Agy Prism Suite \u81EA\u5B9A\u4E49\u8BED\u8A00\u5305\u6A21\u677F\uFF08\u4EE5\u65E5\u672C\u8A9E ja \u4E3A\u793A\u4F8B\uFF09\u3002",
+        "\u4F7F\u7528\u6B65\u9AA4\uFF1A\u5C06\u672C\u6587\u4EF6\u590D\u5236\u91CD\u547D\u540D\u4E3A <\u8BED\u8A00\u4EE3\u7801>.json\uFF08\u4F8B\u5982 ja.json / ko.json / de.json\uFF09\uFF0C\u7F16\u8F91\u8BD1\u6587\u540E\u5237\u65B0\u770B\u677F\u5373\u53EF\u5728\u8BED\u8A00\u5217\u8868\u4E2D\u9009\u4E2D\u3002",
+        "\u6587\u4EF6\u540E\u7F00\u4E3A .example.json \u65F6\u4E0D\u4F1A\u88AB\u81EA\u52A8\u52A0\u8F7D\uFF1B\u4EA6\u53EF\u7528\u540C\u8BED\u8A00\u4EE3\u7801\uFF08\u5982 zh-CN.json\uFF09\u5BF9\u5185\u7F6E\u8BCD\u5178\u505A\u589E\u91CF\u8865\u4E01\u3002"
+      ],
+      code: "ja",
+      name: "Japanese",
+      nativeName: "\u65E5\u672C\u8A9E",
+      direction: "ltr",
+      exact: {
+        "New Conversation": "\u65B0\u3057\u3044\u4F1A\u8A71",
+        "Automations": "\u30AA\u30FC\u30C8\u30E1\u30FC\u30B7\u30E7\u30F3",
+        "Customizations": "\u30AB\u30B9\u30BF\u30DE\u30A4\u30BA",
+        "Plugins": "\u30D7\u30E9\u30B0\u30A4\u30F3",
+        "Projects": "\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8",
+        "Settings": "\u8A2D\u5B9A",
+        "Background Tasks": "\u30D0\u30C3\u30AF\u30B0\u30E9\u30A6\u30F3\u30C9\u30BF\u30B9\u30AF",
+        "Load older messages": "\u4EE5\u524D\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u8AAD\u307F\u8FBC\u3080",
+        "Files": "\u30D5\u30A1\u30A4\u30EB",
+        "Terminal": "\u30BF\u30FC\u30DF\u30CA\u30EB",
+        "Review": "\u30EC\u30D3\u30E5\u30FC",
+        "Workspace": "\u30EF\u30FC\u30AF\u30B9\u30DA\u30FC\u30B9"
+      },
+      patterns: [
+        { pattern: "^(\\d+)\\s+files?\\s+changed$", replace: "$1 \u4EF6\u306E\u30D5\u30A1\u30A4\u30EB\u3092\u5909\u66F4" },
+        { pattern: "^Worked for\\s+(.+)$", replace: "\u4F5C\u696D\u6642\u9593 $1" },
+        { pattern: "^Turn\\s+(\\d+)\\s+of\\s+(\\d+)$", replace: "\u7B2C $1 / $2 \u30BF\u30FC\u30F3" }
+      ],
+      pluginUi: {
+        ...LOCALE_EN.pluginUi
+      }
+    };
+    writeFileSync5(filePath, `${JSON.stringify(template, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    return { ok: true, filePath, localesDir };
+  } catch (err) {
+    return {
+      ok: false,
+      filePath,
+      localesDir,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
 // src/mcp/fast-tools.ts
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import {
   chmodSync,
-  existsSync as existsSync9,
-  mkdirSync as mkdirSync6,
-  readdirSync as readdirSync3,
-  readFileSync as readFileSync8,
+  existsSync as existsSync10,
+  mkdirSync as mkdirSync7,
+  readdirSync as readdirSync4,
+  readFileSync as readFileSync9,
   renameSync as renameSync6,
   statSync as statSync5,
   unlinkSync as unlinkSync2,
-  writeFileSync as writeFileSync5
+  writeFileSync as writeFileSync6
 } from "node:fs";
-import { dirname as dirname2, extname, isAbsolute, join as join9, relative, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, extname, isAbsolute, join as join10, relative, resolve as resolve2 } from "node:path";
 import { promisify as promisify2 } from "node:util";
 var execFileAsync2 = promisify2(execFile2);
 var MAX_OUTPUT_BYTES = 8500;
@@ -2917,7 +3849,7 @@ ${tail}`;
 }
 function assertSafeCwd(cwdArg) {
   const cwd = typeof cwdArg === "string" && cwdArg.trim() ? resolve2(cwdArg.trim()) : "";
-  if (!cwd || !isAbsolute(cwd) || !existsSync9(cwd)) {
+  if (!cwd || !isAbsolute(cwd) || !existsSync10(cwd)) {
     throw new Error("\u5FC5\u987B\u63D0\u4F9B\u5B58\u5728\u7684\u7EDD\u5BF9\u8DEF\u5F84 cwd");
   }
   return cwd;
@@ -2933,13 +3865,13 @@ function walkFilesSimple(root, maxFiles = 2e3) {
     const cur = stack.pop();
     let entries;
     try {
-      entries = readdirSync3(cur);
+      entries = readdirSync4(cur);
     } catch {
       continue;
     }
     for (const name of entries) {
       if (SKIP_WALK_DIRS.has(name)) continue;
-      const full = join9(cur, name);
+      const full = join10(cur, name);
       try {
         const st = statSync5(full);
         if (st.isDirectory()) stack.push(full);
@@ -3014,7 +3946,7 @@ async function runSingleQuery(cwd, q) {
     for (const file of files) {
       if (hits.length >= limit) break;
       try {
-        const lines = readFileSync8(file, "utf8").split("\n");
+        const lines = readFileSync9(file, "utf8").split("\n");
         for (let i = 0; i < lines.length && hits.length < limit; i++) {
           const line = lines[i];
           const matched = rx ? rx.test(line) : (q.caseSensitive === false ? line.toLowerCase() : line).includes(needle);
@@ -3048,7 +3980,7 @@ ${body}`;
   return { content: [{ type: "text", text: fitUtf8(merged, budget) }] };
 }
 function extractSymbols(filePath) {
-  const text = readFileSync8(filePath, "utf8");
+  const text = readFileSync9(filePath, "utf8");
   const lines = text.split("\n");
   const ext = extname(filePath).toLowerCase();
   const symbols = [];
@@ -3079,7 +4011,7 @@ function handleQuickOutline(args) {
   const out = [];
   for (const p of paths) {
     const abs = resolveInside(cwd, String(p));
-    if (!existsSync9(abs)) {
+    if (!existsSync10(abs)) {
       out.push(`${p}: [\u6587\u4EF6\u4E0D\u5B58\u5728]`);
       continue;
     }
@@ -3094,7 +4026,7 @@ function handleReadSlices(args) {
   const sections = [];
   for (const p of outlines) {
     const abs = resolveInside(cwd, String(p));
-    sections.push(existsSync9(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
+    sections.push(existsSync10(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
   }
   for (const spec of lineRanges) {
     const str = String(spec);
@@ -3103,11 +4035,11 @@ function handleReadSlices(args) {
     const filePart = str.slice(0, colon);
     const rangePart = str.slice(colon + 1);
     const abs = resolveInside(cwd, filePart);
-    if (!existsSync9(abs)) {
+    if (!existsSync10(abs)) {
       sections.push(`${filePart}: [\u4E0D\u5B58\u5728]`);
       continue;
     }
-    const lines = readFileSync8(abs, "utf8").split("\n");
+    const lines = readFileSync9(abs, "utf8").split("\n");
     for (const seg of rangePart.split(",")) {
       const [sRaw, eRaw] = seg.split("-");
       const start = Math.max(1, Number.parseInt(sRaw, 10) || 1);
@@ -3166,7 +4098,7 @@ async function handleApplyEdits(args) {
   for (const item of rawEdits) {
     const ed = item;
     const abs = resolveInside(cwd, ed.path);
-    const existed = existsSync9(abs);
+    const existed = existsSync10(abs);
     if (typeof ed.create === "string") {
       if (existed && !ed.overwrite) {
         errors.push(`${ed.path}: \u6587\u4EF6\u5DF2\u5B58\u5728\u4E14\u672A\u8BBE overwrite=true`);
@@ -3177,7 +4109,7 @@ async function handleApplyEdits(args) {
         rel: ed.path,
         nextContent: ed.create,
         existed,
-        prevContent: existed ? readFileSync8(abs) : null,
+        prevContent: existed ? readFileSync9(abs) : null,
         mode: existed ? statSync5(abs).mode : 420
       });
       continue;
@@ -3186,7 +4118,7 @@ async function handleApplyEdits(args) {
       errors.push(`${ed.path}: \u76EE\u6807\u6587\u4EF6\u4E0D\u5B58\u5728`);
       continue;
     }
-    const prevBuf = readFileSync8(abs);
+    const prevBuf = readFileSync9(abs);
     let content = prevBuf.toString("utf8");
     let failed = false;
     for (const h of ed.hunks ?? []) {
@@ -3220,9 +4152,9 @@ ${errors.join("\n")}` }], isError: true };
     const written = [];
     try {
       for (const p of planned) {
-        mkdirSync6(dirname2(p.abs), { recursive: true });
+        mkdirSync7(dirname2(p.abs), { recursive: true });
         const tmp = `${p.abs}.prism-tmp-${process.pid}-${Date.now()}`;
-        writeFileSync5(tmp, p.nextContent, "utf8");
+        writeFileSync6(tmp, p.nextContent, "utf8");
         chmodSync(tmp, p.mode);
         renameSync6(tmp, p.abs);
         written.push(p);
@@ -3231,7 +4163,7 @@ ${errors.join("\n")}` }], isError: true };
       for (const w of written.reverse()) {
         try {
           if (w.existed && w.prevContent) {
-            writeFileSync5(w.abs, w.prevContent);
+            writeFileSync6(w.abs, w.prevContent);
             chmodSync(w.abs, w.mode);
           } else {
             unlinkSync2(w.abs);
@@ -3556,7 +4488,7 @@ ${json}`);
 var PLUGIN_VERSION = "0.1.0";
 var APP_URI = "ui://agy-prism-suite/app.html";
 var __dirname = dirname3(fileURLToPath(import.meta.url));
-var pluginRoot = existsSync10(resolve3(__dirname, "../plugin.json")) ? resolve3(__dirname, "..") : resolve3(__dirname, "../..");
+var pluginRoot = existsSync11(resolve3(__dirname, "../plugin.json")) ? resolve3(__dirname, "..") : resolve3(__dirname, "../..");
 function parseDataDirArg(argv) {
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
@@ -3571,9 +4503,9 @@ function parseDataDirArg(argv) {
 }
 function resolveAppHtmlPath() {
   const fromEnv = process.env.AGY_PRISM_APP_HTML?.trim();
-  if (fromEnv && existsSync10(fromEnv)) return fromEnv;
+  if (fromEnv && existsSync11(fromEnv)) return fromEnv;
   const adjacent = resolve3(__dirname, "app.html");
-  if (existsSync10(adjacent)) return adjacent;
+  if (existsSync11(adjacent)) return adjacent;
   return resolve3(__dirname, "../../dist/app.html");
 }
 function formatQuotaSummaryText(quota) {
@@ -3788,6 +4720,20 @@ var TOOLS = [
     },
     _meta: { ui: { visibility: ["app"] } }
   },
+  {
+    name: "app_locale_control",
+    title: "Localization Pack Control",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u626B\u63CF PLUGIN_DATA/locales \u5916\u6302\u81EA\u5B9A\u4E49\u8BED\u8A00\u5305\u5217\u8868\uFF0C\u6216\u5BFC\u51FA\u6807\u51C6 JSON \u8BED\u8A00\u5305\u6A21\u677F\u4EE5\u6269\u5C55\u672A\u6765\u65B0\u8BED\u8A00\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "export_template"] }
+      },
+      required: ["action"],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 var RESOURCES = [
@@ -3810,10 +4756,10 @@ function readLayer2Status(enabled) {
       updatedAtMs: Date.now()
     };
   }
-  const statusFile = join10(dataDir, "layer2-status.json");
+  const statusFile = join11(dataDir, "layer2-status.json");
   try {
-    if (existsSync10(statusFile)) {
-      const parsed = JSON.parse(readFileSync9(statusFile, "utf8"));
+    if (existsSync11(statusFile)) {
+      const parsed = JSON.parse(readFileSync10(statusFile, "utf8"));
       return {
         enabled: true,
         state: parsed.state || "waiting_cdp_port",
@@ -3854,6 +4800,8 @@ async function buildOverview(mode, options) {
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
     agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
+    localizationInfo: buildLocalizationOverviewInfo(dataDir),
+    activeCustomLocalePack: settings.localization.enabled ? loadActiveCustomLocalePack(dataDir, settings.localization.locale) : null,
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -3866,7 +4814,7 @@ startStdioMcpServer({
       throw new Error(`Unknown resource URI: ${uri}`);
     }
     const htmlPath = resolveAppHtmlPath();
-    const html = readFileSync9(htmlPath, "utf8");
+    const html = readFileSync10(htmlPath, "utf8");
     return {
       uri: APP_URI,
       mimeType: "text/html;profile=mcp-app",
@@ -3957,7 +4905,37 @@ startStdioMcpServer({
         }
         return {
           content: [{ type: "text", text: "ok" }],
-          structuredContent: { settings, dataDir, agyFastUpstream: readAgyFastUpstreamState(pluginRoot) }
+          structuredContent: {
+            settings,
+            dataDir,
+            agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
+            localizationInfo: buildLocalizationOverviewInfo(dataDir),
+            activeCustomLocalePack: settings.localization.enabled ? loadActiveCustomLocalePack(dataDir, settings.localization.locale) : null
+          }
+        };
+      }
+      case "app_locale_control": {
+        const action = String(args.action || "list");
+        if (action === "export_template") {
+          const res = exportCustomLocaleTemplate(dataDir);
+          return {
+            content: [{ type: "text", text: res.ok ? res.filePath : res.error || "export_failed" }],
+            structuredContent: {
+              ...res,
+              localizationInfo: buildLocalizationOverviewInfo(dataDir)
+            },
+            isError: !res.ok
+          };
+        }
+        const info = buildLocalizationOverviewInfo(dataDir);
+        const settings = loadSettings(dataDir);
+        return {
+          content: [{ type: "text", text: `${info.available.length} locales` }],
+          structuredContent: {
+            ok: true,
+            localizationInfo: info,
+            activeCustomLocalePack: settings.localization.enabled ? loadActiveCustomLocalePack(dataDir, settings.localization.locale) : null
+          }
         };
       }
       case "app_agy_fast_control": {

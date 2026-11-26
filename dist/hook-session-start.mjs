@@ -67,6 +67,12 @@ var DEFAULT_SETTINGS = {
       runChecks: true
     }
   },
+  localization: {
+    enabled: true,
+    locale: "zh-CN",
+    translateHostUi: true,
+    translatePluginUi: true
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -131,6 +137,15 @@ function normalizeCustomPrompt(val) {
   if (typeof val !== "string") return "";
   return val.slice(0, 8e3);
 }
+function normalizeLocaleCode(val) {
+  if (typeof val === "string") {
+    const cleaned = val.trim().slice(0, 24);
+    if (/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return DEFAULT_SETTINGS.localization.locale;
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
@@ -138,6 +153,7 @@ function mergeSettings(raw) {
   const atRaw = obj.autoTitle && typeof obj.autoTitle === "object" ? obj.autoTitle : {};
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
+  const locRaw = obj.localization && typeof obj.localization === "object" ? obj.localization : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
   const hasModFast = typeof mod.fastTools === "boolean";
@@ -183,6 +199,12 @@ function mergeSettings(raw) {
         readSlices: typeof fsToolsRaw.readSlices === "boolean" ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
         runChecks: typeof fsToolsRaw.runChecks === "boolean" ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
       }
+    },
+    localization: {
+      enabled: typeof locRaw.enabled === "boolean" ? locRaw.enabled : DEFAULT_SETTINGS.localization.enabled,
+      locale: normalizeLocaleCode(locRaw.locale),
+      translateHostUi: typeof locRaw.translateHostUi === "boolean" ? locRaw.translateHostUi : DEFAULT_SETTINGS.localization.translateHostUi,
+      translatePluginUi: typeof locRaw.translatePluginUi === "boolean" ? locRaw.translatePluginUi : DEFAULT_SETTINGS.localization.translatePluginUi
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),

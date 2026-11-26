@@ -23,6 +23,9 @@ import type {
   QuotaGroupItem,
   SessionMetrics
 } from '../shared/types.js';
+import { getLocalePack, registerLocalePack } from '../i18n/registry.js';
+import type { LocalePack } from '../i18n/types.js';
+import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
@@ -44,6 +47,8 @@ export interface Layer2BootConfig {
   themeMode: PluginSettings['appearance']['theme'];
   vialAnimation: boolean;
   flags: PluginSettings['layer2Cdp'];
+  localization?: PluginSettings['localization'];
+  customLocalePack?: LocalePack | null;
 }
 
 export interface Layer2TelemetryPayload {
@@ -60,6 +65,7 @@ declare global {
     __agyPrismLayer2Bridge?: (payloadJson: string) => void;
     __agyPrismLayer2PushTelemetry?: (payload: Layer2TelemetryPayload) => void;
     __agyPrismLayer2Cleanup?: () => void;
+    __agyPrismLayer2GetI18nStats?: () => DomI18nStats;
   }
 }
 
@@ -209,7 +215,7 @@ function findLiveModelTrigger(preferred?: HTMLElement | null): HTMLElement | nul
   if (preferred && preferred.isConnected) return preferred;
   const candidates = Array.from(
     document.querySelectorAll<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     )
   ).filter((el) => !el.closest('[data-testid="subagent-tab-conversation"]'));
   return (
@@ -353,7 +359,7 @@ function triggerSafeCompact(scopeEl: HTMLElement | null): { ok: boolean; message
     }
 
     const sendBtn =
-      composer?.querySelector<HTMLButtonElement>('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"]') ||
+      composer?.querySelector<HTMLButtonElement>('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"], button[aria-label*="傳送"]') ||
       document.querySelector<HTMLButtonElement>('button[data-testid="send-button"]');
 
     if (sendBtn && !sendBtn.disabled) {
@@ -1093,9 +1099,26 @@ function bootstrapLayer2(): void {
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
+  // 1.5 全局非侵入可逆宿主 UI 国际化引擎（支持简/繁/英及外挂 JSON 语言包，关闭即 100% 还原）
+  const domTranslator = new HostDomTranslator();
+  if (CFG.customLocalePack) {
+    registerLocalePack(CFG.customLocalePack);
+  }
+  if (CFG.localization?.enabled && CFG.localization.translateHostUi && CFG.localization.locale !== 'en') {
+    const activePack = CFG.customLocalePack && CFG.customLocalePack.code.toLowerCase() === CFG.localization.locale.toLowerCase()
+      ? CFG.customLocalePack
+      : getLocalePack(CFG.localization.locale);
+    domTranslator.apply(activePack);
+  }
+  window.__agyPrismLayer2GetI18nStats = () => domTranslator.getStats();
+  disposers.push(() => {
+    domTranslator.destroy();
+    delete window.__agyPrismLayer2GetI18nStats;
+  });
+
   const readActiveConversationId = (): string | undefined => {
     const trigger = document.querySelector<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     );
     return extractHostModelContext(trigger)?.conversationId;
   };
@@ -1604,7 +1627,7 @@ function bootstrapLayer2(): void {
 
   const syncComposerAnchors = () => {
     const triggers = document.querySelectorAll<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     );
     const isDark = resolveIsDark(CFG.themeMode);
 
@@ -1712,7 +1735,7 @@ function bootstrapLayer2(): void {
       const target = ev.target;
       if (!(target instanceof Element)) return null;
       const btn = target.closest<HTMLElement>(
-        '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+        '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
       );
       if (!btn || btn.closest('[data-testid="subagent-tab-conversation"]')) return null;
       return btn;

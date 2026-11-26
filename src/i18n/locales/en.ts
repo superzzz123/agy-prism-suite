@@ -1,0 +1,45 @@
+import type { LocalePack } from '../types.js';
+
+export const LOCALE_EN: LocalePack = {
+  code: 'en',
+  name: 'English',
+  nativeName: 'English',
+  direction: 'ltr',
+  builtin: true,
+  // 英文为 Antigravity 源语言，宿主文本保持原貌零改写
+  exact: {},
+  patterns: [],
+  pluginUi: {
+    'brand.subtitle': 'Layer 1 Official Compliant Engine · Updated {time}',
+    'topbar.theme': 'Theme: {theme}',
+    'topbar.refresh': 'Refresh Quota',
+    'topbar.refreshing': 'Refreshing...',
+    'tab.monitor': 'Live Monitor',
+    'tab.quota': 'Model Lab & Quota',
+    'tab.analytics': 'Usage & Heatmap',
+    'tab.search': 'Session Search',
+    'tab.hooks': 'Compliance & Hooks',
+    'tab.settings': 'Settings & Toggles',
+    'settings.appearance.title': 'Optical Appearance & Motion',
+    'settings.appearance.theme': 'Visual Theme',
+    'settings.appearance.theme.desc': 'Clean-room optical themes persisted immediately',
+    'settings.theme.obsidian': 'Obsidian Dark',
+    'settings.theme.crystal': 'Daylight Crystal',
+    'settings.theme.host': 'Follow Host',
+    'settings.i18n.title': 'Global Localization & Multi-Language (i18n)',
+    'settings.i18n.enabled': 'Enable Global Localization',
+    'settings.i18n.enabled.desc': 'Reversible live UI translation without modifying client binaries; turn off to restore original text immediately',
+    'settings.i18n.hostUi': 'Translate Antigravity Host UI',
+    'settings.i18n.hostUi.desc': 'Safely localize sidebar, menus, toolbars, placeholders & tooltips while never touching code or chat content',
+    'settings.i18n.pluginUi': 'Sync Plugin Dashboard Language',
+    'settings.i18n.pluginUi.desc': 'Apply the selected language to Agy Prism Suite tabs, controls and labels',
+    'settings.i18n.lang': 'Display Language',
+    'settings.i18n.lang.desc': 'Switch Simplified Chinese, Traditional Chinese, English, or custom packs in PLUGIN_DATA/locales/',
+    'settings.i18n.future': 'Reserved Future Language Slots & Custom Pack Entry',
+    'settings.i18n.exportBtn': 'Export Custom Locale Template',
+    'settings.layer1.title': 'Layer 1 Official Module Toggles',
+    'settings.autoTitle.title': 'Auto-Title Engine (Model / Effort / Custom Prompt)',
+    'settings.fastSuite.title': 'agy-fast Acceleration Suite & Upstream Sync (MIT)',
+    'settings.layer2.title': 'Layer 2 Optional CDP Enhancements (Decoupled)'
+  }
+};
