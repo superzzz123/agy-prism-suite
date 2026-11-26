@@ -225,10 +225,18 @@ function applyHostModelSwitch(
 
 function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enableHostTheme: boolean): string {
   const isDark = themeMode === 'obsidian' ? true : themeMode === 'crystal' ? false : detectHostIsDark();
+
   const hostThemeCss = enableHostTheme
     ? isDark
       ? `
-    /* 净室光学棱镜主题 · Smoked Obsidian（暗色宿主） */
+    /* 净室光学棱镜视觉体系 · Smoked Obsidian 深空黑曜（100% 独立编写） */
+    :root {
+      --ap-canvas: #0e0e11;
+      --ap-sidebar: #09090b;
+      --ap-glass: linear-gradient(180deg, rgba(24, 26, 33, 0.94) 0%, rgba(16, 17, 22, 0.96) 100%);
+      --ap-rim-top: linear-gradient(90deg, transparent 8%, rgba(165, 205, 255, 0.34) 50%, transparent 92%);
+      --ap-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
     body::before {
       content: "";
       position: fixed;
@@ -236,34 +244,88 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
       pointer-events: none;
       z-index: 0;
       background:
-        radial-gradient(ellipse 52% 28% at 50% 0%, rgba(30, 72, 165, 0.24) 0%, rgba(16, 36, 84, 0.08) 54%, transparent 100%),
-        radial-gradient(ellipse 32% 24% at 88% 12%, rgba(139, 92, 246, 0.11) 0%, transparent 70%);
+        radial-gradient(ellipse 56% 30% at 50% -4%, rgba(36, 82, 184, 0.28) 0%, rgba(18, 40, 96, 0.1) 52%, transparent 100%),
+        radial-gradient(ellipse 34% 24% at 86% 10%, rgba(139, 92, 246, 0.13) 0%, transparent 72%);
     }
-    [data-testid="agent-input-box"], .surface-composer-card {
-      border-radius: 18px !important;
-      border-color: rgba(255, 255, 255, 0.11) !important;
-      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
-      transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    /* 对话框单层光学切面玻璃容器（严格避免内外双重边框套娃） */
+    .surface-composer-card,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *) {
+      position: relative;
+      border-radius: 20px !important;
+      background: var(--ap-glass) !important;
+      backdrop-filter: blur(20px) saturate(145%) !important;
+      border: 1px solid rgba(255, 255, 255, 0.1) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.11),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+        0 14px 38px -8px rgba(0, 0, 0, 0.56),
+        0 2px 8px rgba(0, 0, 0, 0.3) !important;
+      transition: border-color 240ms var(--ap-spring), box-shadow 260ms var(--ap-spring), transform 220ms var(--ap-spring) !important;
     }
-    [data-testid="agent-input-box"]:focus-within, .surface-composer-card:focus-within {
-      border-color: rgba(60, 198, 158, 0.48) !important;
-      box-shadow: 0 0 0 1px rgba(60, 198, 158, 0.22), 0 16px 40px rgba(0, 0, 0, 0.48), 0 0 24px rgba(56, 189, 248, 0.12) !important;
+    .surface-composer-card::before,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *)::before {
+      content: "";
+      position: absolute;
+      left: 18px;
+      right: 18px;
+      top: 0;
+      height: 1px;
+      background: var(--ap-rim-top);
+      pointer-events: none;
+      opacity: 0.72;
     }
+    .surface-composer-card:focus-within,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *):focus-within {
+      border-color: rgba(96, 165, 250, 0.42) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(186, 224, 255, 0.2),
+        0 0 0 1px rgba(96, 165, 250, 0.2),
+        0 18px 46px -8px rgba(0, 0, 0, 0.66),
+        0 0 28px -4px rgba(56, 189, 248, 0.18) !important;
+    }
+    .surface-composer-card [data-testid="agent-input-box"] {
+      border-color: transparent !important;
+      box-shadow: none !important;
+      background: transparent !important;
+    }
+    /* 用户消息切面气泡与回复代码块 */
     [data-testid="user-message-bubble"] {
       border-radius: 16px !important;
-      border: 1px solid rgba(255, 255, 255, 0.08) !important;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2) !important;
+      background: linear-gradient(180deg, rgba(30, 33, 44, 0.92), rgba(22, 24, 32, 0.94)) !important;
+      border: 1px solid rgba(255, 255, 255, 0.09) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 18px rgba(0, 0, 0, 0.24) !important;
     }
     [data-testid="agent-response"] pre {
-      border-radius: 12px !important;
+      border-radius: 13px !important;
       border: 1px solid rgba(255, 255, 255, 0.08) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
     }
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(60, 198, 158, 0.5); }
+    /* 宿主原生弹出菜单与对话框统一光学玻璃质感 */
+    [data-testid="model-selector-panel"],
+    [role="menu"],
+    .surface-menu {
+      border-radius: 16px !important;
+      background: rgba(18, 20, 27, 0.93) !important;
+      backdrop-filter: blur(22px) saturate(150%) !important;
+      border: 1px solid rgba(255, 255, 255, 0.11) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 22px 54px -10px rgba(0, 0, 0, 0.72) !important;
+      animation: apPrismSpringIn 230ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(96, 165, 250, 0.48); }
     `
       : `
-    /* 净室光学棱镜主题 · Daylight Crystal（浅色宿主） */
+    /* 净室光学棱镜视觉体系 · Daylight Crystal 白昼冷晶（100% 独立编写） */
+    :root {
+      --ap-canvas: #f4f7fb;
+      --ap-sidebar: #e8eef6;
+      --ap-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(246, 249, 255, 0.93) 100%);
+      --ap-rim-top: linear-gradient(90deg, transparent 8%, rgba(255, 255, 255, 0.98) 50%, transparent 92%);
+      --ap-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
     body::before {
       content: "";
       position: fixed;
@@ -271,45 +333,101 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
       pointer-events: none;
       z-index: 0;
       background:
-        radial-gradient(ellipse 56% 30% at 50% 0%, rgba(56, 189, 248, 0.13) 0%, rgba(99, 102, 241, 0.05) 55%, transparent 100%),
-        radial-gradient(ellipse 30% 24% at 86% 10%, rgba(167, 139, 250, 0.09) 0%, transparent 72%);
+        radial-gradient(ellipse 62% 32% at 50% -4%, rgba(56, 189, 248, 0.14) 0%, rgba(99, 102, 241, 0.05) 54%, transparent 100%),
+        radial-gradient(ellipse 32% 24% at 88% 8%, rgba(167, 139, 250, 0.1) 0%, transparent 72%);
     }
-    [data-testid="agent-input-box"], .surface-composer-card {
-      border-radius: 18px !important;
-      background: rgba(255, 255, 255, 0.9) !important;
-      backdrop-filter: blur(16px) !important;
-      border: 1px solid rgba(15, 23, 42, 0.11) !important;
-      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
-      transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    /* 对话框单层白昼冷晶切面卡片（清除重复内层灰框） */
+    .surface-composer-card,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *) {
+      position: relative;
+      border-radius: 20px !important;
+      background: var(--ap-glass) !important;
+      backdrop-filter: blur(20px) saturate(160%) !important;
+      border: 1px solid rgba(148, 163, 184, 0.26) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.98),
+        inset 0 -1px 0 rgba(148, 163, 184, 0.12),
+        0 12px 32px -8px rgba(15, 23, 42, 0.09),
+        0 2px 6px rgba(15, 23, 42, 0.04) !important;
+      transition: border-color 240ms var(--ap-spring), box-shadow 260ms var(--ap-spring) !important;
     }
-    [data-testid="agent-input-box"]:focus-within, .surface-composer-card:focus-within {
-      border-color: rgba(14, 165, 233, 0.45) !important;
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12), 0 14px 34px rgba(15, 23, 42, 0.09) !important;
+    .surface-composer-card::before,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *)::before {
+      content: "";
+      position: absolute;
+      left: 20px;
+      right: 20px;
+      top: 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent 6%, rgba(56, 189, 248, 0.35) 50%, transparent 94%);
+      pointer-events: none;
+      opacity: 0.65;
     }
+    .surface-composer-card:focus-within,
+    [data-testid="agent-input-box"]:not(.surface-composer-card *):focus-within {
+      border-color: rgba(59, 130, 246, 0.42) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 1),
+        0 0 0 3px rgba(59, 130, 246, 0.09),
+        0 16px 38px -8px rgba(15, 23, 42, 0.12),
+        0 4px 16px -4px rgba(56, 189, 248, 0.16) !important;
+    }
+    .surface-composer-card [data-testid="agent-input-box"] {
+      border-color: transparent !important;
+      box-shadow: none !important;
+      background: transparent !important;
+    }
+    /* 用户消息冷晶切面气泡与代码块 */
     [data-testid="user-message-bubble"] {
       border-radius: 16px !important;
-      border: 1px solid rgba(15, 23, 42, 0.08) !important;
-      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04) !important;
+      background: linear-gradient(180deg, rgba(241, 246, 253, 0.95), rgba(232, 239, 249, 0.92)) !important;
+      border: 1px solid rgba(148, 163, 184, 0.24) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 14px -4px rgba(15, 23, 42, 0.06) !important;
     }
     [data-testid="agent-response"] pre {
-      border-radius: 12px !important;
-      border: 1px solid rgba(15, 23, 42, 0.09) !important;
+      border-radius: 13px !important;
+      border: 1px solid rgba(148, 163, 184, 0.22) !important;
+      box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.05) !important;
     }
-    ::-webkit-scrollbar { width: 7px; height: 7px; }
-    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.25); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(14, 165, 233, 0.45); }
+    /* 宿主原生弹出菜单与模型面板：白昼冷晶磨砂玻璃 */
+    [data-testid="model-selector-panel"],
+    [role="menu"],
+    .surface-menu {
+      border-radius: 16px !important;
+      background: rgba(252, 253, 255, 0.94) !important;
+      backdrop-filter: blur(24px) saturate(165%) !important;
+      border: 1px solid rgba(148, 163, 184, 0.26) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.96),
+        0 20px 48px -10px rgba(15, 23, 42, 0.16),
+        0 4px 12px rgba(15, 23, 42, 0.05) !important;
+      animation: apPrismSpringIn 230ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.24); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(59, 130, 246, 0.45); }
     `
     : '';
 
-  const surfaceBg = isDark ? 'rgba(20, 21, 25, 0.94)' : 'rgba(255, 255, 255, 0.95)';
-  const surface2 = isDark ? '#1d1f26' : '#f1f5f9';
-  const borderCol = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.12)';
+  const surfaceBg = isDark
+    ? 'linear-gradient(180deg, rgba(22, 24, 32, 0.95) 0%, rgba(14, 15, 21, 0.96) 100%)'
+    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 248, 255, 0.94) 100%)';
+  const surface2 = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(232, 238, 246, 0.65)';
+  const borderCol = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.28)';
+  const rimHighlight = isDark
+    ? 'linear-gradient(90deg, transparent 8%, rgba(147, 197, 253, 0.44) 50%, transparent 92%)'
+    : 'linear-gradient(90deg, transparent 8%, rgba(56, 189, 248, 0.48) 50%, transparent 92%)';
   const textCol = isDark ? '#eceef2' : '#0f172a';
   const mutedCol = isDark ? '#989fae' : '#64748b';
   const pillBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.045)';
-  const pillHover = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.08)';
 
   return `${hostThemeCss}
+  @keyframes apPrismSpringIn {
+    0% { opacity: 0; transform: translateY(10px) scale(0.955); }
+    72% { opacity: 1; transform: translateY(-1.5px) scale(1.006); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
   /* 对话框底栏内嵌：紧贴模型选择右侧的双圆形环状仪表 */
   [${INLINE_BAR_ATTR}] {
     display: inline-flex;
@@ -334,14 +452,15 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     background: transparent;
     color: ${textCol};
     cursor: pointer;
-    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease, border-color 150ms ease;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease, border-color 150ms ease, box-shadow 180ms ease;
   }
   .ap-ring-btn:hover {
     background: ${pillBg};
     border-color: ${borderCol};
-    transform: scale(1.08);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, ${isDark ? '0.35' : '0.08'});
+    transform: translateY(-1px) scale(1.08);
   }
-  .ap-ring-btn:active { transform: scale(0.96); }
+  .ap-ring-btn:active { transform: scale(0.95); }
   .ap-ring-svg {
     width: 28px;
     height: 28px;
@@ -393,101 +512,151 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     color: ${isDark ? '#c4b5fd' : '#6d28d9'};
     font-size: 12px;
     cursor: pointer;
-    transition: background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+    transition: background 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
   }
   .ap-lab-dot-btn:hover {
-    background: rgba(164, 111, 242, 0.16);
-    border-color: rgba(164, 111, 242, 0.55);
-    box-shadow: 0 0 12px rgba(164, 111, 242, 0.26);
-    transform: rotate(18deg) scale(1.06);
+    background: rgba(139, 92, 246, 0.16);
+    border-color: rgba(139, 92, 246, 0.55);
+    box-shadow: 0 0 14px rgba(139, 92, 246, 0.28);
+    transform: rotate(18deg) scale(1.08);
   }
 
-  /* 长按蓄力光环反馈 */
+  /* 长按蓄力棱镜光环反馈 */
   [data-agy-prism-pressing="1"] {
-    box-shadow: 0 0 0 2px rgba(164, 111, 242, 0.55), 0 0 16px rgba(56, 189, 248, 0.32) !important;
+    box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.55), 0 0 18px rgba(56, 189, 248, 0.34) !important;
     border-radius: 10px !important;
     transition: box-shadow 160ms ease !important;
   }
 
-  /* 展开的监控详单浮层 */
+  /* 展开的光学切面监控详单浮层（阻尼弹簧入场 + 顶光折射边 + 4 档切工滑轨） */
   #${POPOVER_ID} {
     position: fixed;
     z-index: 10030;
-    width: 396px;
+    width: 416px;
     max-width: calc(100vw - 24px);
     background: ${surfaceBg};
     border: 1px solid ${borderCol};
-    border-radius: 18px;
-    padding: 14px 16px;
-    box-shadow: 0 22px 54px rgba(0, 0, 0, ${isDark ? '0.6' : '0.16'});
-    backdrop-filter: blur(22px);
+    border-radius: 20px;
+    padding: 15px 17px 16px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.12' : '0.96'}),
+      0 26px 60px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.2'}),
+      0 4px 14px rgba(15, 23, 42, ${isDark ? '0.35' : '0.06'});
+    backdrop-filter: blur(26px) saturate(165%);
     color: ${textCol};
     font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+    transform-origin: bottom center;
+    animation: apPrismSpringIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+  #${POPOVER_ID}::before {
+    content: "";
+    position: absolute;
+    left: 22px;
+    right: 22px;
+    top: 0;
+    height: 1px;
+    background: ${rimHighlight};
+    pointer-events: none;
   }
   #${POPOVER_ID} .ap-pop-head {
-    display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
+  }
+  #${POPOVER_ID} .ap-pop-title {
+    display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; letter-spacing: -0.01em;
   }
   #${POPOVER_ID} .ap-pop-hero {
-    display: flex; align-items: center; gap: 12px; margin-bottom: 11px;
+    display: flex; align-items: center; gap: 14px; margin-bottom: 12px;
+    padding: 10px 12px; border-radius: 14px; background: ${surface2}; border: 1px solid ${borderCol};
   }
-  #${POPOVER_ID} canvas.ap-pop-vial { width: 58px; height: 92px; flex-shrink: 0; }
+  #${POPOVER_ID} canvas.ap-pop-vial { width: 60px; height: 94px; flex-shrink: 0; }
   #${POPOVER_ID} .ap-pop-grid {
-    display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-bottom: 10px;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px;
   }
   #${POPOVER_ID} .ap-pop-tile {
-    background: ${surface2}; border: 1px solid ${borderCol}; border-radius: 11px; padding: 7px 9px;
+    display: flex; align-items: center; gap: 9px;
+    background: ${surface2}; border: 1px solid ${borderCol}; border-radius: 13px; padding: 8px 10px;
   }
+  #${POPOVER_ID} .ap-pop-ring-sm { width: 32px; height: 32px; transform: rotate(-90deg); flex-shrink: 0; }
+  #${POPOVER_ID} .ap-pop-ring-sm circle { fill: none; stroke-width: 3; }
   #${POPOVER_ID} .ap-pop-lbl { font-size: 10.5px; color: ${mutedCol}; }
   #${POPOVER_ID} .ap-pop-val { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 1px; }
   #${POPOVER_ID} .ap-eff-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding-top: 9px; border-top: 1px solid ${borderCol};
+    display: flex; flex-direction: column; gap: 7px;
+    padding-top: 10px; border-top: 1px solid ${borderCol};
   }
+  #${POPOVER_ID} .ap-eff-top { display: flex; align-items: center; justify-content: space-between; }
   #${POPOVER_ID} .ap-eff-seg {
-    display: inline-flex; gap: 3px; background: ${surface2}; padding: 3px; border-radius: 10px; border: 1px solid ${borderCol};
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    background: ${surface2}; padding: 3px; border-radius: 12px; border: 1px solid ${borderCol};
   }
   #${POPOVER_ID} .ap-eff-btn {
-    border: none; background: transparent; color: ${mutedCol}; font-size: 11px; font-weight: 600;
-    padding: 4px 8px; border-radius: 7px; cursor: pointer; transition: all 140ms ease;
+    border: 1px solid transparent; background: transparent; color: ${mutedCol}; font-size: 11px; font-weight: 600;
+    padding: 5px 4px; border-radius: 9px; cursor: pointer; transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  #${POPOVER_ID} .ap-eff-btn:hover { color: ${textCol}; }
-  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="low"] { background: #21324b; color: #94bff9; }
-  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="medium"] { background: #3f331e; color: #f4c86a; }
-  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="high"] { background: #4a291f; color: #f29b7e; }
-  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="xhigh"] { background: #3b1d52; color: #e9d5ff; }
+  #${POPOVER_ID} .ap-eff-btn:hover { color: ${textCol}; background: rgba(148,163,184,0.12); }
+  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="low"] {
+    background: linear-gradient(135deg, rgba(59,130,246,0.22), rgba(56,189,248,0.18));
+    border-color: rgba(96,165,250,0.48); color: ${isDark ? '#93c5fd' : '#1d4ed8'};
+    box-shadow: 0 2px 10px rgba(59,130,246,0.2);
+  }
+  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="medium"] {
+    background: linear-gradient(135deg, rgba(245,158,11,0.22), rgba(251,191,36,0.18));
+    border-color: rgba(245,158,11,0.48); color: ${isDark ? '#fcd34d' : '#b45309'};
+    box-shadow: 0 2px 10px rgba(245,158,11,0.2);
+  }
+  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="high"] {
+    background: linear-gradient(135deg, rgba(249,115,22,0.22), rgba(244,63,94,0.18));
+    border-color: rgba(249,115,22,0.48); color: ${isDark ? '#fdba74' : '#c2410c'};
+    box-shadow: 0 2px 10px rgba(249,115,22,0.22);
+  }
+  #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="xhigh"] {
+    background: linear-gradient(135deg, rgba(168,85,247,0.26), rgba(236,72,153,0.2));
+    border-color: rgba(192,132,252,0.58); color: ${isDark ? '#e9d5ff' : '#7e22ce'};
+    box-shadow: 0 2px 12px rgba(168,85,247,0.28);
+  }
   #${POPOVER_ID} .ap-pop-btn {
     border: 1px solid ${borderCol}; background: ${surface2}; color: ${textCol};
-    border-radius: 8px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+    border-radius: 9px; padding: 3px 9px; font-size: 11px; font-weight: 500; cursor: pointer;
+    transition: all 140ms ease;
   }
-  #${POPOVER_ID} .ap-bar-track { height: 5px; border-radius: 99px; background: rgba(148,163,184,0.18); overflow: hidden; margin-top: 3px; }
-  #${POPOVER_ID} .ap-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #3cc69e, #38bdf8); }
+  #${POPOVER_ID} .ap-pop-btn:hover { border-color: rgba(56, 189, 248, 0.55); transform: translateY(-1px); }
+  #${POPOVER_ID} .ap-bar-track { height: 5px; border-radius: 99px; background: rgba(148,163,184,0.2); overflow: hidden; margin-top: 3px; }
+  #${POPOVER_ID} .ap-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #10b981, #38bdf8); }
 
-  /* 长按弹出的 118 格 Model Lab 暗黑实验室浮层 */
+  /* 长按弹出的 118 格 Model Lab 光学黑曜实验室浮层 */
   #${MLAB_POPUP_ID} {
     position: fixed;
     z-index: 10040;
-    width: 672px;
+    width: 676px;
     max-width: calc(100vw - 24px);
     --p-surface: #141519;
     --p-surface-2: #1c1e25;
     --p-surface-3: #252832;
-    --p-border: rgba(255, 255, 255, 0.1);
-    --p-border-strong: rgba(255, 255, 255, 0.18);
+    --p-border: rgba(255, 255, 255, 0.11);
+    --p-border-strong: rgba(255, 255, 255, 0.19);
     --p-text: #eceef2;
     --p-text-muted: #989fae;
     --p-text-dim: #666c7a;
     --p-accent: #3cc69e;
-    --p-shadow: 0 26px 68px rgba(0, 0, 0, 0.72);
+    --p-shadow: 0 28px 72px -12px rgba(0, 0, 0, 0.78);
     --p-cell-bg: #1e2026;
     --p-cell-hover: #2a2d37;
     --p-cell-text: #e1e3e8;
     color: #eceef2;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-    animation: apPopIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: bottom center;
+    animation: apPrismSpringIn 270ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  @keyframes apPopIn {
-    from { opacity: 0; transform: translateY(8px) scale(0.97); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+  #${MLAB_POPUP_ID} .mlab-panel::before {
+    content: "";
+    position: absolute;
+    left: 28px;
+    right: 28px;
+    top: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent 5%, rgba(147, 197, 253, 0.45) 50%, transparent 95%);
+    pointer-events: none;
   }
   #${MLAB_POPUP_ID} .mlab-shell { position: relative; }
   #${MLAB_POPUP_ID} .mlab-trigger-bar {
@@ -707,7 +876,7 @@ function bootstrapLayer2(): void {
 
       pop.innerHTML = `
         <div class="ap-pop-head">
-          <strong>✦ 上下文与 5h/7d 实时监控</strong>
+          <div class="ap-pop-title"><span>✦</span><span>Prism 光学遥测 · 5h / 7d 额度</span></div>
           <div style="display:flex;gap:5px;">
             <button type="button" class="ap-pop-btn" data-act="refresh">刷新</button>
             <button type="button" class="ap-pop-btn" data-act="open-lab">元素台 ✦</button>
@@ -740,21 +909,33 @@ function bootstrapLayer2(): void {
         <div class="ap-pop-grid">
           ${groups
             .flatMap((g) =>
-              g.buckets.map(
-                (b) => `
+              g.buckets.map((b) => {
+                const rr = 12;
+                const cc = 2 * Math.PI * rr;
+                const off = cc * (1 - b.remainingFraction);
+                const col = b.remainingPercent <= 15 ? '#f43f5e' : b.remainingPercent <= 35 ? '#f59e0b' : '#0ea5e9';
+                return `
             <div class="ap-pop-tile">
-              <div class="ap-pop-lbl">${esc(g.displayName)} · ${b.window === '5h' ? '5h' : '7d'}</div>
-              <div class="ap-pop-val">${b.remainingPercent}% <span class="ap-pop-lbl">(${fmtCountdown(b.resetAtMs)})</span></div>
-            </div>
-          `
-              )
+              <svg class="ap-pop-ring-sm" viewBox="0 0 32 32">
+                <circle cx="16" cy="16" r="${rr}" stroke="rgba(148,163,184,0.22)" />
+                <circle cx="16" cy="16" r="${rr}" stroke="${col}" stroke-linecap="round" stroke-dasharray="${cc.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" />
+              </svg>
+              <div style="min-width:0;flex:1;">
+                <div class="ap-pop-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.displayName)} · ${b.window === '5h' ? '5h' : '7d'}</div>
+                <div class="ap-pop-val">${b.remainingPercent}% <span class="ap-pop-lbl">${fmtCountdown(b.resetAtMs)}</span></div>
+              </div>
+            </div>`;
+              })
             )
             .slice(0, 4)
             .join('') || '<div class="ap-pop-lbl">正在读取本机只读额度...</div>'}
         </div>
 
         <div class="ap-eff-row">
-          <span class="ap-pop-lbl">推理等级</span>
+          <div class="ap-eff-top">
+            <span class="ap-pop-lbl">推理等级切工滑轨</span>
+            <span class="ap-pop-lbl">支持 Low / Med / High / Extra High</span>
+          </div>
           <div class="ap-eff-seg">
             ${HEAT_SPECS.map(
               (h) =>
