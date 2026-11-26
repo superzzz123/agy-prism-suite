@@ -106,8 +106,10 @@ export interface SessionTurnPoint {
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
+  thinkingTokens: number;
   tps: number | null;
   ttftMs: number | null;
+  streamingMs: number | null;
   modelName: string;
 }
 

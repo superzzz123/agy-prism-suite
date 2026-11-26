@@ -712,18 +712,18 @@ export class ContextVialCanvas {
 
     // 5. 居中高对比度磨砂读数胶囊
     const label = `${Math.round(this.currentPct)}%`;
-    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Inter", ui-monospace, monospace';
+    ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "Inter", ui-monospace, monospace';
     const textW = ctx.measureText(label).width;
-    const pillW = Math.max(34, textW + 10);
-    const pillH = 19;
+    const pillW = Math.max(30, textW + 9);
+    const pillH = 17;
     const pillY = tubeTop + innerH * 0.46 - pillH / 2;
 
     ctx.beginPath();
-    ctx.roundRect(cx - pillW / 2, pillY, pillW, pillH, 9.5);
-    ctx.fillStyle = this.isDark ? 'rgba(11, 14, 22, 0.62)' : 'rgba(255, 255, 255, 0.78)';
+    ctx.roundRect(cx - pillW / 2, pillY, pillW, pillH, 8.5);
+    ctx.fillStyle = this.isDark ? 'rgba(11, 14, 22, 0.64)' : 'rgba(255, 255, 255, 0.82)';
     ctx.fill();
     ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.12)';
-    ctx.lineWidth = 0.9;
+    ctx.lineWidth = 0.85;
     ctx.stroke();
 
     ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';

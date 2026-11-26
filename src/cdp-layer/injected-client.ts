@@ -97,6 +97,21 @@ function fmtCost(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+function fmtSec(ms: number | null): string {
+  if (!ms || ms <= 0) return '--';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtAgo(tsMs: number | undefined): string {
+  if (!tsMs) return '';
+  const diff = Math.max(0, Date.now() - tsMs);
+  if (diff < 15_000) return '刚刚';
+  if (diff < 60_000) return `${Math.floor(diff / 1000)}秒前`;
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分前`;
+  return `${Math.floor(diff / 3_600_000)}时前`;
+}
+
 function detectHostIsDark(): boolean {
   const html = document.documentElement;
   if (html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
@@ -172,14 +187,6 @@ function extractHostModelContext(triggerEl: HTMLElement | null): HostModelContex
 
   if (modelOptions.length === 0 && !setByLabel && !setSelected && !setCurrentByLabel) return null;
   return { modelOptions, selectedModel, conversationId, setByLabel, setSelected, setCurrentByLabel };
-}
-
-function detectCurrentEffortFromTrigger(triggerEl: HTMLElement | null): HeatLevel {
-  const txt = (triggerEl?.textContent || '').trim();
-  if (/extra\s*high|\bxhigh\b/i.test(txt)) return 'xhigh';
-  if (/\bhigh\b/i.test(txt)) return 'high';
-  if (/\bmedium\b|\bmed\b/i.test(txt)) return 'medium';
-  return 'low';
 }
 
 function applyHostModelSwitch(
@@ -363,15 +370,15 @@ function buildInlineBarShadowCss(isDark: boolean): string {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      height: 26px;
-      padding: 0 6px;
+      gap: 4px;
+      height: 23px;
+      padding: 0 5px;
       margin: 0;
       border: 1px solid transparent;
-      border-radius: 7px;
+      border-radius: 6px;
       background: transparent;
       color: ${fg};
-      font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      font: 500 11px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       font-variant-numeric: tabular-nums;
       letter-spacing: -0.01em;
       white-space: nowrap;
@@ -388,34 +395,34 @@ function buildInlineBarShadowCss(isDark: boolean): string {
       color: ${fgStrong};
     }
     .ring-svg {
-      width: 17px;
-      height: 17px;
+      width: 15px;
+      height: 15px;
       display: block;
       flex-shrink: 0;
       overflow: visible;
     }
-    .ring-svg .tr { fill: none; stroke: ${ringTrack}; stroke-width: 2.1; }
+    .ring-svg .tr { fill: none; stroke: ${ringTrack}; stroke-width: 2; }
     .ring-svg .fg {
-      fill: none; stroke-width: 2.1; stroke-linecap: round;
-      transition: stroke-dashoffset 260ms ease, stroke 180ms ease;
+      fill: none; stroke-width: 2; stroke-linecap: round;
+      transition: stroke-dashoffset 240ms ease, stroke 160ms ease;
     }
     .val-strong { font-weight: 600; color: ${fgStrong}; }
     .val-soft { font-weight: 500; color: ${fg}; }
     .ico { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .ico-purple { color: ${purple}; }
 
-    .bar[data-density="compact"] .unit { padding: 0 4.5px; gap: 4px; }
+    .bar[data-density="compact"] .unit { padding: 0 3.5px; gap: 3px; }
     .bar[data-density="minimal"] .unit-speed,
     .bar[data-density="minimal"] .unit-tokens { display: none; }
   `;
 }
 
 function buildPopoverShadowCss(isDark: boolean): string {
-  const panelBg = isDark ? 'rgba(20, 22, 29, 0.97)' : 'rgba(255, 255, 255, 0.98)';
-  const cardBg = isDark ? 'rgba(255, 255, 255, 0.04)' : '#f8fafc';
-  const subCardBg = isDark ? 'rgba(255, 255, 255, 0.035)' : '#ffffff';
+  const panelBg = isDark ? 'rgba(18, 20, 27, 0.98)' : 'rgba(255, 255, 255, 0.98)';
+  const cardBg = isDark ? 'rgba(255, 255, 255, 0.036)' : '#f8fafc';
+  const subCardBg = isDark ? 'rgba(255, 255, 255, 0.032)' : '#ffffff';
   const border = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.26)';
-  const borderSub = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(148, 163, 184, 0.18)';
+  const borderSub = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(148, 163, 184, 0.17)';
   const text = isDark ? '#eceef2' : '#0f172a';
   const muted = isDark ? '#989fae' : '#64748b';
   const hoverBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.055)';
@@ -429,26 +436,26 @@ function buildPopoverShadowCss(isDark: boolean): string {
     .cv-panel {
       position: fixed;
       pointer-events: auto;
-      width: 468px;
+      width: 456px;
       max-width: calc(100vw - 24px);
       display: flex;
       flex-direction: column;
       background: ${panelBg};
       border: 1px solid ${border};
-      border-radius: 14px;
+      border-radius: 13px;
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.10' : '0.96'}),
-        0 22px 54px -10px rgba(15, 23, 42, ${isDark ? '0.72' : '0.20'}),
-        0 4px 14px rgba(15, 23, 42, ${isDark ? '0.32' : '0.06'});
+        0 20px 50px -10px rgba(15, 23, 42, ${isDark ? '0.72' : '0.19'}),
+        0 3px 12px rgba(15, 23, 42, ${isDark ? '0.32' : '0.05'});
       color: ${text};
-      font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      font: 11px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       overflow: hidden;
     }
     .cv-panel::before {
       content: "";
       position: absolute;
-      left: 24px;
-      right: 24px;
+      left: 22px;
+      right: 22px;
       top: 0;
       height: 1px;
       background: ${rim};
@@ -462,19 +469,19 @@ function buildPopoverShadowCss(isDark: boolean): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 11px 14px 9px;
+      gap: 8px;
+      padding: 9px 12px 7px;
       border-bottom: 1px solid ${borderSub};
     }
     .cv-head-left {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       min-width: 0;
       flex: 1;
     }
     .cv-head-title {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 650;
       letter-spacing: -0.01em;
       color: ${text};
@@ -487,12 +494,12 @@ function buildPopoverShadowCss(isDark: boolean): string {
       align-items: center;
       gap: 3px;
       flex-shrink: 0;
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       line-height: 1.2;
-      padding: 2px 7px;
+      padding: 1.5px 6px;
       border-radius: 999px;
-      border: 1px solid ${border};
+      border: 1px solid ${borderSub};
       background: ${cardBg};
       color: ${muted};
       font-variant-numeric: tabular-nums;
@@ -500,37 +507,37 @@ function buildPopoverShadowCss(isDark: boolean): string {
     }
     .cv-pill.is-ok {
       background: rgba(16, 185, 129, 0.14);
-      border-color: rgba(16, 185, 129, 0.36);
+      border-color: rgba(16, 185, 129, 0.34);
       color: ${isDark ? '#6ee7b7' : '#047857'};
     }
     .cv-pill.is-warn {
-      background: rgba(245, 158, 11, 0.15);
-      border-color: rgba(245, 158, 11, 0.40);
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.38);
       color: ${isDark ? '#fcd34d' : '#b45309'};
     }
     .cv-pill.is-danger {
-      background: rgba(244, 63, 94, 0.15);
-      border-color: rgba(244, 63, 94, 0.42);
+      background: rgba(244, 63, 94, 0.14);
+      border-color: rgba(244, 63, 94, 0.40);
       color: ${isDark ? '#fda4af' : '#be123c'};
     }
     .cv-head-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
     }
     .cv-icon-btn {
       display: inline-grid;
       place-items: center;
-      width: 24px;
-      height: 24px;
+      width: 22px;
+      height: 22px;
       padding: 0;
       margin: 0;
       border-radius: 6px;
       border: 1px solid transparent;
       background: transparent;
       color: ${muted};
-      font-size: 13px;
+      font-size: 12px;
       line-height: 1;
       cursor: pointer;
       transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
@@ -546,8 +553,8 @@ function buildPopoverShadowCss(isDark: boolean): string {
       flex: 0 0 auto;
       display: flex;
       align-items: center;
-      gap: 4px;
-      padding: 6px 14px 0;
+      gap: 2px;
+      padding: 4px 12px 0;
       border-bottom: 1px solid ${borderSub};
     }
     .cv-tab {
@@ -556,8 +563,8 @@ function buildPopoverShadowCss(isDark: boolean): string {
       margin: 0;
       background: transparent;
       color: ${muted};
-      font: 600 11.5px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-      padding: 5px 10px 8px;
+      font: 600 10.5px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      padding: 5px 9px 7px;
       cursor: pointer;
       transition: color 140ms ease;
     }
@@ -566,33 +573,40 @@ function buildPopoverShadowCss(isDark: boolean): string {
     .cv-tab.is-active::after {
       content: "";
       position: absolute;
-      left: 8px;
-      right: 8px;
+      left: 7px;
+      right: 7px;
       bottom: -1px;
       height: 2px;
       border-radius: 2px;
       background: linear-gradient(90deg, #14b8a6, #38bdf8);
     }
+    .cv-tabs-meta {
+      margin-left: auto;
+      font-size: 9.5px;
+      color: ${muted};
+      padding-bottom: 5px;
+      font-variant-numeric: tabular-nums;
+    }
 
-    /* 主体区采用正常块级文档流，彻底杜绝 flex-shrink 压缩重叠 */
+    /* 主体区正常块级流，绝对零重叠 */
     .cv-body {
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
       overflow-x: hidden;
       display: block;
-      padding: 12px 14px 14px;
+      padding: 10px 12px 11px;
     }
-    .cv-body::-webkit-scrollbar { width: 5px; }
+    .cv-body::-webkit-scrollbar { width: 4px; }
     .cv-body::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
 
     .cv-card {
       display: block;
       background: ${cardBg};
       border: 1px solid ${borderSub};
-      border-radius: 11px;
-      padding: 11px 12px;
-      margin-bottom: 10px;
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
     }
     .cv-card:last-child { margin-bottom: 0; }
 
@@ -600,9 +614,9 @@ function buildPopoverShadowCss(isDark: boolean): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 8px;
-      font-size: 11px;
+      gap: 6px;
+      margin-bottom: 6px;
+      font-size: 10px;
       font-weight: 600;
       color: ${muted};
     }
@@ -610,16 +624,16 @@ function buildPopoverShadowCss(isDark: boolean): string {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 10px;
+      gap: 5px;
+      margin-bottom: 8px;
     }
     .cv-model-badge {
       display: inline-block;
-      font-size: 10.5px;
+      font-size: 9.5px;
       font-weight: 600;
       line-height: 1.25;
-      padding: 2px 8px;
-      border-radius: 6px;
+      padding: 1.5px 7px;
+      border-radius: 5px;
       background: ${isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.11)'};
       border: 1px solid ${isDark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(14, 165, 233, 0.28)'};
       color: ${isDark ? '#7dd3fc' : '#0369a1'};
@@ -628,8 +642,8 @@ function buildPopoverShadowCss(isDark: boolean): string {
     /* 左侧光学玻璃试管 + 右侧核心指标双列 Grid */
     .cv-hero-grid {
       display: grid;
-      grid-template-columns: 74px minmax(0, 1fr);
-      gap: 13px;
+      grid-template-columns: 66px minmax(0, 1fr);
+      gap: 11px;
       align-items: center;
     }
     .cv-vial-col {
@@ -639,30 +653,27 @@ function buildPopoverShadowCss(isDark: boolean): string {
       justify-content: center;
     }
     canvas.cv-vial-canvas {
-      width: 72px;
-      height: 136px;
+      width: 64px;
+      height: 122px;
       display: block;
     }
     .cv-vial-caption {
-      font-size: 9.5px;
+      font-size: 9px;
       color: ${muted};
-      margin-top: 3px;
+      margin-top: 2px;
       line-height: 1.2;
       white-space: nowrap;
     }
-    .cv-hero-right {
-      min-width: 0;
-      display: block;
-    }
+    .cv-hero-right { min-width: 0; display: block; }
     .cv-nums-row {
       display: flex;
       align-items: baseline;
-      flex-wrap: wrap;
-      gap: 5px;
+      justify-content: space-between;
+      gap: 6px;
       margin-bottom: 2px;
     }
     .cv-used-big {
-      font-size: 20px;
+      font-size: 17.5px;
       font-weight: 700;
       line-height: 1.15;
       letter-spacing: -0.025em;
@@ -670,17 +681,26 @@ function buildPopoverShadowCss(isDark: boolean): string {
       color: ${text};
     }
     .cv-limit-sub {
-      font-size: 12px;
+      font-size: 10.5px;
       font-weight: 500;
       color: ${muted};
       font-variant-numeric: tabular-nums;
     }
     .cv-rem-line {
-      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10px;
       font-weight: 600;
       color: ${isDark ? '#5eead4' : '#0f766e'};
       font-variant-numeric: tabular-nums;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
+    }
+    .cv-eta-hint {
+      font-size: 9.5px;
+      font-weight: 500;
+      color: ${muted};
     }
 
     /* 双轨进度条与小分段切换 */
@@ -689,15 +709,15 @@ function buildPopoverShadowCss(isDark: boolean): string {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      margin-bottom: 5px;
+      margin-bottom: 4px;
     }
-    .cv-lbl { font-size: 10.5px; color: ${muted}; }
+    .cv-lbl { font-size: 9.5px; color: ${muted}; }
     .cv-seg {
       display: inline-flex;
       align-items: center;
-      padding: 2px;
-      border-radius: 6px;
-      gap: 2px;
+      padding: 1.5px;
+      border-radius: 5px;
+      gap: 1.5px;
       background: ${isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(15, 23, 42, 0.06)'};
       border: 1px solid ${borderSub};
       flex-shrink: 0;
@@ -707,9 +727,9 @@ function buildPopoverShadowCss(isDark: boolean): string {
       margin: 0;
       background: transparent;
       color: ${muted};
-      font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-      padding: 2px 6px;
-      border-radius: 4px;
+      font: 600 9.5px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      padding: 1.5px 5.5px;
+      border-radius: 3.5px;
       cursor: pointer;
       white-space: nowrap;
     }
@@ -720,7 +740,7 @@ function buildPopoverShadowCss(isDark: boolean): string {
     }
     .cv-main-track {
       position: relative;
-      height: 10px;
+      height: 8px;
       border-radius: 999px;
       overflow: hidden;
       background: ${trackBg};
@@ -728,85 +748,63 @@ function buildPopoverShadowCss(isDark: boolean): string {
       width: 100%;
     }
     .cv-zone-warn {
-      position: absolute;
-      left: 60%;
-      width: 20%;
-      top: 0;
-      bottom: 0;
-      background: rgba(245, 158, 11, 0.16);
-      pointer-events: none;
+      position: absolute; left: 60%; width: 20%; top: 0; bottom: 0;
+      background: rgba(245, 158, 11, 0.16); pointer-events: none;
     }
     .cv-zone-crit {
-      position: absolute;
-      left: 80%;
-      width: 20%;
-      top: 0;
-      bottom: 0;
-      background: rgba(244, 63, 94, 0.20);
-      pointer-events: none;
+      position: absolute; left: 80%; width: 20%; top: 0; bottom: 0;
+      background: rgba(244, 63, 94, 0.20); pointer-events: none;
     }
-    .cv-seg-bar {
-      position: relative;
-      z-index: 1;
-      display: block;
-      height: 100%;
-      flex-shrink: 0;
-    }
+    .cv-seg-bar { position: relative; z-index: 1; display: block; height: 100%; flex-shrink: 0; }
     .cv-sub-track {
-      height: 6px;
+      height: 5px;
       border-radius: 999px;
       overflow: hidden;
       display: flex;
       gap: 1.5px;
       background: ${trackBg};
-      margin-top: 5px;
+      margin-top: 4px;
       width: 100%;
     }
     .cv-legend {
       display: flex;
       flex-wrap: wrap;
-      gap: 5px 10px;
-      margin-top: 7px;
+      gap: 4px 8px;
+      margin-top: 6px;
     }
     .cv-legend-item {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      font-size: 10.5px;
+      gap: 3.5px;
+      font-size: 9.5px;
       color: ${muted};
       font-variant-numeric: tabular-nums;
       line-height: 1.25;
     }
-    .cv-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      display: inline-block;
-    }
+    .cv-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
 
-    /* Bento KPI 网格 */
-    .cv-kpi-3 {
+    /* Bento KPI 网格（4 格 / 3 格 / 2 格） */
+    .cv-kpi-4 {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 10px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 8px;
     }
     .cv-kpi-2 {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
+      gap: 6px;
     }
     .cv-kpi {
       background: ${subCardBg};
       border: 1px solid ${borderSub};
-      border-radius: 10px;
-      padding: 8px 10px;
+      border-radius: 9px;
+      padding: 6.5px 8px;
       min-width: 0;
     }
-    .cv-kpi-lbl { font-size: 10px; color: ${muted}; line-height: 1.25; }
+    .cv-kpi-lbl { font-size: 9.5px; color: ${muted}; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cv-kpi-val {
-      font-size: 15px;
+      font-size: 13px;
       font-weight: 700;
       color: ${text};
       line-height: 1.25;
@@ -815,133 +813,158 @@ function buildPopoverShadowCss(isDark: boolean): string {
       letter-spacing: -0.02em;
     }
     .cv-kpi-val.is-speed { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+    .cv-kpi-val.is-save { color: ${isDark ? '#34d399' : '#059669'}; }
     .cv-kpi-sub {
-      font-size: 10px;
+      font-size: 9px;
       color: ${muted};
       line-height: 1.25;
-      margin-top: 2px;
+      margin-top: 1.5px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
     /* 全景脉冲趋势图 */
-    .cv-trend-svg {
-      width: 100%;
-      height: 62px;
-      display: block;
-    }
+    .cv-trend-svg { width: 100%; height: 52px; display: block; }
     .cv-trend-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-top: 5px;
-      font-size: 10px;
+      margin-top: 4px;
+      font-size: 9.5px;
       color: ${muted};
       font-variant-numeric: tabular-nums;
     }
 
+    /* 最新一轮调用明细条（参考 antigravity-context-viewer #latest-call-card） */
+    .cv-latest-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 5px;
+    }
+    .cv-latest-cell {
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 7px;
+      padding: 5px 7px;
+      min-width: 0;
+    }
+    .cv-latest-k { font-size: 9px; color: ${muted}; line-height: 1.2; }
+    .cv-latest-v {
+      font-size: 11px;
+      font-weight: 650;
+      color: ${text};
+      margin-top: 1.5px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cv-latest-v.is-up { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+    .cv-latest-v.is-down { color: ${isDark ? '#34d399' : '#059669'}; }
+
+    /* 逐轮性能明细微表 */
+    .cv-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+    .cv-tbl th {
+      text-align: left;
+      font-size: 9px;
+      font-weight: 600;
+      color: ${muted};
+      padding: 0 4px 5px;
+      border-bottom: 1px solid ${borderSub};
+    }
+    .cv-tbl th.r, .cv-tbl td.r { text-align: right; }
+    .cv-tbl td {
+      padding: 4.5px 4px;
+      border-bottom: 1px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)'};
+      color: ${text};
+      white-space: nowrap;
+    }
+    .cv-tbl tr:last-child td { border-bottom: none; }
+    .cv-tbl .fast { color: ${isDark ? '#4ade80' : '#16a34a'}; font-weight: 600; }
+    .cv-tbl .mid { color: ${isDark ? '#fbbf24' : '#d97706'}; font-weight: 600; }
+    .cv-tbl .slow { color: ${isDark ? '#fb7185' : '#e11d48'}; font-weight: 600; }
+
     /* Token 甜甜圈与分类解剖台 */
     .cv-donut-grid {
       display: grid;
-      grid-template-columns: 90px minmax(0, 1fr);
-      gap: 14px;
+      grid-template-columns: 82px minmax(0, 1fr);
+      gap: 12px;
       align-items: center;
     }
-    .cv-donut-svg { width: 88px; height: 88px; display: block; }
+    .cv-donut-svg { width: 80px; height: 80px; display: block; }
     .cv-donut-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 11px;
-      line-height: 1.4;
-      margin-bottom: 5px;
+      font-size: 10.5px;
+      line-height: 1.35;
+      margin-bottom: 4px;
       font-variant-numeric: tabular-nums;
     }
     .cv-donut-row:last-child { margin-bottom: 0; }
-    .cv-cat-item { margin-bottom: 9px; }
+    .cv-save-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 5.5px 8px;
+      border-radius: 7px;
+      background: rgba(16, 185, 129, 0.10);
+      border: 1px solid rgba(16, 185, 129, 0.24);
+      font-size: 9.5px;
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+      font-variant-numeric: tabular-nums;
+    }
+    .cv-cat-item { margin-bottom: 7.5px; }
     .cv-cat-item:last-child { margin-bottom: 0; }
     .cv-cat-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 11px;
+      font-size: 10px;
       font-variant-numeric: tabular-nums;
     }
     .cv-bar-track {
-      height: 5px;
+      height: 4.5px;
       border-radius: 99px;
       background: ${trackBg};
       overflow: hidden;
-      margin-top: 4px;
+      margin-top: 3px;
     }
     .cv-bar-fill { height: 100%; border-radius: 99px; }
     .cv-chips {
       display: flex;
       flex-wrap: wrap;
-      gap: 4px;
-      margin-top: 5px;
+      gap: 3.5px;
+      margin-top: 4px;
     }
     .cv-chip {
-      font-size: 9.5px;
-      line-height: 1.3;
-      padding: 1.5px 6px;
-      border-radius: 5px;
+      font-size: 9px;
+      line-height: 1.25;
+      padding: 1px 5.5px;
+      border-radius: 4px;
       background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)'};
       color: ${muted};
     }
-
-    /* 4 档推理切工滑轨 */
-    .cv-eff-head {
+    .cv-foot-note {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 6px;
-      font-size: 10.5px;
+      gap: 8px;
+      padding: 2px 2px 0;
+      font-size: 9.5px;
       color: ${muted};
-    }
-    .cv-eff-seg {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 4px;
-      background: ${subCardBg};
-      border: 1px solid ${borderSub};
-      border-radius: 9px;
-      padding: 3px;
-    }
-    .cv-eff-btn {
-      border: 1px solid transparent;
-      margin: 0;
-      background: transparent;
-      color: ${muted};
-      font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-      padding: 5px 4px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: all 150ms ease;
-    }
-    .cv-eff-btn:hover { color: ${text}; background: ${hoverBg}; }
-    .cv-eff-btn.is-active[data-lv="low"] {
-      background: rgba(59, 130, 246, 0.18);
-      border-color: rgba(96, 165, 250, 0.45);
-      color: ${isDark ? '#93c5fd' : '#1d4ed8'};
-    }
-    .cv-eff-btn.is-active[data-lv="medium"] {
-      background: rgba(245, 158, 11, 0.18);
-      border-color: rgba(245, 158, 11, 0.45);
-      color: ${isDark ? '#fcd34d' : '#b45309'};
-    }
-    .cv-eff-btn.is-active[data-lv="high"] {
-      background: rgba(249, 115, 22, 0.18);
-      border-color: rgba(249, 115, 22, 0.45);
-      color: ${isDark ? '#fdba74' : '#c2410c'};
-    }
-    .cv-eff-btn.is-active[data-lv="xhigh"] {
-      background: rgba(168, 85, 247, 0.22);
-      border-color: rgba(192, 132, 252, 0.55);
-      color: ${isDark ? '#e9d5ff' : '#7e22ce'};
+      font-variant-numeric: tabular-nums;
     }
   `;
 }
@@ -1239,31 +1262,16 @@ function bootstrapLayer2(): void {
     openPopoverTrigger = triggerEl;
     anchorBtn.setAttribute('aria-expanded', 'true');
 
-    const renderEffortCard = (curEffort: HeatLevel) => `
-      <div class="cv-card">
-        <div class="cv-eff-head">
-          <span>推理等级切工滑轨</span>
-          <span>Low · Medium · High · Extra High</span>
-        </div>
-        <div class="cv-eff-seg">
-          ${HEAT_SPECS.map(
-            (h) =>
-              `<button type="button" class="cv-eff-btn ${curEffort === h.id ? 'is-active' : ''}" data-lv="${h.id}" title="${h.desc}">${h.label}</button>`
-          ).join('')}
-        </div>
-      </div>
-    `;
-
     const buildTrendSvg = (s: SessionMetrics | null, isDark: boolean): string => {
       const turns = s?.recentTurns ?? [];
       if (turns.length === 0) {
-        return `<div class="cv-lbl" style="padding:10px 0;text-align:center;">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
+        return `<div class="cv-lbl" style="padding:8px 0;text-align:center;">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
       }
-      const w = 416;
-      const h = 62;
+      const w = 408;
+      const h = 52;
       const padX = 4;
       const barGap = 4;
-      const barW = Math.max(8, Math.min(20, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
+      const barW = Math.max(7, Math.min(18, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
       const totalDrawW = turns.length * barW + (turns.length - 1) * barGap;
       const startX = Math.max(padX, w - padX - totalDrawW);
 
@@ -1273,7 +1281,7 @@ function bootstrapLayer2(): void {
       const bars = turns
         .map((t, i) => {
           const v = activeTrendMode === 'total' ? t.usedTokens : Math.abs(t.deltaTokens);
-          const bh = Math.max(4, Math.round((v / maxVal) * (h - 14)));
+          const bh = Math.max(4, Math.round((v / maxVal) * (h - 12)));
           const x = startX + i * (barW + barGap);
           const y = h - 4 - bh;
           const isDrop = activeTrendMode === 'delta' && t.deltaTokens < 0;
@@ -1286,7 +1294,7 @@ function bootstrapLayer2(): void {
                 ? 'rgba(56, 189, 248, 0.48)'
                 : 'rgba(14, 165, 233, 0.45)';
           const tip = `第 ${t.idx} 轮 · 上下文 ${fmtNum(t.usedTokens)} · 变化 ${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}${t.tps ? ` · ${t.tps} tok/s` : ''}`;
-          return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="3" fill="${fill}"><title>${esc(tip)}</title></rect>`;
+          return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}"><title>${esc(tip)}</title></rect>`;
         })
         .join('');
 
@@ -1298,7 +1306,7 @@ function bootstrapLayer2(): void {
           ${bars}
         </svg>
         <div class="cv-trend-foot">
-          <span>近 ${turns.length} 轮脉冲轨迹</span>
+          <span>近 ${turns.length} 轮上下文轨迹</span>
           <span>最新第 ${last.idx} 轮：${fmtNum(last.usedTokens)}（Δ ${deltaTxt}）</span>
         </div>
       `;
@@ -1309,10 +1317,10 @@ function bootstrapLayer2(): void {
       if (pts.length === 0) {
         return `<div class="cv-lbl" style="padding:8px 0;text-align:center;">等待流式生成完成后显示各轮速率对比</div>`;
       }
-      const w = 416;
-      const h = 56;
+      const w = 408;
+      const h = 50;
       const barGap = 4;
-      const barW = Math.max(8, Math.min(22, Math.floor((w - 8 - barGap * (pts.length - 1)) / pts.length)));
+      const barW = Math.max(7, Math.min(20, Math.floor((w - 8 - barGap * (pts.length - 1)) / pts.length)));
       const totalDrawW = pts.length * barW + (pts.length - 1) * barGap;
       const startX = Math.max(4, w - 4 - totalDrawW);
       const maxTps = Math.max(10, ...pts.map((p) => p.tps || 0));
@@ -1320,11 +1328,11 @@ function bootstrapLayer2(): void {
       const bars = pts
         .map((p, i) => {
           const tps = p.tps || 0;
-          const bh = Math.max(4, Math.round((tps / maxTps) * (h - 12)));
+          const bh = Math.max(4, Math.round((tps / maxTps) * (h - 10)));
           const x = startX + i * (barW + barGap);
           const y = h - 4 - bh;
           const fill = tps >= 95 ? '#22c55e' : tps >= 50 ? '#f59e0b' : '#f97316';
-          return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="3" fill="${fill}" opacity="${i === pts.length - 1 ? '1' : '0.68'}"><title>第 ${p.idx} 轮 · ${tps} tok/s · 输出 ${fmtNum(p.outputTokens)}</title></rect>`;
+          return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}" opacity="${i === pts.length - 1 ? '1' : '0.68'}"><title>第 ${p.idx} 轮 · ${tps} tok/s · 输出 ${fmtNum(p.outputTokens)}</title></rect>`;
         })
         .join('');
 
@@ -1335,7 +1343,7 @@ function bootstrapLayer2(): void {
         </svg>
         <div class="cv-trend-foot">
           <span>近 ${pts.length} 次有效流式生成</span>
-          <span>最高 ${maxTps} tok/s</span>
+          <span>峰值 ${maxTps} tok/s</span>
         </div>
       `;
     };
@@ -1343,7 +1351,7 @@ function bootstrapLayer2(): void {
     const renderPop = () => {
       const isDark = resolveIsDark(CFG.themeMode);
       const s = telemetry?.session ?? null;
-      const curEffort = detectCurrentEffortFromTrigger(openPopoverTrigger);
+      const totals = telemetry?.totals;
 
       const used = s?.contextUsedTokens ?? 0;
       const max = s?.contextMaxTokens ?? 0;
@@ -1354,6 +1362,29 @@ function bootstrapLayer2(): void {
       const outTok = s?.totalOutputTokens ?? 0;
       const thinkTok = s?.totalThinkingTokens ?? 0;
       const sessionTotal = freshTok + cacheTok + outTok;
+      const turns = s?.recentTurns ?? [];
+      const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+
+      // 估算距离 80% 建议压缩线剩余大约可对话轮数
+      const posDeltas = turns.filter((t) => t.deltaTokens > 0).map((t) => t.deltaTokens);
+      const avgStepGrow = posDeltas.length > 0 ? posDeltas.reduce((a, b) => a + b, 0) / posDeltas.length : 0;
+      const safeCap = max * 0.8;
+      const etaTurnsTxt =
+        max <= 0
+          ? ''
+          : used >= safeCap
+            ? '建议 /compact 压缩'
+            : avgStepGrow > 500
+              ? `距 80% 约剩 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`
+              : `距 80% 尚余 ${fmtNum(safeCap - used)}`;
+
+      // 估算缓存读相对原价输入节省比例（以标准 10:1 缓存读折扣估算）
+      const uncachedPromptEq = freshTok + cacheTok;
+      const cacheSavePct = uncachedPromptEq > 0 ? Math.round(((cacheTok * 0.9) / uncachedPromptEq) * 100) : 0;
+      const estSavedUsd =
+        s && s.estimatedCostUsd > 0 && cacheSavePct > 0
+          ? s.estimatedCostUsd * (cacheSavePct / Math.max(12, 100 - cacheSavePct))
+          : 0;
 
       const statusMeta = !s || max <= 0
         ? { cls: '', txt: '读取中' }
@@ -1369,6 +1400,8 @@ function bootstrapLayer2(): void {
         (s?.modelName && s.modelName !== 'Unknown' ? s.modelName : '') ||
         (openPopoverTrigger?.textContent || '').replace(/∨/g, '').trim() ||
         '当前模型';
+      const hasSplitRole =
+        Boolean(s?.plannerModelName && s?.executionModelName && s.plannerModelName !== s.executionModelName);
 
       let bodyHtml = '';
 
@@ -1428,7 +1461,9 @@ function bootstrapLayer2(): void {
             <div class="cv-meta-row">
               <span class="cv-model-badge">${esc(modelLabel)}</span>
               <span class="cv-pill">${s ? `${s.generationCount} 轮 · ${s.stepCount} 步` : '等待读取'}</span>
-              ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn">已压缩 ${s.compactionCount} 次</span>` : ''}
+              ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn">压缩 ${s.compactionCount} 次</span>` : ''}
+              ${s && s.subagentCount > 0 ? `<span class="cv-pill">子代理 ${s.subagentCount}</span>` : ''}
+              ${hasSplitRole ? `<span class="cv-pill">双模型协同</span>` : ''}
             </div>
             <div class="cv-hero-grid">
               <div class="cv-vial-col">
@@ -1437,10 +1472,15 @@ function bootstrapLayer2(): void {
               </div>
               <div class="cv-hero-right">
                 <div class="cv-nums-row">
-                  <span class="cv-used-big">${max > 0 ? fmtNum(used) : '--'}</span>
-                  <span class="cv-limit-sub">/ ${max > 0 ? fmtNum(max) : '--'}</span>
+                  <div>
+                    <span class="cv-used-big">${max > 0 ? fmtNum(used) : '--'}</span>
+                    <span class="cv-limit-sub"> / ${max > 0 ? fmtNum(max) : '--'}</span>
+                  </div>
+                  <span class="cv-eta-hint">${esc(etaTurnsTxt)}</span>
                 </div>
-                <div class="cv-rem-line">${max > 0 ? `已占 ${pct}% · 剩余 ${fmtNum(rem)}` : '当前会话上下文尚未就绪'}</div>
+                <div class="cv-rem-line">
+                  <span>${max > 0 ? `已占 ${pct}% · 剩余 ${fmtNum(rem)}` : '当前会话上下文尚未就绪'}</span>
+                </div>
 
                 <div class="cv-track-head">
                   <span class="cv-lbl">上下文双轨结构</span>
@@ -1462,21 +1502,26 @@ function bootstrapLayer2(): void {
             </div>
           </div>
 
-          <div class="cv-kpi-3">
+          <div class="cv-kpi-4">
             <div class="cv-kpi">
-              <div class="cv-kpi-lbl">缓存命中率</div>
-              <div class="cv-kpi-val">${s ? `${s.cacheHitRate}%` : '--'}</div>
-              <div class="cv-kpi-sub">命中 ${fmtNum(cacheTok)}</div>
+              <div class="cv-kpi-lbl">缓存命中</div>
+              <div class="cv-kpi-val is-save">${s ? `${s.cacheHitRate}%` : '--'}</div>
+              <div class="cv-kpi-sub">读 ${fmtNum(cacheTok)}</div>
             </div>
             <div class="cv-kpi">
               <div class="cv-kpi-lbl">本次会话总计</div>
               <div class="cv-kpi-val">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</div>
-              <div class="cv-kpi-sub">输出 ${fmtNum(outTok)}</div>
+              <div class="cv-kpi-sub">出 ${fmtNum(outTok)}</div>
             </div>
             <div class="cv-kpi">
-              <div class="cv-kpi-lbl">参考等值费用</div>
+              <div class="cv-kpi-lbl">流式 / 首字</div>
+              <div class="cv-kpi-val is-speed">${s?.streamingTps ? `${s.streamingTps}` : '--'}</div>
+              <div class="cv-kpi-sub">${s?.avgTtftMs ? `TTFT ${s.avgTtftMs}ms` : 'tok/s'}</div>
+            </div>
+            <div class="cv-kpi">
+              <div class="cv-kpi-lbl">参考估算</div>
               <div class="cv-kpi-val">${s ? fmtCost(s.estimatedCostUsd) : '--'}</div>
-              <div class="cv-kpi-sub">本地离线测算</div>
+              <div class="cv-kpi-sub">${estSavedUsd > 0.005 ? `省约 ${fmtCost(estSavedUsd)}` : '本地测算'}</div>
             </div>
           </div>
 
@@ -1491,7 +1536,35 @@ function bootstrapLayer2(): void {
             ${buildTrendSvg(s, isDark)}
           </div>
 
-          ${renderEffortCard(curEffort)}
+          ${
+            latestTurn
+              ? `
+          <div class="cv-card">
+            <div class="cv-sec-title" style="margin-bottom:4px;">
+              <span>最新第 ${latestTurn.idx} 轮调用明细</span>
+              <span>${esc(latestTurn.modelName !== 'Unknown' ? latestTurn.modelName : modelLabel)}</span>
+            </div>
+            <div class="cv-latest-grid">
+              <div class="cv-latest-cell">
+                <div class="cv-latest-k">上下文增量</div>
+                <div class="cv-latest-v ${latestTurn.deltaTokens < 0 ? 'is-down' : 'is-up'}">${latestTurn.deltaTokens >= 0 ? '+' : ''}${fmtNum(latestTurn.deltaTokens)}</div>
+              </div>
+              <div class="cv-latest-cell">
+                <div class="cv-latest-k">本轮输入/缓读</div>
+                <div class="cv-latest-v">${fmtNum(latestTurn.inputTokens)} / ${fmtNum(latestTurn.cacheReadTokens)}</div>
+              </div>
+              <div class="cv-latest-cell">
+                <div class="cv-latest-k">本轮产出</div>
+                <div class="cv-latest-v">${fmtNum(latestTurn.outputTokens)}${latestTurn.thinkingTokens > 0 ? ` (思${fmtNum(latestTurn.thinkingTokens)})` : ''}</div>
+              </div>
+              <div class="cv-latest-cell">
+                <div class="cv-latest-k">速率 / 耗时</div>
+                <div class="cv-latest-v">${latestTurn.tps ? `${latestTurn.tps} t/s` : '--'} · ${fmtSec(latestTurn.streamingMs)}</div>
+              </div>
+            </div>
+          </div>`
+              : ''
+          }
         `;
       } else if (activePopTab === 'speed') {
         const avgTps = s?.streamingTps ?? null;
@@ -1509,6 +1582,7 @@ function bootstrapLayer2(): void {
               : avgTps >= 50
                 ? { cls: 'is-warn', txt: '高效稳健' }
                 : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
+        const recentRows = [...turns].reverse().slice(0, 6);
 
         bodyHtml = `
           <div class="cv-card">
@@ -1530,21 +1604,26 @@ function bootstrapLayer2(): void {
             </div>
           </div>
 
-          <div class="cv-kpi-3">
+          <div class="cv-kpi-4">
             <div class="cv-kpi">
-              <div class="cv-kpi-lbl">平均首字延迟</div>
+              <div class="cv-kpi-lbl">平均首字</div>
               <div class="cv-kpi-val">${ttftMs !== null ? `${ttftMs}ms` : '--'}</div>
-              <div class="cv-kpi-sub">TTFT 响应耗时</div>
+              <div class="cv-kpi-sub">TTFT 耗时</div>
             </div>
             <div class="cv-kpi">
-              <div class="cv-kpi-lbl">本会话总输出</div>
+              <div class="cv-kpi-lbl">总输出</div>
               <div class="cv-kpi-val">${outTok > 0 ? fmtNum(outTok) : '--'}</div>
               <div class="cv-kpi-sub">正文 ${fmtNum(respTok)}</div>
             </div>
             <div class="cv-kpi">
-              <div class="cv-kpi-lbl">深度思考 Token</div>
+              <div class="cv-kpi-lbl">深度思考</div>
               <div class="cv-kpi-val">${thinkTok > 0 ? fmtNum(thinkTok) : '--'}</div>
-              <div class="cv-kpi-sub">占比 ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
+              <div class="cv-kpi-sub">占 ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
+            </div>
+            <div class="cv-kpi">
+              <div class="cv-kpi-lbl">有效轮次</div>
+              <div class="cv-kpi-val">${turns.filter((t) => t.tps).length} / ${s?.generationCount ?? 0}</div>
+              <div class="cv-kpi-sub">步数 ${s?.stepCount ?? 0}</div>
             </div>
           </div>
 
@@ -1554,7 +1633,7 @@ function bootstrapLayer2(): void {
               <span>${outTok > 0 ? `正文 ${respPct}% / 思考 ${thinkPct}%` : ''}</span>
             </div>
             ${buildSpeedBarsSvg(s, isDark)}
-            <div class="cv-sub-track" style="height:7px;margin-top:8px;">
+            <div class="cv-sub-track" style="height:6px;margin-top:6px;">
               <span class="cv-seg-bar" style="width:${outTok > 0 ? respPct : 0}%;background:#38bdf8"></span>
               <span class="cv-seg-bar" style="width:${outTok > 0 ? thinkPct : 0}%;background:#f59e0b"></span>
             </div>
@@ -1564,7 +1643,41 @@ function bootstrapLayer2(): void {
             </div>
           </div>
 
-          ${renderEffortCard(curEffort)}
+          <div class="cv-card">
+            <div class="cv-sec-title">
+              <span>近期逐轮性能明细</span>
+              <span>最新 6 轮</span>
+            </div>
+            ${
+              recentRows.length > 0
+                ? `<table class="cv-tbl">
+                    <thead>
+                      <tr>
+                        <th>轮次</th>
+                        <th class="r">首字 TTFT</th>
+                        <th class="r">速率</th>
+                        <th class="r">流式耗时</th>
+                        <th class="r">产出 / 上下文 Δ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${recentRows
+                        .map((r) => {
+                          const spCls = !r.tps ? '' : r.tps >= 95 ? 'fast' : r.tps >= 50 ? 'mid' : 'slow';
+                          return `<tr>
+                            <td>#${r.idx}</td>
+                            <td class="r">${r.ttftMs ? `${r.ttftMs}ms` : '--'}</td>
+                            <td class="r ${spCls}">${r.tps ? `${r.tps} t/s` : '--'}</td>
+                            <td class="r">${fmtSec(r.streamingMs)}</td>
+                            <td class="r">${fmtNum(r.outputTokens)} / ${r.deltaTokens >= 0 ? '+' : ''}${fmtNum(r.deltaTokens)}</td>
+                          </tr>`;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>`
+                : '<div class="cv-lbl">尚无逐轮性能明细记录。</div>'
+            }
+          </div>
         `;
       } else {
         const donutParts = [
@@ -1573,7 +1686,7 @@ function bootstrapLayer2(): void {
           { lbl: '模型输出', val: outTok, col: '#a78bfa' }
         ];
         const donutTotal = Math.max(1, freshTok + cacheTok + outTok);
-        const dr = 34;
+        const dr = 31;
         const dCirc = 2 * Math.PI * dr;
         let accFrac = 0;
         const donutRings = donutParts
@@ -1583,7 +1696,7 @@ function bootstrapLayer2(): void {
             const dash = frac * dCirc;
             const offset = -accFrac * dCirc;
             accFrac += frac;
-            return `<circle cx="44" cy="44" r="${dr}" fill="none" stroke="${p.col}" stroke-width="10" stroke-dasharray="${dash.toFixed(2)} ${(dCirc - dash).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 44 44)" />`;
+            return `<circle cx="40" cy="40" r="${dr}" fill="none" stroke="${p.col}" stroke-width="9" stroke-dasharray="${dash.toFixed(2)} ${(dCirc - dash).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 40 40)" />`;
           })
           .join('');
 
@@ -1591,14 +1704,14 @@ function bootstrapLayer2(): void {
           <div class="cv-card">
             <div class="cv-sec-title">
               <span>Token 构成与费用</span>
-              <span>离线估算 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
+              <span>会话参考估算 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
             </div>
             <div class="cv-donut-grid">
-              <svg class="cv-donut-svg" viewBox="0 0 88 88" aria-hidden="true">
-                <circle cx="44" cy="44" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="10" />
+              <svg class="cv-donut-svg" viewBox="0 0 80 80" aria-hidden="true">
+                <circle cx="40" cy="40" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="9" />
                 ${donutRings}
-                <text x="44" y="42" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="13" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
-                <text x="44" y="55" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="8.5">会话总计</text>
+                <text x="40" y="38" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="11.5" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
+                <text x="40" y="50" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="8">会话总计</text>
               </svg>
               <div>
                 ${donutParts
@@ -1616,12 +1729,20 @@ function bootstrapLayer2(): void {
                 </div>
               </div>
             </div>
+            ${
+              cacheTok > 0
+                ? `<div class="cv-save-strip">
+                    <span>✦ 提示词缓存命中率 ${s?.cacheHitRate ?? 0}%</span>
+                    <span>等效节省约 ${cacheSavePct}% 输入成本${estSavedUsd > 0.005 ? `（≈ ${fmtCost(estSavedUsd)}）` : ''}</span>
+                  </div>`
+                : ''
+            }
           </div>
 
           <div class="cv-card">
             <div class="cv-sec-title">
               <span>上下文解剖台 · 分类清单</span>
-              <span>${cats.length > 0 ? `共 ${cats.length} 类 · ${fmtNum(used)}` : '暂无明细'}</span>
+              <span>${cats.length > 0 ? `共 ${cats.length} 类 · 已用 ${fmtNum(used)}` : '暂无明细'}</span>
             </div>
             ${
               cats.length > 0
@@ -1642,7 +1763,7 @@ function bootstrapLayer2(): void {
                       ${
                         c.children && c.children.length > 0
                           ? `<div class="cv-chips">${c.children
-                              .slice(0, 5)
+                              .slice(0, 6)
                               .map((ch) => `<span class="cv-chip">${esc(ch.label)} · ${fmtNum(ch.tokens)}</span>`)
                               .join('')}</div>`
                           : ''
@@ -1653,6 +1774,15 @@ function bootstrapLayer2(): void {
                 : '<div class="cv-lbl">当前会话尚未记录上下文分类拆解。</div>'
             }
           </div>
+
+          ${
+            totals && totals.totalTokens > 0
+              ? `<div class="cv-foot-note">
+                  <span>本机历史累计（${totals.scannedSessions} 个会话）</span>
+                  <span>${fmtNum(totals.totalTokens)} Tokens · 估 ${fmtCost(totals.estimatedTotalCostUsd)}</span>
+                </div>`
+              : ''
+          }
         `;
       }
 
@@ -1662,10 +1792,10 @@ function bootstrapLayer2(): void {
       );
       const anchorRect = anchorHostEl.getBoundingClientRect();
       const boxRect = composerBox ? composerBox.getBoundingClientRect() : anchorRect;
-      const panelW = Math.min(468, window.innerWidth - 24);
+      const panelW = Math.min(456, window.innerWidth - 24);
       const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, anchorRect.left - 8));
       const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
-      const maxH = Math.max(260, Math.min(window.innerHeight - 36, boxRect.top - 22));
+      const maxH = Math.max(260, Math.min(window.innerHeight - 36, boxRect.top - 20));
 
       shadow.innerHTML = `
         <style>${buildPopoverShadowCss(isDark)}</style>
@@ -1685,12 +1815,13 @@ function bootstrapLayer2(): void {
             <button type="button" class="cv-tab ${activePopTab === 'session' ? 'is-active' : ''}" data-tab="session" role="tab">当前会话</button>
             <button type="button" class="cv-tab ${activePopTab === 'speed' ? 'is-active' : ''}" data-tab="speed" role="tab">速度与耗时</button>
             <button type="button" class="cv-tab ${activePopTab === 'tokens' ? 'is-active' : ''}" data-tab="tokens" role="tab">Token 构成</button>
+            <span class="cv-tabs-meta">${s?.lastModifiedMs ? `更新于 ${fmtAgo(s.lastModifiedMs)}` : ''}</span>
           </div>
           <div class="cv-body">${bodyHtml}</div>
         </section>
       `;
 
-      // 挂载美化动态硼硅玻璃试管（默认始终激活动态水波与气泡）
+      // 挂载美化动态硼硅玻璃试管
       popoverVial?.destroy();
       popoverVial = null;
       const canvas = shadow.querySelector('canvas.cv-vial-canvas') as HTMLCanvasElement | null;
@@ -1728,16 +1859,6 @@ function bootstrapLayer2(): void {
           if (!mode || mode === activeTrendMode) return;
           activeTrendMode = mode;
           renderPop();
-        });
-      }
-      for (const btn of shadow.querySelectorAll<HTMLButtonElement>('.cv-eff-btn')) {
-        btn.addEventListener('click', () => {
-          const lv = (btn.dataset.lv as HeatLevel) || 'medium';
-          const switched = applyHostModelSwitch(openPopoverTrigger, { targetEffort: lv });
-          for (const b of shadow.querySelectorAll('.cv-eff-btn')) b.classList.toggle('is-active', b === btn);
-          if (!switched.ok) {
-            btn.title = '未在当前模型下找到该档位，请点模型名确认';
-          }
         });
       }
     };
@@ -1973,7 +2094,7 @@ function bootstrapLayer2(): void {
             </button>
             <button type="button" class="unit unit-speed" aria-label="模型输出速度" aria-expanded="false">
               <span class="ico" aria-hidden="true">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
                   <path d="M9.6 1.2L3.5 9.1h4.1L6.4 14.8l6.1-7.9H8.4l1.2-5.7z" fill="#f97316"/>
                   <path d="M9.1 2.2L4.7 8.4h3.2L7.1 13.4l3.6-5.1H7.9l1.2-6.1z" fill="#fbbf24" opacity="0.88"/>
                 </svg>
@@ -1982,7 +2103,7 @@ function bootstrapLayer2(): void {
             </button>
             <button type="button" class="unit unit-tokens" aria-label="本次会话总计 Token" aria-expanded="false">
               <span class="ico ico-purple" aria-hidden="true">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                   <path d="M3.2 13V9.2M8 13V3.8M12.8 13V6.8"/>
                 </svg>
               </span>

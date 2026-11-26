@@ -363,8 +363,10 @@ export class SqliteAnalyticsService {
         inputTokens: g.inputTokens,
         cacheReadTokens: g.cacheReadTokens,
         outputTokens: g.outputTokens,
+        thinkingTokens: g.thinkingTokens,
         tps: turnTps,
         ttftMs: g.ttftMs,
+        streamingMs: g.streamingMs,
         modelName: g.modelName
       });
       prevUsed = curUsed;
