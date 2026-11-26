@@ -4,12 +4,12 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
-import { buildLayer2InjectScript } from './payload.js';
 
 interface CdpTarget {
   id: string;
@@ -19,12 +19,33 @@ interface CdpTarget {
   webSocketDebuggerUrl?: string;
 }
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataDir = resolveDataDir();
 const quotaService = new QuotaService(dataDir);
 const analyticsService = new SqliteAnalyticsService();
 
-const activeSessions = new Map<string, { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }>();
+const activeSessions = new Map<
+  string,
+  { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }
+>();
 let lastSettingsFingerprint = '';
+
+function resolveClientBundlePath(): string {
+  const adjacent = resolve(__dirname, 'cdp-client.js');
+  if (existsSync(adjacent)) return adjacent;
+  return resolve(__dirname, '../../dist/cdp-client.js');
+}
+
+function buildInjectSource(settings: PluginSettings, docGen: string): string {
+  const bootConfig = JSON.stringify({
+    docGen,
+    themeMode: settings.appearance.theme,
+    vialAnimation: settings.appearance.vialAnimation,
+    flags: settings.layer2Cdp
+  });
+  const bundleCode = readFileSync(resolveClientBundlePath(), 'utf8');
+  return `window.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\n${bundleCode}`;
+}
 
 function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled: boolean): void {
   try {
@@ -100,26 +121,30 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     ws.send(JSON.stringify({ id: msgId++, method, params }));
   };
 
-  const pushMetricsToPage = async () => {
-    const [quota, sess] = await Promise.all([
-      quotaService.getQuota({ lowThresholdPercent: settings.quota.lowThresholdPercent }),
+  const pushTelemetryToPage = async (forceRefresh = false) => {
+    const [quota, session] = await Promise.all([
+      quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
       Promise.resolve(analyticsService.getActiveSessionMetrics())
     ]);
-    const primary = quota.groups[0]?.primaryBucket;
-    const quotaLabel = primary ? `${primary.window} ${Math.round(primary.remainingPercent)}%` : '额度未知';
     const payload = JSON.stringify({
-      contextPercent: sess?.contextUsagePercent ?? 0,
-      quotaLabel
+      fetchedAtMs: quota.fetchedAtMs,
+      quotaState: quota.state,
+      groups: quota.groups,
+      models: quota.models,
+      session
     });
     send('Runtime.evaluate', {
-      expression: `window.__agyPrismLayer2PushMetrics && window.__agyPrismLayer2PushMetrics(${payload})`,
+      expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
       silent: true
     });
   };
 
   const cleanup = () => {
     try {
-      send('Runtime.evaluate', { expression: 'window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()', silent: true });
+      send('Runtime.evaluate', {
+        expression: 'window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()',
+        silent: true
+      });
     } catch {
       // 忽略关闭期错误
     }
@@ -137,7 +162,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     send('Runtime.enable');
     send('Page.getFrameTree');
     send('Runtime.addBinding', { name: '__agyPrismLayer2Bridge' });
-    const script = buildLayer2InjectScript(settings, docGen);
+    const script = buildInjectSource(settings, docGen);
     send('Page.addScriptToEvaluateOnNewDocument', { source: script });
     send('Runtime.evaluate', { expression: script, silent: true });
     writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
@@ -162,13 +187,16 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
         }
       }
       if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agyPrismLayer2Bridge') {
-        // 严格防子 iframe 越权：校验主 Frame 上下文 ID 与文档代际令牌
         const ctxId = Number(msg.params.executionContextId);
         if (mainContextId !== null && ctxId !== mainContextId) return;
-        const body = JSON.parse(String(msg.params.payload || '{}')) as { docGen?: string; type?: string };
+        const body = JSON.parse(String(msg.params.payload || '{}')) as {
+          docGen?: string;
+          type?: string;
+          forceRefresh?: boolean;
+        };
         if (body.docGen !== docGen) return;
         if (body.type === 'pull_metrics') {
-          void pushMetricsToPage();
+          void pushTelemetryToPage(Boolean(body.forceRefresh));
         }
       }
     } catch {
@@ -176,13 +204,8 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     }
   });
 
-  ws.addEventListener('close', () => {
-    activeSessions.delete(target.id);
-  });
-
-  ws.addEventListener('error', () => {
-    activeSessions.delete(target.id);
-  });
+  ws.addEventListener('close', () => activeSessions.delete(target.id));
+  ws.addEventListener('error', () => activeSessions.delete(target.id));
 }
 
 function detachAll(): void {
@@ -199,9 +222,8 @@ async function pollLoop(): Promise<void> {
     return;
   }
 
-  const fp = JSON.stringify({ appearance: settings.appearance.theme, l2: settings.layer2Cdp });
+  const fp = JSON.stringify({ appearance: settings.appearance, l2: settings.layer2Cdp });
   if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
-    // 配置变动时重新注入保持同步
     detachAll();
   }
   lastSettingsFingerprint = fp;

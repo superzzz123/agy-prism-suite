@@ -686,11 +686,10 @@ function renderSettingsTab(data: OverviewPayload): string {
         <span class="badge ${s.layer2Cdp.enabled ? 'low' : 'unknown'}">${s.layer2Cdp.enabled ? '已预设启用' : '默认关闭'}</span>
       </div>
       ${renderToggle('layer2Cdp.enabled', '启用 Layer 2 独立 Sidecar', '仅在检测到调试端口时挂载，绝不静默杀进程，关闭不影响 Layer 1', s.layer2Cdp.enabled)}
-      ${renderToggle('layer2Cdp.theme', '宿主主窗口光学皮肤', '纯本地 CSS 覆写', s.layer2Cdp.theme)}
-      ${renderToggle('layer2Cdp.vial', '输入框旁物理水瓶', '复用 Layer 1 实时数据', s.layer2Cdp.vial)}
-      ${renderToggle('layer2Cdp.mascot', '轻量像素桌宠', '净室原创 5 态小宠，空闲 0fps', s.layer2Cdp.mascot)}
-      ${renderToggle('layer2Cdp.effortSlider', '推理力度滑块', '仅调用宿主原生合法模型档位', s.layer2Cdp.effortSlider)}
-      ${renderToggle('layer2Cdp.contextMenuBtw', '右键 /btw 与斜杠快捷菜单', '触发原生 /btw 与 /plan /compact', s.layer2Cdp.contextMenuBtw)}
+      ${renderToggle('layer2Cdp.theme', '宿主光学全局主题（自动适配深/浅）', 'Daylight Crystal 日光水晶与 Smoked Obsidian 暗黑切面玻璃风格', s.layer2Cdp.theme)}
+      ${renderToggle('layer2Cdp.vial', '对话框内嵌监控胶囊与详单浮层', '紧贴输入框工具栏显示上下文圆环、5h/7d 额度与速度（无右下角悬浮）', s.layer2Cdp.vial)}
+      ${renderToggle('layer2Cdp.effortSlider', '长按模型按钮弹出 Model Lab 与 4 档切换', '长按模型名弹出 118 格周期表与元素百科，支持 Low/Med/High/Extra High', s.layer2Cdp.effortSlider)}
+      ${renderToggle('layer2Cdp.contextMenuBtw', '右键 /btw 与斜杠快捷菜单', '亮/暗自适应玻璃菜单，触发原生 /btw 与 /plan /compact', s.layer2Cdp.contextMenuBtw)}
     </div>
   `;
 }

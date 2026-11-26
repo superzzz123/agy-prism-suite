@@ -3,5 +3,5 @@
   "description": "可选解耦的净室 CDP 外观与快捷交互守护进程（默认关闭，仅在设置开启且检测到调试端口时生效，绝不强杀宿主）。",
   "command": "node",
   "args": ["../../dist/cdp-sidecar.mjs"],
-  "restart_policy": "on-failure"
+  "restart_policy": "always"
 }

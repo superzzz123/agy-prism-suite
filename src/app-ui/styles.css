@@ -666,6 +666,53 @@ html[data-prism-theme="crystal"] .mlab-active-pill {
   text-overflow: ellipsis;
 }
 
+.mlab-bio-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--p-surface-2);
+  border: 1px solid var(--p-border-strong);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.mlab-bio-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1.5px solid var(--p-border-strong);
+  background: var(--p-surface-3);
+}
+
+.mlab-bio-badge.tone-mint { background: rgba(60, 198, 158, 0.2); border-color: #3cc69e; }
+.mlab-bio-badge.tone-violet { background: rgba(164, 111, 242, 0.22); border-color: #a46ff2; }
+.mlab-bio-badge.tone-coral { background: rgba(227, 110, 69, 0.22); border-color: #e36e45; }
+.mlab-bio-badge.tone-amber { background: rgba(244, 200, 106, 0.2); border-color: #f4c86a; }
+.mlab-bio-badge.tone-radio { background: rgba(200, 201, 70, 0.22); border-color: #c8c946; }
+
+.mlab-bio-z { font-size: 8.5px; opacity: 0.72; line-height: 1; }
+.mlab-bio-sym { font-size: 16px; font-weight: 700; line-height: 1.15; }
+.mlab-bio-body { min-width: 0; flex: 1; }
+.mlab-bio-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.mlab-bio-en { font-size: 11px; color: var(--p-text-muted); }
+.mlab-bio-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--p-text-muted);
+}
+.mlab-bio-mass { font-size: 10px; color: var(--p-text-dim); margin-left: auto; }
+.mlab-bio-intro { font-size: 11px; color: var(--p-text-muted); margin-top: 2px; line-height: 1.35; }
+.mlab-bio-quota { font-size: 10.5px; color: var(--p-accent); margin-top: 2px; }
+
 .mlab-range-marker {
   display: grid;
   place-items: center;
@@ -784,6 +831,11 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
   background: radial-gradient(circle, rgba(249, 115, 22, 0.95), rgba(239, 68, 68, 0.4), transparent 72%);
 }
 
+.mlab-flask-slot[data-heat="xhigh"] .mlab-burner-glow {
+  opacity: 0.96;
+  background: radial-gradient(circle, rgba(192, 132, 252, 0.98), rgba(244, 114, 182, 0.55), transparent 72%);
+}
+
 .flask-svg {
   width: 100%;
   height: 100%;
@@ -892,6 +944,13 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
   color: #f29b7e;
 }
 
+.mlab-heat-btn.is-active[data-heat="xhigh"] {
+  background: #3b1d52;
+  border-color: rgba(192, 132, 252, 0.55);
+  color: #e9d5ff;
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.3);
+}
+
 .mlab-chaos-btn {
   appearance: none;
   border: 1px solid rgba(251, 113, 133, 0.35);
@@ -951,6 +1010,12 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
 .mlab-brew-btn[data-heat="high"] {
   background: linear-gradient(135deg, #e6a896, #f0b6a5);
   color: #26110b;
+}
+
+.mlab-brew-btn[data-heat="xhigh"] {
+  background: linear-gradient(135deg, #c084fc, #f472b6);
+  color: #1c0826;
+  box-shadow: 0 0 16px rgba(192, 132, 252, 0.38);
 }
 
 .mlab-brew-btn:active { transform: scale(0.96); }

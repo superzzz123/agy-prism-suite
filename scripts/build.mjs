@@ -36,7 +36,19 @@ async function main() {
     });
   }
 
-  // 2. 构建净室光学棱镜 MCP App 前端并内联为单文件 HTML（满足默认 CSP）
+  // 2. 构建 Layer 2 净室宿主页客户端单文件 IIFE（供 cdp-sidecar 读取注入）
+  await build({
+    entryPoints: [resolve(rootDir, 'src/cdp-layer/injected-client.ts')],
+    outfile: resolve(distDir, 'cdp-client.js'),
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false
+  });
+
+  // 3. 构建净室光学棱镜 MCP App 前端并内联为单文件 HTML（满足默认 CSP）
   const uiResult = await build({
     entryPoints: [resolve(rootDir, 'src/app-ui/app.ts')],
     bundle: true,
@@ -73,7 +85,7 @@ async function main() {
   const htmlOut = resolve(distDir, 'app.html');
   writeFileSync(htmlOut, html, 'utf8');
 
-  for (const file of ['mcp-server.mjs', 'hook-session-start.mjs', 'hook-compact-rehydrate.mjs', 'hook-auto-title.mjs', 'cdp-sidecar.mjs', 'app.html']) {
+  for (const file of ['mcp-server.mjs', 'hook-session-start.mjs', 'hook-compact-rehydrate.mjs', 'hook-auto-title.mjs', 'cdp-sidecar.mjs', 'cdp-client.js', 'app.html']) {
     const size = (statSync(resolve(distDir, file)).size / 1024).toFixed(1);
     console.log(`[build] dist/${file.padEnd(28)} (${size} KB)`);
   }

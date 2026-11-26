@@ -1,103 +1,20 @@
 // 净室复刻并增强 Gemini 4 Model Lab 118 格标准元素周期表炼金选择器
-// 特性：格点涟漪波、抛物线液滴、Heat 炉火色温联动、成功星屑粒子、乱选/失稳配方多阶段 2D Canvas 爆炸特效
+// 特性：完整 118 号元素中文百科浮卡、4 档推理力度（含 Extra High）、格点涟漪、抛物线液滴、星屑与乱选爆炸特效
 
+import {
+  ALKALI_SYMBOLS,
+  ALL_ELEMENTS,
+  FEATURED_BY_SYMBOL,
+  FEATURED_SYMBOL_SET,
+  HALOGEN_SYMBOLS,
+  HEAT_SPECS,
+  type ElementInfo,
+  type HeatLevel
+} from '../shared/elements-catalog.js';
 import type { ModelQuotaItem } from '../shared/types.js';
 import { ErlenmeyerFlaskController } from './flask-vial.js';
 
-export type HeatLevel = 'low' | 'medium' | 'high';
-
-interface ChemicalElement {
-  z: number;
-  symbol: string;
-  name: string;
-  row: number; // 1..7 主表, 8=镧系, 9=锕系
-  col: number; // 1..18
-  family: 'core' | 'alkali' | 'halogen' | 'noble' | 'radioactive' | 'metal' | 'other';
-  radioactive?: boolean;
-  heavy?: boolean;
-}
-
-export interface FeaturedElementSpec {
-  symbol: string;
-  tone: 'mint' | 'violet' | 'coral' | 'amber';
-  color: string;
-  accent: string;
-  displayName: string;
-  matchRegex: RegExp;
-}
-
-const FEATURED_SPECS: FeaturedElementSpec[] = [
-  { symbol: 'H', tone: 'mint', color: '#3cc69e', accent: '#7be8c7', displayName: 'Hydrogen · Flash Lite', matchRegex: /flash[-_\s]?lite|hydrogen/i },
-  { symbol: 'He', tone: 'mint', color: '#22d3ee', accent: '#7dd3fc', displayName: 'Helium · Fast', matchRegex: /helium|2\.5.*flash/i },
-  { symbol: 'C', tone: 'violet', color: '#a46ff2', accent: '#d2b4ff', displayName: 'Carbon · Claude', matchRegex: /claude|sonnet|opus/i },
-  { symbol: 'Ne', tone: 'coral', color: '#e36e45', accent: '#f7a588', displayName: 'Neon · Gemini 4 Pro', matchRegex: /neon|pro/i },
-  { symbol: 'Ar', tone: 'mint', color: '#3cc69e', accent: '#7be8c7', displayName: 'Argon · Gemini 4 Flash', matchRegex: /argon|flash/i },
-  { symbol: 'Kr', tone: 'violet', color: '#a478f0', accent: '#cfb6ff', displayName: 'Krypton · Reasoning', matchRegex: /krypton|opus|thinking|high/i },
-  { symbol: 'Xe', tone: 'amber', color: '#f4c86a', accent: '#fae0a0', displayName: 'Xenon · GPT / 3P', matchRegex: /gpt|o3|o4|xenon/i }
-];
-
-const FEATURED_SYMBOLS = new Set(FEATURED_SPECS.map((s) => s.symbol));
-const ALKALI_SYMBOLS = new Set(['Li', 'Na', 'K', 'Rb', 'Cs', 'Fr']);
-const HALOGEN_SYMBOLS = new Set(['F', 'Cl', 'Br', 'I', 'At', 'Ts']);
-const NOBLE_SYMBOLS = new Set(['He', 'Ne', 'Ar', 'Kr', 'Xe', 'Rn', 'Og']);
-const RADIOACTIVE_SYMBOLS = new Set(['U', 'Pu', 'Th', 'Ra', 'Po', 'Rn', 'Ac', 'Np', 'Am', 'Cm', 'Bk', 'Cf', 'Es', 'Fm', 'Md', 'No', 'Lr', 'Fr', 'Rf', 'Db', 'Sg', 'Bh', 'Hs', 'Mt', 'Ds', 'Rg', 'Cn', 'Nh', 'Fl', 'Mc', 'Lv', 'Ts', 'Og']);
-const HEAVY_CATALYSTS = new Set(['Au', 'Fe', 'Pt', 'Hg', 'Pb', 'Os', 'Ir', 'W', 'Cu', 'Zn']);
-
-function classifyFamily(s: string): ChemicalElement['family'] {
-  if (RADIOACTIVE_SYMBOLS.has(s)) return 'radioactive';
-  if (FEATURED_SYMBOLS.has(s)) return 'core';
-  if (ALKALI_SYMBOLS.has(s)) return 'alkali';
-  if (HALOGEN_SYMBOLS.has(s)) return 'halogen';
-  if (NOBLE_SYMBOLS.has(s)) return 'noble';
-  if (HEAVY_CATALYSTS.has(s)) return 'metal';
-  return 'other';
-}
-
-function mk(z: number, symbol: string, name: string, row: number, col: number): ChemicalElement {
-  return {
-    z,
-    symbol,
-    name,
-    row,
-    col,
-    family: classifyFamily(symbol),
-    radioactive: RADIOACTIVE_SYMBOLS.has(symbol),
-    heavy: HEAVY_CATALYSTS.has(symbol)
-  };
-}
-
-const ELEMENTS: ChemicalElement[] = [
-  mk(1, 'H', 'Hydrogen', 1, 1),
-  mk(2, 'He', 'Helium', 1, 18),
-  mk(3, 'Li', 'Lithium', 2, 1),
-  mk(4, 'Be', 'Beryllium', 2, 2),
-  mk(5, 'B', 'Boron', 2, 13),
-  mk(6, 'C', 'Carbon', 2, 14),
-  mk(7, 'N', 'Nitrogen', 2, 15),
-  mk(8, 'O', 'Oxygen', 2, 16),
-  mk(9, 'F', 'Fluorine', 2, 17),
-  mk(10, 'Ne', 'Neon', 2, 18),
-  mk(11, 'Na', 'Sodium', 3, 1),
-  mk(12, 'Mg', 'Magnesium', 3, 2),
-  mk(13, 'Al', 'Aluminium', 3, 13),
-  mk(14, 'Si', 'Silicon', 3, 14),
-  mk(15, 'P', 'Phosphorus', 3, 15),
-  mk(16, 'S', 'Sulfur', 3, 16),
-  mk(17, 'Cl', 'Chlorine', 3, 17),
-  mk(18, 'Ar', 'Argon', 3, 18),
-  ...(['K','Ca','Sc','Ti','V','Cr','Mn','Fe','Co','Ni','Cu','Zn','Ga','Ge','As','Se','Br','Kr'] as const).map((s, i) => mk(19 + i, s, s, 4, i + 1)),
-  ...(['Rb','Sr','Y','Zr','Nb','Mo','Tc','Ru','Rh','Pd','Ag','Cd','In','Sn','Sb','Te','I','Xe'] as const).map((s, i) => mk(37 + i, s, s, 5, i + 1)),
-  mk(55, 'Cs', 'Cesium', 6, 1),
-  mk(56, 'Ba', 'Barium', 6, 2),
-  ...(['Hf','Ta','W','Re','Os','Ir','Pt','Au','Hg','Tl','Pb','Bi','Po','At','Rn'] as const).map((s, i) => mk(72 + i, s, s, 6, i + 4)),
-  mk(87, 'Fr', 'Francium', 7, 1),
-  mk(88, 'Ra', 'Radium', 7, 2),
-  ...(['Rf','Db','Sg','Bh','Hs','Mt','Ds','Rg','Cn','Nh','Fl','Mc','Lv','Ts','Og'] as const).map((s, i) => mk(104 + i, s, s, 7, i + 4)),
-  ...(['La','Ce','Pr','Nd','Pm','Sm','Eu','Gd','Tb','Dy','Ho','Er','Tm','Yb','Lu'] as const).map((s, i) => mk(57 + i, s, s, 8, i + 3)),
-  ...(['Ac','Th','Pa','U','Np','Pu','Am','Cm','Bk','Cf','Es','Fm','Md','No','Lr'] as const).map((s, i) => mk(89 + i, s, s, 9, i + 3))
-];
-
-const FEATURED_BY_SYMBOL = new Map(FEATURED_SPECS.map((s) => [s.symbol, s]));
+export type { HeatLevel };
 
 interface StabilityAnalysis {
   unstable: boolean;
@@ -119,7 +36,7 @@ interface BrewOutcome {
 export class ModelLabWidget {
   private models: ModelQuotaItem[] = [];
   private modelBySymbol = new Map<string, ModelQuotaItem>();
-  private slots: ChemicalElement[] = [];
+  private slots: ElementInfo[] = [];
   private heat: HeatLevel = 'low';
   private brewing = false;
   private activeBadgeSymbol = 'H';
@@ -130,8 +47,9 @@ export class ModelLabWidget {
 
   private readonly panelEl: HTMLElement;
   private readonly badgeBtnEl: HTMLButtonElement;
-  private readonly recessSubEl: HTMLElement;
   private readonly recessTitleEl: HTMLElement;
+  private readonly recessSubEl: HTMLElement;
+  private readonly bioCardEl: HTMLElement;
   private readonly slotsEl: HTMLElement;
   private readonly brewBtnEl: HTMLButtonElement;
   private readonly toastEl: HTMLElement;
@@ -141,7 +59,7 @@ export class ModelLabWidget {
   constructor(
     container: HTMLElement,
     private readonly callbacks?: {
-      onModelPicked?: (modelName: string, heat: HeatLevel) => void;
+      onModelPicked?: (modelName: string, heat: HeatLevel, symbol: string) => void;
     }
   ) {
     container.innerHTML = `
@@ -165,14 +83,15 @@ export class ModelLabWidget {
           <div class="mlab-panel-head">
             <span class="mlab-sparkle">✦</span>
             <span class="mlab-head-title">Model lab</span>
-            <span class="mlab-head-hint">亮色元素对应本机真实模型余量 · 乱选多颗或剧烈组合点 Brew 将引爆实验台</span>
+            <span class="mlab-head-hint">鼠标滑过任意元素查看中文百科与实时额度 · 乱选多颗点 Brew 引爆实验台</span>
           </div>
 
           <div class="mlab-table-wrap">
             <div class="mlab-grid mlab-main-grid">
               <div class="mlab-recess">
                 <div class="mlab-recess-brand">Gemini 4</div>
-                <div class="mlab-recess-sub">悬停亮色元素查看真实模型额度 · 点击元素激发涟漪并投料</div>
+                <div class="mlab-recess-sub">滑动元素查看百科介绍与本机真实余量</div>
+                <div class="mlab-bio-card" hidden></div>
               </div>
             </div>
             <div class="mlab-grid mlab-f-grid"></div>
@@ -188,9 +107,10 @@ export class ModelLabWidget {
               <div class="mlab-heat-row">
                 <span class="mlab-heat-label">Heat</span>
                 <div class="mlab-heat-seg" role="group" aria-label="推理力度">
-                  <button type="button" class="mlab-heat-btn is-active" data-heat="low">Low</button>
-                  <button type="button" class="mlab-heat-btn" data-heat="medium">Medium</button>
-                  <button type="button" class="mlab-heat-btn" data-heat="high">High</button>
+                  ${HEAT_SPECS.map(
+                    (h) =>
+                      `<button type="button" class="mlab-heat-btn ${h.id === 'low' ? 'is-active' : ''}" data-heat="${h.id}" title="${h.desc}">${h.label}</button>`
+                  ).join('')}
                 </div>
                 <button type="button" class="mlab-chaos-btn" title="随机乱选 5 颗不稳定元素触发炸炉">🎲 乱配</button>
                 <button type="button" class="mlab-clear-btn" title="清空配方槽">清空</button>
@@ -211,6 +131,7 @@ export class ModelLabWidget {
     this.stabilityPillEl = container.querySelector('.mlab-stability-pill') as HTMLElement;
     this.recessTitleEl = container.querySelector('.mlab-recess-brand') as HTMLElement;
     this.recessSubEl = container.querySelector('.mlab-recess-sub') as HTMLElement;
+    this.bioCardEl = container.querySelector('.mlab-bio-card') as HTMLElement;
     this.slotsEl = container.querySelector('.mlab-slots-row') as HTMLElement;
     this.brewBtnEl = container.querySelector('.mlab-brew-btn') as HTMLButtonElement;
     this.toastEl = container.querySelector('.mlab-birth-toast') as HTMLElement;
@@ -232,9 +153,9 @@ export class ModelLabWidget {
   setModels(models: ModelQuotaItem[]): void {
     this.models = models;
     this.modelBySymbol.clear();
-    for (const spec of FEATURED_SPECS) {
+    for (const [sym, spec] of FEATURED_BY_SYMBOL.entries()) {
       const hit = models.find((m) => spec.matchRegex.test(`${m.label} ${m.modelId}`));
-      if (hit) this.modelBySymbol.set(spec.symbol, hit);
+      if (hit) this.modelBySymbol.set(sym, hit);
     }
     this.refreshElementBadges();
   }
@@ -245,25 +166,22 @@ export class ModelLabWidget {
 
   private evaluateStability(): StabilityAnalysis {
     const count = this.slots.length;
-    if (count === 0) {
-      return { unstable: false, level: 'calm', reason: '稳定' };
-    }
+    if (count === 0) return { unstable: false, level: 'calm', reason: '稳定' };
 
     const radioCount = this.slots.filter((e) => e.radioactive).length;
-    const nonCoreCount = this.slots.filter((e) => !FEATURED_SYMBOLS.has(e.symbol)).length;
+    const nonCoreCount = this.slots.filter((e) => !FEATURED_SYMBOL_SET.has(e.symbol)).length;
     const hasAlkali = this.slots.some((e) => ALKALI_SYMBOLS.has(e.symbol));
     const hasHalogenOrWater = this.slots.some((e) => HALOGEN_SYMBOLS.has(e.symbol) || e.symbol === 'H' || e.symbol === 'O');
     const uniqueSymbols = new Set(this.slots.map((e) => e.symbol)).size;
     const uniqueFamilies = new Set(this.slots.map((e) => e.family)).size;
+    const highEnergy = this.heat === 'high' || this.heat === 'xhigh';
 
-    // 1. 强剧烈化学反应 / 放射性临界
-    if (radioCount >= 2 || (radioCount >= 1 && this.heat === 'high' && count >= 2)) {
+    if (radioCount >= 2 || (radioCount >= 1 && highEnergy && count >= 2)) {
       return { unstable: true, level: 'critical', reason: '放射性临界过载' };
     }
     if (hasAlkali && hasHalogenOrWater) {
       return { unstable: true, level: 'critical', reason: '碱金属与卤素/氢氧剧烈放热' };
     }
-    // 2. 乱选多颗混杂元素（核心用户诉求：乱选即可触发爆炸！）
     if (nonCoreCount >= 3 || (count >= 4 && uniqueSymbols >= 3 && nonCoreCount >= 2)) {
       return { unstable: true, level: 'critical', reason: '混杂元素晶格坍塌' };
     }
@@ -280,21 +198,12 @@ export class ModelLabWidget {
     const st = this.evaluateStability();
     this.panelEl.dataset.stability = st.level;
     this.brewBtnEl.classList.toggle('is-danger', st.unstable);
-
     if (!this.brewing) {
       this.brewBtnEl.textContent = st.unstable ? 'Brew ⚡' : 'Brew';
     }
-
     this.stabilityPillEl.className = `mlab-stability-pill is-${st.level}`;
-    if (st.level === 'critical') {
-      this.stabilityPillEl.textContent = `⚠ 失稳：${st.reason}`;
-      this.recessTitleEl.textContent = '⚡ 警告：配方失稳';
-      this.recessSubEl.textContent = `${st.reason} · 点击 Brew 将触发实验台爆炸！`;
-    } else if (st.level === 'volatile') {
-      this.stabilityPillEl.textContent = `状态：${st.reason}`;
-    } else {
-      this.stabilityPillEl.textContent = `状态：${st.reason}`;
-    }
+    this.stabilityPillEl.textContent =
+      st.level === 'critical' ? `⚠ 失稳：${st.reason}` : `状态：${st.reason}`;
     return st;
   }
 
@@ -314,7 +223,7 @@ export class ModelLabWidget {
       mainGrid.appendChild(span);
     }
 
-    for (const el of ELEMENTS) {
+    for (const el of ALL_ELEMENTS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'mlab-cell';
@@ -345,45 +254,80 @@ export class ModelLabWidget {
     }
 
     this.panelEl.querySelector('.mlab-table-wrap')?.addEventListener('mouseleave', () => {
+      this.bioCardEl.hidden = true;
+      this.recessTitleEl.hidden = false;
+      this.recessSubEl.hidden = false;
       const st = this.evaluateStability();
       if (st.level === 'critical') {
         this.recessTitleEl.textContent = '⚡ 警告：配方失稳';
-        this.recessSubEl.textContent = `${st.reason} · 点击 Brew 将触发实验台爆炸！`;
+        this.recessSubEl.textContent = `${st.reason} · 点击 Brew ⚡ 将引爆实验台！`;
       } else {
         this.recessTitleEl.textContent = 'Gemini 4';
         this.recessSubEl.textContent = this.models.length > 0
-          ? `已同步本机 ${this.models.length} 个模型真实余量 · 悬停元素查看`
-          : '悬停亮色元素查看模型 · 乱选多颗元素可触发炸炉';
+          ? `已同步本机 ${this.models.length} 个模型 · 鼠标滑过元素查看中文百科`
+          : '鼠标滑过任意元素查看百科介绍 · 乱选多颗点 Brew 引爆';
       }
     });
   }
 
   private refreshElementBadges(): void {
-    const cells = this.panelEl.querySelectorAll<HTMLButtonElement>('.mlab-cell');
-    for (const cell of cells) {
+    for (const cell of this.panelEl.querySelectorAll<HTMLButtonElement>('.mlab-cell')) {
       const sym = cell.dataset.symbol || '';
       const matched = this.modelBySymbol.get(sym);
-      if (matched) {
+      const info = ALL_ELEMENTS.find((e) => e.symbol === sym);
+      if (matched && info) {
         const pct = matched.remainingPercent !== null ? `${matched.remainingPercent}%` : '未知';
-        cell.title = `${sym} → ${matched.label} (剩余 ${pct})`;
-      } else {
-        cell.title = sym;
+        cell.title = `${info.zhName} (${sym}) → ${matched.label} (剩余 ${pct})`;
+      } else if (info) {
+        cell.title = `#${info.z} ${info.zhName} (${info.enName})`;
       }
     }
     this.recessSubEl.textContent = this.models.length > 0
-      ? `已同步本机 ${this.models.length} 个模型真实余量 · 乱选多颗元素点 Brew 可引爆`
+      ? `已同步本机 ${this.models.length} 个模型 · 鼠标滑过元素查看中文百科`
       : '点击任意元素投料至下方烧瓶';
   }
 
-  private triggerGridRipple(origin: ChemicalElement): void {
+  private onHoverElement(el: ElementInfo): void {
+    const spec = FEATURED_BY_SYMBOL.get(el.symbol);
+    const matched = this.modelBySymbol.get(el.symbol);
+    const toneClass = el.radioactive ? 'tone-radio' : spec ? `tone-${spec.tone}` : 'tone-neutral';
+
+    const quotaLine = matched
+      ? `<div class="mlab-bio-quota">绑定模型：<strong>${matched.label}</strong> · 剩余 <span class="mono">${matched.remainingPercent !== null ? `${matched.remainingPercent}%` : '未知'}</span></div>`
+      : spec
+        ? `<div class="mlab-bio-quota">推荐核心元素：${spec.displayName}</div>`
+        : '';
+
+    this.recessTitleEl.hidden = true;
+    this.recessSubEl.hidden = true;
+    this.bioCardEl.hidden = false;
+    this.bioCardEl.innerHTML = `
+      <div class="mlab-bio-badge ${toneClass}">
+        <span class="mlab-bio-z">${el.z}</span>
+        <span class="mlab-bio-sym">${el.symbol}</span>
+      </div>
+      <div class="mlab-bio-body">
+        <div class="mlab-bio-head">
+          <strong>${el.zhName}</strong>
+          <span class="mlab-bio-en">${el.enName}</span>
+          <span class="mlab-bio-tag">${el.familyLabel}</span>
+          <span class="mlab-bio-mass mono">${el.mass}</span>
+        </div>
+        <div class="mlab-bio-intro">${el.intro}</div>
+        ${quotaLine}
+      </div>
+    `;
+  }
+
+  private triggerGridRipple(origin: ElementInfo): void {
     if (!this.vialAnimated) return;
-    for (const el of ELEMENTS) {
+    for (const el of ALL_ELEMENTS) {
       if (el.symbol === origin.symbol) continue;
       const dist = Math.hypot(el.row - origin.row, el.col - origin.col);
       if (dist > 3.2) continue;
       const targetBtn = this.cellByCoord.get(`${el.row}:${el.col}`);
       if (!targetBtn) continue;
-      const delay = Math.round(dist * 42);
+      const delay = Math.round(dist * 40);
       window.setTimeout(() => {
         targetBtn.classList.add('is-ripple-pulse');
         window.setTimeout(() => targetBtn.classList.remove('is-ripple-pulse'), 280);
@@ -391,33 +335,9 @@ export class ModelLabWidget {
     }
   }
 
-  private onHoverElement(el: ChemicalElement): void {
-    const spec = FEATURED_BY_SYMBOL.get(el.symbol);
-    const matched = this.modelBySymbol.get(el.symbol);
-    if (matched) {
-      const pctText = matched.remainingPercent !== null ? `剩余 ${matched.remainingPercent}%` : '余量未知';
-      this.recessTitleEl.textContent = `${el.symbol} · ${matched.label}`;
-      this.recessSubEl.textContent = `${pctText}${matched.tagTitle ? ` · ${matched.tagTitle}` : ''}`;
-    } else if (spec) {
-      this.recessTitleEl.textContent = `${el.symbol} · ${spec.displayName}`;
-      this.recessSubEl.textContent = '推荐核心元素 · 点击投入配方槽';
-    } else if (el.radioactive) {
-      this.recessTitleEl.textContent = `${el.symbol} · #${el.z} ${el.name}`;
-      this.recessSubEl.textContent = '☢ 放射性超重元素 · 极易引发临界炸炉';
-    } else if (el.family === 'alkali' || el.family === 'halogen') {
-      this.recessTitleEl.textContent = `${el.symbol} · #${el.z} ${el.name}`;
-      this.recessSubEl.textContent = '🔥 高活性元素 · 混配易产生剧烈爆炸反应';
-    } else {
-      this.recessTitleEl.textContent = `${el.symbol} · #${el.z} ${el.name}`;
-      this.recessSubEl.textContent = '点击投料 · 乱选 3+ 颗杂乱元素可触发爆炸特效';
-    }
-  }
-
-  private onPickElement(el: ChemicalElement, cellBtn: HTMLButtonElement): void {
+  private onPickElement(el: ElementInfo, cellBtn: HTMLButtonElement): void {
     if (this.brewing) return;
-    if (this.slots.length >= 5) {
-      this.slots.shift();
-    }
+    if (this.slots.length >= 5) this.slots.shift();
     this.slots.push(el);
 
     cellBtn.classList.add('is-picked-flash');
@@ -434,9 +354,7 @@ export class ModelLabWidget {
           : spec?.color || '#8aa4d6';
 
     if (this.vialAnimated) {
-      this.launchParabolaDrop(cellBtn, el.symbol, dropColor, () => {
-        this.syncFlaskFromSlots(true);
-      });
+      this.launchParabolaDrop(cellBtn, el.symbol, dropColor, () => this.syncFlaskFromSlots(true));
     } else {
       this.syncFlaskFromSlots(false);
     }
@@ -448,13 +366,11 @@ export class ModelLabWidget {
   private fillRandomChaos(): void {
     if (this.brewing) return;
     this.slots = [];
-    const pool = ELEMENTS.filter((e) => !FEATURED_SYMBOLS.has(e.symbol));
-    const picks: ChemicalElement[] = [];
+    const pool = ALL_ELEMENTS.filter((e) => !FEATURED_SYMBOL_SET.has(e.symbol));
+    const picks: ElementInfo[] = [];
     for (let i = 0; i < 5; i++) {
-      const idx = Math.floor(Math.random() * pool.length);
-      picks.push(pool[idx]);
+      picks.push(pool[Math.floor(Math.random() * pool.length)]);
     }
-    // 依次错峰投料飞入烧瓶
     picks.forEach((el, idx) => {
       window.setTimeout(() => {
         if (this.brewing) return;
@@ -490,7 +406,7 @@ export class ModelLabWidget {
     document.body.appendChild(flyer);
 
     const startTs = performance.now();
-    const totalMs = 370;
+    const totalMs = 360;
     const ctrlX = (sx + tx) * 0.5;
     const ctrlY = Math.min(sy, ty) - 48;
 
@@ -506,17 +422,14 @@ export class ModelLabWidget {
         const inv = 1 - ease;
         const x = inv * inv * sx + 2 * inv * ease * ctrlX + ease * ease * tx;
         const y = inv * inv * sy + 2 * inv * ease * ctrlY + ease * ease * ty;
-        const scale = 1.18 - ease * 0.72;
         flyer.style.left = `${x}px`;
         flyer.style.top = `${y}px`;
-        flyer.style.transform = `translate(-50%, -50%) scale(${scale})`;
+        flyer.style.transform = `translate(-50%, -50%) scale(${1.18 - ease * 0.72})`;
         flyer.style.borderRadius = `${6 + ease * 20}px`;
         if (ease > 0.35) flyer.textContent = '';
       }
-
-      if (t < 1) {
-        requestAnimationFrame(animate);
-      } else {
+      if (t < 1) requestAnimationFrame(animate);
+      else {
         flyer.remove();
         onLand();
       }
@@ -537,16 +450,13 @@ export class ModelLabWidget {
     } else if (st.level === 'volatile') {
       color = '#f59e0b';
       accent = '#fde68a';
+    } else if (this.heat === 'xhigh' && count === 0) {
+      color = '#c084fc';
+      accent = '#f0abfc';
     } else if (count > 0) {
-      const last = this.slots[count - 1];
-      const spec = FEATURED_BY_SYMBOL.get(last.symbol);
-      if (spec) {
-        color = spec.color;
-        accent = spec.accent;
-      } else {
-        color = '#6e8ec8';
-        accent = '#a4c2f4';
-      }
+      const spec = FEATURED_BY_SYMBOL.get(this.slots[count - 1].symbol);
+      color = spec?.color || '#6e8ec8';
+      accent = spec?.accent || '#a4c2f4';
     }
 
     this.flask?.update(
@@ -554,9 +464,9 @@ export class ModelLabWidget {
         level,
         color,
         accentColor: accent,
-        agitation: st.level === 'critical' ? 0.65 : st.level === 'volatile' ? 0.35 : 0.14,
-        bubbleRate: st.level === 'critical' ? 0.85 : st.level === 'volatile' ? 0.45 : 0.16,
-        steamRate: st.level === 'critical' ? 0.72 : st.level === 'volatile' ? 0.28 : 0
+        agitation: st.level === 'critical' ? 0.68 : this.heat === 'xhigh' ? 0.42 : st.level === 'volatile' ? 0.35 : 0.14,
+        bubbleRate: st.level === 'critical' ? 0.88 : this.heat === 'xhigh' ? 0.58 : st.level === 'volatile' ? 0.45 : 0.16,
+        steamRate: st.level === 'critical' ? 0.75 : this.heat === 'xhigh' ? 0.45 : st.level === 'volatile' ? 0.25 : 0
       },
       withSplash ? 0.8 : 0
     );
@@ -579,7 +489,7 @@ export class ModelLabWidget {
               ? 'tone-coral'
               : 'tone-neutral';
         html.push(
-          `<button type="button" class="mlab-slot is-filled ${cls}" data-slot-idx="${i}" title="点击移除 ${item.symbol}">${item.symbol}</button>`
+          `<button type="button" class="mlab-slot is-filled ${cls}" data-slot-idx="${i}" title="点击移除 ${item.zhName} (${item.symbol})">${item.symbol}</button>`
         );
       }
     }
@@ -608,18 +518,13 @@ export class ModelLabWidget {
         this.panelEl.dataset.heat = next;
         this.brewBtnEl.dataset.heat = next;
         this.flaskSlotEl.dataset.heat = next;
-        for (const b of heatButtons) {
-          b.classList.toggle('is-active', b.dataset.heat === next);
-        }
+        for (const b of heatButtons) b.classList.toggle('is-active', b.dataset.heat === next);
         this.syncFlaskFromSlots(false);
         this.updateStabilityUi();
       });
     }
 
-    this.panelEl.querySelector('.mlab-chaos-btn')?.addEventListener('click', () => {
-      this.fillRandomChaos();
-    });
-
+    this.panelEl.querySelector('.mlab-chaos-btn')?.addEventListener('click', () => this.fillRandomChaos());
     this.panelEl.querySelector('.mlab-clear-btn')?.addEventListener('click', () => {
       if (this.brewing) return;
       this.slots = [];
@@ -627,10 +532,8 @@ export class ModelLabWidget {
       this.syncFlaskFromSlots(false);
       this.updateStabilityUi();
     });
-
     this.brewBtnEl.addEventListener('click', () => {
-      if (this.brewing) return;
-      this.runBrew();
+      if (!this.brewing) this.runBrew();
     });
   }
 
@@ -649,7 +552,9 @@ export class ModelLabWidget {
     }
 
     const symbols = this.slots.map((s) => s.symbol);
-    if (symbols.includes('Ar') && this.heat === 'high') {
+    const highHeat = this.heat === 'high' || this.heat === 'xhigh';
+
+    if (symbols.includes('Kr') || (symbols.includes('Ar') && highHeat)) {
       const m = this.modelBySymbol.get('Kr') || this.modelBySymbol.get('C');
       return {
         symbol: 'Kr',
@@ -660,19 +565,17 @@ export class ModelLabWidget {
         matchedModel: m
       };
     }
-
     if (symbols.includes('C') || symbols.includes('Ne')) {
-      const m = this.modelBySymbol.get('Ne') || this.modelBySymbol.get('C');
+      const m = this.modelBySymbol.get(symbols.includes('C') ? 'C' : 'Ne') || this.modelBySymbol.get('Ne');
       return {
-        symbol: 'Ne',
+        symbol: symbols.includes('C') ? 'C' : 'Ne',
         name: m?.label || 'Gemini 4 Neon',
-        tone: 'coral',
-        color: '#de663e',
-        accent: '#f7a588',
+        tone: symbols.includes('C') ? 'violet' : 'coral',
+        color: symbols.includes('C') ? '#a46ff2' : '#de663e',
+        accent: symbols.includes('C') ? '#d2b4ff' : '#f7a588',
         matchedModel: m
       };
     }
-
     if (symbols.includes('Xe')) {
       const m = this.modelBySymbol.get('Xe');
       return {
@@ -685,13 +588,13 @@ export class ModelLabWidget {
       };
     }
 
-    const fallback = this.modelBySymbol.get('Ar') || this.modelBySymbol.get('H');
+    const fallback = this.modelBySymbol.get(highHeat ? 'Ne' : 'Ar') || this.modelBySymbol.get('H');
     return {
-      symbol: this.heat === 'high' ? 'Ne' : 'Ar',
-      name: fallback?.label || (this.heat === 'high' ? 'Gemini 4 Neon' : 'Gemini 4 Argon'),
-      tone: this.heat === 'high' ? 'coral' : 'mint',
-      color: this.heat === 'high' ? '#de663e' : '#3cc69e',
-      accent: this.heat === 'high' ? '#f7a588' : '#7be8c7',
+      symbol: highHeat ? 'Ne' : 'Ar',
+      name: fallback?.label || (highHeat ? 'Gemini 4 Neon' : 'Gemini 4 Argon'),
+      tone: highHeat ? 'coral' : 'mint',
+      color: highHeat ? '#de663e' : '#3cc69e',
+      accent: highHeat ? '#f7a588' : '#7be8c7',
       matchedModel: fallback
     };
   }
@@ -699,28 +602,26 @@ export class ModelLabWidget {
   private runBrew(): void {
     this.brewing = true;
     const outcome = this.resolveBrewOutcome();
-    const isHigh = this.heat === 'high';
+    const isXHigh = this.heat === 'xhigh';
+    const isHigh = this.heat === 'high' || isXHigh;
 
     this.brewBtnEl.textContent = outcome.explosive ? 'Overloading!!' : 'Brewing...';
     this.brewBtnEl.classList.add('is-brewing');
-
-    if (outcome.explosive) {
-      this.panelEl.classList.add('is-overload-shake');
-    }
+    if (outcome.explosive) this.panelEl.classList.add('is-overload-shake');
 
     this.flask?.update(
       {
         level: Math.max(0.48, Math.min(0.78, 0.3 + this.slots.length * 0.095)),
-        color: outcome.explosive ? '#ef4444' : isHigh ? '#88b3e8' : '#e57a96',
-        accentColor: outcome.explosive ? '#facc15' : isHigh ? '#c2dcff' : '#f8b4c7',
-        agitation: outcome.explosive ? 1.0 : isHigh ? 0.92 : 0.48,
-        bubbleRate: outcome.explosive ? 1.0 : isHigh ? 0.95 : 0.62,
-        steamRate: outcome.explosive ? 1.0 : isHigh ? 0.9 : 0.14
+        color: outcome.explosive ? '#ef4444' : isXHigh ? '#c084fc' : isHigh ? '#88b3e8' : '#e57a96',
+        accentColor: outcome.explosive ? '#facc15' : isXHigh ? '#f5d0fe' : isHigh ? '#c2dcff' : '#f8b4c7',
+        agitation: outcome.explosive ? 1.0 : isXHigh ? 0.98 : isHigh ? 0.9 : 0.48,
+        bubbleRate: outcome.explosive ? 1.0 : isXHigh ? 1.0 : isHigh ? 0.92 : 0.62,
+        steamRate: outcome.explosive ? 1.0 : isXHigh ? 0.96 : isHigh ? 0.86 : 0.14
       },
       1.0
     );
 
-    const durationMs = outcome.explosive ? 900 : 1350;
+    const durationMs = outcome.explosive ? 900 : 1300;
     window.setTimeout(() => {
       if (outcome.explosive) {
         this.panelEl.classList.remove('is-overload-shake');
@@ -744,10 +645,8 @@ export class ModelLabWidget {
       this.activeModelTitle = outcome.name;
       this.updateActivePill();
       this.showBirthToast(outcome);
-      if (this.vialAnimated) {
-        this.launchPrismSparkles(outcome.color, outcome.accent);
-      }
-      this.callbacks?.onModelPicked?.(outcome.name, this.heat);
+      if (this.vialAnimated) this.launchPrismSparkles(outcome.color, outcome.accent);
+      this.callbacks?.onModelPicked?.(outcome.name, this.heat, outcome.symbol);
     }, durationMs);
   }
 
@@ -789,7 +688,6 @@ export class ModelLabWidget {
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
       let alive = 0;
       for (const p of particles) {
         p.vy += 420 * dt;
@@ -805,12 +703,8 @@ export class ModelLabWidget {
         ctx.fill();
       }
       ctx.restore();
-
-      if (alive > 0 && now - startTs < 1400) {
-        requestAnimationFrame(tick);
-      } else {
-        canvas.remove();
-      }
+      if (alive > 0 && now - startTs < 1400) requestAnimationFrame(tick);
+      else canvas.remove();
     };
     requestAnimationFrame(tick);
   }
@@ -823,12 +717,13 @@ export class ModelLabWidget {
   }
 
   private showBirthToast(outcome: BrewOutcome, customSub?: string): void {
+    const heatName = HEAT_SPECS.find((h) => h.id === this.heat)?.label || this.heat;
     const pct = outcome.matchedModel?.remainingPercent;
-    const sub = customSub || (
-      pct !== null && pct !== undefined
-        ? `本机实时剩余 ${pct}% · Heat: ${this.heat.toUpperCase()}`
-        : `Heat: ${this.heat.toUpperCase()}`
-    );
+    const sub =
+      customSub ||
+      (pct !== null && pct !== undefined
+        ? `本机实时剩余 ${pct}% · 力度：${heatName}`
+        : `推理力度：${heatName}`);
 
     this.toastEl.innerHTML = `
       <div class="mlab-toast-badge tone-${outcome.tone}">${outcome.symbol}</div>
@@ -850,18 +745,9 @@ export class ModelLabWidget {
   private triggerExplosiveReset(reason: string): void {
     const panelRect = this.panelEl.getBoundingClientRect();
     const shards: Array<{
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      vx: number;
-      vy: number;
-      rot: number;
-      vrot: number;
-      tilt: number;
-      vtilt: number;
-      color: string;
-      text: string;
+      x: number; y: number; w: number; h: number;
+      vx: number; vy: number; rot: number; vrot: number; tilt: number; vtilt: number;
+      color: string; text: string;
     }> = [];
 
     const cx = panelRect.left + panelRect.width * 0.5;
@@ -875,45 +761,30 @@ export class ModelLabWidget {
       const dist = Math.max(18, Math.hypot(dx, dy));
       const speed = 380 + Math.random() * 620;
       shards.push({
-        x: r.left,
-        y: r.top,
-        w: r.width,
-        h: r.height,
+        x: r.left, y: r.top, w: r.width, h: r.height,
         vx: (dx / dist) * speed + (Math.random() - 0.5) * 240,
         vy: (dy / dist) * speed - 260 - Math.random() * 280,
-        rot: 0,
-        vrot: (Math.random() - 0.5) * 14,
-        tilt: Math.random() * Math.PI,
-        vtilt: 6 + Math.random() * 10,
+        rot: 0, vrot: (Math.random() - 0.5) * 14,
+        tilt: Math.random() * Math.PI, vtilt: 6 + Math.random() * 10,
         color: getComputedStyle(node).backgroundColor || '#22242b',
         text: (node.textContent || '').trim().slice(0, 6)
       });
     }
 
-    // 72 颗高速炽热拖尾火花
     const sparks = Array.from({ length: 72 }, () => {
       const ang = Math.random() * Math.PI * 2;
       const spd = 220 + Math.random() * 760;
       return {
-        x: cx,
-        y: cy,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 140,
+        x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 140,
         life: 0.7 + Math.random() * 0.7,
-        maxLife: 1.4,
         color: Math.random() > 0.4 ? '#fde047' : '#fb7185'
       };
     });
 
-    // 36 团多层体积烟雾
     const smokes = Array.from({ length: 36 }, () => ({
-      x: cx + (Math.random() - 0.5) * 240,
-      y: cy + (Math.random() - 0.5) * 110,
-      vx: (Math.random() - 0.5) * 56,
-      vy: -28 - Math.random() * 60,
-      r: 40 + Math.random() * 82,
-      alpha: 0.45 + Math.random() * 0.3,
-      warm: Math.random() > 0.65
+      x: cx + (Math.random() - 0.5) * 240, y: cy + (Math.random() - 0.5) * 110,
+      vx: (Math.random() - 0.5) * 56, vy: -28 - Math.random() * 60,
+      r: 40 + Math.random() * 82, alpha: 0.45 + Math.random() * 0.3, warm: Math.random() > 0.65
     }));
 
     const canvas = document.createElement('canvas');
@@ -941,7 +812,6 @@ export class ModelLabWidget {
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-        // 阶段 1：瞬态核心闪光
         if (elapsed < 220) {
           const flash = 1 - elapsed / 220;
           const fg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 240);
@@ -954,7 +824,6 @@ export class ModelLabWidget {
           ctx.fill();
         }
 
-        // 双层扩散冲击波光环
         if (elapsed < 560) {
           const p = elapsed / 560;
           ctx.beginPath();
@@ -973,7 +842,6 @@ export class ModelLabWidget {
           }
         }
 
-        // 多层景深体积灰烟
         for (const sm of smokes) {
           sm.x += sm.vx * dt;
           sm.y += sm.vy * dt;
@@ -990,7 +858,6 @@ export class ModelLabWidget {
           ctx.fill();
         }
 
-        // 拖尾火花粒子
         for (const sp of sparks) {
           sp.vy += 680 * dt;
           sp.vx *= Math.pow(0.45, dt);
@@ -1008,7 +875,6 @@ export class ModelLabWidget {
         }
         ctx.globalAlpha = 1;
 
-        // 118 格周期表与按钮 3D 翻滚刚体碎块
         for (const s of shards) {
           s.vy += 1350 * dt;
           s.vx *= Math.pow(0.88, dt);
