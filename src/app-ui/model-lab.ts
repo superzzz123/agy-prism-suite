@@ -98,16 +98,22 @@ export class ModelLabWidget {
   private flask: ErlenmeyerFlaskController | null = null;
   private vialAnimated = true;
   private autoCloseTimer: number | null = null;
+  private switchRaf: number | null = null;
+  private switchGuardTimer: number | null = null;
+  private pendingCommitOutcome: BrewOutcome | null = null;
   private cellByCoord = new Map<string, HTMLButtonElement>();
   private cellBySymbol = new Map<string, HTMLButtonElement>();
 
   private readonly panelEl: HTMLElement;
+  private readonly topProgressEl: HTMLElement;
+  private readonly topProgressFillEl: HTMLElement;
   private readonly activeSymEl: HTMLElement;
   private readonly activeNameEl: HTMLElement;
   private readonly stabilityPillEl: HTMLElement;
   private readonly recessTitleEl: HTMLElement;
   private readonly recessSubEl: HTMLElement;
   private readonly bioCardEl: HTMLElement;
+  private readonly switchHudEl: HTMLElement;
   private readonly slotsEl: HTMLElement;
   private readonly targetPreviewEl: HTMLElement;
   private readonly brewBtnEl: HTMLButtonElement;
@@ -128,6 +134,9 @@ export class ModelLabWidget {
   ) {
     container.innerHTML = `
       <div class="mlab-panel" data-heat="medium" data-stability="calm">
+        <div class="mlab-top-progress" aria-hidden="true">
+          <div class="mlab-top-progress-fill"></div>
+        </div>
         <div class="mlab-top-bar">
           <div class="mlab-top-left">
             <span class="mlab-sparkle" aria-hidden="true">✦</span>
@@ -149,6 +158,7 @@ export class ModelLabWidget {
               <div class="mlab-recess-brand">Model Lab</div>
               <div class="mlab-recess-sub">高亮元素绑定真实模型 · 催化剂或下方档位切思考等级</div>
               <div class="mlab-bio-card" hidden></div>
+              <div class="mlab-switch-hud" hidden></div>
             </div>
           </div>
           <div class="mlab-grid mlab-f-grid"></div>
@@ -186,12 +196,15 @@ export class ModelLabWidget {
     `;
 
     this.panelEl = container.querySelector('.mlab-panel') as HTMLElement;
+    this.topProgressEl = container.querySelector('.mlab-top-progress') as HTMLElement;
+    this.topProgressFillEl = container.querySelector('.mlab-top-progress-fill') as HTMLElement;
     this.activeSymEl = container.querySelector('.mlab-cur-sym') as HTMLElement;
     this.activeNameEl = container.querySelector('.mlab-cur-name') as HTMLElement;
     this.stabilityPillEl = container.querySelector('.mlab-stability-pill') as HTMLElement;
     this.recessTitleEl = container.querySelector('.mlab-recess-brand') as HTMLElement;
     this.recessSubEl = container.querySelector('.mlab-recess-sub') as HTMLElement;
     this.bioCardEl = container.querySelector('.mlab-bio-card') as HTMLElement;
+    this.switchHudEl = container.querySelector('.mlab-switch-hud') as HTMLElement;
     this.slotsEl = container.querySelector('.mlab-slots-row') as HTMLElement;
     this.targetPreviewEl = container.querySelector('.mlab-target-preview') as HTMLElement;
     this.brewBtnEl = container.querySelector('.mlab-brew-btn') as HTMLButtonElement;
@@ -238,6 +251,13 @@ export class ModelLabWidget {
   }
 
   destroy(): void {
+    // 若用户在切换进度动画尚未结束前提前关闭面板，立即保底落盘切模，绝不丢失切换
+    if (this.pendingCommitOutcome) {
+      const pending = this.pendingCommitOutcome;
+      this.pendingCommitOutcome = null;
+      this.callbacks?.onModelPicked?.(pending.name, pending.appliedHeat, pending.symbol, pending.modelId);
+    }
+    this.stopSwitchAnim();
     this.cancelAutoClose();
     this.flask?.destroy();
     for (const el of document.querySelectorAll('.mlab-fly-drop, .mlab-boom-canvas')) {
@@ -245,10 +265,30 @@ export class ModelLabWidget {
     }
   }
 
+  private stopSwitchAnim(): void {
+    if (this.switchRaf !== null) {
+      cancelAnimationFrame(this.switchRaf);
+      this.switchRaf = null;
+    }
+    if (this.switchGuardTimer !== null) {
+      window.clearTimeout(this.switchGuardTimer);
+      this.switchGuardTimer = null;
+    }
+  }
+
   private cancelAutoClose(): void {
     if (this.autoCloseTimer !== null) {
       window.clearTimeout(this.autoCloseTimer);
       this.autoCloseTimer = null;
+    }
+    this.panelEl.classList.remove('is-closing', 'is-switch-done');
+    if (!this.brewing && !this.switchHudEl.hidden) {
+      this.switchHudEl.hidden = true;
+      this.recessTitleEl.hidden = false;
+      this.recessSubEl.hidden = false;
+      this.topProgressEl.classList.remove('is-active', 'is-done');
+      this.topProgressFillEl.style.width = '0%';
+      this.refreshPreviewAndHeatSupport();
     }
   }
 
@@ -463,6 +503,7 @@ export class ModelLabWidget {
     }
 
     this.panelEl.querySelector('.mlab-table-wrap')?.addEventListener('mouseleave', () => {
+      if (this.brewing || !this.switchHudEl.hidden) return;
       this.bioCardEl.hidden = true;
       this.recessTitleEl.hidden = false;
       this.recessSubEl.hidden = false;
@@ -510,6 +551,7 @@ export class ModelLabWidget {
   }
 
   private onHoverElement(el: ElementInfo): void {
+    if (this.brewing || !this.switchHudEl.hidden) return;
     const bind = this.bindingBySymbol.get(el.symbol);
     const catalyst = THINKING_CATALYST_MAP[el.symbol];
     const toneClass = el.radioactive
@@ -919,6 +961,7 @@ export class ModelLabWidget {
   }
 
   private runBrew(instant: boolean): void {
+    this.stopSwitchAnim();
     this.cancelAutoClose();
     this.brewing = true;
     const outcome = this.resolveBrewOutcome();
@@ -947,59 +990,208 @@ export class ModelLabWidget {
       return;
     }
 
-    // 非炸炉场景：立即触发宿主真实模型切换，避免动画期间收起弹窗导致切换丢失
-    const cbRes = this.callbacks?.onModelPicked?.(outcome.name, outcome.appliedHeat, outcome.symbol, outcome.modelId);
-    const appliedOk = cbRes ? cbRes.ok !== false : true;
-    const finalLabel = cbRes?.appliedLabel || outcome.name;
+    // 记录待落盘目标，确保哪怕用户中途提前关窗也能 100% 写入宿主模型
+    this.pendingCommitOutcome = outcome;
 
-    this.brewBtnEl.textContent = appliedOk ? '已切换 ✓' : '未生效';
-    this.brewBtnEl.classList.add('is-brewing');
-    this.flask?.update(
-      {
-        level: Math.max(0.48, Math.min(0.78, 0.34 + this.slots.length * 0.09)),
-        color: isXHigh ? '#c084fc' : isHigh ? '#f59e0b' : outcome.color,
-        accentColor: isXHigh ? '#f5d0fe' : isHigh ? '#fde68a' : outcome.accent,
-        agitation: isXHigh ? 0.96 : isHigh ? 0.85 : 0.45,
-        bubbleRate: 0.9,
-        steamRate: isHigh ? 0.82 : 0.16
-      },
-      1.0
-    );
+    const swColor = isXHigh ? '#a855f7' : isHigh ? '#f97316' : outcome.color;
+    const swAccent = isXHigh ? '#ec4899' : isHigh ? '#f59e0b' : outcome.accent;
+    const heatLabel = HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat;
+    const durationMs = instant ? 820 : 1220;
 
-    if (appliedOk) {
-      this.currentSelectedLabel = finalLabel;
-      this.activeBadgeSymbol = outcome.symbol;
-      this.activeModelTitle = finalLabel;
-      this.updateActivePill();
-    }
+    this.panelEl.style.setProperty('--sw-color', swColor);
+    this.panelEl.style.setProperty('--sw-accent', swAccent);
+    this.panelEl.classList.remove('is-switch-done', 'is-closing');
+    this.panelEl.classList.add('is-switching');
 
-    const statusNote = !appliedOk
-      ? '未能写入宿主模型状态（请重试或改用原生列表）'
-      : `已切换生效 · 思考：${HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat}`;
-    this.showBirthToast({ ...outcome, name: finalLabel }, statusNote);
-    if (appliedOk && this.vialAnimated) this.launchPrismSparkles(outcome.color, outcome.accent);
+    // 1. 激活顶部全宽光学棱镜流光进度条
+    this.topProgressEl.classList.remove('is-done');
+    this.topProgressEl.classList.add('is-active');
+    this.topProgressFillEl.style.width = '0%';
 
-    const settleMs = instant ? 180 : 280;
-    window.setTimeout(() => {
-      this.brewing = false;
-      this.brewBtnEl.textContent = '切换';
-      this.brewBtnEl.classList.remove('is-brewing');
-      this.flask?.update({
-        color: outcome.color,
-        accentColor: outcome.accent,
-        agitation: 0.14,
-        bubbleRate: 0.2,
-        steamRate: 0
+    // 2. 中央凹槽化身为醒目「模型切换进度仪表卡」
+    this.bioCardEl.hidden = true;
+    this.recessTitleEl.hidden = true;
+    this.recessSubEl.hidden = true;
+    this.switchHudEl.hidden = false;
+    this.switchHudEl.className = 'mlab-switch-hud is-running';
+    this.switchHudEl.innerHTML = `
+      <div class="mlab-hud-badge tone-${outcome.tone}">
+        <span class="mlab-hud-sym">${esc(outcome.symbol)}</span>
+      </div>
+      <div class="mlab-hud-body">
+        <div class="mlab-hud-top">
+          <strong class="mlab-hud-name" title="${esc(outcome.name)}">${esc(outcome.name)}</strong>
+          <span class="mlab-hud-stage">汇聚元素…</span>
+          <span class="mlab-hud-pct">0%</span>
+        </div>
+        <div class="mlab-hud-track">
+          <div class="mlab-hud-fill"></div>
+        </div>
+      </div>
+    `;
+
+    // 3. 底部目标预览区同步显示进度条与阶段提示
+    this.targetPreviewEl.classList.add('is-switching');
+    this.targetPreviewEl.innerHTML = `
+      <div class="mlab-mini-prog">
+        <div class="mlab-mini-prog-top">
+          <span class="mlab-mini-prog-lbl">切换中 → ${esc(outcome.name)}</span>
+          <span class="mlab-mini-prog-pct">0%</span>
+        </div>
+        <div class="mlab-mini-prog-track"><div class="mlab-mini-prog-fill"></div></div>
+      </div>
+    `;
+
+    // 4. 切换按钮化身为实时填充进度胶囊
+    this.brewBtnEl.classList.remove('is-done');
+    this.brewBtnEl.classList.add('is-brewing', 'is-progressing');
+    this.brewBtnEl.innerHTML = `<span class="mlab-brew-fill"></span><span class="mlab-brew-lbl">切换 0%</span>`;
+
+    const hudStageEl = this.switchHudEl.querySelector<HTMLElement>('.mlab-hud-stage');
+    const hudPctEl = this.switchHudEl.querySelector<HTMLElement>('.mlab-hud-pct');
+    const hudFillEl = this.switchHudEl.querySelector<HTMLElement>('.mlab-hud-fill');
+    const miniPctEl = this.targetPreviewEl.querySelector<HTMLElement>('.mlab-mini-prog-pct');
+    const miniFillEl = this.targetPreviewEl.querySelector<HTMLElement>('.mlab-mini-prog-fill');
+    const miniLblEl = this.targetPreviewEl.querySelector<HTMLElement>('.mlab-mini-prog-lbl');
+    const btnFillEl = this.brewBtnEl.querySelector<HTMLElement>('.mlab-brew-fill');
+    const btnLblEl = this.brewBtnEl.querySelector<HTMLElement>('.mlab-brew-lbl');
+    const filledSlots = Array.from(this.slotsEl.querySelectorAll<HTMLElement>('.mlab-slot.is-filled'));
+
+    const startLevel = Math.max(0.28, Math.min(0.56, 0.22 + this.slots.length * 0.08));
+    let committed = false;
+
+    const renderProgress = (rawP: number) => {
+      const p = Math.max(0, Math.min(1, rawP));
+      // 非线性光学进度曲线：起速轻盈、中段稳健蓄能、末段流畅冲线
+      const eased = p < 0.72 ? (p / 0.72) * 0.78 : 0.78 + Math.pow((p - 0.72) / 0.28, 0.82) * 0.22;
+      const pct = Math.min(100, Math.round(eased * 100));
+      const pctStr = `${pct}%`;
+
+      this.topProgressFillEl.style.width = pctStr;
+      if (hudFillEl) hudFillEl.style.width = pctStr;
+      if (hudPctEl) hudPctEl.textContent = pctStr;
+      if (miniFillEl) miniFillEl.style.width = pctStr;
+      if (miniPctEl) miniPctEl.textContent = pctStr;
+      if (btnFillEl) btnFillEl.style.width = pctStr;
+
+      const stageTxt =
+        pct < 36
+          ? '汇聚元素…'
+          : pct < 74
+            ? `熔炼调频 · ${heatLabel}`
+            : pct < 100
+              ? '写入宿主模型…'
+              : '已切换生效 ✓';
+      if (hudStageEl) hudStageEl.textContent = stageTxt;
+      if (btnLblEl) btnLblEl.textContent = pct < 100 ? `切换 ${pctStr}` : '已切换 ✓';
+
+      // 按进度依次点亮槽位元素能量脉冲
+      filledSlots.forEach((slotEl, idx) => {
+        const threshold = (idx + 0.3) / Math.max(1, filledSlots.length);
+        slotEl.classList.toggle('is-channeling', p >= threshold * 0.75);
       });
-    }, settleMs);
 
-    // 切换成功后展示短暂视觉反馈后自动收起弹框（若用户继续点击则自动取消收起）
-    if (appliedOk && this.callbacks?.onClose) {
-      this.autoCloseTimer = window.setTimeout(() => {
-        this.autoCloseTimer = null;
-        this.callbacks?.onClose?.();
-      }, instant ? 520 : 680);
-    }
+      // 烧瓶液面与沸腾气泡随进度实时攀升
+      this.flask?.update(
+        {
+          level: Math.min(0.84, startLevel + eased * 0.34),
+          color: swColor,
+          accentColor: swAccent,
+          agitation: 0.35 + eased * (isXHigh ? 0.65 : isHigh ? 0.55 : 0.38),
+          bubbleRate: 0.4 + eased * 0.58,
+          steamRate: eased > 0.35 ? (isHigh ? 0.82 : 0.42) * eased : 0.12
+        },
+        p === 0 ? 0.9 : 0
+      );
+    };
+
+    const finishSwitch = () => {
+      if (committed) return;
+      committed = true;
+      this.stopSwitchAnim();
+      renderProgress(1);
+
+      const target = this.pendingCommitOutcome || outcome;
+      this.pendingCommitOutcome = null;
+      const cbRes = this.callbacks?.onModelPicked?.(target.name, target.appliedHeat, target.symbol, target.modelId);
+      const appliedOk = cbRes ? cbRes.ok !== false : true;
+      const finalLabel = cbRes?.appliedLabel || target.name;
+
+      this.brewing = false;
+      this.panelEl.classList.remove('is-switching');
+      this.panelEl.classList.toggle('is-switch-done', appliedOk);
+      this.topProgressEl.classList.add('is-done');
+      this.switchHudEl.classList.remove('is-running');
+      this.switchHudEl.classList.add(appliedOk ? 'is-done' : 'is-fail');
+      this.brewBtnEl.classList.remove('is-brewing');
+      this.brewBtnEl.classList.toggle('is-done', appliedOk);
+      filledSlots.forEach((s) => s.classList.remove('is-channeling'));
+
+      if (hudStageEl) hudStageEl.textContent = appliedOk ? `已切换生效 · ${heatLabel}` : '写入未生效';
+      if (miniLblEl) miniLblEl.textContent = appliedOk ? `✓ 已切换至 ${finalLabel}` : '切换未生效，请重试';
+      if (btnLblEl) btnLblEl.textContent = appliedOk ? '已生效 ✓' : '未生效';
+
+      if (appliedOk) {
+        this.currentSelectedLabel = finalLabel;
+        this.activeBadgeSymbol = target.symbol;
+        this.activeModelTitle = finalLabel;
+        this.updateActivePill();
+      }
+
+      const statusNote = !appliedOk
+        ? '未能写入宿主模型状态（请重试或改用原生列表）'
+        : `已切换生效 · 思考：${heatLabel}`;
+      this.showBirthToast({ ...target, name: finalLabel }, statusNote);
+
+      this.flask?.update(
+        {
+          level: 0.56,
+          color: target.color,
+          accentColor: target.accent,
+          agitation: 0.18,
+          bubbleRate: 0.25,
+          steamRate: 0
+        },
+        appliedOk ? 1.0 : 0
+      );
+      if (appliedOk && this.vialAnimated) this.launchPrismSparkles(swColor, swAccent);
+
+      // 完成态停留展示（720ms / 双击 560ms）后以 220ms 优雅淡出自动关闭
+      if (appliedOk && this.callbacks?.onClose) {
+        this.autoCloseTimer = window.setTimeout(() => {
+          this.panelEl.classList.add('is-closing');
+          this.autoCloseTimer = window.setTimeout(() => {
+            this.autoCloseTimer = null;
+            this.callbacks?.onClose?.();
+          }, 220);
+        }, instant ? 560 : 760);
+      } else {
+        this.autoCloseTimer = window.setTimeout(() => {
+          this.autoCloseTimer = null;
+          this.brewBtnEl.classList.remove('is-progressing', 'is-done');
+          this.brewBtnEl.textContent = '切换';
+          this.targetPreviewEl.classList.remove('is-switching');
+          this.cancelAutoClose();
+        }, 1200);
+      }
+    };
+
+    const startTs = performance.now();
+    renderProgress(0);
+    // 定时器兜底保证低帧率或无头环境下也必准时冲线完成
+    this.switchGuardTimer = window.setTimeout(() => finishSwitch(), durationMs + 40);
+
+    const step = (now: number) => {
+      if (committed) return;
+      const p = (now - startTs) / durationMs;
+      if (p >= 1) {
+        finishSwitch();
+        return;
+      }
+      renderProgress(p);
+      this.switchRaf = requestAnimationFrame(step);
+    };
+    this.switchRaf = requestAnimationFrame(step);
   }
 
   private launchPrismSparkles(primary: string, secondary: string): void {
@@ -1018,15 +1210,15 @@ export class ModelLabWidget {
     }
 
     const palette = [primary, secondary, '#ffffff', '#38bdf8', '#c084fc'];
-    const particles = Array.from({ length: 28 }, () => {
-      const ang = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
-      const spd = 110 + Math.random() * 220;
+    const particles = Array.from({ length: 44 }, () => {
+      const ang = -Math.PI * 0.12 - Math.random() * Math.PI * 0.76;
+      const spd = 130 + Math.random() * 260;
       return {
-        x: mouth.x + (Math.random() - 0.5) * 16,
+        x: mouth.x + (Math.random() - 0.5) * 20,
         y: mouth.y,
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 35,
-        size: 2.0 + Math.random() * 3.0,
+        vy: Math.sin(ang) * spd - 45,
+        size: 2.2 + Math.random() * 3.6,
         color: palette[Math.floor(Math.random() * palette.length)],
         life: 1
       };
