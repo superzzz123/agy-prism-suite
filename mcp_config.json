@@ -3,6 +3,27 @@
     "prism": {
       "command": "node",
       "args": ["${PLUGIN_ROOT}/dist/mcp-server.mjs", "--data-dir=${PLUGIN_DATA}"]
+    },
+    "fast": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/agy-fast-bridge.mjs", "--data-dir=${PLUGIN_DATA}"],
+      "tools": {
+        "batch_search": {
+          "eager": true
+        },
+        "apply_edits": {
+          "eager": true
+        },
+        "read_slices": {
+          "eager": true
+        },
+        "quick_outline": {
+          "eager": true
+        },
+        "run_checks": {
+          "eager": true
+        }
+      }
     }
   }
 }

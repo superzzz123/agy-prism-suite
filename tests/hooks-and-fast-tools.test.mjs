@@ -19,7 +19,7 @@ function runHook(scriptName, payload, envOverride = {}) {
   return JSON.parse(stdout);
 }
 
-test('Phase 2 Hooks：SessionStart 快照注入与开关短路', () => {
+test('Phase 2 Hooks：SessionStart 托管上游 agy-fast 快照注入与开关短路', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-prism-h1-'));
   try {
     const out = runHook(
@@ -28,10 +28,23 @@ test('Phase 2 Hooks：SessionStart 快照注入与开关短路', () => {
       { PLUGIN_DATA: dataDir }
     );
     const msg = out?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-    assert.ok(msg.includes('[agy-prism-suite startup snapshot]'));
-    assert.ok(Buffer.byteLength(msg, 'utf8') <= 1500);
+    assert.ok(msg.length > 40, '应注入非空启动快照');
+    assert.ok(
+      msg.includes('agy-prism-suite') || msg.includes('[agy-fast'),
+      '快照应包含工作区信息或上游标识'
+    );
+    assert.ok(Buffer.byteLength(msg, 'utf8') <= 2000);
 
-    // 关闭 fastTools 后立即短路返回 {}
+    // 仅关闭 sessionSnapshot 子开关时立即短路返回 {}
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ fastSuite: { sessionSnapshot: false } }));
+    const snapOff = runHook(
+      'hook-session-start.mjs',
+      { conversationId: 'test-conv-1', cwd: rootDir },
+      { PLUGIN_DATA: dataDir }
+    );
+    assert.deepEqual(snapOff, {});
+
+    // 关闭旧字段 modules.fastTools 后也应双向兼容短路返回 {}
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ modules: { fastTools: false } }));
     const offOut = runHook(
       'hook-session-start.mjs',

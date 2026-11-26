@@ -157,6 +157,7 @@ function appendHookAudit(dataDir, entry) {
 import { existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
+var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -171,6 +172,21 @@ var DEFAULT_SETTINGS = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  fastSuite: {
+    enabled: true,
+    sessionSnapshot: true,
+    toolLoading: "eager",
+    editsFormat: "auto",
+    upstreamRepo: DEFAULT_AGY_FAST_REPO,
+    upstreamChannel: "release",
+    tools: {
+      batchSearch: true,
+      applyEdits: true,
+      quickOutline: true,
+      readSlices: true,
+      runChecks: true
+    }
   },
   quota: {
     foregroundIntervalSec: 60,
@@ -205,12 +221,33 @@ function normalizeTheme(val) {
   if (val === "obsidian" || val === "crystal" || val === "host") return val;
   return DEFAULT_SETTINGS.appearance.theme;
 }
+function normalizeToolLoading(val) {
+  return val === "lazy" ? "lazy" : "eager";
+}
+function normalizeEditsFormat(val) {
+  if (val === "array" || val === "string" || val === "auto") return val;
+  return "auto";
+}
+function normalizeChannel(val) {
+  return val === "main" ? "main" : "release";
+}
+function normalizeRepoUrl(val) {
+  if (typeof val === "string" && /^(https?:\/\/|git@|file:\/\/)/.test(val.trim())) {
+    return val.trim();
+  }
+  return DEFAULT_AGY_FAST_REPO;
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
   const mod = obj.modules && typeof obj.modules === "object" ? obj.modules : {};
+  const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
+  const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
+  const hasModFast = typeof mod.fastTools === "boolean";
+  const hasSuiteEnabled = typeof fsRaw.enabled === "boolean";
+  const fastEnabled = hasSuiteEnabled ? fsRaw.enabled : hasModFast ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools;
   return {
     version: 1,
     appearance: {
@@ -222,9 +259,24 @@ function mergeSettings(raw) {
       quotaMonitor: typeof mod.quotaMonitor === "boolean" ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === "boolean" ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
       autoTitle: typeof mod.autoTitle === "boolean" ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
-      fastTools: typeof mod.fastTools === "boolean" ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools,
+      fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === "boolean" ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === "boolean" ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    fastSuite: {
+      enabled: fastEnabled,
+      sessionSnapshot: typeof fsRaw.sessionSnapshot === "boolean" ? fsRaw.sessionSnapshot : DEFAULT_SETTINGS.fastSuite.sessionSnapshot,
+      toolLoading: normalizeToolLoading(fsRaw.toolLoading),
+      editsFormat: normalizeEditsFormat(fsRaw.editsFormat),
+      upstreamRepo: normalizeRepoUrl(fsRaw.upstreamRepo),
+      upstreamChannel: normalizeChannel(fsRaw.upstreamChannel),
+      tools: {
+        batchSearch: typeof fsToolsRaw.batchSearch === "boolean" ? fsToolsRaw.batchSearch : DEFAULT_SETTINGS.fastSuite.tools.batchSearch,
+        applyEdits: typeof fsToolsRaw.applyEdits === "boolean" ? fsToolsRaw.applyEdits : DEFAULT_SETTINGS.fastSuite.tools.applyEdits,
+        quickOutline: typeof fsToolsRaw.quickOutline === "boolean" ? fsToolsRaw.quickOutline : DEFAULT_SETTINGS.fastSuite.tools.quickOutline,
+        readSlices: typeof fsToolsRaw.readSlices === "boolean" ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
+        runChecks: typeof fsToolsRaw.runChecks === "boolean" ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
+      }
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),

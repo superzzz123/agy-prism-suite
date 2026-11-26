@@ -2,8 +2,8 @@
 
 
 // src/mcp/server.ts
-import { existsSync as existsSync9, readFileSync as readFileSync8 } from "node:fs";
-import { dirname as dirname2, join as join9, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync9 } from "node:fs";
+import { dirname as dirname3, join as join10, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/quota-service.ts
@@ -1422,6 +1422,7 @@ function readRecentHookAudits(dataDir2, limit = 30) {
 import { existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join6 } from "node:path";
+var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -1436,6 +1437,21 @@ var DEFAULT_SETTINGS = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  fastSuite: {
+    enabled: true,
+    sessionSnapshot: true,
+    toolLoading: "eager",
+    editsFormat: "auto",
+    upstreamRepo: DEFAULT_AGY_FAST_REPO,
+    upstreamChannel: "release",
+    tools: {
+      batchSearch: true,
+      applyEdits: true,
+      quickOutline: true,
+      readSlices: true,
+      runChecks: true
+    }
   },
   quota: {
     foregroundIntervalSec: 60,
@@ -1470,12 +1486,33 @@ function normalizeTheme(val) {
   if (val === "obsidian" || val === "crystal" || val === "host") return val;
   return DEFAULT_SETTINGS.appearance.theme;
 }
+function normalizeToolLoading(val) {
+  return val === "lazy" ? "lazy" : "eager";
+}
+function normalizeEditsFormat(val) {
+  if (val === "array" || val === "string" || val === "auto") return val;
+  return "auto";
+}
+function normalizeChannel(val) {
+  return val === "main" ? "main" : "release";
+}
+function normalizeRepoUrl(val) {
+  if (typeof val === "string" && /^(https?:\/\/|git@|file:\/\/)/.test(val.trim())) {
+    return val.trim();
+  }
+  return DEFAULT_AGY_FAST_REPO;
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
   const mod = obj.modules && typeof obj.modules === "object" ? obj.modules : {};
+  const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
+  const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
+  const hasModFast = typeof mod.fastTools === "boolean";
+  const hasSuiteEnabled = typeof fsRaw.enabled === "boolean";
+  const fastEnabled = hasSuiteEnabled ? fsRaw.enabled : hasModFast ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools;
   return {
     version: 1,
     appearance: {
@@ -1487,9 +1524,24 @@ function mergeSettings(raw) {
       quotaMonitor: typeof mod.quotaMonitor === "boolean" ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === "boolean" ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
       autoTitle: typeof mod.autoTitle === "boolean" ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
-      fastTools: typeof mod.fastTools === "boolean" ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools,
+      fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === "boolean" ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === "boolean" ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    fastSuite: {
+      enabled: fastEnabled,
+      sessionSnapshot: typeof fsRaw.sessionSnapshot === "boolean" ? fsRaw.sessionSnapshot : DEFAULT_SETTINGS.fastSuite.sessionSnapshot,
+      toolLoading: normalizeToolLoading(fsRaw.toolLoading),
+      editsFormat: normalizeEditsFormat(fsRaw.editsFormat),
+      upstreamRepo: normalizeRepoUrl(fsRaw.upstreamRepo),
+      upstreamChannel: normalizeChannel(fsRaw.upstreamChannel),
+      tools: {
+        batchSearch: typeof fsToolsRaw.batchSearch === "boolean" ? fsToolsRaw.batchSearch : DEFAULT_SETTINGS.fastSuite.tools.batchSearch,
+        applyEdits: typeof fsToolsRaw.applyEdits === "boolean" ? fsToolsRaw.applyEdits : DEFAULT_SETTINGS.fastSuite.tools.applyEdits,
+        quickOutline: typeof fsToolsRaw.quickOutline === "boolean" ? fsToolsRaw.quickOutline : DEFAULT_SETTINGS.fastSuite.tools.quickOutline,
+        readSlices: typeof fsToolsRaw.readSlices === "boolean" ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
+        runChecks: typeof fsToolsRaw.runChecks === "boolean" ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
+      }
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -1520,6 +1572,15 @@ function saveSettings(dataDir2, patch) {
   mkdirSync3(dataDir2, { recursive: true });
   const current = loadSettings(dataDir2);
   const patchObj = patch;
+  const patchMod = patchObj.modules && typeof patchObj.modules === "object" ? patchObj.modules : {};
+  const patchFast = patchObj.fastSuite && typeof patchObj.fastSuite === "object" ? patchObj.fastSuite : {};
+  const patchFastTools = patchFast.tools && typeof patchFast.tools === "object" ? patchFast.tools : {};
+  let resolvedFastEnabled = current.fastSuite.enabled;
+  if (typeof patchFast.enabled === "boolean") {
+    resolvedFastEnabled = patchFast.enabled;
+  } else if (typeof patchMod.fastTools === "boolean") {
+    resolvedFastEnabled = patchMod.fastTools;
+  }
   const next = mergeSettings({
     appearance: {
       ...current.appearance,
@@ -1527,7 +1588,17 @@ function saveSettings(dataDir2, patch) {
     },
     modules: {
       ...current.modules,
-      ...patchObj.modules && typeof patchObj.modules === "object" ? patchObj.modules : {}
+      ...patchMod,
+      fastTools: resolvedFastEnabled
+    },
+    fastSuite: {
+      ...current.fastSuite,
+      ...patchFast,
+      enabled: resolvedFastEnabled,
+      tools: {
+        ...current.fastSuite.tools,
+        ...patchFastTools
+      }
     },
     quota: {
       ...current.quota,
@@ -1825,22 +1896,489 @@ ${turns.slice(-5).map((t) => `${t.role}: ${t.text.slice(0, 400)}`).join("\n")}`,
   return { ok: true, status: "applied", title: validTitle };
 }
 
-// src/mcp/fast-tools.ts
+// src/core/agy-fast-sync.ts
+import { createHash as createHash2 } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import {
-  chmodSync,
+  copyFileSync,
   existsSync as existsSync8,
   mkdirSync as mkdirSync5,
-  readdirSync as readdirSync3,
+  mkdtempSync as mkdtempSync2,
   readFileSync as readFileSync7,
   renameSync as renameSync5,
-  statSync as statSync4,
-  unlinkSync,
+  rmSync as rmSync2,
   writeFileSync as writeFileSync4
 } from "node:fs";
-import { dirname, extname, isAbsolute, join as join8, relative, resolve } from "node:path";
+import { tmpdir as tmpdir2 } from "node:os";
+import { dirname, join as join8, resolve } from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
+var AGY_FAST_REQUIRED_FILES = [
+  "LICENSE",
+  "dist/mcp-server.mjs",
+  "dist/session-start.mjs",
+  "dist/benchmark.mjs",
+  "rules/AGENTS.md"
+];
+var AGY_FAST_CORE_TOOL_NAMES = [
+  "batch_search",
+  "apply_edits",
+  "quick_outline",
+  "read_slices",
+  "run_checks"
+];
+var RULES_BEGIN_MARKER = "<!-- BEGIN:AGY-FAST-UPSTREAM -->";
+var RULES_END_MARKER = "<!-- END:AGY-FAST-UPSTREAM -->";
+function resolveVendorDir(pluginRoot2) {
+  return resolve(pluginRoot2, "vendor", "agy-fast");
+}
+function sha256File(filePath) {
+  return createHash2("sha256").update(readFileSync7(filePath)).digest("hex");
+}
+function parseSemverTuple(tag) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+function compareSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return a.localeCompare(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+function atomicWriteText(targetPath, content) {
+  mkdirSync5(dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync4(tmp, content, "utf8");
+  renameSync5(tmp, targetPath);
+}
+function readAgyFastUpstreamState(pluginRoot2) {
+  const vendorDir = resolveVendorDir(pluginRoot2);
+  const metaPath = join8(vendorDir, "upstream.json");
+  const missingFiles = AGY_FAST_REQUIRED_FILES.filter((rel) => !existsSync8(join8(vendorDir, rel)));
+  let meta = {};
+  if (existsSync8(metaPath)) {
+    try {
+      meta = JSON.parse(readFileSync7(metaPath, "utf8"));
+    } catch {
+      meta = {};
+    }
+  }
+  return {
+    installed: existsSync8(metaPath) && missingFiles.length === 0,
+    repoUrl: typeof meta.repoUrl === "string" && meta.repoUrl ? meta.repoUrl : DEFAULT_AGY_FAST_REPO,
+    channel: meta.channel === "main" ? "main" : "release",
+    version: typeof meta.version === "string" && meta.version ? meta.version : "\u672A\u540C\u6B65",
+    commit: typeof meta.commit === "string" ? meta.commit : "",
+    syncedAtMs: typeof meta.syncedAtMs === "number" ? meta.syncedAtMs : null,
+    filesReady: missingFiles.length === 0,
+    missingFiles
+  };
+}
+async function resolveRemoteTarget(repoUrl, channel, explicitRef) {
+  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const { stdout } = await execFileAsync("git", ["ls-remote", "--tags", "--heads", repoUrl], {
+    timeout: 2e4,
+    maxBuffer: 2e6,
+    env: gitEnv
+  });
+  const heads = /* @__PURE__ */ new Map();
+  const tags = /* @__PURE__ */ new Map();
+  const peeledTags = /* @__PURE__ */ new Map();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const [hash, refName] = line.split(/\s+/);
+    if (!hash || !refName) continue;
+    if (refName.startsWith("refs/heads/")) {
+      heads.set(refName.slice("refs/heads/".length), hash);
+    } else if (refName.startsWith("refs/tags/")) {
+      const rawTag = refName.slice("refs/tags/".length);
+      if (rawTag.endsWith("^{}")) {
+        peeledTags.set(rawTag.slice(0, -3), hash);
+      } else {
+        tags.set(rawTag, hash);
+      }
+    }
+  }
+  if (explicitRef && explicitRef.trim()) {
+    const wanted = explicitRef.trim();
+    const tagHash = peeledTags.get(wanted) || tags.get(wanted);
+    if (tagHash) {
+      return { ref: wanted, version: wanted, commit: tagHash };
+    }
+    const headHash = heads.get(wanted);
+    if (headHash) {
+      return { ref: wanted, version: `${wanted}@${headHash.slice(0, 7)}`, commit: headHash };
+    }
+    throw new Error(`\u8FDC\u7AEF\u4ED3\u5E93\u672A\u627E\u5230\u6307\u5B9A ref\uFF1A${wanted}`);
+  }
+  if (channel === "main") {
+    const mainHash = heads.get("main") || heads.get("master");
+    const branch = heads.has("main") ? "main" : "master";
+    if (!mainHash) throw new Error("\u8FDC\u7AEF\u4ED3\u5E93\u672A\u627E\u5230 main/master \u5206\u652F");
+    return { ref: branch, version: `${branch}@${mainHash.slice(0, 7)}`, commit: mainHash };
+  }
+  const semverTags = Array.from(tags.keys()).filter((t) => parseSemverTuple(t) !== null);
+  semverTags.sort((a, b) => compareSemver(a, b));
+  const latestTag = semverTags[semverTags.length - 1];
+  if (!latestTag) {
+    const fallbackHash = heads.get("main") || "";
+    if (!fallbackHash) throw new Error("\u8FDC\u7AEF\u4ED3\u5E93\u672A\u627E\u5230 semver \u53D1\u5E03\u6807\u7B7E\u6216 main \u5206\u652F");
+    return { ref: "main", version: `main@${fallbackHash.slice(0, 7)}`, commit: fallbackHash };
+  }
+  return {
+    ref: latestTag,
+    version: latestTag,
+    commit: peeledTags.get(latestTag) || tags.get(latestTag) || ""
+  };
+}
+async function checkAgyFastUpstreamUpdate(pluginRoot2, options) {
+  const cur = readAgyFastUpstreamState(pluginRoot2);
+  const repoUrl = options?.repoUrl?.trim() || cur.repoUrl || DEFAULT_AGY_FAST_REPO;
+  const channel = options?.channel || cur.channel || "release";
+  const checkedAtMs = Date.now();
+  try {
+    const remote = await resolveRemoteTarget(repoUrl, channel, options?.ref);
+    const hasUpdate = !cur.installed || (cur.commit && remote.commit ? cur.commit !== remote.commit : cur.version !== remote.version);
+    return {
+      ok: true,
+      repoUrl,
+      channel,
+      currentVersion: cur.version,
+      currentCommit: cur.commit,
+      latestVersion: remote.version,
+      latestCommit: remote.commit,
+      hasUpdate,
+      checkedAtMs
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      repoUrl,
+      channel,
+      currentVersion: cur.version,
+      currentCommit: cur.commit,
+      latestVersion: cur.version,
+      latestCommit: cur.commit,
+      hasUpdate: false,
+      checkedAtMs,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+async function smokeTestUpstreamMcp(mcpServerPath) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn("node", [mcpServerPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, AGY_FAST_AUTO_UPDATE: "off" }
+    });
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGTERM");
+      rejectPromise(new Error(`\u4E0A\u6E38 MCP \u5192\u70DF\u6821\u9A8C\u8D85\u65F6 (stderr=${stderrBuf.slice(0, 200)})`));
+    }, 1e4);
+    const finish = (err, tools) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.stdin.end();
+        child.kill("SIGTERM");
+      } catch {
+      }
+      if (err) rejectPromise(err);
+      else resolvePromise(tools || []);
+    };
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (d) => {
+      stderrBuf += d;
+    });
+    child.on("error", (err) => finish(err));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += chunk;
+      let nl = stdoutBuf.indexOf("\n");
+      while (nl >= 0) {
+        const line = stdoutBuf.slice(0, nl).trim();
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        if (line) {
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id === 1) {
+              child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}
+`);
+              child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}
+`);
+            } else if (msg.id === 2) {
+              if (msg.error) {
+                finish(new Error(`tools/list \u8FD4\u56DE\u9519\u8BEF\uFF1A${msg.error.message || "unknown"}`));
+                return;
+              }
+              const names = (msg.result?.tools || []).map((t) => String(t.name || "")).filter(Boolean);
+              for (const reqTool of AGY_FAST_CORE_TOOL_NAMES) {
+                if (!names.includes(reqTool)) {
+                  finish(new Error(`\u4E0A\u6E38 MCP \u7F3A\u5C11\u6838\u5FC3\u5DE5\u5177\uFF1A${reqTool}`));
+                  return;
+                }
+              }
+              finish(null, names);
+              return;
+            }
+          } catch {
+          }
+        }
+        nl = stdoutBuf.indexOf("\n");
+      }
+    });
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "agy-prism-sync-smoke", version: "1.0.0" }
+        }
+      })}
+`
+    );
+  });
+}
+function renderSyncedRulesMarkdown(upstreamRulesRaw, version) {
+  const adapted = upstreamRulesRaw.replace(/mcp_agy-fast_fast_/g, "mcp_agy-prism-suite_fast_").replace(/agy-fast_fast/g, "agy-prism-suite_fast").replace(/mcp\/agy-fast_fast\//g, "mcp/agy-prism-suite_fast/").replace(/dist\/mcp-server\.mjs/g, "dist/agy-fast-bridge.mjs").replace(/^#\s+agy-fast\s+/m, "## 2. agy-fast \u6279\u91CF\u63D0\u901F\u4E0E\u5EF6\u8FDF\u536B\u751F\u89C4\u5219\uFF08\u5DF2\u96C6\u6210 ").replace(/^## 2\. agy-fast 批量提速与延迟卫生规则（已集成 ([^\n]+)/m, "## 2. agy-fast \u6279\u91CF\u63D0\u901F\u4E0E\u5EF6\u8FDF\u536B\u751F\u89C4\u5219\uFF08\u6258\u7BA1\u4E0A\u6E38 `INK-Q/agy-fast` " + version + "\uFF09").trim();
+  return [
+    RULES_BEGIN_MARKER,
+    `<!-- \u81EA\u52A8\u540C\u6B65\u81EA INK-Q/agy-fast (${version})\uFF0C\u8BF7\u52FF\u624B\u52A8\u4FEE\u6539\u6B64\u6807\u8BB0\u5757\u5185\u90E8\uFF1B\u6267\u884C npm run sync:agy-fast \u65F6\u81EA\u52A8\u5237\u65B0 -->`,
+    "\u5F53\u7528\u6237\u5728 Agy Prism Suite \u4E2D\u542F\u7528 `fastSuite` \u5F00\u5173\u65F6\uFF0C\u4E25\u683C\u9075\u5FAA\u4EE5\u4E0B\u8DEF\u7531\u4E0E\u5EF6\u8FDF\u536B\u751F\u89C4\u5219\uFF08\u5355\u9879\u5173\u95ED\u65F6\u8DF3\u8FC7\u5BF9\u5E94\u5DE5\u5177\uFF09\uFF1A",
+    "",
+    adapted,
+    RULES_END_MARKER
+  ].join("\n");
+}
+function updatePluginRulesFromVendor(pluginRoot2, version) {
+  const vendorRulesPath = join8(resolveVendorDir(pluginRoot2), "rules", "AGENTS.md");
+  const mainRulesPath = resolve(pluginRoot2, "rules", "AGENTS.md");
+  if (!existsSync8(vendorRulesPath)) return false;
+  const upstreamRaw = readFileSync7(vendorRulesPath, "utf8");
+  const syncedBlock = renderSyncedRulesMarkdown(upstreamRaw, version);
+  const headerBase = [
+    "# Agy Prism Suite \u8DEF\u7531\u4E0E\u4F53\u9A8C\u89C4\u5219",
+    "",
+    "\u672C\u63D2\u4EF6\u4E25\u683C\u8FD0\u884C\u5728 Google Antigravity \u5B98\u65B9\u5408\u89C4\u6846\u67B6\u5185\uFF0C\u6574\u5408\u5149\u5B66\u76D1\u63A7\u770B\u677F\uFF08`agy-prism-suite_prism`\uFF09\u4E0E\u6258\u7BA1\u4E0A\u6E38 `INK-Q/agy-fast` \u6279\u91CF\u63D0\u901F\u5957\u4EF6\uFF08`agy-prism-suite_fast`\uFF09\u3002",
+    "",
+    "## 1. \u9762\u677F\u4E0E\u989D\u5EA6\u67E5\u8BE2",
+    "- \u7528\u6237\u8BE2\u95EE\u5B9E\u65F6 5h/7d \u6A21\u578B\u989D\u5EA6\u3001\u4E0A\u4E0B\u6587\u6C34\u4F4D\u300153 \u5468\u70ED\u529B\u56FE\u6216\u5E0C\u671B\u4F7F\u7528 Model Lab \u5143\u7D20\u5468\u671F\u8868\u67E5\u770B\u6A21\u578B\u4F59\u91CF\u65F6\uFF0C\u8C03\u7528 `open_prism_monitor`\uFF08\u53F3\u4FA7\u6D6E\u7A97\uFF09\u6216 `open_prism_dashboard`\uFF08\u5168\u5C4F\u770B\u677F\uFF09\u3002",
+    "- \u5207\u52FF\u731C\u6D4B\u989D\u5EA6\u6216\u7F16\u9020\u6A21\u578B\u5269\u4F59\u6BD4\u4F8B\u3002",
+    "- \u82E5\u68C0\u6D4B\u5230 `SessionStart` \u6CE8\u5165\u7684\u542F\u52A8\u5FEB\u7167\uFF08`[agy-fast` \u6216 `[agy-prism-suite startup snapshot]`\uFF09\uFF0C\u76F4\u63A5\u590D\u7528\u5176 Git \u4E0E\u76EE\u5F55\u4FE1\u606F\uFF0C\u52FF\u91CD\u590D\u8FD0\u884C `ls` \u6216 `git status`\u3002",
+    ""
+  ].join("\n");
+  let nextDoc = "";
+  if (existsSync8(mainRulesPath)) {
+    const existing = readFileSync7(mainRulesPath, "utf8");
+    const startIdx = existing.indexOf(RULES_BEGIN_MARKER);
+    const endIdx = existing.indexOf(RULES_END_MARKER);
+    if (startIdx >= 0 && endIdx > startIdx) {
+      const before = existing.slice(0, startIdx).trimEnd();
+      const after = existing.slice(endIdx + RULES_END_MARKER.length).trimStart();
+      nextDoc = after ? `${before}
+
+${syncedBlock}
+
+${after}
+` : `${before}
+
+${syncedBlock}
+`;
+    } else {
+      nextDoc = `${headerBase}
+${syncedBlock}
+`;
+    }
+  } else {
+    nextDoc = `${headerBase}
+${syncedBlock}
+`;
+  }
+  atomicWriteText(mainRulesPath, nextDoc);
+  return true;
+}
+function syncMcpToolLoadingConfig(pluginRoot2, toolLoading) {
+  const cfgPath = resolve(pluginRoot2, "mcp_config.json");
+  if (!existsSync8(cfgPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync7(cfgPath, "utf8"));
+    const fastServer = parsed.mcpServers?.fast;
+    if (!fastServer) return false;
+    const isEager = toolLoading === "eager";
+    const nextTools = {};
+    for (const toolName of AGY_FAST_CORE_TOOL_NAMES) {
+      nextTools[toolName] = { eager: isEager };
+    }
+    fastServer.tools = nextTools;
+    atomicWriteText(cfgPath, `${JSON.stringify(parsed, null, 2)}
+`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function syncAgyFastUpstream(pluginRoot2, options) {
+  const prev = readAgyFastUpstreamState(pluginRoot2);
+  const repoUrl = options?.repoUrl?.trim() || prev.repoUrl || DEFAULT_AGY_FAST_REPO;
+  const channel = options?.channel || prev.channel || "release";
+  const stageDir = mkdtempSync2(join8(tmpdir2(), "agy-fast-sync-"));
+  try {
+    let sourceDir = "";
+    let resolvedVersion = "local";
+    let resolvedCommit = "";
+    if (options?.fromDir) {
+      sourceDir = resolve(options.fromDir);
+      if (!existsSync8(sourceDir)) {
+        throw new Error(`\u672C\u5730\u6E90\u76EE\u5F55\u4E0D\u5B58\u5728\uFF1A${sourceDir}`);
+      }
+      const pkgPath = join8(sourceDir, "plugin.json");
+      if (existsSync8(pkgPath)) {
+        try {
+          const manifest = JSON.parse(readFileSync7(pkgPath, "utf8"));
+          if (manifest.version) resolvedVersion = `v${manifest.version.replace(/^v/, "")}`;
+        } catch {
+        }
+      }
+      resolvedCommit = "local-dir";
+    } else {
+      const remote = await resolveRemoteTarget(repoUrl, channel, options?.ref);
+      resolvedVersion = remote.version;
+      resolvedCommit = remote.commit;
+      sourceDir = join8(stageDir, "upstream");
+      const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+      await execFileAsync(
+        "git",
+        ["clone", "--depth", "1", "--branch", remote.ref, "--single-branch", repoUrl, sourceDir],
+        { timeout: 45e3, maxBuffer: 4e6, env: gitEnv }
+      );
+      try {
+        const { stdout } = await execFileAsync("git", ["-C", sourceDir, "rev-parse", "HEAD"], {
+          timeout: 5e3,
+          env: gitEnv
+        });
+        if (stdout.trim()) resolvedCommit = stdout.trim();
+      } catch {
+      }
+    }
+    for (const rel of AGY_FAST_REQUIRED_FILES) {
+      if (!existsSync8(join8(sourceDir, rel))) {
+        throw new Error(`\u4E0A\u6E38\u7F3A\u5C11\u5FC5\u9700\u6587\u4EF6\uFF1A${rel}`);
+      }
+    }
+    const licenseText = readFileSync7(join8(sourceDir, "LICENSE"), "utf8");
+    if (!/MIT License/i.test(licenseText) || /GNU General Public/i.test(licenseText)) {
+      throw new Error("\u4E0A\u6E38 LICENSE \u6821\u9A8C\u672A\u901A\u8FC7\uFF1A\u4EC5\u5141\u8BB8 MIT \u534F\u8BAE\u540C\u6B65");
+    }
+    const toolsVerified = await smokeTestUpstreamMcp(join8(sourceDir, "dist", "mcp-server.mjs"));
+    const vendorDir = resolveVendorDir(pluginRoot2);
+    const filesHash = {};
+    for (const rel of AGY_FAST_REQUIRED_FILES) {
+      const srcPath = join8(sourceDir, rel);
+      const dstPath = join8(vendorDir, rel);
+      mkdirSync5(dirname(dstPath), { recursive: true });
+      const tmpDst = `${dstPath}.${process.pid}.tmp`;
+      copyFileSync(srcPath, tmpDst);
+      renameSync5(tmpDst, dstPath);
+      filesHash[rel] = sha256File(dstPath);
+    }
+    const syncedAtMs = Date.now();
+    const meta = {
+      repoUrl,
+      channel,
+      version: resolvedVersion,
+      commit: resolvedCommit,
+      syncedAtMs,
+      files: filesHash
+    };
+    atomicWriteText(join8(vendorDir, "upstream.json"), `${JSON.stringify(meta, null, 2)}
+`);
+    const rulesUpdated = updatePluginRulesFromVendor(pluginRoot2, resolvedVersion);
+    return {
+      ok: true,
+      previousVersion: prev.version,
+      newVersion: resolvedVersion,
+      commit: resolvedCommit,
+      repoUrl,
+      channel,
+      syncedAtMs,
+      rulesUpdated,
+      toolsVerified
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      previousVersion: prev.version,
+      newVersion: prev.version,
+      commit: prev.commit,
+      repoUrl,
+      channel,
+      syncedAtMs: Date.now(),
+      rulesUpdated: false,
+      toolsVerified: [],
+      error: err instanceof Error ? err.message : String(err)
+    };
+  } finally {
+    rmSync2(stageDir, { recursive: true, force: true });
+  }
+}
+async function runAgyFastBenchmark(pluginRoot2, recent = 10) {
+  const benchPath = join8(resolveVendorDir(pluginRoot2), "dist", "benchmark.mjs");
+  if (!existsSync8(benchPath)) {
+    return { ok: false, output: "", error: "\u672A\u627E\u5230 vendor/agy-fast/dist/benchmark.mjs\uFF0C\u8BF7\u5148\u540C\u6B65\u4E0A\u6E38 agy-fast\u3002" };
+  }
+  const safeRecent = Math.max(1, Math.min(50, Math.round(recent)));
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      "node",
+      [benchPath, "analyze", "--local", "--recent", String(safeRecent)],
+      {
+        timeout: 25e3,
+        maxBuffer: 2e6,
+        env: { ...process.env, NO_COLOR: "1" }
+      }
+    );
+    const cleaned = `${stdout}${stderr ? `
+${stderr}` : ""}`.replace(/\x1b\[[0-9;]*m/g, "").trim();
+    return { ok: true, output: cleaned || "(\u672C\u5730\u6682\u65E0\u53EF\u5206\u6790\u7684 Antigravity \u4F1A\u8BDD\u65E5\u5FD7)" };
+  } catch (err) {
+    return {
+      ok: false,
+      output: "",
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+// src/mcp/fast-tools.ts
+import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
+import {
+  chmodSync,
+  existsSync as existsSync9,
+  mkdirSync as mkdirSync6,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync8,
+  renameSync as renameSync6,
+  statSync as statSync4,
+  unlinkSync,
+  writeFileSync as writeFileSync5
+} from "node:fs";
+import { dirname as dirname2, extname, isAbsolute, join as join9, relative, resolve as resolve2 } from "node:path";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync2 = promisify2(execFile2);
 var MAX_OUTPUT_BYTES = 8500;
 var SHARED_CHECKS_BUDGET_MS = 17e4;
 var SKIP_WALK_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "__pycache__"]);
@@ -1871,14 +2409,14 @@ function fitUtf8(text, maxBytes = MAX_OUTPUT_BYTES) {
 ${tail}`;
 }
 function assertSafeCwd(cwdArg) {
-  const cwd = typeof cwdArg === "string" && cwdArg.trim() ? resolve(cwdArg.trim()) : "";
-  if (!cwd || !isAbsolute(cwd) || !existsSync8(cwd)) {
+  const cwd = typeof cwdArg === "string" && cwdArg.trim() ? resolve2(cwdArg.trim()) : "";
+  if (!cwd || !isAbsolute(cwd) || !existsSync9(cwd)) {
     throw new Error("\u5FC5\u987B\u63D0\u4F9B\u5B58\u5728\u7684\u7EDD\u5BF9\u8DEF\u5F84 cwd");
   }
   return cwd;
 }
 function resolveInside(cwd, targetPath) {
-  const abs = isAbsolute(targetPath) ? resolve(targetPath) : resolve(cwd, targetPath);
+  const abs = isAbsolute(targetPath) ? resolve2(targetPath) : resolve2(cwd, targetPath);
   return abs;
 }
 function walkFilesSimple(root, maxFiles = 2e3) {
@@ -1894,7 +2432,7 @@ function walkFilesSimple(root, maxFiles = 2e3) {
     }
     for (const name of entries) {
       if (SKIP_WALK_DIRS.has(name)) continue;
-      const full = join8(cur, name);
+      const full = join9(cur, name);
       try {
         const st = statSync4(full);
         if (st.isDirectory()) stack.push(full);
@@ -1920,7 +2458,7 @@ async function runSingleQuery(cwd, q) {
       return `[git \u62E6\u622A] \u4EC5\u5141\u8BB8\u53EA\u8BFB git \u5B50\u547D\u4EE4\u4E14\u7981\u6B62\u5371\u9669\u53C2\u6570\uFF1A${q.pattern}`;
     }
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await execFileAsync2(
         "git",
         ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "gpg.program=false", "--no-pager", ...parts],
         {
@@ -1956,7 +2494,7 @@ async function runSingleQuery(cwd, q) {
       q.pattern,
       searchBase
     ];
-    const { stdout } = await execFileAsync("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
+    const { stdout } = await execFileAsync2("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
     const lines = stdout.split("\n").filter(Boolean).slice(0, limit).map((l) => l.replace(`${cwd}/`, ""));
     return lines.length > 0 ? lines.join("\n") : "(\u65E0\u5339\u914D)";
   } catch (err) {
@@ -1969,7 +2507,7 @@ async function runSingleQuery(cwd, q) {
     for (const file of files) {
       if (hits.length >= limit) break;
       try {
-        const lines = readFileSync7(file, "utf8").split("\n");
+        const lines = readFileSync8(file, "utf8").split("\n");
         for (let i = 0; i < lines.length && hits.length < limit; i++) {
           const line = lines[i];
           const matched = rx ? rx.test(line) : (q.caseSensitive === false ? line.toLowerCase() : line).includes(needle);
@@ -2003,7 +2541,7 @@ ${body}`;
   return { content: [{ type: "text", text: fitUtf8(merged, budget) }] };
 }
 function extractSymbols(filePath) {
-  const text = readFileSync7(filePath, "utf8");
+  const text = readFileSync8(filePath, "utf8");
   const lines = text.split("\n");
   const ext = extname(filePath).toLowerCase();
   const symbols = [];
@@ -2034,7 +2572,7 @@ function handleQuickOutline(args) {
   const out = [];
   for (const p of paths) {
     const abs = resolveInside(cwd, String(p));
-    if (!existsSync8(abs)) {
+    if (!existsSync9(abs)) {
       out.push(`${p}: [\u6587\u4EF6\u4E0D\u5B58\u5728]`);
       continue;
     }
@@ -2049,7 +2587,7 @@ function handleReadSlices(args) {
   const sections = [];
   for (const p of outlines) {
     const abs = resolveInside(cwd, String(p));
-    sections.push(existsSync8(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
+    sections.push(existsSync9(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
   }
   for (const spec of lineRanges) {
     const str = String(spec);
@@ -2058,11 +2596,11 @@ function handleReadSlices(args) {
     const filePart = str.slice(0, colon);
     const rangePart = str.slice(colon + 1);
     const abs = resolveInside(cwd, filePart);
-    if (!existsSync8(abs)) {
+    if (!existsSync9(abs)) {
       sections.push(`${filePart}: [\u4E0D\u5B58\u5728]`);
       continue;
     }
-    const lines = readFileSync7(abs, "utf8").split("\n");
+    const lines = readFileSync8(abs, "utf8").split("\n");
     for (const seg of rangePart.split(",")) {
       const [sRaw, eRaw] = seg.split("-");
       const start = Math.max(1, Number.parseInt(sRaw, 10) || 1);
@@ -2076,7 +2614,7 @@ ${slice}`);
 }
 function runShellCommand(command, cwd, timeoutMs) {
   return new Promise((resolvePromise) => {
-    const child = spawn("sh", ["-c", command], {
+    const child = spawn2("sh", ["-c", command], {
       cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -2121,7 +2659,7 @@ async function handleApplyEdits(args) {
   for (const item of rawEdits) {
     const ed = item;
     const abs = resolveInside(cwd, ed.path);
-    const existed = existsSync8(abs);
+    const existed = existsSync9(abs);
     if (typeof ed.create === "string") {
       if (existed && !ed.overwrite) {
         errors.push(`${ed.path}: \u6587\u4EF6\u5DF2\u5B58\u5728\u4E14\u672A\u8BBE overwrite=true`);
@@ -2132,7 +2670,7 @@ async function handleApplyEdits(args) {
         rel: ed.path,
         nextContent: ed.create,
         existed,
-        prevContent: existed ? readFileSync7(abs) : null,
+        prevContent: existed ? readFileSync8(abs) : null,
         mode: existed ? statSync4(abs).mode : 420
       });
       continue;
@@ -2141,7 +2679,7 @@ async function handleApplyEdits(args) {
       errors.push(`${ed.path}: \u76EE\u6807\u6587\u4EF6\u4E0D\u5B58\u5728`);
       continue;
     }
-    const prevBuf = readFileSync7(abs);
+    const prevBuf = readFileSync8(abs);
     let content = prevBuf.toString("utf8");
     let failed = false;
     for (const h of ed.hunks ?? []) {
@@ -2175,18 +2713,18 @@ ${errors.join("\n")}` }], isError: true };
     const written = [];
     try {
       for (const p of planned) {
-        mkdirSync5(dirname(p.abs), { recursive: true });
+        mkdirSync6(dirname2(p.abs), { recursive: true });
         const tmp = `${p.abs}.prism-tmp-${process.pid}-${Date.now()}`;
-        writeFileSync4(tmp, p.nextContent, "utf8");
+        writeFileSync5(tmp, p.nextContent, "utf8");
         chmodSync(tmp, p.mode);
-        renameSync5(tmp, p.abs);
+        renameSync6(tmp, p.abs);
         written.push(p);
       }
     } catch (err) {
       for (const w of written.reverse()) {
         try {
           if (w.existed && w.prevContent) {
-            writeFileSync4(w.abs, w.prevContent);
+            writeFileSync5(w.abs, w.prevContent);
             chmodSync(w.abs, w.mode);
           } else {
             unlinkSync(w.abs);
@@ -2510,7 +3048,8 @@ ${json}`);
 // src/mcp/server.ts
 var PLUGIN_VERSION = "0.1.0";
 var APP_URI = "ui://agy-prism-suite/app.html";
-var __dirname = dirname2(fileURLToPath(import.meta.url));
+var __dirname = dirname3(fileURLToPath(import.meta.url));
+var pluginRoot = existsSync10(resolve3(__dirname, "../plugin.json")) ? resolve3(__dirname, "..") : resolve3(__dirname, "../..");
 function parseDataDirArg(argv) {
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
@@ -2525,10 +3064,10 @@ function parseDataDirArg(argv) {
 }
 function resolveAppHtmlPath() {
   const fromEnv = process.env.AGY_PRISM_APP_HTML?.trim();
-  if (fromEnv && existsSync9(fromEnv)) return fromEnv;
-  const adjacent = resolve2(__dirname, "app.html");
-  if (existsSync9(adjacent)) return adjacent;
-  return resolve2(__dirname, "../../dist/app.html");
+  if (fromEnv && existsSync10(fromEnv)) return fromEnv;
+  const adjacent = resolve3(__dirname, "app.html");
+  if (existsSync10(adjacent)) return adjacent;
+  return resolve3(__dirname, "../../dist/app.html");
 }
 function formatQuotaSummaryText(quota) {
   if (quota.state === "error" || quota.state === "no_permission") {
@@ -2722,6 +3261,23 @@ var TOOLS = [
     },
     _meta: { ui: { visibility: ["app"] } }
   },
+  {
+    name: "app_agy_fast_control",
+    title: "agy-fast Upstream Control",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u67E5\u8BE2\u6258\u7BA1\u4E0A\u6E38 agy-fast \u72B6\u6001\u3001\u624B\u52A8\u68C0\u67E5/\u540C\u6B65\u4E0A\u6E38\u7248\u672C\u3001\u5207\u6362\u52A0\u8F7D\u6A21\u5F0F\u6216\u8FD0\u884C\u79BB\u7EBF\u52A0\u901F\u57FA\u51C6\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["status", "check_update", "sync_upstream", "benchmark", "set_tool_loading"] },
+        ref: { type: "string" },
+        recent: { type: "number" },
+        toolLoading: { type: "string", enum: ["eager", "lazy"] }
+      },
+      required: ["action"],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 var RESOURCES = [
@@ -2744,10 +3300,10 @@ function readLayer2Status(enabled) {
       updatedAtMs: Date.now()
     };
   }
-  const statusFile = join9(dataDir, "layer2-status.json");
+  const statusFile = join10(dataDir, "layer2-status.json");
   try {
-    if (existsSync9(statusFile)) {
-      const parsed = JSON.parse(readFileSync8(statusFile, "utf8"));
+    if (existsSync10(statusFile)) {
+      const parsed = JSON.parse(readFileSync9(statusFile, "utf8"));
       return {
         enabled: true,
         state: parsed.state || "waiting_cdp_port",
@@ -2785,6 +3341,7 @@ async function buildOverview(mode, options) {
     activeSessionTitleLocked: Boolean(titleState?.locked),
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
+    agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -2797,7 +3354,7 @@ startStdioMcpServer({
       throw new Error(`Unknown resource URI: ${uri}`);
     }
     const htmlPath = resolveAppHtmlPath();
-    const html = readFileSync8(htmlPath, "utf8");
+    const html = readFileSync9(htmlPath, "utf8");
     return {
       uri: APP_URI,
       mimeType: "text/html;profile=mcp-app",
@@ -2880,11 +3437,67 @@ startStdioMcpServer({
       }
       case "app_settings": {
         const action = args.action === "update" ? "update" : "get";
-        const settings = action === "update" && args.patch && typeof args.patch === "object" ? saveSettings(dataDir, args.patch) : loadSettings(dataDir);
+        const patchObj = action === "update" && args.patch && typeof args.patch === "object" ? args.patch : null;
+        const settings = patchObj ? saveSettings(dataDir, patchObj) : loadSettings(dataDir);
+        const fastPatch = patchObj?.fastSuite && typeof patchObj.fastSuite === "object" ? patchObj.fastSuite : null;
+        if (fastPatch && (fastPatch.toolLoading === "eager" || fastPatch.toolLoading === "lazy")) {
+          syncMcpToolLoadingConfig(pluginRoot, fastPatch.toolLoading);
+        }
         return {
           content: [{ type: "text", text: "ok" }],
-          structuredContent: { settings, dataDir }
+          structuredContent: { settings, dataDir, agyFastUpstream: readAgyFastUpstreamState(pluginRoot) }
         };
+      }
+      case "app_agy_fast_control": {
+        const action = String(args.action || "status");
+        const settings = loadSettings(dataDir);
+        if (action === "status") {
+          const state = readAgyFastUpstreamState(pluginRoot);
+          return { content: [{ type: "text", text: state.version }], structuredContent: state };
+        }
+        if (action === "check_update") {
+          const res = await checkAgyFastUpstreamUpdate(pluginRoot, {
+            repoUrl: settings.fastSuite.upstreamRepo,
+            channel: settings.fastSuite.upstreamChannel,
+            ref: typeof args.ref === "string" ? args.ref : void 0
+          });
+          return {
+            content: [{ type: "text", text: res.ok ? res.latestVersion : res.error || "check_failed" }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        if (action === "sync_upstream") {
+          const res = await syncAgyFastUpstream(pluginRoot, {
+            repoUrl: settings.fastSuite.upstreamRepo,
+            channel: settings.fastSuite.upstreamChannel,
+            ref: typeof args.ref === "string" ? args.ref : void 0
+          });
+          return {
+            content: [{ type: "text", text: res.ok ? `synced ${res.newVersion}` : res.error || "sync_failed" }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        if (action === "set_tool_loading") {
+          const nextMode = args.toolLoading === "lazy" ? "lazy" : "eager";
+          const updated = saveSettings(dataDir, { fastSuite: { toolLoading: nextMode } });
+          const cfgSynced = syncMcpToolLoadingConfig(pluginRoot, nextMode);
+          return {
+            content: [{ type: "text", text: `toolLoading=${nextMode}` }],
+            structuredContent: { ok: cfgSynced, settings: updated, toolLoading: nextMode }
+          };
+        }
+        if (action === "benchmark") {
+          const recent = typeof args.recent === "number" ? args.recent : 10;
+          const res = await runAgyFastBenchmark(pluginRoot, recent);
+          return {
+            content: [{ type: "text", text: res.ok ? "benchmark ok" : res.error || "benchmark failed" }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        return { content: [{ type: "text", text: `Unknown action: ${action}` }], isError: true };
       }
       case "app_title_control": {
         const action = String(args.action || "");
@@ -2924,9 +3537,17 @@ startStdioMcpServer({
       case "prism_apply_edits":
       case "prism_run_checks": {
         const settings = loadSettings(dataDir);
-        if (!settings.modules.fastTools) {
+        const toolKeyMap = {
+          prism_batch_search: "batchSearch",
+          prism_quick_outline: "quickOutline",
+          prism_read_slices: "readSlices",
+          prism_apply_edits: "applyEdits",
+          prism_run_checks: "runChecks"
+        };
+        const subKey = toolKeyMap[name];
+        if (!settings.modules.fastTools || !settings.fastSuite.enabled || subKey && !settings.fastSuite.tools[subKey]) {
           return {
-            content: [{ type: "text", text: "fastTools \u5DF2\u5728 Agy Prism Suite \u8BBE\u7F6E\u4E2D\u5173\u95ED\uFF0C\u8BF7\u5728\u770B\u677F\u5F00\u542F\u540E\u518D\u8C03\u7528\u3002" }],
+            content: [{ type: "text", text: `${name} \u5DF2\u5728 Agy Prism Suite \u7684 agy-fast \u5F00\u5173\u914D\u7F6E\u4E2D\u5173\u95ED\uFF0C\u8BF7\u5728\u770B\u677F\u5F00\u542F\u540E\u518D\u8C03\u7528\u3002` }],
             isError: true
           };
         }

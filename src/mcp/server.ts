@@ -5,9 +5,16 @@ import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
+import {
+  checkAgyFastUpstreamUpdate,
+  readAgyFastUpstreamState,
+  runAgyFastBenchmark,
+  syncAgyFastUpstream,
+  syncMcpToolLoadingConfig
+} from '../core/agy-fast-sync.js';
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
-import type { Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import type { FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
   handleApplyEdits,
@@ -22,6 +29,9 @@ const PLUGIN_VERSION = '0.1.0';
 const APP_URI = 'ui://agy-prism-suite/app.html';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = existsSync(resolve(__dirname, '../plugin.json'))
+  ? resolve(__dirname, '..')
+  : resolve(__dirname, '../..');
 
 function parseDataDirArg(argv: string[]): string {
   for (let i = 0; i < argv.length; i++) {
@@ -244,6 +254,23 @@ const TOOLS: McpToolDefinition[] = [
     },
     _meta: { ui: { visibility: ['app'] } }
   },
+  {
+    name: 'app_agy_fast_control',
+    title: 'agy-fast Upstream Control',
+    description: '内部视图工具：查询托管上游 agy-fast 状态、手动检查/同步上游版本、切换加载模式或运行离线加速基准。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'check_update', 'sync_upstream', 'benchmark', 'set_tool_loading'] },
+        ref: { type: 'string' },
+        recent: { type: 'number' },
+        toolLoading: { type: 'string', enum: ['eager', 'lazy'] }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 
@@ -314,6 +341,7 @@ async function buildOverview(
     activeSessionTitleLocked: Boolean(titleState?.locked),
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
+    agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -410,14 +438,71 @@ startStdioMcpServer({
       }
       case 'app_settings': {
         const action = args.action === 'update' ? 'update' : 'get';
-        const settings =
-          action === 'update' && args.patch && typeof args.patch === 'object'
-            ? saveSettings(dataDir, args.patch as Record<string, unknown>)
-            : loadSettings(dataDir);
+        const patchObj = action === 'update' && args.patch && typeof args.patch === 'object'
+          ? (args.patch as Record<string, unknown>)
+          : null;
+        const settings = patchObj ? saveSettings(dataDir, patchObj) : loadSettings(dataDir);
+        const fastPatch = patchObj?.fastSuite && typeof patchObj.fastSuite === 'object'
+          ? (patchObj.fastSuite as Record<string, unknown>)
+          : null;
+        if (fastPatch && (fastPatch.toolLoading === 'eager' || fastPatch.toolLoading === 'lazy')) {
+          syncMcpToolLoadingConfig(pluginRoot, fastPatch.toolLoading as FastToolLoadingMode);
+        }
         return {
           content: [{ type: 'text', text: 'ok' }],
-          structuredContent: { settings, dataDir }
+          structuredContent: { settings, dataDir, agyFastUpstream: readAgyFastUpstreamState(pluginRoot) }
         };
+      }
+      case 'app_agy_fast_control': {
+        const action = String(args.action || 'status');
+        const settings = loadSettings(dataDir);
+        if (action === 'status') {
+          const state = readAgyFastUpstreamState(pluginRoot);
+          return { content: [{ type: 'text', text: state.version }], structuredContent: state };
+        }
+        if (action === 'check_update') {
+          const res = await checkAgyFastUpstreamUpdate(pluginRoot, {
+            repoUrl: settings.fastSuite.upstreamRepo,
+            channel: settings.fastSuite.upstreamChannel,
+            ref: typeof args.ref === 'string' ? args.ref : undefined
+          });
+          return {
+            content: [{ type: 'text', text: res.ok ? res.latestVersion : (res.error || 'check_failed') }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        if (action === 'sync_upstream') {
+          const res = await syncAgyFastUpstream(pluginRoot, {
+            repoUrl: settings.fastSuite.upstreamRepo,
+            channel: settings.fastSuite.upstreamChannel,
+            ref: typeof args.ref === 'string' ? args.ref : undefined
+          });
+          return {
+            content: [{ type: 'text', text: res.ok ? `synced ${res.newVersion}` : (res.error || 'sync_failed') }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        if (action === 'set_tool_loading') {
+          const nextMode: FastToolLoadingMode = args.toolLoading === 'lazy' ? 'lazy' : 'eager';
+          const updated = saveSettings(dataDir, { fastSuite: { toolLoading: nextMode } });
+          const cfgSynced = syncMcpToolLoadingConfig(pluginRoot, nextMode);
+          return {
+            content: [{ type: 'text', text: `toolLoading=${nextMode}` }],
+            structuredContent: { ok: cfgSynced, settings: updated, toolLoading: nextMode }
+          };
+        }
+        if (action === 'benchmark') {
+          const recent = typeof args.recent === 'number' ? args.recent : 10;
+          const res = await runAgyFastBenchmark(pluginRoot, recent);
+          return {
+            content: [{ type: 'text', text: res.ok ? 'benchmark ok' : (res.error || 'benchmark failed') }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        return { content: [{ type: 'text', text: `Unknown action: ${action}` }], isError: true };
       }
       case 'app_title_control': {
         const action = String(args.action || '');
@@ -457,9 +542,17 @@ startStdioMcpServer({
       case 'prism_apply_edits':
       case 'prism_run_checks': {
         const settings = loadSettings(dataDir);
-        if (!settings.modules.fastTools) {
+        const toolKeyMap: Record<string, keyof FastSuiteToolsConfig> = {
+          prism_batch_search: 'batchSearch',
+          prism_quick_outline: 'quickOutline',
+          prism_read_slices: 'readSlices',
+          prism_apply_edits: 'applyEdits',
+          prism_run_checks: 'runChecks'
+        };
+        const subKey = toolKeyMap[name];
+        if (!settings.modules.fastTools || !settings.fastSuite.enabled || (subKey && !settings.fastSuite.tools[subKey])) {
           return {
-            content: [{ type: 'text', text: 'fastTools 已在 Agy Prism Suite 设置中关闭，请在看板开启后再调用。' }],
+            content: [{ type: 'text', text: `${name} 已在 Agy Prism Suite 的 agy-fast 开关配置中关闭，请在看板开启后再调用。` }],
             isError: true
           };
         }

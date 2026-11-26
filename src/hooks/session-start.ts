@@ -1,9 +1,14 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readAgyFastUpstreamState } from '../core/agy-fast-sync.js';
 import { appendHookAudit } from '../shared/audit.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = resolve(__dirname, '..');
 
 interface HookInput {
   conversationId?: string;
@@ -143,10 +148,48 @@ function trimToUtf8Bytes(text: string, maxBytes: number): string {
   return `${cut}\n...[truncated]`;
 }
 
+function tryUpstreamSessionStart(
+  rawStdin: string,
+  editsFormat: string
+): { rawOutput: string; injectedBytes: number } | null {
+  const vendorDir = resolve(pluginRoot, 'vendor', 'agy-fast');
+  const upstreamScript = join(vendorDir, 'dist', 'session-start.mjs');
+  if (!existsSync(upstreamScript)) return null;
+
+  const res = spawnSync('node', [upstreamScript], {
+    input: rawStdin,
+    encoding: 'utf8',
+    timeout: 3200,
+    maxBuffer: 256 * 1024,
+    env: {
+      ...process.env,
+      PLUGIN_ROOT: vendorDir,
+      AGY_PLUGIN_ROOT: vendorDir,
+      AGY_FAST_AUTO_UPDATE: 'off',
+      AGY_FAST_EDITS_FORMAT: editsFormat
+    }
+  });
+  if (res.status !== 0 || !res.stdout?.trim()) return null;
+
+  try {
+    const parsed = JSON.parse(res.stdout) as {
+      injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }>;
+    };
+    const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    if (!msg) return null;
+    return {
+      rawOutput: `${JSON.stringify(parsed)}\n`,
+      injectedBytes: Buffer.byteLength(msg, 'utf8')
+    };
+  } catch {
+    return null;
+  }
+}
+
 function main(): void {
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);
-  if (!settings.modules.fastTools) {
+  if (!settings.modules.fastTools || !settings.fastSuite.enabled || !settings.fastSuite.sessionSnapshot) {
     process.stdout.write('{}\n');
     return;
   }
@@ -171,6 +214,23 @@ function main(): void {
     return;
   }
 
+  // 优先委托托管上游 vendor/agy-fast/dist/session-start.mjs（强制禁用后台静默更新，保留完整宿主探测与快照）
+  const upstream = tryUpstreamSessionStart(raw, settings.fastSuite.editsFormat);
+  if (upstream) {
+    const upMeta = readAgyFastUpstreamState(pluginRoot);
+    appendHookAudit(dataDir, {
+      tsMs: Date.now(),
+      hook: 'session-start',
+      conversationId: input.conversationId || '',
+      status: 'applied',
+      summary: `注入上游 agy-fast(${upMeta.version}) 启动快照 (${upstream.injectedBytes}B)`,
+      detail: cwd
+    });
+    process.stdout.write(upstream.rawOutput);
+    return;
+  }
+
+  // 兜底：若上游脚本暂未同步，使用内置轻量快照确保永不空窗
   const parts = [`[agy-prism-suite startup snapshot] Workspace: ${cwd}`];
   const git = safeGitSummary(cwd);
   if (git) parts.push(git);
@@ -185,7 +245,7 @@ function main(): void {
     hook: 'session-start',
     conversationId: input.conversationId || '',
     status: 'applied',
-    summary: `注入工作区启动快照 (${Buffer.byteLength(message, 'utf8')}B)`,
+    summary: `注入内置工作区启动快照 (${Buffer.byteLength(message, 'utf8')}B)`,
     detail: cwd
   });
 

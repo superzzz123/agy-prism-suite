@@ -649,6 +649,12 @@ function renderToggle(id: string, label: string, desc: string, checked: boolean)
 
 function renderSettingsTab(data: OverviewPayload): string {
   const s = data.settings;
+  const fs = s.fastSuite;
+  const up = data.agyFastUpstream;
+  const upBadgeCls = up?.installed ? 'available' : 'low';
+  const upBadgeTxt = up?.installed ? `${up.version}${up.commit ? ` (${up.commit.slice(0, 7)})` : ''}` : '未同步';
+  const syncedTimeTxt = up?.syncedAtMs ? fmtTime(up.syncedAtMs) : '尚未同步';
+
   return `
     <div class="card">
       <div class="card-head">
@@ -676,8 +682,66 @@ function renderSettingsTab(data: OverviewPayload): string {
       ${renderToggle('modules.usageDashboard', '上下文与用量看板', '只读 node:sqlite 统计、53 周热力图与参考费用', s.modules.usageDashboard)}
       ${renderToggle('modules.autoTitle', '会话后台自动命名（Phase 2）', 'Stop Hook + 官方 agy CLI + ConversationService', s.modules.autoTitle)}
       ${renderToggle('modules.compactRehydrate', '压缩后上下文恢复（Phase 2）', 'PreInvocation 增量检测 CHECKPOINT 恢复脉络', s.modules.compactRehydrate)}
-      ${renderToggle('modules.fastTools', '5 合 1 编码提速套件（Phase 3）', '批量搜索、原子编辑、大纲与启动快照', s.modules.fastTools)}
+      ${renderToggle('modules.fastTools', 'agy-fast 提速引擎总开关', '统一托管上游 INK-Q/agy-fast（MCP 5 合 1 急加载 + 启动快照 + CLI）', fs.enabled)}
       ${renderToggle('modules.sessionSearch', '跨会话全文搜索与管理', '只读扫描 transcript.jsonl + 官方会话置顶归档', s.modules.sessionSearch)}
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">agy-fast 加速引擎细粒度开关与上游同步（INK-Q/agy-fast · MIT）</div>
+        <span class="badge ${upBadgeCls}">${esc(upBadgeTxt)}</span>
+      </div>
+      <div class="card-meta" style="margin-bottom:8px;">
+        托管目录：<span class="mono">vendor/agy-fast/</span> · 上游：<span class="mono">${esc(fs.upstreamRepo)}</span> · 上次同步：${esc(syncedTimeTxt)}（仅手动触发，绝不后台静默外联）
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button id="fast-check-update-btn" class="btn">检查上游更新</button>
+        <button id="fast-sync-upstream-btn" class="btn is-primary">一键同步上游</button>
+        <button id="fast-benchmark-btn" class="btn">运行加速基准（近 10 会话）</button>
+      </div>
+      <div id="fast-action-out" class="card-meta mono" style="margin-bottom:8px;white-space:pre-wrap;max-height:180px;overflow:auto;"></div>
+
+      ${renderToggle('fastSuite.enabled', '启用 agy-fast 全部提速工具', '关闭后即时拦截 agy-prism-suite_fast 全部工具与启动快照（无需卸载）', fs.enabled)}
+      ${renderToggle('fastSuite.sessionSnapshot', 'SessionStart 工作区启动快照', '会话启动注入 <50ms Git/目录/脚本快照与宿主兼容提示（关闭即短路）', fs.sessionSnapshot)}
+      ${renderToggle('fastSuite.tools.batchSearch', 'batch_search 并发检索与只读 Git', '单次最多 20 条 text/regex/glob/fuzzy/git 混合查询（rg 优先）', fs.tools.batchSearch)}
+      ${renderToggle('fastSuite.tools.applyEdits', 'apply_edits 多文件原子编辑 + verify', '单次最多 50 文件、支持 bestEffort 容错与内联构建测试校验', fs.tools.applyEdits)}
+      ${renderToggle('fastSuite.tools.quickOutline', 'quick_outline 15 语言符号大纲', '扁平路径参数批量提取 15 种语言起止行号，避免盲读整文件', fs.tools.quickOutline)}
+      ${renderToggle('fastSuite.tools.readSlices', 'read_slices 符号大纲与行段切片', '大纲 + 小切片合一，死守 8.8 KB 内联上限杜绝溢盘', fs.tools.readSlices)}
+      ${renderToggle('fastSuite.tools.runChecks', 'run_checks 并发构建/测试执行器', '受控并发最多 12 命令，头尾折叠提取核心报错与测试汇总', fs.tools.runChecks)}
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">MCP 工具加载模式（写入 mcp_config.json）</div>
+          <div class="card-meta">急加载省去首轮读 Schema 耗时；切换后重载窗口生效</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn fast-opt-btn ${fs.toolLoading === 'eager' ? 'is-primary' : ''}" data-fast-opt="toolLoading" data-val="eager">急加载 eager</button>
+          <button class="btn fast-opt-btn ${fs.toolLoading === 'lazy' ? 'is-primary' : ''}" data-fast-opt="toolLoading" data-val="lazy">懒加载 lazy</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">apply_edits 参数兼容模式</div>
+          <div class="card-meta">默认 auto 自动适配宿主；旧懒加载客户端可切 string 防丢参</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn fast-opt-btn ${fs.editsFormat === 'auto' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="auto">自动 auto</button>
+          <button class="btn fast-opt-btn ${fs.editsFormat === 'array' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="array">数组 array</button>
+          <button class="btn fast-opt-btn ${fs.editsFormat === 'string' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="string">字符串 string</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">上游同步渠道</div>
+          <div class="card-meta">命令行亦可运行 npm run sync:agy-fast [--check | --ref v0.3.2]</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn fast-opt-btn ${fs.upstreamChannel === 'release' ? 'is-primary' : ''}" data-fast-opt="upstreamChannel" data-val="release">稳定标签 release</button>
+          <button class="btn fast-opt-btn ${fs.upstreamChannel === 'main' ? 'is-primary' : ''}" data-fast-opt="upstreamChannel" data-val="main">开发主干 main</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -879,12 +943,73 @@ function bindEvents(data: OverviewPayload): void {
   for (const input of document.querySelectorAll<HTMLInputElement>('input[data-toggle-key]')) {
     input.addEventListener('change', () => {
       const key = input.dataset.toggleKey || '';
-      const [group, field] = key.split('.');
-      if (group && field) {
-        void updateSettingPatch({ [group]: { [field]: input.checked } });
+      const parts = key.split('.').filter(Boolean);
+      if (parts.length === 2) {
+        void updateSettingPatch({ [parts[0]]: { [parts[1]]: input.checked } });
+      } else if (parts.length === 3) {
+        void updateSettingPatch({ [parts[0]]: { [parts[1]]: { [parts[2]]: input.checked } } });
       }
     });
   }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.fast-opt-btn')) {
+    btn.addEventListener('click', () => {
+      const field = btn.dataset.fastOpt;
+      const val = btn.dataset.val;
+      if (field && val) {
+        void updateSettingPatch({ fastSuite: { [field]: val } });
+      }
+    });
+  }
+
+  const fastOutEl = document.getElementById('fast-action-out');
+  document.getElementById('fast-check-update-btn')?.addEventListener('click', async () => {
+    if (fastOutEl) fastOutEl.textContent = '正在只读检测上游 INK-Q/agy-fast 最新版本...';
+    const res = await callAppTool<{
+      ok: boolean;
+      currentVersion?: string;
+      latestVersion?: string;
+      latestCommit?: string;
+      hasUpdate?: boolean;
+      error?: string;
+    }>('app_agy_fast_control', { action: 'check_update' });
+    if (fastOutEl) {
+      fastOutEl.textContent = res?.ok
+        ? `当前版本：${res.currentVersion} | 上游最新：${res.latestVersion} (${(res.latestCommit || '').slice(0, 7)}) | ${res.hasUpdate ? '发现新版本，可点击「一键同步上游」更新' : '已是最新版本'}`
+        : `检查失败：${res?.error || '网络不可用'}`;
+    }
+  });
+
+  document.getElementById('fast-sync-upstream-btn')?.addEventListener('click', async () => {
+    if (fastOutEl) fastOutEl.textContent = '正在拉取上游并执行 MIT 许可校验与 MCP 握手冒烟测试...';
+    const res = await callAppTool<{
+      ok: boolean;
+      previousVersion?: string;
+      newVersion?: string;
+      commit?: string;
+      toolsVerified?: string[];
+      error?: string;
+    }>('app_agy_fast_control', { action: 'sync_upstream' });
+    if (res?.ok) {
+      if (fastOutEl) {
+        fastOutEl.textContent = `同步成功：${res.previousVersion} → ${res.newVersion} (${(res.commit || '').slice(0, 7)}) · 已验工具：${(res.toolsVerified || []).join(', ')}（新会话或重载窗口后生效）`;
+      }
+      await refreshOverview(false);
+    } else if (fastOutEl) {
+      fastOutEl.textContent = `同步失败：${res?.error || '未知错误'}`;
+    }
+  });
+
+  document.getElementById('fast-benchmark-btn')?.addEventListener('click', async () => {
+    if (fastOutEl) fastOutEl.textContent = '正在离线分析本机最近 10 个 Antigravity 会话日志...';
+    const res = await callAppTool<{ ok: boolean; output?: string; error?: string }>('app_agy_fast_control', {
+      action: 'benchmark',
+      recent: 10
+    });
+    if (fastOutEl) {
+      fastOutEl.textContent = res?.ok ? (res.output || '(无数据)') : `基准运行失败：${res?.error || '未知错误'}`;
+    }
+  });
 
   const lockBtn = document.getElementById('title-lock-btn') as HTMLButtonElement | null;
   lockBtn?.addEventListener('click', async () => {

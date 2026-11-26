@@ -1,7 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { PluginSettings, PrismThemeMode } from './types.js';
+import type {
+  FastEditsFormatMode,
+  FastToolLoadingMode,
+  FastUpstreamChannel,
+  PluginSettings,
+  PrismThemeMode
+} from './types.js';
+
+export const DEFAULT_AGY_FAST_REPO = 'https://github.com/INK-Q/agy-fast.git';
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   version: 1,
@@ -17,6 +25,21 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  fastSuite: {
+    enabled: true,
+    sessionSnapshot: true,
+    toolLoading: 'eager',
+    editsFormat: 'auto',
+    upstreamRepo: DEFAULT_AGY_FAST_REPO,
+    upstreamChannel: 'release',
+    tools: {
+      batchSearch: true,
+      applyEdits: true,
+      quickOutline: true,
+      readSlices: true,
+      runChecks: true
+    }
   },
   quota: {
     foregroundIntervalSec: 60,
@@ -55,6 +78,26 @@ function normalizeTheme(val: unknown): PrismThemeMode {
   return DEFAULT_SETTINGS.appearance.theme;
 }
 
+function normalizeToolLoading(val: unknown): FastToolLoadingMode {
+  return val === 'lazy' ? 'lazy' : 'eager';
+}
+
+function normalizeEditsFormat(val: unknown): FastEditsFormatMode {
+  if (val === 'array' || val === 'string' || val === 'auto') return val;
+  return 'auto';
+}
+
+function normalizeChannel(val: unknown): FastUpstreamChannel {
+  return val === 'main' ? 'main' : 'release';
+}
+
+function normalizeRepoUrl(val: unknown): string {
+  if (typeof val === 'string' && /^(https?:\/\/|git@|file:\/\/)/.test(val.trim())) {
+    return val.trim();
+  }
+  return DEFAULT_AGY_FAST_REPO;
+}
+
 export function mergeSettings(raw: unknown): PluginSettings {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const app = obj.appearance && typeof obj.appearance === 'object'
@@ -63,12 +106,27 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const mod = obj.modules && typeof obj.modules === 'object'
     ? (obj.modules as Record<string, unknown>)
     : {};
+  const fsRaw = obj.fastSuite && typeof obj.fastSuite === 'object'
+    ? (obj.fastSuite as Record<string, unknown>)
+    : {};
+  const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === 'object'
+    ? (fsRaw.tools as Record<string, unknown>)
+    : {};
   const q = obj.quota && typeof obj.quota === 'object'
     ? (obj.quota as Record<string, unknown>)
     : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === 'object'
     ? (obj.layer2Cdp as Record<string, unknown>)
     : {};
+
+  // 与旧字段 modules.fastTools 保持双向兼容：任意一侧显式变更均同步另一侧
+  const hasModFast = typeof mod.fastTools === 'boolean';
+  const hasSuiteEnabled = typeof fsRaw.enabled === 'boolean';
+  const fastEnabled = hasSuiteEnabled
+    ? (fsRaw.enabled as boolean)
+    : hasModFast
+      ? (mod.fastTools as boolean)
+      : DEFAULT_SETTINGS.modules.fastTools;
 
   return {
     version: 1,
@@ -85,9 +143,26 @@ export function mergeSettings(raw: unknown): PluginSettings {
       quotaMonitor: typeof mod.quotaMonitor === 'boolean' ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === 'boolean' ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
       autoTitle: typeof mod.autoTitle === 'boolean' ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
-      fastTools: typeof mod.fastTools === 'boolean' ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools,
+      fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === 'boolean' ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === 'boolean' ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    fastSuite: {
+      enabled: fastEnabled,
+      sessionSnapshot: typeof fsRaw.sessionSnapshot === 'boolean'
+        ? fsRaw.sessionSnapshot
+        : DEFAULT_SETTINGS.fastSuite.sessionSnapshot,
+      toolLoading: normalizeToolLoading(fsRaw.toolLoading),
+      editsFormat: normalizeEditsFormat(fsRaw.editsFormat),
+      upstreamRepo: normalizeRepoUrl(fsRaw.upstreamRepo),
+      upstreamChannel: normalizeChannel(fsRaw.upstreamChannel),
+      tools: {
+        batchSearch: typeof fsToolsRaw.batchSearch === 'boolean' ? fsToolsRaw.batchSearch : DEFAULT_SETTINGS.fastSuite.tools.batchSearch,
+        applyEdits: typeof fsToolsRaw.applyEdits === 'boolean' ? fsToolsRaw.applyEdits : DEFAULT_SETTINGS.fastSuite.tools.applyEdits,
+        quickOutline: typeof fsToolsRaw.quickOutline === 'boolean' ? fsToolsRaw.quickOutline : DEFAULT_SETTINGS.fastSuite.tools.quickOutline,
+        readSlices: typeof fsToolsRaw.readSlices === 'boolean' ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
+        runChecks: typeof fsToolsRaw.runChecks === 'boolean' ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
+      }
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -120,6 +195,24 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
   mkdirSync(dataDir, { recursive: true });
   const current = loadSettings(dataDir);
   const patchObj = patch as Record<string, unknown>;
+  const patchMod = patchObj.modules && typeof patchObj.modules === 'object'
+    ? (patchObj.modules as Record<string, unknown>)
+    : {};
+  const patchFast = patchObj.fastSuite && typeof patchObj.fastSuite === 'object'
+    ? (patchObj.fastSuite as Record<string, unknown>)
+    : {};
+  const patchFastTools = patchFast.tools && typeof patchFast.tools === 'object'
+    ? (patchFast.tools as Record<string, unknown>)
+    : {};
+
+  // 保证 modules.fastTools 与 fastSuite.enabled 双向同步，无论前端修改哪一侧都一致生效
+  let resolvedFastEnabled = current.fastSuite.enabled;
+  if (typeof patchFast.enabled === 'boolean') {
+    resolvedFastEnabled = patchFast.enabled;
+  } else if (typeof patchMod.fastTools === 'boolean') {
+    resolvedFastEnabled = patchMod.fastTools;
+  }
+
   const next = mergeSettings({
     appearance: {
       ...current.appearance,
@@ -127,7 +220,17 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
     },
     modules: {
       ...current.modules,
-      ...(patchObj.modules && typeof patchObj.modules === 'object' ? patchObj.modules : {})
+      ...patchMod,
+      fastTools: resolvedFastEnabled
+    },
+    fastSuite: {
+      ...current.fastSuite,
+      ...patchFast,
+      enabled: resolvedFastEnabled,
+      tools: {
+        ...current.fastSuite.tools,
+        ...patchFastTools
+      }
     },
     quota: {
       ...current.quota,

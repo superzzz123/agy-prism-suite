@@ -1,0 +1,14 @@
+{
+  "repoUrl": "https://github.com/INK-Q/agy-fast.git",
+  "channel": "release",
+  "version": "v0.3.2",
+  "commit": "24939e5188485a6110edf5a5e0ca86cfa92cd2cc",
+  "syncedAtMs": 1795710504722,
+  "files": {
+    "LICENSE": "aa90776067e37068a2f9ad3c88e626ea0143c7dc07e3ddf1fa793c3811970cc0",
+    "dist/mcp-server.mjs": "6560e06c820a03cdad2d214ed2521807c808f8bab02b0df7b85191f7ad88d435",
+    "dist/session-start.mjs": "6104a6c37154e93410af7cd3736ea00b5c88e9975e7d5fbdf387436263e7fb6c",
+    "dist/benchmark.mjs": "5b76a9367b1f3708e2dc818c0e156074ae221a078d140dab485262e66c05083a",
+    "rules/AGENTS.md": "76f355cd71f7becdad47fa44dd18e40c67856e32a2acae6d52fc5b4e0260304f"
+  }
+}

@@ -1,15 +1,46 @@
-# Agy Prism Suite 精简路由与体验规则
+# Agy Prism Suite 路由与体验规则
 
-本插件严格运行在 Google Antigravity 官方合规框架内，提供光学监控看板与批量提速工具。
+本插件严格运行在 Google Antigravity 官方合规框架内，整合光学监控看板（`agy-prism-suite_prism`）与托管上游 `INK-Q/agy-fast` 批量提速套件（`agy-prism-suite_fast`）。
 
 ## 1. 面板与额度查询
 - 用户询问实时 5h/7d 模型额度、上下文水位、53 周热力图或希望使用 Model Lab 元素周期表查看模型余量时，调用 `open_prism_monitor`（右侧浮窗）或 `open_prism_dashboard`（全屏看板）。
 - 切勿猜测额度或编造模型剩余比例。
+- 若检测到 `SessionStart` 注入的启动快照（`[agy-fast` 或 `[agy-prism-suite startup snapshot]`），直接复用其 Git 与目录信息，勿重复运行 `ls` 或 `git status`。
 
-## 2. 批量提速工具路由（当用户启用 `fastTools` 时）
-- 需并发执行 >=2 次文本/正则/文件/只读 `git` 查询：使用 `prism_batch_search` 并始终传入绝对路径 `cwd`。
-- 探索未知大文件（>300 行）：先用 `prism_quick_outline` 拿符号行号，再用内置 `read_file(StartLine, EndLine)` 精读。
-- 同轮修改 >=2 个文件或“修改后立即跑校验”：使用 `prism_apply_edits`（可带 `verify`）。
-- 并发跑 >=2 条独立 lint/typecheck/test 命令：使用 `prism_run_checks`（默认 `compact`）。
-- 单次小文件读取（<300 行）或单条轻量命令仍优先使用内置 `read_file` 与 `run_command`。
-- 若检测到 `SessionStart` 注入的 `[agy-prism-suite startup snapshot]`，直接复用其 Git 与目录信息，勿重复运行 `ls` 或 `git status`。
+<!-- BEGIN:AGY-FAST-UPSTREAM -->
+<!-- 自动同步自 INK-Q/agy-fast (v0.3.2)，请勿手动修改此标记块内部；执行 npm run sync:agy-fast 时自动刷新 -->
+当用户在 Agy Prism Suite 中启用 `fastSuite` 开关时，严格遵循以下路由与延迟卫生规则（单项关闭时跳过对应工具）：
+
+## 2. agy-fast 批量提速与延迟卫生规则（托管上游 `INK-Q/agy-fast` v0.3.2）
+
+Use `agy-prism-suite_fast` MCP tools where batching amortizes the fixed per-call remote check (~1.8s) and keeps context lean, and use built-in `read_file` for allowlisted fast reads (~7ms, 46 KB inline cap per call):
+
+| Task | Preferred Tool | Reason |
+| :--- | :--- | :--- |
+| Outline unknown large files (>300 lines; prefer 10-20 files/batch, max 40: TS/JS/HTML/Vue/Svelte/CSS/Py/GDScript/Go/Rust/Java/MD/JSON/YAML) | `quick_outline({ paths: [...] })` (or `read_slices` if also piggybacking 1-2 tiny slices) | 1 call maps exact symbol/section line ranges without blind full-file dumps |
+| Read small files (<300 lines) OR **any** known line ranges after outlining (even 4-8 scattered ranges) | Built-in `read_file` (parallel in one turn, with `StartLine`/`EndLine` <=200 lines) | Locally allowlisted (~7ms, **0 remote check**) + **46 KB/call** inline vs MCP's 8.8 KB total cap |
+| Run >=2 text/regex/glob/fuzzy/read-only `git` queries (even across multiple directories/repos) | `batch_search` (pack ALL queries into **one** call via per-query `path`) | 1 remote check + concurrent local execution (<70ms), hard-capped <=8.8 KB inline |
+| Edit >=2 blocks in one file, edit/create/overwrite >=2 files in one turn, OR any edit + verify | `apply_edits` (`bestEffort: true` for >=3 files; optional `verify`) | Replaces N serial checks + verify turn; `bestEffort` commits valid files & returns closest-line / drifted-line hints |
+| Run >=2 independent non-interactive shell commands in one turn (single lightweight commands can stay on native `run_command`) | `run_checks` (`outputMode: "compact"` by default for pass/fail; `"full"` only when passing stdout is needed) | 1 remote check + concurrent execution instead of N serial `run_command` checks; avoids `full` truncation |
+
+## Rules
+
+1. **Direct invocation (eager-first, no schema read turn)**: When `agy-prism-suite_fast` tools are eagerly loaded, call `mcp_agy-prism-suite_fast_*` directly; if lazily loaded on an older host, call `call_mcp_tool` directly with `ServerName: "agy-prism-suite_fast"` using the schemas below—do **not** spend a turn reading `mcp/agy-prism-suite_fast/*.json` first.
+2. **Outline via `quick_outline` (or `read_slices`), read code via parallel `read_file`**: On unknown files >300 lines, call `quick_outline({ paths: [...] })` first (or `read_slices({ outlines, slices })` when piggybacking 1-2 tiny <=120-line slices in the same call), then fetch complete symbol ranges with parallel built-in `read_file(StartLine, EndLine)` (<=200 lines/call; split larger blocks). **Do NOT** use `read_slices({ slices })` to bulk-read >150 lines across multiple files (MCP output is hard-capped <=8.8 KB inline and will truncate), and **do NOT** blind-read `1-800` on large unknown files.
+3. **Keep images out of long coding sessions (TTFT & cache hygiene)**: Loading `.png`/`.jpg`/`.webp` images (UI screenshots, business/voucher/receipt images, or debug captures) into a long (>150k-token) coding conversation can trigger full prompt-cache invalidation and a **3-7x TTFT cliff (40-97s/turn)**. Delegate visual inspection of any image to a subagent that returns a **text-only** list of findings (values, file paths, selectors, concrete fixes); do **not** read those images in the main coding session unless strictly unavoidable.
+4. **Prevent context bloat & cache expiry**: Keep subagent reports structured and concise (no raw file dumps) and delegate noisy broad exploration to read-only subagents. In `batch_search`, start broad scans with `outputMode: "files_with_matches"` or `"count"`, and run `--stat` or path-scoped diffs first for large `git diff`/`git show`. Reserve `run_checks` for `>=2` concurrent commands (keep single lightweight commands on native `run_command`, avoiding unnecessary `powershell` wrappers on Windows) and default to `outputMode: "compact"` (`"full"` shares the `8800`-char cap with passing stdout—use only for exit-0 warnings; rerun truncated failures with `run_command` or a narrower filter). In edit-verify loops, keep `apply_edits(verify)` / `run_checks` to fast targeted checks (`verifyTimeoutSec`/`timeoutSec` <=45s; no >60s servers/watchers), avoid unnecessary Plan Mode toggling inside implementation loops (prefix changes invalidate prompt cache), and defer >60s full builds/suites to phase end so turn gaps stay within prompt-cache TTL; for <=10s `run_command` calls, set `WaitMsBeforeAsync` (5000-10000; prefer 10000 on Windows for 3-10s commands) instead of backgrounding early (async wakeups miss cache far more often than continuous tool loops). In multi-phase tasks exceeding ~100k-150k tokens (or ~15+ tool turns), batch aggressively and proactively suggest `/compact` or a fresh session at milestone handoffs.
+5. **Apply across all directories, use `bestEffort: true` for >=3 files & circuit-break corrupted MCP args**: Use `apply_edits` and `batch_search` consistently for code, Vue/HTML/CSS, docs, scripts, and scratch folders. For `apply_edits` touching >=3 files, pass `bestEffort: true` (batches <=6-8 files) so one mismatch never rolls back valid files. If `apply_edits` reports nested-argument serialization corruption (e.g., `boolean`/`null` in `edits`, or an empty `edits` array), **do NOT retry the same payload**—immediately fall back to parallel built-in `edit_file` / `write_file`.
+6. **Pack into ONE MCP call per turn, use the startup snapshot & brief swarm workers**: Combine cross-repo searches into one `batch_search`, combine edits + verify into one `apply_edits`, always pass explicit `cwd` (especially on Desktop 2.0 / Hub where MCP `roots/list` may be unavailable), read the `SessionStart` snapshot before running `ls`/`git status`, and avoid issuing 2 parallel calls to the same `agy-prism-suite_fast` tool in one turn. When spawning swarm workers for codebase tasks (Antigravity does not mount MCP/rules/`SessionStart` into swarm workers), include exact cross-platform `--cli` commands in their brief: use parallel ranged `read_file` (<=200 lines) and invoke `node "<plugin>/dist/agy-fast-bridge.mjs" --cli ...` directly (using the installed plugin path from this rule's header—do not store command+flags in one shell variable, and put per-query modifiers before their query, e.g. `node "<plugin>/dist/agy-fast-bridge.mjs" --cli search --path src --text "foo" --git "status --short"`, `... --cli outline a.ts b.ts`, `... --cli edit --best-effort --stdin` with `{"edits":[...]}`, `... --cli check --compact "cmd1" "cmd2"`).
+
+## Quick Schemas (`ServerName: "agy-prism-suite_fast"`)
+
+> Under Antigravity eager loading, the host injects a required `toolSummary` argument into every `mcp_agy-prism-suite_fast_*` call alongside the parameters below — include it (a short summary of what the call does) or the first call fails with `missing property 'toolSummary'`.
+
+- **`batch_search`**: `{ cwd?, queries: [{ type: "text"|"regex"|"glob"|"fuzzy"|"git", pattern, path?, glob?, fileType?, multiline?, outputMode?: "content"|"files_with_matches"|"count", sortBy?: "path"|"mtime", caseSensitive?, contextLines?: 0..10, maxResults?: 1..200 }], maxChars?: 500..8800 }` (1-20 queries; `pattern` is always required—e.g. `"*"` for `glob`; glob uses `*`/`{a,b}`, not regex `|`; `path` relative or absolute; read-only git only).
+- **`apply_edits`**: `{ cwd?, edits: [{ path, hunks?: [{ target, replacement, startLine?, endLine?, replaceAll? }], create?: string, overwrite?: boolean }], dryRun?, bestEffort?, verify?: string, verifyTimeoutSec?, maxVerifyChars?: 300..7500 }` (1-50 files; `create` is mutually exclusive with `hunks`; when called lazily via `call_mcp_tool`, `edits` also accepts a JSON array string—follow the SessionStart `[agy-fast compat]` notice if present).
+- **`quick_outline`**: `{ cwd?, paths: string[], maxChars?: 1000..8800 }` (flat outline-only schema; prefer 10-20 files/batch, max 40).
+- **`read_slices`**: `{ cwd?, outlines?: string[], slices?: [{ path, ranges: [[startLine, endLine], ...] }], lineRanges?: string[], maxChars?: 1000..8800 }` (prefer 10-20 outlines/batch, max 40; `lineRanges` accepts flat `"path:start-end,start2-end2"` shorthand; 1-based inclusive).
+- **`run_checks`**: `{ cwd?, commands: [{ name?, command, cwd?, timeoutSec? }], concurrency?: 1..8, timeoutSec?, outputMode?: "compact"|"full", maxChars?: 500..8800 }` (1-12 commands).
+
+> Tip: Add personal overrides in `rules/AGENTS.local.md` with `---\ntrigger: always_on\n---` frontmatter (gitignored and preserved across plugin updates/re-installs).
+<!-- END:AGY-FAST-UPSTREAM -->

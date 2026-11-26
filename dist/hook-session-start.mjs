@@ -2,32 +2,32 @@
 
 
 // src/hooks/session-start.ts
-import { execFileSync } from "node:child_process";
-import { existsSync as existsSync3, readdirSync, readFileSync as readFileSync3, statSync as statSync2 } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename, join as join3, resolve } from "node:path";
+import { basename, dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
 
-// src/shared/audit.ts
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { join } from "node:path";
-var MAX_AUDIT_BYTES = 256 * 1024;
-function appendHookAudit(dataDir, entry) {
-  try {
-    mkdirSync(dataDir, { recursive: true });
-    const filePath = join(dataDir, "hooks-audit.jsonl");
-    if (existsSync(filePath) && statSync(filePath).size >= MAX_AUDIT_BYTES) {
-      renameSync(filePath, join(dataDir, "hooks-audit.previous.jsonl"));
-    }
-    appendFileSync(filePath, `${JSON.stringify(entry)}
-`, { encoding: "utf8", mode: 384 });
-  } catch {
-  }
-}
+// src/core/agy-fast-sync.ts
+import { execFile, spawn } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync as existsSync2,
+  mkdirSync as mkdirSync2,
+  mkdtempSync,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  rmSync,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { dirname, join as join2, resolve } from "node:path";
+import { promisify } from "node:util";
 
 // src/shared/settings.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join as join2 } from "node:path";
+import { join } from "node:path";
+var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -42,6 +42,21 @@ var DEFAULT_SETTINGS = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  fastSuite: {
+    enabled: true,
+    sessionSnapshot: true,
+    toolLoading: "eager",
+    editsFormat: "auto",
+    upstreamRepo: DEFAULT_AGY_FAST_REPO,
+    upstreamChannel: "release",
+    tools: {
+      batchSearch: true,
+      applyEdits: true,
+      quickOutline: true,
+      readSlices: true,
+      runChecks: true
+    }
   },
   quota: {
     foregroundIntervalSec: 60,
@@ -66,7 +81,7 @@ function resolveDataDir(explicitDir) {
   if (fromEnv && !fromEnv.includes("${PLUGIN_DATA}")) {
     return fromEnv;
   }
-  return join2(homedir(), ".gemini", "antigravity", "plugin_data", "agy-prism-suite");
+  return join(homedir(), ".gemini", "antigravity", "plugin_data", "agy-prism-suite");
 }
 function clampInt(val, fallback, min, max) {
   if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
@@ -76,12 +91,33 @@ function normalizeTheme(val) {
   if (val === "obsidian" || val === "crystal" || val === "host") return val;
   return DEFAULT_SETTINGS.appearance.theme;
 }
+function normalizeToolLoading(val) {
+  return val === "lazy" ? "lazy" : "eager";
+}
+function normalizeEditsFormat(val) {
+  if (val === "array" || val === "string" || val === "auto") return val;
+  return "auto";
+}
+function normalizeChannel(val) {
+  return val === "main" ? "main" : "release";
+}
+function normalizeRepoUrl(val) {
+  if (typeof val === "string" && /^(https?:\/\/|git@|file:\/\/)/.test(val.trim())) {
+    return val.trim();
+  }
+  return DEFAULT_AGY_FAST_REPO;
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
   const mod = obj.modules && typeof obj.modules === "object" ? obj.modules : {};
+  const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
+  const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
+  const hasModFast = typeof mod.fastTools === "boolean";
+  const hasSuiteEnabled = typeof fsRaw.enabled === "boolean";
+  const fastEnabled = hasSuiteEnabled ? fsRaw.enabled : hasModFast ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools;
   return {
     version: 1,
     appearance: {
@@ -93,9 +129,24 @@ function mergeSettings(raw) {
       quotaMonitor: typeof mod.quotaMonitor === "boolean" ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === "boolean" ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
       autoTitle: typeof mod.autoTitle === "boolean" ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
-      fastTools: typeof mod.fastTools === "boolean" ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools,
+      fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === "boolean" ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === "boolean" ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    fastSuite: {
+      enabled: fastEnabled,
+      sessionSnapshot: typeof fsRaw.sessionSnapshot === "boolean" ? fsRaw.sessionSnapshot : DEFAULT_SETTINGS.fastSuite.sessionSnapshot,
+      toolLoading: normalizeToolLoading(fsRaw.toolLoading),
+      editsFormat: normalizeEditsFormat(fsRaw.editsFormat),
+      upstreamRepo: normalizeRepoUrl(fsRaw.upstreamRepo),
+      upstreamChannel: normalizeChannel(fsRaw.upstreamChannel),
+      tools: {
+        batchSearch: typeof fsToolsRaw.batchSearch === "boolean" ? fsToolsRaw.batchSearch : DEFAULT_SETTINGS.fastSuite.tools.batchSearch,
+        applyEdits: typeof fsToolsRaw.applyEdits === "boolean" ? fsToolsRaw.applyEdits : DEFAULT_SETTINGS.fastSuite.tools.applyEdits,
+        quickOutline: typeof fsToolsRaw.quickOutline === "boolean" ? fsToolsRaw.quickOutline : DEFAULT_SETTINGS.fastSuite.tools.quickOutline,
+        readSlices: typeof fsToolsRaw.readSlices === "boolean" ? fsToolsRaw.readSlices : DEFAULT_SETTINGS.fastSuite.tools.readSlices,
+        runChecks: typeof fsToolsRaw.runChecks === "boolean" ? fsToolsRaw.runChecks : DEFAULT_SETTINGS.fastSuite.tools.runChecks
+      }
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -113,17 +164,72 @@ function mergeSettings(raw) {
   };
 }
 function loadSettings(dataDir) {
-  const filePath = join2(dataDir, "settings.json");
+  const filePath = join(dataDir, "settings.json");
   try {
-    if (!existsSync2(filePath)) return structuredClone(DEFAULT_SETTINGS);
-    const parsed = JSON.parse(readFileSync2(filePath, "utf8"));
+    if (!existsSync(filePath)) return structuredClone(DEFAULT_SETTINGS);
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
     return mergeSettings(parsed);
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }
 }
 
+// src/core/agy-fast-sync.ts
+var execFileAsync = promisify(execFile);
+var AGY_FAST_REQUIRED_FILES = [
+  "LICENSE",
+  "dist/mcp-server.mjs",
+  "dist/session-start.mjs",
+  "dist/benchmark.mjs",
+  "rules/AGENTS.md"
+];
+function resolveVendorDir(pluginRoot2) {
+  return resolve(pluginRoot2, "vendor", "agy-fast");
+}
+function readAgyFastUpstreamState(pluginRoot2) {
+  const vendorDir = resolveVendorDir(pluginRoot2);
+  const metaPath = join2(vendorDir, "upstream.json");
+  const missingFiles = AGY_FAST_REQUIRED_FILES.filter((rel) => !existsSync2(join2(vendorDir, rel)));
+  let meta = {};
+  if (existsSync2(metaPath)) {
+    try {
+      meta = JSON.parse(readFileSync2(metaPath, "utf8"));
+    } catch {
+      meta = {};
+    }
+  }
+  return {
+    installed: existsSync2(metaPath) && missingFiles.length === 0,
+    repoUrl: typeof meta.repoUrl === "string" && meta.repoUrl ? meta.repoUrl : DEFAULT_AGY_FAST_REPO,
+    channel: meta.channel === "main" ? "main" : "release",
+    version: typeof meta.version === "string" && meta.version ? meta.version : "\u672A\u540C\u6B65",
+    commit: typeof meta.commit === "string" ? meta.commit : "",
+    syncedAtMs: typeof meta.syncedAtMs === "number" ? meta.syncedAtMs : null,
+    filesReady: missingFiles.length === 0,
+    missingFiles
+  };
+}
+
+// src/shared/audit.ts
+import { appendFileSync, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, statSync } from "node:fs";
+import { join as join3 } from "node:path";
+var MAX_AUDIT_BYTES = 256 * 1024;
+function appendHookAudit(dataDir, entry) {
+  try {
+    mkdirSync3(dataDir, { recursive: true });
+    const filePath = join3(dataDir, "hooks-audit.jsonl");
+    if (existsSync3(filePath) && statSync(filePath).size >= MAX_AUDIT_BYTES) {
+      renameSync3(filePath, join3(dataDir, "hooks-audit.previous.jsonl"));
+    }
+    appendFileSync(filePath, `${JSON.stringify(entry)}
+`, { encoding: "utf8", mode: 384 });
+  } catch {
+  }
+}
+
 // src/hooks/session-start.ts
+var __dirname = dirname2(fileURLToPath(import.meta.url));
+var pluginRoot = resolve2(__dirname, "..");
 var MAX_BYTES = 1500;
 var SCAN_DEADLINE_MS = 240;
 var SKIP_DIRS = /* @__PURE__ */ new Set([
@@ -154,7 +260,7 @@ var SKIP_DIRS = /* @__PURE__ */ new Set([
 ]);
 function readStdinSafe() {
   try {
-    return readFileSync3(0, "utf8");
+    return readFileSync4(0, "utf8");
   } catch {
     return "";
   }
@@ -206,23 +312,23 @@ function safeGitSummary(cwd) {
 }
 function detectManifests(cwd) {
   const notes = [];
-  const pkgPath = join3(cwd, "package.json");
-  if (existsSync3(pkgPath)) {
+  const pkgPath = join4(cwd, "package.json");
+  if (existsSync4(pkgPath)) {
     try {
-      const pkg = JSON.parse(readFileSync3(pkgPath, "utf8"));
+      const pkg = JSON.parse(readFileSync4(pkgPath, "utf8"));
       const scripts = Object.keys(pkg.scripts ?? {}).slice(0, 8).join(", ");
       notes.push(`package.json(${pkg.name || basename(cwd)}): scripts=[${scripts}]`);
     } catch {
     }
   }
   for (const name of ["pom.xml", "build.gradle", "pyproject.toml", "Cargo.toml", "go.mod", "Makefile"]) {
-    if (existsSync3(join3(cwd, name))) notes.push(name);
+    if (existsSync4(join4(cwd, name))) notes.push(name);
   }
   return notes.length > 0 ? `Manifests: ${notes.join(" | ")}` : "";
 }
 function scanTwoLevelTree(cwd) {
-  const resolved = resolve(cwd);
-  if (resolved === "/" || resolved === resolve(homedir2())) {
+  const resolved = resolve2(cwd);
+  if (resolved === "/" || resolved === resolve2(homedir2())) {
     return "";
   }
   const deadline = Date.now() + SCAN_DEADLINE_MS;
@@ -232,7 +338,7 @@ function scanTwoLevelTree(cwd) {
     for (const name of entries) {
       if (Date.now() > deadline || lines.length >= 24) break;
       if (SKIP_DIRS.has(name)) continue;
-      const full = join3(resolved, name);
+      const full = join4(resolved, name);
       let isDir = false;
       try {
         isDir = statSync2(full).isDirectory();
@@ -267,10 +373,41 @@ function trimToUtf8Bytes(text, maxBytes) {
   return `${cut}
 ...[truncated]`;
 }
+function tryUpstreamSessionStart(rawStdin, editsFormat) {
+  const vendorDir = resolve2(pluginRoot, "vendor", "agy-fast");
+  const upstreamScript = join4(vendorDir, "dist", "session-start.mjs");
+  if (!existsSync4(upstreamScript)) return null;
+  const res = spawnSync("node", [upstreamScript], {
+    input: rawStdin,
+    encoding: "utf8",
+    timeout: 3200,
+    maxBuffer: 256 * 1024,
+    env: {
+      ...process.env,
+      PLUGIN_ROOT: vendorDir,
+      AGY_PLUGIN_ROOT: vendorDir,
+      AGY_FAST_AUTO_UPDATE: "off",
+      AGY_FAST_EDITS_FORMAT: editsFormat
+    }
+  });
+  if (res.status !== 0 || !res.stdout?.trim()) return null;
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+    if (!msg) return null;
+    return {
+      rawOutput: `${JSON.stringify(parsed)}
+`,
+      injectedBytes: Buffer.byteLength(msg, "utf8")
+    };
+  } catch {
+    return null;
+  }
+}
 function main() {
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);
-  if (!settings.modules.fastTools) {
+  if (!settings.modules.fastTools || !settings.fastSuite.enabled || !settings.fastSuite.sessionSnapshot) {
     process.stdout.write("{}\n");
     return;
   }
@@ -287,8 +424,22 @@ function main() {
     return;
   }
   const cwd = input.cwd || input.workspacePaths?.[0];
-  if (!cwd || !existsSync3(cwd)) {
+  if (!cwd || !existsSync4(cwd)) {
     process.stdout.write("{}\n");
+    return;
+  }
+  const upstream = tryUpstreamSessionStart(raw, settings.fastSuite.editsFormat);
+  if (upstream) {
+    const upMeta = readAgyFastUpstreamState(pluginRoot);
+    appendHookAudit(dataDir, {
+      tsMs: Date.now(),
+      hook: "session-start",
+      conversationId: input.conversationId || "",
+      status: "applied",
+      summary: `\u6CE8\u5165\u4E0A\u6E38 agy-fast(${upMeta.version}) \u542F\u52A8\u5FEB\u7167 (${upstream.injectedBytes}B)`,
+      detail: cwd
+    });
+    process.stdout.write(upstream.rawOutput);
     return;
   }
   const parts = [`[agy-prism-suite startup snapshot] Workspace: ${cwd}`];
@@ -304,7 +455,7 @@ function main() {
     hook: "session-start",
     conversationId: input.conversationId || "",
     status: "applied",
-    summary: `\u6CE8\u5165\u5DE5\u4F5C\u533A\u542F\u52A8\u5FEB\u7167 (${Buffer.byteLength(message, "utf8")}B)`,
+    summary: `\u6CE8\u5165\u5185\u7F6E\u5DE5\u4F5C\u533A\u542F\u52A8\u5FEB\u7167 (${Buffer.byteLength(message, "utf8")}B)`,
     detail: cwd
   });
   process.stdout.write(

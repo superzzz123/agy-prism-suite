@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 
-const SCAN_DIRS = ['src', 'scripts'];
+const SCAN_DIRS = ['src', 'scripts', 'vendor'];
 const ALLOWED_EXTS = new Set(['.ts', '.js', '.mjs', '.cjs', '.css', '.html', '.json']);
 
 // 绝对禁止触碰的 Google 合规红线与许可风险特征
@@ -33,7 +33,7 @@ function walkFiles(dir, out = []) {
   return out;
 }
 
-test('合规红线静态门禁：src/ 与 scripts/ 零高危违规与零 GPL 残留', () => {
+test('合规红线静态门禁：src/、scripts/ 与 vendor/ 零高危违规与零 GPL 残留', () => {
   const files = SCAN_DIRS.flatMap((d) => {
     const abs = join(rootDir, d);
     try {

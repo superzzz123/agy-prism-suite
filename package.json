@@ -16,7 +16,10 @@
     "validate": "agy plugin validate --strict .",
     "install:local": "node scripts/install.mjs",
     "doctor": "node scripts/doctor.mjs",
-    "cdp:remove": "node scripts/remove-cdp.mjs"
+    "cdp:remove": "node scripts/remove-cdp.mjs",
+    "sync:agy-fast": "node dist/sync-agy-fast.mjs",
+    "sync:agy-fast:check": "node dist/sync-agy-fast.mjs --check",
+    "fast:benchmark": "node vendor/agy-fast/dist/benchmark.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",

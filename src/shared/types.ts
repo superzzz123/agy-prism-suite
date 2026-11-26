@@ -1,5 +1,38 @@
 export type PrismThemeMode = 'obsidian' | 'crystal' | 'host';
 
+export type FastToolLoadingMode = 'eager' | 'lazy';
+export type FastEditsFormatMode = 'auto' | 'array' | 'string';
+export type FastUpstreamChannel = 'release' | 'main';
+
+export interface FastSuiteToolsConfig {
+  batchSearch: boolean;
+  applyEdits: boolean;
+  quickOutline: boolean;
+  readSlices: boolean;
+  runChecks: boolean;
+}
+
+export interface FastSuiteSettings {
+  enabled: boolean;
+  sessionSnapshot: boolean;
+  toolLoading: FastToolLoadingMode;
+  editsFormat: FastEditsFormatMode;
+  upstreamRepo: string;
+  upstreamChannel: FastUpstreamChannel;
+  tools: FastSuiteToolsConfig;
+}
+
+export interface AgyFastUpstreamState {
+  installed: boolean;
+  repoUrl: string;
+  channel: FastUpstreamChannel;
+  version: string;
+  commit: string;
+  syncedAtMs: number | null;
+  filesReady: boolean;
+  missingFiles: string[];
+}
+
 export interface PluginSettings {
   version: number;
   appearance: {
@@ -15,6 +48,7 @@ export interface PluginSettings {
     sessionSearch: boolean;
     compactRehydrate: boolean;
   };
+  fastSuite: FastSuiteSettings;
   quota: {
     foregroundIntervalSec: number;
     backgroundIntervalSec: number;
@@ -286,6 +320,7 @@ export interface OverviewPayload {
   activeSessionTitleLocked?: boolean;
   hookAudits?: HookAuditItem[];
   layer2Status?: Layer2StatusInfo;
+  agyFastUpstream?: AgyFastUpstreamState;
   complianceChecks: Array<{
     id: string;
     label: string;
