@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type {
+  AutoTitleEffort,
   OverviewPayload,
   PluginSettings,
   PrismThemeMode,
@@ -13,6 +14,12 @@ import type {
   SessionListItem,
   UsageAnalyticsSummary
 } from '../shared/types.js';
+import {
+  AUTO_TITLE_EFFORT_SPECS,
+  AUTO_TITLE_MODEL_PRESETS,
+  DEFAULT_AUTO_TITLE_PROMPT,
+  resolveCliModelAndEffort
+} from '../shared/auto-title-presets.js';
 import { ContextVialCanvas } from './flask-vial.js';
 import { ModelLabWidget } from './model-lab.js';
 
@@ -26,6 +33,7 @@ let searchSessionsList: SessionListItem[] = [];
 let searchHits: SearchHit[] = [];
 let searchQuery = '';
 let modelFilterText = '';
+let titlePromptDraft: string | null = null;
 let activeTab: TabId = 'monitor';
 let loadingOverview = false;
 let loadingAnalytics = false;
@@ -571,21 +579,27 @@ function renderHooksTab(data: OverviewPayload): string {
       <div class="card">
         <div class="card-head">
           <div class="card-title">当前会话自动命名控制</div>
-          <span class="badge ${locked ? 'low' : 'available'}">${locked ? '已锁定保护' : '自动命名激活'}</span>
+          <span class="badge ${!data.settings.autoTitle.enabled ? 'unknown' : locked ? 'low' : 'available'}">${!data.settings.autoTitle.enabled ? '全局已暂停' : locked ? '已锁定保护' : '自动命名激活'}</span>
         </div>
-        ${
-          activeSess
-            ? `
-          <div style="font-weight:600;margin-bottom:6px;">${esc(activeSess.title)}</div>
-          <div class="card-meta mono" style="margin-bottom:10px;">ID: ${esc(activeSess.conversationId)}</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button id="title-lock-btn" class="btn" data-cid="${esc(activeSess.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁自动命名' : '锁定当前标题'}</button>
-            <button id="title-preview-btn" class="btn is-primary" data-cid="${esc(activeSess.conversationId)}">预览候选标题</button>
-          </div>
-          <div id="title-preview-out" class="card-meta" style="margin-top:8px;"></div>
-        `
-            : '<div class="empty-hint">未检测到当前活跃会话</div>'
-        }
+        ${(() => {
+          const at = data.settings.autoTitle;
+          const resolved = resolveCliModelAndEffort(at.model, at.effort);
+          const u = data.autoTitleUsage;
+          const ruleTag = at.customPrompt.trim() ? '自定义规则' : '默认规则';
+          const metaLine = `<div class="card-meta mono" style="margin-bottom:8px;">模型：${esc(resolved.cliModel)} · 思考：${esc(resolved.effectiveEffort)} · 规则：${ruleTag}${u ? ` · 累计 ${u.totalCalls} 次（改名 ${u.renamedCount} / 保持 ${u.keptCount}）` : ''}</div>`;
+          if (!activeSess) return `${metaLine}<div class="empty-hint">未检测到当前活跃会话</div>`;
+          return `
+            <div style="font-weight:600;margin-bottom:4px;">${esc(activeSess.title)}</div>
+            <div class="card-meta mono" style="margin-bottom:4px;">ID: ${esc(activeSess.conversationId)}</div>
+            ${metaLine}
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="title-lock-btn" class="btn" data-cid="${esc(activeSess.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁自动命名' : '锁定当前标题'}</button>
+              <button id="title-preview-btn" class="btn is-primary" data-cid="${esc(activeSess.conversationId)}">预览候选标题</button>
+              <button id="title-apply-btn" class="btn" data-cid="${esc(activeSess.conversationId)}">立即应用重命名</button>
+            </div>
+            <div id="title-preview-out" class="card-meta" style="margin-top:8px;"></div>
+          `;
+        })()}
       </div>
 
       <div class="card">
@@ -649,6 +663,13 @@ function renderToggle(id: string, label: string, desc: string, checked: boolean)
 
 function renderSettingsTab(data: OverviewPayload): string {
   const s = data.settings;
+  const at = s.autoTitle;
+  const resolvedTitleModel = resolveCliModelAndEffort(at.model, at.effort);
+  const presetHit = AUTO_TITLE_MODEL_PRESETS.some((p) => p.id === at.model);
+  const supportedEfforts = resolvedTitleModel.preset?.supportedEfforts ?? ['low', 'medium', 'high', 'xhigh'];
+  const currentPromptDraft = titlePromptDraft !== null ? titlePromptDraft : at.customPrompt;
+  const usingCustomRule = currentPromptDraft.trim().length > 0;
+  const titleUsage = data.autoTitleUsage;
   const fs = s.fastSuite;
   const up = data.agyFastUpstream;
   const upBadgeCls = up?.installed ? 'available' : 'low';
@@ -680,10 +701,95 @@ function renderSettingsTab(data: OverviewPayload): string {
       <div class="card-head"><div class="card-title">Layer 1 官方功能总开关</div></div>
       ${renderToggle('modules.quotaMonitor', '模型额度监控', '本机只读 LS RPC 5h/7d 双窗口余量与倒计时', s.modules.quotaMonitor)}
       ${renderToggle('modules.usageDashboard', '上下文与用量看板', '只读 node:sqlite 统计、53 周热力图与参考费用', s.modules.usageDashboard)}
-      ${renderToggle('modules.autoTitle', '会话后台自动命名（Phase 2）', 'Stop Hook + 官方 agy CLI + ConversationService', s.modules.autoTitle)}
+      ${renderToggle('modules.autoTitle', '会话后台自动命名（净室原生）', 'Stop Hook 非阻塞后台命名，支持切换模型、思考等级与自定义规则', at.enabled)}
       ${renderToggle('modules.compactRehydrate', '压缩后上下文恢复（Phase 2）', 'PreInvocation 增量检测 CHECKPOINT 恢复脉络', s.modules.compactRehydrate)}
       ${renderToggle('modules.fastTools', 'agy-fast 提速引擎总开关', '统一托管上游 INK-Q/agy-fast（MCP 5 合 1 急加载 + 启动快照 + CLI）', fs.enabled)}
       ${renderToggle('modules.sessionSearch', '跨会话全文搜索与管理', '只读扫描 transcript.jsonl + 官方会话置顶归档', s.modules.sessionSearch)}
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">会话自动命名引擎（模型 / 思考等级 / 自定义命名规则）</div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span class="badge ${usingCustomRule ? 'low' : 'available'}">${usingCustomRule ? '自定义规则生效' : '默认规则生效'}</span>
+          <span class="badge ${at.enabled ? 'available' : 'unknown'}">${at.enabled ? '已开启' : '已关闭'}</span>
+        </div>
+      </div>
+      <div class="card-meta mono" style="margin-bottom:8px;">
+        当前实际调用：<span style="font-weight:700;">${esc(resolvedTitleModel.cliModel)}</span>（思考：${esc(resolvedTitleModel.effectiveEffort)}）${titleUsage ? ` · 累计 ${titleUsage.totalCalls} 次（改名 ${titleUsage.renamedCount} / 保持 ${titleUsage.keptCount} / 异常 ${titleUsage.errorCount}）` : ''}
+      </div>
+
+      ${renderToggle('autoTitle.enabled', '启用对话结束后台自动命名', '关闭后 Stop Hook 立即短路不触发命名；仍可在下方手动预览与应用', at.enabled)}
+      ${renderToggle('autoTitle.respectManualRename', '手动改名自动锁定保护', '检测到你在侧边栏手动改过标题时，自动锁定该会话避免再次覆盖', at.respectManualRename)}
+      ${renderToggle('autoTitle.avoidSiblingDuplicate', '同项目会话标题自动避重', '参考同项目已有会话标题，发生碰撞时自动二次区分重命名', at.avoidSiblingDuplicate)}
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">命名模型选择</div>
+          <div class="card-meta">复用本机官方 agy CLI 登录，可随时切换任意可用模型或手填新模型 ID</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+          <select id="auto-title-model-select" class="select">
+            ${AUTO_TITLE_MODEL_PRESETS.map(
+              (p) =>
+                `<option value="${esc(p.id)}" ${at.model === p.id ? 'selected' : ''}>${esc(p.label)} · ${esc(p.desc)}</option>`
+            ).join('')}
+            <option value="__custom__" ${!presetHit ? 'selected' : ''}>自定义模型 ID…</option>
+          </select>
+          <input
+            id="auto-title-model-custom"
+            class="input mono"
+            style="width:170px;padding:5px 8px;font-size:11.5px;${presetHit ? 'display:none;' : ''}"
+            placeholder="例如 gemini-4-neon"
+            value="${esc(!presetHit ? at.model : '')}"
+          />
+          <button
+            id="auto-title-model-save"
+            class="btn"
+            style="${presetHit ? 'display:none;' : ''}"
+          >应用模型</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:12.5px;">思考等级（Reasoning Effort）</div>
+          <div class="card-meta">虚线档位表示当前模型不支持，将自动就近对齐到可用档位</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${AUTO_TITLE_EFFORT_SPECS.map((ef) => {
+            const supported = supportedEfforts.includes(ef.id);
+            const isActive = at.effort === ef.id;
+            return `<button class="btn auto-title-effort-btn ${isActive ? 'is-primary' : ''} ${!supported ? 'is-dim' : ''}" data-effort="${ef.id}" title="${esc(ef.label)}">${ef.shortLabel}</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div style="padding-top:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:600;font-size:12.5px;">自定义命名规则提示词（留空则使用默认规则）</div>
+            <div class="card-meta">配置非空内容时优先按你的规则命名并自动放宽默认格式校验；清空即无缝切回默认规则（emoji 对象｜目标）</div>
+          </div>
+        </div>
+        <textarea
+          id="auto-title-prompt-input"
+          class="textarea"
+          placeholder="留空即使用内置默认规则（<类别emoji> <核心对象>｜<持续目标>）。&#10;例如你可以自定义：&#10;1. 统一输出格式为：[模块名] 一句话动作目标，不超过 20 字&#10;2. 全部使用简体中文，不使用任何 emoji"
+        >${esc(currentPromptDraft)}</textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <button id="auto-title-prompt-save" class="btn is-primary">保存规则</button>
+          <button id="auto-title-prompt-load-default" class="btn">载入默认规则模板</button>
+          <button id="auto-title-prompt-clear" class="btn">清空恢复默认</button>
+          ${
+            data.activeSession
+              ? `<button id="auto-title-settings-preview" class="btn" data-cid="${esc(data.activeSession.conversationId)}">用当前配置预览</button>
+                 <button id="auto-title-settings-apply" class="btn" data-cid="${esc(data.activeSession.conversationId)}">立即应用到当前会话</button>`
+              : ''
+          }
+        </div>
+        <div id="auto-title-settings-out" class="card-meta mono" style="margin-top:8px;white-space:pre-wrap;"></div>
+      </div>
     </div>
 
     <div class="card">
@@ -1019,18 +1125,144 @@ function bindEvents(data: OverviewPayload): void {
     await refreshOverview(false, cid);
   });
 
+  type TitleCtrlRes = {
+    ok: boolean;
+    status: string;
+    title?: string;
+    reason?: string;
+    modelUsed?: string;
+    effortUsed?: string;
+    ruleMode?: 'default' | 'custom';
+    durationMs?: number;
+    error?: string;
+  };
+
+  const formatTitleRes = (res: TitleCtrlRes | null, action: 'preview' | 'apply'): string => {
+    if (!res) return '调用失败（无返回）';
+    const meta = res.modelUsed
+      ? ` [${res.modelUsed} · ${res.ruleMode === 'custom' ? '自定义规则' : '默认规则'}${res.durationMs ? ` · ${(res.durationMs / 1000).toFixed(1)}s` : ''}]`
+      : '';
+    if (res.ok && res.title) {
+      const prefix = action === 'apply' ? (res.status === 'applied' ? '已应用新标题' : `结果(${res.status})`) : `候选预览(${res.status})`;
+      return `${prefix}：${res.title}${res.reason ? `（${res.reason}）` : ''}${meta}`;
+    }
+    return `未成功（${res.error || res.status || '失败'}）${res.title ? ` · 原始候选：${res.title}` : ''}${meta}`;
+  };
+
   const previewBtn = document.getElementById('title-preview-btn') as HTMLButtonElement | null;
   previewBtn?.addEventListener('click', async () => {
     const cid = previewBtn.dataset.cid || '';
     const out = document.getElementById('title-preview-out');
-    if (out) out.textContent = '正在调用本机 agy CLI 轻量模型预览候选标题...';
-    const res = await callAppTool<{ ok: boolean; status: string; title?: string; error?: string }>('app_title_control', {
-      action: 'preview',
-      conversationId: cid
-    });
-    if (out) {
-      out.textContent = res?.title ? `候选预览：${res.title}` : `预览未返回标题（${res?.error || res?.status || '失败'}）`;
+    if (out) out.textContent = '正在调用本机 agy CLI 预览候选标题...';
+    const res = await callAppTool<TitleCtrlRes>('app_title_control', { action: 'preview', conversationId: cid });
+    if (out) out.textContent = formatTitleRes(res, 'preview');
+  });
+
+  const applyBtn = document.getElementById('title-apply-btn') as HTMLButtonElement | null;
+  applyBtn?.addEventListener('click', async () => {
+    const cid = applyBtn.dataset.cid || '';
+    const out = document.getElementById('title-preview-out');
+    if (out) out.textContent = '正在生成并写回会话标题...';
+    const res = await callAppTool<TitleCtrlRes>('app_title_control', { action: 'apply', conversationId: cid });
+    if (out) out.textContent = formatTitleRes(res, 'apply');
+    if (res?.ok) await refreshOverview(false, cid);
+  });
+
+  // 设置页：自动命名模型选择、思考等级与自定义规则提示词
+  const modelSelect = document.getElementById('auto-title-model-select') as HTMLSelectElement | null;
+  const customModelInput = document.getElementById('auto-title-model-custom') as HTMLInputElement | null;
+  const customModelSave = document.getElementById('auto-title-model-save') as HTMLButtonElement | null;
+  modelSelect?.addEventListener('change', () => {
+    const v = modelSelect.value;
+    if (v === '__custom__') {
+      if (customModelInput) {
+        customModelInput.style.display = '';
+        customModelInput.focus();
+      }
+      if (customModelSave) customModelSave.style.display = '';
+    } else {
+      if (customModelInput) customModelInput.style.display = 'none';
+      if (customModelSave) customModelSave.style.display = 'none';
+      void updateSettingPatch({ autoTitle: { model: v } });
     }
+  });
+  customModelSave?.addEventListener('click', () => {
+    const v = customModelInput?.value.trim() || '';
+    if (v) void updateSettingPatch({ autoTitle: { model: v } });
+  });
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.auto-title-effort-btn')) {
+    btn.addEventListener('click', () => {
+      const eff = btn.dataset.effort as AutoTitleEffort | undefined;
+      if (eff) void updateSettingPatch({ autoTitle: { effort: eff } });
+    });
+  }
+
+  const promptTextarea = document.getElementById('auto-title-prompt-input') as HTMLTextAreaElement | null;
+  const settingsTitleOut = document.getElementById('auto-title-settings-out');
+  promptTextarea?.addEventListener('input', () => {
+    titlePromptDraft = promptTextarea.value;
+  });
+
+  document.getElementById('auto-title-prompt-save')?.addEventListener('click', async () => {
+    const text = (promptTextarea?.value ?? '').trim();
+    titlePromptDraft = null;
+    await updateSettingPatch({ autoTitle: { customPrompt: text } });
+    const out = document.getElementById('auto-title-settings-out');
+    if (out) {
+      out.textContent = text ? '已保存自定义命名规则提示词（即刻生效）' : '已保存为空，当前恢复使用默认命名规则';
+    }
+  });
+
+  document.getElementById('auto-title-prompt-load-default')?.addEventListener('click', () => {
+    const tpl = data.autoTitleDefaultPrompt || DEFAULT_AUTO_TITLE_PROMPT;
+    titlePromptDraft = tpl;
+    if (promptTextarea) promptTextarea.value = tpl;
+    if (settingsTitleOut) settingsTitleOut.textContent = '已载入默认规则模板到编辑框，可按需修改后点击「保存规则」。';
+  });
+
+  document.getElementById('auto-title-prompt-clear')?.addEventListener('click', async () => {
+    titlePromptDraft = null;
+    if (promptTextarea) promptTextarea.value = '';
+    await updateSettingPatch({ autoTitle: { customPrompt: '' } });
+    const out = document.getElementById('auto-title-settings-out');
+    if (out) out.textContent = '已清空自定义规则，恢复使用内置默认命名规则（emoji 对象｜目标）。';
+  });
+
+  const runSettingsTitleTest = async (action: 'preview' | 'apply', cid: string) => {
+    const out = document.getElementById('auto-title-settings-out');
+    const draftModel =
+      modelSelect?.value === '__custom__' ? customModelInput?.value.trim() || data.settings.autoTitle.model : modelSelect?.value || data.settings.autoTitle.model;
+    const draftPrompt = promptTextarea ? promptTextarea.value : data.settings.autoTitle.customPrompt;
+    if (out) {
+      out.textContent =
+        action === 'apply'
+          ? `正在用 ${draftModel} (${data.settings.autoTitle.effort}) 生成并写回当前会话标题...`
+          : `正在用 ${draftModel} (${data.settings.autoTitle.effort}) 预览当前会话标题...`;
+    }
+    const res = await callAppTool<TitleCtrlRes>('app_title_control', {
+      action,
+      conversationId: cid,
+      model: draftModel,
+      effort: data.settings.autoTitle.effort,
+      customPrompt: draftPrompt
+    });
+    if (out) out.textContent = formatTitleRes(res, action);
+    if (action === 'apply' && res?.ok) {
+      await refreshOverview(false, cid);
+    }
+  };
+
+  const settingsPreviewBtn = document.getElementById('auto-title-settings-preview') as HTMLButtonElement | null;
+  settingsPreviewBtn?.addEventListener('click', () => {
+    const cid = settingsPreviewBtn.dataset.cid || '';
+    if (cid) void runSettingsTitleTest('preview', cid);
+  });
+
+  const settingsApplyBtn = document.getElementById('auto-title-settings-apply') as HTMLButtonElement | null;
+  settingsApplyBtn?.addEventListener('click', () => {
+    const cid = settingsApplyBtn.dataset.cid || '';
+    if (cid) void runSettingsTitleTest('apply', cid);
   });
 }
 

@@ -43,7 +43,7 @@ function dispatchStopHook(): void {
 
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);
-  if (!settings.modules.autoTitle) {
+  if (!settings.modules.autoTitle || !settings.autoTitle.enabled) {
     process.stdout.write('{}\n');
     return;
   }

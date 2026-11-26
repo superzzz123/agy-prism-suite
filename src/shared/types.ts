@@ -3,6 +3,27 @@ export type PrismThemeMode = 'obsidian' | 'crystal' | 'host';
 export type FastToolLoadingMode = 'eager' | 'lazy';
 export type FastEditsFormatMode = 'auto' | 'array' | 'string';
 export type FastUpstreamChannel = 'release' | 'main';
+export type AutoTitleEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface AutoTitleSettings {
+  enabled: boolean;
+  model: string;
+  effort: AutoTitleEffort;
+  respectManualRename: boolean;
+  avoidSiblingDuplicate: boolean;
+  customPrompt: string;
+}
+
+export interface AutoTitleUsageStats {
+  totalCalls: number;
+  renamedCount: number;
+  keptCount: number;
+  errorCount: number;
+  lastRunAtMs: number | null;
+  lastModel: string;
+  lastEffort: AutoTitleEffort;
+  lastRuleMode: 'default' | 'custom';
+}
 
 export interface FastSuiteToolsConfig {
   batchSearch: boolean;
@@ -48,6 +69,7 @@ export interface PluginSettings {
     sessionSearch: boolean;
     compactRehydrate: boolean;
   };
+  autoTitle: AutoTitleSettings;
   fastSuite: FastSuiteSettings;
   quota: {
     foregroundIntervalSec: number;
@@ -318,6 +340,8 @@ export interface OverviewPayload {
   quota: QuotaSnapshot;
   activeSession: SessionMetrics | null;
   activeSessionTitleLocked?: boolean;
+  autoTitleUsage?: AutoTitleUsageStats;
+  autoTitleDefaultPrompt?: string;
   hookAudits?: HookAuditItem[];
   layer2Status?: Layer2StatusInfo;
   agyFastUpstream?: AgyFastUpstreamState;

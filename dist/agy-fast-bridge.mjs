@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
+var DEFAULT_AUTO_TITLE_MODEL = "gemini-3.8-flash";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -26,6 +27,14 @@ var DEFAULT_SETTINGS = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  autoTitle: {
+    enabled: true,
+    model: DEFAULT_AUTO_TITLE_MODEL,
+    effort: "low",
+    respectManualRename: true,
+    avoidSiblingDuplicate: true,
+    customPrompt: ""
   },
   fastSuite: {
     enabled: true,
@@ -91,10 +100,26 @@ function normalizeRepoUrl(val) {
   }
   return DEFAULT_AGY_FAST_REPO;
 }
+function normalizeAutoTitleEffort(val) {
+  if (val === "low" || val === "medium" || val === "high" || val === "xhigh") return val;
+  return "low";
+}
+function normalizeAutoTitleModel(val) {
+  if (typeof val === "string") {
+    const cleaned = val.trim().slice(0, 120);
+    if (cleaned && /^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
+  }
+  return DEFAULT_AUTO_TITLE_MODEL;
+}
+function normalizeCustomPrompt(val) {
+  if (typeof val !== "string") return "";
+  return val.slice(0, 8e3);
+}
 function mergeSettings(raw) {
   const obj = raw && typeof raw === "object" ? raw : {};
   const app = obj.appearance && typeof obj.appearance === "object" ? obj.appearance : {};
   const mod = obj.modules && typeof obj.modules === "object" ? obj.modules : {};
+  const atRaw = obj.autoTitle && typeof obj.autoTitle === "object" ? obj.autoTitle : {};
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
@@ -102,6 +127,9 @@ function mergeSettings(raw) {
   const hasModFast = typeof mod.fastTools === "boolean";
   const hasSuiteEnabled = typeof fsRaw.enabled === "boolean";
   const fastEnabled = hasSuiteEnabled ? fsRaw.enabled : hasModFast ? mod.fastTools : DEFAULT_SETTINGS.modules.fastTools;
+  const hasModTitle = typeof mod.autoTitle === "boolean";
+  const hasAutoTitleEnabled = typeof atRaw.enabled === "boolean";
+  const autoTitleEnabled = hasAutoTitleEnabled ? atRaw.enabled : hasModTitle ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle;
   return {
     version: 1,
     appearance: {
@@ -112,10 +140,18 @@ function mergeSettings(raw) {
     modules: {
       quotaMonitor: typeof mod.quotaMonitor === "boolean" ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === "boolean" ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
-      autoTitle: typeof mod.autoTitle === "boolean" ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
+      autoTitle: autoTitleEnabled,
       fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === "boolean" ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === "boolean" ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    autoTitle: {
+      enabled: autoTitleEnabled,
+      model: normalizeAutoTitleModel(atRaw.model),
+      effort: normalizeAutoTitleEffort(atRaw.effort),
+      respectManualRename: typeof atRaw.respectManualRename === "boolean" ? atRaw.respectManualRename : DEFAULT_SETTINGS.autoTitle.respectManualRename,
+      avoidSiblingDuplicate: typeof atRaw.avoidSiblingDuplicate === "boolean" ? atRaw.avoidSiblingDuplicate : DEFAULT_SETTINGS.autoTitle.avoidSiblingDuplicate,
+      customPrompt: normalizeCustomPrompt(atRaw.customPrompt)
     },
     fastSuite: {
       enabled: fastEnabled,

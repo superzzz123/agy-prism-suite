@@ -1420,8 +1420,41 @@ html[data-prism-theme="crystal"] .mlab-chaos-btn {
   outline: none;
 }
 
-.input:focus {
+.input:focus,
+.select:focus,
+.textarea:focus {
   border-color: var(--p-accent);
+}
+
+.select {
+  background: var(--p-surface-2);
+  border: 1px solid var(--p-border);
+  border-radius: 9px;
+  color: var(--p-text);
+  padding: 5.5px 10px;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 112px;
+  resize: vertical;
+  background: var(--p-surface-2);
+  border: 1px solid var(--p-border);
+  border-radius: 10px;
+  color: var(--p-text);
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  outline: none;
+}
+
+.btn.is-dim {
+  opacity: 0.45;
+  border-style: dashed;
 }
 
 .search-row {

@@ -4,7 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
-import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
+import {
+  DEFAULT_AUTO_TITLE_PROMPT,
+  loadAutoTitleUsageStats,
+  loadThreadState,
+  runAutoTitleWorker,
+  saveThreadState
+} from '../core/auto-title-service.js';
 import {
   checkAgyFastUpstreamUpdate,
   readAgyFastUpstreamState,
@@ -14,7 +20,7 @@ import {
 } from '../core/agy-fast-sync.js';
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
-import type { FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
   handleApplyEdits,
@@ -242,12 +248,15 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_title_control',
     title: 'Auto Title Control',
-    description: '内部视图工具：锁定/解锁指定会话自动命名，或预览生成候选标题。',
+    description: '内部视图工具：锁定/解锁指定会话自动命名，或使用指定模型/思考等级/自定义提示词预览或应用标题。',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['lock', 'unlock', 'preview', 'apply'] },
-        conversationId: { type: 'string' }
+        conversationId: { type: 'string' },
+        model: { type: 'string' },
+        effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
+        customPrompt: { type: 'string' }
       },
       required: ['action', 'conversationId'],
       additionalProperties: false
@@ -339,6 +348,8 @@ async function buildOverview(
     quota,
     activeSession,
     activeSessionTitleLocked: Boolean(titleState?.locked),
+    autoTitleUsage: loadAutoTitleUsageStats(dataDir),
+    autoTitleDefaultPrompt: DEFAULT_AUTO_TITLE_PROMPT,
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
     agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
@@ -525,10 +536,18 @@ startStdioMcpServer({
             structuredContent: { ok: true, locked: action === 'lock' }
           };
         }
+        const overrideEffort =
+          args.effort === 'low' || args.effort === 'medium' || args.effort === 'high' || args.effort === 'xhigh'
+            ? (args.effort as AutoTitleEffort)
+            : undefined;
         const res = await runAutoTitleWorker({
           dataDir,
           conversationId: cid,
-          previewOnly: action === 'preview'
+          previewOnly: action === 'preview',
+          forceApply: action === 'apply',
+          overrideModel: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined,
+          overrideEffort,
+          overrideCustomPrompt: typeof args.customPrompt === 'string' ? args.customPrompt : undefined
         });
         return {
           content: [{ type: 'text', text: res.title || res.status }],

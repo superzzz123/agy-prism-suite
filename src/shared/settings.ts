@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  AutoTitleEffort,
   FastEditsFormatMode,
   FastToolLoadingMode,
   FastUpstreamChannel,
@@ -10,6 +11,7 @@ import type {
 } from './types.js';
 
 export const DEFAULT_AGY_FAST_REPO = 'https://github.com/INK-Q/agy-fast.git';
+export const DEFAULT_AUTO_TITLE_MODEL = 'gemini-3.8-flash';
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   version: 1,
@@ -25,6 +27,14 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     fastTools: true,
     sessionSearch: true,
     compactRehydrate: true
+  },
+  autoTitle: {
+    enabled: true,
+    model: DEFAULT_AUTO_TITLE_MODEL,
+    effort: 'low',
+    respectManualRename: true,
+    avoidSiblingDuplicate: true,
+    customPrompt: ''
   },
   fastSuite: {
     enabled: true,
@@ -98,6 +108,24 @@ function normalizeRepoUrl(val: unknown): string {
   return DEFAULT_AGY_FAST_REPO;
 }
 
+function normalizeAutoTitleEffort(val: unknown): AutoTitleEffort {
+  if (val === 'low' || val === 'medium' || val === 'high' || val === 'xhigh') return val;
+  return 'low';
+}
+
+function normalizeAutoTitleModel(val: unknown): string {
+  if (typeof val === 'string') {
+    const cleaned = val.trim().slice(0, 120);
+    if (cleaned && /^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
+  }
+  return DEFAULT_AUTO_TITLE_MODEL;
+}
+
+function normalizeCustomPrompt(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return val.slice(0, 8000);
+}
+
 export function mergeSettings(raw: unknown): PluginSettings {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const app = obj.appearance && typeof obj.appearance === 'object'
@@ -105,6 +133,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
     : {};
   const mod = obj.modules && typeof obj.modules === 'object'
     ? (obj.modules as Record<string, unknown>)
+    : {};
+  const atRaw = obj.autoTitle && typeof obj.autoTitle === 'object'
+    ? (obj.autoTitle as Record<string, unknown>)
     : {};
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === 'object'
     ? (obj.fastSuite as Record<string, unknown>)
@@ -119,7 +150,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
     ? (obj.layer2Cdp as Record<string, unknown>)
     : {};
 
-  // 与旧字段 modules.fastTools 保持双向兼容：任意一侧显式变更均同步另一侧
+  // 与旧字段 modules.fastTools / modules.autoTitle 保持双向兼容
   const hasModFast = typeof mod.fastTools === 'boolean';
   const hasSuiteEnabled = typeof fsRaw.enabled === 'boolean';
   const fastEnabled = hasSuiteEnabled
@@ -127,6 +158,14 @@ export function mergeSettings(raw: unknown): PluginSettings {
     : hasModFast
       ? (mod.fastTools as boolean)
       : DEFAULT_SETTINGS.modules.fastTools;
+
+  const hasModTitle = typeof mod.autoTitle === 'boolean';
+  const hasAutoTitleEnabled = typeof atRaw.enabled === 'boolean';
+  const autoTitleEnabled = hasAutoTitleEnabled
+    ? (atRaw.enabled as boolean)
+    : hasModTitle
+      ? (mod.autoTitle as boolean)
+      : DEFAULT_SETTINGS.modules.autoTitle;
 
   return {
     version: 1,
@@ -142,10 +181,22 @@ export function mergeSettings(raw: unknown): PluginSettings {
     modules: {
       quotaMonitor: typeof mod.quotaMonitor === 'boolean' ? mod.quotaMonitor : DEFAULT_SETTINGS.modules.quotaMonitor,
       usageDashboard: typeof mod.usageDashboard === 'boolean' ? mod.usageDashboard : DEFAULT_SETTINGS.modules.usageDashboard,
-      autoTitle: typeof mod.autoTitle === 'boolean' ? mod.autoTitle : DEFAULT_SETTINGS.modules.autoTitle,
+      autoTitle: autoTitleEnabled,
       fastTools: fastEnabled,
       sessionSearch: typeof mod.sessionSearch === 'boolean' ? mod.sessionSearch : DEFAULT_SETTINGS.modules.sessionSearch,
       compactRehydrate: typeof mod.compactRehydrate === 'boolean' ? mod.compactRehydrate : DEFAULT_SETTINGS.modules.compactRehydrate
+    },
+    autoTitle: {
+      enabled: autoTitleEnabled,
+      model: normalizeAutoTitleModel(atRaw.model),
+      effort: normalizeAutoTitleEffort(atRaw.effort),
+      respectManualRename: typeof atRaw.respectManualRename === 'boolean'
+        ? atRaw.respectManualRename
+        : DEFAULT_SETTINGS.autoTitle.respectManualRename,
+      avoidSiblingDuplicate: typeof atRaw.avoidSiblingDuplicate === 'boolean'
+        ? atRaw.avoidSiblingDuplicate
+        : DEFAULT_SETTINGS.autoTitle.avoidSiblingDuplicate,
+      customPrompt: normalizeCustomPrompt(atRaw.customPrompt)
     },
     fastSuite: {
       enabled: fastEnabled,
@@ -198,6 +249,9 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
   const patchMod = patchObj.modules && typeof patchObj.modules === 'object'
     ? (patchObj.modules as Record<string, unknown>)
     : {};
+  const patchAutoTitle = patchObj.autoTitle && typeof patchObj.autoTitle === 'object'
+    ? (patchObj.autoTitle as Record<string, unknown>)
+    : {};
   const patchFast = patchObj.fastSuite && typeof patchObj.fastSuite === 'object'
     ? (patchObj.fastSuite as Record<string, unknown>)
     : {};
@@ -205,12 +259,19 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
     ? (patchFast.tools as Record<string, unknown>)
     : {};
 
-  // 保证 modules.fastTools 与 fastSuite.enabled 双向同步，无论前端修改哪一侧都一致生效
+  // 保证 modules.fastTools <-> fastSuite.enabled 及 modules.autoTitle <-> autoTitle.enabled 双向同步
   let resolvedFastEnabled = current.fastSuite.enabled;
   if (typeof patchFast.enabled === 'boolean') {
     resolvedFastEnabled = patchFast.enabled;
   } else if (typeof patchMod.fastTools === 'boolean') {
     resolvedFastEnabled = patchMod.fastTools;
+  }
+
+  let resolvedAutoTitleEnabled = current.autoTitle.enabled;
+  if (typeof patchAutoTitle.enabled === 'boolean') {
+    resolvedAutoTitleEnabled = patchAutoTitle.enabled;
+  } else if (typeof patchMod.autoTitle === 'boolean') {
+    resolvedAutoTitleEnabled = patchMod.autoTitle;
   }
 
   const next = mergeSettings({
@@ -221,7 +282,13 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
     modules: {
       ...current.modules,
       ...patchMod,
+      autoTitle: resolvedAutoTitleEnabled,
       fastTools: resolvedFastEnabled
+    },
+    autoTitle: {
+      ...current.autoTitle,
+      ...patchAutoTitle,
+      enabled: resolvedAutoTitleEnabled
     },
     fastSuite: {
       ...current.fastSuite,
