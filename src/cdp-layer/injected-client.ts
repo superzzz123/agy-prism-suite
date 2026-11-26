@@ -23,6 +23,11 @@ export interface Layer2TelemetryPayload {
   groups: QuotaGroupItem[];
   models: ModelQuotaItem[];
   session: SessionMetrics | null;
+  totals?: {
+    totalTokens: number;
+    scannedSessions: number;
+    estimatedTotalCostUsd: number;
+  };
 }
 
 declare global {
@@ -61,6 +66,7 @@ function esc(s: string): string {
 }
 
 function fmtNum(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(Math.round(n));
@@ -419,7 +425,13 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     : 'linear-gradient(90deg, transparent 8%, rgba(56, 189, 248, 0.48) 50%, transparent 92%)';
   const textCol = isDark ? '#eceef2' : '#0f172a';
   const mutedCol = isDark ? '#989fae' : '#64748b';
-  const pillBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.045)';
+
+  const unitFg = isDark ? '#d4d7df' : '#334155';
+  const unitFgStrong = isDark ? '#f1f5f9' : '#0f172a';
+  const unitHoverBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.055)';
+  const unitActiveBg = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)';
+  const unitRingTrack = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.14)';
+  const unitPurple = isDark ? '#a78bfa' : '#7c3aed';
 
   return `${hostThemeCss}
   @keyframes apPrismSpringIn {
@@ -428,98 +440,127 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     100% { opacity: 1; transform: translateY(0) scale(1); }
   }
 
-  /* 对话框底栏内嵌：紧贴模型选择右侧的双圆形环状仪表 */
+  /* 对话框模型选择正右侧：扁平无框 5 单元遥测信息条（严格适配深/浅双主题） */
   [${INLINE_BAR_ATTR}] {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 2px;
     margin-left: 8px;
-    flex-shrink: 0;
+    flex-shrink: 1;
+    min-width: 0;
     vertical-align: middle;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
     user-select: none;
   }
-  .ap-ring-btn {
+  .ap-unit {
     position: relative;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border-radius: 50%;
-    border: 1px solid transparent;
+    gap: 5px;
+    height: 26px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 7px;
     background: transparent;
-    color: ${textCol};
-    cursor: pointer;
-    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease, border-color 150ms ease, box-shadow 180ms ease;
-  }
-  .ap-ring-btn:hover {
-    background: ${pillBg};
-    border-color: ${borderCol};
-    box-shadow: 0 4px 12px rgba(15, 23, 42, ${isDark ? '0.35' : '0.08'});
-    transform: translateY(-1px) scale(1.08);
-  }
-  .ap-ring-btn:active { transform: scale(0.95); }
-  .ap-ring-svg {
-    width: 28px;
-    height: 28px;
-    transform: rotate(-90deg);
-    display: block;
-  }
-  .ap-ring-svg circle { fill: none; stroke-width: 2.5; }
-  .ap-ring-svg .tr { stroke: rgba(148, 163, 184, 0.24); }
-  .ap-ring-svg .fg { stroke-linecap: round; transition: stroke-dashoffset 360ms cubic-bezier(0.22, 1, 0.36, 1), stroke 220ms ease; }
-  .ap-ring-num {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-    pointer-events: none;
-  }
-  .ap-ring-val {
-    font-size: 9px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.03em;
-  }
-  .ap-ring-tag {
-    font-size: 6.5px;
-    font-weight: 600;
-    color: ${mutedCol};
-    letter-spacing: 0.01em;
-    margin-top: 1px;
-  }
-  .ap-speed-chip {
-    font-size: 10.5px;
+    color: ${unitFg};
+    font-size: 12px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    color: ${mutedCol};
-    padding: 0 2px;
+    letter-spacing: -0.01em;
     white-space: nowrap;
-  }
-  .ap-lab-dot-btn {
-    display: inline-grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 999px;
-    border: 1px solid ${borderCol};
-    background: ${pillBg};
-    color: ${isDark ? '#c4b5fd' : '#6d28d9'};
-    font-size: 12px;
     cursor: pointer;
-    transition: background 150ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+    flex-shrink: 0;
+    transition: color 140ms ease, opacity 140ms ease;
   }
-  .ap-lab-dot-btn:hover {
-    background: rgba(139, 92, 246, 0.16);
-    border-color: rgba(139, 92, 246, 0.55);
-    box-shadow: 0 0 14px rgba(139, 92, 246, 0.28);
-    transform: rotate(18deg) scale(1.08);
+  .ap-unit > * { position: relative; z-index: 1; }
+  .ap-unit::before {
+    content: "";
+    position: absolute;
+    inset: 1px 0;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    pointer-events: none;
+    z-index: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
   }
+  .ap-unit:hover,
+  .ap-unit[aria-expanded="true"] {
+    color: ${unitFgStrong};
+  }
+  .ap-unit:hover::before { background: ${unitHoverBg}; }
+  .ap-unit[aria-expanded="true"]::before {
+    background: ${unitActiveBg};
+    border-color: ${borderCol};
+  }
+  .ap-unit:active::before { background: ${unitActiveBg}; }
+
+  .ap-mini-ring {
+    width: 17px;
+    height: 17px;
+    display: block;
+    flex-shrink: 0;
+    overflow: visible;
+  }
+  .ap-mini-ring .tr {
+    fill: none;
+    stroke: ${unitRingTrack};
+    stroke-width: 2.1;
+  }
+  .ap-mini-ring .fg {
+    fill: none;
+    stroke-width: 2.1;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1), stroke-dasharray 240ms ease, stroke 180ms ease;
+  }
+  .ap-quota-metric {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 1.5px;
+    line-height: 1;
+  }
+  .ap-val-strong {
+    font-size: 12px;
+    font-weight: 600;
+    color: ${unitFgStrong};
+    line-height: 1.05;
+  }
+  .ap-quota-sup {
+    font-size: 8.5px;
+    font-weight: 700;
+    color: ${mutedCol};
+    line-height: 1;
+    margin-top: -1px;
+    letter-spacing: -0.02em;
+  }
+  .ap-val-soft {
+    font-size: 12px;
+    font-weight: 500;
+    color: ${unitFg};
+    line-height: 1.05;
+  }
+  .ap-unit-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ap-unit-ico-purple { color: ${unitPurple}; }
+  .ap-lab-glyph {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1;
+    color: ${unitPurple};
+  }
+
+  /* 窄窗口渐进折叠，防止挤压输入框右侧按钮 */
+  [${INLINE_BAR_ATTR}][data-density="compact"] .ap-unit { padding: 0 4.5px; gap: 4px; }
+  [${INLINE_BAR_ATTR}][data-density="compact"] .ap-lab-txt { display: none; }
+  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-unit-speed,
+  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-unit-tokens,
+  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-lab-txt { display: none; }
 
   /* 长按蓄力棱镜光环反馈 */
   [data-agy-prism-pressing="1"] {
@@ -804,10 +845,14 @@ function bootstrapLayer2(): void {
 
   let telemetry: Layer2TelemetryPayload | null = null;
   let openPopoverEl: HTMLElement | null = null;
+  let openPopoverAnchorBtn: HTMLElement | null = null;
+  let refreshOpenPopover: (() => void) | null = null;
   let popoverVial: ContextVialCanvas | null = null;
   let openMlabEl: HTMLElement | null = null;
   let activeMlabWidget: ModelLabWidget | null = null;
   let activeMenuEl: HTMLElement | null = null;
+  let lastTrackedConversationId = '';
+  const observedComposers = new WeakSet<HTMLElement>();
 
   // 1. 注入全局光学主题与内嵌组件样式
   const styleEl = document.createElement('style');
@@ -816,11 +861,20 @@ function bootstrapLayer2(): void {
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
+  const readActiveConversationId = (): string | undefined => {
+    const trigger = document.querySelector<HTMLElement>(
+      '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+    );
+    return extractHostModelContext(trigger)?.conversationId;
+  };
+
   const pullTelemetry = (forceRefresh = false) => {
     if (typeof window.__agyPrismLayer2Bridge === 'function') {
       try {
+        const conversationId = readActiveConversationId();
+        if (conversationId) lastTrackedConversationId = conversationId;
         window.__agyPrismLayer2Bridge(
-          JSON.stringify({ docGen: CFG.docGen, type: 'pull_metrics', forceRefresh })
+          JSON.stringify({ docGen: CFG.docGen, type: 'pull_metrics', forceRefresh, conversationId })
         );
       } catch {
         // 忽略桥接瞬态异常
@@ -831,6 +885,11 @@ function bootstrapLayer2(): void {
   const closePopover = () => {
     popoverVial?.destroy();
     popoverVial = null;
+    refreshOpenPopover = null;
+    if (openPopoverAnchorBtn) {
+      openPopoverAnchorBtn.setAttribute('aria-expanded', 'false');
+      openPopoverAnchorBtn = null;
+    }
     if (openPopoverEl) {
       openPopoverEl.remove();
       openPopoverEl = null;
@@ -857,10 +916,11 @@ function bootstrapLayer2(): void {
 
   // 2. 打开监控详情浮层（锚定在输入框胶囊正上方）
   const toggleMonitorPopover = (anchorEl: HTMLElement, triggerEl: HTMLElement | null) => {
-    if (openPopoverEl) {
+    if (openPopoverEl && openPopoverAnchorBtn === anchorEl) {
       closePopover();
       return;
     }
+    if (openPopoverEl) closePopover();
     closeModelLabPopup();
     closeCtxMenu();
 
@@ -868,9 +928,12 @@ function bootstrapLayer2(): void {
     pop.id = POPOVER_ID;
     document.body.appendChild(pop);
     openPopoverEl = pop;
+    openPopoverAnchorBtn = anchorEl;
+    anchorEl.setAttribute('aria-expanded', 'true');
 
     const renderPop = () => {
       const s = telemetry?.session;
+      const totals = telemetry?.totals;
       const groups = telemetry?.groups ?? [];
       const curEffort = detectCurrentEffortFromTrigger(triggerEl);
 
@@ -879,6 +942,7 @@ function bootstrapLayer2(): void {
           <div class="ap-pop-title"><span>✦</span><span>Prism 光学遥测 · 5h / 7d 额度</span></div>
           <div style="display:flex;gap:5px;">
             <button type="button" class="ap-pop-btn" data-act="refresh">刷新</button>
+            <button type="button" class="ap-pop-btn" data-act="copy-cli" title="复制终端启动命令">>_ CLI</button>
             <button type="button" class="ap-pop-btn" data-act="open-lab">元素台 ✦</button>
           </div>
         </div>
@@ -891,6 +955,7 @@ function bootstrapLayer2(): void {
             </div>
             <div class="ap-pop-lbl" style="margin-top:2px;">
               速度：${s?.streamingTps ? `${s.streamingTps} tok/s` : '—'} · TTFT：${s?.avgTtftMs ? `${s.avgTtftMs}ms` : '—'}
+              ${totals ? ` · 累计 ${fmtNum(totals.totalTokens)}（${totals.scannedSessions} 会话）` : ''}
             </div>
             ${(s?.categories ?? [])
               .slice(0, 3)
@@ -913,7 +978,7 @@ function bootstrapLayer2(): void {
                 const rr = 12;
                 const cc = 2 * Math.PI * rr;
                 const off = cc * (1 - b.remainingFraction);
-                const col = b.remainingPercent <= 15 ? '#f43f5e' : b.remainingPercent <= 35 ? '#f59e0b' : '#0ea5e9';
+                const col = b.remainingPercent <= 15 ? '#f43f5e' : b.remainingPercent <= 35 ? '#f59e0b' : '#22c55e';
                 return `
             <div class="ap-pop-tile">
               <svg class="ap-pop-ring-sm" viewBox="0 0 32 32">
@@ -953,6 +1018,14 @@ function bootstrapLayer2(): void {
       }
 
       pop.querySelector('[data-act="refresh"]')?.addEventListener('click', () => pullTelemetry(true));
+      pop.querySelector('[data-act="copy-cli"]')?.addEventListener('click', (ev) => {
+        const btn = ev.currentTarget as HTMLButtonElement;
+        navigator.clipboard?.writeText('agy').catch(() => {});
+        btn.textContent = '已复制 agy';
+        window.setTimeout(() => {
+          btn.textContent = '>_ CLI';
+        }, 1400);
+      });
       pop.querySelector('[data-act="open-lab"]')?.addEventListener('click', () => {
         closePopover();
         openModelLabPopup(triggerEl || anchorEl);
@@ -969,6 +1042,7 @@ function bootstrapLayer2(): void {
       }
     };
 
+    refreshOpenPopover = renderPop;
     renderPop();
     const r = anchorEl.getBoundingClientRect();
     const popRect = pop.getBoundingClientRect();
@@ -979,7 +1053,7 @@ function bootstrapLayer2(): void {
     pullTelemetry(false);
   };
 
-  // 3. 长按模型按钮 / 点 ✦ 弹出完整 118 格 Model Lab 元素周期表
+  // 3. 长按模型按钮 / 点 ✦ Lab 弹出完整 118 格 Model Lab 元素周期表
   const openModelLabPopup = (triggerEl: HTMLElement) => {
     if (openMlabEl) {
       closeModelLabPopup();
@@ -1012,7 +1086,7 @@ function bootstrapLayer2(): void {
     pullTelemetry(false);
   };
 
-  // 4. 在对话框底栏模型选择按钮右侧内嵌双圆形环状仪表（上下文环 + 余额环）+ 长按手势
+  // 4. 在对话框底栏模型选择按钮右侧内嵌扁平 5 单元遥测条 + 长按手势
   const findHorizontalAnchor = (trigger: HTMLElement): { container: HTMLElement; anchorNode: HTMLElement } | null => {
     let node: HTMLElement = trigger;
     for (let depth = 0; depth < 5; depth++) {
@@ -1031,69 +1105,117 @@ function bootstrapLayer2(): void {
     return trigger.parentElement ? { container: trigger.parentElement, anchorNode: trigger } : null;
   };
 
+  const applyBarDensity = (barEl: HTMLElement, composerEl: HTMLElement | null) => {
+    const w = composerEl?.getBoundingClientRect().width || window.innerWidth;
+    barEl.dataset.density = w < 470 ? 'minimal' : w < 590 ? 'compact' : 'full';
+  };
+
   const updateInlineMonitorVisual = (barEl: HTMLElement) => {
-    const pct = telemetry?.session?.contextUsagePercent ?? 0;
-    const used = telemetry?.session?.contextUsedTokens ?? 0;
-    const max = telemetry?.session?.contextMaxTokens ?? 0;
-    const tps = telemetry?.session?.streamingTps;
+    const isDark = CFG.themeMode === 'obsidian' ? true : CFG.themeMode === 'crystal' ? false : detectHostIsDark();
+    const s = telemetry?.session;
+    const totals = telemetry?.totals;
+    const hasCtx = Boolean(s && s.contextMaxTokens > 0);
+    const pct = s?.contextUsagePercent ?? 0;
+    const used = s?.contextUsedTokens ?? 0;
+    const max = s?.contextMaxTokens ?? 0;
+    const tps = s?.streamingTps ?? null;
     const primaryBucket = telemetry?.groups?.[0]?.primaryBucket;
     const quotaPct = primaryBucket ? primaryBucket.remainingPercent : null;
     const quotaWin = primaryBucket?.window === 'weekly' ? '7d' : '5h';
 
-    const r = 12;
-    const circ = 2 * Math.PI * r;
+    const r = 6.5;
+    const circ = 2 * Math.PI * r; // ~40.84
 
-    // 环 1：上下文窗口使用环
-    const ctxBtn = barEl.querySelector<HTMLElement>('.ap-ctx-ring-btn');
-    const ctxFg = barEl.querySelector<SVGCircleElement>('.ap-ctx-ring-fg');
-    const ctxVal = barEl.querySelector<HTMLElement>('.ap-ctx-ring-val');
-    if (ctxFg) {
-      ctxFg.style.strokeDasharray = circ.toFixed(1);
-      ctxFg.style.strokeDashoffset = (circ * (1 - Math.min(1, pct / 100))).toFixed(1);
-      ctxFg.style.stroke = pct >= 80 ? '#f43f5e' : pct >= 58 ? '#f59e0b' : '#10b981';
-    }
-    if (ctxVal) ctxVal.textContent = `${Math.round(pct)}`;
-    if (ctxBtn) {
-      ctxBtn.title = max > 0
-        ? `上下文水位：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 点击展开详单`
-        : `上下文水位：${pct}% · 点击展开详单`;
-    }
-
-    // 环 2：当前余额用量环（5h / 7d）
-    const quotaBtn = barEl.querySelector<HTMLElement>('.ap-quota-ring-btn');
+    // 单元 1：5h / 7d 额度圆环 + 加粗百分比 + 上标窗口标签
+    const quotaBtn = barEl.querySelector<HTMLElement>('.ap-unit-quota');
     const quotaFg = barEl.querySelector<SVGCircleElement>('.ap-quota-ring-fg');
-    const quotaVal = barEl.querySelector<HTMLElement>('.ap-quota-ring-val');
-    const quotaTag = barEl.querySelector<HTMLElement>('.ap-quota-ring-tag');
-    const qFrac = quotaPct !== null ? Math.max(0, Math.min(1, quotaPct / 100)) : 0;
+    const quotaVal = barEl.querySelector<HTMLElement>('.ap-quota-val');
+    const quotaSup = barEl.querySelector<HTMLElement>('.ap-quota-sup');
     if (quotaFg) {
-      quotaFg.style.strokeDasharray = circ.toFixed(1);
-      quotaFg.style.strokeDashoffset = (circ * (1 - qFrac)).toFixed(1);
-      quotaFg.style.stroke =
-        quotaPct === null
-          ? '#94a3b8'
-          : quotaPct <= 15
-            ? '#f43f5e'
+      if (quotaPct === null) {
+        quotaFg.style.strokeDasharray = `10 ${(circ - 10).toFixed(2)}`;
+        quotaFg.style.strokeDashoffset = '0';
+        quotaFg.style.stroke = isDark ? '#71717a' : '#94a3b8';
+      } else {
+        const frac = Math.max(0, Math.min(1, quotaPct / 100));
+        quotaFg.style.strokeDasharray = circ.toFixed(2);
+        quotaFg.style.strokeDashoffset = (circ * (1 - frac)).toFixed(2);
+        quotaFg.style.stroke =
+          quotaPct <= 15
+            ? '#ef4444'
             : quotaPct <= 35
               ? '#f59e0b'
-              : '#0ea5e9';
+              : isDark
+                ? '#22c55e'
+                : '#16a34a';
+      }
     }
-    if (quotaVal) quotaVal.textContent = quotaPct !== null ? `${Math.round(quotaPct)}` : '--';
-    if (quotaTag) quotaTag.textContent = quotaWin;
+    if (quotaVal) quotaVal.textContent = quotaPct !== null ? `${Math.round(quotaPct)}%` : '--%';
+    if (quotaSup) {
+      quotaSup.textContent = quotaPct !== null ? quotaWin : '';
+      quotaSup.hidden = quotaPct === null;
+    }
     if (quotaBtn) {
       const resetTxt = primaryBucket ? fmtCountdown(primaryBucket.resetAtMs) : '未知';
-      quotaBtn.title = quotaPct !== null
-        ? `当前余额 (${quotaWin})：剩余 ${quotaPct}%（重置：${resetTxt}）· 点击展开详单`
-        : '正在读取当前模型余额...';
+      quotaBtn.title =
+        quotaPct !== null
+          ? `模型剩余额度 (${quotaWin})：${quotaPct}%（重置：${resetTxt}）· 点击展开详单`
+          : '正在读取模型剩余额度...';
     }
 
-    const speedEl = barEl.querySelector<HTMLElement>('.ap-speed-chip');
-    if (speedEl) {
-      if (tps) {
-        speedEl.hidden = false;
-        speedEl.textContent = `${tps} t/s`;
+    // 单元 2：上下文窗口圆环（未就绪时呈 6 段虚线圆环 + --%，有数据时为实线进度环）
+    const ctxBtn = barEl.querySelector<HTMLElement>('.ap-unit-ctx');
+    const ctxFg = barEl.querySelector<SVGCircleElement>('.ap-ctx-ring-fg');
+    const ctxVal = barEl.querySelector<HTMLElement>('.ap-ctx-val');
+    if (ctxFg) {
+      if (!hasCtx) {
+        ctxFg.style.strokeDasharray = '3.4 3.41';
+        ctxFg.style.strokeDashoffset = '0';
+        ctxFg.style.stroke = isDark ? '#d4d4d8' : '#64748b';
       } else {
-        speedEl.hidden = true;
+        const frac = Math.max(0.02, Math.min(1, pct / 100));
+        ctxFg.style.strokeDasharray = circ.toFixed(2);
+        ctxFg.style.strokeDashoffset = (circ * (1 - frac)).toFixed(2);
+        ctxFg.style.stroke =
+          pct >= 80
+            ? '#f43f5e'
+            : pct >= 58
+              ? '#f59e0b'
+              : isDark
+                ? '#38bdf8'
+                : '#0284c7';
       }
+    }
+    if (ctxVal) ctxVal.textContent = hasCtx ? `${Math.round(pct)}%` : '--%';
+    if (ctxBtn) {
+      ctxBtn.title = hasCtx
+        ? `当前上下文窗口：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 缓存命中 ${s?.cacheHitRate ?? 0}% · 点击展开详单`
+        : '当前会话上下文数据尚未就绪 · 点击展开详单';
+    }
+
+    // 单元 3：输出速度 ⚡ -- tok/s
+    const speedBtn = barEl.querySelector<HTMLElement>('.ap-unit-speed');
+    const speedVal = barEl.querySelector<HTMLElement>('.ap-speed-val');
+    if (speedVal) speedVal.textContent = tps !== null ? `${tps} tok/s` : '-- tok/s';
+    if (speedBtn) {
+      speedBtn.title =
+        tps !== null
+          ? `当前会话输出速度：${tps} tok/s${s?.peakTps ? `（峰值 ${s.peakTps} tok/s）` : ''}${s?.avgTtftMs ? ` · 首字延迟 ${s.avgTtftMs}ms` : ''}`
+          : '等待模型流式输出以统计速度 (tok/s)';
+    }
+
+    // 单元 4：累计 Token 总量 ||| 6.36B
+    const tokBtn = barEl.querySelector<HTMLElement>('.ap-unit-tokens');
+    const tokVal = barEl.querySelector<HTMLElement>('.ap-tokens-val');
+    const allTokens = totals?.totalTokens ?? 0;
+    const sessionTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
+    const displayTokens = allTokens > 0 ? allTokens : sessionTokens;
+    if (tokVal) tokVal.textContent = displayTokens > 0 ? fmtNum(displayTokens) : '--';
+    if (tokBtn) {
+      tokBtn.title =
+        totals && totals.totalTokens > 0
+          ? `本机累计 Token：${fmtNum(totals.totalTokens)}（${totals.scannedSessions} 个会话 · 估算 $${totals.estimatedTotalCostUsd.toFixed(2)}）· 当前会话 ${fmtNum(sessionTokens)}`
+          : '本机累计 Token 用量 · 点击展开详单';
     }
   };
 
@@ -1104,6 +1226,13 @@ function bootstrapLayer2(): void {
 
     for (const trigger of triggers) {
       if (trigger.closest('[data-testid="subagent-tab-conversation"]')) continue;
+
+      // 会话切换检测：若窗口切换到另一会话则立刻刷新对应遥测
+      const cid = extractHostModelContext(trigger)?.conversationId;
+      if (cid && lastTrackedConversationId && cid !== lastTrackedConversationId) {
+        lastTrackedConversationId = cid;
+        pullTelemetry(false);
+      }
 
       // 绑定长按手势弹出 Model Lab 元素周期表（短按完全保留原生行为）
       if (CFG.flags.effortSlider && !trigger.hasAttribute(LONGPRESS_BOUND_ATTR)) {
@@ -1146,31 +1275,58 @@ function bootstrapLayer2(): void {
         );
       }
 
-      // 精准查找模型选择按钮所在的横向 Flex 行，把双圆环稳稳放在模型选择正右侧
+      // 精准查找模型选择按钮所在的横向 Flex 行，把 5 单元扁平信息条放在模型选择正右侧
       if (!CFG.flags.vial) continue;
       const found = findHorizontalAnchor(trigger);
       if (!found) continue;
       const { container, anchorNode } = found;
+      const composer = trigger.closest<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
 
-      // 清理旧位置若不在目标横向容器中
       let bar = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
       if (!bar) {
-        const composer = trigger.closest('[data-testid="agent-input-box"], .surface-composer-card');
         composer?.querySelectorAll(`[${INLINE_BAR_ATTR}]`).forEach((old) => old.remove());
 
         bar = document.createElement('span');
         bar.setAttribute(INLINE_BAR_ATTR, '1');
         bar.innerHTML = `
-          <button type="button" class="ap-ring-btn ap-ctx-ring-btn" aria-label="上下文水位">
-            <svg class="ap-ring-svg" viewBox="0 0 30 30"><circle class="tr" cx="15" cy="15" r="12"/><circle class="fg ap-ctx-ring-fg" cx="15" cy="15" r="12"/></svg>
-            <span class="ap-ring-num"><span class="ap-ring-val ap-ctx-ring-val">--</span><span class="ap-ring-tag">CTX</span></span>
+          <button type="button" class="ap-unit ap-unit-quota" aria-label="模型剩余额度" aria-expanded="false">
+            <svg class="ap-mini-ring" viewBox="0 0 18 18" aria-hidden="true">
+              <circle class="tr" cx="9" cy="9" r="6.5"/>
+              <circle class="fg ap-quota-ring-fg" cx="9" cy="9" r="6.5" transform="rotate(-90 9 9)"/>
+            </svg>
+            <span class="ap-quota-metric">
+              <span class="ap-val-strong ap-quota-val">--%</span>
+              <span class="ap-quota-sup" hidden>5h</span>
+            </span>
           </button>
-          <button type="button" class="ap-ring-btn ap-quota-ring-btn" aria-label="模型余额">
-            <svg class="ap-ring-svg" viewBox="0 0 30 30"><circle class="tr" cx="15" cy="15" r="12"/><circle class="fg ap-quota-ring-fg" cx="15" cy="15" r="12"/></svg>
-            <span class="ap-ring-num"><span class="ap-ring-val ap-quota-ring-val">--</span><span class="ap-ring-tag ap-quota-ring-tag">5h</span></span>
+          <button type="button" class="ap-unit ap-unit-ctx" aria-label="当前会话上下文占用" aria-expanded="false">
+            <svg class="ap-mini-ring" viewBox="0 0 18 18" aria-hidden="true">
+              <circle class="tr" cx="9" cy="9" r="6.5"/>
+              <circle class="fg ap-ctx-ring-fg" cx="9" cy="9" r="6.5" transform="rotate(-90 9 9)"/>
+            </svg>
+            <span class="ap-val-strong ap-ctx-val">--%</span>
           </button>
-          <span class="ap-speed-chip" hidden></span>
-          <button type="button" class="ap-lab-dot-btn" title="打开 Model Lab 元素周期表（亦支持长按模型名称打开）">✦</button>
+          <button type="button" class="ap-unit ap-unit-speed" aria-label="模型输出速度" aria-expanded="false">
+            <span class="ap-unit-ico" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M9.6 1.2L3.5 9.1h4.1L6.4 14.8l6.1-7.9H8.4l1.2-5.7z" fill="#f97316"/>
+                <path d="M9.1 2.2L4.7 8.4h3.2L7.1 13.4l3.6-5.1H7.9l1.2-6.1z" fill="#fbbf24" opacity="0.88"/>
+              </svg>
+            </span>
+            <span class="ap-val-soft ap-speed-val">-- tok/s</span>
+          </button>
+          <button type="button" class="ap-unit ap-unit-tokens" aria-label="累计 Token 用量" aria-expanded="false">
+            <span class="ap-unit-ico ap-unit-ico-purple" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M3.2 13V9.2M8 13V3.8M12.8 13V6.8"/>
+              </svg>
+            </span>
+            <span class="ap-val-soft ap-tokens-val">--</span>
+          </button>
+          <button type="button" class="ap-unit ap-unit-lab" aria-label="打开 Model Lab 元素周期表" title="打开 Model Lab 元素周期表（亦支持长按模型名称打开）">
+            <span class="ap-lab-glyph" aria-hidden="true">✦</span>
+            <span class="ap-val-soft ap-lab-txt">Lab</span>
+          </button>
         `;
         anchorNode.insertAdjacentElement('afterend', bar);
 
@@ -1178,16 +1334,27 @@ function bootstrapLayer2(): void {
           ev.stopPropagation();
           toggleMonitorPopover(btn, trigger);
         };
-        const ctxBtn = bar.querySelector('.ap-ctx-ring-btn') as HTMLElement;
-        const quotaBtn = bar.querySelector('.ap-quota-ring-btn') as HTMLElement;
-        const labBtn = bar.querySelector('.ap-lab-dot-btn') as HTMLElement;
-        ctxBtn.addEventListener('click', openFromBtn(ctxBtn));
-        quotaBtn.addEventListener('click', openFromBtn(quotaBtn));
-        labBtn.addEventListener('click', (ev) => {
+        for (const cls of ['.ap-unit-quota', '.ap-unit-ctx', '.ap-unit-speed', '.ap-unit-tokens']) {
+          const btn = bar.querySelector<HTMLElement>(cls);
+          if (btn) btn.addEventListener('click', openFromBtn(btn));
+        }
+        const labBtn = bar.querySelector<HTMLElement>('.ap-unit-lab');
+        labBtn?.addEventListener('click', (ev) => {
           ev.stopPropagation();
           openModelLabPopup(trigger);
         });
+
+        if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
+          observedComposers.add(composer);
+          const ro = new ResizeObserver(() => {
+            const curBar = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
+            if (curBar) applyBarDensity(curBar, composer);
+          });
+          ro.observe(composer);
+          disposers.push(() => ro.disconnect());
+        }
       }
+      applyBarDensity(bar, composer);
       updateInlineMonitorVisual(bar);
     }
   };
@@ -1198,7 +1365,7 @@ function bootstrapLayer2(): void {
     if (openPopoverEl && target && !openPopoverEl.contains(target) && !(target as HTMLElement).closest?.(`[${INLINE_BAR_ATTR}]`)) {
       closePopover();
     }
-    if (openMlabEl && target && !openMlabEl.contains(target) && !(target as HTMLElement).closest?.('.ap-lab-dot-btn')) {
+    if (openMlabEl && target && !openMlabEl.contains(target) && !(target as HTMLElement).closest?.('.ap-unit-lab')) {
       closeModelLabPopup();
     }
     if (activeMenuEl && target && !activeMenuEl.contains(target)) {
@@ -1271,6 +1438,9 @@ function bootstrapLayer2(): void {
     telemetry = payload;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
+    }
+    if (openPopoverEl && refreshOpenPopover) {
+      refreshOpenPopover();
     }
     if (activeMlabWidget && payload.models) {
       activeMlabWidget.setModels(payload.models);

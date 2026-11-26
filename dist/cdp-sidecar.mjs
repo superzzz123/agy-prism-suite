@@ -614,7 +614,7 @@ var SqliteAnalyticsService = class {
         lastTimestampMs: fallbackMtime
       };
       this.dbCache.set(filePath, parsed);
-      if (this.dbCache.size > 200) {
+      if (this.dbCache.size > 500) {
         const firstKey = this.dbCache.keys().next().value;
         if (firstKey) this.dbCache.delete(firstKey);
       }
@@ -771,6 +771,29 @@ var SqliteAnalyticsService = class {
       summaries.get(chosen.conversationId),
       subagentCounts.get(chosen.conversationId) ?? 0
     );
+  }
+  getCumulativeTotals(maxSessions = 500) {
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, "desktop"),
+      ...this.listDbFiles(this.cliDir, "cli")
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxSessions);
+    let totalTokens = 0;
+    let scannedSessions = 0;
+    let totalCostUsd = 0;
+    for (const file of allFiles) {
+      const parsed = this.readConversationDb(file.filePath);
+      if (!parsed) continue;
+      scannedSessions++;
+      for (const g of parsed.generations) {
+        totalTokens += g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        totalCostUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+      }
+    }
+    return {
+      totalTokens,
+      scannedSessions,
+      estimatedTotalCostUsd: Number(totalCostUsd.toFixed(3))
+    };
   }
   getUsageAnalytics(maxSessions = 160) {
     const summaries = this.readSummariesMap();
@@ -1027,6 +1050,16 @@ var quotaService = new QuotaService(dataDir);
 var analyticsService = new SqliteAnalyticsService();
 var activeSessions = /* @__PURE__ */ new Map();
 var lastSettingsFingerprint = "";
+var cachedTotals = null;
+function readCumulativeTotals(forceRefresh) {
+  const now = Date.now();
+  if (!forceRefresh && cachedTotals && now - cachedTotals.tsMs < 6e4) {
+    return cachedTotals.data;
+  }
+  const data = analyticsService.getCumulativeTotals(500);
+  cachedTotals = { tsMs: now, data };
+  return data;
+}
 function resolveClientBundlePath() {
   const adjacent = resolve(__dirname, "cdp-client.js");
   if (existsSync5(adjacent)) return adjacent;
@@ -1106,17 +1139,19 @@ function attachTarget(target, settings) {
     if (ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ id: msgId++, method, params }));
   };
-  const pushTelemetryToPage = async (forceRefresh = false) => {
-    const [quota, session] = await Promise.all([
+  const pushTelemetryToPage = async (forceRefresh = false, conversationId) => {
+    const [quota, session, totals] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
-      Promise.resolve(analyticsService.getActiveSessionMetrics())
+      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId)),
+      Promise.resolve(readCumulativeTotals(forceRefresh))
     ]);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
       groups: quota.groups,
       models: quota.models,
-      session
+      session,
+      totals
     });
     send("Runtime.evaluate", {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
@@ -1168,7 +1203,7 @@ function attachTarget(target, settings) {
         const body = JSON.parse(String(msg.params.payload || "{}"));
         if (body.docGen !== docGen) return;
         if (body.type === "pull_metrics") {
-          void pushTelemetryToPage(Boolean(body.forceRefresh));
+          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId);
         }
       }
     } catch {

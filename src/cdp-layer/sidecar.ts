@@ -29,6 +29,20 @@ const activeSessions = new Map<
   { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }
 >();
 let lastSettingsFingerprint = '';
+let cachedTotals: {
+  tsMs: number;
+  data: { totalTokens: number; scannedSessions: number; estimatedTotalCostUsd: number };
+} | null = null;
+
+function readCumulativeTotals(forceRefresh: boolean) {
+  const now = Date.now();
+  if (!forceRefresh && cachedTotals && now - cachedTotals.tsMs < 60_000) {
+    return cachedTotals.data;
+  }
+  const data = analyticsService.getCumulativeTotals(500);
+  cachedTotals = { tsMs: now, data };
+  return data;
+}
 
 function resolveClientBundlePath(): string {
   const adjacent = resolve(__dirname, 'cdp-client.js');
@@ -121,17 +135,19 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     ws.send(JSON.stringify({ id: msgId++, method, params }));
   };
 
-  const pushTelemetryToPage = async (forceRefresh = false) => {
-    const [quota, session] = await Promise.all([
+  const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string) => {
+    const [quota, session, totals] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
-      Promise.resolve(analyticsService.getActiveSessionMetrics())
+      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId)),
+      Promise.resolve(readCumulativeTotals(forceRefresh))
     ]);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
       groups: quota.groups,
       models: quota.models,
-      session
+      session,
+      totals
     });
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
@@ -193,10 +209,11 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           docGen?: string;
           type?: string;
           forceRefresh?: boolean;
+          conversationId?: string;
         };
         if (body.docGen !== docGen) return;
         if (body.type === 'pull_metrics') {
-          void pushTelemetryToPage(Boolean(body.forceRefresh));
+          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId);
         }
       }
     } catch {

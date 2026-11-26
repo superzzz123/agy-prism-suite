@@ -787,7 +787,7 @@ var SqliteAnalyticsService = class {
         lastTimestampMs: fallbackMtime
       };
       this.dbCache.set(filePath, parsed);
-      if (this.dbCache.size > 200) {
+      if (this.dbCache.size > 500) {
         const firstKey = this.dbCache.keys().next().value;
         if (firstKey) this.dbCache.delete(firstKey);
       }
@@ -944,6 +944,29 @@ var SqliteAnalyticsService = class {
       summaries.get(chosen.conversationId),
       subagentCounts.get(chosen.conversationId) ?? 0
     );
+  }
+  getCumulativeTotals(maxSessions = 500) {
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, "desktop"),
+      ...this.listDbFiles(this.cliDir, "cli")
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxSessions);
+    let totalTokens = 0;
+    let scannedSessions = 0;
+    let totalCostUsd = 0;
+    for (const file of allFiles) {
+      const parsed = this.readConversationDb(file.filePath);
+      if (!parsed) continue;
+      scannedSessions++;
+      for (const g of parsed.generations) {
+        totalTokens += g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        totalCostUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+      }
+    }
+    return {
+      totalTokens,
+      scannedSessions,
+      estimatedTotalCostUsd: Number(totalCostUsd.toFixed(3))
+    };
   }
   getUsageAnalytics(maxSessions = 160) {
     const summaries = this.readSummariesMap();
