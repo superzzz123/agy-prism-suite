@@ -97,6 +97,7 @@ export class ModelLabWidget {
   private activeModelTitle = 'Gemini 4 Neon';
   private flask: ErlenmeyerFlaskController | null = null;
   private vialAnimated = true;
+  private autoCloseTimer: number | null = null;
   private cellByCoord = new Map<string, HTMLButtonElement>();
   private cellBySymbol = new Map<string, HTMLButtonElement>();
 
@@ -237,9 +238,17 @@ export class ModelLabWidget {
   }
 
   destroy(): void {
+    this.cancelAutoClose();
     this.flask?.destroy();
     for (const el of document.querySelectorAll('.mlab-fly-drop, .mlab-boom-canvas')) {
       el.remove();
+    }
+  }
+
+  private cancelAutoClose(): void {
+    if (this.autoCloseTimer !== null) {
+      window.clearTimeout(this.autoCloseTimer);
+      this.autoCloseTimer = null;
     }
   }
 
@@ -576,6 +585,7 @@ export class ModelLabWidget {
   }
 
   private onPickElement(el: ElementInfo, cellBtn: HTMLButtonElement): void {
+    this.cancelAutoClose();
     if (this.brewing) return;
     if (this.slots.length >= 5) this.slots.shift();
     this.slots.push(el);
@@ -909,39 +919,71 @@ export class ModelLabWidget {
   }
 
   private runBrew(instant: boolean): void {
+    this.cancelAutoClose();
     this.brewing = true;
     const outcome = this.resolveBrewOutcome();
     const isXHigh = outcome.appliedHeat === 'xhigh';
     const isHigh = outcome.appliedHeat === 'high' || isXHigh;
 
-    this.brewBtnEl.textContent = outcome.explosive ? '过载!!' : '切换中…';
-    this.brewBtnEl.classList.add('is-brewing');
-    if (outcome.explosive) this.panelEl.classList.add('is-overload-shake');
+    if (outcome.explosive) {
+      this.brewBtnEl.textContent = '过载!!';
+      this.brewBtnEl.classList.add('is-brewing');
+      this.panelEl.classList.add('is-overload-shake');
+      this.flask?.update(
+        {
+          level: Math.max(0.48, Math.min(0.78, 0.34 + this.slots.length * 0.09)),
+          color: '#ef4444',
+          accentColor: '#facc15',
+          agitation: 1.0,
+          bubbleRate: 1.0,
+          steamRate: 1.0
+        },
+        1.0
+      );
+      window.setTimeout(() => {
+        this.panelEl.classList.remove('is-overload-shake');
+        this.triggerExplosiveReset(outcome.explodeReason || '未知不稳定反应');
+      }, 760);
+      return;
+    }
 
+    // 非炸炉场景：立即触发宿主真实模型切换，避免动画期间收起弹窗导致切换丢失
+    const cbRes = this.callbacks?.onModelPicked?.(outcome.name, outcome.appliedHeat, outcome.symbol, outcome.modelId);
+    const appliedOk = cbRes ? cbRes.ok !== false : true;
+    const finalLabel = cbRes?.appliedLabel || outcome.name;
+
+    this.brewBtnEl.textContent = appliedOk ? '已切换 ✓' : '未生效';
+    this.brewBtnEl.classList.add('is-brewing');
     this.flask?.update(
       {
         level: Math.max(0.48, Math.min(0.78, 0.34 + this.slots.length * 0.09)),
-        color: outcome.explosive ? '#ef4444' : isXHigh ? '#c084fc' : isHigh ? '#f59e0b' : outcome.color,
-        accentColor: outcome.explosive ? '#facc15' : isXHigh ? '#f5d0fe' : isHigh ? '#fde68a' : outcome.accent,
-        agitation: outcome.explosive ? 1.0 : isXHigh ? 0.96 : isHigh ? 0.85 : 0.45,
-        bubbleRate: outcome.explosive ? 1.0 : 0.9,
-        steamRate: outcome.explosive ? 1.0 : isHigh ? 0.82 : 0.16
+        color: isXHigh ? '#c084fc' : isHigh ? '#f59e0b' : outcome.color,
+        accentColor: isXHigh ? '#f5d0fe' : isHigh ? '#fde68a' : outcome.accent,
+        agitation: isXHigh ? 0.96 : isHigh ? 0.85 : 0.45,
+        bubbleRate: 0.9,
+        steamRate: isHigh ? 0.82 : 0.16
       },
       1.0
     );
 
-    const durationMs = outcome.explosive ? 780 : instant ? 260 : 580;
-    window.setTimeout(() => {
-      if (outcome.explosive) {
-        this.panelEl.classList.remove('is-overload-shake');
-        this.triggerExplosiveReset(outcome.explodeReason || '未知不稳定反应');
-        return;
-      }
+    if (appliedOk) {
+      this.currentSelectedLabel = finalLabel;
+      this.activeBadgeSymbol = outcome.symbol;
+      this.activeModelTitle = finalLabel;
+      this.updateActivePill();
+    }
 
+    const statusNote = !appliedOk
+      ? '未能写入宿主模型状态（请重试或改用原生列表）'
+      : `已切换生效 · 思考：${HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat}`;
+    this.showBirthToast({ ...outcome, name: finalLabel }, statusNote);
+    if (appliedOk && this.vialAnimated) this.launchPrismSparkles(outcome.color, outcome.accent);
+
+    const settleMs = instant ? 180 : 280;
+    window.setTimeout(() => {
       this.brewing = false;
       this.brewBtnEl.textContent = '切换';
       this.brewBtnEl.classList.remove('is-brewing');
-
       this.flask?.update({
         color: outcome.color,
         accentColor: outcome.accent,
@@ -949,21 +991,15 @@ export class ModelLabWidget {
         bubbleRate: 0.2,
         steamRate: 0
       });
+    }, settleMs);
 
-      const cbRes = this.callbacks?.onModelPicked?.(outcome.name, outcome.appliedHeat, outcome.symbol, outcome.modelId);
-      const finalLabel = cbRes?.appliedLabel || outcome.name;
-      this.currentSelectedLabel = finalLabel;
-      this.activeBadgeSymbol = outcome.symbol;
-      this.activeModelTitle = finalLabel;
-      this.updateActivePill();
-
-      const statusNote =
-        cbRes && cbRes.ok === false
-          ? '预览已更新（当前上下文未暴露模型切换器）'
-          : `已切换生效 · 思考：${HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat}`;
-      this.showBirthToast({ ...outcome, name: finalLabel }, statusNote);
-      if (this.vialAnimated) this.launchPrismSparkles(outcome.color, outcome.accent);
-    }, durationMs);
+    // 切换成功后展示短暂视觉反馈后自动收起弹框（若用户继续点击则自动取消收起）
+    if (appliedOk && this.callbacks?.onClose) {
+      this.autoCloseTimer = window.setTimeout(() => {
+        this.autoCloseTimer = null;
+        this.callbacks?.onClose?.();
+      }, instant ? 520 : 680);
+    }
   }
 
   private launchPrismSparkles(primary: string, secondary: string): void {

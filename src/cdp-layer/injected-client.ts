@@ -120,10 +120,16 @@ function writePref(key: string, value: string): void {
 }
 
 function detectHostIsDark(): boolean {
+  const body = document.body;
   const html = document.documentElement;
+  if (body?.classList.contains('theme-dark')) return true;
+  if (body?.classList.contains('theme-light')) return false;
   if (html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
   if (html.classList.contains('light') || html.getAttribute('data-theme') === 'light') return false;
-  const bg = getComputedStyle(document.body).backgroundColor || '';
+  const scheme = getComputedStyle(html).colorScheme || '';
+  if (scheme === 'dark') return true;
+  if (scheme === 'light') return false;
+  const bg = body ? getComputedStyle(body).backgroundColor || '' : '';
   const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
   if (!m) return true;
   const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
@@ -199,11 +205,29 @@ function extractHostModelContext(triggerEl: HTMLElement | null): HostModelContex
   return { modelOptions, selectedModel, conversationId, setByLabel, setSelected, setCurrentByLabel };
 }
 
+function findLiveModelTrigger(preferred?: HTMLElement | null): HTMLElement | null {
+  if (preferred && preferred.isConnected) return preferred;
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+    )
+  ).filter((el) => !el.closest('[data-testid="subagent-tab-conversation"]'));
+  return (
+    candidates.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }) ||
+    candidates[0] ||
+    null
+  );
+}
+
 function applyHostModelSwitch(
   triggerEl: HTMLElement | null,
   options: { targetLabel?: string; targetModelId?: string; targetEffort: HeatLevel }
 ): { ok: boolean; appliedLabel?: string } {
-  const ctx = extractHostModelContext(triggerEl);
+  const liveTrigger = findLiveModelTrigger(triggerEl);
+  const ctx = extractHostModelContext(liveTrigger);
   if (!ctx || ctx.modelOptions.length === 0) return { ok: false };
 
   let best: HostModelOption | undefined;
@@ -937,6 +961,10 @@ function bootstrapLayer2(): void {
       openMlabHost.remove();
       openMlabHost = null;
     }
+    // 同时清理可能来自旧版热重载残留的孤儿元素选择器节点，杜绝双层叠盖
+    for (const stale of document.querySelectorAll(`#${MLAB_HOST_ID}`)) {
+      stale.remove();
+    }
   };
 
   const closeCtxMenu = () => {
@@ -1158,6 +1186,11 @@ function bootstrapLayer2(): void {
     // 若原生下拉菜单恰好处于展开态，先发 Escape 收起避免遮挡
     if (triggerEl.getAttribute('aria-expanded') === 'true') {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    }
+
+    // 彻底清扫可能残留的历史孤儿元素选择器节点
+    for (const stale of document.querySelectorAll(`#${MLAB_HOST_ID}`)) {
+      stale.remove();
     }
 
     const isDark = resolveIsDark(CFG.themeMode);
@@ -1408,150 +1441,6 @@ function bootstrapLayer2(): void {
         pullTelemetry(false);
       }
 
-      // 绑定长按蓄能进度特效呼出 Model Lab（短按完全保留原生菜单，长按 460ms 满格呼出元素选择器）
-      if (!trigger.hasAttribute(LONGPRESS_BOUND_ATTR)) {
-        trigger.setAttribute(LONGPRESS_BOUND_ATTR, '1');
-        const HOLD_MS = 460;
-        const VISUAL_DELAY_MS = 65;
-        let pressing = false;
-        let triggered = false;
-        let suppressNextClick = false;
-        let bypassIntercept = false;
-        let downX = 0;
-        let downY = 0;
-        let startTs = 0;
-        let holdTimer: number | null = null;
-        let updateVisual: ((p: number) => void) | null = null;
-
-        const detachWindowHoldListeners = () => {
-          window.removeEventListener('pointermove', onWinPointerMove, true);
-          window.removeEventListener('pointerup', onWinPointerUp, true);
-          window.removeEventListener('pointercancel', onWinPointerCancel, true);
-        };
-
-        const cancelHold = (burst = false) => {
-          pressing = false;
-          if (holdTimer !== null) {
-            window.clearTimeout(holdTimer);
-            holdTimer = null;
-          }
-          detachWindowHoldListeners();
-          updateVisual = null;
-          trigger.removeAttribute('data-agy-prism-pressing');
-          cleanupHoldOverlay(burst);
-        };
-
-        const completeHold = () => {
-          if (!pressing || triggered) return;
-          triggered = true;
-          suppressNextClick = true;
-          updateVisual?.(1);
-          cancelHold(true);
-          openModelLabPopup(trigger);
-        };
-
-        const onWinPointerMove = (ev: Event) => {
-          if (!pressing) return;
-          const pe = ev as PointerEvent;
-          if (Math.hypot(pe.clientX - downX, pe.clientY - downY) > 10) {
-            cancelHold(false);
-          }
-        };
-
-        const onWinPointerUp = (ev: Event) => {
-          if (bypassIntercept) return;
-          const wasPressing = pressing;
-          const wasTriggered = triggered;
-          if (wasPressing && !wasTriggered) {
-            cancelHold(false);
-            // 短按松手：若宿主菜单未在随后的自然 click 中展开（如仅靠 pointerdown 触发的 Radix 菜单），平滑补发一次原生 pointerdown
-            const pe = ev as PointerEvent;
-            window.setTimeout(() => {
-              if (trigger.getAttribute('aria-expanded') === 'true' || openMlabHost) return;
-              bypassIntercept = true;
-              try {
-                trigger.dispatchEvent(
-                  new PointerEvent('pointerdown', {
-                    bubbles: true,
-                    cancelable: true,
-                    button: 0,
-                    clientX: pe.clientX,
-                    clientY: pe.clientY,
-                    pointerId: pe.pointerId || 1,
-                    pointerType: pe.pointerType || 'mouse'
-                  })
-                );
-              } finally {
-                bypassIntercept = false;
-              }
-            }, 16);
-          } else if (wasTriggered) {
-            ev.preventDefault();
-            ev.stopPropagation();
-          }
-        };
-
-        const onWinPointerCancel = () => {
-          if (pressing) cancelHold(false);
-        };
-
-        disposers.push(() => cancelHold(false));
-
-        trigger.addEventListener(
-          'pointerdown',
-          (ev) => {
-            const pe = ev as PointerEvent;
-            if (bypassIntercept || pe.button !== 0) return;
-            // 在捕获阶段拦截即时按下传播，避免原生菜单在长按蓄能期间顶出遮挡
-            ev.stopPropagation();
-            cancelHold(false);
-            pressing = true;
-            triggered = false;
-            suppressNextClick = false;
-            downX = pe.clientX;
-            downY = pe.clientY;
-            startTs = performance.now();
-            trigger.setAttribute('data-agy-prism-pressing', '1');
-
-            window.addEventListener('pointermove', onWinPointerMove, true);
-            window.addEventListener('pointerup', onWinPointerUp, true);
-            window.addEventListener('pointercancel', onWinPointerCancel, true);
-
-            // 使用定时器兜底确保 460ms 必触发，同时用 rAF 丝滑推进流光与圆环进度
-            holdTimer = window.setTimeout(() => completeHold(), HOLD_MS);
-
-            const tick = (now: number) => {
-              if (!pressing) return;
-              const elapsed = now - startTs;
-              if (elapsed >= VISUAL_DELAY_MS && !updateVisual) {
-                updateVisual = createHoldOverlay(trigger);
-              }
-              const progress = Math.min(1, Math.max(0, (elapsed - VISUAL_DELAY_MS) / (HOLD_MS - VISUAL_DELAY_MS)));
-              updateVisual?.(progress);
-              if (elapsed >= HOLD_MS) {
-                completeHold();
-                return;
-              }
-              holdRaf = requestAnimationFrame(tick);
-            };
-            holdRaf = requestAnimationFrame(tick);
-          },
-          true
-        );
-
-        trigger.addEventListener(
-          'click',
-          (ev) => {
-            if (suppressNextClick) {
-              suppressNextClick = false;
-              ev.preventDefault();
-              ev.stopPropagation();
-            }
-          },
-          true
-        );
-      }
-
       if (!CFG.flags.vial) continue;
       const found = findHorizontalAnchor(trigger);
       if (!found) continue;
@@ -1624,25 +1513,257 @@ function bootstrapLayer2(): void {
     }
   };
 
-  // 点击外部或按 Escape 关闭浮层（兼容 Shadow DOM composedPath）
-  addListener(document, 'mousedown', (ev) => {
-    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
-    const inPop = openPopoverHost ? path.includes(openPopoverHost) : false;
-    const inBar = path.some((n) => n instanceof HTMLElement && n.hasAttribute(INLINE_BAR_ATTR));
-    const inMlab = openMlabHost ? path.includes(openMlabHost) : false;
-    const inMenu = openMenuHost ? path.includes(openMenuHost) : false;
+  // 4. 全局文档捕获阶段委托：模型按钮长按蓄能呼出 Model Lab + 点击外部自动关闭浮层
+  //    通过 document capture 统一托管并纳入 disposers，彻底避免热重载残留监听器并物理拦截历史旧版监听器
+  {
+    const HOLD_MS = 460;
+    const VISUAL_DELAY_MS = 80;
+    let activeTrigger: HTMLElement | null = null;
+    let pressing = false;
+    let visualShown = false;
+    let triggered = false;
+    let suppressNextClick = false;
+    let suppressClickTimer: number | null = null;
+    let downX = 0;
+    let downY = 0;
+    let startTs = 0;
+    let holdTimer: number | null = null;
+    let updateVisual: ((p: number) => void) | null = null;
 
-    if (openPopoverHost && !inPop && !inBar) closePopover();
-    if (openMlabHost && !inMlab) closeModelLabPopup();
-    if (openMenuHost && !inMenu) closeCtxMenu();
-  });
-  addListener(document, 'keydown', (ev) => {
-    if ((ev as KeyboardEvent).key === 'Escape') {
-      closePopover();
-      closeModelLabPopup();
-      closeCtxMenu();
-    }
-  });
+    const findModelTrigger = (ev: Event): HTMLElement | null => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return null;
+      const btn = target.closest<HTMLElement>(
+        '[data-testid="model-selector-trigger"], button[aria-label^="Select model"]'
+      );
+      if (!btn || btn.closest('[data-testid="subagent-tab-conversation"]')) return null;
+      return btn;
+    };
+
+    const armSuppressClick = () => {
+      suppressNextClick = true;
+      if (suppressClickTimer !== null) window.clearTimeout(suppressClickTimer);
+      suppressClickTimer = window.setTimeout(() => {
+        suppressNextClick = false;
+        suppressClickTimer = null;
+      }, 450);
+    };
+
+    const cancelHold = (burst = false) => {
+      pressing = false;
+      if (holdTimer !== null) {
+        window.clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      updateVisual = null;
+      if (activeTrigger) {
+        activeTrigger.removeAttribute('data-agy-prism-pressing');
+        activeTrigger = null;
+      }
+      cleanupHoldOverlay(burst);
+    };
+
+    const completeHold = () => {
+      if (!pressing || triggered || !activeTrigger) return;
+      const targetTrigger = activeTrigger;
+      triggered = true;
+      armSuppressClick();
+      updateVisual?.(1);
+      cancelHold(true);
+      openModelLabPopup(targetTrigger);
+    };
+
+    disposers.push(() => {
+      cancelHold(false);
+      if (suppressClickTimer !== null) {
+        window.clearTimeout(suppressClickTimer);
+        suppressClickTimer = null;
+      }
+    });
+
+    // 捕获阶段屏蔽 mousedown 传播至模型按钮，彻底哑火历史未刷新窗口可能残留的旧版冒泡监听器（不影响浏览器自然派发短按 click）
+    addListener(
+      document,
+      'mousedown',
+      (ev) => {
+        const trigger = findModelTrigger(ev);
+        if (trigger) {
+          ev.stopPropagation();
+        }
+      },
+      true
+    );
+
+    // 捕获阶段处理：点击外部自动关闭全部浮层 + 模型按钮长按蓄能状态机
+    addListener(
+      document,
+      'pointerdown',
+      (ev) => {
+        const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+        const inPop = openPopoverHost ? path.includes(openPopoverHost) : false;
+        const inBar = path.some((n) => n instanceof HTMLElement && n.hasAttribute(INLINE_BAR_ATTR));
+        const inMlab = openMlabHost ? path.includes(openMlabHost) : false;
+        const inMenu = openMenuHost ? path.includes(openMenuHost) : false;
+        const trigger = findModelTrigger(ev);
+
+        if (openPopoverHost && !inPop && !inBar) closePopover();
+        if (openMlabHost && !inMlab) closeModelLabPopup();
+        if (openMenuHost && !inMenu) closeCtxMenu();
+
+        const pe = ev as PointerEvent;
+        if (!trigger || pe.button !== 0) return;
+
+        // 拦截 pointerdown 传播：避免蓄能期间顶出原生菜单，并物理屏蔽按钮上可能残留的旧监听器
+        ev.stopPropagation();
+        cancelHold(false);
+
+        activeTrigger = trigger;
+        pressing = true;
+        visualShown = false;
+        triggered = false;
+        suppressNextClick = false;
+        downX = pe.clientX;
+        downY = pe.clientY;
+        startTs = performance.now();
+        trigger.setAttribute('data-agy-prism-pressing', '1');
+
+        holdTimer = window.setTimeout(() => completeHold(), HOLD_MS);
+
+        const tick = (now: number) => {
+          if (!pressing || !activeTrigger) return;
+          const elapsed = now - startTs;
+          if (elapsed >= VISUAL_DELAY_MS && !updateVisual) {
+            visualShown = true;
+            updateVisual = createHoldOverlay(activeTrigger);
+          }
+          const progress = Math.min(1, Math.max(0, (elapsed - VISUAL_DELAY_MS) / (HOLD_MS - VISUAL_DELAY_MS)));
+          updateVisual?.(progress);
+          if (elapsed >= HOLD_MS) {
+            completeHold();
+            return;
+          }
+          holdRaf = requestAnimationFrame(tick);
+        };
+        holdRaf = requestAnimationFrame(tick);
+      },
+      true
+    );
+
+    addListener(
+      window,
+      'pointermove',
+      (ev) => {
+        if (!pressing) return;
+        const pe = ev as PointerEvent;
+        if (Math.hypot(pe.clientX - downX, pe.clientY - downY) > 10) {
+          if (visualShown) armSuppressClick();
+          cancelHold(false);
+        }
+      },
+      true
+    );
+
+    const handleRelease = (ev: Event) => {
+      if (!pressing && !triggered) return;
+      if (pressing && !triggered) {
+        const elapsed = performance.now() - startTs;
+        const wasVisual = visualShown || elapsed >= VISUAL_DELAY_MS + 40;
+        cancelHold(false);
+        // 已进入蓄能视觉阶段后中途松手：自动取消且拦截紧随其后的 click，绝不误弹原生菜单；
+        // 若为快速短按轻点：不拦截随后的原生 click，Base UI 原生模型菜单自然丝滑展开
+        if (wasVisual) {
+          armSuppressClick();
+        }
+      } else if (triggered) {
+        triggered = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+
+    addListener(window, 'pointerup', handleRelease, true);
+    addListener(window, 'mouseup', handleRelease, true);
+    addListener(window, 'pointercancel', () => {
+      if (pressing) {
+        if (visualShown) armSuppressClick();
+        cancelHold(false);
+      }
+    }, true);
+    addListener(window, 'blur', () => {
+      if (pressing) cancelHold(false);
+    });
+    addListener(
+      window,
+      'wheel',
+      () => {
+        if (pressing) {
+          if (visualShown) armSuppressClick();
+          cancelHold(false);
+        }
+      },
+      { capture: true, passive: true }
+    );
+    addListener(
+      document,
+      'contextmenu',
+      () => {
+        if (pressing) cancelHold(false);
+      },
+      true
+    );
+
+    addListener(
+      document,
+      'click',
+      (ev) => {
+        if (!suppressNextClick) return;
+        const trigger = findModelTrigger(ev);
+        if (trigger) {
+          suppressNextClick = false;
+          if (suppressClickTimer !== null) {
+            window.clearTimeout(suppressClickTimer);
+            suppressClickTimer = null;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      },
+      true
+    );
+
+    addListener(
+      document,
+      'keydown',
+      (ev) => {
+        if ((ev as KeyboardEvent).key === 'Escape') {
+          if (pressing) cancelHold(false);
+          closePopover();
+          closeModelLabPopup();
+          closeCtxMenu();
+        }
+      },
+      true
+    );
+  }
+
+  // 监听宿主深浅色 class 切换（在 host 跟随模式下实时同步样式）
+  if (CFG.themeMode === 'host') {
+    let lastDark = resolveIsDark(CFG.themeMode);
+    const themeObs = new MutationObserver(() => {
+      const nextDark = resolveIsDark(CFG.themeMode);
+      if (nextDark === lastDark) return;
+      lastDark = nextDark;
+      styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme);
+      for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+        const s = bar.shadowRoot?.querySelector('style');
+        if (s) s.textContent = buildInlineBarShadowCss(nextDark);
+      }
+      if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
+    });
+    if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
+    disposers.push(() => themeObs.disconnect());
+  }
 
   // 5. Shadow DOM 隔离的右键 /btw 与快捷斜杠菜单
   if (CFG.flags.contextMenuBtw) {
