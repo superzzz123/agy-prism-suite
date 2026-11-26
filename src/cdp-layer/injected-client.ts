@@ -72,17 +72,10 @@ function fmtNum(n: number): string {
   return String(Math.round(n));
 }
 
-function fmtCountdown(resetAtMs: number | null): string {
-  if (!resetAtMs) return '未计重置';
-  const diff = resetAtMs - Date.now();
-  if (diff <= 0) return '即将重置';
-  const sec = Math.floor(diff / 1000);
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}天${h}时`;
-  if (h > 0) return `${h}时${m}分`;
-  return `${m}分`;
+function fmtCost(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
 }
 
 function detectHostIsDark(): boolean {
@@ -515,25 +508,11 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     stroke-linecap: round;
     transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1), stroke-dasharray 240ms ease, stroke 180ms ease;
   }
-  .ap-quota-metric {
-    display: inline-flex;
-    align-items: flex-start;
-    gap: 1.5px;
-    line-height: 1;
-  }
   .ap-val-strong {
     font-size: 12px;
     font-weight: 600;
     color: ${unitFgStrong};
     line-height: 1.05;
-  }
-  .ap-quota-sup {
-    font-size: 8.5px;
-    font-weight: 700;
-    color: ${mutedCol};
-    line-height: 1;
-    margin-top: -1px;
-    letter-spacing: -0.02em;
   }
   .ap-val-soft {
     font-size: 12px;
@@ -548,19 +527,11 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     flex-shrink: 0;
   }
   .ap-unit-ico-purple { color: ${unitPurple}; }
-  .ap-lab-glyph {
-    font-size: 12.5px;
-    font-weight: 700;
-    line-height: 1;
-    color: ${unitPurple};
-  }
 
   /* 窄窗口渐进折叠，防止挤压输入框右侧按钮 */
   [${INLINE_BAR_ATTR}][data-density="compact"] .ap-unit { padding: 0 4.5px; gap: 4px; }
-  [${INLINE_BAR_ATTR}][data-density="compact"] .ap-lab-txt { display: none; }
   [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-unit-speed,
-  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-unit-tokens,
-  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-lab-txt { display: none; }
+  [${INLINE_BAR_ATTR}][data-density="minimal"] .ap-unit-tokens { display: none; }
 
   /* 长按蓄力棱镜光环反馈 */
   [data-agy-prism-pressing="1"] {
@@ -569,71 +540,263 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     transition: box-shadow 160ms ease !important;
   }
 
-  /* 展开的光学切面监控详单浮层（阻尼弹簧入场 + 顶光折射边 + 4 档切工滑轨） */
+  /* 展开的上下文与会话全景弹出面板（融合 antigravity-context-viewer 驾驶舱信息结构 + 光学切面玻璃与动态试管） */
   #${POPOVER_ID} {
     position: fixed;
     z-index: 10030;
-    width: 416px;
+    width: 472px;
     max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 68px);
+    display: flex;
+    flex-direction: column;
     background: ${surfaceBg};
     border: 1px solid ${borderCol};
-    border-radius: 20px;
-    padding: 15px 17px 16px;
+    border-radius: 16px;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.12' : '0.96'}),
-      0 26px 60px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.2'}),
-      0 4px 14px rgba(15, 23, 42, ${isDark ? '0.35' : '0.06'});
+      0 26px 60px -12px rgba(15, 23, 42, ${isDark ? '0.75' : '0.22'}),
+      0 4px 16px rgba(15, 23, 42, ${isDark ? '0.35' : '0.06'});
     backdrop-filter: blur(26px) saturate(165%);
     color: ${textCol};
-    font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-    transform-origin: bottom center;
-    animation: apPrismSpringIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    font: 12px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+    transform-origin: bottom left;
+    animation: apPrismSpringIn 230ms cubic-bezier(0.22, 1, 0.36, 1);
     overflow: hidden;
   }
   #${POPOVER_ID}::before {
     content: "";
     position: absolute;
-    left: 22px;
-    right: 22px;
+    left: 24px;
+    right: 24px;
     top: 0;
     height: 1px;
     background: ${rimHighlight};
     pointer-events: none;
+    z-index: 5;
   }
-  #${POPOVER_ID} .ap-pop-head {
-    display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
+  #${POPOVER_ID} .ap-cv-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px 9px;
+    border-bottom: 1px solid ${borderCol};
+    flex-shrink: 0;
   }
-  #${POPOVER_ID} .ap-pop-title {
-    display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; letter-spacing: -0.01em;
+  #${POPOVER_ID} .ap-cv-head-left {
+    display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
   }
-  #${POPOVER_ID} .ap-pop-hero {
-    display: flex; align-items: center; gap: 14px; margin-bottom: 12px;
-    padding: 10px 12px; border-radius: 14px; background: ${surface2}; border: 1px solid ${borderCol};
+  #${POPOVER_ID} .ap-cv-head-title {
+    font-size: 13px; font-weight: 650; letter-spacing: -0.01em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  #${POPOVER_ID} canvas.ap-pop-vial { width: 60px; height: 94px; flex-shrink: 0; }
-  #${POPOVER_ID} .ap-pop-grid {
-    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px;
+  #${POPOVER_ID} .ap-cv-pill {
+    display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+    font-size: 10px; font-weight: 600; padding: 1.5px 7px; border-radius: 999px;
+    border: 1px solid ${borderCol}; background: ${surface2}; color: ${mutedCol};
+    font-variant-numeric: tabular-nums;
   }
-  #${POPOVER_ID} .ap-pop-tile {
-    display: flex; align-items: center; gap: 9px;
-    background: ${surface2}; border: 1px solid ${borderCol}; border-radius: 13px; padding: 8px 10px;
+  #${POPOVER_ID} .ap-cv-pill.is-ok {
+    background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.38);
+    color: ${isDark ? '#6ee7b7' : '#047857'};
   }
-  #${POPOVER_ID} .ap-pop-ring-sm { width: 32px; height: 32px; transform: rotate(-90deg); flex-shrink: 0; }
-  #${POPOVER_ID} .ap-pop-ring-sm circle { fill: none; stroke-width: 3; }
+  #${POPOVER_ID} .ap-cv-pill.is-warn {
+    background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.42);
+    color: ${isDark ? '#fcd34d' : '#b45309'};
+  }
+  #${POPOVER_ID} .ap-cv-pill.is-danger {
+    background: rgba(244, 63, 94, 0.16); border-color: rgba(244, 63, 94, 0.44);
+    color: ${isDark ? '#fda4af' : '#be123c'};
+  }
+  #${POPOVER_ID} .ap-cv-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  #${POPOVER_ID} .ap-cv-icon-btn {
+    display: inline-grid; place-items: center; width: 24px; height: 24px;
+    border-radius: 7px; border: 1px solid transparent; background: transparent;
+    color: ${mutedCol}; font-size: 12px; cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  #${POPOVER_ID} .ap-cv-icon-btn:hover {
+    background: ${unitHoverBg}; color: ${unitFgStrong}; border-color: ${borderCol};
+  }
+  #${POPOVER_ID} .ap-cv-tabs {
+    display: flex; align-items: center; gap: 4px;
+    padding: 7px 14px 0;
+    border-bottom: 1px solid ${borderCol};
+    flex-shrink: 0;
+  }
+  #${POPOVER_ID} .ap-cv-tab {
+    position: relative; border: none; background: transparent; color: ${mutedCol};
+    font-size: 11.5px; font-weight: 600; padding: 5px 10px 8px; cursor: pointer;
+    border-radius: 6px 6px 0 0; transition: color 140ms ease;
+  }
+  #${POPOVER_ID} .ap-cv-tab:hover { color: ${unitFgStrong}; }
+  #${POPOVER_ID} .ap-cv-tab.is-active { color: ${unitFgStrong}; }
+  #${POPOVER_ID} .ap-cv-tab.is-active::after {
+    content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, #14b8a6, #38bdf8);
+  }
+  #${POPOVER_ID} .ap-cv-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  #${POPOVER_ID} .ap-cv-card {
+    background: ${surface2};
+    border: 1px solid ${borderCol};
+    border-radius: 12px;
+    padding: 11px 12px;
+  }
+  #${POPOVER_ID} .ap-cv-meta-row {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+  }
+  #${POPOVER_ID} .ap-cv-model-badge {
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 7px;
+    background: ${isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.12)'};
+    border: 1px solid ${isDark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(14, 165, 233, 0.3)'};
+    color: ${isDark ? '#7dd3fc' : '#0369a1'};
+  }
+  #${POPOVER_ID} .ap-cv-hero-split {
+    display: flex; align-items: stretch; gap: 13px;
+  }
+  #${POPOVER_ID} .ap-cv-vial-box {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    flex-shrink: 0; padding: 2px 2px 0;
+  }
+  #${POPOVER_ID} canvas.ap-pop-vial {
+    width: 72px; height: 138px; display: block;
+  }
+  #${POPOVER_ID} .ap-cv-vial-hint {
+    font-size: 9.5px; color: ${mutedCol}; margin-top: 2px; letter-spacing: 0.01em;
+  }
+  #${POPOVER_ID} .ap-cv-hero-right {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+  }
+  #${POPOVER_ID} .ap-cv-big-nums {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  }
+  #${POPOVER_ID} .ap-cv-used {
+    font-size: 20px; font-weight: 700; letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums; color: ${unitFgStrong};
+  }
+  #${POPOVER_ID} .ap-cv-limit {
+    font-size: 12px; font-weight: 500; color: ${mutedCol}; font-variant-numeric: tabular-nums;
+  }
+  #${POPOVER_ID} .ap-cv-rem {
+    font-size: 11px; font-weight: 600; color: ${isDark ? '#5eead4' : '#0f766e'};
+    font-variant-numeric: tabular-nums;
+  }
+  /* 双轨彩色组成进度条 */
+  #${POPOVER_ID} .ap-dual-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px;
+  }
+  #${POPOVER_ID} .ap-mini-seg {
+    display: inline-flex; padding: 2px; border-radius: 7px; gap: 2px;
+    background: ${isDark ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.06)'};
+    border: 1px solid ${borderCol};
+  }
+  #${POPOVER_ID} .ap-mini-seg button {
+    border: none; background: transparent; color: ${mutedCol};
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 5px; cursor: pointer;
+    transition: all 140ms ease;
+  }
+  #${POPOVER_ID} .ap-mini-seg button.is-active {
+    background: ${isDark ? 'rgba(255,255,255,0.12)' : '#ffffff'};
+    color: ${unitFgStrong};
+    box-shadow: 0 1px 3px rgba(15, 23, 42, ${isDark ? '0.35' : '0.08'});
+  }
+  #${POPOVER_ID} .ap-main-track {
+    position: relative; height: 10px; border-radius: 999px; overflow: hidden;
+    background: ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'};
+    display: flex;
+  }
+  #${POPOVER_ID} .ap-track-zone-warn {
+    position: absolute; left: 60%; right: 20%; top: 0; bottom: 0;
+    background: rgba(245, 158, 11, 0.14); pointer-events: none;
+  }
+  #${POPOVER_ID} .ap-track-zone-crit {
+    position: absolute; left: 80%; right: 0; top: 0; bottom: 0;
+    background: rgba(244, 63, 94, 0.18); pointer-events: none;
+  }
+  #${POPOVER_ID} .ap-seg-bar {
+    position: relative; z-index: 1; height: 100%; transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #${POPOVER_ID} .ap-sub-track {
+    height: 6px; border-radius: 999px; overflow: hidden; display: flex; gap: 1.5px;
+    background: ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)'};
+    margin-top: 5px;
+  }
+  #${POPOVER_ID} .ap-legend-row {
+    display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px;
+  }
+  #${POPOVER_ID} .ap-legend-item {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: ${mutedCol};
+    font-variant-numeric: tabular-nums;
+  }
+  #${POPOVER_ID} .ap-legend-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  }
+  /* 3 格 / 2 格 Bento KPI 卡片 */
+  #${POPOVER_ID} .ap-kpi-row-3 {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+  }
+  #${POPOVER_ID} .ap-kpi-row-2 {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  }
+  #${POPOVER_ID} .ap-kpi-box {
+    background: ${surface2}; border: 1px solid ${borderCol}; border-radius: 11px;
+    padding: 8px 10px; min-width: 0;
+  }
+  #${POPOVER_ID} .ap-kpi-lbl { font-size: 10px; color: ${mutedCol}; white-space: nowrap; }
+  #${POPOVER_ID} .ap-kpi-val {
+    font-size: 15px; font-weight: 700; color: ${unitFgStrong}; margin-top: 2px;
+    font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+  }
+  #${POPOVER_ID} .ap-kpi-val.is-speed { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+  #${POPOVER_ID} .ap-kpi-sub {
+    font-size: 10px; color: ${mutedCol}; margin-top: 1px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* Token 甜甜圈与构成明细 */
+  #${POPOVER_ID} .ap-donut-wrap {
+    display: flex; align-items: center; gap: 14px;
+  }
+  #${POPOVER_ID} .ap-donut-svg { width: 88px; height: 88px; flex-shrink: 0; display: block; }
+  #${POPOVER_ID} .ap-donut-list {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px;
+  }
+  #${POPOVER_ID} .ap-donut-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-variant-numeric: tabular-nums;
+  }
+  #${POPOVER_ID} .ap-cat-item { margin-top: 7px; }
+  #${POPOVER_ID} .ap-cat-item:first-child { margin-top: 0; }
+  #${POPOVER_ID} .ap-cat-head {
+    display: flex; align-items: center; justify-content: space-between; font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  #${POPOVER_ID} .ap-cat-children {
+    display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;
+  }
+  #${POPOVER_ID} .ap-cat-chip {
+    font-size: 9.5px; padding: 1px 6px; border-radius: 5px;
+    background: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)'};
+    color: ${mutedCol};
+  }
   #${POPOVER_ID} .ap-pop-lbl { font-size: 10.5px; color: ${mutedCol}; }
-  #${POPOVER_ID} .ap-pop-val { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  #${POPOVER_ID} .ap-bar-track {
+    height: 5px; border-radius: 99px; background: rgba(148,163,184,0.2); overflow: hidden; margin-top: 3px;
+  }
+  #${POPOVER_ID} .ap-bar-fill { height: 100%; border-radius: 99px; }
+  /* 推理等级 4 档切工滑轨 */
   #${POPOVER_ID} .ap-eff-row {
-    display: flex; flex-direction: column; gap: 7px;
-    padding-top: 10px; border-top: 1px solid ${borderCol};
+    display: flex; flex-direction: column; gap: 6px;
+    padding-top: 9px; border-top: 1px solid ${borderCol};
   }
   #${POPOVER_ID} .ap-eff-top { display: flex; align-items: center; justify-content: space-between; }
   #${POPOVER_ID} .ap-eff-seg {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
-    background: ${surface2}; padding: 3px; border-radius: 12px; border: 1px solid ${borderCol};
+    background: ${surface2}; padding: 3px; border-radius: 10px; border: 1px solid ${borderCol};
   }
   #${POPOVER_ID} .ap-eff-btn {
     border: 1px solid transparent; background: transparent; color: ${mutedCol}; font-size: 11px; font-weight: 600;
-    padding: 5px 4px; border-radius: 9px; cursor: pointer; transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    padding: 5px 4px; border-radius: 7px; cursor: pointer; transition: all 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   #${POPOVER_ID} .ap-eff-btn:hover { color: ${textCol}; background: rgba(148,163,184,0.12); }
   #${POPOVER_ID} .ap-eff-btn.is-active[data-lv="low"] {
@@ -656,14 +819,6 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
     border-color: rgba(192,132,252,0.58); color: ${isDark ? '#e9d5ff' : '#7e22ce'};
     box-shadow: 0 2px 12px rgba(168,85,247,0.28);
   }
-  #${POPOVER_ID} .ap-pop-btn {
-    border: 1px solid ${borderCol}; background: ${surface2}; color: ${textCol};
-    border-radius: 9px; padding: 3px 9px; font-size: 11px; font-weight: 500; cursor: pointer;
-    transition: all 140ms ease;
-  }
-  #${POPOVER_ID} .ap-pop-btn:hover { border-color: rgba(56, 189, 248, 0.55); transform: translateY(-1px); }
-  #${POPOVER_ID} .ap-bar-track { height: 5px; border-radius: 99px; background: rgba(148,163,184,0.2); overflow: hidden; margin-top: 3px; }
-  #${POPOVER_ID} .ap-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #10b981, #38bdf8); }
 
   /* 长按弹出的 118 格 Model Lab 光学黑曜实验室浮层 */
   #${MLAB_POPUP_ID} {
@@ -914,16 +1069,36 @@ function bootstrapLayer2(): void {
 
   disposers.push(closePopover, closeModelLabPopup, closeCtxMenu);
 
-  // 2. 打开监控详情浮层（锚定在输入框胶囊正上方）
-  const toggleMonitorPopover = (anchorEl: HTMLElement, triggerEl: HTMLElement | null) => {
+  type PopTab = 'session' | 'speed' | 'tokens';
+  type SubTrackMode = 'comp' | 'cache';
+  const CAT_COLORS = ['#38bdf8', '#a78bfa', '#14b8a6', '#f59e0b', '#fb7185', '#60a5fa'];
+
+  let activePopTab: PopTab = 'session';
+  let activeSubTrack: SubTrackMode = 'comp';
+
+  // 2. 打开上下文与会话全景弹出面板（参考 antigravity-context-viewer 驾驶舱 + 美化动态光学试管）
+  const toggleMonitorPopover = (
+    anchorEl: HTMLElement,
+    triggerEl: HTMLElement | null,
+    initialTab: PopTab = 'session'
+  ) => {
     if (openPopoverEl && openPopoverAnchorBtn === anchorEl) {
       closePopover();
       return;
     }
-    if (openPopoverEl) closePopover();
+    if (openPopoverEl) {
+      // 已打开时点击另一单元：丝滑原地切换分页并转移选中态
+      openPopoverAnchorBtn?.setAttribute('aria-expanded', 'false');
+      openPopoverAnchorBtn = anchorEl;
+      anchorEl.setAttribute('aria-expanded', 'true');
+      activePopTab = initialTab;
+      refreshOpenPopover?.();
+      return;
+    }
     closeModelLabPopup();
     closeCtxMenu();
 
+    activePopTab = initialTab;
     const pop = document.createElement('div');
     pop.id = POPOVER_ID;
     document.body.appendChild(pop);
@@ -931,105 +1106,399 @@ function bootstrapLayer2(): void {
     openPopoverAnchorBtn = anchorEl;
     anchorEl.setAttribute('aria-expanded', 'true');
 
+    const positionPop = () => {
+      const r = anchorEl.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const left = Math.max(12, Math.min(window.innerWidth - popRect.width - 12, r.left - 24));
+      const top = Math.max(12, r.top - popRect.height - 12);
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    };
+
+    const renderEffortRow = (curEffort: HeatLevel) => `
+      <div class="ap-eff-row">
+        <div class="ap-eff-top">
+          <span class="ap-pop-lbl">推理等级切工滑轨</span>
+          <span class="ap-pop-lbl">Low · Medium · High · Extra High</span>
+        </div>
+        <div class="ap-eff-seg">
+          ${HEAT_SPECS.map(
+            (h) =>
+              `<button type="button" class="ap-eff-btn ${curEffort === h.id ? 'is-active' : ''}" data-lv="${h.id}" title="${h.desc}">${h.label}</button>`
+          ).join('')}
+        </div>
+      </div>
+    `;
+
     const renderPop = () => {
+      const isDark = CFG.themeMode === 'obsidian' ? true : CFG.themeMode === 'crystal' ? false : detectHostIsDark();
       const s = telemetry?.session;
-      const totals = telemetry?.totals;
-      const groups = telemetry?.groups ?? [];
       const curEffort = detectCurrentEffortFromTrigger(triggerEl);
 
-      pop.innerHTML = `
-        <div class="ap-pop-head">
-          <div class="ap-pop-title"><span>✦</span><span>Prism 光学遥测 · 5h / 7d 额度</span></div>
-          <div style="display:flex;gap:5px;">
-            <button type="button" class="ap-pop-btn" data-act="refresh">刷新</button>
-            <button type="button" class="ap-pop-btn" data-act="copy-cli" title="复制终端启动命令">>_ CLI</button>
-            <button type="button" class="ap-pop-btn" data-act="open-lab">元素台 ✦</button>
-          </div>
-        </div>
-        <div class="ap-pop-hero">
-          <canvas class="ap-pop-vial"></canvas>
-          <div style="flex:1;min-width:0;">
-            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s?.title || '当前对话')}</div>
-            <div class="ap-pop-lbl" style="margin-top:2px;">
-              ${s ? `${fmtNum(s.contextUsedTokens)} / ${s.contextMaxTokens > 0 ? fmtNum(s.contextMaxTokens) : '—'} · 压缩 ${s.compactionCount} 次 · 缓存 ${s.cacheHitRate}%` : '等待读取本机只读数据库...'}
-            </div>
-            <div class="ap-pop-lbl" style="margin-top:2px;">
-              速度：${s?.streamingTps ? `${s.streamingTps} tok/s` : '—'} · TTFT：${s?.avgTtftMs ? `${s.avgTtftMs}ms` : '—'}
-              ${totals ? ` · 累计 ${fmtNum(totals.totalTokens)}（${totals.scannedSessions} 会话）` : ''}
-            </div>
-            ${(s?.categories ?? [])
-              .slice(0, 3)
-              .map(
-                (c) => `
-              <div style="margin-top:4px;">
-                <div style="display:flex;justify-content:space-between;font-size:10.5px;"><span>${esc(c.label)}</span><span>${fmtNum(c.tokens)} (${c.percent}%)</span></div>
-                <div class="ap-bar-track"><div class="ap-bar-fill" style="width:${Math.min(100, c.percent)}%"></div></div>
-              </div>
-            `
-              )
-              .join('')}
-          </div>
-        </div>
+      const used = s?.contextUsedTokens ?? 0;
+      const max = s?.contextMaxTokens ?? 0;
+      const pct = s?.contextUsagePercent ?? 0;
+      const rem = Math.max(0, max - used);
+      const sessionTotal = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
 
-        <div class="ap-pop-grid">
-          ${groups
-            .flatMap((g) =>
-              g.buckets.map((b) => {
-                const rr = 12;
-                const cc = 2 * Math.PI * rr;
-                const off = cc * (1 - b.remainingFraction);
-                const col = b.remainingPercent <= 15 ? '#f43f5e' : b.remainingPercent <= 35 ? '#f59e0b' : '#22c55e';
-                return `
-            <div class="ap-pop-tile">
-              <svg class="ap-pop-ring-sm" viewBox="0 0 32 32">
-                <circle cx="16" cy="16" r="${rr}" stroke="rgba(148,163,184,0.22)" />
-                <circle cx="16" cy="16" r="${rr}" stroke="${col}" stroke-linecap="round" stroke-dasharray="${cc.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" />
+      const statusMeta = !s || max <= 0
+        ? { cls: '', txt: '读取中' }
+        : pct >= 80
+          ? { cls: 'is-danger', txt: '临界警戒' }
+          : pct >= 58
+            ? { cls: 'is-warn', txt: '水位偏高' }
+            : { cls: 'is-ok', txt: '充裕健康' };
+
+      const cats = s?.categories ?? [];
+      const catSum = cats.reduce((acc, c) => acc + c.tokens, 0) || used || 1;
+      const modelLabel =
+        (s?.modelName && s.modelName !== 'Unknown' ? s.modelName : '') ||
+        (triggerEl?.textContent || '').replace(/∨/g, '').trim() ||
+        '当前模型';
+
+      let bodyHtml = '';
+
+      if (activePopTab === 'session') {
+        // 主轨：各分类占窗口总上限比例；若无明细则直接显示单段主条
+        const mainSegsHtml =
+          cats.length > 0 && max > 0
+            ? cats
+                .map((c, idx) => {
+                  const wPct = Math.max(0.6, Math.min(100, (c.tokens / max) * 100));
+                  return `<span class="ap-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)} (${c.percent}%)"></span>`;
+                })
+                .join('')
+            : `<span class="ap-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${pct >= 80 ? '#f43f5e' : pct >= 58 ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
+
+        // 副轨：已用构成 100% vs 缓存结构
+        const freshTok = s?.totalInputTokens ?? 0;
+        const cacheTok = s?.totalCacheReadTokens ?? 0;
+        const outTok = s?.totalOutputTokens ?? 0;
+        const cacheBase = freshTok + cacheTok + outTok || 1;
+
+        const subSegsHtml =
+          activeSubTrack === 'comp'
+            ? cats.length > 0
+              ? cats
+                  .map((c, idx) => {
+                    const wPct = Math.max(1, (c.tokens / catSum) * 100);
+                    return `<span class="ap-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)}"></span>`;
+                  })
+                  .join('')
+              : `<span class="ap-seg-bar" style="width:100%;background:rgba(148,163,184,0.28)"></span>`
+            : [
+                { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
+                { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
+                { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+              ]
+                .filter((x) => x.val > 0)
+                .map(
+                  (x) =>
+                    `<span class="ap-seg-bar" style="width:${((x.val / cacheBase) * 100).toFixed(2)}%;background:${x.col}" title="${x.lbl}: ${fmtNum(x.val)}"></span>`
+                )
+                .join('') || `<span class="ap-seg-bar" style="width:100%;background:rgba(148,163,184,0.28)"></span>`;
+
+        const legendHtml =
+          activeSubTrack === 'comp'
+            ? cats.length > 0
+              ? cats
+                  .slice(0, 4)
+                  .map(
+                    (c, idx) => `
+                  <span class="ap-legend-item">
+                    <span class="ap-legend-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>
+                    <span>${esc(c.label)} ${fmtNum(c.tokens)}</span>
+                  </span>`
+                  )
+                  .join('')
+              : '<span class="ap-legend-item">等待本会话产生上下文分段明细</span>'
+            : `
+              <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#38bdf8"></span>新增 ${fmtNum(freshTok)}</span>
+              <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#10b981"></span>缓存读 ${fmtNum(cacheTok)}</span>
+              <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#a78bfa"></span>输出 ${fmtNum(outTok)}</span>
+            `;
+
+        bodyHtml = `
+          <div class="ap-cv-card">
+            <div class="ap-cv-meta-row">
+              <span class="ap-cv-model-badge">${esc(modelLabel)}</span>
+              <span class="ap-cv-pill">${s ? `${s.generationCount} 轮 · ${s.stepCount} 步` : '等待数据'}</span>
+              ${s && s.compactionCount > 0 ? `<span class="ap-cv-pill is-warn">压缩 ${s.compactionCount} 次</span>` : ''}
+            </div>
+            <div class="ap-cv-hero-split">
+              <div class="ap-cv-vial-box">
+                <canvas class="ap-pop-vial" title="移动鼠标轻晃试管，点击激起气泡"></canvas>
+                <span class="ap-cv-vial-hint">上下文液位</span>
+              </div>
+              <div class="ap-cv-hero-right">
+                <div>
+                  <div class="ap-cv-big-nums">
+                    <div>
+                      <span class="ap-cv-used">${max > 0 ? fmtNum(used) : '--'}</span>
+                      <span class="ap-cv-limit"> / ${max > 0 ? fmtNum(max) : '--'}</span>
+                    </div>
+                    <span class="ap-cv-rem">${max > 0 ? `余 ${fmtNum(rem)}` : '未就绪'}</span>
+                  </div>
+                </div>
+                <div>
+                  <div class="ap-dual-head">
+                    <span class="ap-pop-lbl">窗口双轨结构</span>
+                    <div class="ap-mini-seg">
+                      <button type="button" class="${activeSubTrack === 'comp' ? 'is-active' : ''}" data-subtrack="comp">已用构成</button>
+                      <button type="button" class="${activeSubTrack === 'cache' ? 'is-active' : ''}" data-subtrack="cache">缓存结构</button>
+                    </div>
+                  </div>
+                  <div class="ap-main-track" title="主轨：当前上下文占模型上限比例（60% 偏高 / 80% 警戒）">
+                    <div class="ap-track-zone-warn"></div>
+                    <div class="ap-track-zone-crit"></div>
+                    ${mainSegsHtml}
+                  </div>
+                  <div class="ap-sub-track" title="副轨：当前已用构成放大至 100%">
+                    ${subSegsHtml}
+                  </div>
+                  <div class="ap-legend-row">${legendHtml}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ap-kpi-row-3">
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">缓存命中率</div>
+              <div class="ap-kpi-val">${s ? `${s.cacheHitRate}%` : '--'}</div>
+              <div class="ap-kpi-sub">命中 ${fmtNum(cacheTok)}</div>
+            </div>
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">本次会话总计</div>
+              <div class="ap-kpi-val">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</div>
+              <div class="ap-kpi-sub">输出 ${fmtNum(outTok)}</div>
+            </div>
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">会话参考估算</div>
+              <div class="ap-kpi-val">${s ? fmtCost(s.estimatedCostUsd) : '--'}</div>
+              <div class="ap-kpi-sub">本地离线测算</div>
+            </div>
+          </div>
+
+          ${renderEffortRow(curEffort)}
+        `;
+      } else if (activePopTab === 'speed') {
+        const avgTps = s?.streamingTps ?? null;
+        const peakTps = s?.peakTps ?? null;
+        const ttftMs = s?.avgTtftMs ?? null;
+        const outTok = s?.totalOutputTokens ?? 0;
+        const thinkTok = s?.totalThinkingTokens ?? 0;
+        const respTok = Math.max(0, outTok - thinkTok);
+        const outSum = Math.max(1, respTok + thinkTok);
+        const respPct = Math.round((respTok / outSum) * 100);
+        const thinkPct = 100 - respPct;
+        const speedTone =
+          avgTps === null
+            ? { cls: '', txt: '待生成' }
+            : avgTps >= 95
+              ? { cls: 'is-ok', txt: '极速流畅' }
+              : avgTps >= 50
+                ? { cls: 'is-warn', txt: '稳健输出' }
+                : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
+
+        bodyHtml = `
+          <div class="ap-cv-card">
+            <div class="ap-cv-meta-row" style="justify-content:space-between;margin-bottom:8px;">
+              <span class="ap-cv-model-badge">${esc(modelLabel)}</span>
+              <span class="ap-cv-pill ${speedTone.cls}">⚡ ${speedTone.txt}</span>
+            </div>
+            <div class="ap-kpi-row-2">
+              <div class="ap-kpi-box">
+                <div class="ap-kpi-lbl">会话平均流式速率</div>
+                <div class="ap-kpi-val is-speed">${avgTps !== null ? `${avgTps} tok/s` : '-- tok/s'}</div>
+                <div class="ap-kpi-sub">统计自 ${s?.generationCount ?? 0} 轮生成</div>
+              </div>
+              <div class="ap-kpi-box">
+                <div class="ap-kpi-lbl">峰值吞吐速率</div>
+                <div class="ap-kpi-val">${peakTps !== null ? `${peakTps} tok/s` : '-- tok/s'}</div>
+                <div class="ap-kpi-sub">单轮最高纯流式速率</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ap-kpi-row-3">
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">平均首字延迟</div>
+              <div class="ap-kpi-val">${ttftMs !== null ? `${ttftMs}ms` : '--'}</div>
+              <div class="ap-kpi-sub">TTFT 响应耗时</div>
+            </div>
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">本会话总输出</div>
+              <div class="ap-kpi-val">${outTok > 0 ? fmtNum(outTok) : '--'}</div>
+              <div class="ap-kpi-sub">正文 ${fmtNum(respTok)}</div>
+            </div>
+            <div class="ap-kpi-box">
+              <div class="ap-kpi-lbl">思考推理 Token</div>
+              <div class="ap-kpi-val">${thinkTok > 0 ? fmtNum(thinkTok) : '--'}</div>
+              <div class="ap-kpi-sub">占比 ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
+            </div>
+          </div>
+
+          <div class="ap-cv-card">
+            <div class="ap-dual-head">
+              <span class="ap-pop-lbl">本会话输出构成（正文 vs 思考）</span>
+              <span class="ap-pop-lbl">${outTok > 0 ? `${respPct}% / ${thinkPct}%` : '暂无数据'}</span>
+            </div>
+            <div class="ap-sub-track" style="height:8px;margin-top:2px;">
+              <span class="ap-seg-bar" style="width:${outTok > 0 ? respPct : 0}%;background:#38bdf8"></span>
+              <span class="ap-seg-bar" style="width:${outTok > 0 ? thinkPct : 0}%;background:#f59e0b"></span>
+            </div>
+            <div class="ap-legend-row">
+              <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#38bdf8"></span>正文响应 ${fmtNum(respTok)}</span>
+              <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#f59e0b"></span>深度思考 ${fmtNum(thinkTok)}</span>
+            </div>
+          </div>
+
+          ${renderEffortRow(curEffort)}
+        `;
+      } else {
+        // Tab 3: Token 构成与本次会话细表（参考 antigravity-context-viewer 甜甜圈 + 分项清单）
+        const freshTok = s?.totalInputTokens ?? 0;
+        const cacheTok = s?.totalCacheReadTokens ?? 0;
+        const outTok = s?.totalOutputTokens ?? 0;
+        const thinkTok = s?.totalThinkingTokens ?? 0;
+        const donutParts = [
+          { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
+          { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
+          { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+        ];
+        const donutTotal = Math.max(1, freshTok + cacheTok + outTok);
+        const dr = 34;
+        const dCirc = 2 * Math.PI * dr;
+        let accFrac = 0;
+        const donutRings = donutParts
+          .map((p) => {
+            const frac = p.val / donutTotal;
+            const dash = frac * dCirc;
+            const offset = -accFrac * dCirc;
+            accFrac += frac;
+            if (p.val <= 0) return '';
+            return `<circle cx="44" cy="44" r="${dr}" fill="none" stroke="${p.col}" stroke-width="10" stroke-dasharray="${dash.toFixed(2)} ${(dCirc - dash).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 44 44)" />`;
+          })
+          .join('');
+
+        bodyHtml = `
+          <div class="ap-cv-card">
+            <div class="ap-donut-wrap">
+              <svg class="ap-donut-svg" viewBox="0 0 88 88" aria-hidden="true">
+                <circle cx="44" cy="44" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="10" />
+                ${donutRings}
+                <text x="44" y="42" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="13" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
+                <text x="44" y="55" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="8.5">会话总计</text>
               </svg>
-              <div style="min-width:0;flex:1;">
-                <div class="ap-pop-lbl" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.displayName)} · ${b.window === '5h' ? '5h' : '7d'}</div>
-                <div class="ap-pop-val">${b.remainingPercent}% <span class="ap-pop-lbl">${fmtCountdown(b.resetAtMs)}</span></div>
+              <div class="ap-donut-list">
+                ${donutParts
+                  .map(
+                    (p) => `
+                  <div class="ap-donut-row">
+                    <span class="ap-legend-item"><span class="ap-legend-dot" style="background:${p.col}"></span>${p.lbl}</span>
+                    <span><strong>${fmtNum(p.val)}</strong> <span class="ap-pop-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></span>
+                  </div>`
+                  )
+                  .join('')}
+                <div class="ap-donut-row">
+                  <span class="ap-legend-item"><span class="ap-legend-dot" style="background:#f59e0b"></span>含深度思考</span>
+                  <span><strong>${fmtNum(thinkTok)}</strong> <span class="ap-pop-lbl">· 估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span></span>
+                </div>
               </div>
-            </div>`;
-              })
-            )
-            .slice(0, 4)
-            .join('') || '<div class="ap-pop-lbl">正在读取本机只读额度...</div>'}
-        </div>
+            </div>
+          </div>
 
-        <div class="ap-eff-row">
-          <div class="ap-eff-top">
-            <span class="ap-pop-lbl">推理等级切工滑轨</span>
-            <span class="ap-pop-lbl">支持 Low / Med / High / Extra High</span>
+          <div class="ap-cv-card">
+            <div class="ap-dual-head" style="margin-bottom:8px;">
+              <span class="ap-pop-lbl" style="font-weight:600;">上下文分项明细</span>
+              <span class="ap-pop-lbl">${cats.length > 0 ? `共 ${cats.length} 类 · 已用 ${fmtNum(used)}` : '等待明细'}</span>
+            </div>
+            ${
+              cats.length > 0
+                ? cats
+                    .map(
+                      (c, idx) => `
+                    <div class="ap-cat-item">
+                      <div class="ap-cat-head">
+                        <span class="ap-legend-item" style="color:${isDark ? '#e2e8f0' : '#1e293b'};">
+                          <span class="ap-legend-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>
+                          <span>${esc(c.label)}</span>
+                        </span>
+                        <span><strong>${fmtNum(c.tokens)}</strong> <span class="ap-pop-lbl">(${c.percent}%)</span></span>
+                      </div>
+                      <div class="ap-bar-track">
+                        <div class="ap-bar-fill" style="width:${Math.min(100, c.percent)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}"></div>
+                      </div>
+                      ${
+                        c.children && c.children.length > 0
+                          ? `<div class="ap-cat-children">${c.children
+                              .slice(0, 4)
+                              .map((ch) => `<span class="ap-cat-chip">${esc(ch.label)} · ${fmtNum(ch.tokens)}</span>`)
+                              .join('')}</div>`
+                          : ''
+                      }
+                    </div>`
+                    )
+                    .join('')
+                : '<div class="ap-pop-lbl">当前会话尚未记录上下文分类拆解。</div>'
+            }
           </div>
-          <div class="ap-eff-seg">
-            ${HEAT_SPECS.map(
-              (h) =>
-                `<button type="button" class="ap-eff-btn ${curEffort === h.id ? 'is-active' : ''}" data-lv="${h.id}" title="${h.desc}">${h.label}</button>`
-            ).join('')}
+        `;
+      }
+
+      pop.innerHTML = `
+        <div class="ap-cv-header">
+          <div class="ap-cv-head-left">
+            <span class="ap-cv-head-title" title="${esc(s?.title || '当前会话上下文')}">${esc(s?.title || '当前会话上下文')}</span>
+            <span class="ap-cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
+          </div>
+          <div class="ap-cv-head-actions">
+            <button type="button" class="ap-cv-icon-btn" data-act="refresh" title="立即刷新本地数据">↻</button>
+            <button type="button" class="ap-cv-icon-btn" data-act="open-lab" title="打开 118 格 Model Lab 元素周期表">✦</button>
+            <button type="button" class="ap-cv-icon-btn" data-act="close" title="收起">×</button>
           </div>
         </div>
+        <div class="ap-cv-tabs" role="tablist">
+          <button type="button" class="ap-cv-tab ${activePopTab === 'session' ? 'is-active' : ''}" data-tab="session" role="tab">当前会话</button>
+          <button type="button" class="ap-cv-tab ${activePopTab === 'speed' ? 'is-active' : ''}" data-tab="speed" role="tab">速度与耗时</button>
+          <button type="button" class="ap-cv-tab ${activePopTab === 'tokens' ? 'is-active' : ''}" data-tab="tokens" role="tab">Token 构成</button>
+        </div>
+        <div class="ap-cv-body">${bodyHtml}</div>
       `;
 
+      // 挂载美化版动态光学玻璃试管
+      popoverVial?.destroy();
+      popoverVial = null;
       const canvas = pop.querySelector('canvas.ap-pop-vial') as HTMLCanvasElement | null;
       if (canvas) {
-        popoverVial?.destroy();
-        popoverVial = new ContextVialCanvas(canvas);
-        popoverVial.setPercent(s?.contextUsagePercent ?? 0, CFG.vialAnimation);
+        popoverVial = new ContextVialCanvas(canvas, { isDark });
+        popoverVial.setPercent(pct, CFG.vialAnimation);
       }
 
       pop.querySelector('[data-act="refresh"]')?.addEventListener('click', () => pullTelemetry(true));
-      pop.querySelector('[data-act="copy-cli"]')?.addEventListener('click', (ev) => {
-        const btn = ev.currentTarget as HTMLButtonElement;
-        navigator.clipboard?.writeText('agy').catch(() => {});
-        btn.textContent = '已复制 agy';
-        window.setTimeout(() => {
-          btn.textContent = '>_ CLI';
-        }, 1400);
-      });
+      pop.querySelector('[data-act="close"]')?.addEventListener('click', () => closePopover());
       pop.querySelector('[data-act="open-lab"]')?.addEventListener('click', () => {
         closePopover();
         openModelLabPopup(triggerEl || anchorEl);
       });
+      for (const tabBtn of pop.querySelectorAll<HTMLButtonElement>('.ap-cv-tab')) {
+        tabBtn.addEventListener('click', () => {
+          const next = tabBtn.dataset.tab as PopTab | undefined;
+          if (!next || next === activePopTab) return;
+          activePopTab = next;
+          renderPop();
+          positionPop();
+        });
+      }
+      for (const subBtn of pop.querySelectorAll<HTMLButtonElement>('[data-subtrack]')) {
+        subBtn.addEventListener('click', () => {
+          const mode = subBtn.dataset.subtrack as SubTrackMode | undefined;
+          if (!mode || mode === activeSubTrack) return;
+          activeSubTrack = mode;
+          renderPop();
+        });
+      }
       for (const btn of pop.querySelectorAll<HTMLButtonElement>('.ap-eff-btn')) {
         btn.addEventListener('click', () => {
           const lv = (btn.dataset.lv as HeatLevel) || 'medium';
@@ -1042,18 +1511,16 @@ function bootstrapLayer2(): void {
       }
     };
 
-    refreshOpenPopover = renderPop;
+    refreshOpenPopover = () => {
+      renderPop();
+      positionPop();
+    };
     renderPop();
-    const r = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.max(12, Math.min(window.innerWidth - popRect.width - 12, r.left - 40));
-    const top = Math.max(12, r.top - popRect.height - 12);
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
+    positionPop();
     pullTelemetry(false);
   };
 
-  // 3. 长按模型按钮 / 点 ✦ Lab 弹出完整 118 格 Model Lab 元素周期表
+  // 3. 长按模型按钮 / 弹出面板 ✦ 按钮弹出完整 118 格 Model Lab 元素周期表
   const openModelLabPopup = (triggerEl: HTMLElement) => {
     if (openMlabEl) {
       closeModelLabPopup();
@@ -1086,7 +1553,7 @@ function bootstrapLayer2(): void {
     pullTelemetry(false);
   };
 
-  // 4. 在对话框底栏模型选择按钮右侧内嵌扁平 5 单元遥测条 + 长按手势
+  // 4. 在对话框底栏模型选择按钮右侧内嵌扁平 3 单元遥测条（上下文 + 速度 + 本次会话总计）+ 长按手势
   const findHorizontalAnchor = (trigger: HTMLElement): { container: HTMLElement; anchorNode: HTMLElement } | null => {
     let node: HTMLElement = trigger;
     for (let depth = 0; depth < 5; depth++) {
@@ -1107,63 +1574,22 @@ function bootstrapLayer2(): void {
 
   const applyBarDensity = (barEl: HTMLElement, composerEl: HTMLElement | null) => {
     const w = composerEl?.getBoundingClientRect().width || window.innerWidth;
-    barEl.dataset.density = w < 470 ? 'minimal' : w < 590 ? 'compact' : 'full';
+    barEl.dataset.density = w < 420 ? 'minimal' : w < 520 ? 'compact' : 'full';
   };
 
   const updateInlineMonitorVisual = (barEl: HTMLElement) => {
     const isDark = CFG.themeMode === 'obsidian' ? true : CFG.themeMode === 'crystal' ? false : detectHostIsDark();
     const s = telemetry?.session;
-    const totals = telemetry?.totals;
     const hasCtx = Boolean(s && s.contextMaxTokens > 0);
     const pct = s?.contextUsagePercent ?? 0;
     const used = s?.contextUsedTokens ?? 0;
     const max = s?.contextMaxTokens ?? 0;
     const tps = s?.streamingTps ?? null;
-    const primaryBucket = telemetry?.groups?.[0]?.primaryBucket;
-    const quotaPct = primaryBucket ? primaryBucket.remainingPercent : null;
-    const quotaWin = primaryBucket?.window === 'weekly' ? '7d' : '5h';
 
     const r = 6.5;
     const circ = 2 * Math.PI * r; // ~40.84
 
-    // 单元 1：5h / 7d 额度圆环 + 加粗百分比 + 上标窗口标签
-    const quotaBtn = barEl.querySelector<HTMLElement>('.ap-unit-quota');
-    const quotaFg = barEl.querySelector<SVGCircleElement>('.ap-quota-ring-fg');
-    const quotaVal = barEl.querySelector<HTMLElement>('.ap-quota-val');
-    const quotaSup = barEl.querySelector<HTMLElement>('.ap-quota-sup');
-    if (quotaFg) {
-      if (quotaPct === null) {
-        quotaFg.style.strokeDasharray = `10 ${(circ - 10).toFixed(2)}`;
-        quotaFg.style.strokeDashoffset = '0';
-        quotaFg.style.stroke = isDark ? '#71717a' : '#94a3b8';
-      } else {
-        const frac = Math.max(0, Math.min(1, quotaPct / 100));
-        quotaFg.style.strokeDasharray = circ.toFixed(2);
-        quotaFg.style.strokeDashoffset = (circ * (1 - frac)).toFixed(2);
-        quotaFg.style.stroke =
-          quotaPct <= 15
-            ? '#ef4444'
-            : quotaPct <= 35
-              ? '#f59e0b'
-              : isDark
-                ? '#22c55e'
-                : '#16a34a';
-      }
-    }
-    if (quotaVal) quotaVal.textContent = quotaPct !== null ? `${Math.round(quotaPct)}%` : '--%';
-    if (quotaSup) {
-      quotaSup.textContent = quotaPct !== null ? quotaWin : '';
-      quotaSup.hidden = quotaPct === null;
-    }
-    if (quotaBtn) {
-      const resetTxt = primaryBucket ? fmtCountdown(primaryBucket.resetAtMs) : '未知';
-      quotaBtn.title =
-        quotaPct !== null
-          ? `模型剩余额度 (${quotaWin})：${quotaPct}%（重置：${resetTxt}）· 点击展开详单`
-          : '正在读取模型剩余额度...';
-    }
-
-    // 单元 2：上下文窗口圆环（未就绪时呈 6 段虚线圆环 + --%，有数据时为实线进度环）
+    // 单元 1：上下文窗口圆环（未就绪时呈 6 段虚线圆环 + --%，有数据时为实线进度环）
     const ctxBtn = barEl.querySelector<HTMLElement>('.ap-unit-ctx');
     const ctxFg = barEl.querySelector<SVGCircleElement>('.ap-ctx-ring-fg');
     const ctxVal = barEl.querySelector<HTMLElement>('.ap-ctx-val');
@@ -1182,18 +1608,18 @@ function bootstrapLayer2(): void {
             : pct >= 58
               ? '#f59e0b'
               : isDark
-                ? '#38bdf8'
-                : '#0284c7';
+                ? '#22c55e'
+                : '#16a34a';
       }
     }
     if (ctxVal) ctxVal.textContent = hasCtx ? `${Math.round(pct)}%` : '--%';
     if (ctxBtn) {
       ctxBtn.title = hasCtx
-        ? `当前上下文窗口：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 缓存命中 ${s?.cacheHitRate ?? 0}% · 点击展开详单`
+        ? `当前上下文窗口：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 缓存命中 ${s?.cacheHitRate ?? 0}% · 点击展开试管与详单`
         : '当前会话上下文数据尚未就绪 · 点击展开详单';
     }
 
-    // 单元 3：输出速度 ⚡ -- tok/s
+    // 单元 2：输出速度 ⚡ -- tok/s
     const speedBtn = barEl.querySelector<HTMLElement>('.ap-unit-speed');
     const speedVal = barEl.querySelector<HTMLElement>('.ap-speed-val');
     if (speedVal) speedVal.textContent = tps !== null ? `${tps} tok/s` : '-- tok/s';
@@ -1204,18 +1630,16 @@ function bootstrapLayer2(): void {
           : '等待模型流式输出以统计速度 (tok/s)';
     }
 
-    // 单元 4：累计 Token 总量 ||| 6.36B
+    // 单元 3：本次会话累计 Token 总计 |||
     const tokBtn = barEl.querySelector<HTMLElement>('.ap-unit-tokens');
     const tokVal = barEl.querySelector<HTMLElement>('.ap-tokens-val');
-    const allTokens = totals?.totalTokens ?? 0;
     const sessionTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
-    const displayTokens = allTokens > 0 ? allTokens : sessionTokens;
-    if (tokVal) tokVal.textContent = displayTokens > 0 ? fmtNum(displayTokens) : '--';
+    if (tokVal) tokVal.textContent = sessionTokens > 0 ? fmtNum(sessionTokens) : '--';
     if (tokBtn) {
       tokBtn.title =
-        totals && totals.totalTokens > 0
-          ? `本机累计 Token：${fmtNum(totals.totalTokens)}（${totals.scannedSessions} 个会话 · 估算 $${totals.estimatedTotalCostUsd.toFixed(2)}）· 当前会话 ${fmtNum(sessionTokens)}`
-          : '本机累计 Token 用量 · 点击展开详单';
+        s && sessionTokens > 0
+          ? `本次会话总计：${fmtNum(sessionTokens)}（输入 ${fmtNum(s.totalInputTokens)} · 缓存读 ${fmtNum(s.totalCacheReadTokens)} · 输出 ${fmtNum(s.totalOutputTokens)} · 估算 ${fmtCost(s.estimatedCostUsd)}）`
+          : '本次会话累计 Token 用量 · 点击展开构成明细';
     }
   };
 
@@ -1275,7 +1699,7 @@ function bootstrapLayer2(): void {
         );
       }
 
-      // 精准查找模型选择按钮所在的横向 Flex 行，把 5 单元扁平信息条放在模型选择正右侧
+      // 精准查找模型选择按钮所在的横向 Flex 行，把 3 单元扁平信息条放在模型选择正右侧
       if (!CFG.flags.vial) continue;
       const found = findHorizontalAnchor(trigger);
       if (!found) continue;
@@ -1289,16 +1713,6 @@ function bootstrapLayer2(): void {
         bar = document.createElement('span');
         bar.setAttribute(INLINE_BAR_ATTR, '1');
         bar.innerHTML = `
-          <button type="button" class="ap-unit ap-unit-quota" aria-label="模型剩余额度" aria-expanded="false">
-            <svg class="ap-mini-ring" viewBox="0 0 18 18" aria-hidden="true">
-              <circle class="tr" cx="9" cy="9" r="6.5"/>
-              <circle class="fg ap-quota-ring-fg" cx="9" cy="9" r="6.5" transform="rotate(-90 9 9)"/>
-            </svg>
-            <span class="ap-quota-metric">
-              <span class="ap-val-strong ap-quota-val">--%</span>
-              <span class="ap-quota-sup" hidden>5h</span>
-            </span>
-          </button>
           <button type="button" class="ap-unit ap-unit-ctx" aria-label="当前会话上下文占用" aria-expanded="false">
             <svg class="ap-mini-ring" viewBox="0 0 18 18" aria-hidden="true">
               <circle class="tr" cx="9" cy="9" r="6.5"/>
@@ -1315,7 +1729,7 @@ function bootstrapLayer2(): void {
             </span>
             <span class="ap-val-soft ap-speed-val">-- tok/s</span>
           </button>
-          <button type="button" class="ap-unit ap-unit-tokens" aria-label="累计 Token 用量" aria-expanded="false">
+          <button type="button" class="ap-unit ap-unit-tokens" aria-label="本次会话总计 Token" aria-expanded="false">
             <span class="ap-unit-ico ap-unit-ico-purple" aria-hidden="true">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                 <path d="M3.2 13V9.2M8 13V3.8M12.8 13V6.8"/>
@@ -1323,26 +1737,19 @@ function bootstrapLayer2(): void {
             </span>
             <span class="ap-val-soft ap-tokens-val">--</span>
           </button>
-          <button type="button" class="ap-unit ap-unit-lab" aria-label="打开 Model Lab 元素周期表" title="打开 Model Lab 元素周期表（亦支持长按模型名称打开）">
-            <span class="ap-lab-glyph" aria-hidden="true">✦</span>
-            <span class="ap-val-soft ap-lab-txt">Lab</span>
-          </button>
         `;
         anchorNode.insertAdjacentElement('afterend', bar);
 
-        const openFromBtn = (btn: HTMLElement) => (ev: Event) => {
-          ev.stopPropagation();
-          toggleMonitorPopover(btn, trigger);
+        const bindUnit = (cls: string, tab: PopTab) => {
+          const btn = bar?.querySelector<HTMLElement>(cls);
+          btn?.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            toggleMonitorPopover(btn, trigger, tab);
+          });
         };
-        for (const cls of ['.ap-unit-quota', '.ap-unit-ctx', '.ap-unit-speed', '.ap-unit-tokens']) {
-          const btn = bar.querySelector<HTMLElement>(cls);
-          if (btn) btn.addEventListener('click', openFromBtn(btn));
-        }
-        const labBtn = bar.querySelector<HTMLElement>('.ap-unit-lab');
-        labBtn?.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          openModelLabPopup(trigger);
-        });
+        bindUnit('.ap-unit-ctx', 'session');
+        bindUnit('.ap-unit-speed', 'speed');
+        bindUnit('.ap-unit-tokens', 'tokens');
 
         if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
           observedComposers.add(composer);
@@ -1365,7 +1772,7 @@ function bootstrapLayer2(): void {
     if (openPopoverEl && target && !openPopoverEl.contains(target) && !(target as HTMLElement).closest?.(`[${INLINE_BAR_ATTR}]`)) {
       closePopover();
     }
-    if (openMlabEl && target && !openMlabEl.contains(target) && !(target as HTMLElement).closest?.('.ap-unit-lab')) {
+    if (openMlabEl && target && !openMlabEl.contains(target)) {
       closeModelLabPopup();
     }
     if (activeMenuEl && target && !activeMenuEl.contains(target)) {

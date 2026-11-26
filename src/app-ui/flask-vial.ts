@@ -257,49 +257,141 @@ export class ErlenmeyerFlaskController {
   }
 }
 
+interface VialBubble {
+  x: number;
+  y: number;
+  r: number;
+  vy: number;
+  phase: number;
+  alpha: number;
+}
+
+export interface ContextVialOptions {
+  isDark?: boolean;
+}
+
 export class ContextVialCanvas {
   private readonly ctx: CanvasRenderingContext2D;
   private rafId: number | null = null;
   private currentPct = 0;
   private targetPct = 0;
   private phase = 0;
-  private energy = 0.25;
+  private energy = 0.28;
+  private tilt = 0;
+  private tiltVel = 0;
+  private targetTilt = 0;
+  private bubbles: VialBubble[] = [];
   private animated = true;
   private destroyed = false;
+  private isDark: boolean;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly canvas: HTMLCanvasElement, options?: ContextVialOptions) {
     const context = canvas.getContext('2d');
     if (!context) {
       throw new Error('2D canvas unavailable');
     }
     this.ctx = context;
-    canvas.addEventListener('click', () => this.ripple(0.9));
-    canvas.addEventListener('mouseenter', () => this.ripple(0.35));
+    this.isDark = options?.isDark ?? this.detectDark();
+
+    canvas.style.cursor = 'pointer';
+    canvas.addEventListener('click', this.onClick);
+    canvas.addEventListener('mouseenter', this.onEnter);
+    canvas.addEventListener('mousemove', this.onMove);
+    canvas.addEventListener('mouseleave', this.onLeave);
+    this.render();
+  }
+
+  private readonly onClick = () => {
+    this.ripple(1.05, 6);
+  };
+
+  private readonly onEnter = () => {
+    this.ripple(0.45, 2);
+  };
+
+  private readonly onMove = (ev: MouseEvent) => {
+    if (!this.animated) return;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const norm = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
+    this.targetTilt = Math.max(-1, Math.min(1, norm)) * 0.22;
+    this.energy = Math.min(1.2, this.energy + 0.04);
+    this.wake();
+  };
+
+  private readonly onLeave = () => {
+    this.targetTilt = 0;
+    this.wake();
+  };
+
+  private detectDark(): boolean {
+    const html = document.documentElement;
+    const attr = html.getAttribute('data-theme');
+    if (html.classList.contains('dark') || attr === 'dark' || attr === 'obsidian') return true;
+    if (html.classList.contains('light') || attr === 'light' || attr === 'crystal') return false;
+    return true;
+  }
+
+  setTheme(isDark: boolean): void {
+    this.isDark = isDark;
     this.render();
   }
 
   setPercent(pct: number, animated: boolean): void {
-    this.targetPct = Math.max(0, Math.min(100, pct));
+    const next = Math.max(0, Math.min(100, pct));
+    const delta = Math.abs(next - this.targetPct);
+    this.targetPct = next;
     this.animated = animated;
-    this.energy = Math.min(1.2, this.energy + 0.45);
+    this.energy = Math.min(1.3, this.energy + (delta > 1 ? 0.55 : 0.22));
     if (!animated) {
       this.currentPct = this.targetPct;
+      this.bubbles = [];
       this.stop();
       this.render();
       return;
     }
+    if (this.bubbles.length < 4 && next > 6) {
+      this.spawnBubbles(4);
+    }
     this.wake();
   }
 
-  ripple(amount = 0.6): void {
+  ripple(amount = 0.65, burstBubbles = 3): void {
     if (!this.animated) return;
-    this.energy = Math.min(1.4, this.energy + amount);
+    this.energy = Math.min(1.5, this.energy + amount);
+    this.tiltVel += (Math.random() > 0.5 ? 1 : -1) * amount * 1.4;
+    if (this.currentPct > 4) {
+      this.spawnBubbles(burstBubbles);
+    }
     this.wake();
   }
 
   destroy(): void {
     this.destroyed = true;
     this.stop();
+    this.canvas.removeEventListener('click', this.onClick);
+    this.canvas.removeEventListener('mouseenter', this.onEnter);
+    this.canvas.removeEventListener('mousemove', this.onMove);
+    this.canvas.removeEventListener('mouseleave', this.onLeave);
+  }
+
+  private spawnBubbles(count: number): void {
+    const w = this.canvas.clientWidth || 72;
+    const h = this.canvas.clientHeight || 136;
+    const tubeW = Math.max(28, w - 22);
+    const tubeLeft = (w - tubeW) / 2;
+    const tubeBottom = h - 10;
+    for (let i = 0; i < count; i++) {
+      if (this.bubbles.length >= 18) break;
+      this.bubbles.push({
+        x: tubeLeft + 7 + Math.random() * Math.max(8, tubeW - 14),
+        y: tubeBottom - 6 - Math.random() * 14,
+        r: 1.1 + Math.random() * 1.9,
+        vy: 16 + Math.random() * 24,
+        phase: Math.random() * Math.PI * 2,
+        alpha: 0.42 + Math.random() * 0.42
+      });
+    }
   }
 
   private stop(): void {
@@ -317,13 +409,40 @@ export class ContextVialCanvas {
         this.rafId = null;
         return;
       }
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
       last = now;
-      this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6);
-      this.energy = Math.max(0.05, this.energy * Math.pow(0.32, dt));
-      this.phase += dt * (2.2 + this.energy * 3.5);
+
+      this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 5.2);
+      // 保留柔和的微呼吸波动，避免液面完全僵死
+      const baseEnergy = this.currentPct > 1 ? 0.14 : 0.05;
+      this.energy = Math.max(baseEnergy, this.energy * Math.pow(0.32, dt));
+
+      // 二阶弹簧阻尼晃荡
+      const springForce = (this.targetTilt - this.tilt) * 28;
+      this.tiltVel = (this.tiltVel + springForce * dt) * Math.pow(0.14, dt);
+      this.tilt += this.tiltVel * dt;
+
+      this.phase += dt * (2.1 + this.energy * 3.4);
+
+      const h = this.canvas.clientHeight || 136;
+      const tubeTop = 14;
+      const tubeBottom = h - 10;
+      const innerH = Math.max(40, tubeBottom - tubeTop);
+      const fillRatio = Math.max(0.03, Math.min(0.95, this.currentPct / 100));
+      const surfaceY = tubeBottom - innerH * fillRatio;
+
+      // 根据水位与活跃度温和补给微气泡
+      if (this.currentPct > 8 && this.bubbles.length < 10 && Math.random() < dt * (1.2 + this.energy * 2.5)) {
+        this.spawnBubbles(1);
+      }
+      this.bubbles = this.bubbles.filter((b) => {
+        b.y -= (b.vy + this.energy * 14) * dt;
+        b.x += Math.sin(this.phase * 1.4 + b.phase) * 7 * dt;
+        return b.y > surfaceY + 3;
+      });
+
       this.render();
-      if (Math.abs(this.targetPct - this.currentPct) > 0.15 || this.energy > 0.08) {
+      if (this.currentPct > 1 || Math.abs(this.targetPct - this.currentPct) > 0.12 || this.energy > 0.08) {
         this.rafId = requestAnimationFrame(tick);
       } else {
         this.rafId = null;
@@ -332,20 +451,65 @@ export class ContextVialCanvas {
     this.rafId = requestAnimationFrame(tick);
   }
 
-  private pickPalette(pct: number): { top: string; bottom: string; glow: string } {
+  private pickPalette(pct: number): {
+    top: string;
+    mid: string;
+    bottom: string;
+    backWave: string;
+    meniscus: string;
+    halo: string;
+  } {
     if (pct >= 80) {
-      return { top: '#fb7185', bottom: '#e11d48', glow: 'rgba(251, 113, 133, 0.35)' };
+      return {
+        top: '#fda4af',
+        mid: '#f43f5e',
+        bottom: '#be123c',
+        backWave: 'rgba(251, 113, 133, 0.36)',
+        meniscus: 'rgba(255, 228, 230, 0.92)',
+        halo: 'rgba(244, 63, 94, 0.34)'
+      };
     }
     if (pct >= 58) {
-      return { top: '#fbbf24', bottom: '#d97706', glow: 'rgba(251, 191, 36, 0.32)' };
+      return {
+        top: '#fde68a',
+        mid: '#f59e0b',
+        bottom: '#d97706',
+        backWave: 'rgba(251, 191, 36, 0.34)',
+        meniscus: 'rgba(254, 249, 195, 0.92)',
+        halo: 'rgba(245, 158, 11, 0.30)'
+      };
     }
-    return { top: '#3cc69e', bottom: '#0ea5e9', glow: 'rgba(60, 198, 158, 0.32)' };
+    return {
+      top: '#5eead4',
+      mid: '#14b8a6',
+      bottom: '#0284c7',
+      backWave: 'rgba(56, 189, 248, 0.32)',
+      meniscus: 'rgba(204, 251, 241, 0.94)',
+      halo: 'rgba(20, 184, 166, 0.30)'
+    };
+  }
+
+  private traceTestTube(
+    ctx: CanvasRenderingContext2D,
+    left: number,
+    top: number,
+    width: number,
+    bottom: number
+  ): void {
+    const r = width / 2;
+    const straightBottom = Math.max(top + 8, bottom - r);
+    ctx.beginPath();
+    ctx.moveTo(left, top);
+    ctx.lineTo(left, straightBottom);
+    ctx.arc(left + r, straightBottom, r, Math.PI, 0, true);
+    ctx.lineTo(left + width, top);
+    ctx.closePath();
   }
 
   private render(): void {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = this.canvas.clientWidth || 72;
-    const h = this.canvas.clientHeight || 112;
+    const h = this.canvas.clientHeight || 136;
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(h * dpr);
@@ -356,92 +520,207 @@ export class ContextVialCanvas {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const pad = 4;
-    const innerW = w - pad * 2;
-    const innerH = h - pad * 2;
-    const radius = 16;
+    const tubeW = Math.max(30, Math.min(w - 20, 48));
+    const tubeLeft = (w - tubeW) / 2;
+    const tubeRight = tubeLeft + tubeW;
+    const tubeTop = 14;
+    const tubeBottom = h - 10;
+    const innerH = Math.max(40, tubeBottom - tubeTop);
+    const cx = w / 2;
 
-    // 裁切至光学玻璃瓶身
-    ctx.beginPath();
-    ctx.roundRect(pad, pad, innerW, innerH, radius);
+    const palette = this.pickPalette(this.currentPct);
+    const fillRatio = Math.max(0.03, Math.min(0.95, this.currentPct / 100));
+    const surfaceY = tubeBottom - innerH * fillRatio;
+
+    // 1. 管外底部柔和环境辉光（光晕随当前液位颜色联动）
+    const haloGrad = ctx.createRadialGradient(
+      cx,
+      Math.max(surfaceY + 12, tubeBottom - tubeW * 0.45),
+      2,
+      cx,
+      tubeBottom - tubeW * 0.3,
+      tubeW * 0.95
+    );
+    haloGrad.addColorStop(0, palette.halo);
+    haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.save();
+    ctx.globalAlpha = this.isDark ? 0.95 : 0.45;
+    ctx.fillStyle = haloGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    // 2. 裁切到硼硅玻璃圆底试管内部
+    this.traceTestTube(ctx, tubeLeft, tubeTop, tubeW, tubeBottom);
     ctx.save();
     ctx.clip();
 
-    // 瓶内暗底
-    ctx.fillStyle = 'rgba(15, 18, 26, 0.55)';
-    ctx.fillRect(pad, pad, innerW, innerH);
+    // 玻璃内腔通透基底
+    const bgGrad = ctx.createLinearGradient(tubeLeft, 0, tubeRight, 0);
+    if (this.isDark) {
+      bgGrad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+      bgGrad.addColorStop(0.28, 'rgba(13, 18, 30, 0.62)');
+      bgGrad.addColorStop(0.76, 'rgba(10, 14, 24, 0.72)');
+      bgGrad.addColorStop(1, 'rgba(255, 255, 255, 0.09)');
+    } else {
+      bgGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+      bgGrad.addColorStop(0.28, 'rgba(226, 236, 248, 0.62)');
+      bgGrad.addColorStop(0.78, 'rgba(214, 226, 242, 0.56)');
+      bgGrad.addColorStop(1, 'rgba(255, 255, 255, 0.88)');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(tubeLeft - 2, tubeTop - 2, tubeW + 4, innerH + 6);
 
-    const fillRatio = Math.max(0.05, Math.min(0.97, this.currentPct / 100));
-    const surfaceY = pad + innerH * (1 - fillRatio);
-    const amp = 1.6 + this.energy * 3.4;
-    const palette = this.pickPalette(this.currentPct);
+    const amp = 1.5 + this.energy * 3.1;
+    const sloshOffset = (x: number) => (x - cx) * this.tilt;
 
-    // 后层浅波
+    // 2a. 后层浅波（景深层）
     ctx.beginPath();
-    ctx.moveTo(pad, h);
-    for (let x = pad; x <= pad + innerW; x += 4) {
-      const y = surfaceY + Math.sin(x * 0.09 + this.phase + 1.5) * (amp * 0.75);
+    ctx.moveTo(tubeLeft - 2, tubeBottom + 4);
+    for (let x = tubeLeft - 2; x <= tubeRight + 2; x += 2.5) {
+      const y =
+        surfaceY -
+        1.2 +
+        sloshOffset(x) * -0.65 +
+        Math.sin(x * 0.13 + this.phase + 1.8) * (amp * 0.72);
       ctx.lineTo(x, y);
     }
-    ctx.lineTo(pad + innerW, h);
+    ctx.lineTo(tubeRight + 2, tubeBottom + 4);
     ctx.closePath();
-    ctx.fillStyle = palette.glow;
+    ctx.fillStyle = palette.backWave;
     ctx.fill();
 
-    // 前层渐变水体
-    const grad = ctx.createLinearGradient(0, surfaceY, 0, pad + innerH);
-    grad.addColorStop(0, palette.top);
-    grad.addColorStop(1, palette.bottom);
+    // 2b. 前层三段光学折射液柱
+    const liqGrad = ctx.createLinearGradient(0, surfaceY - 4, 0, tubeBottom);
+    liqGrad.addColorStop(0, palette.top);
+    liqGrad.addColorStop(0.42, palette.mid);
+    liqGrad.addColorStop(1, palette.bottom);
 
+    const wavePts: Array<{ x: number; y: number }> = [];
     ctx.beginPath();
-    ctx.moveTo(pad, h);
-    for (let x = pad; x <= pad + innerW; x += 3) {
+    ctx.moveTo(tubeLeft - 2, tubeBottom + 4);
+    for (let x = tubeLeft - 2; x <= tubeRight + 2; x += 2) {
       const y =
         surfaceY +
-        Math.sin(x * 0.085 + this.phase) * amp +
-        Math.cos(x * 0.16 - this.phase * 0.65) * (amp * 0.38);
+        sloshOffset(x) +
+        Math.sin(x * 0.115 + this.phase) * amp +
+        Math.cos(x * 0.21 - this.phase * 0.72) * (amp * 0.34);
+      wavePts.push({ x, y });
       ctx.lineTo(x, y);
     }
-    ctx.lineTo(pad + innerW, h);
+    ctx.lineTo(tubeRight + 2, tubeBottom + 4);
     ctx.closePath();
-    ctx.fillStyle = grad;
+    ctx.fillStyle = liqGrad;
     ctx.fill();
 
-    // 左侧光学玻璃高光条
-    const gloss = ctx.createLinearGradient(pad, 0, pad + 14, 0);
-    gloss.addColorStop(0, 'rgba(255,255,255,0.22)');
-    gloss.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = gloss;
-    ctx.fillRect(pad + 3, pad + 6, 10, innerH - 12);
+    // 2c. 底部光学焦散光斑（增强通透液体质感）
+    const caustic = ctx.createRadialGradient(cx - 2, tubeBottom - 7, 1, cx, tubeBottom - 6, tubeW * 0.56);
+    caustic.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+    caustic.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = caustic;
+    ctx.fillRect(tubeLeft, tubeBottom - tubeW, tubeW, tubeW);
 
-    // 右侧微刻度线
-    ctx.strokeStyle = 'rgba(255,255,255,0.24)';
+    // 2d. 弯月面（Meniscus）液面高光折射弧线
+    if (wavePts.length > 2) {
+      ctx.beginPath();
+      ctx.moveTo(wavePts[0].x, wavePts[0].y + 0.4);
+      for (let i = 1; i < wavePts.length; i++) {
+        ctx.lineTo(wavePts[i].x, wavePts[i].y + 0.4);
+      }
+      ctx.strokeStyle = palette.meniscus;
+      ctx.lineWidth = 1.65;
+      ctx.stroke();
+    }
+
+    // 2e. 上浮微气泡（高光空心质感）
+    for (const b of this.bubbles) {
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 255, 255, ${(b.alpha * 0.42).toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 255, 255, ${b.alpha.toFixed(2)})`;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+
+    // 2f. 左侧光学玻璃主高光带 + 右侧镜面高光细丝
+    const leftGloss = ctx.createLinearGradient(tubeLeft + 3, 0, tubeLeft + 13, 0);
+    leftGloss.addColorStop(0, this.isDark ? 'rgba(255,255,255,0.30)' : 'rgba(255,255,255,0.72)');
+    leftGloss.addColorStop(0.55, this.isDark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.22)');
+    leftGloss.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = leftGloss;
+    ctx.fillRect(tubeLeft + 3, tubeTop + 4, 10, innerH - 12);
+
+    ctx.beginPath();
+    ctx.moveTo(tubeRight - 4.2, tubeTop + 6);
+    ctx.lineTo(tubeRight - 4.2, tubeBottom - tubeW * 0.48);
+    ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // 2g. 激光蚀刻精密水位刻度（25% / 50% / 75%）
+    ctx.strokeStyle = this.isDark ? 'rgba(226, 232, 240, 0.32)' : 'rgba(51, 65, 85, 0.26)';
     ctx.lineWidth = 1;
     for (const ratio of [0.25, 0.5, 0.75]) {
-      const y = pad + innerH * ratio;
+      const y = Math.round(tubeBottom - innerH * ratio) + 0.5;
+      const tickLen = ratio === 0.5 ? 9 : 5.5;
       ctx.beginPath();
-      ctx.moveTo(pad + innerW - 9, y);
-      ctx.lineTo(pad + innerW - 3, y);
+      ctx.moveTo(tubeRight - tickLen - 2, y);
+      ctx.lineTo(tubeRight - 2, y);
       ctx.stroke();
     }
 
     ctx.restore();
 
-    // 外玻璃切面描边
-    ctx.beginPath();
-    ctx.roundRect(pad, pad, innerW, innerH, radius);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
-    ctx.lineWidth = 1.4;
+    // 3. 试管外壁玻璃描边
+    this.traceTestTube(ctx, tubeLeft, tubeTop, tubeW, tubeBottom);
+    ctx.strokeStyle = this.isDark ? 'rgba(226, 232, 240, 0.26)' : 'rgba(100, 116, 139, 0.34)';
+    ctx.lineWidth = 1.45;
     ctx.stroke();
 
-    // 中央水位百分比字
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+    // 4. 吹制玻璃外翻管口唇环（真实试管灵魂）
+    const lipW = tubeW + 7;
+    const lipLeft = cx - lipW / 2;
+    ctx.beginPath();
+    ctx.roundRect(lipLeft, tubeTop - 4.5, lipW, 5.5, 2.8);
+    const lipGrad = ctx.createLinearGradient(lipLeft, 0, lipLeft + lipW, 0);
+    if (this.isDark) {
+      lipGrad.addColorStop(0, 'rgba(226, 232, 240, 0.32)');
+      lipGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.55)');
+      lipGrad.addColorStop(0.72, 'rgba(148, 163, 184, 0.22)');
+      lipGrad.addColorStop(1, 'rgba(226, 232, 240, 0.36)');
+    } else {
+      lipGrad.addColorStop(0, 'rgba(148, 163, 184, 0.38)');
+      lipGrad.addColorStop(0.32, 'rgba(255, 255, 255, 0.95)');
+      lipGrad.addColorStop(0.72, 'rgba(148, 163, 184, 0.32)');
+      lipGrad.addColorStop(1, 'rgba(148, 163, 184, 0.42)');
+    }
+    ctx.fillStyle = lipGrad;
+    ctx.fill();
+    ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(100, 116, 139, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 5. 居中高对比度磨砂读数胶囊
+    const label = `${Math.round(this.currentPct)}%`;
+    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Inter", ui-monospace, monospace';
+    const textW = ctx.measureText(label).width;
+    const pillW = Math.max(34, textW + 10);
+    const pillH = 19;
+    const pillY = tubeTop + innerH * 0.46 - pillH / 2;
+
+    ctx.beginPath();
+    ctx.roundRect(cx - pillW / 2, pillY, pillW, pillH, 9.5);
+    ctx.fillStyle = this.isDark ? 'rgba(11, 14, 22, 0.62)' : 'rgba(255, 255, 255, 0.78)';
+    ctx.fill();
+    ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.12)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.shadowColor = 'rgba(0,0,0,0.65)';
-    ctx.shadowBlur = 6;
-    ctx.fillText(`${Math.round(this.currentPct)}%`, w / 2, h / 2);
+    ctx.fillText(label, cx, pillY + pillH / 2 + 0.5);
 
     ctx.restore();
   }
