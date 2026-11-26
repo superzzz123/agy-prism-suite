@@ -331,6 +331,15 @@ interface SessionHeatSlot {
   costUsd: number;
 }
 
+interface HeatBucketSpec {
+  colStepMs: number;
+  rows: number;
+  unitText: string;
+  rowLabels: Array<{ row: number; text: string }>;
+  formatColAxis: (ms: number) => string;
+  formatSlotRange: (sMs: number, eMs: number) => string;
+}
+
 function buildSessionHeatmapHtml(
   turns: SessionTurnPoint[],
   metric: HeatmapMetric,
@@ -355,155 +364,160 @@ function buildSessionHeatmapHtml(
   const maxTs = Math.max(...tsList);
   const rawSpanMs = Math.max(1_000, maxTs - minTs);
   const pad2 = (n: number) => String(n).padStart(2, '0');
+  const fmtHM = (ms: number) => {
+    const d = new Date(ms);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  };
+  const fmtHMS = (sMs: number, eMs: number) => {
+    const s = new Date(sMs);
+    const e = new Date(eMs);
+    return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getMinutes())}:${pad2(e.getSeconds())}`;
+  };
+  const fmtDateHM = (sMs: number, eMs: number) => {
+    const s = new Date(sMs);
+    const e = new Date(eMs);
+    return `${s.getMonth() + 1}/${s.getDate()} ${pad2(s.getHours())}:${pad2(s.getMinutes())}-${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+  };
 
-  let colStepMs: number;
-  let rows: number;
-  let unitText: string;
-  let rowLabels: Array<{ row: number; text: string }>;
-  let formatColAxis: (colStartMs: number) => string;
-  let formatSlotRange: (sMs: number, eMs: number) => string;
-  let maxCols = 42;
+  // 多档精细人类时间步长：始终自动挑选让真实列数接近 28~44 列的最佳档位，完整铺满卡片宽度
+  const specs: HeatBucketSpec[] = [
+    {
+      colStepMs: 10_000,
+      rows: 5,
+      unitText: '2秒/格',
+      rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+4s' }, { row: 4, text: '+8s' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtHMS
+    },
+    {
+      colStepMs: 30_000,
+      rows: 5,
+      unitText: '6秒/格',
+      rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+12s' }, { row: 4, text: '+24s' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtHMS
+    },
+    {
+      colStepMs: 60_000,
+      rows: 4,
+      unitText: '15秒/格',
+      rowLabels: [{ row: 0, text: ':00' }, { row: 2, text: ':30' }, { row: 3, text: ':45' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtHMS
+    },
+    {
+      colStepMs: 2 * 60_000,
+      rows: 4,
+      unitText: '30秒/格',
+      rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+1分' }, { row: 3, text: '+90s' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtHMS
+    },
+    {
+      colStepMs: 5 * 60_000,
+      rows: 5,
+      unitText: '1分钟/格',
+      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+2分' }, { row: 4, text: '+4分' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 10 * 60_000,
+      rows: 5,
+      unitText: '2分钟/格',
+      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+4分' }, { row: 4, text: '+8分' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 15 * 60_000,
+      rows: 5,
+      unitText: '3分钟/格',
+      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+6分' }, { row: 4, text: '+12分' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 30 * 60_000,
+      rows: 6,
+      unitText: '5分钟/格',
+      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+10分' }, { row: 4, text: '+20分' }],
+      formatColAxis: fmtHM,
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 60 * 60_000,
+      rows: 6,
+      unitText: '10分钟/格',
+      rowLabels: [{ row: 0, text: ':00' }, { row: 2, text: ':20' }, { row: 4, text: ':40' }],
+      formatColAxis: (ms) => {
+        const d = new Date(ms);
+        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+      },
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 2 * 60 * 60_000,
+      rows: 4,
+      unitText: '30分钟/格',
+      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+1时' }, { row: 3, text: '+90分' }],
+      formatColAxis: (ms) => {
+        const d = new Date(ms);
+        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+      },
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 6 * 60 * 60_000,
+      rows: 6,
+      unitText: '1小时/格',
+      rowLabels: [{ row: 0, text: '+0时' }, { row: 2, text: '+2时' }, { row: 4, text: '+4时' }],
+      formatColAxis: (ms) => {
+        const d = new Date(ms);
+        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+      },
+      formatSlotRange: fmtDateHM
+    },
+    {
+      colStepMs: 86_400_000,
+      rows: 6,
+      unitText: '4小时/格',
+      rowLabels: [{ row: 0, text: '00时' }, { row: 2, text: '08时' }, { row: 4, text: '16时' }],
+      formatColAxis: (ms) => {
+        const d = new Date(ms);
+        return `${d.getMonth() + 1}/${d.getDate()}`;
+      },
+      formatSlotRange: fmtDateHM
+    }
+  ];
 
-  if (rawSpanMs <= 12 * 60_000) {
-    // ≤12 分钟：每列 20 秒，4 行（每 5 秒一格），严格框住起止区间
-    colStepMs = 20_000;
-    rows = 4;
-    unitText = '5秒/格';
-    rowLabels = [
-      { row: 0, text: '+0s' },
-      { row: 2, text: '+10s' },
-      { row: 3, text: '+15s' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-    };
-    formatSlotRange = (sMs, eMs) => {
-      const s = new Date(sMs);
-      const e = new Date(eMs);
-      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getSeconds())}`;
-    };
-  } else if (rawSpanMs <= 40 * 60_000) {
-    // 12~40 分钟：每列 1 分钟，4 行（每 15 秒一格）
-    colStepMs = 60_000;
-    rows = 4;
-    unitText = '15秒/格';
-    rowLabels = [
-      { row: 0, text: ':00' },
-      { row: 2, text: ':30' },
-      { row: 3, text: ':45' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-    };
-    formatSlotRange = (sMs, eMs) => {
-      const s = new Date(sMs);
-      const e = new Date(eMs);
-      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getSeconds())}`;
-    };
-  } else if (rawSpanMs <= 95 * 60_000) {
-    // 40~95 分钟：每列 2 分钟，4 行（每 30 秒一格），20~48 列恰好铺满卡片且无未来空列
-    colStepMs = 2 * 60_000;
-    rows = 4;
-    maxCols = 48;
-    unitText = '30秒/格';
-    rowLabels = [
-      { row: 0, text: '+0s' },
-      { row: 1, text: '+30s' },
-      { row: 2, text: '+60s' },
-      { row: 3, text: '+90s' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-    };
-    formatSlotRange = (sMs, eMs) => {
-      const s = new Date(sMs);
-      const e = new Date(eMs);
-      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getMinutes())}:${pad2(e.getSeconds())}`;
-    };
-  } else if (rawSpanMs <= 4 * 3_600_000) {
-    // 1.5 ~ 4 小时：每列 5 分钟，5 行（每 1 分钟一格）
-    colStepMs = 5 * 60_000;
-    rows = 5;
-    maxCols = 48;
-    unitText = '1分钟/格';
-    rowLabels = [
-      { row: 0, text: '+0分' },
-      { row: 2, text: '+2分' },
-      { row: 4, text: '+4分' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-    };
-    formatSlotRange = (sMs) => {
-      const s = new Date(sMs);
-      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
-    };
-  } else if (rawSpanMs <= 28 * 3_600_000) {
-    // 4 ~ 28 小时：每列 1 小时，6 行（每 10 分钟一格）
-    colStepMs = 3_600_000;
-    rows = 6;
-    maxCols = 30;
-    unitText = '10分钟/格';
-    rowLabels = [
-      { row: 0, text: ':00' },
-      { row: 2, text: ':20' },
-      { row: 4, text: ':40' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${pad2(d.getHours())}时`;
-    };
-    formatSlotRange = (sMs, eMs) => {
-      const s = new Date(sMs);
-      const e = new Date(eMs);
-      return `${s.getMonth() + 1}/${s.getDate()} ${pad2(s.getHours())}:${pad2(s.getMinutes())}-${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
-    };
-  } else {
-    // 跨天会话：每列 1 天（仅覆盖会话首日至末日，最多近 31 天），6 行（每 4 小时一格）
-    colStepMs = 86_400_000;
-    rows = 6;
-    maxCols = 31;
-    unitText = '4小时/格';
-    rowLabels = [
-      { row: 0, text: '00时' },
-      { row: 2, text: '08时' },
-      { row: 4, text: '16时' }
-    ];
-    formatColAxis = (ms) => {
-      const d = new Date(ms);
-      return `${d.getMonth() + 1}/${d.getDate()}`;
-    };
-    formatSlotRange = (sMs, eMs) => {
-      const s = new Date(sMs);
-      const e = new Date(eMs);
-      return `${s.getMonth() + 1}/${s.getDate()} ${pad2(s.getHours())}:00-${pad2(e.getHours())}:00`;
-    };
+  const maxCols = 44;
+  const alignStart = (ts: number, stepMs: number): number => {
+    if (stepMs === 86_400_000) {
+      const d0 = new Date(ts);
+      d0.setHours(0, 0, 0, 0);
+      return d0.getTime();
+    }
+    return Math.floor(ts / stepMs) * stepMs;
+  };
+
+  let picked = specs[specs.length - 1];
+  for (const sp of specs) {
+    const st0 = alignStart(minTs, sp.colStepMs);
+    const cols = Math.floor((maxTs - st0) / sp.colStepMs) + 1;
+    if (cols <= maxCols) {
+      picked = sp;
+      break;
+    }
   }
 
+  const { colStepMs, rows, unitText, rowLabels, formatColAxis, formatSlotRange } = picked;
   const slotStepMs = colStepMs / rows;
-
-  // 严格锚定会话起止时间：绝不向未来延伸空列；过短会话仅向起点左侧补齐至最少 12 列
-  let alignedStartMs: number;
-  if (colStepMs === 86_400_000) {
-    const d0 = new Date(minTs);
-    d0.setHours(0, 0, 0, 0);
-    alignedStartMs = d0.getTime();
-  } else {
-    alignedStartMs = Math.floor(minTs / colStepMs) * colStepMs;
-  }
-
+  let alignedStartMs = alignStart(minTs, colStepMs);
   let colCount = Math.floor((maxTs - alignedStartMs) / colStepMs) + 1;
   if (colCount > maxCols) {
     alignedStartMs = alignedStartMs + (colCount - maxCols) * colStepMs;
     colCount = maxCols;
-  } else if (colCount < 12) {
-    const padLeft = 12 - colCount;
-    alignedStartMs = Math.max(0, alignedStartMs - padLeft * colStepMs);
-    colCount = 12;
   }
 
   const slots: SessionHeatSlot[] = Array.from({ length: colCount * rows }, (_, idx) => {
@@ -535,11 +549,12 @@ function buildSessionHeatmapHtml(
   const activeSlots = slots.filter((sl) => sl.requests > 0);
   const maxVal = activeSlots.length > 0 ? Math.max(...activeSlots.map(getVal), 0.0001) : 1;
 
-  // 根据列数在 10~14.5px 之间自然适配卡片宽度，既不留大片空白也不拉伸变形
+  // 严格铺满卡片有效宽度（648px），当真实列数很小时（如刚发 1-2 条）自适应紧凑块宽
   const leftAxisW = 30;
-  const gap = 3;
-  const idealCell = (646 - leftAxisW - 4) / colCount - gap;
-  const cellSize = Number(Math.max(10, Math.min(14.5, idealCell)).toFixed(1));
+  const gap = 2.6;
+  const targetPlotW = 648 - leftAxisW - 2;
+  const rawCell = (targetPlotW - gap * Math.max(0, colCount - 1)) / Math.max(1, colCount);
+  const cellSize = Number(Math.max(10.5, Math.min(18, rawCell)).toFixed(1));
   const step = cellSize + gap;
   const topAxisH = 14;
   const svgW = leftAxisW + colCount * step + 2;
@@ -547,14 +562,15 @@ function buildSessionHeatmapHtml(
   const lblCol = isDark ? '#7c8496' : '#94a3b8';
 
   // 顶部时间刻度（防重叠间隔，末列右对齐防裁切）
-  const labelStride = Math.max(2, Math.ceil(colCount / 8));
+  const maxLabels = colStepMs >= 3_600_000 ? 6 : 8;
+  const labelStride = Math.max(2, Math.ceil(colCount / maxLabels));
   const colAxisSvg: string[] = [];
   let lastAxisText = '';
   let lastAxisCol = -99;
   for (let c = 0; c < colCount; c++) {
     const isLast = c === colCount - 1;
     if (c % labelStride !== 0 && !isLast) continue;
-    if (isLast && c - lastAxisCol < 3) continue;
+    if (isLast && c - lastAxisCol < Math.max(3, Math.floor(labelStride * 0.6))) continue;
     const txt = formatColAxis(alignedStartMs + c * colStepMs);
     if (txt === lastAxisText && !isLast) continue;
     lastAxisText = txt;
@@ -1017,40 +1033,40 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
     .join('');
 
   return `
-    <div class="cv-session-split">
+    <div class="cv-session-stack">
       <div class="cv-card" style="margin-bottom:0;">
         <div class="cv-sec-title">
           <span>当前会话 Token 构成</span>
           <span>估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
         </div>
-        <div class="cv-donut-grid">
+        <div class="cv-donut-wide">
           <svg class="cv-donut-svg" viewBox="0 0 76 76" aria-hidden="true">
             <circle cx="38" cy="38" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="8.5" />
             ${donutRings}
             <text x="38" y="36" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="11" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
             <text x="38" y="47" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="7.5">本会话</text>
           </svg>
-          <div>
+          <div class="cv-donut-metrics">
             ${donutParts
               .map(
                 (p) => `
-              <div class="cv-donut-row">
-                <span class="cv-legend-item"><span class="cv-dot" style="background:${p.col}"></span>${p.lbl}</span>
-                <span><strong>${fmtNum(p.val)}</strong> <span class="cv-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></span>
+              <div class="cv-donut-cell">
+                <div class="cv-legend-item"><span class="cv-dot" style="background:${p.col}"></span>${p.lbl}</div>
+                <div class="cv-donut-cell-v"><strong>${fmtNum(p.val)}</strong> <span class="cv-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></div>
               </div>`
               )
               .join('')}
-            <div class="cv-donut-row">
-              <span class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考</span>
-              <span><strong>${fmtNum(thinkTok)}</strong></span>
+            <div class="cv-donut-cell">
+              <div class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考</div>
+              <div class="cv-donut-cell-v"><strong>${fmtNum(thinkTok)}</strong></div>
             </div>
           </div>
         </div>
         ${
           cacheTok > 0
             ? `<div class="cv-save-strip">
-                <span>✦ 缓存命中 ${s?.cacheHitRate ?? 0}%</span>
-                <span>省约 ${cacheSavePct}% 输入费${estSavedUsd > 0.005 ? `（≈${fmtCost(estSavedUsd)}）` : ''}</span>
+                <span>✦ 提示词缓存命中率 ${s?.cacheHitRate ?? 0}%</span>
+                <span>省约 ${cacheSavePct}% 输入费${estSavedUsd > 0.005 ? `（≈ ${fmtCost(estSavedUsd)}）` : ''}</span>
               </div>`
             : ''
         }
@@ -1063,7 +1079,7 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
         </div>
         ${
           cats.length > 0
-            ? cats
+            ? `<div class="cv-cat-list">${cats
                 .map(
                   (c, idx) => `
                 <div class="cv-cat-item">
@@ -1080,14 +1096,14 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
                   ${
                     c.children && c.children.length > 0
                       ? `<div class="cv-chips">${c.children
-                          .slice(0, 5)
+                          .slice(0, 6)
                           .map((ch) => `<span class="cv-chip">${esc(ch.label)} · ${fmtNum(ch.tokens)}</span>`)
                           .join('')}</div>`
                       : ''
                   }
                 </div>`
                 )
-                .join('')
+                .join('')}</div>`
             : '<div class="cv-empty">当前会话尚未记录上下文分类拆解。</div>'
         }
       </div>
@@ -1787,15 +1803,38 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
     .cv-st.is-err { color: ${isDark ? '#fb7185' : '#e11d48'}; }
 
-    /* 本会话拆解双栏 */
-    .cv-session-split { display: grid; grid-template-columns: 1fr 1.15fr; gap: 7px; }
-    .cv-donut-grid { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: center; }
+    /* 本会话拆解上下结构（零空白浪费） */
+    .cv-session-stack { display: flex; flex-direction: column; gap: 7px; }
+    .cv-donut-wide { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; align-items: center; }
     .cv-donut-svg { width: 76px; height: 76px; display: block; }
-    .cv-donut-row {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 6px; font-size: 10px; line-height: 1.35; margin-bottom: 3.5px; font-variant-numeric: tabular-nums;
+    .cv-donut-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
     }
-    .cv-donut-row:last-child { margin-bottom: 0; }
+    .cv-donut-cell {
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 7.5px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .cv-donut-cell-v {
+      margin-top: 3px;
+      font-size: 12px;
+      color: ${text};
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cv-cat-list {
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .cv-cat-list::-webkit-scrollbar { width: 4px; }
+    .cv-cat-list::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
     .cv-save-strip {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
       margin-top: 7px; padding: 5px 7px; border-radius: 6.5px;
