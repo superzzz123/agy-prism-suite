@@ -1047,7 +1047,7 @@ var SqliteAnalyticsService = class {
       return [];
     }
   }
-  getActiveSessionMetrics(preferredConversationId) {
+  getActiveSessionMetrics(preferredConversationId, options) {
     const summaries = this.readSummariesMap();
     const subagentCounts = /* @__PURE__ */ new Map();
     for (const s of summaries.values()) {
@@ -1055,7 +1055,8 @@ var SqliteAnalyticsService = class {
         subagentCounts.set(s.parentConversationId, (subagentCounts.get(s.parentConversationId) ?? 0) + 1);
       }
     }
-    const targetId = preferredConversationId?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+    const strict = Boolean(options?.strict);
+    const targetId = preferredConversationId !== void 0 ? preferredConversationId.trim() : strict ? "" : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || "";
     if (targetId) {
       const desktopFile = join4(this.desktopDir, "conversations", `${targetId}.db`);
       if (existsSync4(desktopFile)) {
@@ -1077,6 +1078,9 @@ var SqliteAnalyticsService = class {
           return this.buildSessionMetrics(targetId, "cli", parsed2, summaries.get(targetId), 0);
         }
       }
+      if (strict) return null;
+    } else if (strict) {
+      return null;
     }
     const desktopFiles = this.listDbFiles(this.desktopDir, "desktop");
     const chosen = desktopFiles.find((f) => !summaries.get(f.conversationId)?.parentConversationId) || desktopFiles[0] || this.listDbFiles(this.cliDir, "cli")[0];

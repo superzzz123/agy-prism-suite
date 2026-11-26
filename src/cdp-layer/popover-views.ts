@@ -201,7 +201,7 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
     </svg>
     <div class="cv-chart-foot">
       <span>近 ${turns.length} 轮上下文轨迹</span>
-      <span>最新 #${last.idx}：${fmtNum(last.usedTokens)}（Δ ${deltaTxt}）</span>
+      <span>最新 #${last.idx}：${fmtNum(last.usedTokens)}（本轮 ${deltaTxt}）</span>
     </div>
   `;
 }
@@ -857,10 +857,10 @@ function renderContextPopHtml(st: PopoverRenderState): string {
 
     <div class="cv-card">
       <div class="cv-sec-title">
-        <span>全景脉冲趋势</span>
+        <span title="展示每轮发送给模型的上下文体积变化：总量=累计上下文体积，单轮增量=每轮净增减（绿色表示压缩释放）">每轮上下文变化</span>
         <div class="cv-seg">
-          <button type="button" class="${st.trendMode === 'total' ? 'is-active' : ''}" data-trend="total">总量</button>
-          <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">增量 Δ</button>
+          <button type="button" class="${st.trendMode === 'total' ? 'is-active' : ''}" data-trend="total">每轮总量</button>
+          <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">单轮增量</button>
         </div>
       </div>
       ${buildContextTrendSvg(s, st.trendMode, st.isDark)}
@@ -1010,7 +1010,7 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
                     <th class="r">首字</th>
                     <th class="r">耗时</th>
                     <th class="r">速率</th>
-                    <th class="r">产出 / Δ</th>
+                    <th class="r">产出 / 增量</th>
                   </tr>
                 </thead>
                 <tbody>

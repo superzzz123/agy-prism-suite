@@ -4,9 +4,9 @@
 // src/cdp-layer/sidecar.ts
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { dirname, join as join10, resolve } from "node:path";
+import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir8 } from "node:os";
+import { dirname, join as join11, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/auto-title-service.ts
@@ -2945,9 +2945,338 @@ function loadActiveCustomLocalePack(dataDir2, localeCode) {
   };
 }
 
-// src/core/quota-service.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+// src/core/mascot-assistant.ts
+import { execFileSync as execFileSync2, spawn as spawn2 } from "node:child_process";
+import { existsSync as existsSync6, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
+import { homedir as homedir4, tmpdir as tmpdir2 } from "node:os";
 import { join as join6 } from "node:path";
+var SPECIES_PERSONA = {
+  "prism-sprite": { name: "\u68F1\u955C\u7CBE\u7075", style: "\u7075\u52A8\u6E05\u6F88\u3001\u559C\u6B22\u7528\u5149\u5B66\u4E0E\u5149\u8C31\u6BD4\u55BB\u3001\u7B80\u77ED\u6E29\u67D4" },
+  "quantum-fox": { name: "\u91CF\u5B50\u72D0", style: "\u673A\u7075\u5143\u6C14\u3001\u5E72\u52B2\u5341\u8DB3\u3001\u5E26\u4E00\u70B9\u4FCF\u76AE\u9F13\u52B1\u611F" },
+  "astro-owl": { name: "\u591C\u822A\u732B\u5934\u9E70", style: "\u6C89\u7A33\u9760\u8C31\u3001\u6761\u7406\u6E05\u6670\u3001\u50CF\u8D34\u5FC3\u67B6\u6784\u5E08\u4F19\u4F34" },
+  "crystal-slime": { name: "\u6C34\u6676\u53F2\u83B1\u59C6", style: "\u8F6F\u840C\u6CBB\u6108\u3001\u8F7B\u677E\u5E7D\u9ED8\u3001\u64C5\u957F\u7F13\u89E3\u5199\u4EE3\u7801\u7126\u8651" }
+};
+var MASCOT_REPLY_SCHEMA = JSON.stringify({
+  type: "object",
+  properties: {
+    reply: { type: "string" },
+    partnerReply: { type: "string" }
+  },
+  required: ["reply"]
+});
+function findAgyBinary2() {
+  const candidates = [
+    process.env.AGY_BIN?.trim(),
+    join6(homedir4(), ".local", "bin", "agy"),
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+    "/Applications/Antigravity.app/Contents/Resources/app/bin/agy"
+  ].filter((p) => Boolean(p));
+  for (const p of candidates) {
+    if (existsSync6(p)) return p;
+  }
+  try {
+    const out = execFileSync2("which", ["agy"], { encoding: "utf8", timeout: 2500 }).trim();
+    if (out && existsSync6(out)) return out;
+  } catch {
+  }
+  return null;
+}
+function selectCheapestFastCliModel(quota) {
+  const models = quota?.models ?? [];
+  const candidates = models.filter((m) => m.state !== "exhausted").map((m) => `${m.modelId} ${m.label}`.toLowerCase());
+  if (candidates.some((s) => s.includes("flash-lite") || s.includes("flash_lite"))) {
+    return "gemini-2.5-flash-lite";
+  }
+  if (candidates.some((s) => s.includes("gemini-3-flash") || s.includes("gemini 3 flash"))) {
+    return "gemini-3-flash";
+  }
+  if (candidates.some((s) => s.includes("flash"))) {
+    return "gemini-3-flash";
+  }
+  if (candidates.some((s) => s.includes("haiku"))) {
+    return "claude-haiku-4-5";
+  }
+  return "gemini-3-flash";
+}
+function fmtTok(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+function buildCompactContext(input) {
+  const lines = [];
+  if (input.session) {
+    const s = input.session;
+    lines.push(
+      `\u5F53\u524D\u4F1A\u8BDD\uFF1A\u6807\u9898\u300C${s.title.slice(0, 48)}\u300D\uFF0C\u6A21\u578B=${s.modelName}\uFF0C\u4E0A\u4E0B\u6587\u5360\u7528=${s.contextUsagePercent}%\uFF08${fmtTok(s.contextUsedTokens)}/${fmtTok(s.contextMaxTokens)}\uFF09\uFF0C\u7D2F\u8BA1=${s.generationCount}\u8F6E\uFF0C\u7F13\u5B58\u547D\u4E2D=${s.cacheHitRate}%\uFF0C\u6D41\u5F0F\u901F\u5EA6=${s.streamingTps ?? "\u65E0"} tok/s\uFF0C\u8D39\u7528\u2248$${s.estimatedCostUsd.toFixed(3)}`
+    );
+  } else {
+    lines.push("\u5F53\u524D\u4F1A\u8BDD\uFF1A\u5168\u65B0\u7A7A\u767D\u5BF9\u8BDD\uFF08\u5C1A\u65E0\u6D88\u8017\u8BB0\u5F55\uFF09");
+  }
+  if (input.taskProgress && (input.taskProgress.totalSteps > 0 || input.taskProgress.phase !== "idle")) {
+    const tp = input.taskProgress;
+    lines.push(
+      `\u4EFB\u52A1\u72B6\u6001\uFF1A\u9636\u6BB5=${tp.phase}\uFF0C\u8FDB\u5EA6=${tp.completedSteps}/${tp.totalSteps}\uFF0C\u7126\u70B9=${tp.headline.slice(0, 50)}\uFF0C\u5DE5\u5177\u8C03\u7528=${tp.toolCallCount}\u6B21`
+    );
+  }
+  if (input.todayUsage) {
+    const t = input.todayUsage;
+    const topModel = t.models[0]?.modelName || "\u6682\u65E0";
+    lines.push(
+      `\u4ECA\u65E5\u7EDF\u8BA1\uFF1A\u8BF7\u6C42=${t.totalRequests}\u6B21\uFF0C\u603BToken=${fmtTok(t.totalTokens)}\uFF0C\u7F13\u5B58\u547D\u4E2D=${t.overallCacheHitRate}%\uFF0C\u8D39\u7528\u2248$${t.estimatedTotalCostUsd.toFixed(2)}\uFF08\u7F13\u5B58\u7701$${t.estimatedCacheSavedUsd.toFixed(2)}\uFF09\uFF0C\u4E3B\u529B\u6A21\u578B=${topModel}`
+    );
+  }
+  if (input.quota && input.quota.groups.length > 0) {
+    const qStr = input.quota.groups.slice(0, 3).map((g) => `${g.displayName}:${Math.round(g.primaryBucket?.remainingPercent ?? 0)}%`).join(" / ");
+    lines.push(`\u5F53\u524D\u989D\u5EA6\u4F59\u91CF\uFF1A${qStr}`);
+  }
+  return lines.join("\n");
+}
+function buildLocalFallbackReply(input) {
+  const persona = SPECIES_PERSONA[input.species] || SPECIES_PERSONA["prism-sprite"];
+  if (input.kind === "session_summary") {
+    if (!input.session) {
+      return {
+        reply: `\u5168\u65B0\u7A7A\u767D\u5BF9\u8BDD\u5DF2\u5C31\u7EEA\uFF01\u4E0A\u4E0B\u6587 0%\uFF0C\u601D\u8DEF\u8F7B\u76C8\uFF0C\u968F\u65F6\u53EF\u4EE5\u5F00\u5E72 \u2726`,
+        partnerReply: input.duo ? "\u6211\u5DF2\u7ECF\u51C6\u5907\u597D\u966A\u8DD1\u5566~" : void 0
+      };
+    }
+    const s = input.session;
+    const tp = input.taskProgress;
+    const stepTxt = tp && tp.totalSteps > 0 ? `\uFF0C\u4EFB\u52A1\u5DF2\u5B8C\u6210 ${tp.completedSteps}/${tp.totalSteps} \u6B65` : "";
+    const warn = s.contextUsagePercent >= 78 ? "\uFF0C\u4E0A\u4E0B\u6587\u504F\u9AD8\u5EFA\u8BAE\u70B9\u4E00\u4E0B\u538B\u7F29" : "\uFF0C\u6C34\u4F4D\u5F88\u5065\u5EB7";
+    return {
+      reply: `\u5F53\u524D\u7528 ${s.modelName} \u804A\u4E86 ${s.generationCount} \u8F6E${stepTxt}\uFF1B\u4E0A\u4E0B\u6587 ${s.contextUsagePercent}%\uFF08\u7F13\u5B58\u547D\u4E2D ${s.cacheHitRate}%\uFF09${warn}\u3002`,
+      partnerReply: input.duo ? s.contextUsagePercent >= 78 ? "\u538B\u7F29\u4E00\u4E0B\u7ACB\u523B\u8F7B\u88C5\u4E0A\u9635\uFF01" : "\u8282\u594F\u8D85\u7A33\uFF0C\u7EE7\u7EED\u51B2\uFF01" : void 0
+    };
+  }
+  if (input.kind === "today_brief") {
+    const t = input.todayUsage;
+    if (!t || t.totalRequests === 0) {
+      return {
+        reply: "\u4ECA\u5929\u8FD8\u6CA1\u6709\u6A21\u578B\u8C03\u7528\u8BB0\u5F55\u5462\uFF0C\u53D1\u7B2C\u4E00\u6761\u6D88\u606F\u540E\u6211\u6765\u5E2E\u4F60\u5B9E\u65F6\u7EDF\u8BA1\uFF01",
+        partnerReply: input.duo ? "\u4ECA\u65E5\u9996\u80DC\u7B49\u4F60\u5F00\u542F~" : void 0
+      };
+    }
+    const qMin = (input.quota?.groups ?? []).reduce((mn, g) => {
+      const p = g.primaryBucket?.remainingPercent;
+      return typeof p === "number" && p < mn ? p : mn;
+    }, 100);
+    return {
+      reply: `\u4ECA\u65E5\u5DF2\u8C03\u7528 ${t.totalRequests} \u6B21\uFF0C\u6D88\u8017 ${fmtTok(t.totalTokens)} Token\uFF0C\u7F13\u5B58\u547D\u4E2D ${t.overallCacheHitRate}% \u5E2E\u4F60\u7701\u4E0B $${t.estimatedCacheSavedUsd.toFixed(2)}\uFF0C\u6700\u4F4E\u989D\u5EA6\u6C60\u5269 ${Math.round(qMin)}%\u3002`,
+      partnerReply: input.duo ? t.overallCacheHitRate >= 75 ? "\u8FD9\u7F13\u5B58\u547D\u4E2D\u7387\u592A\u6F02\u4EAE\u4E86\uFF01" : "\u8BB0\u5F97\u559D\u53E3\u6C34\u4F11\u606F\u4E0B\u773C~" : void 0
+    };
+  }
+  if (input.kind === "custom" && input.question) {
+    return {
+      reply: `${persona.name}\u6536\u5230\u4F60\u7684\u6D88\u606F\u5566\uFF01\u6682\u672A\u8FDE\u901A\u8F7B\u91CF\u6A21\u578B\uFF0C\u5148\u9644\u4E0A\u901F\u89C8\uFF1A${input.session ? `\u5F53\u524D\u4E0A\u4E0B\u6587 ${input.session.contextUsagePercent}%\uFF0C\u7F13\u5B58 ${input.session.cacheHitRate}%` : "\u5F53\u524D\u4E3A\u7A7A\u767D\u65B0\u5BF9\u8BDD"}\u3002`,
+      partnerReply: input.duo ? "\u6709\u9700\u8981\u968F\u65F6\u518D\u70B9\u6211\u6C47\u603B~" : void 0
+    };
+  }
+  return {
+    reply: `${persona.name}\u4E00\u76F4\u5728\u8F93\u5165\u6846\u4E0A\u65B9\u966A\u7740\u4F60\uFF01${input.session ? `\u8FD9\u8F6E\u8282\u594F\u5F88\u7A33\uFF0C\u4E0A\u4E0B\u6587\u624D ${input.session.contextUsagePercent}%\u3002` : "\u65B0\u5BF9\u8BDD\u6E05\u723D\u5F00\u5C40\uFF0C\u4E00\u8D77\u9AD8\u6548\u63A8\u8FDB\u5427 \u2726"}`,
+    partnerReply: input.duo ? "\u53CC\u500D\u5143\u6C14\u52A0\u6301\u4E2D\uFF01" : void 0
+  };
+}
+function buildPromptText(input) {
+  const persona = SPECIES_PERSONA[input.species] || SPECIES_PERSONA["prism-sprite"];
+  const ctx = buildCompactContext(input);
+  let taskLine = "";
+  if (input.kind === "session_summary") {
+    taskLine = "\u8BF7\u7528 2 \u53E5\u7CBE\u70BC\u4E2D\u6587\u603B\u7ED3\u5F53\u524D\u4F1A\u8BDD\u7684\u8FDB\u5C55\u3001\u4E0A\u4E0B\u6587\u5065\u5EB7\u5EA6\u53CA\u4E00\u6761\u53EF\u6267\u884C\u5EFA\u8BAE\uFF08\u603B\u5B57\u6570\u4E0D\u8D85\u8FC7 75 \u5B57\uFF09\u3002";
+  } else if (input.kind === "today_brief") {
+    taskLine = "\u8BF7\u7528 2 \u53E5\u7CBE\u70BC\u4E2D\u6587\u64AD\u62A5\u4ECA\u5929\u7684\u7528\u91CF\u3001\u7F13\u5B58\u8282\u7701\u548C\u914D\u989D\u4F59\u91CF\uFF0C\u7ED9\u4E00\u53E5\u8F7B\u677E\u62A4\u773C/\u8282\u594F\u5EFA\u8BAE\uFF08\u603B\u5B57\u6570\u4E0D\u8D85\u8FC7 75 \u5B57\uFF09\u3002";
+  } else if (input.kind === "cheer") {
+    taskLine = "\u8BF7\u7ED3\u5408\u5F53\u524D\u5DE5\u4F5C\u72B6\u6001\uFF0C\u7528 1 \u53E5\u4FCF\u76AE\u6E29\u6696\u7684\u8BDD\u7ED9\u5F00\u53D1\u8005\u6253\u6C14\u4E92\u52A8\uFF08\u4E0D\u8D85\u8FC7 45 \u5B57\uFF09\u3002";
+  } else {
+    taskLine = `\u5F00\u53D1\u8005\u5BF9\u4F60\u8BF4\uFF1A\u300C${(input.question || "").trim().slice(0, 220)}\u300D\u3002\u8BF7\u7ED3\u5408\u4E0A\u65B9\u5B9E\u65F6\u6570\u636E\u7528\u7B80\u6D01\u81EA\u7136\u3001\u7B26\u5408\u4EBA\u8BBE\u7684\u4E2D\u6587\u56DE\u7B54\uFF08\u4E0D\u8D85\u8FC7 95 \u5B57\uFF09\u3002`;
+  }
+  const duoRule = input.duo ? "\u5F53\u524D\u5F00\u542F\u4E86\u53CC\u5BA0\u4F34\u4FA3\u6A21\u5F0F\uFF0C\u8BF7\u989D\u5916\u5728 partnerReply \u4E2D\u63D0\u4F9B 1 \u53E5\u7B80\u77ED\u63A5\u6897\u9644\u548C\uFF08\u4E0D\u8D85\u8FC7 22 \u5B57\uFF09\u3002" : "\u65E0\u9700 partnerReply\uFF0C\u53EF\u7559\u7A7A\u5B57\u7B26\u4E32\u3002";
+  return [
+    `\u4F60\u662F Antigravity \u684C\u9762\u5BA0\u7269\u300C${persona.name}\u300D\uFF0C\u6027\u683C\uFF1A${persona.style}\u3002`,
+    "\u53EA\u8F93\u51FA\u7B26\u5408 JSON Schema \u7684 JSON \u5BF9\u8C61\uFF0C\u4E25\u7981\u8F93\u51FA\u591A\u4F59\u89E3\u91CA\u6216 Markdown \u4EE3\u7801\u5757\u3002",
+    duoRule,
+    "",
+    "\u3010\u5B9E\u65F6\u53EA\u8BFB\u72B6\u6001\u3011",
+    ctx,
+    "",
+    "\u3010\u672C\u6B21\u8981\u6C42\u3011",
+    taskLine
+  ].join("\n");
+}
+function parseJsonReply(rawStdout) {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return null;
+  const tryParse = (s) => {
+    try {
+      const obj = JSON.parse(s);
+      return obj && typeof obj === "object" ? obj : null;
+    } catch {
+      return null;
+    }
+  };
+  const outer = tryParse(trimmed);
+  if (outer) {
+    if (typeof outer.reply === "string") {
+      return {
+        reply: outer.reply.trim(),
+        partnerReply: typeof outer.partnerReply === "string" ? outer.partnerReply.trim() : void 0
+      };
+    }
+    const candidateStr = typeof outer.result === "string" && outer.result || typeof outer.response === "string" && outer.response || typeof outer.text === "string" && outer.text || typeof outer.output === "string" && outer.output || "";
+    if (candidateStr) {
+      const inner = tryParse(candidateStr.trim().replace(/^```json\s*|\s*```$/g, ""));
+      if (inner && typeof inner.reply === "string") {
+        return {
+          reply: inner.reply.trim(),
+          partnerReply: typeof inner.partnerReply === "string" ? inner.partnerReply.trim() : void 0
+        };
+      }
+      return { reply: candidateStr.trim().slice(0, 140) };
+    }
+  }
+  const match = trimmed.match(/\{[\s\S]*?"reply"\s*:\s*"[\s\S]*?\}/);
+  if (match) {
+    const inner = tryParse(match[0]);
+    if (inner && typeof inner.reply === "string") {
+      return {
+        reply: inner.reply.trim(),
+        partnerReply: typeof inner.partnerReply === "string" ? inner.partnerReply.trim() : void 0
+      };
+    }
+  }
+  return null;
+}
+async function runMascotQuickQuery(input) {
+  const startMs = Date.now();
+  const cliModel = selectCheapestFastCliModel(input.quota);
+  const agyBin = findAgyBinary2();
+  if (!agyBin) {
+    const fb = buildLocalFallbackReply(input);
+    return {
+      ok: true,
+      reply: fb.reply,
+      partnerReply: fb.partnerReply,
+      modelUsed: "local-fallback",
+      usedFallback: true,
+      durationMs: Date.now() - startMs
+    };
+  }
+  const childEnv = { ...process.env, PRISM_MASCOT_WORKER: "1" };
+  for (const key of [
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_PROJECT_ID",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN"
+  ]) {
+    delete childEnv[key];
+  }
+  const scratchCwd = mkdtempSync2(join6(tmpdir2(), "agy-prism-mascot-"));
+  const promptText = buildPromptText(input);
+  return new Promise((resolvePromise) => {
+    const child = spawn2(
+      agyBin,
+      [
+        "--input-format",
+        "text",
+        "--output-format",
+        "json",
+        "--json-schema",
+        MASCOT_REPLY_SCHEMA,
+        "--model",
+        cliModel,
+        "--effort",
+        "low",
+        "--disable-slash-commands",
+        "--sandbox",
+        "--print-timeout",
+        "22s"
+      ],
+      {
+        cwd: scratchCwd,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"]
+      }
+    );
+    let stdout = "";
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        rmSync2(scratchCwd, { recursive: true, force: true });
+      } catch {
+      }
+      resolvePromise(res);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+      }
+      const fb = buildLocalFallbackReply(input);
+      finish({
+        ok: true,
+        reply: fb.reply,
+        partnerReply: fb.partnerReply,
+        modelUsed: `${cliModel} (\u8D85\u65F6\u8F6C\u672C\u5730\u5FEB\u62A5)`,
+        usedFallback: true,
+        durationMs: Date.now() - startMs
+      });
+    }, 26e3);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.on("error", () => {
+      const fb = buildLocalFallbackReply(input);
+      finish({
+        ok: true,
+        reply: fb.reply,
+        partnerReply: fb.partnerReply,
+        modelUsed: "local-fallback",
+        usedFallback: true,
+        durationMs: Date.now() - startMs
+      });
+    });
+    child.on("close", () => {
+      const parsed = parseJsonReply(stdout);
+      if (parsed?.reply) {
+        finish({
+          ok: true,
+          reply: parsed.reply,
+          partnerReply: input.duo && parsed.partnerReply ? parsed.partnerReply : void 0,
+          modelUsed: cliModel,
+          usedFallback: false,
+          durationMs: Date.now() - startMs
+        });
+        return;
+      }
+      const fb = buildLocalFallbackReply(input);
+      finish({
+        ok: true,
+        reply: fb.reply,
+        partnerReply: fb.partnerReply,
+        modelUsed: `${cliModel} (\u672C\u5730\u515C\u5E95)`,
+        usedFallback: true,
+        durationMs: Date.now() - startMs
+      });
+    });
+    try {
+      child.stdin.write(promptText, "utf8");
+      child.stdin.end();
+    } catch {
+    }
+  });
+}
+
+// src/core/quota-service.ts
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join7 } from "node:path";
 var CACHE_TTL_MS = 15e3;
 var STALE_THRESHOLD_MS = 18e4;
 var MAX_SAMPLES = 240;
@@ -2971,7 +3300,7 @@ function classifyFraction(fraction, lowThresholdPct) {
 }
 function loadSamples(filePath) {
   try {
-    if (!existsSync6(filePath)) return [];
+    if (!existsSync7(filePath)) return [];
     const parsed = JSON.parse(readFileSync6(filePath, "utf8"));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -2981,7 +3310,7 @@ function loadSamples(filePath) {
 function saveSamples(dataDir2, samples) {
   try {
     mkdirSync5(dataDir2, { recursive: true });
-    const filePath = join6(dataDir2, "quota-samples.json");
+    const filePath = join7(dataDir2, "quota-samples.json");
     const tmpPath = `${filePath}.${process.pid}.tmp`;
     writeFileSync4(tmpPath, JSON.stringify(samples.slice(-MAX_SAMPLES)), { encoding: "utf8", mode: 384 });
     renameSync4(tmpPath, filePath);
@@ -3071,7 +3400,7 @@ var QuotaService = class {
         state: classifyFraction(frac, lowThresholdPct)
       };
     });
-    const samplesPath = join6(this.dataDir, "quota-samples.json");
+    const samplesPath = join7(this.dataDir, "quota-samples.json");
     const samples = loadSamples(samplesPath);
     let samplesDirty = false;
     const rawGroups = summaryRes.data?.response?.groups ?? [];
@@ -3163,9 +3492,9 @@ var QuotaService = class {
 };
 
 // src/core/session-search.ts
-import { existsSync as existsSync7, readFileSync as readFileSync7 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join8 } from "node:path";
 function stripSystemTags(text) {
   return text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, " ").replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, " ").replace(/<\/?USER_REQUEST>/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -3181,7 +3510,7 @@ function extractSnippet(text, queryLower) {
 var SessionSearchService = class {
   appDataDir;
   constructor(appDataDir) {
-    this.appDataDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join7(homedir4(), ".gemini", "antigravity");
+    this.appDataDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join8(homedir5(), ".gemini", "antigravity");
   }
   async listSessions(options) {
     const res = await callConversationServiceRpc("ListConversations", {
@@ -3234,7 +3563,7 @@ var SessionSearchService = class {
           archived: sess.archived
         });
       }
-      const transcriptPath = join7(
+      const transcriptPath = join8(
         this.appDataDir,
         "brain",
         sess.conversationId,
@@ -3242,7 +3571,7 @@ var SessionSearchService = class {
         "logs",
         "transcript.jsonl"
       );
-      if (!existsSync7(transcriptPath)) continue;
+      if (!existsSync8(transcriptPath)) continue;
       try {
         const raw = readFileSync7(transcriptPath, "utf8");
         if (!raw.toLowerCase().includes(qLower)) continue;
@@ -3316,10 +3645,10 @@ var SessionSearchService = class {
 };
 
 // src/core/sqlite-analytics.ts
-import { existsSync as existsSync8, readdirSync as readdirSync3, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync9, readdirSync as readdirSync3, statSync as statSync4 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir as homedir5 } from "node:os";
-import { basename as basename2, join as join8 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { basename as basename2, join as join9 } from "node:path";
 
 // src/core/protobuf.ts
 function readVarint(bytes, start) {
@@ -3521,9 +3850,9 @@ var SqliteAnalyticsService = class {
   desktopDir;
   cliDir;
   constructor(appDataDir) {
-    const home = homedir5();
-    this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join8(home, ".gemini", "antigravity");
-    this.cliDir = join8(home, ".gemini", "antigravity-cli");
+    const home = homedir6();
+    this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join9(home, ".gemini", "antigravity");
+    this.cliDir = join9(home, ".gemini", "antigravity-cli");
   }
   isSqliteAvailable() {
     return DatabaseSyncClass !== null;
@@ -3531,8 +3860,8 @@ var SqliteAnalyticsService = class {
   readSummariesMap() {
     const map = /* @__PURE__ */ new Map();
     if (!DatabaseSyncClass) return map;
-    const dbPath = join8(this.desktopDir, "conversation_summaries.db");
-    if (!existsSync8(dbPath)) return map;
+    const dbPath = join9(this.desktopDir, "conversation_summaries.db");
+    if (!existsSync9(dbPath)) return map;
     let db = null;
     try {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
@@ -3559,7 +3888,7 @@ var SqliteAnalyticsService = class {
     return map;
   }
   readConversationDb(filePath) {
-    if (!DatabaseSyncClass || !existsSync8(filePath)) return null;
+    if (!DatabaseSyncClass || !existsSync9(filePath)) return null;
     let stamp = "";
     let fallbackMtime = 0;
     try {
@@ -3813,11 +4142,11 @@ var SqliteAnalyticsService = class {
     };
   }
   listDbFiles(dir, source) {
-    const convDir = join8(dir, "conversations");
-    if (!existsSync8(convDir)) return [];
+    const convDir = join9(dir, "conversations");
+    if (!existsSync9(convDir)) return [];
     try {
       return readdirSync3(convDir).filter((f) => f.endsWith(".db")).map((f) => {
-        const filePath = join8(convDir, f);
+        const filePath = join9(convDir, f);
         let mtimeMs = 0;
         try {
           mtimeMs = statSync4(filePath).mtimeMs;
@@ -3840,7 +4169,7 @@ var SqliteAnalyticsService = class {
       return [];
     }
   }
-  getActiveSessionMetrics(preferredConversationId) {
+  getActiveSessionMetrics(preferredConversationId, options) {
     const summaries = this.readSummariesMap();
     const subagentCounts = /* @__PURE__ */ new Map();
     for (const s of summaries.values()) {
@@ -3848,10 +4177,11 @@ var SqliteAnalyticsService = class {
         subagentCounts.set(s.parentConversationId, (subagentCounts.get(s.parentConversationId) ?? 0) + 1);
       }
     }
-    const targetId = preferredConversationId?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+    const strict = Boolean(options?.strict);
+    const targetId = preferredConversationId !== void 0 ? preferredConversationId.trim() : strict ? "" : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || "";
     if (targetId) {
-      const desktopFile = join8(this.desktopDir, "conversations", `${targetId}.db`);
-      if (existsSync8(desktopFile)) {
+      const desktopFile = join9(this.desktopDir, "conversations", `${targetId}.db`);
+      if (existsSync9(desktopFile)) {
         const parsed2 = this.readConversationDb(desktopFile);
         if (parsed2) {
           return this.buildSessionMetrics(
@@ -3863,13 +4193,16 @@ var SqliteAnalyticsService = class {
           );
         }
       }
-      const cliFile = join8(this.cliDir, "conversations", `${targetId}.db`);
-      if (existsSync8(cliFile)) {
+      const cliFile = join9(this.cliDir, "conversations", `${targetId}.db`);
+      if (existsSync9(cliFile)) {
         const parsed2 = this.readConversationDb(cliFile);
         if (parsed2) {
           return this.buildSessionMetrics(targetId, "cli", parsed2, summaries.get(targetId), 0);
         }
       }
+      if (strict) return null;
+    } else if (strict) {
+      return null;
     }
     const desktopFiles = this.listDbFiles(this.desktopDir, "desktop");
     const chosen = desktopFiles.find((f) => !summaries.get(f.conversationId)?.parentConversationId) || desktopFiles[0] || this.listDbFiles(this.cliDir, "cli")[0];
@@ -4585,9 +4918,9 @@ var SqliteAnalyticsService = class {
 };
 
 // src/core/task-progress.ts
-import { existsSync as existsSync9, readFileSync as readFileSync8, statSync as statSync5 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { basename as basename3, join as join9 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync8, statSync as statSync5 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { basename as basename3, join as join10 } from "node:path";
 var TOOL_LABEL_MAP = {
   read_file: "\u8BFB\u53D6\u6587\u4EF6",
   write_file: "\u5199\u5165\u6587\u4EF6",
@@ -4698,16 +5031,16 @@ var TaskProgressService = class {
   brainRoot;
   cache = /* @__PURE__ */ new Map();
   constructor(brainRoot) {
-    this.brainRoot = brainRoot || join9(homedir6(), ".gemini", "antigravity", "brain");
+    this.brainRoot = brainRoot || join10(homedir7(), ".gemini", "antigravity", "brain");
   }
   getTaskProgress(conversationId) {
     const cid = (conversationId || "").trim();
     if (!cid) return null;
-    const convDir = join9(this.brainRoot, cid);
-    if (!existsSync9(convDir)) return null;
-    const transcriptPath = join9(convDir, ".system_generated", "logs", "transcript.jsonl");
-    const taskMdPath = join9(convDir, "task.md");
-    const planMdPath = join9(convDir, "plan.md");
+    const convDir = join10(this.brainRoot, cid);
+    if (!existsSync10(convDir)) return null;
+    const transcriptPath = join10(convDir, ".system_generated", "logs", "transcript.jsonl");
+    const taskMdPath = join10(convDir, "task.md");
+    const planMdPath = join10(convDir, "plan.md");
     const statStamp = (p) => {
       try {
         const s = statSync5(p);
@@ -4721,7 +5054,7 @@ var TaskProgressService = class {
     if (hit && hit.stamp === stamp) {
       return hit.snapshot;
     }
-    const lines = existsSync9(transcriptPath) ? readTailLines(transcriptPath) : [];
+    const lines = existsSync10(transcriptPath) ? readTailLines(transcriptPath) : [];
     const parsedLines = [];
     for (const line of lines) {
       try {
@@ -4808,7 +5141,7 @@ var TaskProgressService = class {
       }
     }
     let source = latestSteps.length > 0 ? "steps" : "transcript";
-    if (latestSteps.length === 0 && existsSync9(taskMdPath)) {
+    if (latestSteps.length === 0 && existsSync10(taskMdPath)) {
       try {
         const st = statSync5(taskMdPath);
         if (st.mtimeMs + 5 * 6e4 >= startedAtMs) {
@@ -4895,7 +5228,7 @@ var activeSessions = /* @__PURE__ */ new Map();
 var lastSettingsFingerprint = "";
 function resolveClientBundlePath() {
   const adjacent = resolve(__dirname, "cdp-client.js");
-  if (existsSync10(adjacent)) return adjacent;
+  if (existsSync11(adjacent)) return adjacent;
   return resolve(__dirname, "../../dist/cdp-client.js");
 }
 function buildInjectSource(settings, docGen) {
@@ -4919,7 +5252,7 @@ ${bundleCode}`;
 function writeStatus(state, message, enabled) {
   try {
     mkdirSync6(dataDir, { recursive: true });
-    const filePath = join10(dataDir, "layer2-status.json");
+    const filePath = join11(dataDir, "layer2-status.json");
     const payload = {
       enabled,
       state,
@@ -4936,18 +5269,18 @@ function writeStatus(state, message, enabled) {
 }
 function resolveDevToolsPortFile() {
   const fromEnv = process.env.AGY_BROWSER_ACTIVE_PORT_FILE?.trim();
-  if (fromEnv && existsSync10(fromEnv)) return fromEnv;
+  if (fromEnv && existsSync11(fromEnv)) return fromEnv;
   if (process.platform === "darwin") {
-    return join10(homedir7(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
+    return join11(homedir8(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
   }
   if (process.platform === "win32") {
-    return join10(process.env.APPDATA || join10(homedir7(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort");
+    return join11(process.env.APPDATA || join11(homedir8(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort");
   }
-  return join10(process.env.XDG_CONFIG_HOME || join10(homedir7(), ".config"), "Antigravity", "DevToolsActivePort");
+  return join11(process.env.XDG_CONFIG_HOME || join11(homedir8(), ".config"), "Antigravity", "DevToolsActivePort");
 }
 function readDebugPort() {
   const p = resolveDevToolsPortFile();
-  if (!existsSync10(p)) return null;
+  if (!existsSync11(p)) return null;
   try {
     const firstLine = readFileSync9(p, "utf8").split(/\r?\n/)[0]?.trim() || "";
     const port = Number.parseInt(firstLine, 10);
@@ -4983,12 +5316,15 @@ function attachTarget(target, settings) {
     ws.send(JSON.stringify({ id, method, params }));
     return id;
   };
-  const pushTelemetryToPage = async (forceRefresh = false, conversationId) => {
+  const pushTelemetryToPage = async (forceRefresh = false, conversationId, isNewChat = false) => {
+    const strict = isNewChat || Boolean(conversationId);
     const [quota, session] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
-      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId))
+      Promise.resolve(
+        isNewChat ? null : analyticsService.getActiveSessionMetrics(conversationId, { strict })
+      )
     ]);
-    const taskProgress = session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+    const taskProgress = !isNewChat && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -5061,7 +5397,38 @@ function attachTarget(target, settings) {
           });
         };
         if (body.type === "pull_metrics") {
-          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId);
+          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
+        } else if (body.type === "mascot_ask") {
+          void (async () => {
+            const isBlank = Boolean(body.isNewChat);
+            const strict = isBlank || Boolean(body.conversationId);
+            const [quota, session, todayUsage] = await Promise.all([
+              quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: settings.quota.lowThresholdPercent }),
+              Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
+              Promise.resolve(analyticsService.getRichUsageDashboard("today", 20))
+            ]);
+            const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+            const res = await runMascotQuickQuery({
+              kind: body.kind || "cheer",
+              species: body.species || settings.layer2Cdp.mascotSpecies || "prism-sprite",
+              duo: Boolean(body.duo),
+              question: body.question,
+              session,
+              taskProgress,
+              quota,
+              todayUsage
+            });
+            send("Runtime.evaluate", {
+              expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                type: "mascot_reply",
+                requestId: body.requestId,
+                reply: res.reply,
+                partnerReply: res.partnerReply,
+                modelUsed: res.modelUsed
+              })})`,
+              silent: true
+            });
+          })();
         } else if (body.type === "session_action" && body.conversationId) {
           void searchService.updateSessionAnnotations(body.conversationId, {
             title: typeof body.title === "string" ? body.title : void 0,
@@ -5095,7 +5462,7 @@ function attachTarget(target, settings) {
           }
         } else if (body.type === "open_local_file" && body.filePath) {
           const targetPath = resolve(body.filePath);
-          if (!existsSync10(targetPath)) {
+          if (!existsSync11(targetPath)) {
             notifyToast("\u76EE\u6807\u8DEF\u5F84\u5728\u672C\u5730\u4E0D\u5B58\u5728");
           } else if (process.platform === "darwin") {
             const args = body.reveal ? ["-R", targetPath] : [targetPath];
@@ -5151,8 +5518,8 @@ async function pollLoop() {
 }
 function consumeHostActionQueue() {
   if (activeSessions.size === 0) return;
-  const actionPath = join10(dataDir, "host-action.json");
-  if (!existsSync10(actionPath)) return;
+  const actionPath = join11(dataDir, "host-action.json");
+  if (!existsSync11(actionPath)) return;
   try {
     const raw = readFileSync9(actionPath, "utf8");
     unlinkSync2(actionPath);

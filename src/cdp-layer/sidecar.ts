@@ -9,12 +9,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
+import { runMascotQuickQuery, type MascotAskKind } from '../core/mascot-assistant.js';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
+import type { Layer2StatusInfo, MascotSpecies, PluginSettings } from '../shared/types.js';
 
 interface CdpTarget {
   id: string;
@@ -148,12 +149,15 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     return id;
   };
 
-  const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string) => {
+  const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string, isNewChat = false) => {
+    const strict = isNewChat || Boolean(conversationId);
     const [quota, session] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
-      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId))
+      Promise.resolve(
+        isNewChat ? null : analyticsService.getActiveSessionMetrics(conversationId, { strict })
+      )
     ]);
-    const taskProgress = session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+    const taskProgress = !isNewChat && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -232,6 +236,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           type?: string;
           forceRefresh?: boolean;
           conversationId?: string;
+          isNewChat?: boolean;
           title?: string;
           pinned?: boolean;
           starred?: boolean;
@@ -239,6 +244,11 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           action?: string;
           filePath?: string;
           reveal?: boolean;
+          requestId?: string;
+          kind?: MascotAskKind;
+          species?: MascotSpecies;
+          duo?: boolean;
+          question?: string;
         };
         if (body.docGen !== docGen) return;
         const notifyToast = (message: string) => {
@@ -248,7 +258,38 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           });
         };
         if (body.type === 'pull_metrics') {
-          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId);
+          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
+        } else if (body.type === 'mascot_ask') {
+          void (async () => {
+            const isBlank = Boolean(body.isNewChat);
+            const strict = isBlank || Boolean(body.conversationId);
+            const [quota, session, todayUsage] = await Promise.all([
+              quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: settings.quota.lowThresholdPercent }),
+              Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
+              Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
+            ]);
+            const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+            const res = await runMascotQuickQuery({
+              kind: body.kind || 'cheer',
+              species: body.species || settings.layer2Cdp.mascotSpecies || 'prism-sprite',
+              duo: Boolean(body.duo),
+              question: body.question,
+              session,
+              taskProgress,
+              quota,
+              todayUsage
+            });
+            send('Runtime.evaluate', {
+              expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                type: 'mascot_reply',
+                requestId: body.requestId,
+                reply: res.reply,
+                partnerReply: res.partnerReply,
+                modelUsed: res.modelUsed
+              })})`,
+              silent: true
+            });
+          })();
         } else if (body.type === 'session_action' && body.conversationId) {
           void searchService
             .updateSessionAnnotations(body.conversationId, {

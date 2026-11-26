@@ -197,4 +197,36 @@ test('新建对话默认模型持久化、全客户端换肤安全门禁与高�
   assert.equal(rich30d.hourlyDistribution.length, 24);
   assert.ok(typeof rich30d.estimatedCacheSavedUsd === 'number');
   assert.ok(typeof rich30d.currentStreakDays === 'number');
+
+  // 4. 新建空白会话严格模式清零校验（绝不回退误读旧会话！）
+  assert.equal(analytics.getActiveSessionMetrics('', { strict: true }), null);
+  assert.equal(analytics.getActiveSessionMetrics('non-existent-new-conv-id-000', { strict: true }), null);
+
+  // 5. 宠物低成本模型选择与双宠兜底播报校验
+  const { selectCheapestFastCliModel, buildLocalFallbackReply } = await importTs('src/core/mascot-assistant.ts');
+  assert.equal(
+    selectCheapestFastCliModel({
+      models: [
+        { modelId: 'gemini-3-pro', label: 'Gemini 3 Pro', state: 'available' },
+        { modelId: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', state: 'available' }
+      ]
+    }),
+    'gemini-2.5-flash-lite'
+  );
+  const fb = buildLocalFallbackReply({
+    kind: 'session_summary',
+    species: 'prism-sprite',
+    duo: true,
+    session: null,
+    taskProgress: null,
+    quota: null,
+    todayUsage: null
+  });
+  assert.match(fb.reply, /空白对话/);
+  assert.ok(Boolean(fb.partnerReply), '双宠模式应返回伙伴接梗对白');
+
+  // 6. 上下文弹窗增量标签确认已移除三角 Δ 符号
+  const popSrc = readFileSync(join(ROOT, 'src/cdp-layer/popover-views.ts'), 'utf8');
+  assert.ok(!popSrc.includes('增量 Δ'), '增量按钮不应再含三角符号 Δ');
+  assert.ok(!popSrc.includes('产出 / Δ'), '速度明细表头不应再含三角符号 Δ');
 });

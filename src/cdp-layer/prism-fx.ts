@@ -1,8 +1,13 @@
-// 全 Antigravity 客户端安全光学主题换肤引擎 + 净室鼠标互动特效
+// 全 Antigravity 客户端安全光学主题换肤引擎 + 净室鼠标互动特效 v2
 // 严守 Containing Block 安全铁律：
 // 1. 绝不对 html / body / 主壳 / 侧栏 / 对话流祖先设置 transform / filter / backdrop-filter / perspective / contain；
 // 2. 绝不触碰 Floating UI / Radix / Base UI Portal 弹出菜单坐标；
-// 3. 鼠标特效运行在独立 fixed pointer-events:none 画布，空闲 1.2s 真 0fps 停表，失焦 0ms 冻结。
+// 3. 鼠标特效运行在独立 fixed pointer-events:none 画布，支持：
+//    - 彗星折射双色拖尾 + 速度感知微星尘
+//    - 近场卡片 1px 棱镜边框扫光 + 极柔和径向玻璃内晕
+//    - 局部微光学点阵 + 点击双环波纹 & 菱形星芒迸发 + 按住聚能旋转光环
+//    - 底边 2px 地平线工作流光与三态余晖
+//    - 空闲 1.2s 自动停表真 0fps，失焦 0ms 冻结。
 
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode } from '../shared/types.js';
 
@@ -203,10 +208,6 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
   }
 };
 
-/**
- * 同步 Antigravity 宿主 body 主题类（theme-dark / theme-light）并返回 100% 原样还原函数。
- * 这样原生组件里基于 `.theme-dark` / `.theme-light` 的文字和图标对比度也会自动匹配，绝不出现黑底黑字。
- */
 export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostTheme: boolean): () => void {
   const htmlEl = document.documentElement;
   const bodyEl = document.body;
@@ -237,10 +238,6 @@ export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostThem
   };
 }
 
-/**
- * 构建全 Antigravity 客户端换肤 CSS：
- * 通过精准覆写 Antigravity 顶层 30+ 语义 CSS 变量实现整机换肤，零破坏 Portal 与原生布局。
- */
 export function buildFullHostThemeCss(
   themeMode: PrismThemeMode,
   accentPreset: PrismAccentPreset | undefined,
@@ -323,7 +320,6 @@ export function buildFullHostThemeCss(
       color: ${t.foreground} !important;
     }
 
-    /* 主输入卡片与焦点光学轮廓（不改变 position / transform / overflow） */
     .surface-composer-card {
       background-color: ${t.composerBg} !important;
       border-color: ${t.composerBorder} !important;
@@ -335,7 +331,6 @@ export function buildFullHostThemeCss(
       box-shadow: 0 0 0 1px rgba(${accent.rgb}, 0.28), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? '0.16' : '0.10'}) !important;
     }
 
-    /* 左侧边栏对话项悬停与选中态光学高亮 */
     [data-testid="conversation-row-sidebar"]:hover {
       background-color: ${t.onyxRaised} !important;
     }
@@ -344,18 +339,15 @@ export function buildFullHostThemeCss(
       background-color: ${t.onyxSelected} !important;
     }
 
-    /* 代码块容器表皮精致化 */
     pre {
       background-color: ${t.codeBlockBg} !important;
       border-color: ${t.cardBorder} !important;
     }
 
-    /* 文本选区棱镜微光色 */
     ::selection {
       background: rgba(${accent.rgb}, ${t.isDark ? '0.34' : '0.24'});
     }
 
-    /* 全客户端细滚动条表皮 */
     ::-webkit-scrollbar {
       width: 6px;
       height: 6px;
@@ -389,6 +381,26 @@ interface ClickRipple {
   maxRadius: number;
 }
 
+interface TrailPoint {
+  x: number;
+  y: number;
+  ts: number;
+}
+
+interface FxDustParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  rot: number;
+  vrot: number;
+  bornMs: number;
+  ttlMs: number;
+  useAlt: boolean;
+  diamond: boolean;
+}
+
 export interface PrismFxOptions {
   themeMode: PrismThemeMode;
   accentPreset?: PrismAccentPreset;
@@ -399,13 +411,6 @@ export interface PrismFxOptions {
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
 const FX_IDLE_SLEEP_MS = 1200;
 
-/**
- * 净室原创鼠标互动与棱镜氛围特效引擎（参考 obsidian-prism 设计哲学）：
- * 1. 近场指针卡片 1px 棱镜边框扫光（缓存 DOMRect，mousemove 内零回流）
- * 2. 局部低对比度微光学点阵 + 点击环形棱镜扩散波纹（仅 full 档位）
- * 3. 视口底边 2px 地平线工作流光与三态余晖
- * 4. 空闲 1.2s 自动停表真 0fps，窗口失焦/不可见 0ms 冻结
- */
 export class PrismInteractiveFx {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -419,12 +424,17 @@ export class PrismInteractiveFx {
 
   private pointerX = -9999;
   private pointerY = -9999;
+  private prevPointerX = -9999;
+  private prevPointerY = -9999;
   private pointerActive = false;
+  private pointerDown = false;
   private pointerOpacity = 0;
   private lastActivityMs = 0;
 
   private cachedRects: CachedTargetRect[] = [];
   private ripples: ClickRipple[] = [];
+  private trail: TrailPoint[] = [];
+  private dust: FxDustParticle[] = [];
   private horizonState: HorizonGlowState = 'idle';
   private horizonFlashUntilMs = 0;
 
@@ -458,33 +468,102 @@ export class PrismInteractiveFx {
     this.refreshTargetRects();
 
     const onPointerMove = (ev: PointerEvent) => {
-      this.pointerX = ev.clientX;
-      this.pointerY = ev.clientY;
+      const now = performance.now();
+      const nx = ev.clientX;
+      const ny = ev.clientY;
+      const dx = this.prevPointerX > -5000 ? nx - this.prevPointerX : 0;
+      const dy = this.prevPointerY > -5000 ? ny - this.prevPointerY : 0;
+      const speed = Math.hypot(dx, dy);
+
+      this.prevPointerX = nx;
+      this.prevPointerY = ny;
+      this.pointerX = nx;
+      this.pointerY = ny;
       this.pointerActive = true;
-      this.lastActivityMs = performance.now();
+      this.lastActivityMs = now;
+
+      if (this.fullMotion) {
+        this.trail.push({ x: nx, y: ny, ts: now });
+        if (this.trail.length > 18) this.trail.shift();
+
+        // 速度感知星尘：较快滑动时沿法向洒出极细棱镜光尘
+        if (speed > 7 && this.dust.length < 48) {
+          const spawnCount = speed > 24 ? 2 : 1;
+          for (let i = 0; i < spawnCount; i++) {
+            const angle = Math.atan2(dy, dx) + Math.PI + (Math.random() - 0.5) * 1.4;
+            const spd = 14 + Math.random() * 28;
+            this.dust.push({
+              x: nx + (Math.random() - 0.5) * 6,
+              y: ny + (Math.random() - 0.5) * 6,
+              vx: Math.cos(angle) * spd,
+              vy: Math.sin(angle) * spd - 8,
+              size: 1.5 + Math.random() * 1.6,
+              rot: Math.random() * Math.PI,
+              vrot: (Math.random() - 0.5) * 4,
+              bornMs: now,
+              ttlMs: 420 + Math.random() * 260,
+              useAlt: Math.random() > 0.45,
+              diamond: Math.random() > 0.35
+            });
+          }
+        }
+      }
       this.ensureRunning();
     };
+
     const onPointerLeave = () => {
       this.pointerActive = false;
+      this.pointerDown = false;
       this.lastActivityMs = performance.now();
       this.ensureRunning();
     };
+
     const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0 || !this.fullMotion) return;
+      if (ev.button !== 0) return;
+      const now = performance.now();
       this.pointerX = ev.clientX;
       this.pointerY = ev.clientY;
       this.pointerActive = true;
-      this.lastActivityMs = performance.now();
-      if (this.ripples.length >= 6) this.ripples.shift();
-      this.ripples.push({
-        x: ev.clientX,
-        y: ev.clientY,
-        startMs: performance.now(),
-        durationMs: 620,
-        maxRadius: 96
-      });
+      this.pointerDown = true;
+      this.lastActivityMs = now;
+
+      if (this.fullMotion) {
+        if (this.ripples.length >= 6) this.ripples.shift();
+        this.ripples.push({
+          x: ev.clientX,
+          y: ev.clientY,
+          startMs: now,
+          durationMs: 660,
+          maxRadius: 108
+        });
+        // 左键点击星芒迸发（10 颗放射棱镜微粒）
+        const burstCount = 10;
+        for (let i = 0; i < burstCount && this.dust.length < 64; i++) {
+          const ang = (Math.PI * 2 * i) / burstCount + (Math.random() - 0.5) * 0.3;
+          const spd = 42 + Math.random() * 64;
+          this.dust.push({
+            x: ev.clientX,
+            y: ev.clientY,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            size: 2.0 + Math.random() * 1.8,
+            rot: ang,
+            vrot: (Math.random() - 0.5) * 6,
+            bornMs: now,
+            ttlMs: 460 + Math.random() * 240,
+            useAlt: i % 2 === 1,
+            diamond: true
+          });
+        }
+      }
       this.ensureRunning();
     };
+
+    const onPointerUp = () => {
+      this.pointerDown = false;
+      this.lastActivityMs = performance.now();
+    };
+
     const scheduleRectRefresh = () => {
       if (this.rectRefreshTimer !== null) window.clearTimeout(this.rectRefreshTimer);
       this.rectRefreshTimer = window.setTimeout(() => {
@@ -506,6 +585,7 @@ export class PrismInteractiveFx {
     };
     const onBlur = () => {
       this.pointerActive = false;
+      this.pointerDown = false;
       this.stopLoop();
     };
 
@@ -517,19 +597,45 @@ export class PrismInteractiveFx {
     bind(window, 'pointermove', onPointerMove as EventListener, { passive: true });
     bind(document, 'pointerleave', onPointerLeave as EventListener, { passive: true });
     bind(window, 'pointerdown', onPointerDown as EventListener, { passive: true });
+    bind(window, 'pointerup', onPointerUp as EventListener, { passive: true });
     bind(window, 'resize', onResize as EventListener, { passive: true });
     bind(window, 'scroll', scheduleRectRefresh as EventListener, { passive: true, capture: true });
     bind(document, 'visibilitychange', onVisChange as EventListener);
     bind(window, 'blur', onBlur as EventListener);
 
-    // 低频 3.5s 刷新一次可视目标矩形，捕获对话新增消息或切换会话
     const periodic = window.setInterval(() => {
       if (!document.hidden) this.refreshTargetRects();
     }, 3500);
     this.disposers.push(() => window.clearInterval(periodic));
   }
 
-  setHorizonState(state: HorizonGlowState): void {
+  /** 在指定屏幕坐标发射一束棱镜星尘爆发（如弹出元素实验台时联动调用） */
+  public triggerPrismBurst(x: number, y: number, count = 18): void {
+    if (this.destroyed || !this.canvas || !this.fullMotion) return;
+    const now = performance.now();
+    this.lastActivityMs = now;
+    this.ripples.push({ x, y, startMs: now, durationMs: 740, maxRadius: 145 });
+    for (let i = 0; i < count && this.dust.length < 72; i++) {
+      const ang = -Math.PI * 0.9 + (Math.PI * 0.8 * i) / Math.max(1, count - 1) + (Math.random() - 0.5) * 0.25;
+      const spd = 75 + Math.random() * 115;
+      this.dust.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        size: 2.4 + Math.random() * 2.2,
+        rot: Math.random() * Math.PI,
+        vrot: (Math.random() - 0.5) * 7,
+        bornMs: now,
+        ttlMs: 560 + Math.random() * 320,
+        useAlt: i % 2 === 0,
+        diamond: true
+      });
+    }
+    this.ensureRunning();
+  }
+
+  public setHorizonState(state: HorizonGlowState): void {
     if (this.destroyed || !this.canvas) return;
     if (state === this.horizonState && state !== 'success' && state !== 'error') return;
     this.horizonState = state;
@@ -626,20 +732,20 @@ export class PrismInteractiveFx {
     if (!ctx) return false;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. 更新指针平滑淡入/淡出透明度
-    const targetOp = this.pointerActive && now - this.lastActivityMs < FX_IDLE_SLEEP_MS ? 1 : 0;
-    this.pointerOpacity += (targetOp - this.pointerOpacity) * (targetOp > this.pointerOpacity ? 0.28 : 0.14);
+    // 1. 更新指针淡入淡出
+    const targetOp = this.pointerActive && (this.pointerDown || now - this.lastActivityMs < FX_IDLE_SLEEP_MS) ? 1 : 0;
+    this.pointerOpacity += (targetOp - this.pointerOpacity) * (targetOp > this.pointerOpacity ? 0.30 : 0.14);
     if (this.pointerOpacity < 0.008) this.pointerOpacity = 0;
 
-    // 2. 局部微光学点阵（仅 full 档位，仅在指针 145px 半径内轻柔浮现）
+    // 2. 局部低对比度微光学点阵（full 档位）
     if (this.fullMotion && this.pointerOpacity > 0.02) {
       const spacing = 26;
-      const radius = 140;
+      const radius = 148;
       const minX = Math.max(0, Math.floor((this.pointerX - radius) / spacing) * spacing);
       const maxX = Math.min(this.width, Math.ceil((this.pointerX + radius) / spacing) * spacing);
       const minY = Math.max(0, Math.floor((this.pointerY - radius) / spacing) * spacing);
       const maxY = Math.min(this.height, Math.ceil((this.pointerY + radius) / spacing) * spacing);
-      const maxAlpha = this.isDark ? 0.18 : 0.14;
+      const maxAlpha = this.isDark ? 0.19 : 0.15;
       for (let gx = minX; gx <= maxX; gx += spacing) {
         for (let gy = minY; gy <= maxY; gy += spacing) {
           const dist = Math.hypot(gx - this.pointerX, gy - this.pointerY);
@@ -649,16 +755,16 @@ export class PrismInteractiveFx {
           if (alpha < 0.006) continue;
           ctx.fillStyle = `rgba(${this.accent.rgb}, ${alpha.toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(gx, gy, 1.15 + falloff * 0.65, 0, Math.PI * 2);
+          ctx.arc(gx, gy, 1.15 + falloff * 0.72, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
 
-    // 3. 近场指针卡片 1px 棱镜边框扫光（仅对靠近指针 105px 的缓存矩形绘制）
+    // 3. 近场指针卡片 1px 棱镜边框扫光 + 极柔和径向玻璃内晕
     if (this.pointerOpacity > 0.02 && this.cachedRects.length > 0) {
-      const prox = 105;
-      const glowRadius = 155;
+      const prox = 112;
+      const glowRadius = 170;
       for (let i = 0; i < this.cachedRects.length; i++) {
         const rc = this.cachedRects[i];
         const cx = Math.max(rc.x, Math.min(this.pointerX, rc.x + rc.w));
@@ -666,22 +772,120 @@ export class PrismInteractiveFx {
         const dist = Math.hypot(this.pointerX - cx, this.pointerY - cy);
         if (dist > prox) continue;
         const strength = (1 - dist / prox) * this.pointerOpacity;
+
+        ctx.save();
+        this.drawRoundedRectPath(ctx, rc.x + 0.5, rc.y + 0.5, rc.w - 1, rc.h - 1, rc.r);
+
+        // 当指针就在卡片内时叠加极淡径向玻璃内晕（不遮挡阅读）
+        if (dist <= 2 && this.fullMotion) {
+          const innerGrad = ctx.createRadialGradient(this.pointerX, this.pointerY, 2, this.pointerX, this.pointerY, 130);
+          innerGrad.addColorStop(0, `rgba(${this.accent.rgb}, ${(this.isDark ? 0.065 : 0.045) * strength})`);
+          innerGrad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = innerGrad;
+          ctx.fill();
+        }
+
         const grad = ctx.createRadialGradient(this.pointerX, this.pointerY, 4, this.pointerX, this.pointerY, glowRadius);
-        const coreAlpha = (this.isDark ? 0.56 : 0.42) * strength;
-        const midAlpha = (this.isDark ? 0.24 : 0.18) * strength;
+        const coreAlpha = (this.isDark ? 0.62 : 0.46) * strength;
+        const midAlpha = (this.isDark ? 0.28 : 0.20) * strength;
         grad.addColorStop(0, `rgba(${this.accent.rgb}, ${coreAlpha.toFixed(3)})`);
         grad.addColorStop(0.5, `rgba(${this.accent.rgb2}, ${midAlpha.toFixed(3)})`);
         grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.save();
-        this.drawRoundedRectPath(ctx, rc.x + 0.5, rc.y + 0.5, rc.w - 1, rc.h - 1, rc.r);
-        ctx.lineWidth = 1.15;
+        ctx.lineWidth = 1.25;
         ctx.strokeStyle = grad;
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 4. 点击棱镜环形扩散波纹（full 档位）
+    // 4. 彗星折射双色光带拖尾（full 档位）
+    let trailActive = false;
+    if (this.fullMotion && this.trail.length > 1) {
+      const cutoff = now - 190;
+      while (this.trail.length > 0 && this.trail[0].ts < cutoff) {
+        this.trail.shift();
+      }
+      if (this.trail.length > 1) {
+        trailActive = true;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 1; i < this.trail.length; i++) {
+          const p0 = this.trail[i - 1];
+          const p1 = this.trail[i];
+          const ageRatio = Math.max(0, 1 - (now - p1.ts) / 190);
+          const posRatio = i / this.trail.length;
+          const alpha = ageRatio * posRatio * (this.isDark ? 0.42 : 0.30);
+          if (alpha < 0.01) continue;
+          ctx.strokeStyle = i % 2 === 0
+            ? `rgba(${this.accent.rgb}, ${alpha.toFixed(3)})`
+            : `rgba(${this.accent.rgb2}, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 0.6 + posRatio * 2.4;
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // 5. 按住聚能旋转光环（按下鼠标时围绕光标流转）
+    if (this.pointerDown && this.pointerActive && this.fullMotion) {
+      ctx.save();
+      ctx.translate(this.pointerX, this.pointerY);
+      ctx.rotate(now * 0.0045);
+      ctx.strokeStyle = `rgba(${this.accent.rgb}, ${this.isDark ? 0.55 : 0.42})`;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. 速度星尘与点击菱形星芒碎片
+    let dustActive = false;
+    if (this.dust.length > 0) {
+      const alive: FxDustParticle[] = [];
+      for (const p of this.dust) {
+        const elapsed = now - p.bornMs;
+        if (elapsed >= p.ttlMs) continue;
+        alive.push(p);
+        dustActive = true;
+        const t = elapsed / p.ttlMs;
+        const dtSec = 0.016;
+        p.x += p.vx * dtSec;
+        p.y += p.vy * dtSec;
+        p.vx *= 0.94;
+        p.vy *= 0.94;
+        p.rot += p.vrot * dtSec;
+        const alpha = (1 - t) * (1 - t) * (this.isDark ? 0.62 : 0.48);
+        const rgb = p.useAlt ? this.accent.rgb2 : this.accent.rgb;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+        if (p.diamond) {
+          const s = p.size * (1 - t * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(0, -s * 1.4);
+          ctx.lineTo(s * 0.65, 0);
+          ctx.lineTo(0, s * 1.4);
+          ctx.lineTo(-s * 0.65, 0);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * (1 - t * 0.4), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      this.dust = alive;
+    }
+
+    // 7. 点击棱镜双环波纹
     let activeRipples = false;
     if (this.ripples.length > 0) {
       const nextRipples: ClickRipple[] = [];
@@ -693,18 +897,18 @@ export class PrismInteractiveFx {
         const t = elapsed / rp.durationMs;
         const eased = 1 - Math.pow(1 - t, 3);
         const rad = 6 + eased * rp.maxRadius;
-        const alpha = (1 - t) * (1 - t) * (this.isDark ? 0.44 : 0.34);
+        const alpha = (1 - t) * (1 - t) * (this.isDark ? 0.48 : 0.36);
         ctx.save();
         ctx.beginPath();
         ctx.arc(rp.x, rp.y, rad, 0, Math.PI * 2);
-        ctx.lineWidth = 1.4 - t * 0.7;
+        ctx.lineWidth = 1.6 - t * 0.8;
         ctx.strokeStyle = `rgba(${this.accent.rgb}, ${alpha.toFixed(3)})`;
         ctx.stroke();
-        if (t < 0.7) {
+        if (t < 0.72) {
           ctx.beginPath();
-          ctx.arc(rp.x, rp.y, rad * 0.62, 0, Math.PI * 2);
-          ctx.lineWidth = 0.8;
-          ctx.strokeStyle = `rgba(${this.accent.rgb2}, ${(alpha * 0.65).toFixed(3)})`;
+          ctx.arc(rp.x, rp.y, rad * 0.60, 0, Math.PI * 2);
+          ctx.lineWidth = 0.9;
+          ctx.strokeStyle = `rgba(${this.accent.rgb2}, ${(alpha * 0.72).toFixed(3)})`;
           ctx.stroke();
         }
         ctx.restore();
@@ -712,7 +916,7 @@ export class PrismInteractiveFx {
       this.ripples = nextRipples;
     }
 
-    // 5. 底部 2px 地平线工作流光与三态余晖
+    // 8. 底部 2px 地平线工作流光与三态余晖
     let horizonActive = false;
     if (this.horizonState === 'working') {
       horizonActive = true;
@@ -747,10 +951,10 @@ export class PrismInteractiveFx {
       this.horizonState = 'idle';
     }
 
-    return this.pointerOpacity > 0.008 || activeRipples || horizonActive;
+    return this.pointerOpacity > 0.008 || this.pointerDown || trailActive || dustActive || activeRipples || horizonActive;
   }
 
-  destroy(): void {
+  public destroy(): void {
     this.destroyed = true;
     this.stopLoop();
     if (this.rectRefreshTimer !== null) {

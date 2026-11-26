@@ -73,7 +73,18 @@ declare global {
     __AGY_PRISM_L2_CONFIG__?: Layer2BootConfig;
     __agyPrismLayer2Bridge?: (payloadJson: string) => void;
     __agyPrismLayer2PushTelemetry?: (payload: Layer2TelemetryPayload) => void;
-    __agyPrismLayer2RunAction?: (action: { type: string; message?: string; dryRun?: boolean }) => Promise<{ ok: boolean; message: string; typeaheadFound?: boolean; sendBtnReady?: boolean } | void> | { ok: boolean; message: string } | void;
+    __agyPrismLayer2RunAction?: (action: {
+      type: string;
+      message?: string;
+      dryRun?: boolean;
+      requestId?: string;
+      reply?: string;
+      partnerReply?: string;
+      modelUsed?: string;
+    }) =>
+      | Promise<{ ok: boolean; message: string; typeaheadFound?: boolean; sendBtnReady?: boolean } | void>
+      | { ok: boolean; message: string }
+      | void;
     __agyPrismLayer2Cleanup?: () => void;
     __agyPrismLayer2GetI18nStats?: () => DomI18nStats;
   }
@@ -680,61 +691,116 @@ function buildInlineBarShadowCss(isDark: boolean): string {
 }
 
 function buildHoldProgressShadowCss(isDark: boolean): string {
-  const pillBg = isDark ? 'rgba(17, 19, 27, 0.96)' : 'rgba(255, 255, 255, 0.98)';
-  const pillBorder = isDark ? 'rgba(139, 92, 246, 0.48)' : 'rgba(99, 102, 241, 0.42)';
-  const fg = isDark ? '#f1f5f9' : '#0f172a';
-  const mut = isDark ? '#94a3b8' : '#64748b';
+  const pillBg = isDark ? 'rgba(13, 16, 25, 0.96)' : 'rgba(255, 255, 255, 0.985)';
+  const pillBorder = isDark ? 'rgba(139, 92, 246, 0.56)' : 'rgba(99, 102, 241, 0.48)';
+  const fg = isDark ? '#f8fafc' : '#0f172a';
+  const mut = isDark ? '#7dd3fc' : '#4f46e5';
   return `
     *, *::before, *::after { box-sizing: border-box; }
+    @keyframes holdSpinOrbit {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes holdShockwave {
+      0% { transform: translate(-50%, -50%) scale(0.4); opacity: 0.95; }
+      100% { transform: translate(-50%, -50%) scale(3.4); opacity: 0; }
+    }
     .hold-frame {
       position: fixed;
       pointer-events: none;
-      border-radius: 9px;
+      border-radius: 10px;
       overflow: hidden;
-      box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.55), 0 0 16px rgba(56, 189, 248, 0.30);
-      transition: transform 180ms ease, opacity 180ms ease;
+      box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.65), 0 0 22px rgba(56, 189, 248, 0.36);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, box-shadow 180ms ease;
+    }
+    .hold-frame.is-hot {
+      box-shadow: 0 0 0 2.5px rgba(236, 72, 153, 0.82), 0 0 32px rgba(139, 92, 246, 0.62);
     }
     .hold-frame.is-burst {
-      transform: scale(1.08);
+      transform: scale(1.16);
       opacity: 0;
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.85), 0 0 28px rgba(168, 85, 247, 0.65);
+      box-shadow: 0 0 0 3.5px rgba(56, 189, 248, 0.95), 0 0 40px rgba(168, 85, 247, 0.85);
     }
     .hold-bar-track {
       position: absolute;
-      left: 0; right: 0; bottom: 0; height: 3.5px;
-      background: ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)'};
+      left: 0; right: 0; bottom: 0; height: 4.5px;
+      background: ${isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.10)'};
     }
     .hold-bar-fill {
       height: 100%;
       width: 0%;
       background: linear-gradient(90deg, #38bdf8, #8b5cf6, #ec4899);
-      box-shadow: 0 0 8px rgba(139, 92, 246, 0.75);
+      box-shadow: 0 0 12px rgba(139, 92, 246, 0.85);
     }
     .hold-pill {
       position: fixed;
       pointer-events: none;
       display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 9px 4px 6px;
-      border-radius: 999px;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 158px;
+      padding: 7px 12px 7px 9px;
+      border-radius: 13px;
       background: ${pillBg};
-      border: 1px solid ${pillBorder};
-      box-shadow: 0 10px 26px rgba(15, 23, 42, ${isDark ? '0.62' : '0.16'}), 0 0 14px rgba(139, 92, 246, 0.22);
+      border: 1.5px solid ${pillBorder};
+      box-shadow: 0 14px 36px rgba(15, 23, 42, ${isDark ? '0.68' : '0.18'}), 0 0 22px rgba(139, 92, 246, 0.28);
       color: ${fg};
-      font: 600 10px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      font: 600 11px/1.15 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       white-space: nowrap;
       transform: translate(-50%, 0);
-      transition: transform 180ms ease, opacity 180ms ease;
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, border-color 180ms ease;
+    }
+    .hold-pill.is-hot {
+      border-color: rgba(236, 72, 153, 0.72);
+      box-shadow: 0 16px 40px rgba(139, 92, 246, 0.36), 0 0 26px rgba(56, 189, 248, 0.32);
     }
     .hold-pill.is-burst {
-      transform: translate(-50%, -6px) scale(1.06);
+      transform: translate(-50%, -10px) scale(1.12);
       opacity: 0;
     }
-    .hold-ring { width: 16px; height: 16px; display: block; flex-shrink: 0; }
-    .hold-ring .tr { fill: none; stroke: ${isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.12)'}; stroke-width: 2.2; }
-    .hold-ring .fg { fill: none; stroke-width: 2.2; stroke-linecap: round; }
-    .hold-pct { font-variant-numeric: tabular-nums; color: ${mut}; min-width: 26px; text-align: right; }
+    .hold-pill-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hold-ring-box {
+      position: relative;
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .hold-ring { width: 24px; height: 24px; display: block; }
+    .hold-ring .tr { fill: none; stroke: ${isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.12)'}; stroke-width: 2.6; }
+    .hold-ring .fg { fill: none; stroke-width: 2.8; stroke-linecap: round; }
+    .hold-orbit {
+      position: absolute; inset: -2px;
+      border-radius: 50%;
+      border: 1px dashed rgba(56, 189, 248, 0.55);
+      animation: holdSpinOrbit 1.4s linear infinite;
+    }
+    .hold-stage { flex: 1; font-size: 11px; letter-spacing: -0.01em; }
+    .hold-pct { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 12px; color: ${mut}; min-width: 34px; text-align: right; }
+    .hold-pill-bar {
+      width: 100%; height: 4px; border-radius: 999px; overflow: hidden;
+      background: ${isDark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.09)'};
+    }
+    .hold-pill-fill {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #8b5cf6, #ec4899);
+    }
+    .hold-shockwave {
+      position: fixed;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 2.5px solid #38bdf8;
+      box-shadow: 0 0 22px rgba(139, 92, 246, 0.85), inset 0 0 12px rgba(56, 189, 248, 0.65);
+      pointer-events: none;
+      opacity: 0;
+    }
+    .hold-shockwave.is-burst {
+      animation: holdShockwave 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
   `;
 }
 
@@ -757,6 +823,28 @@ function buildModelLabShadowCss(isDark: boolean): string {
   return `
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    @keyframes mlabPrismReveal {
+      0% {
+        opacity: 0;
+        transform: translateY(24px) scale(0.80);
+        filter: blur(4px);
+      }
+      65% {
+        opacity: 1;
+        transform: translateY(-4px) scale(1.022);
+        filter: blur(0px);
+      }
+      100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        filter: blur(0px);
+      }
+    }
+    @keyframes mlabRevealSheen {
+      0% { transform: translateX(-120%) skewX(-24deg); opacity: 0; }
+      20% { opacity: 0.85; }
+      100% { transform: translateX(220%) skewX(-24deg); opacity: 0; }
+    }
     .mlab-popup {
       position: fixed;
       pointer-events: auto;
@@ -764,6 +852,7 @@ function buildModelLabShadowCss(isDark: boolean): string {
       max-width: calc(100vw - 24px);
       color: ${text};
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      animation: mlabPrismReveal 360ms cubic-bezier(0.18, 1.24, 0.36, 1) forwards;
     }
     .mlab-panel {
       position: relative;
@@ -773,9 +862,20 @@ function buildModelLabShadowCss(isDark: boolean): string {
       padding: 9px 11px 10px;
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}),
-        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.74' : '0.20'});
+        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.74' : '0.20'}),
+        0 0 28px rgba(139, 92, 246, ${isDark ? '0.24' : '0.12'});
       overflow: hidden;
       transition: border-color 220ms ease, box-shadow 240ms ease, opacity 220ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mlab-panel::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 42%;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent, rgba(125, 211, 252, ${isDark ? '0.22' : '0.32'}), rgba(167, 139, 250, ${isDark ? '0.24' : '0.26'}), transparent);
+      animation: mlabRevealSheen 620ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+      z-index: 9;
     }
     .mlab-panel.is-switching {
       border-color: var(--sw-color, #6366f1);
@@ -1289,14 +1389,31 @@ function bootstrapLayer2(): void {
     toastHost?.remove();
   });
 
-  // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，响应任务/低额度/昼夜睡眠/鼠标互动）
+  // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，多宠社交互动 + 任务期强制清醒 + 最低模型聊汇）
   let mascotStage: PrismMascotStage | null = null;
   if (CFG.flags.mascot) {
     mascotStage = new PrismMascotStage({
       species: CFG.flags.mascotSpecies || 'prism-sprite',
       duo: Boolean(CFG.flags.mascotDuo),
       isDark: isDarkInit,
-      animated: CFG.motionLevel !== 'off'
+      animated: CFG.motionLevel !== 'off',
+      onAskAssistant: (req) => {
+        if (typeof window.__agyPrismLayer2Bridge !== 'function') return;
+        const convState = detectCurrentConversationState();
+        window.__agyPrismLayer2Bridge(
+          JSON.stringify({
+            docGen: CFG.docGen,
+            type: 'mascot_ask',
+            requestId: req.requestId,
+            kind: req.kind,
+            species: req.species,
+            duo: req.duo,
+            question: req.question,
+            conversationId: convState.conversationId,
+            isNewChat: convState.isNewChat
+          })
+        );
+      }
     });
     disposers.push(() => {
       mascotStage?.destroy();
@@ -1343,20 +1460,58 @@ function bootstrapLayer2(): void {
     delete window.__agyPrismLayer2GetI18nStats;
   });
 
-  const readActiveConversationId = (): string | undefined => {
+  const detectCurrentConversationState = (): {
+    conversationId?: string;
+    isNewChat: boolean;
+    routeKey: string;
+  } => {
+    const urlMatch = location.pathname.match(/\/c\/([a-zA-Z0-9_-]{8,})/);
+    const urlCid = urlMatch?.[1];
     const trigger = document.querySelector<HTMLElement>(
       '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     );
-    return extractHostModelContext(trigger)?.conversationId;
+    const fiberCid = extractHostModelContext(trigger)?.conversationId;
+    const hasTurns = Boolean(
+      document.querySelector('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]')
+    );
+    const cid = urlCid || fiberCid;
+    const isNewChat = !urlCid && !hasTurns;
+    const routeKey = isNewChat ? `new:${location.pathname}${location.search}` : `cid:${cid || location.pathname}`;
+    return { conversationId: isNewChat ? undefined : cid, isNewChat, routeKey };
+  };
+
+  const resetSessionTelemetryImmediately = () => {
+    if (telemetry) {
+      telemetry = { ...telemetry, session: null, taskProgress: null };
+    }
+    lastTaskPhase = null;
+    for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+      updateInlineMonitorVisual(bar);
+    }
+    if (openPopoverHost && refreshOpenPopover) {
+      refreshOpenPopover();
+    }
+    mascotStage?.setTaskRunning(false);
+    mascotStage?.setMood('idle');
+    interactiveFx.setHorizonState('idle');
   };
 
   const pullTelemetry = (forceRefresh = false) => {
     if (typeof window.__agyPrismLayer2Bridge === 'function') {
       try {
-        const conversationId = readActiveConversationId();
-        if (conversationId) lastTrackedConversationId = conversationId;
+        const st = detectCurrentConversationState();
+        if (st.routeKey !== lastTrackedConversationId) {
+          lastTrackedConversationId = st.routeKey;
+          resetSessionTelemetryImmediately();
+        }
         window.__agyPrismLayer2Bridge(
-          JSON.stringify({ docGen: CFG.docGen, type: 'pull_metrics', forceRefresh, conversationId })
+          JSON.stringify({
+            docGen: CFG.docGen,
+            type: 'pull_metrics',
+            forceRefresh,
+            conversationId: st.conversationId,
+            isNewChat: st.isNewChat
+          })
         );
       } catch {
         // 忽略桥接瞬态异常
@@ -1712,8 +1867,13 @@ function bootstrapLayer2(): void {
     const desiredLeft = boxRect.left + (boxRect.width - popupW) * 0.5;
     const left = Math.max(12, Math.min(window.innerWidth - popupW - 12, desiredLeft));
     const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
+    const originX = Math.max(24, Math.min(popupW - 24, r.left + r.width * 0.5 - left));
     mount.style.left = `${left}px`;
     mount.style.bottom = `${bottom}px`;
+    mount.style.transformOrigin = `${Math.round(originX)}px bottom`;
+
+    // 弹出瞬间在触发按钮处迸发棱镜星尘光爆特效
+    interactiveFx.triggerPrismBurst(r.left + r.width * 0.5, r.top + r.height * 0.35, 18);
 
     shadow.appendChild(style);
     shadow.appendChild(mount);
@@ -1780,7 +1940,8 @@ function bootstrapLayer2(): void {
     if (withBurst && dying.shadowRoot) {
       dying.shadowRoot.querySelector('.hold-frame')?.classList.add('is-burst');
       dying.shadowRoot.querySelector('.hold-pill')?.classList.add('is-burst');
-      window.setTimeout(() => dying.remove(), 200);
+      dying.shadowRoot.querySelector('.hold-shockwave')?.classList.add('is-burst');
+      window.setTimeout(() => dying.remove(), 380);
     } else {
       dying.remove();
     }
@@ -1795,44 +1956,65 @@ function bootstrapLayer2(): void {
     host.id = HOLD_HOST_ID;
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483080;pointer-events:none;';
     const shadow = host.attachShadow({ mode: 'open' });
-    const ringR = 6.2;
+    const ringR = 9.2;
     const ringCirc = 2 * Math.PI * ringR;
-    const pillCenterX = Math.max(78, Math.min(window.innerWidth - 78, rect.left + rect.width * 0.5));
-    const pillTop = Math.max(8, rect.top - 32);
+    const centerX = rect.left + rect.width * 0.5;
+    const centerY = rect.top + rect.height * 0.5;
+    const pillCenterX = Math.max(94, Math.min(window.innerWidth - 94, centerX));
+    const pillTop = Math.max(8, rect.top - 56);
 
     shadow.innerHTML = `
       <style>${buildHoldProgressShadowCss(isDark)}</style>
-      <div class="hold-frame" style="left:${rect.left - 2}px;top:${rect.top - 2}px;width:${rect.width + 4}px;height:${rect.height + 4}px;">
+      <div class="hold-frame" style="left:${rect.left - 3}px;top:${rect.top - 3}px;width:${rect.width + 6}px;height:${rect.height + 6}px;">
         <div class="hold-bar-track"><div class="hold-bar-fill"></div></div>
       </div>
+      <div class="hold-shockwave" style="left:${centerX}px;top:${centerY}px;"></div>
       <div class="hold-pill" style="left:${pillCenterX}px;top:${pillTop}px;">
-        <svg class="hold-ring" viewBox="0 0 16 16" aria-hidden="true">
-          <defs>
-            <linearGradient id="holdGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#38bdf8" />
-              <stop offset="50%" stop-color="#8b5cf6" />
-              <stop offset="100%" stop-color="#ec4899" />
-            </linearGradient>
-          </defs>
-          <circle class="tr" cx="8" cy="8" r="${ringR}" />
-          <circle class="fg" cx="8" cy="8" r="${ringR}" stroke="url(#holdGrad)" stroke-dasharray="${ringCirc.toFixed(2)}" stroke-dashoffset="${ringCirc.toFixed(2)}" transform="rotate(-90 8 8)" />
-        </svg>
-        <span>元素选择器</span>
-        <span class="hold-pct">0%</span>
+        <div class="hold-pill-row">
+          <div class="hold-ring-box">
+            <div class="hold-orbit"></div>
+            <svg class="hold-ring" viewBox="0 0 24 24" aria-hidden="true">
+              <defs>
+                <linearGradient id="holdGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#38bdf8" />
+                  <stop offset="50%" stop-color="#8b5cf6" />
+                  <stop offset="100%" stop-color="#ec4899" />
+                </linearGradient>
+              </defs>
+              <circle class="tr" cx="12" cy="12" r="${ringR}" />
+              <circle class="fg" cx="12" cy="12" r="${ringR}" stroke="url(#holdGrad)" stroke-dasharray="${ringCirc.toFixed(2)}" stroke-dashoffset="${ringCirc.toFixed(2)}" transform="rotate(-90 12 12)" />
+            </svg>
+          </div>
+          <span class="hold-stage">元素实验台蓄能中…</span>
+          <span class="hold-pct">0%</span>
+        </div>
+        <div class="hold-pill-bar"><div class="hold-pill-fill"></div></div>
       </div>
     `;
     document.body.appendChild(host);
     holdHost = host;
 
+    const frameEl = shadow.querySelector<HTMLElement>('.hold-frame');
+    const pillEl = shadow.querySelector<HTMLElement>('.hold-pill');
     const fillEl = shadow.querySelector<HTMLElement>('.hold-bar-fill');
+    const pillFillEl = shadow.querySelector<HTMLElement>('.hold-pill-fill');
     const ringFg = shadow.querySelector<SVGCircleElement>('.hold-ring .fg');
+    const stageEl = shadow.querySelector<HTMLElement>('.hold-stage');
     const pctEl = shadow.querySelector<HTMLElement>('.hold-pct');
 
     return (progress: number) => {
       const p = Math.max(0, Math.min(1, progress));
+      const pct = Math.round(p * 100);
       if (fillEl) fillEl.style.width = `${(p * 100).toFixed(1)}%`;
+      if (pillFillEl) pillFillEl.style.width = `${(p * 100).toFixed(1)}%`;
       if (ringFg) ringFg.setAttribute('stroke-dashoffset', (ringCirc * (1 - p)).toFixed(2));
-      if (pctEl) pctEl.textContent = `${Math.round(p * 100)}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (stageEl) {
+        stageEl.textContent = pct >= 98 ? '能量满载 · 展开 ✦' : pct >= 65 ? '即将开启元素实验台…' : '元素实验台蓄能中…';
+      }
+      const isHot = p >= 0.65;
+      frameEl?.classList.toggle('is-hot', isHot);
+      pillEl?.classList.toggle('is-hot', isHot);
     };
   };
 
@@ -1893,11 +2075,11 @@ function bootstrapLayer2(): void {
         ctxFg.setAttribute('stroke', col);
       }
     }
-    if (ctxVal) ctxVal.textContent = hasCtx ? `${Math.round(pct)}%` : '--%';
+    if (ctxVal) ctxVal.textContent = hasCtx ? `${Math.round(pct)}%` : '0%';
     if (ctxBtn) {
       ctxBtn.title = hasCtx
         ? `当前上下文：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 缓存命中 ${s?.cacheHitRate ?? 0}% · 点击展开上下文监控`
-        : '当前会话上下文尚未就绪 · 点击查看';
+        : '新会话上下文 0% · 发送首条消息后实时统计';
     }
 
     // 单元 2：输出速度
@@ -1915,7 +2097,7 @@ function bootstrapLayer2(): void {
     const tokBtn = root.querySelector<HTMLElement>('.unit-tokens');
     const tokVal = root.querySelector<HTMLElement>('.tokens-val');
     const sessionTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
-    if (tokVal) tokVal.textContent = sessionTokens > 0 ? fmtNum(sessionTokens) : '--';
+    if (tokVal) tokVal.textContent = sessionTokens > 0 ? fmtNum(sessionTokens) : '0';
     if (tokBtn) {
       tokBtn.title =
         s && sessionTokens > 0
@@ -1984,16 +2166,20 @@ function bootstrapLayer2(): void {
     const isDark = resolveIsDark(CFG.themeMode);
     let primaryComposer: HTMLElement | null = null;
 
+    // 实时监测会话切换或新建空白对话：一旦变化立刻清零并重新拉取
+    const convState = detectCurrentConversationState();
+    if (lastTrackedConversationId && convState.routeKey !== lastTrackedConversationId) {
+      lastTrackedConversationId = convState.routeKey;
+      resetSessionTelemetryImmediately();
+      pullTelemetry(false);
+    } else if (!lastTrackedConversationId) {
+      lastTrackedConversationId = convState.routeKey;
+    }
+
     for (const trigger of triggers) {
       if (trigger.closest('[data-testid="subagent-tab-conversation"]')) continue;
       const trRect = trigger.getBoundingClientRect();
       if (trRect.width === 0 && trRect.height === 0) continue;
-
-      const cid = extractHostModelContext(trigger)?.conversationId;
-      if (cid && lastTrackedConversationId && cid !== lastTrackedConversationId) {
-        lastTrackedConversationId = cid;
-        pullTelemetry(false);
-      }
 
       const composer = trigger.closest<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
       if (composer && !primaryComposer) primaryComposer = composer;
@@ -2115,8 +2301,8 @@ function bootstrapLayer2(): void {
   // 4. 全局文档捕获阶段委托：模型按钮长按蓄能呼出 Model Lab + 点击外部自动关闭浮层
   //    通过 document capture 统一托管并纳入 disposers，彻底避免热重载残留监听器并物理拦截历史旧版监听器
   {
-    const HOLD_MS = 460;
-    const VISUAL_DELAY_MS = 80;
+    const HOLD_MS = 920;
+    const VISUAL_DELAY_MS = 85;
     let activeTrigger: HTMLElement | null = null;
     let pressing = false;
     let visualShown = false;
@@ -2403,7 +2589,7 @@ function bootstrapLayer2(): void {
     });
   }
 
-  // 供 Sidecar / 侧边栏工作舱派发安全动作（压缩指令、Toast 等）
+  // 供 Sidecar / 侧边栏工作舱派发安全动作（压缩指令、宠物回复、Toast 等）
   window.__agyPrismLayer2RunAction = async (action) => {
     if (!action?.type) return;
     if (action.type === 'compact') {
@@ -2414,6 +2600,15 @@ function bootstrapLayer2(): void {
       if (!action.dryRun) showHostToast(res.message);
       return res;
     }
+    if (action.type === 'mascot_reply' && action.reply) {
+      mascotStage?.receiveAssistantReply({
+        requestId: action.requestId,
+        reply: action.reply,
+        partnerReply: action.partnerReply,
+        modelUsed: action.modelUsed
+      });
+      return { ok: true, message: 'mascot_reply_delivered' };
+    }
     if (action.type === 'toast' && action.message) {
       showHostToast(action.message);
       return { ok: true, message: action.message };
@@ -2423,7 +2618,7 @@ function bootstrapLayer2(): void {
     delete window.__agyPrismLayer2RunAction;
   });
 
-  // 接收只读遥测：驱动统计栏 4 单元 + 4 弹框 + 光学宠物共情状态机 + 后台完成未读提醒
+  // 接收只读遥测：驱动统计栏 4 单元 + 4 弹框 + 光学宠物细粒度共情状态机 + 后台完成未读提醒
   window.__agyPrismLayer2PushTelemetry = (payload: Layer2TelemetryPayload) => {
     telemetry = payload;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
@@ -2437,24 +2632,37 @@ function bootstrapLayer2(): void {
     }
 
     const tp = payload.taskProgress ?? null;
-    const isNowRunning = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
+    const isNowRunning =
+      domRunning ||
+      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
     const wasRunning = lastTaskPhase === 'thinking' || lastTaskPhase === 'running_tool' || lastTaskPhase === 'waiting_subagent';
 
-    if (wasRunning && tp?.phase === 'completed') {
+    // 同步任务运行态给宠物：任务进行期间绝对禁止进入睡眠！
+    mascotStage?.setTaskRunning(isNowRunning);
+
+    if (wasRunning && tp?.phase === 'completed' && !domRunning) {
       if (CFG.flags.unreadBadge && (document.hidden || !document.hasFocus())) {
         unreadCompletedCount++;
         syncWindowUnreadTitle();
       }
-      mascotStage?.setMood('celebrate', '任务完成 ✦');
+      mascotStage?.setMood('celebrate', '任务大功告成 ✦');
       interactiveFx.setHorizonState('success');
     } else if (isNowRunning) {
-      mascotStage?.setMood('working');
+      const stepTag = tp && tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps} ` : '';
+      if (tp?.phase === 'waiting_subagent') {
+        mascotStage?.setMood('waiting_subagent', `${stepTag}等子代理回报`);
+      } else if (tp?.phase === 'running_tool') {
+        const toolLabel = tp.recentTimeline?.[0]?.label || tp.headline || '执行工具中';
+        mascotStage?.setMood('running_tool', `${stepTag}${toolLabel}`);
+      } else {
+        mascotStage?.setMood('thinking', `${stepTag}${tp?.headline || '思考推演中…'}`);
+      }
       interactiveFx.setHorizonState('working');
     } else if (tp?.phase === 'error') {
-      mascotStage?.setMood('low_quota', '任务异常');
+      mascotStage?.setMood('error', '任务遇到异常');
       interactiveFx.setHorizonState('error');
     } else {
-      // 检查是否低额度或高上下文，联动宠物预警与地平线余晖
       const lowTh = CFG.lowThresholdPercent ?? 20;
       const minPoolPct = (payload.groups ?? []).reduce((mn, g) => {
         const p = g.primaryBucket?.remainingPercent;
@@ -2468,15 +2676,15 @@ function bootstrapLayer2(): void {
         note = `⚡ 额度仅剩 ${Math.round(minPoolPct)}%`;
         interactiveFx.setHorizonState('warning');
       } else if (ctxPct >= 80) {
-        nextMood = 'low_quota';
-        note = `💧 上下文 ${Math.round(ctxPct)}% 建议压缩`;
+        nextMood = 'high_ctx';
+        note = `🧪 上下文 ${Math.round(ctxPct)}% 建议压缩`;
         interactiveFx.setHorizonState('warning');
       } else {
         interactiveFx.setHorizonState('idle');
       }
       mascotStage?.setMood(nextMood, note);
     }
-    lastTaskPhase = tp?.phase ?? null;
+    lastTaskPhase = tp?.phase ?? (domRunning ? 'thinking' : null);
   };
   disposers.push(() => {
     delete window.__agyPrismLayer2PushTelemetry;
@@ -2498,7 +2706,11 @@ function bootstrapLayer2(): void {
   // 1 秒本地轻量跳秒（仅任务运行中更新计时文案，空闲零开销）+ 运行态 3.5 秒自动增量拉取进度
   const tickTimer = window.setInterval(() => {
     const tp = telemetry?.taskProgress;
-    const isRun = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
+    const isRun =
+      domRunning ||
+      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    mascotStage?.setTaskRunning(isRun);
     if (!isRun) return;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
@@ -2522,6 +2734,7 @@ function bootstrapLayer2(): void {
     const isActive =
       domRunning ||
       Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    mascotStage?.setTaskRunning(isActive);
     if (isActive || fastPollCounter >= 15) {
       fastPollCounter = 0;
       pullTelemetry(false);

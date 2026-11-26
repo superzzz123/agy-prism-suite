@@ -605,7 +605,10 @@ export class SqliteAnalyticsService {
     }
   }
 
-  getActiveSessionMetrics(preferredConversationId?: string): SessionMetrics | null {
+  getActiveSessionMetrics(
+    preferredConversationId?: string,
+    options?: { strict?: boolean }
+  ): SessionMetrics | null {
     const summaries = this.readSummariesMap();
 
     // 统计每个父会话的子智能体数量
@@ -616,7 +619,14 @@ export class SqliteAnalyticsService {
       }
     }
 
-    const targetId = preferredConversationId?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+    const strict = Boolean(options?.strict);
+    const targetId =
+      preferredConversationId !== undefined
+        ? preferredConversationId.trim()
+        : strict
+          ? ''
+          : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || '';
+
     if (targetId) {
       const desktopFile = join(this.desktopDir, 'conversations', `${targetId}.db`);
       if (existsSync(desktopFile)) {
@@ -638,9 +648,13 @@ export class SqliteAnalyticsService {
           return this.buildSessionMetrics(targetId, 'cli', parsed, summaries.get(targetId), 0);
         }
       }
+      // 严格模式（如新建会话尚无本地生成记录）：直接返回 null 绝不误读旧会话！
+      if (strict) return null;
+    } else if (strict) {
+      return null;
     }
 
-    // 未指定时，优先取最近修改的非子代理桌面端会话
+    // 未指定且非严格模式时，优先取最近修改的非子代理桌面端会话
     const desktopFiles = this.listDbFiles(this.desktopDir, 'desktop');
     const chosen =
       desktopFiles.find((f) => !summaries.get(f.conversationId)?.parentConversationId) ||
