@@ -12,10 +12,11 @@ import type {
   QuotaBucketItem,
   QuotaGroupItem,
   SessionMetrics,
-  SessionTurnPoint
+  SessionTurnPoint,
+  TaskProgressSnapshot
 } from '../shared/types.js';
 
-export type PopKind = 'context' | 'speed' | 'usage';
+export type PopKind = 'context' | 'speed' | 'usage' | 'task';
 export type SubTrackMode = 'comp' | 'cache';
 export type TrendMode = 'total' | 'delta';
 export type SpeedChartMode = 'line' | 'bar';
@@ -27,6 +28,7 @@ export interface PopoverRenderState {
   kind: PopKind;
   isDark: boolean;
   session: SessionMetrics | null;
+  taskProgress?: TaskProgressSnapshot | null;
   quotaGroups: QuotaGroupItem[];
   quotaState: string;
   modelLabel: string;
@@ -38,6 +40,21 @@ export interface PopoverRenderState {
   usageFilter: UsageFilterScope;
   usageView: UsageDetailView;
   compactNotice: string;
+}
+
+function renderPopSwitchBar(active: PopKind): string {
+  const tabs: Array<{ id: PopKind; label: string }> = [
+    { id: 'context', label: '上下文' },
+    { id: 'speed', label: '速度' },
+    { id: 'usage', label: '用量' },
+    { id: 'task', label: '任务' }
+  ];
+  return `<div class="cv-pop-switch">${tabs
+    .map(
+      (t) =>
+        `<button type="button" class="cv-pop-sw-btn${t.id === active ? ' is-active' : ''}" data-pop-switch="${t.id}">${t.label}</button>`
+    )
+    .join('')}</div>`;
 }
 
 const CAT_COLORS = ['#38bdf8', '#a78bfa', '#14b8a6', '#f59e0b', '#fb7185', '#60a5fa'];
@@ -225,39 +242,42 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
       .map((p, i) => {
         const bh = Math.max(4, Math.round((p.tps / yCeiling) * plotH));
         const x = startX + i * (barW + barGap);
+        const cx = x + barW * 0.5;
         const y = padT + plotH - bh;
         const fill = p.tps >= 95 ? '#22c55e' : p.tps >= 50 ? '#f59e0b' : '#f97316';
-        const tip = `第 ${p.idx} 轮 · ${p.tps} tok/s · TTFT ${fmtSecShort(p.ttftMs)} · 耗时 ${fmtDurationZh(p.durationMs)}`;
-        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}" opacity="${i === pts.length - 1 ? '1' : '0.72'}"><title>${esc(tip)}</title></rect>`;
+        return `<rect class="cv-speed-hit cv-bar-rect" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh}" rx="2.8" fill="${fill}" opacity="${i === pts.length - 1 ? '1' : '0.78'}" data-pt-idx="${p.idx}" data-pt-tps="${p.tps}" data-pt-ttft="${esc(fmtSecShort(p.ttftMs))}" data-pt-dur="${esc(fmtDurationZh(p.durationMs ?? p.streamingMs))}" data-pt-out="${esc(fmtNum(p.outputTokens))}" data-pt-clock="${esc(fmtClock(p.timestampMs))}" data-pt-x="${cx.toFixed(1)}" data-pt-y="${y.toFixed(1)}" />`;
       })
       .join('');
 
     const avgY = padT + plotH - (avgTps / yCeiling) * plotH;
     return `
-      <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
-        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
-        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="${gridCol}" stroke-width="1" />
-        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.48)" stroke-width="1" stroke-dasharray="3 3" />
-        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
-        <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
-        <text x="${padL - 5}" y="${padT + plotH + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
-        ${bars}
-      </svg>
+      <div class="cv-speed-chart-wrap" data-speed-interactive="1" data-vb-w="${w}" data-vb-h="${h}">
+        <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+          <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+          <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="${gridCol}" stroke-width="1" />
+          <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.48)" stroke-width="1" stroke-dasharray="3 3" />
+          <line class="cv-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="${isDark ? 'rgba(148,187,255,0.42)' : 'rgba(59,130,246,0.38)'}" stroke-width="1" stroke-dasharray="2 2" style="display:none;" />
+          <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
+          <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
+          <text x="${padL - 5}" y="${padT + plotH + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
+          ${bars}
+        </svg>
+        <div class="cv-speed-tip" style="display:none;"></div>
+      </div>
       <div class="cv-chart-foot">
-        <span>近 ${pts.length} 轮有效流式输出 · 均值 ${avgTps} tok/s</span>
+        <span>悬停柱体查看各轮速率 · 均值 ${avgTps} tok/s</span>
         <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
       </div>
     `;
   }
 
-  // 默认：平滑折线 + 渐变面积趋势图
+  // 默认：平滑折线 + 渐变面积趋势图 + 实时交互式悬浮准星气泡
   const coords = pts.map((p, i) => {
     const x = pts.length === 1 ? padL + plotW * 0.5 : padL + (i / (pts.length - 1)) * plotW;
     const y = padT + plotH - (p.tps / yCeiling) * plotH;
     return { x, y, p };
   });
 
-  // 生成平滑三次贝塞尔路径（Catmull-Rom 转 Cubic Bezier）
   let lineD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
   for (let i = 0; i < coords.length - 1; i++) {
     const p0 = coords[Math.max(0, i - 1)];
@@ -279,10 +299,10 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
     .map(({ x, y, p }, idx) => {
       const isLast = idx === coords.length - 1;
       const col = p.tps >= 95 ? '#22c55e' : p.tps >= 50 ? '#f59e0b' : '#f97316';
-      const tip = `第 ${p.idx} 轮 (${fmtClock(p.timestampMs)}) · ${p.tps} tok/s · TTFT ${fmtSecShort(p.ttftMs)} · 输出 ${fmtNum(p.outputTokens)}`;
+      const dataAttrs = `data-pt-idx="${p.idx}" data-pt-tps="${p.tps}" data-pt-ttft="${esc(fmtSecShort(p.ttftMs))}" data-pt-dur="${esc(fmtDurationZh(p.durationMs ?? p.streamingMs))}" data-pt-out="${esc(fmtNum(p.outputTokens))}" data-pt-clock="${esc(fmtClock(p.timestampMs))}" data-pt-x="${x.toFixed(1)}" data-pt-y="${y.toFixed(1)}"`;
       return isLast
-        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6" fill="${col}" opacity="0.22" /><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1.5"><title>${esc(tip)}</title></circle>`
-        : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.3" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1"><title>${esc(tip)}</title></circle>`;
+        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6" fill="${col}" opacity="0.22" /><circle class="cv-speed-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1.5" ${dataAttrs} />`
+        : `<circle class="cv-speed-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1" ${dataAttrs} />`;
     })
     .join('');
 
@@ -291,34 +311,38 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
   const lastTagY = Math.max(padT + 9, last.y - 8);
 
   return `
-    <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
-      <defs>
-        <linearGradient id="cvSpeedAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#f59e0b" stop-opacity="${isDark ? '0.32' : '0.26'}" />
-          <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
-        </linearGradient>
-        <linearGradient id="cvSpeedLineGrad" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stop-color="#38bdf8" />
-          <stop offset="50%" stop-color="#f59e0b" />
-          <stop offset="100%" stop-color="#22c55e" />
-        </linearGradient>
-      </defs>
-      <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
-      <line x1="${padL}" y1="${padT + plotH * 0.5}" x2="${w - padR}" y2="${padT + plotH * 0.5}" stroke="${gridCol}" stroke-width="1" />
-      <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
-      <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.52)" stroke-width="1" stroke-dasharray="3 3" />
-      <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
-      <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
-      <text x="${padL - 5}" y="${baseLineY + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
-      ${pts.length > 1 ? `<path d="${areaD}" fill="url(#cvSpeedAreaGrad)" />` : ''}
-      ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="url(#cvSpeedLineGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
-      ${dots}
-      <text x="${lastTagX.toFixed(1)}" y="${lastTagY.toFixed(1)}" text-anchor="end" fill="${isDark ? '#fde68a' : '#b45309'}" font-size="8.5" font-weight="700">${last.p.tps} t/s</text>
-      <text x="${padL}" y="${h - 3}" fill="${lblCol}" font-size="8">#${pts[0].idx}</text>
-      <text x="${w - padR}" y="${h - 3}" text-anchor="end" fill="${lblCol}" font-size="8">#${pts[pts.length - 1].idx}</text>
-    </svg>
+    <div class="cv-speed-chart-wrap" data-speed-interactive="1" data-vb-w="${w}" data-vb-h="${h}">
+      <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+        <defs>
+          <linearGradient id="cvSpeedAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f59e0b" stop-opacity="${isDark ? '0.32' : '0.26'}" />
+            <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+          </linearGradient>
+          <linearGradient id="cvSpeedLineGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#38bdf8" />
+            <stop offset="50%" stop-color="#f59e0b" />
+            <stop offset="100%" stop-color="#22c55e" />
+          </linearGradient>
+        </defs>
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${padT + plotH * 0.5}" x2="${w - padR}" y2="${padT + plotH * 0.5}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.52)" stroke-width="1" stroke-dasharray="3 3" />
+        <line class="cv-crosshair" x1="0" y1="${padT}" x2="0" y2="${baseLineY}" stroke="${isDark ? 'rgba(148,187,255,0.45)' : 'rgba(59,130,246,0.42)'}" stroke-width="1" stroke-dasharray="2 2" style="display:none;" />
+        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
+        <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
+        <text x="${padL - 5}" y="${baseLineY + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
+        ${pts.length > 1 ? `<path d="${areaD}" fill="url(#cvSpeedAreaGrad)" />` : ''}
+        ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="url(#cvSpeedLineGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+        ${dots}
+        <text x="${lastTagX.toFixed(1)}" y="${lastTagY.toFixed(1)}" text-anchor="end" fill="${isDark ? '#fde68a' : '#b45309'}" font-size="8.5" font-weight="700">${last.p.tps} t/s</text>
+        <text x="${padL}" y="${h - 3}" fill="${lblCol}" font-size="8">#${pts[0].idx}</text>
+        <text x="${w - padR}" y="${h - 3}" text-anchor="end" fill="${lblCol}" font-size="8">#${pts[pts.length - 1].idx}</text>
+      </svg>
+      <div class="cv-speed-tip" style="display:none;"></div>
+    </div>
     <div class="cv-chart-foot">
-      <span>近 ${pts.length} 轮平滑趋势 · 虚线均值 ${avgTps} tok/s</span>
+      <span>移动鼠标悬浮追踪各轮速率 · 均值 ${avgTps} tok/s</span>
       <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
     </div>
   `;
@@ -737,17 +761,28 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       `<button type="button" class="cv-viz-btn${spec.id === st.vizStyle ? ' is-active' : ''}" data-viz="${spec.id}" title="${esc(spec.label)}：${esc(spec.desc)}">${spec.short}</button>`
   ).join('');
 
+  const cacheWinPill = (() => {
+    if (!s?.lastRequestAtMs) return '';
+    const remainSec = Math.max(0, Math.floor((300_000 - (Date.now() - s.lastRequestAtMs)) / 1000));
+    if (remainSec > 0) {
+      const m = Math.floor(remainSec / 60);
+      const sec = remainSec % 60;
+      return `<span class="cv-pill is-ok" title="提示缓存 5 分钟估算热窗">缓存热窗 ${m}:${String(sec).padStart(2, '0')}</span>`;
+    }
+    return '';
+  })();
+
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
+        ${renderPopSwitchBar('context')}
         <span class="cv-model-badge">${esc(st.modelLabel)}</span>
         <span class="cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
-        <span class="cv-pill">${s ? `${s.generationCount} 轮 · ${s.stepCount} 步` : '等待读取'}</span>
+        ${cacheWinPill}
         ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn">已压缩 ${s.compactionCount}</span>` : ''}
-        ${s && s.subagentCount > 0 ? `<span class="cv-pill">子代理 ${s.subagentCount}</span>` : ''}
       </div>
       <div class="cv-top-acts">
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新本地数据">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新数据">↻</button>
         <button type="button" class="cv-icon-btn" data-act="open-lab" title="打开 Model Lab 元素周期表">✦</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
       </div>
@@ -893,9 +928,9 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
+        ${renderPopSwitchBar('speed')}
         <span class="cv-model-badge">${esc(st.modelLabel)}</span>
         <span class="cv-pill ${speedTone.cls}">⚡ ${speedTone.txt}</span>
-        ${s?.lastModifiedMs ? `<span class="cv-lbl">更新于 ${fmtAgo(s.lastModifiedMs)}</span>` : ''}
       </div>
       <div class="cv-top-acts">
         <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新速度数据">↻</button>
@@ -1311,8 +1346,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
-        <span class="cv-lbl" style="font-weight:600;color:${st.isDark ? '#cbd5e1' : '#334155'};">当前会话时段</span>
-        ${hm.rangeLabel ? `<span class="cv-pill">${esc(hm.rangeLabel)}</span>` : ''}
+        ${renderPopSwitchBar('usage')}
         <span class="cv-pill">命中 ${totalHit}%</span>
         <span class="cv-pill is-ok">估 ${fmtCost(totalCost)}</span>
       </div>
@@ -1322,7 +1356,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
           <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">请求</button>
           <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">费用</button>
         </div>
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新额度与当前会话用量">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新额度与用量">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
       </div>
     </div>
@@ -1394,9 +1428,130 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
   `;
 }
 
+function fmtMmSs(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function renderTaskPopHtml(st: PopoverRenderState): string {
+  const tp = st.taskProgress;
+  const isRunning = tp ? tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent' : false;
+  const ringR = 18;
+  const ringC = 2 * Math.PI * ringR;
+  const pct = tp?.percent ?? (tp?.phase === 'completed' ? 100 : isRunning ? 62 : 0);
+  const ringOff = ringC * (1 - pct / 100);
+  const ringStroke =
+    tp?.phase === 'error'
+      ? '#fb7185'
+      : tp?.phase === 'completed'
+        ? '#22c55e'
+        : isRunning
+          ? '#38bdf8'
+          : '#94a3b8';
+
+  const phasePill =
+    !tp || tp.phase === 'idle'
+      ? { cls: '', txt: '空闲待命' }
+      : tp.phase === 'completed'
+        ? { cls: 'is-ok', txt: '本轮已完成' }
+        : tp.phase === 'error'
+          ? { cls: 'is-danger', txt: '执行异常' }
+          : { cls: 'is-warn', txt: '持续运行中' };
+
+  const liveElapsedMs = tp ? (isRunning ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) : 0;
+
+  return `
+    <div class="cv-top-strip">
+      <div class="cv-top-pills">
+        ${renderPopSwitchBar('task')}
+        <span class="cv-pill ${phasePill.cls}">${phasePill.txt}</span>
+        ${tp && tp.totalSteps > 0 ? `<span class="cv-pill">${tp.completedSteps}/${tp.totalSteps} 步</span>` : ''}
+      </div>
+      <div class="cv-top-acts">
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新任务进度">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+      </div>
+    </div>
+
+    ${
+      tp
+        ? `
+      <div class="cv-card cv-task-hero">
+        <div class="cv-task-ring-wrap">
+          <svg width="44" height="44" viewBox="0 0 44 44">
+            <circle cx="22" cy="22" r="${ringR}" fill="none" stroke="${st.isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.1)'}" stroke-width="3.6" />
+            <circle cx="22" cy="22" r="${ringR}" fill="none" stroke="${ringStroke}" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="${ringC.toFixed(1)}" stroke-dashoffset="${ringOff.toFixed(1)}" transform="rotate(-90 22 22)" />
+          </svg>
+          <span class="cv-task-ring-txt">${tp.percent !== null ? `${tp.percent}%` : tp.phase === 'completed' ? '✓' : isRunning ? '●' : '—'}</span>
+        </div>
+        <div style="min-width:0;flex:1;">
+          <div class="cv-task-title">${esc(tp.headline)}</div>
+          <div class="cv-task-sub">${esc(tp.subline || `工具调用 ${tp.toolCallCount} 次 · 状态自动同步`)}</div>
+          <div class="cv-task-meta">
+            <span>工具调用 <strong>${tp.toolCallCount}</strong></span>
+            <span>·</span>
+            <span>累计用时 <strong data-task-elapsed-start="${isRunning ? tp.startedAtMs : 0}">${fmtMmSs(liveElapsedMs)}</strong></span>
+            ${tp.errorCount > 0 ? `<span>·</span><span style="color:#fb7185;">重试/异常 ${tp.errorCount}</span>` : ''}
+          </div>
+        </div>
+      </div>
+
+      ${
+        tp.items.length > 0
+          ? `<div class="cv-card">
+              <div class="cv-sec-title"><span>任务步骤清单</span><span>${tp.completedSteps} / ${tp.totalSteps} 已完成</span></div>
+              <div class="cv-task-list">
+                ${tp.items
+                  .map((it) => {
+                    const cls =
+                      it.status === 'done'
+                        ? 'is-done'
+                        : it.status === 'in_progress'
+                          ? 'is-active'
+                          : it.status === 'failed'
+                            ? 'is-err'
+                            : '';
+                    const ico = it.status === 'done' ? '✓' : it.status === 'in_progress' ? '◌' : it.status === 'failed' ? '!' : '○';
+                    return `<div class="cv-task-row ${cls}"><span class="cv-task-ico">${ico}</span><span class="cv-task-row-t" title="${esc(it.title)}">${esc(it.title)}</span></div>`;
+                  })
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+
+      <div class="cv-card">
+        <div class="cv-sec-title"><span>最近步骤活动轨迹</span><span>最近 ${tp.recentTimeline.length} 步</span></div>
+        ${
+          tp.recentTimeline.length > 0
+            ? `<div class="cv-timeline">
+                ${tp.recentTimeline
+                  .map(
+                    (step) => `
+                  <div class="cv-tl-row ${step.status === 'running' ? 'is-running' : ''}">
+                    <span class="cv-tl-dot"></span>
+                    <span class="cv-tl-lbl" title="${esc(step.detail)}">${esc(step.label)}</span>
+                    <span class="cv-tl-dur">${step.status === 'running' ? '执行中' : fmtSecShort(step.durationMs)}</span>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>`
+            : '<div class="cv-empty">当前轮次暂无工具执行记录</div>'
+        }
+      </div>
+    `
+        : '<div class="cv-card"><div class="cv-empty">等待当前对话任务数据同步...</div></div>'
+    }
+  `;
+}
+
 export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   if (st.kind === 'context') return renderContextPopHtml(st);
   if (st.kind === 'speed') return renderSpeedPopHtml(st);
+  if (st.kind === 'task') return renderTaskPopHtml(st);
   return renderUsagePopHtml(st);
 }
 
@@ -2052,6 +2207,89 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       font-size: 8.5px; line-height: 1.25; padding: 1px 5px; border-radius: 4px;
       background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)'}; color: ${muted};
     }
+
+    /* 顶部四弹框无缝切换微胶囊 */
+    .cv-pop-switch {
+      display: inline-flex;
+      padding: 2px;
+      gap: 2px;
+      border-radius: 7px;
+      background: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.055)'};
+      border: 1px solid ${borderSub};
+    }
+    .cv-pop-sw-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: ${muted};
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 2.5px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .cv-pop-sw-btn:hover { color: ${text}; }
+    .cv-pop-sw-btn.is-active {
+      background: ${isDark ? 'rgba(56,189,248,0.2)' : 'rgba(14,165,233,0.14)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+
+    /* 速度图实时交互悬浮速率气泡 */
+    .cv-speed-chart-wrap {
+      position: relative;
+      width: 100%;
+      cursor: crosshair;
+    }
+    .cv-bar-rect { transition: opacity 120ms ease, filter 120ms ease; cursor: pointer; }
+    .cv-bar-rect.is-hovered { opacity: 1 !important; filter: brightness(1.24); }
+    .cv-dot-pt { transition: r 120ms ease, filter 120ms ease; cursor: pointer; }
+    .cv-dot-pt.is-hovered { filter: drop-shadow(0 0 5px rgba(251,191,36,0.85)); }
+    .cv-speed-tip {
+      position: absolute;
+      z-index: 20;
+      pointer-events: none;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: ${isDark ? 'rgba(12, 16, 26, 0.96)' : 'rgba(255, 255, 255, 0.98)'};
+      border: 1px solid ${isDark ? 'rgba(148, 187, 255, 0.34)' : 'rgba(15, 23, 42, 0.16)'};
+      box-shadow: 0 8px 22px rgba(0,0,0,0.26);
+      color: ${text};
+      font-size: 9.5px;
+      line-height: 1.4;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      transform: translate(-50%, -100%);
+    }
+    .cv-speed-tip strong { color: ${isDark ? '#fde68a' : '#b45309'}; font-size: 10.5px; }
+
+    /* 任务进度弹框样式 */
+    .cv-task-hero { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+    .cv-task-ring-wrap { position: relative; width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; }
+    .cv-task-ring-txt { position: absolute; font-size: 10px; font-weight: 700; color: ${text}; font-variant-numeric: tabular-nums; }
+    .cv-task-title { font-size: 12px; font-weight: 700; color: ${text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-task-sub { font-size: 10px; color: ${muted}; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-task-meta { display: flex; gap: 6px; font-size: 9.5px; color: ${muted}; margin-top: 5px; font-variant-numeric: tabular-nums; }
+    .cv-task-meta strong { color: ${text}; }
+    .cv-task-list { display: flex; flex-direction: column; gap: 4px; max-height: 118px; overflow-y: auto; }
+    .cv-task-row {
+      display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: 6px;
+      font-size: 10.5px; color: ${text}; background: ${isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.025)'};
+    }
+    .cv-task-row.is-active { background: ${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(14,165,233,0.10)'}; font-weight: 600; }
+    .cv-task-row.is-done { color: ${muted}; }
+    .cv-task-row.is-done .cv-task-ico { color: #22c55e; }
+    .cv-task-row.is-active .cv-task-ico { color: #38bdf8; }
+    .cv-task-row.is-err .cv-task-ico { color: #fb7185; }
+    .cv-task-ico { width: 12px; text-align: center; font-weight: 700; flex-shrink: 0; }
+    .cv-task-row-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-timeline { display: flex; flex-direction: column; gap: 5px; padding-left: 4px; }
+    .cv-tl-row { display: flex; align-items: center; gap: 8px; font-size: 10px; color: ${text}; }
+    .cv-tl-dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+    .cv-tl-row.is-running .cv-tl-dot { background: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,0.28); }
+    .cv-tl-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-tl-dur { font-variant-numeric: tabular-nums; color: ${muted}; flex-shrink: 0; font-size: 9.5px; }
+    .cv-tl-row.is-running .cv-tl-dur { color: #38bdf8; font-weight: 600; }
 
     ${buildContextVisualsCss(isDark)}
   `;

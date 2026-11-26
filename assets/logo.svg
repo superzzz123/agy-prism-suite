@@ -1,26 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Agy Prism Suite">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#141827"/>
-      <stop offset="100%" stop-color="#090c14"/>
+    <style>
+      .prism-halo { fill: url(#haloLight); }
+      .prism-shell { stroke: #64748b; stroke-opacity: 0.42; }
+      .prism-edge { stroke: #475569; stroke-opacity: 0.56; }
+      .prism-spine { stroke: #ffffff; stroke-opacity: 0.72; }
+      .prism-beam-in { stroke: #64748b; stroke-opacity: 0.46; }
+      @media (prefers-color-scheme: dark) {
+        .prism-halo { fill: url(#haloDark); }
+        .prism-shell { stroke: #cbd5e1; stroke-opacity: 0.34; }
+        .prism-edge { stroke: #e2e8f0; stroke-opacity: 0.62; }
+        .prism-spine { stroke: #f8fafc; stroke-opacity: 0.65; }
+        .prism-beam-in { stroke: #cbd5e1; stroke-opacity: 0.55; }
+      }
+    </style>
+    <radialGradient id="haloLight" cx="50%" cy="48%" r="46%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#a78bfa" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="haloDark" cx="50%" cy="48%" r="46%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#c084fc" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="facetLeft" x1="18%" y1="12%" x2="72%" y2="92%">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#60a5fa" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.62"/>
     </linearGradient>
-    <linearGradient id="facetL" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#6366f1"/>
+    <linearGradient id="facetRight" x1="25%" y1="10%" x2="88%" y2="88%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.64"/>
+      <stop offset="52%" stop-color="#67e8f9" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.64"/>
     </linearGradient>
-    <linearGradient id="facetR" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#a78bfa"/>
-      <stop offset="100%" stop-color="#22d3ee"/>
+    <linearGradient id="facetBase" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#a78bfa" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.48"/>
     </linearGradient>
-    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.95"/>
+    <linearGradient id="rayTop" x1="0%" y1="0%" x2="100%" y2="10%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="rayMid" x1="0%" y1="0%" x2="100%" y2="25%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="rayBot" x1="0%" y1="0%" x2="100%" y2="40%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.06"/>
     </linearGradient>
   </defs>
-  <rect x="12" y="12" width="104" height="104" rx="24" fill="url(#bg)" stroke="#6366f1" stroke-opacity="0.45" stroke-width="2.5"/>
-  <polygon points="64,24 28,94 64,82" fill="url(#facetL)" opacity="0.9"/>
-  <polygon points="64,24 100,94 64,82" fill="url(#facetR)" opacity="0.88"/>
-  <path d="M36,78 Q50,70 64,78 T92,78 L100,94 L28,94 Z" fill="url(#water)" opacity="0.82"/>
-  <polygon points="64,24 100,94 28,94" fill="none" stroke="#e2e8f0" stroke-opacity="0.72" stroke-width="2.2" stroke-linejoin="round"/>
-  <line x1="64" y1="24" x2="64" y2="94" stroke="#f8fafc" stroke-opacity="0.35" stroke-width="1.5"/>
+
+  <!-- 轻盈柔光背景圆晕（无生硬实底框，天然融入深/浅主题） -->
+  <circle cx="64" cy="64" r="56" class="prism-halo"/>
+
+  <!-- 外圈悬浮失重细环（呼应 Antigravity 失重感） -->
+  <ellipse cx="64" cy="70" rx="48" ry="17" fill="none" class="prism-shell" stroke-width="1.5" stroke-dasharray="4 4" transform="rotate(-12 64 70)"/>
+
+  <!-- 左侧入射白光 -->
+  <line x1="11" y1="68" x2="43" y2="59" class="prism-beam-in" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- 右侧折射三色微光谱（青 / 紫 / 翠） -->
+  <line x1="81" y1="58" x2="117" y2="47" stroke="url(#rayTop)" stroke-width="2.6" stroke-linecap="round"/>
+  <line x1="83" y1="63" x2="119" y2="61" stroke="url(#rayMid)" stroke-width="2.6" stroke-linecap="round"/>
+  <line x1="84" y1="68" x2="116" y2="76" stroke="url(#rayBot)" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- 三维半透明光学棱镜主切面 -->
+  <polygon points="64,19 28,92 64,79" fill="url(#facetLeft)"/>
+  <polygon points="64,19 100,92 64,79" fill="url(#facetRight)"/>
+  <polygon points="28,92 64,79 100,92 64,104" fill="url(#facetBase)"/>
+
+  <!-- 棱镜轮廓与内部高光棱线 -->
+  <polygon points="64,19 100,92 64,104 28,92" fill="none" class="prism-edge" stroke-width="2.1" stroke-linejoin="round"/>
+  <line x1="64" y1="19" x2="64" y2="79" class="prism-spine" stroke-width="1.7" stroke-linecap="round"/>
+  <line x1="28" y1="92" x2="64" y2="79" class="prism-spine" stroke-width="1.3" stroke-opacity="0.5"/>
+  <line x1="100" y1="92" x2="64" y2="79" class="prism-spine" stroke-width="1.3" stroke-opacity="0.5"/>
+
+  <!-- 顶峰星芒微点 -->
+  <circle cx="64" cy="19" r="3" fill="#7dd3fc" fill-opacity="0.9"/>
 </svg>

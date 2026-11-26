@@ -512,6 +512,25 @@ export class SqliteAnalyticsService {
       children: c.children
     }));
 
+    // 诊断短间隔异常掉缓存（借鉴 Prompt Cache 5 分钟观察窗口逻辑：间隔 <4.5min、非上下文压缩、上轮高命中却突降）
+    let cacheDropCount = 0;
+    for (let i = 1; i < allTurns.length; i++) {
+      const prev = allTurns[i - 1];
+      const cur = allTurns[i];
+      const gapMs = (cur.timestampMs ?? 0) - (prev.timestampMs ?? 0);
+      const isShortGap = gapMs > 0 && gapMs < 270_000;
+      const isCompactedDrop = cur.deltaTokens < -12_000;
+      if (isShortGap && !isCompactedDrop && prev.cacheHitRate >= 50 && cur.cacheHitRate < 25 && cur.inputTokens >= 2000) {
+        cur.cacheDropped = true;
+        cacheDropCount++;
+      }
+    }
+
+    const lastRequestAtMs =
+      allTurns.length > 0
+        ? allTurns[allTurns.length - 1].timestampMs ?? summary?.lastModifiedMs ?? parsed.lastTimestampMs
+        : summary?.lastModifiedMs || parsed.lastTimestampMs || null;
+
     return {
       conversationId,
       title: summary?.title || `${conversationId.slice(0, 8)}...`,
@@ -538,7 +557,9 @@ export class SqliteAnalyticsService {
       peakTps: peakTps > 0 ? Number(peakTps.toFixed(1)) : null,
       generationCount: parsed.generations.length,
       subagentCount,
-      estimatedCostUsd: Number(costUsd.toFixed(4))
+      estimatedCostUsd: Number(costUsd.toFixed(4)),
+      lastRequestAtMs,
+      cacheDropCount
     };
   }
 

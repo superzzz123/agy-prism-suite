@@ -5,44 +5,64 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type {
   AutoTitleEffort,
+  DetailedUsageBundle,
+  HeatmapDay,
   LocalizationOverviewInfo,
+  MascotSpecies,
   OverviewPayload,
   PluginSettings,
+  PrismAccentPreset,
+  PrismMotionLevel,
   PrismThemeMode,
   QuotaBucketItem,
   QuotaSnapshot,
+  RequestLogRow,
   SearchHit,
   SessionListItem,
+  SessionMetrics,
+  TaskProgressSnapshot,
   UsageAnalyticsSummary
 } from '../shared/types.js';
 import {
-  AUTO_TITLE_EFFORT_SPECS,
-  AUTO_TITLE_MODEL_PRESETS,
   DEFAULT_AUTO_TITLE_PROMPT,
   resolveCliModelAndEffort
 } from '../shared/auto-title-presets.js';
-import {
-  BUILTIN_LOCALE_PACKS,
-  RESERVED_FUTURE_LOCALES,
-  registerLocalePack,
-  tPlugin
-} from '../i18n/registry.js';
+import { renderPrismBrandSvg } from '../shared/brand-icon.js';
+import { registerLocalePack, tPlugin } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
-import { ContextVialCanvas } from './flask-vial.js';
+import {
+  CONTEXT_VIZ_SPECS,
+  ContextVisualController,
+  type ContextVizStyle
+} from './context-visuals.js';
 import { ModelLabWidget } from './model-lab.js';
+import { renderSettingsView, type SettingsSectionId } from './settings-view.js';
 
-type TabId = 'monitor' | 'quota' | 'analytics' | 'search' | 'hooks' | 'settings';
+type DashboardTabId = 'overview' | 'quota' | 'search' | 'hooks' | 'settings';
+type HeatMetricMode = 'tokens' | 'requests' | 'cost';
+type LogFilterMode = 'all' | 'high_cache' | 'low_cache' | 'cli';
 
 const app = new App({ name: 'Agy Prism Suite', version: '0.1.0' }, {});
 
 let overview: OverviewPayload | null = null;
-let analyticsData: UsageAnalyticsSummary | null = null;
+let analyticsData: (UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle }) | null = null;
 let searchSessionsList: SessionListItem[] = [];
 let searchHits: SearchHit[] = [];
 let searchQuery = '';
 let modelFilterText = '';
+let logFilterQuery = '';
+let logFilterMode: LogFilterMode = 'all';
+let heatMetric: HeatMetricMode = 'tokens';
+let settingsSection: SettingsSectionId = 'all';
 let titlePromptDraft: string | null = null;
-let activeTab: TabId = 'monitor';
+
+let viewMode: 'monitor' | 'dashboard' = 'dashboard';
+let activeTab: DashboardTabId = 'overview';
+let monitorVizStyle: ContextVizStyle = 'vial';
+let monitorRenaming = false;
+let monitorActionTip = '';
+let sessionCenterRenamingId: string | null = null;
+
 let loadingOverview = false;
 let loadingAnalytics = false;
 let loadingSearch = false;
@@ -51,7 +71,7 @@ let countdownTimer: number | null = null;
 let resetProbeTimer: number | null = null;
 let inFlightCalls = 0;
 
-let activeVial: ContextVialCanvas | null = null;
+let activeVisualCtrl: ContextVisualController | null = null;
 let activeModelLab: ModelLabWidget | null = null;
 
 const root = document.getElementById('app') as HTMLElement;
@@ -80,6 +100,7 @@ function uiText(key: string, params?: Record<string, string | number>, fallback?
 }
 
 function fmtNum(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(Math.round(n));
@@ -99,6 +120,14 @@ function fmtCountdown(resetAtMs: number | null): string {
   return `${m}分 ${s}秒`;
 }
 
+function fmtDuration(ms: number | null | undefined): string {
+  if (!ms || ms <= 0) return '0:00';
+  const sec = Math.floor(ms / 1000);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 function fmtTime(ms: number): string {
   if (!ms) return '-';
   const d = new Date(ms);
@@ -108,11 +137,11 @@ function fmtTime(ms: number): string {
 function stateLabel(state: string): string {
   const map: Record<string, string> = {
     available: '充裕',
-    low: '低余量',
+    low: '偏低',
     exhausted: '已耗尽',
-    no_permission: '鉴权受限',
-    stale: '数据陈旧',
-    error: '连接异常',
+    no_permission: '权限受限',
+    stale: '待刷新',
+    error: '异常',
     unknown: '未知'
   };
   return map[state] || state;
@@ -120,85 +149,101 @@ function stateLabel(state: string): string {
 
 function ringColor(state: string): string {
   if (state === 'exhausted' || state === 'error' || state === 'no_permission') return '#fb7185';
-  if (state === 'low') return '#f4c86a';
-  return '#3cc69e';
+  if (state === 'low') return '#f59e0b';
+  return 'var(--p-accent, #2dd4bf)';
 }
 
-function applyPrismTheme(mode: PrismThemeMode): void {
-  document.documentElement.setAttribute('data-prism-theme', mode);
+function themeLabel(mode: PrismThemeMode): string {
+  const m: Record<PrismThemeMode, string> = {
+    obsidian: '星蚀曜石',
+    pine: '松烟墨韵',
+    aurora: '极光幻境',
+    crystal: '冰川琉璃',
+    host: '跟随系统'
+  };
+  return m[mode] || mode;
+}
+
+function applyAppearanceAttributes(settings: PluginSettings): void {
+  const rootEl = document.documentElement;
+  rootEl.setAttribute('data-prism-theme', settings.appearance.theme);
+  rootEl.setAttribute('data-prism-accent', settings.appearance.accentPreset || 'prism');
+  rootEl.setAttribute('data-prism-motion', settings.appearance.motionLevel || 'full');
+  const isLight = settings.appearance.theme === 'crystal';
+  rootEl.setAttribute('data-theme', isLight ? 'light' : 'dark');
 }
 
 async function callAppTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T | null> {
-  if (inFlightCalls >= 4) return null;
   inFlightCalls++;
   try {
     const res = await app.callServerTool({ name, arguments: args });
-    return (res?.structuredContent as T) ?? null;
+    const data = res?.structuredContent as T | undefined;
+    return data ?? null;
   } catch {
     return null;
   } finally {
-    inFlightCalls--;
+    inFlightCalls = Math.max(0, inFlightCalls - 1);
   }
 }
 
 function scheduleAutoRefresh(): void {
-  if (refreshTimer !== null) window.clearInterval(refreshTimer);
-  if (resetProbeTimer !== null) window.clearTimeout(resetProbeTimer);
-
-  const settings = overview?.settings;
-  const fgSec = settings?.quota.foregroundIntervalSec ?? 60;
-  const bgSec = settings?.quota.backgroundIntervalSec ?? 180;
-
-  refreshTimer = window.setInterval(() => {
-    const intervalMs = document.hidden ? bgSec * 1000 : fgSec * 1000;
-    const lastFetch = overview?.quota.fetchedAtMs ?? 0;
-    if (Date.now() - lastFetch >= intervalMs - 1000) {
-      void refreshOverview(false);
+  if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+  const fgSec = overview?.settings.quota.foregroundIntervalSec ?? 60;
+  const bgSec = overview?.settings.quota.backgroundIntervalSec ?? 180;
+  const intervalMs = (document.hidden ? bgSec : fgSec) * 1000;
+  refreshTimer = window.setTimeout(async () => {
+    if (inFlightCalls === 0) {
+      await refreshOverview(false);
     }
-  }, 15_000);
-
-  // 到最近重置时间点 +2 秒自动精确核验
-  const nextReset = overview?.quota.nextResetAtMs;
-  if (nextReset && nextReset > Date.now()) {
-    const delay = nextReset - Date.now() + 2000;
-    if (delay < 86_400_000) {
-      resetProbeTimer = window.setTimeout(() => {
-        void refreshOverview(true);
-      }, delay);
-    }
-  }
+    scheduleAutoRefresh();
+  }, intervalMs);
 }
 
 function startCountdownTicker(): void {
-  if (countdownTimer !== null) return;
+  if (countdownTimer !== null) window.clearInterval(countdownTimer);
   countdownTimer = window.setInterval(() => {
-    for (const el of document.querySelectorAll<HTMLElement>('[data-reset-ms]')) {
-      const ms = Number(el.dataset.resetMs);
-      if (Number.isFinite(ms) && ms > 0) {
+    const nodes = document.querySelectorAll<HTMLElement>('[data-reset-ms]');
+    let shouldProbe = false;
+    const now = Date.now();
+    for (const el of nodes) {
+      const ms = Number(el.dataset.resetMs || '0');
+      if (ms > 0) {
         el.textContent = `重置：${fmtCountdown(ms)}`;
+        if (ms <= now) shouldProbe = true;
       }
+    }
+    if (shouldProbe && resetProbeTimer === null) {
+      resetProbeTimer = window.setTimeout(async () => {
+        resetProbeTimer = null;
+        await refreshOverview(true);
+      }, 3000);
     }
   }, 1000);
 }
 
-async function refreshOverview(forceRefresh: boolean, conversationId?: string): Promise<void> {
+async function refreshOverview(forceRefresh = false, conversationId?: string): Promise<void> {
   if (loadingOverview) return;
   loadingOverview = true;
+  render();
   try {
-    const mode = activeTab === 'monitor' ? 'monitor' : 'dashboard';
     const data = await callAppTool<OverviewPayload>('app_get_overview', {
-      mode,
+      mode: viewMode,
       forceRefresh,
-      ...(conversationId ? { conversationId } : {})
+      conversationId
     });
     if (data) {
       overview = data;
-      applyPrismTheme(data.settings.appearance.theme);
-      scheduleAutoRefresh();
-      render();
+      if (data.activeCustomLocalePack) {
+        registerLocalePack(data.activeCustomLocalePack);
+      }
+      applyAppearanceAttributes(data.settings);
+      if (viewMode === 'dashboard' && activeTab === 'overview' && !analyticsData) {
+        void ensureAnalyticsLoaded(false);
+      }
     }
   } finally {
     loadingOverview = false;
+    render();
   }
 }
 
@@ -207,8 +252,15 @@ async function ensureAnalyticsLoaded(force = false): Promise<void> {
   loadingAnalytics = true;
   render();
   try {
-    const data = await callAppTool<UsageAnalyticsSummary>('app_get_analytics', { maxSessions: 160 });
-    if (data) analyticsData = data;
+    const res = await callAppTool<UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle }>('app_get_analytics', {
+      maxSessions: 200
+    });
+    if (res) {
+      analyticsData = res;
+      if (res.detailedUsage && overview) {
+        overview = { ...overview, detailedUsage: res.detailedUsage };
+      }
+    }
   } finally {
     loadingAnalytics = false;
     render();
@@ -216,7 +268,6 @@ async function ensureAnalyticsLoaded(force = false): Promise<void> {
 }
 
 async function runSessionSearch(query: string): Promise<void> {
-  if (loadingSearch) return;
   loadingSearch = true;
   searchQuery = query;
   render();
@@ -254,12 +305,11 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<void>
       ...overview,
       settings: res.settings,
       localizationInfo: res.localizationInfo ?? overview.localizationInfo,
-      activeCustomLocalePack: res.activeCustomLocalePack !== undefined
-        ? res.activeCustomLocalePack
-        : overview.activeCustomLocalePack
+      activeCustomLocalePack:
+        res.activeCustomLocalePack !== undefined ? res.activeCustomLocalePack : overview.activeCustomLocalePack
     };
-    applyPrismTheme(res.settings.appearance.theme);
-    activeModelLab?.setAnimated(res.settings.appearance.vialAnimation);
+    applyAppearanceAttributes(res.settings);
+    activeModelLab?.setAnimated(res.settings.appearance.vialAnimation && res.settings.appearance.motionLevel !== 'off');
     render();
   }
 }
@@ -270,7 +320,7 @@ function renderQuotaBucket(b: QuotaBucketItem): string {
   const offset = circ * (1 - b.remainingFraction);
   const color = ringColor(b.state);
   const winLabel = b.window === '5h' ? '5 小时窗口' : b.window === 'weekly' ? '7 天周窗口' : b.window;
-  const paceText = b.pacePercentPerHour !== null ? `消耗 ~${b.pacePercentPerHour}%/h` : '采样累积中';
+  const paceText = b.pacePercentPerHour !== null ? `速率 ~${b.pacePercentPerHour}%/h` : '采样累积中';
   return `
     <div class="bucket-item">
       <div class="ring-wrap">
@@ -291,7 +341,7 @@ function renderQuotaBucket(b: QuotaBucketItem): string {
 
 function renderQuotaPools(quota: QuotaSnapshot): string {
   if (quota.groups.length === 0) {
-    return `<div class="empty-hint">${esc(quota.errorMessage || '暂无共享额度池数据，请点击刷新重试')}</div>`;
+    return `<div class="empty-hint">${esc(quota.errorMessage || '暂未读取到共享配额数据，请点击刷新重试')}</div>`;
   }
   return `
     <div class="grid-2">
@@ -314,63 +364,192 @@ function renderQuotaPools(quota: QuotaSnapshot): string {
   `;
 }
 
-function renderMonitorView(data: OverviewPayload): string {
-  const s = data.activeSession;
+function renderTaskMiniSection(tp: TaskProgressSnapshot | null | undefined): string {
+  if (!tp || (tp.phase === 'idle' && tp.totalSteps === 0 && tp.toolCallCount === 0)) return '';
+  const pct = tp.percent ?? (tp.phase === 'completed' ? 100 : tp.phase === 'error' ? 100 : 38);
+  const badgeCls =
+    tp.phase === 'completed' ? 'available' : tp.phase === 'error' ? 'error' : tp.phase === 'idle' ? 'unknown' : 'low';
+  const badgeTxt =
+    tp.totalSteps > 0
+      ? `${tp.completedSteps}/${tp.totalSteps}`
+      : tp.phase === 'completed'
+        ? '已完成'
+        : tp.phase === 'error'
+          ? '异常'
+          : '进行中';
+
   return `
+    <div class="task-mini-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tp.headline)}</div>
+        <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+      </div>
+      <div class="task-progress-bar">
+        <div class="task-progress-fill" style="width:${Math.min(100, Math.max(6, pct))}%;"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--p-text-muted);" class="mono">
+        <span>工具执行 ${tp.toolCallCount} 次${tp.subline ? ` · ${esc(tp.subline)}` : ''}</span>
+        <span>用时 ${fmtDuration(tp.elapsedMs)}</span>
+      </div>
+      ${
+        tp.items.length > 0
+          ? `<div style="margin-top:7px;display:flex;flex-direction:column;gap:3px;max-height:96px;overflow:auto;">
+              ${tp.items
+                .slice(0, 6)
+                .map((it) => {
+                  const mark = it.status === 'done' ? '✓' : it.status === 'in_progress' ? '●' : it.status === 'failed' ? '!' : '○';
+                  const col =
+                    it.status === 'done'
+                      ? 'var(--p-badge-ok-text)'
+                      : it.status === 'in_progress'
+                        ? 'var(--p-accent)'
+                        : it.status === 'failed'
+                          ? 'var(--p-badge-err-text)'
+                          : 'var(--p-text-dim)';
+                  return `<div style="font-size:11.5px;display:flex;gap:6px;align-items:center;"><span style="color:${col};font-weight:700;">${mark}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.title)}</span></div>`;
+                })
+                .join('')}
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderCacheWindowBadge(s: SessionMetrics): string {
+  if (!s.lastRequestAtMs) return '';
+  const ageMs = Date.now() - s.lastRequestAtMs;
+  const remainSec = Math.max(0, Math.floor((300_000 - ageMs) / 1000));
+  const dropHint = s.cacheDropCount && s.cacheDropCount > 0 ? ` · 异常掉缓存 ${s.cacheDropCount} 次` : '';
+  if (remainSec > 0) {
+    const m = Math.floor(remainSec / 60);
+    const sec = remainSec % 60;
+    return `<span class="badge available" title="距离上次请求的 5 分钟提示缓存估算窗口">缓存热窗 ~${m}:${String(sec).padStart(2, '0')}${esc(dropHint)}</span>`;
+  }
+  return `<span class="badge unknown" title="距离上次请求已超 5 分钟，下轮可能需重建部分缓存">缓存窗已冷却${esc(dropHint)}</span>`;
+}
+
+/** 侧边栏专属工作舱（精简高效，专注当前会话监控 + 一键高频操作） */
+function renderMonitorShell(data: OverviewPayload): string {
+  const s = data.activeSession;
+  const locked = Boolean(data.activeSessionTitleLocked);
+  const needCompact = Boolean(s && s.contextUsagePercent >= 75);
+
+  return `
+    <div class="topbar" style="margin-bottom:10px;">
+      <div class="brand">
+        <div class="brand-mark">${renderPrismBrandSvg(22)}</div>
+        <div>
+          <div class="brand-title" style="font-size:14px;">Prism 侧边工作舱</div>
+          <div class="brand-sub mono">更新于 ${fmtTime(data.quota.fetchedAtMs)}</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="quick-theme-btn" class="btn is-sm">${esc(themeLabel(data.settings.appearance.theme))}</button>
+        <button type="button" id="refresh-btn" class="btn is-sm is-primary">${loadingOverview ? '刷新中' : '刷新'}</button>
+        <button type="button" id="switch-to-dashboard-btn" class="btn is-sm" title="切换到全局总览与完整设置">全屏看板</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
-        <div class="card-title">当前会话上下文水位</div>
-        <span class="card-meta mono">${s ? esc(s.modelName) : '未检测到会话'}</span>
+        <div class="card-title">当前对话工作台</div>
+        <span class="badge ${locked ? 'low' : 'available'}">${locked ? '标题已锁' : s ? esc(s.modelName) : '空闲'}</span>
       </div>
+
       ${
         s
           ? `
-        <div class="vial-hero">
-          <canvas id="prism-vial" class="vial-canvas" title="点击激起浅水涟漪"></canvas>
-          <div class="vial-stats">
-            <div style="font-weight:600;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.title)}</div>
-            <div class="card-meta mono" style="margin-bottom:8px;">
-              ${fmtNum(s.contextUsedTokens)} / ${s.contextMaxTokens > 0 ? fmtNum(s.contextMaxTokens) : '—'} tokens · 压缩 ${s.compactionCount} 次 · 子代理 ${s.subagentCount}
+        <div style="font-weight:700;font-size:13.5px;line-height:1.35;margin-bottom:4px;word-break:break-word;">${esc(s.title)}</div>
+        <div class="card-meta mono" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
+          <span>${fmtNum(s.contextUsedTokens)} / ${s.contextMaxTokens > 0 ? fmtNum(s.contextMaxTokens) : '—'}</span>
+          <span>·</span>
+          <span>${s.generationCount} 轮</span>
+          <span>·</span>
+          <span>压缩 ${s.compactionCount} 次</span>
+          ${s.subagentCount > 0 ? `<span>· 子代理 ${s.subagentCount}</span>` : ''}
+        </div>
+        <div style="margin-bottom:8px;">${renderCacheWindowBadge(s)}</div>
+
+        <!-- 一键高频快捷操作栏 -->
+        <div class="quick-actions-bar">
+          <button type="button" id="mon-rename-toggle" class="btn is-sm">重命名</button>
+          <button type="button" id="mon-ai-title-preview" class="btn is-sm" data-cid="${esc(s.conversationId)}">AI 预览起名</button>
+          <button type="button" id="mon-ai-title-apply" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">AI 一键起名</button>
+          <button type="button" id="title-lock-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁标题' : '锁定标题'}</button>
+          <button type="button" id="mon-copy-compact" class="btn is-sm ${needCompact ? 'is-danger' : ''}" title="复制 /compact 指令到剪贴板，贴入对话框即可安全压缩">${needCompact ? '⚡ 建议压缩 (/compact)' : '复制 /compact'}</button>
+          <button type="button" id="mon-pin-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">置顶会话</button>
+          <button type="button" id="mon-star-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">星标</button>
+          <button type="button" id="mon-copy-id" class="btn is-sm" data-cid="${esc(s.conversationId)}">复制 ID</button>
+        </div>
+
+        ${
+          monitorRenaming
+            ? `<div class="inline-rename-box">
+                <input id="mon-rename-input" class="input" style="padding:5px 8px;font-size:12px;" value="${esc(s.title)}" placeholder="输入新会话标题..." />
+                <button type="button" id="mon-rename-confirm" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">保存</button>
+                <button type="button" id="mon-rename-cancel" class="btn is-sm">取消</button>
+              </div>`
+            : ''
+        }
+
+        ${monitorActionTip ? `<div id="mon-action-tip" class="card-meta mono" style="margin-top:6px;color:var(--p-accent);">${esc(monitorActionTip)}</div>` : ''}
+
+        <!-- 实时上下文 7 形态可视化 -->
+        <div style="margin-top:12px;">
+          <div class="viz-switcher-mini">
+            ${CONTEXT_VIZ_SPECS.map(
+              (sp) =>
+                `<button type="button" class="viz-pill mon-viz-btn ${monitorVizStyle === sp.id ? 'is-active' : ''}" data-viz="${sp.id}" title="${esc(`${sp.label}：${sp.desc}`)}">${esc(sp.short)}</button>`
+            ).join('')}
+          </div>
+          <div class="vial-hero" style="align-items:center;">
+            <div id="prism-monitor-viz-mount" style="width:128px;height:142px;flex-shrink:0;display:flex;align-items:center;justify-content:center;"></div>
+            <div class="vial-stats">
+              <div class="grid-4" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;">
+                <div class="kpi-tile">
+                  <div class="kpi-label">流式速度</div>
+                  <div class="kpi-value mono">${s.streamingTps !== null ? `${s.streamingTps} t/s` : '—'}</div>
+                </div>
+                <div class="kpi-tile">
+                  <div class="kpi-label">首字延迟</div>
+                  <div class="kpi-value mono">${s.avgTtftMs !== null ? `${s.avgTtftMs}ms` : '—'}</div>
+                </div>
+                <div class="kpi-tile">
+                  <div class="kpi-label">缓存命中</div>
+                  <div class="kpi-value mono">${s.cacheHitRate}%</div>
+                </div>
+                <div class="kpi-tile">
+                  <div class="kpi-label">参考费用</div>
+                  <div class="kpi-value mono">$${s.estimatedCostUsd.toFixed(3)}</div>
+                </div>
+              </div>
+              <div style="margin-top:8px;">
+                ${s.categories
+                  .slice(0, 4)
+                  .map(
+                    (c) => `
+                  <div class="cat-row">
+                    <div class="cat-head"><span>${esc(c.label)}</span><span class="mono">${fmtNum(c.tokens)} (${c.percent}%)</span></div>
+                    <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, c.percent)}%"></div></div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
             </div>
-            <div class="grid-4">
-              <div class="kpi-tile">
-                <div class="kpi-label">流式速度</div>
-                <div class="kpi-value mono">${s.streamingTps !== null ? `${s.streamingTps} t/s` : '—'}</div>
-              </div>
-              <div class="kpi-tile">
-                <div class="kpi-label">平均 TTFT</div>
-                <div class="kpi-value mono">${s.avgTtftMs !== null ? `${s.avgTtftMs}ms` : '—'}</div>
-              </div>
-              <div class="kpi-tile">
-                <div class="kpi-label">缓存命中</div>
-                <div class="kpi-value mono">${s.cacheHitRate}%</div>
-              </div>
-              <div class="kpi-tile">
-                <div class="kpi-label">参考成本</div>
-                <div class="kpi-value mono">$${s.estimatedCostUsd.toFixed(3)}</div>
-              </div>
-            </div>
-            ${s.categories
-              .slice(0, 4)
-              .map(
-                (c) => `
-              <div class="cat-row">
-                <div class="cat-head"><span>${esc(c.label)}</span><span class="mono">${fmtNum(c.tokens)} (${c.percent}%)</span></div>
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, c.percent)}%"></div></div>
-              </div>
-            `
-              )
-              .join('')}
           </div>
         </div>
+
+        ${renderTaskMiniSection(data.taskProgress)}
       `
-          : '<div class="empty-hint">尚未读取到本机活跃会话数据库</div>'
+          : '<div class="empty-hint">暂未检测到活跃对话，开始聊天后将自动展示实时数据</div>'
       }
     </div>
 
     <div class="card">
       <div class="card-head">
-        <div class="card-title">5h / 7d 模型共享额度池</div>
+        <div class="card-title">5 小时 / 7 天配额余量</div>
         <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
       </div>
       ${renderQuotaPools(data.quota)}
@@ -378,10 +557,261 @@ function renderMonitorView(data: OverviewPayload): string {
   `;
 }
 
+function computeHeatmapLevel(d: HeatmapDay, metric: HeatMetricMode, maxVal: number): number {
+  const val = metric === 'requests' ? d.requests : metric === 'cost' ? (d.costUsd ?? 0) : d.tokens;
+  if (val <= 0 || maxVal <= 0) return 0;
+  const r = val / maxVal;
+  if (r >= 0.72) return 4;
+  if (r >= 0.44) return 3;
+  if (r >= 0.2) return 2;
+  return 1;
+}
+
+/** 全局总览主页（默认全屏首页：全局用量 + 配额余量 + 53 周三维度热力图 + 模型分布 + 访问记录） */
+function renderOverviewTab(data: OverviewPayload): string {
+  const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
+  const a = analyticsData;
+
+  const totalTokens = bundle?.totalTokens ?? a?.totalTokens ?? 0;
+  const totalRequests = bundle?.totalRequests ?? a?.totalRequests ?? 0;
+  const overallCache = bundle?.overallCacheHitRate ?? a?.overallCacheHitRate ?? 0;
+  const totalCost = bundle?.estimatedTotalCostUsd ?? a?.estimatedTotalCostUsd ?? 0;
+  const scannedSessions = bundle?.scannedSessions ?? a?.scannedSessions ?? 0;
+  const desktopReqs = bundle?.desktopRequests ?? 0;
+  const cliReqs = bundle?.cliRequests ?? 0;
+
+  const heatmapDays: HeatmapDay[] = bundle?.heatmap ?? a?.heatmap ?? [];
+  const maxHeatVal = heatmapDays.reduce((mx, d) => {
+    const v = heatMetric === 'requests' ? d.requests : heatMetric === 'cost' ? (d.costUsd ?? 0) : d.tokens;
+    return v > mx ? v : mx;
+  }, 0);
+
+  const rawLogs: RequestLogRow[] = bundle?.recentRequests ?? [];
+  const q = logFilterQuery.trim().toLowerCase();
+  const filteredLogs = rawLogs.filter((row) => {
+    if (logFilterMode === 'high_cache' && row.cacheHitRate < 80) return false;
+    if (logFilterMode === 'low_cache' && row.cacheHitRate >= 50) return false;
+    if (logFilterMode === 'cli' && row.source !== 'cli') return false;
+    if (q && !`${row.conversationTitle} ${row.modelName}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return `
+    <!-- 全局 Hero 指标矩阵 -->
+    <div class="hero-grid">
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>累计总 Token</span><span class="mono">${scannedSessions} 会话</span></div>
+        <div class="hero-stat-val mono">${fmtNum(totalTokens)}</div>
+        <div class="hero-stat-sub mono">桌面 ${fmtNum(bundle?.desktopTokens ?? 0)} · CLI ${fmtNum(bundle?.cliTokens ?? 0)}</div>
+      </div>
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>累计请求次数</span><span class="mono">全局</span></div>
+        <div class="hero-stat-val mono">${fmtNum(totalRequests)}</div>
+        <div class="hero-stat-sub mono">桌面 ${fmtNum(desktopReqs)} · CLI ${fmtNum(cliReqs)}</div>
+      </div>
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>全局缓存命中率</span><span class="badge ${overallCache >= 75 ? 'available' : 'low'}">${overallCache >= 75 ? '优秀' : '一般'}</span></div>
+        <div class="hero-stat-val mono">${overallCache}%</div>
+        <div class="hero-stat-sub mono">缓存读取 ${fmtNum(bundle?.totalCacheReadTokens ?? a?.totalCacheReadTokens ?? 0)}</div>
+      </div>
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>参考 API 费用</span><span class="mono">离线估算</span></div>
+        <div class="hero-stat-val mono">$${totalCost.toFixed(2)}</div>
+        <div class="hero-stat-sub mono">输出 ${fmtNum(bundle?.totalOutputTokens ?? a?.totalOutputTokens ?? 0)} · 思考 ${fmtNum(bundle?.totalThinkingTokens ?? a?.totalThinkingTokens ?? 0)}</div>
+      </div>
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>平均流式吞吐</span><span class="mono">全模型</span></div>
+        <div class="hero-stat-val mono">${a?.avgStreamingTps ? `${a.avgStreamingTps} t/s` : data.activeSession?.streamingTps ? `${data.activeSession.streamingTps} t/s` : '—'}</div>
+        <div class="hero-stat-sub mono">平均首字 ${a?.avgTtftMs ? `${a.avgTtftMs}ms` : data.activeSession?.avgTtftMs ? `${data.activeSession.avgTtftMs}ms` : '—'}</div>
+      </div>
+    </div>
+
+    <!-- 5h / 7d 全局配额余量 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">
+          实时模型额度余量（5 小时 / 7 天双窗口）
+          <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          ${data.quota.account.emailMasked ? `<span class="card-meta mono">${esc(data.quota.account.emailMasked)}</span>` : ''}
+          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">打开模型实验台 →</button>
+        </div>
+      </div>
+      ${renderQuotaPools(data.quota)}
+    </div>
+
+    <!-- 53 周全局活动热力图 -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">53 周全局活跃热力图</div>
+          <div class="card-meta">覆盖桌面端与命令行全部历史，悬停网格查看单日明细</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'tokens' ? 'is-primary' : ''}" data-metric="tokens">Token</button>
+          <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'requests' ? 'is-primary' : ''}" data-metric="requests">请求数</button>
+          <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'cost' ? 'is-primary' : ''}" data-metric="cost">估算费用</button>
+          <button type="button" id="reload-analytics-btn" class="btn is-sm">${loadingAnalytics ? '统计中...' : '重扫历史'}</button>
+        </div>
+      </div>
+      ${
+        heatmapDays.length > 0
+          ? `
+        <div class="heatmap-wrap">
+          <div class="heatmap-grid">
+            ${heatmapDays
+              .map((d) => {
+                const lv = computeHeatmapLevel(d, heatMetric, maxHeatVal);
+                const costTxt = typeof d.costUsd === 'number' ? ` · $${d.costUsd.toFixed(3)}` : '';
+                return `<div class="heat-cell l${lv}" title="${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求${costTxt}"></div>`;
+              })
+              .join('')}
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+          <span class="card-meta mono">共统计 ${scannedSessions} 个历史会话</span>
+          <span class="heat-legend">
+            <span>少</span>
+            <span class="heat-legend-dot" style="background:var(--p-heat-0);"></span>
+            <span class="heat-legend-dot" style="background:var(--p-heat-1);"></span>
+            <span class="heat-legend-dot" style="background:var(--p-heat-2);"></span>
+            <span class="heat-legend-dot" style="background:var(--p-heat-3);"></span>
+            <span class="heat-legend-dot" style="background:var(--p-heat-4);"></span>
+            <span>多</span>
+          </span>
+        </div>
+      `
+          : '<div class="empty-hint">正在汇总全年活跃数据...</div>'
+      }
+    </div>
+
+    <!-- 双栏：模型用量排行 + 最近活跃会话 -->
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">模型用量与参考费用分布</div>
+          <span class="card-meta">${a?.models?.length ?? 0} 个模型</span>
+        </div>
+        ${
+          a && a.models.length > 0
+            ? `<div style="overflow-x:auto;">
+                <table class="data-table">
+                  <thead><tr><th>模型</th><th>请求</th><th>缓存率</th><th>总 Token</th><th>参考费</th></tr></thead>
+                  <tbody>
+                    ${a.models
+                      .slice(0, 10)
+                      .map(
+                        (m) => `
+                      <tr>
+                        <td><strong>${esc(m.modelName)}</strong></td>
+                        <td class="mono">${m.requests}</td>
+                        <td class="mono">${m.cacheHitRate}%</td>
+                        <td class="mono">${fmtNum(m.inputTokens + m.cacheReadTokens + m.outputTokens)}</td>
+                        <td class="mono">$${m.estimatedCostUsd.toFixed(3)}</td>
+                      </tr>
+                    `
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="empty-hint">${loadingAnalytics ? '正在分析模型分布...' : '暂无模型分布数据'}</div>`
+        }
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">最近活跃会话</div>
+          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="search">进入会话中心 →</button>
+        </div>
+        ${
+          a && a.recentSessions.length > 0
+            ? a.recentSessions
+                .slice(0, 7)
+                .map(
+                  (rs) => `
+                <div class="session-item">
+                  <div style="min-width:0;flex:1;">
+                    <div class="session-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(rs.title)}</div>
+                    <div class="card-meta mono">${rs.source === 'desktop' ? '桌面' : 'CLI'} · ${esc(rs.modelName)} · 水位 ${rs.contextUsagePercent}% · ${fmtTime(rs.lastModifiedMs)}</div>
+                  </div>
+                  <button type="button" class="btn is-sm inspect-sess-btn" data-cid="${esc(rs.conversationId)}">详情</button>
+                </div>
+              `
+                )
+                .join('')
+            : `<div class="empty-hint">${loadingAnalytics ? '正在加载最近会话...' : '暂无最近会话'}</div>`
+        }
+      </div>
+    </div>
+
+    <!-- 全局最近访问记录表 -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">全局访问记录明细（最新 ${filteredLogs.length} / ${rawLogs.length} 条）</div>
+          <div class="card-meta">按时间倒序汇总全部会话的模型调用记录、缓存命中与吞吐表现</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <input id="overview-log-filter" class="input" style="width:180px;padding:4.5px 9px;font-size:11.5px;" placeholder="筛选会话名或模型..." value="${esc(logFilterQuery)}" />
+          <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'all' ? 'is-primary' : ''}" data-log-mode="all">全部</button>
+          <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'high_cache' ? 'is-primary' : ''}" data-log-mode="high_cache">高缓存≥80%</button>
+          <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'low_cache' ? 'is-primary' : ''}" data-log-mode="low_cache">低命中&lt;50%</button>
+          <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'cli' ? 'is-primary' : ''}" data-log-mode="cli">仅 CLI</button>
+        </div>
+      </div>
+      ${
+        filteredLogs.length > 0
+          ? `<div style="overflow-x:auto;max-height:360px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>所属会话</th>
+                    <th>来源</th>
+                    <th>模型</th>
+                    <th>输入 / 缓存</th>
+                    <th>输出</th>
+                    <th>缓存率</th>
+                    <th>速度</th>
+                    <th>耗时</th>
+                    <th>费用</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredLogs
+                    .slice(0, 50)
+                    .map(
+                      (r) => `
+                    <tr>
+                      <td class="mono" style="white-space:nowrap;">${fmtTime(r.timestampMs)}</td>
+                      <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.conversationTitle)}">${esc(r.conversationTitle)}</td>
+                      <td><span class="badge unknown" style="font-size:10px;padding:1px 6px;">${r.source === 'desktop' ? '桌面' : 'CLI'}</span></td>
+                      <td class="mono" style="white-space:nowrap;">${esc(r.modelName)}</td>
+                      <td class="mono" style="white-space:nowrap;">${fmtNum(r.inputTokens)} / ${fmtNum(r.cacheReadTokens)}</td>
+                      <td class="mono">${fmtNum(r.outputTokens)}</td>
+                      <td class="mono"><span class="badge ${r.cacheHitRate >= 80 ? 'available' : r.cacheHitRate < 40 ? 'low' : 'unknown'}" style="font-size:10px;padding:1px 6px;">${r.cacheHitRate}%</span></td>
+                      <td class="mono">${r.tps !== null ? `${r.tps} t/s` : '—'}</td>
+                      <td class="mono">${r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'}</td>
+                      <td class="mono">$${r.costUsd.toFixed(4)}</td>
+                    </tr>
+                  `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+          : '<div class="empty-hint">当前筛选条件下暂无访问记录</div>'
+      }
+    </div>
+  `;
+}
+
 function renderQuotaTab(data: OverviewPayload): string {
   const filter = modelFilterText.trim().toLowerCase();
-  const filteredModels = data.quota.models.filter((m) =>
-    !filter || `${m.label} ${m.modelId} ${m.tagTitle}`.toLowerCase().includes(filter)
+  const filteredModels = data.quota.models.filter(
+    (m) => !filter || `${m.label} ${m.modelId} ${m.tagTitle}`.toLowerCase().includes(filter)
   );
 
   return `
@@ -391,7 +821,7 @@ function renderQuotaTab(data: OverviewPayload): string {
       <div class="card-head">
         <div class="card-title">共享额度池 · 5 小时与 7 天双窗口</div>
         <span class="card-meta mono">
-          ${data.quota.account.emailMasked ? `${esc(data.quota.account.emailMasked)} · ` : ''}${esc(data.quota.lsVersion)} · 源: ${esc(data.quota.source)}
+          ${data.quota.account.emailMasked ? `${esc(data.quota.account.emailMasked)} · ` : ''}${esc(data.quota.lsVersion)}
         </span>
       </div>
       ${renderQuotaPools(data.quota)}
@@ -400,7 +830,7 @@ function renderQuotaTab(data: OverviewPayload): string {
     <div class="card">
       <div class="card-head">
         <div class="card-title">全部模型余量明细（${filteredModels.length} / ${data.quota.models.length}）</div>
-        <input id="model-filter-input" class="input" style="max-width:220px;padding:4px 9px;" placeholder="筛选模型名..." value="${esc(modelFilterText)}" />
+        <input id="model-filter-input" class="input" style="max-width:220px;padding:4.5px 9px;" placeholder="筛选模型名..." value="${esc(modelFilterText)}" />
       </div>
       <div style="overflow-x:auto;">
         <table class="data-table">
@@ -427,116 +857,49 @@ function renderQuotaTab(data: OverviewPayload): string {
   `;
 }
 
-function renderAnalyticsTab(data: OverviewPayload): string {
-  if (loadingAnalytics && !analyticsData) {
-    return '<div class="card"><div class="empty-hint">正在只读扫描本机桌面端与 CLI SQLite 会话历史...</div></div>';
-  }
-  const a = analyticsData;
-  if (!a) {
-    return '<div class="card"><div class="empty-hint">点击上方刷新加载用量统计</div></div>';
-  }
-
-  return `
-    ${renderMonitorView(data)}
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">跨桌面端 & CLI 用量总览（近 ${a.scannedSessions} 个会话）</div>
-        <button id="reload-analytics-btn" class="btn">重新扫描</button>
-      </div>
-      <div class="grid-4" style="margin-bottom:14px;">
-        <div class="kpi-tile">
-          <div class="kpi-label">总 Token（桌面 ${a.desktopSessions} / CLI ${a.cliSessions}）</div>
-          <div class="kpi-value mono">${fmtNum(a.totalTokens)}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-label">请求总次数</div>
-          <div class="kpi-value mono">${fmtNum(a.totalRequests)}</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-label">整体缓存命中</div>
-          <div class="kpi-value mono">${a.overallCacheHitRate}%</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-label">离线参考 API 费用</div>
-          <div class="kpi-value mono">$${a.estimatedTotalCostUsd.toFixed(2)}</div>
-        </div>
-      </div>
-
-      <div class="card-head" style="margin-top:8px;">
-        <div class="card-title">53 周活跃热力图</div>
-        <span class="card-meta">按日聚合桌面与 CLI Token</span>
-      </div>
-      <div class="heatmap-wrap">
-        <div class="heatmap-grid">
-          ${a.heatmap
-            .map(
-              (d) =>
-                `<div class="heat-cell l${d.level}" title="${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求"></div>`
-            )
-            .join('')}
-        </div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><div class="card-title">按模型 Token 与参考成本</div></div>
-        <table class="data-table">
-          <thead><tr><th>模型</th><th>请求</th><th>缓存率</th><th>总 Token</th><th>参考费</th></tr></thead>
-          <tbody>
-            ${a.models
-              .slice(0, 12)
-              .map(
-                (m) => `
-              <tr>
-                <td>${esc(m.modelName)}</td>
-                <td class="mono">${m.requests}</td>
-                <td class="mono">${m.cacheHitRate}%</td>
-                <td class="mono">${fmtNum(m.inputTokens + m.cacheReadTokens + m.outputTokens)}</td>
-                <td class="mono">$${m.estimatedCostUsd.toFixed(3)}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><div class="card-title">最近会话（点击切换水瓶检视）</div></div>
-        <div>
-          ${a.recentSessions
-            .slice(0, 10)
-            .map(
-              (rs) => `
-            <div class="session-item">
-              <div style="min-width:0;flex:1;">
-                <div class="session-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(rs.title)}</div>
-                <div class="card-meta mono">${rs.source.toUpperCase()} · ${esc(rs.modelName)} · 水位 ${rs.contextUsagePercent}% · ${fmtTime(rs.lastModifiedMs)}</div>
-              </div>
-              <button class="btn inspect-sess-btn" data-cid="${esc(rs.conversationId)}">检视</button>
-            </div>
-          `
-            )
-            .join('')}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderSearchTab(): string {
+function renderSearchTab(data: OverviewPayload): string {
   const showHits = searchQuery.trim().length > 0;
+  const s = data.activeSession;
+  const locked = Boolean(data.activeSessionTitleLocked);
+
   return `
+    ${
+      s
+        ? `
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">当前检视会话：${esc(s.title)}</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${renderCacheWindowBadge(s)}
+            <span class="badge ${locked ? 'low' : 'available'}">${locked ? '标题已锁' : esc(s.modelName)}</span>
+          </div>
+        </div>
+        <div class="grid-4" style="margin-bottom:10px;">
+          <div class="kpi-tile"><div class="kpi-label">上下文占用</div><div class="kpi-value mono">${s.contextUsagePercent}%</div></div>
+          <div class="kpi-tile"><div class="kpi-label">流式吞吐</div><div class="kpi-value mono">${s.streamingTps !== null ? `${s.streamingTps} t/s` : '—'}</div></div>
+          <div class="kpi-tile"><div class="kpi-label">缓存命中率</div><div class="kpi-value mono">${s.cacheHitRate}%</div></div>
+          <div class="kpi-tile"><div class="kpi-label">会话参考费</div><div class="kpi-value mono">$${s.estimatedCostUsd.toFixed(3)}</div></div>
+        </div>
+        <div class="quick-actions-bar">
+          <button type="button" id="title-lock-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁自动命名' : '锁定当前标题'}</button>
+          <button type="button" id="title-preview-btn" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">AI 预览候选标题</button>
+          <button type="button" id="title-apply-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">AI 立即重命名</button>
+        </div>
+        <div id="title-preview-out" class="card-meta mono" style="margin-top:6px;"></div>
+        ${renderTaskMiniSection(data.taskProgress)}
+      </div>
+    `
+        : ''
+    }
+
     <div class="card">
       <div class="card-head">
-        <div class="card-title">跨会话全文搜索与官方管理</div>
-        <span class="card-meta">只读扫描 transcript.jsonl · 写入走官方 ConversationService</span>
+        <div class="card-title">跨会话全文检索与会话管理</div>
+        <span class="card-meta">支持标题、正文与代码片段模糊搜索</span>
       </div>
       <div class="search-row">
-        <input id="session-search-input" class="input" placeholder="输入关键词搜索全部历史对话标题、提问与代码片段..." value="${esc(searchQuery)}" />
-        <button id="session-search-btn" class="btn is-primary">${loadingSearch ? '检索中...' : '搜索'}</button>
+        <input id="session-search-input" class="input" placeholder="输入关键词搜索全部历史对话..." value="${esc(searchQuery)}" />
+        <button type="button" id="session-search-btn" class="btn is-primary">${loadingSearch ? '检索中...' : '搜索'}</button>
       </div>
 
       ${
@@ -549,38 +912,58 @@ function renderSearchTab(): string {
                 <div style="min-width:0;flex:1;">
                   <div class="session-title">${h.pinned ? '📌 ' : ''}${h.starred ? '★ ' : ''}${esc(h.title)}</div>
                   <div class="session-snippet">${esc(h.snippet)}</div>
-                  <div class="card-meta mono" style="margin-top:4px;">${h.role === 'title' ? '标题命中' : `第 ${h.turnIndex} 轮 (${h.role})`} · ${fmtTime(h.lastModifiedMs)}</div>
+                  <div class="card-meta mono" style="margin-top:4px;">${h.role === 'title' ? '标题命中' : `第 ${h.turnIndex} 轮`} · ${fmtTime(h.lastModifiedMs)}</div>
                 </div>
                 <div style="display:flex;gap:5px;flex-shrink:0;">
-                  <button class="btn sess-pin-btn" data-cid="${esc(h.conversationId)}" data-next="${!h.pinned}">${h.pinned ? '取消置顶' : '置顶'}</button>
-                  <button class="btn sess-rename-btn" data-cid="${esc(h.conversationId)}" data-title="${esc(h.title)}">改名</button>
+                  <button type="button" class="btn is-sm inspect-sess-btn" data-cid="${esc(h.conversationId)}">检视</button>
+                  <button type="button" class="btn is-sm sess-pin-btn" data-cid="${esc(h.conversationId)}" data-next="${!h.pinned}">${h.pinned ? '取消置顶' : '置顶'}</button>
+                  <button type="button" class="btn is-sm sess-rename-open" data-cid="${esc(h.conversationId)}">改名</button>
                 </div>
               </div>
+              ${
+                sessionCenterRenamingId === h.conversationId
+                  ? `<div class="inline-rename-box" style="margin-bottom:8px;">
+                      <input class="input sess-rename-input" style="padding:5px 8px;font-size:12px;" value="${esc(h.title)}" />
+                      <button type="button" class="btn is-sm is-primary sess-rename-confirm" data-cid="${esc(h.conversationId)}">保存</button>
+                      <button type="button" class="btn is-sm sess-rename-cancel">取消</button>
+                    </div>`
+                  : ''
+              }
             `
                 )
                 .join('')
             : '<div class="empty-hint">未检索到匹配片段</div>'
           : searchSessionsList.length > 0
             ? searchSessionsList
-                .slice(0, 20)
+                .slice(0, 24)
                 .map(
-                  (s) => `
+                  (item) => `
               <div class="session-item">
                 <div style="min-width:0;flex:1;">
-                  <div class="session-title">${s.pinned ? '📌 ' : ''}${s.starred ? '★ ' : ''}${esc(s.title)}</div>
-                  <div class="card-meta mono" style="margin-top:3px;">${fmtTime(s.lastModifiedMs)} · ${esc(s.conversationId.slice(0, 8))}</div>
+                  <div class="session-title">${item.pinned ? '📌 ' : ''}${item.starred ? '★ ' : ''}${esc(item.title)}</div>
+                  <div class="card-meta mono" style="margin-top:3px;">${fmtTime(item.lastModifiedMs)} · ${esc(item.conversationId.slice(0, 8))}</div>
                 </div>
-                <div style="display:flex;gap:5px;flex-shrink:0;">
-                  <button class="btn sess-pin-btn" data-cid="${esc(s.conversationId)}" data-next="${!s.pinned}">${s.pinned ? '取消置顶' : '置顶'}</button>
-                  <button class="btn sess-star-btn" data-cid="${esc(s.conversationId)}" data-next="${!s.starred}">${s.starred ? '取消星标' : '星标'}</button>
-                  <button class="btn sess-rename-btn" data-cid="${esc(s.conversationId)}" data-title="${esc(s.title)}">改名</button>
-                  <button class="btn sess-arch-btn" data-cid="${esc(s.conversationId)}">归档</button>
+                <div style="display:flex;gap:5px;flex-shrink:0;flex-wrap:wrap;">
+                  <button type="button" class="btn is-sm inspect-sess-btn" data-cid="${esc(item.conversationId)}">检视</button>
+                  <button type="button" class="btn is-sm sess-pin-btn" data-cid="${esc(item.conversationId)}" data-next="${!item.pinned}">${item.pinned ? '取消置顶' : '置顶'}</button>
+                  <button type="button" class="btn is-sm sess-star-btn" data-cid="${esc(item.conversationId)}" data-next="${!item.starred}">${item.starred ? '取消星标' : '星标'}</button>
+                  <button type="button" class="btn is-sm sess-rename-open" data-cid="${esc(item.conversationId)}">改名</button>
+                  <button type="button" class="btn is-sm sess-arch-btn" data-cid="${esc(item.conversationId)}">归档</button>
                 </div>
               </div>
+              ${
+                sessionCenterRenamingId === item.conversationId
+                  ? `<div class="inline-rename-box" style="margin-bottom:8px;">
+                      <input class="input sess-rename-input" style="padding:5px 8px;font-size:12px;" value="${esc(item.title)}" />
+                      <button type="button" class="btn is-sm is-primary sess-rename-confirm" data-cid="${esc(item.conversationId)}">保存</button>
+                      <button type="button" class="btn is-sm sess-rename-cancel">取消</button>
+                    </div>`
+                  : ''
+              }
             `
                 )
                 .join('')
-            : '<div class="empty-hint">点击搜索或等待加载官方会话列表</div>'
+            : '<div class="empty-hint">点击搜索或等待加载历史会话列表</div>'
       }
     </div>
   `;
@@ -589,391 +972,82 @@ function renderSearchTab(): string {
 function renderHooksTab(data: OverviewPayload): string {
   const audits = data.hookAudits ?? [];
   const l2 = data.layer2Status;
-  const activeSess = data.activeSession;
-  const locked = Boolean(data.activeSessionTitleLocked);
+  const allPassed = data.complianceChecks.every((c) => c.passed);
 
   return `
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">Google 合规红线实时自检</div>
-        <span class="badge available">Layer 1 全部合规</span>
-      </div>
-      ${data.complianceChecks
-        .map(
-          (c) => `
-        <div class="check-item">
-          <div class="check-dot ${c.passed ? '' : 'fail'}"></div>
-          <div>
-            <div style="font-weight:600;font-size:12.5px;">${esc(c.label)}</div>
-            <div class="card-meta">${esc(c.detail)}</div>
-          </div>
-        </div>
-      `
-        )
-        .join('')}
-    </div>
-
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
-          <div class="card-title">当前会话自动命名控制</div>
-          <span class="badge ${!data.settings.autoTitle.enabled ? 'unknown' : locked ? 'low' : 'available'}">${!data.settings.autoTitle.enabled ? '全局已暂停' : locked ? '已锁定保护' : '自动命名激活'}</span>
+          <div class="card-title">安全与合规自检</div>
+          <span class="badge ${allPassed ? 'available' : 'low'}">${allPassed ? '全部通过' : '需关注'}</span>
         </div>
-        ${(() => {
-          const at = data.settings.autoTitle;
-          const resolved = resolveCliModelAndEffort(at.model, at.effort);
-          const u = data.autoTitleUsage;
-          const ruleTag = at.customPrompt.trim() ? '自定义规则' : '默认规则';
-          const metaLine = `<div class="card-meta mono" style="margin-bottom:8px;">模型：${esc(resolved.cliModel)} · 思考：${esc(resolved.effectiveEffort)} · 规则：${ruleTag}${u ? ` · 累计 ${u.totalCalls} 次（改名 ${u.renamedCount} / 保持 ${u.keptCount}）` : ''}</div>`;
-          if (!activeSess) return `${metaLine}<div class="empty-hint">未检测到当前活跃会话</div>`;
-          return `
-            <div style="font-weight:600;margin-bottom:4px;">${esc(activeSess.title)}</div>
-            <div class="card-meta mono" style="margin-bottom:4px;">ID: ${esc(activeSess.conversationId)}</div>
-            ${metaLine}
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button id="title-lock-btn" class="btn" data-cid="${esc(activeSess.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁自动命名' : '锁定当前标题'}</button>
-              <button id="title-preview-btn" class="btn is-primary" data-cid="${esc(activeSess.conversationId)}">预览候选标题</button>
-              <button id="title-apply-btn" class="btn" data-cid="${esc(activeSess.conversationId)}">立即应用重命名</button>
+        ${data.complianceChecks
+          .map(
+            (c) => `
+          <div class="check-item">
+            <div class="check-dot ${c.passed ? '' : 'fail'}"></div>
+            <div>
+              <div style="font-weight:600;font-size:12.5px;">${esc(c.label)}</div>
+              <div class="card-meta">${esc(c.detail)}</div>
             </div>
-            <div id="title-preview-out" class="card-meta" style="margin-top:8px;"></div>
-          `;
-        })()}
+          </div>
+        `
+          )
+          .join('')}
       </div>
 
       <div class="card">
         <div class="card-head">
-          <div class="card-title">Layer 2 可选 CDP 状态</div>
-          <span class="badge ${l2?.state === 'connected' ? 'available' : l2?.enabled ? 'low' : 'unknown'}">${esc(l2?.state || 'disabled')}</span>
+          <div class="card-title">桌面体验增强连接状态</div>
+          <span class="badge ${l2?.state === 'connected' ? 'available' : l2?.enabled ? 'low' : 'unknown'}">${
+            l2?.state === 'connected' ? '已连接' : l2?.enabled ? '等待连接' : '未开启'
+          }</span>
         </div>
-        <div class="card-meta" style="margin-bottom:8px;">${esc(l2?.message || '默认关闭')}</div>
-        <div class="kpi-tile">
-          <div class="kpi-label">macOS 带调试端口启动命令（绝不静默强杀宿主）</div>
+        <div class="card-meta" style="margin-bottom:10px;">${esc(l2?.message || '可在偏好设置中开启桌面体验增强')}</div>
+        <div class="kpi-tile" style="margin-bottom:10px;">
+          <div class="kpi-label">推荐桌面端带调试端口启动命令（按需手动启动）</div>
           <div class="mono" style="font-size:11px;margin-top:4px;word-break:break-all;">${esc(l2?.launchCommand || '')}</div>
         </div>
+        <div class="card-meta mono">版本 v${esc(data.pluginVersion)} · 配置与缓存路径：${esc(data.dataDir)}</div>
       </div>
     </div>
 
     <div class="card">
       <div class="card-head">
-        <div class="card-title">三合一官方 Hooks 执行审计（最近 ${audits.length} 条）</div>
-        <span class="card-meta mono">v${esc(data.pluginVersion)} · 数据目录：${esc(data.dataDir)}</span>
+        <div class="card-title">自动化任务执行日志（最近 ${audits.length} 条）</div>
+        <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="settings">前往偏好设置 →</button>
       </div>
       ${
         audits.length > 0
-          ? `<table class="data-table">
-              <thead><tr><th>时间</th><th>Hook</th><th>状态</th><th>摘要</th></tr></thead>
-              <tbody>
-                ${audits
-                  .slice(0, 18)
-                  .map(
-                    (a) => `
-                  <tr>
-                    <td class="mono">${fmtTime(a.tsMs)}</td>
-                    <td class="mono">${esc(a.hook)}</td>
-                    <td><span class="badge ${a.status === 'applied' ? 'available' : a.status === 'error' ? 'error' : 'low'}">${esc(a.status)}</span></td>
-                    <td>${esc(a.summary)}</td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>`
-          : '<div class="empty-hint">暂无 Hook 触发记录（新会话启动、触发压缩或对话结束时自动记录）</div>'
+          ? `<div style="overflow-x:auto;">
+              <table class="data-table">
+                <thead><tr><th>时间</th><th>类型</th><th>状态</th><th>摘要</th></tr></thead>
+                <tbody>
+                  ${audits
+                    .slice(0, 20)
+                    .map(
+                      (a) => `
+                    <tr>
+                      <td class="mono">${fmtTime(a.tsMs)}</td>
+                      <td class="mono">${esc(a.hook)}</td>
+                      <td><span class="badge ${a.status === 'applied' ? 'available' : a.status === 'error' ? 'error' : 'low'}">${esc(a.status)}</span></td>
+                      <td>${esc(a.summary)}</td>
+                    </tr>
+                  `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+          : '<div class="empty-hint">暂无自动化执行记录</div>'
       }
-    </div>
-  `;
-}
-
-function renderToggle(id: string, label: string, desc: string, checked: boolean): string {
-  return `
-    <div class="toggle-row">
-      <div>
-        <div style="font-weight:600;font-size:12.5px;">${esc(label)}</div>
-        <div class="card-meta">${esc(desc)}</div>
-      </div>
-      <label class="switch">
-        <input type="checkbox" data-toggle-key="${esc(id)}" ${checked ? 'checked' : ''} />
-        <span class="slider"></span>
-      </label>
-    </div>
-  `;
-}
-
-function renderSettingsTab(data: OverviewPayload): string {
-  const s = data.settings;
-  const at = s.autoTitle;
-  const resolvedTitleModel = resolveCliModelAndEffort(at.model, at.effort);
-  const presetHit = AUTO_TITLE_MODEL_PRESETS.some((p) => p.id === at.model);
-  const supportedEfforts = resolvedTitleModel.preset?.supportedEfforts ?? ['low', 'medium', 'high', 'xhigh'];
-  const currentPromptDraft = titlePromptDraft !== null ? titlePromptDraft : at.customPrompt;
-  const usingCustomRule = currentPromptDraft.trim().length > 0;
-  const titleUsage = data.autoTitleUsage;
-  const fs = s.fastSuite;
-  const up = data.agyFastUpstream;
-  const upBadgeCls = up?.installed ? 'available' : 'low';
-  const upBadgeTxt = up?.installed ? `${up.version}${up.commit ? ` (${up.commit.slice(0, 7)})` : ''}` : '未同步';
-  const syncedTimeTxt = up?.syncedAtMs ? fmtTime(up.syncedAtMs) : '尚未同步';
-  const loc = s.localization;
-  const locInfo: LocalizationOverviewInfo = data.localizationInfo ?? {
-    localesDir: `${data.dataDir}/locales`,
-    available: BUILTIN_LOCALE_PACKS.map((p) => ({
-      code: p.code,
-      name: p.name,
-      nativeName: p.nativeName,
-      source: 'builtin' as const,
-      exactCount: Object.keys(p.exact).length,
-      patternCount: p.patterns.length
-    })),
-    reservedFuture: [...RESERVED_FUTURE_LOCALES]
-  };
-  const activeLocaleItem = locInfo.available.find((item) => item.code.toLowerCase() === loc.locale.toLowerCase());
-  const activeLocaleDisplay = activeLocaleItem ? `${activeLocaleItem.nativeName} (${activeLocaleItem.code})` : loc.locale;
-
-  return `
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${esc(uiText('settings.i18n.title'))}</div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <span class="badge ${loc.enabled ? 'available' : 'unknown'}">${loc.enabled ? esc(activeLocaleDisplay) : '已关闭'}</span>
-        </div>
-      </div>
-      ${
-        !s.layer2Cdp.enabled
-          ? `<div class="card-meta" style="margin-bottom:8px;color:#d97706;">提示：插件看板语言已即时生效；如需实时汉化 Antigravity 宿主界面，请同时开启下方「Layer 2 独立 Sidecar」（关闭汉化或切回 English 将 100% 还原原版英文）。</div>`
-          : `<div class="card-meta" style="margin-bottom:8px;">Layer 2 已连接：切换简体中文 / 繁體中文 / English 或关闭开关后，宿主界面数秒内自动实时切换或 100% 还原（零修改客户端程序文件）。</div>`
-      }
-      ${renderToggle('localization.enabled', uiText('settings.i18n.enabled'), uiText('settings.i18n.enabled.desc'), loc.enabled)}
-      ${renderToggle('localization.translateHostUi', uiText('settings.i18n.hostUi'), uiText('settings.i18n.hostUi.desc'), loc.translateHostUi)}
-      ${renderToggle('localization.translatePluginUi', uiText('settings.i18n.pluginUi'), uiText('settings.i18n.pluginUi.desc'), loc.translatePluginUi)}
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">${esc(uiText('settings.i18n.lang'))}</div>
-          <div class="card-meta">${esc(uiText('settings.i18n.lang.desc'))}</div>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
-          ${locInfo.available
-            .map((item) => {
-              const isSelected = loc.locale.toLowerCase() === item.code.toLowerCase();
-              const metaTip = `${item.name} (${item.code}) · ${item.exactCount} 条精确词条 / ${item.patternCount} 条动态模板`;
-              const customTag = item.source === 'custom' ? ' · 外挂' : '';
-              return `<button class="btn i18n-locale-btn ${isSelected ? 'is-primary' : ''}" data-locale="${esc(item.code)}" title="${esc(metaTip)}">${esc(item.nativeName)} <span class="mono" style="opacity:.75;font-size:10.5px;">${esc(item.code)}${customTag}</span></button>`;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <div style="padding-top:10px;">
-        <div style="font-weight:600;font-size:12.5px;margin-bottom:4px;">${esc(uiText('settings.i18n.future'))}</div>
-        <div class="card-meta" style="margin-bottom:8px;">
-          外挂目录：<span class="mono">${esc(locInfo.localesDir)}</span> · 将 <span class="mono">&lt;lang&gt;.json</span>（如 <span class="mono">ja.json</span>）放入此目录即可零编译扩展新语言，无需修改插件源码。
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-          ${locInfo.reservedFuture
-            .map(
-              (slot) =>
-                `<span class="badge unknown" title="预留语言扩展槽：放入 ${esc(slot.code)}.json 即可启用">${esc(slot.nativeName)} (${esc(slot.code)}) · 预留</span>`
-            )
-            .join('')}
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="i18n-export-template-btn" class="btn">${esc(uiText('settings.i18n.exportBtn'))}</button>
-          <button id="i18n-rescan-btn" class="btn">重新扫描外挂语言包</button>
-        </div>
-        <div id="i18n-action-out" class="card-meta mono" style="margin-top:6px;white-space:pre-wrap;"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${esc(uiText('settings.appearance.title'))}</div>
-        <span class="card-meta">保存至 PLUGIN_DATA/settings.json</span>
-      </div>
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">${esc(uiText('settings.appearance.theme'))}</div>
-          <div class="card-meta">${esc(uiText('settings.appearance.theme.desc'))}</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'obsidian' ? 'is-primary' : ''}" data-theme="obsidian">${esc(uiText('settings.theme.obsidian'))}</button>
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'crystal' ? 'is-primary' : ''}" data-theme="crystal">${esc(uiText('settings.theme.crystal'))}</button>
-          <button class="btn theme-pick-btn ${s.appearance.theme === 'host' ? 'is-primary' : ''}" data-theme="host">${esc(uiText('settings.theme.host'))}</button>
-        </div>
-      </div>
-      ${renderToggle('appearance.vialAnimation', '物理水瓶与烧瓶动效', '开启浅水波浪、气泡与抛物线投料动画（页面失焦自动降 0fps）', s.appearance.vialAnimation)}
-      ${renderToggle('appearance.compactDensity', '紧凑排版密度', '减少卡片外边距，适合窄侧栏展示', s.appearance.compactDensity)}
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div class="card-title">${esc(uiText('settings.layer1.title'))}</div></div>
-      ${renderToggle('modules.quotaMonitor', '模型额度监控', '本机只读 LS RPC 5h/7d 双窗口余量与倒计时', s.modules.quotaMonitor)}
-      ${renderToggle('modules.usageDashboard', '上下文与用量看板', '只读 node:sqlite 统计、53 周热力图与参考费用', s.modules.usageDashboard)}
-      ${renderToggle('modules.autoTitle', '会话后台自动命名（净室原生）', 'Stop Hook 非阻塞后台命名，支持切换模型、思考等级与自定义规则', at.enabled)}
-      ${renderToggle('modules.compactRehydrate', '压缩后上下文恢复（Phase 2）', 'PreInvocation 增量检测 CHECKPOINT 恢复脉络', s.modules.compactRehydrate)}
-      ${renderToggle('modules.fastTools', 'agy-fast 提速引擎总开关', '统一托管上游 INK-Q/agy-fast（MCP 5 合 1 急加载 + 启动快照 + CLI）', fs.enabled)}
-      ${renderToggle('modules.sessionSearch', '跨会话全文搜索与管理', '只读扫描 transcript.jsonl + 官方会话置顶归档', s.modules.sessionSearch)}
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${esc(uiText('settings.autoTitle.title'))}</div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <span class="badge ${usingCustomRule ? 'low' : 'available'}">${usingCustomRule ? '自定义规则生效' : '默认规则生效'}</span>
-          <span class="badge ${at.enabled ? 'available' : 'unknown'}">${at.enabled ? '已开启' : '已关闭'}</span>
-        </div>
-      </div>
-      <div class="card-meta mono" style="margin-bottom:8px;">
-        当前实际调用：<span style="font-weight:700;">${esc(resolvedTitleModel.cliModel)}</span>（思考：${esc(resolvedTitleModel.effectiveEffort)}）${titleUsage ? ` · 累计 ${titleUsage.totalCalls} 次（改名 ${titleUsage.renamedCount} / 保持 ${titleUsage.keptCount} / 异常 ${titleUsage.errorCount}）` : ''}
-      </div>
-
-      ${renderToggle('autoTitle.enabled', '启用对话结束后台自动命名', '关闭后 Stop Hook 立即短路不触发命名；仍可在下方手动预览与应用', at.enabled)}
-      ${renderToggle('autoTitle.respectManualRename', '手动改名自动锁定保护', '检测到你在侧边栏手动改过标题时，自动锁定该会话避免再次覆盖', at.respectManualRename)}
-      ${renderToggle('autoTitle.avoidSiblingDuplicate', '同项目会话标题自动避重', '参考同项目已有会话标题，发生碰撞时自动二次区分重命名', at.avoidSiblingDuplicate)}
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">命名模型选择</div>
-          <div class="card-meta">复用本机官方 agy CLI 登录，可随时切换任意可用模型或手填新模型 ID</div>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
-          <select id="auto-title-model-select" class="select">
-            ${AUTO_TITLE_MODEL_PRESETS.map(
-              (p) =>
-                `<option value="${esc(p.id)}" ${at.model === p.id ? 'selected' : ''}>${esc(p.label)} · ${esc(p.desc)}</option>`
-            ).join('')}
-            <option value="__custom__" ${!presetHit ? 'selected' : ''}>自定义模型 ID…</option>
-          </select>
-          <input
-            id="auto-title-model-custom"
-            class="input mono"
-            style="width:170px;padding:5px 8px;font-size:11.5px;${presetHit ? 'display:none;' : ''}"
-            placeholder="例如 gemini-4-neon"
-            value="${esc(!presetHit ? at.model : '')}"
-          />
-          <button
-            id="auto-title-model-save"
-            class="btn"
-            style="${presetHit ? 'display:none;' : ''}"
-          >应用模型</button>
-        </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">思考等级（Reasoning Effort）</div>
-          <div class="card-meta">虚线档位表示当前模型不支持，将自动就近对齐到可用档位</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          ${AUTO_TITLE_EFFORT_SPECS.map((ef) => {
-            const supported = supportedEfforts.includes(ef.id);
-            const isActive = at.effort === ef.id;
-            return `<button class="btn auto-title-effort-btn ${isActive ? 'is-primary' : ''} ${!supported ? 'is-dim' : ''}" data-effort="${ef.id}" title="${esc(ef.label)}">${ef.shortLabel}</button>`;
-          }).join('')}
-        </div>
-      </div>
-
-      <div style="padding-top:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-          <div>
-            <div style="font-weight:600;font-size:12.5px;">自定义命名规则提示词（留空则使用默认规则）</div>
-            <div class="card-meta">配置非空内容时优先按你的规则命名并自动放宽默认格式校验；清空即无缝切回默认规则（emoji 对象｜目标）</div>
-          </div>
-        </div>
-        <textarea
-          id="auto-title-prompt-input"
-          class="textarea"
-          placeholder="留空即使用内置默认规则（<类别emoji> <核心对象>｜<持续目标>）。&#10;例如你可以自定义：&#10;1. 统一输出格式为：[模块名] 一句话动作目标，不超过 20 字&#10;2. 全部使用简体中文，不使用任何 emoji"
-        >${esc(currentPromptDraft)}</textarea>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-          <button id="auto-title-prompt-save" class="btn is-primary">保存规则</button>
-          <button id="auto-title-prompt-load-default" class="btn">载入默认规则模板</button>
-          <button id="auto-title-prompt-clear" class="btn">清空恢复默认</button>
-          ${
-            data.activeSession
-              ? `<button id="auto-title-settings-preview" class="btn" data-cid="${esc(data.activeSession.conversationId)}">用当前配置预览</button>
-                 <button id="auto-title-settings-apply" class="btn" data-cid="${esc(data.activeSession.conversationId)}">立即应用到当前会话</button>`
-              : ''
-          }
-        </div>
-        <div id="auto-title-settings-out" class="card-meta mono" style="margin-top:8px;white-space:pre-wrap;"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${esc(uiText('settings.fastSuite.title'))}</div>
-        <span class="badge ${upBadgeCls}">${esc(upBadgeTxt)}</span>
-      </div>
-      <div class="card-meta" style="margin-bottom:8px;">
-        托管目录：<span class="mono">vendor/agy-fast/</span> · 上游：<span class="mono">${esc(fs.upstreamRepo)}</span> · 上次同步：${esc(syncedTimeTxt)}（仅手动触发，绝不后台静默外联）
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button id="fast-check-update-btn" class="btn">检查上游更新</button>
-        <button id="fast-sync-upstream-btn" class="btn is-primary">一键同步上游</button>
-        <button id="fast-benchmark-btn" class="btn">运行加速基准（近 10 会话）</button>
-      </div>
-      <div id="fast-action-out" class="card-meta mono" style="margin-bottom:8px;white-space:pre-wrap;max-height:180px;overflow:auto;"></div>
-
-      ${renderToggle('fastSuite.enabled', '启用 agy-fast 全部提速工具', '关闭后即时拦截 agy-prism-suite_fast 全部工具与启动快照（无需卸载）', fs.enabled)}
-      ${renderToggle('fastSuite.sessionSnapshot', 'SessionStart 工作区启动快照', '会话启动注入 <50ms Git/目录/脚本快照与宿主兼容提示（关闭即短路）', fs.sessionSnapshot)}
-      ${renderToggle('fastSuite.tools.batchSearch', 'batch_search 并发检索与只读 Git', '单次最多 20 条 text/regex/glob/fuzzy/git 混合查询（rg 优先）', fs.tools.batchSearch)}
-      ${renderToggle('fastSuite.tools.applyEdits', 'apply_edits 多文件原子编辑 + verify', '单次最多 50 文件、支持 bestEffort 容错与内联构建测试校验', fs.tools.applyEdits)}
-      ${renderToggle('fastSuite.tools.quickOutline', 'quick_outline 15 语言符号大纲', '扁平路径参数批量提取 15 种语言起止行号，避免盲读整文件', fs.tools.quickOutline)}
-      ${renderToggle('fastSuite.tools.readSlices', 'read_slices 符号大纲与行段切片', '大纲 + 小切片合一，死守 8.8 KB 内联上限杜绝溢盘', fs.tools.readSlices)}
-      ${renderToggle('fastSuite.tools.runChecks', 'run_checks 并发构建/测试执行器', '受控并发最多 12 命令，头尾折叠提取核心报错与测试汇总', fs.tools.runChecks)}
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">MCP 工具加载模式（写入 mcp_config.json）</div>
-          <div class="card-meta">急加载省去首轮读 Schema 耗时；切换后重载窗口生效</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn fast-opt-btn ${fs.toolLoading === 'eager' ? 'is-primary' : ''}" data-fast-opt="toolLoading" data-val="eager">急加载 eager</button>
-          <button class="btn fast-opt-btn ${fs.toolLoading === 'lazy' ? 'is-primary' : ''}" data-fast-opt="toolLoading" data-val="lazy">懒加载 lazy</button>
-        </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">apply_edits 参数兼容模式</div>
-          <div class="card-meta">默认 auto 自动适配宿主；旧懒加载客户端可切 string 防丢参</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn fast-opt-btn ${fs.editsFormat === 'auto' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="auto">自动 auto</button>
-          <button class="btn fast-opt-btn ${fs.editsFormat === 'array' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="array">数组 array</button>
-          <button class="btn fast-opt-btn ${fs.editsFormat === 'string' ? 'is-primary' : ''}" data-fast-opt="editsFormat" data-val="string">字符串 string</button>
-        </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">上游同步渠道</div>
-          <div class="card-meta">命令行亦可运行 npm run sync:agy-fast [--check | --ref v0.3.2]</div>
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn fast-opt-btn ${fs.upstreamChannel === 'release' ? 'is-primary' : ''}" data-fast-opt="upstreamChannel" data-val="release">稳定标签 release</button>
-          <button class="btn fast-opt-btn ${fs.upstreamChannel === 'main' ? 'is-primary' : ''}" data-fast-opt="upstreamChannel" data-val="main">开发主干 main</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${esc(uiText('settings.layer2.title'))}</div>
-        <span class="badge ${s.layer2Cdp.enabled ? 'low' : 'unknown'}">${s.layer2Cdp.enabled ? '已预设启用' : '默认关闭'}</span>
-      </div>
-      ${renderToggle('layer2Cdp.enabled', '启用 Layer 2 独立 Sidecar', '仅在检测到调试端口时挂载，绝不静默杀进程，关闭不影响 Layer 1', s.layer2Cdp.enabled)}
-      ${renderToggle('layer2Cdp.theme', '宿主光学全局主题（自动适配深/浅）', 'Daylight Crystal 日光水晶与 Smoked Obsidian 暗黑切面玻璃风格', s.layer2Cdp.theme)}
-      ${renderToggle('layer2Cdp.vial', '对话框内嵌监控胶囊与详单浮层', '紧贴输入框工具栏显示上下文圆环、5h/7d 额度与速度（无右下角悬浮）', s.layer2Cdp.vial)}
-      ${renderToggle('layer2Cdp.effortSlider', '长按模型按钮弹出 Model Lab 与 4 档切换', '长按模型名弹出 118 格周期表与元素百科，支持 Low/Med/High/Extra High', s.layer2Cdp.effortSlider)}
-      ${renderToggle('layer2Cdp.contextMenuBtw', '右键 /btw 与斜杠快捷菜单', '亮/暗自适应玻璃菜单，触发原生 /btw 与 /plan /compact', s.layer2Cdp.contextMenuBtw)}
     </div>
   `;
 }
 
 function teardownDynamicWidgets(): void {
-  activeVial?.destroy();
-  activeVial = null;
+  activeVisualCtrl?.destroy();
+  activeVisualCtrl = null;
   activeModelLab?.destroy();
   activeModelLab = null;
 }
@@ -982,41 +1056,56 @@ function render(): void {
   teardownDynamicWidgets();
 
   if (!overview) {
-    root.innerHTML = '<div class="card"><div class="empty-hint">正在连接 Agy Prism Suite 服务端...</div></div>';
+    root.innerHTML = '<div class="card"><div class="empty-hint">正在连接 Agy Prism Suite...</div></div>';
     return;
   }
 
-  root.classList.toggle('is-compact', overview.settings.appearance.compactDensity || activeTab === 'monitor');
+  root.classList.toggle('is-compact', overview.settings.appearance.compactDensity || viewMode === 'monitor');
+  root.classList.toggle('is-monitor-shell', viewMode === 'monitor');
 
-  const tabs: Array<{ id: TabId; label: string }> = [
-    { id: 'monitor', label: uiText('tab.monitor') },
-    { id: 'quota', label: uiText('tab.quota') },
-    { id: 'analytics', label: uiText('tab.analytics') },
-    { id: 'search', label: uiText('tab.search') },
-    { id: 'hooks', label: uiText('tab.hooks') },
-    { id: 'settings', label: uiText('tab.settings') }
+  if (viewMode === 'monitor') {
+    root.innerHTML = renderMonitorShell(overview);
+    bindEvents(overview);
+    mountCanvasWidgets(overview);
+    return;
+  }
+
+  const tabs: Array<{ id: DashboardTabId; label: string }> = [
+    { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
+    { id: 'quota', label: uiText('tab.quota', undefined, '模型与额度') },
+    { id: 'search', label: uiText('tab.search', undefined, '会话中心') },
+    { id: 'hooks', label: uiText('tab.hooks', undefined, '运行诊断') },
+    { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置') }
   ];
 
   let bodyHtml = '';
-  if (activeTab === 'monitor') bodyHtml = renderMonitorView(overview);
+  if (activeTab === 'overview') bodyHtml = renderOverviewTab(overview);
   else if (activeTab === 'quota') bodyHtml = renderQuotaTab(overview);
-  else if (activeTab === 'analytics') bodyHtml = renderAnalyticsTab(overview);
-  else if (activeTab === 'search') bodyHtml = renderSearchTab();
+  else if (activeTab === 'search') bodyHtml = renderSearchTab(overview);
   else if (activeTab === 'hooks') bodyHtml = renderHooksTab(overview);
-  else bodyHtml = renderSettingsTab(overview);
+  else {
+    bodyHtml = renderSettingsView({
+      data: overview,
+      sectionFilter: settingsSection,
+      titlePromptDraft,
+      esc,
+      fmtTime,
+      uiText
+    });
+  }
 
   root.innerHTML = `
     <div class="topbar">
       <div class="brand">
-        <div class="brand-mark">✦</div>
+        <div class="brand-mark">${renderPrismBrandSvg(24)}</div>
         <div>
           <div class="brand-title">Agy Prism Suite</div>
           <div class="brand-sub mono">${esc(uiText('brand.subtitle', { time: fmtTime(overview.quota.fetchedAtMs) }))}</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="quick-theme-btn" class="btn">${esc(uiText('topbar.theme', { theme: overview.settings.appearance.theme }))}</button>
-        <button id="refresh-btn" class="btn is-primary">${esc(loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'))}</button>
+        <button type="button" id="quick-theme-btn" class="btn">${esc(uiText('topbar.theme', { theme: themeLabel(overview.settings.appearance.theme) }))}</button>
+        <button type="button" id="refresh-btn" class="btn is-primary">${esc(loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'))}</button>
       </div>
     </div>
 
@@ -1024,7 +1113,7 @@ function render(): void {
       ${tabs
         .map(
           (t) =>
-            `<button class="tab-btn ${activeTab === t.id ? 'is-active' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`
+            `<button type="button" class="tab-btn ${activeTab === t.id ? 'is-active' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`
         )
         .join('')}
     </div>
@@ -1037,94 +1126,223 @@ function render(): void {
 }
 
 function mountCanvasWidgets(data: OverviewPayload): void {
-  const vialEl = document.getElementById('prism-vial') as HTMLCanvasElement | null;
-  if (vialEl && data.activeSession) {
-    activeVial = new ContextVialCanvas(vialEl);
-    activeVial.setPercent(data.activeSession.contextUsagePercent, data.settings.appearance.vialAnimation);
+  const vizMount = document.getElementById('prism-monitor-viz-mount');
+  if (vizMount && data.activeSession) {
+    const isDark = data.settings.appearance.theme !== 'crystal';
+    const animated = data.settings.appearance.vialAnimation && data.settings.appearance.motionLevel !== 'off';
+    const s = data.activeSession;
+    activeVisualCtrl = new ContextVisualController(vizMount, monitorVizStyle);
+    activeVisualCtrl.update({
+      pct: s.contextUsagePercent,
+      usedTokens: s.contextUsedTokens,
+      maxTokens: s.contextMaxTokens,
+      cacheHitRate: s.cacheHitRate,
+      categories: s.categories,
+      isDark,
+      animated
+    });
   }
 
   const mlabMount = document.getElementById('model-lab-mount');
   if (mlabMount) {
     activeModelLab = new ModelLabWidget(mlabMount);
-    activeModelLab.setAnimated(data.settings.appearance.vialAnimation);
+    activeModelLab.setAnimated(data.settings.appearance.vialAnimation && data.settings.appearance.motionLevel !== 'off');
     activeModelLab.setModels(data.quota.models);
   }
 }
 
 function bindEvents(data: OverviewPayload): void {
-  document.getElementById('refresh-btn')?.addEventListener('click', () => {
-    void refreshOverview(true);
-  });
-
-  document.getElementById('quick-theme-btn')?.addEventListener('click', () => {
-    const order: PrismThemeMode[] = ['obsidian', 'crystal', 'host'];
-    const idx = order.indexOf(data.settings.appearance.theme);
-    const next = order[(idx + 1) % order.length];
-    void updateSettingPatch({ appearance: { theme: next } });
-  });
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.tab-btn')) {
+  // 页签切换
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.tab-btn, .jump-tab-btn')) {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.tab as TabId;
-      if (!next || next === activeTab) return;
+      const next = (btn.dataset.tab || btn.dataset.jumpTab) as DashboardTabId | undefined;
+      if (!next) return;
       activeTab = next;
       render();
-      if (next === 'analytics') void ensureAnalyticsLoaded();
+      if (next === 'overview') void ensureAnalyticsLoaded(false);
       if (next === 'search' && searchSessionsList.length === 0) void runSessionSearch(searchQuery);
     });
   }
 
-  // 模型筛选输入
-  const filterInput = document.getElementById('model-filter-input') as HTMLInputElement | null;
-  filterInput?.addEventListener('input', () => {
-    modelFilterText = filterInput.value;
+  // 侧边栏切全屏看板
+  document.getElementById('switch-to-dashboard-btn')?.addEventListener('click', () => {
+    viewMode = 'dashboard';
+    activeTab = 'overview';
     render();
-    const restored = document.getElementById('model-filter-input') as HTMLInputElement | null;
-    if (restored) {
-      restored.focus();
-      restored.setSelectionRange(restored.value.length, restored.value.length);
+    void ensureAnalyticsLoaded(false);
+  });
+
+  // 顶栏刷新与循环切换主题
+  document.getElementById('refresh-btn')?.addEventListener('click', () => {
+    void refreshOverview(true);
+    if (viewMode === 'dashboard' && activeTab === 'overview') {
+      void ensureAnalyticsLoaded(true);
     }
   });
+
+  document.getElementById('quick-theme-btn')?.addEventListener('click', () => {
+    const order: PrismThemeMode[] = ['obsidian', 'pine', 'aurora', 'crystal', 'host'];
+    const cur = data.settings.appearance.theme;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    void updateSettingPatch({ appearance: { theme: next } });
+  });
+
+  // 侧边栏工作舱交互：7 形态切换、内联重命名、AI 起名、复制 /compact、置顶、星标、复制 ID
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.mon-viz-btn')) {
+    btn.addEventListener('click', () => {
+      const v = btn.dataset.viz as ContextVizStyle | undefined;
+      if (v) {
+        monitorVizStyle = v;
+        render();
+      }
+    });
+  }
+
+  document.getElementById('mon-rename-toggle')?.addEventListener('click', () => {
+    monitorRenaming = !monitorRenaming;
+    render();
+    (document.getElementById('mon-rename-input') as HTMLInputElement | null)?.focus();
+  });
+  document.getElementById('mon-rename-cancel')?.addEventListener('click', () => {
+    monitorRenaming = false;
+    render();
+  });
+  const submitMonitorRename = async () => {
+    const inp = document.getElementById('mon-rename-input') as HTMLInputElement | null;
+    const btn = document.getElementById('mon-rename-confirm') as HTMLButtonElement | null;
+    const cid = btn?.dataset.cid || '';
+    const title = inp?.value.trim() || '';
+    if (!cid || !title) return;
+    const res = await callAppTool<{ ok: boolean; error?: string }>('app_manage_session', { conversationId: cid, title });
+    monitorRenaming = false;
+    monitorActionTip = res?.ok ? `已重命名为：${title}` : `重命名失败：${res?.error || '未知错误'}`;
+    await refreshOverview(false, cid);
+  };
+  document.getElementById('mon-rename-confirm')?.addEventListener('click', () => void submitMonitorRename());
+  document.getElementById('mon-rename-input')?.addEventListener('keydown', (ev) => {
+    if ((ev as KeyboardEvent).key === 'Enter') void submitMonitorRename();
+    if ((ev as KeyboardEvent).key === 'Escape') {
+      monitorRenaming = false;
+      render();
+    }
+  });
+
+  document.getElementById('mon-copy-compact')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText('/compact');
+      monitorActionTip = '已复制 /compact 指令，粘贴到输入框发送即可压缩当前上下文';
+    } catch {
+      monitorActionTip = '请在对话输入框输入并发送 /compact 以安全压缩上下文';
+    }
+    render();
+  });
+
+  document.getElementById('mon-copy-id')?.addEventListener('click', async (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.cid || '';
+    try {
+      await navigator.clipboard.writeText(cid);
+      monitorActionTip = `已复制会话 ID：${cid}`;
+    } catch {
+      monitorActionTip = `会话 ID：${cid}`;
+    }
+    render();
+  });
+
+  document.getElementById('mon-pin-btn')?.addEventListener('click', async (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.cid || '';
+    const res = await callAppTool<{ ok: boolean }>('app_manage_session', { conversationId: cid, pinned: true });
+    monitorActionTip = res?.ok ? '已置顶当前会话' : '置顶失败';
+    render();
+  });
+
+  document.getElementById('mon-star-btn')?.addEventListener('click', async (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.cid || '';
+    const res = await callAppTool<{ ok: boolean }>('app_manage_session', { conversationId: cid, starred: true });
+    monitorActionTip = res?.ok ? '已为当前会话添加星标' : '添加星标失败';
+    render();
+  });
+
+  // 全局总览：热力图维度、重扫、访问记录筛选
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.heat-metric-btn')) {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.metric as HeatMetricMode | undefined;
+      if (m) {
+        heatMetric = m;
+        render();
+      }
+    });
+  }
 
   document.getElementById('reload-analytics-btn')?.addEventListener('click', () => {
     void ensureAnalyticsLoaded(true);
   });
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.inspect-sess-btn')) {
+  const logFilterInput = document.getElementById('overview-log-filter') as HTMLInputElement | null;
+  logFilterInput?.addEventListener('input', () => {
+    logFilterQuery = logFilterInput.value;
+    render();
+    const again = document.getElementById('overview-log-filter') as HTMLInputElement | null;
+    if (again) {
+      again.focus();
+      again.setSelectionRange(logFilterQuery.length, logFilterQuery.length);
+    }
+  });
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.log-mode-btn')) {
     btn.addEventListener('click', () => {
-      const cid = btn.dataset.cid;
-      if (cid) void refreshOverview(false, cid);
+      const m = btn.dataset.logMode as LogFilterMode | undefined;
+      if (m) {
+        logFilterMode = m;
+        render();
+      }
     });
   }
 
-  // 搜索事件
+  // 模型筛选
+  const modelFilterInput = document.getElementById('model-filter-input') as HTMLInputElement | null;
+  modelFilterInput?.addEventListener('input', () => {
+    modelFilterText = modelFilterInput.value;
+    render();
+    const again = document.getElementById('model-filter-input') as HTMLInputElement | null;
+    if (again) {
+      again.focus();
+      again.setSelectionRange(modelFilterText.length, modelFilterText.length);
+    }
+  });
+
+  // 检视指定会话
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.inspect-sess-btn')) {
+    btn.addEventListener('click', async () => {
+      const cid = btn.dataset.cid || '';
+      if (!cid) return;
+      activeTab = 'search';
+      await refreshOverview(false, cid);
+    });
+  }
+
+  // 会话搜索与管理（内联改名）
   const searchInput = document.getElementById('session-search-input') as HTMLInputElement | null;
-  const triggerSearch = () => {
+  document.getElementById('session-search-btn')?.addEventListener('click', () => {
     void runSessionSearch(searchInput?.value ?? '');
-  };
-  document.getElementById('session-search-btn')?.addEventListener('click', triggerSearch);
+  });
   searchInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') triggerSearch();
+    if (e.key === 'Enter') void runSessionSearch(searchInput.value);
   });
 
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-pin-btn')) {
     btn.addEventListener('click', async () => {
       const cid = btn.dataset.cid || '';
-      const pinned = btn.dataset.next === 'true';
-      await callAppTool('app_manage_session', { conversationId: cid, pinned });
+      await callAppTool('app_manage_session', { conversationId: cid, pinned: btn.dataset.next === 'true' });
       await runSessionSearch(searchQuery);
     });
   }
-
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-star-btn')) {
     btn.addEventListener('click', async () => {
       const cid = btn.dataset.cid || '';
-      const starred = btn.dataset.next === 'true';
-      await callAppTool('app_manage_session', { conversationId: cid, starred });
+      await callAppTool('app_manage_session', { conversationId: cid, starred: btn.dataset.next === 'true' });
       await runSessionSearch(searchQuery);
     });
   }
-
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-arch-btn')) {
     btn.addEventListener('click', async () => {
       const cid = btn.dataset.cid || '';
@@ -1132,61 +1350,96 @@ function bindEvents(data: OverviewPayload): void {
       await runSessionSearch(searchQuery);
     });
   }
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-rename-btn')) {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-rename-open')) {
+    btn.addEventListener('click', () => {
+      sessionCenterRenamingId = btn.dataset.cid || null;
+      render();
+      (document.querySelector('.sess-rename-input') as HTMLInputElement | null)?.focus();
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-rename-cancel')) {
+    btn.addEventListener('click', () => {
+      sessionCenterRenamingId = null;
+      render();
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.sess-rename-confirm')) {
     btn.addEventListener('click', async () => {
       const cid = btn.dataset.cid || '';
-      const oldTitle = btn.dataset.title || '';
-      const nextTitle = window.prompt('请输入新的会话标题：', oldTitle);
-      if (nextTitle && nextTitle.trim() && nextTitle.trim() !== oldTitle) {
-        await callAppTool('app_manage_session', { conversationId: cid, title: nextTitle.trim() });
+      const inp = btn.parentElement?.querySelector<HTMLInputElement>('.sess-rename-input');
+      const nextTitle = inp?.value.trim() || '';
+      if (cid && nextTitle) {
+        await callAppTool('app_manage_session', { conversationId: cid, title: nextTitle });
+        sessionCenterRenamingId = null;
         await runSessionSearch(searchQuery);
       }
     });
   }
 
-  // 全局汉化：语言切换、模板导出与重新扫描外挂包
+  // 设置页：一键场景预设 & 分组筛选
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.settings-preset-btn')) {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.preset;
+      if (preset === 'full') {
+        void updateSettingPatch({
+          appearance: { motionLevel: 'full', vialAnimation: true, compactDensity: false },
+          layer2Cdp: { mascot: true, taskProgress: true, theme: true }
+        });
+      } else if (preset === 'focus') {
+        void updateSettingPatch({
+          appearance: { motionLevel: 'subtle', vialAnimation: true, compactDensity: true },
+          layer2Cdp: { mascot: false, taskProgress: true }
+        });
+      } else if (preset === 'eco') {
+        void updateSettingPatch({
+          appearance: { motionLevel: 'off', vialAnimation: false },
+          layer2Cdp: { mascot: false }
+        });
+      }
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.settings-nav-pill')) {
+    btn.addEventListener('click', () => {
+      const sec = btn.dataset.settingsSec as SettingsSectionId | undefined;
+      if (sec) {
+        settingsSection = sec;
+        render();
+      }
+    });
+  }
+
+  // 多语言切换 / 导出模板 / 重扫
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.i18n-locale-btn')) {
     btn.addEventListener('click', () => {
       const locale = btn.dataset.locale;
-      if (locale) {
-        void updateSettingPatch({ localization: { locale } });
-      }
+      if (locale) void updateSettingPatch({ localization: { locale } });
     });
   }
 
   const i18nOutEl = document.getElementById('i18n-action-out');
   document.getElementById('i18n-export-template-btn')?.addEventListener('click', async () => {
     if (i18nOutEl) i18nOutEl.textContent = '正在导出自定义语言包模板...';
-    const res = await callAppTool<{
-      ok: boolean;
-      filePath?: string;
-      localizationInfo?: LocalizationOverviewInfo;
-      error?: string;
-    }>('app_locale_control', { action: 'export_template' });
+    const res = await callAppTool<{ ok: boolean; filePath?: string; localizationInfo?: LocalizationOverviewInfo; error?: string }>(
+      'app_locale_control',
+      { action: 'export_template' }
+    );
     if (res?.ok) {
-      if (res.localizationInfo && overview) {
-        overview = { ...overview, localizationInfo: res.localizationInfo };
-      }
-      if (i18nOutEl) {
-        i18nOutEl.textContent = `模板已导出：${res.filePath}（复制重命名为如 ja.json 并编辑后点击「重新扫描外挂语言包」即可启用）`;
-      }
+      if (res.localizationInfo && overview) overview = { ...overview, localizationInfo: res.localizationInfo };
+      if (i18nOutEl) i18nOutEl.textContent = `模板已导出：${res.filePath}（复制重命名为如 ja.json 并编辑后点击重扫即可）`;
     } else if (i18nOutEl) {
       i18nOutEl.textContent = `导出失败：${res?.error || '未知错误'}`;
     }
   });
 
   document.getElementById('i18n-rescan-btn')?.addEventListener('click', async () => {
-    if (i18nOutEl) i18nOutEl.textContent = '正在扫描 PLUGIN_DATA/locales 外挂语言包...';
-    const res = await callAppTool<{
-      ok: boolean;
-      localizationInfo?: LocalizationOverviewInfo;
-      activeCustomLocalePack?: LocalePack | null;
-    }>('app_locale_control', { action: 'list' });
+    if (i18nOutEl) i18nOutEl.textContent = '正在扫描扩展语言目录...';
+    const res = await callAppTool<{ ok: boolean; localizationInfo?: LocalizationOverviewInfo; activeCustomLocalePack?: LocalePack | null }>(
+      'app_locale_control',
+      { action: 'list' }
+    );
     if (res?.ok && res.localizationInfo && overview) {
-      if (res.activeCustomLocalePack) {
-        registerLocalePack(res.activeCustomLocalePack);
-      }
+      if (res.activeCustomLocalePack) registerLocalePack(res.activeCustomLocalePack);
       overview = {
         ...overview,
         localizationInfo: res.localizationInfo,
@@ -1195,19 +1448,44 @@ function bindEvents(data: OverviewPayload): void {
       render();
       const nextOut = document.getElementById('i18n-action-out');
       if (nextOut) {
-        nextOut.textContent = `扫描完成：当前共识别 ${res.localizationInfo.available.length} 套可用语言包，预留 ${res.localizationInfo.reservedFuture.length} 个未来扩展槽。`;
+        nextOut.textContent = `扫描完成：共识别 ${res.localizationInfo.available.length} 套可用语言，预留 ${res.localizationInfo.reservedFuture.length} 个扩展槽。`;
       }
     }
   });
 
-  // 主题与开关设置
+  // 主题、强调色、动效强度、宠物物种、低额度阈值
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-pick-btn')) {
     btn.addEventListener('click', () => {
-      const theme = btn.dataset.theme as PrismThemeMode;
+      const theme = btn.dataset.theme as PrismThemeMode | undefined;
       if (theme) void updateSettingPatch({ appearance: { theme } });
     });
   }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.accent-pick-btn')) {
+    btn.addEventListener('click', () => {
+      const accentPreset = btn.dataset.accent as PrismAccentPreset | undefined;
+      if (accentPreset) void updateSettingPatch({ appearance: { accentPreset } });
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.motion-pick-btn')) {
+    btn.addEventListener('click', () => {
+      const motionLevel = btn.dataset.motion as PrismMotionLevel | undefined;
+      if (motionLevel) void updateSettingPatch({ appearance: { motionLevel } });
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.mascot-pick-btn')) {
+    btn.addEventListener('click', () => {
+      const mascotSpecies = btn.dataset.species as MascotSpecies | undefined;
+      if (mascotSpecies) void updateSettingPatch({ layer2Cdp: { mascotSpecies, mascot: true } });
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.quota-threshold-btn')) {
+    btn.addEventListener('click', () => {
+      const th = Number(btn.dataset.threshold || '20');
+      if (Number.isFinite(th)) void updateSettingPatch({ quota: { lowThresholdPercent: th } });
+    });
+  }
 
+  // 通用开/关切换
   for (const input of document.querySelectorAll<HTMLInputElement>('input[data-toggle-key]')) {
     input.addEventListener('change', () => {
       const key = input.dataset.toggleKey || '';
@@ -1220,27 +1498,22 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
+  // agy-fast 选项与操作
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.fast-opt-btn')) {
     btn.addEventListener('click', () => {
       const field = btn.dataset.fastOpt;
       const val = btn.dataset.val;
-      if (field && val) {
-        void updateSettingPatch({ fastSuite: { [field]: val } });
-      }
+      if (field && val) void updateSettingPatch({ fastSuite: { [field]: val } });
     });
   }
 
   const fastOutEl = document.getElementById('fast-action-out');
   document.getElementById('fast-check-update-btn')?.addEventListener('click', async () => {
-    if (fastOutEl) fastOutEl.textContent = '正在只读检测上游 INK-Q/agy-fast 最新版本...';
-    const res = await callAppTool<{
-      ok: boolean;
-      currentVersion?: string;
-      latestVersion?: string;
-      latestCommit?: string;
-      hasUpdate?: boolean;
-      error?: string;
-    }>('app_agy_fast_control', { action: 'check_update' });
+    if (fastOutEl) fastOutEl.textContent = '正在检测上游最新版本...';
+    const res = await callAppTool<{ ok: boolean; currentVersion?: string; latestVersion?: string; latestCommit?: string; hasUpdate?: boolean; error?: string }>(
+      'app_agy_fast_control',
+      { action: 'check_update' }
+    );
     if (fastOutEl) {
       fastOutEl.textContent = res?.ok
         ? `当前版本：${res.currentVersion} | 上游最新：${res.latestVersion} (${(res.latestCommit || '').slice(0, 7)}) | ${res.hasUpdate ? '发现新版本，可点击「一键同步上游」更新' : '已是最新版本'}`
@@ -1249,19 +1522,13 @@ function bindEvents(data: OverviewPayload): void {
   });
 
   document.getElementById('fast-sync-upstream-btn')?.addEventListener('click', async () => {
-    if (fastOutEl) fastOutEl.textContent = '正在拉取上游并执行 MIT 许可校验与 MCP 握手冒烟测试...';
-    const res = await callAppTool<{
-      ok: boolean;
-      previousVersion?: string;
-      newVersion?: string;
-      commit?: string;
-      toolsVerified?: string[];
-      error?: string;
-    }>('app_agy_fast_control', { action: 'sync_upstream' });
+    if (fastOutEl) fastOutEl.textContent = '正在拉取上游并验证工具连通性...';
+    const res = await callAppTool<{ ok: boolean; previousVersion?: string; newVersion?: string; commit?: string; toolsVerified?: string[]; error?: string }>(
+      'app_agy_fast_control',
+      { action: 'sync_upstream' }
+    );
     if (res?.ok) {
-      if (fastOutEl) {
-        fastOutEl.textContent = `同步成功：${res.previousVersion} → ${res.newVersion} (${(res.commit || '').slice(0, 7)}) · 已验工具：${(res.toolsVerified || []).join(', ')}（新会话或重载窗口后生效）`;
-      }
+      if (fastOutEl) fastOutEl.textContent = `同步成功：${res.previousVersion} → ${res.newVersion} (${(res.commit || '').slice(0, 7)})`;
       await refreshOverview(false);
     } else if (fastOutEl) {
       fastOutEl.textContent = `同步失败：${res?.error || '未知错误'}`;
@@ -1269,21 +1536,21 @@ function bindEvents(data: OverviewPayload): void {
   });
 
   document.getElementById('fast-benchmark-btn')?.addEventListener('click', async () => {
-    if (fastOutEl) fastOutEl.textContent = '正在离线分析本机最近 10 个 Antigravity 会话日志...';
+    if (fastOutEl) fastOutEl.textContent = '正在离线分析最近 10 个会话的提速基准...';
     const res = await callAppTool<{ ok: boolean; output?: string; error?: string }>('app_agy_fast_control', {
       action: 'benchmark',
       recent: 10
     });
-    if (fastOutEl) {
-      fastOutEl.textContent = res?.ok ? (res.output || '(无数据)') : `基准运行失败：${res?.error || '未知错误'}`;
-    }
+    if (fastOutEl) fastOutEl.textContent = res?.ok ? res.output || '(无数据)' : `基准失败：${res?.error || '未知错误'}`;
   });
 
+  // 自动命名：锁/解锁、预览、应用与设置表单
   const lockBtn = document.getElementById('title-lock-btn') as HTMLButtonElement | null;
   lockBtn?.addEventListener('click', async () => {
     const cid = lockBtn.dataset.cid || '';
     const action = lockBtn.dataset.next === 'unlock' ? 'unlock' : 'lock';
     await callAppTool('app_title_control', { action, conversationId: cid });
+    monitorActionTip = action === 'lock' ? '已锁定标题，后续不会自动覆盖' : '已解锁自动命名';
     await refreshOverview(false, cid);
   });
 
@@ -1293,7 +1560,6 @@ function bindEvents(data: OverviewPayload): void {
     title?: string;
     reason?: string;
     modelUsed?: string;
-    effortUsed?: string;
     ruleMode?: 'default' | 'custom';
     durationMs?: number;
     error?: string;
@@ -1305,32 +1571,50 @@ function bindEvents(data: OverviewPayload): void {
       ? ` [${res.modelUsed} · ${res.ruleMode === 'custom' ? '自定义规则' : '默认规则'}${res.durationMs ? ` · ${(res.durationMs / 1000).toFixed(1)}s` : ''}]`
       : '';
     if (res.ok && res.title) {
-      const prefix = action === 'apply' ? (res.status === 'applied' ? '已应用新标题' : `结果(${res.status})`) : `候选预览(${res.status})`;
+      const prefix = action === 'apply' ? (res.status === 'applied' ? '已更新标题' : `结果(${res.status})`) : `候选预览(${res.status})`;
       return `${prefix}：${res.title}${res.reason ? `（${res.reason}）` : ''}${meta}`;
     }
     return `未成功（${res.error || res.status || '失败'}）${res.title ? ` · 原始候选：${res.title}` : ''}${meta}`;
   };
 
-  const previewBtn = document.getElementById('title-preview-btn') as HTMLButtonElement | null;
-  previewBtn?.addEventListener('click', async () => {
-    const cid = previewBtn.dataset.cid || '';
-    const out = document.getElementById('title-preview-out');
-    if (out) out.textContent = '正在调用本机 agy CLI 预览候选标题...';
-    const res = await callAppTool<TitleCtrlRes>('app_title_control', { action: 'preview', conversationId: cid });
-    if (out) out.textContent = formatTitleRes(res, 'preview');
+  const runDirectTitle = async (action: 'preview' | 'apply', cid: string, isMonitor: boolean) => {
+    if (isMonitor) {
+      monitorActionTip = action === 'apply' ? '正在生成并写回新标题...' : '正在预览候选标题...';
+      render();
+    } else {
+      const out = document.getElementById('title-preview-out');
+      if (out) out.textContent = action === 'apply' ? '正在生成并写回新标题...' : '正在预览候选标题...';
+    }
+    const res = await callAppTool<TitleCtrlRes>('app_title_control', { action, conversationId: cid });
+    const text = formatTitleRes(res, action);
+    if (isMonitor) {
+      monitorActionTip = text;
+      if (action === 'apply' && res?.ok) await refreshOverview(false, cid);
+      else render();
+    } else {
+      const out = document.getElementById('title-preview-out');
+      if (out) out.textContent = text;
+      if (action === 'apply' && res?.ok) await refreshOverview(false, cid);
+    }
+  };
+
+  document.getElementById('mon-ai-title-preview')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
+    if (cid) void runDirectTitle('preview', cid, true);
+  });
+  document.getElementById('mon-ai-title-apply')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
+    if (cid) void runDirectTitle('apply', cid, true);
+  });
+  document.getElementById('title-preview-btn')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
+    if (cid) void runDirectTitle('preview', cid, false);
+  });
+  document.getElementById('title-apply-btn')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
+    if (cid) void runDirectTitle('apply', cid, false);
   });
 
-  const applyBtn = document.getElementById('title-apply-btn') as HTMLButtonElement | null;
-  applyBtn?.addEventListener('click', async () => {
-    const cid = applyBtn.dataset.cid || '';
-    const out = document.getElementById('title-preview-out');
-    if (out) out.textContent = '正在生成并写回会话标题...';
-    const res = await callAppTool<TitleCtrlRes>('app_title_control', { action: 'apply', conversationId: cid });
-    if (out) out.textContent = formatTitleRes(res, 'apply');
-    if (res?.ok) await refreshOverview(false, cid);
-  });
-
-  // 设置页：自动命名模型选择、思考等级与自定义规则提示词
   const modelSelect = document.getElementById('auto-title-model-select') as HTMLSelectElement | null;
   const customModelInput = document.getElementById('auto-title-model-custom') as HTMLInputElement | null;
   const customModelSave = document.getElementById('auto-title-model-save') as HTMLButtonElement | null;
@@ -1365,30 +1649,25 @@ function bindEvents(data: OverviewPayload): void {
   promptTextarea?.addEventListener('input', () => {
     titlePromptDraft = promptTextarea.value;
   });
-
   document.getElementById('auto-title-prompt-save')?.addEventListener('click', async () => {
     const text = (promptTextarea?.value ?? '').trim();
     titlePromptDraft = null;
     await updateSettingPatch({ autoTitle: { customPrompt: text } });
     const out = document.getElementById('auto-title-settings-out');
-    if (out) {
-      out.textContent = text ? '已保存自定义命名规则提示词（即刻生效）' : '已保存为空，当前恢复使用默认命名规则';
-    }
+    if (out) out.textContent = text ? '已保存自定义命名规则（即刻生效）' : '已保存为空，当前恢复默认命名规则';
   });
-
   document.getElementById('auto-title-prompt-load-default')?.addEventListener('click', () => {
     const tpl = data.autoTitleDefaultPrompt || DEFAULT_AUTO_TITLE_PROMPT;
     titlePromptDraft = tpl;
     if (promptTextarea) promptTextarea.value = tpl;
-    if (settingsTitleOut) settingsTitleOut.textContent = '已载入默认规则模板到编辑框，可按需修改后点击「保存规则」。';
+    if (settingsTitleOut) settingsTitleOut.textContent = '已载入默认规则模板，可按需修改后点击「保存规则」。';
   });
-
   document.getElementById('auto-title-prompt-clear')?.addEventListener('click', async () => {
     titlePromptDraft = null;
     if (promptTextarea) promptTextarea.value = '';
     await updateSettingPatch({ autoTitle: { customPrompt: '' } });
     const out = document.getElementById('auto-title-settings-out');
-    if (out) out.textContent = '已清空自定义规则，恢复使用内置默认命名规则（emoji 对象｜目标）。';
+    if (out) out.textContent = '已恢复默认命名规则。';
   });
 
   const runSettingsTitleTest = async (action: 'preview' | 'apply', cid: string) => {
@@ -1396,12 +1675,7 @@ function bindEvents(data: OverviewPayload): void {
     const draftModel =
       modelSelect?.value === '__custom__' ? customModelInput?.value.trim() || data.settings.autoTitle.model : modelSelect?.value || data.settings.autoTitle.model;
     const draftPrompt = promptTextarea ? promptTextarea.value : data.settings.autoTitle.customPrompt;
-    if (out) {
-      out.textContent =
-        action === 'apply'
-          ? `正在用 ${draftModel} (${data.settings.autoTitle.effort}) 生成并写回当前会话标题...`
-          : `正在用 ${draftModel} (${data.settings.autoTitle.effort}) 预览当前会话标题...`;
-    }
+    if (out) out.textContent = action === 'apply' ? `正在用 ${draftModel} 更新标题...` : `正在用 ${draftModel} 预览候选标题...`;
     const res = await callAppTool<TitleCtrlRes>('app_title_control', {
       action,
       conversationId: cid,
@@ -1410,28 +1684,22 @@ function bindEvents(data: OverviewPayload): void {
       customPrompt: draftPrompt
     });
     if (out) out.textContent = formatTitleRes(res, action);
-    if (action === 'apply' && res?.ok) {
-      await refreshOverview(false, cid);
-    }
+    if (action === 'apply' && res?.ok) await refreshOverview(false, cid);
   };
 
-  const settingsPreviewBtn = document.getElementById('auto-title-settings-preview') as HTMLButtonElement | null;
-  settingsPreviewBtn?.addEventListener('click', () => {
-    const cid = settingsPreviewBtn.dataset.cid || '';
+  document.getElementById('auto-title-settings-preview')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
     if (cid) void runSettingsTitleTest('preview', cid);
   });
-
-  const settingsApplyBtn = document.getElementById('auto-title-settings-apply') as HTMLButtonElement | null;
-  settingsApplyBtn?.addEventListener('click', () => {
-    const cid = settingsApplyBtn.dataset.cid || '';
+  document.getElementById('auto-title-settings-apply')?.addEventListener('click', (e) => {
+    const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
     if (cid) void runSettingsTitleTest('apply', cid);
   });
 }
 
-// 严格按 mcp-app-development 规范：先注册回调，再 connect()
 app.ontoolinput = () => {
   if (!overview) {
-    root.innerHTML = '<div class="card"><div class="empty-hint">正在读取本机额度与会话上下文...</div></div>';
+    root.innerHTML = '<div class="card"><div class="empty-hint">正在读取额度与全局用量数据...</div></div>';
   }
 };
 
@@ -1439,20 +1707,21 @@ app.ontoolresult = (result) => {
   const payload = result?.structuredContent as OverviewPayload | undefined;
   if (!payload || !payload.quota) return;
   overview = payload;
-  if (payload.mode === 'dashboard') {
-    const requested = payload.activeTab as TabId | undefined;
-    activeTab = requested && ['quota', 'analytics', 'search', 'hooks', 'settings'].includes(requested)
-      ? requested
-      : 'quota';
-  } else {
-    activeTab = 'monitor';
+  viewMode = payload.mode === 'monitor' ? 'monitor' : 'dashboard';
+  if (viewMode === 'dashboard') {
+    const req = payload.activeTab;
+    if (req === 'quota' || req === 'search' || req === 'hooks' || req === 'settings' || req === 'overview') {
+      activeTab = req;
+    } else {
+      activeTab = 'overview';
+    }
   }
-  applyPrismTheme(payload.settings.appearance.theme);
+  applyAppearanceAttributes(payload.settings);
   scheduleAutoRefresh();
   startCountdownTicker();
   render();
-  if (activeTab === 'analytics') void ensureAnalyticsLoaded();
-  if (activeTab === 'search') void runSessionSearch(searchQuery);
+  if (viewMode === 'dashboard' && activeTab === 'overview') void ensureAnalyticsLoaded(false);
+  if (viewMode === 'dashboard' && activeTab === 'search') void runSessionSearch(searchQuery);
 };
 
 app.onhostcontextchanged = (ctx) => {
@@ -1466,14 +1735,11 @@ async function bootstrap(): Promise<void> {
     const ctx = app.getHostContext();
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-    // 若直接通过入口打开且短时未收到 toolresult，兜底主动拉取一次
     window.setTimeout(() => {
-      if (!overview) {
-        void refreshOverview(false);
-      }
+      if (!overview) void refreshOverview(false);
     }, 600);
   } catch {
-    root.innerHTML = '<div class="card"><div class="empty-hint">MCP App 握手失败，请在 Antigravity 侧栏或左侧导航打开本面板。</div></div>';
+    root.innerHTML = '<div class="card"><div class="empty-hint">界面连接未就绪，请在 Antigravity 侧栏或主导航中重新打开。</div></div>';
   }
 }
 

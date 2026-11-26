@@ -21,11 +21,13 @@ import type {
   ModelQuotaItem,
   PluginSettings,
   QuotaGroupItem,
-  SessionMetrics
+  SessionMetrics,
+  TaskProgressSnapshot
 } from '../shared/types.js';
 import { getLocalePack, registerLocalePack } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
+import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
@@ -45,7 +47,10 @@ import {
 export interface Layer2BootConfig {
   docGen: string;
   themeMode: PluginSettings['appearance']['theme'];
+  motionLevel?: PluginSettings['appearance']['motionLevel'];
+  accentPreset?: PluginSettings['appearance']['accentPreset'];
   vialAnimation: boolean;
+  lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
   localization?: PluginSettings['localization'];
   customLocalePack?: LocalePack | null;
@@ -57,6 +62,7 @@ export interface Layer2TelemetryPayload {
   groups: QuotaGroupItem[];
   models: ModelQuotaItem[];
   session: SessionMetrics | null;
+  taskProgress?: TaskProgressSnapshot | null;
 }
 
 declare global {
@@ -91,6 +97,8 @@ const POPOVER_HOST_ID = 'agy-prism-l2-popover-host';
 const MLAB_HOST_ID = 'agy-prism-l2-mlab-host';
 const HOLD_HOST_ID = 'agy-prism-l2-hold-host';
 const MENU_HOST_ID = 'agy-prism-l2-ctxmenu-host';
+const AURORA_LAYER_ID = 'agy-prism-l2-aurora-layer';
+const MASCOT_HOST_ID = 'agy-prism-l2-mascot-host';
 
 const LS_VIZ_KEY = 'agy-prism-ctx-viz-style';
 const LS_SPEED_CHART_KEY = 'agy-prism-speed-chart-mode';
@@ -102,6 +110,8 @@ const LEGACY_IDS = [
   MLAB_HOST_ID,
   HOLD_HOST_ID,
   MENU_HOST_ID,
+  AURORA_LAYER_ID,
+  MASCOT_HOST_ID,
   'agy-prism-l2-popover',
   'agy-prism-l2-mlab-popup',
   'agy-prism-l2-ctxmenu'
@@ -143,7 +153,7 @@ function detectHostIsDark(): boolean {
 }
 
 function resolveIsDark(mode: PluginSettings['appearance']['theme']): boolean {
-  if (mode === 'obsidian') return true;
+  if (mode === 'obsidian' || mode === 'pine' || mode === 'aurora') return true;
   if (mode === 'crystal') return false;
   return detectHostIsDark();
 }
@@ -385,10 +395,23 @@ function triggerSafeCompact(scopeEl: HTMLElement | null): { ok: boolean; message
  * 严格禁止设置 position / transform / backdrop-filter / animation / z-index / overflow，
  * 绝不创建新 Containing Block，绝不覆盖 Floating UI / Radix 原生弹出菜单坐标。
  */
-function buildHostSafeCss(isDark: boolean, enableHostTheme: boolean): string {
+function resolveAccentRgb(preset?: PluginSettings['appearance']['accentPreset']): string {
+  if (preset === 'iris') return '139, 92, 246';
+  if (preset === 'amber') return '245, 158, 11';
+  if (preset === 'cobalt') return '59, 130, 246';
+  return '45, 212, 191';
+}
+
+function buildHostSafeCss(
+  isDark: boolean,
+  enableHostTheme: boolean,
+  themeMode: PluginSettings['appearance']['theme'] = 'obsidian',
+  accentPreset?: PluginSettings['appearance']['accentPreset']
+): string {
+  const accentRgb = resolveAccentRgb(accentPreset);
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
-    box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.55), 0 0 14px rgba(56, 189, 248, 0.30) !important;
+    box-shadow: 0 0 0 2px rgba(${accentRgb}, 0.58), 0 0 14px rgba(56, 189, 248, 0.30) !important;
     border-radius: 10px !important;
   }
   .mlab-fly-drop {
@@ -402,21 +425,51 @@ function buildHostSafeCss(isDark: boolean, enableHostTheme: boolean): string {
   .mlab-boom-canvas {
     position: fixed; inset: 0; width: 100vw; height: 100vh;
     pointer-events: none; z-index: 2147483610;
+  }
+  .agy-prism-code-fold-btn {
+    margin-left: auto;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentRgb}, 0.34);
+    background: rgba(${accentRgb}, 0.12);
+    color: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    line-height: 1.4;
+  }
+  .agy-prism-code-folded {
+    max-height: 220px !important;
+    overflow: hidden !important;
+    mask-image: linear-gradient(180deg, #000 68%, transparent 100%);
   }`;
 
   if (!enableHostTheme) return pressGlow;
 
   if (isDark) {
+    const composerBg =
+      themeMode === 'pine'
+        ? 'linear-gradient(180deg, rgba(31, 27, 23, 0.96) 0%, rgba(22, 19, 16, 0.98) 100%)'
+        : themeMode === 'aurora'
+          ? 'linear-gradient(180deg, rgba(16, 24, 44, 0.95) 0%, rgba(10, 15, 29, 0.98) 100%)'
+          : 'linear-gradient(180deg, rgba(24, 26, 33, 0.96) 0%, rgba(16, 17, 22, 0.98) 100%)';
+    const borderCol =
+      themeMode === 'pine'
+        ? 'rgba(245, 226, 196, 0.13)'
+        : themeMode === 'aurora'
+          ? 'rgba(148, 187, 255, 0.16)'
+          : 'rgba(255, 255, 255, 0.11)';
+
     return `${pressGlow}
     .surface-composer-card {
       border-radius: 18px !important;
-      background: linear-gradient(180deg, rgba(24, 26, 33, 0.96) 0%, rgba(16, 17, 22, 0.98) 100%) !important;
-      border: 1px solid rgba(255, 255, 255, 0.11) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 32px -8px rgba(0, 0, 0, 0.52) !important;
+      background: ${composerBg} !important;
+      border: 1px solid ${borderCol} !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 32px -8px rgba(0, 0, 0, 0.54) !important;
     }
     .surface-composer-card:focus-within {
-      border-color: rgba(96, 165, 250, 0.44) !important;
-      box-shadow: inset 0 1px 0 rgba(186, 224, 255, 0.18), 0 0 0 2px rgba(96, 165, 250, 0.14), 0 14px 36px -8px rgba(0, 0, 0, 0.62) !important;
+      border-color: rgba(${accentRgb}, 0.50) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 2px rgba(${accentRgb}, 0.16), 0 14px 36px -8px rgba(0, 0, 0, 0.62) !important;
     }
     .surface-composer-card [data-testid="agent-input-box"] {
       border-color: transparent !important;
@@ -425,27 +478,27 @@ function buildHostSafeCss(isDark: boolean, enableHostTheme: boolean): string {
     }
     [data-testid="user-message-bubble"] {
       border-radius: 14px !important;
-      border: 1px solid rgba(255, 255, 255, 0.08) !important;
+      border: 1px solid ${borderCol} !important;
     }
     [data-testid="agent-response"] pre {
       border-radius: 12px !important;
-      border: 1px solid rgba(255, 255, 255, 0.08) !important;
+      border: 1px solid ${borderCol} !important;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(96, 165, 250, 0.48); }`;
+    ::-webkit-scrollbar-thumb:hover { background: rgba(${accentRgb}, 0.52); }`;
   }
 
   return `${pressGlow}
   .surface-composer-card {
     border-radius: 18px !important;
-    background: linear-gradient(180deg, #ffffff 0%, #f7faff 100%) !important;
+    background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%) !important;
     border: 1px solid rgba(148, 163, 184, 0.28) !important;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 10px 28px -8px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03) !important;
   }
   .surface-composer-card:focus-within {
-    border-color: rgba(59, 130, 246, 0.44) !important;
-    box-shadow: inset 0 1px 0 #ffffff, 0 0 0 3px rgba(59, 130, 246, 0.09), 0 12px 32px -8px rgba(15, 23, 42, 0.11) !important;
+    border-color: rgba(${accentRgb}, 0.48) !important;
+    box-shadow: inset 0 1px 0 #ffffff, 0 0 0 3px rgba(${accentRgb}, 0.12), 0 12px 32px -8px rgba(15, 23, 42, 0.11) !important;
   }
   .surface-composer-card [data-testid="agent-input-box"] {
     border-color: transparent !important;
@@ -462,7 +515,7 @@ function buildHostSafeCss(isDark: boolean, enableHostTheme: boolean): string {
   }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.24); border-radius: 999px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(59, 130, 246, 0.46); }`;
+  ::-webkit-scrollbar-thumb:hover { background: rgba(${accentRgb}, 0.48); }`;
 }
 
 function buildInlineBarShadowCss(isDark: boolean): string {
@@ -525,10 +578,26 @@ function buildInlineBarShadowCss(isDark: boolean): string {
     .val-soft { font-weight: 500; color: ${fg}; }
     .ico { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .ico-purple { color: ${purple}; }
+    .task-dot {
+      width: 6.5px; height: 6.5px; border-radius: 50%; background: #94a3b8; flex-shrink: 0;
+      transition: background 180ms ease;
+    }
+    .unit-task.is-running .task-dot {
+      background: #38bdf8;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.26);
+      animation: taskPulse 1.5s ease-in-out infinite;
+    }
+    .unit-task.is-done .task-dot { background: #22c55e; }
+    .unit-task.is-err .task-dot { background: #fb7185; }
+    @keyframes taskPulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.72; }
+    }
 
     .bar[data-density="compact"] .unit { padding: 0 3.5px; gap: 3px; }
     .bar[data-density="minimal"] .unit-speed,
-    .bar[data-density="minimal"] .unit-tokens { display: none; }
+    .bar[data-density="minimal"] .unit-tokens,
+    .bar[data-density="minimal"] .unit-task { display: none; }
   `;
 }
 
@@ -1092,12 +1161,60 @@ function bootstrapLayer2(): void {
 
   const observedComposers = new WeakSet<HTMLElement>();
 
-  // 1. 注入轻量安全宿主样式（零布局/定位污染）
+  // 1. 注入轻量安全宿主样式（支持 5 套主题与强调色，绝不污染宿主菜单定位）
+  const isDarkInit = resolveIsDark(CFG.themeMode);
   const styleEl = document.createElement('style');
   styleEl.id = STYLE_ID;
-  styleEl.textContent = buildHostSafeCss(resolveIsDark(CFG.themeMode), CFG.flags.theme);
+  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset);
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
+
+  // 1.2 极光主题独立无事件顶边微光氛围层（零父容器 transform/filter 劫持）
+  if (CFG.flags.theme && CFG.themeMode === 'aurora' && CFG.motionLevel !== 'off') {
+    const auroraEl = document.createElement('div');
+    auroraEl.id = AURORA_LAYER_ID;
+    auroraEl.style.cssText =
+      'position:fixed;inset:0 0 auto 0;height:2px;pointer-events:none;z-index:2147482400;background:linear-gradient(90deg,transparent 0%,#38bdf8 26%,#a78bfa 52%,#34d399 78%,transparent 100%);opacity:0.75;filter:drop-shadow(0 0 8px rgba(56,189,248,0.45));';
+    document.body.appendChild(auroraEl);
+    disposers.push(() => auroraEl.remove());
+  }
+
+  // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，响应任务/低额度/昼夜睡眠/鼠标互动）
+  let mascotStage: PrismMascotStage | null = null;
+  if (CFG.flags.mascot) {
+    mascotStage = new PrismMascotStage({
+      species: CFG.flags.mascotSpecies || 'prism-sprite',
+      duo: Boolean(CFG.flags.mascotDuo),
+      isDark: isDarkInit,
+      animated: CFG.motionLevel !== 'off'
+    });
+    disposers.push(() => {
+      mascotStage?.destroy();
+      mascotStage = null;
+    });
+  }
+
+  // 1.4 后台任务完成窗口标题 (N) 未读提醒
+  let unreadCompletedCount = 0;
+  let lastTaskPhase: TaskProgressSnapshot['phase'] | null = null;
+  const syncWindowUnreadTitle = () => {
+    const base = document.title.replace(/^\(\d+\)\s+/, '');
+    document.title = unreadCompletedCount > 0 ? `(${unreadCompletedCount}) ${base}` : base;
+  };
+  const clearUnread = () => {
+    if (unreadCompletedCount > 0) {
+      unreadCompletedCount = 0;
+      syncWindowUnreadTitle();
+    }
+  };
+  addListener(window, 'focus', clearUnread);
+  addListener(document, 'visibilitychange', () => {
+    if (!document.hidden) clearUnread();
+  });
+  disposers.push(() => {
+    unreadCompletedCount = 0;
+    syncWindowUnreadTitle();
+  });
 
   // 1.5 全局非侵入可逆宿主 UI 国际化引擎（支持简/繁/英及外挂 JSON 语言包，关闭即 100% 还原）
   const domTranslator = new HostDomTranslator();
@@ -1235,6 +1352,7 @@ function bootstrapLayer2(): void {
         kind: openPopoverKind,
         isDark,
         session: s,
+        taskProgress: telemetry?.taskProgress ?? null,
         quotaGroups: telemetry?.groups ?? [],
         quotaState: telemetry?.quotaState ?? 'unknown',
         modelLabel,
@@ -1257,6 +1375,73 @@ function bootstrapLayer2(): void {
           <div class="cv-body">${bodyHtml}</div>
         </section>
       `;
+
+      // 四弹框顶栏无缝直切
+      for (const sw of shadow.querySelectorAll<HTMLButtonElement>('[data-pop-switch]')) {
+        sw.addEventListener('click', () => {
+          const targetKind = sw.dataset.popSwitch as PopKind | undefined;
+          if (!targetKind || targetKind === openPopoverKind) return;
+          openPopoverKind = targetKind;
+          renderPop();
+        });
+      }
+
+      // 速度弹框：平滑折线图 / 柱状图实时鼠标悬浮速率追踪气泡与垂直准星线
+      if (openPopoverKind === 'speed') {
+        const wrap = shadow.querySelector<HTMLElement>('[data-speed-interactive="1"]');
+        const svg = wrap?.querySelector<SVGSVGElement>('svg');
+        const tip = wrap?.querySelector<HTMLElement>('.cv-speed-tip');
+        const cross = wrap?.querySelector<SVGLineElement>('.cv-crosshair');
+        const hits = wrap ? [...wrap.querySelectorAll<SVGElement>('.cv-speed-hit')] : [];
+        if (wrap && svg && tip && hits.length > 0) {
+          const vbW = Number(wrap.dataset.vbW || '510');
+          const vbH = Number(wrap.dataset.vbH || '78');
+          let hoveredEl: SVGElement | null = null;
+          const clearHover = () => {
+            if (hoveredEl) {
+              hoveredEl.classList.remove('is-hovered');
+              hoveredEl = null;
+            }
+            if (cross) cross.style.display = 'none';
+            tip.style.display = 'none';
+          };
+          wrap.addEventListener('pointermove', (ev) => {
+            const rect = svg.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const localX = ((ev.clientX - rect.left) / rect.width) * vbW;
+            let best: SVGElement | null = null;
+            let bestDist = Infinity;
+            for (const el of hits) {
+              const px = Number(el.dataset.ptX || '0');
+              const d = Math.abs(px - localX);
+              if (d < bestDist) {
+                bestDist = d;
+                best = el;
+              }
+            }
+            if (!best) return;
+            if (hoveredEl !== best) {
+              hoveredEl?.classList.remove('is-hovered');
+              hoveredEl = best;
+              hoveredEl.classList.add('is-hovered');
+            }
+            const ptX = Number(best.dataset.ptX || '0');
+            const ptY = Number(best.dataset.ptY || '20');
+            if (cross) {
+              cross.setAttribute('x1', ptX.toFixed(1));
+              cross.setAttribute('x2', ptX.toFixed(1));
+              cross.style.display = '';
+            }
+            const tipLeftPx = Math.max(82, Math.min(rect.width - 82, (ptX / vbW) * rect.width));
+            const tipTopPx = Math.max(30, (ptY / vbH) * rect.height - 6);
+            tip.innerHTML = `<div>第 <strong>#${best.dataset.ptIdx}</strong> 轮 ${best.dataset.ptClock || ''} · <strong>${best.dataset.ptTps} tok/s</strong></div><div>首字 ${best.dataset.ptTtft} · 耗时 ${best.dataset.ptDur} · 输出 ${best.dataset.ptOut}</div>`;
+            tip.style.left = `${tipLeftPx.toFixed(1)}px`;
+            tip.style.top = `${tipTopPx.toFixed(1)}px`;
+            tip.style.display = 'block';
+          });
+          wrap.addEventListener('pointerleave', clearHover);
+        }
+      }
 
       // 上下文专属弹框挂载 7 种可切换可视化引擎
       if (openPopoverKind === 'context') {
@@ -1623,6 +1808,59 @@ function bootstrapLayer2(): void {
           ? `本次会话总计：${fmtNum(sessionTokens)}（估 ${fmtCost(s.estimatedCostUsd)}）· 点击查看当前会话时段热力图与请求明细`
           : '点击查看当前会话用量热力图与请求明细';
     }
+    // 单元 4：实时任务进度胶囊
+    const taskBtn = root.querySelector<HTMLElement>('.unit-task');
+    const taskVal = root.querySelector<HTMLElement>('.task-val');
+    const tp = telemetry?.taskProgress ?? null;
+    if (taskBtn) {
+      taskBtn.style.display = CFG.flags.taskProgress === false ? 'none' : '';
+      const isRun = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+      taskBtn.classList.toggle('is-running', isRun);
+      taskBtn.classList.toggle('is-done', tp?.phase === 'completed');
+      taskBtn.classList.toggle('is-err', tp?.phase === 'error');
+      const liveElapsedSec = tp ? Math.max(0, Math.floor((isRun ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) / 1000)) : 0;
+      const mmss = `${Math.floor(liveElapsedSec / 60)}:${String(liveElapsedSec % 60).padStart(2, '0')}`;
+      if (taskVal) {
+        if (!tp || (tp.phase === 'idle' && tp.totalSteps === 0 && tp.toolCallCount === 0)) {
+          taskVal.textContent = '待命';
+        } else if (tp.totalSteps > 0) {
+          taskVal.textContent = isRun ? `${tp.completedSteps}/${tp.totalSteps} · ${mmss}` : `${tp.completedSteps}/${tp.totalSteps}`;
+        } else if (isRun) {
+          taskVal.textContent = `${tp.toolCallCount > 0 ? `${tp.toolCallCount}步` : '思考'} · ${mmss}`;
+        } else if (tp.phase === 'error') {
+          taskVal.textContent = '异常';
+        } else {
+          taskVal.textContent = tp.toolCallCount > 0 ? `完成 ${tp.toolCallCount}步` : '已完成';
+        }
+      }
+      taskBtn.title = tp
+        ? `任务进度：${tp.headline}${tp.subline ? `（${tp.subline}）` : ''} · 点击查看完整清单与步骤时间轴`
+        : '点击查看当前对话任务进度与步骤时间轴';
+    }
+  };
+
+  const syncLongCodeBlocks = () => {
+    if (!CFG.flags.codeFold) return;
+    for (const pre of document.querySelectorAll<HTMLElement>('[data-testid="agent-response"] pre')) {
+      if (pre.dataset.agyFoldBound === '1') continue;
+      const lines = (pre.textContent || '').split('\n').length;
+      if (lines < 36) continue;
+      pre.dataset.agyFoldBound = '1';
+      const header = pre.previousElementSibling as HTMLElement | null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agy-prism-code-fold-btn';
+      btn.textContent = `折叠 (${lines}行)`;
+      btn.addEventListener('click', () => {
+        const folded = pre.classList.toggle('agy-prism-code-folded');
+        btn.textContent = folded ? `展开 (${lines}行)` : `折叠 (${lines}行)`;
+      });
+      if (header && header.tagName !== 'PRE' && header.clientHeight > 0 && header.clientHeight < 48) {
+        header.appendChild(btn);
+      } else {
+        pre.parentElement?.insertBefore(btn, pre);
+      }
+    }
   };
 
   const syncComposerAnchors = () => {
@@ -1630,6 +1868,7 @@ function bootstrapLayer2(): void {
       '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     );
     const isDark = resolveIsDark(CFG.themeMode);
+    let primaryComposer: HTMLElement | null = null;
 
     for (const trigger of triggers) {
       if (trigger.closest('[data-testid="subagent-tab-conversation"]')) continue;
@@ -1642,11 +1881,13 @@ function bootstrapLayer2(): void {
         pullTelemetry(false);
       }
 
+      const composer = trigger.closest<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
+      if (composer && !primaryComposer) primaryComposer = composer;
+
       if (!CFG.flags.vial) continue;
       const found = findHorizontalAnchor(trigger);
       if (!found) continue;
       const { container, anchorNode } = found;
-      const composer = trigger.closest<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
 
       let barHost = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
       if (!barHost) {
@@ -1683,6 +1924,10 @@ function bootstrapLayer2(): void {
               </span>
               <span class="val-soft tokens-val">--</span>
             </button>
+            <button type="button" class="unit unit-task" aria-label="实时任务进度" aria-expanded="false">
+              <span class="task-dot" aria-hidden="true"></span>
+              <span class="val-soft task-val">待命</span>
+            </button>
           </span>
         `;
         anchorNode.insertAdjacentElement('afterend', barHost);
@@ -1698,12 +1943,14 @@ function bootstrapLayer2(): void {
         bindUnit('.unit-ctx', 'context');
         bindUnit('.unit-speed', 'speed');
         bindUnit('.unit-tokens', 'usage');
+        bindUnit('.unit-task', 'task');
 
         if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
           observedComposers.add(composer);
           const ro = new ResizeObserver(() => {
             const curBar = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
             if (curBar) applyBarDensity(curBar, composer);
+            mascotStage?.syncAnchor(composer);
           });
           ro.observe(composer);
           disposers.push(() => ro.disconnect());
@@ -1712,6 +1959,9 @@ function bootstrapLayer2(): void {
       applyBarDensity(barHost, composer);
       updateInlineMonitorVisual(barHost);
     }
+
+    mascotStage?.syncAnchor(primaryComposer);
+    syncLongCodeBlocks();
   };
 
   // 4. 全局文档捕获阶段委托：模型按钮长按蓄能呼出 Model Lab + 点击外部自动关闭浮层
@@ -2027,7 +2277,7 @@ function bootstrapLayer2(): void {
     });
   }
 
-  // 接收 Sidecar 推送的完整只读遥测
+  // 接收只读遥测：驱动统计栏 4 单元 + 4 弹框 + 光学宠物共情状态机 + 后台完成未读提醒
   window.__agyPrismLayer2PushTelemetry = (payload: Layer2TelemetryPayload) => {
     telemetry = payload;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
@@ -2039,12 +2289,45 @@ function bootstrapLayer2(): void {
     if (activeMlabWidget && payload.models) {
       activeMlabWidget.setModels(payload.models);
     }
+
+    const tp = payload.taskProgress ?? null;
+    const isNowRunning = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    const wasRunning = lastTaskPhase === 'thinking' || lastTaskPhase === 'running_tool' || lastTaskPhase === 'waiting_subagent';
+
+    if (wasRunning && tp?.phase === 'completed') {
+      if (CFG.flags.unreadBadge && (document.hidden || !document.hasFocus())) {
+        unreadCompletedCount++;
+        syncWindowUnreadTitle();
+      }
+      mascotStage?.setMood('celebrate', '任务完成 ✦');
+    } else if (isNowRunning) {
+      mascotStage?.setMood('working');
+    } else {
+      // 检查是否低额度或高上下文，联动宠物预警
+      const lowTh = CFG.lowThresholdPercent ?? 20;
+      const minPoolPct = (payload.groups ?? []).reduce((mn, g) => {
+        const p = g.primaryBucket?.remainingPercent;
+        return typeof p === 'number' && p < mn ? p : mn;
+      }, 100);
+      const ctxPct = payload.session?.contextUsagePercent ?? 0;
+      let nextMood: MascotMoodState = 'idle';
+      let note = '';
+      if (minPoolPct <= lowTh) {
+        nextMood = 'low_quota';
+        note = `⚡ 额度仅剩 ${Math.round(minPoolPct)}%`;
+      } else if (ctxPct >= 80) {
+        nextMood = 'low_quota';
+        note = `💧 上下文 ${Math.round(ctxPct)}% 建议压缩`;
+      }
+      mascotStage?.setMood(nextMood, note);
+    }
+    lastTaskPhase = tp?.phase ?? null;
   };
   disposers.push(() => {
     delete window.__agyPrismLayer2PushTelemetry;
   });
 
-  // 防抖 MutationObserver 守护内嵌监控条
+  // 防抖 MutationObserver 守护内嵌监控条与宠物锚点
   let syncScheduled = false;
   const observer = new MutationObserver(() => {
     if (syncScheduled) return;
@@ -2057,11 +2340,47 @@ function bootstrapLayer2(): void {
   observer.observe(document.body, { childList: true, subtree: true });
   disposers.push(() => observer.disconnect());
 
-  const pollTimer = window.setInterval(() => pullTelemetry(false), 60_000);
+  // 1 秒本地轻量跳秒（仅任务运行中更新计时文案，空闲零开销）+ 运行态 3.5 秒自动增量拉取进度
+  const tickTimer = window.setInterval(() => {
+    const tp = telemetry?.taskProgress;
+    const isRun = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    if (!isRun) return;
+    for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+      updateInlineMonitorVisual(bar);
+    }
+    if (openPopoverHost && openPopoverKind === 'task' && tp) {
+      const el = openPopoverHost.shadowRoot?.querySelector<HTMLElement>('[data-task-elapsed-start]');
+      const startMs = Number(el?.dataset.taskElapsedStart || '0');
+      if (el && startMs > 0) {
+        const sec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+        el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+      }
+    }
+  }, 1000);
+  disposers.push(() => window.clearInterval(tickTimer));
+
+  let fastPollCounter = 0;
+  const pollTimer = window.setInterval(() => {
+    fastPollCounter++;
+    const tp = telemetry?.taskProgress;
+    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
+    const isActive =
+      domRunning ||
+      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    if (isActive || fastPollCounter >= 15) {
+      fastPollCounter = 0;
+      pullTelemetry(false);
+    }
+  }, 3500);
   disposers.push(() => window.clearInterval(pollTimer));
 
+  addListener(window, 'resize', () => {
+    const comp = document.querySelector<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
+    mascotStage?.syncAnchor(comp);
+  });
+
   syncComposerAnchors();
-  window.setTimeout(() => pullTelemetry(false), 100);
+  window.setTimeout(() => pullTelemetry(false), 120);
 
   window.__agyPrismLayer2Cleanup = () => {
     while (disposers.length > 0) {

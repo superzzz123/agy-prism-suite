@@ -124,9 +124,9 @@ test('内置简/繁/英三语精确词典、动态模板与插件 UI 翻译全�
   assert.equal(translateHostText('const settings = loadSettings();', zhCN), 'const settings = loadSettings();');
 
   // 4. 插件自身三语 UI 翻译与插值
-  assert.equal(tPlugin('zh-CN', 'tab.settings'), '设置总开关');
-  assert.equal(tPlugin('zh-TW', 'tab.settings'), '設定總開關');
-  assert.equal(tPlugin('en', 'tab.settings'), 'Settings & Toggles');
+  assert.equal(tPlugin('zh-CN', 'tab.settings'), '偏好设置');
+  assert.equal(tPlugin('zh-TW', 'tab.settings'), '偏好設定');
+  assert.equal(tPlugin('en', 'tab.settings'), 'Preferences');
   assert.equal(tPlugin('en', 'topbar.theme', { theme: 'crystal' }), 'Theme: crystal');
 });
 

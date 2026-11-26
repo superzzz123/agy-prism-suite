@@ -1,6 +1,9 @@
 import type { LocalePack, LocaleSummaryItem, ReservedLocaleSlot } from '../i18n/types.js';
 
-export type PrismThemeMode = 'obsidian' | 'crystal' | 'host';
+export type PrismThemeMode = 'obsidian' | 'pine' | 'aurora' | 'crystal' | 'host';
+export type PrismMotionLevel = 'full' | 'subtle' | 'off';
+export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'model';
+export type MascotSpecies = 'prism-sprite' | 'quantum-fox' | 'astro-owl' | 'crystal-slime';
 
 export type FastToolLoadingMode = 'eager' | 'lazy';
 export type FastEditsFormatMode = 'auto' | 'array' | 'string';
@@ -73,6 +76,8 @@ export interface PluginSettings {
   version: number;
   appearance: {
     theme: PrismThemeMode;
+    motionLevel: PrismMotionLevel;
+    accentPreset: PrismAccentPreset;
     vialAnimation: boolean;
     compactDensity: boolean;
   };
@@ -97,6 +102,11 @@ export interface PluginSettings {
     theme: boolean;
     vial: boolean;
     mascot: boolean;
+    mascotSpecies: MascotSpecies;
+    mascotDuo: boolean;
+    taskProgress: boolean;
+    unreadBadge: boolean;
+    codeFold: boolean;
     effortSlider: boolean;
     contextMenuBtw: boolean;
   };
@@ -188,6 +198,7 @@ export interface SessionTurnPoint {
   durationMs: number | null;
   modelName: string;
   status?: 'ok' | 'error';
+  cacheDropped?: boolean;
 }
 
 export interface RequestLogRow {
@@ -256,6 +267,41 @@ export interface SessionMetrics {
   generationCount: number;
   subagentCount: number;
   estimatedCostUsd: number;
+  lastRequestAtMs?: number | null;
+  cacheDropCount?: number;
+}
+
+export interface TaskProgressItem {
+  title: string;
+  status: 'done' | 'in_progress' | 'pending' | 'skipped' | 'failed';
+}
+
+export interface TaskTimelineStep {
+  id: string;
+  toolName: string;
+  label: string;
+  detail: string;
+  status: 'running' | 'done';
+  durationMs: number | null;
+  timestampMs: number;
+}
+
+export interface TaskProgressSnapshot {
+  conversationId: string;
+  source: 'steps' | 'checklist' | 'transcript';
+  phase: 'idle' | 'thinking' | 'running_tool' | 'waiting_subagent' | 'completed' | 'error';
+  headline: string;
+  subline: string;
+  totalSteps: number;
+  completedSteps: number;
+  percent: number | null;
+  toolCallCount: number;
+  errorCount: number;
+  startedAtMs: number;
+  updatedAtMs: number;
+  elapsedMs: number;
+  items: TaskProgressItem[];
+  recentTimeline: TaskTimelineStep[];
 }
 
 export interface HeatmapDay {
@@ -355,6 +401,8 @@ export interface OverviewPayload {
   settings: PluginSettings;
   quota: QuotaSnapshot;
   activeSession: SessionMetrics | null;
+  taskProgress?: TaskProgressSnapshot | null;
+  detailedUsage?: DetailedUsageBundle | null;
   activeSessionTitleLocked?: boolean;
   autoTitleUsage?: AutoTitleUsageStats;
   autoTitleDefaultPrompt?: string;

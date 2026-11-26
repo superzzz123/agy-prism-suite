@@ -1,6 +1,6 @@
 {
-  "display_name": "Prism Layer 2 UI (Optional)",
-  "description": "可选解耦的净室 CDP 外观与快捷交互守护进程（默认关闭，仅在设置开启且检测到调试端口时生效，绝不强杀宿主）。",
+  "display_name": "Prism 桌面体验增强引擎",
+  "description": "可选桌面端视觉主题、宠物伴侣、全局翻译与对话框快捷交互服务（默认关闭，仅在偏好设置开启时连接本地窗口）。",
   "command": "node",
   "args": ["../../dist/cdp-sidecar.mjs"],
   "restart_policy": "always"

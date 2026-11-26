@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { TaskProgressService } from '../core/task-progress.js';
 import {
   DEFAULT_AUTO_TITLE_PROMPT,
   loadAutoTitleUsageStats,
@@ -81,37 +82,37 @@ function formatQuotaSummaryText(quota: QuotaSnapshot): string {
 function buildComplianceSummary(sqliteReady: boolean, quota: QuotaSnapshot): OverviewPayload['complianceChecks'] {
   return [
     {
-      id: 'no-asar-patch',
-      label: '零客户端文件修改',
+      id: 'no-binary-patch',
+      label: '零客户端程序修改',
       passed: true,
-      detail: '未修改 Antigravity.app 或任何二进制，完全通过官方 plugin.json + MCP Apps 加载'
+      detail: '完全通过官方扩展接口运行，不修改 Antigravity 应用本体或任何系统文件'
     },
     {
       id: 'local-readonly-rpc',
-      label: '本机只读额度链路',
+      label: '本机只读配额连接',
       passed: quota.source !== 'unavailable',
       detail:
         quota.source !== 'unavailable'
-          ? `已通过本机 ${quota.source === 'env' ? '环境变量' : 'daemon/hub_*.json'}（${quota.lsVersion}）只读连接`
-          : '当前未探测到运行中的本机 Language Server'
+          ? `已安全连接本机服务（${quota.lsVersion}），仅执行只读配额查询`
+          : '当前暂未探测到运行中的本机模型配额服务'
     },
     {
       id: 'no-oauth-cloud',
-      label: '零云端私密鉴权与多号切号',
+      label: '零凭据触碰与零私有外联',
       passed: true,
-      detail: '不读取系统凭据库，不直连 Google 内部云端接口，不修改出站推理请求'
+      detail: '不读取系统账号凭据，不连接非公开云端接口，不修改对话发送内容'
     },
     {
-      id: 'readonly-sqlite',
-      label: '只读本地会话分析',
+      id: 'readonly-storage',
+      label: '本地会话只读分析引擎',
       passed: sqliteReady,
-      detail: sqliteReady ? 'Node 原生 node:sqlite (readOnly + query_only=ON) 就绪' : '当前 Node 环境缺少 node:sqlite'
+      detail: sqliteReady ? '本地会话数据只读索引已就绪，安全统计用量与访问记录' : '当前运行环境不支持本地数据索引'
     },
     {
-      id: 'clean-room-mit',
-      label: '净室 MIT 实现与零自动更新',
+      id: 'open-mit-safe',
+      label: '开源许可合规与手动可控更新',
       passed: true,
-      detail: '全部前端与服务端代码净室原创，无 GPL 许可传染，无后台静默外联更新'
+      detail: '全部核心模块独立原创实现，无后台静默联网或强制自动更新'
     }
   ];
 }
@@ -120,12 +121,13 @@ const dataDir = parseDataDirArg(process.argv.slice(2));
 const quotaService = new QuotaService(dataDir);
 const analyticsService = new SqliteAnalyticsService();
 const searchService = new SessionSearchService();
+const taskProgressService = new TaskProgressService();
 
 const TOOLS: McpToolDefinition[] = [
   {
     name: 'open_prism_monitor',
     title: 'Prism Monitor',
-    description: '打开 Agy Prism 右侧实时监控浮窗（光学物理水瓶、5h/7d 模型额度倒计时与当前会话速度）。',
+    description: '打开 Agy Prism 侧边工作舱（当前会话上下文监控、任务进度、5h/7d 额度与重命名/智能起名/压缩等快捷操作）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -143,13 +145,13 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'open_prism_dashboard',
     title: 'Prism Suite',
-    description: '打开 Agy Prism Suite 全屏 5 页签看板（额度预测、53 周热力图、跨会话全文搜索管理、合规审计与总开关）。',
+    description: '打开 Agy Prism Suite 全屏工作台（全局总览与热力图、访问记录、模型额度实验台、会话中心、运行诊断与偏好设置）。',
     inputSchema: {
       type: 'object',
       properties: {
         tab: {
           type: 'string',
-          enum: ['quota', 'analytics', 'search', 'hooks', 'settings'],
+          enum: ['overview', 'quota', 'analytics', 'search', 'hooks', 'settings'],
           description: '可选：默认打开的页签'
         }
       },
@@ -318,7 +320,7 @@ function readLayer2Status(enabled: boolean): Layer2StatusInfo {
     return {
       enabled: false,
       state: 'disabled',
-      message: 'Layer 2 可选增强默认关闭，当前 100% 仅运行官方 Layer 1。',
+      message: '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。',
       launchCommand,
       updatedAtMs: Date.now()
     };
@@ -330,7 +332,7 @@ function readLayer2Status(enabled: boolean): Layer2StatusInfo {
       return {
         enabled: true,
         state: parsed.state || 'waiting_cdp_port',
-        message: parsed.message || '等待带调试端口的 Antigravity 窗口',
+        message: parsed.message || '正在等待 Antigravity 桌面窗口就绪',
         launchCommand,
         updatedAtMs: parsed.updatedAtMs || Date.now()
       };
@@ -341,7 +343,7 @@ function readLayer2Status(enabled: boolean): Layer2StatusInfo {
   return {
     enabled: true,
     state: 'waiting_cdp_port',
-    message: 'Sidecar 尚未上报连接，请确认已启用 prism-ui sidecar 并使用带调试端口命令启动客户端。',
+    message: '桌面增强服务尚未连接，请确认已使用带调试端口的方式启动 Antigravity。',
     launchCommand,
     updatedAtMs: Date.now()
   };
@@ -357,6 +359,8 @@ async function buildOverview(
     lowThresholdPercent: settings.quota.lowThresholdPercent
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
+  const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId) : null;
+  const detailedUsage = mode === 'dashboard' ? analyticsService.getDetailedUsageBundle(220, 120) : null;
   const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;
   return {
     mode,
@@ -366,6 +370,8 @@ async function buildOverview(
     settings,
     quota,
     activeSession,
+    taskProgress,
+    detailedUsage,
     activeSessionTitleLocked: Boolean(titleState?.locked),
     autoTitleUsage: loadAutoTitleUsageStats(dataDir),
     autoTitleDefaultPrompt: DEFAULT_AUTO_TITLE_PROMPT,
@@ -408,7 +414,7 @@ startStdioMcpServer({
         };
       }
       case 'open_prism_dashboard': {
-        const tab = typeof args.tab === 'string' ? args.tab : 'quota';
+        const tab = typeof args.tab === 'string' ? args.tab : 'overview';
         const overview = await buildOverview('dashboard', { activeTab: tab });
         return {
           content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota) }],
@@ -439,11 +445,12 @@ startStdioMcpServer({
         };
       }
       case 'app_get_analytics': {
-        const maxSessions = typeof args.maxSessions === 'number' ? Math.min(300, Math.max(20, args.maxSessions)) : 160;
+        const maxSessions = typeof args.maxSessions === 'number' ? Math.min(300, Math.max(20, args.maxSessions)) : 180;
         const analytics = analyticsService.getUsageAnalytics(maxSessions);
+        const detailedUsage = analyticsService.getDetailedUsageBundle(Math.max(maxSessions, 220), 140);
         return {
           content: [{ type: 'text', text: `scanned ${analytics.scannedSessions} sessions` }],
-          structuredContent: analytics
+          structuredContent: { ...analytics, detailedUsage }
         };
       }
       case 'app_search_sessions': {

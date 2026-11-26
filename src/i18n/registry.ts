@@ -94,7 +94,7 @@ export function translateHostText(raw: string, pack: LocalePack | null | undefin
   if (!hasExact && patterns.length === 0) return raw;
 
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 140) return raw;
+  if (!trimmed || trimmed.length > 240) return raw;
 
   // 1. 精确全匹配
   if (hasExact && Object.prototype.hasOwnProperty.call(exactDict, trimmed)) {

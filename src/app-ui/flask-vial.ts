@@ -368,23 +368,33 @@ export class ContextVialCanvas {
     this.ripple(0.45, 2);
   };
 
+  private pointerNormX = 0;
+  private hovering = false;
+  private clickRing = 0;
+
   private readonly onMove = (ev: MouseEvent) => {
     if (!this.animated) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0) return;
     const norm = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
-    this.targetTilt = Math.max(-1, Math.min(1, norm)) * 0.22;
-    this.energy = Math.min(1.2, this.energy + 0.04);
+    this.pointerNormX = Math.max(-1, Math.min(1, norm));
+    this.hovering = true;
+    this.targetTilt = this.pointerNormX * 0.25;
+    this.energy = Math.min(1.35, this.energy + 0.055);
     this.wake();
   };
 
   private readonly onLeave = () => {
+    this.hovering = false;
     this.targetTilt = 0;
     this.wake();
   };
 
   private detectDark(): boolean {
     const html = document.documentElement;
+    const prismTheme = html.getAttribute('data-prism-theme');
+    if (prismTheme === 'crystal') return false;
+    if (prismTheme === 'obsidian' || prismTheme === 'pine' || prismTheme === 'aurora') return true;
     const attr = html.getAttribute('data-theme');
     if (html.classList.contains('dark') || attr === 'dark' || attr === 'obsidian') return true;
     if (html.classList.contains('light') || attr === 'light' || attr === 'crystal') return false;
@@ -423,10 +433,11 @@ export class ContextVialCanvas {
     this.wake();
   }
 
-  ripple(amount = 0.65, burstBubbles = 3): void {
+  ripple(amount = 0.65, burstBubbles = 5): void {
     if (!this.animated) return;
-    this.energy = Math.min(1.5, this.energy + amount);
-    this.tiltVel += (Math.random() > 0.5 ? 1 : -1) * amount * 1.4;
+    this.energy = Math.min(1.65, this.energy + amount);
+    this.clickRing = 1;
+    this.tiltVel += (Math.random() > 0.5 ? 1 : -1) * amount * 1.65;
     if (this.currentPct > 4) {
       this.spawnBubbles(burstBubbles);
     }
@@ -491,6 +502,9 @@ export class ContextVialCanvas {
       this.tilt += this.tiltVel * dt;
 
       this.phase += dt * (2.5 + this.energy * 3.0);
+      if (this.clickRing > 0) {
+        this.clickRing = Math.max(0, this.clickRing - dt * 1.9);
+      }
 
       const h = this.canvas.clientHeight || 136;
       const tubeTop = 14;
@@ -702,6 +716,38 @@ export class ContextVialCanvas {
     ctx.lineWidth = 1.15;
     ctx.lineCap = 'round';
     ctx.stroke();
+
+    // 2f-extra. 待机棱镜柔光扫掠带 + 鼠标悬停追踪折射高光 + 点击扩散星环
+    if (this.animated) {
+      const scanPos = ((Math.sin(this.phase * 0.42) + 1) * 0.5) * innerH;
+      const shimmerGrad = ctx.createLinearGradient(tubeLeft, tubeTop + scanPos - 18, tubeRight, tubeTop + scanPos + 18);
+      shimmerGrad.addColorStop(0, 'rgba(255,255,255,0)');
+      shimmerGrad.addColorStop(0.5, this.hovering ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.11)');
+      shimmerGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = shimmerGrad;
+      ctx.fillRect(tubeLeft, tubeTop + scanPos - 18, tubeW, 36);
+
+      if (this.hovering) {
+        const hx = cx + this.pointerNormX * (tubeW * 0.34);
+        const hGlow = ctx.createRadialGradient(hx, surfaceY, 1, hx, surfaceY, 16);
+        hGlow.addColorStop(0, 'rgba(255,255,255,0.52)');
+        hGlow.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = hGlow;
+        ctx.beginPath();
+        ctx.arc(hx, surfaceY, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (this.clickRing > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = this.clickRing * 0.72;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(cx, surfaceY + 4, (1 - this.clickRing) * tubeW * 0.6 + 4, 4.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // 2g. 激光蚀刻精密水位刻度（25% / 50% / 75%）
     ctx.strokeStyle = this.isDark ? 'rgba(226, 232, 240, 0.32)' : 'rgba(51, 65, 85, 0.26)';

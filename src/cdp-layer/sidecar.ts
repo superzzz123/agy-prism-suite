@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
 import { QuotaService } from '../core/quota-service.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
 
@@ -24,6 +25,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataDir = resolveDataDir();
 const quotaService = new QuotaService(dataDir);
 const analyticsService = new SqliteAnalyticsService();
+const taskProgressService = new TaskProgressService();
 
 const activeSessions = new Map<
   string,
@@ -44,7 +46,10 @@ function buildInjectSource(settings: PluginSettings, docGen: string): string {
   const bootConfig = JSON.stringify({
     docGen,
     themeMode: settings.appearance.theme,
-    vialAnimation: settings.appearance.vialAnimation,
+    motionLevel: settings.appearance.motionLevel,
+    accentPreset: settings.appearance.accentPreset,
+    vialAnimation: settings.appearance.vialAnimation && settings.appearance.motionLevel !== 'off',
+    lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
     localization: settings.localization,
     customLocalePack
@@ -137,12 +142,14 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
       Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId))
     ]);
+    const taskProgress = session ? taskProgressService.getTaskProgress(session.conversationId) : null;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
       groups: quota.groups,
       models: quota.models,
-      session
+      session,
+      taskProgress
     });
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
@@ -239,7 +246,7 @@ async function pollLoop(): Promise<void> {
   const settings = loadSettings(dataDir);
   if (!settings.layer2Cdp.enabled) {
     if (activeSessions.size > 0) detachAll();
-    writeStatus('disabled', 'Layer 2 已关闭，当前零 CDP 连接，仅运行纯官方 Layer 1。', false);
+    writeStatus('disabled', '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。', false);
     return;
   }
 

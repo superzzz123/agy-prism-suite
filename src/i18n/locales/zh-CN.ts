@@ -1,4 +1,5 @@
 import type { LocalePack } from '../types.js';
+import { HOST_SETTINGS_EXACT_ZH_CN, HOST_SETTINGS_PATTERNS_ZH_CN } from './host-settings-zh.js';
 
 export const LOCALE_ZH_CN: LocalePack = {
   code: 'zh-CN',
@@ -7,6 +8,7 @@ export const LOCALE_ZH_CN: LocalePack = {
   direction: 'ltr',
   builtin: true,
   exact: {
+    ...HOST_SETTINGS_EXACT_ZH_CN,
     // 顶栏与导航
     'Overview': '概览',
     'Projects': '项目',
@@ -296,39 +298,41 @@ export const LOCALE_ZH_CN: LocalePack = {
     { pattern: '^(\\d+) results?$', replace: '$1 条结果' },
     { pattern: '^(\\d+) items?$', replace: '$1 项' },
     { pattern: '^(\\d+) errors?$', replace: '$1 个错误' },
-    { pattern: '^(\\d+) warnings?$', replace: '$1 个警告' }
+    { pattern: '^(\\d+) warnings?$', replace: '$1 个警告' },
+    ...HOST_SETTINGS_PATTERNS_ZH_CN
   ],
   pluginUi: {
-    'brand.subtitle': 'Layer 1 官方合规引擎 · 更新于 {time}',
+    'brand.subtitle': '全局洞察与光学棱镜工作台 · 更新于 {time}',
     'topbar.theme': '主题: {theme}',
-    'topbar.refresh': '刷新额度',
+    'topbar.refresh': '刷新数据',
     'topbar.refreshing': '刷新中...',
-    'tab.monitor': '实时浮窗',
-    'tab.quota': 'Model Lab 与额度',
-    'tab.analytics': '用量与热力图',
-    'tab.search': '全文搜索管理',
-    'tab.hooks': '合规与 Hooks',
-    'tab.settings': '设置总开关',
-    'settings.appearance.title': '光学外观与动效设置',
-    'settings.appearance.theme': '面板视觉主题',
-    'settings.appearance.theme.desc': '净室自绘光学主题，支持即时切换并持久化',
-    'settings.theme.obsidian': '暗黑曜石',
-    'settings.theme.crystal': '日光水晶',
-    'settings.theme.host': '跟随宿主',
-    'settings.i18n.title': '全局汉化与多语言设置（i18n）',
+    'tab.overview': '全局总览',
+    'tab.monitor': '侧边工作舱',
+    'tab.quota': '模型与额度',
+    'tab.analytics': '全局总览',
+    'tab.search': '会话中心',
+    'tab.hooks': '运行诊断',
+    'tab.settings': '偏好设置',
+    'settings.appearance.title': '视觉主题与动效设置',
+    'settings.appearance.theme': '界面配色主题',
+    'settings.appearance.theme.desc': '5 套光学风格主题，支持即时预览切换并同步至桌面主界面',
+    'settings.theme.obsidian': '星蚀曜石',
+    'settings.theme.crystal': '冰川琉璃',
+    'settings.theme.host': '跟随系统',
+    'settings.i18n.title': '界面语言与全量翻译',
     'settings.i18n.enabled': '启用全局汉化与多语言切换',
-    'settings.i18n.enabled.desc': '零侵入、100% 可逆实时翻译（绝不修改客户端程序文件）；关闭后立即还原原版界面',
-    'settings.i18n.hostUi': '汉化 Antigravity 客户端界面',
-    'settings.i18n.hostUi.desc': '精准翻译侧边栏、菜单、工具栏、占位提示与气泡，严格跳过代码区与聊天正文',
-    'settings.i18n.pluginUi': '同步切换插件看板界面语言',
-    'settings.i18n.pluginUi.desc': '让 Agy Prism Suite 看板页签与设置面板同步切换为所选语言',
+    'settings.i18n.enabled.desc': '零侵入、100% 可逆实时翻译，覆盖侧栏、系统设置与下拉选择项；关闭后立即还原原版界面',
+    'settings.i18n.hostUi': '翻译 Antigravity 主界面与系统设置',
+    'settings.i18n.hostUi.desc': '全面翻译菜单、系统设置、下拉选择项、占位提示与气泡，严格跳过代码区与聊天正文',
+    'settings.i18n.pluginUi': '同步切换插件工作台语言',
+    'settings.i18n.pluginUi.desc': '让 Agy Prism Suite 看板导航与设置面板同步切换为所选语言',
     'settings.i18n.lang': '当前界面语言',
-    'settings.i18n.lang.desc': '支持简体中文、繁体中文、英文，并自动识别 PLUGIN_DATA/locales/*.json 扩展语言包',
-    'settings.i18n.future': '预留其他语言扩展入口与外挂语言包',
+    'settings.i18n.lang.desc': '支持简体中文、繁体中文、英文，并自动识别本地扩展语言包',
+    'settings.i18n.future': '预留其他语言扩展入口与自定义语言包',
     'settings.i18n.exportBtn': '导出自定义语言包模板',
-    'settings.layer1.title': 'Layer 1 官方功能总开关',
-    'settings.autoTitle.title': '会话自动命名引擎（模型 / 思考等级 / 自定义命名规则）',
-    'settings.fastSuite.title': 'agy-fast 加速引擎细粒度开关与上游同步（INK-Q/agy-fast · MIT）',
-    'settings.layer2.title': 'Layer 2 可选 CDP 美化与快捷交互（Phase 4 解耦层）'
+    'settings.layer1.title': '核心监控与数据模块',
+    'settings.autoTitle.title': '会话自动命名引擎（模型 / 思考等级 / 自定义规则）',
+    'settings.fastSuite.title': 'agy-fast 代码加速引擎与版本同步',
+    'settings.layer2.title': '桌面体验增强与宠物伴侣'
   }
 };

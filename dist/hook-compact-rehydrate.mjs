@@ -34,6 +34,8 @@ var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
     theme: "obsidian",
+    motionLevel: "full",
+    accentPreset: "prism",
     vialAnimation: true,
     compactDensity: false
   },
@@ -84,6 +86,11 @@ var DEFAULT_SETTINGS = {
     theme: true,
     vial: true,
     mascot: true,
+    mascotSpecies: "prism-sprite",
+    mascotDuo: false,
+    taskProgress: true,
+    unreadBadge: true,
+    codeFold: false,
     effortSlider: true,
     contextMenuBtw: true
   }
@@ -104,8 +111,20 @@ function clampInt(val, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(val)));
 }
 function normalizeTheme(val) {
-  if (val === "obsidian" || val === "crystal" || val === "host") return val;
+  if (val === "obsidian" || val === "pine" || val === "aurora" || val === "crystal" || val === "host") return val;
   return DEFAULT_SETTINGS.appearance.theme;
+}
+function normalizeMotionLevel(val) {
+  if (val === "full" || val === "subtle" || val === "off") return val;
+  return DEFAULT_SETTINGS.appearance.motionLevel;
+}
+function normalizeAccentPreset(val) {
+  if (val === "prism" || val === "iris" || val === "amber" || val === "cobalt" || val === "model") return val;
+  return DEFAULT_SETTINGS.appearance.accentPreset;
+}
+function normalizeMascotSpecies(val) {
+  if (val === "prism-sprite" || val === "quantum-fox" || val === "astro-owl" || val === "crystal-slime") return val;
+  return DEFAULT_SETTINGS.layer2Cdp.mascotSpecies;
 }
 function normalizeToolLoading(val) {
   return val === "lazy" ? "lazy" : "eager";
@@ -167,6 +186,8 @@ function mergeSettings(raw) {
     version: 1,
     appearance: {
       theme: normalizeTheme(app.theme),
+      motionLevel: normalizeMotionLevel(app.motionLevel),
+      accentPreset: normalizeAccentPreset(app.accentPreset),
       vialAnimation: typeof app.vialAnimation === "boolean" ? app.vialAnimation : DEFAULT_SETTINGS.appearance.vialAnimation,
       compactDensity: typeof app.compactDensity === "boolean" ? app.compactDensity : DEFAULT_SETTINGS.appearance.compactDensity
     },
@@ -217,6 +238,11 @@ function mergeSettings(raw) {
       theme: typeof l2.theme === "boolean" ? l2.theme : DEFAULT_SETTINGS.layer2Cdp.theme,
       vial: typeof l2.vial === "boolean" ? l2.vial : DEFAULT_SETTINGS.layer2Cdp.vial,
       mascot: typeof l2.mascot === "boolean" ? l2.mascot : DEFAULT_SETTINGS.layer2Cdp.mascot,
+      mascotSpecies: normalizeMascotSpecies(l2.mascotSpecies),
+      mascotDuo: typeof l2.mascotDuo === "boolean" ? l2.mascotDuo : DEFAULT_SETTINGS.layer2Cdp.mascotDuo,
+      taskProgress: typeof l2.taskProgress === "boolean" ? l2.taskProgress : DEFAULT_SETTINGS.layer2Cdp.taskProgress,
+      unreadBadge: typeof l2.unreadBadge === "boolean" ? l2.unreadBadge : DEFAULT_SETTINGS.layer2Cdp.unreadBadge,
+      codeFold: typeof l2.codeFold === "boolean" ? l2.codeFold : DEFAULT_SETTINGS.layer2Cdp.codeFold,
       effortSlider: typeof l2.effortSlider === "boolean" ? l2.effortSlider : DEFAULT_SETTINGS.layer2Cdp.effortSlider,
       contextMenuBtw: typeof l2.contextMenuBtw === "boolean" ? l2.contextMenuBtw : DEFAULT_SETTINGS.layer2Cdp.contextMenuBtw
     }

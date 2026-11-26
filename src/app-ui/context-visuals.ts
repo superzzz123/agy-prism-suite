@@ -455,15 +455,57 @@ class RefractionHourglassCanvas {
   private isDark: boolean;
   private animated = true;
   private destroyed = false;
+  private hovering = false;
+  private pointerNormX = 0;
+  private pulseRing = 0;
 
   constructor(private readonly canvas: HTMLCanvasElement, isDark: boolean) {
     const c = canvas.getContext('2d');
     if (!c) throw new Error('2D canvas unavailable');
     this.ctx = c;
     this.isDark = isDark;
+    canvas.addEventListener('mouseenter', this.onEnter);
+    canvas.addEventListener('mousemove', this.onMove);
+    canvas.addEventListener('mouseleave', this.onLeave);
+    canvas.addEventListener('click', this.onClick);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
   }
+
+  private readonly onEnter = () => {
+    this.hovering = true;
+    this.wake();
+  };
+
+  private readonly onMove = (ev: MouseEvent) => {
+    const r = this.canvas.getBoundingClientRect();
+    if (r.width > 0) {
+      this.pointerNormX = clamp(((ev.clientX - r.left) / r.width - 0.5) * 2, -1, 1);
+    }
+    this.hovering = true;
+    this.wake();
+  };
+
+  private readonly onLeave = () => {
+    this.hovering = false;
+    this.pointerNormX = 0;
+  };
+
+  private readonly onClick = () => {
+    if (!this.animated) return;
+    this.pulseRing = 1;
+    for (let i = 0; i < 8; i++) {
+      this.sparks.push({
+        x: 62 + (Math.random() - 0.5) * 8,
+        y: 66 + Math.random() * 14,
+        vx: (Math.random() - 0.5) * 62,
+        vy: -(18 + Math.random() * 26),
+        life: 1,
+        r: 1 + Math.random() * 1.1
+      });
+    }
+    this.wake();
+  };
 
   private readonly onVisibility = () => {
     if (!document.hidden && this.animated && !this.destroyed) this.wake();
@@ -493,6 +535,10 @@ class RefractionHourglassCanvas {
   destroy(): void {
     this.destroyed = true;
     this.stop();
+    this.canvas.removeEventListener('mouseenter', this.onEnter);
+    this.canvas.removeEventListener('mousemove', this.onMove);
+    this.canvas.removeEventListener('mouseleave', this.onLeave);
+    this.canvas.removeEventListener('click', this.onClick);
     document.removeEventListener('visibilitychange', this.onVisibility);
   }
 
@@ -521,35 +567,39 @@ class RefractionHourglassCanvas {
   }
 
   private step(dt: number): void {
-    this.phase += dt * 3.0;
+    const speedBoost = this.hovering ? 1.85 : 1;
+    this.phase += dt * 3.0 * speedBoost;
+    if (this.pulseRing > 0) this.pulseRing = Math.max(0, this.pulseRing - dt * 1.8);
     this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6);
     const neckY = 64;
     const botY = 115;
     const frac = clamp(this.currentPct / 100, 0, 1);
     const botTopY = botY - Math.sqrt(frac) * 42;
 
-    if (frac < 0.99 && this.grains.length < 14 && Math.random() < dt * 20) {
+    const maxGrains = this.hovering ? 22 : 14;
+    if (frac < 0.99 && this.grains.length < maxGrains && Math.random() < dt * (20 * speedBoost)) {
       this.grains.push({
         y: neckY,
-        xOff: (Math.random() - 0.5) * 2.4,
-        vy: 42 + Math.random() * 28,
-        r: 0.9 + Math.random() * 0.85,
+        xOff: (Math.random() - 0.5) * 2.6 + this.pointerNormX * 1.6,
+        vy: (44 + Math.random() * 28) * speedBoost,
+        r: 0.9 + Math.random() * 0.9,
         alpha: 0.65 + Math.random() * 0.35
       });
     }
     for (let i = this.grains.length - 1; i >= 0; i--) {
       const g = this.grains[i];
       g.y += g.vy * dt;
+      g.xOff += this.pointerNormX * 8 * dt;
       if (g.y >= botTopY) {
         this.grains.splice(i, 1);
-        if (this.sparks.length < 12) {
+        if (this.sparks.length < 18) {
           this.sparks.push({
-            x: 62 + (Math.random() - 0.5) * 4,
+            x: 62 + g.xOff * 0.5 + (Math.random() - 0.5) * 4,
             y: botTopY,
-            vx: (Math.random() - 0.5) * 26,
-            vy: -(10 + Math.random() * 14),
+            vx: (Math.random() - 0.5) * (this.hovering ? 36 : 26),
+            vy: -(10 + Math.random() * 16),
             life: 1,
-            r: 0.8 + Math.random() * 0.7
+            r: 0.8 + Math.random() * 0.8
           });
         }
       }
@@ -559,7 +609,7 @@ class RefractionHourglassCanvas {
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
       sp.vy += 46 * dt;
-      sp.life -= dt * 2.4;
+      sp.life -= dt * 2.2;
       if (sp.life <= 0) this.sparks.splice(i, 1);
     }
   }
@@ -607,16 +657,24 @@ class RefractionHourglassCanvas {
       ctx.closePath();
     };
 
-    // 底部柔和呼吸光晕
-    const aura = ctx.createRadialGradient(cx, botY - 6, 4, cx, botY - 4, 38);
+    // 底部柔和呼吸光晕 + 鼠标聚焦偏折辉光 + 点击流沙星环
+    const aura = ctx.createRadialGradient(cx + this.pointerNormX * 8, botY - 6, 4, cx, botY - 4, this.hovering ? 44 : 38);
     aura.addColorStop(0, tone.glow);
     aura.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.save();
-    ctx.globalAlpha = 0.55 + shimmer * 0.35;
+    ctx.globalAlpha = (this.hovering ? 0.78 : 0.55) + shimmer * 0.35;
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.ellipse(cx, botY - 2, 34, 10, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, botY - 2, this.hovering ? 38 : 34, 11, 0, 0, Math.PI * 2);
     ctx.fill();
+    if (this.pulseRing > 0.02) {
+      ctx.globalAlpha = this.pulseRing * 0.75;
+      ctx.strokeStyle = tone.light;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx, midY, (1 - this.pulseRing) * 46 + 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
 
     const glassFill = this.isDark ? 'rgba(255,255,255,0.045)' : 'rgba(241,245,249,0.72)';
@@ -1051,7 +1109,7 @@ export class ContextVisualController {
 
     if (this.style === 'hourglass') {
       if (!this.hourglass) {
-        this.container.innerHTML = `<canvas class="cviz-hg-canvas" title="折光沙漏：上腔剩余空间，下腔持续流沙"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-hg-canvas" style="cursor:pointer;" title="移动鼠标加速并偏折流沙，点击激发流沙星爆"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.hourglass = new RefractionHourglassCanvas(canvas, data.isDark);
@@ -1225,5 +1283,28 @@ export function buildContextVisualsCss(isDark: boolean): string {
       padding: 2px 0;
     }
     .cviz-prism-pct { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
+    .cviz-grid-cell {
+      transition: transform 140ms ease, filter 140ms ease;
+    }
+    .cviz-grid-cell:hover {
+      transform: scale(1.38);
+      filter: brightness(1.32);
+      z-index: 2;
+    }
+    .cviz-prism-seg {
+      transition: transform 140ms ease, filter 140ms ease;
+    }
+    .cviz-prism-seg:hover {
+      transform: scaleX(1.09);
+      filter: brightness(1.26);
+    }
+    .cviz-svg-gauge, .cviz-svg-rings {
+      transition: transform 200ms ease, filter 200ms ease;
+      cursor: pointer;
+    }
+    .cviz-svg-gauge:hover, .cviz-svg-rings:hover {
+      transform: scale(1.035);
+      filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.28));
+    }
   `;
 }

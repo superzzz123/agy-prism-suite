@@ -12,12 +12,14 @@ const TRANSLATABLE_ATTRS = [
   'title',
   'placeholder',
   'data-placeholder',
-  'aria-placeholder'
+  'aria-placeholder',
+  'data-tooltip',
+  'aria-valuetext'
 ] as const;
 
 const MODEL_TRIGGER_MARKER_ATTR = 'data-agy-prism-model-trigger';
 
-/** 绝不翻译文本子节点的祖先选择器（代码、编辑器、终端、Markdown 正文、输入框内容、插件自身弹框） */
+/** 绝不翻译文本子节点的祖先选择器（代码、编辑器、终端、Markdown 正文、输入框内容、插件自身弹框与宠物） */
 const SKIP_TEXT_ANCESTOR_SELECTOR = [
   'script',
   'style',
@@ -48,10 +50,11 @@ const SKIP_TEXT_ANCESTOR_SELECTOR = [
   '#agy-prism-l2-popover-host',
   '#agy-prism-l2-mlab-host',
   '#agy-prism-l2-hold-host',
-  '#agy-prism-l2-ctxmenu-host'
+  '#agy-prism-l2-ctxmenu-host',
+  '#agy-prism-l2-mascot-host'
 ].join(',');
 
-/** 绝不翻译属性（aria-label/title/placeholder）的祖先选择器（允许输入控件翻译 placeholder） */
+/** 绝不翻译属性（aria-label/title/placeholder）的祖先选择器（允许输入控件与设置选项翻译属性） */
 const SKIP_ATTR_ANCESTOR_SELECTOR = [
   'script',
   'style',
@@ -68,7 +71,8 @@ const SKIP_ATTR_ANCESTOR_SELECTOR = [
   '#agy-prism-l2-popover-host',
   '#agy-prism-l2-mlab-host',
   '#agy-prism-l2-hold-host',
-  '#agy-prism-l2-ctxmenu-host'
+  '#agy-prism-l2-ctxmenu-host',
+  '#agy-prism-l2-mascot-host'
 ].join(',');
 
 export interface DomI18nStats {
@@ -210,7 +214,7 @@ export class HostDomTranslator {
         }
         this.pruneDisconnected();
       });
-    }, 80);
+    }, 24);
   }
 
   private retranslateTrackedNodes(): void {
@@ -266,7 +270,7 @@ export class HostDomTranslator {
 
     const current = node.nodeValue ?? '';
     const trimmed = current.trim();
-    if (!trimmed || trimmed.length > 140) return;
+    if (!trimmed || trimmed.length > 240) return;
 
     const lastApplied = this.lastAppliedTexts.get(node);
     let orig: string;
@@ -304,7 +308,7 @@ export class HostDomTranslator {
       if (!el.hasAttribute(attr)) continue;
       const current = el.getAttribute(attr) ?? '';
       const trimmed = current.trim();
-      if (!trimmed || trimmed.length > 140) continue;
+      if (!trimmed || trimmed.length > 240) continue;
 
       const lastApplied = lastMap?.get(attr);
       let orig: string;
