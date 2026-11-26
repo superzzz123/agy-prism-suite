@@ -724,8 +724,8 @@ function buildModelLabShadowCss(isDark: boolean): string {
     }
     .mlab-close-btn:hover { background: ${cellHover}; color: ${text}; border-color: ${borderSub}; }
 
-    /* 紧凑 18 列周期表 */
-    .mlab-table-wrap { overflow-x: auto; }
+    /* 紧凑 18 列周期表（overflow: visible + 留白防止四周边缘元素 hover 放大或发光时被裁切） */
+    .mlab-table-wrap { overflow: visible; padding: 3px 2px 2px; }
     .mlab-grid { display: grid; grid-template-columns: repeat(18, minmax(0, 1fr)); gap: 2.5px; }
     .mlab-f-grid { margin-top: 5.5px; }
     .mlab-recess {

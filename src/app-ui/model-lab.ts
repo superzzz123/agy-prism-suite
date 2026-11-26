@@ -534,17 +534,18 @@ export class ModelLabWidget {
       const catalyst = THINKING_CATALYST_MAP[sym];
       const info = ALL_ELEMENTS.find((e) => e.symbol === sym);
 
+      cell.removeAttribute('title');
       if (bind) {
         cell.classList.add('is-featured', `tone-${bind.tone}`);
         const heats = bind.supportedHeats.length > 0 ? bind.supportedHeats.map((h) => h.toUpperCase()).join('/') : '默认';
-        cell.title = `${info?.zhName || sym} (${sym}) → ${bind.familyLabel} [${heats}]（双击秒切）`;
+        cell.setAttribute('aria-label', `${info?.zhName || sym} (${sym}) → ${bind.familyLabel} [${heats}]（双击秒切）`);
       } else if (spec && this.hostChoices.length === 0 && this.quotaModels.length === 0) {
         cell.classList.add('is-featured', `tone-${spec.tone}`);
-        cell.title = `${info?.zhName || sym} (${sym}) → ${spec.displayName}`;
+        cell.setAttribute('aria-label', `${info?.zhName || sym} (${sym}) → ${spec.displayName}`);
       } else if (catalyst && info) {
-        cell.title = `${info.zhName} (${sym}) · 思考催化剂：${catalyst.label}`;
+        cell.setAttribute('aria-label', `${info.zhName} (${sym}) · 思考催化剂：${catalyst.label}`);
       } else if (info) {
-        cell.title = `#${info.z} ${info.zhName} (${info.enName})`;
+        cell.setAttribute('aria-label', `#${info.z} ${info.zhName} (${info.enName})`);
       }
     }
     this.refreshRecessDefault();
