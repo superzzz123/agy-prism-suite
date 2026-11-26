@@ -1,0 +1,26 @@
+{
+  "name": "agy-prism-suite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Compliant all-in-one Antigravity plugin suite: optical prism MCP App, quota & usage dashboard, session search, hooks, and modular tools.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "test:compliance": "node --test tests/compliance-gate.test.mjs",
+    "validate": "agy plugin validate --strict .",
+    "install:local": "node scripts/install.mjs",
+    "doctor": "node scripts/doctor.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

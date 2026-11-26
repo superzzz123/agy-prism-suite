@@ -1,0 +1,671 @@
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import type {
+  ContextCategoryItem,
+  HeatmapDay,
+  ModelUsageRow,
+  SessionMetrics,
+  UsageAnalyticsSummary
+} from '../shared/types.js';
+import {
+  decodeDurationMs,
+  decodeFields,
+  firstBytes,
+  firstNumber,
+  firstString,
+  nestedFields
+} from './protobuf.js';
+
+interface SqliteStatement {
+  all: (...params: unknown[]) => Array<Record<string, unknown>>;
+}
+
+interface SqliteDatabase {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatement;
+  close: () => void;
+}
+
+type DatabaseSyncCtor = new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase;
+
+let DatabaseSyncClass: DatabaseSyncCtor | null = null;
+try {
+  const mod = (process as unknown as { getBuiltinModule?: (id: string) => { DatabaseSync?: DatabaseSyncCtor } })
+    .getBuiltinModule?.('node:sqlite');
+  if (mod?.DatabaseSync) {
+    DatabaseSyncClass = mod.DatabaseSync;
+  } else {
+    const req = createRequire(import.meta.url);
+    DatabaseSyncClass = (req('node:sqlite') as { DatabaseSync: DatabaseSyncCtor }).DatabaseSync;
+  }
+} catch {
+  DatabaseSyncClass = null;
+}
+
+interface DecodedGeneration {
+  modelName: string;
+  role: 'planner' | 'execution' | '';
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  responseTokens: number;
+  ttftMs: number | null;
+  streamingMs: number | null;
+  context: {
+    usedTokens: number;
+    maxTokens: number;
+    categories: Array<{
+      key: string;
+      label: string;
+      tokens: number;
+      children: Array<{ label: string; tokens: number }>;
+    }>;
+  } | null;
+}
+
+interface ParsedConversationDb {
+  stamp: string;
+  generations: DecodedGeneration[];
+  compactionCount: number;
+  stepCount: number;
+  lastTimestampMs: number;
+}
+
+interface SummaryRow {
+  conversationId: string;
+  title: string;
+  lastModifiedMs: number;
+  stepCount: number;
+  parentConversationId: string;
+}
+
+// 静态离线参考单价（美元 / 百万 Token），纯本地计算不外联
+const STATIC_MODEL_PRICING: Array<{
+  match: RegExp;
+  inputPerM: number;
+  cacheReadPerM: number;
+  outputPerM: number;
+}> = [
+  { match: /flash[-_\s]?lite/i, inputPerM: 0.1, cacheReadPerM: 0.01, outputPerM: 0.4 },
+  { match: /flash|argon/i, inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 },
+  { match: /pro|neon|ultra/i, inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 },
+  { match: /opus/i, inputPerM: 15.0, cacheReadPerM: 1.5, outputPerM: 75.0 },
+  { match: /sonnet/i, inputPerM: 3.0, cacheReadPerM: 0.3, outputPerM: 15.0 },
+  { match: /haiku/i, inputPerM: 0.8, cacheReadPerM: 0.08, outputPerM: 4.0 },
+  { match: /gpt-5|o3|o4/i, inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10.0 }
+];
+
+function estimateCostUsd(
+  modelName: string,
+  inputTokens: number,
+  cacheReadTokens: number,
+  outputTokens: number
+): number {
+  const tier = STATIC_MODEL_PRICING.find((p) => p.match.test(modelName)) ?? {
+    inputPerM: 1.25,
+    cacheReadPerM: 0.125,
+    outputPerM: 10.0
+  };
+  return (
+    (inputTokens * tier.inputPerM +
+      cacheReadTokens * tier.cacheReadPerM +
+      outputTokens * tier.outputPerM) /
+    1_000_000
+  );
+}
+
+function decodeGenerationBlob(raw: Uint8Array): DecodedGeneration {
+  const gen = decodeFields(raw);
+  const chat = nestedFields(gen, 1);
+  const plannerConfig = nestedFields(gen, 3);
+  const planExecute = nestedFields(plannerConfig, 60);
+  const usage = nestedFields(chat, 4);
+  const start = nestedFields(chat, 9);
+  const ctx = nestedFields(start, 10);
+  const breakdown = nestedFields(ctx, 3);
+
+  const modelEnum = firstNumber(chat, 3, 0);
+  const execModelEnum = firstNumber(planExecute, 1, 0);
+  const role: 'planner' | 'execution' | '' = execModelEnum
+    ? (modelEnum === execModelEnum ? 'execution' : 'planner')
+    : '';
+
+  const maxTokens = firstNumber(ctx, 4, 0);
+  const usedTokens = firstNumber(ctx, 1, 0);
+  const rawGroups = breakdown.get(1) ?? [];
+  const categories = rawGroups
+    .filter((v): v is Uint8Array => v instanceof Uint8Array)
+    .map((groupBytes, idx) => {
+      const group = decodeFields(groupBytes);
+      const children = (group.get(5) ?? [])
+        .filter((v): v is Uint8Array => v instanceof Uint8Array)
+        .map((childBytes) => {
+          const child = decodeFields(childBytes);
+          return {
+            label: firstString(child, 1) || 'Item',
+            tokens: firstNumber(child, 3, 0)
+          };
+        });
+      return {
+        key: `cat-${idx}`,
+        label: firstString(group, 1) || `Segment ${idx + 1}`,
+        tokens: firstNumber(group, 4, 0),
+        children
+      };
+    });
+
+  return {
+    modelName: firstString(chat, 21) || firstString(chat, 19) || 'Unknown',
+    role,
+    inputTokens: firstNumber(usage, 2, 0),
+    cacheReadTokens: firstNumber(usage, 5, 0),
+    outputTokens: firstNumber(usage, 3, 0),
+    thinkingTokens: firstNumber(usage, 9, 0),
+    responseTokens: firstNumber(usage, 10, 0),
+    ttftMs: decodeDurationMs(firstBytes(chat, 11)),
+    streamingMs: decodeDurationMs(firstBytes(chat, 12)),
+    context: maxTokens > 0 ? { usedTokens, maxTokens, categories } : null
+  };
+}
+
+export class SqliteAnalyticsService {
+  private readonly dbCache = new Map<string, ParsedConversationDb>();
+  private readonly desktopDir: string;
+  private readonly cliDir: string;
+
+  constructor(appDataDir?: string) {
+    const home = homedir();
+    this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(home, '.gemini', 'antigravity');
+    this.cliDir = join(home, '.gemini', 'antigravity-cli');
+  }
+
+  isSqliteAvailable(): boolean {
+    return DatabaseSyncClass !== null;
+  }
+
+  readSummariesMap(): Map<string, SummaryRow> {
+    const map = new Map<string, SummaryRow>();
+    if (!DatabaseSyncClass) return map;
+    const dbPath = join(this.desktopDir, 'conversation_summaries.db');
+    if (!existsSync(dbPath)) return map;
+
+    let db: SqliteDatabase | null = null;
+    try {
+      db = new DatabaseSyncClass(dbPath, { readOnly: true });
+      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+      const rows = db
+        .prepare(
+          'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id FROM conversation_summaries'
+        )
+        .all();
+      for (const r of rows) {
+        const cid = String(r.conversation_id ?? '');
+        if (!cid) continue;
+        const t = Date.parse(String(r.last_modified_time ?? ''));
+        map.set(cid, {
+          conversationId: cid,
+          title: String(r.title ?? ''),
+          lastModifiedMs: Number.isFinite(t) ? t : 0,
+          stepCount: Number(r.step_count ?? 0),
+          parentConversationId: String(r.parent_conversation_id ?? '')
+        });
+      }
+    } catch {
+      // 数据库被锁或不存在时返回空映射
+    } finally {
+      db?.close();
+    }
+    return map;
+  }
+
+  private readConversationDb(filePath: string): ParsedConversationDb | null {
+    if (!DatabaseSyncClass || !existsSync(filePath)) return null;
+
+    let stamp = '';
+    let fallbackMtime = 0;
+    try {
+      const mainSt = statSync(filePath);
+      fallbackMtime = mainSt.mtimeMs;
+      let walPart = '';
+      try {
+        const walSt = statSync(`${filePath}-wal`);
+        walPart = `${walSt.mtimeMs}:${walSt.size}`;
+        if (walSt.mtimeMs > fallbackMtime) fallbackMtime = walSt.mtimeMs;
+      } catch {
+        walPart = 'none';
+      }
+      stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walPart}`;
+    } catch {
+      return null;
+    }
+
+    const cached = this.dbCache.get(filePath);
+    if (cached && cached.stamp === stamp) {
+      return cached;
+    }
+
+    let db: SqliteDatabase | null = null;
+    try {
+      db = new DatabaseSyncClass(filePath, { readOnly: true });
+      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+
+      const generations: DecodedGeneration[] = [];
+      try {
+        for (const row of db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all()) {
+          if (row.data instanceof Uint8Array) {
+            try {
+              generations.push(decodeGenerationBlob(row.data));
+            } catch {
+              // 跳过半写入记录
+            }
+          }
+        }
+      } catch {
+        // 某些极旧库可能缺少 gen_metadata
+      }
+
+      let compactionCount = 0;
+      let stepCount = 0;
+      try {
+        const cols = db.prepare('PRAGMA table_info(steps)').all();
+        const hasStepType = cols.some((c) => c.name === 'step_type');
+        const rows = db.prepare(hasStepType ? 'SELECT step_type FROM steps' : 'SELECT idx FROM steps').all();
+        stepCount = rows.length;
+        if (hasStepType) {
+          for (const r of rows) {
+            if (Number(r.step_type) === 23) compactionCount++;
+          }
+        }
+      } catch {
+        // 忽略无 steps 表情况
+      }
+
+      const parsed: ParsedConversationDb = {
+        stamp,
+        generations,
+        compactionCount,
+        stepCount,
+        lastTimestampMs: fallbackMtime
+      };
+
+      this.dbCache.set(filePath, parsed);
+      if (this.dbCache.size > 200) {
+        const firstKey = this.dbCache.keys().next().value;
+        if (firstKey) this.dbCache.delete(firstKey);
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  private buildSessionMetrics(
+    conversationId: string,
+    source: 'desktop' | 'cli',
+    parsed: ParsedConversationDb,
+    summary?: SummaryRow,
+    subagentCount = 0
+  ): SessionMetrics {
+    let totalInput = 0;
+    let totalCache = 0;
+    let totalOutput = 0;
+    let totalThinking = 0;
+    let ttftSum = 0;
+    let ttftCount = 0;
+    let streamTokSum = 0;
+    let streamMsSum = 0;
+    let peakTps = 0;
+    let costUsd = 0;
+    let latestModel = 'Unknown';
+    let plannerModel = '';
+    let execModel = '';
+    let latestContext: DecodedGeneration['context'] = null;
+
+    for (const g of parsed.generations) {
+      totalInput += g.inputTokens;
+      totalCache += g.cacheReadTokens;
+      totalOutput += g.outputTokens;
+      totalThinking += g.thinkingTokens;
+      costUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+
+      if (g.modelName && g.modelName !== 'Unknown') latestModel = g.modelName;
+      if (g.role === 'planner' && g.modelName) plannerModel = g.modelName;
+      if (g.role === 'execution' && g.modelName) execModel = g.modelName;
+      if (g.context) latestContext = g.context;
+
+      if (g.ttftMs && g.ttftMs > 0) {
+        ttftSum += g.ttftMs;
+        ttftCount++;
+      }
+      if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+        streamTokSum += g.outputTokens;
+        streamMsSum += g.streamingMs;
+        const tps = g.outputTokens / (g.streamingMs / 1000);
+        if (tps > peakTps) peakTps = tps;
+      }
+    }
+
+    const totalPrompt = totalInput + totalCache;
+    const cacheHitRate = totalPrompt > 0 ? Number(((totalCache / totalPrompt) * 100).toFixed(1)) : 0;
+    const used = latestContext?.usedTokens ?? 0;
+    const max = latestContext?.maxTokens ?? 0;
+    const usagePct = max > 0 ? Number(Math.min(100, (used / max) * 100).toFixed(1)) : 0;
+
+    const categories: ContextCategoryItem[] = (latestContext?.categories ?? []).map((c) => ({
+      key: c.key,
+      label: c.label,
+      tokens: c.tokens,
+      percent: max > 0 ? Number(((c.tokens / max) * 100).toFixed(1)) : 0,
+      children: c.children
+    }));
+
+    return {
+      conversationId,
+      title: summary?.title || `${conversationId.slice(0, 8)}...`,
+      source,
+      lastModifiedMs: summary?.lastModifiedMs || parsed.lastTimestampMs,
+      stepCount: summary?.stepCount || parsed.stepCount,
+      compactionCount: parsed.compactionCount,
+      modelName: latestModel,
+      plannerModelName: plannerModel,
+      executionModelName: execModel,
+      contextUsedTokens: used,
+      contextMaxTokens: max,
+      contextUsagePercent: usagePct,
+      categories,
+      totalInputTokens: totalInput,
+      totalCacheReadTokens: totalCache,
+      totalOutputTokens: totalOutput,
+      totalThinkingTokens: totalThinking,
+      cacheHitRate,
+      avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
+      streamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1000)).toFixed(1)) : null,
+      peakTps: peakTps > 0 ? Number(peakTps.toFixed(1)) : null,
+      generationCount: parsed.generations.length,
+      subagentCount,
+      estimatedCostUsd: Number(costUsd.toFixed(4))
+    };
+  }
+
+  private listDbFiles(dir: string, source: 'desktop' | 'cli'): Array<{
+    conversationId: string;
+    filePath: string;
+    source: 'desktop' | 'cli';
+    mtimeMs: number;
+  }> {
+    const convDir = join(dir, 'conversations');
+    if (!existsSync(convDir)) return [];
+    try {
+      return readdirSync(convDir)
+        .filter((f) => f.endsWith('.db'))
+        .map((f) => {
+          const filePath = join(convDir, f);
+          let mtimeMs = 0;
+          try {
+            mtimeMs = statSync(filePath).mtimeMs;
+            try {
+              const walMtime = statSync(`${filePath}-wal`).mtimeMs;
+              if (walMtime > mtimeMs) mtimeMs = walMtime;
+            } catch {
+              // 无 WAL
+            }
+          } catch {
+            mtimeMs = 0;
+          }
+          return {
+            conversationId: basename(f, '.db'),
+            filePath,
+            source,
+            mtimeMs
+          };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    } catch {
+      return [];
+    }
+  }
+
+  getActiveSessionMetrics(preferredConversationId?: string): SessionMetrics | null {
+    const summaries = this.readSummariesMap();
+
+    // 统计每个父会话的子智能体数量
+    const subagentCounts = new Map<string, number>();
+    for (const s of summaries.values()) {
+      if (s.parentConversationId) {
+        subagentCounts.set(s.parentConversationId, (subagentCounts.get(s.parentConversationId) ?? 0) + 1);
+      }
+    }
+
+    const targetId = preferredConversationId?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+    if (targetId) {
+      const desktopFile = join(this.desktopDir, 'conversations', `${targetId}.db`);
+      if (existsSync(desktopFile)) {
+        const parsed = this.readConversationDb(desktopFile);
+        if (parsed) {
+          return this.buildSessionMetrics(
+            targetId,
+            'desktop',
+            parsed,
+            summaries.get(targetId),
+            subagentCounts.get(targetId) ?? 0
+          );
+        }
+      }
+      const cliFile = join(this.cliDir, 'conversations', `${targetId}.db`);
+      if (existsSync(cliFile)) {
+        const parsed = this.readConversationDb(cliFile);
+        if (parsed) {
+          return this.buildSessionMetrics(targetId, 'cli', parsed, summaries.get(targetId), 0);
+        }
+      }
+    }
+
+    // 未指定时，优先取最近修改的非子代理桌面端会话
+    const desktopFiles = this.listDbFiles(this.desktopDir, 'desktop');
+    const chosen =
+      desktopFiles.find((f) => !summaries.get(f.conversationId)?.parentConversationId) ||
+      desktopFiles[0] ||
+      this.listDbFiles(this.cliDir, 'cli')[0];
+
+    if (!chosen) return null;
+    const parsed = this.readConversationDb(chosen.filePath);
+    if (!parsed) return null;
+    return this.buildSessionMetrics(
+      chosen.conversationId,
+      chosen.source,
+      parsed,
+      summaries.get(chosen.conversationId),
+      subagentCounts.get(chosen.conversationId) ?? 0
+    );
+  }
+
+  getUsageAnalytics(maxSessions = 160): UsageAnalyticsSummary {
+    const summaries = this.readSummariesMap();
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, 'desktop'),
+      ...this.listDbFiles(this.cliDir, 'cli')
+    ]
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, maxSessions);
+
+    const modelAgg = new Map<
+      string,
+      {
+        requests: number;
+        inputTokens: number;
+        cacheReadTokens: number;
+        outputTokens: number;
+        thinkingTokens: number;
+        costUsd: number;
+      }
+    >();
+
+    // 初始化近 53 周（371 天）热力图桶
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const dayMap = new Map<string, { tokens: number; requests: number }>();
+    const dayKeys: string[] = [];
+    for (let i = 370; i >= 0; i--) {
+      const d = new Date(today.getTime() - i * 86_400_000);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      dayKeys.push(key);
+      dayMap.set(key, { tokens: 0, requests: 0 });
+    }
+
+    let desktopSessions = 0;
+    let cliSessions = 0;
+    let totalRequests = 0;
+    let totalInput = 0;
+    let totalCache = 0;
+    let totalOutput = 0;
+    let totalThinking = 0;
+    let ttftSum = 0;
+    let ttftCount = 0;
+    let streamTokSum = 0;
+    let streamMsSum = 0;
+    let totalCostUsd = 0;
+
+    const recentSessions: UsageAnalyticsSummary['recentSessions'] = [];
+
+    for (const file of allFiles) {
+      const parsed = this.readConversationDb(file.filePath);
+      if (!parsed) continue;
+
+      if (file.source === 'desktop') desktopSessions++;
+      else cliSessions++;
+
+      const summary = summaries.get(file.conversationId);
+      const sessionMs = summary?.lastModifiedMs || parsed.lastTimestampMs || file.mtimeMs;
+      const d = new Date(sessionMs);
+      const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const dayBucket = dayMap.get(dateKey);
+
+      let sessionTokens = 0;
+      let latestCtxPct = 0;
+      let latestModel = 'Unknown';
+
+      for (const g of parsed.generations) {
+        totalRequests++;
+        totalInput += g.inputTokens;
+        totalCache += g.cacheReadTokens;
+        totalOutput += g.outputTokens;
+        totalThinking += g.thinkingTokens;
+
+        const reqTokens = g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        sessionTokens += reqTokens;
+        const cost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+        totalCostUsd += cost;
+
+        if (g.modelName && g.modelName !== 'Unknown') latestModel = g.modelName;
+        if (g.context && g.context.maxTokens > 0) {
+          latestCtxPct = Number(Math.min(100, (g.context.usedTokens / g.context.maxTokens) * 100).toFixed(1));
+        }
+        if (g.ttftMs && g.ttftMs > 0) {
+          ttftSum += g.ttftMs;
+          ttftCount++;
+        }
+        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+          streamTokSum += g.outputTokens;
+          streamMsSum += g.streamingMs;
+        }
+
+        if (dayBucket) {
+          dayBucket.tokens += reqTokens;
+          dayBucket.requests += 1;
+        }
+
+        const key = g.modelName || 'Unknown';
+        const row = modelAgg.get(key) ?? {
+          requests: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          costUsd: 0
+        };
+        row.requests++;
+        row.inputTokens += g.inputTokens;
+        row.cacheReadTokens += g.cacheReadTokens;
+        row.outputTokens += g.outputTokens;
+        row.thinkingTokens += g.thinkingTokens;
+        row.costUsd += cost;
+        modelAgg.set(key, row);
+      }
+
+      if (recentSessions.length < 25 && !summary?.parentConversationId) {
+        recentSessions.push({
+          conversationId: file.conversationId,
+          title: summary?.title || `${file.conversationId.slice(0, 8)}...`,
+          source: file.source,
+          lastModifiedMs: sessionMs,
+          contextUsagePercent: latestCtxPct,
+          totalTokens: sessionTokens,
+          modelName: latestModel
+        });
+      }
+    }
+
+    // 计算 5 档热力强度
+    const nonZeroTokens = dayKeys
+      .map((k) => dayMap.get(k)?.tokens ?? 0)
+      .filter((n) => n > 0)
+      .sort((a, b) => a - b);
+    const p25 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.25)] ?? 1;
+    const p50 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.5)] ?? 1;
+    const p80 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.8)] ?? 1;
+
+    const heatmap: HeatmapDay[] = dayKeys.map((date) => {
+      const b = dayMap.get(date) ?? { tokens: 0, requests: 0 };
+      let level: 0 | 1 | 2 | 3 | 4 = 0;
+      if (b.tokens > 0) {
+        if (b.tokens >= p80) level = 4;
+        else if (b.tokens >= p50) level = 3;
+        else if (b.tokens >= p25) level = 2;
+        else level = 1;
+      }
+      return { date, tokens: b.tokens, requests: b.requests, level };
+    });
+
+    const models: ModelUsageRow[] = [...modelAgg.entries()]
+      .map(([modelName, agg]) => {
+        const prompt = agg.inputTokens + agg.cacheReadTokens;
+        return {
+          modelName,
+          requests: agg.requests,
+          inputTokens: agg.inputTokens,
+          cacheReadTokens: agg.cacheReadTokens,
+          outputTokens: agg.outputTokens,
+          thinkingTokens: agg.thinkingTokens,
+          cacheHitRate: prompt > 0 ? Number(((agg.cacheReadTokens / prompt) * 100).toFixed(1)) : 0,
+          estimatedCostUsd: Number(agg.costUsd.toFixed(4))
+        };
+      })
+      .sort((a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens));
+
+    const totalPrompt = totalInput + totalCache;
+    return {
+      generatedAtMs: Date.now(),
+      scannedSessions: desktopSessions + cliSessions,
+      desktopSessions,
+      cliSessions,
+      totalRequests,
+      totalTokens: totalInput + totalCache + totalOutput,
+      totalInputTokens: totalInput,
+      totalCacheReadTokens: totalCache,
+      totalOutputTokens: totalOutput,
+      totalThinkingTokens: totalThinking,
+      overallCacheHitRate: totalPrompt > 0 ? Number(((totalCache / totalPrompt) * 100).toFixed(1)) : 0,
+      avgStreamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1000)).toFixed(1)) : null,
+      avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
+      estimatedTotalCostUsd: Number(totalCostUsd.toFixed(3)),
+      heatmap,
+      models,
+      recentSessions
+    };
+  }
+}

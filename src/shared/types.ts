@@ -1,0 +1,214 @@
+export type PrismThemeMode = 'obsidian' | 'crystal' | 'host';
+
+export interface PluginSettings {
+  version: number;
+  appearance: {
+    theme: PrismThemeMode;
+    vialAnimation: boolean;
+    compactDensity: boolean;
+  };
+  modules: {
+    quotaMonitor: boolean;
+    usageDashboard: boolean;
+    autoTitle: boolean;
+    fastTools: boolean;
+    sessionSearch: boolean;
+    compactRehydrate: boolean;
+  };
+  quota: {
+    foregroundIntervalSec: number;
+    backgroundIntervalSec: number;
+    lowThresholdPercent: number;
+  };
+  layer2Cdp: {
+    enabled: boolean;
+    theme: boolean;
+    vial: boolean;
+    mascot: boolean;
+    effortSlider: boolean;
+    contextMenuBtw: boolean;
+  };
+}
+
+export type QuotaState =
+  | 'available'
+  | 'low'
+  | 'exhausted'
+  | 'no_permission'
+  | 'stale'
+  | 'error'
+  | 'unknown';
+
+export interface QuotaBucketItem {
+  bucketId: string;
+  displayName: string;
+  description: string;
+  window: '5h' | 'weekly' | string;
+  remainingFraction: number;
+  remainingPercent: number;
+  resetTime: string | null;
+  resetAtMs: number | null;
+  pacePercentPerHour: number | null;
+  etaExhaustedMs: number | null;
+  state: QuotaState;
+}
+
+export interface QuotaGroupItem {
+  groupId: string;
+  displayName: string;
+  description: string;
+  buckets: QuotaBucketItem[];
+  primaryBucket: QuotaBucketItem | null;
+  state: QuotaState;
+}
+
+export interface ModelQuotaItem {
+  modelId: string;
+  label: string;
+  tagTitle: string;
+  remainingFraction: number | null;
+  remainingPercent: number | null;
+  resetTime: string | null;
+  resetAtMs: number | null;
+  state: QuotaState;
+}
+
+export interface QuotaSnapshot {
+  fetchedAtMs: number;
+  source: 'env' | 'daemon_file' | 'unavailable';
+  lsVersion: string;
+  endpointHost: string;
+  state: QuotaState;
+  errorMessage?: string;
+  account: {
+    name: string;
+    emailMasked: string;
+    tier: string;
+    planName: string;
+  };
+  groups: QuotaGroupItem[];
+  models: ModelQuotaItem[];
+  nextResetAtMs: number | null;
+}
+
+export interface ContextCategoryItem {
+  key: string;
+  label: string;
+  tokens: number;
+  percent: number;
+  children: Array<{ label: string; tokens: number }>;
+}
+
+export interface SessionMetrics {
+  conversationId: string;
+  title: string;
+  source: 'desktop' | 'cli';
+  lastModifiedMs: number;
+  stepCount: number;
+  compactionCount: number;
+  modelName: string;
+  plannerModelName: string;
+  executionModelName: string;
+  contextUsedTokens: number;
+  contextMaxTokens: number;
+  contextUsagePercent: number;
+  categories: ContextCategoryItem[];
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  cacheHitRate: number;
+  avgTtftMs: number | null;
+  streamingTps: number | null;
+  peakTps: number | null;
+  generationCount: number;
+  subagentCount: number;
+  estimatedCostUsd: number;
+}
+
+export interface HeatmapDay {
+  date: string;
+  tokens: number;
+  requests: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface ModelUsageRow {
+  modelName: string;
+  requests: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cacheHitRate: number;
+  estimatedCostUsd: number;
+}
+
+export interface UsageAnalyticsSummary {
+  generatedAtMs: number;
+  scannedSessions: number;
+  desktopSessions: number;
+  cliSessions: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  overallCacheHitRate: number;
+  avgStreamingTps: number | null;
+  avgTtftMs: number | null;
+  estimatedTotalCostUsd: number;
+  heatmap: HeatmapDay[];
+  models: ModelUsageRow[];
+  recentSessions: Array<{
+    conversationId: string;
+    title: string;
+    source: 'desktop' | 'cli';
+    lastModifiedMs: number;
+    contextUsagePercent: number;
+    totalTokens: number;
+    modelName: string;
+  }>;
+}
+
+export interface SessionListItem {
+  conversationId: string;
+  title: string;
+  preview: string;
+  lastModifiedMs: number;
+  stepCount: number;
+  workspace: string;
+  pinned: boolean;
+  starred: boolean;
+  archived: boolean;
+  isSubagent: boolean;
+}
+
+export interface SearchHit {
+  conversationId: string;
+  title: string;
+  lastModifiedMs: number;
+  role: 'user' | 'assistant' | 'title';
+  turnIndex: number;
+  snippet: string;
+  pinned: boolean;
+  starred: boolean;
+  archived: boolean;
+}
+
+export interface OverviewPayload {
+  mode: 'monitor' | 'dashboard';
+  activeTab?: string;
+  pluginVersion: string;
+  dataDir: string;
+  settings: PluginSettings;
+  quota: QuotaSnapshot;
+  activeSession: SessionMetrics | null;
+  complianceChecks: Array<{
+    id: string;
+    label: string;
+    passed: boolean;
+    detail: string;
+  }>;
+}

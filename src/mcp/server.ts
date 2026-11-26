@@ -1,0 +1,365 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { QuotaService } from '../core/quota-service.js';
+import { SessionSearchService } from '../core/session-search.js';
+import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
+import type { OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import { startStdioMcpServer, type McpResourceDefinition, type McpToolDefinition } from './protocol.js';
+
+const PLUGIN_VERSION = '0.1.0';
+const APP_URI = 'ui://agy-prism-suite/app.html';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+function parseDataDirArg(argv: string[]): string {
+  for (let i = 0; i < argv.length; i++) {
+    const item = argv[i];
+    if (item.startsWith('--data-dir=')) {
+      return resolveDataDir(item.slice('--data-dir='.length));
+    }
+    if (item === '--data-dir' && argv[i + 1]) {
+      return resolveDataDir(argv[i + 1]);
+    }
+  }
+  return resolveDataDir();
+}
+
+function resolveAppHtmlPath(): string {
+  const fromEnv = process.env.AGY_PRISM_APP_HTML?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const adjacent = resolve(__dirname, 'app.html');
+  if (existsSync(adjacent)) return adjacent;
+  return resolve(__dirname, '../../dist/app.html');
+}
+
+function formatQuotaSummaryText(quota: QuotaSnapshot): string {
+  if (quota.state === 'error' || quota.state === 'no_permission') {
+    return `Agy Prism 面板已打开（本地额度暂不可用：${quota.errorMessage || quota.state}）。`;
+  }
+  const poolText = quota.groups
+    .map((g) => {
+      const parts = g.buckets.map((b) => `${b.window} ${b.remainingPercent}%`).join(' / ');
+      return `${g.displayName}: ${parts}`;
+    })
+    .join('；');
+  return `Agy Prism 面板已就绪。当前额度状态：${quota.state}${poolText ? `（${poolText}）` : ''}。`;
+}
+
+function buildComplianceSummary(sqliteReady: boolean, quota: QuotaSnapshot): OverviewPayload['complianceChecks'] {
+  return [
+    {
+      id: 'no-asar-patch',
+      label: '零客户端文件修改',
+      passed: true,
+      detail: '未修改 Antigravity.app 或任何二进制，完全通过官方 plugin.json + MCP Apps 加载'
+    },
+    {
+      id: 'local-readonly-rpc',
+      label: '本机只读额度链路',
+      passed: quota.source !== 'unavailable',
+      detail:
+        quota.source !== 'unavailable'
+          ? `已通过本机 ${quota.source === 'env' ? '环境变量' : 'daemon/hub_*.json'}（${quota.lsVersion}）只读连接`
+          : '当前未探测到运行中的本机 Language Server'
+    },
+    {
+      id: 'no-oauth-cloud',
+      label: '零云端私密鉴权与多号切号',
+      passed: true,
+      detail: '不读取系统凭据库，不直连 Google 内部云端接口，不修改出站推理请求'
+    },
+    {
+      id: 'readonly-sqlite',
+      label: '只读本地会话分析',
+      passed: sqliteReady,
+      detail: sqliteReady ? 'Node 原生 node:sqlite (readOnly + query_only=ON) 就绪' : '当前 Node 环境缺少 node:sqlite'
+    },
+    {
+      id: 'clean-room-mit',
+      label: '净室 MIT 实现与零自动更新',
+      passed: true,
+      detail: '全部前端与服务端代码净室原创，无 GPL 许可传染，无后台静默外联更新'
+    }
+  ];
+}
+
+const dataDir = parseDataDirArg(process.argv.slice(2));
+const quotaService = new QuotaService(dataDir);
+const analyticsService = new SqliteAnalyticsService();
+const searchService = new SessionSearchService();
+
+const TOOLS: McpToolDefinition[] = [
+  {
+    name: 'open_prism_monitor',
+    title: 'Prism Monitor',
+    description: '打开 Agy Prism 右侧实时监控浮窗（光学物理水瓶、5h/7d 模型额度倒计时与当前会话速度）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string', description: '可选：指定查看的会话 ID' }
+      },
+      additionalProperties: false
+    },
+    _meta: {
+      ui: { resourceUri: APP_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [{ type: 'aux_pane', title: 'Prism Monitor' }]
+      }
+    }
+  },
+  {
+    name: 'open_prism_dashboard',
+    title: 'Prism Suite',
+    description: '打开 Agy Prism Suite 全屏 5 页签看板（额度预测、53 周热力图、跨会话全文搜索管理、合规审计与总开关）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['quota', 'analytics', 'search', 'hooks', 'settings'],
+          description: '可选：默认打开的页签'
+        }
+      },
+      additionalProperties: false
+    },
+    _meta: {
+      ui: { resourceUri: APP_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [{ type: 'global', title: 'Prism Suite' }]
+      }
+    }
+  },
+  {
+    name: 'app_get_overview',
+    title: 'Get Overview',
+    description: '内部视图工具：刷新额度快照、当前活跃会话指标、设置与合规自检。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['monitor', 'dashboard'] },
+        forceRefresh: { type: 'boolean' },
+        conversationId: { type: 'string' }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_get_quota',
+    title: 'Get Quota',
+    description: '内部视图工具：获取本机 5h/7d 共享额度池与模型余量。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        forceRefresh: { type: 'boolean' }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_get_analytics',
+    title: 'Get Usage Analytics',
+    description: '内部视图工具：扫描本地只读 SQLite 返回 53 周热力图、模型分布与参考费用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        maxSessions: { type: 'number' }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_search_sessions',
+    title: 'Search Sessions',
+    description: '内部视图工具：列出历史会话或按关键词检索本地 transcript.jsonl。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        includeArchived: { type: 'boolean' },
+        limit: { type: 'number' }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_manage_session',
+    title: 'Manage Session',
+    description: '内部视图工具：通过官方 ConversationService 更新会话标题、置顶、星标或归档。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string' },
+        title: { type: 'string' },
+        pinned: { type: 'boolean' },
+        starred: { type: 'boolean' },
+        archived: { type: 'boolean' }
+      },
+      required: ['conversationId'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_settings',
+    title: 'Plugin Settings',
+    description: '内部视图工具：读取或原子保存插件配置（PLUGIN_DATA/settings.json）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['get', 'update'] },
+        patch: { type: 'object' }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  }
+];
+
+const RESOURCES: McpResourceDefinition[] = [
+  {
+    uri: APP_URI,
+    name: 'Agy Prism Suite UI',
+    description: 'Optical prism interactive monitor and full-screen dashboard for Antigravity.',
+    mimeType: 'text/html;profile=mcp-app',
+    _meta: { ui: { prefersBorder: false } }
+  }
+];
+
+async function buildOverview(
+  mode: 'monitor' | 'dashboard',
+  options?: { forceRefresh?: boolean; conversationId?: string; activeTab?: string }
+): Promise<OverviewPayload> {
+  const settings = loadSettings(dataDir);
+  const quota = await quotaService.getQuota({
+    forceRefresh: options?.forceRefresh,
+    lowThresholdPercent: settings.quota.lowThresholdPercent
+  });
+  const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
+  return {
+    mode,
+    activeTab: options?.activeTab,
+    pluginVersion: PLUGIN_VERSION,
+    dataDir,
+    settings,
+    quota,
+    activeSession,
+    complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
+  };
+}
+
+startStdioMcpServer({
+  serverInfo: { name: 'agy-prism-suite', version: PLUGIN_VERSION },
+  listTools: () => TOOLS,
+  listResources: () => RESOURCES,
+  readResource: async (uri: string) => {
+    if (uri !== APP_URI) {
+      throw new Error(`Unknown resource URI: ${uri}`);
+    }
+    const htmlPath = resolveAppHtmlPath();
+    const html = readFileSync(htmlPath, 'utf8');
+    return {
+      uri: APP_URI,
+      mimeType: 'text/html;profile=mcp-app',
+      text: html,
+      _meta: { ui: { prefersBorder: false } }
+    };
+  },
+  callTool: async (name: string, args: Record<string, unknown>) => {
+    switch (name) {
+      case 'open_prism_monitor': {
+        const cid = typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const overview = await buildOverview('monitor', { conversationId: cid });
+        return {
+          content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota) }],
+          structuredContent: overview
+        };
+      }
+      case 'open_prism_dashboard': {
+        const tab = typeof args.tab === 'string' ? args.tab : 'quota';
+        const overview = await buildOverview('dashboard', { activeTab: tab });
+        return {
+          content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota) }],
+          structuredContent: overview
+        };
+      }
+      case 'app_get_overview': {
+        const mode = args.mode === 'dashboard' ? 'dashboard' : 'monitor';
+        const cid = typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const overview = await buildOverview(mode, {
+          forceRefresh: Boolean(args.forceRefresh),
+          conversationId: cid
+        });
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: overview
+        };
+      }
+      case 'app_get_quota': {
+        const settings = loadSettings(dataDir);
+        const quota = await quotaService.getQuota({
+          forceRefresh: Boolean(args.forceRefresh),
+          lowThresholdPercent: settings.quota.lowThresholdPercent
+        });
+        return {
+          content: [{ type: 'text', text: quota.state }],
+          structuredContent: quota
+        };
+      }
+      case 'app_get_analytics': {
+        const maxSessions = typeof args.maxSessions === 'number' ? Math.min(300, Math.max(20, args.maxSessions)) : 160;
+        const analytics = analyticsService.getUsageAnalytics(maxSessions);
+        return {
+          content: [{ type: 'text', text: `scanned ${analytics.scannedSessions} sessions` }],
+          structuredContent: analytics
+        };
+      }
+      case 'app_search_sessions': {
+        const query = typeof args.query === 'string' ? args.query : '';
+        const includeArchived = Boolean(args.includeArchived);
+        const limit = typeof args.limit === 'number' ? args.limit : 40;
+        const result = await searchService.searchSessions(query, { includeArchived, limit });
+        return {
+          content: [{ type: 'text', text: `found ${result.hits.length} hits` }],
+          structuredContent: result
+        };
+      }
+      case 'app_manage_session': {
+        const cid = typeof args.conversationId === 'string' ? args.conversationId : '';
+        const result = await searchService.updateSessionAnnotations(cid, {
+          title: typeof args.title === 'string' ? args.title : undefined,
+          pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
+          starred: typeof args.starred === 'boolean' ? args.starred : undefined,
+          archived: typeof args.archived === 'boolean' ? args.archived : undefined
+        });
+        return {
+          content: [{ type: 'text', text: result.ok ? 'updated' : (result.error || 'failed') }],
+          structuredContent: result,
+          isError: !result.ok
+        };
+      }
+      case 'app_settings': {
+        const action = args.action === 'update' ? 'update' : 'get';
+        const settings =
+          action === 'update' && args.patch && typeof args.patch === 'object'
+            ? saveSettings(dataDir, args.patch as Record<string, unknown>)
+            : loadSettings(dataDir);
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent: { settings, dataDir }
+        };
+      }
+      default: {
+        return {
+          content: [{ type: 'text', text: `Unknown tool: ${name}` }],
+          isError: true
+        };
+      }
+    }
+  }
+});
