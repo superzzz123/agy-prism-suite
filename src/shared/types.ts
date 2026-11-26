@@ -99,6 +99,18 @@ export interface ContextCategoryItem {
   children: Array<{ label: string; tokens: number }>;
 }
 
+export interface SessionTurnPoint {
+  idx: number;
+  usedTokens: number;
+  deltaTokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  tps: number | null;
+  ttftMs: number | null;
+  modelName: string;
+}
+
 export interface SessionMetrics {
   conversationId: string;
   title: string;
@@ -113,6 +125,7 @@ export interface SessionMetrics {
   contextMaxTokens: number;
   contextUsagePercent: number;
   categories: ContextCategoryItem[];
+  recentTurns?: SessionTurnPoint[];
   totalInputTokens: number;
   totalCacheReadTokens: number;
   totalOutputTokens: number;

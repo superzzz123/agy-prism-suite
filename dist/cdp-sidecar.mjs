@@ -640,7 +640,10 @@ var SqliteAnalyticsService = class {
     let plannerModel = "";
     let execModel = "";
     let latestContext = null;
-    for (const g of parsed.generations) {
+    const allTurns = [];
+    let prevUsed = 0;
+    for (let i = 0; i < parsed.generations.length; i++) {
+      const g = parsed.generations[i];
       totalInput += g.inputTokens;
       totalCache += g.cacheReadTokens;
       totalOutput += g.outputTokens;
@@ -654,12 +657,27 @@ var SqliteAnalyticsService = class {
         ttftSum += g.ttftMs;
         ttftCount++;
       }
+      let turnTps = null;
       if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
         streamTokSum += g.outputTokens;
         streamMsSum += g.streamingMs;
         const tps = g.outputTokens / (g.streamingMs / 1e3);
+        turnTps = Number(tps.toFixed(1));
         if (tps > peakTps) peakTps = tps;
       }
+      const curUsed = g.context?.usedTokens ?? g.inputTokens + g.cacheReadTokens;
+      allTurns.push({
+        idx: i + 1,
+        usedTokens: curUsed,
+        deltaTokens: i === 0 ? curUsed : curUsed - prevUsed,
+        inputTokens: g.inputTokens,
+        cacheReadTokens: g.cacheReadTokens,
+        outputTokens: g.outputTokens,
+        tps: turnTps,
+        ttftMs: g.ttftMs,
+        modelName: g.modelName
+      });
+      prevUsed = curUsed;
     }
     const totalPrompt = totalInput + totalCache;
     const cacheHitRate = totalPrompt > 0 ? Number((totalCache / totalPrompt * 100).toFixed(1)) : 0;
@@ -687,6 +705,7 @@ var SqliteAnalyticsService = class {
       contextMaxTokens: max,
       contextUsagePercent: usagePct,
       categories,
+      recentTurns: allTurns.slice(-18),
       totalInputTokens: totalInput,
       totalCacheReadTokens: totalCache,
       totalOutputTokens: totalOutput,
@@ -1135,9 +1154,13 @@ function attachTarget(target, settings) {
   let msgId = 1;
   let mainFrameId = "";
   let mainContextId = null;
+  let addScriptReqId = -1;
+  let scriptIdentifier = "";
   const send = (method, params = {}) => {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ id: msgId++, method, params }));
+    if (ws.readyState !== WebSocket.OPEN) return -1;
+    const id = msgId++;
+    ws.send(JSON.stringify({ id, method, params }));
+    return id;
   };
   const pushTelemetryToPage = async (forceRefresh = false, conversationId) => {
     const [quota, session, totals] = await Promise.all([
@@ -1160,16 +1183,21 @@ function attachTarget(target, settings) {
   };
   const cleanup = () => {
     try {
+      if (scriptIdentifier) {
+        send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptIdentifier });
+      }
       send("Runtime.evaluate", {
         expression: "window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()",
         silent: true
       });
     } catch {
     }
-    try {
-      ws.close();
-    } catch {
-    }
+    setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+      }
+    }, 80);
     activeSessions.delete(target.id);
   };
   ws.addEventListener("open", () => {
@@ -1179,13 +1207,16 @@ function attachTarget(target, settings) {
     send("Page.getFrameTree");
     send("Runtime.addBinding", { name: "__agyPrismLayer2Bridge" });
     const script = buildInjectSource(settings, docGen);
-    send("Page.addScriptToEvaluateOnNewDocument", { source: script });
+    addScriptReqId = send("Page.addScriptToEvaluateOnNewDocument", { source: script });
     send("Runtime.evaluate", { expression: script, silent: true });
     writeStatus("connected", `\u5DF2\u8FDE\u63A5 ${activeSessions.size} \u4E2A Antigravity \u7A97\u53E3`, true);
   });
   ws.addEventListener("message", (event) => {
     try {
       const msg = JSON.parse(String(event.data));
+      if (msg.id && msg.id === addScriptReqId && msg.result?.identifier) {
+        scriptIdentifier = msg.result.identifier;
+      }
       if (msg.result?.frameTree?.frame?.id) {
         mainFrameId = msg.result.frameTree.frame.id;
       }
@@ -1243,14 +1274,12 @@ async function pollLoop() {
     attachTarget(t, settings);
   }
 }
-process.on("SIGTERM", () => {
+function gracefulExit() {
   detachAll();
-  process.exit(0);
-});
-process.on("SIGINT", () => {
-  detachAll();
-  process.exit(0);
-});
+  setTimeout(() => process.exit(0), 140);
+}
+process.on("SIGTERM", gracefulExit);
+process.on("SIGINT", gracefulExit);
 void pollLoop();
 setInterval(() => {
   void pollLoop();

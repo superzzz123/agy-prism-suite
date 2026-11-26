@@ -7,6 +7,7 @@ import type {
   HeatmapDay,
   ModelUsageRow,
   SessionMetrics,
+  SessionTurnPoint,
   UsageAnalyticsSummary
 } from '../shared/types.js';
 import {
@@ -325,8 +326,11 @@ export class SqliteAnalyticsService {
     let plannerModel = '';
     let execModel = '';
     let latestContext: DecodedGeneration['context'] = null;
+    const allTurns: SessionTurnPoint[] = [];
+    let prevUsed = 0;
 
-    for (const g of parsed.generations) {
+    for (let i = 0; i < parsed.generations.length; i++) {
+      const g = parsed.generations[i];
       totalInput += g.inputTokens;
       totalCache += g.cacheReadTokens;
       totalOutput += g.outputTokens;
@@ -342,12 +346,28 @@ export class SqliteAnalyticsService {
         ttftSum += g.ttftMs;
         ttftCount++;
       }
+      let turnTps: number | null = null;
       if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
         streamTokSum += g.outputTokens;
         streamMsSum += g.streamingMs;
         const tps = g.outputTokens / (g.streamingMs / 1000);
+        turnTps = Number(tps.toFixed(1));
         if (tps > peakTps) peakTps = tps;
       }
+
+      const curUsed = g.context?.usedTokens ?? (g.inputTokens + g.cacheReadTokens);
+      allTurns.push({
+        idx: i + 1,
+        usedTokens: curUsed,
+        deltaTokens: i === 0 ? curUsed : curUsed - prevUsed,
+        inputTokens: g.inputTokens,
+        cacheReadTokens: g.cacheReadTokens,
+        outputTokens: g.outputTokens,
+        tps: turnTps,
+        ttftMs: g.ttftMs,
+        modelName: g.modelName
+      });
+      prevUsed = curUsed;
     }
 
     const totalPrompt = totalInput + totalCache;
@@ -378,6 +398,7 @@ export class SqliteAnalyticsService {
       contextMaxTokens: max,
       contextUsagePercent: usagePct,
       categories,
+      recentTurns: allTurns.slice(-18),
       totalInputTokens: totalInput,
       totalCacheReadTokens: totalCache,
       totalOutputTokens: totalOutput,

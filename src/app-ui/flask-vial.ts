@@ -275,6 +275,7 @@ export class ContextVialCanvas {
   private rafId: number | null = null;
   private currentPct = 0;
   private targetPct = 0;
+  private initialized = false;
   private phase = 0;
   private energy = 0.28;
   private tilt = 0;
@@ -342,7 +343,14 @@ export class ContextVialCanvas {
     const delta = Math.abs(next - this.targetPct);
     this.targetPct = next;
     this.animated = animated;
-    this.energy = Math.min(1.3, this.energy + (delta > 1 ? 0.55 : 0.22));
+    if (!this.initialized) {
+      this.initialized = true;
+      // 首次打开直接从略低于目标水位处轻柔荡漾升起，避免从 0% 慢爬
+      this.currentPct = animated && next > 12 ? Math.max(0, next - 10) : next;
+      this.energy = animated ? 0.65 : 0;
+    } else {
+      this.energy = Math.min(1.3, this.energy + (delta > 1 ? 0.55 : 0.22));
+    }
     if (!animated) {
       this.currentPct = this.targetPct;
       this.bubbles = [];
@@ -350,9 +358,10 @@ export class ContextVialCanvas {
       this.render();
       return;
     }
-    if (this.bubbles.length < 4 && next > 6) {
-      this.spawnBubbles(4);
+    if (this.bubbles.length < 5 && next > 6) {
+      this.spawnBubbles(5);
     }
+    this.render();
     this.wake();
   }
 

@@ -129,10 +129,14 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   let msgId = 1;
   let mainFrameId = '';
   let mainContextId: number | null = null;
+  let addScriptReqId = -1;
+  let scriptIdentifier = '';
 
-  const send = (method: string, params: Record<string, unknown> = {}) => {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ id: msgId++, method, params }));
+  const send = (method: string, params: Record<string, unknown> = {}): number => {
+    if (ws.readyState !== WebSocket.OPEN) return -1;
+    const id = msgId++;
+    ws.send(JSON.stringify({ id, method, params }));
+    return id;
   };
 
   const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string) => {
@@ -157,6 +161,9 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
 
   const cleanup = () => {
     try {
+      if (scriptIdentifier) {
+        send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier });
+      }
       send('Runtime.evaluate', {
         expression: 'window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()',
         silent: true
@@ -164,11 +171,13 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     } catch {
       // 忽略关闭期错误
     }
-    try {
-      ws.close();
-    } catch {
-      // 忽略
-    }
+    setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+        // 忽略
+      }
+    }, 80);
     activeSessions.delete(target.id);
   };
 
@@ -179,7 +188,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     send('Page.getFrameTree');
     send('Runtime.addBinding', { name: '__agyPrismLayer2Bridge' });
     const script = buildInjectSource(settings, docGen);
-    send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    addScriptReqId = send('Page.addScriptToEvaluateOnNewDocument', { source: script });
     send('Runtime.evaluate', { expression: script, silent: true });
     writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
   });
@@ -187,10 +196,14 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   ws.addEventListener('message', (event) => {
     try {
       const msg = JSON.parse(String(event.data)) as {
+        id?: number;
         method?: string;
         params?: Record<string, unknown>;
-        result?: { frameTree?: { frame?: { id?: string } } };
+        result?: { frameTree?: { frame?: { id?: string } }; identifier?: string };
       };
+      if (msg.id && msg.id === addScriptReqId && msg.result?.identifier) {
+        scriptIdentifier = msg.result.identifier;
+      }
       if (msg.result?.frameTree?.frame?.id) {
         mainFrameId = msg.result.frameTree.frame.id;
       }
@@ -262,14 +275,13 @@ async function pollLoop(): Promise<void> {
   }
 }
 
-process.on('SIGTERM', () => {
+function gracefulExit(): void {
   detachAll();
-  process.exit(0);
-});
-process.on('SIGINT', () => {
-  detachAll();
-  process.exit(0);
-});
+  setTimeout(() => process.exit(0), 140);
+}
+
+process.on('SIGTERM', gracefulExit);
+process.on('SIGINT', gracefulExit);
 
 void pollLoop();
 setInterval(() => {

@@ -813,7 +813,10 @@ var SqliteAnalyticsService = class {
     let plannerModel = "";
     let execModel = "";
     let latestContext = null;
-    for (const g of parsed.generations) {
+    const allTurns = [];
+    let prevUsed = 0;
+    for (let i = 0; i < parsed.generations.length; i++) {
+      const g = parsed.generations[i];
       totalInput += g.inputTokens;
       totalCache += g.cacheReadTokens;
       totalOutput += g.outputTokens;
@@ -827,12 +830,27 @@ var SqliteAnalyticsService = class {
         ttftSum += g.ttftMs;
         ttftCount++;
       }
+      let turnTps = null;
       if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
         streamTokSum += g.outputTokens;
         streamMsSum += g.streamingMs;
         const tps = g.outputTokens / (g.streamingMs / 1e3);
+        turnTps = Number(tps.toFixed(1));
         if (tps > peakTps) peakTps = tps;
       }
+      const curUsed = g.context?.usedTokens ?? g.inputTokens + g.cacheReadTokens;
+      allTurns.push({
+        idx: i + 1,
+        usedTokens: curUsed,
+        deltaTokens: i === 0 ? curUsed : curUsed - prevUsed,
+        inputTokens: g.inputTokens,
+        cacheReadTokens: g.cacheReadTokens,
+        outputTokens: g.outputTokens,
+        tps: turnTps,
+        ttftMs: g.ttftMs,
+        modelName: g.modelName
+      });
+      prevUsed = curUsed;
     }
     const totalPrompt = totalInput + totalCache;
     const cacheHitRate = totalPrompt > 0 ? Number((totalCache / totalPrompt * 100).toFixed(1)) : 0;
@@ -860,6 +878,7 @@ var SqliteAnalyticsService = class {
       contextMaxTokens: max,
       contextUsagePercent: usagePct,
       categories,
+      recentTurns: allTurns.slice(-18),
       totalInputTokens: totalInput,
       totalCacheReadTokens: totalCache,
       totalOutputTokens: totalOutput,
