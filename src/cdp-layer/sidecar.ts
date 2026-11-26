@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
+import type { DetailedUsageBundle, Layer2StatusInfo, PluginSettings } from '../shared/types.js';
 
 interface CdpTarget {
   id: string;
@@ -29,18 +29,18 @@ const activeSessions = new Map<
   { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }
 >();
 let lastSettingsFingerprint = '';
-let cachedTotals: {
+let cachedUsageBundle: {
   tsMs: number;
-  data: { totalTokens: number; scannedSessions: number; estimatedTotalCostUsd: number };
+  data: DetailedUsageBundle;
 } | null = null;
 
-function readCumulativeTotals(forceRefresh: boolean) {
+function readDetailedUsageBundle(forceRefresh: boolean): DetailedUsageBundle {
   const now = Date.now();
-  if (!forceRefresh && cachedTotals && now - cachedTotals.tsMs < 60_000) {
-    return cachedTotals.data;
+  if (!forceRefresh && cachedUsageBundle && now - cachedUsageBundle.tsMs < 45_000) {
+    return cachedUsageBundle.data;
   }
-  const data = analyticsService.getCumulativeTotals(500);
-  cachedTotals = { tsMs: now, data };
+  const data = analyticsService.getDetailedUsageBundle(260, 120);
+  cachedUsageBundle = { tsMs: now, data };
   return data;
 }
 
@@ -140,10 +140,10 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   };
 
   const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string) => {
-    const [quota, session, totals] = await Promise.all([
+    const [quota, session, usageBundle] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
       Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId)),
-      Promise.resolve(readCumulativeTotals(forceRefresh))
+      Promise.resolve(readDetailedUsageBundle(forceRefresh))
     ]);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
@@ -151,7 +151,12 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       groups: quota.groups,
       models: quota.models,
       session,
-      totals
+      totals: {
+        totalTokens: usageBundle.totalTokens,
+        scannedSessions: usageBundle.scannedSessions,
+        estimatedTotalCostUsd: usageBundle.estimatedTotalCostUsd
+      },
+      usageBundle
     });
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,

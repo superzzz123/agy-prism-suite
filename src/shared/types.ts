@@ -101,16 +101,59 @@ export interface ContextCategoryItem {
 
 export interface SessionTurnPoint {
   idx: number;
+  timestampMs: number | null;
   usedTokens: number;
   deltaTokens: number;
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
   thinkingTokens: number;
+  cacheHitRate: number;
+  costUsd: number;
   tps: number | null;
   ttftMs: number | null;
   streamingMs: number | null;
+  durationMs: number | null;
   modelName: string;
+}
+
+export interface RequestLogRow {
+  timestampMs: number;
+  conversationId: string;
+  conversationTitle: string;
+  source: 'desktop' | 'cli';
+  modelName: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  totalInputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cacheHitRate: number;
+  costUsd: number;
+  ttftMs: number | null;
+  streamingMs: number | null;
+  durationMs: number | null;
+  tps: number | null;
+  status: 'ok' | 'error';
+}
+
+export interface DetailedUsageBundle {
+  generatedAtMs: number;
+  scannedSessions: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  overallCacheHitRate: number;
+  estimatedTotalCostUsd: number;
+  desktopRequests: number;
+  desktopTokens: number;
+  cliRequests: number;
+  cliTokens: number;
+  heatmap: HeatmapDay[];
+  recentRequests: RequestLogRow[];
 }
 
 export interface SessionMetrics {
@@ -145,6 +188,7 @@ export interface HeatmapDay {
   date: string;
   tokens: number;
   requests: number;
+  costUsd?: number;
   level: 0 | 1 | 2 | 3 | 4;
 }
 

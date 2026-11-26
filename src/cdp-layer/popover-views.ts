@@ -1,0 +1,1640 @@
+// 三个独立专属弹框的精致渲染视图（无顶部标题栏、互不合并）
+// 1) 上下文弹框：7 种可自由切换可视化 + ≥80% 压缩按钮 + 双轨结构 + 脉冲趋势 + 最新轮次
+// 2) 速度弹框：默认平滑折线趋势图（可切柱状图）+ 双核心卡 + 4 格诊断 + 逐轮性能明细
+// 3) 用量总计弹框：53 周三维度靛紫热力图 + 3 格筛选卡 + 11 列详细请求表 + 本会话拆解
+
+import {
+  CONTEXT_VIZ_SPECS,
+  buildContextVisualsCss,
+  type ContextVizStyle
+} from '../app-ui/context-visuals.js';
+import type {
+  DetailedUsageBundle,
+  HeatmapDay,
+  RequestLogRow,
+  SessionMetrics,
+  SessionTurnPoint
+} from '../shared/types.js';
+
+export type PopKind = 'context' | 'speed' | 'usage';
+export type SubTrackMode = 'comp' | 'cache';
+export type TrendMode = 'total' | 'delta';
+export type SpeedChartMode = 'line' | 'bar';
+export type HeatmapMetric = 'tokens' | 'requests' | 'cost';
+export type UsageFilterScope = 'all' | 'current' | 'other';
+export type UsageDetailView = 'requests' | 'session';
+
+export interface PopoverRenderState {
+  kind: PopKind;
+  isDark: boolean;
+  session: SessionMetrics | null;
+  usageBundle: DetailedUsageBundle | null;
+  modelLabel: string;
+  vizStyle: ContextVizStyle;
+  subTrack: SubTrackMode;
+  trendMode: TrendMode;
+  speedChart: SpeedChartMode;
+  heatmapMetric: HeatmapMetric;
+  usageFilter: UsageFilterScope;
+  usageView: UsageDetailView;
+  compactNotice: string;
+}
+
+const CAT_COLORS = ['#38bdf8', '#a78bfa', '#14b8a6', '#f59e0b', '#fb7185', '#60a5fa'];
+
+export function esc(s: string): string {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export function fmtNum(n: number): string {
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}K`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+export function fmtCost(usd: number, precise = false): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.000';
+  if (precise) {
+    if (usd < 0.001) return `$${usd.toFixed(4)}`;
+    return `$${usd.toFixed(3)}`;
+  }
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+export function fmtDurationZh(ms: number | null): string {
+  if (!ms || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 10) return `≈${sec.toFixed(1)} 秒`;
+  return `≈${Math.round(sec)} 秒`;
+}
+
+export function fmtSecShort(ms: number | null): string {
+  if (!ms || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtClock(tsMs: number | null): string {
+  if (!tsMs || tsMs <= 0) return '—';
+  const d = new Date(tsMs);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mm}:${ss}`;
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  return `${mo}-${da} ${hh}:${mm}`;
+}
+
+function fmtAgo(tsMs: number | undefined): string {
+  if (!tsMs) return '';
+  const diff = Math.max(0, Date.now() - tsMs);
+  if (diff < 15_000) return '刚刚';
+  if (diff < 60_000) return `${Math.floor(diff / 1000)}秒前`;
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分前`;
+  return `${Math.floor(diff / 3_600_000)}时前`;
+}
+
+function shortModel(name: string): string {
+  if (!name || name === 'Unknown') return '—';
+  return name.replace(/^models\//i, '').trim();
+}
+
+function trimTitle(title: string, maxLen = 14): string {
+  const clean = (title || '本地会话').trim();
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+}
+
+// ---------------------------------------------------------------------------
+// 图表 1：上下文全景脉冲趋势
+// ---------------------------------------------------------------------------
+function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, isDark: boolean): string {
+  const turns = s?.recentTurns ?? [];
+  if (turns.length === 0) {
+    return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
+  }
+  const w = 416;
+  const h = 48;
+  const padX = 4;
+  const barGap = 3.5;
+  const barW = Math.max(6, Math.min(16, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
+  const totalDrawW = turns.length * barW + (turns.length - 1) * barGap;
+  const startX = Math.max(padX, w - padX - totalDrawW);
+
+  const vals = turns.map((t) => (trendMode === 'total' ? t.usedTokens : Math.abs(t.deltaTokens)));
+  const maxVal = Math.max(1, ...vals);
+
+  const bars = turns
+    .map((t, i) => {
+      const v = trendMode === 'total' ? t.usedTokens : Math.abs(t.deltaTokens);
+      const bh = Math.max(3.5, Math.round((v / maxVal) * (h - 10)));
+      const x = startX + i * (barW + barGap);
+      const y = h - 3 - bh;
+      const isDrop = trendMode === 'delta' && t.deltaTokens < 0;
+      const isLast = i === turns.length - 1;
+      const fill = isDrop
+        ? '#10b981'
+        : isLast
+          ? '#38bdf8'
+          : isDark
+            ? 'rgba(56, 189, 248, 0.45)'
+            : 'rgba(14, 165, 233, 0.42)';
+      const tip = `第 ${t.idx} 轮 · 上下文 ${fmtNum(t.usedTokens)} · 变化 ${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}${t.tps ? ` · ${t.tps} tok/s` : ''}`;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh}" rx="2" fill="${fill}"><title>${esc(tip)}</title></rect>`;
+    })
+    .join('');
+
+  const last = turns[turns.length - 1];
+  const deltaTxt = `${last.deltaTokens >= 0 ? '+' : ''}${fmtNum(last.deltaTokens)}`;
+  return `
+    <svg class="cv-svg-chart" style="height:48px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+      <line x1="0" y1="${h - 3}" x2="${w}" y2="${h - 3}" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="1" />
+      ${bars}
+    </svg>
+    <div class="cv-chart-foot">
+      <span>近 ${turns.length} 轮上下文轨迹</span>
+      <span>最新 #${last.idx}：${fmtNum(last.usedTokens)}（Δ ${deltaTxt}）</span>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 图表 2：速度趋势图（默认平滑折线面积图 + 均值参考线） / 柱状图自由切换
+// ---------------------------------------------------------------------------
+function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDark: boolean): string {
+  const pts = (s?.recentTurns ?? []).filter((t): t is SessionTurnPoint & { tps: number } => t.tps !== null && t.tps > 0);
+  if (pts.length === 0) {
+    return `<div class="cv-empty">等待流式生成完成后显示各轮吞吐趋势</div>`;
+  }
+
+  const w = 432;
+  const h = 86;
+  const padL = 32;
+  const padR = 12;
+  const padT = 12;
+  const padB = 16;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const tpsVals = pts.map((p) => p.tps);
+  const maxTps = Math.max(10, ...tpsVals);
+  const minTps = Math.min(...tpsVals);
+  const avgTps = Math.round(tpsVals.reduce((a, b) => a + b, 0) / tpsVals.length);
+  const yCeiling = Math.max(20, Math.ceil((maxTps * 1.14) / 10) * 10);
+  const gridCol = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.07)';
+  const lblCol = isDark ? '#7c8496' : '#94a3b8';
+
+  if (mode === 'bar') {
+    const barGap = 4;
+    const barW = Math.max(8, Math.min(22, Math.floor((plotW - barGap * (pts.length - 1)) / pts.length)));
+    const totalDrawW = pts.length * barW + (pts.length - 1) * barGap;
+    const startX = padL + Math.max(0, plotW - totalDrawW);
+
+    const bars = pts
+      .map((p, i) => {
+        const bh = Math.max(4, Math.round((p.tps / yCeiling) * plotH));
+        const x = startX + i * (barW + barGap);
+        const y = padT + plotH - bh;
+        const fill = p.tps >= 95 ? '#22c55e' : p.tps >= 50 ? '#f59e0b' : '#f97316';
+        const tip = `第 ${p.idx} 轮 · ${p.tps} tok/s · TTFT ${fmtSecShort(p.ttftMs)} · 耗时 ${fmtDurationZh(p.durationMs)}`;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}" opacity="${i === pts.length - 1 ? '1' : '0.72'}"><title>${esc(tip)}</title></rect>`;
+      })
+      .join('');
+
+    const avgY = padT + plotH - (avgTps / yCeiling) * plotH;
+    return `
+      <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.48)" stroke-width="1" stroke-dasharray="3 3" />
+        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
+        <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
+        <text x="${padL - 5}" y="${padT + plotH + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
+        ${bars}
+      </svg>
+      <div class="cv-chart-foot">
+        <span>近 ${pts.length} 轮有效流式输出 · 均值 ${avgTps} tok/s</span>
+        <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
+      </div>
+    `;
+  }
+
+  // 默认：平滑折线 + 渐变面积趋势图
+  const coords = pts.map((p, i) => {
+    const x = pts.length === 1 ? padL + plotW * 0.5 : padL + (i / (pts.length - 1)) * plotW;
+    const y = padT + plotH - (p.tps / yCeiling) * plotH;
+    return { x, y, p };
+  });
+
+  // 生成平滑三次贝塞尔路径（Catmull-Rom 转 Cubic Bezier）
+  let lineD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = Math.max(padT, Math.min(padT + plotH, p1.y + (p2.y - p0.y) / 6));
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = Math.max(padT, Math.min(padT + plotH, p2.y - (p3.y - p1.y) / 6));
+    lineD += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+
+  const baseLineY = padT + plotH;
+  const areaD = `${lineD} L ${coords[coords.length - 1].x.toFixed(1)} ${baseLineY.toFixed(1)} L ${coords[0].x.toFixed(1)} ${baseLineY.toFixed(1)} Z`;
+  const avgY = padT + plotH - (avgTps / yCeiling) * plotH;
+
+  const dots = coords
+    .map(({ x, y, p }, idx) => {
+      const isLast = idx === coords.length - 1;
+      const col = p.tps >= 95 ? '#22c55e' : p.tps >= 50 ? '#f59e0b' : '#f97316';
+      const tip = `第 ${p.idx} 轮 (${fmtClock(p.timestampMs)}) · ${p.tps} tok/s · TTFT ${fmtSecShort(p.ttftMs)} · 输出 ${fmtNum(p.outputTokens)}`;
+      return isLast
+        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6" fill="${col}" opacity="0.22" /><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1.5"><title>${esc(tip)}</title></circle>`
+        : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.3" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1"><title>${esc(tip)}</title></circle>`;
+    })
+    .join('');
+
+  const last = coords[coords.length - 1];
+  const lastTagX = Math.min(w - padR - 4, Math.max(padL + 26, last.x));
+  const lastTagY = Math.max(padT + 9, last.y - 8);
+
+  return `
+    <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+      <defs>
+        <linearGradient id="cvSpeedAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f59e0b" stop-opacity="${isDark ? '0.32' : '0.26'}" />
+          <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+        </linearGradient>
+        <linearGradient id="cvSpeedLineGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#38bdf8" />
+          <stop offset="50%" stop-color="#f59e0b" />
+          <stop offset="100%" stop-color="#22c55e" />
+        </linearGradient>
+      </defs>
+      <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+      <line x1="${padL}" y1="${padT + plotH * 0.5}" x2="${w - padR}" y2="${padT + plotH * 0.5}" stroke="${gridCol}" stroke-width="1" />
+      <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
+      <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="rgba(251,191,36,0.52)" stroke-width="1" stroke-dasharray="3 3" />
+      <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8.5">${yCeiling}</text>
+      <text x="${padL - 5}" y="${avgY + 3}" text-anchor="end" fill="#f59e0b" font-size="8.5">${avgTps}</text>
+      <text x="${padL - 5}" y="${baseLineY + 2}" text-anchor="end" fill="${lblCol}" font-size="8.5">0</text>
+      ${pts.length > 1 ? `<path d="${areaD}" fill="url(#cvSpeedAreaGrad)" />` : ''}
+      ${pts.length > 1 ? `<path d="${lineD}" fill="none" stroke="url(#cvSpeedLineGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+      ${dots}
+      <text x="${lastTagX.toFixed(1)}" y="${lastTagY.toFixed(1)}" text-anchor="end" fill="${isDark ? '#fde68a' : '#b45309'}" font-size="8.5" font-weight="700">${last.p.tps} t/s</text>
+      <text x="${padL}" y="${h - 3}" fill="${lblCol}" font-size="8">#${pts[0].idx}</text>
+      <text x="${w - padR}" y="${h - 3}" text-anchor="end" fill="${lblCol}" font-size="8">#${pts[pts.length - 1].idx}</text>
+    </svg>
+    <div class="cv-chart-foot">
+      <span>近 ${pts.length} 轮平滑趋势 · 虚线均值 ${avgTps} tok/s</span>
+      <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// 图表 3：53 周靛蓝紫每日用量热力图（复刻参考附件图，支持 Token / 请求 / 费用三维度）
+// ---------------------------------------------------------------------------
+function buildHeatmapSectionHtml(
+  days: HeatmapDay[],
+  metric: HeatmapMetric,
+  isDark: boolean
+): { html: string; activeDays: number } {
+  const palette = isDark
+    ? ['#1d2030', '#312e81', '#4338ca', '#6366f1', '#818cf8']
+    : ['#eff2f7', '#c7d2fe', '#a5b4fc', '#7c8cf8', '#4f46e5'];
+
+  // 确保有完整的 371 天（53 周）网格，从周一对齐
+  const ordered = days.slice(-371);
+  if (ordered.length === 0) {
+    return {
+      html: `<div class="cv-empty">暂无最近 53 周本地会话热力图数据</div>`,
+      activeDays: 0
+    };
+  }
+
+  const getVal = (d: HeatmapDay): number => {
+    if (metric === 'requests') return d.requests;
+    if (metric === 'cost') return d.costUsd ?? 0;
+    return d.tokens;
+  };
+
+  const vals = ordered.map(getVal).filter((v) => v > 0);
+  const maxVal = vals.length > 0 ? Math.max(...vals) : 1;
+  const activeDays = ordered.filter((d) => d.requests > 0 || d.tokens > 0).length;
+
+  // 将日期按周一(0)..周日(6)排成列矩阵
+  const parseLocalDay = (iso: string): Date => {
+    const [y, m, da] = iso.split('-').map((x) => Number.parseInt(x, 10));
+    return new Date(y, (m || 1) - 1, da || 1);
+  };
+  const firstDowMon0 = (parseLocalDay(ordered[0].date).getDay() + 6) % 7;
+
+  const gridCells: Array<HeatmapDay | null> = [];
+  for (let p = 0; p < firstDowMon0; p++) gridCells.push(null);
+  for (const d of ordered) gridCells.push(d);
+  while (gridCells.length % 7 !== 0) gridCells.push(null);
+
+  const colCount = Math.ceil(gridCells.length / 7);
+  const rawMonths: Array<{ col: number; text: string }> = [];
+  let prevMonth = -1;
+  for (let c = 0; c < colCount; c++) {
+    const firstNonNull = Array.from({ length: 7 }, (_, r) => gridCells[c * 7 + r]).find(Boolean);
+    if (!firstNonNull) continue;
+    const mo = Number.parseInt(firstNonNull.date.slice(5, 7), 10);
+    if (mo !== prevMonth) {
+      rawMonths.push({ col: c, text: `${mo}月` });
+      prevMonth = mo;
+    }
+  }
+  // 跳过开头不足 3 列的残月，避免挤掉紧随其后的首个完整月（如 12月）
+  const monthLabels: Array<{ col: number; text: string }> = [];
+  for (let i = 0; i < rawMonths.length; i++) {
+    const cur = rawMonths[i];
+    if (i === 0 && rawMonths.length > 1 && rawMonths[1].col - cur.col < 3) {
+      continue;
+    }
+    if (monthLabels.length === 0 || cur.col - monthLabels[monthLabels.length - 1].col >= 3) {
+      monthLabels.push(cur);
+    }
+  }
+
+  const cellSize = 10.5;
+  const gap = 2.6;
+  const step = cellSize + gap;
+  const leftAxisW = 24;
+  const topAxisH = 14;
+  const svgW = leftAxisW + colCount * step + 2;
+  const svgH = topAxisH + 7 * step + 2;
+  const lblCol = isDark ? '#7c8496' : '#94a3b8';
+
+  const monthsSvg = monthLabels
+    .map(
+      (m) =>
+        `<text x="${(leftAxisW + m.col * step).toFixed(1)}" y="10" fill="${lblCol}" font-size="8.5">${m.text}</text>`
+    )
+    .join('');
+
+  const dowRows: Array<{ row: number; text: string }> = [
+    { row: 0, text: '周一' },
+    { row: 2, text: '周三' },
+    { row: 4, text: '周五' },
+    { row: 6, text: '周日' }
+  ];
+  const dowSvg = dowRows
+    .map(
+      (d) =>
+        `<text x="0" y="${(topAxisH + d.row * step + cellSize - 1.8).toFixed(1)}" fill="${lblCol}" font-size="8.5">${d.text}</text>`
+    )
+    .join('');
+
+  const rects: string[] = [];
+  for (let c = 0; c < colCount; c++) {
+    for (let r = 0; r < 7; r++) {
+      const item = gridCells[c * 7 + r];
+      if (!item) continue;
+      const v = getVal(item);
+      let lvl = 0;
+      if (v > 0) {
+        const ratio = v / maxVal;
+        lvl = ratio > 0.72 ? 4 : ratio > 0.44 ? 3 : ratio > 0.18 ? 2 : 1;
+      }
+      const x = leftAxisW + c * step;
+      const y = topAxisH + r * step;
+      const tip = `${item.date} · Token ${fmtNum(item.tokens)} · ${item.requests} 次请求 · 估 ${fmtCost(item.costUsd ?? 0, true)}`;
+      rects.push(
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellSize}" height="${cellSize}" rx="2.3" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
+      );
+    }
+  }
+
+  const legendSquares = palette
+    .map((col) => `<span class="cv-hm-sq" style="background:${col};"></span>`)
+    .join('');
+
+  const html = `
+    <div class="cv-hm-wrap">
+      <svg class="cv-hm-svg" viewBox="0 0 ${svgW.toFixed(0)} ${svgH.toFixed(0)}" preserveAspectRatio="xMidYMid meet">
+        ${monthsSvg}
+        ${dowSvg}
+        ${rects.join('')}
+      </svg>
+    </div>
+    <div class="cv-hm-legend">
+      <span class="cv-lbl">活跃 ${activeDays} 天 / 近 ${colCount} 周</span>
+      <span class="cv-hm-scale"><span>少</span>${legendSquares}<span>多</span></span>
+    </div>
+  `;
+  return { html, activeDays };
+}
+
+// ---------------------------------------------------------------------------
+// 三个独立专属弹框正文渲染
+// ---------------------------------------------------------------------------
+function renderContextPopHtml(st: PopoverRenderState): string {
+  const s = st.session;
+  const used = s?.contextUsedTokens ?? 0;
+  const max = s?.contextMaxTokens ?? 0;
+  const pct = s?.contextUsagePercent ?? 0;
+  const rem = Math.max(0, max - used);
+  const freshTok = s?.totalInputTokens ?? 0;
+  const cacheTok = s?.totalCacheReadTokens ?? 0;
+  const outTok = s?.totalOutputTokens ?? 0;
+  const sessionTotal = freshTok + cacheTok + outTok;
+  const turns = s?.recentTurns ?? [];
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+  const cats = s?.categories ?? [];
+  const catSum = cats.reduce((acc, c) => acc + c.tokens, 0) || used || 1;
+  const showCompact = max > 0 && pct >= 80;
+
+  const posDeltas = turns.filter((t) => t.deltaTokens > 0).map((t) => t.deltaTokens);
+  const avgStepGrow = posDeltas.length > 0 ? posDeltas.reduce((a, b) => a + b, 0) / posDeltas.length : 0;
+  const safeCap = max * 0.8;
+  const etaTxt =
+    max <= 0
+      ? ''
+      : used >= safeCap
+        ? '已超 80% 警戒线'
+        : avgStepGrow > 500
+          ? `距 80% 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`
+          : `距 80% 尚余 ${fmtNum(safeCap - used)}`;
+
+  const uncachedPromptEq = freshTok + cacheTok;
+  const cacheSavePct = uncachedPromptEq > 0 ? Math.round(((cacheTok * 0.9) / uncachedPromptEq) * 100) : 0;
+  const estSavedUsd =
+    s && s.estimatedCostUsd > 0 && cacheSavePct > 0
+      ? s.estimatedCostUsd * (cacheSavePct / Math.max(12, 100 - cacheSavePct))
+      : 0;
+
+  const statusMeta =
+    !s || max <= 0
+      ? { cls: '', txt: '读取中' }
+      : pct >= 80
+        ? { cls: 'is-danger', txt: '临界警戒' }
+        : pct >= 60
+          ? { cls: 'is-warn', txt: '水位偏高' }
+          : { cls: 'is-ok', txt: '充裕' };
+
+  const mainSegsHtml =
+    cats.length > 0 && max > 0
+      ? cats
+          .map((c, idx) => {
+            const wPct = Math.max(0.8, Math.min(100, (c.tokens / max) * 100));
+            return `<span class="cv-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)} (${c.percent}%)"></span>`;
+          })
+          .join('')
+      : `<span class="cv-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${pct >= 80 ? '#f43f5e' : pct >= 60 ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
+
+  const cacheBase = Math.max(1, freshTok + cacheTok + outTok);
+  const subSegsHtml =
+    st.subTrack === 'comp'
+      ? cats.length > 0
+        ? cats
+            .map((c, idx) => {
+              const wPct = Math.max(1.2, (c.tokens / catSum) * 100);
+              return `<span class="cv-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)}"></span>`;
+            })
+            .join('')
+        : `<span class="cv-seg-bar" style="width:100%;background:rgba(148,163,184,0.26)"></span>`
+      : [
+          { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
+          { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
+          { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+        ]
+          .filter((x) => x.val > 0)
+          .map(
+            (x) =>
+              `<span class="cv-seg-bar" style="width:${((x.val / cacheBase) * 100).toFixed(2)}%;background:${x.col}" title="${x.lbl}: ${fmtNum(x.val)}"></span>`
+          )
+          .join('') || `<span class="cv-seg-bar" style="width:100%;background:rgba(148,163,184,0.26)"></span>`;
+
+  const legendHtml =
+    st.subTrack === 'comp'
+      ? cats.length > 0
+        ? cats
+            .slice(0, 4)
+            .map(
+              (c, idx) =>
+                `<span class="cv-legend-item"><span class="cv-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>${esc(c.label)} ${fmtNum(c.tokens)}</span>`
+            )
+            .join('')
+        : '<span class="cv-legend-item">等待会话产生上下文分类明细</span>'
+      : `
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>新增 ${fmtNum(freshTok)}</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#10b981"></span>缓读 ${fmtNum(cacheTok)}</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#a78bfa"></span>输出 ${fmtNum(outTok)}</span>
+      `;
+
+  const vizButtons = CONTEXT_VIZ_SPECS.map(
+    (spec) =>
+      `<button type="button" class="cv-viz-btn${spec.id === st.vizStyle ? ' is-active' : ''}" data-viz="${spec.id}" title="${esc(spec.label)}：${esc(spec.desc)}">${spec.short}</button>`
+  ).join('');
+
+  return `
+    <div class="cv-top-strip">
+      <div class="cv-top-pills">
+        <span class="cv-model-badge">${esc(st.modelLabel)}</span>
+        <span class="cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
+        <span class="cv-pill">${s ? `${s.generationCount} 轮 · ${s.stepCount} 步` : '等待读取'}</span>
+        ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn">已压缩 ${s.compactionCount}</span>` : ''}
+        ${s && s.subagentCount > 0 ? `<span class="cv-pill">子代理 ${s.subagentCount}</span>` : ''}
+      </div>
+      <div class="cv-top-acts">
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新本地数据">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="open-lab" title="打开 Model Lab 元素周期表">✦</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+      </div>
+    </div>
+
+    <div class="cv-card">
+      <div class="cv-ctx-grid">
+        <div class="cv-viz-col">
+          <div class="cviz-stage" data-viz-stage="1"></div>
+        </div>
+        <div class="cv-ctx-right">
+          <div class="cv-nums-row">
+            <div>
+              <span class="cv-used-big">${max > 0 ? fmtNum(used) : '--'}</span>
+              <span class="cv-limit-sub"> / ${max > 0 ? fmtNum(max) : '--'}</span>
+            </div>
+            ${
+              showCompact
+                ? `<button type="button" class="cv-compact-btn" data-act="compact" title="上下文已超过 80%，安全发送 /compact 压缩（若输入框已有草稿不会覆盖）">⚡ 压缩</button>`
+                : `<span class="cv-eta-hint">${esc(etaTxt)}</span>`
+            }
+          </div>
+          <div class="cv-rem-line">
+            <span>${max > 0 ? `已占 ${pct}% · 剩余 ${fmtNum(rem)}` : '当前会话上下文尚未就绪'}</span>
+            ${showCompact ? `<span class="cv-eta-warn">${esc(etaTxt)}</span>` : ''}
+          </div>
+          ${st.compactNotice ? `<div class="cv-notice">${esc(st.compactNotice)}</div>` : ''}
+
+          <div class="cv-track-head">
+            <span class="cv-lbl">双轨结构</span>
+            <div class="cv-seg">
+              <button type="button" class="${st.subTrack === 'comp' ? 'is-active' : ''}" data-subtrack="comp">已用构成</button>
+              <button type="button" class="${st.subTrack === 'cache' ? 'is-active' : ''}" data-subtrack="cache">缓存结构</button>
+            </div>
+          </div>
+          <div class="cv-main-track" title="主轨：当前占用占模型窗口上限比例（60% 偏高 / 80% 警戒）">
+            <div class="cv-zone-warn"></div>
+            <div class="cv-zone-crit"></div>
+            ${mainSegsHtml}
+          </div>
+          <div class="cv-sub-track" title="副轨：内部构成放大至 100%">
+            ${subSegsHtml}
+          </div>
+          <div class="cv-legend">${legendHtml}</div>
+        </div>
+      </div>
+      <div class="cv-viz-bar" role="group" aria-label="切换上下文占比样式">${vizButtons}</div>
+    </div>
+
+    <div class="cv-kpi-4">
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">缓存命中</div>
+        <div class="cv-kpi-val is-save">${s ? `${s.cacheHitRate}%` : '--'}</div>
+        <div class="cv-kpi-sub">缓读 ${fmtNum(cacheTok)}</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">本会话总计</div>
+        <div class="cv-kpi-val">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</div>
+        <div class="cv-kpi-sub">输出 ${fmtNum(outTok)}</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">流式 / 首字</div>
+        <div class="cv-kpi-val is-speed">${s?.streamingTps ? `${s.streamingTps}` : '--'}</div>
+        <div class="cv-kpi-sub">${s?.avgTtftMs ? `TTFT ${fmtSecShort(s.avgTtftMs)}` : 'tok/s'}</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">参考估算</div>
+        <div class="cv-kpi-val">${s ? fmtCost(s.estimatedCostUsd) : '--'}</div>
+        <div class="cv-kpi-sub">${estSavedUsd > 0.005 ? `缓存省 ${fmtCost(estSavedUsd)}` : '本地测算'}</div>
+      </div>
+    </div>
+
+    <div class="cv-card">
+      <div class="cv-sec-title">
+        <span>全景脉冲趋势</span>
+        <div class="cv-seg">
+          <button type="button" class="${st.trendMode === 'total' ? 'is-active' : ''}" data-trend="total">总量</button>
+          <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">增量 Δ</button>
+        </div>
+      </div>
+      ${buildContextTrendSvg(s, st.trendMode, st.isDark)}
+    </div>
+
+    ${
+      latestTurn
+        ? `
+      <div class="cv-card">
+        <div class="cv-sec-title" style="margin-bottom:4px;">
+          <span>最新第 ${latestTurn.idx} 轮调用明细</span>
+          <span>${fmtClock(latestTurn.timestampMs)} · ${esc(shortModel(latestTurn.modelName !== 'Unknown' ? latestTurn.modelName : st.modelLabel))}</span>
+        </div>
+        <div class="cv-latest-grid">
+          <div class="cv-latest-cell">
+            <div class="cv-latest-k">上下文增量</div>
+            <div class="cv-latest-v ${latestTurn.deltaTokens < 0 ? 'is-down' : 'is-up'}">${latestTurn.deltaTokens >= 0 ? '+' : ''}${fmtNum(latestTurn.deltaTokens)}</div>
+          </div>
+          <div class="cv-latest-cell">
+            <div class="cv-latest-k">新增 / 缓读</div>
+            <div class="cv-latest-v">${fmtNum(latestTurn.inputTokens)} / ${fmtNum(latestTurn.cacheReadTokens)}</div>
+          </div>
+          <div class="cv-latest-cell">
+            <div class="cv-latest-k">本轮产出</div>
+            <div class="cv-latest-v">${fmtNum(latestTurn.outputTokens)}${latestTurn.thinkingTokens > 0 ? ` (思${fmtNum(latestTurn.thinkingTokens)})` : ''}</div>
+          </div>
+          <div class="cv-latest-cell">
+            <div class="cv-latest-k">速率 / 耗时</div>
+            <div class="cv-latest-v">${latestTurn.tps ? `${latestTurn.tps} t/s` : '—'} · ${fmtSecShort(latestTurn.durationMs ?? latestTurn.streamingMs)}</div>
+          </div>
+        </div>
+      </div>`
+        : ''
+    }
+  `;
+}
+
+function renderSpeedPopHtml(st: PopoverRenderState): string {
+  const s = st.session;
+  const turns = s?.recentTurns ?? [];
+  const avgTps = s?.streamingTps ?? null;
+  const peakTps = s?.peakTps ?? null;
+  const ttftMs = s?.avgTtftMs ?? null;
+  const outTok = s?.totalOutputTokens ?? 0;
+  const thinkTok = s?.totalThinkingTokens ?? 0;
+  const respTok = Math.max(0, outTok - thinkTok);
+  const outSum = Math.max(1, respTok + thinkTok);
+  const respPct = Math.round((respTok / outSum) * 100);
+  const thinkPct = 100 - respPct;
+
+  const durSamples = turns.map((t) => t.durationMs ?? t.streamingMs).filter((d): d is number => Boolean(d && d > 0));
+  const avgDurMs = durSamples.length > 0 ? Math.round(durSamples.reduce((a, b) => a + b, 0) / durSamples.length) : null;
+
+  const speedTone =
+    avgTps === null
+      ? { cls: '', txt: '待生成' }
+      : avgTps >= 95
+        ? { cls: 'is-ok', txt: '极速流畅' }
+        : avgTps >= 50
+          ? { cls: 'is-warn', txt: '高效稳健' }
+          : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
+
+  const recentRows = [...turns].reverse().slice(0, 8);
+
+  return `
+    <div class="cv-top-strip">
+      <div class="cv-top-pills">
+        <span class="cv-model-badge">${esc(st.modelLabel)}</span>
+        <span class="cv-pill ${speedTone.cls}">⚡ ${speedTone.txt}</span>
+        ${s?.lastModifiedMs ? `<span class="cv-lbl">更新于 ${fmtAgo(s.lastModifiedMs)}</span>` : ''}
+      </div>
+      <div class="cv-top-acts">
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新速度数据">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+      </div>
+    </div>
+
+    <div class="cv-kpi-2" style="margin-bottom:7px;">
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">会话平均流式速率</div>
+        <div class="cv-kpi-val is-speed">${avgTps !== null ? `${avgTps} tok/s` : '-- tok/s'}</div>
+        <div class="cv-kpi-sub">基于 ${s?.generationCount ?? 0} 轮流式输出</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">单轮峰值速率</div>
+        <div class="cv-kpi-val">${peakTps !== null ? `${peakTps} tok/s` : '-- tok/s'}</div>
+        <div class="cv-kpi-sub">最高纯流式吞吐</div>
+      </div>
+    </div>
+
+    <div class="cv-kpi-4">
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">平均首字</div>
+        <div class="cv-kpi-val">${fmtSecShort(ttftMs)}</div>
+        <div class="cv-kpi-sub">TTFT 响应</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">平均总耗时</div>
+        <div class="cv-kpi-val">${fmtSecShort(avgDurMs)}</div>
+        <div class="cv-kpi-sub">端到端单轮</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">深度思考</div>
+        <div class="cv-kpi-val">${thinkTok > 0 ? fmtNum(thinkTok) : '--'}</div>
+        <div class="cv-kpi-sub">占输出 ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
+      </div>
+      <div class="cv-kpi">
+        <div class="cv-kpi-lbl">有效轮次</div>
+        <div class="cv-kpi-val">${turns.filter((t) => t.tps).length}/${s?.generationCount ?? 0}</div>
+        <div class="cv-kpi-sub">步数 ${s?.stepCount ?? 0}</div>
+      </div>
+    </div>
+
+    <div class="cv-card">
+      <div class="cv-sec-title">
+        <span>各轮吞吐速率走势</span>
+        <div class="cv-seg">
+          <button type="button" class="${st.speedChart === 'line' ? 'is-active' : ''}" data-speedchart="line">趋势图</button>
+          <button type="button" class="${st.speedChart === 'bar' ? 'is-active' : ''}" data-speedchart="bar">柱状图</button>
+        </div>
+      </div>
+      ${buildSpeedChartSvg(s, st.speedChart, st.isDark)}
+      <div class="cv-sub-track" style="height:5px;margin-top:6px;">
+        <span class="cv-seg-bar" style="width:${outTok > 0 ? respPct : 0}%;background:#38bdf8"></span>
+        <span class="cv-seg-bar" style="width:${outTok > 0 ? thinkPct : 0}%;background:#f59e0b"></span>
+      </div>
+      <div class="cv-legend">
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>正文响应 ${fmtNum(respTok)} (${outTok > 0 ? respPct : 0}%)</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考 ${fmtNum(thinkTok)} (${outTok > 0 ? thinkPct : 0}%)</span>
+      </div>
+    </div>
+
+    <div class="cv-card">
+      <div class="cv-sec-title">
+        <span>逐轮性能明细</span>
+        <span>最新 ${recentRows.length} 轮</span>
+      </div>
+      ${
+        recentRows.length > 0
+          ? `<table class="cv-tbl">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>轮次</th>
+                  <th class="r">首字</th>
+                  <th class="r">耗时</th>
+                  <th class="r">速率</th>
+                  <th class="r">产出 / Δ</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${recentRows
+                  .map((r) => {
+                    const dur = r.durationMs ?? r.streamingMs;
+                    const durCls = !dur ? '' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
+                    const spCls = !r.tps ? '' : r.tps >= 95 ? 'fast' : r.tps >= 50 ? 'mid' : 'slow';
+                    return `<tr>
+                      <td class="mut">${fmtClock(r.timestampMs)}</td>
+                      <td>#${r.idx}</td>
+                      <td class="r">${fmtSecShort(r.ttftMs)}</td>
+                      <td class="r ${durCls}">${fmtSecShort(dur)}</td>
+                      <td class="r ${spCls}">${r.tps ? `${r.tps} t/s` : '—'}</td>
+                      <td class="r">${fmtNum(r.outputTokens)} / ${r.deltaTokens >= 0 ? '+' : ''}${fmtNum(r.deltaTokens)}</td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table>`
+          : '<div class="cv-empty">尚无逐轮性能明细记录。</div>'
+      }
+    </div>
+  `;
+}
+
+function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): string {
+  const used = s?.contextUsedTokens ?? 0;
+  const freshTok = s?.totalInputTokens ?? 0;
+  const cacheTok = s?.totalCacheReadTokens ?? 0;
+  const outTok = s?.totalOutputTokens ?? 0;
+  const thinkTok = s?.totalThinkingTokens ?? 0;
+  const sessionTotal = freshTok + cacheTok + outTok;
+  const cats = s?.categories ?? [];
+
+  const uncachedPromptEq = freshTok + cacheTok;
+  const cacheSavePct = uncachedPromptEq > 0 ? Math.round(((cacheTok * 0.9) / uncachedPromptEq) * 100) : 0;
+  const estSavedUsd =
+    s && s.estimatedCostUsd > 0 && cacheSavePct > 0
+      ? s.estimatedCostUsd * (cacheSavePct / Math.max(12, 100 - cacheSavePct))
+      : 0;
+
+  const donutParts = [
+    { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
+    { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
+    { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+  ];
+  const donutTotal = Math.max(1, freshTok + cacheTok + outTok);
+  const dr = 30;
+  const dCirc = 2 * Math.PI * dr;
+  let accFrac = 0;
+  const donutRings = donutParts
+    .map((p) => {
+      if (p.val <= 0) return '';
+      const frac = p.val / donutTotal;
+      const dash = frac * dCirc;
+      const offset = -accFrac * dCirc;
+      accFrac += frac;
+      return `<circle cx="38" cy="38" r="${dr}" fill="none" stroke="${p.col}" stroke-width="8.5" stroke-dasharray="${dash.toFixed(2)} ${(dCirc - dash).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 38 38)" />`;
+    })
+    .join('');
+
+  return `
+    <div class="cv-session-split">
+      <div class="cv-card" style="margin-bottom:0;">
+        <div class="cv-sec-title">
+          <span>当前会话 Token 构成</span>
+          <span>估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
+        </div>
+        <div class="cv-donut-grid">
+          <svg class="cv-donut-svg" viewBox="0 0 76 76" aria-hidden="true">
+            <circle cx="38" cy="38" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="8.5" />
+            ${donutRings}
+            <text x="38" y="36" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="11" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
+            <text x="38" y="47" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="7.5">本会话</text>
+          </svg>
+          <div>
+            ${donutParts
+              .map(
+                (p) => `
+              <div class="cv-donut-row">
+                <span class="cv-legend-item"><span class="cv-dot" style="background:${p.col}"></span>${p.lbl}</span>
+                <span><strong>${fmtNum(p.val)}</strong> <span class="cv-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></span>
+              </div>`
+              )
+              .join('')}
+            <div class="cv-donut-row">
+              <span class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考</span>
+              <span><strong>${fmtNum(thinkTok)}</strong></span>
+            </div>
+          </div>
+        </div>
+        ${
+          cacheTok > 0
+            ? `<div class="cv-save-strip">
+                <span>✦ 缓存命中 ${s?.cacheHitRate ?? 0}%</span>
+                <span>省约 ${cacheSavePct}% 输入费${estSavedUsd > 0.005 ? `（≈${fmtCost(estSavedUsd)}）` : ''}</span>
+              </div>`
+            : ''
+        }
+      </div>
+
+      <div class="cv-card" style="margin-bottom:0;">
+        <div class="cv-sec-title">
+          <span>上下文解剖台 · 分类清单</span>
+          <span>${cats.length > 0 ? `${cats.length} 类 · ${fmtNum(used)}` : '暂无明细'}</span>
+        </div>
+        ${
+          cats.length > 0
+            ? cats
+                .map(
+                  (c, idx) => `
+                <div class="cv-cat-item">
+                  <div class="cv-cat-head">
+                    <span class="cv-legend-item" style="color:${isDark ? '#e2e8f0' : '#1e293b'};">
+                      <span class="cv-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>
+                      <span>${esc(c.label)}</span>
+                    </span>
+                    <span><strong>${fmtNum(c.tokens)}</strong> <span class="cv-lbl">(${c.percent}%)</span></span>
+                  </div>
+                  <div class="cv-bar-track">
+                    <div class="cv-bar-fill" style="width:${Math.min(100, c.percent)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}"></div>
+                  </div>
+                  ${
+                    c.children && c.children.length > 0
+                      ? `<div class="cv-chips">${c.children
+                          .slice(0, 5)
+                          .map((ch) => `<span class="cv-chip">${esc(ch.label)} · ${fmtNum(ch.tokens)}</span>`)
+                          .join('')}</div>`
+                      : ''
+                  }
+                </div>`
+                )
+                .join('')
+            : '<div class="cv-empty">当前会话尚未记录上下文分类拆解。</div>'
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderUsagePopHtml(st: PopoverRenderState): string {
+  const s = st.session;
+  const b = st.usageBundle;
+
+  const curCid = s?.conversationId || '';
+  const curReqs = s?.generationCount ?? 0;
+  const curTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
+
+  const totalReqs = b?.totalRequests ?? curReqs;
+  const totalTok = b?.totalTokens ?? curTokens;
+  const totalIn = b?.totalInputTokens ?? (s?.totalInputTokens ?? 0);
+  const totalCache = b?.totalCacheReadTokens ?? (s?.totalCacheReadTokens ?? 0);
+  const totalOut = b?.totalOutputTokens ?? (s?.totalOutputTokens ?? 0);
+  const totalThink = b?.totalThinkingTokens ?? (s?.totalThinkingTokens ?? 0);
+  const totalHit = b?.overallCacheHitRate ?? (s?.cacheHitRate ?? 0);
+  const totalCost = b?.estimatedTotalCostUsd ?? (s?.estimatedCostUsd ?? 0);
+  const scanned = b?.scannedSessions ?? (s ? 1 : 0);
+
+  const otherReqs = Math.max(0, totalReqs - curReqs);
+  const otherTok = Math.max(0, totalTok - curTokens);
+  const desktopReqs = b?.desktopRequests ?? totalReqs;
+  const cliReqs = b?.cliRequests ?? 0;
+
+  const hm = buildHeatmapSectionHtml(b?.heatmap ?? [], st.heatmapMetric, st.isDark);
+
+  // 明细行筛选
+  const allRows: RequestLogRow[] = b?.recentRequests ?? [];
+  const filteredRows =
+    st.usageFilter === 'current' && curCid
+      ? allRows.filter((r) => r.conversationId === curCid)
+      : st.usageFilter === 'other' && curCid
+        ? allRows.filter((r) => r.conversationId !== curCid)
+        : allRows;
+
+  const agyIcon = `<svg class="cv-agy-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5L13.5 14h-2.4l-1.15-2.85H6.05L4.9 14H2.5L8 1.5zm0 3.7L6.7 8.95h2.6L8 5.2z" fill="currentColor"/></svg>`;
+
+  const tableRowsHtml =
+    filteredRows.length > 0
+      ? filteredRows
+          .slice(0, 60)
+          .map((r) => {
+            const dur = r.durationMs ?? r.streamingMs;
+            const durCls = !dur ? 'mut' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
+            const srcLabel = r.source === 'cli' ? 'CLI 会话' : '本地会话';
+            const isCur = curCid && r.conversationId === curCid;
+            const inTip = `新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`;
+            const outTip = r.thinkingTokens > 0 ? `总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）` : `总输出 ${fmtNum(r.outputTokens)}`;
+            return `<tr class="${isCur ? 'is-cur' : ''}">
+              <td class="mut">${fmtClock(r.timestampMs)}</td>
+              <td><span class="cv-src-cell">${agyIcon}<span>${srcLabel}</span></span></td>
+              <td class="cv-sess-cell" title="${esc(r.conversationTitle)}">${esc(trimTitle(r.conversationTitle, 11))}</td>
+              <td class="cv-mod-cell" title="${esc(r.modelName)}">${esc(shortModel(r.modelName))}</td>
+              <td class="r" title="${esc(inTip)}">${fmtNum(r.totalInputTokens)}</td>
+              <td class="r" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
+              <td class="r">${r.cacheHitRate.toFixed(2)}%</td>
+              <td class="r cost">${fmtCost(r.costUsd, true)}</td>
+              <td class="r">${fmtDurationZh(r.ttftMs)}</td>
+              <td class="r ${durCls}">${fmtDurationZh(dur)}</td>
+              <td class="r">${r.tps ? `${r.tps} tok/s` : '—'}</td>
+              <td class="r"><span class="cv-st ${r.status === 'ok' ? 'is-ok' : 'is-err'}">● ${r.status === 'ok' ? '成功' : '异常'}</span></td>
+            </tr>`;
+          })
+          .join('')
+      : `<tr><td colspan="12" class="cv-empty">当前筛选条件下暂无本地请求明细记录</td></tr>`;
+
+  return `
+    <div class="cv-top-strip">
+      <div class="cv-top-pills">
+        <span class="cv-lbl" style="font-weight:600;color:${st.isDark ? '#cbd5e1' : '#334155'};">近 53 周每日用量</span>
+        <span class="cv-pill">${scanned} 会话</span>
+        <span class="cv-pill">命中 ${totalHit}%</span>
+        <span class="cv-pill is-ok">总估 ${fmtCost(totalCost)}</span>
+      </div>
+      <div class="cv-top-acts">
+        <div class="cv-seg">
+          <button type="button" class="${st.heatmapMetric === 'tokens' ? 'is-active' : ''}" data-hm="tokens">Token</button>
+          <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">请求</button>
+          <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">费用</button>
+        </div>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新用量热力图与明细">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+      </div>
+    </div>
+
+    <div class="cv-card" style="padding:8px 10px;">
+      ${hm.html}
+    </div>
+
+    <div class="cv-summary-line">
+      <span>${totalReqs} 个请求 · 新增输入 ${fmtNum(totalIn)} · 输出 ${fmtNum(totalOut)}${totalThink > 0 ? `（思考 ${fmtNum(totalThink)}）` : ''} · 缓存读取 ${fmtNum(totalCache)} · 桌面 ${desktopReqs} / CLI ${cliReqs}</span>
+    </div>
+
+    <div class="cv-filter-3">
+      <button type="button" class="cv-fcard${st.usageFilter === 'all' ? ' is-active' : ''}" data-ufilter="all">
+        <div class="cv-fcard-k">全部请求</div>
+        <div class="cv-fcard-v"><strong>${totalReqs}</strong> <span>请求</span></div>
+        <div class="cv-fcard-s">${fmtNum(totalTok)} token · 估 ${fmtCost(totalCost)}</div>
+      </button>
+      <button type="button" class="cv-fcard${st.usageFilter === 'current' ? ' is-active' : ''}" data-ufilter="current">
+        <div class="cv-fcard-k">当前会话</div>
+        <div class="cv-fcard-v"><strong>${curReqs}</strong> <span>请求</span></div>
+        <div class="cv-fcard-s">${fmtNum(curTokens)} token · 估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</div>
+      </button>
+      <button type="button" class="cv-fcard${st.usageFilter === 'other' ? ' is-active' : ''}" data-ufilter="other">
+        <div class="cv-fcard-k">其他历史会话</div>
+        <div class="cv-fcard-v"><strong>${otherReqs}</strong> <span>请求</span></div>
+        <div class="cv-fcard-s">${fmtNum(otherTok)} token · 桌面 ${desktopReqs} / CLI ${cliReqs}</div>
+      </button>
+    </div>
+
+    <div class="cv-view-bar">
+      <span class="cv-lbl">${
+        st.usageView === 'requests'
+          ? `显示 ${Math.min(60, filteredRows.length)} / ${filteredRows.length} 条请求记录（悬停输入/输出可看缓存与思考明细）`
+          : '当前会话 Token 构成与上下文分类解剖台'
+      }</span>
+      <div class="cv-seg">
+        <button type="button" class="${st.usageView === 'requests' ? 'is-active' : ''}" data-uview="requests">请求明细</button>
+        <button type="button" class="${st.usageView === 'session' ? 'is-active' : ''}" data-uview="session">本会话拆解</button>
+      </div>
+    </div>
+
+    ${
+      st.usageView === 'requests'
+        ? `
+      <div class="cv-req-wrap">
+        <table class="cv-req-tbl">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>来源</th>
+              <th>会话</th>
+              <th>实际模型</th>
+              <th class="r">输入</th>
+              <th class="r">输出</th>
+              <th class="r">缓存命中率</th>
+              <th class="r">费用</th>
+              <th class="r">首字耗时</th>
+              <th class="r">耗时</th>
+              <th class="r">速度</th>
+              <th class="r">状态</th>
+            </tr>
+          </thead>
+          <tbody>${tableRowsHtml}</tbody>
+        </table>
+      </div>`
+        : renderSessionBreakdownHtml(s, st.isDark)
+    }
+  `;
+}
+
+export function renderPopoverBodyHtml(st: PopoverRenderState): string {
+  if (st.kind === 'context') return renderContextPopHtml(st);
+  if (st.kind === 'speed') return renderSpeedPopHtml(st);
+  return renderUsagePopHtml(st);
+}
+
+export function getPopoverWidth(kind: PopKind): number {
+  if (kind === 'usage') return 812;
+  if (kind === 'speed') return 478;
+  return 468;
+}
+
+// ---------------------------------------------------------------------------
+// Shadow DOM 隔离样式（极简精致、克制字号、绝无重叠）
+// ---------------------------------------------------------------------------
+export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): string {
+  const panelBg = isDark ? 'rgba(17, 19, 26, 0.98)' : 'rgba(255, 255, 255, 0.985)';
+  const cardBg = isDark ? 'rgba(255, 255, 255, 0.033)' : '#f8fafc';
+  const subCardBg = isDark ? 'rgba(255, 255, 255, 0.032)' : '#ffffff';
+  const border = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.28)';
+  const borderSub = isDark ? 'rgba(255, 255, 255, 0.072)' : 'rgba(148, 163, 184, 0.18)';
+  const text = isDark ? '#eceef2' : '#0f172a';
+  const muted = isDark ? '#949cad' : '#64748b';
+  const hoverBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.045)';
+  const trackBg = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
+  const indigo = isDark ? '#818cf8' : '#4f46e5';
+  const rim = isDark
+    ? 'linear-gradient(90deg, transparent 8%, rgba(147, 197, 253, 0.42) 50%, transparent 92%)'
+    : 'linear-gradient(90deg, transparent 8%, rgba(99, 102, 241, 0.42) 50%, transparent 92%)';
+  const panelW = getPopoverWidth(kind);
+
+  return `
+    *, *::before, *::after { box-sizing: border-box; }
+    .cv-panel {
+      position: fixed;
+      pointer-events: auto;
+      width: ${panelW}px;
+      max-width: calc(100vw - 24px);
+      display: flex;
+      flex-direction: column;
+      background: ${panelBg};
+      border: 1px solid ${border};
+      border-radius: 12px;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}),
+        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.18'}),
+        0 3px 12px rgba(15, 23, 42, ${isDark ? '0.32' : '0.05'});
+      color: ${text};
+      font: 10.5px/1.38 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      overflow: hidden;
+    }
+    .cv-panel::before {
+      content: "";
+      position: absolute;
+      left: 24px; right: 24px; top: 0; height: 1px;
+      background: ${rim};
+      pointer-events: none;
+      z-index: 3;
+    }
+    .cv-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      display: block;
+      padding: 9px 11px 10px;
+    }
+    .cv-body::-webkit-scrollbar { width: 4px; height: 4px; }
+    .cv-body::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+
+    /* 无大标题栏：极简首行信息与微按钮 */
+    .cv-top-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 7px;
+    }
+    .cv-top-pills {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4.5px;
+      min-width: 0;
+    }
+    .cv-top-acts {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .cv-icon-btn {
+      display: inline-grid;
+      place-items: center;
+      width: 21px;
+      height: 21px;
+      padding: 0;
+      margin: 0;
+      border-radius: 5.5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: ${muted};
+      font-size: 11.5px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .cv-icon-btn:hover { background: ${hoverBg}; color: ${text}; border-color: ${borderSub}; }
+
+    .cv-model-badge {
+      display: inline-block;
+      font-size: 9.5px;
+      font-weight: 600;
+      line-height: 1.25;
+      padding: 1.5px 6.5px;
+      border-radius: 5px;
+      background: ${isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.10)'};
+      border: 1px solid ${isDark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(14, 165, 233, 0.28)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1.25;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      border: 1px solid ${borderSub};
+      background: ${cardBg};
+      color: ${muted};
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .cv-pill.is-ok {
+      background: rgba(16, 185, 129, 0.13);
+      border-color: rgba(16, 185, 129, 0.32);
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-pill.is-warn {
+      background: rgba(245, 158, 11, 0.13);
+      border-color: rgba(245, 158, 11, 0.36);
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+    }
+    .cv-pill.is-danger {
+      background: rgba(244, 63, 94, 0.14);
+      border-color: rgba(244, 63, 94, 0.40);
+      color: ${isDark ? '#fda4af' : '#be123c'};
+    }
+
+    .cv-card {
+      display: block;
+      background: ${cardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 9px;
+      padding: 8px 10px;
+      margin-bottom: 7px;
+    }
+    .cv-card:last-child { margin-bottom: 0; }
+    .cv-sec-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: ${muted};
+    }
+    .cv-lbl { font-size: 9px; color: ${muted}; }
+    .cv-empty { font-size: 9.5px; color: ${muted}; text-align: center; padding: 10px 0; }
+
+    /* 上下文可视化双列布局 */
+    .cv-ctx-grid {
+      display: grid;
+      grid-template-columns: 118px minmax(0, 1fr);
+      gap: 11px;
+      align-items: center;
+    }
+    .cv-viz-col {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cv-ctx-right { min-width: 0; display: block; }
+    .cv-nums-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 2px;
+    }
+    .cv-used-big {
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      font-variant-numeric: tabular-nums;
+      color: ${text};
+    }
+    .cv-limit-sub { font-size: 10px; font-weight: 500; color: ${muted}; font-variant-numeric: tabular-nums; }
+    .cv-rem-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: ${isDark ? '#5eead4' : '#0f766e'};
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 7px;
+    }
+    .cv-eta-hint { font-size: 9px; color: ${muted}; white-space: nowrap; }
+    .cv-eta-warn { font-size: 9px; color: ${isDark ? '#fda4af' : '#be123c'}; font-weight: 600; white-space: nowrap; }
+
+    /* ≥80% 一键压缩按钮 */
+    .cv-compact-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(244, 63, 94, 0.48);
+      background: linear-gradient(135deg, rgba(244, 63, 94, 0.22), rgba(249, 115, 22, 0.20));
+      color: ${isDark ? '#fecdd3' : '#be123c'};
+      font: 650 9.5px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: filter 140ms ease, transform 120ms ease;
+    }
+    .cv-compact-btn:hover { filter: brightness(1.12); transform: translateY(-0.5px); }
+    .cv-notice {
+      font-size: 9px;
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: 5px;
+      padding: 3px 6px;
+      margin-bottom: 6px;
+    }
+
+    /* 7 种可视化样式切换条 */
+    .cv-viz-bar {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 3px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid ${borderSub};
+    }
+    .cv-viz-btn {
+      border: 1px solid transparent;
+      background: ${isDark ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.035)'};
+      color: ${muted};
+      border-radius: 5.5px;
+      padding: 3.5px 2px;
+      font: 600 9px/1.15 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+      text-align: center;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .cv-viz-btn:hover { background: ${hoverBg}; color: ${text}; }
+    .cv-viz-btn.is-active {
+      background: ${isDark ? 'rgba(56, 189, 248, 0.18)' : '#ffffff'};
+      border-color: ${isDark ? 'rgba(56, 189, 248, 0.42)' : 'rgba(99, 102, 241, 0.36)'};
+      color: ${isDark ? '#7dd3fc' : indigo};
+      box-shadow: 0 1px 2px rgba(15, 23, 42, ${isDark ? '0.32' : '0.07'});
+    }
+
+    /* 迷你分段切丸 */
+    .cv-track-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .cv-seg {
+      display: inline-flex;
+      align-items: center;
+      padding: 1.5px;
+      border-radius: 5.5px;
+      gap: 1.5px;
+      background: ${isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(15, 23, 42, 0.055)'};
+      border: 1px solid ${borderSub};
+      flex-shrink: 0;
+    }
+    .cv-seg button {
+      border: none;
+      margin: 0;
+      background: transparent;
+      color: ${muted};
+      font: 600 9px/1.2 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      padding: 2px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .cv-seg button.is-active {
+      background: ${isDark ? 'rgba(255, 255, 255, 0.14)' : '#ffffff'};
+      color: ${text};
+      box-shadow: 0 1px 2px rgba(15, 23, 42, ${isDark ? '0.35' : '0.08'});
+    }
+
+    .cv-main-track {
+      position: relative;
+      height: 7.5px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: ${trackBg};
+      display: flex;
+      width: 100%;
+    }
+    .cv-zone-warn { position: absolute; left: 60%; width: 20%; top: 0; bottom: 0; background: rgba(245, 158, 11, 0.16); pointer-events: none; }
+    .cv-zone-crit { position: absolute; left: 80%; width: 20%; top: 0; bottom: 0; background: rgba(244, 63, 94, 0.20); pointer-events: none; }
+    .cv-seg-bar { position: relative; z-index: 1; display: block; height: 100%; flex-shrink: 0; }
+    .cv-sub-track {
+      height: 4.5px;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      gap: 1.5px;
+      background: ${trackBg};
+      margin-top: 3.5px;
+      width: 100%;
+    }
+    .cv-legend { display: flex; flex-wrap: wrap; gap: 3px 8px; margin-top: 5px; }
+    .cv-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 3.5px;
+      font-size: 9px;
+      color: ${muted};
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+    }
+    .cv-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+
+    /* KPI 卡片 */
+    .cv-kpi-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5.5px; margin-bottom: 7px; }
+    .cv-kpi-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .cv-kpi {
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 8px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .cv-kpi-lbl { font-size: 9px; color: ${muted}; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cv-kpi-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: ${text};
+      line-height: 1.25;
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .cv-kpi-val.is-speed { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+    .cv-kpi-val.is-save { color: ${isDark ? '#34d399' : '#059669'}; }
+    .cv-kpi-sub { font-size: 8.5px; color: ${muted}; line-height: 1.25; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .cv-svg-chart { width: 100%; display: block; }
+    .cv-chart-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 3px;
+      font-size: 9px;
+      color: ${muted};
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 最新一轮明细 */
+    .cv-latest-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 4px; }
+    .cv-latest-cell {
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 6.5px;
+      padding: 4.5px 6.5px;
+      min-width: 0;
+    }
+    .cv-latest-k { font-size: 8.5px; color: ${muted}; line-height: 1.2; }
+    .cv-latest-v {
+      font-size: 10.5px;
+      font-weight: 650;
+      color: ${text};
+      margin-top: 1.5px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cv-latest-v.is-up { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+    .cv-latest-v.is-down { color: ${isDark ? '#34d399' : '#059669'}; }
+
+    /* 紧凑性能表 */
+    .cv-tbl { width: 100%; border-collapse: collapse; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+    .cv-tbl th {
+      text-align: left; font-size: 8.5px; font-weight: 600; color: ${muted};
+      padding: 0 4px 4.5px; border-bottom: 1px solid ${borderSub};
+    }
+    .cv-tbl th.r, .cv-tbl td.r { text-align: right; }
+    .cv-tbl td {
+      padding: 4px 4px;
+      border-bottom: 1px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.045)'};
+      color: ${text};
+      white-space: nowrap;
+    }
+    .cv-tbl tr:last-child td { border-bottom: none; }
+    .cv-tbl .mut, .cv-req-tbl .mut { color: ${muted}; }
+    .cv-tbl .fast, .cv-req-tbl .fast { color: ${isDark ? '#4ade80' : '#16a34a'}; font-weight: 600; }
+    .cv-tbl .mid, .cv-req-tbl .mid { color: ${isDark ? '#fbbf24' : '#d97706'}; font-weight: 600; }
+    .cv-tbl .slow, .cv-req-tbl .slow { color: ${isDark ? '#fb7185' : '#e11d48'}; font-weight: 600; }
+
+    /* 用量热力图 + 3 格筛选卡 + 11 列明细表（复刻附件图美学） */
+    .cv-hm-wrap { width: 100%; overflow-x: auto; }
+    .cv-hm-svg { width: 100%; height: auto; display: block; }
+    .cv-hm-legend {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 5px;
+      font-size: 9px;
+      color: ${muted};
+    }
+    .cv-hm-scale { display: inline-flex; align-items: center; gap: 3px; }
+    .cv-hm-sq { width: 8.5px; height: 8.5px; border-radius: 2px; display: inline-block; }
+
+    .cv-summary-line {
+      font-size: 9.5px;
+      color: ${muted};
+      padding: 1px 2px 6px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cv-filter-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 9px;
+      overflow: hidden;
+      margin-bottom: 7px;
+    }
+    .cv-fcard {
+      position: relative;
+      text-align: left;
+      border: none;
+      border-right: 1px solid ${borderSub};
+      background: transparent;
+      padding: 8px 11px 9px;
+      cursor: pointer;
+      color: ${text};
+      font: inherit;
+      transition: background-color 140ms ease;
+    }
+    .cv-fcard:last-child { border-right: none; }
+    .cv-fcard:hover { background: ${hoverBg}; }
+    .cv-fcard.is-active::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 2px;
+      background: ${indigo};
+    }
+    .cv-fcard-k { font-size: 9.5px; color: ${muted}; }
+    .cv-fcard-v { margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .cv-fcard-v strong { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; color: ${text}; }
+    .cv-fcard-v span { font-size: 9.5px; color: ${muted}; margin-left: 2px; }
+    .cv-fcard-s {
+      margin-top: 2px;
+      font-size: 9px;
+      color: ${muted};
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cv-view-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+    .cv-req-wrap {
+      max-height: 224px;
+      overflow: auto;
+      border: 1px solid ${borderSub};
+      border-radius: 9px;
+      background: ${subCardBg};
+    }
+    .cv-req-wrap::-webkit-scrollbar { width: 4px; height: 4px; }
+    .cv-req-wrap::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+    .cv-req-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 9.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .cv-req-tbl thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: ${isDark ? '#181b24' : '#f8fafc'};
+      color: ${muted};
+      font-size: 8.5px;
+      font-weight: 600;
+      text-align: left;
+      padding: 6px 6px;
+      border-bottom: 1px solid ${borderSub};
+      white-space: nowrap;
+    }
+    .cv-req-tbl th.r, .cv-req-tbl td.r { text-align: right; }
+    .cv-req-tbl tbody td {
+      padding: 5px 6px;
+      border-bottom: 1px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.048)'};
+      color: ${text};
+      white-space: nowrap;
+    }
+    .cv-req-tbl tbody tr:last-child td { border-bottom: none; }
+    .cv-req-tbl tbody tr:hover td { background: ${hoverBg}; }
+    .cv-req-tbl tbody tr.is-cur td:first-child { box-shadow: inset 2px 0 0 ${indigo}; }
+    .cv-src-cell { display: inline-flex; align-items: center; gap: 4px; }
+    .cv-agy-ico { width: 11px; height: 11px; color: ${indigo}; flex-shrink: 0; }
+    .cv-sess-cell { max-width: 96px; overflow: hidden; text-overflow: ellipsis; color: ${muted}; }
+    .cv-mod-cell { max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .cv-req-tbl td.cost { color: ${isDark ? '#34d399' : '#059669'}; font-weight: 600; }
+    .cv-st { font-size: 9px; font-weight: 600; }
+    .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
+    .cv-st.is-err { color: ${isDark ? '#fb7185' : '#e11d48'}; }
+
+    /* 本会话拆解双栏 */
+    .cv-session-split { display: grid; grid-template-columns: 1fr 1.15fr; gap: 7px; }
+    .cv-donut-grid { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; align-items: center; }
+    .cv-donut-svg { width: 76px; height: 76px; display: block; }
+    .cv-donut-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 6px; font-size: 10px; line-height: 1.35; margin-bottom: 3.5px; font-variant-numeric: tabular-nums;
+    }
+    .cv-donut-row:last-child { margin-bottom: 0; }
+    .cv-save-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 7px; padding: 5px 7px; border-radius: 6.5px;
+      background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(16, 185, 129, 0.24);
+      font-size: 9px; color: ${isDark ? '#6ee7b7' : '#047857'}; font-variant-numeric: tabular-nums;
+    }
+    .cv-cat-item { margin-bottom: 6.5px; }
+    .cv-cat-item:last-child { margin-bottom: 0; }
+    .cv-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+    .cv-bar-track { height: 4px; border-radius: 99px; background: ${trackBg}; overflow: hidden; margin-top: 2.5px; }
+    .cv-bar-fill { height: 100%; border-radius: 99px; }
+    .cv-chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3.5px; }
+    .cv-chip {
+      font-size: 8.5px; line-height: 1.25; padding: 1px 5px; border-radius: 4px;
+      background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)'}; color: ${muted};
+    }
+
+    ${buildContextVisualsCss(isDark)}
+  `;
+}

@@ -467,8 +467,40 @@ function estimateCostUsd(modelName, inputTokens, cacheReadTokens, outputTokens) 
   };
   return (inputTokens * tier.inputPerM + cacheReadTokens * tier.cacheReadPerM + outputTokens * tier.outputPerM) / 1e6;
 }
+function decodeTimestampMs(raw) {
+  if (!raw || raw.length === 0) return null;
+  const f = decodeFields(raw);
+  const sec = firstNumber(f, 1, 0);
+  if (sec <= 1e9) return null;
+  const nanos = firstNumber(f, 2, 0);
+  return Math.round(sec * 1e3 + nanos / 1e6);
+}
+function decodeStepIndices(rawList) {
+  if (!rawList || rawList.length === 0) return [];
+  const out = [];
+  for (const item of rawList) {
+    if (typeof item === "number" && Number.isInteger(item) && item >= 0) {
+      out.push(item);
+    } else if (item instanceof Uint8Array) {
+      let pos = 0;
+      while (pos < item.length) {
+        let v = 0;
+        let shift = 0;
+        while (pos < item.length) {
+          const b = item[pos++];
+          v |= (b & 127) << shift;
+          if ((b & 128) === 0) break;
+          shift += 7;
+        }
+        if (v >= 0) out.push(v);
+      }
+    }
+  }
+  return out;
+}
 function decodeGenerationBlob(raw) {
   const gen = decodeFields(raw);
+  const stepIndices = decodeStepIndices(gen.get(2));
   const chat = nestedFields(gen, 1);
   const plannerConfig = nestedFields(gen, 3);
   const planExecute = nestedFields(plannerConfig, 60);
@@ -498,7 +530,13 @@ function decodeGenerationBlob(raw) {
       children
     };
   });
+  const ttftMs = decodeDurationMs(firstBytes(chat, 11));
+  const streamingMs = decodeDurationMs(firstBytes(chat, 12));
+  const durationMs = ttftMs !== null || streamingMs !== null ? Math.round((ttftMs ?? 0) + (streamingMs ?? 0)) : null;
   return {
+    stepIndices,
+    timestampMs: null,
+    status: "ok",
     modelName: firstString(chat, 21) || firstString(chat, 19) || "Unknown",
     role,
     inputTokens: firstNumber(usage, 2, 0),
@@ -506,8 +544,9 @@ function decodeGenerationBlob(raw) {
     outputTokens: firstNumber(usage, 3, 0),
     thinkingTokens: firstNumber(usage, 9, 0),
     responseTokens: firstNumber(usage, 10, 0),
-    ttftMs: decodeDurationMs(firstBytes(chat, 11)),
-    streamingMs: decodeDurationMs(firstBytes(chat, 12)),
+    ttftMs,
+    streamingMs,
+    durationMs,
     context: maxTokens > 0 ? { usedTokens, maxTokens, categories } : null
   };
 }
@@ -594,17 +633,58 @@ var SqliteAnalyticsService = class {
       }
       let compactionCount = 0;
       let stepCount = 0;
+      const stepTimeMap = /* @__PURE__ */ new Map();
       try {
         const cols = db.prepare("PRAGMA table_info(steps)").all();
-        const hasStepType = cols.some((c) => c.name === "step_type");
-        const rows = db.prepare(hasStepType ? "SELECT step_type FROM steps" : "SELECT idx FROM steps").all();
+        const colNames = new Set(cols.map((c) => String(c.name ?? "")));
+        const hasStepType = colNames.has("step_type");
+        const hasMetadata = colNames.has("metadata");
+        const hasStatus = colNames.has("status");
+        const selectCols = [
+          "idx",
+          hasStepType ? "step_type" : "0 AS step_type",
+          hasStatus ? "status" : "0 AS status",
+          hasMetadata ? "metadata" : "NULL AS metadata"
+        ].join(", ");
+        const rows = db.prepare(`SELECT ${selectCols} FROM steps`).all();
         stepCount = rows.length;
-        if (hasStepType) {
-          for (const r of rows) {
-            if (Number(r.step_type) === 23) compactionCount++;
+        for (const r of rows) {
+          if (hasStepType && Number(r.step_type) === 23) compactionCount++;
+          const idx = Number(r.idx);
+          if (hasMetadata && r.metadata instanceof Uint8Array && r.metadata.length > 0) {
+            try {
+              const sm = decodeFields(r.metadata);
+              const createdMs = decodeTimestampMs(firstBytes(sm, 1));
+              const completedMs = decodeTimestampMs(firstBytes(sm, 7));
+              stepTimeMap.set(idx, { createdMs, completedMs, status: Number(r.status ?? 0) });
+            } catch {
+            }
           }
         }
       } catch {
+      }
+      for (const g of generations) {
+        let bestTs = null;
+        let bestEnd = null;
+        let hasErr = false;
+        for (const sIdx of g.stepIndices) {
+          const info = stepTimeMap.get(sIdx);
+          if (!info) continue;
+          if (info.createdMs && (bestTs === null || info.createdMs < bestTs)) {
+            bestTs = info.createdMs;
+          }
+          if (info.completedMs && (bestEnd === null || info.completedMs > bestEnd)) {
+            bestEnd = info.completedMs;
+          }
+          if (info.status === 4 || info.status === 5) hasErr = true;
+        }
+        if (bestTs !== null) {
+          g.timestampMs = bestTs;
+          if (g.durationMs === null && bestEnd !== null && bestEnd >= bestTs) {
+            g.durationMs = bestEnd - bestTs;
+          }
+        }
+        if (hasErr) g.status = "error";
       }
       const parsed = {
         stamp,
@@ -648,7 +728,8 @@ var SqliteAnalyticsService = class {
       totalCache += g.cacheReadTokens;
       totalOutput += g.outputTokens;
       totalThinking += g.thinkingTokens;
-      costUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+      const turnCost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+      costUsd += turnCost;
       if (g.modelName && g.modelName !== "Unknown") latestModel = g.modelName;
       if (g.role === "planner" && g.modelName) plannerModel = g.modelName;
       if (g.role === "execution" && g.modelName) execModel = g.modelName;
@@ -666,17 +747,23 @@ var SqliteAnalyticsService = class {
         if (tps > peakTps) peakTps = tps;
       }
       const curUsed = g.context?.usedTokens ?? g.inputTokens + g.cacheReadTokens;
+      const turnPrompt = g.inputTokens + g.cacheReadTokens;
+      const turnCacheHit = turnPrompt > 0 ? Number((g.cacheReadTokens / turnPrompt * 100).toFixed(2)) : 0;
       allTurns.push({
         idx: i + 1,
+        timestampMs: g.timestampMs,
         usedTokens: curUsed,
         deltaTokens: i === 0 ? curUsed : curUsed - prevUsed,
         inputTokens: g.inputTokens,
         cacheReadTokens: g.cacheReadTokens,
         outputTokens: g.outputTokens,
         thinkingTokens: g.thinkingTokens,
+        cacheHitRate: turnCacheHit,
+        costUsd: Number(turnCost.toFixed(4)),
         tps: turnTps,
         ttftMs: g.ttftMs,
         streamingMs: g.streamingMs,
+        durationMs: g.durationMs,
         modelName: g.modelName
       });
       prevUsed = curUsed;
@@ -814,6 +901,134 @@ var SqliteAnalyticsService = class {
       totalTokens,
       scannedSessions,
       estimatedTotalCostUsd: Number(totalCostUsd.toFixed(3))
+    };
+  }
+  getDetailedUsageBundle(maxSessions = 260, maxRequests = 120) {
+    const summaries = this.readSummariesMap();
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, "desktop"),
+      ...this.listDbFiles(this.cliDir, "cli")
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxSessions);
+    const today = /* @__PURE__ */ new Date();
+    today.setHours(0, 0, 0, 0);
+    const dayMap = /* @__PURE__ */ new Map();
+    const dayKeys = [];
+    for (let i = 370; i >= 0; i--) {
+      const d = new Date(today.getTime() - i * 864e5);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      dayKeys.push(key);
+      dayMap.set(key, { tokens: 0, requests: 0, costUsd: 0 });
+    }
+    let scannedSessions = 0;
+    let totalRequests = 0;
+    let totalInput = 0;
+    let totalCache = 0;
+    let totalOutput = 0;
+    let totalThinking = 0;
+    let totalCostUsd = 0;
+    let desktopRequests = 0;
+    let desktopTokens = 0;
+    let cliRequests = 0;
+    let cliTokens = 0;
+    const allReqs = [];
+    for (const file of allFiles) {
+      const parsed = this.readConversationDb(file.filePath);
+      if (!parsed) continue;
+      scannedSessions++;
+      const summary = summaries.get(file.conversationId);
+      const fallbackMs = summary?.lastModifiedMs || parsed.lastTimestampMs || file.mtimeMs;
+      const convTitle = summary?.title || `${file.conversationId.slice(0, 8)}...`;
+      for (let i = 0; i < parsed.generations.length; i++) {
+        const g = parsed.generations[i];
+        const reqTokens = g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        if (reqTokens <= 0) continue;
+        totalRequests++;
+        totalInput += g.inputTokens;
+        totalCache += g.cacheReadTokens;
+        totalOutput += g.outputTokens;
+        totalThinking += g.thinkingTokens;
+        const cost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+        totalCostUsd += cost;
+        if (file.source === "desktop") {
+          desktopRequests++;
+          desktopTokens += reqTokens;
+        } else {
+          cliRequests++;
+          cliTokens += reqTokens;
+        }
+        const tsMs = g.timestampMs ?? Math.max(0, fallbackMs - (parsed.generations.length - 1 - i) * 15e3);
+        const d = new Date(tsMs);
+        const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const bucket = dayMap.get(dateKey);
+        if (bucket) {
+          bucket.tokens += reqTokens;
+          bucket.requests += 1;
+          bucket.costUsd += cost;
+        }
+        const promptSum = g.inputTokens + g.cacheReadTokens;
+        const cacheHitRate = promptSum > 0 ? Number((g.cacheReadTokens / promptSum * 100).toFixed(2)) : 0;
+        const tps = g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20 ? Number((g.outputTokens / (g.streamingMs / 1e3)).toFixed(1)) : null;
+        allReqs.push({
+          timestampMs: tsMs,
+          conversationId: file.conversationId,
+          conversationTitle: convTitle,
+          source: file.source,
+          modelName: g.modelName || "Unknown",
+          inputTokens: g.inputTokens,
+          cacheReadTokens: g.cacheReadTokens,
+          totalInputTokens: promptSum,
+          outputTokens: g.outputTokens,
+          thinkingTokens: g.thinkingTokens,
+          cacheHitRate,
+          costUsd: Number(cost.toFixed(4)),
+          ttftMs: g.ttftMs,
+          streamingMs: g.streamingMs,
+          durationMs: g.durationMs,
+          tps,
+          status: g.status
+        });
+      }
+    }
+    const nonZeroTokens = dayKeys.map((k) => dayMap.get(k)?.tokens ?? 0).filter((n) => n > 0).sort((a, b) => a - b);
+    const p25 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.25)] ?? 1;
+    const p50 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.5)] ?? 1;
+    const p80 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.8)] ?? 1;
+    const heatmap = dayKeys.map((date) => {
+      const b = dayMap.get(date) ?? { tokens: 0, requests: 0, costUsd: 0 };
+      let level = 0;
+      if (b.tokens > 0) {
+        if (b.tokens >= p80) level = 4;
+        else if (b.tokens >= p50) level = 3;
+        else if (b.tokens >= p25) level = 2;
+        else level = 1;
+      }
+      return {
+        date,
+        tokens: b.tokens,
+        requests: b.requests,
+        costUsd: Number(b.costUsd.toFixed(4)),
+        level
+      };
+    });
+    allReqs.sort((a, b) => b.timestampMs - a.timestampMs);
+    const totalPrompt = totalInput + totalCache;
+    return {
+      generatedAtMs: Date.now(),
+      scannedSessions,
+      totalRequests,
+      totalTokens: totalInput + totalCache + totalOutput,
+      totalInputTokens: totalInput,
+      totalCacheReadTokens: totalCache,
+      totalOutputTokens: totalOutput,
+      totalThinkingTokens: totalThinking,
+      overallCacheHitRate: totalPrompt > 0 ? Number((totalCache / totalPrompt * 100).toFixed(2)) : 0,
+      estimatedTotalCostUsd: Number(totalCostUsd.toFixed(3)),
+      desktopRequests,
+      desktopTokens,
+      cliRequests,
+      cliTokens,
+      heatmap,
+      recentRequests: allReqs.slice(0, maxRequests)
     };
   }
   getUsageAnalytics(maxSessions = 160) {
@@ -1071,14 +1286,14 @@ var quotaService = new QuotaService(dataDir);
 var analyticsService = new SqliteAnalyticsService();
 var activeSessions = /* @__PURE__ */ new Map();
 var lastSettingsFingerprint = "";
-var cachedTotals = null;
-function readCumulativeTotals(forceRefresh) {
+var cachedUsageBundle = null;
+function readDetailedUsageBundle(forceRefresh) {
   const now = Date.now();
-  if (!forceRefresh && cachedTotals && now - cachedTotals.tsMs < 6e4) {
-    return cachedTotals.data;
+  if (!forceRefresh && cachedUsageBundle && now - cachedUsageBundle.tsMs < 45e3) {
+    return cachedUsageBundle.data;
   }
-  const data = analyticsService.getCumulativeTotals(500);
-  cachedTotals = { tsMs: now, data };
+  const data = analyticsService.getDetailedUsageBundle(260, 120);
+  cachedUsageBundle = { tsMs: now, data };
   return data;
 }
 function resolveClientBundlePath() {
@@ -1165,10 +1380,10 @@ function attachTarget(target, settings) {
     return id;
   };
   const pushTelemetryToPage = async (forceRefresh = false, conversationId) => {
-    const [quota, session, totals] = await Promise.all([
+    const [quota, session, usageBundle] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
       Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId)),
-      Promise.resolve(readCumulativeTotals(forceRefresh))
+      Promise.resolve(readDetailedUsageBundle(forceRefresh))
     ]);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
@@ -1176,7 +1391,12 @@ function attachTarget(target, settings) {
       groups: quota.groups,
       models: quota.models,
       session,
-      totals
+      totals: {
+        totalTokens: usageBundle.totalTokens,
+        scannedSessions: usageBundle.scannedSessions,
+        estimatedTotalCostUsd: usageBundle.estimatedTotalCostUsd
+      },
+      usageBundle
     });
     send("Runtime.evaluate", {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
