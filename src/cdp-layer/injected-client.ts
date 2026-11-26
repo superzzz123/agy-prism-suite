@@ -15,7 +15,7 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import { resolveContextTone } from '../app-ui/flask-vial.js';
-import { ModelLabWidget } from '../app-ui/model-lab.js';
+import { ModelLabWidget, type HostModelChoice } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
 import type {
   ModelQuotaItem,
@@ -83,6 +83,7 @@ const INLINE_BAR_ATTR = 'data-agy-prism-inline-monitor';
 const LONGPRESS_BOUND_ATTR = 'data-agy-prism-lp-bound';
 const POPOVER_HOST_ID = 'agy-prism-l2-popover-host';
 const MLAB_HOST_ID = 'agy-prism-l2-mlab-host';
+const HOLD_HOST_ID = 'agy-prism-l2-hold-host';
 const MENU_HOST_ID = 'agy-prism-l2-ctxmenu-host';
 
 const LS_VIZ_KEY = 'agy-prism-ctx-viz-style';
@@ -93,6 +94,7 @@ const LEGACY_IDS = [
   STYLE_ID,
   POPOVER_HOST_ID,
   MLAB_HOST_ID,
+  HOLD_HOST_ID,
   MENU_HOST_ID,
   'agy-prism-l2-popover',
   'agy-prism-l2-mlab-popup',
@@ -173,18 +175,21 @@ function extractHostModelContext(triggerEl: HTMLElement | null): HostModelContex
       if (!conversationId && typeof val.conversationId === 'string' && val.conversationId.length > 8) {
         conversationId = val.conversationId;
       }
-      if (!setByLabel && typeof val.setModelConfigByLabelForConversation === 'function') {
-        setByLabel = (val.setModelConfigByLabelForConversation as HostModelContext['setByLabel'])?.bind(val);
+      if (!setSelected && typeof val.setSelectedModel === 'function') {
+        setSelected = (val.setSelectedModel as HostModelContext['setSelected'])?.bind(val);
       }
       if (!setSelected && typeof val.unwrappedSetSelectedModel === 'function') {
         setSelected = (val.unwrappedSetSelectedModel as HostModelContext['setSelected'])?.bind(val);
+      }
+      if (!setByLabel && typeof val.setModelConfigByLabelForConversation === 'function') {
+        setByLabel = (val.setModelConfigByLabelForConversation as HostModelContext['setByLabel'])?.bind(val);
       }
       if (!setCurrentByLabel && typeof val.setCurrentModelConfigByLabel === 'function') {
         setCurrentByLabel = (val.setCurrentModelConfigByLabel as HostModelContext['setCurrentByLabel'])?.bind(val);
       }
     }
 
-    if (modelOptions.length > 0 && (setByLabel || setSelected || setCurrentByLabel)) {
+    if (modelOptions.length > 0 && (setSelected || setByLabel || setCurrentByLabel)) {
       break;
     }
     cur = (cur.return as Record<string, unknown> | null) ?? null;
@@ -196,60 +201,74 @@ function extractHostModelContext(triggerEl: HTMLElement | null): HostModelContex
 
 function applyHostModelSwitch(
   triggerEl: HTMLElement | null,
-  options: { targetModelHint?: string; targetEffort: HeatLevel }
+  options: { targetLabel?: string; targetModelId?: string; targetEffort: HeatLevel }
 ): { ok: boolean; appliedLabel?: string } {
   const ctx = extractHostModelContext(triggerEl);
   if (!ctx || ctx.modelOptions.length === 0) return { ok: false };
 
-  const effortSpec = HEAT_SPECS.find((h) => h.id === options.targetEffort) || HEAT_SPECS[0];
-  const currentBase = (
-    options.targetModelHint ||
-    ctx.selectedModel?.label ||
-    (triggerEl?.textContent || '').replace(/Extra High|High|Medium|Low|∨/gi, '').trim()
-  )
-    .replace(/\(.*?\)|Extra High|High|Medium|Low/gi, '')
-    .trim();
-
-  const baseWords = currentBase
-    .toLowerCase()
-    .split(/[\s·-]+/)
-    .filter((w) => w.length >= 2);
-
   let best: HostModelOption | undefined;
-  let bestScore = -1;
 
-  for (const opt of ctx.modelOptions) {
-    const label = String(opt.label || '');
-    if (!label) continue;
-    let score = 0;
-    const lower = label.toLowerCase();
-    for (const w of baseWords) {
-      if (lower.includes(w)) score += 10;
-    }
-    if (effortSpec.matchRegex.test(label)) {
-      score += 25;
-    } else if (options.targetEffort === 'xhigh' && /\(extra\)|extra\s*high|xhigh/i.test(label)) {
-      score += 25;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = opt;
+  // 1. 优先按精确 modelId 或精确 label 命中宿主完整 option 对象
+  if (options.targetModelId) {
+    const idLower = options.targetModelId.toLowerCase();
+    best = ctx.modelOptions.find((o) => String(o.modelId || '').toLowerCase() === idLower);
+  }
+  if (!best && options.targetLabel) {
+    const lblLower = options.targetLabel.trim().toLowerCase();
+    best = ctx.modelOptions.find((o) => String(o.label || '').trim().toLowerCase() === lblLower);
+  }
+
+  // 2. 若未精确命中则按模型族关键词 + 思考等级智能打分匹配
+  if (!best) {
+    const effortSpec = HEAT_SPECS.find((h) => h.id === options.targetEffort) || HEAT_SPECS[1];
+    const currentBase = (
+      options.targetLabel ||
+      ctx.selectedModel?.label ||
+      (triggerEl?.textContent || '').replace(/Extra High|High|Medium|Low|∨/gi, '').trim()
+    )
+      .replace(/\(.*?\)|Extra High|High|Medium|Low/gi, '')
+      .trim();
+
+    const baseWords = currentBase
+      .toLowerCase()
+      .split(/[\s·-]+/)
+      .filter((w) => w.length >= 2);
+
+    let bestScore = -1;
+    for (const opt of ctx.modelOptions) {
+      const label = String(opt.label || '');
+      if (!label) continue;
+      let score = 0;
+      const lower = label.toLowerCase();
+      for (const w of baseWords) {
+        if (lower.includes(w)) score += 10;
+      }
+      if (effortSpec.matchRegex.test(label)) {
+        score += 25;
+      } else if (options.targetEffort === 'xhigh' && /\(extra\)|extra\s*high|xhigh/i.test(label)) {
+        score += 25;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = opt;
+      }
     }
   }
 
   if (!best?.label) return { ok: false };
 
   try {
+    // Antigravity 宿主真实 setter 为 setSelectedModel(optionObj)
+    if (ctx.setSelected) {
+      ctx.setSelected(best);
+      return { ok: true, appliedLabel: best.label };
+    }
     if (ctx.setByLabel) {
       ctx.setByLabel(best.label, ctx.conversationId, false);
       return { ok: true, appliedLabel: best.label };
     }
     if (ctx.setCurrentByLabel) {
       ctx.setCurrentByLabel(best.label);
-      return { ok: true, appliedLabel: best.label };
-    }
-    if (ctx.setSelected) {
-      ctx.setSelected(best);
       return { ok: true, appliedLabel: best.label };
     }
   } catch {
@@ -483,121 +502,302 @@ function buildInlineBarShadowCss(isDark: boolean): string {
   `;
 }
 
-function buildModelLabShadowCss(): string {
+function buildHoldProgressShadowCss(isDark: boolean): string {
+  const pillBg = isDark ? 'rgba(17, 19, 27, 0.96)' : 'rgba(255, 255, 255, 0.98)';
+  const pillBorder = isDark ? 'rgba(139, 92, 246, 0.48)' : 'rgba(99, 102, 241, 0.42)';
+  const fg = isDark ? '#f1f5f9' : '#0f172a';
+  const mut = isDark ? '#94a3b8' : '#64748b';
   return `
     *, *::before, *::after { box-sizing: border-box; }
+    .hold-frame {
+      position: fixed;
+      pointer-events: none;
+      border-radius: 9px;
+      overflow: hidden;
+      box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.55), 0 0 16px rgba(56, 189, 248, 0.30);
+      transition: transform 180ms ease, opacity 180ms ease;
+    }
+    .hold-frame.is-burst {
+      transform: scale(1.08);
+      opacity: 0;
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.85), 0 0 28px rgba(168, 85, 247, 0.65);
+    }
+    .hold-bar-track {
+      position: absolute;
+      left: 0; right: 0; bottom: 0; height: 2.5px;
+      background: ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)'};
+    }
+    .hold-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #8b5cf6, #ec4899);
+      box-shadow: 0 0 8px rgba(139, 92, 246, 0.75);
+    }
+    .hold-pill {
+      position: fixed;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px 4px 6px;
+      border-radius: 999px;
+      background: ${pillBg};
+      border: 1px solid ${pillBorder};
+      box-shadow: 0 10px 26px rgba(15, 23, 42, ${isDark ? '0.62' : '0.16'}), 0 0 14px rgba(139, 92, 246, 0.22);
+      color: ${fg};
+      font: 600 10px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      white-space: nowrap;
+      transform: translate(-50%, 0);
+      transition: transform 180ms ease, opacity 180ms ease;
+    }
+    .hold-pill.is-burst {
+      transform: translate(-50%, -6px) scale(1.06);
+      opacity: 0;
+    }
+    .hold-ring { width: 16px; height: 16px; display: block; flex-shrink: 0; }
+    .hold-ring .tr { fill: none; stroke: ${isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.12)'}; stroke-width: 2.2; }
+    .hold-ring .fg { fill: none; stroke-width: 2.2; stroke-linecap: round; }
+    .hold-pct { font-variant-numeric: tabular-nums; color: ${mut}; min-width: 26px; text-align: right; }
+  `;
+}
+
+function buildModelLabShadowCss(isDark: boolean): string {
+  const panelBg = isDark ? 'rgba(17, 19, 26, 0.98)' : 'rgba(255, 255, 255, 0.985)';
+  const cardBg = isDark ? '#1a1d26' : '#f8fafc';
+  const cellBg = isDark ? '#1f222c' : '#f1f5f9';
+  const cellHover = isDark ? '#2b3040' : '#e2e8f0';
+  const cellBorder = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(148, 163, 184, 0.26)';
+  const border = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.30)';
+  const borderSub = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(148, 163, 184, 0.20)';
+  const text = isDark ? '#eceef2' : '#0f172a';
+  const muted = isDark ? '#949cad' : '#64748b';
+  const dim = isDark ? '#666c7a' : '#94a3b8';
+  const segBg = isDark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(15, 23, 42, 0.055)';
+  const rim = isDark
+    ? 'linear-gradient(90deg, transparent 8%, rgba(167, 139, 250, 0.45) 50%, transparent 92%)'
+    : 'linear-gradient(90deg, transparent 8%, rgba(99, 102, 241, 0.45) 50%, transparent 92%)';
+
+  return `
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     .mlab-popup {
       position: fixed;
       pointer-events: auto;
-      width: 676px;
+      width: 548px;
       max-width: calc(100vw - 24px);
-      --p-surface: #141519;
-      --p-surface-2: #1c1e25;
-      --p-surface-3: #252832;
-      --p-border: rgba(255, 255, 255, 0.11);
-      --p-border-strong: rgba(255, 255, 255, 0.19);
-      --p-text: #eceef2;
-      --p-text-muted: #989fae;
-      --p-text-dim: #666c7a;
-      --p-accent: #3cc69e;
-      color: #eceef2;
+      color: ${text};
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
     }
-    .mlab-shell { position: relative; }
-    .mlab-trigger-bar {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      background: #18191f; border: 1px solid rgba(255,255,255,0.1); border-radius: 13px;
-      padding: 7px 11px; margin-bottom: 7px; color: #eceef2; box-shadow: 0 10px 26px rgba(0,0,0,0.45);
+    .mlab-panel {
+      position: relative;
+      background: ${panelBg};
+      border: 1px solid ${border};
+      border-radius: 13px;
+      padding: 9px 11px 10px;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}),
+        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.74' : '0.20'});
+      overflow: hidden;
     }
-    .mlab-trigger-left { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #989fae; }
-    .mlab-trigger-right { display: flex; align-items: center; gap: 7px; }
-    .mlab-stability-pill { font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.1); color: #989fae; }
-    .mlab-stability-pill.is-volatile { background: rgba(244,200,106,0.15); border-color: rgba(244,200,106,0.42); color: #f4c86a; }
-    .mlab-stability-pill.is-critical { background: rgba(251,113,133,0.2); border-color: rgba(251,113,133,0.55); color: #fda4af; }
-    .mlab-active-pill { display: inline-flex; align-items: center; gap: 5px; background: #25272e; border: 1px solid rgba(255,255,255,0.12); color: #f3f4f6; border-radius: 9px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; }
-    .mlab-pill-sym { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: rgba(60,198,158,0.2); border: 1px solid #3cc69e; color: #7be8c7; font-size: 10px; font-weight: 700; }
-    .mlab-panel { position: relative; background: #141519; border: 1px solid rgba(255,255,255,0.11); border-radius: 18px; padding: 13px 15px 15px; box-shadow: 0 26px 68px rgba(0,0,0,0.72); overflow: hidden; }
-    .mlab-panel[data-stability="critical"] { border-color: rgba(251,113,133,0.5); box-shadow: 0 0 28px rgba(251,113,133,0.2), 0 26px 68px rgba(0,0,0,0.72); }
-    .mlab-panel.is-overload-shake { animation: apShake 85ms linear infinite; }
-    @keyframes apShake { 0%{transform:translate(0,0)} 25%{transform:translate(-3px,2px)} 50%{transform:translate(3px,-2px)} 75%{transform:translate(-2px,-1px)} 100%{transform:translate(2px,2px)} }
-    .mlab-panel-head { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; }
-    .mlab-head-title { font-size: 13.5px; font-weight: 600; }
-    .mlab-head-hint { font-size: 10.5px; color: #666c7a; margin-left: auto; }
+    .mlab-panel::before {
+      content: "";
+      position: absolute; left: 22px; right: 22px; top: 0; height: 1px;
+      background: ${rim}; pointer-events: none; z-index: 3;
+    }
+    .mlab-panel[data-stability="critical"] {
+      border-color: rgba(244, 63, 94, 0.52);
+      box-shadow: 0 0 22px rgba(244, 63, 94, 0.22), 0 20px 52px -12px rgba(15, 23, 42, 0.72);
+    }
+    .mlab-panel.is-overload-shake { animation: apShake 80ms linear infinite; }
+    @keyframes apShake { 0%{transform:translate(0,0)} 25%{transform:translate(-2.5px,1.5px)} 50%{transform:translate(2.5px,-1.5px)} 75%{transform:translate(-1.5px,-1px)} 100%{transform:translate(1.5px,1.5px)} }
+
+    /* 极简首行 */
+    .mlab-top-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-bottom: 7px;
+    }
+    .mlab-top-left { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .mlab-top-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .mlab-sparkle { font-size: 11px; color: ${isDark ? '#c4b5fd' : '#6366f1'}; }
+    .mlab-cur-pill {
+      display: inline-flex; align-items: center; gap: 4.5px;
+      padding: 2px 7px 2px 3px; border-radius: 7px;
+      background: ${cardBg}; border: 1px solid ${borderSub};
+      font-size: 10px; font-weight: 600; color: ${text};
+      max-width: 210px; overflow: hidden;
+    }
+    .mlab-cur-sym {
+      display: inline-grid; place-items: center;
+      width: 17px; height: 17px; border-radius: 4.5px; flex-shrink: 0;
+      background: rgba(20, 184, 166, 0.18); border: 1px solid #14b8a6;
+      color: ${isDark ? '#5eead4' : '#0f766e'}; font-size: 9px; font-weight: 700;
+    }
+    .mlab-cur-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mlab-stability-pill {
+      font-size: 9px; font-weight: 600; padding: 1.5px 6px; border-radius: 999px;
+      border: 1px solid ${borderSub}; background: ${cardBg}; color: ${muted}; white-space: nowrap;
+    }
+    .mlab-stability-pill.is-volatile { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.40); color: ${isDark ? '#fcd34d' : '#b45309'}; }
+    .mlab-stability-pill.is-critical { background: rgba(244,63,94,0.16); border-color: rgba(244,63,94,0.48); color: ${isDark ? '#fda4af' : '#be123c'}; }
+    .mlab-top-tip { font-size: 9px; color: ${dim}; white-space: nowrap; }
+    .mlab-close-btn {
+      display: inline-grid; place-items: center; width: 20px; height: 20px;
+      border: 1px solid transparent; border-radius: 5px; background: transparent;
+      color: ${muted}; font-size: 12px; cursor: pointer; padding: 0;
+    }
+    .mlab-close-btn:hover { background: ${cellHover}; color: ${text}; border-color: ${borderSub}; }
+
+    /* 紧凑 18 列周期表 */
     .mlab-table-wrap { overflow-x: auto; }
-    .mlab-grid { display: grid; grid-template-columns: repeat(18, minmax(22px, 1fr)); gap: 3px; }
-    .mlab-f-grid { margin-top: 8px; }
-    .mlab-recess { grid-column: 3 / 13; grid-row: 1 / 4; display: flex; flex-direction: column; justify-content: center; padding: 2px 8px 2px 10px; pointer-events: none; }
-    .mlab-recess-brand { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
-    .mlab-recess-sub { font-size: 10.5px; color: #989fae; margin-top: 2px; }
-    .mlab-bio-card { display: flex; align-items: center; gap: 9px; padding: 5px 9px; border-radius: 11px; background: #1c1e25; border: 1px solid rgba(255,255,255,0.16); }
-    .mlab-bio-badge { width: 38px; height: 38px; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; flex-shrink: 0; border: 1.5px solid rgba(255,255,255,0.2); background: #252832; }
-    .mlab-bio-badge.tone-mint { background: rgba(60,198,158,0.2); border-color: #3cc69e; }
-    .mlab-bio-badge.tone-violet { background: rgba(164,111,242,0.22); border-color: #a46ff2; }
-    .mlab-bio-badge.tone-coral { background: rgba(227,110,69,0.22); border-color: #e36e45; }
-    .mlab-bio-badge.tone-amber { background: rgba(244,200,106,0.2); border-color: #f4c86a; }
-    .mlab-bio-badge.tone-radio { background: rgba(200,201,70,0.22); border-color: #c8c946; }
-    .mlab-bio-z { font-size: 8px; opacity: 0.72; line-height: 1; }
-    .mlab-bio-sym { font-size: 14px; font-weight: 700; line-height: 1.1; }
+    .mlab-grid { display: grid; grid-template-columns: repeat(18, minmax(0, 1fr)); gap: 2.5px; }
+    .mlab-f-grid { margin-top: 5.5px; }
+    .mlab-recess {
+      grid-column: 3 / 13; grid-row: 1 / 4;
+      display: flex; flex-direction: column; justify-content: center;
+      padding: 1px 6px 1px 8px; pointer-events: none; overflow: hidden;
+    }
+    .mlab-recess-brand { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; color: ${text}; }
+    .mlab-recess-sub { font-size: 9.5px; color: ${muted}; margin-top: 2px; line-height: 1.3; }
+    .mlab-bio-card {
+      display: flex; align-items: center; gap: 7px; padding: 4.5px 7px;
+      border-radius: 8.5px; background: ${cardBg}; border: 1px solid ${border};
+    }
+    .mlab-bio-badge {
+      width: 32px; height: 32px; border-radius: 7px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      flex-shrink: 0; border: 1.5px solid ${border}; background: ${cellBg}; color: ${text};
+    }
+    .mlab-bio-badge.tone-mint { background: rgba(20,184,166,0.18); border-color: #14b8a6; }
+    .mlab-bio-badge.tone-sky { background: rgba(56,189,248,0.18); border-color: #38bdf8; }
+    .mlab-bio-badge.tone-violet { background: rgba(168,85,247,0.20); border-color: #a855f7; }
+    .mlab-bio-badge.tone-coral { background: rgba(227,110,69,0.20); border-color: #e36e45; }
+    .mlab-bio-badge.tone-amber { background: rgba(245,158,11,0.18); border-color: #f59e0b; }
+    .mlab-bio-badge.tone-radio { background: rgba(200,201,70,0.20); border-color: #c8c946; }
+    .mlab-bio-z { font-size: 7.5px; opacity: 0.72; line-height: 1; }
+    .mlab-bio-sym { font-size: 12px; font-weight: 700; line-height: 1.1; }
     .mlab-bio-body { min-width: 0; flex: 1; }
-    .mlab-bio-head { display: flex; align-items: baseline; gap: 5px; font-size: 11.5px; }
-    .mlab-bio-en { font-size: 10px; color: #989fae; }
-    .mlab-bio-tag { font-size: 9.5px; padding: 1px 5px; border-radius: 99px; background: rgba(148,163,184,0.16); color: #cbd5e1; }
-    .mlab-bio-mass { font-size: 9.5px; color: #666c7a; margin-left: auto; }
-    .mlab-bio-intro { font-size: 10.5px; color: #cbd5e1; margin-top: 2px; line-height: 1.3; }
-    .mlab-bio-quota { font-size: 10px; color: #4ee2b5; margin-top: 2px; }
-    .mlab-range-marker { display: grid; place-items: center; font-size: 8px; color: #5e626c; }
-    .mlab-cell { appearance: none; aspect-ratio: 1; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); background: #1e2026; color: #e1e3e8; font-size: 10px; font-weight: 500; padding: 0; display: grid; place-items: center; cursor: pointer; transition: transform 130ms ease, background 130ms ease, border-color 130ms ease, box-shadow 140ms ease; }
-    .mlab-cell:hover { transform: translateY(-2px) scale(1.1); background: #2a2d37; border-color: rgba(255,255,255,0.22); z-index: 2; }
-    .mlab-cell.is-picked-flash { opacity: 0.22; transform: scale(0.92); }
-    .mlab-cell.is-ripple-pulse { transform: scale(1.08); border-color: rgba(125,211,252,0.58); box-shadow: 0 0 10px rgba(56,189,248,0.34); }
-    .mlab-cell.is-featured.tone-mint { background: rgba(60,198,158,0.18); border-color: #3cc69e; color: #ecfff9; box-shadow: 0 0 10px rgba(60,198,158,0.24); }
-    .mlab-cell.is-featured.tone-violet { background: rgba(164,111,242,0.22); border-color: #a46ff2; color: #f7f0ff; box-shadow: 0 0 10px rgba(164,111,242,0.28); }
-    .mlab-cell.is-featured.tone-coral { background: rgba(227,110,69,0.22); border-color: #e36e45; color: #fff5f0; box-shadow: 0 0 10px rgba(227,110,69,0.26); }
-    .mlab-console { display: flex; align-items: flex-end; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
-    .mlab-flask-slot { position: relative; width: 70px; height: 80px; flex-shrink: 0; }
+    .mlab-bio-head { display: flex; align-items: baseline; gap: 4px; font-size: 10.5px; color: ${text}; }
+    .mlab-bio-en { font-size: 9px; color: ${muted}; }
+    .mlab-bio-tag { font-size: 8.5px; padding: 0.5px 4.5px; border-radius: 99px; background: ${segBg}; color: ${muted}; }
+    .mlab-bio-mass { font-size: 8.5px; color: ${dim}; margin-left: auto; font-variant-numeric: tabular-nums; }
+    .mlab-bio-intro {
+      font-size: 9px; color: ${muted}; margin-top: 1.5px; line-height: 1.25;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .mlab-bio-quota { font-size: 9px; font-weight: 600; color: ${isDark ? '#5eead4' : '#0f766e'}; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mlab-bio-quota.is-cat { color: ${isDark ? '#fcd34d' : '#b45309'}; }
+    .mlab-range-marker { display: grid; place-items: center; font-size: 7px; color: ${dim}; }
+
+    .mlab-cell {
+      position: relative;
+      appearance: none; aspect-ratio: 1; border-radius: 4.5px;
+      border: 1px solid ${cellBorder}; background: ${cellBg}; color: ${text};
+      font-size: 9px; font-weight: 550; padding: 0;
+      display: grid; place-items: center; cursor: pointer;
+      transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, box-shadow 130ms ease;
+    }
+    .mlab-cell:hover { transform: translateY(-1.5px) scale(1.12); background: ${cellHover}; border-color: ${isDark ? 'rgba(255,255,255,0.28)' : 'rgba(99,102,241,0.45)'}; z-index: 2; }
+    .mlab-cell.is-picked-flash { opacity: 0.22; transform: scale(0.90); }
+    .mlab-cell.is-ripple-pulse { transform: scale(1.08); border-color: rgba(56,189,248,0.65); box-shadow: 0 0 8px rgba(56,189,248,0.34); }
+    .mlab-cell.is-catalyst::after {
+      content: ""; position: absolute; right: 2px; top: 2px; width: 3px; height: 3px;
+      border-radius: 50%; background: ${isDark ? '#fbbf24' : '#d97706'}; opacity: 0.72;
+    }
+    .mlab-cell.is-featured { font-weight: 700; }
+    .mlab-cell.is-featured.tone-mint { background: rgba(20,184,166,0.20); border-color: #14b8a6; color: ${isDark ? '#ccfbf1' : '#0f766e'}; box-shadow: 0 0 8px rgba(20,184,166,0.25); }
+    .mlab-cell.is-featured.tone-sky { background: rgba(56,189,248,0.20); border-color: #38bdf8; color: ${isDark ? '#e0f2fe' : '#0369a1'}; box-shadow: 0 0 8px rgba(56,189,248,0.25); }
+    .mlab-cell.is-featured.tone-violet { background: rgba(168,85,247,0.22); border-color: #a855f7; color: ${isDark ? '#f3e8ff' : '#6b21a8'}; box-shadow: 0 0 8px rgba(168,85,247,0.26); }
+    .mlab-cell.is-featured.tone-coral { background: rgba(227,110,69,0.22); border-color: #e36e45; color: ${isDark ? '#ffedd5' : '#9a3412'}; box-shadow: 0 0 8px rgba(227,110,69,0.26); }
+    .mlab-cell.is-featured.tone-amber { background: rgba(245,158,11,0.20); border-color: #f59e0b; color: ${isDark ? '#fef3c7' : '#92400e'}; box-shadow: 0 0 8px rgba(245,158,11,0.24); }
+
+    /* 底部紧凑控制台 */
+    .mlab-console { display: flex; align-items: flex-end; gap: 9px; margin-top: 8px; padding-top: 7px; border-top: 1px solid ${borderSub}; }
+    .mlab-flask-slot { position: relative; width: 52px; height: 60px; flex-shrink: 0; }
     .mlab-flask-mount { position: relative; z-index: 1; width: 100%; height: 100%; }
     .flask-svg { width: 100%; height: 100%; overflow: visible; }
-    .flask-outline { stroke: #7a7e87; }
-    .mlab-burner-glow { position: absolute; left: 8px; right: 8px; bottom: -2px; height: 14px; border-radius: 50%; filter: blur(7px); opacity: 0; transition: opacity 220ms ease; pointer-events: none; }
+    .flask-outline { stroke: ${isDark ? '#7a7e87' : '#94a3b8'}; }
+    .mlab-burner-glow { position: absolute; left: 6px; right: 6px; bottom: -2px; height: 12px; border-radius: 50%; filter: blur(6px); opacity: 0; transition: opacity 200ms ease; pointer-events: none; }
     .mlab-flask-slot[data-heat="medium"] .mlab-burner-glow { opacity: 0.55; background: radial-gradient(circle, rgba(244,200,106,0.9), transparent 70%); }
     .mlab-flask-slot[data-heat="high"] .mlab-burner-glow { opacity: 0.85; background: radial-gradient(circle, rgba(249,115,22,0.95), transparent 72%); }
     .mlab-flask-slot[data-heat="xhigh"] .mlab-burner-glow { opacity: 0.96; background: radial-gradient(circle, rgba(192,132,252,0.98), rgba(244,114,182,0.55), transparent 72%); }
-    .mlab-controls { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 8px; }
-    .mlab-slots-row { display: flex; gap: 6px; }
-    .mlab-slot { width: 32px; height: 32px; border-radius: 8px; border: 1px dashed rgba(255,255,255,0.18); background: rgba(255,255,255,0.02); display: grid; place-items: center; font-size: 11.5px; font-weight: 600; color: #fff; }
+
+    .mlab-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .mlab-slots-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .mlab-slots-row { display: flex; gap: 4.5px; flex-shrink: 0; }
+    .mlab-slot {
+      width: 26px; height: 26px; border-radius: 6.5px;
+      border: 1px dashed ${border}; background: ${cardBg};
+      display: grid; place-items: center; font-size: 10px; font-weight: 700; color: ${text};
+    }
     .mlab-slot.is-filled { border-style: solid; cursor: pointer; }
-    .mlab-slot.tone-neutral { background: #262830; border-color: #4a4e5a; }
-    .mlab-slot.tone-mint { background: rgba(60,198,158,0.22); border-color: #3cc69e; }
-    .mlab-slot.tone-violet { background: rgba(164,111,242,0.24); border-color: #a46ff2; }
+    .mlab-slot.tone-neutral { background: ${cellHover}; border-color: ${border}; }
+    .mlab-slot.tone-mint { background: rgba(20,184,166,0.22); border-color: #14b8a6; }
+    .mlab-slot.tone-sky { background: rgba(56,189,248,0.22); border-color: #38bdf8; }
+    .mlab-slot.tone-violet { background: rgba(168,85,247,0.24); border-color: #a855f7; }
     .mlab-slot.tone-coral { background: rgba(227,110,69,0.24); border-color: #e36e45; }
-    .mlab-slot.tone-amber { background: rgba(244,200,106,0.22); border-color: #f4c86a; }
-    .mlab-slot.tone-radio { background: rgba(200,201,70,0.22); border-color: #c8c946; color: #f6fbab; }
-    .mlab-heat-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .mlab-heat-label { font-size: 11px; color: #989fae; font-weight: 600; }
-    .mlab-heat-seg { display: inline-flex; background: #1c1e25; border: 1px solid rgba(255,255,255,0.09); border-radius: 9px; padding: 2px; gap: 2px; }
-    .mlab-heat-btn { border: 1px solid transparent; background: transparent; color: #989fae; border-radius: 7px; padding: 3px 8px; font-size: 11px; font-weight: 600; cursor: pointer; transition: all 160ms ease; }
-    .mlab-heat-btn.is-active[data-heat="low"] { background: #21324b; border-color: rgba(138,180,248,0.38); color: #94bff9; }
-    .mlab-heat-btn.is-active[data-heat="medium"] { background: #3f331e; border-color: rgba(244,200,106,0.42); color: #f4c86a; }
-    .mlab-heat-btn.is-active[data-heat="high"] { background: #4a291f; border-color: rgba(242,155,126,0.42); color: #f29b7e; }
-    .mlab-heat-btn.is-active[data-heat="xhigh"] { background: #3b1d52; border-color: rgba(192,132,252,0.55); color: #e9d5ff; }
-    .mlab-chaos-btn { border: 1px solid rgba(251,113,133,0.38); background: rgba(251,113,133,0.14); color: #fda4af; border-radius: 7px; padding: 3px 7px; font-size: 11px; font-weight: 600; cursor: pointer; }
-    .mlab-clear-btn { border: none; background: transparent; color: #666c7a; font-size: 11px; cursor: pointer; padding: 3px 5px; }
-    .mlab-action-col { margin-left: auto; }
-    .mlab-brew-btn { border: none; border-radius: 999px; padding: 8px 18px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 200ms ease; }
-    .mlab-brew-btn[data-heat="low"] { background: linear-gradient(135deg, #93bef6, #a4c8f9); color: #0d1829; }
-    .mlab-brew-btn[data-heat="medium"] { background: linear-gradient(135deg, #ebc372, #f5d38c); color: #241a08; }
-    .mlab-brew-btn[data-heat="high"] { background: linear-gradient(135deg, #e6a896, #f0b6a5); color: #26110b; }
-    .mlab-brew-btn[data-heat="xhigh"] { background: linear-gradient(135deg, #c084fc, #f472b6); color: #1c0826; }
-    .mlab-brew-btn.is-danger { background: linear-gradient(135deg, #fb7185, #f97316) !important; color: #fff !important; }
-    .mlab-birth-toast { position: absolute; top: 10px; right: 12px; display: flex; align-items: center; gap: 10px; background: #18191e; border: 1px solid #353740; border-radius: 13px; padding: 9px 12px; box-shadow: 0 16px 40px rgba(0,0,0,0.65); color: #f8fafc; opacity: 0; transform: translateY(-6px); transition: all 220ms ease; z-index: 20; }
+    .mlab-slot.tone-amber { background: rgba(245,158,11,0.22); border-color: #f59e0b; }
+    .mlab-slot.tone-radio { background: rgba(200,201,70,0.24); border-color: #c8c946; }
+
+    .mlab-target-preview {
+      flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px;
+      font-size: 10px; color: ${muted}; overflow: hidden;
+    }
+    .mlab-target-preview strong {
+      color: ${text}; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .mlab-prev-arrow { color: ${isDark ? '#5eead4' : '#0f766e'}; font-weight: 700; flex-shrink: 0; }
+    .mlab-prev-warn { color: ${isDark ? '#fda4af' : '#be123c'}; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .mlab-heat-row { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+    .mlab-heat-label { font-size: 9.5px; color: ${muted}; font-weight: 600; flex-shrink: 0; }
+    .mlab-heat-seg { display: inline-flex; background: ${segBg}; border: 1px solid ${borderSub}; border-radius: 7px; padding: 1.5px; gap: 1.5px; }
+    .mlab-heat-btn {
+      border: 1px solid transparent; background: transparent; color: ${muted};
+      border-radius: 5.5px; padding: 2.5px 7px; font-size: 9.5px; font-weight: 600;
+      cursor: pointer; transition: all 140ms ease; white-space: nowrap;
+    }
+    .mlab-heat-btn.is-dim { opacity: 0.42; border-style: dashed; }
+    .mlab-heat-btn.is-active[data-heat="low"] { background: ${isDark ? '#1e3a5f' : '#e0f2fe'}; border-color: rgba(56,189,248,0.45); color: ${isDark ? '#7dd3fc' : '#0369a1'}; opacity: 1; }
+    .mlab-heat-btn.is-active[data-heat="medium"] { background: ${isDark ? '#3f331e' : '#fef3c7'}; border-color: rgba(245,158,11,0.45); color: ${isDark ? '#fcd34d' : '#b45309'}; opacity: 1; }
+    .mlab-heat-btn.is-active[data-heat="high"] { background: ${isDark ? '#4a291f' : '#ffedd5'}; border-color: rgba(249,115,22,0.45); color: ${isDark ? '#fdba74' : '#c2410c'}; opacity: 1; }
+    .mlab-heat-btn.is-active[data-heat="xhigh"] { background: ${isDark ? '#3b1d52' : '#f3e8ff'}; border-color: rgba(168,85,247,0.52); color: ${isDark ? '#e9d5ff' : '#7e22ce'}; opacity: 1; }
+    .mlab-chaos-btn {
+      border: 1px solid rgba(244,63,94,0.34); background: rgba(244,63,94,0.10);
+      color: ${isDark ? '#fda4af' : '#be123c'}; border-radius: 6px; padding: 2.5px 6px;
+      font-size: 9.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .mlab-clear-btn { border: none; background: transparent; color: ${dim}; font-size: 9.5px; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
+    .mlab-clear-btn:hover { color: ${text}; }
+
+    .mlab-action-col { flex-shrink: 0; }
+    .mlab-brew-btn {
+      border: none; border-radius: 999px; padding: 6.5px 15px;
+      font-size: 11px; font-weight: 700; cursor: pointer; transition: all 180ms ease; white-space: nowrap;
+    }
+    .mlab-brew-btn[data-heat="low"] { background: linear-gradient(135deg, #38bdf8, #60a5fa); color: #082f49; }
+    .mlab-brew-btn[data-heat="medium"] { background: linear-gradient(135deg, #f59e0b, #fbbf24); color: #271704; }
+    .mlab-brew-btn[data-heat="high"] { background: linear-gradient(135deg, #fb923c, #f97316); color: #2a0d04; }
+    .mlab-brew-btn[data-heat="xhigh"] { background: linear-gradient(135deg, #a855f7, #ec4899); color: #ffffff; }
+    .mlab-brew-btn.is-danger { background: linear-gradient(135deg, #f43f5e, #f97316) !important; color: #fff !important; }
+
+    .mlab-birth-toast {
+      position: absolute; top: 8px; right: 10px;
+      display: flex; align-items: center; gap: 8px;
+      background: ${panelBg}; border: 1px solid ${border};
+      border-radius: 10px; padding: 7px 10px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, ${isDark ? '0.68' : '0.18'});
+      color: ${text}; opacity: 0; transform: translateY(-5px);
+      transition: all 200ms ease; z-index: 20;
+    }
     .mlab-birth-toast.is-visible { opacity: 1; transform: translateY(0); }
-    .mlab-toast-badge { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; border: 1.5px solid transparent; }
-    .mlab-toast-badge.tone-coral { background: #462218; border-color: #e36e45; }
-    .mlab-toast-badge.tone-violet { background: #35234e; border-color: #a478f0; }
-    .mlab-toast-badge.tone-mint { background: #143831; border-color: #3cc69e; }
-    .mlab-toast-badge.tone-amber { background: #3f331e; border-color: #f4c86a; }
-    .mlab-toast-name { font-size: 12.5px; font-weight: 600; }
-    .mlab-toast-sub { font-size: 10.5px; color: #9ca3af; }
+    .mlab-toast-badge { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; font-size: 11px; font-weight: 700; border: 1.5px solid transparent; }
+    .mlab-toast-badge.tone-coral { background: rgba(227,110,69,0.22); border-color: #e36e45; }
+    .mlab-toast-badge.tone-violet { background: rgba(168,85,247,0.22); border-color: #a855f7; }
+    .mlab-toast-badge.tone-mint { background: rgba(20,184,166,0.20); border-color: #14b8a6; }
+    .mlab-toast-badge.tone-sky { background: rgba(56,189,248,0.20); border-color: #38bdf8; }
+    .mlab-toast-badge.tone-amber { background: rgba(245,158,11,0.20); border-color: #f59e0b; }
+    .mlab-toast-name { font-size: 11px; font-weight: 650; }
+    .mlab-toast-sub { font-size: 9.5px; color: ${muted}; }
   `;
 }
 
@@ -946,7 +1146,7 @@ function bootstrapLayer2(): void {
     pullTelemetry(false);
   };
 
-  // 3. 长按模型按钮 / 点 ✦ 打开 Shadow DOM 隔离的 118 格 Model Lab 元素周期表
+  // 3. 长按模型按钮 / 点 ✦ 打开 Shadow DOM 隔离的紧凑版 118 格 Model Lab 元素选择器
   const openModelLabPopup = (triggerEl: HTMLElement) => {
     if (openMlabHost) {
       closeModelLabPopup();
@@ -955,12 +1155,18 @@ function bootstrapLayer2(): void {
     closePopover();
     closeCtxMenu();
 
+    // 若原生下拉菜单恰好处于展开态，先发 Escape 收起避免遮挡
+    if (triggerEl.getAttribute('aria-expanded') === 'true') {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    }
+
+    const isDark = resolveIsDark(CFG.themeMode);
     const host = document.createElement('div');
     host.id = MLAB_HOST_ID;
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483050;pointer-events:none;';
     const shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
-    style.textContent = buildModelLabShadowCss();
+    style.textContent = buildModelLabShadowCss(isDark);
     const mount = document.createElement('div');
     mount.className = 'mlab-popup';
 
@@ -969,8 +1175,9 @@ function bootstrapLayer2(): void {
     );
     const r = triggerEl.getBoundingClientRect();
     const boxRect = composerBox ? composerBox.getBoundingClientRect() : r;
-    const popupW = Math.min(676, window.innerWidth - 24);
-    const left = Math.max(12, Math.min(window.innerWidth - popupW - 12, r.left - 16));
+    const popupW = Math.min(548, window.innerWidth - 24);
+    const desiredLeft = boxRect.left + (boxRect.width - popupW) * 0.5;
+    const left = Math.max(12, Math.min(window.innerWidth - popupW - 12, desiredLeft));
     const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
     mount.style.left = `${left}px`;
     mount.style.bottom = `${bottom}px`;
@@ -981,15 +1188,119 @@ function bootstrapLayer2(): void {
     openMlabHost = host;
 
     activeMlabWidget = new ModelLabWidget(mount, {
-      onModelPicked: (modelName, heat) => {
-        applyHostModelSwitch(triggerEl, { targetModelHint: modelName, targetEffort: heat });
-      }
+      onModelPicked: (modelLabel, heat, _symbol, modelId) => {
+        const res = applyHostModelSwitch(triggerEl, {
+          targetLabel: modelLabel,
+          targetModelId: modelId,
+          targetEffort: heat
+        });
+        if (res.ok) {
+          window.setTimeout(() => pullTelemetry(true), 160);
+        }
+        return res;
+      },
+      onClose: () => closeModelLabPopup()
     });
     activeMlabWidget.setAnimated(true);
+
+    // 同步本机真实宿主 modelOptions 与当前选中模型
+    const hostCtx = extractHostModelContext(triggerEl);
     if (telemetry?.models) {
       activeMlabWidget.setModels(telemetry.models);
     }
+    if (hostCtx && hostCtx.modelOptions.length > 0) {
+      const choices: HostModelChoice[] = hostCtx.modelOptions
+        .filter((o) => Boolean(o.label) && !o.disabled)
+        .map((o) => {
+          const qi = o.quotaInfo as { remainingFraction?: number } | undefined;
+          const pct =
+            typeof qi?.remainingFraction === 'number'
+              ? Number((Math.max(0, Math.min(1, qi.remainingFraction)) * 100).toFixed(1))
+              : null;
+          return {
+            label: String(o.label || ''),
+            modelId: o.modelId ? String(o.modelId) : undefined,
+            tagTitle: o.tagTitle ? String(o.tagTitle) : undefined,
+            remainingPercent: pct
+          };
+        });
+      const currentLbl =
+        hostCtx.selectedModel?.label ||
+        triggerEl.getAttribute('data-model-label') ||
+        (triggerEl.textContent || '').trim();
+      activeMlabWidget.setHostModelChoices(choices, currentLbl);
+    }
     pullTelemetry(false);
+  };
+
+  // 长按蓄能进度特效浮标控制器（按钮周圈流光进度条 + 正上方圆环百分比胶囊）
+  let holdHost: HTMLElement | null = null;
+  let holdRaf: number | null = null;
+  const cleanupHoldOverlay = (withBurst = false) => {
+    if (holdRaf !== null) {
+      cancelAnimationFrame(holdRaf);
+      holdRaf = null;
+    }
+    if (!holdHost) return;
+    const dying = holdHost;
+    holdHost = null;
+    if (withBurst && dying.shadowRoot) {
+      dying.shadowRoot.querySelector('.hold-frame')?.classList.add('is-burst');
+      dying.shadowRoot.querySelector('.hold-pill')?.classList.add('is-burst');
+      window.setTimeout(() => dying.remove(), 200);
+    } else {
+      dying.remove();
+    }
+  };
+  disposers.push(() => cleanupHoldOverlay(false));
+
+  const createHoldOverlay = (triggerEl: HTMLElement) => {
+    cleanupHoldOverlay(false);
+    const isDark = resolveIsDark(CFG.themeMode);
+    const rect = triggerEl.getBoundingClientRect();
+    const host = document.createElement('div');
+    host.id = HOLD_HOST_ID;
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483080;pointer-events:none;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const ringR = 6.2;
+    const ringCirc = 2 * Math.PI * ringR;
+    const pillCenterX = Math.max(78, Math.min(window.innerWidth - 78, rect.left + rect.width * 0.5));
+    const pillTop = Math.max(8, rect.top - 32);
+
+    shadow.innerHTML = `
+      <style>${buildHoldProgressShadowCss(isDark)}</style>
+      <div class="hold-frame" style="left:${rect.left - 2}px;top:${rect.top - 2}px;width:${rect.width + 4}px;height:${rect.height + 4}px;">
+        <div class="hold-bar-track"><div class="hold-bar-fill"></div></div>
+      </div>
+      <div class="hold-pill" style="left:${pillCenterX}px;top:${pillTop}px;">
+        <svg class="hold-ring" viewBox="0 0 16 16" aria-hidden="true">
+          <defs>
+            <linearGradient id="holdGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" />
+              <stop offset="50%" stop-color="#8b5cf6" />
+              <stop offset="100%" stop-color="#ec4899" />
+            </linearGradient>
+          </defs>
+          <circle class="tr" cx="8" cy="8" r="${ringR}" />
+          <circle class="fg" cx="8" cy="8" r="${ringR}" stroke="url(#holdGrad)" stroke-dasharray="${ringCirc.toFixed(2)}" stroke-dashoffset="${ringCirc.toFixed(2)}" transform="rotate(-90 8 8)" />
+        </svg>
+        <span>元素选择器</span>
+        <span class="hold-pct">0%</span>
+      </div>
+    `;
+    document.body.appendChild(host);
+    holdHost = host;
+
+    const fillEl = shadow.querySelector<HTMLElement>('.hold-bar-fill');
+    const ringFg = shadow.querySelector<SVGCircleElement>('.hold-ring .fg');
+    const pctEl = shadow.querySelector<HTMLElement>('.hold-pct');
+
+    return (progress: number) => {
+      const p = Math.max(0, Math.min(1, progress));
+      if (fillEl) fillEl.style.width = `${(p * 100).toFixed(1)}%`;
+      if (ringFg) ringFg.setAttribute('stroke-dashoffset', (ringCirc * (1 - p)).toFixed(2));
+      if (pctEl) pctEl.textContent = `${Math.round(p * 100)}%`;
+    };
   };
 
   // 4. 对话框模型选择正右侧内嵌 Shadow DOM 扁平 3 单元 + ≥80% 压缩微按钮
@@ -1097,34 +1408,137 @@ function bootstrapLayer2(): void {
         pullTelemetry(false);
       }
 
-      // 绑定长按弹出 Model Lab（短按完全保留原生菜单）
-      if (CFG.flags.effortSlider && !trigger.hasAttribute(LONGPRESS_BOUND_ATTR)) {
+      // 绑定长按蓄能进度特效呼出 Model Lab（短按完全保留原生菜单，长按 460ms 满格呼出元素选择器）
+      if (!trigger.hasAttribute(LONGPRESS_BOUND_ATTR)) {
         trigger.setAttribute(LONGPRESS_BOUND_ATTR, '1');
-        let pressTimer: number | null = null;
+        const HOLD_MS = 460;
+        const VISUAL_DELAY_MS = 65;
+        let pressing = false;
+        let triggered = false;
         let suppressNextClick = false;
+        let bypassIntercept = false;
+        let downX = 0;
+        let downY = 0;
+        let startTs = 0;
+        let holdTimer: number | null = null;
+        let updateVisual: ((p: number) => void) | null = null;
 
-        const clearPress = () => {
-          if (pressTimer !== null) {
-            window.clearTimeout(pressTimer);
-            pressTimer = null;
-          }
-          trigger.removeAttribute('data-agy-prism-pressing');
+        const detachWindowHoldListeners = () => {
+          window.removeEventListener('pointermove', onWinPointerMove, true);
+          window.removeEventListener('pointerup', onWinPointerUp, true);
+          window.removeEventListener('pointercancel', onWinPointerCancel, true);
         };
 
-        trigger.addEventListener('pointerdown', (ev) => {
-          if ((ev as PointerEvent).button !== 0) return;
-          suppressNextClick = false;
-          trigger.setAttribute('data-agy-prism-pressing', '1');
-          pressTimer = window.setTimeout(() => {
-            pressTimer = null;
-            suppressNextClick = true;
-            trigger.removeAttribute('data-agy-prism-pressing');
-            openModelLabPopup(trigger);
-          }, 340);
-        });
-        trigger.addEventListener('pointerup', clearPress);
-        trigger.addEventListener('pointerleave', clearPress);
-        trigger.addEventListener('pointercancel', clearPress);
+        const cancelHold = (burst = false) => {
+          pressing = false;
+          if (holdTimer !== null) {
+            window.clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+          detachWindowHoldListeners();
+          updateVisual = null;
+          trigger.removeAttribute('data-agy-prism-pressing');
+          cleanupHoldOverlay(burst);
+        };
+
+        const completeHold = () => {
+          if (!pressing || triggered) return;
+          triggered = true;
+          suppressNextClick = true;
+          updateVisual?.(1);
+          cancelHold(true);
+          openModelLabPopup(trigger);
+        };
+
+        const onWinPointerMove = (ev: Event) => {
+          if (!pressing) return;
+          const pe = ev as PointerEvent;
+          if (Math.hypot(pe.clientX - downX, pe.clientY - downY) > 10) {
+            cancelHold(false);
+          }
+        };
+
+        const onWinPointerUp = (ev: Event) => {
+          if (bypassIntercept) return;
+          const wasPressing = pressing;
+          const wasTriggered = triggered;
+          if (wasPressing && !wasTriggered) {
+            cancelHold(false);
+            // 短按松手：若宿主菜单未在随后的自然 click 中展开（如仅靠 pointerdown 触发的 Radix 菜单），平滑补发一次原生 pointerdown
+            const pe = ev as PointerEvent;
+            window.setTimeout(() => {
+              if (trigger.getAttribute('aria-expanded') === 'true' || openMlabHost) return;
+              bypassIntercept = true;
+              try {
+                trigger.dispatchEvent(
+                  new PointerEvent('pointerdown', {
+                    bubbles: true,
+                    cancelable: true,
+                    button: 0,
+                    clientX: pe.clientX,
+                    clientY: pe.clientY,
+                    pointerId: pe.pointerId || 1,
+                    pointerType: pe.pointerType || 'mouse'
+                  })
+                );
+              } finally {
+                bypassIntercept = false;
+              }
+            }, 16);
+          } else if (wasTriggered) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        };
+
+        const onWinPointerCancel = () => {
+          if (pressing) cancelHold(false);
+        };
+
+        disposers.push(() => cancelHold(false));
+
+        trigger.addEventListener(
+          'pointerdown',
+          (ev) => {
+            const pe = ev as PointerEvent;
+            if (bypassIntercept || pe.button !== 0) return;
+            // 在捕获阶段拦截即时按下传播，避免原生菜单在长按蓄能期间顶出遮挡
+            ev.stopPropagation();
+            cancelHold(false);
+            pressing = true;
+            triggered = false;
+            suppressNextClick = false;
+            downX = pe.clientX;
+            downY = pe.clientY;
+            startTs = performance.now();
+            trigger.setAttribute('data-agy-prism-pressing', '1');
+
+            window.addEventListener('pointermove', onWinPointerMove, true);
+            window.addEventListener('pointerup', onWinPointerUp, true);
+            window.addEventListener('pointercancel', onWinPointerCancel, true);
+
+            // 使用定时器兜底确保 460ms 必触发，同时用 rAF 丝滑推进流光与圆环进度
+            holdTimer = window.setTimeout(() => completeHold(), HOLD_MS);
+
+            const tick = (now: number) => {
+              if (!pressing) return;
+              const elapsed = now - startTs;
+              if (elapsed >= VISUAL_DELAY_MS && !updateVisual) {
+                updateVisual = createHoldOverlay(trigger);
+              }
+              const progress = Math.min(1, Math.max(0, (elapsed - VISUAL_DELAY_MS) / (HOLD_MS - VISUAL_DELAY_MS)));
+              updateVisual?.(progress);
+              if (elapsed >= HOLD_MS) {
+                completeHold();
+                return;
+              }
+              holdRaf = requestAnimationFrame(tick);
+            };
+            holdRaf = requestAnimationFrame(tick);
+          },
+          true
+        );
+
         trigger.addEventListener(
           'click',
           (ev) => {

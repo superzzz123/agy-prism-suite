@@ -34,22 +34,121 @@ export interface ElementInfo {
 
 export interface FeaturedModelElement {
   symbol: string;
-  tone: 'mint' | 'violet' | 'coral' | 'amber';
+  tone: 'mint' | 'violet' | 'coral' | 'amber' | 'sky';
   color: string;
   accent: string;
   displayName: string;
+  familyKey: string;
   matchRegex: RegExp;
+  excludeRegex?: RegExp;
 }
 
 export const FEATURED_MODEL_ELEMENTS: FeaturedModelElement[] = [
-  { symbol: 'H', tone: 'mint', color: '#3cc69e', accent: '#7be8c7', displayName: 'Hydrogen · Flash Lite', matchRegex: /flash[-_\s]?lite|hydrogen/i },
-  { symbol: 'He', tone: 'mint', color: '#22d3ee', accent: '#7dd3fc', displayName: 'Helium · 轻快模型', matchRegex: /helium|2\.5.*flash/i },
-  { symbol: 'C', tone: 'violet', color: '#a46ff2', accent: '#d2b4ff', displayName: 'Carbon · Claude 系列', matchRegex: /claude|sonnet|opus/i },
-  { symbol: 'Ne', tone: 'coral', color: '#e36e45', accent: '#f7a588', displayName: 'Neon · Gemini 4 Pro / Neon', matchRegex: /neon|gemini.*pro/i },
-  { symbol: 'Ar', tone: 'mint', color: '#3cc69e', accent: '#7be8c7', displayName: 'Argon · Gemini 4 Flash / Argon', matchRegex: /argon|flash/i },
-  { symbol: 'Kr', tone: 'violet', color: '#a478f0', accent: '#cfb6ff', displayName: 'Krypton · 高阶推理', matchRegex: /krypton|opus|thinking/i },
-  { symbol: 'Xe', tone: 'amber', color: '#f4c86a', accent: '#fae0a0', displayName: 'Xenon · GPT / 第三方', matchRegex: /gpt|o3|o4|xenon/i }
+  {
+    symbol: 'Ne',
+    tone: 'coral',
+    color: '#e36e45',
+    accent: '#f7a588',
+    displayName: 'Gemini 4 Neon',
+    familyKey: 'neon',
+    matchRegex: /gemini.*neon|\bneon\b/i,
+    excludeRegex: /orchestrator/i
+  },
+  {
+    symbol: 'C',
+    tone: 'violet',
+    color: '#8b5cf6',
+    accent: '#c4b5fd',
+    displayName: 'Gemini 4 Carbon',
+    familyKey: 'carbon',
+    matchRegex: /gemini.*carbon|\bcarbon\b/i,
+    excludeRegex: /orchestrator/i
+  },
+  {
+    symbol: 'Ar',
+    tone: 'mint',
+    color: '#14b8a6',
+    accent: '#5eead4',
+    displayName: 'Gemini 4 Argon',
+    familyKey: 'argon',
+    matchRegex: /gemini.*argon|\bargon\b/i,
+    excludeRegex: /orchestrator/i
+  },
+  {
+    symbol: 'H',
+    tone: 'sky',
+    color: '#38bdf8',
+    accent: '#7dd3fc',
+    displayName: 'Gemini 4 Hydrogen',
+    familyKey: 'hydrogen',
+    matchRegex: /gemini.*hydrogen|\bhydrogen\b|flash[-_\s]?lite/i,
+    excludeRegex: /orchestrator/i
+  },
+  {
+    symbol: 'F',
+    tone: 'sky',
+    color: '#06b6d4',
+    accent: '#67e8f9',
+    displayName: 'Gemini 3.8 Flash',
+    familyKey: 'flash',
+    matchRegex: /\bflash\b/i,
+    excludeRegex: /lite/i
+  },
+  {
+    symbol: 'O',
+    tone: 'amber',
+    color: '#f59e0b',
+    accent: '#fde68a',
+    displayName: 'Orchestrator 编排器',
+    familyKey: 'orchestrator',
+    matchRegex: /orchestrator/i
+  },
+  {
+    symbol: 'Kr',
+    tone: 'violet',
+    color: '#a855f7',
+    accent: '#d8b4fe',
+    displayName: 'Claude Opus',
+    familyKey: 'opus',
+    matchRegex: /claude.*opus|\bopus\b/i
+  },
+  {
+    symbol: 'Si',
+    tone: 'mint',
+    color: '#10b981',
+    accent: '#6ee7b7',
+    displayName: 'Claude Sonnet',
+    familyKey: 'sonnet',
+    matchRegex: /claude.*sonnet|\bsonnet\b/i
+  },
+  {
+    symbol: 'Xe',
+    tone: 'amber',
+    color: '#eab308',
+    accent: '#fef08a',
+    displayName: 'GPT-OSS / 第三方',
+    familyKey: 'gpt',
+    matchRegex: /gpt|o3|o4|oss/i
+  }
 ];
+
+/** 思考等级催化剂元素：投入此类元素时自动联动切换对应思考强度 */
+export const THINKING_CATALYST_MAP: Record<string, { heat: HeatLevel; label: string }> = {
+  He: { heat: 'low', label: '极速冷却 · 切至 Low' },
+  N: { heat: 'low', label: '轻盈惰化 · 切至 Low' },
+  B: { heat: 'medium', label: '稳态均衡 · 切至 Medium' },
+  Mg: { heat: 'medium', label: '平衡催化 · 切至 Medium' },
+  Al: { heat: 'medium', label: '日常均衡 · 切至 Medium' },
+  Ti: { heat: 'high', label: '高强增压 · 切至 High' },
+  Fe: { heat: 'high', label: '深度催化 · 切至 High' },
+  Co: { heat: 'high', label: '蓝焰推理 · 切至 High' },
+  Au: { heat: 'high', label: '高阶熔炼 · 切至 High' },
+  Pt: { heat: 'xhigh', label: '超频催化 · 切至 Extra High' },
+  W: { heat: 'xhigh', label: '极温聚焦 · 切至 Extra High' },
+  Ir: { heat: 'xhigh', label: '极限推导 · 切至 Extra High' }
+};
+
+export const EXTRA_MODEL_FALLBACK_SYMBOLS = ['Ge', 'Cu', 'Zn', 'Ag', 'Sn', 'Ga', 'Zr', 'Nb'] as const;
 
 export const FEATURED_SYMBOL_SET = new Set(FEATURED_MODEL_ELEMENTS.map((e) => e.symbol));
 export const FEATURED_BY_SYMBOL = new Map(FEATURED_MODEL_ELEMENTS.map((e) => [e.symbol, e]));
