@@ -806,6 +806,8 @@ function bootstrapLayer2(): void {
         kind: openPopoverKind,
         isDark,
         session: s,
+        quotaGroups: telemetry?.groups ?? [],
+        quotaState: telemetry?.quotaState ?? 'unknown',
         modelLabel,
         vizStyle,
         subTrack,

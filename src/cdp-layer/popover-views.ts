@@ -9,6 +9,8 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import type {
+  QuotaBucketItem,
+  QuotaGroupItem,
   SessionMetrics,
   SessionTurnPoint
 } from '../shared/types.js';
@@ -25,6 +27,8 @@ export interface PopoverRenderState {
   kind: PopKind;
   isDark: boolean;
   session: SessionMetrics | null;
+  quotaGroups: QuotaGroupItem[];
+  quotaState: string;
   modelLabel: string;
   vizStyle: ContextVizStyle;
   subTrack: SubTrackMode;
@@ -1115,6 +1119,122 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
   `;
 }
 
+function fmtResetInfo(resetAtMs: number | null, resetTime: string | null): string {
+  const ts = resetAtMs ?? (resetTime ? Date.parse(resetTime) : Number.NaN);
+  if (!Number.isFinite(ts) || ts <= 0) return '重置时间待同步';
+  const now = Date.now();
+  const diff = ts - now;
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const nowD = new Date(now);
+  const sameDay =
+    d.getFullYear() === nowD.getFullYear() &&
+    d.getMonth() === nowD.getMonth() &&
+    d.getDate() === nowD.getDate();
+  const clockStr = sameDay
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+  if (diff <= 60_000) return `即将重置 · ${clockStr}`;
+  const totalMin = Math.floor(diff / 60_000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  let rel = '';
+  if (days > 0) rel = hours > 0 ? `${days}天${hours}时后` : `${days}天后`;
+  else if (hours > 0) rel = mins > 0 ? `${hours}时${mins}分后` : `${hours}小时后`;
+  else rel = `${mins}分后`;
+  return `${rel} · ${clockStr}`;
+}
+
+function pickQuotaWindowBuckets(
+  groups: QuotaGroupItem[],
+  modelHint: string
+): { bucket5h: QuotaBucketItem | null; bucket7d: QuotaBucketItem | null } {
+  const all: Array<{ bucket: QuotaBucketItem; groupName: string }> = [];
+  for (const g of groups) {
+    for (const b of g.buckets ?? []) {
+      all.push({ bucket: b, groupName: g.displayName || '' });
+    }
+  }
+  if (all.length === 0) return { bucket5h: null, bucket7d: null };
+
+  const hintLower = (modelHint || '').toLowerCase();
+  const isFamilyMatch = (item: { bucket: QuotaBucketItem; groupName: string }): boolean => {
+    const text = `${item.groupName} ${item.bucket.bucketId} ${item.bucket.displayName}`.toLowerCase();
+    if (hintLower.includes('claude') && text.includes('claude')) return true;
+    if (hintLower.includes('gemini') && text.includes('gemini')) return true;
+    if (hintLower.includes('gpt') && text.includes('gpt')) return true;
+    return false;
+  };
+
+  const selectBest = (re: RegExp): QuotaBucketItem | null => {
+    const matched = all.filter((x) => re.test(`${x.bucket.window} ${x.bucket.bucketId} ${x.bucket.displayName}`));
+    if (matched.length === 0) return null;
+    const fam = matched.filter(isFamilyMatch);
+    const pool = fam.length > 0 ? fam : matched;
+    pool.sort((a, b) => a.bucket.remainingPercent - b.bucket.remainingPercent);
+    return pool[0].bucket;
+  };
+
+  return {
+    bucket5h: selectBest(/5h|5\s*hour|five/i),
+    bucket7d: selectBest(/week|7d|7\s*day/i)
+  };
+}
+
+function renderQuotaWindowStripHtml(
+  groups: QuotaGroupItem[],
+  quotaState: string,
+  modelHint: string,
+  isDark: boolean
+): string {
+  const { bucket5h, bucket7d } = pickQuotaWindowBuckets(groups, modelHint);
+
+  const renderTile = (title: string, badge: string, b: QuotaBucketItem | null): string => {
+    if (!b) {
+      const fallback = quotaState === 'no_permission' ? '无权限读取' : quotaState === 'error' ? '暂未连接' : '同步中…';
+      return `
+        <div class="cv-qcard">
+          <div class="cv-qcard-top">
+            <span class="cv-qcard-lbl">${title} <span class="cv-qbadge">${badge}</span></span>
+            <span class="cv-qcard-pct mut">--%</span>
+          </div>
+          <div class="cv-qtrack"><div class="cv-qfill" style="width:0%"></div></div>
+          <div class="cv-qcard-reset">${fallback}</div>
+        </div>
+      `;
+    }
+    const pct = Math.max(0, Math.min(100, b.remainingPercent));
+    const toneCol = pct <= 20 ? '#f43f5e' : pct <= 45 ? '#f59e0b' : isDark ? '#34d399' : '#10b981';
+    const pctCls = pct <= 20 ? 'is-danger' : pct <= 45 ? 'is-warn' : 'is-ok';
+    const resetTxt = fmtResetInfo(b.resetAtMs, b.resetTime);
+    const paceTip =
+      b.pacePercentPerHour !== null && b.pacePercentPerHour > 0
+        ? `当前消耗速率约 ${b.pacePercentPerHour.toFixed(1)}%/h`
+        : `${b.displayName || title} 剩余 ${pct}%`;
+    return `
+      <div class="cv-qcard" title="${esc(paceTip)}">
+        <div class="cv-qcard-top">
+          <span class="cv-qcard-lbl">${title} <span class="cv-qbadge">${badge}</span></span>
+          <span class="cv-qcard-pct ${pctCls}">${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%</span>
+        </div>
+        <div class="cv-qtrack">
+          <div class="cv-qfill" style="width:${pct.toFixed(1)}%;background:${toneCol};"></div>
+        </div>
+        <div class="cv-qcard-reset">重置 ${esc(resetTxt)}</div>
+      </div>
+    `;
+  };
+
+  return `
+    <div class="cv-quota-2">
+      ${renderTile('5 小时额度', '5h', bucket5h)}
+      ${renderTile('7 天额度', '7d', bucket7d)}
+    </div>
+  `;
+}
+
 function renderUsagePopHtml(st: PopoverRenderState): string {
   const s = st.session;
   const turns = s?.allTurns && s.allTurns.length > 0 ? s.allTurns : (s?.recentTurns ?? []);
@@ -1202,12 +1322,14 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
           <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">请求</button>
           <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">费用</button>
         </div>
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新当前会话用量">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新额度与当前会话用量">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
       </div>
     </div>
 
-    <div class="cv-card" style="padding:8px 10px;">
+    ${renderQuotaWindowStripHtml(st.quotaGroups, st.quotaState, st.modelLabel, st.isDark)}
+
+    <div class="cv-card" style="padding:6.5px 9px;">
       ${hm.html}
     </div>
 
@@ -1697,7 +1819,75 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-tbl .mid, .cv-req-tbl .mid { color: ${isDark ? '#fbbf24' : '#d97706'}; font-weight: 600; }
     .cv-tbl .slow, .cv-req-tbl .slow { color: ${isDark ? '#fb7185' : '#e11d48'}; font-weight: 600; }
 
-    /* 用量热力图 + 3 格筛选卡 + 11 列明细表（复刻附件图美学） */
+    /* 5h / 7d 额度与重置时间双联卡（默认置于用量弹框顶部） */
+    .cv-quota-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .cv-qcard {
+      background: ${subCardBg};
+      border: 1px solid ${borderSub};
+      border-radius: 8px;
+      padding: 6px 8.5px;
+      min-width: 0;
+    }
+    .cv-qcard-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .cv-qcard-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 9.5px;
+      font-weight: 600;
+      color: ${text};
+      white-space: nowrap;
+    }
+    .cv-qbadge {
+      font-size: 8px;
+      font-weight: 600;
+      padding: 0.5px 4px;
+      border-radius: 4px;
+      background: ${isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)'};
+      color: ${muted};
+    }
+    .cv-qcard-pct {
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .cv-qcard-pct.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
+    .cv-qcard-pct.is-warn { color: ${isDark ? '#fbbf24' : '#d97706'}; }
+    .cv-qcard-pct.is-danger { color: ${isDark ? '#fb7185' : '#e11d48'}; }
+    .cv-qcard-pct.mut { color: ${muted}; }
+    .cv-qtrack {
+      height: 4.5px;
+      border-radius: 999px;
+      background: ${trackBg};
+      overflow: hidden;
+    }
+    .cv-qfill {
+      height: 100%;
+      border-radius: 999px;
+    }
+    .cv-qcard-reset {
+      margin-top: 3.5px;
+      font-size: 8.5px;
+      color: ${muted};
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 用量热力图 + 3 格筛选卡 + 10 列明细表 */
     .cv-hm-wrap { width: 100%; overflow-x: auto; }
     .cv-hm-svg { width: 100%; height: auto; display: block; }
     .cv-hm-legend {
@@ -1772,7 +1962,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       margin-bottom: 5px;
     }
     .cv-req-wrap {
-      max-height: 168px;
+      max-height: 132px;
       overflow: auto;
       border: 1px solid ${borderSub};
       border-radius: 8.5px;
