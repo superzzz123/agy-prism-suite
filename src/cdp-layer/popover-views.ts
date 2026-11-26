@@ -140,11 +140,11 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
   if (turns.length === 0) {
     return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
   }
-  const w = 632;
-  const h = 56;
+  const w = 510;
+  const h = 44;
   const padX = 4;
-  const barGap = 4.5;
-  const barW = Math.max(8, Math.min(22, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
+  const barGap = 4;
+  const barW = Math.max(7, Math.min(18, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
   const totalDrawW = turns.length * barW + (turns.length - 1) * barGap;
   const startX = Math.max(padX, w - padX - totalDrawW);
 
@@ -174,7 +174,7 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
   const last = turns[turns.length - 1];
   const deltaTxt = `${last.deltaTokens >= 0 ? '+' : ''}${fmtNum(last.deltaTokens)}`;
   return `
-    <svg class="cv-svg-chart" style="height:56px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <svg class="cv-svg-chart" style="height:44px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
       <line x1="0" y1="${h - 3}" x2="${w}" y2="${h - 3}" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="1" />
       ${bars}
     </svg>
@@ -194,12 +194,12 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
     return `<div class="cv-empty">等待流式生成完成后显示各轮吞吐趋势</div>`;
   }
 
-  const w = 632;
-  const h = 98;
-  const padL = 34;
-  const padR = 14;
-  const padT = 13;
-  const padB = 16;
+  const w = 510;
+  const h = 78;
+  const padL = 32;
+  const padR = 12;
+  const padT = 11;
+  const padB = 15;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -491,7 +491,7 @@ function buildSessionHeatmapHtml(
     }
   ];
 
-  const maxCols = 44;
+  const maxCols = 38;
   const alignStart = (ts: number, stepMs: number): number => {
     if (stepMs === 86_400_000) {
       const d0 = new Date(ts);
@@ -549,14 +549,14 @@ function buildSessionHeatmapHtml(
   const activeSlots = slots.filter((sl) => sl.requests > 0);
   const maxVal = activeSlots.length > 0 ? Math.max(...activeSlots.map(getVal), 0.0001) : 1;
 
-  // 严格铺满卡片有效宽度（648px），当真实列数很小时（如刚发 1-2 条）自适应紧凑块宽
-  const leftAxisW = 30;
-  const gap = 2.6;
-  const targetPlotW = 648 - leftAxisW - 2;
+  // 严格铺满精巧卡片有效宽度（522px），当真实列数很小时自适应紧凑块宽
+  const leftAxisW = 28;
+  const gap = 2.4;
+  const targetPlotW = 522 - leftAxisW - 2;
   const rawCell = (targetPlotW - gap * Math.max(0, colCount - 1)) / Math.max(1, colCount);
-  const cellSize = Number(Math.max(10.5, Math.min(18, rawCell)).toFixed(1));
+  const cellSize = Number(Math.max(9.2, Math.min(18, rawCell)).toFixed(1));
   const step = cellSize + gap;
-  const topAxisH = 14;
+  const topAxisH = 13;
   const svgW = leftAxisW + colCount * step + 2;
   const svgH = topAxisH + rows * step + 2;
   const lblCol = isDark ? '#7c8496' : '#94a3b8';
@@ -971,7 +971,6 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
                     <th class="r">首字</th>
                     <th class="r">耗时</th>
                     <th class="r">速率</th>
-                    <th class="r">缓存命中</th>
                     <th class="r">产出 / Δ</th>
                   </tr>
                 </thead>
@@ -988,7 +987,6 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
                         <td class="r">${fmtSecShort(r.ttftMs)}</td>
                         <td class="r ${durCls}">${fmtSecShort(dur)}</td>
                         <td class="r ${spCls}">${r.tps ? `${r.tps} t/s` : '—'}</td>
-                        <td class="r">${r.cacheHitRate.toFixed(1)}%</td>
                         <td class="r">${fmtNum(r.outputTokens)} / ${r.deltaTokens >= 0 ? '+' : ''}${fmtNum(r.deltaTokens)}</td>
                       </tr>`;
                     })
@@ -1280,8 +1278,8 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   return renderUsagePopHtml(st);
 }
 
-export const UNIFIED_POPOVER_WIDTH = 692;
-export const UNIFIED_POPOVER_HEIGHT = 532;
+export const UNIFIED_POPOVER_WIDTH = 564;
+export const UNIFIED_POPOVER_HEIGHT = 460;
 
 export function getPopoverWidth(_kind: PopKind): number {
   return UNIFIED_POPOVER_WIDTH;
@@ -1340,7 +1338,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       overflow-y: auto;
       overflow-x: hidden;
       display: block;
-      padding: 9px 11px 10px;
+      padding: 8px 10px 9px;
     }
     .cv-body::-webkit-scrollbar { width: 4px; height: 4px; }
     .cv-body::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
@@ -1430,9 +1428,9 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       display: block;
       background: ${cardBg};
       border: 1px solid ${borderSub};
-      border-radius: 9px;
-      padding: 8px 10px;
-      margin-bottom: 7px;
+      border-radius: 8.5px;
+      padding: 7px 9px;
+      margin-bottom: 6px;
     }
     .cv-card:last-child { margin-bottom: 0; }
     .cv-sec-title {
@@ -1448,11 +1446,11 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-lbl { font-size: 9px; color: ${muted}; }
     .cv-empty { font-size: 9.5px; color: ${muted}; text-align: center; padding: 10px 0; }
 
-    /* 上下文可视化双列布局（匹配 132x132 统一光学舞台） */
+    /* 上下文可视化双列布局（匹配 108x108 精致光学舞台） */
     .cv-ctx-grid {
       display: grid;
-      grid-template-columns: 136px minmax(0, 1fr);
-      gap: 14px;
+      grid-template-columns: 110px minmax(0, 1fr);
+      gap: 11px;
       align-items: center;
     }
     .cv-viz-col {
@@ -1676,7 +1674,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
 
     /* 紧凑性能表 */
     .cv-speed-tbl-wrap {
-      max-height: 154px;
+      max-height: 116px;
       overflow-y: auto;
     }
     .cv-speed-tbl-wrap::-webkit-scrollbar { width: 4px; }
@@ -1774,10 +1772,10 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       margin-bottom: 5px;
     }
     .cv-req-wrap {
-      max-height: 224px;
+      max-height: 168px;
       overflow: auto;
       border: 1px solid ${borderSub};
-      border-radius: 9px;
+      border-radius: 8.5px;
       background: ${subCardBg};
     }
     .cv-req-wrap::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -1785,7 +1783,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-req-tbl {
       width: 100%;
       border-collapse: collapse;
-      font-size: 9.5px;
+      font-size: 9px;
       font-variant-numeric: tabular-nums;
     }
     .cv-req-tbl thead th {
@@ -1794,23 +1792,23 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       z-index: 2;
       background: ${isDark ? '#181b24' : '#f8fafc'};
       color: ${muted};
-      font-size: 8.5px;
+      font-size: 8px;
       font-weight: 600;
       text-align: left;
-      padding: 6px 6px;
+      padding: 5px 4px;
       border-bottom: 1px solid ${borderSub};
       white-space: nowrap;
     }
     .cv-req-tbl th.r, .cv-req-tbl td.r { text-align: right; }
     .cv-req-tbl tbody td {
-      padding: 5px 6px;
+      padding: 4.2px 4px;
       border-bottom: 1px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.048)'};
       color: ${text};
       white-space: nowrap;
     }
     .cv-req-tbl tbody tr:last-child td { border-bottom: none; }
     .cv-req-tbl tbody tr:hover td { background: ${hoverBg}; }
-    .cv-mod-cell { max-width: 132px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .cv-mod-cell { max-width: 96px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .cv-req-tbl td.cost { color: ${isDark ? '#34d399' : '#059669'}; font-weight: 600; }
     .cv-st { font-size: 9px; font-weight: 600; }
     .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
@@ -1818,23 +1816,23 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
 
     /* 本会话拆解上下结构（零空白浪费） */
     .cv-session-stack { display: flex; flex-direction: column; gap: 7px; }
-    .cv-donut-wide { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; align-items: center; }
-    .cv-donut-svg { width: 76px; height: 76px; display: block; }
+    .cv-donut-wide { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; align-items: center; }
+    .cv-donut-svg { width: 68px; height: 68px; display: block; }
     .cv-donut-metrics {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 6px;
+      gap: 5px;
     }
     .cv-donut-cell {
       background: ${subCardBg};
       border: 1px solid ${borderSub};
-      border-radius: 7.5px;
-      padding: 6px 8px;
+      border-radius: 7px;
+      padding: 5px 7px;
       min-width: 0;
     }
     .cv-donut-cell-v {
-      margin-top: 3px;
-      font-size: 12px;
+      margin-top: 2px;
+      font-size: 11px;
       color: ${text};
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -1842,7 +1840,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       text-overflow: ellipsis;
     }
     .cv-cat-list {
-      max-height: 220px;
+      max-height: 168px;
       overflow-y: auto;
       padding-right: 2px;
     }

@@ -22,13 +22,13 @@ export interface ContextVizSpec {
 }
 
 export const CONTEXT_VIZ_SPECS: readonly ContextVizSpec[] = [
-  { id: 'vial', label: '光学试管', short: '光学试管', desc: '硼硅圆底玻璃试管与实时液面微澜' },
-  { id: 'orb', label: '流体水球', short: '流体水球', desc: '球形玻璃罩内双层流体波与焦散光晕' },
-  { id: 'grid', label: '晶格矩阵', short: '晶格矩阵', desc: '10×10 光学微晶格波扫矩阵，每格代表 1%' },
-  { id: 'gauge', label: '精密仪表', short: '精密仪表', desc: '240° 刻度仪表弧与脉冲游标流光' },
-  { id: 'prism', label: '棱镜能量', short: '棱镜能量', desc: '12 节多面体切面持续充能折射柱' },
-  { id: 'rings', label: '同心双环', short: '同心双环', desc: '外环上下文占比与扫描光环 + 内环缓存命中' },
-  { id: 'hourglass', label: '折光沙漏', short: '折光沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' }
+  { id: 'vial', label: '光学试管', short: '试管', desc: '硼硅圆底玻璃试管与实时液面微澜' },
+  { id: 'orb', label: '流体水球', short: '水球', desc: '球形玻璃罩内双层流体波与焦散光晕' },
+  { id: 'grid', label: '晶格矩阵', short: '晶格', desc: '10×10 光学微晶格波扫矩阵，每格代表 1%' },
+  { id: 'gauge', label: '精密仪表', short: '仪表', desc: '240° 刻度仪表弧与脉冲游标流光' },
+  { id: 'prism', label: '棱镜能量', short: '棱镜', desc: '12 节多面体切面持续充能折射柱' },
+  { id: 'rings', label: '同心双环', short: '双环', desc: '外环上下文占比与扫描光环 + 内环缓存命中' },
+  { id: 'hourglass', label: '折光沙漏', short: '沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' }
 ] as const;
 
 export interface ContextVizData {
@@ -1100,32 +1100,32 @@ export function buildContextVisualsCss(isDark: boolean): string {
   const borderSub = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(148,163,184,0.22)';
   return `
     .cviz-stage {
-      width: 132px;
-      height: 132px;
+      width: 108px;
+      height: 108px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
-    canvas.cviz-vial-canvas { width: 72px; height: 130px; display: block; }
-    canvas.cviz-orb-canvas { width: 128px; height: 128px; display: block; }
-    canvas.cviz-hg-canvas { width: 124px; height: 128px; display: block; }
-    .cviz-svg { width: 128px; height: 128px; display: block; overflow: visible; }
+    canvas.cviz-vial-canvas { width: 58px; height: 106px; display: block; }
+    canvas.cviz-orb-canvas { width: 104px; height: 104px; display: block; }
+    canvas.cviz-hg-canvas { width: 100px; height: 106px; display: block; }
+    .cviz-svg { width: 104px; height: 104px; display: block; overflow: visible; }
 
     /* 10x10 晶格波扫与末端脉冲 */
     .cviz-grid-box {
-      width: 124px;
+      width: 102px;
       display: flex;
       flex-direction: column;
       align-items: stretch;
-      gap: 4px;
+      gap: 3px;
     }
     .cviz-grid-10 {
       display: grid;
       grid-template-columns: repeat(10, 1fr);
-      gap: 2.5px;
-      padding: 5.5px;
-      border-radius: 9px;
+      gap: 2px;
+      padding: 4.5px;
+      border-radius: 8px;
       background: ${isDark ? 'rgba(0,0,0,0.26)' : 'rgba(241,245,249,0.9)'};
       border: 1px solid ${borderSub};
     }
@@ -1185,25 +1185,25 @@ export function buildContextVisualsCss(isDark: boolean): string {
 
     /* 12 节棱镜持续充能波动效 */
     .cviz-prism-wrap {
-      width: 118px;
-      height: 126px;
+      width: 98px;
+      height: 104px;
       display: flex;
       align-items: stretch;
       justify-content: center;
-      gap: 9px;
+      gap: 7px;
       padding: 2px 0;
     }
     .cviz-prism-col {
-      width: 50px;
+      width: 42px;
       display: flex;
       flex-direction: column;
-      gap: 2.8px;
-      padding: 4.5px;
-      border-radius: 8.5px;
+      gap: 2.2px;
+      padding: 3.5px;
+      border-radius: 7.5px;
       background: ${isDark ? 'rgba(0,0,0,0.28)' : 'rgba(241,245,249,0.92)'};
       border: 1px solid ${borderSub};
     }
-    .cviz-prism-seg { flex: 1; border-radius: 2.5px; min-height: 5.5px; }
+    .cviz-prism-seg { flex: 1; border-radius: 2px; min-height: 4.5px; }
     .cviz-prism-seg.is-charge { animation: cvizPrismCharge 2.4s ease-in-out infinite; }
     .cviz-prism-seg.is-top-glow { animation: cvizTopGlow 1.8s ease-in-out infinite; }
     @keyframes cvizPrismCharge {

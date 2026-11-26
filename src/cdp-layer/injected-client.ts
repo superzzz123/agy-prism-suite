@@ -477,25 +477,6 @@ function buildInlineBarShadowCss(isDark: boolean): string {
     .ico { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .ico-purple { color: ${purple}; }
 
-    .unit-compact {
-      display: none;
-      align-items: center;
-      gap: 2.5px;
-      height: 19px;
-      padding: 0 6px;
-      margin: 0 1px;
-      border-radius: 999px;
-      border: 1px solid rgba(244, 63, 94, 0.45);
-      background: linear-gradient(135deg, rgba(244, 63, 94, 0.22), rgba(249, 115, 22, 0.18));
-      color: ${isDark ? '#fecdd3' : '#be123c'};
-      font: 650 9.5px/1 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-      white-space: nowrap;
-      cursor: pointer;
-      transition: filter 140ms ease;
-    }
-    .unit-compact.is-show { display: inline-flex; }
-    .unit-compact:hover { filter: brightness(1.12); }
-
     .bar[data-density="compact"] .unit { padding: 0 3.5px; gap: 3px; }
     .bar[data-density="minimal"] .unit-speed,
     .bar[data-density="minimal"] .unit-tokens { display: none; }
@@ -1073,16 +1054,6 @@ function bootstrapLayer2(): void {
         : '当前会话上下文尚未就绪 · 点击查看';
     }
 
-    // 超过 80% 时紧邻上下文显现「压缩」微按钮
-    const compactBtn = root.querySelector<HTMLButtonElement>('.unit-compact');
-    if (compactBtn) {
-      const show = hasCtx && pct >= 80;
-      compactBtn.classList.toggle('is-show', show);
-      if (show) {
-        compactBtn.title = `上下文已达 ${pct}%，点击安全触发 /compact 压缩`;
-      }
-    }
-
     // 单元 2：输出速度
     const speedBtn = root.querySelector<HTMLElement>('.unit-speed');
     const speedVal = root.querySelector<HTMLElement>('.speed-val');
@@ -1189,7 +1160,6 @@ function bootstrapLayer2(): void {
               </svg>
               <span class="val-strong ctx-val">--%</span>
             </button>
-            <button type="button" class="unit-compact" aria-label="压缩上下文">⚡ 压缩</button>
             <button type="button" class="unit unit-speed" aria-label="模型输出速度" aria-expanded="false">
               <span class="ico" aria-hidden="true">
                 <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none">
@@ -1222,18 +1192,6 @@ function bootstrapLayer2(): void {
         bindUnit('.unit-ctx', 'context');
         bindUnit('.unit-speed', 'speed');
         bindUnit('.unit-tokens', 'usage');
-
-        const compactBtn = shadow.querySelector<HTMLButtonElement>('.unit-compact');
-        compactBtn?.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          const res = triggerSafeCompact(hostRef);
-          const orig = compactBtn.textContent || '⚡ 压缩';
-          compactBtn.textContent = res.ok ? '✓ 已发' : '有草稿';
-          compactBtn.title = res.message;
-          window.setTimeout(() => {
-            compactBtn.textContent = orig;
-          }, 1800);
-        });
 
         if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
           observedComposers.add(composer);
