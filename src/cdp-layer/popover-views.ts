@@ -140,11 +140,11 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
   if (turns.length === 0) {
     return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
   }
-  const w = 416;
-  const h = 48;
+  const w = 632;
+  const h = 56;
   const padX = 4;
-  const barGap = 3.5;
-  const barW = Math.max(6, Math.min(16, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
+  const barGap = 4.5;
+  const barW = Math.max(8, Math.min(22, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
   const totalDrawW = turns.length * barW + (turns.length - 1) * barGap;
   const startX = Math.max(padX, w - padX - totalDrawW);
 
@@ -174,7 +174,7 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
   const last = turns[turns.length - 1];
   const deltaTxt = `${last.deltaTokens >= 0 ? '+' : ''}${fmtNum(last.deltaTokens)}`;
   return `
-    <svg class="cv-svg-chart" style="height:48px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <svg class="cv-svg-chart" style="height:56px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
       <line x1="0" y1="${h - 3}" x2="${w}" y2="${h - 3}" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="1" />
       ${bars}
     </svg>
@@ -194,11 +194,11 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
     return `<div class="cv-empty">等待流式生成完成后显示各轮吞吐趋势</div>`;
   }
 
-  const w = 432;
-  const h = 86;
-  const padL = 32;
-  const padR = 12;
-  const padT = 12;
+  const w = 632;
+  const h = 98;
+  const padL = 34;
+  const padR = 14;
+  const padT = 13;
   const padB = 16;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
@@ -884,7 +884,7 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
           ? { cls: 'is-warn', txt: '高效稳健' }
           : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
 
-  const recentRows = [...turns].reverse().slice(0, 8);
+  const recentRows = [...turns].reverse().slice(0, 10);
 
   return `
     <div class="cv-top-strip">
@@ -961,35 +961,41 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
       </div>
       ${
         recentRows.length > 0
-          ? `<table class="cv-tbl">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>轮次</th>
-                  <th class="r">首字</th>
-                  <th class="r">耗时</th>
-                  <th class="r">速率</th>
-                  <th class="r">产出 / Δ</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${recentRows
-                  .map((r) => {
-                    const dur = r.durationMs ?? r.streamingMs;
-                    const durCls = !dur ? '' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
-                    const spCls = !r.tps ? '' : r.tps >= 95 ? 'fast' : r.tps >= 50 ? 'mid' : 'slow';
-                    return `<tr>
-                      <td class="mut">${fmtClock(r.timestampMs)}</td>
-                      <td>#${r.idx}</td>
-                      <td class="r">${fmtSecShort(r.ttftMs)}</td>
-                      <td class="r ${durCls}">${fmtSecShort(dur)}</td>
-                      <td class="r ${spCls}">${r.tps ? `${r.tps} t/s` : '—'}</td>
-                      <td class="r">${fmtNum(r.outputTokens)} / ${r.deltaTokens >= 0 ? '+' : ''}${fmtNum(r.deltaTokens)}</td>
-                    </tr>`;
-                  })
-                  .join('')}
-              </tbody>
-            </table>`
+          ? `<div class="cv-speed-tbl-wrap">
+              <table class="cv-tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>轮次</th>
+                    <th>模型</th>
+                    <th class="r">首字</th>
+                    <th class="r">耗时</th>
+                    <th class="r">速率</th>
+                    <th class="r">缓存命中</th>
+                    <th class="r">产出 / Δ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${recentRows
+                    .map((r) => {
+                      const dur = r.durationMs ?? r.streamingMs;
+                      const durCls = !dur ? '' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
+                      const spCls = !r.tps ? '' : r.tps >= 95 ? 'fast' : r.tps >= 50 ? 'mid' : 'slow';
+                      return `<tr>
+                        <td class="mut">${fmtClock(r.timestampMs)}</td>
+                        <td>#${r.idx}</td>
+                        <td class="cv-mod-cell" title="${esc(r.modelName)}">${esc(shortModel(r.modelName))}</td>
+                        <td class="r">${fmtSecShort(r.ttftMs)}</td>
+                        <td class="r ${durCls}">${fmtSecShort(dur)}</td>
+                        <td class="r ${spCls}">${r.tps ? `${r.tps} t/s` : '—'}</td>
+                        <td class="r">${r.cacheHitRate.toFixed(1)}%</td>
+                        <td class="r">${fmtNum(r.outputTokens)} / ${r.deltaTokens >= 0 ? '+' : ''}${fmtNum(r.deltaTokens)}</td>
+                      </tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
           : '<div class="cv-empty">尚无逐轮性能明细记录。</div>'
       }
     </div>
@@ -1274,10 +1280,11 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   return renderUsagePopHtml(st);
 }
 
-export function getPopoverWidth(kind: PopKind): number {
-  if (kind === 'usage') return 692;
-  if (kind === 'speed') return 478;
-  return 468;
+export const UNIFIED_POPOVER_WIDTH = 692;
+export const UNIFIED_POPOVER_HEIGHT = 532;
+
+export function getPopoverWidth(_kind: PopKind): number {
+  return UNIFIED_POPOVER_WIDTH;
 }
 
 // ---------------------------------------------------------------------------
@@ -1441,11 +1448,11 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-lbl { font-size: 9px; color: ${muted}; }
     .cv-empty { font-size: 9.5px; color: ${muted}; text-align: center; padding: 10px 0; }
 
-    /* 上下文可视化双列布局 */
+    /* 上下文可视化双列布局（匹配 132x132 统一光学舞台） */
     .cv-ctx-grid {
       display: grid;
-      grid-template-columns: 118px minmax(0, 1fr);
-      gap: 11px;
+      grid-template-columns: 136px minmax(0, 1fr);
+      gap: 14px;
       align-items: center;
     }
     .cv-viz-col {
@@ -1668,6 +1675,12 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-latest-v.is-down { color: ${isDark ? '#34d399' : '#059669'}; }
 
     /* 紧凑性能表 */
+    .cv-speed-tbl-wrap {
+      max-height: 154px;
+      overflow-y: auto;
+    }
+    .cv-speed-tbl-wrap::-webkit-scrollbar { width: 4px; }
+    .cv-speed-tbl-wrap::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
     .cv-tbl { width: 100%; border-collapse: collapse; font-size: 9.5px; font-variant-numeric: tabular-nums; }
     .cv-tbl th {
       text-align: left; font-size: 8.5px; font-weight: 600; color: ${muted};

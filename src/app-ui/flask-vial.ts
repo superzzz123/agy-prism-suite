@@ -266,6 +266,57 @@ interface VialBubble {
   alpha: number;
 }
 
+export interface ContextTone {
+  light: string;
+  mid: string;
+  deep: string;
+  rim: string;
+  backWave: string;
+  glow: string;
+  accent: string;
+  statusText: string;
+}
+
+/**
+ * 全部 7 种上下文占比可视化及底栏圆环的唯一权威调色盘（60% 偏高 / 80% 临界严格对齐）
+ */
+export function resolveContextTone(pct: number): ContextTone {
+  if (pct >= 80) {
+    return {
+      light: '#fda4af',
+      mid: '#f43f5e',
+      deep: '#be123c',
+      rim: '#ffe4e6',
+      backWave: 'rgba(251, 113, 133, 0.36)',
+      glow: 'rgba(244, 63, 94, 0.36)',
+      accent: '#fb7185',
+      statusText: '临界'
+    };
+  }
+  if (pct >= 60) {
+    return {
+      light: '#fde68a',
+      mid: '#f59e0b',
+      deep: '#b45309',
+      rim: '#fef3c7',
+      backWave: 'rgba(251, 191, 36, 0.34)',
+      glow: 'rgba(245, 158, 11, 0.34)',
+      accent: '#fbbf24',
+      statusText: '偏高'
+    };
+  }
+  return {
+    light: '#67e8f9',
+    mid: '#14b8a6',
+    deep: '#0284c7',
+    rim: '#cffafe',
+    backWave: 'rgba(56, 189, 248, 0.32)',
+    glow: 'rgba(20, 184, 166, 0.34)',
+    accent: '#2dd4bf',
+    statusText: '充裕'
+  };
+}
+
 export interface ContextVialOptions {
   isDark?: boolean;
 }
@@ -299,8 +350,15 @@ export class ContextVialCanvas {
     canvas.addEventListener('mouseenter', this.onEnter);
     canvas.addEventListener('mousemove', this.onMove);
     canvas.addEventListener('mouseleave', this.onLeave);
+    document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
   }
+
+  private readonly onVisibility = () => {
+    if (!document.hidden && this.animated && !this.destroyed) {
+      this.wake();
+    }
+  };
 
   private readonly onClick = () => {
     this.ripple(1.05, 6);
@@ -382,6 +440,7 @@ export class ContextVialCanvas {
     this.canvas.removeEventListener('mouseenter', this.onEnter);
     this.canvas.removeEventListener('mousemove', this.onMove);
     this.canvas.removeEventListener('mouseleave', this.onLeave);
+    document.removeEventListener('visibilitychange', this.onVisibility);
   }
 
   private spawnBubbles(count: number): void {
@@ -422,16 +481,16 @@ export class ContextVialCanvas {
       last = now;
 
       this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 5.2);
-      // 保留柔和的微呼吸波动，避免液面完全僵死
-      const baseEnergy = this.currentPct > 1 ? 0.14 : 0.05;
-      this.energy = Math.max(baseEnergy, this.energy * Math.pow(0.32, dt));
+      // 无交互时保持轻盈自然的呼吸微澜与缓慢晃动，绝不静止僵硬
+      const baseEnergy = this.currentPct > 1 ? 0.28 : 0.14;
+      this.energy = Math.max(baseEnergy, this.energy * Math.pow(0.38, dt));
 
-      // 二阶弹簧阻尼晃荡
-      const springForce = (this.targetTilt - this.tilt) * 28;
-      this.tiltVel = (this.tiltVel + springForce * dt) * Math.pow(0.14, dt);
+      const idleTargetTilt = this.targetTilt === 0 ? Math.sin(this.phase * 0.24) * 0.045 : this.targetTilt;
+      const springForce = (idleTargetTilt - this.tilt) * 24;
+      this.tiltVel = (this.tiltVel + springForce * dt) * Math.pow(0.16, dt);
       this.tilt += this.tiltVel * dt;
 
-      this.phase += dt * (2.1 + this.energy * 3.4);
+      this.phase += dt * (2.5 + this.energy * 3.0);
 
       const h = this.canvas.clientHeight || 136;
       const tubeTop = 14;
@@ -440,8 +499,8 @@ export class ContextVialCanvas {
       const fillRatio = Math.max(0.03, Math.min(0.95, this.currentPct / 100));
       const surfaceY = tubeBottom - innerH * fillRatio;
 
-      // 根据水位与活跃度温和补给微气泡
-      if (this.currentPct > 8 && this.bubbles.length < 10 && Math.random() < dt * (1.2 + this.energy * 2.5)) {
+      // 无交互时也持续稳定补给上浮微气泡
+      if (this.currentPct > 4 && this.bubbles.length < 11 && Math.random() < dt * (2.2 + this.energy * 2.5)) {
         this.spawnBubbles(1);
       }
       this.bubbles = this.bubbles.filter((b) => {
@@ -451,11 +510,7 @@ export class ContextVialCanvas {
       });
 
       this.render();
-      if (this.currentPct > 1 || Math.abs(this.targetPct - this.currentPct) > 0.12 || this.energy > 0.08) {
-        this.rafId = requestAnimationFrame(tick);
-      } else {
-        this.rafId = null;
-      }
+      this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -468,33 +523,14 @@ export class ContextVialCanvas {
     meniscus: string;
     halo: string;
   } {
-    if (pct >= 80) {
-      return {
-        top: '#fda4af',
-        mid: '#f43f5e',
-        bottom: '#be123c',
-        backWave: 'rgba(251, 113, 133, 0.36)',
-        meniscus: 'rgba(255, 228, 230, 0.92)',
-        halo: 'rgba(244, 63, 94, 0.34)'
-      };
-    }
-    if (pct >= 58) {
-      return {
-        top: '#fde68a',
-        mid: '#f59e0b',
-        bottom: '#d97706',
-        backWave: 'rgba(251, 191, 36, 0.34)',
-        meniscus: 'rgba(254, 249, 195, 0.92)',
-        halo: 'rgba(245, 158, 11, 0.30)'
-      };
-    }
+    const tone = resolveContextTone(pct);
     return {
-      top: '#5eead4',
-      mid: '#14b8a6',
-      bottom: '#0284c7',
-      backWave: 'rgba(56, 189, 248, 0.32)',
-      meniscus: 'rgba(204, 251, 241, 0.94)',
-      halo: 'rgba(20, 184, 166, 0.30)'
+      top: tone.light,
+      mid: tone.mid,
+      bottom: tone.deep,
+      backWave: tone.backWave,
+      meniscus: tone.rim,
+      halo: tone.glow
     };
   }
 

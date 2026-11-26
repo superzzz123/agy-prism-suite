@@ -14,6 +14,7 @@ import {
   ContextVisualController,
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
+import { resolveContextTone } from '../app-ui/flask-vial.js';
 import { ModelLabWidget } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
 import type {
@@ -23,6 +24,7 @@ import type {
   SessionMetrics
 } from '../shared/types.js';
 import {
+  UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
   fmtCost,
   fmtNum,
@@ -810,18 +812,14 @@ function bootstrapLayer2(): void {
       const composerBox = anchorHostEl.closest<HTMLElement>(
         '.surface-composer-card, .surface-composer, [data-testid="agent-input-box"]'
       );
-      const btnRect = anchorBtn.getBoundingClientRect();
       const boxRect = composerBox ? composerBox.getBoundingClientRect() : anchorHostEl.getBoundingClientRect();
       const panelW = Math.min(getPopoverWidth(openPopoverKind), window.innerWidth - 24);
 
-      // 水平对齐：优先贴近被点按钮（宽屏用量弹框向对话框中心居中对齐且绝不越界）
-      const desiredLeft =
-        openPopoverKind === 'usage'
-          ? boxRect.left + (boxRect.width - panelW) * 0.5
-          : btnRect.left - 14;
+      // 三个独立弹框统一等宽、等高且水平统一对齐对话框居中，切换时外框尺寸与位置零跳动
+      const desiredLeft = boxRect.left + (boxRect.width - panelW) * 0.5;
       const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, desiredLeft));
       const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
-      const maxH = Math.max(260, Math.min(window.innerHeight - 32, boxRect.top - 18));
+      const panelH = Math.max(280, Math.min(UNIFIED_POPOVER_HEIGHT, window.innerHeight - 32, boxRect.top - 18));
 
       const bodyHtml = renderPopoverBodyHtml({
         kind: openPopoverKind,
@@ -843,7 +841,7 @@ function bootstrapLayer2(): void {
 
       shadow.innerHTML = `
         <style>${buildStandalonePopoverCss(isDark, openPopoverKind)}</style>
-        <section class="cv-panel" data-pop-kind="${openPopoverKind}" style="left:${left}px;bottom:${bottom}px;max-height:${maxH}px;" role="dialog">
+        <section class="cv-panel" data-pop-kind="${openPopoverKind}" style="left:${left}px;bottom:${bottom}px;height:${panelH}px;" role="dialog">
           <div class="cv-body">${bodyHtml}</div>
         </section>
       `;
@@ -1062,7 +1060,7 @@ function bootstrapLayer2(): void {
         ctxFg.setAttribute('stroke', isDark ? '#d4d4d8' : '#64748b');
       } else {
         const frac = Math.max(0.02, Math.min(1, pct / 100));
-        const col = pct >= 80 ? '#f43f5e' : pct >= 60 ? '#f59e0b' : isDark ? '#22c55e' : '#16a34a';
+        const col = resolveContextTone(pct).mid;
         ctxFg.setAttribute('stroke-dasharray', circ.toFixed(2));
         ctxFg.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(2));
         ctxFg.setAttribute('stroke', col);

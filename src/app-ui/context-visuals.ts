@@ -1,8 +1,9 @@
 // 上下文占比 7 种光学可视化渲染引擎（净室自研，零外部依赖）
-// 支持自由切换：光学试管 / 流体水晶球 / 10×10 晶格矩阵 / 240° 精密仪表弧 / 棱镜能量柱 / 同心双环雷达 / 折光沙漏
+// 1. 全部 7 种样式共享唯一权威水位调色盘 resolveContextTone(pct)（<60% 青蓝 / 60-79% 琥珀 / ≥80% 珊瑚玫红）
+// 2. 全部 7 种样式均支持无交互时持续自动播放的细腻光学动效（Canvas 持续微澜/流沙 + SVG/CSS 流光/波扫/脉动）
 
 import type { ContextCategoryItem } from '../shared/types.js';
-import { ContextVialCanvas } from './flask-vial.js';
+import { ContextVialCanvas, resolveContextTone, type ContextTone } from './flask-vial.js';
 
 export type ContextVizStyle =
   | 'vial'
@@ -21,13 +22,13 @@ export interface ContextVizSpec {
 }
 
 export const CONTEXT_VIZ_SPECS: readonly ContextVizSpec[] = [
-  { id: 'vial', label: '光学试管', short: '试管', desc: '硼硅圆底玻璃试管与实时液面波动' },
-  { id: 'orb', label: '流体水晶球', short: '水球', desc: '球形玻璃罩内双层流体波与焦散光晕' },
-  { id: 'grid', label: '10×10 晶格', short: '晶格', desc: '100 颗分类分色发光微晶格，每格代表 1%' },
-  { id: 'gauge', label: '精密仪表弧', short: '仪表', desc: '240° 刻度仪表盘与 60%/80% 警戒区弧' },
-  { id: 'prism', label: '棱镜能量柱', short: '棱镜', desc: '12 节多面体切面分段折射能量柱' },
-  { id: 'rings', label: '同心双环', short: '双环', desc: '外环上下文分类占比 + 内环缓存命中率' },
-  { id: 'hourglass', label: '折光沙漏', short: '沙漏', desc: '上腔剩余空间与下腔已占微光流沙' }
+  { id: 'vial', label: '光学试管', short: '光学试管', desc: '硼硅圆底玻璃试管与实时液面微澜' },
+  { id: 'orb', label: '流体水球', short: '流体水球', desc: '球形玻璃罩内双层流体波与焦散光晕' },
+  { id: 'grid', label: '晶格矩阵', short: '晶格矩阵', desc: '10×10 光学微晶格波扫矩阵，每格代表 1%' },
+  { id: 'gauge', label: '精密仪表', short: '精密仪表', desc: '240° 刻度仪表弧与脉冲游标流光' },
+  { id: 'prism', label: '棱镜能量', short: '棱镜能量', desc: '12 节多面体切面持续充能折射柱' },
+  { id: 'rings', label: '同心双环', short: '同心双环', desc: '外环上下文占比与扫描光环 + 内环缓存命中' },
+  { id: 'hourglass', label: '折光沙漏', short: '折光沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' }
 ] as const;
 
 export interface ContextVizData {
@@ -39,8 +40,6 @@ export interface ContextVizData {
   isDark: boolean;
   animated: boolean;
 }
-
-const CAT_COLORS = ['#38bdf8', '#a78bfa', '#14b8a6', '#f59e0b', '#fb7185', '#60a5fa'];
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -57,52 +56,31 @@ function fmtShort(n: number): string {
   return `${Math.round(abs)}`;
 }
 
-interface Palette {
-  top: string;
-  mid: string;
-  bottom: string;
-  glow: string;
-  rim: string;
-  accent: string;
-  statusText: string;
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const n = Number.parseInt(clean, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function resolvePalette(pct: number): Palette {
-  if (pct >= 80) {
-    return {
-      top: '#fda4af',
-      mid: '#f43f5e',
-      bottom: '#be123c',
-      glow: 'rgba(244, 63, 94, 0.36)',
-      rim: '#ffe4e6',
-      accent: '#fb7185',
-      statusText: '临界'
-    };
-  }
-  if (pct >= 60) {
-    return {
-      top: '#fde68a',
-      mid: '#f59e0b',
-      bottom: '#b45309',
-      glow: 'rgba(245, 158, 11, 0.34)',
-      rim: '#fef3c7',
-      accent: '#fbbf24',
-      statusText: '偏高'
-    };
-  }
-  return {
-    top: '#67e8f9',
-    mid: '#14b8a6',
-    bottom: '#0284c7',
-    glow: 'rgba(20, 184, 166, 0.32)',
-    rim: '#cffafe',
-    accent: '#2dd4bf',
-    statusText: '充裕'
-  };
+function mixHex(a: string, b: string, t: number): string {
+  const k = clamp(t, 0, 1);
+  const [r1, g1, b1] = hexToRgb(a);
+  const [r2, g2, b2] = hexToRgb(b);
+  const r = Math.round(r1 + (r2 - r1) * k);
+  const g = Math.round(g1 + (g2 - g1) * k);
+  const bl = Math.round(b1 + (b2 - b1) * k);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+/** 根据统一水位色盘生成平滑的同色系三段插值颜色（0 = 深部，0.5 = 主色，1 = 亮部） */
+function sampleToneGradient(tone: ContextTone, t: number): string {
+  const k = clamp(t, 0, 1);
+  if (k <= 0.5) return mixHex(tone.deep, tone.mid, k * 2);
+  return mixHex(tone.mid, tone.light, (k - 0.5) * 2);
 }
 
 // ---------------------------------------------------------------------------
-// 方案 2：2D Canvas 流体水晶球（双层液波 + 倾斜重力 + 菲涅耳球面高光 + 焦散 + 气泡）
+// 方案 2：2D Canvas 流体水晶球（持续无交互缓波 + 重力呼吸摇曳 + 焦散脉动 + 气泡）
 // ---------------------------------------------------------------------------
 interface OrbBubble {
   x: number;
@@ -120,10 +98,11 @@ class LiquidOrbCanvas {
   private targetPct = 0;
   private initialized = false;
   private phase = 0;
-  private energy = 0.35;
+  private energy = 0.4;
   private tilt = 0;
   private tiltVel = 0;
   private targetTilt = 0;
+  private hovering = false;
   private bubbles: OrbBubble[] = [];
   private isDark: boolean;
   private animated = true;
@@ -138,11 +117,17 @@ class LiquidOrbCanvas {
     canvas.addEventListener('mousemove', this.onMove);
     canvas.addEventListener('mouseleave', this.onLeave);
     canvas.addEventListener('click', this.onClick);
+    document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
   }
 
+  private readonly onVisibility = () => {
+    if (!document.hidden && this.animated && !this.destroyed) this.wake();
+  };
+
   private readonly onMove = (ev: MouseEvent) => {
     if (!this.animated) return;
+    this.hovering = true;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0) return;
     const norm = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
@@ -152,6 +137,7 @@ class LiquidOrbCanvas {
   };
 
   private readonly onLeave = () => {
+    this.hovering = false;
     this.targetTilt = 0;
     this.wake();
   };
@@ -172,7 +158,7 @@ class LiquidOrbCanvas {
     if (!this.initialized) {
       this.initialized = true;
       this.currentPct = next;
-      this.energy = animated ? 0.65 : 0;
+      this.energy = animated ? 0.62 : 0;
     } else {
       this.energy = Math.min(1.2, this.energy + 0.25);
     }
@@ -183,8 +169,8 @@ class LiquidOrbCanvas {
       this.render();
       return;
     }
-    if (this.bubbles.length < 6 && next > 6) {
-      this.spawnBubbles(6);
+    if (this.bubbles.length < 7 && next > 4) {
+      this.spawnBubbles(7);
     }
     this.render();
     this.wake();
@@ -196,18 +182,19 @@ class LiquidOrbCanvas {
     this.canvas.removeEventListener('mousemove', this.onMove);
     this.canvas.removeEventListener('mouseleave', this.onLeave);
     this.canvas.removeEventListener('click', this.onClick);
+    document.removeEventListener('visibilitychange', this.onVisibility);
   }
 
   private spawnBubbles(count: number): void {
     for (let i = 0; i < count; i++) {
-      if (this.bubbles.length >= 16) break;
+      if (this.bubbles.length >= 18) break;
       this.bubbles.push({
-        x: 34 + Math.random() * 44,
-        y: 88 - Math.random() * 14,
-        r: 1 + Math.random() * 1.8,
-        vy: 14 + Math.random() * 20,
+        x: 38 + Math.random() * 52,
+        y: 102 - Math.random() * 16,
+        r: 1.1 + Math.random() * 1.9,
+        vy: 16 + Math.random() * 22,
         phase: Math.random() * Math.PI * 2,
-        alpha: 0.4 + Math.random() * 0.45
+        alpha: 0.42 + Math.random() * 0.45
       });
     }
   }
@@ -239,33 +226,35 @@ class LiquidOrbCanvas {
   private step(dt: number): void {
     this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
     this.phase += dt * (2.6 + this.energy * 2.2);
-    this.energy = Math.max(0.18, this.energy * Math.exp(-dt * 1.3));
+    // 无交互时保持明显且优雅的波浪与轻柔重力摇曳
+    this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.1));
 
-    const acc = (this.targetTilt - this.tilt) * 26 - this.tiltVel * 5.2;
+    const goalTilt = this.hovering ? this.targetTilt : Math.sin(this.phase * 0.28) * 0.065;
+    const acc = (goalTilt - this.tilt) * 24 - this.tiltVel * 4.8;
     this.tiltVel += acc * dt;
     this.tilt += this.tiltVel * dt;
 
-    const r = 44;
-    const cy = 56;
+    const r = 52;
+    const cy = 64;
     const frac = clamp(this.currentPct / 100, 0, 1);
     const surfaceY = cy + r - frac * (r * 2);
 
     for (let i = this.bubbles.length - 1; i >= 0; i--) {
       const b = this.bubbles[i];
       b.y -= b.vy * dt;
-      b.x += Math.sin(this.phase * 1.5 + b.phase) * 5 * dt;
+      b.x += Math.sin(this.phase * 1.5 + b.phase) * 6 * dt;
       if (b.y < surfaceY + 4 || b.y < cy - r + 4) {
         this.bubbles.splice(i, 1);
       }
     }
-    if (this.currentPct > 8 && this.bubbles.length < 7 && Math.random() < dt * 2.5) {
+    if (this.currentPct > 4 && this.bubbles.length < 9 && Math.random() < dt * 3.0) {
       this.spawnBubbles(1);
     }
   }
 
   private render(): void {
-    const w = 112;
-    const h = 112;
+    const w = 128;
+    const h = 128;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
       this.canvas.width = Math.round(w * dpr);
@@ -277,21 +266,25 @@ class LiquidOrbCanvas {
 
     const cx = w / 2;
     const cy = h / 2;
-    const r = 45;
-    const pal = resolvePalette(this.currentPct);
+    const r = 52;
+    const tone = resolveContextTone(this.currentPct);
     const frac = clamp(this.currentPct / 100, 0, 1);
+    const breathe = 0.82 + Math.sin(this.phase * 0.8) * 0.18;
 
-    // 底部柔和环境光晕
-    const aura = ctx.createRadialGradient(cx, cy + r - 4, 4, cx, cy + r - 2, r * 0.9);
-    aura.addColorStop(0, pal.glow);
+    // 底部柔和呼吸光晕
+    const aura = ctx.createRadialGradient(cx, cy + r - 4, 4, cx, cy + r - 2, r * 0.92);
+    aura.addColorStop(0, tone.glow);
     aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.globalAlpha = breathe;
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.ellipse(cx, cy + r + 1, r * 0.78, 8, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + r + 1, r * 0.78, 9, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
     // 玻璃球内腔底色
-    const innerBg = ctx.createRadialGradient(cx - 12, cy - 14, 6, cx, cy, r);
+    const innerBg = ctx.createRadialGradient(cx - 14, cy - 16, 6, cx, cy, r);
     if (this.isDark) {
       innerBg.addColorStop(0, 'rgba(255,255,255,0.08)');
       innerBg.addColorStop(0.7, 'rgba(15,23,42,0.48)');
@@ -313,14 +306,16 @@ class LiquidOrbCanvas {
     ctx.clip();
 
     const surfaceBaseY = cy + r - 2 - frac * (r * 2 - 4);
-    const amp = this.animated ? (1.8 + this.energy * 2.4) * Math.sin(Math.min(1, frac * 2.2) * Math.PI * 0.5) : 0.8;
+    const amp = this.animated
+      ? (2.2 + this.energy * 2.6) * Math.sin(Math.min(1, frac * 2.2) * Math.PI * 0.5)
+      : 0.8;
 
     const drawWave = (phaseShift: number, ampScale: number, fill: string | CanvasGradient, yBias: number) => {
       ctx.beginPath();
       ctx.moveTo(cx - r - 4, cy + r + 6);
       for (let x = cx - r - 2; x <= cx + r + 2; x += 3) {
         const normX = (x - cx) / r;
-        const slope = normX * this.tilt * 14;
+        const slope = normX * this.tilt * 16;
         const wave =
           Math.sin(normX * 3.4 + this.phase + phaseShift) * amp * ampScale +
           Math.cos(normX * 5.6 - this.phase * 0.72 + phaseShift) * amp * 0.38 * ampScale;
@@ -334,21 +329,19 @@ class LiquidOrbCanvas {
     };
 
     if (frac > 0.005) {
-      // 后层远景波
-      drawWave(1.9, 0.75, this.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(148,163,184,0.26)', -1.5);
+      drawWave(1.9, 0.78, tone.backWave, -1.8);
 
-      // 前层主流体渐变
       const liqGrad = ctx.createLinearGradient(cx, surfaceBaseY - 4, cx, cy + r);
-      liqGrad.addColorStop(0, pal.top);
-      liqGrad.addColorStop(0.42, pal.mid);
-      liqGrad.addColorStop(1, pal.bottom);
+      liqGrad.addColorStop(0, tone.light);
+      liqGrad.addColorStop(0.45, tone.mid);
+      liqGrad.addColorStop(1, tone.deep);
       drawWave(0, 1, liqGrad, 0);
 
       // 液面高光边沿
       ctx.beginPath();
       for (let x = cx - r; x <= cx + r; x += 3) {
         const normX = (x - cx) / r;
-        const slope = normX * this.tilt * 14;
+        const slope = normX * this.tilt * 16;
         const wave =
           Math.sin(normX * 3.4 + this.phase) * amp +
           Math.cos(normX * 5.6 - this.phase * 0.72) * amp * 0.38;
@@ -356,22 +349,28 @@ class LiquidOrbCanvas {
         if (x === cx - r) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = pal.rim;
-      ctx.globalAlpha = 0.72;
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = tone.rim;
+      ctx.globalAlpha = 0.76;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.globalAlpha = 1;
 
-      // 底部折射焦散亮斑
-      const caustic = ctx.createRadialGradient(cx, cy + r - 8, 2, cx, cy + r - 6, r * 0.56);
-      caustic.addColorStop(0, 'rgba(255,255,255,0.42)');
+      // 底部呼吸焦散亮斑
+      const caustic = ctx.createRadialGradient(
+        cx + Math.sin(this.phase * 0.5) * 6,
+        cy + r - 9,
+        2,
+        cx,
+        cy + r - 7,
+        r * 0.58
+      );
+      caustic.addColorStop(0, `rgba(255,255,255,${(0.32 + breathe * 0.16).toFixed(2)})`);
       caustic.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = caustic;
       ctx.beginPath();
-      ctx.ellipse(cx, cy + r - 8, r * 0.45, 7, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy + r - 9, r * 0.46, 8, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // 微气泡
       for (const b of this.bubbles) {
         ctx.beginPath();
         ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
@@ -382,23 +381,22 @@ class LiquidOrbCanvas {
 
     ctx.restore();
 
-    // 菲涅耳球面高光弧（左上主反光 + 右下极细回光）
+    // 菲涅耳球面高光弧
     ctx.save();
     ctx.beginPath();
-    ctx.arc(cx, cy, r - 3.5, Math.PI * 1.08, Math.PI * 1.46);
-    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.46)' : 'rgba(255,255,255,0.92)';
-    ctx.lineWidth = 3;
+    ctx.arc(cx, cy, r - 3.8, Math.PI * 1.08, Math.PI * 1.46);
+    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.48)' : 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 3.2;
     ctx.lineCap = 'round';
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(cx, cy, r - 4, Math.PI * 0.14, Math.PI * 0.38);
+    ctx.arc(cx, cy, r - 4.5, Math.PI * 0.14, Math.PI * 0.38);
     ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.52)';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.5;
     ctx.lineCap = 'round';
     ctx.stroke();
 
-    // 外玻璃壳描边
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.22)' : 'rgba(100,116,139,0.34)';
@@ -406,20 +404,18 @@ class LiquidOrbCanvas {
     ctx.stroke();
 
     // 居中磨砂读数胶囊
-    const pillW = 46;
-    const pillH = 22;
-    const px = cx - pillW / 2;
-    const py = cy - pillH / 2;
+    const pillW = 50;
+    const pillH = 23;
     ctx.beginPath();
-    ctx.roundRect(px, py, pillW, pillH, 11);
-    ctx.fillStyle = this.isDark ? 'rgba(15, 18, 26, 0.72)' : 'rgba(255, 255, 255, 0.84)';
+    ctx.roundRect(cx - pillW / 2, cy - pillH / 2, pillW, pillH, 11.5);
+    ctx.fillStyle = this.isDark ? 'rgba(15, 18, 26, 0.74)' : 'rgba(255, 255, 255, 0.86)';
     ctx.fill();
     ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.18)' : 'rgba(148,163,184,0.34)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
     ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
-    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+    ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`${Math.round(this.currentPct)}%`, cx, cy + 0.5);
@@ -428,7 +424,7 @@ class LiquidOrbCanvas {
 }
 
 // ---------------------------------------------------------------------------
-// 方案 7：2D Canvas 折光沙漏（上腔剩余晶沙 + 下腔已占沙堆 + 细颈落沙流）
+// 方案 7：2D Canvas 折光沙漏（持续落沙 + 顶点溅落光尘 + 沙体辉光呼吸）
 // ---------------------------------------------------------------------------
 interface SandGrain {
   y: number;
@@ -438,13 +434,24 @@ interface SandGrain {
   alpha: number;
 }
 
+interface SandSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  r: number;
+}
+
 class RefractionHourglassCanvas {
   private readonly ctx: CanvasRenderingContext2D;
   private rafId: number | null = null;
   private currentPct = 0;
   private targetPct = 0;
   private initialized = false;
+  private phase = 0;
   private grains: SandGrain[] = [];
+  private sparks: SandSpark[] = [];
   private isDark: boolean;
   private animated = true;
   private destroyed = false;
@@ -454,8 +461,13 @@ class RefractionHourglassCanvas {
     if (!c) throw new Error('2D canvas unavailable');
     this.ctx = c;
     this.isDark = isDark;
+    document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
   }
+
+  private readonly onVisibility = () => {
+    if (!document.hidden && this.animated && !this.destroyed) this.wake();
+  };
 
   update(pct: number, isDark: boolean, animated: boolean): void {
     this.isDark = isDark;
@@ -469,6 +481,7 @@ class RefractionHourglassCanvas {
     if (!animated) {
       this.currentPct = next;
       this.grains = [];
+      this.sparks = [];
       this.stop();
       this.render();
       return;
@@ -480,6 +493,7 @@ class RefractionHourglassCanvas {
   destroy(): void {
     this.destroyed = true;
     this.stop();
+    document.removeEventListener('visibilitychange', this.onVisibility);
   }
 
   private stop(): void {
@@ -507,17 +521,19 @@ class RefractionHourglassCanvas {
   }
 
   private step(dt: number): void {
+    this.phase += dt * 3.0;
     this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6);
-    const neckY = 58;
+    const neckY = 64;
+    const botY = 115;
     const frac = clamp(this.currentPct / 100, 0, 1);
-    const botTopY = 104 - Math.sqrt(frac) * 38;
+    const botTopY = botY - Math.sqrt(frac) * 42;
 
-    if (frac < 0.99 && this.grains.length < 11 && Math.random() < dt * 16) {
+    if (frac < 0.99 && this.grains.length < 14 && Math.random() < dt * 20) {
       this.grains.push({
         y: neckY,
-        xOff: (Math.random() - 0.5) * 2.2,
-        vy: 38 + Math.random() * 26,
-        r: 0.9 + Math.random() * 0.7,
+        xOff: (Math.random() - 0.5) * 2.4,
+        vy: 42 + Math.random() * 28,
+        r: 0.9 + Math.random() * 0.85,
         alpha: 0.65 + Math.random() * 0.35
       });
     }
@@ -526,13 +542,31 @@ class RefractionHourglassCanvas {
       g.y += g.vy * dt;
       if (g.y >= botTopY) {
         this.grains.splice(i, 1);
+        if (this.sparks.length < 12) {
+          this.sparks.push({
+            x: 62 + (Math.random() - 0.5) * 4,
+            y: botTopY,
+            vx: (Math.random() - 0.5) * 26,
+            vy: -(10 + Math.random() * 14),
+            life: 1,
+            r: 0.8 + Math.random() * 0.7
+          });
+        }
       }
+    }
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const sp = this.sparks[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 46 * dt;
+      sp.life -= dt * 2.4;
+      if (sp.life <= 0) this.sparks.splice(i, 1);
     }
   }
 
   private render(): void {
-    const w = 108;
-    const h = 116;
+    const w = 124;
+    const h = 128;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
       this.canvas.width = Math.round(w * dpr);
@@ -543,22 +577,23 @@ class RefractionHourglassCanvas {
     ctx.clearRect(0, 0, w, h);
 
     const cx = w / 2;
-    const topY = 12;
-    const midY = 58;
-    const botY = 104;
-    const halfW = 30;
-    const neckHalf = 3.2;
+    const topY = 13;
+    const midY = 64;
+    const botY = 115;
+    const halfW = 34;
+    const neckHalf = 3.4;
     const frac = clamp(this.currentPct / 100, 0, 1);
     const remFrac = 1 - frac;
-    const pal = resolvePalette(this.currentPct);
+    const tone = resolveContextTone(this.currentPct);
+    const shimmer = 0.75 + Math.sin(this.phase) * 0.25;
 
     const traceUpper = () => {
       ctx.beginPath();
       ctx.moveTo(cx - halfW, topY);
       ctx.lineTo(cx + halfW, topY);
-      ctx.bezierCurveTo(cx + halfW, topY + 22, cx + neckHalf, midY - 12, cx + neckHalf, midY);
+      ctx.bezierCurveTo(cx + halfW, topY + 24, cx + neckHalf, midY - 13, cx + neckHalf, midY);
       ctx.lineTo(cx - neckHalf, midY);
-      ctx.bezierCurveTo(cx - neckHalf, midY - 12, cx - halfW, topY + 22, cx - halfW, topY);
+      ctx.bezierCurveTo(cx - neckHalf, midY - 13, cx - halfW, topY + 24, cx - halfW, topY);
       ctx.closePath();
     };
 
@@ -566,13 +601,24 @@ class RefractionHourglassCanvas {
       ctx.beginPath();
       ctx.moveTo(cx - neckHalf, midY);
       ctx.lineTo(cx + neckHalf, midY);
-      ctx.bezierCurveTo(cx + neckHalf, midY + 12, cx + halfW, botY - 22, cx + halfW, botY);
+      ctx.bezierCurveTo(cx + neckHalf, midY + 13, cx + halfW, botY - 24, cx + halfW, botY);
       ctx.lineTo(cx - halfW, botY);
-      ctx.bezierCurveTo(cx - halfW, botY - 22, cx - neckHalf, midY + 12, cx - neckHalf, midY);
+      ctx.bezierCurveTo(cx - halfW, botY - 24, cx - neckHalf, midY + 13, cx - neckHalf, midY);
       ctx.closePath();
     };
 
-    // 玻璃腔体底色
+    // 底部柔和呼吸光晕
+    const aura = ctx.createRadialGradient(cx, botY - 6, 4, cx, botY - 4, 38);
+    aura.addColorStop(0, tone.glow);
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.globalAlpha = 0.55 + shimmer * 0.35;
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.ellipse(cx, botY - 2, 34, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
     const glassFill = this.isDark ? 'rgba(255,255,255,0.045)' : 'rgba(241,245,249,0.72)';
     traceUpper();
     ctx.fillStyle = glassFill;
@@ -593,7 +639,7 @@ class RefractionHourglassCanvas {
       gTop.addColorStop(1, this.isDark ? 'rgba(100,116,139,0.22)' : 'rgba(100,116,139,0.26)');
       ctx.beginPath();
       ctx.moveTo(cx - halfW, sandTop);
-      ctx.quadraticCurveTo(cx, sandTop + 3.5, cx + halfW, sandTop);
+      ctx.quadraticCurveTo(cx, sandTop + 3.5 + Math.sin(this.phase) * 0.6, cx + halfW, sandTop);
       ctx.lineTo(cx + halfW, midY);
       ctx.lineTo(cx - halfW, midY);
       ctx.closePath();
@@ -602,7 +648,7 @@ class RefractionHourglassCanvas {
       ctx.restore();
     }
 
-    // 下腔已占彩沙堆 + 下落细沙流
+    // 下腔已占同色系流沙堆 + 细沙流 + 溅落微粒
     ctx.save();
     traceLower();
     ctx.clip();
@@ -611,9 +657,9 @@ class RefractionHourglassCanvas {
       const peakY = botY - moundH;
       const sideY = botY - moundH * 0.56;
       const gBot = ctx.createLinearGradient(cx, peakY, cx, botY);
-      gBot.addColorStop(0, pal.top);
-      gBot.addColorStop(0.5, pal.mid);
-      gBot.addColorStop(1, pal.bottom);
+      gBot.addColorStop(0, tone.light);
+      gBot.addColorStop(0.48, tone.mid);
+      gBot.addColorStop(1, tone.deep);
       ctx.beginPath();
       ctx.moveTo(cx - halfW - 2, botY + 2);
       ctx.lineTo(cx - halfW - 2, sideY);
@@ -623,23 +669,21 @@ class RefractionHourglassCanvas {
       ctx.fillStyle = gBot;
       ctx.fill();
 
-      // 沙堆高光顶脊
       ctx.beginPath();
-      ctx.moveTo(cx - 12, sideY + 1);
-      ctx.quadraticCurveTo(cx, peakY - 2, cx + 12, sideY + 1);
-      ctx.strokeStyle = pal.rim;
-      ctx.globalAlpha = 0.65;
-      ctx.lineWidth = 1.2;
+      ctx.moveTo(cx - 14, sideY + 1);
+      ctx.quadraticCurveTo(cx, peakY - 2, cx + 14, sideY + 1);
+      ctx.strokeStyle = tone.rim;
+      ctx.globalAlpha = 0.48 + shimmer * 0.32;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
 
-    // 细沙流柱与离散闪亮沙粒
     if (frac < 0.99) {
       const streamEnd = botY - Math.sqrt(frac) * (botY - midY - 6);
-      ctx.strokeStyle = pal.top;
-      ctx.globalAlpha = 0.34;
-      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = tone.light;
+      ctx.globalAlpha = 0.36 + shimmer * 0.16;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(cx, midY);
       ctx.lineTo(cx, streamEnd);
@@ -649,15 +693,21 @@ class RefractionHourglassCanvas {
       for (const g of this.grains) {
         ctx.beginPath();
         ctx.arc(cx + g.xOff, g.y, g.r, 0, Math.PI * 2);
-        ctx.fillStyle = pal.top;
+        ctx.fillStyle = tone.rim;
         ctx.globalAlpha = g.alpha;
+        ctx.fill();
+      }
+      for (const sp of this.sparks) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+        ctx.fillStyle = tone.rim;
+        ctx.globalAlpha = clamp(sp.life, 0, 1) * 0.85;
         ctx.fill();
       }
       ctx.globalAlpha = 1;
     }
     ctx.restore();
 
-    // 玻璃轮廓线与左侧反光条
     const strokeCol = this.isDark ? 'rgba(255,255,255,0.24)' : 'rgba(100,116,139,0.38)';
     traceUpper();
     ctx.strokeStyle = strokeCol;
@@ -666,7 +716,6 @@ class RefractionHourglassCanvas {
     traceLower();
     ctx.stroke();
 
-    // 顶/底金属端盖
     const capGrad = ctx.createLinearGradient(cx - halfW - 5, 0, cx + halfW + 5, 0);
     if (this.isDark) {
       capGrad.addColorStop(0, '#475569');
@@ -683,64 +732,78 @@ class RefractionHourglassCanvas {
     ctx.roundRect(cx - halfW - 4, botY, (halfW + 4) * 2, 4, 2);
     ctx.fill();
 
-    // 底部中央读数微丸
+    // 居中读数微丸
     ctx.beginPath();
-    ctx.roundRect(cx - 21, midY - 9, 42, 18, 9);
-    ctx.fillStyle = this.isDark ? 'rgba(15, 18, 26, 0.84)' : 'rgba(255, 255, 255, 0.90)';
+    ctx.roundRect(cx - 22, midY - 10, 44, 20, 10);
+    ctx.fillStyle = this.isDark ? 'rgba(15, 18, 26, 0.86)' : 'rgba(255, 255, 255, 0.92)';
     ctx.fill();
-    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(148,163,184,0.32)';
+    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(148,163,184,0.34)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
     ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
-    ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+    ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`${Math.round(this.currentPct)}%`, cx, midY + 0.4);
+    ctx.fillText(`${Math.round(this.currentPct)}%`, cx, midY + 0.5);
   }
 }
 
 // ---------------------------------------------------------------------------
-// 静态/SVG 方案渲染器（晶格 / 仪表弧 / 棱镜柱 / 同心双环）
+// 方案 3/4/5/6：统一权威配色 + 无交互持续光学动效（晶格 / 仪表弧 / 棱镜柱 / 同心双环）
 // ---------------------------------------------------------------------------
 function renderGridHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
   const filledCount = Math.round(pct);
-  const pal = resolvePalette(pct);
+  const tone = resolveContextTone(pct);
   const cats = data.categories;
   const max = data.maxTokens || 1;
 
-  // 按分类比例给已点亮格子分配颜色与悬停说明
-  const cellColors: Array<{ col: string; tip: string }> = [];
+  // 悬停仍展示对应分类明细，但所有激活晶格严格统一为权威水位同色系深→亮平滑渐变
+  const cellTips: string[] = [];
   if (cats.length > 0 && filledCount > 0) {
-    for (let ci = 0; ci < cats.length; ci++) {
-      const c = cats[ci];
+    for (const c of cats) {
       const count = Math.max(1, Math.round((c.tokens / max) * 100));
-      const col = CAT_COLORS[ci % CAT_COLORS.length];
-      for (let k = 0; k < count && cellColors.length < filledCount; k++) {
-        cellColors.push({ col, tip: `${c.label} · ${fmtShort(c.tokens)} (${c.percent}%)` });
+      for (let k = 0; k < count && cellTips.length < filledCount; k++) {
+        cellTips.push(`${c.label} · ${fmtShort(c.tokens)} (${c.percent}%)`);
       }
     }
   }
-  while (cellColors.length < filledCount) {
-    cellColors.push({ col: pal.mid, tip: `已占用 ${Math.round(pct)}%` });
+  while (cellTips.length < filledCount) {
+    cellTips.push(`已占用 ${Math.round(pct)}%`);
   }
 
   const emptyBg = data.isDark ? 'rgba(255,255,255,0.075)' : 'rgba(15,23,42,0.075)';
   const cells = Array.from({ length: 100 }, (_, i) => {
     const active = i < filledCount;
     const isTip = active && i === filledCount - 1;
-    const bg = active ? cellColors[i].col : emptyBg;
-    const title = active ? cellColors[i].tip : `空闲格 #${i + 1}`;
-    const glow = isTip ? `box-shadow:0 0 6px ${cellColors[i].col};` : '';
-    return `<span class="cviz-cell${isTip ? ' is-pulse' : ''}" style="background:${bg};${glow}" title="${esc(title)}"></span>`;
+    const row = Math.floor(i / 10);
+    const col = i % 10;
+    const gradT = filledCount > 1 ? i / (filledCount - 1) : 0.5;
+    const colRgb = active ? sampleToneGradient(tone, gradT) : emptyBg;
+    const title = active ? cellTips[i] : `空闲格 #${i + 1}`;
+    const delaySec = ((row + col) * 0.14).toFixed(2);
+    const animStyle =
+      active && data.animated
+        ? isTip
+          ? `box-shadow:0 0 7px ${tone.light};`
+          : `animation-delay:${delaySec}s;`
+        : '';
+    const cls = active
+      ? isTip
+        ? 'cviz-cell is-tip'
+        : data.animated
+          ? 'cviz-cell is-wave'
+          : 'cviz-cell'
+      : 'cviz-cell';
+    return `<span class="${cls}" style="background:${colRgb};${animStyle}" title="${esc(title)}"></span>`;
   }).join('');
 
   return `
     <div class="cviz-grid-box" title="10×10 光学晶格 · 每格代表 1% 上下文">
       <div class="cviz-grid-10">${cells}</div>
       <div class="cviz-mini-foot">
-        <span style="color:${pal.accent};font-weight:700;">${Math.round(pct)}%</span>
+        <span style="color:${tone.accent};font-weight:700;">${Math.round(pct)}%</span>
         <span>${filledCount}/100 格</span>
       </div>
     </div>
@@ -762,10 +825,10 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
 
 function renderGaugeHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
-  const pal = resolvePalette(pct);
-  const cx = 56;
-  const cy = 60;
-  const r = 42;
+  const tone = resolveContextTone(pct);
+  const cx = 64;
+  const cy = 68;
+  const r = 48;
   const startAng = -120;
   const totalSpan = 240;
   const endAng = startAng + (pct / 100) * totalSpan;
@@ -777,33 +840,45 @@ function renderGaugeHtml(data: ContextVizData): string {
   const ticks = Array.from({ length: 21 }, (_, i) => {
     const a = startAng + (i / 20) * totalSpan;
     const major = i % 5 === 0 || i === 12 || i === 16;
-    const p1 = polarToCartesian(cx, cy, r - (major ? 9.5 : 7), a);
-    const p2 = polarToCartesian(cx, cy, r - 4.5, a);
+    const p1 = polarToCartesian(cx, cy, r - (major ? 10.5 : 7.5), a);
+    const p2 = polarToCartesian(cx, cy, r - 5, a);
     const col = i === 16 ? '#fb7185' : i === 12 ? '#fbbf24' : tickCol;
-    return `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="${col}" stroke-width="${major ? 1.3 : 0.8}" stroke-linecap="round" />`;
+    return `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" stroke="${col}" stroke-width="${major ? 1.4 : 0.85}" stroke-linecap="round" />`;
   }).join('');
 
-  const knob = polarToCartesian(cx, cy, r, Math.max(startAng + 2, endAng));
+  const activeEnd = Math.max(startAng + 2, endAng);
+  const activePath = describeArc(cx, cy, r, startAng, activeEnd);
+  const knob = polarToCartesian(cx, cy, r, activeEnd);
 
   return `
-    <svg class="cviz-svg" viewBox="0 0 112 110" aria-hidden="true">
+    <svg class="cviz-svg" viewBox="0 0 128 124" aria-hidden="true">
       <defs>
         <linearGradient id="cvizGaugeGrad" x1="0" y1="1" x2="1" y2="0">
-          <stop offset="0%" stop-color="${pal.bottom}" />
-          <stop offset="55%" stop-color="${pal.mid}" />
-          <stop offset="100%" stop-color="${pal.top}" />
+          <stop offset="0%" stop-color="${tone.deep}" />
+          <stop offset="55%" stop-color="${tone.mid}" />
+          <stop offset="100%" stop-color="${tone.light}" />
         </linearGradient>
       </defs>
-      <path d="${describeArc(cx, cy, r, startAng, startAng + totalSpan)}" fill="none" stroke="${trackCol}" stroke-width="7.5" stroke-linecap="round" />
-      <path d="${describeArc(cx, cy, r, startAng + totalSpan * 0.6, startAng + totalSpan * 0.8)}" fill="none" stroke="rgba(245,158,11,0.24)" stroke-width="7.5" />
-      <path d="${describeArc(cx, cy, r, startAng + totalSpan * 0.8, startAng + totalSpan)}" fill="none" stroke="rgba(244,63,94,0.28)" stroke-width="7.5" stroke-linecap="round" />
+      <path d="${describeArc(cx, cy, r, startAng, startAng + totalSpan)}" fill="none" stroke="${trackCol}" stroke-width="8.5" stroke-linecap="round" />
+      <path d="${describeArc(cx, cy, r, startAng + totalSpan * 0.6, startAng + totalSpan * 0.8)}" fill="none" stroke="rgba(245,158,11,0.22)" stroke-width="8.5" />
+      <path d="${describeArc(cx, cy, r, startAng + totalSpan * 0.8, startAng + totalSpan)}" fill="none" stroke="rgba(244,63,94,0.26)" stroke-width="8.5" stroke-linecap="round" />
       ${ticks}
-      ${pct > 0.5 ? `<path d="${describeArc(cx, cy, r, startAng, Math.max(startAng + 2, endAng))}" fill="none" stroke="url(#cvizGaugeGrad)" stroke-width="7.5" stroke-linecap="round" />` : ''}
-      ${pct > 0.5 ? `<circle cx="${knob.x.toFixed(1)}" cy="${knob.y.toFixed(1)}" r="4.2" fill="${pal.rim}" stroke="${pal.mid}" stroke-width="1.8" />` : ''}
-      <text x="${cx}" y="${cy + 1}" text-anchor="middle" fill="${txtCol}" font-size="18" font-weight="700">${Math.round(pct)}%</text>
-      <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="${pal.accent}" font-size="9" font-weight="600">${pal.statusText}</text>
-      <text x="19" y="99" text-anchor="middle" fill="${mutCol}" font-size="8">0</text>
-      <text x="93" y="99" text-anchor="middle" fill="${mutCol}" font-size="8">100</text>
+      ${pct > 0.5 ? `<path d="${activePath}" fill="none" stroke="url(#cvizGaugeGrad)" stroke-width="8.5" stroke-linecap="round" />` : ''}
+      ${
+        pct > 2 && data.animated
+          ? `<path class="cviz-arc-flow" d="${activePath}" fill="none" stroke="${tone.rim}" stroke-width="3" stroke-linecap="round" opacity="0.65" />`
+          : ''
+      }
+      ${
+        pct > 0.5
+          ? `${data.animated ? `<circle class="cviz-knob-ping" cx="${knob.x.toFixed(1)}" cy="${knob.y.toFixed(1)}" r="5" fill="none" stroke="${tone.light}" stroke-width="1.6" />` : ''}
+             <circle cx="${knob.x.toFixed(1)}" cy="${knob.y.toFixed(1)}" r="4.8" fill="${tone.rim}" stroke="${tone.mid}" stroke-width="2" />`
+          : ''
+      }
+      <text x="${cx}" y="${cy + 2}" text-anchor="middle" fill="${txtCol}" font-size="20" font-weight="700">${Math.round(pct)}%</text>
+      <text x="${cx}" y="${cy + 18}" text-anchor="middle" fill="${tone.accent}" font-size="9.5" font-weight="600">${tone.statusText}</text>
+      <text x="22" y="112" text-anchor="middle" fill="${mutCol}" font-size="8.5">0</text>
+      <text x="106" y="112" text-anchor="middle" fill="${mutCol}" font-size="8.5">100</text>
     </svg>
   `;
 }
@@ -812,34 +887,37 @@ function renderPrismHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
   const segCount = 12;
   const filled = Math.round((pct / 100) * segCount);
-  const pal = resolvePalette(pct);
-  const emptyBg = data.isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.07)';
+  const tone = resolveContextTone(pct);
+  const emptyBg = data.isDark ? 'rgba(255,255,255,0.075)' : 'rgba(15,23,42,0.075)';
 
-  const segColors = [
-    '#06b6d4', '#14b8a6', '#10b981', '#22c55e',
-    '#38bdf8', '#60a5fa', '#818cf8', '#a78bfa',
-    '#f59e0b', '#fb923c', '#f43f5e', '#e11d48'
-  ];
-
-  // 从顶部(11)到底部(0)排列
+  // 全部激活节严格统一使用权威水位同色系（由底深到顶亮）+ 自底向上持续充能流光
   const bars = Array.from({ length: segCount }, (_, idxFromTop) => {
     const segIdx = segCount - 1 - idxFromTop;
     const active = segIdx < filled;
     const isTopActive = active && segIdx === filled - 1;
-    const col = segColors[segIdx];
+    const t = segCount > 1 ? segIdx / (segCount - 1) : 0.5;
+    const segCol = sampleToneGradient(tone, t);
+    const delaySec = (segIdx * 0.13).toFixed(2);
     const style = active
-      ? `background:linear-gradient(90deg, ${col}, ${col}cc);box-shadow:inset 0 1px 0 rgba(255,255,255,0.45)${isTopActive ? `, 0 0 8px ${col}aa` : ''};`
+      ? `background:linear-gradient(90deg, ${segCol}, ${mixHex(segCol, tone.rim, 0.25)});box-shadow:inset 0 1px 0 rgba(255,255,255,0.42)${isTopActive ? `, 0 0 9px ${tone.mid}` : ''};${data.animated ? `animation-delay:${delaySec}s;` : ''}`
       : `background:${emptyBg};`;
-    return `<div class="cviz-prism-seg${isTopActive ? ' is-top' : ''}" style="${style}"></div>`;
+    const cls = active
+      ? isTopActive && data.animated
+        ? 'cviz-prism-seg is-top-glow'
+        : data.animated
+          ? 'cviz-prism-seg is-charge'
+          : 'cviz-prism-seg'
+      : 'cviz-prism-seg';
+    return `<div class="${cls}" style="${style}"></div>`;
   }).join('');
 
   return `
-    <div class="cviz-prism-wrap" title="12 节光学棱镜切面能量柱">
+    <div class="cviz-prism-wrap" title="12 节同色系光学棱镜持续充能柱">
       <div class="cviz-prism-col">${bars}</div>
       <div class="cviz-prism-scale">
         <span>100%</span>
         <span style="color:#fb7185;">80%</span>
-        <span class="cviz-prism-pct" style="color:${pal.accent};">${Math.round(pct)}%</span>
+        <span class="cviz-prism-pct" style="color:${tone.accent};">${Math.round(pct)}%</span>
         <span>0%</span>
       </div>
     </div>
@@ -849,48 +927,69 @@ function renderPrismHtml(data: ContextVizData): string {
 function renderRingsHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
   const hit = clamp(data.cacheHitRate, 0, 100);
-  const pal = resolvePalette(pct);
-  const cx = 56;
-  const cy = 56;
-  const rOut = 43;
-  const rIn = 31;
+  const tone = resolveContextTone(pct);
+  const cx = 64;
+  const cy = 64;
+  const rOut = 49;
+  const rIn = 35;
   const cOut = 2 * Math.PI * rOut;
   const cIn = 2 * Math.PI * rIn;
   const trackCol = data.isDark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)';
   const txtCol = data.isDark ? '#f8fafc' : '#0f172a';
   const mutCol = data.isDark ? '#989fae' : '#64748b';
 
+  // 外环严格统一为权威水位同色系分段（分类之间保留 1.6px 精细光学切口，悬停可读具体分类）
   let outArcs = '';
   const cats = data.categories;
   if (cats.length > 0 && data.maxTokens > 0) {
     let accFrac = 0;
-    outArcs = cats
+    const validCats = cats.filter((c) => c.tokens > 0);
+    outArcs = validCats
       .map((c, idx) => {
         const frac = clamp(c.tokens / data.maxTokens, 0, 1 - accFrac);
-        if (frac <= 0.002) return '';
-        const dash = frac * cOut;
+        if (frac <= 0.003) return '';
+        const segLen = Math.max(2, frac * cOut - (validCats.length > 1 ? 1.8 : 0));
         const offset = -accFrac * cOut;
         accFrac += frac;
-        const col = CAT_COLORS[idx % CAT_COLORS.length];
-        return `<circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${col}" stroke-width="7.5" stroke-dasharray="${dash.toFixed(2)} ${(cOut - dash).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"><title>${esc(c.label)}: ${fmtShort(c.tokens)}</title></circle>`;
+        const t = validCats.length > 1 ? idx / (validCats.length - 1) : 0.5;
+        const segCol = sampleToneGradient(tone, 0.15 + t * 0.75);
+        return `<circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${segCol}" stroke-width="8.5" stroke-dasharray="${segLen.toFixed(2)} ${(cOut - segLen).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"><title>${esc(c.label)}: ${fmtShort(c.tokens)} (${c.percent}%)</title></circle>`;
       })
       .join('');
   } else if (pct > 0) {
     const dash = (pct / 100) * cOut;
-    outArcs = `<circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${pal.mid}" stroke-width="7.5" stroke-linecap="round" stroke-dasharray="${dash.toFixed(2)} ${(cOut - dash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" />`;
+    outArcs = `<circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${tone.mid}" stroke-width="8.5" stroke-linecap="round" stroke-dasharray="${dash.toFixed(2)} ${(cOut - dash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" />`;
   }
 
   const inDash = (hit / 100) * cIn;
+  const endAng = (pct / 100) * 360;
+  const tipPt = polarToCartesian(cx, cy, rOut, endAng);
 
   return `
-    <svg class="cviz-svg" viewBox="0 0 112 112" aria-hidden="true">
-      <circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${trackCol}" stroke-width="7.5" />
+    <svg class="cviz-svg" viewBox="0 0 128 128" aria-hidden="true">
+      <circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${trackCol}" stroke-width="8.5" />
       ${outArcs}
-      <circle cx="${cx}" cy="${cy}" r="${rIn}" fill="none" stroke="${trackCol}" stroke-width="5" />
-      ${hit > 0 ? `<circle cx="${cx}" cy="${cy}" r="${rIn}" fill="none" stroke="#10b981" stroke-width="5" stroke-linecap="round" stroke-dasharray="${inDash.toFixed(2)} ${(cIn - inDash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" />` : ''}
-      <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="${txtCol}" font-size="15.5" font-weight="700">${Math.round(pct)}%</text>
-      <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="#10b981" font-size="8.5" font-weight="600">缓存 ${Math.round(hit)}%</text>
-      <text x="${cx}" y="${cy + 23}" text-anchor="middle" fill="${mutCol}" font-size="7.5">外占/内缓</text>
+      ${
+        data.animated
+          ? `<g class="cviz-orbit-spin" style="transform-origin:${cx}px ${cy}px;">
+               <circle cx="${cx}" cy="${cy}" r="${rOut}" fill="none" stroke="${tone.rim}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="22 ${(cOut - 22).toFixed(1)}" opacity="0.62" />
+             </g>`
+          : ''
+      }
+      ${
+        pct > 1 && data.animated
+          ? `<circle class="cviz-knob-ping" cx="${tipPt.x.toFixed(1)}" cy="${tipPt.y.toFixed(1)}" r="4.5" fill="none" stroke="${tone.light}" stroke-width="1.4" />`
+          : ''
+      }
+      <circle cx="${cx}" cy="${cy}" r="${rIn}" fill="none" stroke="${trackCol}" stroke-width="5.5" />
+      ${
+        hit > 0
+          ? `<circle class="${data.animated ? 'cviz-ring-breathe' : ''}" cx="${cx}" cy="${cy}" r="${rIn}" fill="none" stroke="${tone.light}" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="${inDash.toFixed(2)} ${(cIn - inDash).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" opacity="0.72" />`
+          : ''
+      }
+      <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="${txtCol}" font-size="17" font-weight="700">${Math.round(pct)}%</text>
+      <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="${tone.accent}" font-size="9" font-weight="600">缓存 ${Math.round(hit)}%</text>
+      <text x="${cx}" y="${cy + 25}" text-anchor="middle" fill="${mutCol}" font-size="8">外占 / 内缓</text>
     </svg>
   `;
 }
@@ -952,7 +1051,7 @@ export class ContextVisualController {
 
     if (this.style === 'hourglass') {
       if (!this.hourglass) {
-        this.container.innerHTML = `<canvas class="cviz-hg-canvas" title="折光沙漏：上腔剩余空间，下腔已占流沙"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-hg-canvas" title="折光沙漏：上腔剩余空间，下腔持续流沙"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.hourglass = new RefractionHourglassCanvas(canvas, data.isDark);
@@ -962,7 +1061,7 @@ export class ContextVisualController {
       return;
     }
 
-    // SVG / CSS 静态渲染方案
+    // SVG / CSS 方案（内置无交互持续动效）
     this.teardownActive();
     if (this.style === 'grid') {
       this.container.innerHTML = renderGridHtml(data);
@@ -1001,20 +1100,21 @@ export function buildContextVisualsCss(isDark: boolean): string {
   const borderSub = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(148,163,184,0.22)';
   return `
     .cviz-stage {
-      width: 118px;
-      height: 118px;
+      width: 132px;
+      height: 132px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
-    canvas.cviz-vial-canvas { width: 64px; height: 116px; display: block; }
-    canvas.cviz-orb-canvas { width: 112px; height: 112px; display: block; }
-    canvas.cviz-hg-canvas { width: 108px; height: 116px; display: block; }
-    .cviz-svg { width: 112px; height: 112px; display: block; overflow: visible; }
+    canvas.cviz-vial-canvas { width: 72px; height: 130px; display: block; }
+    canvas.cviz-orb-canvas { width: 128px; height: 128px; display: block; }
+    canvas.cviz-hg-canvas { width: 124px; height: 128px; display: block; }
+    .cviz-svg { width: 128px; height: 128px; display: block; overflow: visible; }
 
+    /* 10x10 晶格波扫与末端脉冲 */
     .cviz-grid-box {
-      width: 112px;
+      width: 124px;
       display: flex;
       flex-direction: column;
       align-items: stretch;
@@ -1023,72 +1123,107 @@ export function buildContextVisualsCss(isDark: boolean): string {
     .cviz-grid-10 {
       display: grid;
       grid-template-columns: repeat(10, 1fr);
-      gap: 2.2px;
-      padding: 5px;
+      gap: 2.5px;
+      padding: 5.5px;
       border-radius: 9px;
       background: ${isDark ? 'rgba(0,0,0,0.26)' : 'rgba(241,245,249,0.9)'};
       border: 1px solid ${borderSub};
     }
-    .cviz-cell {
-      aspect-ratio: 1;
-      border-radius: 2px;
-      display: block;
+    .cviz-cell { aspect-ratio: 1; border-radius: 2.2px; display: block; }
+    .cviz-cell.is-wave { animation: cvizGridWave 3.2s ease-in-out infinite; }
+    .cviz-cell.is-tip { animation: cvizTipPulse 1.5s ease-in-out infinite; }
+    @keyframes cvizGridWave {
+      0%, 100% { opacity: 0.78; filter: brightness(0.96); }
+      50% { opacity: 1; filter: brightness(1.24); }
     }
-    .cviz-cell.is-pulse {
-      animation: cvizPulse 1.8s ease-in-out infinite;
-    }
-    @keyframes cvizPulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.45; }
+    @keyframes cvizTipPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.84); }
     }
     .cviz-mini-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 9px;
+      font-size: 9.5px;
       color: ${mut};
       padding: 0 2px;
       font-variant-numeric: tabular-nums;
     }
 
+    /* 仪表弧与同心双环持续无交互光学动效 */
+    .cviz-arc-flow {
+      stroke-dasharray: 22 180;
+      animation: cvizArcFlow 2.8s linear infinite;
+    }
+    @keyframes cvizArcFlow {
+      from { stroke-dashoffset: 202; }
+      to { stroke-dashoffset: 0; }
+    }
+    .cviz-knob-ping {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: cvizKnobPing 2.1s ease-out infinite;
+    }
+    @keyframes cvizKnobPing {
+      0% { opacity: 0.85; transform: scale(0.85); }
+      100% { opacity: 0; transform: scale(2.15); }
+    }
+    .cviz-orbit-spin {
+      animation: cvizOrbitSpin 6.5s linear infinite;
+    }
+    @keyframes cvizOrbitSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .cviz-ring-breathe {
+      animation: cvizRingBreathe 2.8s ease-in-out infinite;
+    }
+    @keyframes cvizRingBreathe {
+      0%, 100% { opacity: 0.56; }
+      50% { opacity: 0.92; }
+    }
+
+    /* 12 节棱镜持续充能波动效 */
     .cviz-prism-wrap {
-      width: 108px;
-      height: 112px;
+      width: 118px;
+      height: 126px;
       display: flex;
       align-items: stretch;
       justify-content: center;
-      gap: 8px;
-      padding: 3px 0;
+      gap: 9px;
+      padding: 2px 0;
     }
     .cviz-prism-col {
-      width: 44px;
+      width: 50px;
       display: flex;
       flex-direction: column;
-      gap: 2.5px;
-      padding: 4px;
-      border-radius: 8px;
+      gap: 2.8px;
+      padding: 4.5px;
+      border-radius: 8.5px;
       background: ${isDark ? 'rgba(0,0,0,0.28)' : 'rgba(241,245,249,0.92)'};
       border: 1px solid ${borderSub};
     }
-    .cviz-prism-seg {
-      flex: 1;
-      border-radius: 2.5px;
-      min-height: 5px;
+    .cviz-prism-seg { flex: 1; border-radius: 2.5px; min-height: 5.5px; }
+    .cviz-prism-seg.is-charge { animation: cvizPrismCharge 2.4s ease-in-out infinite; }
+    .cviz-prism-seg.is-top-glow { animation: cvizTopGlow 1.8s ease-in-out infinite; }
+    @keyframes cvizPrismCharge {
+      0%, 100% { opacity: 0.80; filter: brightness(0.95); }
+      45% { opacity: 1; filter: brightness(1.28); }
+    }
+    @keyframes cvizTopGlow {
+      0%, 100% { opacity: 0.88; filter: brightness(1.0); }
+      50% { opacity: 1; filter: brightness(1.36); }
     }
     .cviz-prism-scale {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       align-items: flex-start;
-      font-size: 8.5px;
+      font-size: 9px;
       color: ${mut};
       font-variant-numeric: tabular-nums;
       padding: 2px 0;
     }
-    .cviz-prism-pct {
-      font-size: 13px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-    }
+    .cviz-prism-pct { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
   `;
 }
