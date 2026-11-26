@@ -310,44 +310,78 @@ function buildInjectedCss(themeMode: PluginSettings['appearance']['theme'], enab
   const pillHover = isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.08)';
 
   return `${hostThemeCss}
-  /* 对话框底栏内嵌 context-viewer 风格紧凑监控胶囊 */
+  /* 对话框底栏内嵌：紧贴模型选择右侧的双圆形环状仪表 */
   [${INLINE_BAR_ATTR}] {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    margin-left: 6px;
+    gap: 6px;
+    margin-left: 8px;
+    flex-shrink: 0;
     vertical-align: middle;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
     user-select: none;
   }
-  .ap-inline-pill {
+  .ap-ring-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 26px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid ${borderCol};
-    background: ${pillBg};
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid transparent;
+    background: transparent;
     color: ${textCol};
-    font-size: 11.5px;
+    cursor: pointer;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background 150ms ease, border-color 150ms ease;
+  }
+  .ap-ring-btn:hover {
+    background: ${pillBg};
+    border-color: ${borderCol};
+    transform: scale(1.08);
+  }
+  .ap-ring-btn:active { transform: scale(0.96); }
+  .ap-ring-svg {
+    width: 28px;
+    height: 28px;
+    transform: rotate(-90deg);
+    display: block;
+  }
+  .ap-ring-svg circle { fill: none; stroke-width: 2.5; }
+  .ap-ring-svg .tr { stroke: rgba(148, 163, 184, 0.24); }
+  .ap-ring-svg .fg { stroke-linecap: round; transition: stroke-dashoffset 360ms cubic-bezier(0.22, 1, 0.36, 1), stroke 220ms ease; }
+  .ap-ring-num {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    pointer-events: none;
+  }
+  .ap-ring-val {
+    font-size: 9px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+  }
+  .ap-ring-tag {
+    font-size: 6.5px;
+    font-weight: 600;
+    color: ${mutedCol};
+    letter-spacing: 0.01em;
+    margin-top: 1px;
+  }
+  .ap-speed-chip {
+    font-size: 10.5px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    cursor: pointer;
-    transition: background 150ms ease, border-color 150ms ease, transform 120ms ease;
+    color: ${mutedCol};
+    padding: 0 2px;
     white-space: nowrap;
   }
-  .ap-inline-pill:hover {
-    background: ${pillHover};
-    border-color: rgba(60, 198, 158, 0.5);
-  }
-  .ap-inline-pill:active { transform: scale(0.97); }
-  .ap-mini-ring { width: 15px; height: 15px; transform: rotate(-90deg); flex-shrink: 0; }
-  .ap-mini-ring circle { fill: none; stroke-width: 2.6; }
-  .ap-mini-ring .tr { stroke: rgba(148, 163, 184, 0.25); }
-  .ap-mini-ring .fg { stroke-linecap: round; transition: stroke-dashoffset 320ms ease; }
-  .ap-pill-sep { opacity: 0.32; }
-  .ap-pill-muted { color: ${mutedCol}; font-size: 11px; }
   .ap-lab-dot-btn {
     display: inline-grid;
     place-items: center;
@@ -797,31 +831,81 @@ function bootstrapLayer2(): void {
     pullTelemetry(false);
   };
 
-  // 4. 在对话框底栏内嵌 context-viewer 风格监控胶囊 + 给模型切换按钮挂载长按手势
+  // 4. 在对话框底栏模型选择按钮右侧内嵌双圆形环状仪表（上下文环 + 余额环）+ 长按手势
+  const findHorizontalAnchor = (trigger: HTMLElement): { container: HTMLElement; anchorNode: HTMLElement } | null => {
+    let node: HTMLElement = trigger;
+    for (let depth = 0; depth < 5; depth++) {
+      const parent = node.parentElement;
+      if (!parent || parent === document.body) break;
+      const cs = getComputedStyle(parent);
+      const isRowFlex =
+        (cs.display === 'flex' || cs.display === 'inline-flex') &&
+        cs.flexDirection !== 'column' &&
+        cs.flexDirection !== 'column-reverse';
+      if (isRowFlex) {
+        return { container: parent, anchorNode: node };
+      }
+      node = parent;
+    }
+    return trigger.parentElement ? { container: trigger.parentElement, anchorNode: trigger } : null;
+  };
+
   const updateInlineMonitorVisual = (barEl: HTMLElement) => {
     const pct = telemetry?.session?.contextUsagePercent ?? 0;
     const used = telemetry?.session?.contextUsedTokens ?? 0;
     const max = telemetry?.session?.contextMaxTokens ?? 0;
     const tps = telemetry?.session?.streamingTps;
     const primaryBucket = telemetry?.groups?.[0]?.primaryBucket;
-    const quotaText = primaryBucket
-      ? `${primaryBucket.window === '5h' ? '5h' : '7d'} ${Math.round(primaryBucket.remainingPercent)}%`
-      : '5h --%';
+    const quotaPct = primaryBucket ? primaryBucket.remainingPercent : null;
+    const quotaWin = primaryBucket?.window === 'weekly' ? '7d' : '5h';
 
-    const ringFg = barEl.querySelector<SVGCircleElement>('.fg');
-    if (ringFg) {
-      const circ = 2 * Math.PI * 5.6;
-      ringFg.style.strokeDasharray = circ.toFixed(1);
-      ringFg.style.strokeDashoffset = (circ * (1 - Math.min(1, pct / 100))).toFixed(1);
-      ringFg.style.stroke = pct >= 80 ? '#fb7185' : pct >= 58 ? '#f4c86a' : '#3cc69e';
+    const r = 12;
+    const circ = 2 * Math.PI * r;
+
+    // 环 1：上下文窗口使用环
+    const ctxBtn = barEl.querySelector<HTMLElement>('.ap-ctx-ring-btn');
+    const ctxFg = barEl.querySelector<SVGCircleElement>('.ap-ctx-ring-fg');
+    const ctxVal = barEl.querySelector<HTMLElement>('.ap-ctx-ring-val');
+    if (ctxFg) {
+      ctxFg.style.strokeDasharray = circ.toFixed(1);
+      ctxFg.style.strokeDashoffset = (circ * (1 - Math.min(1, pct / 100))).toFixed(1);
+      ctxFg.style.stroke = pct >= 80 ? '#f43f5e' : pct >= 58 ? '#f59e0b' : '#10b981';
     }
-    const ctxTextEl = barEl.querySelector('.ap-ctx-txt');
-    if (ctxTextEl) {
-      ctxTextEl.textContent = max > 0 ? `${Math.round(pct)}% · ${fmtNum(used)}/${fmtNum(max)}` : `${Math.round(pct)}%`;
+    if (ctxVal) ctxVal.textContent = `${Math.round(pct)}`;
+    if (ctxBtn) {
+      ctxBtn.title = max > 0
+        ? `上下文水位：${pct}%（${fmtNum(used)} / ${fmtNum(max)}）· 点击展开详单`
+        : `上下文水位：${pct}% · 点击展开详单`;
     }
-    const quotaEl = barEl.querySelector('.ap-quota-txt');
-    if (quotaEl) quotaEl.textContent = quotaText;
-    const speedEl = barEl.querySelector<HTMLElement>('.ap-speed-txt');
+
+    // 环 2：当前余额用量环（5h / 7d）
+    const quotaBtn = barEl.querySelector<HTMLElement>('.ap-quota-ring-btn');
+    const quotaFg = barEl.querySelector<SVGCircleElement>('.ap-quota-ring-fg');
+    const quotaVal = barEl.querySelector<HTMLElement>('.ap-quota-ring-val');
+    const quotaTag = barEl.querySelector<HTMLElement>('.ap-quota-ring-tag');
+    const qFrac = quotaPct !== null ? Math.max(0, Math.min(1, quotaPct / 100)) : 0;
+    if (quotaFg) {
+      quotaFg.style.strokeDasharray = circ.toFixed(1);
+      quotaFg.style.strokeDashoffset = (circ * (1 - qFrac)).toFixed(1);
+      quotaFg.style.stroke =
+        quotaPct === null
+          ? '#94a3b8'
+          : quotaPct <= 15
+            ? '#f43f5e'
+            : quotaPct <= 35
+              ? '#f59e0b'
+              : '#0ea5e9';
+    }
+    if (quotaVal) quotaVal.textContent = quotaPct !== null ? `${Math.round(quotaPct)}` : '--';
+    if (quotaTag) quotaTag.textContent = quotaWin;
+    if (quotaBtn) {
+      const resetTxt = primaryBucket ? fmtCountdown(primaryBucket.resetAtMs) : '未知';
+      quotaBtn.title = quotaPct !== null
+        ? `当前余额 (${quotaWin})：剩余 ${quotaPct}%（重置：${resetTxt}）· 点击展开详单`
+        : '正在读取当前模型余额...';
+    }
+
+    const speedEl = barEl.querySelector<HTMLElement>('.ap-speed-chip');
     if (speedEl) {
       if (tps) {
         speedEl.hidden = false;
@@ -881,31 +965,43 @@ function bootstrapLayer2(): void {
         );
       }
 
-      // 在模型按钮同级右侧插入 context-viewer 风格内嵌监控胶囊
-      const row = trigger.parentElement;
-      if (!row || !CFG.flags.vial) continue;
-      let bar = row.querySelector<HTMLElement>(`[${INLINE_BAR_ATTR}]`);
+      // 精准查找模型选择按钮所在的横向 Flex 行，把双圆环稳稳放在模型选择正右侧
+      if (!CFG.flags.vial) continue;
+      const found = findHorizontalAnchor(trigger);
+      if (!found) continue;
+      const { container, anchorNode } = found;
+
+      // 清理旧位置若不在目标横向容器中
+      let bar = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
       if (!bar) {
+        const composer = trigger.closest('[data-testid="agent-input-box"], .surface-composer-card');
+        composer?.querySelectorAll(`[${INLINE_BAR_ATTR}]`).forEach((old) => old.remove());
+
         bar = document.createElement('span');
         bar.setAttribute(INLINE_BAR_ATTR, '1');
         bar.innerHTML = `
-          <button type="button" class="ap-inline-pill" title="点击展开上下文水位、5h/7d 额度与 4 档推理切换">
-            <svg class="ap-mini-ring" viewBox="0 0 16 16"><circle class="tr" cx="8" cy="8" r="5.6"/><circle class="fg" cx="8" cy="8" r="5.6"/></svg>
-            <span class="ap-ctx-txt">--%</span>
-            <span class="ap-pill-sep">·</span>
-            <span class="ap-quota-txt">5h --%</span>
-            <span class="ap-pill-muted ap-speed-txt" hidden></span>
+          <button type="button" class="ap-ring-btn ap-ctx-ring-btn" aria-label="上下文水位">
+            <svg class="ap-ring-svg" viewBox="0 0 30 30"><circle class="tr" cx="15" cy="15" r="12"/><circle class="fg ap-ctx-ring-fg" cx="15" cy="15" r="12"/></svg>
+            <span class="ap-ring-num"><span class="ap-ring-val ap-ctx-ring-val">--</span><span class="ap-ring-tag">CTX</span></span>
           </button>
+          <button type="button" class="ap-ring-btn ap-quota-ring-btn" aria-label="模型余额">
+            <svg class="ap-ring-svg" viewBox="0 0 30 30"><circle class="tr" cx="15" cy="15" r="12"/><circle class="fg ap-quota-ring-fg" cx="15" cy="15" r="12"/></svg>
+            <span class="ap-ring-num"><span class="ap-ring-val ap-quota-ring-val">--</span><span class="ap-ring-tag ap-quota-ring-tag">5h</span></span>
+          </button>
+          <span class="ap-speed-chip" hidden></span>
           <button type="button" class="ap-lab-dot-btn" title="打开 Model Lab 元素周期表（亦支持长按模型名称打开）">✦</button>
         `;
-        trigger.insertAdjacentElement('afterend', bar);
+        anchorNode.insertAdjacentElement('afterend', bar);
 
-        const pillBtn = bar.querySelector('.ap-inline-pill') as HTMLElement;
-        const labBtn = bar.querySelector('.ap-lab-dot-btn') as HTMLElement;
-        pillBtn.addEventListener('click', (ev) => {
+        const openFromBtn = (btn: HTMLElement) => (ev: Event) => {
           ev.stopPropagation();
-          toggleMonitorPopover(pillBtn, trigger);
-        });
+          toggleMonitorPopover(btn, trigger);
+        };
+        const ctxBtn = bar.querySelector('.ap-ctx-ring-btn') as HTMLElement;
+        const quotaBtn = bar.querySelector('.ap-quota-ring-btn') as HTMLElement;
+        const labBtn = bar.querySelector('.ap-lab-dot-btn') as HTMLElement;
+        ctxBtn.addEventListener('click', openFromBtn(ctxBtn));
+        quotaBtn.addEventListener('click', openFromBtn(quotaBtn));
         labBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           openModelLabPopup(trigger);
