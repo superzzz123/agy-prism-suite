@@ -937,9 +937,31 @@ var SqliteAnalyticsService = class {
         ttftMs: g.ttftMs,
         streamingMs: g.streamingMs,
         durationMs: g.durationMs,
-        modelName: g.modelName
+        modelName: g.modelName,
+        status: g.status
       });
       prevUsed = curUsed;
+    }
+    const endFallback = summary?.lastModifiedMs || parsed.lastTimestampMs || Date.now();
+    for (let i = 0; i < allTurns.length; i++) {
+      if (allTurns[i].timestampMs && allTurns[i].timestampMs > 0) continue;
+      const prevTs = i > 0 ? allTurns[i - 1].timestampMs : null;
+      let nextTs = null;
+      for (let j = i + 1; j < allTurns.length; j++) {
+        if (allTurns[j].timestampMs && allTurns[j].timestampMs > 0) {
+          nextTs = allTurns[j].timestampMs;
+          break;
+        }
+      }
+      if (prevTs && nextTs) {
+        allTurns[i].timestampMs = Math.round((prevTs + nextTs) / 2);
+      } else if (prevTs) {
+        allTurns[i].timestampMs = prevTs + 15e3;
+      } else if (nextTs) {
+        allTurns[i].timestampMs = Math.max(1, nextTs - 15e3);
+      } else {
+        allTurns[i].timestampMs = endFallback - (allTurns.length - 1 - i) * 3e4;
+      }
     }
     const totalPrompt = totalInput + totalCache;
     const cacheHitRate = totalPrompt > 0 ? Number((totalCache / totalPrompt * 100).toFixed(1)) : 0;
@@ -968,6 +990,7 @@ var SqliteAnalyticsService = class {
       contextUsagePercent: usagePct,
       categories,
       recentTurns: allTurns.slice(-18),
+      allTurns: allTurns.slice(-300),
       totalInputTokens: totalInput,
       totalCacheReadTokens: totalCache,
       totalOutputTokens: totalOutput,

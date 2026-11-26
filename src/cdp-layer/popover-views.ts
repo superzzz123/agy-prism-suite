@@ -9,9 +9,6 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import type {
-  DetailedUsageBundle,
-  HeatmapDay,
-  RequestLogRow,
   SessionMetrics,
   SessionTurnPoint
 } from '../shared/types.js';
@@ -21,14 +18,13 @@ export type SubTrackMode = 'comp' | 'cache';
 export type TrendMode = 'total' | 'delta';
 export type SpeedChartMode = 'line' | 'bar';
 export type HeatmapMetric = 'tokens' | 'requests' | 'cost';
-export type UsageFilterScope = 'all' | 'current' | 'other';
+export type UsageFilterScope = 'all' | 'high_cache' | 'low_cache';
 export type UsageDetailView = 'requests' | 'session';
 
 export interface PopoverRenderState {
   kind: PopKind;
   isDark: boolean;
   session: SessionMetrics | null;
-  usageBundle: DetailedUsageBundle | null;
   modelLabel: string;
   vizStyle: ContextVizStyle;
   subTrack: SubTrackMode;
@@ -110,9 +106,30 @@ function shortModel(name: string): string {
   return name.replace(/^models\//i, '').trim();
 }
 
-function trimTitle(title: string, maxLen = 14): string {
-  const clean = (title || '本地会话').trim();
-  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
+function fmtSpanLabel(ms: number): string {
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))}秒`;
+  const mins = Math.round(ms / 60_000);
+  if (mins < 60) return `${mins}分钟`;
+  const h = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (h < 24) return remM > 0 ? `${h}小时${remM}分` : `${h}小时`;
+  const days = Math.floor(h / 24);
+  const remH = h % 24;
+  return remH > 0 ? `${days}天${remH}小时` : `${days}天`;
+}
+
+function fmtShortTimeRange(startMs: number, endMs: number): string {
+  const s = new Date(startMs);
+  const e = new Date(endMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const sameDay =
+    s.getFullYear() === e.getFullYear() &&
+    s.getMonth() === e.getMonth() &&
+    s.getDate() === e.getDate();
+  if (sameDay) {
+    return `${pad(s.getHours())}:${pad(s.getMinutes())} ~ ${pad(e.getHours())}:${pad(e.getMinutes())}`;
+  }
+  return `${s.getMonth() + 1}/${s.getDate()} ${pad(s.getHours())}:${pad(s.getMinutes())} ~ ${e.getMonth() + 1}/${e.getDate()} ${pad(e.getHours())}:${pad(e.getMinutes())}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -304,107 +321,263 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
 }
 
 // ---------------------------------------------------------------------------
-// 图表 3：53 周靛蓝紫每日用量热力图（复刻参考附件图，支持 Token / 请求 / 费用三维度）
+// 图表 3：当前会话时段自适应热力图（仅展示会话真实时间段，支持 Token / 请求 / 费用）
 // ---------------------------------------------------------------------------
-function buildHeatmapSectionHtml(
-  days: HeatmapDay[],
+interface SessionHeatSlot {
+  startMs: number;
+  endMs: number;
+  tokens: number;
+  requests: number;
+  costUsd: number;
+}
+
+function buildSessionHeatmapHtml(
+  turns: SessionTurnPoint[],
   metric: HeatmapMetric,
   isDark: boolean
-): { html: string; activeDays: number } {
+): { html: string; rangeLabel: string; spanText: string; unitText: string } {
   const palette = isDark
     ? ['#1d2030', '#312e81', '#4338ca', '#6366f1', '#818cf8']
     : ['#eff2f7', '#c7d2fe', '#a5b4fc', '#7c8cf8', '#4f46e5'];
 
-  // 确保有完整的 371 天（53 周）网格，从周一对齐
-  const ordered = days.slice(-371);
-  if (ordered.length === 0) {
+  const dated = turns.filter((t) => typeof t.timestampMs === 'number' && t.timestampMs > 0);
+  if (dated.length === 0) {
     return {
-      html: `<div class="cv-empty">暂无最近 53 周本地会话热力图数据</div>`,
-      activeDays: 0
+      html: `<div class="cv-empty">当前会话尚无带时间戳的请求记录</div>`,
+      rangeLabel: '当前会话',
+      spanText: '',
+      unitText: ''
     };
   }
 
-  const getVal = (d: HeatmapDay): number => {
-    if (metric === 'requests') return d.requests;
-    if (metric === 'cost') return d.costUsd ?? 0;
-    return d.tokens;
-  };
+  const tsList = dated.map((t) => t.timestampMs as number);
+  const minTs = Math.min(...tsList);
+  const maxTs = Math.max(...tsList);
+  const rawSpanMs = Math.max(1_000, maxTs - minTs);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
 
-  const vals = ordered.map(getVal).filter((v) => v > 0);
-  const maxVal = vals.length > 0 ? Math.max(...vals) : 1;
-  const activeDays = ordered.filter((d) => d.requests > 0 || d.tokens > 0).length;
+  let colStepMs: number;
+  let rows: number;
+  let unitText: string;
+  let rowLabels: Array<{ row: number; text: string }>;
+  let formatColAxis: (colStartMs: number) => string;
+  let formatSlotRange: (sMs: number, eMs: number) => string;
+  let maxCols = 42;
 
-  // 将日期按周一(0)..周日(6)排成列矩阵
-  const parseLocalDay = (iso: string): Date => {
-    const [y, m, da] = iso.split('-').map((x) => Number.parseInt(x, 10));
-    return new Date(y, (m || 1) - 1, da || 1);
-  };
-  const firstDowMon0 = (parseLocalDay(ordered[0].date).getDay() + 6) % 7;
-
-  const gridCells: Array<HeatmapDay | null> = [];
-  for (let p = 0; p < firstDowMon0; p++) gridCells.push(null);
-  for (const d of ordered) gridCells.push(d);
-  while (gridCells.length % 7 !== 0) gridCells.push(null);
-
-  const colCount = Math.ceil(gridCells.length / 7);
-  const rawMonths: Array<{ col: number; text: string }> = [];
-  let prevMonth = -1;
-  for (let c = 0; c < colCount; c++) {
-    const firstNonNull = Array.from({ length: 7 }, (_, r) => gridCells[c * 7 + r]).find(Boolean);
-    if (!firstNonNull) continue;
-    const mo = Number.parseInt(firstNonNull.date.slice(5, 7), 10);
-    if (mo !== prevMonth) {
-      rawMonths.push({ col: c, text: `${mo}月` });
-      prevMonth = mo;
-    }
+  if (rawSpanMs <= 12 * 60_000) {
+    // ≤12 分钟：每列 20 秒，4 行（每 5 秒一格），严格框住起止区间
+    colStepMs = 20_000;
+    rows = 4;
+    unitText = '5秒/格';
+    rowLabels = [
+      { row: 0, text: '+0s' },
+      { row: 2, text: '+10s' },
+      { row: 3, text: '+15s' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    };
+    formatSlotRange = (sMs, eMs) => {
+      const s = new Date(sMs);
+      const e = new Date(eMs);
+      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getSeconds())}`;
+    };
+  } else if (rawSpanMs <= 40 * 60_000) {
+    // 12~40 分钟：每列 1 分钟，4 行（每 15 秒一格）
+    colStepMs = 60_000;
+    rows = 4;
+    unitText = '15秒/格';
+    rowLabels = [
+      { row: 0, text: ':00' },
+      { row: 2, text: ':30' },
+      { row: 3, text: ':45' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    };
+    formatSlotRange = (sMs, eMs) => {
+      const s = new Date(sMs);
+      const e = new Date(eMs);
+      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getSeconds())}`;
+    };
+  } else if (rawSpanMs <= 95 * 60_000) {
+    // 40~95 分钟：每列 2 分钟，4 行（每 30 秒一格），20~48 列恰好铺满卡片且无未来空列
+    colStepMs = 2 * 60_000;
+    rows = 4;
+    maxCols = 48;
+    unitText = '30秒/格';
+    rowLabels = [
+      { row: 0, text: '+0s' },
+      { row: 1, text: '+30s' },
+      { row: 2, text: '+60s' },
+      { row: 3, text: '+90s' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    };
+    formatSlotRange = (sMs, eMs) => {
+      const s = new Date(sMs);
+      const e = new Date(eMs);
+      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}:${pad2(s.getSeconds())}-${pad2(e.getMinutes())}:${pad2(e.getSeconds())}`;
+    };
+  } else if (rawSpanMs <= 4 * 3_600_000) {
+    // 1.5 ~ 4 小时：每列 5 分钟，5 行（每 1 分钟一格）
+    colStepMs = 5 * 60_000;
+    rows = 5;
+    maxCols = 48;
+    unitText = '1分钟/格';
+    rowLabels = [
+      { row: 0, text: '+0分' },
+      { row: 2, text: '+2分' },
+      { row: 4, text: '+4分' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    };
+    formatSlotRange = (sMs) => {
+      const s = new Date(sMs);
+      return `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+    };
+  } else if (rawSpanMs <= 28 * 3_600_000) {
+    // 4 ~ 28 小时：每列 1 小时，6 行（每 10 分钟一格）
+    colStepMs = 3_600_000;
+    rows = 6;
+    maxCols = 30;
+    unitText = '10分钟/格';
+    rowLabels = [
+      { row: 0, text: ':00' },
+      { row: 2, text: ':20' },
+      { row: 4, text: ':40' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${pad2(d.getHours())}时`;
+    };
+    formatSlotRange = (sMs, eMs) => {
+      const s = new Date(sMs);
+      const e = new Date(eMs);
+      return `${s.getMonth() + 1}/${s.getDate()} ${pad2(s.getHours())}:${pad2(s.getMinutes())}-${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+    };
+  } else {
+    // 跨天会话：每列 1 天（仅覆盖会话首日至末日，最多近 31 天），6 行（每 4 小时一格）
+    colStepMs = 86_400_000;
+    rows = 6;
+    maxCols = 31;
+    unitText = '4小时/格';
+    rowLabels = [
+      { row: 0, text: '00时' },
+      { row: 2, text: '08时' },
+      { row: 4, text: '16时' }
+    ];
+    formatColAxis = (ms) => {
+      const d = new Date(ms);
+      return `${d.getMonth() + 1}/${d.getDate()}`;
+    };
+    formatSlotRange = (sMs, eMs) => {
+      const s = new Date(sMs);
+      const e = new Date(eMs);
+      return `${s.getMonth() + 1}/${s.getDate()} ${pad2(s.getHours())}:00-${pad2(e.getHours())}:00`;
+    };
   }
-  // 跳过开头不足 3 列的残月，避免挤掉紧随其后的首个完整月（如 12月）
-  const monthLabels: Array<{ col: number; text: string }> = [];
-  for (let i = 0; i < rawMonths.length; i++) {
-    const cur = rawMonths[i];
-    if (i === 0 && rawMonths.length > 1 && rawMonths[1].col - cur.col < 3) {
-      continue;
-    }
-    if (monthLabels.length === 0 || cur.col - monthLabels[monthLabels.length - 1].col >= 3) {
-      monthLabels.push(cur);
-    }
+
+  const slotStepMs = colStepMs / rows;
+
+  // 严格锚定会话起止时间：绝不向未来延伸空列；过短会话仅向起点左侧补齐至最少 12 列
+  let alignedStartMs: number;
+  if (colStepMs === 86_400_000) {
+    const d0 = new Date(minTs);
+    d0.setHours(0, 0, 0, 0);
+    alignedStartMs = d0.getTime();
+  } else {
+    alignedStartMs = Math.floor(minTs / colStepMs) * colStepMs;
   }
 
-  const cellSize = 10.5;
-  const gap = 2.6;
+  let colCount = Math.floor((maxTs - alignedStartMs) / colStepMs) + 1;
+  if (colCount > maxCols) {
+    alignedStartMs = alignedStartMs + (colCount - maxCols) * colStepMs;
+    colCount = maxCols;
+  } else if (colCount < 12) {
+    const padLeft = 12 - colCount;
+    alignedStartMs = Math.max(0, alignedStartMs - padLeft * colStepMs);
+    colCount = 12;
+  }
+
+  const slots: SessionHeatSlot[] = Array.from({ length: colCount * rows }, (_, idx) => {
+    const c = Math.floor(idx / rows);
+    const r = idx % rows;
+    const sMs = alignedStartMs + c * colStepMs + r * slotStepMs;
+    return { startMs: sMs, endMs: sMs + slotStepMs, tokens: 0, requests: 0, costUsd: 0 };
+  });
+
+  for (const t of dated) {
+    const ts = t.timestampMs as number;
+    const offset = ts - alignedStartMs;
+    if (offset < 0) continue;
+    const col = Math.floor(offset / colStepMs);
+    if (col < 0 || col >= colCount) continue;
+    const row = Math.min(rows - 1, Math.floor((offset - col * colStepMs) / slotStepMs));
+    const slot = slots[col * rows + row];
+    if (!slot) continue;
+    slot.requests += 1;
+    slot.tokens += t.inputTokens + t.cacheReadTokens + t.outputTokens;
+    slot.costUsd += t.costUsd;
+  }
+
+  const getVal = (sl: SessionHeatSlot): number => {
+    if (metric === 'requests') return sl.requests;
+    if (metric === 'cost') return sl.costUsd;
+    return sl.tokens;
+  };
+  const activeSlots = slots.filter((sl) => sl.requests > 0);
+  const maxVal = activeSlots.length > 0 ? Math.max(...activeSlots.map(getVal), 0.0001) : 1;
+
+  // 根据列数在 10~14.5px 之间自然适配卡片宽度，既不留大片空白也不拉伸变形
+  const leftAxisW = 30;
+  const gap = 3;
+  const idealCell = (646 - leftAxisW - 4) / colCount - gap;
+  const cellSize = Number(Math.max(10, Math.min(14.5, idealCell)).toFixed(1));
   const step = cellSize + gap;
-  const leftAxisW = 24;
   const topAxisH = 14;
   const svgW = leftAxisW + colCount * step + 2;
-  const svgH = topAxisH + 7 * step + 2;
+  const svgH = topAxisH + rows * step + 2;
   const lblCol = isDark ? '#7c8496' : '#94a3b8';
 
-  const monthsSvg = monthLabels
-    .map(
-      (m) =>
-        `<text x="${(leftAxisW + m.col * step).toFixed(1)}" y="10" fill="${lblCol}" font-size="8.5">${m.text}</text>`
-    )
-    .join('');
+  // 顶部时间刻度（防重叠间隔，末列右对齐防裁切）
+  const labelStride = Math.max(2, Math.ceil(colCount / 8));
+  const colAxisSvg: string[] = [];
+  let lastAxisText = '';
+  let lastAxisCol = -99;
+  for (let c = 0; c < colCount; c++) {
+    const isLast = c === colCount - 1;
+    if (c % labelStride !== 0 && !isLast) continue;
+    if (isLast && c - lastAxisCol < 3) continue;
+    const txt = formatColAxis(alignedStartMs + c * colStepMs);
+    if (txt === lastAxisText && !isLast) continue;
+    lastAxisText = txt;
+    lastAxisCol = c;
+    const tx = isLast ? leftAxisW + colCount * step - gap : leftAxisW + c * step;
+    const anchor = isLast ? 'end' : 'start';
+    colAxisSvg.push(
+      `<text x="${tx.toFixed(1)}" y="10" text-anchor="${anchor}" fill="${lblCol}" font-size="8.5">${txt}</text>`
+    );
+  }
 
-  const dowRows: Array<{ row: number; text: string }> = [
-    { row: 0, text: '周一' },
-    { row: 2, text: '周三' },
-    { row: 4, text: '周五' },
-    { row: 6, text: '周日' }
-  ];
-  const dowSvg = dowRows
+  const rowAxisSvg = rowLabels
     .map(
-      (d) =>
-        `<text x="0" y="${(topAxisH + d.row * step + cellSize - 1.8).toFixed(1)}" fill="${lblCol}" font-size="8.5">${d.text}</text>`
+      (rl) =>
+        `<text x="0" y="${(topAxisH + rl.row * step + cellSize - 2).toFixed(1)}" fill="${lblCol}" font-size="8.5">${rl.text}</text>`
     )
     .join('');
 
   const rects: string[] = [];
   for (let c = 0; c < colCount; c++) {
-    for (let r = 0; r < 7; r++) {
-      const item = gridCells[c * 7 + r];
-      if (!item) continue;
-      const v = getVal(item);
+    for (let r = 0; r < rows; r++) {
+      const sl = slots[c * rows + r];
+      const v = getVal(sl);
       let lvl = 0;
       if (v > 0) {
         const ratio = v / maxVal;
@@ -412,31 +585,34 @@ function buildHeatmapSectionHtml(
       }
       const x = leftAxisW + c * step;
       const y = topAxisH + r * step;
-      const tip = `${item.date} · Token ${fmtNum(item.tokens)} · ${item.requests} 次请求 · 估 ${fmtCost(item.costUsd ?? 0, true)}`;
+      const tip =
+        sl.requests > 0
+          ? `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} 次请求 · Token ${fmtNum(sl.tokens)} · 估 ${fmtCost(sl.costUsd, true)}`
+          : `${formatSlotRange(sl.startMs, sl.endMs)} · 无请求`;
       rects.push(
-        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellSize}" height="${cellSize}" rx="2.3" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellSize}" height="${cellSize}" rx="2.5" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
       );
     }
   }
 
-  const legendSquares = palette
-    .map((col) => `<span class="cv-hm-sq" style="background:${col};"></span>`)
-    .join('');
+  const legendSquares = palette.map((col) => `<span class="cv-hm-sq" style="background:${col};"></span>`).join('');
+  const rangeLabel = fmtShortTimeRange(minTs, maxTs);
+  const spanText = fmtSpanLabel(rawSpanMs);
 
   const html = `
     <div class="cv-hm-wrap">
-      <svg class="cv-hm-svg" viewBox="0 0 ${svgW.toFixed(0)} ${svgH.toFixed(0)}" preserveAspectRatio="xMidYMid meet">
-        ${monthsSvg}
-        ${dowSvg}
+      <svg class="cv-hm-svg" style="max-width:${svgW.toFixed(0)}px;" viewBox="0 0 ${svgW.toFixed(0)} ${svgH.toFixed(0)}" preserveAspectRatio="xMinYMid meet">
+        ${colAxisSvg.join('')}
+        ${rowAxisSvg}
         ${rects.join('')}
       </svg>
     </div>
     <div class="cv-hm-legend">
-      <span class="cv-lbl">活跃 ${activeDays} 天 / 近 ${colCount} 周</span>
+      <span class="cv-lbl">活跃 ${activeSlots.length} 个时段 · 持续 ${spanText}（${unitText}）</span>
       <span class="cv-hm-scale"><span>少</span>${legendSquares}<span>多</span></span>
     </div>
   `;
-  return { html, activeDays };
+  return { html, rangeLabel, spanText, unitText };
 }
 
 // ---------------------------------------------------------------------------
@@ -921,76 +1097,84 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
 
 function renderUsagePopHtml(st: PopoverRenderState): string {
   const s = st.session;
-  const b = st.usageBundle;
+  const turns = s?.allTurns && s.allTurns.length > 0 ? s.allTurns : (s?.recentTurns ?? []);
+  const orderedDesc = [...turns].reverse();
 
-  const curCid = s?.conversationId || '';
-  const curReqs = s?.generationCount ?? 0;
-  const curTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
+  const totalReqs = s?.generationCount ?? turns.length;
+  const totalIn = s?.totalInputTokens ?? 0;
+  const totalCache = s?.totalCacheReadTokens ?? 0;
+  const totalOut = s?.totalOutputTokens ?? 0;
+  const totalThink = s?.totalThinkingTokens ?? 0;
+  const totalTok = totalIn + totalCache + totalOut;
+  const totalHit = s?.cacheHitRate ?? 0;
+  const totalCost = s?.estimatedCostUsd ?? 0;
 
-  const totalReqs = b?.totalRequests ?? curReqs;
-  const totalTok = b?.totalTokens ?? curTokens;
-  const totalIn = b?.totalInputTokens ?? (s?.totalInputTokens ?? 0);
-  const totalCache = b?.totalCacheReadTokens ?? (s?.totalCacheReadTokens ?? 0);
-  const totalOut = b?.totalOutputTokens ?? (s?.totalOutputTokens ?? 0);
-  const totalThink = b?.totalThinkingTokens ?? (s?.totalThinkingTokens ?? 0);
-  const totalHit = b?.overallCacheHitRate ?? (s?.cacheHitRate ?? 0);
-  const totalCost = b?.estimatedTotalCostUsd ?? (s?.estimatedCostUsd ?? 0);
-  const scanned = b?.scannedSessions ?? (s ? 1 : 0);
+  // 当前会话 3 格筛选卡统计（高缓存命中 ≥80% 与冷启动/低命中 <80% 严格加和守恒）
+  let highReqs = 0;
+  let highTok = 0;
+  let highCost = 0;
+  let lowReqs = 0;
+  let lowTok = 0;
+  let lowCost = 0;
+  for (const t of turns) {
+    const tk = t.inputTokens + t.cacheReadTokens + t.outputTokens;
+    if (t.cacheHitRate >= 80) {
+      highReqs += 1;
+      highTok += tk;
+      highCost += t.costUsd;
+    } else {
+      lowReqs += 1;
+      lowTok += tk;
+      lowCost += t.costUsd;
+    }
+  }
 
-  const otherReqs = Math.max(0, totalReqs - curReqs);
-  const otherTok = Math.max(0, totalTok - curTokens);
-  const desktopReqs = b?.desktopRequests ?? totalReqs;
-  const cliReqs = b?.cliRequests ?? 0;
+  const hm = buildSessionHeatmapHtml(turns, st.heatmapMetric, st.isDark);
 
-  const hm = buildHeatmapSectionHtml(b?.heatmap ?? [], st.heatmapMetric, st.isDark);
-
-  // 明细行筛选
-  const allRows: RequestLogRow[] = b?.recentRequests ?? [];
   const filteredRows =
-    st.usageFilter === 'current' && curCid
-      ? allRows.filter((r) => r.conversationId === curCid)
-      : st.usageFilter === 'other' && curCid
-        ? allRows.filter((r) => r.conversationId !== curCid)
-        : allRows;
-
-  const agyIcon = `<svg class="cv-agy-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5L13.5 14h-2.4l-1.15-2.85H6.05L4.9 14H2.5L8 1.5zm0 3.7L6.7 8.95h2.6L8 5.2z" fill="currentColor"/></svg>`;
+    st.usageFilter === 'high_cache'
+      ? orderedDesc.filter((r) => r.cacheHitRate >= 80)
+      : st.usageFilter === 'low_cache'
+        ? orderedDesc.filter((r) => r.cacheHitRate < 80)
+        : orderedDesc;
 
   const tableRowsHtml =
     filteredRows.length > 0
       ? filteredRows
-          .slice(0, 60)
+          .slice(0, 100)
           .map((r) => {
             const dur = r.durationMs ?? r.streamingMs;
             const durCls = !dur ? 'mut' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
-            const srcLabel = r.source === 'cli' ? 'CLI 会话' : '本地会话';
-            const isCur = curCid && r.conversationId === curCid;
-            const inTip = `新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`;
-            const outTip = r.thinkingTokens > 0 ? `总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）` : `总输出 ${fmtNum(r.outputTokens)}`;
-            return `<tr class="${isCur ? 'is-cur' : ''}">
-              <td class="mut">${fmtClock(r.timestampMs)}</td>
-              <td><span class="cv-src-cell">${agyIcon}<span>${srcLabel}</span></span></td>
-              <td class="cv-sess-cell" title="${esc(r.conversationTitle)}">${esc(trimTitle(r.conversationTitle, 11))}</td>
+            const totalInput = r.inputTokens + r.cacheReadTokens;
+            const inTip = `第 #${r.idx} 轮 · 新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`;
+            const outTip =
+              r.thinkingTokens > 0
+                ? `总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）`
+                : `总输出 ${fmtNum(r.outputTokens)}`;
+            const ok = (r.status ?? 'ok') === 'ok';
+            return `<tr>
+              <td class="mut" title="第 #${r.idx} 轮">${fmtClock(r.timestampMs)}</td>
               <td class="cv-mod-cell" title="${esc(r.modelName)}">${esc(shortModel(r.modelName))}</td>
-              <td class="r" title="${esc(inTip)}">${fmtNum(r.totalInputTokens)}</td>
+              <td class="r" title="${esc(inTip)}">${fmtNum(totalInput)}</td>
               <td class="r" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
               <td class="r">${r.cacheHitRate.toFixed(2)}%</td>
               <td class="r cost">${fmtCost(r.costUsd, true)}</td>
               <td class="r">${fmtDurationZh(r.ttftMs)}</td>
               <td class="r ${durCls}">${fmtDurationZh(dur)}</td>
               <td class="r">${r.tps ? `${r.tps} tok/s` : '—'}</td>
-              <td class="r"><span class="cv-st ${r.status === 'ok' ? 'is-ok' : 'is-err'}">● ${r.status === 'ok' ? '成功' : '异常'}</span></td>
+              <td class="r"><span class="cv-st ${ok ? 'is-ok' : 'is-err'}">● ${ok ? '成功' : '异常'}</span></td>
             </tr>`;
           })
           .join('')
-      : `<tr><td colspan="12" class="cv-empty">当前筛选条件下暂无本地请求明细记录</td></tr>`;
+      : `<tr><td colspan="10" class="cv-empty">当前筛选条件下暂无请求明细记录</td></tr>`;
 
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
-        <span class="cv-lbl" style="font-weight:600;color:${st.isDark ? '#cbd5e1' : '#334155'};">近 53 周每日用量</span>
-        <span class="cv-pill">${scanned} 会话</span>
+        <span class="cv-lbl" style="font-weight:600;color:${st.isDark ? '#cbd5e1' : '#334155'};">当前会话时段</span>
+        ${hm.rangeLabel ? `<span class="cv-pill">${esc(hm.rangeLabel)}</span>` : ''}
         <span class="cv-pill">命中 ${totalHit}%</span>
-        <span class="cv-pill is-ok">总估 ${fmtCost(totalCost)}</span>
+        <span class="cv-pill is-ok">估 ${fmtCost(totalCost)}</span>
       </div>
       <div class="cv-top-acts">
         <div class="cv-seg">
@@ -998,7 +1182,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
           <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">请求</button>
           <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">费用</button>
         </div>
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新用量热力图与明细">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新当前会话用量">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
       </div>
     </div>
@@ -1008,7 +1192,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
     </div>
 
     <div class="cv-summary-line">
-      <span>${totalReqs} 个请求 · 新增输入 ${fmtNum(totalIn)} · 输出 ${fmtNum(totalOut)}${totalThink > 0 ? `（思考 ${fmtNum(totalThink)}）` : ''} · 缓存读取 ${fmtNum(totalCache)} · 桌面 ${desktopReqs} / CLI ${cliReqs}</span>
+      <span>${totalReqs} 个请求 · 新增输入 ${fmtNum(totalIn)} · 输出 ${fmtNum(totalOut)}${totalThink > 0 ? `（思考 ${fmtNum(totalThink)}）` : ''} · 缓存读取 ${fmtNum(totalCache)}${s && s.compactionCount > 0 ? ` · 压缩 ${s.compactionCount} 次` : ''}</span>
     </div>
 
     <div class="cv-filter-3">
@@ -1017,22 +1201,22 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
         <div class="cv-fcard-v"><strong>${totalReqs}</strong> <span>请求</span></div>
         <div class="cv-fcard-s">${fmtNum(totalTok)} token · 估 ${fmtCost(totalCost)}</div>
       </button>
-      <button type="button" class="cv-fcard${st.usageFilter === 'current' ? ' is-active' : ''}" data-ufilter="current">
-        <div class="cv-fcard-k">当前会话</div>
-        <div class="cv-fcard-v"><strong>${curReqs}</strong> <span>请求</span></div>
-        <div class="cv-fcard-s">${fmtNum(curTokens)} token · 估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</div>
+      <button type="button" class="cv-fcard${st.usageFilter === 'high_cache' ? ' is-active' : ''}" data-ufilter="high_cache">
+        <div class="cv-fcard-k">高缓存命中 (≥80%)</div>
+        <div class="cv-fcard-v"><strong>${highReqs}</strong> <span>请求</span></div>
+        <div class="cv-fcard-s">${fmtNum(highTok)} token · 估 ${fmtCost(highCost)}</div>
       </button>
-      <button type="button" class="cv-fcard${st.usageFilter === 'other' ? ' is-active' : ''}" data-ufilter="other">
-        <div class="cv-fcard-k">其他历史会话</div>
-        <div class="cv-fcard-v"><strong>${otherReqs}</strong> <span>请求</span></div>
-        <div class="cv-fcard-s">${fmtNum(otherTok)} token · 桌面 ${desktopReqs} / CLI ${cliReqs}</div>
+      <button type="button" class="cv-fcard${st.usageFilter === 'low_cache' ? ' is-active' : ''}" data-ufilter="low_cache">
+        <div class="cv-fcard-k">低命中 / 冷启动 (&lt;80%)</div>
+        <div class="cv-fcard-v"><strong>${lowReqs}</strong> <span>请求</span></div>
+        <div class="cv-fcard-s">${fmtNum(lowTok)} token · 估 ${fmtCost(lowCost)}</div>
       </button>
     </div>
 
     <div class="cv-view-bar">
       <span class="cv-lbl">${
         st.usageView === 'requests'
-          ? `显示 ${Math.min(60, filteredRows.length)} / ${filteredRows.length} 条请求记录（悬停输入/输出可看缓存与思考明细）`
+          ? `当前会话 ${filteredRows.length} 条请求记录（悬停输入/输出可看缓存与思考明细）`
           : '当前会话 Token 构成与上下文分类解剖台'
       }</span>
       <div class="cv-seg">
@@ -1049,8 +1233,6 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
           <thead>
             <tr>
               <th>时间</th>
-              <th>来源</th>
-              <th>会话</th>
               <th>实际模型</th>
               <th class="r">输入</th>
               <th class="r">输出</th>
@@ -1077,7 +1259,7 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
 }
 
 export function getPopoverWidth(kind: PopKind): number {
-  if (kind === 'usage') return 812;
+  if (kind === 'usage') return 692;
   if (kind === 'speed') return 478;
   return 468;
 }
@@ -1599,11 +1781,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     }
     .cv-req-tbl tbody tr:last-child td { border-bottom: none; }
     .cv-req-tbl tbody tr:hover td { background: ${hoverBg}; }
-    .cv-req-tbl tbody tr.is-cur td:first-child { box-shadow: inset 2px 0 0 ${indigo}; }
-    .cv-src-cell { display: inline-flex; align-items: center; gap: 4px; }
-    .cv-agy-ico { width: 11px; height: 11px; color: ${indigo}; flex-shrink: 0; }
-    .cv-sess-cell { max-width: 96px; overflow: hidden; text-overflow: ellipsis; color: ${muted}; }
-    .cv-mod-cell { max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .cv-mod-cell { max-width: 132px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .cv-req-tbl td.cost { color: ${isDark ? '#34d399' : '#059669'}; font-weight: 600; }
     .cv-st { font-size: 9px; font-weight: 600; }
     .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }

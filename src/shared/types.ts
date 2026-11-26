@@ -115,6 +115,7 @@ export interface SessionTurnPoint {
   streamingMs: number | null;
   durationMs: number | null;
   modelName: string;
+  status?: 'ok' | 'error';
 }
 
 export interface RequestLogRow {
@@ -171,6 +172,7 @@ export interface SessionMetrics {
   contextUsagePercent: number;
   categories: ContextCategoryItem[];
   recentTurns?: SessionTurnPoint[];
+  allTurns?: SessionTurnPoint[];
   totalInputTokens: number;
   totalCacheReadTokens: number;
   totalOutputTokens: number;

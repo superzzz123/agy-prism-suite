@@ -17,7 +17,6 @@ import {
 import { ModelLabWidget } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
 import type {
-  DetailedUsageBundle,
   ModelQuotaItem,
   PluginSettings,
   QuotaGroupItem,
@@ -51,12 +50,6 @@ export interface Layer2TelemetryPayload {
   groups: QuotaGroupItem[];
   models: ModelQuotaItem[];
   session: SessionMetrics | null;
-  totals?: {
-    totalTokens: number;
-    scannedSessions: number;
-    estimatedTotalCostUsd: number;
-  };
-  usageBundle?: DetailedUsageBundle;
 }
 
 declare global {
@@ -834,7 +827,6 @@ function bootstrapLayer2(): void {
         kind: openPopoverKind,
         isDark,
         session: s,
-        usageBundle: telemetry?.usageBundle ?? null,
         modelLabel,
         vizStyle,
         subTrack,
@@ -1112,8 +1104,8 @@ function bootstrapLayer2(): void {
     if (tokBtn) {
       tokBtn.title =
         s && sessionTokens > 0
-          ? `本次会话总计：${fmtNum(sessionTokens)}（估 ${fmtCost(s.estimatedCostUsd)}）· 点击查看 53 周热力图与请求明细`
-          : '点击查看 53 周用量热力图与请求明细';
+          ? `本次会话总计：${fmtNum(sessionTokens)}（估 ${fmtCost(s.estimatedCostUsd)}）· 点击查看当前会话时段热力图与请求明细`
+          : '点击查看当前会话用量热力图与请求明细';
     }
   };
 

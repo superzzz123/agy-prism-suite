@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { DetailedUsageBundle, Layer2StatusInfo, PluginSettings } from '../shared/types.js';
+import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
 
 interface CdpTarget {
   id: string;
@@ -29,20 +29,6 @@ const activeSessions = new Map<
   { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }
 >();
 let lastSettingsFingerprint = '';
-let cachedUsageBundle: {
-  tsMs: number;
-  data: DetailedUsageBundle;
-} | null = null;
-
-function readDetailedUsageBundle(forceRefresh: boolean): DetailedUsageBundle {
-  const now = Date.now();
-  if (!forceRefresh && cachedUsageBundle && now - cachedUsageBundle.tsMs < 45_000) {
-    return cachedUsageBundle.data;
-  }
-  const data = analyticsService.getDetailedUsageBundle(260, 120);
-  cachedUsageBundle = { tsMs: now, data };
-  return data;
-}
 
 function resolveClientBundlePath(): string {
   const adjacent = resolve(__dirname, 'cdp-client.js');
@@ -140,23 +126,16 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   };
 
   const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string) => {
-    const [quota, session, usageBundle] = await Promise.all([
+    const [quota, session] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
-      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId)),
-      Promise.resolve(readDetailedUsageBundle(forceRefresh))
+      Promise.resolve(analyticsService.getActiveSessionMetrics(conversationId))
     ]);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
       groups: quota.groups,
       models: quota.models,
-      session,
-      totals: {
-        totalTokens: usageBundle.totalTokens,
-        scannedSessions: usageBundle.scannedSessions,
-        estimatedTotalCostUsd: usageBundle.estimatedTotalCostUsd
-      },
-      usageBundle
+      session
     });
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
