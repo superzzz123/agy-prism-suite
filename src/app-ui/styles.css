@@ -506,6 +506,41 @@ html[data-prism-theme="crystal"] .mlab-sparkle {
   color: var(--p-accent-2);
 }
 
+.mlab-trigger-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mlab-stability-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--p-text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  transition: background 200ms ease, color 200ms ease, border-color 200ms ease;
+}
+
+.mlab-stability-pill.is-volatile {
+  background: rgba(244, 200, 106, 0.14);
+  border-color: rgba(244, 200, 106, 0.4);
+  color: #f4c86a;
+}
+
+.mlab-stability-pill.is-critical {
+  background: rgba(251, 113, 133, 0.18);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+  animation: mlabPulseWarn 900ms ease-in-out infinite;
+}
+
+@keyframes mlabPulseWarn {
+  0%, 100% { box-shadow: 0 0 0 rgba(251, 113, 133, 0); }
+  50% { box-shadow: 0 0 14px rgba(251, 113, 133, 0.45); }
+}
+
 .mlab-active-pill {
   display: inline-flex;
   align-items: center;
@@ -547,6 +582,24 @@ html[data-prism-theme="crystal"] .mlab-active-pill {
   padding: 14px 16px 16px;
   box-shadow: var(--p-shadow);
   overflow: hidden;
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.mlab-panel[data-stability="critical"] {
+  border-color: rgba(251, 113, 133, 0.45);
+  box-shadow: 0 0 28px rgba(251, 113, 133, 0.16), var(--p-shadow);
+}
+
+.mlab-panel.is-overload-shake {
+  animation: mlabShake 85ms linear infinite;
+}
+
+@keyframes mlabShake {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  25% { transform: translate(-3px, 2px) rotate(-0.35deg); }
+  50% { transform: translate(3px, -2px) rotate(0.35deg); }
+  75% { transform: translate(-2px, -1px) rotate(-0.2deg); }
+  100% { transform: translate(2px, 2px) rotate(0.2deg); }
 }
 
 .mlab-panel-head {
@@ -649,6 +702,12 @@ html[data-prism-theme="crystal"] .mlab-active-pill {
   transform: scale(0.92);
 }
 
+.mlab-cell.is-ripple-pulse {
+  transform: scale(1.08);
+  border-color: rgba(125, 211, 252, 0.55);
+  box-shadow: 0 0 11px rgba(56, 189, 248, 0.32);
+}
+
 .mlab-cell.is-featured.tone-mint {
   background: rgba(60, 198, 158, 0.18);
   border-color: #3cc69e;
@@ -689,9 +748,40 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
 }
 
 .mlab-flask-slot {
+  position: relative;
   width: 78px;
   height: 88px;
   flex-shrink: 0;
+}
+
+.mlab-flask-mount {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+}
+
+.mlab-burner-glow {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -2px;
+  height: 16px;
+  border-radius: 50%;
+  filter: blur(8px);
+  opacity: 0;
+  transition: opacity 260ms ease, background 260ms ease;
+  pointer-events: none;
+}
+
+.mlab-flask-slot[data-heat="medium"] .mlab-burner-glow {
+  opacity: 0.55;
+  background: radial-gradient(circle, rgba(244, 200, 106, 0.9), transparent 70%);
+}
+
+.mlab-flask-slot[data-heat="high"] .mlab-burner-glow {
+  opacity: 0.85;
+  background: radial-gradient(circle, rgba(249, 115, 22, 0.95), rgba(239, 68, 68, 0.4), transparent 72%);
 }
 
 .flask-svg {
@@ -802,6 +892,25 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
   color: #f29b7e;
 }
 
+.mlab-chaos-btn {
+  appearance: none;
+  border: 1px solid rgba(251, 113, 133, 0.35);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fda4af;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease, transform 120ms ease;
+}
+
+.mlab-chaos-btn:hover {
+  background: rgba(251, 113, 133, 0.22);
+}
+
+.mlab-chaos-btn:active { transform: scale(0.95); }
+
 .mlab-clear-btn {
   appearance: none;
   border: none;
@@ -846,6 +955,11 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-coral { color: #9a3
 
 .mlab-brew-btn:active { transform: scale(0.96); }
 .mlab-brew-btn.is-brewing { opacity: 0.85; box-shadow: 0 0 18px rgba(147, 190, 246, 0.42); }
+.mlab-brew-btn.is-danger {
+  background: linear-gradient(135deg, #fb7185, #f97316) !important;
+  color: #fff !important;
+  box-shadow: 0 0 18px rgba(251, 113, 133, 0.5);
+}
 
 /* 抛物线飞行液滴 */
 .mlab-fly-drop {

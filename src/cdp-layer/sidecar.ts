@@ -1,0 +1,238 @@
+// Layer 2 独立可选 Sidecar 守护进程
+// 严格遵守安全边界：默认关闭不连接；绝不静默杀进程重启客户端；强制顶层主 Frame + docGen 防护
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { QuotaService } from '../core/quota-service.js';
+import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { loadSettings, resolveDataDir } from '../shared/settings.js';
+import type { Layer2StatusInfo, PluginSettings } from '../shared/types.js';
+import { buildLayer2InjectScript } from './payload.js';
+
+interface CdpTarget {
+  id: string;
+  type: string;
+  title: string;
+  url: string;
+  webSocketDebuggerUrl?: string;
+}
+
+const dataDir = resolveDataDir();
+const quotaService = new QuotaService(dataDir);
+const analyticsService = new SqliteAnalyticsService();
+
+const activeSessions = new Map<string, { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }>();
+let lastSettingsFingerprint = '';
+
+function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled: boolean): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const filePath = join(dataDir, 'layer2-status.json');
+    const payload: Layer2StatusInfo = {
+      enabled,
+      state,
+      message,
+      launchCommand: 'open -n -a "Antigravity" --args --remote-debugging-port=0',
+      updatedAtMs: Date.now()
+    };
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, filePath);
+  } catch {
+    // 忽略状态落盘失败
+  }
+}
+
+function resolveDevToolsPortFile(): string {
+  const fromEnv = process.env.AGY_BROWSER_ACTIVE_PORT_FILE?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
+  }
+  if (process.platform === 'win32') {
+    return join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Antigravity', 'DevToolsActivePort');
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'Antigravity', 'DevToolsActivePort');
+}
+
+function readDebugPort(): number | null {
+  const p = resolveDevToolsPortFile();
+  if (!existsSync(p)) return null;
+  try {
+    const firstLine = readFileSync(p, 'utf8').split(/\r?\n/)[0]?.trim() || '';
+    const port = Number.parseInt(firstLine, 10);
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listHubTargets(port: number): Promise<CdpTarget[]> {
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2500) });
+    if (!resp.ok) return [];
+    const items = (await resp.json()) as CdpTarget[];
+    return items.filter(
+      (t) =>
+        t.type === 'page' &&
+        Boolean(t.webSocketDebuggerUrl) &&
+        !t.url.startsWith('devtools://') &&
+        !t.url.startsWith('plugin://') &&
+        !t.url.startsWith('vscode-webview://')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function attachTarget(target: CdpTarget, settings: PluginSettings): void {
+  if (!target.webSocketDebuggerUrl || activeSessions.has(target.id)) return;
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  const docGen = randomBytes(12).toString('hex');
+  let msgId = 1;
+  let mainFrameId = '';
+  let mainContextId: number | null = null;
+
+  const send = (method: string, params: Record<string, unknown> = {}) => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ id: msgId++, method, params }));
+  };
+
+  const pushMetricsToPage = async () => {
+    const [quota, sess] = await Promise.all([
+      quotaService.getQuota({ lowThresholdPercent: settings.quota.lowThresholdPercent }),
+      Promise.resolve(analyticsService.getActiveSessionMetrics())
+    ]);
+    const primary = quota.groups[0]?.primaryBucket;
+    const quotaLabel = primary ? `${primary.window} ${Math.round(primary.remainingPercent)}%` : '额度未知';
+    const payload = JSON.stringify({
+      contextPercent: sess?.contextUsagePercent ?? 0,
+      quotaLabel
+    });
+    send('Runtime.evaluate', {
+      expression: `window.__agyPrismLayer2PushMetrics && window.__agyPrismLayer2PushMetrics(${payload})`,
+      silent: true
+    });
+  };
+
+  const cleanup = () => {
+    try {
+      send('Runtime.evaluate', { expression: 'window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()', silent: true });
+    } catch {
+      // 忽略关闭期错误
+    }
+    try {
+      ws.close();
+    } catch {
+      // 忽略
+    }
+    activeSessions.delete(target.id);
+  };
+
+  ws.addEventListener('open', () => {
+    activeSessions.set(target.id, { ws, docGen, mainContextId: null, cleanup });
+    send('Page.enable');
+    send('Runtime.enable');
+    send('Page.getFrameTree');
+    send('Runtime.addBinding', { name: '__agyPrismLayer2Bridge' });
+    const script = buildLayer2InjectScript(settings, docGen);
+    send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    send('Runtime.evaluate', { expression: script, silent: true });
+    writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
+  });
+
+  ws.addEventListener('message', (event) => {
+    try {
+      const msg = JSON.parse(String(event.data)) as {
+        method?: string;
+        params?: Record<string, unknown>;
+        result?: { frameTree?: { frame?: { id?: string } } };
+      };
+      if (msg.result?.frameTree?.frame?.id) {
+        mainFrameId = msg.result.frameTree.frame.id;
+      }
+      if (msg.method === 'Runtime.executionContextCreated') {
+        const ctx = msg.params?.context as { id?: number; auxData?: { isDefault?: boolean; frameId?: string } } | undefined;
+        if (ctx?.id && ctx.auxData?.isDefault && (!mainFrameId || ctx.auxData.frameId === mainFrameId)) {
+          mainContextId = ctx.id;
+          const entry = activeSessions.get(target.id);
+          if (entry) entry.mainContextId = ctx.id;
+        }
+      }
+      if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agyPrismLayer2Bridge') {
+        // 严格防子 iframe 越权：校验主 Frame 上下文 ID 与文档代际令牌
+        const ctxId = Number(msg.params.executionContextId);
+        if (mainContextId !== null && ctxId !== mainContextId) return;
+        const body = JSON.parse(String(msg.params.payload || '{}')) as { docGen?: string; type?: string };
+        if (body.docGen !== docGen) return;
+        if (body.type === 'pull_metrics') {
+          void pushMetricsToPage();
+        }
+      }
+    } catch {
+      // 忽略单条解析异常
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    activeSessions.delete(target.id);
+  });
+
+  ws.addEventListener('error', () => {
+    activeSessions.delete(target.id);
+  });
+}
+
+function detachAll(): void {
+  for (const s of [...activeSessions.values()]) {
+    s.cleanup();
+  }
+}
+
+async function pollLoop(): Promise<void> {
+  const settings = loadSettings(dataDir);
+  if (!settings.layer2Cdp.enabled) {
+    if (activeSessions.size > 0) detachAll();
+    writeStatus('disabled', 'Layer 2 已关闭，当前零 CDP 连接，仅运行纯官方 Layer 1。', false);
+    return;
+  }
+
+  const fp = JSON.stringify({ appearance: settings.appearance.theme, l2: settings.layer2Cdp });
+  if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
+    // 配置变动时重新注入保持同步
+    detachAll();
+  }
+  lastSettingsFingerprint = fp;
+
+  const port = readDebugPort();
+  if (!port) {
+    writeStatus('waiting_cdp_port', '未发现 DevToolsActivePort（绝不静默强杀宿主，请按指引带调试端口启动）', true);
+    return;
+  }
+
+  const targets = await listHubTargets(port);
+  if (targets.length === 0) {
+    writeStatus('waiting_cdp_port', `已发现端口 ${port}，等待 Antigravity 主窗口就绪`, true);
+    return;
+  }
+
+  for (const t of targets) {
+    attachTarget(t, settings);
+  }
+}
+
+process.on('SIGTERM', () => {
+  detachAll();
+  process.exit(0);
+});
+process.on('SIGINT', () => {
+  detachAll();
+  process.exit(0);
+});
+
+void pollLoop();
+setInterval(() => {
+  void pollLoop();
+}, 6000);

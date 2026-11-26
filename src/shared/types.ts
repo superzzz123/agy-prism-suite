@@ -197,6 +197,23 @@ export interface SearchHit {
   archived: boolean;
 }
 
+export interface HookAuditItem {
+  tsMs: number;
+  hook: 'session-start' | 'compact-rehydrate' | 'auto-title';
+  conversationId: string;
+  status: 'applied' | 'skipped' | 'locked' | 'error';
+  summary: string;
+  detail?: string;
+}
+
+export interface Layer2StatusInfo {
+  enabled: boolean;
+  state: 'disabled' | 'waiting_cdp_port' | 'connected' | 'error';
+  message: string;
+  launchCommand: string;
+  updatedAtMs: number;
+}
+
 export interface OverviewPayload {
   mode: 'monitor' | 'dashboard';
   activeTab?: string;
@@ -205,6 +222,9 @@ export interface OverviewPayload {
   settings: PluginSettings;
   quota: QuotaSnapshot;
   activeSession: SessionMetrics | null;
+  activeSessionTitleLocked?: boolean;
+  hookAudits?: HookAuditItem[];
+  layer2Status?: Layer2StatusInfo;
   complianceChecks: Array<{
     id: string;
     label: string;

@@ -541,6 +541,11 @@ function renderSearchTab(): string {
 }
 
 function renderHooksTab(data: OverviewPayload): string {
+  const audits = data.hookAudits ?? [];
+  const l2 = data.layer2Status;
+  const activeSess = data.activeSession;
+  const locked = Boolean(data.activeSessionTitleLocked);
+
   return `
     <div class="card">
       <div class="card-head">
@@ -562,17 +567,67 @@ function renderHooksTab(data: OverviewPayload): string {
         .join('')}
     </div>
 
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">当前会话自动命名控制</div>
+          <span class="badge ${locked ? 'low' : 'available'}">${locked ? '已锁定保护' : '自动命名激活'}</span>
+        </div>
+        ${
+          activeSess
+            ? `
+          <div style="font-weight:600;margin-bottom:6px;">${esc(activeSess.title)}</div>
+          <div class="card-meta mono" style="margin-bottom:10px;">ID: ${esc(activeSess.conversationId)}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="title-lock-btn" class="btn" data-cid="${esc(activeSess.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁自动命名' : '锁定当前标题'}</button>
+            <button id="title-preview-btn" class="btn is-primary" data-cid="${esc(activeSess.conversationId)}">预览候选标题</button>
+          </div>
+          <div id="title-preview-out" class="card-meta" style="margin-top:8px;"></div>
+        `
+            : '<div class="empty-hint">未检测到当前活跃会话</div>'
+        }
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Layer 2 可选 CDP 状态</div>
+          <span class="badge ${l2?.state === 'connected' ? 'available' : l2?.enabled ? 'low' : 'unknown'}">${esc(l2?.state || 'disabled')}</span>
+        </div>
+        <div class="card-meta" style="margin-bottom:8px;">${esc(l2?.message || '默认关闭')}</div>
+        <div class="kpi-tile">
+          <div class="kpi-label">macOS 带调试端口启动命令（绝不静默强杀宿主）</div>
+          <div class="mono" style="font-size:11px;margin-top:4px;word-break:break-all;">${esc(l2?.launchCommand || '')}</div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
-        <div class="card-title">分阶段模块就绪进度</div>
+        <div class="card-title">三合一官方 Hooks 执行审计（最近 ${audits.length} 条）</div>
         <span class="card-meta mono">v${esc(data.pluginVersion)} · 数据目录：${esc(data.dataDir)}</span>
       </div>
-      <div class="grid-2">
-        <div class="kpi-tile"><div class="kpi-label">Phase 0 + Phase 1（当前已交付）</div><div style="font-weight:600;margin-top:3px;color:var(--p-accent);">额度监控、Model Lab、物理水瓶、53 周热力图、全文搜索与合规门禁</div></div>
-        <div class="kpi-tile"><div class="kpi-label">Phase 2（下一步）</div><div style="font-weight:600;margin-top:3px;">Stop 后台自动命名 + PreInvocation 压缩恢复 + SessionStart 启动快照</div></div>
-        <div class="kpi-tile"><div class="kpi-label">Phase 3</div><div style="font-weight:600;margin-top:3px;">5 合 1 编码提速 MCP 工具 + 精简路由规则</div></div>
-        <div class="kpi-tile"><div class="kpi-label">Phase 4（Layer 2 可选）</div><div style="font-weight:600;margin-top:3px;">可选 CDP 宿主光学皮肤、输入框水瓶、像素桌宠、力度滑块与右键 /btw</div></div>
-      </div>
+      ${
+        audits.length > 0
+          ? `<table class="data-table">
+              <thead><tr><th>时间</th><th>Hook</th><th>状态</th><th>摘要</th></tr></thead>
+              <tbody>
+                ${audits
+                  .slice(0, 18)
+                  .map(
+                    (a) => `
+                  <tr>
+                    <td class="mono">${fmtTime(a.tsMs)}</td>
+                    <td class="mono">${esc(a.hook)}</td>
+                    <td><span class="badge ${a.status === 'applied' ? 'available' : a.status === 'error' ? 'error' : 'low'}">${esc(a.status)}</span></td>
+                    <td>${esc(a.summary)}</td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>`
+          : '<div class="empty-hint">暂无 Hook 触发记录（新会话启动、触发压缩或对话结束时自动记录）</div>'
+      }
     </div>
   `;
 }
@@ -831,6 +886,28 @@ function bindEvents(data: OverviewPayload): void {
       }
     });
   }
+
+  const lockBtn = document.getElementById('title-lock-btn') as HTMLButtonElement | null;
+  lockBtn?.addEventListener('click', async () => {
+    const cid = lockBtn.dataset.cid || '';
+    const action = lockBtn.dataset.next === 'unlock' ? 'unlock' : 'lock';
+    await callAppTool('app_title_control', { action, conversationId: cid });
+    await refreshOverview(false, cid);
+  });
+
+  const previewBtn = document.getElementById('title-preview-btn') as HTMLButtonElement | null;
+  previewBtn?.addEventListener('click', async () => {
+    const cid = previewBtn.dataset.cid || '';
+    const out = document.getElementById('title-preview-out');
+    if (out) out.textContent = '正在调用本机 agy CLI 轻量模型预览候选标题...';
+    const res = await callAppTool<{ ok: boolean; status: string; title?: string; error?: string }>('app_title_control', {
+      action: 'preview',
+      conversationId: cid
+    });
+    if (out) {
+      out.textContent = res?.title ? `候选预览：${res.title}` : `预览未返回标题（${res?.error || res?.status || '失败'}）`;
+    }
+  });
 }
 
 // 严格按 mcp-app-development 规范：先注册回调，再 connect()

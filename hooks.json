@@ -1,0 +1,29 @@
+{
+  "prism-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-session-start.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "prism-compact-rehydrate": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-compact-rehydrate.mjs",
+        "timeout": 10
+      }
+    ]
+  },
+  "prism-auto-title": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook-auto-title.mjs hook",
+        "timeout": 10
+      }
+    ]
+  }
+}

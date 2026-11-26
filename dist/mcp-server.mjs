@@ -2,8 +2,8 @@
 
 
 // src/mcp/server.ts
-import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync as existsSync9, readFileSync as readFileSync8 } from "node:fs";
+import { dirname as dirname2, join as join9, resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/quota-service.ts
@@ -1094,10 +1094,52 @@ var SqliteAnalyticsService = class {
   }
 };
 
-// src/shared/settings.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
+// src/core/auto-title-service.ts
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync as existsSync7, mkdirSync as mkdirSync4, mkdtempSync, readFileSync as readFileSync6, renameSync as renameSync4, rmSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir as homedir5, tmpdir } from "node:os";
+import { join as join7 } from "node:path";
+
+// src/shared/audit.ts
+import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync as renameSync2, statSync as statSync3 } from "node:fs";
 import { join as join5 } from "node:path";
+var MAX_AUDIT_BYTES = 256 * 1024;
+function appendHookAudit(dataDir2, entry) {
+  try {
+    mkdirSync2(dataDir2, { recursive: true });
+    const filePath = join5(dataDir2, "hooks-audit.jsonl");
+    if (existsSync5(filePath) && statSync3(filePath).size >= MAX_AUDIT_BYTES) {
+      renameSync2(filePath, join5(dataDir2, "hooks-audit.previous.jsonl"));
+    }
+    appendFileSync(filePath, `${JSON.stringify(entry)}
+`, { encoding: "utf8", mode: 384 });
+  } catch {
+  }
+}
+function readRecentHookAudits(dataDir2, limit = 30) {
+  const filePath = join5(dataDir2, "hooks-audit.jsonl");
+  if (!existsSync5(filePath)) return [];
+  try {
+    const lines = readFileSync4(filePath, "utf8").split("\n").filter((l) => l.trim().length > 0);
+    const tail = lines.slice(-limit).reverse();
+    const out = [];
+    for (const line of tail) {
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// src/shared/settings.ts
+import { existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync3, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join6 } from "node:path";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -1136,7 +1178,7 @@ function resolveDataDir(explicitDir) {
   if (fromEnv && !fromEnv.includes("${PLUGIN_DATA}")) {
     return fromEnv;
   }
-  return join5(homedir4(), ".gemini", "antigravity", "plugin_data", "agy-prism-suite");
+  return join6(homedir4(), ".gemini", "antigravity", "plugin_data", "agy-prism-suite");
 }
 function clampInt(val, fallback, min, max) {
   if (typeof val !== "number" || !Number.isFinite(val)) return fallback;
@@ -1183,17 +1225,17 @@ function mergeSettings(raw) {
   };
 }
 function loadSettings(dataDir2) {
-  const filePath = join5(dataDir2, "settings.json");
+  const filePath = join6(dataDir2, "settings.json");
   try {
-    if (!existsSync5(filePath)) return structuredClone(DEFAULT_SETTINGS);
-    const parsed = JSON.parse(readFileSync4(filePath, "utf8"));
+    if (!existsSync6(filePath)) return structuredClone(DEFAULT_SETTINGS);
+    const parsed = JSON.parse(readFileSync5(filePath, "utf8"));
     return mergeSettings(parsed);
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }
 }
 function saveSettings(dataDir2, patch) {
-  mkdirSync2(dataDir2, { recursive: true });
+  mkdirSync3(dataDir2, { recursive: true });
   const current = loadSettings(dataDir2);
   const patchObj = patch;
   const next = mergeSettings({
@@ -1214,13 +1256,825 @@ function saveSettings(dataDir2, patch) {
       ...patchObj.layer2Cdp && typeof patchObj.layer2Cdp === "object" ? patchObj.layer2Cdp : {}
     }
   });
-  const filePath = join5(dataDir2, "settings.json");
+  const filePath = join6(dataDir2, "settings.json");
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync2(tmpPath, `${JSON.stringify(next, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-  renameSync2(tmpPath, filePath);
+  renameSync3(tmpPath, filePath);
   return next;
 }
+
+// src/core/auto-title-service.ts
+var ALLOWED_EMOJIS = ["\u{1F3AC}", "\u{1F9E9}", "\u{1F50E}", "\u{1F4DD}", "\u{1F4C5}", "\u{1F3A8}", "\u2699\uFE0F", "\u{1F4AC}"];
+var GREETING_REGEX = /^(hi|hello|hey|你好|您好|在吗|测试|test|ok|好的|收到|谢谢|thanks|👍|嗯)$/i;
+var SENSITIVE_TITLE_REGEX = /(https?:\/\/|\/Users\/|\/home\/|C:\\|sk-[a-zA-Z0-9]|ghp_|AKIA|@[^\s]+\.)/i;
+var TITLE_JSON_SCHEMA = JSON.stringify({
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    action: { type: "string", enum: ["set", "keep"] }
+  },
+  required: ["title", "action"]
+});
+function threadStatePath(dataDir2, cid) {
+  return join7(dataDir2, "title-threads", `${cid}.json`);
+}
+function loadThreadState(dataDir2, cid) {
+  const p = threadStatePath(dataDir2, cid);
+  try {
+    if (!existsSync7(p)) return null;
+    return JSON.parse(readFileSync6(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function saveThreadState(dataDir2, state) {
+  const dir = join7(dataDir2, "title-threads");
+  mkdirSync4(dir, { recursive: true });
+  const p = threadStatePath(dataDir2, state.conversationId);
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync3(tmp, `${JSON.stringify(state, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+  renameSync4(tmp, p);
+}
+function stripTags(text) {
+  return text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "").replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, "").replace(/<\/?USER_REQUEST>/g, "").replace(/\s+/g, " ").trim();
+}
+function extractTurns(transcriptPath) {
+  if (!existsSync7(transcriptPath)) return [];
+  const turns = [];
+  try {
+    const lines = readFileSync6(transcriptPath, "utf8").split("\n");
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const rec = JSON.parse(line);
+        const type = String(rec.type ?? "");
+        if (type.includes("USER_INPUT")) {
+          const t = stripTags(String(rec.content ?? rec.text ?? ""));
+          if (t) turns.push({ role: "user", text: t });
+        } else if (type.includes("PLANNER_RESPONSE") && !rec.tool_calls) {
+          const t = stripTags(String(rec.content ?? rec.text ?? ""));
+          if (t) turns.push({ role: "assistant", text: t });
+        }
+      } catch {
+      }
+    }
+  } catch {
+    return [];
+  }
+  return turns;
+}
+function validateTitleCandidate(raw) {
+  const title = raw.trim().replace(/\s+/g, " ");
+  if (title.length < 4 || title.length > 48) return null;
+  if (SENSITIVE_TITLE_REGEX.test(title)) return null;
+  const startsWithAllowed = ALLOWED_EMOJIS.some((e) => title.startsWith(`${e} `));
+  if (!startsWithAllowed) return null;
+  const pipeMatches = title.match(/｜/g) ?? [];
+  if (pipeMatches.length !== 1) return null;
+  const [, right] = title.split("\uFF5C");
+  if (!right || right.trim().length < 2) return null;
+  return title;
+}
+function findAgyBinary() {
+  for (const cand of ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", "agy"]) {
+    try {
+      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore" });
+      return cand;
+    } catch {
+    }
+  }
+  return null;
+}
+function invokeAgyNamingModel(promptText) {
+  const agyBin = findAgyBinary();
+  if (!agyBin) return null;
+  const childEnv = { ...process.env, PRISM_TITLE_WORKER: "1" };
+  for (const key of [
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_PROJECT_ID",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN"
+  ]) {
+    delete childEnv[key];
+  }
+  const scratchCwd = mkdtempSync(join7(tmpdir(), "agy-prism-title-"));
+  try {
+    const stdout = execFileSync(
+      agyBin,
+      [
+        "-p",
+        "--input-format",
+        "text",
+        "--output-format",
+        "json",
+        "--json-schema",
+        TITLE_JSON_SCHEMA,
+        "--model",
+        "flash",
+        "--effort",
+        "low",
+        "--disable-slash-commands",
+        "--sandbox",
+        "--print-timeout",
+        "35s"
+      ],
+      {
+        cwd: scratchCwd,
+        input: promptText,
+        encoding: "utf8",
+        timeout: 42e3,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "ignore"]
+      }
+    );
+    const envelope = JSON.parse(stdout);
+    const body = String(envelope.response ?? envelope.result ?? stdout).trim();
+    const jsonMatch = body.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (typeof parsed.title !== "string") return null;
+    return {
+      title: parsed.title,
+      action: parsed.action === "keep" ? "keep" : "set"
+    };
+  } catch {
+    return null;
+  } finally {
+    rmSync(scratchCwd, { recursive: true, force: true });
+  }
+}
+async function runAutoTitleWorker(options) {
+  const { dataDir: dataDir2, conversationId, previewOnly = false, delayMs = 0 } = options;
+  const settings = loadSettings(dataDir2);
+  if (!previewOnly && !settings.modules.autoTitle) {
+    return { ok: true, status: "disabled" };
+  }
+  if (delayMs > 0) {
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  const convRes = await callConversationServiceRpc("GetConversation", { conversationId });
+  if (!convRes.ok || !convRes.data?.conversation) {
+    return { ok: false, status: "rpc_unavailable", error: convRes.error };
+  }
+  const conv = convRes.data.conversation;
+  if (conv.metadata?.parentConversationId || conv.annotations?.archived) {
+    return { ok: true, status: "skipped_meta" };
+  }
+  const currentTitle = (conv.annotations?.title || conv.state?.summary || "").trim();
+  const prevState = loadThreadState(dataDir2, conversationId);
+  if (!previewOnly && prevState) {
+    if (prevState.locked) {
+      return { ok: true, status: "locked", title: currentTitle };
+    }
+    if (prevState.lastSeenTitle && currentTitle && currentTitle !== prevState.lastSeenTitle && currentTitle !== prevState.pendingTitle) {
+      saveThreadState(dataDir2, { ...prevState, locked: true, lastSeenTitle: currentTitle, updatedAtMs: Date.now() });
+      appendHookAudit(dataDir2, {
+        tsMs: Date.now(),
+        hook: "auto-title",
+        conversationId,
+        status: "locked",
+        summary: `\u68C0\u6D4B\u5230\u624B\u52A8\u6807\u9898\u300C${currentTitle}\u300D\uFF0C\u5DF2\u81EA\u52A8\u9501\u5B9A\u4FDD\u62A4`
+      });
+      return { ok: true, status: "auto_locked", title: currentTitle };
+    }
+  }
+  const resolvedTranscript = options.transcriptPath || join7(homedir5(), ".gemini", "antigravity", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
+  const turns = extractTurns(resolvedTranscript);
+  const userTurns = turns.filter((t) => t.role === "user");
+  if (userTurns.length === 0) return { ok: true, status: "empty_turns" };
+  if (!previewOnly && userTurns.length === 1 && GREETING_REGEX.test(userTurns[0].text)) {
+    return { ok: true, status: "greeting_skipped" };
+  }
+  const digestInput = [
+    userTurns[0].text.slice(0, 600),
+    ...turns.slice(-6).map((t) => `${t.role}:${t.text.slice(0, 400)}`)
+  ].join("\n");
+  const fingerprint = createHash("sha256").update(digestInput).digest("hex").slice(0, 16);
+  if (!previewOnly && prevState && (prevState.lastFingerprint === fingerprint || prevState.lastUserTurns === userTurns.length)) {
+    return { ok: true, status: "unchanged" };
+  }
+  const siblingTitles = [];
+  const listRes = await callConversationServiceRpc("ListConversations", {
+    pageSize: 50,
+    ...conv.metadata?.projectId ? { projectId: conv.metadata.projectId } : {}
+  });
+  for (const item of listRes.data?.conversations ?? []) {
+    if (item.id && item.id !== conversationId) {
+      const t = (item.annotations?.title || item.state?.summary || "").trim();
+      if (t) siblingTitles.push(t);
+    }
+  }
+  const prompt = [
+    "\u4F60\u662F Antigravity \u684C\u9762\u7AEF\u4F1A\u8BDD\u6807\u9898\u52A9\u624B\u3002\u8BF7\u6839\u636E\u5BF9\u8BDD\u5185\u5BB9\u751F\u6210\u4E25\u683C\u7B26\u5408\u4EE5\u4E0B\u683C\u5F0F\u7684\u7B80\u6D01\u6807\u9898\uFF1A",
+    "\u683C\u5F0F\uFF1A<emoji> <\u5BF9\u8C61>\uFF5C<\u76EE\u6807>",
+    `\u89C4\u5219\uFF1A1) emoji \u5FC5\u987B\u4ECE [${ALLOWED_EMOJIS.join(" ")}] \u4E2D\u4EFB\u9009\u5176\u4E00\uFF0C\u540E\u8DDF 1 \u4E2A\u7A7A\u683C\uFF1B2) \u5FC5\u987B\u542B\u4E14\u4EC5\u542B 1 \u4E2A\u5168\u89D2\u7AD6\u7EBF\u300C\uFF5C\u300D\uFF1B3) \u603B\u957F\u5EA6 8~36 \u5B57\u7B26\uFF0C\u8DDF\u968F\u7528\u6237\u8BED\u8A00\uFF1B4) \u7981\u6B62\u5305\u542B\u8DEF\u5F84\u3001URL\u3001\u5BC6\u94A5\u6216\u90AE\u7BB1\uFF1B5) \u907F\u514D\u4E0E\u540C\u9879\u76EE\u5DF2\u6709\u6807\u9898\u91CD\u590D\u3002`,
+    `\u5F53\u524D\u6807\u9898\uFF1A${currentTitle || "(\u7A7A)"}`,
+    siblingTitles.length > 0 ? `\u540C\u9879\u76EE\u5DF2\u6709\u6807\u9898\uFF08\u907F\u91CD\uFF09\uFF1A${siblingTitles.slice(0, 12).join(" ; ")}` : "",
+    `\u9996\u8F6E\u76EE\u6807\uFF1A${userTurns[0].text.slice(0, 600)}`,
+    `\u6700\u8FD1\u5BF9\u8BDD\uFF1A
+${turns.slice(-5).map((t) => `${t.role}: ${t.text.slice(0, 400)}`).join("\n")}`,
+    '\u53EA\u8FD4\u56DE JSON\uFF1A{"action":"set","title":"<emoji> <\u5BF9\u8C61>\uFF5C<\u76EE\u6807>"}'
+  ].filter(Boolean).join("\n");
+  const generated = invokeAgyNamingModel(prompt);
+  if (!generated) {
+    appendHookAudit(dataDir2, {
+      tsMs: Date.now(),
+      hook: "auto-title",
+      conversationId,
+      status: "error",
+      summary: "\u8C03\u7528\u672C\u673A agy CLI \u751F\u6210\u6807\u9898\u5931\u8D25\u6216\u8D85\u65F6"
+    });
+    return { ok: false, status: "model_failed", error: "agy CLI \u8C03\u7528\u5931\u8D25" };
+  }
+  const validTitle = validateTitleCandidate(generated.title);
+  if (!validTitle) {
+    appendHookAudit(dataDir2, {
+      tsMs: Date.now(),
+      hook: "auto-title",
+      conversationId,
+      status: "skipped",
+      summary: `\u5019\u9009\u6807\u9898\u672A\u901A\u8FC7\u683C\u5F0F\u6821\u9A8C\uFF1A${generated.title.slice(0, 40)}`
+    });
+    return { ok: false, status: "invalid_candidate", title: generated.title };
+  }
+  if (previewOnly) return { ok: true, status: "preview", title: validTitle };
+  saveThreadState(dataDir2, {
+    conversationId,
+    locked: false,
+    lastSeenTitle: currentTitle,
+    pendingTitle: validTitle,
+    lastFingerprint: fingerprint,
+    lastUserTurns: userTurns.length,
+    updatedAtMs: Date.now()
+  });
+  const upd = await callConversationServiceRpc("UpdateConversation", {
+    conversationId,
+    annotations: { title: validTitle }
+  });
+  if (!upd.ok) {
+    appendHookAudit(dataDir2, {
+      tsMs: Date.now(),
+      hook: "auto-title",
+      conversationId,
+      status: "error",
+      summary: `\u5B98\u65B9 UpdateConversation \u5199\u56DE\u5931\u8D25\uFF1A${upd.error || upd.status}`
+    });
+    return { ok: false, status: "update_failed", error: upd.error };
+  }
+  saveThreadState(dataDir2, {
+    conversationId,
+    locked: false,
+    lastSeenTitle: validTitle,
+    lastFingerprint: fingerprint,
+    lastUserTurns: userTurns.length,
+    updatedAtMs: Date.now()
+  });
+  appendHookAudit(dataDir2, {
+    tsMs: Date.now(),
+    hook: "auto-title",
+    conversationId,
+    status: "applied",
+    summary: `\u5DF2\u81EA\u52A8\u66F4\u65B0\u6807\u9898\uFF1A${validTitle}`
+  });
+  return { ok: true, status: "applied", title: validTitle };
+}
+
+// src/mcp/fast-tools.ts
+import { execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync as existsSync8,
+  mkdirSync as mkdirSync5,
+  readdirSync as readdirSync3,
+  readFileSync as readFileSync7,
+  renameSync as renameSync5,
+  statSync as statSync4,
+  unlinkSync,
+  writeFileSync as writeFileSync4
+} from "node:fs";
+import { dirname, extname, isAbsolute, join as join8, relative, resolve } from "node:path";
+import { promisify } from "node:util";
+var execFileAsync = promisify(execFile);
+var MAX_OUTPUT_BYTES = 8500;
+var SHARED_CHECKS_BUDGET_MS = 17e4;
+var SKIP_WALK_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "__pycache__"]);
+var READONLY_GIT_CMDS = /* @__PURE__ */ new Set([
+  "status",
+  "log",
+  "diff",
+  "show",
+  "branch",
+  "tag",
+  "rev-parse",
+  "ls-files",
+  "blame",
+  "grep",
+  "shortlog",
+  "describe"
+]);
+var FORBIDDEN_GIT_FLAGS = /(^|\s)(-c|--config|--ext-diff|--textconv|--git-dir|--work-tree|--output|[;&|`$<>])(\s|$|=)/;
+function fitUtf8(text, maxBytes = MAX_OUTPUT_BYTES) {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  const headBytes = Math.floor(maxBytes * 0.42);
+  const tailBytes = Math.floor(maxBytes * 0.52);
+  const buf = Buffer.from(text, "utf8");
+  const head = buf.subarray(0, headBytes).toString("utf8");
+  const tail = buf.subarray(buf.length - tailBytes).toString("utf8");
+  return `${head}
+...[truncated ${buf.length - maxBytes} bytes]...
+${tail}`;
+}
+function assertSafeCwd(cwdArg) {
+  const cwd = typeof cwdArg === "string" && cwdArg.trim() ? resolve(cwdArg.trim()) : "";
+  if (!cwd || !isAbsolute(cwd) || !existsSync8(cwd)) {
+    throw new Error("\u5FC5\u987B\u63D0\u4F9B\u5B58\u5728\u7684\u7EDD\u5BF9\u8DEF\u5F84 cwd");
+  }
+  return cwd;
+}
+function resolveInside(cwd, targetPath) {
+  const abs = isAbsolute(targetPath) ? resolve(targetPath) : resolve(cwd, targetPath);
+  return abs;
+}
+function walkFilesSimple(root, maxFiles = 2e3) {
+  const out = [];
+  const stack = [root];
+  while (stack.length > 0 && out.length < maxFiles) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync3(cur);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (SKIP_WALK_DIRS.has(name)) continue;
+      const full = join8(cur, name);
+      try {
+        const st = statSync4(full);
+        if (st.isDirectory()) stack.push(full);
+        else if (st.isFile() && st.size <= 2e6) out.push(full);
+      } catch {
+      }
+      if (out.length >= maxFiles) break;
+    }
+  }
+  return out;
+}
+function globToRegex(pattern) {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "::DOUBLE_STAR::").replace(/\*/g, "[^/]*").replace(/\?/g, ".").replace(/::DOUBLE_STAR::/g, ".*");
+  return new RegExp(`^${escaped}$`, "i");
+}
+async function runSingleQuery(cwd, q) {
+  const limit = Math.min(80, Math.max(1, Number(q.maxResults ?? 30)));
+  const searchBase = q.path ? resolveInside(cwd, q.path) : cwd;
+  if (q.type === "git") {
+    const parts = q.pattern.trim().split(/\s+/).filter(Boolean);
+    const sub = parts[0] || "";
+    if (!READONLY_GIT_CMDS.has(sub) || FORBIDDEN_GIT_FLAGS.test(q.pattern)) {
+      return `[git \u62E6\u622A] \u4EC5\u5141\u8BB8\u53EA\u8BFB git \u5B50\u547D\u4EE4\u4E14\u7981\u6B62\u5371\u9669\u53C2\u6570\uFF1A${q.pattern}`;
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        "git",
+        ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "gpg.program=false", "--no-pager", ...parts],
+        {
+          cwd: searchBase,
+          timeout: 1e4,
+          maxBuffer: 15e5,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+        }
+      );
+      return stdout.trim() || "(\u65E0\u8F93\u51FA)";
+    } catch (err) {
+      return `[git error] ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+  if (q.type === "glob") {
+    const rx = globToRegex(q.pattern);
+    const files = walkFilesSimple(searchBase, 4e3).map((f) => relative(searchBase, f).replace(/\\/g, "/")).filter((rel) => rx.test(rel) || rel.toLowerCase().includes(q.pattern.toLowerCase().replace(/\*/g, ""))).slice(0, limit);
+    return files.length > 0 ? files.join("\n") : "(\u65E0\u5339\u914D\u6587\u4EF6)";
+  }
+  try {
+    const rgArgs = [
+      "--no-config",
+      "--line-number",
+      "--no-heading",
+      "--color=never",
+      "--max-filesize",
+      "2M",
+      "--max-count",
+      String(limit),
+      ...q.type === "text" ? ["-F"] : [],
+      ...q.caseSensitive === false ? ["-i"] : [],
+      "--",
+      q.pattern,
+      searchBase
+    ];
+    const { stdout } = await execFileAsync("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
+    const lines = stdout.split("\n").filter(Boolean).slice(0, limit).map((l) => l.replace(`${cwd}/`, ""));
+    return lines.length > 0 ? lines.join("\n") : "(\u65E0\u5339\u914D)";
+  } catch (err) {
+    const code = err?.code;
+    if (code === 1) return "(\u65E0\u5339\u914D)";
+    const files = walkFilesSimple(searchBase, 1500);
+    const hits = [];
+    const rx = q.type === "regex" ? new RegExp(q.pattern, q.caseSensitive === false ? "i" : "") : null;
+    const needle = q.caseSensitive === false ? q.pattern.toLowerCase() : q.pattern;
+    for (const file of files) {
+      if (hits.length >= limit) break;
+      try {
+        const lines = readFileSync7(file, "utf8").split("\n");
+        for (let i = 0; i < lines.length && hits.length < limit; i++) {
+          const line = lines[i];
+          const matched = rx ? rx.test(line) : (q.caseSensitive === false ? line.toLowerCase() : line).includes(needle);
+          if (matched) {
+            hits.push(`${relative(cwd, file)}:${i + 1}:${line.trim().slice(0, 180)}`);
+          }
+        }
+      } catch {
+      }
+    }
+    return hits.length > 0 ? hits.join("\n") : "(\u65E0\u5339\u914D)";
+  }
+}
+async function handleBatchSearch(args) {
+  const cwd = assertSafeCwd(args.cwd);
+  const queries = Array.isArray(args.queries) ? args.queries.slice(0, 16) : [];
+  if (queries.length === 0) {
+    return { content: [{ type: "text", text: "queries \u4E0D\u80FD\u4E3A\u7A7A" }], isError: true };
+  }
+  const results = await Promise.all(
+    queries.map(async (q, i) => {
+      const item = q;
+      const body = await runSingleQuery(cwd, item);
+      return `=== [${i + 1}] ${item.type}: ${item.pattern} ===
+${body}`;
+    })
+  );
+  const budget = Math.min(MAX_OUTPUT_BYTES, Math.max(800, Number(args.maxChars ?? MAX_OUTPUT_BYTES)));
+  const perSection = Math.max(300, Math.floor(budget / results.length));
+  const merged = results.map((r) => fitUtf8(r, perSection)).join("\n\n");
+  return { content: [{ type: "text", text: fitUtf8(merged, budget) }] };
+}
+function extractSymbols(filePath) {
+  const text = readFileSync7(filePath, "utf8");
+  const lines = text.split("\n");
+  const ext = extname(filePath).toLowerCase();
+  const symbols = [];
+  const patterns = ext === ".md" ? [/^(#{1,4})\s+(.+)$/] : ext === ".py" ? [/^\s*(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)/] : ext === ".go" ? [/^(func|type)\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/] : ext === ".rs" ? [/^\s*(?:pub\s+)?(?:async\s+)?(fn|struct|enum|trait|impl)\s+([A-Za-z_]\w*)/] : [
+    /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+    /^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/
+  ];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    for (const rx of patterns) {
+      const m = rx.exec(line);
+      if (m) {
+        symbols.push(`L${i + 1}: ${line.trim().slice(0, 100)}`);
+        break;
+      }
+    }
+    if (symbols.length >= 90) break;
+  }
+  return `${filePath} (${lines.length} lines)
+${symbols.length > 0 ? symbols.map((s) => `  ${s}`).join("\n") : "  (\u672A\u68C0\u6D4B\u5230\u9876\u5C42\u7B26\u53F7)"}`;
+}
+function handleQuickOutline(args) {
+  const cwd = assertSafeCwd(args.cwd);
+  const paths = Array.isArray(args.paths) ? args.paths.slice(0, 30) : [];
+  if (paths.length === 0) {
+    return { content: [{ type: "text", text: "paths \u4E0D\u80FD\u4E3A\u7A7A" }], isError: true };
+  }
+  const out = [];
+  for (const p of paths) {
+    const abs = resolveInside(cwd, String(p));
+    if (!existsSync8(abs)) {
+      out.push(`${p}: [\u6587\u4EF6\u4E0D\u5B58\u5728]`);
+      continue;
+    }
+    out.push(extractSymbols(abs));
+  }
+  return { content: [{ type: "text", text: fitUtf8(out.join("\n\n")) }] };
+}
+function handleReadSlices(args) {
+  const cwd = assertSafeCwd(args.cwd);
+  const outlines = Array.isArray(args.outlines) ? args.outlines.slice(0, 20) : [];
+  const lineRanges = Array.isArray(args.lineRanges) ? args.lineRanges.slice(0, 12) : [];
+  const sections = [];
+  for (const p of outlines) {
+    const abs = resolveInside(cwd, String(p));
+    sections.push(existsSync8(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
+  }
+  for (const spec of lineRanges) {
+    const str = String(spec);
+    const colon = str.lastIndexOf(":");
+    if (colon <= 0) continue;
+    const filePart = str.slice(0, colon);
+    const rangePart = str.slice(colon + 1);
+    const abs = resolveInside(cwd, filePart);
+    if (!existsSync8(abs)) {
+      sections.push(`${filePart}: [\u4E0D\u5B58\u5728]`);
+      continue;
+    }
+    const lines = readFileSync7(abs, "utf8").split("\n");
+    for (const seg of rangePart.split(",")) {
+      const [sRaw, eRaw] = seg.split("-");
+      const start = Math.max(1, Number.parseInt(sRaw, 10) || 1);
+      const end = Math.min(lines.length, Math.max(start, Number.parseInt(eRaw, 10) || start + 40));
+      const slice = lines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`).join("\n");
+      sections.push(`=== ${filePart}:${start}-${end} ===
+${slice}`);
+    }
+  }
+  return { content: [{ type: "text", text: fitUtf8(sections.join("\n\n") || "(\u65E0\u8BFB\u53D6\u8303\u56F4)") }] };
+}
+function runShellCommand(command, cwd, timeoutMs) {
+  return new Promise((resolvePromise) => {
+    const child = spawn("sh", ["-c", command], {
+      cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+    });
+    const chunks = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGTERM");
+      } catch {
+        child.kill("SIGTERM");
+      }
+      setTimeout(() => {
+        try {
+          if (child.pid) process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
+      }, 400);
+    }, timeoutMs);
+    child.stdout?.on("data", (d) => chunks.push(d));
+    child.stderr?.on("data", (d) => chunks.push(d));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const output = Buffer.concat(chunks).toString("utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+      resolvePromise({ code: code ?? (timedOut ? 124 : 1), output, timedOut });
+    });
+  });
+}
+async function handleApplyEdits(args) {
+  const cwd = assertSafeCwd(args.cwd);
+  const rawEdits = typeof args.edits === "string" ? JSON.parse(args.edits) : args.edits;
+  if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
+    return { content: [{ type: "text", text: "edits \u5FC5\u987B\u4E3A\u975E\u7A7A\u6570\u7EC4" }], isError: true };
+  }
+  const dryRun = Boolean(args.dryRun);
+  const bestEffort = Boolean(args.bestEffort);
+  const planned = [];
+  const errors = [];
+  for (const item of rawEdits) {
+    const ed = item;
+    const abs = resolveInside(cwd, ed.path);
+    const existed = existsSync8(abs);
+    if (typeof ed.create === "string") {
+      if (existed && !ed.overwrite) {
+        errors.push(`${ed.path}: \u6587\u4EF6\u5DF2\u5B58\u5728\u4E14\u672A\u8BBE overwrite=true`);
+        continue;
+      }
+      planned.push({
+        abs,
+        rel: ed.path,
+        nextContent: ed.create,
+        existed,
+        prevContent: existed ? readFileSync7(abs) : null,
+        mode: existed ? statSync4(abs).mode : 420
+      });
+      continue;
+    }
+    if (!existed) {
+      errors.push(`${ed.path}: \u76EE\u6807\u6587\u4EF6\u4E0D\u5B58\u5728`);
+      continue;
+    }
+    const prevBuf = readFileSync7(abs);
+    let content = prevBuf.toString("utf8");
+    let failed = false;
+    for (const h of ed.hunks ?? []) {
+      const idx = content.indexOf(h.target);
+      if (idx < 0) {
+        errors.push(`${ed.path}: \u672A\u627E\u5230\u76EE\u6807\u7247\u6BB5 "${h.target.slice(0, 60)}"`);
+        failed = true;
+        break;
+      }
+      if (h.replaceAll) {
+        content = content.split(h.target).join(h.replacement);
+      } else {
+        const second = content.indexOf(h.target, idx + 1);
+        if (second >= 0) {
+          errors.push(`${ed.path}: \u76EE\u6807\u7247\u6BB5\u51FA\u73B0\u591A\u6B21\uFF0C\u8BF7\u63D0\u4F9B\u66F4\u591A\u4E0A\u4E0B\u6587\u6216\u8BBE replaceAll=true`);
+          failed = true;
+          break;
+        }
+        content = content.slice(0, idx) + h.replacement + content.slice(idx + h.target.length);
+      }
+    }
+    if (!failed) {
+      planned.push({ abs, rel: ed.path, nextContent: content, existed: true, prevContent: prevBuf, mode: statSync4(abs).mode });
+    }
+  }
+  if (errors.length > 0 && !bestEffort) {
+    return { content: [{ type: "text", text: `\u6821\u9A8C\u5931\u8D25\uFF08\u672A\u5199\u5165\u4EFB\u4F55\u6587\u4EF6\uFF09\uFF1A
+${errors.join("\n")}` }], isError: true };
+  }
+  if (!dryRun) {
+    const written = [];
+    try {
+      for (const p of planned) {
+        mkdirSync5(dirname(p.abs), { recursive: true });
+        const tmp = `${p.abs}.prism-tmp-${process.pid}-${Date.now()}`;
+        writeFileSync4(tmp, p.nextContent, "utf8");
+        chmodSync(tmp, p.mode);
+        renameSync5(tmp, p.abs);
+        written.push(p);
+      }
+    } catch (err) {
+      for (const w of written.reverse()) {
+        try {
+          if (w.existed && w.prevContent) {
+            writeFileSync4(w.abs, w.prevContent);
+            chmodSync(w.abs, w.mode);
+          } else {
+            unlinkSync(w.abs);
+          }
+        } catch {
+        }
+      }
+      return {
+        content: [{ type: "text", text: `\u5199\u5165\u5F02\u5E38\u5E76\u5DF2\u56DE\u6EDA\uFF1A${err instanceof Error ? err.message : String(err)}` }],
+        isError: true
+      };
+    }
+  }
+  const summaryLines = planned.map((p) => `- ${p.rel}: ${dryRun ? "dryRun OK" : "updated"}`);
+  if (errors.length > 0) {
+    summaryLines.push("Skipped errors:", ...errors);
+  }
+  if (!dryRun && errors.length === 0 && typeof args.verify === "string" && args.verify.trim()) {
+    const verifyTimeout = Math.min(60, Math.max(5, Number(args.verifyTimeoutSec ?? 45))) * 1e3;
+    const vRes = await runShellCommand(args.verify.trim(), cwd, verifyTimeout);
+    summaryLines.push(`
+Verify [${vRes.code === 0 ? "PASS" : `FAIL (${vRes.code})`}]:
+${fitUtf8(vRes.output.trim(), 3200)}`);
+    if (vRes.code !== 0) {
+      return { content: [{ type: "text", text: fitUtf8(summaryLines.join("\n")) }], isError: true };
+    }
+  }
+  return { content: [{ type: "text", text: fitUtf8(summaryLines.join("\n")) }], isError: errors.length > 0 };
+}
+async function handleRunChecks(args) {
+  const cwd = assertSafeCwd(args.cwd);
+  const commands = Array.isArray(args.commands) ? args.commands.slice(0, 10) : [];
+  if (commands.length === 0) {
+    return { content: [{ type: "text", text: "commands \u4E0D\u80FD\u4E3A\u7A7A" }], isError: true };
+  }
+  const concurrency = Math.min(6, Math.max(1, Number(args.concurrency ?? 4)));
+  const outputMode = args.outputMode === "full" ? "full" : "compact";
+  const defaultTimeoutMs = Math.min(90, Math.max(5, Number(args.timeoutSec ?? 60))) * 1e3;
+  const deadline = Date.now() + SHARED_CHECKS_BUDGET_MS;
+  const outputs = new Array(commands.length);
+  let cursor = 0;
+  let hasFail = false;
+  const worker = async () => {
+    while (cursor < commands.length) {
+      const idx = cursor++;
+      const item = commands[idx];
+      const label = item.name || `cmd-${idx + 1}`;
+      const remaining = deadline - Date.now();
+      if (remaining < 1e3) {
+        outputs[idx] = `[SKIP] ${label}: \u8FBE\u5230 170s \u5171\u4EAB\u9884\u7B97`;
+        continue;
+      }
+      const cmdCwd = item.cwd ? resolveInside(cwd, item.cwd) : cwd;
+      const timeout = Math.min(remaining, item.timeoutSec ? item.timeoutSec * 1e3 : defaultTimeoutMs);
+      const t0 = Date.now();
+      const res = await runShellCommand(item.command, cmdCwd, timeout);
+      const durMs = Date.now() - t0;
+      if (res.code !== 0) hasFail = true;
+      if (res.code === 0 && outputMode === "compact") {
+        outputs[idx] = `[PASS ${durMs}ms] ${label}`;
+      } else {
+        outputs[idx] = `[${res.code === 0 ? "PASS" : `FAIL(${res.code})`} ${durMs}ms] ${label}
+${fitUtf8(res.output.trim(), 2200)}`;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, commands.length) }, () => worker()));
+  return { content: [{ type: "text", text: fitUtf8(outputs.join("\n\n")) }], isError: hasFail };
+}
+var FAST_TOOL_DEFINITIONS = [
+  {
+    name: "prism_batch_search",
+    title: "Prism Batch Search",
+    description: "\u5355\u6B21\u5E76\u53D1\u6267\u884C\u6700\u591A 16 \u6761\u5F02\u6784\u53EA\u8BFB\u641C\u7D22\uFF08text\u3001regex\u3001glob \u53CA\u53EA\u8BFB git \u5B50\u547D\u4EE4\uFF09\uFF0C\u4E25\u683C\u9650\u6D41 <=8.5KB\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "\u76EE\u6807\u5DE5\u4F5C\u533A\u7EDD\u5BF9\u8DEF\u5F84" },
+        maxChars: { type: "number" },
+        queries: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["text", "regex", "glob", "git"] },
+              pattern: { type: "string" },
+              path: { type: "string" },
+              maxResults: { type: "number" },
+              caseSensitive: { type: "boolean" }
+            },
+            required: ["type", "pattern"]
+          }
+        }
+      },
+      required: ["cwd", "queries"]
+    }
+  },
+  {
+    name: "prism_quick_outline",
+    title: "Prism Quick Outline",
+    description: "\u6279\u91CF\u63D0\u53D6\u6700\u591A 30 \u4E2A\u5927\u6587\u4EF6\u7684\u7B26\u53F7\u4E0E\u7AE0\u8282\u884C\u53F7\u5927\u7EB2\uFF0C\u914D\u5408\u5185\u7F6E read_file \u7CBE\u8BFB\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        paths: { type: "array", items: { type: "string" } }
+      },
+      required: ["cwd", "paths"]
+    }
+  },
+  {
+    name: "prism_read_slices",
+    title: "Prism Read Slices",
+    description: "\u540C\u4E00\u6B21\u8C03\u7528\u6279\u91CF\u53D6\u5927\u7EB2\u5E76\u9644\u5E26\u8BFB\u53D6\u5C11\u91CF\u7CBE\u786E\u884C\u6BB5\uFF08\u683C\u5F0F path:start-end\uFF09\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        outlines: { type: "array", items: { type: "string" } },
+        lineRanges: { type: "array", items: { type: "string" } }
+      },
+      required: ["cwd"]
+    }
+  },
+  {
+    name: "prism_apply_edits",
+    title: "Prism Apply Edits",
+    description: "\u8DE8\u591A\u6587\u4EF6\u539F\u5B50\u7F16\u8F91\uFF08\u5931\u8D25\u81EA\u52A8\u56DE\u6EDA\uFF09\uFF0C\u652F\u6301 dryRun\u3001bestEffort \u4E0E\u843D\u76D8\u540E\u5185\u8054 verify \u6821\u9A8C\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        dryRun: { type: "boolean" },
+        bestEffort: { type: "boolean" },
+        verify: { type: "string" },
+        verifyTimeoutSec: { type: "number" },
+        edits: { type: "array", items: { type: "object" } }
+      },
+      required: ["cwd", "edits"]
+    }
+  },
+  {
+    name: "prism_run_checks",
+    title: "Prism Run Checks",
+    description: "\u5E76\u53D1\u8FD0\u884C\u591A\u6761\u975E\u4EA4\u4E92\u68C0\u67E5\u547D\u4EE4\uFF08\u5171\u4EAB 170s \u9884\u7B97\uFF0Ccompact \u6A21\u5F0F\u6298\u53E0\u901A\u8FC7\u65E5\u5FD7\u53EA\u7559\u5931\u8D25\u6839\u56E0\uFF09\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        concurrency: { type: "number" },
+        outputMode: { type: "string", enum: ["compact", "full"] },
+        timeoutSec: { type: "number" },
+        commands: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              command: { type: "string" },
+              cwd: { type: "string" },
+              timeoutSec: { type: "number" }
+            },
+            required: ["command"]
+          }
+        }
+      },
+      required: ["cwd", "commands"]
+    }
+  }
+];
 
 // src/mcp/protocol.ts
 function startStdioMcpServer(handlers) {
@@ -1374,7 +2228,7 @@ ${json}`);
 // src/mcp/server.ts
 var PLUGIN_VERSION = "0.1.0";
 var APP_URI = "ui://agy-prism-suite/app.html";
-var __dirname = dirname(fileURLToPath(import.meta.url));
+var __dirname = dirname2(fileURLToPath(import.meta.url));
 function parseDataDirArg(argv) {
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
@@ -1389,10 +2243,10 @@ function parseDataDirArg(argv) {
 }
 function resolveAppHtmlPath() {
   const fromEnv = process.env.AGY_PRISM_APP_HTML?.trim();
-  if (fromEnv && existsSync6(fromEnv)) return fromEnv;
-  const adjacent = resolve(__dirname, "app.html");
-  if (existsSync6(adjacent)) return adjacent;
-  return resolve(__dirname, "../../dist/app.html");
+  if (fromEnv && existsSync9(fromEnv)) return fromEnv;
+  const adjacent = resolve2(__dirname, "app.html");
+  if (existsSync9(adjacent)) return adjacent;
+  return resolve2(__dirname, "../../dist/app.html");
 }
 function formatQuotaSummaryText(quota) {
   if (quota.state === "error" || quota.state === "no_permission") {
@@ -1570,7 +2424,23 @@ var TOOLS = [
       additionalProperties: false
     },
     _meta: { ui: { visibility: ["app"] } }
-  }
+  },
+  {
+    name: "app_title_control",
+    title: "Auto Title Control",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u9501\u5B9A/\u89E3\u9501\u6307\u5B9A\u4F1A\u8BDD\u81EA\u52A8\u547D\u540D\uFF0C\u6216\u9884\u89C8\u751F\u6210\u5019\u9009\u6807\u9898\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["lock", "unlock", "preview", "apply"] },
+        conversationId: { type: "string" }
+      },
+      required: ["action", "conversationId"],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  ...FAST_TOOL_DEFINITIONS
 ];
 var RESOURCES = [
   {
@@ -1581,6 +2451,39 @@ var RESOURCES = [
     _meta: { ui: { prefersBorder: false } }
   }
 ];
+function readLayer2Status(enabled) {
+  const launchCommand = 'open -n -a "Antigravity" --args --remote-debugging-port=0';
+  if (!enabled) {
+    return {
+      enabled: false,
+      state: "disabled",
+      message: "Layer 2 \u53EF\u9009\u589E\u5F3A\u9ED8\u8BA4\u5173\u95ED\uFF0C\u5F53\u524D 100% \u4EC5\u8FD0\u884C\u5B98\u65B9 Layer 1\u3002",
+      launchCommand,
+      updatedAtMs: Date.now()
+    };
+  }
+  const statusFile = join9(dataDir, "layer2-status.json");
+  try {
+    if (existsSync9(statusFile)) {
+      const parsed = JSON.parse(readFileSync8(statusFile, "utf8"));
+      return {
+        enabled: true,
+        state: parsed.state || "waiting_cdp_port",
+        message: parsed.message || "\u7B49\u5F85\u5E26\u8C03\u8BD5\u7AEF\u53E3\u7684 Antigravity \u7A97\u53E3",
+        launchCommand,
+        updatedAtMs: parsed.updatedAtMs || Date.now()
+      };
+    }
+  } catch {
+  }
+  return {
+    enabled: true,
+    state: "waiting_cdp_port",
+    message: "Sidecar \u5C1A\u672A\u4E0A\u62A5\u8FDE\u63A5\uFF0C\u8BF7\u786E\u8BA4\u5DF2\u542F\u7528 prism-ui sidecar \u5E76\u4F7F\u7528\u5E26\u8C03\u8BD5\u7AEF\u53E3\u547D\u4EE4\u542F\u52A8\u5BA2\u6237\u7AEF\u3002",
+    launchCommand,
+    updatedAtMs: Date.now()
+  };
+}
 async function buildOverview(mode, options) {
   const settings = loadSettings(dataDir);
   const quota = await quotaService.getQuota({
@@ -1588,6 +2491,7 @@ async function buildOverview(mode, options) {
     lowThresholdPercent: settings.quota.lowThresholdPercent
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
+  const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;
   return {
     mode,
     activeTab: options?.activeTab,
@@ -1596,6 +2500,9 @@ async function buildOverview(mode, options) {
     settings,
     quota,
     activeSession,
+    activeSessionTitleLocked: Boolean(titleState?.locked),
+    hookAudits: readRecentHookAudits(dataDir, 25),
+    layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -1608,7 +2515,7 @@ startStdioMcpServer({
       throw new Error(`Unknown resource URI: ${uri}`);
     }
     const htmlPath = resolveAppHtmlPath();
-    const html = readFileSync5(htmlPath, "utf8");
+    const html = readFileSync8(htmlPath, "utf8");
     return {
       uri: APP_URI,
       mimeType: "text/html;profile=mcp-app",
@@ -1696,6 +2603,56 @@ startStdioMcpServer({
           content: [{ type: "text", text: "ok" }],
           structuredContent: { settings, dataDir }
         };
+      }
+      case "app_title_control": {
+        const action = String(args.action || "");
+        const cid = String(args.conversationId || "").trim();
+        if (!cid) {
+          return { content: [{ type: "text", text: "\u7F3A\u5C11 conversationId" }], isError: true };
+        }
+        if (action === "lock" || action === "unlock") {
+          const prev = loadThreadState(dataDir, cid);
+          saveThreadState(dataDir, {
+            conversationId: cid,
+            locked: action === "lock",
+            lastSeenTitle: prev?.lastSeenTitle || "",
+            lastFingerprint: "",
+            lastUserTurns: prev?.lastUserTurns || 0,
+            updatedAtMs: Date.now()
+          });
+          return {
+            content: [{ type: "text", text: action === "lock" ? "locked" : "unlocked" }],
+            structuredContent: { ok: true, locked: action === "lock" }
+          };
+        }
+        const res = await runAutoTitleWorker({
+          dataDir,
+          conversationId: cid,
+          previewOnly: action === "preview"
+        });
+        return {
+          content: [{ type: "text", text: res.title || res.status }],
+          structuredContent: res,
+          isError: !res.ok
+        };
+      }
+      case "prism_batch_search":
+      case "prism_quick_outline":
+      case "prism_read_slices":
+      case "prism_apply_edits":
+      case "prism_run_checks": {
+        const settings = loadSettings(dataDir);
+        if (!settings.modules.fastTools) {
+          return {
+            content: [{ type: "text", text: "fastTools \u5DF2\u5728 Agy Prism Suite \u8BBE\u7F6E\u4E2D\u5173\u95ED\uFF0C\u8BF7\u5728\u770B\u677F\u5F00\u542F\u540E\u518D\u8C03\u7528\u3002" }],
+            isError: true
+          };
+        }
+        if (name === "prism_batch_search") return handleBatchSearch(args);
+        if (name === "prism_quick_outline") return handleQuickOutline(args);
+        if (name === "prism_read_slices") return handleReadSlices(args);
+        if (name === "prism_apply_edits") return handleApplyEdits(args);
+        return handleRunChecks(args);
       }
       default: {
         return {

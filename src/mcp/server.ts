@@ -1,11 +1,21 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
+import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
-import type { OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import type { Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import {
+  FAST_TOOL_DEFINITIONS,
+  handleApplyEdits,
+  handleBatchSearch,
+  handleQuickOutline,
+  handleReadSlices,
+  handleRunChecks
+} from './fast-tools.js';
 import { startStdioMcpServer, type McpResourceDefinition, type McpToolDefinition } from './protocol.js';
 
 const PLUGIN_VERSION = '0.1.0';
@@ -218,7 +228,23 @@ const TOOLS: McpToolDefinition[] = [
       additionalProperties: false
     },
     _meta: { ui: { visibility: ['app'] } }
-  }
+  },
+  {
+    name: 'app_title_control',
+    title: 'Auto Title Control',
+    description: '内部视图工具：锁定/解锁指定会话自动命名，或预览生成候选标题。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['lock', 'unlock', 'preview', 'apply'] },
+        conversationId: { type: 'string' }
+      },
+      required: ['action', 'conversationId'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  ...FAST_TOOL_DEFINITIONS
 ];
 
 const RESOURCES: McpResourceDefinition[] = [
@@ -231,6 +257,41 @@ const RESOURCES: McpResourceDefinition[] = [
   }
 ];
 
+function readLayer2Status(enabled: boolean): Layer2StatusInfo {
+  const launchCommand = 'open -n -a "Antigravity" --args --remote-debugging-port=0';
+  if (!enabled) {
+    return {
+      enabled: false,
+      state: 'disabled',
+      message: 'Layer 2 可选增强默认关闭，当前 100% 仅运行官方 Layer 1。',
+      launchCommand,
+      updatedAtMs: Date.now()
+    };
+  }
+  const statusFile = join(dataDir, 'layer2-status.json');
+  try {
+    if (existsSync(statusFile)) {
+      const parsed = JSON.parse(readFileSync(statusFile, 'utf8')) as Partial<Layer2StatusInfo>;
+      return {
+        enabled: true,
+        state: parsed.state || 'waiting_cdp_port',
+        message: parsed.message || '等待带调试端口的 Antigravity 窗口',
+        launchCommand,
+        updatedAtMs: parsed.updatedAtMs || Date.now()
+      };
+    }
+  } catch {
+    // 忽略状态读取异常
+  }
+  return {
+    enabled: true,
+    state: 'waiting_cdp_port',
+    message: 'Sidecar 尚未上报连接，请确认已启用 prism-ui sidecar 并使用带调试端口命令启动客户端。',
+    launchCommand,
+    updatedAtMs: Date.now()
+  };
+}
+
 async function buildOverview(
   mode: 'monitor' | 'dashboard',
   options?: { forceRefresh?: boolean; conversationId?: string; activeTab?: string }
@@ -241,6 +302,7 @@ async function buildOverview(
     lowThresholdPercent: settings.quota.lowThresholdPercent
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
+  const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;
   return {
     mode,
     activeTab: options?.activeTab,
@@ -249,6 +311,9 @@ async function buildOverview(
     settings,
     quota,
     activeSession,
+    activeSessionTitleLocked: Boolean(titleState?.locked),
+    hookAudits: readRecentHookAudits(dataDir, 25),
+    layer2Status: readLayer2Status(settings.layer2Cdp.enabled),
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota)
   };
 }
@@ -353,6 +418,56 @@ startStdioMcpServer({
           content: [{ type: 'text', text: 'ok' }],
           structuredContent: { settings, dataDir }
         };
+      }
+      case 'app_title_control': {
+        const action = String(args.action || '');
+        const cid = String(args.conversationId || '').trim();
+        if (!cid) {
+          return { content: [{ type: 'text', text: '缺少 conversationId' }], isError: true };
+        }
+        if (action === 'lock' || action === 'unlock') {
+          const prev = loadThreadState(dataDir, cid);
+          saveThreadState(dataDir, {
+            conversationId: cid,
+            locked: action === 'lock',
+            lastSeenTitle: prev?.lastSeenTitle || '',
+            lastFingerprint: '',
+            lastUserTurns: prev?.lastUserTurns || 0,
+            updatedAtMs: Date.now()
+          });
+          return {
+            content: [{ type: 'text', text: action === 'lock' ? 'locked' : 'unlocked' }],
+            structuredContent: { ok: true, locked: action === 'lock' }
+          };
+        }
+        const res = await runAutoTitleWorker({
+          dataDir,
+          conversationId: cid,
+          previewOnly: action === 'preview'
+        });
+        return {
+          content: [{ type: 'text', text: res.title || res.status }],
+          structuredContent: res,
+          isError: !res.ok
+        };
+      }
+      case 'prism_batch_search':
+      case 'prism_quick_outline':
+      case 'prism_read_slices':
+      case 'prism_apply_edits':
+      case 'prism_run_checks': {
+        const settings = loadSettings(dataDir);
+        if (!settings.modules.fastTools) {
+          return {
+            content: [{ type: 'text', text: 'fastTools 已在 Agy Prism Suite 设置中关闭，请在看板开启后再调用。' }],
+            isError: true
+          };
+        }
+        if (name === 'prism_batch_search') return handleBatchSearch(args);
+        if (name === 'prism_quick_outline') return handleQuickOutline(args);
+        if (name === 'prism_read_slices') return handleReadSlices(args);
+        if (name === 'prism_apply_edits') return handleApplyEdits(args);
+        return handleRunChecks(args);
       }
       default: {
         return {

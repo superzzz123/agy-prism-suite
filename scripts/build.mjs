@@ -10,21 +10,31 @@ const distDir = resolve(rootDir, 'dist');
 mkdirSync(distDir, { recursive: true });
 
 async function main() {
-  // 1. 构建零依赖 Stdio MCP Server（Node ESM）
-  await build({
-    entryPoints: [resolve(rootDir, 'src/mcp/server.ts')],
-    outfile: resolve(distDir, 'mcp-server.mjs'),
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    sourcemap: false,
-    minify: false,
-    external: ['node:sqlite'],
-    banner: {
-      js: '#!/usr/bin/env node\n'
-    }
-  });
+  // 1. 构建零依赖 Stdio MCP Server 与三合一官方 Hooks（Node ESM）
+  const nodeTargets = [
+    { entry: 'src/mcp/server.ts', out: 'mcp-server.mjs' },
+    { entry: 'src/hooks/session-start.ts', out: 'hook-session-start.mjs' },
+    { entry: 'src/hooks/compact-rehydrate.ts', out: 'hook-compact-rehydrate.mjs' },
+    { entry: 'src/hooks/auto-title.ts', out: 'hook-auto-title.mjs' },
+    { entry: 'src/cdp-layer/sidecar.ts', out: 'cdp-sidecar.mjs' }
+  ];
+
+  for (const t of nodeTargets) {
+    await build({
+      entryPoints: [resolve(rootDir, t.entry)],
+      outfile: resolve(distDir, t.out),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      sourcemap: false,
+      minify: false,
+      external: ['node:sqlite'],
+      banner: {
+        js: '#!/usr/bin/env node\n'
+      }
+    });
+  }
 
   // 2. 构建净室光学棱镜 MCP App 前端并内联为单文件 HTML（满足默认 CSP）
   const uiResult = await build({
@@ -63,10 +73,10 @@ async function main() {
   const htmlOut = resolve(distDir, 'app.html');
   writeFileSync(htmlOut, html, 'utf8');
 
-  const serverSize = (statSync(resolve(distDir, 'mcp-server.mjs')).size / 1024).toFixed(1);
-  const htmlSize = (statSync(htmlOut).size / 1024).toFixed(1);
-  console.log(`[build] dist/mcp-server.mjs (${serverSize} KB)`);
-  console.log(`[build] dist/app.html       (${htmlSize} KB)`);
+  for (const file of ['mcp-server.mjs', 'hook-session-start.mjs', 'hook-compact-rehydrate.mjs', 'hook-auto-title.mjs', 'cdp-sidecar.mjs', 'app.html']) {
+    const size = (statSync(resolve(distDir, file)).size / 1024).toFixed(1);
+    console.log(`[build] dist/${file.padEnd(28)} (${size} KB)`);
+  }
 }
 
 main().catch((err) => {
