@@ -8,9 +8,13 @@ import type {
   HeatmapDay,
   ModelUsageRow,
   RequestLogRow,
+  RichModelUsageRow,
+  RichUsageDashboardData,
   SessionMetrics,
   SessionTurnPoint,
-  UsageAnalyticsSummary
+  UsageAnalyticsSummary,
+  UsageTimeRange,
+  UsageTrendBucket
 } from '../shared/types.js';
 import {
   decodeDurationMs,
@@ -1023,6 +1027,494 @@ export class SqliteAnalyticsService {
       heatmap,
       models,
       recentSessions
+    };
+  }
+
+  getRichUsageDashboard(range: UsageTimeRange = '30d', maxRequests = 160): RichUsageDashboardData {
+    const summaries = this.readSummariesMap();
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, 'desktop'),
+      ...this.listDbFiles(this.cliDir, 'cli')
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const rangeStartMs =
+      range === 'today'
+        ? todayStart
+        : range === '7d'
+          ? todayStart - 6 * 86_400_000
+          : range === '30d'
+            ? todayStart - 29 * 86_400_000
+            : 0;
+
+    const toDateKey = (d: Date): string =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+    const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const start53w = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate());
+    start53w.setDate(endDay.getDate() - 364 - endDay.getDay());
+    const heatMap53w = new Map<string, { tokens: number; requests: number; costUsd: number }>();
+    for (let cursor = new Date(start53w); cursor <= endDay; cursor.setDate(cursor.getDate() + 1)) {
+      heatMap53w.set(toDateKey(cursor), { tokens: 0, requests: 0, costUsd: 0 });
+    }
+
+    const trendGranularity: 'hour' | 'day' | 'week' =
+      range === 'today' ? 'hour' : range === 'all' ? 'week' : 'day';
+    const trendMap = new Map<
+      string,
+      {
+        label: string;
+        tokens: number;
+        inputTokens: number;
+        cacheReadTokens: number;
+        outputTokens: number;
+        thinkingTokens: number;
+        requests: number;
+        costUsd: number;
+        modelTokens: Map<string, number>;
+      }
+    >();
+
+    if (trendGranularity === 'hour') {
+      for (let h = 0; h < 24; h++) {
+        const k = String(h).padStart(2, '0');
+        trendMap.set(k, {
+          label: `${k}:00`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: new Map()
+        });
+      }
+    } else if (trendGranularity === 'day') {
+      const days = range === '7d' ? 7 : 30;
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+        const k = toDateKey(d);
+        trendMap.set(k, {
+          label: `${d.getMonth() + 1}/${d.getDate()}`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: new Map()
+        });
+      }
+    } else {
+      for (let w = 15; w >= 0; w--) {
+        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - w * 7);
+        const k = `W${15 - w}`;
+        trendMap.set(k, {
+          label: `${d.getMonth() + 1}/${d.getDate()}`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: new Map()
+        });
+      }
+    }
+
+    const hourlyDistribution = new Array<number>(24).fill(0);
+    const activeDayTokens = new Map<string, number>();
+
+    let scannedSessions = 0;
+    let activeSessionsInRange = 0;
+    let desktopRequests = 0;
+    let desktopTokens = 0;
+    let cliRequests = 0;
+    let cliTokens = 0;
+    let totalRequests = 0;
+    let totalInputTokens = 0;
+    let totalCacheReadTokens = 0;
+    let totalOutputTokens = 0;
+    let totalThinkingTokens = 0;
+    let estimatedTotalCostUsd = 0;
+    let estimatedCacheSavedUsd = 0;
+    let cacheDropCount = 0;
+    let streamTokSum = 0;
+    let streamMsSum = 0;
+    let peakStreamingTps = 0;
+    const ttftSamples: number[] = [];
+
+    const modelAgg = new Map<
+      string,
+      {
+        requests: number;
+        inputTokens: number;
+        cacheReadTokens: number;
+        outputTokens: number;
+        thinkingTokens: number;
+        costUsd: number;
+        streamTok: number;
+        streamMs: number;
+        peakTps: number;
+        ttftSum: number;
+        ttftCnt: number;
+      }
+    >();
+
+    const recentSessions: RichUsageDashboardData['recentSessions'] = [];
+    const recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }> = [];
+
+    for (const f of allFiles) {
+      const parsed = this.readConversationDb(f.filePath);
+      if (!parsed || parsed.generations.length === 0) continue;
+      scannedSessions++;
+
+      const summary = summaries.get(f.conversationId);
+      const title = summary?.title || `${f.conversationId.slice(0, 8)}...`;
+      let sessionHadInRange = false;
+      let sessionTotalTok = 0;
+      let latestModel = 'Unknown';
+      let latestUsed = 0;
+      let latestMax = 0;
+
+      let prevTs = 0;
+      let prevHit = 0;
+      let prevUsedTok = 0;
+
+      for (const g of parsed.generations) {
+        const ts = g.timestampMs ?? summary?.lastModifiedMs ?? f.mtimeMs;
+        const tok = g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        const cost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+        const noCacheCost = estimateCostUsd(g.modelName, g.inputTokens + g.cacheReadTokens, 0, g.outputTokens);
+        const saved = Math.max(0, noCacheCost - cost);
+        const curUsed = g.context?.usedTokens ?? (g.inputTokens + g.cacheReadTokens);
+        const promptSum = g.inputTokens + g.cacheReadTokens;
+        const hitRate = promptSum > 0 ? Number(((g.cacheReadTokens / promptSum) * 100).toFixed(2)) : 0;
+
+        const gapMs = prevTs > 0 ? ts - prevTs : 0;
+        const isCompacted = curUsed - prevUsedTok < -12_000;
+        const cacheDropped =
+          prevTs > 0 &&
+          gapMs > 0 &&
+          gapMs < 270_000 &&
+          !isCompacted &&
+          prevHit >= 50 &&
+          hitRate < 25 &&
+          g.inputTokens >= 2000;
+
+        prevTs = ts;
+        prevHit = hitRate;
+        prevUsedTok = curUsed;
+
+        const dObj = new Date(ts);
+        const dKey = toDateKey(dObj);
+        const hCell = heatMap53w.get(dKey);
+        if (hCell) {
+          hCell.tokens += tok;
+          hCell.requests += 1;
+          hCell.costUsd += cost;
+        }
+        activeDayTokens.set(dKey, (activeDayTokens.get(dKey) ?? 0) + tok);
+
+        sessionTotalTok += tok;
+        if (g.modelName && g.modelName !== 'Unknown') latestModel = g.modelName;
+        if (g.context) {
+          latestUsed = g.context.usedTokens;
+          latestMax = g.context.maxTokens;
+        }
+
+        if (rangeStartMs > 0 && ts < rangeStartMs) continue;
+        sessionHadInRange = true;
+
+        totalRequests++;
+        totalInputTokens += g.inputTokens;
+        totalCacheReadTokens += g.cacheReadTokens;
+        totalOutputTokens += g.outputTokens;
+        totalThinkingTokens += g.thinkingTokens;
+        estimatedTotalCostUsd += cost;
+        estimatedCacheSavedUsd += saved;
+        if (cacheDropped) cacheDropCount++;
+        hourlyDistribution[dObj.getHours()] += tok;
+
+        if (f.source === 'desktop') {
+          desktopRequests++;
+          desktopTokens += tok;
+        } else {
+          cliRequests++;
+          cliTokens += tok;
+        }
+
+        let tps: number | null = null;
+        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+          streamTokSum += g.outputTokens;
+          streamMsSum += g.streamingMs;
+          const v = g.outputTokens / (g.streamingMs / 1000);
+          tps = Number(v.toFixed(1));
+          if (v > peakStreamingTps) peakStreamingTps = v;
+        }
+        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 180_000) {
+          ttftSamples.push(g.ttftMs);
+        }
+
+        let tKey: string | null = null;
+        if (trendGranularity === 'hour') {
+          tKey = String(dObj.getHours()).padStart(2, '0');
+        } else if (trendGranularity === 'day') {
+          tKey = dKey;
+        } else {
+          const daysAgo = Math.floor((endDay.getTime() - new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate()).getTime()) / 86_400_000);
+          const wAgo = Math.floor(daysAgo / 7);
+          if (wAgo >= 0 && wAgo < 16) tKey = `W${15 - wAgo}`;
+        }
+        const tb = tKey ? trendMap.get(tKey) : null;
+        if (tb) {
+          tb.tokens += tok;
+          tb.inputTokens += g.inputTokens;
+          tb.cacheReadTokens += g.cacheReadTokens;
+          tb.outputTokens += g.outputTokens;
+          tb.thinkingTokens += g.thinkingTokens;
+          tb.requests += 1;
+          tb.costUsd += cost;
+          const mKey = g.modelName || 'Unknown';
+          tb.modelTokens.set(mKey, (tb.modelTokens.get(mKey) ?? 0) + tok);
+        }
+
+        const mKey = g.modelName || 'Unknown';
+        const curM = modelAgg.get(mKey) ?? {
+          requests: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          costUsd: 0,
+          streamTok: 0,
+          streamMs: 0,
+          peakTps: 0,
+          ttftSum: 0,
+          ttftCnt: 0
+        };
+        curM.requests += 1;
+        curM.inputTokens += g.inputTokens;
+        curM.cacheReadTokens += g.cacheReadTokens;
+        curM.outputTokens += g.outputTokens;
+        curM.thinkingTokens += g.thinkingTokens;
+        curM.costUsd += cost;
+        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+          curM.streamTok += g.outputTokens;
+          curM.streamMs += g.streamingMs;
+          const v = g.outputTokens / (g.streamingMs / 1000);
+          if (v > curM.peakTps) curM.peakTps = v;
+        }
+        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 180_000) {
+          curM.ttftSum += g.ttftMs;
+          curM.ttftCnt += 1;
+        }
+        modelAgg.set(mKey, curM);
+
+        if (recentRequests.length < maxRequests * 3) {
+          recentRequests.push({
+            timestampMs: ts,
+            conversationId: f.conversationId,
+            conversationTitle: title,
+            source: f.source,
+            modelName: mKey,
+            inputTokens: g.inputTokens,
+            cacheReadTokens: g.cacheReadTokens,
+            totalInputTokens: promptSum,
+            outputTokens: g.outputTokens,
+            thinkingTokens: g.thinkingTokens,
+            cacheHitRate: hitRate,
+            costUsd: Number(cost.toFixed(4)),
+            ttftMs: g.ttftMs,
+            streamingMs: g.streamingMs,
+            durationMs: g.durationMs,
+            tps,
+            status: g.status,
+            cacheDropped
+          });
+        }
+      }
+
+      if (sessionHadInRange) {
+        activeSessionsInRange++;
+        if (recentSessions.length < 16) {
+          recentSessions.push({
+            conversationId: f.conversationId,
+            title,
+            source: f.source,
+            lastModifiedMs: summary?.lastModifiedMs || parsed.lastTimestampMs || f.mtimeMs,
+            contextUsagePercent: latestMax > 0 ? Number(Math.min(100, (latestUsed / latestMax) * 100).toFixed(1)) : 0,
+            totalTokens: sessionTotalTok,
+            modelName: latestModel
+          });
+        }
+      }
+    }
+
+    let currentStreakDays = 0;
+    for (let i = 0; i < 365; i++) {
+      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      if ((activeDayTokens.get(toDateKey(d)) ?? 0) > 0) {
+        currentStreakDays++;
+      } else if (i === 0) {
+        continue;
+      } else {
+        break;
+      }
+    }
+
+    let peakDayDate: string | null = null;
+    let peakDayTokens = 0;
+    let activeDaysCount = 0;
+    for (const [date, tok] of activeDayTokens.entries()) {
+      if (tok > 0) {
+        activeDaysCount++;
+        if (tok > peakDayTokens) {
+          peakDayTokens = tok;
+          peakDayDate = date;
+        }
+      }
+    }
+
+    let peakHour: number | null = null;
+    let peakHourTok = 0;
+    for (let h = 0; h < 24; h++) {
+      if (hourlyDistribution[h] > peakHourTok) {
+        peakHourTok = hourlyDistribution[h];
+        peakHour = h;
+      }
+    }
+
+    const allNonZeroDates = [...activeDayTokens.entries()].filter(([, v]) => v > 0).map(([k]) => k).sort();
+    const earliestActiveMs = allNonZeroDates.length > 0 ? Date.parse(`${allNonZeroDates[0]}T00:00:00`) : nowMs;
+    const activeSpanDays = Math.ceil((nowMs - earliestActiveMs) / 86_400_000);
+    const heatmapMode: '53w' | 'recent_28d' = activeSpanDays <= 35 && range !== 'all' ? 'recent_28d' : '53w';
+
+    const rawHeatEntries =
+      heatmapMode === 'recent_28d'
+        ? [...heatMap53w.entries()].slice(-28)
+        : [...heatMap53w.entries()];
+
+    const nonZeroVals = rawHeatEntries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
+    const p25 = nonZeroVals[Math.floor(nonZeroVals.length * 0.25)] ?? 1;
+    const p50 = nonZeroVals[Math.floor(nonZeroVals.length * 0.5)] ?? 1;
+    const p80 = nonZeroVals[Math.floor(nonZeroVals.length * 0.8)] ?? 1;
+    const heatmap: HeatmapDay[] = rawHeatEntries.map(([date, v]) => {
+      let level: 0 | 1 | 2 | 3 | 4 = 0;
+      if (v.tokens > 0) {
+        if (v.tokens >= p80) level = 4;
+        else if (v.tokens >= p50) level = 3;
+        else if (v.tokens >= p25) level = 2;
+        else level = 1;
+      }
+      return {
+        date,
+        tokens: v.tokens,
+        requests: v.requests,
+        costUsd: Number(v.costUsd.toFixed(4)),
+        level
+      };
+    });
+
+    const totalTokens = totalInputTokens + totalCacheReadTokens + totalOutputTokens;
+    const totalPrompt = totalInputTokens + totalCacheReadTokens;
+    const overallCacheHitRate = totalPrompt > 0 ? Number(((totalCacheReadTokens / totalPrompt) * 100).toFixed(1)) : 0;
+
+    ttftSamples.sort((a, b) => a - b);
+    const medianTtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.floor(ttftSamples.length * 0.5)]) : null;
+    const p90TtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.min(ttftSamples.length - 1, Math.floor(ttftSamples.length * 0.9))]) : null;
+
+    const trendBuckets: UsageTrendBucket[] = [...trendMap.entries()].map(([key, v]) => {
+      let topModel = '';
+      let topTok = 0;
+      for (const [m, t] of v.modelTokens.entries()) {
+        if (t > topTok) {
+          topTok = t;
+          topModel = m;
+        }
+      }
+      return {
+        key,
+        label: v.label,
+        tokens: v.tokens,
+        inputTokens: v.inputTokens,
+        cacheReadTokens: v.cacheReadTokens,
+        outputTokens: v.outputTokens,
+        thinkingTokens: v.thinkingTokens,
+        requests: v.requests,
+        costUsd: Number(v.costUsd.toFixed(4)),
+        topModel
+      };
+    });
+
+    const models: RichModelUsageRow[] = [...modelAgg.entries()]
+      .map(([modelName, v]) => {
+        const mTok = v.inputTokens + v.cacheReadTokens + v.outputTokens;
+        const mPrompt = v.inputTokens + v.cacheReadTokens;
+        return {
+          modelName,
+          requests: v.requests,
+          inputTokens: v.inputTokens,
+          cacheReadTokens: v.cacheReadTokens,
+          outputTokens: v.outputTokens,
+          thinkingTokens: v.thinkingTokens,
+          cacheHitRate: mPrompt > 0 ? Number(((v.cacheReadTokens / mPrompt) * 100).toFixed(1)) : 0,
+          estimatedCostUsd: Number(v.costUsd.toFixed(4)),
+          avgTps: v.streamMs > 0 ? Number((v.streamTok / (v.streamMs / 1000)).toFixed(1)) : null,
+          peakTps: v.peakTps > 0 ? Number(v.peakTps.toFixed(1)) : null,
+          avgTtftMs: v.ttftCnt > 0 ? Math.round(v.ttftSum / v.ttftCnt) : null,
+          sharePercent: totalTokens > 0 ? Number(((mTok / totalTokens) * 100).toFixed(1)) : 0
+        };
+      })
+      .sort((a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens));
+
+    recentRequests.sort((a, b) => b.timestampMs - a.timestampMs);
+    recentSessions.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+
+    const spanDenom = range === 'today' ? 1 : range === '7d' ? 7 : range === '30d' ? Math.max(1, Math.min(30, activeDaysCount || 1)) : Math.max(1, activeDaysCount);
+
+    return {
+      range,
+      generatedAtMs: nowMs,
+      scannedSessions,
+      activeSessionsInRange,
+      desktopRequests,
+      desktopTokens,
+      cliRequests,
+      cliTokens,
+      totalRequests,
+      totalTokens,
+      totalInputTokens,
+      totalCacheReadTokens,
+      totalOutputTokens,
+      totalThinkingTokens,
+      overallCacheHitRate,
+      cacheDropCount,
+      estimatedTotalCostUsd: Number(estimatedTotalCostUsd.toFixed(4)),
+      estimatedCacheSavedUsd: Number(estimatedCacheSavedUsd.toFixed(4)),
+      avgStreamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1000)).toFixed(1)) : null,
+      peakStreamingTps: peakStreamingTps > 0 ? Number(peakStreamingTps.toFixed(1)) : null,
+      medianTtftMs,
+      p90TtftMs,
+      activeDaysCount,
+      currentStreakDays,
+      dailyAvgTokens: Math.round(totalTokens / spanDenom),
+      peakDayDate,
+      peakDayTokens,
+      peakHour,
+      hourlyDistribution,
+      trendGranularity,
+      trendBuckets,
+      heatmapMode,
+      heatmap,
+      models,
+      recentSessions: recentSessions.slice(0, 12),
+      recentRequests: recentRequests.slice(0, maxRequests)
     };
   }
 }

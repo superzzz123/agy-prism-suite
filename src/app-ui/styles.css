@@ -1174,9 +1174,22 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-amber { color: #924
 
 .mlab-flask-slot {
   position: relative;
-  width: 64px;
-  height: 74px;
+  width: 96px;
+  height: 110px;
   flex-shrink: 0;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), filter 320ms ease;
+  transform-origin: center bottom;
+}
+
+.mlab-flask-slot:hover {
+  transform: scale(1.12);
+}
+
+.mlab-panel.is-switching .mlab-flask-slot,
+.mlab-panel[data-stability="volatile"] .mlab-flask-slot,
+.mlab-panel[data-stability="chaos"] .mlab-flask-slot {
+  transform: scale(1.26) translateY(-4px);
+  filter: drop-shadow(0 0 22px rgba(139, 92, 246, 0.5));
 }
 
 .mlab-flask-mount {
@@ -1188,30 +1201,32 @@ html[data-prism-theme="crystal"] .mlab-cell.is-featured.tone-amber { color: #924
 
 .mlab-burner-glow {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -2px;
-  height: 14px;
+  left: 6px;
+  right: 6px;
+  bottom: -4px;
+  height: 22px;
   border-radius: 50%;
-  filter: blur(7px);
+  filter: blur(10px);
   opacity: 0;
-  transition: opacity 260ms ease, background 260ms ease;
+  transition: opacity 260ms ease, background 260ms ease, transform 260ms ease;
   pointer-events: none;
 }
 
 .mlab-flask-slot[data-heat="medium"] .mlab-burner-glow {
-  opacity: 0.55;
-  background: radial-gradient(circle, rgba(244, 200, 106, 0.9), transparent 70%);
+  opacity: 0.68;
+  background: radial-gradient(circle, rgba(244, 200, 106, 0.95), transparent 70%);
 }
 
 .mlab-flask-slot[data-heat="high"] .mlab-burner-glow {
-  opacity: 0.85;
-  background: radial-gradient(circle, rgba(249, 115, 22, 0.95), rgba(239, 68, 68, 0.4), transparent 72%);
+  opacity: 0.92;
+  transform: scale(1.16);
+  background: radial-gradient(circle, rgba(249, 115, 22, 0.98), rgba(239, 68, 68, 0.48), transparent 72%);
 }
 
 .mlab-flask-slot[data-heat="xhigh"] .mlab-burner-glow {
-  opacity: 0.96;
-  background: radial-gradient(circle, rgba(192, 132, 252, 0.98), rgba(244, 114, 182, 0.55), transparent 72%);
+  opacity: 1;
+  transform: scale(1.28);
+  background: radial-gradient(circle, rgba(192, 132, 252, 1), rgba(244, 114, 182, 0.65), transparent 74%);
 }
 
 .flask-svg {
@@ -1627,29 +1642,197 @@ html[data-prism-theme="crystal"] .mlab-chaos-btn {
 }
 
 .heatmap-wrap {
+  width: 100%;
   overflow-x: auto;
-  padding: 4px 0;
+  padding: 6px 0 4px;
 }
 
+/* 53 周全宽自适应网格：100% 铺满卡片宽度，彻底消除右侧大片空白 */
 .heatmap-grid {
   display: grid;
-  grid-template-rows: repeat(7, 11px);
+  width: 100%;
+  grid-template-rows: repeat(7, minmax(11px, 1fr));
   grid-auto-flow: column;
-  grid-auto-columns: 11px;
+  grid-auto-columns: minmax(10px, 1fr);
   gap: 3px;
 }
 
-.heat-cell {
-  width: 11px;
-  height: 11px;
-  border-radius: 3px;
-  background: var(--p-heat-0);
+/* 近 28 天大格模式（活跃周期短时自动启用，铺满全宽零冷灰空白） */
+.heatmap-grid.is-28d {
+  grid-template-rows: repeat(2, minmax(26px, 1fr));
+  grid-auto-flow: row;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  gap: 6px;
 }
 
-.heat-cell.l1 { background: var(--p-heat-1); }
-.heat-cell.l2 { background: var(--p-heat-2); }
-.heat-cell.l3 { background: var(--p-heat-3); }
-.heat-cell.l4 { background: var(--p-heat-4); }
+.heat-cell {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 11px;
+  border-radius: 3.5px;
+  background: var(--p-heat-0);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  transition: transform 130ms ease, border-color 130ms ease, filter 130ms ease;
+}
+
+.heatmap-grid.is-28d .heat-cell {
+  aspect-ratio: auto;
+  min-height: 36px;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--p-text-muted);
+  padding: 2px;
+}
+
+.heatmap-grid.is-28d .heat-cell.l2,
+.heatmap-grid.is-28d .heat-cell.l3,
+.heatmap-grid.is-28d .heat-cell.l4 {
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.heat-cell:hover {
+  transform: scale(1.18);
+  border-color: var(--p-accent);
+  z-index: 2;
+  filter: brightness(1.15);
+}
+
+.heatmap-grid.is-28d .heat-cell:hover {
+  transform: translateY(-2px);
+}
+
+.heat-cell.l1 { background: var(--p-heat-1); border-color: transparent; }
+.heat-cell.l2 { background: var(--p-heat-2); border-color: transparent; }
+.heat-cell.l3 { background: var(--p-heat-3); border-color: transparent; }
+.heat-cell.l4 { background: var(--p-heat-4); border-color: transparent; }
+
+/* 全局用量趋势柱状图（参考专业 Usage Insights，自适应铺满全宽） */
+.trend-bars-grid {
+  display: grid;
+  width: 100%;
+  height: 132px;
+  align-items: end;
+  gap: 5px;
+  padding: 12px 4px 4px;
+  border-bottom: 1px solid var(--p-border);
+}
+
+.trend-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.trend-bar-track {
+  width: 100%;
+  max-width: 34px;
+  height: 98px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: 6px 6px 2px 2px;
+  background: var(--p-surface-2);
+  overflow: hidden;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.trend-col:hover .trend-bar-track {
+  transform: translateY(-2px);
+  box-shadow: 0 0 0 1.5px var(--p-accent-border);
+}
+
+.trend-seg-cache { background: linear-gradient(180deg, #38bdf8, #0ea5e9); }
+.trend-seg-input { background: linear-gradient(180deg, #a78bfa, #7c3aed); }
+.trend-seg-output { background: linear-gradient(180deg, #34d399, #10b981); }
+
+.trend-lbl {
+  font-size: 9.5px;
+  color: var(--p-text-dim);
+  margin-top: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.tok-split-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--p-surface-3);
+  margin: 6px 0;
+  gap: 1px;
+}
+
+.habit-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 13px;
+}
+
+.habit-pill {
+  background: var(--p-surface);
+  border: 1px solid var(--p-border);
+  border-radius: 12px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: var(--p-top-shine);
+}
+
+.model-share-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--p-surface-3);
+  overflow: hidden;
+  margin-top: 4px;
+  width: 100%;
+}
+
+.model-share-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--p-accent), var(--p-accent-2));
+}
+
+.quota-pace-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--p-surface-3);
+  margin-top: 6px;
+  overflow: visible;
+}
+
+.quota-pace-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.quota-pace-marker {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--p-text);
+  opacity: 0.72;
+}
 
 /* 搜索与设置控件 */
 .input {

@@ -204,6 +204,12 @@ var DEFAULT_SETTINGS = {
     translateHostUi: true,
     translatePluginUi: true
   },
+  defaultModel: {
+    enabled: false,
+    modelLabel: "",
+    effort: "High",
+    elementSymbol: ""
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -302,6 +308,7 @@ function mergeSettings(raw) {
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const locRaw = obj.localization && typeof obj.localization === "object" ? obj.localization : {};
+  const dmRaw = obj.defaultModel && typeof obj.defaultModel === "object" ? obj.defaultModel : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
   const hasModFast = typeof mod.fastTools === "boolean";
@@ -355,6 +362,12 @@ function mergeSettings(raw) {
       locale: normalizeLocaleCode(locRaw.locale),
       translateHostUi: typeof locRaw.translateHostUi === "boolean" ? locRaw.translateHostUi : DEFAULT_SETTINGS.localization.translateHostUi,
       translatePluginUi: typeof locRaw.translatePluginUi === "boolean" ? locRaw.translatePluginUi : DEFAULT_SETTINGS.localization.translatePluginUi
+    },
+    defaultModel: {
+      enabled: typeof dmRaw.enabled === "boolean" ? dmRaw.enabled : DEFAULT_SETTINGS.defaultModel.enabled,
+      modelLabel: typeof dmRaw.modelLabel === "string" ? dmRaw.modelLabel.trim().slice(0, 120) : "",
+      effort: typeof dmRaw.effort === "string" && dmRaw.effort.trim() ? dmRaw.effort.trim().slice(0, 32) : "High",
+      elementSymbol: typeof dmRaw.elementSymbol === "string" ? dmRaw.elementSymbol.trim().slice(0, 8) : ""
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),

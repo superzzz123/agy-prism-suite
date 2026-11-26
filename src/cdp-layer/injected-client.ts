@@ -26,7 +26,9 @@ import type {
 } from '../shared/types.js';
 import { getLocalePack, registerLocalePack } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
+import { PrismContextMenuController } from './context-menus.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
+import { buildFullHostThemeCss, PrismInteractiveFx, resolveAccentPalette, syncHostBodyThemeClass } from './prism-fx.js';
 import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
@@ -53,6 +55,7 @@ export interface Layer2BootConfig {
   lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
   localization?: PluginSettings['localization'];
+  defaultModel?: PluginSettings['defaultModel'];
   customLocalePack?: LocalePack | null;
 }
 
@@ -70,6 +73,7 @@ declare global {
     __AGY_PRISM_L2_CONFIG__?: Layer2BootConfig;
     __agyPrismLayer2Bridge?: (payloadJson: string) => void;
     __agyPrismLayer2PushTelemetry?: (payload: Layer2TelemetryPayload) => void;
+    __agyPrismLayer2RunAction?: (action: { type: string; message?: string; dryRun?: boolean }) => Promise<{ ok: boolean; message: string; typeaheadFound?: boolean; sendBtnReady?: boolean } | void> | { ok: boolean; message: string } | void;
     __agyPrismLayer2Cleanup?: () => void;
     __agyPrismLayer2GetI18nStats?: () => DomI18nStats;
   }
@@ -317,21 +321,120 @@ function applyHostModelSwitch(
   return { ok: false };
 }
 
-/**
- * 安全触发原生 /compact（100% 模拟用户 UI 输入，绝不覆盖用户未发送草稿，绝不拦截出站载荷）
- */
-function triggerSafeCompact(scopeEl: HTMLElement | null): { ok: boolean; message: string } {
-  const composer =
-    scopeEl?.closest<HTMLElement>('.surface-composer-card, .surface-composer, [data-testid="agent-input-box"]') ||
-    document.querySelector<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
+/** 定位主对话 Lexical 编辑器（严格排除侧边追问面板 / 子代理面板） */
+function findMainComposerAndEditor(scopeEl: HTMLElement | null): { composer: HTMLElement | null; editor: HTMLElement | null } {
+  const isSidePanel = (el: HTMLElement | null): boolean =>
+    Boolean(el?.closest('[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'));
+
+  const scopeComposer = scopeEl?.closest<HTMLElement>('.surface-composer-card, .surface-composer, [data-testid="agent-input-box"]') || null;
+  const composers = Array.from(
+    document.querySelectorAll<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]')
+  ).filter((el) => !isSidePanel(el));
+
+  const composer = (scopeComposer && !isSidePanel(scopeComposer) ? scopeComposer : null) || composers[0] || null;
+  const editorSelectors = [
+    '[data-lexical-editor="true"][contenteditable="true"]',
+    '[data-lexical-editor="true"]',
+    '[contenteditable="true"][role="combobox"]',
+    '[contenteditable="true"][role="textbox"]',
+    '[contenteditable="true"]'
+  ].join(', ');
 
   const editor =
-    composer?.querySelector<HTMLElement>('[data-lexical-editor="true"][contenteditable="true"], [contenteditable="true"][role="textbox"], [contenteditable="true"]') ||
-    document.querySelector<HTMLElement>('[data-lexical-editor="true"][contenteditable="true"], [data-testid="agent-input-box"] [contenteditable="true"]');
+    composer?.querySelector<HTMLElement>(editorSelectors) ||
+    Array.from(document.querySelectorAll<HTMLElement>(editorSelectors)).find((el) => !isSidePanel(el)) ||
+    null;
+
+  return { composer, editor };
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** 稳健向 Antigravity Lexical 编辑器异步写入文本（Lexical 更新 DOM 为异步，每步等待确认绝不重复叠写！） */
+async function insertTextIntoLexicalEditor(
+  editor: HTMLElement,
+  text: string,
+  mode: 'append' | 'replace_if_empty' = 'append'
+): Promise<{ ok: boolean; skippedForDraft?: boolean }> {
+  const existing = (editor.textContent || '').replace(/\u200b/g, '').trim();
+  const needle = text.trim();
+  if (mode === 'replace_if_empty' && existing.length > 0 && existing !== needle) {
+    return { ok: false, skippedForDraft: true };
+  }
+  if (mode === 'replace_if_empty' && existing === needle) {
+    return { ok: true };
+  }
+
+  editor.focus();
+  try {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } catch {
+    // 忽略选区初始化异常
+  }
+
+  const beforeLen = existing.length;
+  const verifyWritten = () => {
+    const nowText = (editor.textContent || '').replace(/\u200b/g, '').trim();
+    return nowText.includes(needle) && (mode === 'replace_if_empty' || nowText.length >= beforeLen + needle.length);
+  };
+
+  // 路径 1：document.execCommand('insertText')（Lexical 同步/微任务接管最干净，且会触发 Typeahead 斜杠菜单）
+  try {
+    document.execCommand('insertText', false, text);
+    await waitMs(65);
+    if (verifyWritten()) return { ok: true };
+  } catch {
+    // 继续下一回退
+  }
+
+  // 路径 2：模拟 DataTransfer 粘贴事件
+  try {
+    if (typeof ClipboardEvent === 'function' && typeof DataTransfer === 'function') {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      await waitMs(65);
+      if (verifyWritten()) return { ok: true };
+    }
+  } catch {
+    // 继续下一回退
+  }
+
+  // 路径 3：标准 beforeinput(insertText)
+  try {
+    editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' }));
+    await waitMs(65);
+    if (verifyWritten()) return { ok: true };
+  } catch {
+    // 忽略
+  }
+
+  return { ok: verifyWritten() };
+}
+
+/**
+ * 彻底修复的安全 /compact 触发器：
+ * 100% 走真实 Lexical 异步输入校验 + 原生斜杠菜单项匹配 + 原生发送按钮解锁提交，
+ * 绝不叠写重复文本、绝不覆盖用户未发送草稿、绝不触碰底层出站载荷。
+ */
+async function triggerSafeCompact(
+  scopeEl: HTMLElement | null,
+  options?: { dryRun?: boolean; onStatus?: (msg: string) => void }
+): Promise<{ ok: boolean; message: string; typeaheadFound?: boolean; sendBtnReady?: boolean }> {
+  const { composer, editor } = findMainComposerAndEditor(scopeEl);
 
   if (!editor) {
     navigator.clipboard?.writeText('/compact').catch(() => {});
-    return { ok: false, message: '未定位到输入框，已复制 /compact 到剪贴板' };
+    return { ok: false, message: '未定位到主对话输入框，已复制 /compact 到剪贴板' };
   }
 
   const existing = (editor.textContent || '').replace(/\u200b/g, '').trim();
@@ -340,75 +443,138 @@ function triggerSafeCompact(scopeEl: HTMLElement | null): { ok: boolean; message
     return { ok: false, message: '输入框已有草稿未覆盖，已复制 /compact' };
   }
 
-  editor.focus();
   if (existing !== '/compact') {
-    try {
-      document.execCommand('insertText', false, '/compact');
-    } catch {
-      editor.textContent = '/compact';
-      editor.dispatchEvent(new InputEvent('input', { bubbles: true, data: '/compact', inputType: 'insertText' }));
+    const wrote = await insertTextIntoLexicalEditor(editor, '/compact', 'replace_if_empty');
+    if (!wrote.ok) {
+      navigator.clipboard?.writeText('/compact').catch(() => {});
+      return { ok: false, message: '编辑器未接受自动写入，已复制 /compact，请粘贴发送' };
     }
   }
 
-  // 轮询选择原生斜杠命令候选并点击原生发送按钮
-  let attempts = 0;
-  const maxAttempts = 12;
-  const tryCommit = () => {
-    attempts++;
-    const menuItems = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="option"], [role="menuitem"], [data-testid*="slash"], [data-testid*="command"]')
+  const findCompactOption = (): HTMLElement | null => {
+    const optionsNodes = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[id^="typeahead-item-"][role="option"], [role="option"], [role="menuitem"]'
+      )
     );
-    const compactOption = menuItems.find((el) => {
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) return false;
-      const t = (el.textContent || '').toLowerCase();
-      return t.includes('/compact') || /^\s*compact\b/.test(t);
-    });
-    if (compactOption) {
-      compactOption.click();
-    }
-
-    const sendBtn =
-      composer?.querySelector<HTMLButtonElement>('button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"], button[aria-label*="傳送"]') ||
-      document.querySelector<HTMLButtonElement>('button[data-testid="send-button"]');
-
-    if (sendBtn && !sendBtn.disabled) {
-      window.setTimeout(() => {
-        if (!sendBtn.disabled) sendBtn.click();
-      }, 60);
-      return;
-    }
-
-    if (attempts < maxAttempts) {
-      window.setTimeout(tryCommit, 75);
-    } else {
-      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-    }
+    return (
+      optionsNodes.find((el) => {
+        if (el.getAttribute('aria-disabled') === 'true' || el.matches('[data-testid="menu-category-row"]')) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const labelEl = el.querySelector<HTMLElement>('[data-testid="menu-option-label"]');
+        const raw = (labelEl?.textContent || el.textContent || '').trim().toLowerCase();
+        return raw === 'compact' || raw === '/compact' || /^\s*\/?compact\b/.test(raw);
+      }) || null
+    );
   };
 
-  window.setTimeout(tryCommit, 110);
-  return { ok: true, message: '已触发 /compact 压缩指令' };
+  const findEnabledSendBtn = (): HTMLButtonElement | null => {
+    const btnSelectors = [
+      'button[data-testid="send-button"]',
+      'button[data-testid="input-send-button"]',
+      '[data-testid="agent-input-box"] button[type="submit"]',
+      'button[aria-label*="Send"]',
+      'button[aria-label*="发送"]',
+      'button[aria-label*="傳送"]'
+    ].join(', ');
+    const btns = Array.from((composer || document).querySelectorAll<HTMLButtonElement>(btnSelectors));
+    return (
+      btns.find((b) => {
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }) || null
+    );
+  };
+
+  // dryRun 仅用于自测：验证单次写入精准为 '/compact'、检测斜杠菜单与发送按钮就绪，然后彻底清空复原绝不提交
+  if (options?.dryRun) {
+    await waitMs(200);
+    const exactText = (editor.textContent || '').replace(/\u200b/g, '').trim();
+    const typeaheadFound = Boolean(findCompactOption());
+    const sendBtnReady = Boolean(findEnabledSendBtn());
+    editor.focus();
+    document.execCommand('selectAll', false);
+    document.execCommand('delete', false);
+    await waitMs(70);
+    return {
+      ok: exactText === '/compact',
+      message: exactText === '/compact' ? 'dryRun 写入精确为 /compact 且已清空复原' : `dryRun 写入异常: ${exactText}`,
+      typeaheadFound,
+      sendBtnReady
+    };
+  }
+
+  const dispatchEnter = (target: HTMLElement) => {
+    const init: KeyboardEventInit = {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true
+    };
+    target.dispatchEvent(new KeyboardEvent('keydown', init));
+    target.dispatchEvent(new KeyboardEvent('keypress', init));
+    target.dispatchEvent(new KeyboardEvent('keyup', init));
+  };
+
+  // 1. 等待原生斜杠命令 Typeahead 出现并选中 compact 项（最长 ~600ms）
+  let optionClicked = false;
+  for (let i = 0; i < 8; i++) {
+    await waitMs(75);
+    const compactOption = findCompactOption();
+    if (compactOption) {
+      optionClicked = true;
+      compactOption.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      compactOption.click();
+      await waitMs(120);
+      break;
+    }
+  }
+
+  // 2. 等待原生发送按钮解锁并点击（若选择菜单项已自动提交则输入框会变空，立刻结束）
+  for (let i = 0; i < 12; i++) {
+    const curText = (editor.textContent || '').replace(/\u200b/g, '').trim();
+    if (optionClicked && curText.length === 0) {
+      options?.onStatus?.('已向当前对话发送 /compact 压缩指令');
+      return { ok: true, message: '已触发 /compact 上下文压缩' };
+    }
+    const sendBtn = findEnabledSendBtn();
+    if (sendBtn) {
+      sendBtn.click();
+      await waitMs(140);
+      const afterText = (editor.textContent || '').replace(/\u200b/g, '').trim();
+      if (afterText.includes('/compact')) {
+        editor.focus();
+        dispatchEnter(editor);
+      }
+      options?.onStatus?.('已向当前对话发送 /compact 压缩指令');
+      return { ok: true, message: '已触发 /compact 上下文压缩' };
+    }
+    await waitMs(80);
+  }
+
+  // 3. 最终标准 Enter 兜底提交
+  editor.focus();
+  dispatchEnter(editor);
+  options?.onStatus?.('已触发 /compact 压缩指令');
+  return { ok: true, message: '已触发 /compact 上下文压缩' };
 }
 
 /**
- * 宿主页面轻量非破坏式美化样式：
- * 严格禁止设置 position / transform / backdrop-filter / animation / z-index / overflow，
+ * 宿主页面轻量非破坏式美化样式 + 全 Antigravity 客户端 5 套主题语义变量换肤：
+ * 严格禁止设置 position / transform / backdrop-filter / animation / z-index / overflow 到宿主父容器，
  * 绝不创建新 Containing Block，绝不覆盖 Floating UI / Radix 原生弹出菜单坐标。
  */
-function resolveAccentRgb(preset?: PluginSettings['appearance']['accentPreset']): string {
-  if (preset === 'iris') return '139, 92, 246';
-  if (preset === 'amber') return '245, 158, 11';
-  if (preset === 'cobalt') return '59, 130, 246';
-  return '45, 212, 191';
-}
-
 function buildHostSafeCss(
-  isDark: boolean,
+  _isDark: boolean,
   enableHostTheme: boolean,
   themeMode: PluginSettings['appearance']['theme'] = 'obsidian',
   accentPreset?: PluginSettings['appearance']['accentPreset']
 ): string {
-  const accentRgb = resolveAccentRgb(accentPreset);
+  const accentRgb = resolveAccentPalette(accentPreset).rgb;
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
     box-shadow: 0 0 0 2px rgba(${accentRgb}, 0.58), 0 0 14px rgba(56, 189, 248, 0.30) !important;
@@ -425,97 +591,9 @@ function buildHostSafeCss(
   .mlab-boom-canvas {
     position: fixed; inset: 0; width: 100vw; height: 100vh;
     pointer-events: none; z-index: 2147483610;
-  }
-  .agy-prism-code-fold-btn {
-    margin-left: auto;
-    padding: 2px 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(${accentRgb}, 0.34);
-    background: rgba(${accentRgb}, 0.12);
-    color: inherit;
-    font-size: 11px;
-    font-weight: 600;
-    cursor: pointer;
-    line-height: 1.4;
-  }
-  .agy-prism-code-folded {
-    max-height: 220px !important;
-    overflow: hidden !important;
-    mask-image: linear-gradient(180deg, #000 68%, transparent 100%);
   }`;
 
-  if (!enableHostTheme) return pressGlow;
-
-  if (isDark) {
-    const composerBg =
-      themeMode === 'pine'
-        ? 'linear-gradient(180deg, rgba(31, 27, 23, 0.96) 0%, rgba(22, 19, 16, 0.98) 100%)'
-        : themeMode === 'aurora'
-          ? 'linear-gradient(180deg, rgba(16, 24, 44, 0.95) 0%, rgba(10, 15, 29, 0.98) 100%)'
-          : 'linear-gradient(180deg, rgba(24, 26, 33, 0.96) 0%, rgba(16, 17, 22, 0.98) 100%)';
-    const borderCol =
-      themeMode === 'pine'
-        ? 'rgba(245, 226, 196, 0.13)'
-        : themeMode === 'aurora'
-          ? 'rgba(148, 187, 255, 0.16)'
-          : 'rgba(255, 255, 255, 0.11)';
-
-    return `${pressGlow}
-    .surface-composer-card {
-      border-radius: 18px !important;
-      background: ${composerBg} !important;
-      border: 1px solid ${borderCol} !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 32px -8px rgba(0, 0, 0, 0.54) !important;
-    }
-    .surface-composer-card:focus-within {
-      border-color: rgba(${accentRgb}, 0.50) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 2px rgba(${accentRgb}, 0.16), 0 14px 36px -8px rgba(0, 0, 0, 0.62) !important;
-    }
-    .surface-composer-card [data-testid="agent-input-box"] {
-      border-color: transparent !important;
-      box-shadow: none !important;
-      background: transparent !important;
-    }
-    [data-testid="user-message-bubble"] {
-      border-radius: 14px !important;
-      border: 1px solid ${borderCol} !important;
-    }
-    [data-testid="agent-response"] pre {
-      border-radius: 12px !important;
-      border: 1px solid ${borderCol} !important;
-    }
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 999px; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(${accentRgb}, 0.52); }`;
-  }
-
-  return `${pressGlow}
-  .surface-composer-card {
-    border-radius: 18px !important;
-    background: linear-gradient(180deg, #ffffff 0%, #f6faff 100%) !important;
-    border: 1px solid rgba(148, 163, 184, 0.28) !important;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 10px 28px -8px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03) !important;
-  }
-  .surface-composer-card:focus-within {
-    border-color: rgba(${accentRgb}, 0.48) !important;
-    box-shadow: inset 0 1px 0 #ffffff, 0 0 0 3px rgba(${accentRgb}, 0.12), 0 12px 32px -8px rgba(15, 23, 42, 0.11) !important;
-  }
-  .surface-composer-card [data-testid="agent-input-box"] {
-    border-color: transparent !important;
-    box-shadow: none !important;
-    background: transparent !important;
-  }
-  [data-testid="user-message-bubble"] {
-    border-radius: 14px !important;
-    border: 1px solid rgba(148, 163, 184, 0.22) !important;
-  }
-  [data-testid="agent-response"] pre {
-    border-radius: 12px !important;
-    border: 1px solid rgba(148, 163, 184, 0.20) !important;
-  }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.24); border-radius: 999px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(${accentRgb}, 0.48); }`;
+  return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme)}`;
 }
 
 function buildInlineBarShadowCss(isDark: boolean): string {
@@ -939,16 +1017,20 @@ function buildModelLabShadowCss(isDark: boolean): string {
     .mlab-cell.is-featured.tone-coral { background: rgba(227,110,69,0.22); border-color: #e36e45; color: ${isDark ? '#ffedd5' : '#9a3412'}; box-shadow: 0 0 8px rgba(227,110,69,0.26); }
     .mlab-cell.is-featured.tone-amber { background: rgba(245,158,11,0.20); border-color: #f59e0b; color: ${isDark ? '#fef3c7' : '#92400e'}; box-shadow: 0 0 8px rgba(245,158,11,0.24); }
 
-    /* 底部紧凑控制台 */
-    .mlab-console { display: flex; align-items: flex-end; gap: 9px; margin-top: 8px; padding-top: 7px; border-top: 1px solid ${borderSub}; }
-    .mlab-flask-slot { position: relative; width: 52px; height: 60px; flex-shrink: 0; }
+    /* 底部紧凑控制台（放大烧瓶尺寸并在悬停/反应态放大突出视觉冲击力） */
+    .mlab-console { display: flex; align-items: flex-end; gap: 11px; margin-top: 8px; padding-top: 8px; border-top: 1px solid ${borderSub}; }
+    .mlab-flask-slot { position: relative; width: 76px; height: 88px; flex-shrink: 0; transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), filter 300ms ease; transform-origin: center bottom; }
+    .mlab-flask-slot:hover { transform: scale(1.12); }
+    .mlab-panel.is-switching .mlab-flask-slot,
+    .mlab-panel[data-stability="volatile"] .mlab-flask-slot,
+    .mlab-panel[data-stability="chaos"] .mlab-flask-slot { transform: scale(1.25) translateY(-4px); filter: drop-shadow(0 0 18px rgba(139, 92, 246, 0.52)); }
     .mlab-flask-mount { position: relative; z-index: 1; width: 100%; height: 100%; }
     .flask-svg { width: 100%; height: 100%; overflow: visible; }
     .flask-outline { stroke: ${isDark ? '#7a7e87' : '#94a3b8'}; }
-    .mlab-burner-glow { position: absolute; left: 6px; right: 6px; bottom: -2px; height: 12px; border-radius: 50%; filter: blur(6px); opacity: 0; transition: opacity 200ms ease; pointer-events: none; }
-    .mlab-flask-slot[data-heat="medium"] .mlab-burner-glow { opacity: 0.55; background: radial-gradient(circle, rgba(244,200,106,0.9), transparent 70%); }
-    .mlab-flask-slot[data-heat="high"] .mlab-burner-glow { opacity: 0.85; background: radial-gradient(circle, rgba(249,115,22,0.95), transparent 72%); }
-    .mlab-flask-slot[data-heat="xhigh"] .mlab-burner-glow { opacity: 0.96; background: radial-gradient(circle, rgba(192,132,252,0.98), rgba(244,114,182,0.55), transparent 72%); }
+    .mlab-burner-glow { position: absolute; left: 6px; right: 6px; bottom: -4px; height: 16px; border-radius: 50%; filter: blur(7px); opacity: 0; transition: opacity 200ms ease; pointer-events: none; }
+    .mlab-flask-slot[data-heat="medium"] .mlab-burner-glow { opacity: 0.65; background: radial-gradient(circle, rgba(244,200,106,0.92), transparent 70%); }
+    .mlab-flask-slot[data-heat="high"] .mlab-burner-glow { opacity: 0.90; background: radial-gradient(circle, rgba(249,115,22,0.96), transparent 72%); }
+    .mlab-flask-slot[data-heat="xhigh"] .mlab-burner-glow { opacity: 1.0; background: radial-gradient(circle, rgba(192,132,252,1), rgba(244,114,182,0.62), transparent 72%); }
 
     .mlab-controls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
     .mlab-slots-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1161,7 +1243,10 @@ function bootstrapLayer2(): void {
 
   const observedComposers = new WeakSet<HTMLElement>();
 
-  // 1. 注入轻量安全宿主样式（支持 5 套主题与强调色，绝不污染宿主菜单定位）
+  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原）
+  const restoreBodyTheme = syncHostBodyThemeClass(CFG.themeMode, CFG.flags.theme);
+  disposers.push(restoreBodyTheme);
+
   const isDarkInit = resolveIsDark(CFG.themeMode);
   const styleEl = document.createElement('style');
   styleEl.id = STYLE_ID;
@@ -1169,15 +1254,40 @@ function bootstrapLayer2(): void {
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
-  // 1.2 极光主题独立无事件顶边微光氛围层（零父容器 transform/filter 劫持）
-  if (CFG.flags.theme && CFG.themeMode === 'aurora' && CFG.motionLevel !== 'off') {
-    const auroraEl = document.createElement('div');
-    auroraEl.id = AURORA_LAYER_ID;
-    auroraEl.style.cssText =
-      'position:fixed;inset:0 0 auto 0;height:2px;pointer-events:none;z-index:2147482400;background:linear-gradient(90deg,transparent 0%,#38bdf8 26%,#a78bfa 52%,#34d399 78%,transparent 100%);opacity:0.75;filter:drop-shadow(0 0 8px rgba(56,189,248,0.45));';
-    document.body.appendChild(auroraEl);
-    disposers.push(() => auroraEl.remove());
-  }
+  // 1.2 净室鼠标互动特效 + 地平线流光画布（近场卡片棱镜扫光 + 局部微点阵 + 点击波纹，空闲 1.2s 自动真 0fps）
+  const interactiveFx = new PrismInteractiveFx({
+    themeMode: CFG.themeMode,
+    accentPreset: CFG.accentPreset,
+    motionLevel: CFG.motionLevel || 'full',
+    enabled: Boolean(CFG.flags.theme)
+  });
+  disposers.push(() => interactiveFx.destroy());
+
+  // 1.25 轻量 Shadow DOM 浮窗提示 Toast
+  let toastTimer: number | null = null;
+  let toastHost: HTMLElement | null = null;
+  const showHostToast = (message: string) => {
+    if (!message) return;
+    toastHost?.remove();
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    const dark = resolveIsDark(CFG.themeMode);
+    const h = document.createElement('div');
+    h.id = 'agy-prism-l2-toast';
+    h.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);pointer-events:none;z-index:2147483620;';
+    const sh = h.attachShadow({ mode: 'open' });
+    sh.innerHTML = `<div style="padding:7px 14px;border-radius:999px;background:${dark ? 'rgba(17,20,29,0.94)' : 'rgba(255,255,255,0.96)'};color:${dark ? '#eceff6' : '#0f172a'};border:1px solid ${dark ? 'rgba(94,234,212,0.35)' : 'rgba(13,148,136,0.32)'};box-shadow:0 12px 30px rgba(0,0,0,${dark ? '0.5' : '0.16'});font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;white-space:nowrap;">✦ ${message.replace(/</g, '&lt;')}</div>`;
+    document.body.appendChild(h);
+    toastHost = h;
+    toastTimer = window.setTimeout(() => {
+      toastHost?.remove();
+      toastHost = null;
+      toastTimer = null;
+    }, 2600);
+  };
+  disposers.push(() => {
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    toastHost?.remove();
+  });
 
   // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，响应任务/低额度/昼夜睡眠/鼠标互动）
   let mascotStage: PrismMascotStage | null = null;
@@ -1469,15 +1579,19 @@ function bootstrapLayer2(): void {
         openModelLabPopup(trig);
       });
 
-      // 上下文弹框：≥80% 一键安全压缩
+      // 上下文弹框：一键安全压缩
       shadow.querySelector('[data-act="compact"]')?.addEventListener('click', () => {
-        const res = triggerSafeCompact(openPopoverHostBar || anchorHostEl);
-        if (res.ok) {
-          closePopover();
-        } else {
-          compactNotice = res.message;
-          renderPop();
-        }
+        void triggerSafeCompact(openPopoverHostBar || anchorHostEl, {
+          onStatus: (msg) => showHostToast(msg)
+        }).then((res) => {
+          if (res.ok) {
+            showHostToast(res.message);
+            closePopover();
+          } else {
+            compactNotice = res.message;
+            renderPop();
+          }
+        });
       });
 
       // 上下文弹框：7 种可视化样式自由切换
@@ -1962,6 +2076,40 @@ function bootstrapLayer2(): void {
 
     mascotStage?.syncAnchor(primaryComposer);
     syncLongCodeBlocks();
+    maybeApplyDefaultModelForNewChat(primaryComposer);
+  };
+
+  // 4.0 新建空白对话自动应用全局默认模型与思考强度（每个全新空白对话仅应用一次，绝不覆盖老对话）
+  let appliedBlankChatRoute = '';
+  const maybeApplyDefaultModelForNewChat = (primaryComposer: HTMLElement | null) => {
+    const dm = CFG.defaultModel;
+    if (!dm || !dm.enabled || !dm.modelLabel) return;
+    const path = `${location.pathname}${location.search}`;
+    const hasConversationUuid = /\/c\/[a-zA-Z0-9_-]{8,}/.test(path);
+    const hasExistingTurns = Boolean(
+      document.querySelector('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]')
+    );
+    if (hasExistingTurns) {
+      appliedBlankChatRoute = '';
+      return;
+    }
+    const routeKey = hasConversationUuid ? path : `blank:${path}`;
+    if (appliedBlankChatRoute === routeKey) return;
+    const trigger = findLiveModelTrigger(
+      primaryComposer?.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]') || null
+    );
+    if (!trigger) return;
+    const effort: HeatLevel =
+      dm.effort === 'low' || dm.effort === 'high' || dm.effort === 'xhigh' ? dm.effort : 'medium';
+    const ctx = extractHostModelContext(trigger);
+    if (!ctx || ctx.modelOptions.length === 0) return;
+    appliedBlankChatRoute = routeKey;
+    const curLabel = String(ctx.selectedModel?.label || '').trim().toLowerCase();
+    if (curLabel && curLabel === dm.modelLabel.trim().toLowerCase()) return;
+    const res = applyHostModelSwitch(trigger, { targetLabel: dm.modelLabel, targetEffort: effort });
+    if (res.ok && res.appliedLabel) {
+      showHostToast(`新建对话已应用默认模型：${res.appliedLabel}`);
+    }
   };
 
   // 4. 全局文档捕获阶段委托：模型按钮长按蓄能呼出 Model Lab + 点击外部自动关闭浮层
@@ -2216,66 +2364,64 @@ function bootstrapLayer2(): void {
     disposers.push(() => themeObs.disconnect());
   }
 
-  // 5. Shadow DOM 隔离的右键 /btw 与快捷斜杠菜单
+  // 5. Shadow DOM 隔离的「对话列表 + 对话内容」双区右键增强菜单
+  let ctxMenuCtrl: PrismContextMenuController | null = null;
   if (CFG.flags.contextMenuBtw) {
-    const fillSlash = (cmd: string) => {
-      const box = document.querySelector<HTMLElement>(
-        '[data-testid="agent-input-box"] [contenteditable="true"], [contenteditable="true"][role="textbox"]'
-      );
-      if (!box) return;
-      box.focus();
-      try {
-        document.execCommand('insertText', false, `${cmd} `);
-      } catch {
-        box.textContent = `${cmd} `;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
+    const postBridge = (payload: Record<string, unknown>) => {
+      if (typeof window.__agyPrismLayer2Bridge === 'function') {
+        window.__agyPrismLayer2Bridge(JSON.stringify({ docGen: CFG.docGen, ...payload }));
       }
     };
-
-    addListener(document, 'contextmenu', (ev) => {
-      const me = ev as MouseEvent;
-      const sel = window.getSelection ? String(window.getSelection() || '').trim() : '';
-      if (!sel) return;
-      me.preventDefault();
-      closeCtxMenu();
-
-      const host = document.createElement('div');
-      host.id = MENU_HOST_ID;
-      host.style.cssText = 'position:fixed;inset:0;z-index:2147483100;pointer-events:none;';
-      const shadow = host.attachShadow({ mode: 'open' });
-      const left = Math.min(window.innerWidth - 200, me.clientX);
-      const top = Math.min(window.innerHeight - 210, me.clientY);
-      shadow.innerHTML = `
-        <style>${buildCtxMenuShadowCss(resolveIsDark(CFG.themeMode))}</style>
-        <div class="menu" style="left:${left}px;top:${top}px;">
-          <button type="button" data-act="copy"><span>复制选中文本</span><span>⌘C</span></button>
-          <button type="button" data-act="btw"><span>用 /btw 侧边追问</span><span>✦</span></button>
-          <hr/>
-          <button type="button" data-act="/plan"><span>填入 /plan</span><span>规划</span></button>
-          <button type="button" data-act="/compact"><span>填入 /compact</span><span>压缩</span></button>
-          <button type="button" data-act="/learn"><span>填入 /learn</span><span>沉淀</span></button>
-          <button type="button" data-act="/grill-me"><span>填入 /grill-me</span><span>评审</span></button>
-        </div>
-      `;
-      document.body.appendChild(host);
-      openMenuHost = host;
-
-      shadow.querySelector('.menu')?.addEventListener('click', (cev) => {
-        const btn = (cev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-act]');
-        if (!btn) return;
-        const act = btn.dataset.act || '';
-        if (act === 'copy') navigator.clipboard?.writeText(sel).catch(() => {});
-        else if (act === 'btw') {
-          const nativeBtw = document.querySelector<HTMLElement>('[data-testid="selection-btw-button"]');
-          if (nativeBtw) nativeBtw.click();
-          else fillSlash(`/btw 关于「${sel.slice(0, 120)}」：`);
-        } else if (act.startsWith('/')) {
-          fillSlash(act);
+    ctxMenuCtrl = new PrismContextMenuController({
+      isDark: () => resolveIsDark(CFG.themeMode),
+      onFillComposer: (text, mode = 'append') => {
+        const { editor } = findMainComposerAndEditor(null);
+        if (!editor) {
+          showHostToast('未定位到主对话输入框');
+          return false;
         }
-        closeCtxMenu();
-      });
+        void insertTextIntoLexicalEditor(editor, text, mode).then((r) => {
+          if (r.skippedForDraft) {
+            showHostToast('输入框已有草稿，为防覆盖未替换');
+          }
+        });
+        return true;
+      },
+      onTriggerCompact: () => {
+        void triggerSafeCompact(null, { onStatus: (msg) => showHostToast(msg) }).then((res) => {
+          showHostToast(res.message);
+        });
+      },
+      onSessionAction: (payload) => postBridge({ type: 'session_action', ...payload }),
+      onAutoTitleAction: (payload) => postBridge({ type: 'auto_title_action', ...payload }),
+      onOpenLocalFile: (payload) => postBridge({ type: 'open_local_file', ...payload }),
+      onShowToast: (msg) => showHostToast(msg)
+    });
+    disposers.push(() => {
+      ctxMenuCtrl?.destroy();
+      ctxMenuCtrl = null;
     });
   }
+
+  // 供 Sidecar / 侧边栏工作舱派发安全动作（压缩指令、Toast 等）
+  window.__agyPrismLayer2RunAction = async (action) => {
+    if (!action?.type) return;
+    if (action.type === 'compact') {
+      const res = await triggerSafeCompact(null, {
+        dryRun: Boolean(action.dryRun),
+        onStatus: (msg) => showHostToast(msg)
+      });
+      if (!action.dryRun) showHostToast(res.message);
+      return res;
+    }
+    if (action.type === 'toast' && action.message) {
+      showHostToast(action.message);
+      return { ok: true, message: action.message };
+    }
+  };
+  disposers.push(() => {
+    delete window.__agyPrismLayer2RunAction;
+  });
 
   // 接收只读遥测：驱动统计栏 4 单元 + 4 弹框 + 光学宠物共情状态机 + 后台完成未读提醒
   window.__agyPrismLayer2PushTelemetry = (payload: Layer2TelemetryPayload) => {
@@ -2300,10 +2446,15 @@ function bootstrapLayer2(): void {
         syncWindowUnreadTitle();
       }
       mascotStage?.setMood('celebrate', '任务完成 ✦');
+      interactiveFx.setHorizonState('success');
     } else if (isNowRunning) {
       mascotStage?.setMood('working');
+      interactiveFx.setHorizonState('working');
+    } else if (tp?.phase === 'error') {
+      mascotStage?.setMood('low_quota', '任务异常');
+      interactiveFx.setHorizonState('error');
     } else {
-      // 检查是否低额度或高上下文，联动宠物预警
+      // 检查是否低额度或高上下文，联动宠物预警与地平线余晖
       const lowTh = CFG.lowThresholdPercent ?? 20;
       const minPoolPct = (payload.groups ?? []).reduce((mn, g) => {
         const p = g.primaryBucket?.remainingPercent;
@@ -2315,9 +2466,13 @@ function bootstrapLayer2(): void {
       if (minPoolPct <= lowTh) {
         nextMood = 'low_quota';
         note = `⚡ 额度仅剩 ${Math.round(minPoolPct)}%`;
+        interactiveFx.setHorizonState('warning');
       } else if (ctxPct >= 80) {
         nextMood = 'low_quota';
         note = `💧 上下文 ${Math.round(ctxPct)}% 建议压缩`;
+        interactiveFx.setHorizonState('warning');
+      } else {
+        interactiveFx.setHorizonState('idle');
       }
       mascotStage?.setMood(nextMood, note);
     }

@@ -146,3 +146,55 @@ test('全量系统设置及下拉选择项翻译覆盖与自适应 SVG 品牌图
   assert.ok(!svg.includes('#090c14'), '新图标不应包含沉重深黑底框');
   assert.match(svg, /<polygon/);
 });
+
+test('新建对话默认模型持久化、全客户端换肤安全门禁与高密度用量引擎校验', async () => {
+  const { loadSettings, saveSettings } = await importTs('src/shared/settings.ts');
+  const { buildFullHostThemeCss } = await importTs('src/cdp-layer/prism-fx.ts');
+  const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
+
+  // 1. 新建对话默认模型与思考强度持久化
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-defmodel-'));
+  try {
+    const saved = saveSettings(dir, {
+      defaultModel: {
+        enabled: true,
+        modelLabel: 'Gemini 4 Neon',
+        effort: 'xhigh',
+        elementSymbol: 'Ne'
+      }
+    });
+    assert.equal(saved.defaultModel.enabled, true);
+    assert.equal(saved.defaultModel.modelLabel, 'Gemini 4 Neon');
+    assert.equal(saved.defaultModel.effort, 'xhigh');
+    assert.equal(saved.defaultModel.elementSymbol, 'Ne');
+
+    const loaded = loadSettings(dir);
+    assert.equal(loaded.defaultModel.modelLabel, 'Gemini 4 Neon');
+    assert.equal(loaded.defaultModel.elementSymbol, 'Ne');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. 全 Antigravity 客户端换肤：必须覆盖真实 30+ 顶层变量，且严禁引入破坏 Portal 的属性或 :has()
+  const pineCss = buildFullHostThemeCss('pine', 'prism', true);
+  assert.match(pineCss, /--background:/);
+  assert.match(pineCss, /--sidebar:/);
+  assert.match(pineCss, /--content:/);
+  assert.match(pineCss, /--onyx-raised:/);
+  assert.match(pineCss, /--editor-code-block-background:/);
+  assert.ok(!pineCss.includes('backdrop-filter'), '全客户端主题禁止对宿主祖先使用 backdrop-filter');
+  assert.ok(!pineCss.includes(':has('), '全客户端主题禁止使用顶层 :has() 选择器');
+
+  const hostCss = buildFullHostThemeCss('host', 'prism', true);
+  assert.ok(!hostCss.includes('--background:'), 'host 原生跟随模式不得覆盖宿主背景变量');
+
+  // 3. 高密度全局用量引擎 4 档时间范围与自适应热力图结构校验
+  const analytics = new SqliteAnalyticsService();
+  const rich30d = analytics.getRichUsageDashboard('30d', 20);
+  assert.equal(rich30d.range, '30d');
+  assert.ok(Array.isArray(rich30d.trendBuckets) && rich30d.trendBuckets.length > 0);
+  assert.ok(Array.isArray(rich30d.heatmap) && (rich30d.heatmap.length === 28 || rich30d.heatmap.length >= 364));
+  assert.equal(rich30d.hourlyDistribution.length, 24);
+  assert.ok(typeof rich30d.estimatedCacheSavedUsd === 'number');
+  assert.ok(typeof rich30d.currentStreakDays === 'number');
+});

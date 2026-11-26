@@ -92,6 +92,12 @@ export interface PluginSettings {
   autoTitle: AutoTitleSettings;
   fastSuite: FastSuiteSettings;
   localization: LocalizationSettings;
+  defaultModel: {
+    enabled: boolean;
+    modelLabel: string;
+    effort: string;
+    elementSymbol: string;
+  };
   quota: {
     foregroundIntervalSec: number;
     backgroundIntervalSec: number;
@@ -219,6 +225,75 @@ export interface RequestLogRow {
   durationMs: number | null;
   tps: number | null;
   status: 'ok' | 'error';
+}
+
+export type UsageTimeRange = 'today' | '7d' | '30d' | 'all';
+
+export interface UsageTrendBucket {
+  key: string;
+  label: string;
+  tokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  requests: number;
+  costUsd: number;
+  topModel: string;
+}
+
+export interface RichModelUsageRow extends ModelUsageRow {
+  avgTps: number | null;
+  peakTps: number | null;
+  avgTtftMs: number | null;
+  sharePercent: number;
+}
+
+export interface RichUsageDashboardData {
+  range: UsageTimeRange;
+  generatedAtMs: number;
+  scannedSessions: number;
+  activeSessionsInRange: number;
+  desktopRequests: number;
+  desktopTokens: number;
+  cliRequests: number;
+  cliTokens: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalOutputTokens: number;
+  totalThinkingTokens: number;
+  overallCacheHitRate: number;
+  cacheDropCount: number;
+  estimatedTotalCostUsd: number;
+  estimatedCacheSavedUsd: number;
+  avgStreamingTps: number | null;
+  peakStreamingTps: number | null;
+  medianTtftMs: number | null;
+  p90TtftMs: number | null;
+  activeDaysCount: number;
+  currentStreakDays: number;
+  dailyAvgTokens: number;
+  peakDayDate: string | null;
+  peakDayTokens: number;
+  peakHour: number | null;
+  hourlyDistribution: number[];
+  trendGranularity: 'hour' | 'day' | 'week';
+  trendBuckets: UsageTrendBucket[];
+  heatmapMode: '53w' | 'recent_28d';
+  heatmap: HeatmapDay[];
+  models: RichModelUsageRow[];
+  recentSessions: Array<{
+    conversationId: string;
+    title: string;
+    source: 'desktop' | 'cli';
+    lastModifiedMs: number;
+    contextUsagePercent: number;
+    totalTokens: number;
+    modelName: string;
+  }>;
+  recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }>;
 }
 
 export interface DetailedUsageBundle {
@@ -403,6 +478,7 @@ export interface OverviewPayload {
   activeSession: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
   detailedUsage?: DetailedUsageBundle | null;
+  richUsage?: RichUsageDashboardData | null;
   activeSessionTitleLocked?: boolean;
   autoTitleUsage?: AutoTitleUsageStats;
   autoTitleDefaultPrompt?: string;

@@ -307,11 +307,11 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         </div>
 
         ${renderSwitchRow('layer2Cdp.enabled', '开启桌面体验增强', '连接当前 Antigravity 窗口，启用皮肤主题、对话框监控胶囊、任务进度、宠物伴侣与全局翻译', d.enabled, esc)}
-        ${renderSwitchRow('layer2Cdp.theme', '同步桌面光学皮肤与动效氛围', '将所选的 5 套主题配色与极光背景安全同步至主界面（绝不破坏原生菜单定位）', d.theme, esc)}
+        ${renderSwitchRow('layer2Cdp.theme', '全客户端光学换肤与鼠标棱镜特效', '将所选 5 套主题同步到整个 Antigravity 客户端（侧栏/画布/输入框/代码块），并启用近场卡片边框扫光、微光学点阵、点击波纹与底边地平线流光（绝不破坏原生菜单定位）', d.theme, esc)}
         ${renderSwitchRow('layer2Cdp.vial', '对话框内嵌统计胶囊与三大分析弹框', '在输入框旁实时显示上下文占用、流式速度与会话总计，点击弹出可视化详单', d.vial, esc)}
         ${renderSwitchRow('layer2Cdp.taskProgress', '对话统计栏实时任务进度胶囊', '自动跟踪任务步骤清单、当前阶段、工具执行轨迹与实时跳秒计时', d.taskProgress, esc)}
         ${renderSwitchRow('layer2Cdp.effortSlider', '长按模型按钮呼出元素实验台', '长按模型切换按钮弹出 118 格周期表，支持自由切换模型与思考等级', d.effortSlider, esc)}
-        ${renderSwitchRow('layer2Cdp.contextMenuBtw', '划词右键快捷指令菜单', '选中文字右键弹出 /btw 追问与 /plan /compact 快捷指令菜单', d.contextMenuBtw, esc)}
+        ${renderSwitchRow('layer2Cdp.contextMenuBtw', '对话列表与内容双区右键增强菜单', '左侧对话列表右键支持置顶/星标/重命名/AI 起名/归档；右侧内容区支持文件定位、代码块引用折叠、划词 /btw 追问与一键压缩（按 Shift+右键打开原生菜单）', d.contextMenuBtw, esc)}
         ${renderSwitchRow('layer2Cdp.unreadBadge', '后台任务完成窗口标题提醒', '窗口处于后台且本轮任务完成时，在窗口标题前置 (N) 提示，切回即清零', d.unreadBadge, esc)}
         ${renderSwitchRow('layer2Cdp.codeFold', '超长代码块一键折叠按钮', '自动为超过 36 行的代码块顶栏附带便捷展开/折叠切换按钮', d.codeFold, esc)}
 

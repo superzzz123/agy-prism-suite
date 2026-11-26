@@ -183,40 +183,40 @@ export class ErlenmeyerFlaskController {
     this.energy = Math.max(this.state.agitation * 0.4, this.energy * Math.pow(0.28, dt));
     this.phase += dt * (2.6 + this.energy * 3.8 + this.state.agitation * 3.2);
 
-    // 气泡粒子更新
-    if (this.state.bubbleRate > 0.05 && this.bubbles.length < 18 && Math.random() < this.state.bubbleRate * 0.45) {
+    // 强化气泡粒子与放大烧瓶沸腾质感
+    if (this.state.bubbleRate > 0.05 && this.bubbles.length < 28 && Math.random() < this.state.bubbleRate * 0.65) {
       this.bubbles.push({
-        x: 28 + Math.random() * 54,
-        y: 110,
-        r: 1.2 + Math.random() * 2.1,
-        vy: 18 + Math.random() * 26 + this.state.agitation * 20,
-        alpha: 0.45 + Math.random() * 0.4
+        x: 24 + Math.random() * 62,
+        y: 111,
+        r: 1.6 + Math.random() * 2.8,
+        vy: 22 + Math.random() * 32 + this.state.agitation * 26,
+        alpha: 0.52 + Math.random() * 0.42
       });
     }
     const surfaceY = 112 - this.currentLevel * 64;
     this.bubbles = this.bubbles.filter((b) => {
       b.y -= b.vy * dt;
-      b.x += Math.sin(this.phase + b.y * 0.15) * 6 * dt;
+      b.x += Math.sin(this.phase + b.y * 0.14) * 7.5 * dt;
       return b.y > surfaceY + 2;
     });
 
-    // 瓶口蒸汽粒子更新
-    if (this.state.steamRate > 0.05 && this.puffs.length < 16 && Math.random() < this.state.steamRate * 0.5) {
+    // 强化瓶口蒸汽与星光溢出粒子
+    if (this.state.steamRate > 0.05 && this.puffs.length < 22 && Math.random() < this.state.steamRate * 0.68) {
       this.puffs.push({
-        x: 55 + (Math.random() - 0.5) * 14,
-        y: 23,
-        vx: (Math.random() - 0.5) * 14,
-        vy: 18 + Math.random() * 18,
-        r: 3.5 + Math.random() * 4.5,
-        alpha: 0.55 + Math.random() * 0.3
+        x: 55 + (Math.random() - 0.5) * 18,
+        y: 22,
+        vx: (Math.random() - 0.5) * 18,
+        vy: 22 + Math.random() * 24,
+        r: 4.5 + Math.random() * 6.2,
+        alpha: 0.62 + Math.random() * 0.32
       });
     }
     this.puffs = this.puffs.filter((p) => {
       p.x += p.vx * dt;
       p.y -= p.vy * dt;
-      p.r += 7 * dt;
-      p.alpha -= 0.48 * dt;
-      return p.alpha > 0.02 && p.y > -18;
+      p.r += 9.5 * dt;
+      p.alpha -= 0.44 * dt;
+      return p.alpha > 0.02 && p.y > -26;
     });
 
     this.drawFrame(surfaceY);
@@ -224,14 +224,14 @@ export class ErlenmeyerFlaskController {
 
   private drawFrame(explicitSurfaceY: number): void {
     const surfaceY = explicitSurfaceY || 112 - this.currentLevel * 64;
-    const amp = 1.4 + this.energy * 3.2 + this.state.agitation * 2.2;
+    const amp = 2.1 + this.energy * 4.6 + this.state.agitation * 3.1;
     const buildWave = (offsetPhase: number, ampScale: number): string => {
       const pts: string[] = [];
       for (let x = 10; x <= 100; x += 6) {
         const y =
           surfaceY +
           Math.sin(x * 0.095 + this.phase + offsetPhase) * amp * ampScale +
-          Math.cos(x * 0.17 - this.phase * 0.7 + offsetPhase) * (amp * 0.42 * ampScale);
+          Math.cos(x * 0.17 - this.phase * 0.7 + offsetPhase) * (amp * 0.45 * ampScale);
         pts.push(`${x === 10 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
       }
       pts.push('L 100 116 L 10 116 Z');

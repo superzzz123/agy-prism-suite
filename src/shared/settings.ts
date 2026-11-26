@@ -62,6 +62,12 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     translateHostUi: true,
     translatePluginUi: true
   },
+  defaultModel: {
+    enabled: false,
+    modelLabel: '',
+    effort: 'High',
+    elementSymbol: ''
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -187,6 +193,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const locRaw = obj.localization && typeof obj.localization === 'object'
     ? (obj.localization as Record<string, unknown>)
     : {};
+  const dmRaw = obj.defaultModel && typeof obj.defaultModel === 'object'
+    ? (obj.defaultModel as Record<string, unknown>)
+    : {};
   const q = obj.quota && typeof obj.quota === 'object'
     ? (obj.quota as Record<string, unknown>)
     : {};
@@ -270,6 +279,12 @@ export function mergeSettings(raw: unknown): PluginSettings {
       translatePluginUi: typeof locRaw.translatePluginUi === 'boolean'
         ? locRaw.translatePluginUi
         : DEFAULT_SETTINGS.localization.translatePluginUi
+    },
+    defaultModel: {
+      enabled: typeof dmRaw.enabled === 'boolean' ? dmRaw.enabled : DEFAULT_SETTINGS.defaultModel.enabled,
+      modelLabel: typeof dmRaw.modelLabel === 'string' ? dmRaw.modelLabel.trim().slice(0, 120) : '',
+      effort: typeof dmRaw.effort === 'string' && dmRaw.effort.trim() ? dmRaw.effort.trim().slice(0, 32) : 'High',
+      elementSymbol: typeof dmRaw.elementSymbol === 'string' ? dmRaw.elementSymbol.trim().slice(0, 8) : ''
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -363,6 +378,10 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
     localization: {
       ...current.localization,
       ...(patchObj.localization && typeof patchObj.localization === 'object' ? patchObj.localization : {})
+    },
+    defaultModel: {
+      ...current.defaultModel,
+      ...(patchObj.defaultModel && typeof patchObj.defaultModel === 'object' ? patchObj.defaultModel : {})
     },
     quota: {
       ...current.quota,

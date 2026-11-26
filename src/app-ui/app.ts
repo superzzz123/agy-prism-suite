@@ -17,11 +17,13 @@ import type {
   QuotaBucketItem,
   QuotaSnapshot,
   RequestLogRow,
+  RichUsageDashboardData,
   SearchHit,
   SessionListItem,
   SessionMetrics,
   TaskProgressSnapshot,
-  UsageAnalyticsSummary
+  UsageAnalyticsSummary,
+  UsageTimeRange
 } from '../shared/types.js';
 import {
   DEFAULT_AUTO_TITLE_PROMPT,
@@ -40,21 +42,31 @@ import { renderSettingsView, type SettingsSectionId } from './settings-view.js';
 
 type DashboardTabId = 'overview' | 'quota' | 'search' | 'hooks' | 'settings';
 type HeatMetricMode = 'tokens' | 'requests' | 'cost';
-type LogFilterMode = 'all' | 'high_cache' | 'low_cache' | 'cli';
+type TrendMetricMode = 'tokens' | 'cost' | 'requests';
+type HeatmapViewPref = 'auto' | 'recent_28d' | '53w';
+type LogFilterMode = 'all' | 'high_cache' | 'low_cache' | 'dropped' | 'cli';
 
 const app = new App({ name: 'Agy Prism Suite', version: '0.1.0' }, {});
 
 let overview: OverviewPayload | null = null;
-let analyticsData: (UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle }) | null = null;
+let analyticsData:
+  | (UsageAnalyticsSummary & {
+      detailedUsage?: DetailedUsageBundle;
+      richUsage?: RichUsageDashboardData;
+    })
+  | null = null;
 let searchSessionsList: SessionListItem[] = [];
 let searchHits: SearchHit[] = [];
 let searchQuery = '';
-let modelFilterText = '';
 let logFilterQuery = '';
 let logFilterMode: LogFilterMode = 'all';
+let usageRange: UsageTimeRange = '30d';
+let trendMetric: TrendMetricMode = 'tokens';
 let heatMetric: HeatMetricMode = 'tokens';
+let heatmapViewPref: HeatmapViewPref = 'auto';
 let settingsSection: SettingsSectionId = 'all';
 let titlePromptDraft: string | null = null;
+let defaultModelTip = '';
 
 let viewMode: 'monitor' | 'dashboard' = 'dashboard';
 let activeTab: DashboardTabId = 'overview';
@@ -247,18 +259,26 @@ async function refreshOverview(forceRefresh = false, conversationId?: string): P
   }
 }
 
-async function ensureAnalyticsLoaded(force = false): Promise<void> {
-  if (loadingAnalytics || (analyticsData && !force)) return;
+async function ensureAnalyticsLoaded(force = false, rangeOverride?: UsageTimeRange): Promise<void> {
+  if (rangeOverride) usageRange = rangeOverride;
+  if (loadingAnalytics || (analyticsData && !force && analyticsData.richUsage?.range === usageRange)) return;
   loadingAnalytics = true;
   render();
   try {
-    const res = await callAppTool<UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle }>('app_get_analytics', {
-      maxSessions: 200
+    const res = await callAppTool<
+      UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle; richUsage?: RichUsageDashboardData }
+    >('app_get_analytics', {
+      maxSessions: 220,
+      range: usageRange
     });
     if (res) {
       analyticsData = res;
-      if (res.detailedUsage && overview) {
-        overview = { ...overview, detailedUsage: res.detailedUsage };
+      if (overview) {
+        overview = {
+          ...overview,
+          detailedUsage: res.detailedUsage ?? overview.detailedUsage,
+          richUsage: res.richUsage ?? overview.richUsage
+        };
       }
     }
   } finally {
@@ -320,7 +340,22 @@ function renderQuotaBucket(b: QuotaBucketItem): string {
   const offset = circ * (1 - b.remainingFraction);
   const color = ringColor(b.state);
   const winLabel = b.window === '5h' ? '5 小时窗口' : b.window === 'weekly' ? '7 天周窗口' : b.window;
-  const paceText = b.pacePercentPerHour !== null ? `速率 ~${b.pacePercentPerHour}%/h` : '采样累积中';
+  const paceText = b.pacePercentPerHour !== null ? `消耗速率 ~${b.pacePercentPerHour}%/h` : '速率采样累积中';
+  const usedPct = Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent)));
+  const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
+  let elapsedPct: number | null = null;
+  if (windowDurationMs > 0 && b.resetAtMs && b.resetAtMs > Date.now()) {
+    const leftMs = b.resetAtMs - Date.now();
+    elapsedPct = Math.max(0, Math.min(100, Math.round(((windowDurationMs - leftMs) / windowDurationMs) * 100)));
+  }
+  const paceCompare =
+    elapsedPct !== null
+      ? usedPct > elapsedPct + 12
+        ? '消耗快于时间'
+        : usedPct + 12 < elapsedPct
+          ? '余量宽裕'
+          : '节奏平稳'
+      : '';
   return `
     <div class="bucket-item">
       <div class="ring-wrap">
@@ -331,9 +366,13 @@ function renderQuotaBucket(b: QuotaBucketItem): string {
         <div class="ring-text mono">${Math.round(b.remainingPercent)}%</div>
       </div>
       <div class="bucket-info">
-        <div class="bucket-win">${esc(winLabel)}</div>
+        <div class="bucket-win">${esc(winLabel)}${paceCompare ? ` <span class="card-meta">· ${esc(paceCompare)}</span>` : ''}</div>
         <div class="bucket-reset mono" data-reset-ms="${b.resetAtMs ?? 0}">重置：${fmtCountdown(b.resetAtMs)}</div>
         <div class="bucket-pace">${esc(paceText)}</div>
+        <div class="quota-pace-track" title="色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}">
+          <div class="quota-pace-fill" style="width:${usedPct}%;background:${color};"></div>
+          ${elapsedPct !== null ? `<div class="quota-pace-marker" style="left:${elapsedPct}%;"></div>` : ''}
+        </div>
       </div>
     </div>
   `;
@@ -477,7 +516,7 @@ function renderMonitorShell(data: OverviewPayload): string {
           <button type="button" id="mon-ai-title-preview" class="btn is-sm" data-cid="${esc(s.conversationId)}">AI 预览起名</button>
           <button type="button" id="mon-ai-title-apply" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">AI 一键起名</button>
           <button type="button" id="title-lock-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁标题' : '锁定标题'}</button>
-          <button type="button" id="mon-copy-compact" class="btn is-sm ${needCompact ? 'is-danger' : ''}" title="复制 /compact 指令到剪贴板，贴入对话框即可安全压缩">${needCompact ? '⚡ 建议压缩 (/compact)' : '复制 /compact'}</button>
+          <button type="button" id="mon-compact-btn" class="btn is-sm ${needCompact ? 'is-danger' : 'is-primary'}" data-cid="${esc(s.conversationId)}" title="向当前主对话发送安全 /compact 压缩指令（未连接时自动复制）">${needCompact ? '⚡ 立即压缩上下文' : '⚡ 压缩上下文'}</button>
           <button type="button" id="mon-pin-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">置顶会话</button>
           <button type="button" id="mon-star-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">星标</button>
           <button type="button" id="mon-copy-id" class="btn is-sm" data-cid="${esc(s.conversationId)}">复制 ID</button>
@@ -557,76 +596,273 @@ function renderMonitorShell(data: OverviewPayload): string {
   `;
 }
 
-function computeHeatmapLevel(d: HeatmapDay, metric: HeatMetricMode, maxVal: number): number {
+function computeHeatmapQuantileThresholds(days: HeatmapDay[], metric: HeatMetricMode): [number, number, number] {
+  const nonZero = days
+    .map((d) => (metric === 'requests' ? d.requests : metric === 'cost' ? (d.costUsd ?? 0) : d.tokens))
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b);
+  if (nonZero.length === 0) return [0, 0, 0];
+  const at = (p: number) => nonZero[Math.min(nonZero.length - 1, Math.floor((nonZero.length - 1) * p))];
+  return [at(0.25), at(0.55), at(0.82)];
+}
+
+function computeHeatmapLevel(d: HeatmapDay, metric: HeatMetricMode, thresholds: [number, number, number]): number {
   const val = metric === 'requests' ? d.requests : metric === 'cost' ? (d.costUsd ?? 0) : d.tokens;
-  if (val <= 0 || maxVal <= 0) return 0;
-  const r = val / maxVal;
-  if (r >= 0.72) return 4;
-  if (r >= 0.44) return 3;
-  if (r >= 0.2) return 2;
+  if (val <= 0) return 0;
+  if (val >= thresholds[2] && thresholds[2] > 0) return 4;
+  if (val >= thresholds[1] && thresholds[1] > 0) return 3;
+  if (val >= thresholds[0] && thresholds[0] > 0) return 2;
   return 1;
 }
 
-/** 全局总览主页（默认全屏首页：全局用量 + 配额余量 + 53 周三维度热力图 + 模型分布 + 访问记录） */
+function copyTextFallback(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => execCopyTextarea(text));
+  }
+  return Promise.resolve(execCopyTextarea(text));
+}
+
+function execCopyTextarea(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function effortDisplayName(effort: string): string {
+  if (effort === 'low') return '低 · 极速';
+  if (effort === 'high') return '高 · 深度';
+  if (effort === 'xhigh') return '超高 · 极限';
+  return '中 · 均衡';
+}
+
+/** 全局总览主页（默认全屏首页：多周期时间范围 + 高密 Hero 指标 + 习惯分析 + 全宽趋势柱图 + 无空白热力图 + 5h/7d 配额 + 模型排行 + 异常掉缓存访问明细） */
 function renderOverviewTab(data: OverviewPayload): string {
+  const rich: RichUsageDashboardData | null = analyticsData?.richUsage ?? data.richUsage ?? null;
   const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
   const a = analyticsData;
 
-  const totalTokens = bundle?.totalTokens ?? a?.totalTokens ?? 0;
-  const totalRequests = bundle?.totalRequests ?? a?.totalRequests ?? 0;
-  const overallCache = bundle?.overallCacheHitRate ?? a?.overallCacheHitRate ?? 0;
-  const totalCost = bundle?.estimatedTotalCostUsd ?? a?.estimatedTotalCostUsd ?? 0;
-  const scannedSessions = bundle?.scannedSessions ?? a?.scannedSessions ?? 0;
-  const desktopReqs = bundle?.desktopRequests ?? 0;
-  const cliReqs = bundle?.cliRequests ?? 0;
+  const totalTokens = rich?.totalTokens ?? bundle?.totalTokens ?? a?.totalTokens ?? 0;
+  const totalRequests = rich?.totalRequests ?? bundle?.totalRequests ?? a?.totalRequests ?? 0;
+  const overallCache = rich?.overallCacheHitRate ?? bundle?.overallCacheHitRate ?? a?.overallCacheHitRate ?? 0;
+  const totalCost = rich?.estimatedTotalCostUsd ?? bundle?.estimatedTotalCostUsd ?? a?.estimatedTotalCostUsd ?? 0;
+  const cacheSaved = rich?.estimatedCacheSavedUsd ?? 0;
+  const cacheDrops = rich?.cacheDropCount ?? 0;
+  const scannedSessions = rich?.scannedSessions ?? bundle?.scannedSessions ?? a?.scannedSessions ?? 0;
+  const activeSessionsInRange = rich?.activeSessionsInRange ?? scannedSessions;
+  const desktopReqs = rich?.desktopRequests ?? bundle?.desktopRequests ?? 0;
+  const cliReqs = rich?.cliRequests ?? bundle?.cliRequests ?? 0;
 
-  const heatmapDays: HeatmapDay[] = bundle?.heatmap ?? a?.heatmap ?? [];
-  const maxHeatVal = heatmapDays.reduce((mx, d) => {
-    const v = heatMetric === 'requests' ? d.requests : heatMetric === 'cost' ? (d.costUsd ?? 0) : d.tokens;
+  const tokInput = rich?.totalInputTokens ?? bundle?.totalInputTokens ?? a?.totalInputTokens ?? 0;
+  const tokCache = rich?.totalCacheReadTokens ?? bundle?.totalCacheReadTokens ?? a?.totalCacheReadTokens ?? 0;
+  const tokOutput = rich?.totalOutputTokens ?? bundle?.totalOutputTokens ?? a?.totalOutputTokens ?? 0;
+  const tokThink = rich?.totalThinkingTokens ?? bundle?.totalThinkingTokens ?? a?.totalThinkingTokens ?? 0;
+  const tokSum = Math.max(1, tokInput + tokCache + tokOutput + tokThink);
+  const pctCache = Math.round((tokCache / tokSum) * 100);
+  const pctInput = Math.round((tokInput / tokSum) * 100);
+  const pctOutput = Math.round((tokOutput / tokSum) * 100);
+  const pctThink = Math.max(0, 100 - pctCache - pctInput - pctOutput);
+
+  const avgTps = rich?.avgStreamingTps ?? a?.avgStreamingTps ?? data.activeSession?.streamingTps ?? null;
+  const peakTps = rich?.peakStreamingTps ?? null;
+  const medTtft = rich?.medianTtftMs ?? a?.avgTtftMs ?? data.activeSession?.avgTtftMs ?? null;
+  const p90Ttft = rich?.p90TtftMs ?? null;
+
+  // 热力图视图自适应：默认根据真实活跃跨度选择 28 天大格或 53 周全宽，也可手动切换
+  const full53wDays: HeatmapDay[] = bundle?.heatmap ?? a?.heatmap ?? rich?.heatmap ?? [];
+  const rawRichHeat: HeatmapDay[] = rich?.heatmap ?? full53wDays;
+  const resolvedHeatMode: 'recent_28d' | '53w' =
+    heatmapViewPref === 'auto' ? (rich?.heatmapMode ?? (full53wDays.length <= 28 ? 'recent_28d' : '53w')) : heatmapViewPref;
+  const heatmapDays: HeatmapDay[] =
+    resolvedHeatMode === 'recent_28d'
+      ? (rawRichHeat.length <= 28 ? rawRichHeat : rawRichHeat.slice(-28))
+      : full53wDays.length > 28
+        ? full53wDays
+        : rawRichHeat;
+  const heatThresholds = computeHeatmapQuantileThresholds(heatmapDays, heatMetric);
+
+  // 趋势柱状图数据
+  const trendBuckets = rich?.trendBuckets ?? [];
+  const maxTrendVal = trendBuckets.reduce((mx, b) => {
+    const v = trendMetric === 'cost' ? b.costUsd : trendMetric === 'requests' ? b.requests : b.tokens;
     return v > mx ? v : mx;
   }, 0);
 
-  const rawLogs: RequestLogRow[] = bundle?.recentRequests ?? [];
+  const modelRows = rich?.models ?? [];
+  const recentSessions = rich?.recentSessions ?? a?.recentSessions ?? [];
+  const rawLogs: Array<RequestLogRow & { cacheDropped?: boolean }> = rich?.recentRequests ?? bundle?.recentRequests ?? [];
   const q = logFilterQuery.trim().toLowerCase();
   const filteredLogs = rawLogs.filter((row) => {
     if (logFilterMode === 'high_cache' && row.cacheHitRate < 80) return false;
     if (logFilterMode === 'low_cache' && row.cacheHitRate >= 50) return false;
+    if (logFilterMode === 'dropped' && !row.cacheDropped) return false;
     if (logFilterMode === 'cli' && row.source !== 'cli') return false;
     if (q && !`${row.conversationTitle} ${row.modelName}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
+  const rangeChoices: Array<{ id: UsageTimeRange; label: string }> = [
+    { id: 'today', label: '今天' },
+    { id: '7d', label: '近 7 天' },
+    { id: '30d', label: '近 30 天' },
+    { id: 'all', label: '全部历史' }
+  ];
+  const rangeLabel = rangeChoices.find((r) => r.id === usageRange)?.label || '近 30 天';
+
   return `
-    <!-- 全局 Hero 指标矩阵 -->
-    <div class="hero-grid">
-      <div class="hero-stat">
-        <div class="hero-stat-label"><span>累计总 Token</span><span class="mono">${scannedSessions} 会话</span></div>
-        <div class="hero-stat-val mono">${fmtNum(totalTokens)}</div>
-        <div class="hero-stat-sub mono">桌面 ${fmtNum(bundle?.desktopTokens ?? 0)} · CLI ${fmtNum(bundle?.cliTokens ?? 0)}</div>
+    <!-- 时间范围切换与口径摘要条 -->
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${rangeChoices
+          .map(
+            (rc) =>
+              `<button type="button" class="btn is-sm usage-range-btn ${usageRange === rc.id ? 'is-primary' : ''}" data-range="${rc.id}">${rc.label}</button>`
+          )
+          .join('')}
+        <span class="card-meta mono" style="margin-left:4px;">覆盖桌面端 + CLI · ${activeSessionsInRange} / ${scannedSessions} 个会话</span>
       </div>
+      <button type="button" id="reload-analytics-btn" class="btn is-sm">${loadingAnalytics ? '汇总中...' : '重扫本地统计'}</button>
+    </div>
+
+    <!-- 6 格高密度 Hero 指标矩阵 -->
+    <div class="hero-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>累计请求次数</span><span class="mono">全局</span></div>
+        <div class="hero-stat-label"><span>总 Token（${rangeLabel}）</span><span class="mono">${fmtNum(activeSessionsInRange)} 会话</span></div>
+        <div class="hero-stat-val mono">${fmtNum(totalTokens)}</div>
+        <div class="tok-split-bar" title="缓存读 ${pctCache}% · 常规输入 ${pctInput}% · 输出 ${pctOutput}% · 思考 ${pctThink}%">
+          <span style="width:${pctCache}%;background:#38bdf8;"></span>
+          <span style="width:${pctInput}%;background:#a78bfa;"></span>
+          <span style="width:${pctOutput}%;background:#34d399;"></span>
+          <span style="width:${pctThink}%;background:#f59e0b;"></span>
+        </div>
+        <div class="hero-stat-sub mono">缓存 ${pctCache}% · 输入 ${pctInput}% · 输出 ${pctOutput}%</div>
+      </div>
+
+      <div class="hero-stat">
+        <div class="hero-stat-label">
+          <span>估算费用</span>
+          ${cacheSaved > 0 ? `<span class="badge available" style="font-size:10px;padding:1px 6px;">省 $${cacheSaved.toFixed(2)}</span>` : '<span class="mono">离线折算</span>'}
+        </div>
+        <div class="hero-stat-val mono">$${totalCost.toFixed(2)}</div>
+        <div class="hero-stat-sub mono">输出 ${fmtNum(tokOutput)} · 思考 ${fmtNum(tokThink)}</div>
+      </div>
+
+      <div class="hero-stat">
+        <div class="hero-stat-label">
+          <span>缓存命中率</span>
+          <span class="badge ${overallCache >= 75 ? 'available' : 'low'}">${overallCache >= 75 ? '高效' : '偏低'}</span>
+        </div>
+        <div class="hero-stat-val mono">${overallCache}%</div>
+        <div class="hero-stat-sub mono">
+          命中 ${fmtNum(tokCache)}${cacheDrops > 0 ? ` · <span style="color:#f59e0b;font-weight:600;">掉缓存 ${cacheDrops} 次</span>` : ' · 无异常掉缓存'}
+        </div>
+      </div>
+
+      <div class="hero-stat">
+        <div class="hero-stat-label"><span>请求次数</span><span class="mono">${rich?.activeDaysCount ?? 0} 活跃天</span></div>
         <div class="hero-stat-val mono">${fmtNum(totalRequests)}</div>
         <div class="hero-stat-sub mono">桌面 ${fmtNum(desktopReqs)} · CLI ${fmtNum(cliReqs)}</div>
       </div>
+
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>全局缓存命中率</span><span class="badge ${overallCache >= 75 ? 'available' : 'low'}">${overallCache >= 75 ? '优秀' : '一般'}</span></div>
-        <div class="hero-stat-val mono">${overallCache}%</div>
-        <div class="hero-stat-sub mono">缓存读取 ${fmtNum(bundle?.totalCacheReadTokens ?? a?.totalCacheReadTokens ?? 0)}</div>
+        <div class="hero-stat-label"><span>流式吞吐</span><span class="mono">TPS</span></div>
+        <div class="hero-stat-val mono">${avgTps !== null ? `${avgTps} t/s` : '—'}</div>
+        <div class="hero-stat-sub mono">峰值 ${peakTps !== null ? `${peakTps} t/s` : '—'}</div>
       </div>
+
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>参考 API 费用</span><span class="mono">离线估算</span></div>
-        <div class="hero-stat-val mono">$${totalCost.toFixed(2)}</div>
-        <div class="hero-stat-sub mono">输出 ${fmtNum(bundle?.totalOutputTokens ?? a?.totalOutputTokens ?? 0)} · 思考 ${fmtNum(bundle?.totalThinkingTokens ?? a?.totalThinkingTokens ?? 0)}</div>
-      </div>
-      <div class="hero-stat">
-        <div class="hero-stat-label"><span>平均流式吞吐</span><span class="mono">全模型</span></div>
-        <div class="hero-stat-val mono">${a?.avgStreamingTps ? `${a.avgStreamingTps} t/s` : data.activeSession?.streamingTps ? `${data.activeSession.streamingTps} t/s` : '—'}</div>
-        <div class="hero-stat-sub mono">平均首字 ${a?.avgTtftMs ? `${a.avgTtftMs}ms` : data.activeSession?.avgTtftMs ? `${data.activeSession.avgTtftMs}ms` : '—'}</div>
+        <div class="hero-stat-label"><span>首字延迟 (TTFT)</span><span class="mono">P50 / P90</span></div>
+        <div class="hero-stat-val mono">${medTtft !== null ? `${medTtft}ms` : '—'}</div>
+        <div class="hero-stat-sub mono">P90 ${p90Ttft !== null ? `${p90Ttft}ms` : '—'}</div>
       </div>
     </div>
 
-    <!-- 5h / 7d 全局配额余量 -->
+    <!-- 活跃习惯与工作节奏速览条 -->
+    ${
+      rich
+        ? `<div class="habit-strip">
+            <div class="habit-pill">
+              <span class="card-meta">连续活跃</span>
+              <strong class="mono">${rich.currentStreakDays} 天</strong>
+            </div>
+            <div class="habit-pill">
+              <span class="card-meta">日均消耗</span>
+              <strong class="mono">${fmtNum(rich.dailyAvgTokens)} tok</strong>
+            </div>
+            <div class="habit-pill">
+              <span class="card-meta">峰值日</span>
+              <strong class="mono">${rich.peakDayDate ? `${rich.peakDayDate.slice(5)} · ${fmtNum(rich.peakDayTokens)}` : '—'}</strong>
+            </div>
+            <div class="habit-pill">
+              <span class="card-meta">高频时段</span>
+              <strong class="mono">${rich.peakHour !== null ? `${String(rich.peakHour).padStart(2, '0')}:00-${String((rich.peakHour + 1) % 24).padStart(2, '0')}:00` : '—'}</strong>
+            </div>
+          </div>`
+        : ''
+    }
+
+    <!-- 用量趋势堆叠柱状图（铺满全宽，支持 Token / 费用 / 请求切换） -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">用量趋势分布（${rangeLabel}）</div>
+          <div class="card-meta">按${rich?.trendGranularity === 'hour' ? '小时' : rich?.trendGranularity === 'week' ? '周' : '天'}汇总 · 蓝=缓存读取 / 紫=常规输入 / 绿=模型输出 · 悬停查看明细</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'tokens' ? 'is-primary' : ''}" data-trend="tokens">Token 堆叠</button>
+          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'cost' ? 'is-primary' : ''}" data-trend="cost">估算费用</button>
+          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'requests' ? 'is-primary' : ''}" data-trend="requests">请求次数</button>
+        </div>
+      </div>
+      ${
+        trendBuckets.length > 0
+          ? `<div class="trend-bars-grid" style="grid-template-columns:repeat(${trendBuckets.length},minmax(0,1fr));">
+              ${trendBuckets
+                .map((b, idx) => {
+                  const val = trendMetric === 'cost' ? b.costUsd : trendMetric === 'requests' ? b.requests : b.tokens;
+                  const totalH = maxTrendVal > 0 && val > 0 ? Math.max(6, Math.round((val / maxTrendVal) * 100)) : 0;
+                  const tip = `${b.key} · ${fmtNum(b.tokens)} tokens (缓存 ${fmtNum(b.cacheReadTokens)} / 输入 ${fmtNum(b.inputTokens)} / 输出 ${fmtNum(b.outputTokens)}) · ${b.requests} 次请求 · $${b.costUsd.toFixed(3)}${b.topModel ? ` · 主力 ${b.topModel}` : ''}`;
+                  const showLbl = trendBuckets.length <= 16 || idx % Math.ceil(trendBuckets.length / 12) === 0 || idx === trendBuckets.length - 1;
+                  let innerBars = '';
+                  if (totalH > 0) {
+                    if (trendMetric === 'tokens') {
+                      const bt = Math.max(1, b.cacheReadTokens + b.inputTokens + b.outputTokens);
+                      const hOut = Math.max(1, Math.round((b.outputTokens / bt) * totalH));
+                      const hIn = Math.max(1, Math.round((b.inputTokens / bt) * totalH));
+                      const hCache = Math.max(1, totalH - hOut - hIn);
+                      innerBars = `<div class="trend-seg-output" style="height:${hOut}%;"></div><div class="trend-seg-input" style="height:${hIn}%;"></div><div class="trend-seg-cache" style="height:${hCache}%;"></div>`;
+                    } else if (trendMetric === 'cost') {
+                      innerBars = `<div class="trend-seg-input" style="height:${totalH}%;"></div>`;
+                    } else {
+                      innerBars = `<div class="trend-seg-output" style="height:${totalH}%;"></div>`;
+                    }
+                  }
+                  return `
+                    <div class="trend-col" title="${esc(tip)}">
+                      <div class="trend-bar-track">${innerBars}</div>
+                      <div class="trend-lbl mono">${showLbl ? esc(b.label) : '&nbsp;'}</div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>`
+          : '<div class="empty-hint">该时间范围内暂无趋势数据</div>'
+      }
+    </div>
+
+    <!-- 5h / 7d 全局配额余量（含周期时间推进参考标尺） -->
     <div class="card">
       <div class="card-head">
         <div class="card-title">
@@ -635,42 +871,60 @@ function renderOverviewTab(data: OverviewPayload): string {
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           ${data.quota.account.emailMasked ? `<span class="card-meta mono">${esc(data.quota.account.emailMasked)}</span>` : ''}
-          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">打开模型实验台 →</button>
+          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">配置默认模型 →</button>
         </div>
       </div>
       ${renderQuotaPools(data.quota)}
     </div>
 
-    <!-- 53 周全局活动热力图 -->
+    <!-- 自适应全宽无空白活跃热力图 -->
     <div class="card">
       <div class="card-head">
         <div>
-          <div class="card-title">53 周全局活跃热力图</div>
-          <div class="card-meta">覆盖桌面端与命令行全部历史，悬停网格查看单日明细</div>
+          <div class="card-title">${resolvedHeatMode === 'recent_28d' ? '近 28 天活跃热力图（全宽大格）' : '53 周全年活跃热力图（全宽自适应）'}</div>
+          <div class="card-meta">采用非零分位数分级 · 自动铺满卡片宽度消除空白 · 悬停查看单日完整明细</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn is-sm heat-mode-btn ${resolvedHeatMode === 'recent_28d' ? 'is-primary' : ''}" data-hmode="recent_28d">近 28 天</button>
+          <button type="button" class="btn is-sm heat-mode-btn ${resolvedHeatMode === '53w' ? 'is-primary' : ''}" data-hmode="53w">53 周全景</button>
+          <span style="width:1px;height:14px;background:var(--p-border);"></span>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'tokens' ? 'is-primary' : ''}" data-metric="tokens">Token</button>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'requests' ? 'is-primary' : ''}" data-metric="requests">请求数</button>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'cost' ? 'is-primary' : ''}" data-metric="cost">估算费用</button>
-          <button type="button" id="reload-analytics-btn" class="btn is-sm">${loadingAnalytics ? '统计中...' : '重扫历史'}</button>
         </div>
       </div>
       ${
         heatmapDays.length > 0
           ? `
         <div class="heatmap-wrap">
-          <div class="heatmap-grid">
+          <div class="heatmap-grid ${resolvedHeatMode === 'recent_28d' ? 'is-28d' : ''}">
             ${heatmapDays
               .map((d) => {
-                const lv = computeHeatmapLevel(d, heatMetric, maxHeatVal);
+                const lv = computeHeatmapLevel(d, heatMetric, heatThresholds);
                 const costTxt = typeof d.costUsd === 'number' ? ` · $${d.costUsd.toFixed(3)}` : '';
-                return `<div class="heat-cell l${lv}" title="${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求${costTxt}"></div>`;
+                const tip = `${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求${costTxt}`;
+                if (resolvedHeatMode === 'recent_28d') {
+                  const valLabel =
+                    heatMetric === 'requests'
+                      ? d.requests > 0
+                        ? `${d.requests}次`
+                        : ''
+                      : heatMetric === 'cost'
+                        ? (d.costUsd ?? 0) > 0
+                          ? `$${(d.costUsd ?? 0).toFixed(2)}`
+                          : ''
+                        : d.tokens > 0
+                          ? fmtNum(d.tokens)
+                          : '';
+                  return `<div class="heat-cell l${lv}" title="${esc(tip)}"><span>${d.date.slice(5)}</span>${valLabel ? `<span class="mono" style="font-size:9px;opacity:0.9;">${valLabel}</span>` : ''}</div>`;
+                }
+                return `<div class="heat-cell l${lv}" title="${esc(tip)}"></div>`;
               })
               .join('')}
           </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-          <span class="card-meta mono">共统计 ${scannedSessions} 个历史会话</span>
+          <span class="card-meta mono">展示 ${heatmapDays.length} 天 · 共扫描 ${scannedSessions} 个历史会话</span>
           <span class="heat-legend">
             <span>少</span>
             <span class="heat-legend-dot" style="background:var(--p-heat-0);"></span>
@@ -682,32 +936,38 @@ function renderOverviewTab(data: OverviewPayload): string {
           </span>
         </div>
       `
-          : '<div class="empty-hint">正在汇总全年活跃数据...</div>'
+          : '<div class="empty-hint">正在汇总活跃热力图数据...</div>'
       }
     </div>
 
-    <!-- 双栏：模型用量排行 + 最近活跃会话 -->
+    <!-- 双栏：模型用量排行（占比条 + 速度 + 费用） + 最近活跃会话 -->
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
-          <div class="card-title">模型用量与参考费用分布</div>
-          <span class="card-meta">${a?.models?.length ?? 0} 个模型</span>
+          <div class="card-title">模型用量、吞吐与费用排行（${rangeLabel}）</div>
+          <span class="card-meta">${modelRows.length || a?.models?.length || 0} 个模型</span>
         </div>
         ${
-          a && a.models.length > 0
+          modelRows.length > 0
             ? `<div style="overflow-x:auto;">
                 <table class="data-table">
-                  <thead><tr><th>模型</th><th>请求</th><th>缓存率</th><th>总 Token</th><th>参考费</th></tr></thead>
+                  <thead><tr><th>模型 & 占比</th><th>请求</th><th>缓存率</th><th>均速 / 峰值</th><th>参考费</th></tr></thead>
                   <tbody>
-                    ${a.models
+                    ${modelRows
                       .slice(0, 10)
                       .map(
                         (m) => `
                       <tr>
-                        <td><strong>${esc(m.modelName)}</strong></td>
+                        <td style="min-width:150px;">
+                          <div style="display:flex;justify-content:space-between;gap:6px;">
+                            <strong>${esc(m.modelName)}</strong>
+                            <span class="mono card-meta">${m.sharePercent}%</span>
+                          </div>
+                          <div class="model-share-bar"><div class="model-share-fill" style="width:${Math.max(2, m.sharePercent)}%;"></div></div>
+                        </td>
                         <td class="mono">${m.requests}</td>
                         <td class="mono">${m.cacheHitRate}%</td>
-                        <td class="mono">${fmtNum(m.inputTokens + m.cacheReadTokens + m.outputTokens)}</td>
+                        <td class="mono" style="white-space:nowrap;">${m.avgTps !== null ? `${m.avgTps}` : '—'}${m.peakTps !== null ? ` / ${m.peakTps}` : ''} t/s</td>
                         <td class="mono">$${m.estimatedCostUsd.toFixed(3)}</td>
                       </tr>
                     `
@@ -716,7 +976,7 @@ function renderOverviewTab(data: OverviewPayload): string {
                   </tbody>
                 </table>
               </div>`
-            : `<div class="empty-hint">${loadingAnalytics ? '正在分析模型分布...' : '暂无模型分布数据'}</div>`
+            : `<div class="empty-hint">${loadingAnalytics ? '正在分析模型分布...' : '该周期内暂无模型调用数据'}</div>`
         }
       </div>
 
@@ -726,8 +986,8 @@ function renderOverviewTab(data: OverviewPayload): string {
           <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="search">进入会话中心 →</button>
         </div>
         ${
-          a && a.recentSessions.length > 0
-            ? a.recentSessions
+          recentSessions.length > 0
+            ? recentSessions
                 .slice(0, 7)
                 .map(
                   (rs) => `
@@ -746,18 +1006,19 @@ function renderOverviewTab(data: OverviewPayload): string {
       </div>
     </div>
 
-    <!-- 全局最近访问记录表 -->
+    <!-- 全局最近访问记录表（含短间隔异常掉缓存标注） -->
     <div class="card">
       <div class="card-head">
         <div>
           <div class="card-title">全局访问记录明细（最新 ${filteredLogs.length} / ${rawLogs.length} 条）</div>
-          <div class="card-meta">按时间倒序汇总全部会话的模型调用记录、缓存命中与吞吐表现</div>
+          <div class="card-meta">按时间倒序汇总模型调用、缓存命中、异常掉缓存预警与吞吐耗时</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <input id="overview-log-filter" class="input" style="width:180px;padding:4.5px 9px;font-size:11.5px;" placeholder="筛选会话名或模型..." value="${esc(logFilterQuery)}" />
+          <input id="overview-log-filter" class="input" style="width:170px;padding:4.5px 9px;font-size:11.5px;" placeholder="筛选会话名或模型..." value="${esc(logFilterQuery)}" />
           <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'all' ? 'is-primary' : ''}" data-log-mode="all">全部</button>
           <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'high_cache' ? 'is-primary' : ''}" data-log-mode="high_cache">高缓存≥80%</button>
           <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'low_cache' ? 'is-primary' : ''}" data-log-mode="low_cache">低命中&lt;50%</button>
+          <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'dropped' ? 'is-primary' : ''}" data-log-mode="dropped">掉缓存${cacheDrops > 0 ? ` (${cacheDrops})` : ''}</button>
           <button type="button" class="btn is-sm log-mode-btn ${logFilterMode === 'cli' ? 'is-primary' : ''}" data-log-mode="cli">仅 CLI</button>
         </div>
       </div>
@@ -781,7 +1042,7 @@ function renderOverviewTab(data: OverviewPayload): string {
                 </thead>
                 <tbody>
                   ${filteredLogs
-                    .slice(0, 50)
+                    .slice(0, 60)
                     .map(
                       (r) => `
                     <tr>
@@ -791,7 +1052,10 @@ function renderOverviewTab(data: OverviewPayload): string {
                       <td class="mono" style="white-space:nowrap;">${esc(r.modelName)}</td>
                       <td class="mono" style="white-space:nowrap;">${fmtNum(r.inputTokens)} / ${fmtNum(r.cacheReadTokens)}</td>
                       <td class="mono">${fmtNum(r.outputTokens)}</td>
-                      <td class="mono"><span class="badge ${r.cacheHitRate >= 80 ? 'available' : r.cacheHitRate < 40 ? 'low' : 'unknown'}" style="font-size:10px;padding:1px 6px;">${r.cacheHitRate}%</span></td>
+                      <td class="mono" style="white-space:nowrap;">
+                        <span class="badge ${r.cacheHitRate >= 80 ? 'available' : r.cacheHitRate < 40 ? 'low' : 'unknown'}" style="font-size:10px;padding:1px 6px;">${r.cacheHitRate}%</span>
+                        ${r.cacheDropped ? '<span class="badge low" style="font-size:9.5px;padding:1px 5px;margin-left:3px;" title="5 分钟热窗内连续请求缓存命中率骤降">掉缓存</span>' : ''}
+                      </td>
                       <td class="mono">${r.tps !== null ? `${r.tps} t/s` : '—'}</td>
                       <td class="mono">${r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'}</td>
                       <td class="mono">$${r.costUsd.toFixed(4)}</td>
@@ -808,52 +1072,42 @@ function renderOverviewTab(data: OverviewPayload): string {
   `;
 }
 
+/** 默认模型元素实验台（去掉冗余用量表，专注配置全局新建对话默认模型与思考强度） */
 function renderQuotaTab(data: OverviewPayload): string {
-  const filter = modelFilterText.trim().toLowerCase();
-  const filteredModels = data.quota.models.filter(
-    (m) => !filter || `${m.label} ${m.modelId} ${m.tagTitle}`.toLowerCase().includes(filter)
-  );
+  const dm = data.settings.defaultModel;
+  const hasModel = Boolean(dm.modelLabel);
 
   return `
+    <div class="card" style="margin-bottom:12px;">
+      <div class="card-head" style="margin-bottom:8px;">
+        <div>
+          <div class="card-title">新建对话默认模型与思考强度</div>
+          <div class="card-meta">开启后，在 Antigravity 新建空白对话时将自动切换为你选定的默认模型与思考档位；长按主界面模型下拉也可随时为当前对话临时切换。</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+          <span class="badge ${dm.enabled && hasModel ? 'available' : 'unknown'}">${dm.enabled && hasModel ? '已启用' : '未启用'}</span>
+          <label class="switch" title="新建空白对话时自动应用默认模型与思考强度">
+            <input type="checkbox" id="default-model-enabled-toggle" ${dm.enabled ? 'checked' : ''} />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:11px;background:var(--p-surface-2);border:1px solid var(--p-border);">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span class="mlab-cur-sym" style="width:28px;height:28px;font-size:12px;">${esc(dm.elementSymbol || '—')}</span>
+          <div>
+            <div style="font-size:13px;font-weight:700;">${hasModel ? esc(dm.modelLabel) : '尚未指定默认模型（请在下方的元素周期表中点选并反应保存）'}</div>
+            <div class="card-meta mono">默认思考强度：${esc(effortDisplayName(dm.effort))}</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${defaultModelTip ? `<span class="card-meta" style="color:var(--p-accent);font-weight:600;">${esc(defaultModelTip)}</span>` : ''}
+          ${hasModel ? '<button type="button" id="clear-default-model-btn" class="btn is-sm">清除默认配置</button>' : ''}
+        </div>
+      </div>
+    </div>
+
     <div id="model-lab-mount"></div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">共享额度池 · 5 小时与 7 天双窗口</div>
-        <span class="card-meta mono">
-          ${data.quota.account.emailMasked ? `${esc(data.quota.account.emailMasked)} · ` : ''}${esc(data.quota.lsVersion)}
-        </span>
-      </div>
-      ${renderQuotaPools(data.quota)}
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">全部模型余量明细（${filteredModels.length} / ${data.quota.models.length}）</div>
-        <input id="model-filter-input" class="input" style="max-width:220px;padding:4.5px 9px;" placeholder="筛选模型名..." value="${esc(modelFilterText)}" />
-      </div>
-      <div style="overflow-x:auto;">
-        <table class="data-table">
-          <thead>
-            <tr><th>模型</th><th>状态</th><th>剩余额度</th><th>重置倒计时</th></tr>
-          </thead>
-          <tbody>
-            ${filteredModels
-              .map(
-                (m) => `
-              <tr>
-                <td><strong>${esc(m.label)}</strong>${m.tagTitle ? ` <span class="card-meta">· ${esc(m.tagTitle)}</span>` : ''}</td>
-                <td><span class="badge ${m.state}">${stateLabel(m.state)}</span></td>
-                <td class="mono">${m.remainingPercent !== null ? `${m.remainingPercent}%` : '—'}</td>
-                <td class="mono" data-reset-ms="${m.resetAtMs ?? 0}">重置：${fmtCountdown(m.resetAtMs)}</td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>
   `;
 }
 
@@ -1072,7 +1326,7 @@ function render(): void {
 
   const tabs: Array<{ id: DashboardTabId; label: string }> = [
     { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
-    { id: 'quota', label: uiText('tab.quota', undefined, '模型与额度') },
+    { id: 'quota', label: uiText('tab.defaultModel', undefined, '默认模型实验台') },
     { id: 'search', label: uiText('tab.search', undefined, '会话中心') },
     { id: 'hooks', label: uiText('tab.hooks', undefined, '运行诊断') },
     { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置') }
@@ -1145,9 +1399,31 @@ function mountCanvasWidgets(data: OverviewPayload): void {
 
   const mlabMount = document.getElementById('model-lab-mount');
   if (mlabMount) {
-    activeModelLab = new ModelLabWidget(mlabMount);
+    activeModelLab = new ModelLabWidget(mlabMount, {
+      actionLabel: '设为默认',
+      modeHint: '选择元素与思考强度，反应完成后将保存为全局新建对话默认模型',
+      onModelPicked: (modelLabel, heat, symbol) => {
+        defaultModelTip = `已设为默认：${modelLabel} (${effortDisplayName(heat)})`;
+        void updateSettingPatch({
+          defaultModel: {
+            enabled: true,
+            modelLabel,
+            effort: heat,
+            elementSymbol: symbol
+          }
+        });
+        return { ok: true, appliedLabel: `${modelLabel}（已设为新建默认）` };
+      }
+    });
     activeModelLab.setAnimated(data.settings.appearance.vialAnimation && data.settings.appearance.motionLevel !== 'off');
     activeModelLab.setModels(data.quota.models);
+    if (data.settings.defaultModel.modelLabel) {
+      activeModelLab.setActiveModelPreview(
+        data.settings.defaultModel.modelLabel,
+        data.settings.defaultModel.elementSymbol || undefined,
+        data.settings.defaultModel.effort
+      );
+    }
   }
 }
 
@@ -1227,24 +1503,26 @@ function bindEvents(data: OverviewPayload): void {
     }
   });
 
-  document.getElementById('mon-copy-compact')?.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText('/compact');
-      monitorActionTip = '已复制 /compact 指令，粘贴到输入框发送即可压缩当前上下文';
-    } catch {
-      monitorActionTip = '请在对话输入框输入并发送 /compact 以安全压缩上下文';
+  document.getElementById('mon-compact-btn')?.addEventListener('click', async (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.cid || '';
+    const res = await callAppTool<{ ok: boolean; dispatched?: boolean; message?: string }>('app_trigger_compact', {
+      conversationId: cid || undefined
+    });
+    if (res?.ok && res.dispatched) {
+      monitorActionTip = res.message || '已向主窗口发送安全 /compact 压缩指令';
+    } else {
+      const copied = await copyTextFallback('/compact');
+      monitorActionTip = copied
+        ? '桌面增强未连接，已复制 /compact 到剪贴板，请直接粘贴发送'
+        : '请在对话输入框中输入并发送 /compact 以安全压缩上下文';
     }
     render();
   });
 
   document.getElementById('mon-copy-id')?.addEventListener('click', async (ev) => {
     const cid = (ev.currentTarget as HTMLButtonElement).dataset.cid || '';
-    try {
-      await navigator.clipboard.writeText(cid);
-      monitorActionTip = `已复制会话 ID：${cid}`;
-    } catch {
-      monitorActionTip = `会话 ID：${cid}`;
-    }
+    const copied = await copyTextFallback(cid);
+    monitorActionTip = copied ? `已复制会话 ID：${cid}` : `会话 ID：${cid}`;
     render();
   });
 
@@ -1262,7 +1540,36 @@ function bindEvents(data: OverviewPayload): void {
     render();
   });
 
-  // 全局总览：热力图维度、重扫、访问记录筛选
+  // 全局总览：时间范围、趋势指标、热力图视图与维度、重扫、访问记录筛选
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.usage-range-btn')) {
+    btn.addEventListener('click', () => {
+      const r = btn.dataset.range as UsageTimeRange | undefined;
+      if (r && r !== usageRange) {
+        void ensureAnalyticsLoaded(true, r);
+      }
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.trend-metric-btn')) {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.trend as TrendMetricMode | undefined;
+      if (m) {
+        trendMetric = m;
+        render();
+      }
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.heat-mode-btn')) {
+    btn.addEventListener('click', () => {
+      const hm = btn.dataset.hmode as HeatmapViewPref | undefined;
+      if (hm) {
+        heatmapViewPref = hm;
+        render();
+      }
+    });
+  }
+
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.heat-metric-btn')) {
     btn.addEventListener('click', () => {
       const m = btn.dataset.metric as HeatMetricMode | undefined;
@@ -1298,16 +1605,16 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
-  // 模型筛选
-  const modelFilterInput = document.getElementById('model-filter-input') as HTMLInputElement | null;
-  modelFilterInput?.addEventListener('input', () => {
-    modelFilterText = modelFilterInput.value;
-    render();
-    const again = document.getElementById('model-filter-input') as HTMLInputElement | null;
-    if (again) {
-      again.focus();
-      again.setSelectionRange(modelFilterText.length, modelFilterText.length);
-    }
+  // 默认模型实验台：开关与清除
+  const defModelToggle = document.getElementById('default-model-enabled-toggle') as HTMLInputElement | null;
+  defModelToggle?.addEventListener('change', () => {
+    void updateSettingPatch({ defaultModel: { enabled: defModelToggle.checked } });
+  });
+  document.getElementById('clear-default-model-btn')?.addEventListener('click', () => {
+    defaultModelTip = '已清除新建对话默认模型';
+    void updateSettingPatch({
+      defaultModel: { enabled: false, modelLabel: '', effort: 'medium', elementSymbol: '' }
+    });
   });
 
   // 检视指定会话

@@ -26,7 +26,8 @@ import {
 } from '../core/locale-loader.js';
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
-import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot } from '../shared/types.js';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot, UsageTimeRange } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
   handleApplyEdits,
@@ -195,11 +196,25 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_get_analytics',
     title: 'Get Usage Analytics',
-    description: '内部视图工具：扫描本地只读 SQLite 返回 53 周热力图、模型分布与参考费用。',
+    description: '内部视图工具：按时间范围汇总全局用量、趋势柱图、热力图、模型排行与访问记录。',
     inputSchema: {
       type: 'object',
       properties: {
-        maxSessions: { type: 'number' }
+        maxSessions: { type: 'number' },
+        range: { type: 'string', enum: ['today', '7d', '30d', 'all'] }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_trigger_compact',
+    title: 'Trigger Context Compaction',
+    description: '内部视图工具：向已连接的 Antigravity 主窗口派发安全上下文压缩（/compact）指令。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string' }
       },
       additionalProperties: false
     },
@@ -360,6 +375,7 @@ async function buildOverview(
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
   const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId) : null;
+  const richUsage = mode === 'dashboard' ? analyticsService.getRichUsageDashboard('30d', 140) : null;
   const detailedUsage = mode === 'dashboard' ? analyticsService.getDetailedUsageBundle(220, 120) : null;
   const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;
   return {
@@ -372,6 +388,7 @@ async function buildOverview(
     activeSession,
     taskProgress,
     detailedUsage,
+    richUsage,
     activeSessionTitleLocked: Boolean(titleState?.locked),
     autoTitleUsage: loadAutoTitleUsageStats(dataDir),
     autoTitleDefaultPrompt: DEFAULT_AUTO_TITLE_PROMPT,
@@ -445,13 +462,56 @@ startStdioMcpServer({
         };
       }
       case 'app_get_analytics': {
+        const range: UsageTimeRange =
+          args.range === 'today' || args.range === '7d' || args.range === '30d' || args.range === 'all'
+            ? args.range
+            : '30d';
         const maxSessions = typeof args.maxSessions === 'number' ? Math.min(300, Math.max(20, args.maxSessions)) : 180;
         const analytics = analyticsService.getUsageAnalytics(maxSessions);
+        const richUsage = analyticsService.getRichUsageDashboard(range, 160);
         const detailedUsage = analyticsService.getDetailedUsageBundle(Math.max(maxSessions, 220), 140);
         return {
-          content: [{ type: 'text', text: `scanned ${analytics.scannedSessions} sessions` }],
-          structuredContent: { ...analytics, detailedUsage }
+          content: [{ type: 'text', text: `scanned ${richUsage.scannedSessions} sessions (${range})` }],
+          structuredContent: { ...analytics, detailedUsage, richUsage }
         };
+      }
+      case 'app_trigger_compact': {
+        const settings = loadSettings(dataDir);
+        const l2Status = readLayer2Status(settings.layer2Cdp.enabled);
+        if (!settings.layer2Cdp.enabled || l2Status.state !== 'connected') {
+          return {
+            content: [{ type: 'text', text: 'desktop_not_connected' }],
+            structuredContent: {
+              ok: false,
+              dispatched: false,
+              reason: '桌面增强未连接，请复制 /compact 到输入框发送或在偏好设置开启桌面增强'
+            }
+          };
+        }
+        try {
+          mkdirSync(dataDir, { recursive: true });
+          const actionPath = join(dataDir, 'host-action.json');
+          writeFileSync(
+            actionPath,
+            JSON.stringify({
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              action: 'compact',
+              conversationId: typeof args.conversationId === 'string' ? args.conversationId : '',
+              tsMs: Date.now()
+            }),
+            { encoding: 'utf8', mode: 0o600 }
+          );
+          return {
+            content: [{ type: 'text', text: 'dispatched' }],
+            structuredContent: { ok: true, dispatched: true, message: '已向主窗口发送安全压缩指令 /compact' }
+          };
+        } catch (err) {
+          return {
+            content: [{ type: 'text', text: String(err) }],
+            structuredContent: { ok: false, dispatched: false, reason: String(err) },
+            isError: true
+          };
+        }
       }
       case 'app_search_sessions': {
         const query = typeof args.query === 'string' ? args.query : '';

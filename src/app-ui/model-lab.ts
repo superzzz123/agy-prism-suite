@@ -120,6 +120,8 @@ export class ModelLabWidget {
   private readonly toastEl: HTMLElement;
   private readonly flaskSlotEl: HTMLElement;
 
+  private readonly actionLabel: string;
+
   constructor(
     container: HTMLElement,
     private readonly callbacks?: {
@@ -130,8 +132,12 @@ export class ModelLabWidget {
         modelId?: string
       ) => { ok?: boolean; appliedLabel?: string } | void;
       onClose?: () => void;
+      actionLabel?: string;
+      modeHint?: string;
     }
   ) {
+    this.actionLabel = callbacks?.actionLabel || '切换';
+    const topTip = callbacks?.modeHint || '点发光格选模型 · 双击秒切 · 投金属/点档切思考';
     container.innerHTML = `
       <div class="mlab-panel" data-heat="medium" data-stability="calm">
         <div class="mlab-top-progress" aria-hidden="true">
@@ -140,14 +146,14 @@ export class ModelLabWidget {
         <div class="mlab-top-bar">
           <div class="mlab-top-left">
             <span class="mlab-sparkle" aria-hidden="true">✦</span>
-            <span class="mlab-cur-pill" title="当前对话正在使用的模型">
+            <span class="mlab-cur-pill" title="当前生效模型">
               <span class="mlab-cur-sym">Ne</span>
               <span class="mlab-cur-name">Model Lab</span>
             </span>
             <span class="mlab-stability-pill is-calm">稳定</span>
           </div>
           <div class="mlab-top-right">
-            <span class="mlab-top-tip">点发光格选模型 · 双击秒切 · 投金属/点档切思考</span>
+            <span class="mlab-top-tip">${esc(topTip)}</span>
             ${callbacks?.onClose ? '<button type="button" class="mlab-close-btn" title="收起">×</button>' : ''}
           </div>
         </div>
@@ -172,7 +178,7 @@ export class ModelLabWidget {
           <div class="mlab-controls">
             <div class="mlab-slots-line">
               <div class="mlab-slots-row" aria-label="元素配方槽位"></div>
-              <div class="mlab-target-preview" title="点击右侧切换按钮将立即应用该模型与思考等级"></div>
+              <div class="mlab-target-preview" title="点击右侧按钮立即应用该模型与思考等级"></div>
             </div>
             <div class="mlab-heat-row">
               <span class="mlab-heat-label">思考</span>
@@ -187,7 +193,7 @@ export class ModelLabWidget {
             </div>
           </div>
           <div class="mlab-action-col">
-            <button type="button" class="mlab-brew-btn" data-heat="medium">切换</button>
+            <button type="button" class="mlab-brew-btn" data-heat="medium">${esc(this.actionLabel)}</button>
           </div>
         </div>
 
@@ -234,6 +240,21 @@ export class ModelLabWidget {
     this.quotaModels = models;
     this.rebuildBindings();
     this.refreshPreviewAndHeatSupport();
+  }
+
+  /** 回显外部已保存的默认模型与思考强度 */
+  setActiveModelPreview(modelLabel: string, symbol?: string, effort?: string): void {
+    if (modelLabel) {
+      this.currentSelectedLabel = modelLabel;
+      this.activeModelTitle = modelLabel;
+    }
+    if (symbol) {
+      this.activeBadgeSymbol = symbol;
+    }
+    if (effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh') {
+      this.applyHeatUi(effort, false);
+    }
+    this.updateActivePill();
   }
 
   setHostModelChoices(choices: HostModelChoice[], currentLabel?: string): void {
@@ -443,7 +464,7 @@ export class ModelLabWidget {
     this.panelEl.dataset.stability = st.level;
     this.brewBtnEl.classList.toggle('is-danger', st.unstable);
     if (!this.brewing) {
-      this.brewBtnEl.textContent = st.unstable ? '引爆 ⚡' : '切换';
+      this.brewBtnEl.textContent = st.unstable ? '引爆 ⚡' : this.actionLabel;
     }
     this.stabilityPillEl.className = `mlab-stability-pill is-${st.level}`;
     this.stabilityPillEl.textContent = st.level === 'critical' ? `⚠ ${st.reason}` : st.reason;
@@ -1170,7 +1191,7 @@ export class ModelLabWidget {
         this.autoCloseTimer = window.setTimeout(() => {
           this.autoCloseTimer = null;
           this.brewBtnEl.classList.remove('is-progressing', 'is-done');
-          this.brewBtnEl.textContent = '切换';
+          this.brewBtnEl.textContent = this.actionLabel;
           this.targetPreviewEl.classList.remove('is-switching');
           this.cancelAutoClose();
         }, 1200);
@@ -1438,7 +1459,7 @@ export class ModelLabWidget {
     this.syncFlaskFromSlots(false);
     this.panelEl.style.transition = 'opacity 260ms ease';
     this.panelEl.style.opacity = '1';
-    this.brewBtnEl.textContent = '切换';
+    this.brewBtnEl.textContent = this.actionLabel;
     this.brewBtnEl.classList.remove('is-brewing');
     this.refreshPreviewAndHeatSupport();
     this.showBirthToast(

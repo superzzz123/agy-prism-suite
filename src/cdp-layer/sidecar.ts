@@ -1,13 +1,16 @@
 // Layer 2 独立可选 Sidecar 守护进程
 // 严格遵守安全边界：默认关闭不连接；绝不静默杀进程重启客户端；强制顶层主 Frame + docGen 防护
 
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
 import { QuotaService } from '../core/quota-service.js';
+import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
@@ -26,10 +29,17 @@ const dataDir = resolveDataDir();
 const quotaService = new QuotaService(dataDir);
 const analyticsService = new SqliteAnalyticsService();
 const taskProgressService = new TaskProgressService();
+const searchService = new SessionSearchService();
 
 const activeSessions = new Map<
   string,
-  { ws: WebSocket; docGen: string; mainContextId: number | null; cleanup: () => void }
+  {
+    ws: WebSocket;
+    docGen: string;
+    mainContextId: number | null;
+    send: (method: string, params?: Record<string, unknown>) => number;
+    cleanup: () => void;
+  }
 >();
 let lastSettingsFingerprint = '';
 
@@ -52,6 +62,7 @@ function buildInjectSource(settings: PluginSettings, docGen: string): string {
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
     localization: settings.localization,
+    defaultModel: settings.defaultModel,
     customLocalePack
   });
   const bundleCode = readFileSync(resolveClientBundlePath(), 'utf8');
@@ -180,7 +191,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   };
 
   ws.addEventListener('open', () => {
-    activeSessions.set(target.id, { ws, docGen, mainContextId: null, cleanup });
+    activeSessions.set(target.id, { ws, docGen, mainContextId: null, send, cleanup });
     send('Page.enable');
     send('Runtime.enable');
     send('Page.getFrameTree');
@@ -221,10 +232,66 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           type?: string;
           forceRefresh?: boolean;
           conversationId?: string;
+          title?: string;
+          pinned?: boolean;
+          starred?: boolean;
+          archived?: boolean;
+          action?: string;
+          filePath?: string;
+          reveal?: boolean;
         };
         if (body.docGen !== docGen) return;
+        const notifyToast = (message: string) => {
+          send('Runtime.evaluate', {
+            expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({ type: 'toast', message })})`,
+            silent: true
+          });
+        };
         if (body.type === 'pull_metrics') {
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId);
+        } else if (body.type === 'session_action' && body.conversationId) {
+          void searchService
+            .updateSessionAnnotations(body.conversationId, {
+              title: typeof body.title === 'string' ? body.title : undefined,
+              pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
+              starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+              archived: typeof body.archived === 'boolean' ? body.archived : undefined
+            })
+            .then((res) => {
+              if (!res.ok) notifyToast(`会话操作失败：${res.error || '未知错误'}`);
+            });
+        } else if (body.type === 'auto_title_action' && body.conversationId) {
+          if (body.action === 'toggle_lock') {
+            const prev = loadThreadState(dataDir, body.conversationId);
+            const nextLocked = !prev?.locked;
+            saveThreadState(dataDir, {
+              conversationId: body.conversationId,
+              locked: nextLocked,
+              lastSeenTitle: prev?.lastSeenTitle || '',
+              lastFingerprint: '',
+              lastUserTurns: prev?.lastUserTurns || 0,
+              updatedAtMs: Date.now()
+            });
+            notifyToast(nextLocked ? '已锁定自动标题（AI 不会再覆盖）' : '已解锁自动标题');
+          } else if (body.action === 'apply') {
+            void runAutoTitleWorker({
+              dataDir,
+              conversationId: body.conversationId,
+              forceApply: true
+            }).then((res) => {
+              notifyToast(res.ok && res.title ? `AI 已更新标题：${res.title}` : `AI 起名未生效：${res.status}`);
+            });
+          }
+        } else if (body.type === 'open_local_file' && body.filePath) {
+          const targetPath = resolve(body.filePath);
+          if (!existsSync(targetPath)) {
+            notifyToast('目标路径在本地不存在');
+          } else if (process.platform === 'darwin') {
+            const args = body.reveal ? ['-R', targetPath] : [targetPath];
+            execFile('open', args, { timeout: 5000 }, (err) => {
+              if (err) notifyToast(`打开失败：${err.message}`);
+            });
+          }
         }
       }
     } catch {
@@ -257,6 +324,7 @@ async function pollLoop(): Promise<void> {
     appearance: settings.appearance,
     l2: settings.layer2Cdp,
     localization: settings.localization,
+    defaultModel: settings.defaultModel,
     customPackTag: activeCustomPack
       ? `${activeCustomPack.code}:${Object.keys(activeCustomPack.exact).length}:${activeCustomPack.patterns.length}`
       : ''
@@ -283,6 +351,26 @@ async function pollLoop(): Promise<void> {
   }
 }
 
+/** 轻量消费由侧边栏 MCP 工具写入的 host-action.json（如远程触发安全 /compact） */
+function consumeHostActionQueue(): void {
+  if (activeSessions.size === 0) return;
+  const actionPath = join(dataDir, 'host-action.json');
+  if (!existsSync(actionPath)) return;
+  try {
+    const raw = readFileSync(actionPath, 'utf8');
+    unlinkSync(actionPath);
+    const parsed = JSON.parse(raw) as { type?: string; ts?: number; conversationId?: string };
+    if (!parsed?.type) return;
+    if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > 20_000) return;
+    const expr = `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify(parsed)})`;
+    for (const s of activeSessions.values()) {
+      s.send('Runtime.evaluate', { expression: expr, silent: true });
+    }
+  } catch {
+    // 忽略瞬时读写冲突
+  }
+}
+
 function gracefulExit(): void {
   detachAll();
   setTimeout(() => process.exit(0), 140);
@@ -295,3 +383,6 @@ void pollLoop();
 setInterval(() => {
   void pollLoop();
 }, 6000);
+setInterval(() => {
+  consumeHostActionQueue();
+}, 800);

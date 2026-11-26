@@ -1389,6 +1389,406 @@ var SqliteAnalyticsService = class {
       recentSessions
     };
   }
+  getRichUsageDashboard(range = "30d", maxRequests = 160) {
+    const summaries = this.readSummariesMap();
+    const allFiles = [
+      ...this.listDbFiles(this.desktopDir, "desktop"),
+      ...this.listDbFiles(this.cliDir, "cli")
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const now = /* @__PURE__ */ new Date();
+    const nowMs = now.getTime();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const rangeStartMs = range === "today" ? todayStart : range === "7d" ? todayStart - 6 * 864e5 : range === "30d" ? todayStart - 29 * 864e5 : 0;
+    const toDateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const start53w = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate());
+    start53w.setDate(endDay.getDate() - 364 - endDay.getDay());
+    const heatMap53w = /* @__PURE__ */ new Map();
+    for (let cursor = new Date(start53w); cursor <= endDay; cursor.setDate(cursor.getDate() + 1)) {
+      heatMap53w.set(toDateKey(cursor), { tokens: 0, requests: 0, costUsd: 0 });
+    }
+    const trendGranularity = range === "today" ? "hour" : range === "all" ? "week" : "day";
+    const trendMap = /* @__PURE__ */ new Map();
+    if (trendGranularity === "hour") {
+      for (let h = 0; h < 24; h++) {
+        const k = String(h).padStart(2, "0");
+        trendMap.set(k, {
+          label: `${k}:00`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: /* @__PURE__ */ new Map()
+        });
+      }
+    } else if (trendGranularity === "day") {
+      const days = range === "7d" ? 7 : 30;
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+        const k = toDateKey(d);
+        trendMap.set(k, {
+          label: `${d.getMonth() + 1}/${d.getDate()}`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: /* @__PURE__ */ new Map()
+        });
+      }
+    } else {
+      for (let w = 15; w >= 0; w--) {
+        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - w * 7);
+        const k = `W${15 - w}`;
+        trendMap.set(k, {
+          label: `${d.getMonth() + 1}/${d.getDate()}`,
+          tokens: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          requests: 0,
+          costUsd: 0,
+          modelTokens: /* @__PURE__ */ new Map()
+        });
+      }
+    }
+    const hourlyDistribution = new Array(24).fill(0);
+    const activeDayTokens = /* @__PURE__ */ new Map();
+    let scannedSessions = 0;
+    let activeSessionsInRange = 0;
+    let desktopRequests = 0;
+    let desktopTokens = 0;
+    let cliRequests = 0;
+    let cliTokens = 0;
+    let totalRequests = 0;
+    let totalInputTokens = 0;
+    let totalCacheReadTokens = 0;
+    let totalOutputTokens = 0;
+    let totalThinkingTokens = 0;
+    let estimatedTotalCostUsd = 0;
+    let estimatedCacheSavedUsd = 0;
+    let cacheDropCount = 0;
+    let streamTokSum = 0;
+    let streamMsSum = 0;
+    let peakStreamingTps = 0;
+    const ttftSamples = [];
+    const modelAgg = /* @__PURE__ */ new Map();
+    const recentSessions = [];
+    const recentRequests = [];
+    for (const f of allFiles) {
+      const parsed = this.readConversationDb(f.filePath);
+      if (!parsed || parsed.generations.length === 0) continue;
+      scannedSessions++;
+      const summary = summaries.get(f.conversationId);
+      const title = summary?.title || `${f.conversationId.slice(0, 8)}...`;
+      let sessionHadInRange = false;
+      let sessionTotalTok = 0;
+      let latestModel = "Unknown";
+      let latestUsed = 0;
+      let latestMax = 0;
+      let prevTs = 0;
+      let prevHit = 0;
+      let prevUsedTok = 0;
+      for (const g of parsed.generations) {
+        const ts = g.timestampMs ?? summary?.lastModifiedMs ?? f.mtimeMs;
+        const tok = g.inputTokens + g.cacheReadTokens + g.outputTokens;
+        const cost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+        const noCacheCost = estimateCostUsd(g.modelName, g.inputTokens + g.cacheReadTokens, 0, g.outputTokens);
+        const saved = Math.max(0, noCacheCost - cost);
+        const curUsed = g.context?.usedTokens ?? g.inputTokens + g.cacheReadTokens;
+        const promptSum = g.inputTokens + g.cacheReadTokens;
+        const hitRate = promptSum > 0 ? Number((g.cacheReadTokens / promptSum * 100).toFixed(2)) : 0;
+        const gapMs = prevTs > 0 ? ts - prevTs : 0;
+        const isCompacted = curUsed - prevUsedTok < -12e3;
+        const cacheDropped = prevTs > 0 && gapMs > 0 && gapMs < 27e4 && !isCompacted && prevHit >= 50 && hitRate < 25 && g.inputTokens >= 2e3;
+        prevTs = ts;
+        prevHit = hitRate;
+        prevUsedTok = curUsed;
+        const dObj = new Date(ts);
+        const dKey = toDateKey(dObj);
+        const hCell = heatMap53w.get(dKey);
+        if (hCell) {
+          hCell.tokens += tok;
+          hCell.requests += 1;
+          hCell.costUsd += cost;
+        }
+        activeDayTokens.set(dKey, (activeDayTokens.get(dKey) ?? 0) + tok);
+        sessionTotalTok += tok;
+        if (g.modelName && g.modelName !== "Unknown") latestModel = g.modelName;
+        if (g.context) {
+          latestUsed = g.context.usedTokens;
+          latestMax = g.context.maxTokens;
+        }
+        if (rangeStartMs > 0 && ts < rangeStartMs) continue;
+        sessionHadInRange = true;
+        totalRequests++;
+        totalInputTokens += g.inputTokens;
+        totalCacheReadTokens += g.cacheReadTokens;
+        totalOutputTokens += g.outputTokens;
+        totalThinkingTokens += g.thinkingTokens;
+        estimatedTotalCostUsd += cost;
+        estimatedCacheSavedUsd += saved;
+        if (cacheDropped) cacheDropCount++;
+        hourlyDistribution[dObj.getHours()] += tok;
+        if (f.source === "desktop") {
+          desktopRequests++;
+          desktopTokens += tok;
+        } else {
+          cliRequests++;
+          cliTokens += tok;
+        }
+        let tps = null;
+        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+          streamTokSum += g.outputTokens;
+          streamMsSum += g.streamingMs;
+          const v = g.outputTokens / (g.streamingMs / 1e3);
+          tps = Number(v.toFixed(1));
+          if (v > peakStreamingTps) peakStreamingTps = v;
+        }
+        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 18e4) {
+          ttftSamples.push(g.ttftMs);
+        }
+        let tKey = null;
+        if (trendGranularity === "hour") {
+          tKey = String(dObj.getHours()).padStart(2, "0");
+        } else if (trendGranularity === "day") {
+          tKey = dKey;
+        } else {
+          const daysAgo = Math.floor((endDay.getTime() - new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate()).getTime()) / 864e5);
+          const wAgo = Math.floor(daysAgo / 7);
+          if (wAgo >= 0 && wAgo < 16) tKey = `W${15 - wAgo}`;
+        }
+        const tb = tKey ? trendMap.get(tKey) : null;
+        if (tb) {
+          tb.tokens += tok;
+          tb.inputTokens += g.inputTokens;
+          tb.cacheReadTokens += g.cacheReadTokens;
+          tb.outputTokens += g.outputTokens;
+          tb.thinkingTokens += g.thinkingTokens;
+          tb.requests += 1;
+          tb.costUsd += cost;
+          const mKey2 = g.modelName || "Unknown";
+          tb.modelTokens.set(mKey2, (tb.modelTokens.get(mKey2) ?? 0) + tok);
+        }
+        const mKey = g.modelName || "Unknown";
+        const curM = modelAgg.get(mKey) ?? {
+          requests: 0,
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          costUsd: 0,
+          streamTok: 0,
+          streamMs: 0,
+          peakTps: 0,
+          ttftSum: 0,
+          ttftCnt: 0
+        };
+        curM.requests += 1;
+        curM.inputTokens += g.inputTokens;
+        curM.cacheReadTokens += g.cacheReadTokens;
+        curM.outputTokens += g.outputTokens;
+        curM.thinkingTokens += g.thinkingTokens;
+        curM.costUsd += cost;
+        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
+          curM.streamTok += g.outputTokens;
+          curM.streamMs += g.streamingMs;
+          const v = g.outputTokens / (g.streamingMs / 1e3);
+          if (v > curM.peakTps) curM.peakTps = v;
+        }
+        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 18e4) {
+          curM.ttftSum += g.ttftMs;
+          curM.ttftCnt += 1;
+        }
+        modelAgg.set(mKey, curM);
+        if (recentRequests.length < maxRequests * 3) {
+          recentRequests.push({
+            timestampMs: ts,
+            conversationId: f.conversationId,
+            conversationTitle: title,
+            source: f.source,
+            modelName: mKey,
+            inputTokens: g.inputTokens,
+            cacheReadTokens: g.cacheReadTokens,
+            totalInputTokens: promptSum,
+            outputTokens: g.outputTokens,
+            thinkingTokens: g.thinkingTokens,
+            cacheHitRate: hitRate,
+            costUsd: Number(cost.toFixed(4)),
+            ttftMs: g.ttftMs,
+            streamingMs: g.streamingMs,
+            durationMs: g.durationMs,
+            tps,
+            status: g.status,
+            cacheDropped
+          });
+        }
+      }
+      if (sessionHadInRange) {
+        activeSessionsInRange++;
+        if (recentSessions.length < 16) {
+          recentSessions.push({
+            conversationId: f.conversationId,
+            title,
+            source: f.source,
+            lastModifiedMs: summary?.lastModifiedMs || parsed.lastTimestampMs || f.mtimeMs,
+            contextUsagePercent: latestMax > 0 ? Number(Math.min(100, latestUsed / latestMax * 100).toFixed(1)) : 0,
+            totalTokens: sessionTotalTok,
+            modelName: latestModel
+          });
+        }
+      }
+    }
+    let currentStreakDays = 0;
+    for (let i = 0; i < 365; i++) {
+      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      if ((activeDayTokens.get(toDateKey(d)) ?? 0) > 0) {
+        currentStreakDays++;
+      } else if (i === 0) {
+        continue;
+      } else {
+        break;
+      }
+    }
+    let peakDayDate = null;
+    let peakDayTokens = 0;
+    let activeDaysCount = 0;
+    for (const [date, tok] of activeDayTokens.entries()) {
+      if (tok > 0) {
+        activeDaysCount++;
+        if (tok > peakDayTokens) {
+          peakDayTokens = tok;
+          peakDayDate = date;
+        }
+      }
+    }
+    let peakHour = null;
+    let peakHourTok = 0;
+    for (let h = 0; h < 24; h++) {
+      if (hourlyDistribution[h] > peakHourTok) {
+        peakHourTok = hourlyDistribution[h];
+        peakHour = h;
+      }
+    }
+    const allNonZeroDates = [...activeDayTokens.entries()].filter(([, v]) => v > 0).map(([k]) => k).sort();
+    const earliestActiveMs = allNonZeroDates.length > 0 ? Date.parse(`${allNonZeroDates[0]}T00:00:00`) : nowMs;
+    const activeSpanDays = Math.ceil((nowMs - earliestActiveMs) / 864e5);
+    const heatmapMode = activeSpanDays <= 35 && range !== "all" ? "recent_28d" : "53w";
+    const rawHeatEntries = heatmapMode === "recent_28d" ? [...heatMap53w.entries()].slice(-28) : [...heatMap53w.entries()];
+    const nonZeroVals = rawHeatEntries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
+    const p25 = nonZeroVals[Math.floor(nonZeroVals.length * 0.25)] ?? 1;
+    const p50 = nonZeroVals[Math.floor(nonZeroVals.length * 0.5)] ?? 1;
+    const p80 = nonZeroVals[Math.floor(nonZeroVals.length * 0.8)] ?? 1;
+    const heatmap = rawHeatEntries.map(([date, v]) => {
+      let level = 0;
+      if (v.tokens > 0) {
+        if (v.tokens >= p80) level = 4;
+        else if (v.tokens >= p50) level = 3;
+        else if (v.tokens >= p25) level = 2;
+        else level = 1;
+      }
+      return {
+        date,
+        tokens: v.tokens,
+        requests: v.requests,
+        costUsd: Number(v.costUsd.toFixed(4)),
+        level
+      };
+    });
+    const totalTokens = totalInputTokens + totalCacheReadTokens + totalOutputTokens;
+    const totalPrompt = totalInputTokens + totalCacheReadTokens;
+    const overallCacheHitRate = totalPrompt > 0 ? Number((totalCacheReadTokens / totalPrompt * 100).toFixed(1)) : 0;
+    ttftSamples.sort((a, b) => a - b);
+    const medianTtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.floor(ttftSamples.length * 0.5)]) : null;
+    const p90TtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.min(ttftSamples.length - 1, Math.floor(ttftSamples.length * 0.9))]) : null;
+    const trendBuckets = [...trendMap.entries()].map(([key, v]) => {
+      let topModel = "";
+      let topTok = 0;
+      for (const [m, t] of v.modelTokens.entries()) {
+        if (t > topTok) {
+          topTok = t;
+          topModel = m;
+        }
+      }
+      return {
+        key,
+        label: v.label,
+        tokens: v.tokens,
+        inputTokens: v.inputTokens,
+        cacheReadTokens: v.cacheReadTokens,
+        outputTokens: v.outputTokens,
+        thinkingTokens: v.thinkingTokens,
+        requests: v.requests,
+        costUsd: Number(v.costUsd.toFixed(4)),
+        topModel
+      };
+    });
+    const models = [...modelAgg.entries()].map(([modelName, v]) => {
+      const mTok = v.inputTokens + v.cacheReadTokens + v.outputTokens;
+      const mPrompt = v.inputTokens + v.cacheReadTokens;
+      return {
+        modelName,
+        requests: v.requests,
+        inputTokens: v.inputTokens,
+        cacheReadTokens: v.cacheReadTokens,
+        outputTokens: v.outputTokens,
+        thinkingTokens: v.thinkingTokens,
+        cacheHitRate: mPrompt > 0 ? Number((v.cacheReadTokens / mPrompt * 100).toFixed(1)) : 0,
+        estimatedCostUsd: Number(v.costUsd.toFixed(4)),
+        avgTps: v.streamMs > 0 ? Number((v.streamTok / (v.streamMs / 1e3)).toFixed(1)) : null,
+        peakTps: v.peakTps > 0 ? Number(v.peakTps.toFixed(1)) : null,
+        avgTtftMs: v.ttftCnt > 0 ? Math.round(v.ttftSum / v.ttftCnt) : null,
+        sharePercent: totalTokens > 0 ? Number((mTok / totalTokens * 100).toFixed(1)) : 0
+      };
+    }).sort((a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens));
+    recentRequests.sort((a, b) => b.timestampMs - a.timestampMs);
+    recentSessions.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+    const spanDenom = range === "today" ? 1 : range === "7d" ? 7 : range === "30d" ? Math.max(1, Math.min(30, activeDaysCount || 1)) : Math.max(1, activeDaysCount);
+    return {
+      range,
+      generatedAtMs: nowMs,
+      scannedSessions,
+      activeSessionsInRange,
+      desktopRequests,
+      desktopTokens,
+      cliRequests,
+      cliTokens,
+      totalRequests,
+      totalTokens,
+      totalInputTokens,
+      totalCacheReadTokens,
+      totalOutputTokens,
+      totalThinkingTokens,
+      overallCacheHitRate,
+      cacheDropCount,
+      estimatedTotalCostUsd: Number(estimatedTotalCostUsd.toFixed(4)),
+      estimatedCacheSavedUsd: Number(estimatedCacheSavedUsd.toFixed(4)),
+      avgStreamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1e3)).toFixed(1)) : null,
+      peakStreamingTps: peakStreamingTps > 0 ? Number(peakStreamingTps.toFixed(1)) : null,
+      medianTtftMs,
+      p90TtftMs,
+      activeDaysCount,
+      currentStreakDays,
+      dailyAvgTokens: Math.round(totalTokens / spanDenom),
+      peakDayDate,
+      peakDayTokens,
+      peakHour,
+      hourlyDistribution,
+      trendGranularity,
+      trendBuckets,
+      heatmapMode,
+      heatmap,
+      models,
+      recentSessions: recentSessions.slice(0, 12),
+      recentRequests: recentRequests.slice(0, maxRequests)
+    };
+  }
 };
 
 // src/core/task-progress.ts
@@ -1906,6 +2306,12 @@ var DEFAULT_SETTINGS = {
     translateHostUi: true,
     translatePluginUi: true
   },
+  defaultModel: {
+    enabled: false,
+    modelLabel: "",
+    effort: "High",
+    elementSymbol: ""
+  },
   quota: {
     foregroundIntervalSec: 60,
     backgroundIntervalSec: 180,
@@ -2004,6 +2410,7 @@ function mergeSettings(raw) {
   const fsRaw = obj.fastSuite && typeof obj.fastSuite === "object" ? obj.fastSuite : {};
   const fsToolsRaw = fsRaw.tools && typeof fsRaw.tools === "object" ? fsRaw.tools : {};
   const locRaw = obj.localization && typeof obj.localization === "object" ? obj.localization : {};
+  const dmRaw = obj.defaultModel && typeof obj.defaultModel === "object" ? obj.defaultModel : {};
   const q = obj.quota && typeof obj.quota === "object" ? obj.quota : {};
   const l2 = obj.layer2Cdp && typeof obj.layer2Cdp === "object" ? obj.layer2Cdp : {};
   const hasModFast = typeof mod.fastTools === "boolean";
@@ -2057,6 +2464,12 @@ function mergeSettings(raw) {
       locale: normalizeLocaleCode(locRaw.locale),
       translateHostUi: typeof locRaw.translateHostUi === "boolean" ? locRaw.translateHostUi : DEFAULT_SETTINGS.localization.translateHostUi,
       translatePluginUi: typeof locRaw.translatePluginUi === "boolean" ? locRaw.translatePluginUi : DEFAULT_SETTINGS.localization.translatePluginUi
+    },
+    defaultModel: {
+      enabled: typeof dmRaw.enabled === "boolean" ? dmRaw.enabled : DEFAULT_SETTINGS.defaultModel.enabled,
+      modelLabel: typeof dmRaw.modelLabel === "string" ? dmRaw.modelLabel.trim().slice(0, 120) : "",
+      effort: typeof dmRaw.effort === "string" && dmRaw.effort.trim() ? dmRaw.effort.trim().slice(0, 32) : "High",
+      elementSymbol: typeof dmRaw.elementSymbol === "string" ? dmRaw.elementSymbol.trim().slice(0, 8) : ""
     },
     quota: {
       foregroundIntervalSec: clampInt(q.foregroundIntervalSec, DEFAULT_SETTINGS.quota.foregroundIntervalSec, 30, 300),
@@ -2136,6 +2549,10 @@ function saveSettings(dataDir2, patch) {
     localization: {
       ...current.localization,
       ...patchObj.localization && typeof patchObj.localization === "object" ? patchObj.localization : {}
+    },
+    defaultModel: {
+      ...current.defaultModel,
+      ...patchObj.defaultModel && typeof patchObj.defaultModel === "object" ? patchObj.defaultModel : {}
     },
     quota: {
       ...current.quota,
@@ -5117,6 +5534,9 @@ function exportCustomLocaleTemplate(dataDir2) {
   }
 }
 
+// src/mcp/server.ts
+import { writeFileSync as writeFileSync7, mkdirSync as mkdirSync8 } from "node:fs";
+
 // src/mcp/fast-tools.ts
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import {
@@ -5944,11 +6364,25 @@ var TOOLS = [
   {
     name: "app_get_analytics",
     title: "Get Usage Analytics",
-    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u626B\u63CF\u672C\u5730\u53EA\u8BFB SQLite \u8FD4\u56DE 53 \u5468\u70ED\u529B\u56FE\u3001\u6A21\u578B\u5206\u5E03\u4E0E\u53C2\u8003\u8D39\u7528\u3002",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u6309\u65F6\u95F4\u8303\u56F4\u6C47\u603B\u5168\u5C40\u7528\u91CF\u3001\u8D8B\u52BF\u67F1\u56FE\u3001\u70ED\u529B\u56FE\u3001\u6A21\u578B\u6392\u884C\u4E0E\u8BBF\u95EE\u8BB0\u5F55\u3002",
     inputSchema: {
       type: "object",
       properties: {
-        maxSessions: { type: "number" }
+        maxSessions: { type: "number" },
+        range: { type: "string", enum: ["today", "7d", "30d", "all"] }
+      },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  {
+    name: "app_trigger_compact",
+    title: "Trigger Context Compaction",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u5411\u5DF2\u8FDE\u63A5\u7684 Antigravity \u4E3B\u7A97\u53E3\u6D3E\u53D1\u5B89\u5168\u4E0A\u4E0B\u6587\u538B\u7F29\uFF08/compact\uFF09\u6307\u4EE4\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: { type: "string" }
       },
       additionalProperties: false
     },
@@ -6102,6 +6536,7 @@ async function buildOverview(mode, options) {
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
   const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId) : null;
+  const richUsage = mode === "dashboard" ? analyticsService.getRichUsageDashboard("30d", 140) : null;
   const detailedUsage = mode === "dashboard" ? analyticsService.getDetailedUsageBundle(220, 120) : null;
   const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;
   return {
@@ -6114,6 +6549,7 @@ async function buildOverview(mode, options) {
     activeSession,
     taskProgress,
     detailedUsage,
+    richUsage,
     activeSessionTitleLocked: Boolean(titleState?.locked),
     autoTitleUsage: loadAutoTitleUsageStats(dataDir),
     autoTitleDefaultPrompt: DEFAULT_AUTO_TITLE_PROMPT,
@@ -6184,13 +6620,53 @@ startStdioMcpServer({
         };
       }
       case "app_get_analytics": {
+        const range = args.range === "today" || args.range === "7d" || args.range === "30d" || args.range === "all" ? args.range : "30d";
         const maxSessions = typeof args.maxSessions === "number" ? Math.min(300, Math.max(20, args.maxSessions)) : 180;
         const analytics = analyticsService.getUsageAnalytics(maxSessions);
+        const richUsage = analyticsService.getRichUsageDashboard(range, 160);
         const detailedUsage = analyticsService.getDetailedUsageBundle(Math.max(maxSessions, 220), 140);
         return {
-          content: [{ type: "text", text: `scanned ${analytics.scannedSessions} sessions` }],
-          structuredContent: { ...analytics, detailedUsage }
+          content: [{ type: "text", text: `scanned ${richUsage.scannedSessions} sessions (${range})` }],
+          structuredContent: { ...analytics, detailedUsage, richUsage }
         };
+      }
+      case "app_trigger_compact": {
+        const settings = loadSettings(dataDir);
+        const l2Status = readLayer2Status(settings.layer2Cdp.enabled);
+        if (!settings.layer2Cdp.enabled || l2Status.state !== "connected") {
+          return {
+            content: [{ type: "text", text: "desktop_not_connected" }],
+            structuredContent: {
+              ok: false,
+              dispatched: false,
+              reason: "\u684C\u9762\u589E\u5F3A\u672A\u8FDE\u63A5\uFF0C\u8BF7\u590D\u5236 /compact \u5230\u8F93\u5165\u6846\u53D1\u9001\u6216\u5728\u504F\u597D\u8BBE\u7F6E\u5F00\u542F\u684C\u9762\u589E\u5F3A"
+            }
+          };
+        }
+        try {
+          mkdirSync8(dataDir, { recursive: true });
+          const actionPath = join12(dataDir, "host-action.json");
+          writeFileSync7(
+            actionPath,
+            JSON.stringify({
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              action: "compact",
+              conversationId: typeof args.conversationId === "string" ? args.conversationId : "",
+              tsMs: Date.now()
+            }),
+            { encoding: "utf8", mode: 384 }
+          );
+          return {
+            content: [{ type: "text", text: "dispatched" }],
+            structuredContent: { ok: true, dispatched: true, message: "\u5DF2\u5411\u4E3B\u7A97\u53E3\u53D1\u9001\u5B89\u5168\u538B\u7F29\u6307\u4EE4 /compact" }
+          };
+        } catch (err) {
+          return {
+            content: [{ type: "text", text: String(err) }],
+            structuredContent: { ok: false, dispatched: false, reason: String(err) },
+            isError: true
+          };
+        }
       }
       case "app_search_sessions": {
         const query = typeof args.query === "string" ? args.query : "";
