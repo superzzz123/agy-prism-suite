@@ -154,54 +154,185 @@ function fmtShortTimeRange(startMs: number, endMs: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// 图表 1：上下文全景脉冲趋势
+// 图表 1：每轮上下文变化趋势（交互式全宽面积折线图 + 压缩节点标注 + 鼠标追踪气泡）
 // ---------------------------------------------------------------------------
 function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, isDark: boolean): string {
   const turns = s?.recentTurns ?? [];
   if (turns.length === 0) {
-    return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制脉冲趋势</div>`;
+    return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制上下文变化曲线</div>`;
   }
+
   const w = 510;
-  const h = 44;
-  const padX = 4;
-  const barGap = 4;
-  const barW = Math.max(7, Math.min(18, Math.floor((w - padX * 2 - barGap * (turns.length - 1)) / turns.length)));
-  const totalDrawW = turns.length * barW + (turns.length - 1) * barGap;
-  const startX = Math.max(padX, w - padX - totalDrawW);
+  const h = 76;
+  const padL = 36;
+  const padR = 12;
+  const padT = 11;
+  const padB = 15;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const baseLineY = padT + plotH;
+  const gridCol = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.07)';
+  const lblCol = isDark ? '#7c8496' : '#94a3b8';
+  const maxCtx = s?.contextMaxTokens ?? 0;
 
-  const vals = turns.map((t) => (trendMode === 'total' ? t.usedTokens : Math.abs(t.deltaTokens)));
-  const maxVal = Math.max(1, ...vals);
+  const lastTurn = turns[turns.length - 1];
+  const lastDeltaTxt = `${lastTurn.deltaTokens >= 0 ? '+' : ''}${fmtNum(lastTurn.deltaTokens)}`;
 
-  const bars = turns
-    .map((t, i) => {
-      const v = trendMode === 'total' ? t.usedTokens : Math.abs(t.deltaTokens);
-      const bh = Math.max(3.5, Math.round((v / maxVal) * (h - 10)));
-      const x = startX + i * (barW + barGap);
-      const y = h - 3 - bh;
-      const isDrop = trendMode === 'delta' && t.deltaTokens < 0;
-      const isLast = i === turns.length - 1;
-      const fill = isDrop
+  if (trendMode === 'delta') {
+    const deltas = turns.map((t) => t.deltaTokens);
+    const maxPos = Math.max(1000, ...deltas, 0);
+    const minNeg = Math.min(0, ...deltas);
+    const hasNeg = minNeg < 0;
+    const span = Math.max(1000, maxPos - minNeg);
+    const zeroY = hasNeg ? padT + (maxPos / span) * plotH : baseLineY;
+
+    const coords = turns.map((t, i) => {
+      const x = turns.length === 1 ? padL + plotW * 0.5 : padL + (i / (turns.length - 1)) * plotW;
+      const y = padT + ((maxPos - t.deltaTokens) / span) * plotH;
+      return { x, y, t };
+    });
+
+    const lineD = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L ${coords[coords.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} L ${coords[0].x.toFixed(1)} ${zeroY.toFixed(1)} Z`;
+
+    const dots = coords
+      .map(({ x, y, t }, idx) => {
+        const isLast = idx === coords.length - 1;
+        const isDrop = t.deltaTokens < 0;
+        const col = isDrop ? '#10b981' : t.deltaTokens >= 25_000 ? '#f59e0b' : '#38bdf8';
+        const pct = maxCtx > 0 ? Number(((t.usedTokens / maxCtx) * 100).toFixed(1)) : 0;
+        const attrs = `data-pt-idx="${t.idx}" data-pt-used="${esc(fmtNum(t.usedTokens))}" data-pt-pct="${pct}" data-pt-delta="${esc(`${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}`)}" data-pt-drop="${isDrop ? '1' : '0'}" data-pt-clock="${esc(fmtClock(t.timestampMs))}" data-pt-tps="${t.tps ? `${t.tps} tok/s` : ''}" data-pt-x="${x.toFixed(1)}" data-pt-y="${y.toFixed(1)}"`;
+        return isLast
+          ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.8" fill="${col}" opacity="0.22" /><circle class="cv-ctx-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.3" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1.4" ${attrs} />`
+          : `<circle class="cv-ctx-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isDrop ? '3.1' : '2.4'}" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1" ${attrs} />`;
+      })
+      .join('');
+
+    return `
+      <div class="cv-speed-chart-wrap" data-ctx-interactive="1" data-vb-w="${w}" data-vb-h="${h}">
+        <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+          <defs>
+            <linearGradient id="cvCtxDeltaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="${isDark ? '0.28' : '0.22'}" />
+              <stop offset="100%" stop-color="#10b981" stop-opacity="${isDark ? '0.18' : '0.14'}" />
+            </linearGradient>
+          </defs>
+          <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+          <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
+          <line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="${isDark ? 'rgba(148,163,184,0.34)' : 'rgba(100,116,139,0.34)'}" stroke-width="1" stroke-dasharray="3 3" />
+          <line class="cv-crosshair" x1="0" y1="${padT}" x2="0" y2="${baseLineY}" stroke="${isDark ? 'rgba(148,187,255,0.45)' : 'rgba(59,130,246,0.42)'}" stroke-width="1" stroke-dasharray="2 2" style="display:none;" />
+          <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8">+${fmtNum(maxPos)}</text>
+          <text x="${padL - 5}" y="${zeroY + 3}" text-anchor="end" fill="${lblCol}" font-size="8">0</text>
+          ${hasNeg ? `<text x="${padL - 5}" y="${baseLineY + 2}" text-anchor="end" fill="#10b981" font-size="8">-${fmtNum(Math.abs(minNeg))}</text>` : ''}
+          ${turns.length > 1 ? `<path d="${areaD}" fill="url(#cvCtxDeltaGrad)" />` : ''}
+          ${turns.length > 1 ? `<path d="${lineD}" fill="none" stroke="${isDark ? '#38bdf8' : '#0284c7'}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+          ${dots}
+          <text x="${padL}" y="${h - 3}" fill="${lblCol}" font-size="8">#${turns[0].idx}</text>
+          <text x="${w - padR}" y="${h - 3}" text-anchor="end" fill="${lblCol}" font-size="8">#${lastTurn.idx}</text>
+        </svg>
+        <div class="cv-speed-tip" style="display:none;"></div>
+      </div>
+      <div class="cv-chart-foot">
+        <span>近 ${turns.length} 轮单轮净增量 · 绿点表示压缩释放</span>
+        <span>最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）</span>
+      </div>
+    `;
+  }
+
+  // 默认「每轮总量」：全宽渐变面积折线图（压缩骤降处保持锐利拐点不穿底，附 80% 警戒虚线与悬停明细气泡）
+  const usedVals = turns.map((t) => t.usedTokens);
+  const peakUsed = Math.max(1000, ...usedVals);
+  const warnThreshold = maxCtx > 0 ? maxCtx * 0.8 : 0;
+  const yCeiling =
+    maxCtx > 0 && peakUsed >= maxCtx * 0.55
+      ? Math.max(maxCtx, peakUsed * 1.04)
+      : Math.max(peakUsed * 1.18, maxCtx > 0 ? Math.min(maxCtx, peakUsed * 1.32) : peakUsed * 1.18);
+
+  const coords = turns.map((t, i) => {
+    const x = turns.length === 1 ? padL + plotW * 0.5 : padL + (i / (turns.length - 1)) * plotW;
+    const y = padT + plotH - Math.min(1, t.usedTokens / yCeiling) * plotH;
+    return { x, y, t };
+  });
+
+  // 构建不失真的趋势折线路径：缓变区间柔和衔接，压缩陡降区间直连保持真实台阶感
+  let lineD = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const steepDrop = p2.t.deltaTokens <= -12_000 || Math.abs(p2.y - p1.y) > plotH * 0.35;
+    if (steepDrop) {
+      lineD += ` L ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    } else {
+      const midX = ((p1.x + p2.x) * 0.5).toFixed(1);
+      lineD += ` C ${midX} ${p1.y.toFixed(1)}, ${midX} ${p2.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
+  }
+  const areaD = `${lineD} L ${coords[coords.length - 1].x.toFixed(1)} ${baseLineY.toFixed(1)} L ${coords[0].x.toFixed(1)} ${baseLineY.toFixed(1)} Z`;
+
+  const showWarnLine = warnThreshold > 0 && warnThreshold <= yCeiling;
+  const warnY = showWarnLine ? padT + plotH - (warnThreshold / yCeiling) * plotH : 0;
+
+  const dots = coords
+    .map(({ x, y, t }, idx) => {
+      const isLast = idx === coords.length - 1;
+      const isCompacted = t.deltaTokens <= -12_000;
+      const pct = maxCtx > 0 ? Number(((t.usedTokens / maxCtx) * 100).toFixed(1)) : 0;
+      const col = isCompacted
         ? '#10b981'
-        : isLast
-          ? '#38bdf8'
-          : isDark
-            ? 'rgba(56, 189, 248, 0.45)'
-            : 'rgba(14, 165, 233, 0.42)';
-      const tip = `第 ${t.idx} 轮 · 上下文 ${fmtNum(t.usedTokens)} · 变化 ${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}${t.tps ? ` · ${t.tps} tok/s` : ''}`;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh}" rx="2" fill="${fill}"><title>${esc(tip)}</title></rect>`;
+        : pct >= 80
+          ? '#f43f5e'
+          : pct >= 60
+            ? '#f59e0b'
+            : '#38bdf8';
+      const attrs = `data-pt-idx="${t.idx}" data-pt-used="${esc(fmtNum(t.usedTokens))}" data-pt-pct="${pct}" data-pt-delta="${esc(`${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}`)}" data-pt-drop="${isCompacted ? '1' : '0'}" data-pt-clock="${esc(fmtClock(t.timestampMs))}" data-pt-tps="${t.tps ? `${t.tps} tok/s` : ''}" data-pt-x="${x.toFixed(1)}" data-pt-y="${y.toFixed(1)}"`;
+      if (isLast) {
+        return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6" fill="${col}" opacity="0.22" /><circle class="cv-ctx-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1.5" ${attrs} />`;
+      }
+      return `<circle class="cv-ctx-hit cv-dot-pt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isCompacted ? '3.1' : '2.3'}" fill="${col}" stroke="${isDark ? '#12141b' : '#ffffff'}" stroke-width="1" ${attrs} />`;
     })
     .join('');
 
-  const last = turns[turns.length - 1];
-  const deltaTxt = `${last.deltaTokens >= 0 ? '+' : ''}${fmtNum(last.deltaTokens)}`;
+  const lastPt = coords[coords.length - 1];
+  const lastTagX = Math.min(w - padR - 2, Math.max(padL + 30, lastPt.x));
+  const lastTagY = Math.max(padT + 8, lastPt.y - 8);
+
   return `
-    <svg class="cv-svg-chart" style="height:44px;" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
-      <line x1="0" y1="${h - 3}" x2="${w}" y2="${h - 3}" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="1" />
-      ${bars}
-    </svg>
+    <div class="cv-speed-chart-wrap" data-ctx-interactive="1" data-vb-w="${w}" data-vb-h="${h}">
+      <svg class="cv-svg-chart" style="height:${h}px;" viewBox="0 0 ${w} ${h}">
+        <defs>
+          <linearGradient id="cvCtxAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="${isDark ? '0.32' : '0.26'}" />
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
+          </linearGradient>
+          <linearGradient id="cvCtxLineGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#38bdf8" />
+            <stop offset="55%" stop-color="#6366f1" />
+            <stop offset="100%" stop-color="#0ea5e9" />
+          </linearGradient>
+        </defs>
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${(padT + plotH * 0.5).toFixed(1)}" x2="${w - padR}" y2="${(padT + plotH * 0.5).toFixed(1)}" stroke="${gridCol}" stroke-width="1" />
+        <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
+        ${
+          showWarnLine
+            ? `<line x1="${padL}" y1="${warnY.toFixed(1)}" x2="${w - padR}" y2="${warnY.toFixed(1)}" stroke="rgba(244,63,94,0.45)" stroke-width="1" stroke-dasharray="3 3" /><text x="${padL - 5}" y="${(warnY + 3).toFixed(1)}" text-anchor="end" fill="${isDark ? '#fda4af' : '#e11d48'}" font-size="8">80%</text>`
+            : ''
+        }
+        <line class="cv-crosshair" x1="0" y1="${padT}" x2="0" y2="${baseLineY}" stroke="${isDark ? 'rgba(148,187,255,0.45)' : 'rgba(59,130,246,0.42)'}" stroke-width="1" stroke-dasharray="2 2" style="display:none;" />
+        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" fill="${lblCol}" font-size="8">${fmtNum(yCeiling)}</text>
+        <text x="${padL - 5}" y="${baseLineY + 2}" text-anchor="end" fill="${lblCol}" font-size="8">0</text>
+        ${turns.length > 1 ? `<path d="${areaD}" fill="url(#cvCtxAreaGrad)" />` : ''}
+        ${turns.length > 1 ? `<path d="${lineD}" fill="none" stroke="url(#cvCtxLineGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+        ${dots}
+        <text x="${lastTagX.toFixed(1)}" y="${lastTagY.toFixed(1)}" text-anchor="end" fill="${isDark ? '#7dd3fc' : '#0369a1'}" font-size="8.5" font-weight="700">${fmtNum(lastTurn.usedTokens)}</text>
+        <text x="${padL}" y="${h - 3}" fill="${lblCol}" font-size="8">#${turns[0].idx}</text>
+        <text x="${w - padR}" y="${h - 3}" text-anchor="end" fill="${lblCol}" font-size="8">#${lastTurn.idx}</text>
+      </svg>
+      <div class="cv-speed-tip" style="display:none;"></div>
+    </div>
     <div class="cv-chart-foot">
-      <span>近 ${turns.length} 轮上下文轨迹</span>
-      <span>最新 #${last.idx}：${fmtNum(last.usedTokens)}（本轮 ${deltaTxt}）</span>
+      <span>悬停曲线查看各轮走势 · 峰值 ${fmtNum(peakUsed)}</span>
+      <span>最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）</span>
     </div>
   `;
 }
@@ -768,7 +899,8 @@ function renderContextPopHtml(st: PopoverRenderState): string {
     if (remainSec > 0) {
       const m = Math.floor(remainSec / 60);
       const sec = remainSec % 60;
-      return `<span class="cv-pill is-ok" title="提示缓存 5 分钟估算热窗">缓存热窗 ${m}:${String(sec).padStart(2, '0')}</span>`;
+      const remTxt = `${m}:${String(sec).padStart(2, '0')}`;
+      return `<span class="cv-pill is-ok" title="提示缓存 5 分钟估算热窗（剩余 ${remTxt}）">热窗 ${remTxt}</span>`;
     }
     return '';
   })();
@@ -777,10 +909,10 @@ function renderContextPopHtml(st: PopoverRenderState): string {
     <div class="cv-top-strip">
       <div class="cv-top-pills">
         ${renderPopSwitchBar('context')}
-        <span class="cv-model-badge">${esc(st.modelLabel)}</span>
+        <span class="cv-model-badge" title="${esc(st.modelLabel)}">${esc(st.modelLabel)}</span>
         <span class="cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
         ${cacheWinPill}
-        ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn">已压缩 ${s.compactionCount}</span>` : ''}
+        ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn" title="本会话累计已触发 ${s.compactionCount} 次上下文压缩">压缩 ${s.compactionCount}</span>` : ''}
       </div>
       <div class="cv-top-acts">
         <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新数据">↻</button>
@@ -1621,25 +1753,32 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-body::-webkit-scrollbar { width: 4px; height: 4px; }
     .cv-body::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
 
-    /* 无大标题栏：极简首行信息与微按钮 */
+    /* 无大标题栏：严格单行不换行首行信息与微按钮 */
     .cv-top-strip {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: nowrap;
       gap: 6px;
       margin-bottom: 7px;
+      min-width: 0;
     }
     .cv-top-pills {
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 4.5px;
+      flex-wrap: nowrap;
+      gap: 4px;
+      flex: 1 1 auto;
       min-width: 0;
+      overflow: hidden;
+    }
+    .cv-top-pills > .cv-pop-switch {
+      flex-shrink: 0;
     }
     .cv-top-acts {
       display: flex;
       align-items: center;
-      gap: 3px;
+      gap: 2.5px;
       flex-shrink: 0;
     }
     .cv-icon-btn {
@@ -1662,10 +1801,16 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
 
     .cv-model-badge {
       display: inline-block;
+      flex: 0 1 auto;
+      min-width: 56px;
+      max-width: 152px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       font-size: 9.5px;
       font-weight: 600;
       line-height: 1.25;
-      padding: 1.5px 6.5px;
+      padding: 1.5px 6px;
       border-radius: 5px;
       background: ${isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(14, 165, 233, 0.10)'};
       border: 1px solid ${isDark ? 'rgba(56, 189, 248, 0.34)' : 'rgba(14, 165, 233, 0.28)'};
@@ -1674,11 +1819,12 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-pill {
       display: inline-flex;
       align-items: center;
+      flex-shrink: 0;
       gap: 3px;
       font-size: 9px;
       font-weight: 600;
       line-height: 1.25;
-      padding: 1.5px 6px;
+      padding: 1.5px 5.5px;
       border-radius: 999px;
       border: 1px solid ${borderSub};
       background: ${cardBg};

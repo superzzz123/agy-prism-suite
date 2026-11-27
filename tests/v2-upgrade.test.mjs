@@ -277,4 +277,10 @@ test('本轮 12 项视觉与交互修复门禁：品牌棱镜默认态、跨平�
   assert.equal(rich.weeklyHourMatrix?.length, 7);
   assert.equal(rich.weeklyHourMatrix?.[0]?.hours?.length, 24);
   assert.ok((rich.trimmedWeeksHeatmap?.length ?? 0) >= 84 && (rich.trimmedWeeksHeatmap?.length ?? 0) <= 378);
+
+  // 5. 上下文变化折线图与顶栏严格单行不换行门禁
+  const popSrc2 = readFileSync(join(ROOT, 'src/cdp-layer/popover-views.ts'), 'utf8');
+  assert.match(popSrc2, /data-ctx-interactive="1"/, '上下文变化图应升级为交互式面积折线图');
+  assert.match(popSrc2, /cvCtxAreaGrad/, '上下文变化折线图应包含渐变面积填充');
+  assert.match(popSrc2, /\.cv-top-pills\s*\{[^}]*flex-wrap:\s*nowrap/, '弹框顶栏应强制单行不换行');
 });

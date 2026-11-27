@@ -1709,8 +1709,68 @@ function bootstrapLayer2(): void {
         }
       }
 
-      // 上下文专属弹框挂载 7 种可切换可视化引擎
+      // 上下文专属弹框挂载 8 种可切换可视化引擎 + 折线图实时追踪气泡
       if (openPopoverKind === 'context') {
+        const ctxWrap = shadow.querySelector<HTMLElement>('[data-ctx-interactive="1"]');
+        const ctxSvg = ctxWrap?.querySelector<SVGSVGElement>('svg');
+        const ctxTip = ctxWrap?.querySelector<HTMLElement>('.cv-speed-tip');
+        const ctxCross = ctxWrap?.querySelector<SVGLineElement>('.cv-crosshair');
+        const ctxHits = ctxWrap ? [...ctxWrap.querySelectorAll<SVGElement>('.cv-ctx-hit')] : [];
+        if (ctxWrap && ctxSvg && ctxTip && ctxHits.length > 0) {
+          const vbW = Number(ctxWrap.dataset.vbW || '510');
+          const vbH = Number(ctxWrap.dataset.vbH || '76');
+          let hoveredEl: SVGElement | null = null;
+          const clearCtxHover = () => {
+            if (hoveredEl) {
+              hoveredEl.classList.remove('is-hovered');
+              hoveredEl = null;
+            }
+            if (ctxCross) ctxCross.style.display = 'none';
+            ctxTip.style.display = 'none';
+          };
+          ctxWrap.addEventListener('pointermove', (ev) => {
+            const rect = ctxSvg.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const localX = ((ev.clientX - rect.left) / rect.width) * vbW;
+            let best: SVGElement | null = null;
+            let bestDist = Infinity;
+            for (const el of ctxHits) {
+              const px = Number(el.dataset.ptX || '0');
+              const d = Math.abs(px - localX);
+              if (d < bestDist) {
+                bestDist = d;
+                best = el;
+              }
+            }
+            if (!best) return;
+            if (hoveredEl !== best) {
+              hoveredEl?.classList.remove('is-hovered');
+              hoveredEl = best;
+              hoveredEl.classList.add('is-hovered');
+            }
+            const ptX = Number(best.dataset.ptX || '0');
+            const ptY = Number(best.dataset.ptY || '20');
+            if (ctxCross) {
+              ctxCross.setAttribute('x1', ptX.toFixed(1));
+              ctxCross.setAttribute('x2', ptX.toFixed(1));
+              ctxCross.style.display = '';
+            }
+            const tipLeftPx = Math.max(88, Math.min(rect.width - 88, (ptX / vbW) * rect.width));
+            const tipTopPx = Math.max(30, (ptY / vbH) * rect.height - 6);
+            const pctPart = Number(best.dataset.ptPct || '0') > 0 ? ` (${best.dataset.ptPct}%)` : '';
+            const deltaLabel =
+              best.dataset.ptDrop === '1'
+                ? `压缩释放 ${best.dataset.ptDelta}`
+                : `本轮变化 ${best.dataset.ptDelta}`;
+            const tpsPart = best.dataset.ptTps ? ` · ${best.dataset.ptTps}` : '';
+            ctxTip.innerHTML = `<div>第 <strong>#${best.dataset.ptIdx}</strong> 轮 ${best.dataset.ptClock || ''} · <strong>${best.dataset.ptUsed}</strong>${pctPart}</div><div>${deltaLabel}${tpsPart}</div>`;
+            ctxTip.style.left = `${tipLeftPx.toFixed(1)}px`;
+            ctxTip.style.top = `${tipTopPx.toFixed(1)}px`;
+            ctxTip.style.display = 'block';
+          });
+          ctxWrap.addEventListener('pointerleave', clearCtxHover);
+        }
+
         const stage = shadow.querySelector<HTMLElement>('[data-viz-stage="1"]');
         if (stage) {
           popoverViz = new ContextVisualController(stage, vizStyle);
