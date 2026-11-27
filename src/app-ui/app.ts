@@ -762,8 +762,8 @@ function bindEvents(data: OverviewPayload): void {
         }
         nextRoster = currentRoster.filter((item) => item !== sp);
       } else {
-        if (currentRoster.length >= 3) {
-          showHint('最多同时选择 3 只宠物，请先点击取消一只已选宠物。');
+        if (currentRoster.length >= 6) {
+          showHint('最多同时选择 6 只宠物，请先点击取消一只已选宠物。');
           return;
         }
         nextRoster = [...currentRoster, sp];

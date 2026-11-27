@@ -391,7 +391,7 @@ function normalizeAccentPreset(val) {
   if (val === "prism" || val === "iris" || val === "amber" || val === "cobalt" || val === "model") return val;
   return DEFAULT_SETTINGS.appearance.accentPreset;
 }
-var MAX_MASCOT_ROSTER = 3;
+var MAX_MASCOT_ROSTER = 6;
 var ALL_MASCOT_SPECIES = [
   "prism-sprite",
   "quantum-fox",

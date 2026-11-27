@@ -38,7 +38,7 @@ export function SettingsDesktopModule({ enabled = true }: { enabled?: boolean })
       </div>
 
       <div class="flex flex-col gap-2">
-        <SectionLabel title="桌面宠物伴侣" meta={enabled ? '已选 1/3 · 最多 3 只' : '需先开启桌面增强'} />
+        <SectionLabel title="桌面宠物伴侣" meta={enabled ? '已选 1/6 · 最多 6 只' : '需先开启桌面增强'} />
         <PanelCard>
           <SettingRow
             label="启用桌面宠物"

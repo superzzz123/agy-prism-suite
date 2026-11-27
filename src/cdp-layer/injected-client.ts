@@ -1977,7 +1977,7 @@ function bootstrapLayer2(): void {
   modelMenuEffort.start();
   disposers.push(() => modelMenuEffort.destroy());
 
-  // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，最多 3 宠同台互动 + 任务期强制清醒 + 最低模型聊汇）
+  // 1.3 原创光学宠物伴侣舞台（停靠输入框上沿，最多 6 宠同台互动 + 36 种趣味剧本 + 任务期强制清醒 + 最低模型聊汇）
   let mascotStage: PrismMascotStage | null = null;
   if (CFG.flags.mascot) {
     mascotStage = new PrismMascotStage({
@@ -1989,7 +1989,14 @@ function bootstrapLayer2(): void {
       isDark: isDarkInit,
       animated: CFG.motionLevel !== 'off',
       onAskAssistant: (req) => {
-        if (typeof window.__agyPrismLayer2Bridge !== 'function') return;
+        if (typeof window.__agyPrismLayer2Bridge !== 'function') {
+          mascotStage?.receiveAssistantReply({
+            requestId: req.requestId,
+            reply: '宠物助理桥接暂未就绪，请稍后重试 ✦',
+            modelUsed: 'offline'
+          });
+          return;
+        }
         const convState = detectCurrentConversationState();
         window.__agyPrismLayer2Bridge(
           JSON.stringify({
@@ -3283,10 +3290,10 @@ function bootstrapLayer2(): void {
     );
   }
 
-  // 监听宿主深浅色 class 切换（在 host 跟随模式下实时同步样式）
+  // 监听宿主深浅色 class 与系统 prefers-color-scheme 切换（在 host 跟随模式下实时同步样式与宠物舞台）
   if (CFG.themeMode === 'host') {
     let lastDark = resolveIsDark(CFG.themeMode);
-    const themeObs = new MutationObserver(() => {
+    const syncHostDarkTheme = () => {
       const nextDark = resolveIsDark(CFG.themeMode);
       if (nextDark === lastDark) return;
       lastDark = nextDark;
@@ -3296,11 +3303,18 @@ function bootstrapLayer2(): void {
         if (s) s.textContent = buildInlineBarShadowCss(nextDark);
       }
       hostToast.refreshTheme(nextDark);
+      mascotStage?.updateOptions({ isDark: nextDark });
       if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
-    });
+    };
+    const themeObs = new MutationObserver(syncHostDarkTheme);
     if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
-    disposers.push(() => themeObs.disconnect());
+    const schemeMql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    schemeMql?.addEventListener?.('change', syncHostDarkTheme);
+    disposers.push(() => {
+      themeObs.disconnect();
+      schemeMql?.removeEventListener?.('change', syncHostDarkTheme);
+    });
   }
 
   // 5. Shadow DOM 隔离的「对话列表 + 对话内容」双区右键增强菜单

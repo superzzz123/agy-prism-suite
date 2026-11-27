@@ -522,33 +522,87 @@ test('桌面宠物防遮挡与点击穿透：画布穿透、Queued Messages 自�
   }
 });
 
-test('8 种宠物阵容（最多 3 只）持久化与弹框/右键菜单高质感 SVG 图标门禁', async () => {
+test('8 种宠物阵容（最多 6 只）、自适应舞台布局、36 种互动剧本与高质感 SVG 图标门禁', async () => {
   const { ALL_MASCOT_SPECIES, MAX_MASCOT_ROSTER, loadSettings, saveSettings } = await importTs('src/shared/settings.ts');
-  const { renderMascotUiIcon } = await importTs('src/cdp-layer/prism-mascot.ts');
+  const {
+    renderMascotUiIcon,
+    MAX_MASCOT_STAGE_ROSTER,
+    MASCOT_SOCIAL_SCRIPTS,
+    computeMascotStageLayout
+  } = await importTs('src/cdp-layer/prism-mascot.ts');
   const { buildLocalFallbackReply } = await importTs('src/core/mascot-assistant.ts');
 
-  // 1. 物种数量与最多 3 只上限校验
+  // 1. 物种数量与最多 6 只上限校验
   assert.equal(ALL_MASCOT_SPECIES.length, 8);
-  assert.equal(MAX_MASCOT_ROSTER, 3);
+  assert.equal(MAX_MASCOT_ROSTER, 6);
+  assert.equal(MAX_MASCOT_STAGE_ROSTER, 6);
+  assert.ok(MASCOT_SOCIAL_SCRIPTS.length >= 36, `宠物互动剧本应不少于 36 种，当前为 ${MASCOT_SOCIAL_SCRIPTS.length}`);
+  assert.equal(new Set(MASCOT_SOCIAL_SCRIPTS).size, MASCOT_SOCIAL_SCRIPTS.length, '互动剧本 ID 不应重复');
   for (const sp of ['nebula-cat', 'cyber-shiba', 'aurora-dragon', 'star-bunny']) {
     assert.ok(ALL_MASCOT_SPECIES.includes(sp), `应包含新增宠物物种 ${sp}`);
   }
 
+  // 1.1 自适应舞台宽度、动态缩放与安全刚体间距校验（覆盖 1~6 只宽屏与窄窗）
+  for (let n = 1; n <= 6; n++) {
+    const wide = computeMascotStageLayout(n, 720);
+    assert.equal(wide.slots.length, n, `${n} 只宠物应生成 ${n} 个有效站位`);
+    const usableWide = wide.stageW - 54;
+    if (n >= 2) {
+      assert.ok((n - 1) * wide.minGap <= usableWide, `宽屏 ${n} 只刚体总间距不应超出活动宽度`);
+    }
+    for (const s of wide.slots) {
+      assert.ok(s.x >= 24 && s.x <= wide.stageW - 30, `站位 x=${s.x} 必须在活动边界内`);
+      assert.ok(s.scale >= 0.6 && s.scale <= 1.1, `缩放比例 ${s.scale} 应处于合理范围`);
+    }
+
+    const narrow = computeMascotStageLayout(n, 280);
+    assert.ok(narrow.stageW <= 280, `窄窗 ${n} 只舞台宽度 ${narrow.stageW} 严禁超过输入框可用宽度 280`);
+    assert.equal(narrow.slots.length, n);
+    if (n >= 2) {
+      assert.ok((n - 1) * narrow.minGap <= narrow.stageW - 54, `窄窗 ${n} 只刚体防重叠间距必须自适应不与边界冲突`);
+    }
+  }
+
   const dir = mkdtempSync(join(tmpdir(), 'agy-prism-roster-'));
   try {
-    // 传入 5 只（含重复和非法物种）应自动去重并截断为最多 3 只
+    // 传入 8 只（含重复和非法物种）应自动去重并截断为最多 6 只
     const saved = saveSettings(dir, {
       layer2Cdp: {
         mascot: true,
-        mascotRoster: ['nebula-cat', 'cyber-shiba', 'nebula-cat', 'unknown-pet', 'aurora-dragon', 'star-bunny']
+        mascotRoster: [
+          'nebula-cat',
+          'cyber-shiba',
+          'nebula-cat',
+          'unknown-pet',
+          'aurora-dragon',
+          'star-bunny',
+          'prism-sprite',
+          'quantum-fox',
+          'astro-owl',
+          'crystal-slime'
+        ]
       }
     });
-    assert.deepEqual(saved.layer2Cdp.mascotRoster, ['nebula-cat', 'cyber-shiba', 'aurora-dragon']);
+    assert.deepEqual(saved.layer2Cdp.mascotRoster, [
+      'nebula-cat',
+      'cyber-shiba',
+      'aurora-dragon',
+      'star-bunny',
+      'prism-sprite',
+      'quantum-fox'
+    ]);
     assert.equal(saved.layer2Cdp.mascotSpecies, 'nebula-cat');
     assert.equal(saved.layer2Cdp.mascotDuo, true);
 
     const reloaded = loadSettings(dir);
-    assert.deepEqual(reloaded.layer2Cdp.mascotRoster, ['nebula-cat', 'cyber-shiba', 'aurora-dragon']);
+    assert.deepEqual(reloaded.layer2Cdp.mascotRoster, [
+      'nebula-cat',
+      'cyber-shiba',
+      'aurora-dragon',
+      'star-bunny',
+      'prism-sprite',
+      'quantum-fox'
+    ]);
 
     // 切回单宠时自动同步 mascotDuo=false
     const single = saveSettings(dir, { layer2Cdp: { mascotRoster: ['star-bunny'] } });
@@ -564,7 +618,7 @@ test('8 种宠物阵容（最多 3 只）持久化与弹框/右键菜单高质�
     kind: 'cheer',
     species: 'nebula-cat',
     duo: true,
-    roster: ['nebula-cat', 'cyber-shiba', 'star-bunny'],
+    roster: ['nebula-cat', 'cyber-shiba', 'star-bunny', 'aurora-dragon', 'prism-sprite', 'quantum-fox'],
     session: null,
     taskProgress: null,
     quota: null,
@@ -585,9 +639,477 @@ test('8 种宠物阵容（最多 3 只）持久化与弹框/右键菜单高质�
     assert.ok(!mascotSrc.includes(ugly), `宠物弹框/右键菜单不应再保留系统原生 Emoji：${ugly}`);
   }
   const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
-  assert.match(settingsViewSrc, /选择出战宠物（最多 3 只）/, '设置页应明确展示最多选择 3 只宠物');
+  assert.match(settingsViewSrc, /选择出战宠物（最多 6 只）/, '设置页应明确展示最多选择 6 只宠物');
   for (const label of ['星云小猫', '赛博柴犬', '极光幼龙', '星糖月兔']) {
     assert.ok(settingsViewSrc.includes(label), `设置页应展示新增宠物：${label}`);
+  }
+});
+
+test('6 宠同台运行时冒烟：36 种互动剧本完整步进与并发气泡限流无越界/无崩溃', async () => {
+  const { PrismMascotStage, MASCOT_SOCIAL_SCRIPTS } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const timers = [];
+
+  const makeMockEl = (tag) => {
+    const attrs = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      dataset: {},
+      style: {},
+      title: '',
+      type: '',
+      width: 0,
+      height: 0,
+      isConnected: true,
+      children,
+      appendChild(c) {
+        children.push(c);
+        return c;
+      },
+      remove() {},
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) {
+        if (sel === 'canvas') return mockCanvas;
+        if (sel === '.hit-layer') return hitLayer;
+        if (sel === '.chat-fab') return chatBtn;
+        return null;
+      },
+      attachShadow() {
+        return {
+          innerHTML: '',
+          querySelector(sel) {
+            return el.querySelector(sel);
+          }
+        };
+      },
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 720, bottom: 680, width: 620, height: 80 };
+      }
+    };
+    return el;
+  };
+
+  let bubbleDrawCount = 0;
+  const mockCtx = {
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    arc() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+    fillRect() {},
+    setLineDash() {},
+    fillText() {},
+    roundRect(_x, _y, _w, h) {
+      if (h === 17) bubbleDrawCount++;
+    },
+    measureText(txt) {
+      return { width: String(txt).length * 9 };
+    },
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      return { addColorStop() {} };
+    },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'round',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic'
+  };
+
+  const mockCanvas = {
+    ...makeMockEl('canvas'),
+    getContext() {
+      return mockCtx;
+    }
+  };
+  const hitLayer = makeMockEl('div');
+  const chatBtn = makeMockEl('button');
+  const body = makeMockEl('body');
+
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    setTimeout(fn, ms) {
+      const id = setTimeout(fn, ms);
+      timers.push(id);
+      return id;
+    },
+    clearTimeout(id) {
+      clearTimeout(id);
+    }
+  };
+  globalThis.document = {
+    hidden: false,
+    body,
+    documentElement: makeMockEl('html'),
+    getElementById: () => null,
+    createElement: (tag) => makeMockEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    elementsFromPoint: () => []
+  };
+
+  const stage = new PrismMascotStage({
+    species: 'prism-sprite',
+    duo: true,
+    roster: ['prism-sprite', 'quantum-fox', 'astro-owl', 'nebula-cat', 'cyber-shiba', 'aurora-dragon'],
+    isDark: true,
+    animated: false
+  });
+
+  try {
+    assert.equal(stage.actors.length, 6, '应完整挂载 6 只宠物而非截断或崩溃');
+    assert.equal(stage.stageW, 472, '6 只宠物默认宽度应扩展为 472px');
+
+    // 遍历全部 36 种互动剧本，连续模拟 60 帧（3.0s）步进与渲染
+    assert.ok(MASCOT_SOCIAL_SCRIPTS.length >= 36);
+    for (const kind of MASCOT_SOCIAL_SCRIPTS) {
+      stage.triggerSocialInteraction(kind);
+      for (let f = 0; f < 60; f++) {
+        stage.step(0.05);
+      }
+      stage.render();
+      for (const a of stage.actors) {
+        assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y), `剧本 ${kind} 不应产生 NaN 坐标`);
+        assert.ok(a.x >= 24 && a.x <= stage.stageW - 30, `剧本 ${kind} 宠物坐标 x=${a.x} 应在舞台边界内`);
+      }
+    }
+
+    // 验证 6 只同时冒泡时的并发限流（宽屏最多同时渲染 4 条，绝不 6 条全叠成糊块）
+    const now = Date.now();
+    for (const a of stage.actors) {
+      a.bubbleText = '测试并发长气泡文案';
+      a.bubbleUntil = now + 5000;
+      a.bubbleAt = now + a.id;
+    }
+    bubbleDrawCount = 0;
+    stage.render();
+    assert.ok(bubbleDrawCount >= 1 && bubbleDrawCount <= 4, `6 宠并发气泡应限流至 <=4 条，实际渲染 ${bubbleDrawCount}`);
+
+    // 验证窄窗输入框自适应：宽度压到 280 时画布收缩且全部宠物自动回收到新边界内
+    const narrowComposer = {
+      ...makeMockEl('div'),
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 380, bottom: 680, width: 280, height: 80 };
+      }
+    };
+    stage.syncAnchor(narrowComposer);
+    assert.ok(stage.stageW <= 252, `窄窗输入框(280px)下舞台宽度 ${stage.stageW} 应严格收窄不溢出`);
+    for (const a of stage.actors) {
+      assert.ok(a.x >= 24 && a.x <= stage.stageW - 30, `窄窗收缩后宠物坐标 x=${a.x} 应自动拉回边界内`);
+    }
+  } finally {
+    stage.destroy();
+    for (const id of timers) clearTimeout(id);
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('萌宠健壮性回归：快聊超时自动解锁、切主题实时同步、定时器卸载清零与缩窗道具防越界', async () => {
+  const { PrismMascotStage } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  // 1. 静态门禁：prism-mascot.ts 除 scheduleTimer / chatTimeoutTimer / passThroughTimer 外零裸 window.setTimeout
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  const rawTimeouts = mascotSrc.match(/window\.setTimeout\(/g) ?? [];
+  assert.equal(
+    rawTimeouts.length,
+    4,
+    `除 scheduleTimer(1)、chatTimeoutTimer(1) 与 passThroughTimer(2) 外不应残留裸 window.setTimeout，当前命中 ${rawTimeouts.length} 处`
+  );
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.match(clientSrc, /mascotStage\?\.updateOptions\(\{\s*isDark:\s*nextDark\s*\}\)/, 'host 切主题时必须同步通知 mascotStage');
+  assert.match(clientSrc, /prefers-color-scheme:\s*dark/, 'host 模式应同时监听系统 prefers-color-scheme 深浅切换');
+  const sidecarSrc = readFileSync(join(ROOT, 'src/cdp-layer/sidecar.ts'), 'utf8');
+  assert.match(sidecarSrc, /body\.type === 'mascot_ask'[\s\S]*?try\s*\{[\s\S]*?catch\s*\{[\s\S]*?type:\s*'mascot_reply'/, 'sidecar mascot_ask 必须兜底 catch 回包避免前端锁死');
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const activeTimers = new Set();
+
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      dataset: {},
+      style: {},
+      title: '',
+      type: '',
+      width: 0,
+      height: 0,
+      isConnected: true,
+      shadowRoot: null,
+      children: [],
+      appendChild(c) {
+        this.children.push(c);
+        return c;
+      },
+      remove() {},
+      contains() {
+        return false;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) {
+        if (sel === 'canvas') return mockCanvas;
+        if (sel === '.hit-layer') return hitLayer;
+        if (sel === '.chat-fab') return chatBtn;
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      attachShadow() {
+        const sr = {
+          innerHTML: '',
+          querySelector(sel) {
+            return el.querySelector(sel);
+          },
+          querySelectorAll() {
+            return [];
+          }
+        };
+        el.shadowRoot = sr;
+        return sr;
+      },
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 720, bottom: 680, width: 620, height: 80 };
+      }
+    };
+    return el;
+  };
+
+  const mockCtx = {
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    arc() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+    fillRect() {},
+    setLineDash() {},
+    fillText() {},
+    roundRect() {},
+    measureText(txt) {
+      return { width: String(txt).length * 9 };
+    },
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      return { addColorStop() {} };
+    },
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'round',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic'
+  };
+
+  const mockCanvas = { ...makeEl('canvas'), getContext: () => mockCtx };
+  const hitLayer = makeEl('div');
+  const chatBtn = makeEl('button');
+  const body = makeEl('body');
+
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    setTimeout(fn, ms) {
+      const id = setTimeout(() => {
+        activeTimers.delete(id);
+        fn();
+      }, ms);
+      activeTimers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      activeTimers.delete(id);
+      clearTimeout(id);
+    }
+  };
+  globalThis.document = {
+    hidden: false,
+    body,
+    documentElement: makeEl('html'),
+    getElementById: () => null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    elementsFromPoint: () => []
+  };
+
+  let capturedReqId = '';
+  const stage = new PrismMascotStage({
+    species: 'prism-sprite',
+    duo: true,
+    roster: ['prism-sprite', 'quantum-fox', 'astro-owl', 'nebula-cat', 'cyber-shiba', 'aurora-dragon'],
+    isDark: true,
+    animated: false,
+    chatTimeoutMs: 100,
+    onAskAssistant(req) {
+      capturedReqId = req.requestId;
+      // 模拟 Sidecar 断链丢回包，永不回调 receiveAssistantReply
+    }
+  });
+
+  try {
+    // 2. 快聊超时自动解锁 + 丢弃迟到旧回包
+    stage.openChatPopup();
+    stage.dispatchAsk('cheer');
+    assert.equal(stage.chatLoading, true, '发问后应进入 loading 态');
+    assert.ok(capturedReqId, '应分配有效 requestId');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(stage.chatLoading, false, '超过 chatTimeoutMs 未回包必须自动解锁 chatLoading');
+    assert.equal(stage.pendingReqId, '', '超时后 pendingReqId 必须清空');
+    const historyLenAfterTimeout = stage.chatHistory.length;
+    assert.ok(stage.chatHistory[historyLenAfterTimeout - 1]?.meta === 'timeout', '应向聊天窗写入超时提示');
+
+    // 迟到的旧包必须被拦截，不得污染对话记录
+    stage.receiveAssistantReply({ requestId: capturedReqId, reply: '迟到的过期回复', modelUsed: 'late' });
+    assert.equal(stage.chatHistory.length, historyLenAfterTimeout, '已超时的旧 requestId 回包不得再次写入聊天窗');
+
+    // 3. 切主题实时同步（host data-theme + 快聊弹框 + 右键菜单）
+    assert.equal(stage.host.dataset.theme, 'dark');
+    stage.openMiniMenu(stage.actors[0], 300, 500);
+    stage.updateOptions({ isDark: false });
+    assert.equal(stage.host.dataset.theme, 'light', 'updateOptions({ isDark: false }) 必须同步更新 host data-theme');
+    assert.match(stage.chatHost.shadowRoot.innerHTML, /rgba\(255,\s*255,\s*255,\s*0\.98\)/, '快聊窗应实时切为浅色背景');
+    assert.match(stage.menuHost.shadowRoot.innerHTML, /rgba\(255,\s*255,\s*255,\s*0\.98\)/, '右键菜单应实时切为浅色背景');
+
+    // 4. 缩窗舞台道具全量边界保护（trampoline / musical_chairs / laser_chase / paper_plane / orb）
+    const narrowComposer = {
+      ...makeEl('div'),
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 320, bottom: 680, width: 220, height: 80 };
+      }
+    };
+    const wideComposer = {
+      ...makeEl('div'),
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 720, bottom: 680, width: 620, height: 80 };
+      }
+    };
+
+    // 4a. 抢椅子缩窗：5 张凳子全部留在新宽度内
+    stage.syncAnchor(wideComposer);
+    stage.triggerSocialInteraction('musical_chairs');
+    stage.syncAnchor(narrowComposer);
+    assert.ok(stage.stageW <= 192, `缩窗后舞台宽度应收窄，当前 ${stage.stageW}`);
+    for (const cx of stage.social.chairXs) {
+      assert.ok(cx >= 16 && cx <= stage.stageW - 16, `缩窗后凳子 x=${cx} 必须在 [16, ${stage.stageW - 16}] 内`);
+    }
+
+    // 4b. 弹簧床缩窗：自动居中于新宽度
+    stage.syncAnchor(wideComposer);
+    stage.triggerSocialInteraction('trampoline');
+    stage.syncAnchor(narrowComposer);
+    assert.equal(stage.social.propX, stage.stageW * 0.5, '弹簧床缩窗后应自动重新居中');
+
+    // 4c. 纸飞机 + 尾迹 + 能量球缩窗：全部拉回画布内
+    stage.syncAnchor(wideComposer);
+    stage.triggerSocialInteraction('paper_plane');
+    stage.social.propX = 440;
+    stage.social.planeTrail = [{ x: 430, y: 18 }, { x: 440, y: 18 }];
+    stage.orb = { x: 450, y: 30, vx: -50, vy: -80, targetActorIdx: 1, bouncesLeft: 2, color: '#38bdf8', trail: [{ x: 445, y: 32 }] };
+    stage.syncAnchor(narrowComposer);
+    assert.ok(stage.social.propX <= stage.stageW - 20, `纸飞机缩窗后 propX=${stage.social.propX} 不得越界`);
+    for (const pt of stage.social.planeTrail) {
+      assert.ok(pt.x <= stage.stageW - 20, `纸飞机尾迹缩窗后 x=${pt.x} 不得越界`);
+    }
+    assert.ok(stage.orb.x <= stage.stageW - 10, `能量球缩窗后 x=${stage.orb.x} 不得越界`);
+    stage.render();
+
+    // 5. 定时器全量追踪与卸载清零
+    stage.triggerSocialInteraction('meteor_wish');
+    stage.triggerSocialInteraction('nap_yawn');
+    stage.setMood('celebrate');
+    assert.ok(activeTimers.size > 0, '剧本与庆祝演出应已登记托管定时器');
+    stage.destroy();
+    assert.equal(activeTimers.size, 0, `destroy() 后必须清空全部挂起定时器，当前残留 ${activeTimers.size} 个`);
+  } finally {
+    if (!stage.destroyed) stage.destroy();
+    for (const id of activeTimers) clearTimeout(id);
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
 

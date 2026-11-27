@@ -1,10 +1,10 @@
 // 原创桌面光学宠物伴侣（Prism Mascot v2）
-// 100% 独立原创 2D Canvas 角色绘制（4 物种 + 单/双宠深度社交互动），Shadow DOM 物理隔离，停靠输入框正上沿安全区
+// 100% 独立原创 2D Canvas 角色绘制（8 物种 + 最多 6 宠自适应同台 + 36 种原创互动剧本），Shadow DOM 物理隔离，停靠输入框正上沿安全区
 // 升级亮点：
 // 1. 任务运行期间（thinking / running_tool / waiting_subagent / working）强制保持清醒、绝不进入睡眠！
 // 2. 细粒度会话任务状态实时可视化回馈（思考轨道、工具火花、雷达信号、庆祝高跳礼花、低额度/高上下文预警、报错安抚）
-// 3. 多宠真社交互动：靠近贴贴碰头、空中抛接光学能量球、追逐玩耍、工作态协同打气与双宠接力对白
-// 4. 内置轻量宠物聊汇微窗（双击或点 💬 按钮/右键菜单唤起）：支持调用最低成本默认模型汇总当前进度、今日用量快报或自由互动对话
+// 3. 最多 6 宠宽度自适应同台与 36 种趣味剧本：贴贴、能量球接力、老鹰捉小鸡、康加舞、圆舞曲、拔河、多米诺、全家福、流星雨、杂技、躲猫猫、代码评审、下午茶、彩虹冲刺、打哈欠、蹦迪舞池、彩虹拱桥、星海钓鱼、聚光灯独舞、星夜篝火、量子传送门、放风筝、追激光点、极速站会、围剿野生Bug、烫手火球、弹簧床、叠罗汉、抢椅子、纸飞机、太极操等
+// 4. 内置轻量宠物聊汇微窗（双击或点 ✦ 按钮/右键菜单唤起）：支持调用最低成本默认模型汇总当前进度、今日用量快报或自由互动对话
 
 import { resolveCliModelAndEffort } from '../shared/auto-title-presets.js';
 import type { AutoTitleEffort, MascotSpecies } from '../shared/types.js';
@@ -30,6 +30,8 @@ export interface MascotOptions {
   effort?: AutoTitleEffort;
   isDark: boolean;
   animated: boolean;
+  /** 快聊等待回复超时上限（毫秒），超时后自动解锁输入并提示重试 */
+  chatTimeoutMs?: number;
   onAskAssistant?: (payload: {
     requestId: string;
     kind: MascotQuickAskKind;
@@ -89,6 +91,7 @@ interface PetActor {
   dragging: boolean;
   bubbleText: string;
   bubbleUntil: number;
+  bubbleAt: number;
   scale: number;
   scaleX: number;
   scaleY: number;
@@ -139,14 +142,90 @@ interface EnergyOrb {
   targetActorIdx: number;
   bouncesLeft: number;
   color: string;
+  hot?: boolean;
   trail: Array<{ x: number; y: number }>;
 }
 
+export const MASCOT_SOCIAL_SCRIPTS = [
+  'boop',
+  'toss',
+  'chase',
+  'cheer_duo',
+  'wave_jump',
+  'sing',
+  'stretch',
+  'firework_show',
+  'conga',
+  'orbit_dance',
+  'hide_peek',
+  'coffee_break',
+  'code_review',
+  'acrobatics',
+  'meteor_wish',
+  'rainbow_parade',
+  'domino_hop',
+  'group_photo',
+  'tug_of_war',
+  'nap_yawn',
+  'disco_party',
+  'rainbow_bridge',
+  'fishing_pond',
+  'spotlight_solo',
+  'campfire_story',
+  'magic_portal',
+  'kite_fly',
+  'laser_chase',
+  'standup_meeting',
+  'bug_hunt',
+  'hot_potato',
+  'trampoline',
+  'pyramid_cheer',
+  'musical_chairs',
+  'paper_plane',
+  'tai_chi'
+] as const;
+
+export type MascotSocialScriptKind = (typeof MASCOT_SOCIAL_SCRIPTS)[number];
+
+interface StageMeteor {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  len: number;
+  color: string;
+  life: number;
+}
+
 interface SocialScript {
-  kind: 'boop' | 'toss' | 'chase' | 'cheer_duo' | 'wave_jump' | 'sing' | 'stretch' | 'firework_show';
+  id: number;
+  kind: MascotSocialScriptKind;
   untilMs: number;
   phase: number;
   spoken: boolean;
+  stage: number;
+  flashAlpha: number;
+  tugOffset: number;
+  tugSnapped: boolean;
+  pairIndices?: [number, number];
+  leaderIdx?: number;
+  paradeDir?: 1 | -1;
+  propX?: number;
+  propY?: number;
+  propVx?: number;
+  propVy?: number;
+  propActive?: boolean;
+  propPhase?: number;
+  chairXs?: number[];
+  portalCool?: Record<number, number>;
+  planeTrail?: Array<{ x: number; y: number }>;
+}
+
+export interface MascotStageLayout {
+  stageW: number;
+  minGap: number;
+  boopGap: number;
+  slots: Array<{ x: number; scale: number }>;
 }
 
 const ALL_SPECIES: MascotSpecies[] = [
@@ -159,12 +238,14 @@ const ALL_SPECIES: MascotSpecies[] = [
   'aurora-dragon',
   'star-bunny'
 ];
-const MAX_ROSTER = 3;
+export const MAX_MASCOT_STAGE_ROSTER = 6;
+const MAX_ROSTER = MAX_MASCOT_STAGE_ROSTER;
 const MASCOT_HOST_ID = 'agy-prism-l2-mascot-host';
 const MASCOT_CHAT_HOST_ID = 'agy-prism-l2-mascot-chat';
 const MASCOT_DOCK_SIDE_KEY = 'agy-prism-mascot-dock-side';
 const STAGE_W_BASE = 264;
-const STAGE_W_TRIO = 316;
+const STAGE_W_STEP = 52;
+const STAGE_W_TRIO = STAGE_W_BASE + STAGE_W_STEP;
 const STAGE_H = 68;
 const GROUND_Y = 58;
 const HIT_W = 34;
@@ -374,14 +455,159 @@ const DUO_BANTER_PAIRS: Array<[string, string]> = [
   ['今天手感真好', '缓存也拉满啦~'],
   ['来接光球！', '稳稳接住 ✦'],
   ['思路超顺畅', '一起冲冲冲!'],
-  ['喝口水吧 ☕', '护眼最重要~']
+  ['喝口水吧 ☕', '护眼最重要~'],
+  ['碰个头好运来', 'Bug 退散 ✨'],
+  ['今天效率爆表', '必须加鸡腿 ✦'],
+  ['击掌庆祝！', '默契满分 ♥']
 ];
 
 const WORK_DUO_LINES: Array<[string, string]> = [
   ['正在冲刺中⚡', '我来递咖啡 ☕'],
   ['专注推演中…', '稳住，能搞定!'],
-  ['代码飞速产出', '加油加油 ✦']
+  ['代码飞速产出', '加油加油 ✦'],
+  ['逻辑超丝滑', '单测必全绿 ✓'],
+  ['思路已就位', '后勤应援拉满 ⚡']
 ];
+
+const SQUAD_CHEER_LINES: string[] = [
+  '全员应援 ✦',
+  '代码必过 ⚡',
+  '零报错护体 ✨',
+  '气势拉满啦!',
+  '灵感 +999 ♪',
+  '稳操胜券 ♥'
+];
+
+const SING_LYRICS: string[] = [
+  '♪ 写代码真快乐~',
+  '♬ 零 Bug 协奏曲',
+  '♪ 节奏超稳哒',
+  '♫ 缓存全命中啦~',
+  '♩ 构建一次通过!',
+  '♬ 星空下的旋律 ✦'
+];
+
+const COFFEE_BREAK_LINES: string[] = [
+  '摸鱼续命 3 秒 ☕',
+  '冰美式续杯!',
+  '颈椎转一圈~',
+  '喝口温水润润喉',
+  '远眺 20 秒护眼 ✦',
+  '充好电继续冲!'
+];
+
+const CODE_REVIEW_LINES: string[] = [
+  '这行写得真优雅',
+  'LGTM 秒过 ✓',
+  '边界考虑超周全',
+  '单测全绿啦 ✦',
+  '零耦合好评!',
+  '绝无 Bug 护体 ✨'
+];
+
+const METEOR_WISH_LINES: string[] = [
+  '快看流星 🌠',
+  '许愿零线上 Bug!',
+  '愿需求永不变更~',
+  '愿额度用不完 ✦',
+  '愿构建秒过 ⚡',
+  '许个小小心愿 ♥'
+];
+
+const SOLO_SOCIAL_SCRIPTS: readonly MascotSocialScriptKind[] = [
+  'wave_jump',
+  'sing',
+  'stretch',
+  'firework_show',
+  'hide_peek',
+  'coffee_break',
+  'acrobatics',
+  'meteor_wish',
+  'rainbow_parade',
+  'nap_yawn',
+  'disco_party',
+  'rainbow_bridge',
+  'fishing_pond',
+  'spotlight_solo',
+  'campfire_story',
+  'magic_portal',
+  'kite_fly',
+  'laser_chase',
+  'bug_hunt',
+  'trampoline',
+  'paper_plane',
+  'tai_chi'
+];
+
+const MULTI_PLAY_SCRIPTS: readonly MascotSocialScriptKind[] = [
+  'toss',
+  'boop',
+  'chase',
+  'conga',
+  'orbit_dance',
+  'tug_of_war',
+  'domino_hop',
+  'group_photo',
+  'code_review',
+  'cheer_duo',
+  'standup_meeting',
+  'hot_potato',
+  'pyramid_cheer',
+  'musical_chairs',
+  'bug_hunt',
+  'laser_chase',
+  'magic_portal',
+  'campfire_story'
+];
+
+const TALENT_SHOW_SCRIPTS: readonly MascotSocialScriptKind[] = [
+  'firework_show',
+  'meteor_wish',
+  'acrobatics',
+  'rainbow_parade',
+  'wave_jump',
+  'sing',
+  'hide_peek',
+  'coffee_break',
+  'nap_yawn',
+  'stretch',
+  'disco_party',
+  'rainbow_bridge',
+  'fishing_pond',
+  'spotlight_solo',
+  'kite_fly',
+  'trampoline',
+  'paper_plane',
+  'tai_chi'
+];
+
+const WORKING_SOCIAL_SCRIPTS_MULTI: readonly MascotSocialScriptKind[] = [
+  'cheer_duo',
+  'code_review',
+  'standup_meeting',
+  'coffee_break',
+  'meteor_wish',
+  'tai_chi',
+  'campfire_story',
+  'stretch'
+];
+
+const WORKING_SOCIAL_SCRIPTS_SOLO: readonly MascotSocialScriptKind[] = [
+  'coffee_break',
+  'meteor_wish',
+  'tai_chi',
+  'fishing_pond',
+  'stretch'
+];
+
+const BASE_SCALES_BY_COUNT: Record<number, readonly number[]> = {
+  1: [1.04],
+  2: [1.04, 0.92],
+  3: [1.02, 0.92, 0.88],
+  4: [0.98, 0.90, 0.86, 0.84],
+  5: [0.94, 0.88, 0.85, 0.82, 0.80],
+  6: [0.90, 0.85, 0.82, 0.80, 0.78, 0.76]
+};
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -394,6 +620,50 @@ function escHtml(s: string): string {
 function pickCompanionSpecies(primary: MascotSpecies): MascotSpecies {
   const idx = ALL_SPECIES.indexOf(primary);
   return ALL_SPECIES[(idx + 1) % ALL_SPECIES.length];
+}
+
+/** 根据出战数量（1~6）与输入框可用宽度自适应计算舞台宽度、动态刚体间距与初始站位 */
+export function computeMascotStageLayout(rosterSize: number, availableWidth?: number): MascotStageLayout {
+  const count = clamp(Math.floor(rosterSize) || 1, 1, MAX_MASCOT_STAGE_ROSTER);
+  const desiredW = count <= 2 ? STAGE_W_BASE : STAGE_W_BASE + (count - 2) * STAGE_W_STEP;
+  let stageW = desiredW;
+  if (typeof availableWidth === 'number' && Number.isFinite(availableWidth) && availableWidth > 0) {
+    const maxAllowed = Math.max(160, Math.floor(availableWidth));
+    stageW = Math.min(desiredW, maxAllowed);
+  }
+  const leftBound = 24;
+  const rightBound = Math.max(leftBound + 40, stageW - 30);
+  const usableSpan = rightBound - leftBound;
+  const compressRatio = clamp(stageW / desiredW, 0.78, 1);
+  const baseScales = BASE_SCALES_BY_COUNT[count] ?? BASE_SCALES_BY_COUNT[MAX_MASCOT_STAGE_ROSTER];
+
+  const slots: Array<{ x: number; scale: number }> = [];
+  if (count === 1) {
+    const x = stageW >= STAGE_W_BASE ? 186 : Math.round(leftBound + usableSpan * 0.72);
+    slots.push({ x: clamp(x, leftBound, rightBound), scale: Number((baseScales[0] * compressRatio).toFixed(2)) });
+  } else if (count === 2 && stageW >= STAGE_W_BASE) {
+    slots.push({ x: 178, scale: baseScales[0] });
+    slots.push({ x: 92, scale: baseScales[1] });
+  } else if (count === 3 && stageW >= STAGE_W_TRIO) {
+    slots.push({ x: 236, scale: baseScales[0] });
+    slots.push({ x: 152, scale: baseScales[1] });
+    slots.push({ x: 68, scale: baseScales[2] });
+  } else {
+    const padX = Math.min(20, Math.max(4, Math.round(usableSpan * 0.06)));
+    const spanStart = leftBound + padX;
+    const spanEnd = Math.max(spanStart + 20, rightBound - padX);
+    const step = (spanEnd - spanStart) / (count - 1);
+    for (let idx = 0; idx < count; idx++) {
+      const x = Math.round(spanEnd - idx * step);
+      const scale = Number((baseScales[idx] * compressRatio).toFixed(2));
+      slots.push({ x: clamp(x, leftBound, rightBound), scale });
+    }
+  }
+
+  const maxSafeGap = count >= 2 ? Math.floor((usableSpan - 8) / (count - 1)) : 38;
+  const minGap = clamp(Math.min(38, maxSafeGap), 16, 38);
+  const boopGap = clamp(Math.min(28, maxSafeGap), 14, 28);
+  return { stageW, minGap, boopGap, slots };
 }
 
 function resolveStageRoster(opts: Pick<MascotOptions, 'species' | 'duo' | 'roster'>): MascotSpecies[] {
@@ -779,6 +1049,9 @@ export class PrismMascotStage {
   private opts: MascotOptions;
   private activeRoster: MascotSpecies[] = ['prism-sprite'];
   private stageW = STAGE_W_BASE;
+  private minGap = 38;
+  private boopGap = 28;
+  private lastAvailableWidth: number | undefined;
   private mood: MascotMoodState = 'idle';
   private moodNote = '';
   private forceAwakeTaskRunning = false;
@@ -786,8 +1059,11 @@ export class PrismMascotStage {
   private sparks: SparkParticle[] = [];
   private rings: StageRing[] = [];
   private badges: FloatingBadge[] = [];
+  private meteors: StageMeteor[] = [];
   private orb: EnergyOrb | null = null;
   private social: SocialScript | null = null;
+  private socialSeq = 0;
+  private recentSocialKinds: MascotSocialScriptKind[] = [];
   private nextSocialAt = Date.now() + 5500;
   private lastInteractAt = Date.now();
   private hovering = false;
@@ -827,12 +1103,17 @@ export class PrismMascotStage {
   private reducedMotion = false;
   private reducedMotionMql: MediaQueryList | null = null;
 
-  // 聊汇微窗状态
+  // 聊汇微窗状态（含超时防锁死与已超时请求防晚到串台）
   private chatLoading = false;
   private pendingReqId = '';
+  private chatTimeoutTimer: number | null = null;
+  private timedOutReqIds = new Set<string>();
   private activeModel = 'auto';
   private activeEffort: AutoTitleEffort = 'low';
   private chatHistory: Array<{ role: 'user' | 'pet' | 'partner'; text: string; meta?: string }> = [];
+  private lastMenuCtx: { actorId: number; clientX: number; clientY: number } | null = null;
+  private trackedTimers = new Set<number>();
+  private socialTimers = new Set<number>();
 
   constructor(opts: MascotOptions) {
     this.opts = { ...opts };
@@ -859,9 +1140,161 @@ export class PrismMascotStage {
     return !this.destroyed && this.opts.animated && !this.userPaused;
   }
 
-  private syncStageDimensions(): void {
-    const targetW = this.activeRoster.length >= 3 ? STAGE_W_TRIO : STAGE_W_BASE;
+  private getMaxSparks(): number {
+    return Math.min(128, 56 + Math.max(0, this.actors.length - 3) * 18);
+  }
+
+  private getMaxRings(): number {
+    return Math.min(20, 10 + Math.max(0, this.actors.length - 3) * 3);
+  }
+
+  private setActorBubble(actor: PetActor | undefined, text: string, durationMs: number, now = Date.now()): void {
+    if (!actor || !text) return;
+    actor.bubbleText = text;
+    actor.bubbleUntil = now + durationMs;
+    actor.bubbleAt = now;
+  }
+
+  private pickRandomSocialKind(pool: readonly MascotSocialScriptKind[]): MascotSocialScriptKind {
+    if (pool.length <= 1) return pool[0] ?? 'wave_jump';
+    const fresh = pool.filter((k) => !this.recentSocialKinds.includes(k));
+    const candidates = fresh.length > 0 ? fresh : pool.filter((k) => k !== this.recentSocialKinds[this.recentSocialKinds.length - 1]);
+    const finalPool = candidates.length > 0 ? candidates : pool;
+    return finalPool[Math.floor(Math.random() * finalPool.length)];
+  }
+
+  private scheduleTimer(fn: () => void, ms: number, scope: 'stage' | 'social' = 'stage'): number | null {
+    if (this.destroyed) return null;
+    let id: number | null = null;
+    id = window.setTimeout(() => {
+      if (id !== null) {
+        this.trackedTimers.delete(id);
+        this.socialTimers.delete(id);
+      }
+      if (this.destroyed) return;
+      fn();
+    }, ms);
+    this.trackedTimers.add(id);
+    if (scope === 'social') {
+      this.socialTimers.add(id);
+    }
+    return id;
+  }
+
+  private clearSocialTimers(): void {
+    for (const id of this.socialTimers) {
+      window.clearTimeout(id);
+      this.trackedTimers.delete(id);
+    }
+    this.socialTimers.clear();
+  }
+
+  private clearChatTimeout(): void {
+    if (this.chatTimeoutTimer !== null) {
+      window.clearTimeout(this.chatTimeoutTimer);
+      this.chatTimeoutTimer = null;
+    }
+  }
+
+  private clearAllTimers(): void {
+    this.clearChatTimeout();
+    this.clearSocialTimers();
+    for (const id of this.trackedTimers) {
+      window.clearTimeout(id);
+    }
+    this.trackedTimers.clear();
+  }
+
+  private resolveChatTimeoutMs(): number {
+    if (typeof this.opts.chatTimeoutMs === 'number' && Number.isFinite(this.opts.chatTimeoutMs) && this.opts.chatTimeoutMs >= 100) {
+      return Math.round(this.opts.chatTimeoutMs);
+    }
+    // 略大于后端 agy CLI 超时（low 35s / medium 50s / high 75s），避免误杀正常长思考同时防止断链永久锁死
+    if (this.activeEffort === 'low') return 45_000;
+    if (this.activeEffort === 'medium') return 62_000;
+    return 88_000;
+  }
+
+  private computeChairPositions(stageW: number, actorCount: number): number[] {
+    const chairCount = Math.max(1, actorCount - 1);
+    const chairs: number[] = [];
+    if (chairCount === 1) {
+      chairs.push(Math.round(stageW * 0.5));
+      return chairs;
+    }
+    const edgePad = Math.min(48, Math.max(24, Math.round(stageW * 0.14)));
+    const span = Math.max(24, stageW - edgePad * 2);
+    for (let i = 0; i < chairCount; i++) {
+      chairs.push(Math.round(edgePad + (span * i) / (chairCount - 1)));
+    }
+    return chairs;
+  }
+
+  private clampActivePropsToStage(prevStageW: number, nextStageW: number): void {
+    const ratio = prevStageW > 0 ? nextStageW / prevStageW : 1;
+    const sc = this.social;
+    if (sc) {
+      if (sc.kind === 'trampoline') {
+        sc.propX = nextStageW * 0.5;
+      } else if (sc.kind === 'musical_chairs' && sc.chairXs?.length) {
+        sc.chairXs = this.computeChairPositions(nextStageW, Math.max(2, sc.chairXs.length + 1));
+      } else if (typeof sc.propX === 'number') {
+        const margin =
+          sc.kind === 'bug_hunt'
+            ? Math.min(38, Math.floor(nextStageW * 0.22))
+            : sc.kind === 'laser_chase'
+              ? Math.min(30, Math.floor(nextStageW * 0.18))
+              : sc.kind === 'kite_fly'
+                ? Math.min(24, Math.floor(nextStageW * 0.16))
+                : sc.kind === 'paper_plane'
+                  ? 20
+                  : 18;
+        const maxX = Math.max(margin, nextStageW - margin);
+        sc.propX = clamp(sc.propX * ratio, margin, maxX);
+      }
+      if (sc.planeTrail && sc.planeTrail.length > 0) {
+        const maxTrailX = Math.max(20, nextStageW - 20);
+        for (const pt of sc.planeTrail) {
+          pt.x = clamp(pt.x * ratio, 20, maxTrailX);
+        }
+      }
+      if (sc.kind === 'tug_of_war') {
+        const maxTug = Math.max(4, Math.min(14, nextStageW * 0.08));
+        sc.tugOffset = clamp(sc.tugOffset, -maxTug, maxTug);
+      }
+    }
+    if (this.orb) {
+      const maxOrbX = Math.max(10, nextStageW - 10);
+      this.orb.x = clamp(this.orb.x * ratio, 10, maxOrbX);
+      for (const pt of this.orb.trail) {
+        pt.x = clamp(pt.x * ratio, 10, maxOrbX);
+      }
+    }
+    const maxBadgeX = Math.max(24, nextStageW - 24);
+    for (const bg of this.badges) bg.x = clamp(bg.x, 24, maxBadgeX);
+    const maxRingX = Math.max(12, nextStageW - 12);
+    for (const rg of this.rings) rg.x = clamp(rg.x, 12, maxRingX);
+    const maxSparkX = Math.max(6, nextStageW - 6);
+    for (const sp of this.sparks) sp.x = clamp(sp.x, 6, maxSparkX);
+    for (const m of this.meteors) m.x = clamp(m.x, 6, maxSparkX);
+  }
+
+  private syncStageDimensions(reanchor = true): void {
+    const prevW = this.stageW;
+    const layout = computeMascotStageLayout(this.activeRoster.length, this.lastAvailableWidth);
+    const targetW = layout.stageW;
     this.stageW = targetW;
+    this.minGap = layout.minGap;
+    this.boopGap = layout.boopGap;
+    for (let i = 0; i < this.actors.length; i++) {
+      const a = this.actors[i];
+      const slot = layout.slots[i];
+      if (slot) a.scale = slot.scale;
+      a.x = clamp(a.x, 24, Math.max(24, targetW - 30));
+    }
+    if (targetW !== prevW) {
+      this.clampActivePropsToStage(prevW, targetW);
+    }
     if (this.host) {
       this.host.style.width = `${targetW}px`;
     }
@@ -871,7 +1304,8 @@ export class PrismMascotStage {
       }
       this.canvas.style.width = `${targetW}px`;
     }
-    if (this.lastComposerEl) {
+    this.syncHitBoxes();
+    if (reanchor && this.lastComposerEl) {
       this.lastAnchorKey = '';
       this.syncAnchor(this.lastComposerEl);
     }
@@ -896,6 +1330,7 @@ export class PrismMascotStage {
       dragging: false,
       bubbleText: '',
       bubbleUntil: 0,
+      bubbleAt: 0,
       scale,
       scaleX: 1,
       scaleY: 1,
@@ -908,23 +1343,19 @@ export class PrismMascotStage {
       lastStrokeAt: 0
     });
     this.activeRoster = resolveStageRoster(this.opts);
-    this.stageW = this.activeRoster.length >= 3 ? STAGE_W_TRIO : STAGE_W_BASE;
-    const layouts: Record<number, Array<{ x: number; scale: number }>> = {
-      1: [{ x: 186, scale: 1.04 }],
-      2: [
-        { x: 178, scale: 1.04 },
-        { x: 92, scale: 0.92 }
-      ],
-      3: [
-        { x: 236, scale: 1.02 },
-        { x: 152, scale: 0.92 },
-        { x: 68, scale: 0.88 }
-      ]
-    };
-    const slots = layouts[this.activeRoster.length] ?? layouts[3];
-    this.actors = this.activeRoster.map((sp, idx) => mk(idx, sp, slots[idx].x, slots[idx].scale));
+    const layout = computeMascotStageLayout(this.activeRoster.length, this.lastAvailableWidth);
+    this.stageW = layout.stageW;
+    this.minGap = layout.minGap;
+    this.boopGap = layout.boopGap;
+    this.actors = this.activeRoster.map((sp, idx) => {
+      const slot = layout.slots[idx] ?? layout.slots[layout.slots.length - 1] ?? { x: 186, scale: 0.84 };
+      return mk(idx, sp, slot.x, slot.scale);
+    });
+    this.clearSocialTimers();
     this.orb = null;
     this.social = null;
+    this.socialSeq++;
+    this.meteors = [];
     this.syncStageDimensions();
     this.rebuildHitButtons();
   }
@@ -935,6 +1366,7 @@ export class PrismMascotStage {
     host.id = MASCOT_HOST_ID;
     host.dataset.agyPrismMascot = '1';
     host.dataset.dockSide = this.dockSide;
+    host.dataset.theme = this.opts.isDark ? 'dark' : 'light';
     host.style.cssText = `position:fixed;left:0;top:0;z-index:2147482600;pointer-events:none;width:${this.stageW}px;height:${STAGE_H}px;opacity:0;transform:translate3d(-9999px,-9999px,0);will-change:transform;transition:opacity 180ms ease;`;
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
@@ -996,9 +1428,9 @@ export class PrismMascotStage {
           width: 20px;
           height: 20px;
           border-radius: 999px;
-          border: 1px solid ${this.opts.isDark ? 'rgba(148,187,255,0.36)' : 'rgba(15,23,42,0.16)'};
-          background: ${this.opts.isDark ? 'rgba(17,22,34,0.88)' : 'rgba(255,255,255,0.92)'};
-          color: ${this.opts.isDark ? '#7dd3fc' : '#0284c7'};
+          border: 1px solid rgba(15,23,42,0.16);
+          background: rgba(255,255,255,0.92);
+          color: #0284c7;
           font-size: 10px;
           line-height: 1;
           display: grid;
@@ -1006,11 +1438,17 @@ export class PrismMascotStage {
           cursor: pointer;
           pointer-events: auto;
           opacity: 0.72;
-          transition: transform 150ms ease, opacity 150ms ease, box-shadow 150ms ease;
-          box-shadow: 0 3px 10px rgba(0,0,0,${this.opts.isDark ? '0.42' : '0.12'});
+          transition: transform 150ms ease, opacity 150ms ease, box-shadow 150ms ease, background 150ms ease, color 150ms ease, border-color 150ms ease;
+          box-shadow: 0 3px 10px rgba(0,0,0,0.12);
           padding: 0;
           -webkit-user-select: none;
           user-select: none;
+        }
+        :host([data-theme="dark"]) .chat-fab {
+          border-color: rgba(148,187,255,0.36);
+          background: rgba(17,22,34,0.88);
+          color: #7dd3fc;
+          box-shadow: 0 3px 10px rgba(0,0,0,0.42);
         }
         :host([data-dock-side="left"]) .chat-fab {
           right: auto;
@@ -1142,6 +1580,17 @@ export class PrismMascotStage {
     }
     this.host.removeAttribute('data-hidden');
     this.anchorRect = r;
+    const composerAvail = r.width >= 220 ? r.width - 28 : Math.max(160, r.width - 12);
+    const winAvail = Math.max(160, window.innerWidth - 24);
+    const nextAvail = Math.floor(Math.min(composerAvail, winAvail));
+    if (this.lastAvailableWidth === undefined || Math.abs(this.lastAvailableWidth - nextAvail) >= 4) {
+      this.lastAvailableWidth = nextAvail;
+      const expectedW = computeMascotStageLayout(this.activeRoster.length, nextAvail).stageW;
+      if (expectedW !== this.stageW) {
+        this.syncStageDimensions(false);
+      }
+    }
+
     const { top: effectiveTop, stackEls } = resolveEffectiveAnchorTop(composerEl, this.host);
     const prevEffectiveTop = this.effectiveAnchorTop;
     this.effectiveAnchorTop = effectiveTop;
@@ -1210,8 +1659,8 @@ export class PrismMascotStage {
       if (label) this.emitBadge(lead.x, lead.y - 34, label, '#38bdf8');
     } else if (event === 'halfway') {
       this.actors.forEach((a, idx) => {
-        window.setTimeout(() => {
-          if (this.destroyed) return;
+        this.scheduleTimer(() => {
+          if (!this.actors.includes(a)) return;
           this.launchJump(a, -142, !this.reducedMotion);
           a.happyUntil = Date.now() + 2600;
           this.emitRing(a.x, GROUND_Y - 2, '#a78bfa', 28);
@@ -1243,15 +1692,14 @@ export class PrismMascotStage {
       this.emitBadge(lead.x, lead.y - 34, label, '#10b981');
     } else if (event === 'context_fresh') {
       this.actors.forEach((a, idx) => {
-        this.launchJump(a, -108 - idx * 8, false);
+        this.launchJump(a, -108 - (idx % 3) * 8, false);
         a.sulkUntil = 0;
         a.happyUntil = now + 2400;
-        this.emitRing(a.x, GROUND_Y - 4, '#2dd4bf', 32);
-        this.emitSparks(a.x, a.y - 20, 7, 'bubble');
+        this.emitRing(a.x, GROUND_Y - 4, '#2dd4bf', 30);
+        this.emitSparks(a.x, a.y - 20, 6, 'bubble');
       });
       if (lead) {
-        lead.bubbleText = '清爽新局，满血出发 ✦';
-        lead.bubbleUntil = now + 2400;
+        this.setActorBubble(lead, '清爽新局，满血出发 ✦', 2400, now);
       }
     } else if (event === 'context_high' && lead) {
       this.emitRing(lead.x, GROUND_Y - 6, '#f59e0b', 28);
@@ -1260,6 +1708,7 @@ export class PrismMascotStage {
     } else if (event === 'grand_celebrate') {
       this.playGrandCelebration();
     } else if (event === 'error_comfort') {
+      const comfortLines = ['别慌，一起修 ♥', '我来帮你看日志~', '稳住能解决 ✦'];
       this.actors.forEach((a, idx) => {
         if (!this.reducedMotion) a.shakeUntil = now + 680;
         if (idx === 0) {
@@ -1267,8 +1716,9 @@ export class PrismMascotStage {
         } else {
           a.dir = lead && lead.x >= a.x ? 1 : -1;
           a.vx = a.dir * 42;
-          a.bubbleText = '别慌，一起修 ♥';
-          a.bubbleUntil = now + 3000;
+          if (idx <= 2) {
+            this.setActorBubble(a, comfortLines[(idx - 1) % comfortLines.length], 3000, now);
+          }
           this.emitSparks(a.x, a.y - 20, 4, 'heart');
         }
       });
@@ -1323,7 +1773,8 @@ export class PrismMascotStage {
   }
 
   private emitRing(x: number, y: number, color: string, maxR = 26): void {
-    if (this.rings.length >= 10) this.rings.shift();
+    const limit = this.getMaxRings();
+    while (this.rings.length >= limit) this.rings.shift();
     this.rings.push({ x, y, r: 4, maxR, color, life: 1 });
   }
 
@@ -1342,9 +1793,10 @@ export class PrismMascotStage {
   private emitFirework(cx: number, cy: number): void {
     const colors = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#f472b6'];
     const count = this.reducedMotion ? 5 : 11;
+    const maxSparks = this.getMaxSparks();
     this.emitRing(cx, cy, colors[Math.floor(Math.random() * colors.length)], 24);
     for (let i = 0; i < count; i++) {
-      if (this.sparks.length >= 56) break;
+      if (this.sparks.length >= maxSparks) break;
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.25;
       const speed = 28 + Math.random() * 34;
       this.sparks.push({
@@ -1363,19 +1815,24 @@ export class PrismMascotStage {
   private playGrandCelebration(): void {
     const now = Date.now();
     this.celebrateUntil = now + 4600;
+    const ringPalette = ['#34d399', '#a78bfa', '#38bdf8', '#f472b6', '#fbbf24', '#2dd4bf'];
+    const perPetConfetti = this.actors.length >= 5 ? 6 : 8;
     this.actors.forEach((a, idx) => {
-      window.setTimeout(() => {
-        if (this.destroyed) return;
-        this.launchJump(a, -158 + idx * 8, !this.reducedMotion);
+      this.scheduleTimer(() => {
+        if (!this.actors.includes(a)) return;
+        this.launchJump(a, -144 + (idx % 3) * 8, !this.reducedMotion);
         a.happyUntil = Date.now() + 4000;
-        this.emitRing(a.x, GROUND_Y - 2, idx === 0 ? '#34d399' : '#a78bfa', 32);
-        this.emitSparks(a.x, a.y - 22, 8, 'confetti');
-      }, idx * 140);
+        this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 30);
+        this.emitSparks(a.x, a.y - 22, perPetConfetti, 'confetti');
+      }, Math.min(idx * 105, 560));
     });
-    this.emitFirework(this.stageW * 0.3, 18);
-    window.setTimeout(() => {
-      if (!this.destroyed) this.emitFirework(this.stageW * 0.72, 16);
-    }, 340);
+    this.emitFirework(this.stageW * 0.25, 18);
+    this.scheduleTimer(() => {
+      this.emitFirework(this.stageW * 0.55, 14);
+    }, 260);
+    this.scheduleTimer(() => {
+      this.emitFirework(this.stageW * 0.8, 17);
+    }, 520);
   }
 
   public setMood(next: MascotMoodState, note = ''): void {
@@ -1390,17 +1847,16 @@ export class PrismMascotStage {
       this.lastInteractAt = now;
       const lead = this.actors[0];
       if (lead && note && (note !== prevNote || prev !== next)) {
-        lead.bubbleText = note.length > 18 ? `${note.slice(0, 17)}…` : note;
-        lead.bubbleUntil = now + 3400;
+        this.setActorBubble(lead, note.length > 18 ? `${note.slice(0, 17)}…` : note, 3400, now);
         if (next === 'running_tool') {
           this.emitSparks(lead.x, lead.y - 18, 4, this.activeToolKind === 'code' ? 'code' : 'spark');
         }
       }
       if (this.actors.length >= 2 && prev !== next && Math.random() < 0.65) {
-        const partner = this.actors[1];
+        const partnerIdx = 1 + Math.floor(Math.random() * (this.actors.length - 1));
+        const partner = this.actors[partnerIdx] ?? this.actors[1];
         const pair = WORK_DUO_LINES[Math.floor(Math.random() * WORK_DUO_LINES.length)];
-        partner.bubbleText = pair[1];
-        partner.bubbleUntil = now + 2600;
+        this.setActorBubble(partner, pair[1], 2600, now);
         this.launchJump(partner, -82, false);
       }
       this.wake();
@@ -1409,34 +1865,35 @@ export class PrismMascotStage {
 
     if (next === 'celebrate' && prev !== 'celebrate') {
       this.lastInteractAt = now;
+      const celebrateExtras = ['太棒啦！击掌 🙌', '完美收官 ✦', '全场欢呼 🎉', '实力拉满 ⚡', '开心起飞~'];
       this.actors.forEach((a, idx) => {
-        a.bubbleText = idx === 0 ? note || '大功告成 ✦' : idx === 1 ? '太棒啦！击掌 🙌' : '完美收官 ✦';
-        a.bubbleUntil = now + 3200;
+        if (idx === 0) {
+          this.setActorBubble(a, note || '大功告成 ✦', 3200, now);
+        } else if (idx <= 2) {
+          this.setActorBubble(a, celebrateExtras[(idx - 1) % celebrateExtras.length], 3200, now);
+        }
       });
       this.playGrandCelebration();
       if (this.actors.length >= 2) {
-        this.triggerSocialInteraction('boop');
+        this.triggerSocialInteraction(Math.random() > 0.45 ? 'boop' : 'wave_jump');
       }
       this.wake();
     } else if ((next === 'low_quota' || next === 'high_ctx') && (prev !== next || note !== prevNote)) {
       const lead = this.actors[0];
       if (lead) {
-        lead.bubbleText = note || (next === 'high_ctx' ? '🧪 建议压缩' : '⚡ 额度偏低');
-        lead.bubbleUntil = now + 4500;
+        this.setActorBubble(lead, note || (next === 'high_ctx' ? '🧪 建议压缩' : '⚡ 额度偏低'), 4500, now);
         this.launchJump(lead, -85, false);
       }
       this.wake();
     } else if (next === 'error' && prev !== 'error') {
       const lead = this.actors[0];
       if (lead) {
-        lead.bubbleText = note || '出错啦，一起排查';
-        lead.bubbleUntil = now + 4000;
+        this.setActorBubble(lead, note || '出错啦，一起排查', 4000, now);
         if (!this.reducedMotion) lead.shakeUntil = now + 620;
         this.emitSparks(lead.x, lead.y - 22, 4, 'sweat');
       }
       if (this.actors[1]) {
-        this.actors[1].bubbleText = '别急，稳住！';
-        this.actors[1].bubbleUntil = now + 3200;
+        this.setActorBubble(this.actors[1], '别急，稳住！', 3200, now);
       }
       this.wake();
     }
@@ -1449,7 +1906,10 @@ export class PrismMascotStage {
     partnerReply?: string;
     modelUsed?: string;
   }): void {
+    if (this.destroyed) return;
+    if (payload.requestId && this.timedOutReqIds.has(payload.requestId)) return;
     if (payload.requestId && this.pendingReqId && payload.requestId !== this.pendingReqId) return;
+    this.clearChatTimeout();
     this.chatLoading = false;
     this.pendingReqId = '';
     const now = Date.now();
@@ -1461,20 +1921,24 @@ export class PrismMascotStage {
       if (lead) {
         this.launchJump(lead, -110, false);
         lead.happyUntil = now + 3000;
-        lead.bubbleText = payload.reply.length > 18 ? `${payload.reply.slice(0, 17)}…` : payload.reply;
-        lead.bubbleUntil = now + 4800;
+        this.setActorBubble(lead, payload.reply.length > 18 ? `${payload.reply.slice(0, 17)}…` : payload.reply, 4800, now);
         this.emitSparks(lead.x, lead.y - 22, 6, 'star');
       }
     }
     if (payload.partnerReply && this.actors[1]) {
       this.chatHistory.push({ role: 'partner', text: payload.partnerReply });
       const partner = this.actors[1];
-      window.setTimeout(() => {
-        if (this.destroyed) return;
+      this.scheduleTimer(() => {
+        if (!this.actors.includes(partner)) return;
+        const tNow = Date.now();
         this.launchJump(partner, -95, false);
-        partner.happyUntil = Date.now() + 2600;
-        partner.bubbleText = payload.partnerReply!.length > 16 ? `${payload.partnerReply!.slice(0, 15)}…` : payload.partnerReply!;
-        partner.bubbleUntil = Date.now() + 4200;
+        partner.happyUntil = tNow + 2600;
+        this.setActorBubble(
+          partner,
+          payload.partnerReply!.length > 16 ? `${payload.partnerReply!.slice(0, 15)}…` : payload.partnerReply!,
+          4200,
+          tNow
+        );
         this.emitSparks(partner.x, partner.y - 20, 4, 'heart');
         this.wake();
       }, 420);
@@ -1486,122 +1950,539 @@ export class PrismMascotStage {
     this.wake();
   }
 
-  /** 手动或定时触发单宠 / 多宠互动剧本（共 8 种演出） */
-  public triggerSocialInteraction(kind?: SocialScript['kind']): void {
+  /** 手动或定时触发单宠 / 多宠互动剧本（共 36 种丰富演出，完美适配 1~6 只宠物） */
+  public triggerSocialInteraction(kind?: MascotSocialScriptKind): void {
     const now = Date.now();
-    const soloChoices: SocialScript['kind'][] = ['wave_jump', 'sing', 'stretch', 'firework_show'];
-    const multiChoices: SocialScript['kind'][] = [
-      'boop',
-      'toss',
-      'chase',
-      'cheer_duo',
-      'wave_jump',
-      'sing',
-      'stretch',
-      'firework_show'
-    ];
-    const pool = this.actors.length < 2 ? soloChoices : multiChoices;
-    const chosen: SocialScript['kind'] =
-      kind && (this.actors.length >= 2 || soloChoices.includes(kind))
+    const pool = this.actors.length < 2 ? SOLO_SOCIAL_SCRIPTS : MASCOT_SOCIAL_SCRIPTS;
+    const chosen: MascotSocialScriptKind =
+      kind && (this.actors.length >= 2 || SOLO_SOCIAL_SCRIPTS.includes(kind))
         ? kind
-        : pool[Math.floor(Math.random() * pool.length)];
+        : this.pickRandomSocialKind(pool);
+
+    this.recentSocialKinds.push(chosen);
+    if (this.recentSocialKinds.length > 10) this.recentSocialKinds.shift();
+
+    this.clearSocialTimers();
+    const scriptId = ++this.socialSeq;
+    const isAliveScript = () => !this.destroyed && this.social?.id === scriptId;
+    const scheduleSocial = (fn: () => void, ms: number) =>
+      this.scheduleTimer(() => {
+        if (isAliveScript()) fn();
+      }, ms, 'social');
+
+    const durationByKind: Record<MascotSocialScriptKind, number> = {
+      boop: 3500,
+      toss: Math.min(6400, 3400 + this.actors.length * 480),
+      chase: 3900,
+      cheer_duo: 3600,
+      wave_jump: 3200 + this.actors.length * 140,
+      sing: 4400,
+      stretch: 3200,
+      firework_show: 3800,
+      conga: 4300,
+      orbit_dance: 4200,
+      hide_peek: 3400,
+      coffee_break: 3800,
+      code_review: 4100,
+      acrobatics: 3600,
+      meteor_wish: 4500,
+      rainbow_parade: 3800,
+      domino_hop: 3600 + this.actors.length * 120,
+      group_photo: 4100,
+      tug_of_war: 4300,
+      nap_yawn: 3600 + this.actors.length * 260,
+      disco_party: 4400,
+      rainbow_bridge: 4300,
+      fishing_pond: 4200,
+      spotlight_solo: 4400,
+      campfire_story: 4500,
+      magic_portal: 4400,
+      kite_fly: 4300,
+      laser_chase: 4200,
+      standup_meeting: 4100,
+      bug_hunt: 4100,
+      hot_potato: Math.min(5400, 3200 + this.actors.length * 360),
+      trampoline: 4400,
+      pyramid_cheer: 4200,
+      musical_chairs: 4400,
+      paper_plane: 4200,
+      tai_chi: 4600
+    };
+
+    // 随机选出 2 只贴贴主角（人数 >= 3 时也会轮换，让每只都有上镜机会）
+    let pairIndices: [number, number] | undefined;
+    if (this.actors.length >= 2) {
+      const i0 = Math.floor(Math.random() * this.actors.length);
+      let i1 = (i0 + 1 + Math.floor(Math.random() * (this.actors.length - 1))) % this.actors.length;
+      if (i1 === i0) i1 = (i0 + 1) % this.actors.length;
+      pairIndices = [i0, i1];
+    }
+
+    const paradeDir: 1 | -1 = Math.random() > 0.5 ? 1 : -1;
+    const leaderIdx = this.actors.length > 0 ? Math.floor(Math.random() * this.actors.length) : 0;
+
+    // 为抢椅子生成 n - 1 张均匀分布的发光小凳子坐标（随 stageW 自适应）
+    const chairXs = chosen === 'musical_chairs' ? this.computeChairPositions(this.stageW, this.actors.length) : [];
 
     this.social = {
+      id: scriptId,
       kind: chosen,
-      untilMs: now + (chosen === 'toss' || chosen === 'sing' ? 4200 : 3400),
+      untilMs: now + (durationByKind[chosen] ?? 3600),
       phase: 0,
-      spoken: false
+      spoken: false,
+      stage: 0,
+      flashAlpha: 0,
+      tugOffset: 0,
+      tugSnapped: false,
+      pairIndices,
+      leaderIdx,
+      paradeDir,
+      propX: this.stageW * 0.5,
+      propY: GROUND_Y - 8,
+      propVx: paradeDir * 68,
+      propVy: 0,
+      propActive: true,
+      propPhase: 0,
+      chairXs: chairXs.length > 0 ? chairXs : undefined,
+      portalCool: chosen === 'magic_portal' ? {} : undefined,
+      planeTrail: chosen === 'paper_plane' ? [] : undefined
     };
-    this.nextSocialAt = now + 7500 + Math.random() * 5500;
+    this.nextSocialAt = now + 7200 + Math.random() * 5200;
+
+    const ringPalette = ['#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#2dd4bf'];
 
     if (chosen === 'toss' && this.actors.length >= 2) {
       const from = this.actors[0];
       const to = this.actors[1];
       const dx = to.x - from.x;
+      const flightT = clamp(Math.abs(dx) / 145, 0.48, 0.85);
       this.orb = {
         x: from.x,
         y: from.y - 20,
-        vx: dx / 0.72,
+        vx: dx / flightT,
         vy: -135,
         targetActorIdx: 1,
-        bouncesLeft: this.actors.length >= 3 ? 4 : 3,
+        bouncesLeft: Math.max(3, this.actors.length + 1),
         color: '#38bdf8',
         trail: []
       };
       from.dir = dx >= 0 ? 1 : -1;
       to.dir = dx >= 0 ? -1 : 1;
-      from.bubbleText = '接住光球！';
-      from.bubbleUntil = now + 1900;
+      this.setActorBubble(from, '接住光球！', 1900, now);
     } else if (chosen === 'cheer_duo' && this.actors.length >= 2) {
       const pair = WORK_DUO_LINES[Math.floor(Math.random() * WORK_DUO_LINES.length)];
-      this.actors[0].bubbleText = pair[0];
-      this.actors[0].bubbleUntil = now + 2200;
+      this.setActorBubble(this.actors[0], pair[0], 2200, now);
       this.launchJump(this.actors[0], -105, false);
-      window.setTimeout(() => {
-        if (this.destroyed || this.actors.length < 2) return;
-        this.actors[1].bubbleText = pair[1];
-        this.actors[1].bubbleUntil = Date.now() + 2400;
-        this.launchJump(this.actors[1], -115, false);
-        this.emitSparks(this.actors[1].x, this.actors[1].y - 20, 5, 'heart');
-        if (this.actors[2]) {
-          this.launchJump(this.actors[2], -105, false);
-          this.actors[2].bubbleText = '三宠助威 ✦';
-          this.actors[2].bubbleUntil = Date.now() + 2200;
-          this.emitSparks(this.actors[2].x, this.actors[2].y - 20, 4, 'star');
-        }
-      }, 420);
+      this.actors.slice(1).forEach((partner, idx) => {
+        scheduleSocial(() => {
+          if (partner.dragging) return;
+          const tNow = Date.now();
+          this.launchJump(partner, -110 - (idx % 2) * 10, false);
+          partner.happyUntil = tNow + 2400;
+          if (idx === 0) {
+            this.setActorBubble(partner, pair[1], 2400, tNow);
+            this.emitSparks(partner.x, partner.y - 20, 5, 'heart');
+          } else if (idx === 1) {
+            this.setActorBubble(
+              partner,
+              SQUAD_CHEER_LINES[Math.floor(Math.random() * SQUAD_CHEER_LINES.length)],
+              2200,
+              tNow
+            );
+            this.emitSparks(partner.x, partner.y - 20, 4, 'star');
+          } else {
+            this.emitRing(partner.x, GROUND_Y - 2, ringPalette[(idx + 1) % ringPalette.length], 22);
+            this.emitSparks(partner.x, partner.y - 20, 4, 'star');
+          }
+        }, 320 + idx * 180);
+      });
     } else if (chosen === 'wave_jump') {
-      const labels = ['一二跳 ✦', '跟着起飞!', '完美落地 ♪'];
-      this.actors.forEach((a, idx) => {
-        window.setTimeout(() => {
-          if (this.destroyed || a.dragging) return;
-          this.launchJump(a, -142, !this.reducedMotion);
-          a.happyUntil = Date.now() + 2400;
-          a.bubbleText = labels[idx % labels.length];
-          a.bubbleUntil = Date.now() + 1900;
-          this.emitRing(a.x, GROUND_Y - 2, idx === 0 ? '#38bdf8' : idx === 1 ? '#a78bfa' : '#34d399', 24);
+      // 按水平 x 坐标从左到右触发真正的体育场人浪后空翻
+      const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+      const labels = ['一二跳 ✦', '跟着起飞!', '完美落地 ♪', '人浪来袭!', '优雅空翻~', '压轴起飞 ✦'];
+      ordered.forEach((a, idx) => {
+        scheduleSocial(() => {
+          if (a.dragging) return;
+          const tNow = Date.now();
+          this.launchJump(a, -138, !this.reducedMotion);
+          a.happyUntil = tNow + 2400;
+          if (idx === 0 || idx === ordered.length - 1 || idx === Math.floor(ordered.length / 2)) {
+            this.setActorBubble(a, labels[idx % labels.length], 1900, tNow);
+          }
+          this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 24);
           this.emitSparks(a.x, a.y - 20, 5, 'note');
-        }, idx * 150);
+        }, idx * 120);
       });
     } else if (chosen === 'sing') {
-      const lyrics = ['♪ 写代码真快乐~', '♬ 零 Bug 协奏曲', '♪ 节奏超稳哒'];
+      const startOffset = Math.floor(Math.random() * SING_LYRICS.length);
       this.actors.forEach((a, idx) => {
-        a.happyUntil = now + 3600;
-        window.setTimeout(() => {
-          if (this.destroyed) return;
-          a.bubbleText = lyrics[idx % lyrics.length];
-          a.bubbleUntil = Date.now() + 2300;
+        a.happyUntil = now + 3800;
+        scheduleSocial(() => {
+          const tNow = Date.now();
+          if (idx < 3 || idx === this.actors.length - 1) {
+            this.setActorBubble(a, SING_LYRICS[(startOffset + idx) % SING_LYRICS.length], 2200, tNow);
+          }
           this.emitSparks(a.x, a.y - 24, 4, 'note');
-        }, idx * 360);
+        }, idx * 320);
       });
     } else if (chosen === 'stretch') {
       for (const a of this.actors) {
         if (a.dragging) continue;
-        a.scaleX = 0.84;
-        a.scaleY = 1.2;
+        a.scaleX = 0.82;
+        a.scaleY = 1.24;
         a.happyUntil = now + 2200;
         this.emitSparks(a.x, a.y - 20, 4, 'bubble');
       }
-      if (this.actors[0]) {
-        this.actors[0].bubbleText = '伸个大懒腰~ ✦';
-        this.actors[0].bubbleUntil = now + 2200;
+      this.setActorBubble(this.actors[0], '伸个大懒腰~ ✦', 2200, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '肩颈放松一下~', 2000);
+        }, 550);
       }
     } else if (chosen === 'firework_show') {
       this.actors.forEach((a, idx) => {
-        this.launchJump(a, -125 - idx * 8, false);
+        this.launchJump(a, -118 - (idx % 3) * 10, false);
         a.happyUntil = now + 3200;
       });
-      if (this.actors[0]) {
-        this.actors[0].bubbleText = '看星火绽放 ✦';
-        this.actors[0].bubbleUntil = now + 2400;
+      this.setActorBubble(this.actors[0], '看星火绽放 ✦', 2400, now);
+      const bursts = this.actors.length >= 4 ? [0.18, 0.42, 0.64, 0.84] : [0.28, 0.56, 0.78];
+      bursts.forEach((ratio, idx) => {
+        scheduleSocial(() => {
+          this.emitFirework(this.stageW * ratio, 14 + (idx % 2) * 6);
+        }, idx * 240);
+      });
+    } else if (chosen === 'conga' && this.actors.length >= 2) {
+      this.setActorBubble(this.actors[0], '康加小火车发车啦 🚂', 2200, now);
+      if (this.actors.length >= 2) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[this.actors.length - 1], '滴嘟滴嘟跟紧~ ♪', 2100);
+        }, 520);
       }
-      this.emitFirework(this.stageW * 0.28, 18);
-      window.setTimeout(() => {
-        if (!this.destroyed) this.emitFirework(this.stageW * 0.56, 14);
-      }, 260);
-      window.setTimeout(() => {
-        if (!this.destroyed) this.emitFirework(this.stageW * 0.78, 20);
-      }, 540);
+      for (const a of this.actors) {
+        a.happyUntil = now + 3800;
+        this.emitSparks(a.x, a.y - 20, 3, 'note');
+      }
+    } else if (chosen === 'orbit_dance' && this.actors.length >= 2) {
+      this.setActorBubble(this.actors[0], '优雅编花篮圆舞曲~', 2300, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '换个舞伴转圈圈 ♪', 2100);
+        }, 700);
+      }
+      for (const a of this.actors) {
+        a.happyUntil = now + 3800;
+        this.emitSparks(a.x, a.y - 20, 4, 'petal');
+      }
+    } else if (chosen === 'hide_peek') {
+      for (const a of this.actors) {
+        if (a.dragging) continue;
+        a.vx = 0;
+        a.scaleX = 1.32;
+        a.scaleY = 0.42;
+      }
+      this.setActorBubble(this.actors[0], '嘘…藏好啦 👀', 1150, now);
+    } else if (chosen === 'coffee_break') {
+      const startIdx = Math.floor(Math.random() * COFFEE_BREAK_LINES.length);
+      this.actors.forEach((a, idx) => {
+        a.happyUntil = now + 3200;
+        this.emitSparks(a.x, a.y - 22, 3, 'bubble');
+        if (idx < 3) {
+          scheduleSocial(() => {
+            this.setActorBubble(a, COFFEE_BREAK_LINES[(startIdx + idx) % COFFEE_BREAK_LINES.length], 2300);
+            this.emitSparks(a.x, a.y - 22, 3, 'heart');
+          }, idx * 450);
+        }
+      });
+    } else if (chosen === 'code_review' && this.actors.length >= 2) {
+      const reviewer = this.actors[leaderIdx] ?? this.actors[0];
+      this.setActorBubble(reviewer, '开始萌宠代码评审 🔍', 1600, now);
+      for (const a of this.actors) {
+        this.emitSparks(a.x, a.y - 22, 3, 'code');
+      }
+    } else if (chosen === 'acrobatics') {
+      for (const a of this.actors) {
+        if (a.dragging) continue;
+        a.vx = 0;
+        a.scaleX = 1.24;
+        a.scaleY = 0.68;
+      }
+      this.setActorBubble(this.actors[0], '杂技蓄力…三二一!', 700, now);
+    } else if (chosen === 'meteor_wish') {
+      const meteorCount = this.reducedMotion ? 3 : Math.min(9, 5 + this.actors.length);
+      const colors = ['#7dd3fc', '#c4b5fd', '#fde68a', '#f9a8d4', '#6ee7b7'];
+      for (let i = 0; i < meteorCount; i++) {
+        scheduleSocial(() => {
+          this.meteors.push({
+            x: this.stageW * (0.18 + Math.random() * 0.76),
+            y: 3 + Math.random() * 14,
+            vx: -(115 + Math.random() * 75),
+            vy: 34 + Math.random() * 26,
+            len: 18 + Math.random() * 14,
+            color: colors[i % colors.length],
+            life: 1
+          });
+        }, i * 360);
+      }
+      const wishOffset = Math.floor(Math.random() * METEOR_WISH_LINES.length);
+      this.actors.forEach((a, idx) => {
+        a.vx = 0;
+        a.happyUntil = now + 4000;
+        if (idx < 3) {
+          scheduleSocial(() => {
+            this.setActorBubble(a, METEOR_WISH_LINES[(wishOffset + idx) % METEOR_WISH_LINES.length], 2400);
+            this.emitSparks(a.x, a.y - 24, 4, 'star');
+          }, 260 + idx * 520);
+        }
+      });
+    } else if (chosen === 'rainbow_parade') {
+      this.setActorBubble(this.actors[0], '极光涡轮冲刺 ⚡', 2200, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '吃我七彩尾气 ✦', 2000);
+        }, 420);
+      }
+      for (const a of this.actors) {
+        a.happyUntil = now + 3400;
+      }
+    } else if (chosen === 'domino_hop' && this.actors.length >= 2) {
+      const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+      this.setActorBubble(ordered[0], '多米诺接力冲撞!', 1700, now);
+      ordered.forEach((a, idx) => {
+        scheduleSocial(() => {
+          if (a.dragging) return;
+          const tNow = Date.now();
+          const isLast = idx === ordered.length - 1;
+          a.dir = isLast ? -1 : 1;
+          a.vx = isLast ? -35 : 68;
+          this.launchJump(a, isLast ? -144 : -118, isLast && !this.reducedMotion);
+          a.happyUntil = tNow + 2400;
+          this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 24);
+          this.emitSparks(a.x, a.y - 18, 5, isLast ? 'confetti' : 'spark');
+          if (isLast) {
+            this.setActorBubble(a, '压轴连环空翻 ✦', 2200, tNow);
+          } else if (idx === 1) {
+            this.setActorBubble(a, '哎呀弹飞啦~', 1600, tNow);
+          }
+        }, idx * 240);
+      });
+    } else if (chosen === 'group_photo' && this.actors.length >= 2) {
+      this.setActorBubble(this.actors[0], '集合拍全家福 📸', 1500, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], 'C 位让给我~', 1200);
+        }, 380);
+      }
+    } else if (chosen === 'tug_of_war' && this.actors.length >= 2) {
+      const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+      this.setActorBubble(ordered[0], '一二拉！左边冲 ⚡', 2000, now);
+      this.setActorBubble(ordered[ordered.length - 1], '右边绝不认输!', 2000, now);
+      for (const a of this.actors) {
+        a.happyUntil = now + 3800;
+      }
+    } else if (chosen === 'nap_yawn') {
+      const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+      const yawnLines = ['哈欠…有点困 🥱', '被传染打哈欠了~', '我也困了…呼'];
+      ordered.forEach((a, idx) => {
+        scheduleSocial(() => {
+          if (a.dragging) return;
+          const tNow = Date.now();
+          a.scaleX = 0.88;
+          a.scaleY = 1.18;
+          a.vx = 0;
+          if (idx < 3) {
+            this.setActorBubble(a, yawnLines[idx % yawnLines.length], 1700, tNow);
+          }
+          this.emitSparks(a.x, a.y - 24, 3, 'zzz');
+        }, idx * 360);
+      });
+      // 全员传染完后猛地一激灵集体清醒！
+      scheduleSocial(() => {
+        const tNow = Date.now();
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          this.launchJump(a, -124, false);
+          a.happyUntil = tNow + 2000;
+          this.emitSparks(a.x, a.y - 20, 4, 'bolt');
+        }
+        this.setActorBubble(this.actors[0], '甩甩头瞬间清醒 ✦', 2000, tNow);
+      }, ordered.length * 360 + 520);
+    } else if (chosen === 'disco_party') {
+      const discoLines = ['灯光音响就位 🪩', '今夜不加班蹦迪!', 'DJ 切歌 ♪', '赛博舞王在此 ✦'];
+      this.setActorBubble(this.actors[0], discoLines[0], 2100, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], discoLines[1 + Math.floor(Math.random() * 3)], 2100);
+        }, 620);
+      }
+      for (const a of this.actors) {
+        a.happyUntil = now + 4200;
+        this.emitSparks(a.x, a.y - 22, 4, 'confetti');
+      }
+    } else if (chosen === 'rainbow_bridge') {
+      this.setActorBubble(this.actors[0], '彩虹拱桥出来啦 🌈', 2200, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '好运连连 ✦', 2000);
+        }, 700);
+      }
+      for (const a of this.actors) {
+        a.happyUntil = now + 4000;
+        this.emitSparks(a.x, a.y - 20, 4, 'petal');
+      }
+    } else if (chosen === 'fishing_pond') {
+      this.setActorBubble(this.actors[0], '愿者上钩 🎣', 1650, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '今天绝不空军~', 1400);
+        }, 420);
+      }
+    } else if (chosen === 'spotlight_solo') {
+      const star = this.actors[leaderIdx] ?? this.actors[0];
+      this.setActorBubble(star, '今日 C 位登场 🌟', 2200, now);
+      const fan = this.actors.find((a) => a.id !== star.id);
+      if (fan) {
+        scheduleSocial(() => {
+          this.setActorBubble(fan, '全场打 Call 安可 ♥', 2200);
+        }, 680);
+      }
+      for (const a of this.actors) a.happyUntil = now + 4000;
+    } else if (chosen === 'campfire_story') {
+      const storyLines = ['烤火聊个架构故事 🔥', '听说零点上线不报错…', '烤棉花糖真香 ✦', '好暖和呀 ♥'];
+      this.setActorBubble(this.actors[0], storyLines[0], 2100, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], storyLines[1 + Math.floor(Math.random() * 3)], 2300);
+        }, 900);
+      }
+      for (const a of this.actors) a.happyUntil = now + 4200;
+    } else if (chosen === 'magic_portal') {
+      this.setActorBubble(this.actors[0], '量子传送门启动 🌀', 2100, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '咻—瞬间移动!', 2000);
+        }, 850);
+      }
+      for (const a of this.actors) a.happyUntil = now + 4000;
+    } else if (chosen === 'kite_fly') {
+      const lead = this.actors[0];
+      if (this.social && lead) {
+        this.social.propX = clamp(lead.x + 26, 24, Math.max(24, this.stageW - 24));
+        this.social.propY = 16;
+      }
+      this.setActorBubble(lead, '趁着微风放风筝 🪁', 2200, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '飞高高别挂树上~', 2100);
+        }, 680);
+      }
+      for (const a of this.actors) a.happyUntil = now + 4000;
+    } else if (chosen === 'laser_chase') {
+      if (this.social) {
+        const margin = Math.min(30, Math.floor(this.stageW * 0.18));
+        this.social.propX = clamp(this.stageW * (0.25 + Math.random() * 0.5), margin, Math.max(margin, this.stageW - margin));
+        this.social.propY = GROUND_Y - 5;
+      }
+      this.setActorBubble(this.actors[0], '抓到那个小红点 🔴', 1900, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '别跑！这次必中!', 1600);
+        }, 600);
+      }
+    } else if (chosen === 'standup_meeting' && this.actors.length >= 2) {
+      const standupLines = ['每日站会 3 秒搞定 📋', '昨日已提测，无阻塞 ✓', '今日继续丝滑交付 ⚡', '进度 100% 稳稳的!'];
+      this.setActorBubble(this.actors[0], standupLines[0], 1700, now);
+      const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+      ordered.forEach((a, idx) => {
+        scheduleSocial(() => {
+          if (a.dragging) return;
+          const tNow = Date.now();
+          this.launchJump(a, -94, false);
+          this.emitSparks(a.x, a.y - 20, 3, 'code');
+          if (idx === 1 || idx === ordered.length - 1) {
+            this.setActorBubble(a, standupLines[1 + (idx % 3)], 1400, tNow);
+          }
+        }, 420 + idx * 240);
+      });
+    } else if (chosen === 'bug_hunt') {
+      if (this.social) {
+        this.social.propX = this.stageW * 0.5;
+        this.social.propY = GROUND_Y - 7;
+        this.social.propVx = paradeDir * 44;
+      }
+      this.setActorBubble(this.actors[0], '发现野生 Bug！冲 🐛', 1800, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '断点两面包抄 ⚡', 1500);
+        }, 480);
+      }
+    } else if (chosen === 'hot_potato' && this.actors.length >= 2) {
+      const from = this.actors[0];
+      const to = this.actors[1];
+      const dx = to.x - from.x;
+      const flightT = clamp(Math.abs(dx) / 215, 0.26, 0.46);
+      this.orb = {
+        x: from.x,
+        y: from.y - 20,
+        vx: dx / flightT,
+        vy: -118,
+        targetActorIdx: 1,
+        bouncesLeft: Math.max(4, this.actors.length + 2),
+        color: '#ef4444',
+        hot: true,
+        trail: []
+      };
+      this.setActorBubble(from, '烫烫烫快接住 🔥', 1600, now);
+    } else if (chosen === 'trampoline') {
+      if (this.social) {
+        this.social.propX = this.stageW * 0.5;
+        this.social.propPhase = 0;
+      }
+      this.setActorBubble(this.actors[0], '弹簧床起飞 🤸', 2100, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '弹弹弹太上头啦~', 2000);
+        }, 720);
+      }
+      for (const a of this.actors) a.happyUntil = now + 4000;
+    } else if (chosen === 'pyramid_cheer' && this.actors.length >= 2) {
+      this.setActorBubble(this.actors[0], '叠罗汉开始！稳住 🎪', 1800, now);
+      for (const a of this.actors) a.happyUntil = now + 3800;
+    } else if (chosen === 'musical_chairs' && this.actors.length >= 2) {
+      this.setActorBubble(this.actors[0], '音乐停就抢凳子 🪑', 1800, now);
+      for (const a of this.actors) {
+        a.happyUntil = now + 3600;
+        this.emitSparks(a.x, a.y - 22, 2, 'note');
+      }
+    } else if (chosen === 'paper_plane') {
+      const lead = this.actors[0];
+      const dir = paradeDir;
+      if (this.social && lead) {
+        const startX = clamp(lead.x, 20, Math.max(20, this.stageW - 20));
+        this.social.propX = startX;
+        this.social.propY = lead.y - 18;
+        this.social.propVx = dir * 92;
+        this.social.propVy = -28;
+        this.social.planeTrail = [{ x: startX, y: lead.y - 18 }];
+      }
+      this.launchJump(lead, -92, false);
+      this.setActorBubble(lead, '放飞梦想纸飞机 ✈️', 2200, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '飞得好稳！划个大圈~', 2000);
+        }, 760);
+      }
+      for (const a of this.actors) a.happyUntil = now + 3800;
+    } else if (chosen === 'tai_chi') {
+      this.setActorBubble(this.actors[0], '吸气…呼气…放轻松 ☯', 2400, now);
+      if (this.actors[1]) {
+        scheduleSocial(() => {
+          this.setActorBubble(this.actors[1], '以静制动写代码~', 2300);
+        }, 1200);
+      }
+      for (const a of this.actors) {
+        a.vx = 0;
+        a.happyUntil = now + 4200;
+      }
     }
     this.wake();
   }
@@ -1621,12 +2502,17 @@ export class PrismMascotStage {
 
   public updateOptions(next: Partial<MascotOptions>): void {
     const prevKey = this.activeRoster.join(',');
+    const prevDark = this.opts.isDark;
     this.opts = { ...this.opts, ...next };
     if (typeof next.model === 'string') {
       this.activeModel = next.model.trim() || 'auto';
     }
     if (next.effort) {
       this.activeEffort = next.effort;
+    }
+    const themeChanged = typeof next.isDark === 'boolean' && next.isDark !== prevDark;
+    if (themeChanged && this.host) {
+      this.host.dataset.theme = this.opts.isDark ? 'dark' : 'light';
     }
     const nextRoster = resolveStageRoster(this.opts);
     if (nextRoster.join(',') !== prevKey) {
@@ -1635,10 +2521,19 @@ export class PrismMascotStage {
     if (this.chatHost && (next.model !== undefined || next.effort !== undefined || next.isDark !== undefined)) {
       this.renderChatPopup();
     }
+    if (themeChanged && this.menuHost && this.lastMenuCtx) {
+      const target = this.actors.find((a) => a.id === this.lastMenuCtx!.actorId) ?? this.actors[0];
+      if (target) {
+        this.openMiniMenu(target, this.lastMenuCtx.clientX, this.lastMenuCtx.clientY);
+      } else {
+        this.closeMiniMenu();
+      }
+    }
     if (!this.isAnimationAllowed()) {
       this.stop();
       this.render();
     } else {
+      if (themeChanged) this.render();
       this.wake();
     }
   }
@@ -1646,10 +2541,14 @@ export class PrismMascotStage {
   public destroy(): void {
     this.destroyed = true;
     this.stop();
+    this.clearAllTimers();
     this.exitPassThrough();
     this.clearStackObservers();
     this.closeChatPopup();
     this.closeMiniMenu();
+    this.chatLoading = false;
+    this.pendingReqId = '';
+    this.timedOutReqIds.clear();
     this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
     this.reducedMotionMql = null;
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -1658,6 +2557,9 @@ export class PrismMascotStage {
     this.chatBtn?.removeEventListener('pointermove', this.onChatFabPointerProbe);
     this.hitEls.clear();
     this.hitTransformCache.clear();
+    this.meteors = [];
+    this.orb = null;
+    this.social = null;
     this.host?.remove();
     this.host = null;
     this.shadow = null;
@@ -1993,6 +2895,7 @@ export class PrismMascotStage {
   private closeMiniMenu(): void {
     this.menuHost?.remove();
     this.menuHost = null;
+    this.lastMenuCtx = null;
   }
 
   private onActorContextMenu(actor: PetActor, ev: MouseEvent): void {
@@ -2008,6 +2911,7 @@ export class PrismMascotStage {
 
   private openMiniMenu(target: PetActor, clientX: number, clientY: number): void {
     this.closeMiniMenu();
+    this.lastMenuCtx = { actorId: target.id, clientX, clientY };
     const dark = this.opts.isDark;
     const host = document.createElement('div');
     host.dataset.agyPrismMascot = '1';
@@ -2018,9 +2922,9 @@ export class PrismMascotStage {
     const nextDockLabel = this.dockSide === 'right' ? '左侧' : '右侧';
     const playLabel =
       this.actors.length >= 3
-        ? '三宠接力 / 抛光球'
+        ? `${this.actors.length} 宠派对 / 随机剧本`
         : this.actors.length === 2
-          ? '双宠贴贴 / 抛光球'
+          ? '双宠贴贴 / 趣味互动'
           : '原地开心转圈';
     sh.innerHTML = `
       <style>
@@ -2066,7 +2970,7 @@ export class PrismMascotStage {
       <div class="m" role="menu" aria-label="宠物互动快捷菜单">
         <button type="button" role="menuitem" data-a="feed"><span class="mi-l"><span class="mi-ic ic-feed">${renderMascotUiIcon('feed', 'menu', 14)}</span><span>投喂星糖 / 咖啡</span></span><span class="mi-tag">消气</span></button>
         <button type="button" role="menuitem" data-a="play"><span class="mi-l"><span class="mi-ic ic-play">${renderMascotUiIcon('play', 'menu', 14)}</span><span>${playLabel}</span></span><span class="mi-tag">互动</span></button>
-        <button type="button" role="menuitem" data-a="talent"><span class="mi-l"><span class="mi-ic ic-talent">${renderMascotUiIcon('talent', 'menu', 14)}</span><span>才艺表演 / 放星火</span></span><span class="mi-tag">特效</span></button>
+        <button type="button" role="menuitem" data-a="talent"><span class="mi-l"><span class="mi-ic ic-talent">${renderMascotUiIcon('talent', 'menu', 14)}</span><span>才艺秀 / 随机剧场</span></span><span class="mi-tag">36剧</span></button>
         <button type="button" role="menuitem" data-a="dock"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon('dock', 'menu', 14)}</span><span>移到输入框${nextDockLabel}</span></span><span class="mi-tag">避让</span></button>
         <button type="button" role="menuitem" data-a="pause"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon(this.userPaused ? 'resume' : 'pause', 'menu', 14)}</span><span>${this.userPaused ? '恢复宠物动效' : '暂停宠物动效'}</span></span><span class="mi-tag">${this.userPaused ? '静止' : '运行'}</span></button>
         <hr />
@@ -2099,19 +3003,18 @@ export class PrismMascotStage {
           this.emitRing(a.x, GROUND_Y - 2, '#fb7185', 24);
           this.emitSparks(a.x, a.y - 22, 6, 'heart');
         }
-        target.bubbleText = Math.random() > 0.5 ? '☕ 真香~' : '满血复活 ✦';
-        target.bubbleUntil = now + 2600;
+        this.setActorBubble(target, Math.random() > 0.5 ? '☕ 真香~' : '满血复活 ✦', 2600, now);
+        const feedExtras = ['分我一颗~ ♥', '能量拉满 ✦', '超好吃的!', '干饭真快乐 ♪'];
         const others = this.actors.filter((a) => a.id !== target.id);
-        others.forEach((other, idx) => {
-          other.bubbleText = idx === 0 ? '分我一颗~ ♥' : '能量拉满 ✦';
-          other.bubbleUntil = now + 2400;
+        others.slice(0, 2).forEach((other, idx) => {
+          this.setActorBubble(other, feedExtras[idx % feedExtras.length], 2400, now);
         });
         this.wake();
       } else if (act === 'play') {
-        this.triggerSocialInteraction(this.actors.length >= 2 ? (Math.random() > 0.45 ? 'toss' : 'boop') : 'wave_jump');
+        const pool = this.actors.length >= 2 ? MULTI_PLAY_SCRIPTS : SOLO_SOCIAL_SCRIPTS;
+        this.triggerSocialInteraction(this.pickRandomSocialKind(pool));
       } else if (act === 'talent') {
-        const shows: SocialScript['kind'][] = ['firework_show', 'wave_jump', 'sing'];
-        this.triggerSocialInteraction(shows[Math.floor(Math.random() * shows.length)]);
+        this.triggerSocialInteraction(this.pickRandomSocialKind(TALENT_SHOW_SCRIPTS));
       } else if (act === 'pause') {
         this.userPaused = !this.userPaused;
         if (this.userPaused) {
@@ -2182,26 +3085,61 @@ export class PrismMascotStage {
     }
     const lead = this.actors[0];
     if (lead) {
-      lead.bubbleText = '思考回答中…';
-      lead.bubbleUntil = Date.now() + 8000;
+      this.setActorBubble(lead, '思考回答中…', 8000);
       lead.vy = -80;
     }
     this.renderChatPopup();
     this.wake();
 
-    if (this.opts.onAskAssistant) {
-      this.opts.onAskAssistant({
-        requestId: reqId,
-        kind,
-        species: this.activeRoster[0] || this.opts.species,
-        duo: this.activeRoster.length >= 2,
-        roster: [...this.activeRoster],
-        question,
-        model: this.activeModel,
-        effort: this.activeEffort
+    this.clearChatTimeout();
+    const timeoutMs = this.resolveChatTimeoutMs();
+    this.chatTimeoutTimer = window.setTimeout(() => {
+      this.chatTimeoutTimer = null;
+      if (this.destroyed || !this.chatLoading || this.pendingReqId !== reqId) return;
+      this.timedOutReqIds.add(reqId);
+      if (this.timedOutReqIds.size > 16) {
+        const oldest = this.timedOutReqIds.values().next().value;
+        if (oldest !== undefined) this.timedOutReqIds.delete(oldest);
+      }
+      this.chatLoading = false;
+      this.pendingReqId = '';
+      this.chatHistory.push({
+        role: 'pet',
+        text: '响应超时未收到回复（可能 Sidecar 正在重连或模型繁忙），已自动解锁，请重试 ✦',
+        meta: 'timeout'
       });
+      if (this.chatHistory.length > 14) {
+        this.chatHistory = this.chatHistory.slice(-14);
+      }
+      const curLead = this.actors[0];
+      if (curLead) {
+        this.setActorBubble(curLead, '超时啦，点我再试一次~', 3600);
+      }
+      this.renderChatPopup();
+      this.wake();
+    }, timeoutMs);
+
+    if (this.opts.onAskAssistant) {
+      try {
+        this.opts.onAskAssistant({
+          requestId: reqId,
+          kind,
+          species: this.activeRoster[0] || this.opts.species,
+          duo: this.activeRoster.length >= 2,
+          roster: [...this.activeRoster],
+          question,
+          model: this.activeModel,
+          effort: this.activeEffort
+        });
+      } catch {
+        this.receiveAssistantReply({
+          requestId: reqId,
+          reply: '发送请求时发生异常，已自动解锁，请重试 ✦',
+          modelUsed: 'error'
+        });
+      }
     } else {
-      window.setTimeout(() => {
+      this.scheduleTimer(() => {
         this.receiveAssistantReply({
           requestId: reqId,
           reply: '宠物助理通道未连接，打开增强模式后即可使用最低成本模型汇总问答 ✦',
@@ -2398,8 +3336,9 @@ export class PrismMascotStage {
                     : ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24'];
     const codeGlyphs = ['{}', '</>', '=>', '✦'];
     const noteGlyphs = ['♪', '♬'];
+    const maxSparks = this.getMaxSparks();
     for (let i = 0; i < actualCount; i++) {
-      if (this.sparks.length >= 56) break;
+      if (this.sparks.length >= maxSparks) break;
       this.sparks.push({
         x: x + (Math.random() - 0.5) * 16,
         y: y + (Math.random() - 0.5) * 8,
@@ -2475,121 +3414,767 @@ export class PrismMascotStage {
     // 自动周期性触发单宠 / 多宠社交互动（非睡眠、非拖拽状态）
     if (!sleeping && !this.draggingActor && !this.social && !this.orb && now >= this.nextSocialAt) {
       if (this.actors.length >= 2) {
-        this.triggerSocialInteraction(working ? 'cheer_duo' : undefined);
+        const workPick = working ? this.pickRandomSocialKind(WORKING_SOCIAL_SCRIPTS_MULTI) : undefined;
+        this.triggerSocialInteraction(workPick);
       } else if (!working) {
         this.triggerSocialInteraction();
       } else {
-        this.nextSocialAt = now + 9000;
+        const workPick = this.pickRandomSocialKind(WORKING_SOCIAL_SCRIPTS_SOLO);
+        this.triggerSocialInteraction(workPick);
       }
     }
     if (this.social && now >= this.social.untilMs) {
+      this.clearSocialTimers();
       this.social = null;
     }
 
-    // 执行多宠 / 单宠社交脚本运动
+    // 执行 20 种单宠 / 多宠社交剧本实时物理与状态机
     if (this.social) {
-      this.social.phase += dt;
-      if (this.social.kind === 'sing') {
+      const sc = this.social;
+      sc.phase += dt;
+      if (sc.flashAlpha > 0) {
+        sc.flashAlpha = Math.max(0, sc.flashAlpha - dt * 1.9);
+      }
+
+      if (sc.kind === 'sing') {
         for (const a of this.actors) {
           if (a.dragging) continue;
           a.vx *= Math.pow(0.08, dt);
-          a.tilt = Math.sin(this.social.phase * 4.2 + a.id) * (this.reducedMotion ? 0.04 : 0.14);
-          if (Math.random() < dt * 1.4) {
+          const dirSign = a.id % 2 === 0 ? 1 : -1;
+          a.tilt = Math.sin(sc.phase * 4.5 + a.id * 0.7) * dirSign * (this.reducedMotion ? 0.04 : 0.15);
+          if (Math.random() < dt * 1.1) {
             this.emitSparks(a.x, a.y - 24, 1, 'note');
           }
         }
-      } else if (this.actors.length >= 2 && !this.actors[0].dragging && !this.actors[1].dragging) {
-        const [a0, a1, a2] = this.actors;
-        if (this.social.kind === 'boop') {
-          const midX = (a0.x + a1.x) * 0.5;
-          const dx = a1.x - a0.x;
-          const dist = Math.abs(dx);
-          if (dist > 30) {
-            const sign = dx >= 0 ? 1 : -1;
-            a0.vx = sign * 48;
-            a1.vx = -sign * 48;
-            a0.dir = sign;
-            a1.dir = -sign as 1 | -1;
-          } else {
-            a0.vx = 0;
-            a1.vx = 0;
-            if (!this.social.spoken) {
-              this.social.spoken = true;
-              this.launchJump(a0, -115, false);
-              this.launchJump(a1, -115, false);
-              a0.happyUntil = now + 2600;
-              a1.happyUntil = now + 2600;
-              const pair = DUO_BANTER_PAIRS[Math.floor(Math.random() * DUO_BANTER_PAIRS.length)];
-              a0.bubbleText = pair[0];
-              a0.bubbleUntil = now + 2200;
-              window.setTimeout(() => {
-                if (!this.destroyed && this.actors[1]) {
-                  this.actors[1].bubbleText = pair[1];
-                  this.actors[1].bubbleUntil = Date.now() + 2300;
-                }
-              }, 340);
-              if (a2 && !a2.dragging) {
-                this.launchJump(a2, -110, false);
-                a2.dir = midX >= a2.x ? 1 : -1;
-                a2.happyUntil = now + 2600;
-                a2.bubbleText = '带上我~ ♥';
-                a2.bubbleUntil = now + 2100;
+      } else if (sc.kind === 'hide_peek') {
+        if (sc.stage === 0 && sc.phase < 1.2) {
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            a.vx = 0;
+            a.scaleX += (1.32 - a.scaleX) * Math.min(1, dt * 14);
+            a.scaleY += (0.42 - a.scaleY) * Math.min(1, dt * 14);
+          }
+        } else if (sc.stage === 0) {
+          sc.stage = 1;
+          const peekLines = ['哇！抓到你了 ✦', '吓你一跳哈哈!', '躲猫猫大成功 ♥'];
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            this.launchJump(a, -142 - (idx % 2) * 10, !this.reducedMotion);
+            a.happyUntil = now + 2400;
+            this.emitRing(a.x, GROUND_Y - 2, idx % 2 === 0 ? '#f472b6' : '#38bdf8', 26);
+            this.emitSparks(a.x, a.y - 20, 6, 'confetti');
+            if (idx < 2) this.setActorBubble(a, peekLines[idx % peekLines.length], 2000, now);
+          });
+        }
+      } else if (sc.kind === 'acrobatics') {
+        if (sc.stage === 0 && sc.phase < 0.55) {
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            a.vx = 0;
+            a.scaleX += (1.26 - a.scaleX) * Math.min(1, dt * 14);
+            a.scaleY += (0.64 - a.scaleY) * Math.min(1, dt * 14);
+          }
+        } else if (sc.stage === 0) {
+          sc.stage = 1;
+          const ringPalette = ['#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#2dd4bf'];
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            this.launchJump(a, -152, !this.reducedMotion);
+            if (!this.reducedMotion) {
+              a.spinVel = (idx % 2 === 0 ? 1 : -1) * Math.PI * 7.2;
+            }
+            a.happyUntil = now + 2600;
+            this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 28);
+            this.emitSparks(a.x, a.y - 22, 7, 'confetti');
+          });
+          this.setActorBubble(this.actors[0], '满分 10.0 大风车 ✦', 2200, now);
+          if (this.actors[1]) this.setActorBubble(this.actors[1], '杂技团起飞 🎪', 2000, now);
+        }
+      } else if (sc.kind === 'coffee_break') {
+        const centerX = this.stageW * 0.5;
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          const dist = centerX - a.x;
+          a.vx = Math.abs(dist) > 46 ? Math.sign(dist) * 24 : a.vx * Math.pow(0.1, dt);
+          a.dir = dist >= 0 ? 1 : -1;
+          if (Math.random() < dt * 0.85) {
+            this.emitSparks(a.x, a.y - 22, 1, 'bubble');
+          }
+        }
+      } else if (sc.kind === 'meteor_wish') {
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          a.vx *= Math.pow(0.08, dt);
+          a.tilt = -0.06 * a.dir;
+          if (Math.random() < dt * 0.7) {
+            this.emitSparks(a.x, a.y - 24, 1, 'star');
+          }
+        }
+      } else if (sc.kind === 'rainbow_parade') {
+        const dir = sc.paradeDir ?? 1;
+        const speed = this.reducedMotion ? 56 : 112;
+        const trailKinds: Array<SparkParticle['kind']> = ['star', 'petal', 'bolt', 'spark'];
+        let hitEdge = false;
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          a.vx = dir * speed;
+          a.dir = dir;
+          if ((dir > 0 && a.x >= this.stageW - 32) || (dir < 0 && a.x <= 26)) {
+            hitEdge = true;
+          }
+          if (Math.random() < dt * 3.8) {
+            this.emitSparks(a.x - dir * 10, a.y - 12, 1, trailKinds[a.id % trailKinds.length]);
+          }
+        }
+        if (hitEdge) {
+          sc.paradeDir = (dir * -1) as 1 | -1;
+        }
+      } else if (sc.kind === 'conga' && this.actors.length >= 2) {
+        const dir = sc.paradeDir ?? 1;
+        const speed = this.reducedMotion ? 32 : 52;
+        const ordered = [...this.actors].sort((a, b) => (dir > 0 ? b.x - a.x : a.x - b.x));
+        const lead = ordered[0];
+        if (lead && !lead.dragging) {
+          lead.vx = dir * speed;
+          lead.dir = dir;
+          if ((dir > 0 && lead.x >= this.stageW - 34) || (dir < 0 && lead.x <= 28)) {
+            sc.paradeDir = (dir * -1) as 1 | -1;
+          }
+        }
+        const hopBeat = Math.floor(sc.phase * 3.6);
+        ordered.forEach((a, idx) => {
+          if (a.dragging) return;
+          if (idx > 0) {
+            const front = ordered[idx - 1];
+            const targetX = front.x - dir * Math.max(24, this.minGap);
+            const dx = targetX - a.x;
+            a.vx = clamp(dx * 3.6, -78, 78);
+            a.dir = dir;
+          }
+          if (a.y >= GROUND_Y && (hopBeat + idx) % 2 === 0 && Math.random() < dt * 4.5) {
+            this.launchJump(a, -76, false);
+            this.emitSparks(a.x, a.y - 22, 1, idx % 2 === 0 ? 'note' : 'petal');
+          }
+        });
+      } else if (sc.kind === 'orbit_dance' && this.actors.length >= 2) {
+        const centerX = this.stageW * 0.5;
+        const amp = Math.max(28, (this.stageW - 72) * 0.44);
+        const count = this.actors.length;
+        this.actors.forEach((a, idx) => {
+          if (a.dragging) return;
+          const phaseOff = (idx * Math.PI * 2) / count;
+          const targetX = centerX + Math.sin(sc.phase * 2.1 + phaseOff) * amp;
+          const dx = targetX - a.x;
+          a.vx = clamp(dx * 3.4, -95, 95);
+          a.dir = Math.abs(a.vx) > 4 ? (a.vx >= 0 ? 1 : -1) : a.dir;
+          if (Math.random() < dt * 1.1) {
+            this.emitSparks(a.x, a.y - 18, 1, idx % 2 === 0 ? 'petal' : 'star');
+          }
+        });
+      } else if (sc.kind === 'code_review' && this.actors.length >= 2) {
+        const revIdx = sc.leaderIdx ?? 0;
+        const reviewer = this.actors[revIdx] ?? this.actors[0];
+        const peers = this.actors.filter((a) => a.id !== reviewer.id);
+        const leftSpot = 32;
+        const rightSpot = this.stageW - 36;
+        if (!reviewer.dragging) {
+          reviewer.vx = clamp((rightSpot - reviewer.x) * 3.2, -72, 72);
+          reviewer.dir = -1;
+        }
+        const peerSpan = Math.max(40, rightSpot - leftSpot - 46);
+        peers.forEach((p, idx) => {
+          if (p.dragging) return;
+          const slotX = peers.length === 1 ? leftSpot + peerSpan * 0.5 : leftSpot + (peerSpan * idx) / (peers.length - 1);
+          p.vx = clamp((slotX - p.x) * 3.2, -72, 72);
+          p.dir = 1;
+          if (Math.random() < dt * 0.9) {
+            this.emitSparks(p.x, p.y - 22, 1, 'code');
+          }
+        });
+        if (sc.stage === 0 && sc.phase >= 1.55) {
+          sc.stage = 1;
+          const revOffset = Math.floor(Math.random() * CODE_REVIEW_LINES.length);
+          this.setActorBubble(reviewer, CODE_REVIEW_LINES[revOffset % CODE_REVIEW_LINES.length], 2200, now);
+          if (peers[0]) {
+            this.setActorBubble(peers[0], 'LGTM 全票通过 ✓', 2200, now);
+          }
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            this.launchJump(a, -118, false);
+            a.happyUntil = now + 2400;
+            this.emitRing(a.x, GROUND_Y - 2, '#10b981', 24);
+            this.emitSparks(a.x, a.y - 20, 4, 'star');
+          }
+        }
+      } else if (sc.kind === 'group_photo' && this.actors.length >= 2) {
+        const centerX = this.stageW * 0.5;
+        const gap = Math.min(34, Math.max(20, Math.floor((this.stageW - 64) / Math.max(1, this.actors.length - 1))));
+        const startX = centerX - (gap * (this.actors.length - 1)) * 0.5;
+        this.actors.forEach((a, idx) => {
+          if (a.dragging) return;
+          const targetX = clamp(startX + idx * gap, 24, this.stageW - 30);
+          a.vx = clamp((targetX - a.x) * 4.2, -88, 88);
+          if (sc.phase >= 0.85) {
+            a.tilt = (idx % 2 === 0 ? 1 : -1) * (this.reducedMotion ? 0.04 : 0.12);
+          }
+        });
+        if (sc.stage === 0 && sc.phase >= 1.6) {
+          sc.stage = 1;
+          sc.flashAlpha = this.reducedMotion ? 0.22 : 0.72;
+          this.setActorBubble(this.actors[0], '3、2、1 茄子 📸', 2200, now);
+          if (this.actors.length >= 2) {
+            this.setActorBubble(this.actors[this.actors.length - 1], '绝美全家福 ♥', 2100, now);
+          }
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            this.launchJump(a, -110, false);
+            a.happyUntil = now + 2600;
+            this.emitSparks(a.x, a.y - 22, 5, 'heart');
+          }
+        }
+      } else if (sc.kind === 'tug_of_war' && this.actors.length >= 2) {
+        const ordered = [...this.actors].sort((a, b) => a.x - b.x);
+        const mid = Math.ceil(ordered.length / 2);
+        const leftTeam = ordered.slice(0, mid);
+        const rightTeam = ordered.slice(mid);
+        const centerX = this.stageW * 0.5;
+        if (!sc.tugSnapped) {
+          sc.tugOffset = Math.sin(sc.phase * 5.2) * (this.reducedMotion ? 5 : 14);
+          const teamGap = Math.max(18, Math.min(28, Math.floor((this.stageW * 0.34) / Math.max(1, mid))));
+          leftTeam.forEach((a, idx) => {
+            if (a.dragging) return;
+            const tx = clamp(centerX - 24 - (leftTeam.length - 1 - idx) * teamGap + sc.tugOffset, 24, centerX - 18);
+            a.vx = clamp((tx - a.x) * 5.5, -90, 90);
+            a.dir = 1;
+            a.tilt = -0.14;
+          });
+          rightTeam.forEach((a, idx) => {
+            if (a.dragging) return;
+            const tx = clamp(centerX + 24 + idx * teamGap + sc.tugOffset, centerX + 18, this.stageW - 30);
+            a.vx = clamp((tx - a.x) * 5.5, -90, 90);
+            a.dir = -1;
+            a.tilt = 0.14;
+          });
+          if (Math.random() < dt * 3.2) {
+            this.emitSparks(centerX + sc.tugOffset, GROUND_Y - 12, 1, 'spark');
+          }
+          if (sc.phase >= 2.25) {
+            sc.tugSnapped = true;
+            this.emitRing(centerX + sc.tugOffset, GROUND_Y - 12, '#f472b6', 32);
+            this.emitSparks(centerX + sc.tugOffset, GROUND_Y - 14, 12, 'confetti');
+            leftTeam.forEach((a) => {
+              if (a.dragging) return;
+              a.vx = -65;
+              this.launchJump(a, -118, !this.reducedMotion);
+              a.happyUntil = now + 2200;
+            });
+            rightTeam.forEach((a) => {
+              if (a.dragging) return;
+              a.vx = 65;
+              this.launchJump(a, -118, !this.reducedMotion);
+              a.happyUntil = now + 2200;
+            });
+            this.setActorBubble(leftTeam[0], '哎呀绳子断啦哈哈', 2000, now);
+            this.setActorBubble(rightTeam[rightTeam.length - 1], '平局！再来一局 ✦', 2000, now);
+          }
+        }
+      } else if (this.actors.length >= 2) {
+        if (sc.kind === 'boop') {
+          const [i0, i1] = sc.pairIndices ?? [0, 1];
+          const a0 = this.actors[i0] ?? this.actors[0];
+          const a1 = this.actors[i1] ?? this.actors[1];
+          if (a0 && a1 && !a0.dragging && !a1.dragging) {
+            const midX = (a0.x + a1.x) * 0.5;
+            const dx = a1.x - a0.x;
+            const dist = Math.abs(dx);
+            if (dist > this.boopGap + 2) {
+              const sign = dx >= 0 ? 1 : -1;
+              a0.vx = sign * 50;
+              a1.vx = -sign * 50;
+              a0.dir = sign;
+              a1.dir = -sign as 1 | -1;
+            } else {
+              a0.vx = 0;
+              a1.vx = 0;
+              if (!sc.spoken) {
+                sc.spoken = true;
+                this.launchJump(a0, -115, false);
+                this.launchJump(a1, -115, false);
+                a0.happyUntil = now + 2600;
+                a1.happyUntil = now + 2600;
+                const pair = DUO_BANTER_PAIRS[Math.floor(Math.random() * DUO_BANTER_PAIRS.length)];
+                this.setActorBubble(a0, pair[0], 2200, now);
+                const scriptIdSnap = sc.id;
+                this.scheduleTimer(() => {
+                  if (this.social?.id === scriptIdSnap) {
+                    this.setActorBubble(a1, pair[1], 2300);
+                  }
+                }, 340, 'social');
+                // 其余在场宠物全部面向中心跃起喝彩，第 3~6 只不再站着发呆
+                const bystanders = this.actors.filter((p) => p.id !== a0.id && p.id !== a1.id);
+                bystanders.forEach((b, bIdx) => {
+                  if (b.dragging) return;
+                  this.launchJump(b, -102 - (bIdx % 2) * 10, false);
+                  b.dir = midX >= b.x ? 1 : -1;
+                  b.happyUntil = now + 2600;
+                  if (bIdx === 0) {
+                    this.setActorBubble(b, '带上大家一起贴贴 ♥', 2100, now);
+                  }
+                  this.emitSparks(b.x, b.y - 20, 3, 'heart');
+                });
+                this.emitRing(midX, GROUND_Y - 12, '#f472b6', 28);
+                this.emitSparks(midX, GROUND_Y - 24, 8, 'heart');
               }
-              this.emitRing(midX, GROUND_Y - 12, '#f472b6', 28);
-              this.emitSparks(midX, GROUND_Y - 24, 8, 'heart');
             }
           }
-        } else if (this.social.kind === 'chase') {
-          const chaseDir = Math.sin(this.social.phase * 1.4) >= 0 ? 1 : -1;
-          a0.vx = chaseDir * 56;
-          a0.dir = chaseDir;
-          const followDir = a0.x >= a1.x ? 1 : -1;
-          a1.vx = followDir * 50;
-          a1.dir = followDir;
-          if (a2 && !a2.dragging) {
-            const follow2Dir = a1.x >= a2.x ? 1 : -1;
-            a2.vx = follow2Dir * 46;
-            a2.dir = follow2Dir;
+        } else if (sc.kind === 'chase') {
+          const chaseDir = Math.sin(sc.phase * 1.4) >= 0 ? 1 : -1;
+          const lead = this.actors[0];
+          if (lead && !lead.dragging) {
+            lead.vx = chaseDir * 58;
+            lead.dir = chaseDir;
           }
-          if (Math.random() < dt * 2.5) {
-            this.emitSparks(a0.x - chaseDir * 8, GROUND_Y - 4, 1, 'star');
+          // 全体宠物依次追随前一只，形成 2~6 宠老鹰捉小鸡长龙
+          for (let i = 1; i < this.actors.length; i++) {
+            const cur = this.actors[i];
+            const prevActor = this.actors[i - 1];
+            if (cur.dragging || !prevActor) continue;
+            const followDir: 1 | -1 = prevActor.x >= cur.x ? 1 : -1;
+            const followSpeed = Math.max(38, 52 - i * 2);
+            cur.vx = followDir * followSpeed;
+            cur.dir = followDir;
+          }
+          if (lead && Math.random() < dt * 2.5) {
+            this.emitSparks(lead.x - chaseDir * 8, GROUND_Y - 4, 1, 'star');
+          }
+        }
+      }
+
+      // 新增 16 种原创趣味剧本实时物理状态机（同时支持单宠与最多 6 宠）
+      if (sc.kind === 'disco_party') {
+        const beat = Math.floor(sc.phase * 4.4);
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          a.vx = Math.sin(sc.phase * 3.2 + a.id) * (this.reducedMotion ? 10 : 24);
+          a.tilt = Math.sin(sc.phase * 7.2 + a.id * 1.1) * (this.reducedMotion ? 0.05 : 0.18);
+          if (a.y >= GROUND_Y && (beat + a.id) % 2 === 0 && Math.random() < dt * 5.2) {
+            this.launchJump(a, -88 - (a.id % 2) * 16, false);
+            this.emitSparks(a.x, a.y - 22, 1, a.id % 2 === 0 ? 'note' : 'confetti');
+          }
+        }
+      } else if (sc.kind === 'rainbow_bridge') {
+        const dir = sc.paradeDir ?? 1;
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          a.vx = dir * (this.reducedMotion ? 26 : 44);
+          a.dir = dir;
+          if (a.y >= GROUND_Y && Math.random() < dt * 2.4) {
+            this.launchJump(a, -104, false);
+            this.emitSparks(a.x, a.y - 22, 2, 'petal');
+          }
+        }
+        if (this.actors.some((a) => (dir > 0 && a.x >= this.stageW - 34) || (dir < 0 && a.x <= 28))) {
+          sc.paradeDir = (dir * -1) as 1 | -1;
+        }
+      } else if (sc.kind === 'fishing_pond') {
+        if (sc.stage === 0) {
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            a.vx *= Math.pow(0.08, dt);
+            a.dir = 1;
+            a.tilt = Math.sin(sc.phase * 2.6 + a.id) * 0.05;
+          }
+          if (sc.phase >= 1.75) {
+            sc.stage = 1;
+            const lead = this.actors[0];
+            sc.propX = clamp((lead?.x ?? this.stageW * 0.5) + 18, 30, this.stageW - 24);
+            sc.propY = GROUND_Y - 4;
+            sc.propVx = -18;
+            sc.propVy = -148;
+            this.emitRing(sc.propX, GROUND_Y - 2, '#38bdf8', 28);
+            this.emitSparks(sc.propX, GROUND_Y - 8, 8, 'star');
+            for (const a of this.actors) {
+              if (a.dragging) continue;
+              this.launchJump(a, -120, false);
+              a.happyUntil = now + 2400;
+            }
+            this.setActorBubble(this.actors[0], '上大货了！超级锦鲤 ✨', 2300, now);
+            if (this.actors[1]) this.setActorBubble(this.actors[1], '今晚加餐啦 ♥', 2000, now);
+          }
+        } else {
+          sc.propVy = (sc.propVy ?? 0) + 290 * dt;
+          sc.propX = clamp((sc.propX ?? this.stageW * 0.5) + (sc.propVx ?? 0) * dt, 18, this.stageW - 18);
+          sc.propY = clamp((sc.propY ?? GROUND_Y - 12) + (sc.propVy ?? 0) * dt, 8, GROUND_Y - 4);
+        }
+      } else if (sc.kind === 'spotlight_solo') {
+        const star = this.actors[sc.leaderIdx ?? 0] ?? this.actors[0];
+        const centerX = this.stageW * 0.5;
+        if (star && !star.dragging) {
+          sc.propX = star.x;
+          const dx = centerX - star.x;
+          star.vx = Math.abs(dx) > 10 ? clamp(dx * 3.4, -76, 76) : Math.sin(sc.phase * 4.5) * 18;
+          star.dir = Math.sin(sc.phase * 3) >= 0 ? 1 : -1;
+          if (star.y >= GROUND_Y && Math.random() < dt * 2.8) {
+            this.launchJump(star, -132, !this.reducedMotion);
+            this.emitSparks(star.x, star.y - 22, 4, 'star');
+          }
+        }
+        const fans = this.actors.filter((a) => a.id !== star?.id);
+        fans.forEach((f, idx) => {
+          if (f.dragging) return;
+          const side = idx % 2 === 0 ? -1 : 1;
+          const rank = Math.floor(idx / 2) + 1;
+          const targetX = clamp(centerX + side * (36 + rank * 26), 26, this.stageW - 32);
+          f.vx = clamp((targetX - f.x) * 3.2, -70, 70);
+          f.dir = star && star.x >= f.x ? 1 : -1;
+          f.tilt = Math.sin(sc.phase * 5.2 + idx) * (this.reducedMotion ? 0.04 : 0.12);
+          if (Math.random() < dt * 1.1) this.emitSparks(f.x, f.y - 22, 1, 'heart');
+        });
+      } else if (sc.kind === 'campfire_story') {
+        const fireX = this.stageW * 0.5;
+        this.actors.forEach((a, idx) => {
+          if (a.dragging) return;
+          const side = idx % 2 === 0 ? -1 : 1;
+          const ringStep = Math.floor(idx / 2);
+          const targetX = clamp(fireX + side * (28 + ringStep * 26), 24, this.stageW - 30);
+          a.vx = clamp((targetX - a.x) * 3.0, -64, 64);
+          a.dir = fireX >= a.x ? 1 : -1;
+          a.tilt = Math.sin(sc.phase * 2.2 + idx) * 0.06;
+        });
+        if (Math.random() < dt * 3.2) {
+          this.emitSparks(fireX + (Math.random() - 0.5) * 8, GROUND_Y - 14, 1, 'spark');
+        }
+      } else if (sc.kind === 'magic_portal') {
+        const leftPortal = 28;
+        const rightPortal = this.stageW - 34;
+        const cool = sc.portalCool ?? (sc.portalCool = {});
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          const dir = sc.paradeDir ?? -1;
+          a.vx = dir * (this.reducedMotion ? 58 : 94);
+          a.dir = dir;
+          const readyAt = cool[a.id] ?? 0;
+          if (now >= readyAt) {
+            if (dir < 0 && a.x <= leftPortal + 4) {
+              a.x = rightPortal - 4;
+              cool[a.id] = now + 900;
+              this.launchJump(a, -96, !this.reducedMotion);
+              this.emitRing(leftPortal, GROUND_Y - 12, '#38bdf8', 20);
+              this.emitRing(rightPortal, GROUND_Y - 12, '#fb923c', 22);
+              this.emitSparks(rightPortal, GROUND_Y - 14, 5, 'star');
+            } else if (dir > 0 && a.x >= rightPortal - 4) {
+              a.x = leftPortal + 4;
+              cool[a.id] = now + 900;
+              this.launchJump(a, -96, !this.reducedMotion);
+              this.emitRing(rightPortal, GROUND_Y - 12, '#fb923c', 20);
+              this.emitRing(leftPortal, GROUND_Y - 12, '#38bdf8', 22);
+              this.emitSparks(leftPortal, GROUND_Y - 14, 5, 'star');
+            }
+          }
+        }
+      } else if (sc.kind === 'kite_fly') {
+        const lead = this.actors[0];
+        if (lead && !lead.dragging) {
+          const runDir = Math.sin(sc.phase * 1.55) >= 0 ? 1 : -1;
+          lead.vx = runDir * (this.reducedMotion ? 28 : 52);
+          lead.dir = runDir;
+          const kiteTargetX = clamp(lead.x - runDir * 28 + Math.sin(sc.phase * 3.1) * 14, 24, this.stageW - 24);
+          const kiteTargetY = 14 + Math.sin(sc.phase * 3.6) * 4;
+          sc.propX = (sc.propX ?? kiteTargetX) + (kiteTargetX - (sc.propX ?? kiteTargetX)) * Math.min(1, dt * 4.5);
+          sc.propY = (sc.propY ?? kiteTargetY) + (kiteTargetY - (sc.propY ?? kiteTargetY)) * Math.min(1, dt * 4.5);
+        }
+        for (let i = 1; i < this.actors.length; i++) {
+          const a = this.actors[i];
+          if (a.dragging) continue;
+          const kx = sc.propX ?? this.stageW * 0.5;
+          a.vx = clamp((kx - a.x) * 2.2, -58, 58);
+          a.dir = kx >= a.x ? 1 : -1;
+          if (a.y >= GROUND_Y && Math.random() < dt * 1.8) this.launchJump(a, -86, false);
+        }
+      } else if (sc.kind === 'laser_chase') {
+        if (sc.phase < 3.1) {
+          if (Math.floor(sc.phase * 1.7) > sc.stage) {
+            sc.stage = Math.floor(sc.phase * 1.7);
+            sc.propX = clamp(32 + Math.random() * (this.stageW - 64), 30, this.stageW - 30);
+            sc.propY = GROUND_Y - (4 + Math.random() * 14);
+          }
+          const lx = sc.propX ?? this.stageW * 0.5;
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            const dx = lx - a.x;
+            a.dir = dx >= 0 ? 1 : -1;
+            a.vx = Math.abs(dx) > 10 ? a.dir * (this.reducedMotion ? 52 : 96) : 0;
+            if (Math.abs(dx) < 20 && a.y >= GROUND_Y && Math.random() < dt * 5) {
+              this.launchJump(a, -96, false);
+            }
+          }
+        } else if (sc.propActive) {
+          sc.propActive = false;
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            a.vx = 0;
+            this.emitSparks(a.x, a.y - 24, 2, 'sweat');
+          }
+          this.setActorBubble(this.actors[0], '诶？小红点咋没了？', 1600, now);
+        }
+      } else if (sc.kind === 'standup_meeting' && this.actors.length >= 2) {
+        const centerX = this.stageW * 0.5;
+        const gap = Math.min(36, Math.max(22, Math.floor((this.stageW - 68) / Math.max(1, this.actors.length - 1))));
+        const startX = centerX - (gap * (this.actors.length - 1)) * 0.5;
+        if (sc.phase < 2.2) {
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            const tx = clamp(startX + idx * gap, 24, this.stageW - 30);
+            a.vx = clamp((tx - a.x) * 4.5, -80, 80);
+          });
+        } else if (sc.stage === 0) {
+          sc.stage = 1;
+          this.setActorBubble(this.actors[0], '散会！干饭写代码 ✦', 1900, now);
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            a.vx = (idx % 2 === 0 ? -1 : 1) * 66;
+            this.launchJump(a, -118, false);
+            a.happyUntil = now + 2000;
+            this.emitSparks(a.x, a.y - 20, 4, 'star');
+          });
+        }
+      } else if (sc.kind === 'bug_hunt') {
+        if (sc.propActive) {
+          sc.propX = (sc.propX ?? this.stageW * 0.5) + (sc.propVx ?? 44) * dt;
+          if (sc.propX <= 38 || sc.propX >= this.stageW - 38) {
+            sc.propVx = -(sc.propVx ?? 44);
+            sc.propX = clamp(sc.propX, 38, this.stageW - 38);
+          }
+          sc.propY = GROUND_Y - 7 - Math.abs(Math.sin(sc.phase * 9)) * 6;
+          for (const a of this.actors) {
+            if (a.dragging) continue;
+            const dx = sc.propX - a.x;
+            a.dir = dx >= 0 ? 1 : -1;
+            a.vx = a.dir * (this.reducedMotion ? 44 : 78);
+            if (Math.abs(dx) < 28 && Math.random() < dt * 4) {
+              this.emitSparks(sc.propX, sc.propY, 2, 'bolt');
+            }
+          }
+          if (sc.phase >= 2.05) {
+            sc.propActive = false;
+            sc.stage = 1;
+            this.emitRing(sc.propX, GROUND_Y - 8, '#10b981', 32);
+            this.emitSparks(sc.propX, GROUND_Y - 12, 12, 'confetti');
+            this.emitBadge(sc.propX, GROUND_Y - 30, 'FIXED ✓', '#10b981');
+            for (const a of this.actors) {
+              if (a.dragging) continue;
+              a.vx = 0;
+              this.launchJump(a, -126, !this.reducedMotion);
+              a.happyUntil = now + 2200;
+            }
+            this.setActorBubble(this.actors[0], 'Bug 已修复 ✓ 真爽!', 2100, now);
+          }
+        }
+      } else if (sc.kind === 'trampoline') {
+        const bedX = sc.propX ?? this.stageW * 0.5;
+        sc.propPhase = Math.max(0, (sc.propPhase ?? 0) - dt * 5.2);
+        const jumperIdx = Math.floor(sc.phase * 1.15) % this.actors.length;
+        this.actors.forEach((a, idx) => {
+          if (a.dragging) return;
+          if (idx === jumperIdx) {
+            const dx = bedX - a.x;
+            a.vx = clamp(dx * 3.8, -88, 88);
+            a.dir = dx >= 0 ? 1 : -1;
+            if (Math.abs(dx) < 22 && a.y >= GROUND_Y) {
+              sc.propPhase = 1;
+              this.launchJump(a, -152, !this.reducedMotion);
+              this.emitRing(bedX, GROUND_Y - 2, '#38bdf8', 26);
+              this.emitSparks(bedX, GROUND_Y - 10, 5, 'star');
+            }
+          } else {
+            const side = idx % 2 === 0 ? -1 : 1;
+            const tx = clamp(bedX + side * (42 + (idx % 3) * 24), 26, this.stageW - 32);
+            a.vx = clamp((tx - a.x) * 2.5, -52, 52);
+            a.dir = bedX >= a.x ? 1 : -1;
+          }
+        });
+      } else if (sc.kind === 'pyramid_cheer' && this.actors.length >= 2) {
+        const centerX = this.stageW * 0.5;
+        const topCount = this.actors.length >= 5 ? 2 : 1;
+        const baseActors = this.actors.slice(0, this.actors.length - topCount);
+        const topActors = this.actors.slice(this.actors.length - topCount);
+        if (sc.phase < 2.6) {
+          const baseGap = 28;
+          const baseStart = centerX - (baseGap * (baseActors.length - 1)) * 0.5;
+          baseActors.forEach((a, idx) => {
+            if (a.dragging) return;
+            const tx = clamp(baseStart + idx * baseGap, 26, this.stageW - 32);
+            a.vx = clamp((tx - a.x) * 4.6, -80, 80);
+            if (sc.phase >= 0.65) {
+              a.scaleX += (1.1 - a.scaleX) * Math.min(1, dt * 10);
+              a.scaleY += (0.88 - a.scaleY) * Math.min(1, dt * 10);
+            }
+          });
+          const topStart = centerX - (26 * (topActors.length - 1)) * 0.5;
+          topActors.forEach((a, idx) => {
+            if (a.dragging) return;
+            const tx = clamp(topStart + idx * 26, 26, this.stageW - 32);
+            a.vx = clamp((tx - a.x) * 4.8, -90, 90);
+            if (sc.phase >= 0.65) {
+              a.y += (GROUND_Y - 19 - a.y) * Math.min(1, dt * 12);
+              a.vy = 0;
+              a.tilt = Math.sin(sc.phase * 4.5 + idx) * 0.1;
+            }
+          });
+          if (sc.stage === 0 && sc.phase >= 0.85) {
+            sc.stage = 1;
+            this.setActorBubble(topActors[0], '站高点比耶 ✌️', 1800, now);
+            this.emitSparks(centerX, GROUND_Y - 34, 6, 'star');
+          }
+        } else if (sc.stage < 2) {
+          sc.stage = 2;
+          this.setActorBubble(this.actors[0], '叠罗汉大成功 ✦', 1800, now);
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            a.vx = (idx % 2 === 0 ? -1 : 1) * 58;
+            this.launchJump(a, -118, false);
+            this.emitSparks(a.x, a.y - 20, 4, 'confetti');
+          });
+        }
+      } else if (sc.kind === 'musical_chairs' && this.actors.length >= 2 && sc.chairXs?.length) {
+        const chairs = sc.chairXs;
+        if (sc.phase < 1.8) {
+          const leftLim = Math.max(26, chairs[0] - 14);
+          const rightLim = Math.min(this.stageW - 32, chairs[chairs.length - 1] + 14);
+          const span = Math.max(40, rightLim - leftLim);
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            const p = ((sc.phase * 0.55 + idx / this.actors.length) % 1) * 2;
+            const norm = p <= 1 ? p : 2 - p;
+            const tx = leftLim + norm * span;
+            a.vx = clamp((tx - a.x) * 5.2, -92, 92);
+            a.dir = a.vx >= 0 ? 1 : -1;
+            if (Math.random() < dt * 0.9) this.emitSparks(a.x, a.y - 22, 1, 'note');
+          });
+        } else {
+          if (sc.stage === 0) {
+            sc.stage = 1;
+            const loser = this.actors[this.actors.length - 1];
+            this.setActorBubble(this.actors[0], '抢到凳子啦！耶 ♪', 2100, now);
+            if (loser) {
+              this.setActorBubble(loser, '哎呀慢了半拍 😅', 2100, now);
+              if (!this.reducedMotion) loser.shakeUntil = now + 680;
+              this.emitSparks(loser.x, loser.y - 22, 4, 'sweat');
+            }
+          }
+          this.actors.forEach((a, idx) => {
+            if (a.dragging) return;
+            if (idx < chairs.length) {
+              const cx = chairs[idx];
+              a.vx = clamp((cx - a.x) * 6.5, -110, 110);
+              a.scaleX += (1.14 - a.scaleX) * Math.min(1, dt * 10);
+              a.scaleY += (0.86 - a.scaleY) * Math.min(1, dt * 10);
+            } else {
+              a.vx *= Math.pow(0.1, dt);
+            }
+          });
+        }
+      } else if (sc.kind === 'paper_plane') {
+        const px = sc.propX ?? this.stageW * 0.5;
+        const py = sc.propY ?? 22;
+        const dir = sc.paradeDir ?? 1;
+        const nextX = px + (sc.propVx ?? dir * 90) * dt;
+        const nextY = clamp(16 + Math.sin(sc.phase * 2.6) * 9, 8, 34);
+        let nextVx = sc.propVx ?? dir * 90;
+        if (nextX <= 20 || nextX >= this.stageW - 20) {
+          nextVx = -nextVx;
+        }
+        sc.propX = clamp(nextX, 20, this.stageW - 20);
+        sc.propY = nextY;
+        sc.propVx = nextVx;
+        sc.propVy = (nextY - py) / Math.max(0.01, dt);
+        const trail = sc.planeTrail ?? (sc.planeTrail = []);
+        trail.push({ x: sc.propX, y: sc.propY });
+        if (trail.length > 18) trail.shift();
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          const dx = sc.propX - a.x;
+          a.dir = dx >= 0 ? 1 : -1;
+          a.vx = Math.abs(dx) > 16 ? clamp(dx * 1.9, -62, 62) : 0;
+        }
+      } else if (sc.kind === 'tai_chi') {
+        const sway = Math.sin(sc.phase * 1.65);
+        for (const a of this.actors) {
+          if (a.dragging) continue;
+          a.vx = sway * 16;
+          a.dir = sway >= 0 ? 1 : -1;
+          a.tilt = sway * (this.reducedMotion ? 0.03 : 0.09);
+          a.scaleY = 1 + Math.sin(sc.phase * 2.1) * 0.07;
+          a.scaleX = 1 - Math.sin(sc.phase * 2.1) * 0.05;
+          if (Math.random() < dt * 0.55) {
+            this.emitSparks(a.x, a.y - 22, 1, 'petal');
           }
         }
       }
     }
 
-    // 更新抛接光学能量球物理（支持 2~3 宠接力传球）
+    // 更新抛接光学能量球 / 烫手火球物理（支持 2~6 宠全员接力传球）
     if (this.orb && this.actors.length >= 2) {
       const o = this.orb;
       o.trail.push({ x: o.x, y: o.y });
       if (o.trail.length > 10) o.trail.shift();
-      o.vy += 380 * dt;
+      o.vy += (o.hot ? 460 : 380) * dt;
       o.x += o.vx * dt;
       o.y += o.vy * dt;
       const catcher = this.actors[o.targetActorIdx];
       if (catcher && Math.hypot(o.x - catcher.x, o.y - (catcher.y - 16)) <= 22) {
-        this.launchJump(catcher, -105, false);
+        this.launchJump(catcher, o.hot ? -115 : -105, false);
         catcher.happyUntil = now + 1800;
         this.emitRing(o.x, o.y, o.color, 20);
-        this.emitSparks(o.x, o.y, 6, 'star');
+        this.emitSparks(o.x, o.y, 6, o.hot ? 'spark' : 'star');
         if (o.bouncesLeft > 0) {
           const nextIdx = (o.targetActorIdx + 1) % this.actors.length;
           const nextTarget = this.actors[nextIdx];
           const dx = nextTarget.x - catcher.x;
-          const orbColors = ['#38bdf8', '#a78bfa', '#34d399', '#f472b6'];
-          o.vx = dx / 0.72;
-          o.vy = -135;
+          const flightT = o.hot
+            ? clamp(Math.abs(dx) / (215 + (6 - Math.min(6, o.bouncesLeft)) * 18), 0.24, 0.44)
+            : clamp(Math.abs(dx) / 145, 0.48, 0.85);
+          const orbColors = o.hot
+            ? ['#ef4444', '#f97316', '#fbbf24', '#fb7185']
+            : ['#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#2dd4bf', '#818cf8', '#fb7185'];
+          const catchLines = o.hot
+            ? ['好烫快传 🔥', '接稳别炸!', '甩给你啦!', '快要爆了 ⚡']
+            : ['接招~', '漂亮接杀 ✦', '空中接力!', '反手扣球 ⚡'];
+          o.vx = dx / flightT;
+          o.vy = o.hot ? -118 : -135;
           o.targetActorIdx = nextIdx;
           o.bouncesLeft--;
           o.color = orbColors[nextIdx % orbColors.length];
           catcher.dir = dx >= 0 ? 1 : -1;
-          catcher.bubbleText = o.bouncesLeft === 0 ? '漂亮！✦' : '接招~';
-          catcher.bubbleUntil = now + 1500;
+          this.setActorBubble(
+            catcher,
+            o.bouncesLeft === 0 ? (o.hot ? '小心最后一下!' : '完美收球 ✦') : catchLines[o.bouncesLeft % catchLines.length],
+            1400,
+            now
+          );
         } else {
+          if (o.hot) {
+            this.emitRing(catcher.x, catcher.y - 16, '#ef4444', 32);
+            this.emitSparks(catcher.x, catcher.y - 20, 10, 'confetti');
+            this.emitSparks(catcher.x, catcher.y - 24, 4, 'sweat');
+            if (!this.reducedMotion) catcher.shakeUntil = now + 680;
+            this.setActorBubble(catcher, '哎呀在我手里爆啦 😅', 2200, now);
+          }
           this.orb = null;
         }
       } else if (o.y > GROUND_Y + 6 || o.x < 4 || o.x > this.stageW - 4) {
         this.orb = null;
+      }
+    }
+
+    // 更新流星雨粒子
+    for (let i = this.meteors.length - 1; i >= 0; i--) {
+      const m = this.meteors[i];
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      m.life -= dt * 0.95;
+      if (m.life <= 0 || m.x < -30 || m.y > STAGE_H) {
+        this.meteors.splice(i, 1);
       }
     }
 
@@ -2611,7 +4196,18 @@ export class PrismMascotStage {
           a.spinVel = 0;
         }
       }
-      if (this.social?.kind !== 'sing') {
+      const keepSocialTilt =
+        this.social?.kind === 'sing' ||
+        this.social?.kind === 'meteor_wish' ||
+        this.social?.kind === 'group_photo' ||
+        this.social?.kind === 'disco_party' ||
+        this.social?.kind === 'fishing_pond' ||
+        this.social?.kind === 'spotlight_solo' ||
+        this.social?.kind === 'campfire_story' ||
+        this.social?.kind === 'pyramid_cheer' ||
+        this.social?.kind === 'tai_chi' ||
+        (this.social?.kind === 'tug_of_war' && !this.social.tugSnapped);
+      if (!keepSocialTilt) {
         const targetTilt = this.reducedMotion
           ? 0
           : a.dragging
@@ -2624,8 +4220,13 @@ export class PrismMascotStage {
 
       if (a.dragging) continue;
 
-      // 重力与弹性落地挤压形变
-      if (a.y < GROUND_Y || a.vy < 0) {
+      // 重力与弹性落地挤压形变（叠罗汉顶层短暂悬空时豁免重力）
+      const isPyramidTop =
+        this.social?.kind === 'pyramid_cheer' &&
+        this.social.phase >= 0.65 &&
+        this.social.phase < 2.6 &&
+        a.id >= this.actors.length - (this.actors.length >= 5 ? 2 : 1);
+      if (!isPyramidTop && (a.y < GROUND_Y || a.vy < 0)) {
         a.vy += 440 * dt;
         a.y += a.vy * dt;
         if (a.y >= GROUND_Y) {
@@ -2647,10 +4248,19 @@ export class PrismMascotStage {
       const passiveSocial =
         !this.social ||
         this.social.kind === 'toss' ||
+        this.social.kind === 'hot_potato' ||
         this.social.kind === 'cheer_duo' ||
         this.social.kind === 'wave_jump' ||
         this.social.kind === 'stretch' ||
-        this.social.kind === 'firework_show';
+        this.social.kind === 'firework_show' ||
+        this.social.kind === 'domino_hop' ||
+        this.social.kind === 'nap_yawn' ||
+        (this.social.kind === 'hide_peek' && this.social.stage > 0) ||
+        (this.social.kind === 'acrobatics' && this.social.stage > 0) ||
+        (this.social.kind === 'bug_hunt' && !this.social.propActive) ||
+        (this.social.kind === 'standup_meeting' && this.social.stage > 0) ||
+        (this.social.kind === 'pyramid_cheer' && this.social.stage >= 2) ||
+        (this.social.kind === 'tug_of_war' && this.social.tugSnapped);
       if (passiveSocial) {
         if (sleeping) {
           a.vx *= Math.pow(0.1, dt);
@@ -2717,20 +4327,29 @@ export class PrismMascotStage {
       }
     }
 
-    // 多宠轻量刚体防重叠（支持 2~3 只两两配对推开）
-    if (this.actors.length >= 2) {
-      const minGap = this.social?.kind === 'boop' ? 28 : 38;
+    // 多宠自适应刚体防重叠（支持 2~6 只并按舞台宽度自动缩放安全间距，杜绝窄窗抖动）
+    const skipStrictGap =
+      this.social?.kind === 'orbit_dance' ||
+      this.social?.kind === 'group_photo' ||
+      this.social?.kind === 'pyramid_cheer' ||
+      this.social?.kind === 'musical_chairs' ||
+      this.social?.kind === 'campfire_story' ||
+      this.social?.kind === 'magic_portal' ||
+      (this.social?.kind === 'tug_of_war' && !this.social.tugSnapped);
+    if (this.actors.length >= 2 && !skipStrictGap) {
+      const gap = this.social?.kind === 'boop' || this.social?.kind === 'conga' ? this.boopGap : this.minGap;
+      const rightEdge = Math.max(24, this.stageW - 30);
       for (let i = 0; i < this.actors.length; i++) {
         for (let j = i + 1; j < this.actors.length; j++) {
           const a = this.actors[i];
           const b = this.actors[j];
           if (a.dragging || b.dragging) continue;
           const dx = b.x - a.x;
-          if (Math.abs(dx) < minGap) {
+          if (Math.abs(dx) < gap) {
             const sign = dx === 0 ? (i % 2 === 0 ? 1 : -1) : dx > 0 ? 1 : -1;
-            const push = (minGap - Math.abs(dx)) * 0.5 * sign;
-            a.x = clamp(a.x - push, 24, this.stageW - 30);
-            b.x = clamp(b.x + push, 24, this.stageW - 30);
+            const push = (gap - Math.abs(dx)) * 0.5 * sign;
+            a.x = clamp(a.x - push, 24, rightEdge);
+            b.x = clamp(b.x + push, 24, rightEdge);
           }
         }
       }
@@ -2782,6 +4401,31 @@ export class PrismMascotStage {
     const now = Date.now();
     const sleeping = this.isSleeping(now);
 
+    // 绘制流星雨流光尾迹
+    for (const m of this.meteors) {
+      ctx.save();
+      ctx.globalAlpha = clamp(m.life, 0, 1);
+      const speed = Math.hypot(m.vx, m.vy) || 1;
+      const tailX = m.x - (m.vx / speed) * m.len;
+      const tailY = m.y - (m.vy / speed) * m.len;
+      const grad = ctx.createLinearGradient(m.x, m.y, tailX, tailY);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.35, m.color);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(m.x, m.y);
+      ctx.lineTo(tailX, tailY);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // 绘制柔光冲击环
     for (const rg of this.rings) {
       ctx.save();
@@ -2794,13 +4438,60 @@ export class PrismMascotStage {
       ctx.restore();
     }
 
+    // 绘制光绳拔河剧本中的实时发光能量绳与中心能量结
+    if (this.social?.kind === 'tug_of_war' && !this.social.tugSnapped && this.actors.length >= 2) {
+      const xs = this.actors.map((a) => a.x);
+      const leftX = Math.min(...xs);
+      const rightX = Math.max(...xs);
+      const ropeY = GROUND_Y - 10;
+      const knotX = this.stageW * 0.5 + this.social.tugOffset;
+      ctx.save();
+      const grad = ctx.createLinearGradient(leftX, ropeY, rightX, ropeY);
+      grad.addColorStop(0, '#38bdf8');
+      grad.addColorStop(0.5, '#f472b6');
+      grad.addColorStop(1, '#a78bfa');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(leftX, ropeY);
+      ctx.quadraticCurveTo(knotX, ropeY + Math.sin(this.social.phase * 14) * 2.2, rightX, ropeY);
+      ctx.stroke();
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(knotX, ropeY, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 绘制背景层专属舞台道具（位于宠物后方，绝不遮挡宠物正脸）
+    this.renderSocialBackdropProps(ctx);
+
     for (const a of this.actors) {
       this.drawActor(ctx, a, now, sleeping);
     }
+
+    // 绘制前景层专属舞台道具（钓竿锦鲤、风筝、激光点、野生 Bug、折纸飞机）
+    this.renderSocialForegroundProps(ctx);
+
     this.renderBubbles(ctx, now);
     this.syncHitBoxes();
 
-    // 绘制双宠/三宠抛接的光学能量球及流光尾迹
+    // 绘制全家福合影柔和快门闪光
+    if (this.social && this.social.flashAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(this.social.flashAlpha * 0.55, 0, 0.45);
+      ctx.fillStyle = this.opts.isDark ? '#e0f2fe' : '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(6, 4, this.stageW - 12, STAGE_H - 8, 12);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 绘制多宠抛接的光学能量球 / 烫手火球及流光尾迹
     if (this.orb) {
       const o = this.orb;
       ctx.save();
@@ -2888,6 +4579,348 @@ export class PrismMascotStage {
       ctx.textBaseline = 'middle';
       ctx.fillStyle = bg.color;
       ctx.fillText(bg.text, bg.x, bg.y);
+      ctx.restore();
+    }
+  }
+
+  /** 绘制背景层互动剧本专属道具（霓虹迪斯科、彩虹拱桥、聚光灯、星夜篝火、传送门、弹簧床、抢椅子、太极光晕） */
+  private renderSocialBackdropProps(ctx: CanvasRenderingContext2D): void {
+    const sc = this.social;
+    if (!sc) return;
+    const cx = this.stageW * 0.5;
+
+    if (sc.kind === 'disco_party') {
+      ctx.save();
+      const beamColors = ['rgba(56,189,248,0.16)', 'rgba(244,114,182,0.16)', 'rgba(167,139,250,0.16)', 'rgba(251,191,36,0.15)'];
+      const speed = this.reducedMotion ? 0.6 : 2.1;
+      for (let i = 0; i < 4; i++) {
+        const ang = Math.sin(sc.phase * speed + i * 1.57) * 0.95;
+        const tx = cx + Math.sin(ang) * (this.stageW * 0.48);
+        ctx.fillStyle = beamColors[i];
+        ctx.beginPath();
+        ctx.moveTo(cx, 12);
+        ctx.lineTo(tx - 16, GROUND_Y + 2);
+        ctx.lineTo(tx + 16, GROUND_Y + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(148,163,184,0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, 0);
+      ctx.lineTo(cx, 8);
+      ctx.stroke();
+      const ballGrad = ctx.createRadialGradient(cx - 2, 10, 1, cx, 12, 6.5);
+      ballGrad.addColorStop(0, '#ffffff');
+      ballGrad.addColorStop(0.55, '#93c5fd');
+      ballGrad.addColorStop(1, '#6366f1');
+      ctx.fillStyle = ballGrad;
+      ctx.beginPath();
+      ctx.arc(cx, 12, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'rainbow_bridge') {
+      const colors = ['#f43f5e', '#fb923c', '#facc15', '#34d399', '#38bdf8', '#a78bfa'];
+      const reveal = clamp(sc.phase / 1.1, 0.1, 1);
+      const rx = Math.max(44, Math.min(this.stageW * 0.44, this.stageW * 0.5 - 10));
+      ctx.save();
+      ctx.globalAlpha = this.opts.isDark ? 0.38 : 0.44;
+      colors.forEach((col, i) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.ellipse(cx, GROUND_Y + 2, Math.max(12, rx - i * 3), 44 - i * 2.4, 0, Math.PI, Math.PI + Math.PI * reveal);
+        ctx.stroke();
+      });
+      ctx.restore();
+    } else if (sc.kind === 'spotlight_solo') {
+      const sx = clamp(sc.propX ?? cx, 24, Math.max(24, this.stageW - 24));
+      ctx.save();
+      const grad = ctx.createLinearGradient(sx, 0, sx, GROUND_Y + 4);
+      grad.addColorStop(0, 'rgba(253,224,71,0.30)');
+      grad.addColorStop(1, 'rgba(253,224,71,0.04)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(sx - 8, 0);
+      ctx.lineTo(sx + 8, 0);
+      ctx.lineTo(sx + 28, GROUND_Y + 2);
+      ctx.lineTo(sx - 28, GROUND_Y + 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(251,191,36,0.22)';
+      ctx.beginPath();
+      ctx.ellipse(sx, GROUND_Y + 1, 20, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'campfire_story') {
+      const flick = Math.sin(sc.phase * 14) * 1.6;
+      ctx.save();
+      const glow = ctx.createRadialGradient(cx, GROUND_Y - 8, 2, cx, GROUND_Y - 8, 28);
+      glow.addColorStop(0, 'rgba(251,146,60,0.34)');
+      glow.addColorStop(1, 'rgba(251,146,60,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, GROUND_Y - 8, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, GROUND_Y);
+      ctx.lineTo(cx + 8, GROUND_Y - 4);
+      ctx.moveTo(cx + 8, GROUND_Y);
+      ctx.lineTo(cx - 8, GROUND_Y - 4);
+      ctx.stroke();
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, GROUND_Y - 3);
+      ctx.quadraticCurveTo(cx - 4, GROUND_Y - 16 - flick, cx, GROUND_Y - 19 - flick);
+      ctx.quadraticCurveTo(cx + 4, GROUND_Y - 16 - flick, cx + 6, GROUND_Y - 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(cx - 3, GROUND_Y - 3);
+      ctx.quadraticCurveTo(cx, GROUND_Y - 13 + flick * 0.5, cx + 3, GROUND_Y - 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'magic_portal') {
+      const portals: Array<{ x: number; c1: string; c2: string }> = [
+        { x: 18, c1: '#38bdf8', c2: '#6366f1' },
+        { x: Math.max(36, this.stageW - 22), c1: '#fb923c', c2: '#f43f5e' }
+      ];
+      ctx.save();
+      for (const p of portals) {
+        const pulse = 1 + Math.sin(sc.phase * 7) * 0.08;
+        ctx.strokeStyle = p.c1;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(p.x, GROUND_Y - 13, 6.5 * pulse, 15 * pulse, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = p.c2;
+        ctx.globalAlpha = 0.24;
+        ctx.beginPath();
+        ctx.ellipse(p.x, GROUND_Y - 13, 5 * pulse, 12.5 * pulse, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+    } else if (sc.kind === 'trampoline') {
+      const bx = clamp(sc.propX ?? cx, 28, Math.max(28, this.stageW - 28));
+      const dip = (sc.propPhase ?? 0) * 4.5;
+      ctx.save();
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(bx - 22, GROUND_Y - 4);
+      ctx.lineTo(bx - 24, GROUND_Y + 2);
+      ctx.moveTo(bx + 22, GROUND_Y - 4);
+      ctx.lineTo(bx + 24, GROUND_Y + 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx - 24, GROUND_Y - 4);
+      ctx.quadraticCurveTo(bx, GROUND_Y - 4 + dip, bx + 24, GROUND_Y - 4);
+      ctx.stroke();
+      ctx.restore();
+    } else if (sc.kind === 'musical_chairs' && sc.chairXs) {
+      ctx.save();
+      for (const rawX of sc.chairXs) {
+        const x = clamp(rawX, 16, Math.max(16, this.stageW - 16));
+        ctx.fillStyle = this.opts.isDark ? 'rgba(167,139,250,0.42)' : 'rgba(99,102,241,0.34)';
+        ctx.strokeStyle = '#a78bfa';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(x - 8, GROUND_Y - 4, 16, 5, 2.5);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (sc.kind === 'tai_chi') {
+      ctx.save();
+      ctx.translate(cx, GROUND_Y - 22);
+      ctx.rotate(sc.phase * (this.reducedMotion ? 0.35 : 0.95));
+      ctx.globalAlpha = this.opts.isDark ? 0.28 : 0.22;
+      ctx.strokeStyle = '#2dd4bf';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#2dd4bf';
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.arc(0, 7.5, 7.5, Math.PI * 0.5, -Math.PI * 0.5, true);
+      ctx.arc(0, -7.5, 7.5, Math.PI * 0.5, -Math.PI * 0.5, false);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, -7.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f766e';
+      ctx.beginPath();
+      ctx.arc(0, 7.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  /** 绘制前景层互动剧本专属道具（星海钓鱼、放风筝、激光红点、野生 Bug、折纸飞机） */
+  private renderSocialForegroundProps(ctx: CanvasRenderingContext2D): void {
+    const sc = this.social;
+    if (!sc) return;
+
+    if (sc.kind === 'fishing_pond') {
+      const lead = this.actors[0];
+      if (!lead) return;
+      ctx.save();
+      const tipX = clamp(lead.x + 17, 16, this.stageW - 14);
+      const tipY = lead.y - 25 + (sc.stage >= 1 ? -6 : Math.sin(sc.phase * 4) * 1.5);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(lead.x + 4, lead.y - 10);
+      ctx.lineTo(tipX, tipY);
+      ctx.stroke();
+      const bobX = clamp(
+        sc.stage >= 1 ? (sc.propX ?? tipX) : tipX + Math.sin(sc.phase * 3.5) * 2,
+        12,
+        Math.max(12, this.stageW - 12)
+      );
+      const bobY = sc.stage >= 1 ? (sc.propY ?? GROUND_Y - 14) : GROUND_Y - 3 + Math.sin(sc.phase * 5) * 1.4;
+      ctx.strokeStyle = 'rgba(186,230,253,0.75)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(bobX, bobY);
+      ctx.stroke();
+      if (sc.stage === 0) {
+        ctx.fillStyle = '#f43f5e';
+        ctx.beginPath();
+        ctx.arc(bobX, bobY, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.ellipse(bobX, bobY, 5.5, 3.1, -0.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath();
+        ctx.moveTo(bobX + 4.5, bobY + 1);
+        ctx.lineTo(bobX + 8.5, bobY - 1.5);
+        ctx.lineTo(bobX + 8.2, bobY + 3.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (sc.kind === 'kite_fly') {
+      const lead = this.actors[0];
+      const kx = clamp(sc.propX ?? this.stageW * 0.5, 16, Math.max(16, this.stageW - 16));
+      const ky = sc.propY ?? 15;
+      ctx.save();
+      if (lead) {
+        ctx.strokeStyle = 'rgba(148,163,184,0.65)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(lead.x, lead.y - 12);
+        ctx.quadraticCurveTo((lead.x + kx) * 0.5, (lead.y + ky) * 0.5 + 8, kx, ky + 5);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#f472b6';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(kx, ky + 5);
+      ctx.quadraticCurveTo(kx - 6, ky + 10 + Math.sin(sc.phase * 8) * 2, kx - 12, ky + 13);
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(kx, ky - 6);
+      ctx.lineTo(kx + 5.5, ky);
+      ctx.lineTo(kx, ky + 6);
+      ctx.lineTo(kx - 5.5, ky);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.moveTo(kx, ky - 6);
+      ctx.lineTo(kx + 5.5, ky);
+      ctx.lineTo(kx, ky);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'laser_chase' && sc.propActive) {
+      const lx = clamp(sc.propX ?? this.stageW * 0.5, 10, Math.max(10, this.stageW - 10));
+      const ly = sc.propY ?? GROUND_Y - 5;
+      ctx.save();
+      ctx.fillStyle = 'rgba(239,68,68,0.34)';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 5.5 + Math.sin(sc.phase * 22) * 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'bug_hunt' && sc.propActive) {
+      const bx = clamp(sc.propX ?? this.stageW * 0.5, 12, Math.max(12, this.stageW - 12));
+      const by = sc.propY ?? GROUND_Y - 7;
+      ctx.save();
+      ctx.fillStyle = '#c026d3';
+      ctx.beginPath();
+      ctx.ellipse(bx, by, 5.2, 3.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f0abfc';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx - 2, by - 3);
+      ctx.lineTo(bx - 4.5, by - 6.5);
+      ctx.moveTo(bx + 2, by - 3);
+      ctx.lineTo(bx + 4.5, by - 6.5);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(bx - 1.6, by - 0.5, 0.9, 0, Math.PI * 2);
+      ctx.arc(bx + 1.6, by - 0.5, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (sc.kind === 'paper_plane') {
+      const px = clamp(sc.propX ?? this.stageW * 0.5, 12, Math.max(12, this.stageW - 12));
+      const py = sc.propY ?? 18;
+      const trail = sc.planeTrail ?? [];
+      ctx.save();
+      if (trail.length >= 2) {
+        ctx.strokeStyle = this.opts.isDark ? 'rgba(125,211,252,0.48)' : 'rgba(14,165,233,0.42)';
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(trail[0].x, trail[0].y);
+        for (let i = 1; i < trail.length; i++) {
+          ctx.lineTo(trail[i].x, trail[i].y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const ang = Math.atan2(sc.propVy ?? 0, sc.propVx ?? 1);
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-6, -4.5);
+      ctx.lineTo(-3.2, 0);
+      ctx.lineTo(-6, 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
   }
@@ -3034,33 +5067,44 @@ export class PrismMascotStage {
     ctx.restore();
   }
 
-  /** 统一绘制全部宠物的状态气泡，并对多宠并发气泡做水平错位防重叠 */
+  /** 统一绘制宠物状态气泡：多宠智能限流（最多同屏 3~4 条）+ 水平错位与溢出跳过，杜绝 6 宠同台糊块 */
   private renderBubbles(ctx: CanvasRenderingContext2D, now: number): void {
-    const placed: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-    const speaking = this.actors.filter((a) => a.bubbleText && now < a.bubbleUntil).sort((a, b) => a.x - b.x);
-    if (speaking.length === 0) return;
+    const active = this.actors.filter((a) => a.bubbleText && now < a.bubbleUntil);
+    if (active.length === 0) return;
 
+    const maxConcurrent = this.stageW >= 400 ? 4 : 3;
+    const prioritized = [...active]
+      .sort((a, b) => (b.bubbleAt || b.bubbleUntil) - (a.bubbleAt || a.bubbleUntil) || a.id - b.id)
+      .slice(0, maxConcurrent)
+      .sort((a, b) => a.x - b.x);
+
+    const placed: Array<{ left: number; right: number; top: number; bottom: number }> = [];
     ctx.save();
     ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
-    for (const a of speaking) {
+    for (const a of prioritized) {
       const tw = ctx.measureText(a.bubbleText).width;
       const bw = Math.min(this.stageW - 10, tw + 12);
       const bh = 17;
       let bx = clamp(a.x - bw / 2, 4, this.stageW - bw - 4);
       let by = Math.max(2, a.y - 49);
+      let clipped = false;
 
       for (const prev of placed) {
         const horizOverlap = bx < prev.right + 4 && bx + bw > prev.left - 4;
         const vertOverlap = by < prev.bottom + 2 && by + bh > prev.top - 2;
         if (horizOverlap && vertOverlap) {
           const shiftedX = clamp(prev.right + 4, 4, this.stageW - bw - 4);
-          if (shiftedX >= prev.right + 2) {
+          if (shiftedX >= prev.right + 2 && shiftedX + bw <= this.stageW - 4) {
             bx = shiftedX;
+          } else if (prev.top - bh - 2 >= 1) {
+            by = prev.top - bh - 2;
           } else {
-            by = Math.max(1, prev.top - bh - 2);
+            clipped = true;
+            break;
           }
         }
       }
+      if (clipped) continue;
       placed.push({ left: bx, right: bx + bw, top: by, bottom: by + bh });
 
       ctx.fillStyle = this.opts.isDark ? 'rgba(17, 22, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)';

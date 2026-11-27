@@ -127,7 +127,7 @@ function normalizeAccentPreset(val: unknown): PrismAccentPreset {
   return DEFAULT_SETTINGS.appearance.accentPreset;
 }
 
-export const MAX_MASCOT_ROSTER = 3;
+export const MAX_MASCOT_ROSTER = 6;
 export const ALL_MASCOT_SPECIES: readonly MascotSpecies[] = [
   'prism-sprite',
   'quantum-fox',

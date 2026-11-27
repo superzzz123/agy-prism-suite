@@ -520,7 +520,7 @@ function normalizeAccentPreset(val) {
   if (val === "prism" || val === "iris" || val === "amber" || val === "cobalt" || val === "model") return val;
   return DEFAULT_SETTINGS.appearance.accentPreset;
 }
-var MAX_MASCOT_ROSTER = 3;
+var MAX_MASCOT_ROSTER = 6;
 var ALL_MASCOT_SPECIES = [
   "prism-sprite",
   "quantum-fox",
@@ -7671,41 +7671,53 @@ function attachTarget(target, settings) {
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
         } else if (body.type === "mascot_ask") {
           void (async () => {
-            const latestSettings = loadSettings(dataDir);
-            const isBlank = Boolean(body.isNewChat);
-            const strict = isBlank || Boolean(body.conversationId);
-            const [quota, session, todayUsage] = await Promise.all([
-              quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }),
-              Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
-              Promise.resolve(analyticsService.getRichUsageDashboard("today", 20))
-            ]);
-            const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
-            const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
-            const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
-            const requestedEffort = body.effort === "low" || body.effort === "medium" || body.effort === "high" || body.effort === "xhigh" ? body.effort : latestSettings.layer2Cdp.mascotEffort;
-            const res = await runMascotQuickQuery({
-              kind: body.kind || "cheer",
-              species: body.species || roster[0] || latestSettings.layer2Cdp.mascotSpecies || "prism-sprite",
-              duo: Boolean(body.duo || roster.length >= 2),
-              roster,
-              question: body.question,
-              model: requestedModel,
-              effort: requestedEffort,
-              session,
-              taskProgress,
-              quota,
-              todayUsage
-            });
-            send("Runtime.evaluate", {
-              expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
-                type: "mascot_reply",
-                requestId: body.requestId,
-                reply: res.reply,
-                partnerReply: res.partnerReply,
-                modelUsed: res.modelUsed
-              })})`,
-              silent: true
-            });
+            try {
+              const latestSettings = loadSettings(dataDir);
+              const isBlank = Boolean(body.isNewChat);
+              const strict = isBlank || Boolean(body.conversationId);
+              const [quota, session, todayUsage] = await Promise.all([
+                quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }),
+                Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
+                Promise.resolve(analyticsService.getRichUsageDashboard("today", 20))
+              ]);
+              const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+              const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
+              const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
+              const requestedEffort = body.effort === "low" || body.effort === "medium" || body.effort === "high" || body.effort === "xhigh" ? body.effort : latestSettings.layer2Cdp.mascotEffort;
+              const res = await runMascotQuickQuery({
+                kind: body.kind || "cheer",
+                species: body.species || roster[0] || latestSettings.layer2Cdp.mascotSpecies || "prism-sprite",
+                duo: Boolean(body.duo || roster.length >= 2),
+                roster,
+                question: body.question,
+                model: requestedModel,
+                effort: requestedEffort,
+                session,
+                taskProgress,
+                quota,
+                todayUsage
+              });
+              send("Runtime.evaluate", {
+                expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                  type: "mascot_reply",
+                  requestId: body.requestId,
+                  reply: res.reply,
+                  partnerReply: res.partnerReply,
+                  modelUsed: res.modelUsed
+                })})`,
+                silent: true
+              });
+            } catch {
+              send("Runtime.evaluate", {
+                expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                  type: "mascot_reply",
+                  requestId: body.requestId,
+                  reply: "\u5BA0\u7269\u52A9\u7406\u4E34\u65F6\u5F00\u5C0F\u5DEE\u4E86\uFF0C\u5DF2\u81EA\u52A8\u89E3\u9501\uFF0C\u8BF7\u518D\u8BD5\u4E00\u6B21 \u2726",
+                  modelUsed: "error"
+                })})`,
+                silent: true
+              });
+            }
           })();
         } else if (body.type === "session_action" && body.conversationId) {
           void searchService.updateSessionAnnotations(body.conversationId, {

@@ -111,7 +111,7 @@ function normalizePage(sec: SettingsSectionId): ActiveSettingsPage {
 
 function getMascotRoster(d: OverviewPayload['settings']['layer2Cdp']): MascotSpecies[] {
   return Array.isArray(d.mascotRoster) && d.mascotRoster.length > 0
-    ? d.mascotRoster.slice(0, 3)
+    ? d.mascotRoster.slice(0, 6)
     : [d.mascotSpecies || 'prism-sprite'];
 }
 
@@ -347,7 +347,7 @@ export function renderSettingsQuickControls(data: OverviewPayload, esc: (s: stri
   const mascotMeta = !d.enabled
     ? '需先开启桌面增强'
     : d.mascot
-      ? `${leadPet} (${roster.length}/3)`
+      ? `${leadPet} (${roster.length}/6)`
       : '已关闭';
 
   const localeCtrl = renderPsSegmented(
@@ -706,7 +706,7 @@ export function renderSettingsDesktopSection(data: OverviewPayload, esc: (s: str
   const l2 = data.layer2Status;
   const { subCount, totalCount } = countDesktopEnabled(d);
   const roster = getMascotRoster(d);
-  const atLimit = roster.length >= 3;
+  const atLimit = roster.length >= 6;
 
   const mascotModelVal = (d.mascotModel || 'auto').trim() || 'auto';
   const mascotEffortVal = d.mascotEffort || 'low';
@@ -782,7 +782,7 @@ export function renderSettingsDesktopSection(data: OverviewPayload, esc: (s: str
       </div>
 
       <div class="ps-stack-8">
-        ${renderPsSectionLabel('桌面宠物伴侣', d.enabled ? `已选 ${roster.length}/3 · 最多 3 只` : '需先开启桌面增强', esc)}
+        ${renderPsSectionLabel('桌面宠物伴侣', d.enabled ? `已选 ${roster.length}/6 · 最多 6 只` : '需先开启桌面增强', esc)}
         ${renderPsPanelCard(
           `
             ${renderPsSettingRow({
@@ -799,7 +799,7 @@ export function renderSettingsDesktopSection(data: OverviewPayload, esc: (s: str
               esc
             })}
             <div class="mascot-limit-hint ps-mascot-hint" data-mascot-hint aria-live="polite"></div>
-            <div class="ps-mascot-grid" role="group" aria-label="选择出战宠物（最多 3 只）">
+            <div class="ps-mascot-grid" role="group" aria-label="选择出战宠物（最多 6 只）">
               ${MASCOT_SPECS.map((m) => {
                 const idx = roster.indexOf(m.id);
                 const active = d.enabled && idx >= 0;
