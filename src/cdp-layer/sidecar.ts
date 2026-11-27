@@ -9,7 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
 import { detectInstalledApps, executeLocalFileAction } from '../core/file-actions.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
-import { runMascotQuickQuery, type MascotAskKind } from '../core/mascot-assistant.js';
+import {
+  disposeMascotWarmSession,
+  runMascotQuickQuery,
+  warmupMascotSession,
+  type MascotAskKind
+} from '../core/mascot-assistant.js';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
@@ -258,6 +263,17 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     send('Runtime.evaluate', { expression: script, silent: true });
     resetRelaunchGuard(dataDir);
     writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
+    if (settings.layer2Cdp.mascot) {
+      // 窗口连接后后台零 Token 预热常驻流式 agy Worker，消除首次快聊 ~5s 冷启动
+      try {
+        warmupMascotSession({
+          model: settings.layer2Cdp.mascotModel,
+          effort: settings.layer2Cdp.mascotEffort
+        });
+      } catch {
+        // 预热失败静默忽略，提问时自动兜底
+      }
+    }
   });
 
   ws.addEventListener('message', (event) => {
@@ -323,14 +339,38 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             entry.lastDbStamp = cid && !entry.lastIsNewChat ? analyticsService.getConversationDbStamp(cid) : '';
           }
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
+        } else if (body.type === 'mascot_warmup') {
+          try {
+            const latestSettings = loadSettings(dataDir);
+            if (latestSettings.layer2Cdp.mascot) {
+              const requestedModel =
+                typeof body.model === 'string' && body.model.trim()
+                  ? body.model.trim()
+                  : latestSettings.layer2Cdp.mascotModel;
+              const requestedEffort =
+                body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
+                  ? body.effort
+                  : latestSettings.layer2Cdp.mascotEffort;
+              warmupMascotSession({ model: requestedModel, effort: requestedEffort });
+            }
+          } catch {
+            // 预热异常静默忽略
+          }
         } else if (body.type === 'mascot_ask') {
           void (async () => {
             try {
               const latestSettings = loadSettings(dataDir);
               const isBlank = Boolean(body.isNewChat);
               const strict = isBlank || Boolean(body.conversationId);
+              // 取配额上下文加 250ms 快速防阻塞保护，绝不拖慢流式请求起跑
+              const quotaPromise = Promise.race([
+                quotaService
+                  .getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent })
+                  .catch(() => null),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 250))
+              ]);
               const [quota, session, todayUsage] = await Promise.all([
-                quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }),
+                quotaPromise,
                 Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
                 Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
               ]);
@@ -352,7 +392,20 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
                 session,
                 taskProgress,
                 quota,
-                todayUsage
+                todayUsage,
+                // 零节流直推：模型每吐出一块真实 text_delta，立即实时推给前端对话框
+                onStreamChunk: (chunk) => {
+                  send('Runtime.evaluate', {
+                    expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                      type: 'mascot_stream',
+                      requestId: body.requestId,
+                      reply: chunk.reply,
+                      partnerReply: chunk.partnerReply,
+                      modelUsed: chunk.modelUsed
+                    })})`,
+                    silent: true
+                  });
+                }
               });
               send('Runtime.evaluate', {
                 expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
@@ -437,6 +490,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
 }
 
 function detachAll(): void {
+  disposeMascotWarmSession();
   for (const s of [...activeSessions.values()]) {
     s.cleanup();
   }
@@ -562,6 +616,7 @@ function consumeHostActionQueue(): void {
 }
 
 function gracefulExit(): void {
+  disposeMascotWarmSession();
   detachAll();
   setTimeout(() => process.exit(0), 140);
 }

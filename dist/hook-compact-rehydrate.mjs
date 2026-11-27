@@ -696,6 +696,10 @@ function trimUtf8(text, maxBytes) {
 ...[truncated]`;
 }
 function main() {
+  if (process.env.PRISM_MASCOT_WORKER === "1" || process.env.PRISM_TITLE_WORKER === "1") {
+    process.stdout.write("{}\n");
+    return;
+  }
   const startMs = Date.now();
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);

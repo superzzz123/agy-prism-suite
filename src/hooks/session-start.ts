@@ -187,6 +187,10 @@ function tryUpstreamSessionStart(
 }
 
 function main(): void {
+  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1') {
+    process.stdout.write('{}\n');
+    return;
+  }
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);
   if (!settings.modules.fastTools || !settings.fastSuite.enabled || !settings.fastSuite.sessionSnapshot) {

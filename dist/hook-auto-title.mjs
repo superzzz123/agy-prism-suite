@@ -1467,7 +1467,7 @@ function isDesktopPath(payload) {
   return false;
 }
 function dispatchStopHook() {
-  if (process.env.PRISM_TITLE_WORKER === "1") {
+  if (process.env.PRISM_TITLE_WORKER === "1" || process.env.PRISM_MASCOT_WORKER === "1") {
     process.stdout.write("{}\n");
     return;
   }

@@ -2115,3 +2115,449 @@ test('工作台顶栏固定几何去重与 Composer 外框 Aurora 任务光效�
   assert.ok(clientSrc.includes('COMPOSER_AURORA_HOST_ID'), '卸载清理列表应登记 Composer Aurora 宿主节点');
   assert.ok(clientSrc.includes('setStreamingTps('), '应将当前对话平均 TPS 同步至极光速度控制');
 });
+
+test('宠物快聊零Token常驻预热、真流式直推与对话框实时同步渲染门禁', async () => {
+  const {
+    parseMascotStreamText,
+    warmupMascotSession,
+    disposeMascotWarmSession
+  } = await importTs('src/core/mascot-assistant.ts');
+  const { PrismMascotStage } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  assert.equal(typeof warmupMascotSession, 'function', '应导出零 Token 后台预热入口 warmupMascotSession');
+  assert.equal(typeof disposeMascotWarmSession, 'function', '应导出常驻进程清理入口 disposeMascotWarmSession');
+
+  // 1. 静态链条门禁：后端常驻双向 stream-json + Hook 短路 + Sidecar 零节流直推 + 前端同步流式渲染
+  const assistantSrc = readFileSync(join(ROOT, 'src/core/mascot-assistant.ts'), 'utf8');
+  const sidecarSrc = readFileSync(join(ROOT, 'src/cdp-layer/sidecar.ts'), 'utf8');
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  const sessionStartHookSrc = readFileSync(join(ROOT, 'src/hooks/session-start.ts'), 'utf8');
+  const autoTitleHookSrc = readFileSync(join(ROOT, 'src/hooks/auto-title.ts'), 'utf8');
+  const compactHookSrc = readFileSync(join(ROOT, 'src/hooks/compact-rehydrate.ts'), 'utf8');
+
+  assert.match(assistantSrc, /'--input-format',\s*'stream-json'/, '常驻流式 Worker 必须启用官方 --input-format stream-json');
+  assert.match(assistantSrc, /'--output-format',\s*'stream-json'/, '宠物快聊后端必须启用 agy stream-json 真流式模式');
+  assert.ok(!assistantSrc.includes("'--json-schema'"), '启用 stream-json 时不应再附加会阻塞增量的 --json-schema');
+  assert.match(sessionStartHookSrc, /PRISM_MASCOT_WORKER === '1'/, 'SessionStart hook 必须短路宠物内部 Worker');
+  assert.match(autoTitleHookSrc, /PRISM_MASCOT_WORKER === '1'/, 'Stop 自动命名 hook 必须短路宠物内部 Worker');
+  assert.match(compactHookSrc, /PRISM_MASCOT_WORKER === '1'/, 'PreInvocation hook 必须短路宠物内部 Worker');
+  assert.match(sidecarSrc, /onStreamChunk:\s*\(chunk\)\s*=>/, 'Sidecar 必须挂载 onStreamChunk 零节流直推增量');
+  assert.ok(!sidecarSrc.includes('streamFlushTimer'), 'Sidecar 不应对流式 chunk 人为加 55ms 节流缓冲');
+  assert.match(sidecarSrc, /body\.type === 'mascot_warmup'/, 'Sidecar 必须支持 mascot_warmup 预热请求');
+  assert.match(sidecarSrc, /disposeMascotWarmSession\(\)/, 'Sidecar 关闭与退出必须清理常驻流式 Worker');
+  assert.match(clientSrc, /action\.type === 'mascot_stream'[\s\S]*?receiveAssistantStream/, '注入端必须把 mascot_stream 分发给 mascotStage.receiveAssistantStream');
+  assert.match(clientSrc, /onWarmupAssistant:/, '打开快聊窗应触发后端零 Token 预热');
+  assert.ok(!mascotSrc.includes('stepChatTypewriter'), '前端不应在模型流式输出之外再叠加人为慢速模拟打字机');
+
+  // 2. parseMascotStreamText 各种流式中间态与终态清洗边界
+  assert.deepEqual(
+    parseMascotStreamText('主宠：今天缓存命中率很高！', false, false),
+    { reply: '今天缓存命中率很高！' }
+  );
+  assert.deepEqual(
+    parseMascotStreamText('当前上下文很健康，稳步推进中\n伙', true, false),
+    { reply: '当前上下文很健康，稳步推进中' },
+    '流式末尾出现半截“\\n伙”时必须自动隐藏，避免界面穿帮'
+  );
+  assert.deepEqual(
+    parseMascotStreamText('当前上下文很健康，稳步推进中\n伙伴', true, false),
+    { reply: '当前上下文很健康，稳步推进中' },
+    '流式末尾出现未带冒号的“\\n伙伴”时必须自动隐藏'
+  );
+  assert.deepEqual(
+    parseMascotStreamText('当前上下文很健康，稳步推进中\n**', true, false),
+    { reply: '当前上下文很健康，稳步推进中' },
+    '流式末尾出现半截 Markdown 加粗符号时必须自动隐藏'
+  );
+  assert.deepEqual(
+    parseMascotStreamText('当前上下文很健康，稳步推进中\n伙伴：冲鸭！', true, false),
+    { reply: '当前上下文很健康，稳步推进中', partnerReply: '冲鸭！' }
+  );
+  assert.deepEqual(
+    parseMascotStreamText('```json\n{"reply":"半截未闭合', true, false),
+    { reply: '' },
+    '未闭合 JSON 流式中间态应暂缓吐出原始花括号'
+  );
+  assert.deepEqual(
+    parseMascotStreamText('```json\n{"reply":"解包成功","partnerReply":"点赞"}\n```', true, true),
+    { reply: '解包成功', partnerReply: '点赞' }
+  );
+
+  // 3. 前端 PrismMascotStage 零延迟真流式同步渲染验证（含原地局部 DOM 更新、不抢滚动条、伙伴实时流式与减弱动效）
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const activeTimers = new Set();
+  let reducedMotionMatches = false;
+
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      dataset: {},
+      style: {},
+      title: '',
+      type: '',
+      width: 0,
+      height: 0,
+      scrollTop: 0,
+      scrollHeight: 240,
+      clientHeight: 160,
+      isConnected: true,
+      shadowRoot: null,
+      children: [],
+      parentNode: null,
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.children.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
+      },
+      classList: {
+        toggle(cls, force) {
+          if (force === undefined) {
+            if (classes.has(cls)) classes.delete(cls);
+            else classes.add(cls);
+          } else if (force) {
+            classes.add(cls);
+          } else {
+            classes.delete(cls);
+          }
+          el.className = [...classes].join(' ');
+        },
+        contains(cls) {
+          return classes.has(cls);
+        }
+      },
+      appendChild(c) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      },
+      insertBefore(c, ref) {
+        c.parentNode = this;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, c);
+        else this.children.push(c);
+        return c;
+      },
+      remove() {
+        if (this.parentNode) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      },
+      contains() {
+        return false;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(sel) {
+        if (sel === 'canvas') return mockCanvas;
+        if (sel === '.hit-layer') return hitLayer;
+        if (sel === '.chat-fab') return chatBtn;
+        if (sel === '.txt') return this.children.find((c) => c.className.includes('txt')) ?? null;
+        if (sel === '.tw-caret') return this.children.find((c) => c.className.includes('tw-caret')) ?? null;
+        if (sel === '.meta') return this.children.find((c) => c.className.includes('meta')) ?? null;
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      attachShadow() {
+        let htmlVal = '';
+        let renderCount = 0;
+        let msgNodes = new Map();
+        const msgsEl = makeEl('div');
+        msgsEl.className = 'msgs';
+        let loadingEl = null;
+
+        const rebuildNodesFromHtml = (html) => {
+          msgNodes = new Map();
+          loadingEl = html.includes('class="loading"') ? makeEl('div') : null;
+          const re = /<div class="msg ([^"]+)" data-msg-id="([^"]+)"><span class="tag">[^<]*<\/span><span class="txt">([\s\S]*?)<\/span>(<span class="tw-caret"[^>]*><\/span>)?(?:<div class="meta">([\s\S]*?)<\/div>)?<\/div>/g;
+          let m = re.exec(html);
+          while (m) {
+            const msgDiv = makeEl('div');
+            for (const c of m[1].split(/\s+/).filter(Boolean)) msgDiv.classList.toggle(c, true);
+            msgDiv.setAttribute('data-msg-id', m[2]);
+            const txtSpan = makeEl('span');
+            txtSpan.className = 'txt';
+            txtSpan.textContent = m[3];
+            msgDiv.appendChild(txtSpan);
+            if (m[4]) {
+              const caret = makeEl('span');
+              caret.className = 'tw-caret';
+              msgDiv.appendChild(caret);
+            }
+            if (m[5]) {
+              const meta = makeEl('div');
+              meta.className = 'meta';
+              meta.textContent = m[5];
+              msgDiv.appendChild(meta);
+            }
+            msgNodes.set(m[2], msgDiv);
+            m = re.exec(html);
+          }
+        };
+
+        const sr = {
+          get innerHTML() {
+            return htmlVal;
+          },
+          set innerHTML(v) {
+            htmlVal = String(v);
+            renderCount += 1;
+            rebuildNodesFromHtml(htmlVal);
+          },
+          get __renderCount() {
+            return renderCount;
+          },
+          get __msgsEl() {
+            return msgsEl;
+          },
+          get __msgNodes() {
+            return msgNodes;
+          },
+          querySelector(sel) {
+            if (sel === '.msgs') return msgsEl;
+            if (sel === '.loading') return loadingEl;
+            const idMatch = /^\.msg\[data-msg-id="([^"]+)"\]$/.exec(sel);
+            if (idMatch) return msgNodes.get(idMatch[1]) ?? null;
+            return el.querySelector(sel);
+          },
+          querySelectorAll() {
+            return [];
+          }
+        };
+        el.shadowRoot = sr;
+        return sr;
+      },
+      getBoundingClientRect() {
+        return { left: 100, top: 600, right: 720, bottom: 680, width: 620, height: 80 };
+      }
+    };
+    return el;
+  };
+
+  const mockCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {}, rotate() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arc() {}, ellipse() {},
+    fill() {}, stroke() {}, fillRect() {}, setLineDash() {}, fillText() {}, roundRect() {},
+    measureText(txt) { return { width: String(txt).length * 9 }; },
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+    globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'round', font: '', textAlign: 'left', textBaseline: 'alphabetic'
+  };
+
+  const mockCanvas = { ...makeEl('canvas'), getContext: () => mockCtx };
+  const hitLayer = makeEl('div');
+  const chatBtn = makeEl('button');
+  const body = makeEl('body');
+
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: { getItem: () => null, setItem: () => {} },
+    matchMedia: () => ({
+      get matches() {
+        return reducedMotionMatches;
+      },
+      addEventListener() {},
+      removeEventListener() {}
+    }),
+    setTimeout(fn, ms) {
+      const id = setTimeout(() => {
+        activeTimers.delete(id);
+        fn();
+      }, ms);
+      activeTimers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      activeTimers.delete(id);
+      clearTimeout(id);
+    }
+  };
+  globalThis.document = {
+    hidden: false,
+    body,
+    documentElement: makeEl('html'),
+    getElementById: () => null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    elementsFromPoint: () => []
+  };
+
+  let capturedReqId = '';
+  let warmupCount = 0;
+  const stage = new PrismMascotStage({
+    species: 'prism-sprite',
+    duo: true,
+    roster: ['prism-sprite', 'quantum-fox'],
+    isDark: true,
+    animated: false,
+    chatTimeoutMs: 800,
+    onWarmupAssistant() {
+      warmupCount += 1;
+    },
+    onAskAssistant(req) {
+      capturedReqId = req.requestId;
+    }
+  });
+
+  try {
+    stage.openChatPopup();
+    assert.equal(warmupCount, 1, '打开快聊弹窗应触发一次后端预热');
+    stage.dispatchAsk('cheer');
+    const req1 = capturedReqId;
+    assert.ok(req1, '应生成有效 requestId');
+    assert.ok(stage.chatHost.shadowRoot.innerHTML.includes('class="loading"'), '首字到达前应展示整理中占位行');
+
+    // 第 1 块模型真实增量：零延迟立即呈现到 DOM，不进入模拟慢速队列
+    stage.receiveAssistantStream({
+      requestId: req1,
+      reply: '稳步推进🚀',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    const sh = stage.chatHost.shadowRoot;
+    assert.ok(!sh.innerHTML.includes('class="loading"'), '流式首字到达后应隐藏独立整理中占位行');
+    const petMsg = stage.chatHistory.find((m) => m.role === 'pet');
+    assert.equal(petMsg?.text, '稳步推进🚀', '首块模型输出必须零延迟立刻呈现');
+    assert.equal(petMsg?.streaming, true, '流式接收期间主宠消息应处于 streaming 态');
+    assert.equal(sh.__msgNodes.get(petMsg.id)?.querySelector('.txt')?.textContent, '稳步推进🚀');
+    assert.ok(sh.__msgNodes.get(petMsg.id)?.querySelector('.tw-caret'), '流式接收中应显示实时光标');
+    const renderCountAfterFirstChunk = sh.__renderCount;
+
+    // 模拟用户往上翻阅历史记录（距离底部 > 48px），验证流式增量不抢滚动条
+    sh.__msgsEl.scrollTop = 10;
+    sh.__msgsEl.scrollHeight = 320;
+    sh.__msgsEl.clientHeight = 160;
+
+    // 第 2 块模型真实增量：原地补丁 DOM，不重建 innerHTML，不抢滚动条
+    stage.receiveAssistantStream({
+      requestId: req1,
+      reply: '稳步推进🚀加油冲！',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    assert.equal(sh.__msgNodes.get(petMsg.id)?.querySelector('.txt')?.textContent, '稳步推进🚀加油冲！');
+    assert.equal(sh.__renderCount, renderCountAfterFirstChunk, '后续流式增量应原地补丁 DOM，不得整树重建 shadowRoot.innerHTML');
+    assert.equal(sh.__msgsEl.scrollTop, 10, '用户向上翻阅历史时流式增量不得强行抢滚动条回底部');
+
+    // 错配的旧 requestId 流包必须被拦截
+    stage.receiveAssistantStream({ requestId: 'wrong-req-id', reply: '串台消息' });
+    assert.equal(petMsg.text, '稳步推进🚀加油冲！', '错配 requestId 的流包不得覆盖当前消息');
+
+    // 第 3 块增量带出伙伴接梗：伙伴气泡立即同步流式出现并原地增长
+    stage.receiveAssistantStream({
+      requestId: req1,
+      reply: '稳步推进🚀加油冲！',
+      partnerReply: '我也在',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    const partnerMsg = stage.chatHistory.find((m) => m.role === 'partner');
+    assert.ok(partnerMsg && partnerMsg.streaming, '模型吐出伙伴片段时伙伴气泡应立即同步流式出现');
+    assert.equal(petMsg.streaming, false, '进入伙伴流式阶段后主宠光标应平滑熄灭并交棒给伙伴');
+    const renderCountAfterPartnerMount = sh.__renderCount;
+    stage.receiveAssistantStream({
+      requestId: req1,
+      reply: '稳步推进🚀加油冲！',
+      partnerReply: '我也在！',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    assert.equal(sh.__msgNodes.get(partnerMsg.id)?.querySelector('.txt')?.textContent, '我也在！');
+    assert.equal(sh.__renderCount, renderCountAfterPartnerMount, '伙伴后续增量也应走原地补丁 DOM');
+
+    // 终包到达：零等待立即定格、熄灭光标、挂载 meta、解锁 chatLoading
+    stage.receiveAssistantReply({
+      requestId: req1,
+      reply: '稳步推进🚀加油冲！',
+      partnerReply: '我也在！',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    assert.equal(stage.chatLoading, false, '终包到达后 chatLoading 应立即解锁');
+    assert.equal(petMsg.streaming, false);
+    assert.equal(petMsg.meta, 'gemini-3.8-flash-low', '终包到达后应立即挂载模型标识 meta');
+    assert.equal(partnerMsg.streaming, false);
+    assert.equal(stage.chatStreamState, null, '终包到达后应立即释放 chatStreamState');
+    assert.equal(sh.__msgNodes.get(petMsg.id)?.querySelector('.tw-caret'), null, '终包后主宠气泡不应残留闪烁光标');
+    assert.equal(sh.__msgNodes.get(partnerMsg.id)?.querySelector('.tw-caret'), null, '终包后伙伴气泡不应残留闪烁光标');
+
+    // 离线直达回复同样即时呈现，不造假模拟延迟
+    stage.receiveAssistantReply({ reply: '本地直达秒出文案', modelUsed: 'local' });
+    const directMsg = stage.chatHistory[stage.chatHistory.length - 1];
+    assert.equal(directMsg.streaming, false, '非流式直达回复应直接呈现而非模拟假打字');
+    assert.equal(directMsg.text, '本地直达秒出文案');
+
+    stage.destroy();
+    assert.equal(activeTimers.size, 0, `destroy() 后必须清空全部定时器，当前残留 ${activeTimers.size} 个`);
+  } finally {
+    if (!stage.destroyed) stage.destroy();
+  }
+
+  // 4. 减弱动效模式（prefers-reduced-motion: reduce）：流式期间不渲染闪烁光标节点
+  reducedMotionMatches = true;
+  let reducedReqId = '';
+  const reducedStage = new PrismMascotStage({
+    species: 'prism-sprite',
+    duo: true,
+    roster: ['prism-sprite', 'quantum-fox'],
+    isDark: true,
+    animated: false,
+    onAskAssistant(req) {
+      reducedReqId = req.requestId;
+    }
+  });
+  try {
+    reducedStage.openChatPopup();
+    reducedStage.dispatchAsk('cheer');
+    reducedStage.receiveAssistantStream({ requestId: reducedReqId, reply: '减弱动效流式直出' });
+    const rmMsg = reducedStage.chatHistory.find((m) => m.role === 'pet');
+    assert.equal(rmMsg?.text, '减弱动效流式直出', '减弱动效模式下流式增量应实时呈现');
+    assert.ok(!reducedStage.chatHost.shadowRoot.innerHTML.includes('class="tw-caret"'), '减弱动效模式下不应渲染闪烁光标节点');
+    assert.equal(
+      reducedStage.chatHost.shadowRoot.__msgNodes.get(rmMsg?.id)?.querySelector('.tw-caret'),
+      null,
+      '减弱动效模式下消息 DOM 中不应挂载 .tw-caret'
+    );
+    reducedStage.receiveAssistantReply({
+      requestId: reducedReqId,
+      reply: '减弱动效最终正文',
+      partnerReply: '伙伴直出',
+      modelUsed: 'gemini-3.8-flash-low'
+    });
+    assert.equal(rmMsg?.text, '减弱动效最终正文');
+    assert.equal(reducedStage.chatHistory.find((m) => m.role === 'partner')?.text, '伙伴直出');
+    reducedStage.destroy();
+    assert.equal(activeTimers.size, 0, '减弱动效场景销毁后定时器必须归零');
+  } finally {
+    if (!reducedStage.destroyed) reducedStage.destroy();
+    for (const id of activeTimers) clearTimeout(id);
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});

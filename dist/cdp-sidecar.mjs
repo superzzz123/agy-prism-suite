@@ -3919,14 +3919,6 @@ var SPECIES_PERSONA = {
   "aurora-dragon": { name: "\u6781\u5149\u5E7C\u9F99", style: "\u98D2\u723D\u654F\u9510\u3001\u7231\u5B88\u62A4\u4EE3\u7801\u5821\u5792\u3001\u5E26\u4E00\u70B9\u5947\u5E7B\u6781\u5149\u6C14\u8D28" },
   "star-bunny": { name: "\u661F\u7CD6\u6708\u5154", style: "\u8F6F\u7CEF\u6E29\u67D4\u3001\u7EC6\u817B\u4F53\u8D34\u3001\u603B\u8BB0\u5F97\u63D0\u9192\u8282\u594F\u4E0E\u62A4\u773C" }
 };
-var MASCOT_REPLY_SCHEMA = JSON.stringify({
-  type: "object",
-  properties: {
-    reply: { type: "string" },
-    partnerReply: { type: "string" }
-  },
-  required: ["reply"]
-});
 function findAgyBinary2() {
   const candidates = [
     process.env.AGY_BIN?.trim(),
@@ -4073,7 +4065,7 @@ function buildLocalFallbackReply(input) {
     partnerReply: input.duo ? "\u53CC\u500D\u5143\u6C14\u52A0\u6301\u4E2D\uFF01" : void 0
   };
 }
-function buildPromptText(input) {
+function buildPromptText(input, isWarmMultiTurn = false) {
   const persona = SPECIES_PERSONA[input.species] || SPECIES_PERSONA["prism-sprite"];
   const ctx = buildCompactContext(input);
   let taskLine = "";
@@ -4088,10 +4080,11 @@ function buildPromptText(input) {
   }
   const squadCount = Math.max(input.roster?.length ?? 0, input.duo ? 2 : 1);
   const partnerNames = (input.roster ?? []).slice(1).map((sp) => SPECIES_PERSONA[sp]?.name).filter(Boolean);
-  const duoRule = squadCount >= 2 ? `\u5F53\u524D\u540C\u53F0\u5171\u6709 ${squadCount} \u53EA\u5BA0\u7269${partnerNames.length ? `\uFF08\u4F19\u4F34\uFF1A${partnerNames.join("\u3001")}\uFF09` : ""}\uFF0C\u8BF7\u989D\u5916\u5728 partnerReply \u4E2D\u63D0\u4F9B 1 \u53E5\u4F19\u4F34\u7B80\u77ED\u63A5\u6897\u9644\u548C\uFF08\u4E0D\u8D85\u8FC7 22 \u5B57\uFF09\u3002` : "\u65E0\u9700 partnerReply\uFF0C\u53EF\u7559\u7A7A\u5B57\u7B26\u4E32\u3002";
+  const duoRule = squadCount >= 2 ? `\u5F53\u524D\u540C\u53F0\u5171\u6709 ${squadCount} \u53EA\u5BA0\u7269${partnerNames.length ? `\uFF08\u4F19\u4F34\uFF1A${partnerNames.join("\u3001")}\uFF09` : ""}\u3002\u8BF7\u7B2C 1 \u884C\u76F4\u63A5\u5199\u4F60\u7684\u4E2D\u6587\u56DE\u590D\uFF08\u4E0D\u8981\u52A0\u201C\u4E3B\u5BA0\uFF1A\u201D\u524D\u7F00\uFF09\uFF0C\u53E6\u8D77\u4E00\u884C\u4E25\u683C\u4EE5\u300C\u4F19\u4F34\uFF1A\u300D\u5F00\u5934\u5199 1 \u53E5\u4F19\u4F34\u7B80\u77ED\u63A5\u6897\uFF08\u4E0D\u8D85\u8FC7 22 \u5B57\uFF09\u3002` : "\u8BF7\u76F4\u63A5\u8F93\u51FA 1 \u6BB5\u7EAF\u4E2D\u6587\u56DE\u590D\uFF0C\u4E0D\u8981\u52A0\u4EFB\u4F55\u524D\u7F00\u6807\u7B7E\u3002";
   return [
     `\u4F60\u662F Antigravity \u684C\u9762\u5BA0\u7269\u300C${persona.name}\u300D\uFF0C\u6027\u683C\uFF1A${persona.style}\u3002`,
-    "\u8BF7\u76F4\u63A5\u6309\u7ED3\u6784\u5316\u5B57\u6BB5\u586B\u5199\u7EAF\u4E2D\u6587\u81EA\u7136\u8BED\u8A00\u56DE\u590D\uFF1Areply \u4E0E partnerReply \u5B57\u6BB5\u503C\u5185\u7981\u6B62\u518D\u5D4C\u5957 JSON \u6216 Markdown \u4EE3\u7801\u5757\u3002",
+    "\u76F4\u63A5\u8F93\u51FA\u7EAF\u4E2D\u6587\u81EA\u7136\u8BED\u8A00\uFF0C\u4E25\u7981\u8F93\u51FA JSON\u3001Markdown \u4EE3\u7801\u5757\u6216\u591A\u4F59\u683C\u5F0F\u7B26\u53F7\u3002",
+    isWarmMultiTurn ? "\u82E5\u6B64\u524D\u6709\u5386\u53F2\u95EE\u7B54\uFF0C\u8BF7\u5FFD\u7565\u65E7\u6570\u636E\uFF0C\u4EC5\u4F9D\u636E\u672C\u8F6E\u6700\u65B0\u3010\u5B9E\u65F6\u53EA\u8BFB\u72B6\u6001\u3011\u4F5C\u7B54\uFF0C\u4E0D\u8981\u590D\u8FF0\u524D\u6587\u3002" : "",
     duoRule,
     "",
     "\u3010\u5B9E\u65F6\u53EA\u8BFB\u72B6\u6001\u3011",
@@ -4099,7 +4092,7 @@ function buildPromptText(input) {
     "",
     "\u3010\u672C\u6B21\u8981\u6C42\u3011",
     taskLine
-  ].join("\n");
+  ].filter((line, idx) => line !== "" || idx === 4 || idx === 7).join("\n");
 }
 function unwrapNestedReplyFields(rawReply, rawPartner) {
   let reply = rawReply.trim();
@@ -4185,6 +4178,42 @@ function parseJsonReply(rawStdout) {
   }
   return parseReplyTextBlock(trimmed);
 }
+var PARTNER_LINE_SEP_RE = /(?:\r?\n)+\s*(?:\*{0,2})伙伴(?:\*{0,2})\s*[：:]\s*/;
+var PARTIAL_PARTNER_TAIL_RE = /(?:\r?\n)+\s*(?:\*{1,2}|\*{0,2}伙(?:伴(?:\*{0,2})?)?)$/;
+var LEAD_PREFIX_RE = /^\s*(?:\*{0,2})(?:主宠|回复)(?:\*{0,2})\s*[：:]\s*/;
+var PARTIAL_FENCE_ONLY_RE = /^\s*`{1,3}(?:json|text|markdown)?\s*$/i;
+function parseMascotStreamText(rawText, duo, isFinal = false) {
+  if (!isFinal && PARTIAL_FENCE_ONLY_RE.test(rawText)) {
+    return { reply: "" };
+  }
+  const cleaned = rawText.replace(/^\s*```(?:json|text|markdown)?\s*/i, "").replace(/\s*```\s*$/, "");
+  const trimmedStart = cleaned.trimStart();
+  if (!trimmedStart) return { reply: "" };
+  if (trimmedStart.startsWith("{")) {
+    const parsedObj = parseReplyTextBlock(trimmedStart);
+    if (parsedObj?.reply) {
+      return {
+        reply: parsedObj.reply,
+        partnerReply: duo ? parsedObj.partnerReply : void 0
+      };
+    }
+    if (!isFinal) return { reply: "" };
+  }
+  if (duo) {
+    const match = PARTNER_LINE_SEP_RE.exec(cleaned);
+    if (match && typeof match.index === "number") {
+      const leadRaw = cleaned.slice(0, match.index).replace(LEAD_PREFIX_RE, "").trim();
+      const partnerRaw = cleaned.slice(match.index + match[0].length).replace(/\s+$/g, "").trimStart();
+      return {
+        reply: leadRaw,
+        partnerReply: partnerRaw || void 0
+      };
+    }
+    const safeLead = !isFinal ? cleaned.replace(PARTIAL_PARTNER_TAIL_RE, "") : cleaned;
+    return { reply: safeLead.replace(LEAD_PREFIX_RE, "").trim() };
+  }
+  return { reply: cleaned.replace(LEAD_PREFIX_RE, "").trim() };
+}
 function resolveMascotTimeoutSec(effort) {
   if (effort === "low") return 35;
   if (effort === "medium") return 50;
@@ -4214,22 +4243,10 @@ function summarizeShortErrorTag(reason) {
   if (lower.includes("timeout")) return "\u54CD\u5E94\u8D85\u65F6";
   return "\u672C\u5730\u515C\u5E95";
 }
-async function runMascotQuickQuery(input) {
-  const startMs = Date.now();
-  const { cliModel, effectiveEffort } = resolveMascotCliModel(input.model, input.effort, input.quota);
-  const agyBin = findAgyBinary2();
-  if (!agyBin) {
-    const fb = buildLocalFallbackReply(input);
-    return {
-      ok: true,
-      reply: fb.reply,
-      partnerReply: fb.partnerReply,
-      modelUsed: "local-fallback (\u672A\u627E\u5230 agy CLI)",
-      usedFallback: true,
-      errorReason: "agy CLI not found",
-      durationMs: Date.now() - startMs
-    };
-  }
+var WARM_SESSION_IDLE_TTL_MS = 10 * 6e4;
+var WARM_SESSION_MAX_TURNS = 12;
+var WARM_SESSION_INIT_TIMEOUT_MS = 22e3;
+function buildMascotChildEnv() {
   const childEnv = { ...process.env, PRISM_MASCOT_WORKER: "1" };
   for (const key of [
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -4241,8 +4258,349 @@ async function runMascotQuickQuery(input) {
   ]) {
     delete childEnv[key];
   }
+  return childEnv;
+}
+var MascotWarmSession = class {
+  sessionKey;
+  cliModel;
+  effectiveEffort;
+  child;
+  scratchCwd;
+  ready = false;
+  closed = false;
+  turnsCompleted = 0;
+  lineBuf = "";
+  stderrTail = "";
+  activeTurn = null;
+  idleTimer = null;
+  initTimer = null;
+  initWaiters = [];
+  constructor(agyBin, cliModel, effectiveEffort) {
+    this.cliModel = cliModel;
+    this.effectiveEffort = effectiveEffort;
+    this.sessionKey = `${cliModel}::${effectiveEffort}`;
+    this.scratchCwd = mkdtempSync2(join7(tmpdir2(), "agy-prism-mascot-warm-"));
+    this.child = spawn3(
+      agyBin,
+      [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        cliModel,
+        "--effort",
+        effectiveEffort,
+        "--disable-slash-commands",
+        "--sandbox"
+      ],
+      {
+        cwd: this.scratchCwd,
+        env: buildMascotChildEnv(),
+        stdio: ["pipe", "pipe", "pipe"]
+      }
+    );
+    this.initTimer = setTimeout(() => {
+      if (!this.ready && !this.closed) {
+        this.dispose("warm session init timeout");
+      }
+    }, WARM_SESSION_INIT_TIMEOUT_MS);
+    this.initTimer.unref?.();
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk) => {
+      this.lineBuf += chunk;
+      let nl = this.lineBuf.indexOf("\n");
+      while (nl !== -1) {
+        const line = this.lineBuf.slice(0, nl);
+        this.lineBuf = this.lineBuf.slice(nl + 1);
+        this.handleLine(line);
+        nl = this.lineBuf.indexOf("\n");
+      }
+    });
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk) => {
+      this.stderrTail = `${this.stderrTail}${chunk}`.slice(-600);
+    });
+    this.child.on("error", (err) => {
+      this.dispose(err.message);
+    });
+    this.child.on("close", (code) => {
+      this.dispose(typeof code === "number" && code !== 0 ? `agy warm worker exit ${code}` : "agy warm worker closed");
+    });
+    this.touchIdleTimer();
+  }
+  isUsableFor(sessionKey) {
+    return !this.closed && this.sessionKey === sessionKey && !this.activeTurn && this.turnsCompleted < WARM_SESSION_MAX_TURNS;
+  }
+  isAliveFor(sessionKey) {
+    return !this.closed && this.sessionKey === sessionKey && this.turnsCompleted < WARM_SESSION_MAX_TURNS;
+  }
+  isBusy() {
+    return Boolean(this.activeTurn);
+  }
+  touchIdleTimer() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.closed) return;
+    this.idleTimer = setTimeout(() => {
+      if (!this.activeTurn) {
+        this.dispose("idle ttl reached");
+      }
+    }, WARM_SESSION_IDLE_TTL_MS);
+    this.idleTimer.unref?.();
+  }
+  waitUntilReady() {
+    if (this.ready) return Promise.resolve();
+    if (this.closed) return Promise.reject(new Error("warm session closed"));
+    return new Promise((resolve3, reject) => {
+      this.initWaiters.push({ resolve: resolve3, reject });
+    });
+  }
+  handleLine(rawLine) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("{")) return;
+    try {
+      const ev = JSON.parse(line);
+      if (ev.event === "init") {
+        this.ready = true;
+        if (this.initTimer) {
+          clearTimeout(this.initTimer);
+          this.initTimer = null;
+        }
+        const waiters = this.initWaiters.splice(0, this.initWaiters.length);
+        for (const w of waiters) w.resolve();
+        this.touchIdleTimer();
+        return;
+      }
+      const turn = this.activeTurn;
+      if (!turn) return;
+      if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
+        const su = ev.step_update;
+        if (su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta.length > 0) {
+          turn.streamText += su.text_delta;
+          if (turn.input.onStreamChunk) {
+            const snap = parseMascotStreamText(turn.streamText, turn.input.duo, false);
+            const nextReply = snap.reply;
+            const nextPartner = snap.partnerReply || "";
+            if (nextReply && (nextReply !== turn.lastEmittedReply || nextPartner !== turn.lastEmittedPartner)) {
+              turn.lastEmittedReply = nextReply;
+              turn.lastEmittedPartner = nextPartner;
+              turn.input.onStreamChunk({
+                reply: nextReply,
+                partnerReply: nextPartner || void 0,
+                modelUsed: turn.cliModel
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (ev.event === "result" && ev.result && typeof ev.result === "object") {
+        const resObj = ev.result;
+        this.activeTurn = null;
+        clearTimeout(turn.timer);
+        this.turnsCompleted += 1;
+        this.touchIdleTimer();
+        if (resObj.status === "ERROR") {
+          const errMsg = typeof resObj.error === "string" && resObj.error.trim() ? resObj.error.trim() : this.stderrTail.trim() || "agy stream error";
+          const fb2 = buildLocalFallbackReply(turn.input);
+          this.dispose(errMsg);
+          turn.resolve({
+            ok: true,
+            reply: fb2.reply,
+            partnerReply: fb2.partnerReply,
+            modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(errMsg)})`,
+            usedFallback: true,
+            errorReason: errMsg,
+            durationMs: Date.now() - turn.startMs
+          });
+          return;
+        }
+        const finalRaw = typeof resObj.response === "string" && resObj.response.trim() ? resObj.response : turn.streamText;
+        const parsed = finalRaw.trim() ? parseMascotStreamText(finalRaw, turn.input.duo, true) : { reply: "" };
+        if (parsed.reply) {
+          turn.resolve({
+            ok: true,
+            reply: parsed.reply,
+            partnerReply: turn.input.duo && parsed.partnerReply ? parsed.partnerReply : void 0,
+            modelUsed: turn.cliModel,
+            usedFallback: false,
+            durationMs: Date.now() - turn.startMs
+          });
+          if (this.turnsCompleted >= WARM_SESSION_MAX_TURNS) {
+            this.dispose("max warm turns reached");
+          }
+          return;
+        }
+        const fb = buildLocalFallbackReply(turn.input);
+        turn.resolve({
+          ok: true,
+          reply: fb.reply,
+          partnerReply: fb.partnerReply,
+          modelUsed: `${turn.cliModel} (\u672C\u5730\u515C\u5E95)`,
+          usedFallback: true,
+          errorReason: "empty stream reply",
+          durationMs: Date.now() - turn.startMs
+        });
+      }
+    } catch {
+    }
+  }
+  async runTurn(input, timeoutSec) {
+    const startMs = Date.now();
+    await this.waitUntilReady();
+    if (this.closed || this.activeTurn) {
+      throw new Error("warm session unavailable");
+    }
+    const promptText = buildPromptText(input, this.turnsCompleted > 0);
+    const hardTimeoutMs = (timeoutSec + 8) * 1e3;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    return new Promise((resolve3) => {
+      const timer = setTimeout(() => {
+        if (this.activeTurn?.timer !== timer) return;
+        const timedOutTurn = this.activeTurn;
+        this.activeTurn = null;
+        this.dispose(`warm turn timeout (${timeoutSec}s)`);
+        const partial = timedOutTurn.streamText.trim() ? parseMascotStreamText(timedOutTurn.streamText, input.duo, true) : { reply: "" };
+        if (partial.reply) {
+          resolve3({
+            ok: true,
+            reply: partial.reply,
+            partnerReply: input.duo && partial.partnerReply ? partial.partnerReply : void 0,
+            modelUsed: `${this.cliModel} (\u5DF2\u622A\u65AD)`,
+            usedFallback: false,
+            durationMs: Date.now() - startMs
+          });
+          return;
+        }
+        const fb = buildLocalFallbackReply(input);
+        resolve3({
+          ok: true,
+          reply: fb.reply,
+          partnerReply: fb.partnerReply,
+          modelUsed: `${this.cliModel} (\u8D85\u65F6\u8F6C\u672C\u5730\u5FEB\u62A5)`,
+          usedFallback: true,
+          errorReason: `agy CLI timeout (${timeoutSec}s)`,
+          durationMs: Date.now() - startMs
+        });
+      }, hardTimeoutMs);
+      this.activeTurn = {
+        input,
+        cliModel: this.cliModel,
+        startMs,
+        streamText: "",
+        lastEmittedReply: "",
+        lastEmittedPartner: "",
+        timer,
+        resolve: resolve3
+      };
+      try {
+        const line = `${JSON.stringify({ event: "user", message: { content: promptText } })}
+`;
+        this.child.stdin.write(line, "utf8");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.dispose(msg);
+      }
+    });
+  }
+  dispose(reason = "disposed") {
+    if (this.closed) return;
+    this.closed = true;
+    if (activeWarmSession === this) {
+      activeWarmSession = null;
+    }
+    if (this.initTimer) {
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
+    }
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const waiters = this.initWaiters.splice(0, this.initWaiters.length);
+    for (const w of waiters) w.reject(new Error(reason));
+    if (this.activeTurn) {
+      const turn = this.activeTurn;
+      this.activeTurn = null;
+      clearTimeout(turn.timer);
+      const partial = turn.streamText.trim() ? parseMascotStreamText(turn.streamText, turn.input.duo, true) : { reply: "" };
+      if (partial.reply) {
+        turn.resolve({
+          ok: true,
+          reply: partial.reply,
+          partnerReply: turn.input.duo && partial.partnerReply ? partial.partnerReply : void 0,
+          modelUsed: turn.cliModel,
+          usedFallback: false,
+          durationMs: Date.now() - turn.startMs
+        });
+      } else {
+        const fb = buildLocalFallbackReply(turn.input);
+        turn.resolve({
+          ok: true,
+          reply: fb.reply,
+          partnerReply: fb.partnerReply,
+          modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(reason)})`,
+          usedFallback: true,
+          errorReason: reason,
+          durationMs: Date.now() - turn.startMs
+        });
+      }
+    }
+    try {
+      this.child.stdin.end();
+    } catch {
+    }
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+    }
+    try {
+      rmSync2(this.scratchCwd, { recursive: true, force: true });
+    } catch {
+    }
+  }
+};
+var activeWarmSession = null;
+var warmExitHookRegistered = false;
+function ensureWarmExitHook() {
+  if (warmExitHookRegistered) return;
+  warmExitHookRegistered = true;
+  process.once("exit", () => {
+    activeWarmSession?.dispose("process exit");
+  });
+}
+function warmupMascotSession(options) {
+  const agyBin = findAgyBinary2();
+  if (!agyBin) return false;
+  const { cliModel, effectiveEffort } = resolveMascotCliModel(
+    options?.model,
+    options?.effort,
+    options?.quota ?? null
+  );
+  const key = `${cliModel}::${effectiveEffort}`;
+  if (activeWarmSession?.isAliveFor(key)) {
+    activeWarmSession.touchIdleTimer();
+    return true;
+  }
+  if (activeWarmSession && !activeWarmSession.isBusy()) {
+    activeWarmSession.dispose("model or effort changed");
+  }
+  if (!activeWarmSession) {
+    ensureWarmExitHook();
+    activeWarmSession = new MascotWarmSession(agyBin, cliModel, effectiveEffort);
+    return true;
+  }
+  return false;
+}
+function disposeMascotWarmSession() {
+  activeWarmSession?.dispose("explicit dispose");
+}
+function runOneShotStreamQuery(agyBin, cliModel, effectiveEffort, input, startMs) {
   const scratchCwd = mkdtempSync2(join7(tmpdir2(), "agy-prism-mascot-"));
-  const promptText = buildPromptText(input);
+  const promptText = buildPromptText(input, false);
   const printTimeoutSec = resolveMascotTimeoutSec(effectiveEffort);
   const hardTimeoutMs = (printTimeoutSec + 10) * 1e3;
   return new Promise((resolvePromise) => {
@@ -4252,9 +4610,7 @@ async function runMascotQuickQuery(input) {
         "--input-format",
         "text",
         "--output-format",
-        "json",
-        "--json-schema",
-        MASCOT_REPLY_SCHEMA,
+        "stream-json",
         "--model",
         cliModel,
         "--effort",
@@ -4266,12 +4622,17 @@ async function runMascotQuickQuery(input) {
       ],
       {
         cwd: scratchCwd,
-        env: childEnv,
+        env: buildMascotChildEnv(),
         stdio: ["pipe", "pipe", "pipe"]
       }
     );
     let stdout = "";
     let stderr = "";
+    let lineBuf = "";
+    let streamText = "";
+    let lastEmittedReply = "";
+    let lastEmittedPartner = "";
+    let finalResultObj = null;
     let settled = false;
     const finish = (res) => {
       if (settled) return;
@@ -4282,6 +4643,36 @@ async function runMascotQuickQuery(input) {
       } catch {
       }
       resolvePromise(res);
+    };
+    const handleNdjsonLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith("{")) return;
+      try {
+        const ev = JSON.parse(line);
+        if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
+          const su = ev.step_update;
+          if (su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta.length > 0) {
+            streamText += su.text_delta;
+            if (input.onStreamChunk) {
+              const snap = parseMascotStreamText(streamText, input.duo, false);
+              const nextReply = snap.reply;
+              const nextPartner = snap.partnerReply || "";
+              if (nextReply && (nextReply !== lastEmittedReply || nextPartner !== lastEmittedPartner)) {
+                lastEmittedReply = nextReply;
+                lastEmittedPartner = nextPartner;
+                input.onStreamChunk({
+                  reply: nextReply,
+                  partnerReply: nextPartner || void 0,
+                  modelUsed: cliModel
+                });
+              }
+            }
+          }
+        } else if (ev.event === "result" && ev.result && typeof ev.result === "object") {
+          finalResultObj = ev.result;
+        }
+      } catch {
+      }
     };
     const timer = setTimeout(() => {
       try {
@@ -4302,6 +4693,14 @@ async function runMascotQuickQuery(input) {
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
+      lineBuf += chunk;
+      let nl = lineBuf.indexOf("\n");
+      while (nl !== -1) {
+        const line = lineBuf.slice(0, nl);
+        lineBuf = lineBuf.slice(nl + 1);
+        handleNdjsonLine(line);
+        nl = lineBuf.indexOf("\n");
+      }
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
@@ -4320,6 +4719,36 @@ async function runMascotQuickQuery(input) {
       });
     });
     child.on("close", (code) => {
+      if (lineBuf.trim()) handleNdjsonLine(lineBuf);
+      if (finalResultObj && finalResultObj.status === "ERROR") {
+        const errMsg = typeof finalResultObj.error === "string" && finalResultObj.error.trim() ? finalResultObj.error.trim() : extractCliErrorReason(stdout, stderr, code);
+        const fb2 = buildLocalFallbackReply(input);
+        finish({
+          ok: true,
+          reply: fb2.reply,
+          partnerReply: fb2.partnerReply,
+          modelUsed: `${cliModel} (${summarizeShortErrorTag(errMsg)})`,
+          usedFallback: true,
+          errorReason: errMsg,
+          durationMs: Date.now() - startMs
+        });
+        return;
+      }
+      const finalRawText = finalResultObj && typeof finalResultObj.response === "string" && finalResultObj.response.trim() ? finalResultObj.response : streamText;
+      if (finalRawText.trim()) {
+        const parsedStream = parseMascotStreamText(finalRawText, input.duo, true);
+        if (parsedStream.reply) {
+          finish({
+            ok: true,
+            reply: parsedStream.reply,
+            partnerReply: input.duo && parsedStream.partnerReply ? parsedStream.partnerReply : void 0,
+            modelUsed: cliModel,
+            usedFallback: false,
+            durationMs: Date.now() - startMs
+          });
+          return;
+        }
+      }
       const parsed = parseJsonReply(stdout);
       if (parsed?.reply) {
         finish({
@@ -4351,6 +4780,41 @@ async function runMascotQuickQuery(input) {
     } catch {
     }
   });
+}
+async function runMascotQuickQuery(input) {
+  const startMs = Date.now();
+  const { cliModel, effectiveEffort } = resolveMascotCliModel(input.model, input.effort, input.quota);
+  const agyBin = findAgyBinary2();
+  if (!agyBin) {
+    const fb = buildLocalFallbackReply(input);
+    return {
+      ok: true,
+      reply: fb.reply,
+      partnerReply: fb.partnerReply,
+      modelUsed: "local-fallback (\u672A\u627E\u5230 agy CLI)",
+      usedFallback: true,
+      errorReason: "agy CLI not found",
+      durationMs: Date.now() - startMs
+    };
+  }
+  const key = `${cliModel}::${effectiveEffort}`;
+  const timeoutSec = resolveMascotTimeoutSec(effectiveEffort);
+  if (!activeWarmSession || !activeWarmSession.isAliveFor(key) && !activeWarmSession.isBusy()) {
+    if (activeWarmSession && !activeWarmSession.isBusy()) {
+      activeWarmSession.dispose("recreate for target model");
+    }
+    if (!activeWarmSession) {
+      ensureWarmExitHook();
+      activeWarmSession = new MascotWarmSession(agyBin, cliModel, effectiveEffort);
+    }
+  }
+  if (activeWarmSession?.isUsableFor(key)) {
+    try {
+      return await activeWarmSession.runTurn(input, timeoutSec);
+    } catch {
+    }
+  }
+  return runOneShotStreamQuery(agyBin, cliModel, effectiveEffort, input, startMs);
 }
 
 // src/core/quota-service.ts
@@ -7637,6 +8101,15 @@ function attachTarget(target, settings) {
     send("Runtime.evaluate", { expression: script, silent: true });
     resetRelaunchGuard(dataDir);
     writeStatus("connected", `\u5DF2\u8FDE\u63A5 ${activeSessions.size} \u4E2A Antigravity \u7A97\u53E3`, true);
+    if (settings.layer2Cdp.mascot) {
+      try {
+        warmupMascotSession({
+          model: settings.layer2Cdp.mascotModel,
+          effort: settings.layer2Cdp.mascotEffort
+        });
+      } catch {
+      }
+    }
   });
   ws.addEventListener("message", (event) => {
     try {
@@ -7675,14 +8148,28 @@ function attachTarget(target, settings) {
             entry.lastDbStamp = cid && !entry.lastIsNewChat ? analyticsService.getConversationDbStamp(cid) : "";
           }
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
+        } else if (body.type === "mascot_warmup") {
+          try {
+            const latestSettings = loadSettings(dataDir);
+            if (latestSettings.layer2Cdp.mascot) {
+              const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
+              const requestedEffort = body.effort === "low" || body.effort === "medium" || body.effort === "high" || body.effort === "xhigh" ? body.effort : latestSettings.layer2Cdp.mascotEffort;
+              warmupMascotSession({ model: requestedModel, effort: requestedEffort });
+            }
+          } catch {
+          }
         } else if (body.type === "mascot_ask") {
           void (async () => {
             try {
               const latestSettings = loadSettings(dataDir);
               const isBlank = Boolean(body.isNewChat);
               const strict = isBlank || Boolean(body.conversationId);
+              const quotaPromise = Promise.race([
+                quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }).catch(() => null),
+                new Promise((resolve3) => setTimeout(() => resolve3(null), 250))
+              ]);
               const [quota, session, todayUsage] = await Promise.all([
-                quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }),
+                quotaPromise,
                 Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
                 Promise.resolve(analyticsService.getRichUsageDashboard("today", 20))
               ]);
@@ -7701,7 +8188,20 @@ function attachTarget(target, settings) {
                 session,
                 taskProgress,
                 quota,
-                todayUsage
+                todayUsage,
+                // 零节流直推：模型每吐出一块真实 text_delta，立即实时推给前端对话框
+                onStreamChunk: (chunk) => {
+                  send("Runtime.evaluate", {
+                    expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                      type: "mascot_stream",
+                      requestId: body.requestId,
+                      reply: chunk.reply,
+                      partnerReply: chunk.partnerReply,
+                      modelUsed: chunk.modelUsed
+                    })})`,
+                    silent: true
+                  });
+                }
               });
               send("Runtime.evaluate", {
                 expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
@@ -7776,6 +8276,7 @@ function attachTarget(target, settings) {
   ws.addEventListener("error", () => activeSessions.delete(target.id));
 }
 function detachAll() {
+  disposeMascotWarmSession();
   for (const s of [...activeSessions.values()]) {
     s.cleanup();
   }
@@ -7877,6 +8378,7 @@ function consumeHostActionQueue() {
   }
 }
 function gracefulExit() {
+  disposeMascotWarmSession();
   detachAll();
   setTimeout(() => process.exit(0), 140);
 }

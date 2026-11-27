@@ -32,6 +32,8 @@ export interface MascotOptions {
   animated: boolean;
   /** 快聊等待回复超时上限（毫秒），超时后自动解锁输入并提示重试 */
   chatTimeoutMs?: number;
+  /** 打开快聊窗时触发后端零 Token 预热常驻流式 Worker，缩短首字等待时间 */
+  onWarmupAssistant?: (payload: { model: string; effort: AutoTitleEffort }) => void;
   onAskAssistant?: (payload: {
     requestId: string;
     kind: MascotQuickAskKind;
@@ -1032,6 +1034,23 @@ export function hasUnderlyingInteractiveControl(
   return false;
 }
 
+interface MascotChatMessage {
+  id: string;
+  role: 'user' | 'pet' | 'partner';
+  /** 消息正文（流式接收期间与模型实时增量 1:1 同步增长，零人为延迟） */
+  text: string;
+  /** 是否正处于模型实时流式输出中 */
+  streaming?: boolean;
+  meta?: string;
+}
+
+interface ChatStreamState {
+  reqId: string;
+  petMsgId: string;
+  partnerMsgId: string | null;
+  modelUsed?: string;
+}
+
 export class PrismMascotStage {
   private host: HTMLElement | null = null;
   private shadow: ShadowRoot | null = null;
@@ -1103,14 +1122,16 @@ export class PrismMascotStage {
   private reducedMotion = false;
   private reducedMotionMql: MediaQueryList | null = null;
 
-  // 聊汇微窗状态（含超时防锁死与已超时请求防晚到串台）
+  // 聊汇微窗状态（含真流式实时同步、超时防锁死与已超时请求防晚到串台）
   private chatLoading = false;
   private pendingReqId = '';
   private chatTimeoutTimer: number | null = null;
   private timedOutReqIds = new Set<string>();
   private activeModel = 'auto';
   private activeEffort: AutoTitleEffort = 'low';
-  private chatHistory: Array<{ role: 'user' | 'pet' | 'partner'; text: string; meta?: string }> = [];
+  private chatHistory: MascotChatMessage[] = [];
+  private chatMsgSeq = 0;
+  private chatStreamState: ChatStreamState | null = null;
   private lastMenuCtx: { actorId: number; clientX: number; clientY: number } | null = null;
   private trackedTimers = new Set<number>();
   private socialTimers = new Set<number>();
@@ -1134,6 +1155,9 @@ export class PrismMascotStage {
 
   private readonly onReducedMotionChange = (ev: MediaQueryListEvent) => {
     this.reducedMotion = ev.matches;
+    if (this.chatHost && this.chatStreamState) {
+      this.renderChatPopup();
+    }
   };
 
   private isAnimationAllowed(): boolean {
@@ -1899,7 +1923,255 @@ export class PrismMascotStage {
     }
   }
 
-  /** 接收来自 Sidecar 最低成本模型的回复，更新聊汇窗并在宠物头顶冒泡展示 */
+  private nextChatMsgId(): string {
+    this.chatMsgSeq += 1;
+    return `m-${this.chatMsgSeq}`;
+  }
+
+  private findChatMsg(id: string | null): MascotChatMessage | undefined {
+    if (!id) return undefined;
+    return this.chatHistory.find((m) => m.id === id);
+  }
+
+  private trimChatHistory(): void {
+    if (this.chatHistory.length > 14) {
+      this.chatHistory = this.chatHistory.slice(-14);
+    }
+  }
+
+  /** 结束未收尾的流式状态标记，确保开启新一轮或超时后不会残留闪烁光标 */
+  private finishActiveStream(): void {
+    for (const m of this.chatHistory) {
+      if (m.streaming) {
+        m.streaming = false;
+      }
+    }
+    this.chatStreamState = null;
+  }
+
+  private celebrateLeadReply(replyText: string, now = Date.now()): void {
+    const lead = this.actors[0];
+    if (!lead || !replyText) return;
+    this.launchJump(lead, -110, false);
+    lead.happyUntil = now + 3000;
+    this.setActorBubble(lead, replyText.length > 18 ? `${replyText.slice(0, 17)}…` : replyText, 4800, now);
+    this.emitSparks(lead.x, lead.y - 22, 6, 'star');
+  }
+
+  private celebratePartnerReply(partnerText: string): void {
+    const partner = this.actors[1];
+    if (!partner || !partnerText) return;
+    const tNow = Date.now();
+    this.launchJump(partner, -95, false);
+    partner.happyUntil = tNow + 2600;
+    this.setActorBubble(
+      partner,
+      partnerText.length > 16 ? `${partnerText.slice(0, 15)}…` : partnerText,
+      4200,
+      tNow
+    );
+    this.emitSparks(partner.x, partner.y - 20, 4, 'heart');
+    this.wake();
+  }
+
+  /** 启动或续期快聊超时看门狗（活跃流收到增量时自动续期，防止长回答被误判超时） */
+  private armChatTimeout(reqId: string): void {
+    this.clearChatTimeout();
+    const timeoutMs = this.resolveChatTimeoutMs();
+    this.chatTimeoutTimer = window.setTimeout(() => {
+      this.chatTimeoutTimer = null;
+      if (this.destroyed || !this.chatLoading || this.pendingReqId !== reqId) return;
+      this.timedOutReqIds.add(reqId);
+      if (this.timedOutReqIds.size > 16) {
+        const oldest = this.timedOutReqIds.values().next().value;
+        if (oldest !== undefined) this.timedOutReqIds.delete(oldest);
+      }
+      this.chatLoading = false;
+      this.pendingReqId = '';
+
+      const st = this.chatStreamState;
+      const partialPet = st && st.reqId === reqId ? this.findChatMsg(st.petMsgId) : undefined;
+      if (partialPet && partialPet.text.trim()) {
+        partialPet.streaming = false;
+        partialPet.meta = 'timeout';
+        this.finishActiveStream();
+      } else {
+        this.finishActiveStream();
+        this.chatHistory.push({
+          id: this.nextChatMsgId(),
+          role: 'pet',
+          text: '响应超时未收到回复（可能 Sidecar 正在重连或模型繁忙），已自动解锁，请重试 ✦',
+          meta: 'timeout'
+        });
+        this.trimChatHistory();
+      }
+      const curLead = this.actors[0];
+      if (curLead) {
+        this.setActorBubble(curLead, '超时啦，点我再试一次~', 3600);
+      }
+      this.renderChatPopup();
+      this.wake();
+    }, timeoutMs);
+  }
+
+  /**
+   * 局部原地更新流式气泡 DOM，避免每次流式 chunk 重建整个 Shadow DOM 导致闪烁、丢焦点或抢滚动条。
+   * 若弹窗未打开返回 true；若对应气泡节点尚不存在则返回 false 由调用方执行完整渲染。
+   */
+  private patchChatStreamDom(): boolean {
+    const sh = this.chatHost?.shadowRoot;
+    if (!sh) return true;
+    const st = this.chatStreamState;
+    if (!st) return false;
+
+    const msgsToPatch: MascotChatMessage[] = [];
+    const petMsg = this.findChatMsg(st.petMsgId);
+    if (petMsg) msgsToPatch.push(petMsg);
+    const partnerMsg = this.findChatMsg(st.partnerMsgId);
+    if (partnerMsg) msgsToPatch.push(partnerMsg);
+    if (msgsToPatch.length === 0) return false;
+
+    const msgsEl = sh.querySelector<HTMLElement>('.msgs');
+    const stickBottom = msgsEl
+      ? msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 48
+      : false;
+
+    for (const m of msgsToPatch) {
+      const msgEl = sh.querySelector<HTMLElement>(`.msg[data-msg-id="${m.id}"]`);
+      if (!msgEl) return false;
+      const txtEl = msgEl.querySelector<HTMLElement>('.txt');
+      if (!txtEl) return false;
+      txtEl.textContent = m.text;
+
+      const isActiveStream = Boolean(m.streaming && !this.reducedMotion);
+      msgEl.classList?.toggle('is-streaming', isActiveStream);
+
+      const existingCaret = msgEl.querySelector<HTMLElement>('.tw-caret');
+      if (isActiveStream) {
+        if (!existingCaret && typeof document !== 'undefined') {
+          const caret = document.createElement('span');
+          caret.className = 'tw-caret';
+          caret.setAttribute('aria-hidden', 'true');
+          if (txtEl.nextSibling) msgEl.insertBefore(caret, txtEl.nextSibling);
+          else msgEl.appendChild(caret);
+        }
+      } else if (existingCaret) {
+        existingCaret.remove();
+      }
+
+      if (m.meta && !m.streaming) {
+        let metaEl = msgEl.querySelector<HTMLElement>('.meta');
+        if (!metaEl && typeof document !== 'undefined') {
+          metaEl = document.createElement('div');
+          metaEl.className = 'meta';
+          msgEl.appendChild(metaEl);
+        }
+        if (metaEl) metaEl.textContent = m.meta;
+      }
+    }
+
+    const loadingEl = sh.querySelector<HTMLElement>('.loading');
+    if (loadingEl) loadingEl.remove();
+
+    if (stickBottom && msgsEl) {
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }
+    return true;
+  }
+
+  /**
+   * 接收来自 Sidecar 的模型实时流式增量，零人为延迟直接与模型同步输出：
+   * 模型吐出多少字，对话框与宠物头顶气泡就实时长出多少字；伙伴接梗一出现即同步流式渲染。
+   */
+  public receiveAssistantStream(payload: {
+    requestId?: string;
+    reply: string;
+    partnerReply?: string;
+    modelUsed?: string;
+  }): void {
+    if (this.destroyed) return;
+    const reqId = payload.requestId || '';
+    if (reqId && this.timedOutReqIds.has(reqId)) return;
+    if (reqId && this.pendingReqId && reqId !== this.pendingReqId) return;
+
+    const replyText = (payload.reply || '').trim();
+    const partnerText = payload.partnerReply && this.actors[1] ? payload.partnerReply.trim() : '';
+    if (!replyText && !partnerText) return;
+
+    const now = Date.now();
+    this.lastInteractAt = now;
+    if (reqId && this.chatLoading && this.pendingReqId === reqId) {
+      this.armChatTimeout(reqId);
+    }
+
+    let st = this.chatStreamState;
+    let needsFullRender = false;
+    if (!st || (reqId && st.reqId !== reqId)) {
+      this.finishActiveStream();
+      const petMsg: MascotChatMessage = {
+        id: this.nextChatMsgId(),
+        role: 'pet',
+        text: replyText,
+        streaming: !partnerText
+      };
+      this.chatHistory.push(petMsg);
+      this.trimChatHistory();
+      st = {
+        reqId: reqId || `stream-${now}`,
+        petMsgId: petMsg.id,
+        partnerMsgId: null,
+        modelUsed: payload.modelUsed
+      };
+      this.chatStreamState = st;
+      needsFullRender = true;
+    } else {
+      const petMsg = this.findChatMsg(st.petMsgId);
+      if (petMsg && replyText) {
+        petMsg.text = replyText;
+        petMsg.streaming = !partnerText;
+      }
+      if (payload.modelUsed) st.modelUsed = payload.modelUsed;
+    }
+
+    // 伙伴接梗一经模型流式吐出，立刻同步创建/原地增长伙伴气泡，光标平滑转移至伙伴
+    if (partnerText && this.actors[1]) {
+      let partnerMsg = this.findChatMsg(st.partnerMsgId);
+      if (!partnerMsg) {
+        partnerMsg = {
+          id: this.nextChatMsgId(),
+          role: 'partner',
+          text: partnerText,
+          streaming: true
+        };
+        this.chatHistory.push(partnerMsg);
+        this.trimChatHistory();
+        st.partnerMsgId = partnerMsg.id;
+        needsFullRender = true;
+      } else {
+        partnerMsg.text = partnerText;
+        partnerMsg.streaming = true;
+      }
+      const partner = this.actors[1];
+      this.setActorBubble(
+        partner,
+        partnerText.length > 16 ? `${partnerText.slice(0, 15)}…` : partnerText,
+        4200,
+        now
+      );
+    }
+
+    const lead = this.actors[0];
+    if (lead && replyText) {
+      this.setActorBubble(lead, replyText.length > 18 ? `${replyText.slice(0, 17)}…` : replyText, 5000, now);
+    }
+
+    if (needsFullRender || !this.patchChatStreamDom()) {
+      this.renderChatPopup();
+    }
+    this.wake();
+  }
+
+  /** 接收来自 Sidecar 最低成本模型的最终回复，立即定格流式气泡（无模拟延迟）并触发宠物庆祝 */
   public receiveAssistantReply(payload: {
     requestId?: string;
     reply: string;
@@ -1907,45 +2179,61 @@ export class PrismMascotStage {
     modelUsed?: string;
   }): void {
     if (this.destroyed) return;
-    if (payload.requestId && this.timedOutReqIds.has(payload.requestId)) return;
-    if (payload.requestId && this.pendingReqId && payload.requestId !== this.pendingReqId) return;
+    const reqId = payload.requestId || '';
+    if (reqId && this.timedOutReqIds.has(reqId)) return;
+    if (reqId && this.pendingReqId && reqId !== this.pendingReqId) return;
     this.clearChatTimeout();
     this.chatLoading = false;
     this.pendingReqId = '';
     const now = Date.now();
     this.lastInteractAt = now;
 
-    if (payload.reply) {
-      this.chatHistory.push({ role: 'pet', text: payload.reply, meta: payload.modelUsed });
-      const lead = this.actors[0];
-      if (lead) {
-        this.launchJump(lead, -110, false);
-        lead.happyUntil = now + 3000;
-        this.setActorBubble(lead, payload.reply.length > 18 ? `${payload.reply.slice(0, 17)}…` : payload.reply, 4800, now);
-        this.emitSparks(lead.x, lead.y - 22, 6, 'star');
+    const replyText = (payload.reply || '').trim();
+    const partnerText = payload.partnerReply && this.actors[1] ? payload.partnerReply.trim() : '';
+    const st = this.chatStreamState;
+    const reusingStream = Boolean(st && (!reqId || st.reqId === reqId));
+    this.chatStreamState = null;
+
+    if (replyText) {
+      const existingPet = reusingStream && st ? this.findChatMsg(st.petMsgId) : undefined;
+      if (existingPet) {
+        existingPet.text = replyText;
+        existingPet.streaming = false;
+        existingPet.meta = payload.modelUsed || st?.modelUsed;
+      } else {
+        this.chatHistory.push({
+          id: this.nextChatMsgId(),
+          role: 'pet',
+          text: replyText,
+          streaming: false,
+          meta: payload.modelUsed
+        });
       }
+      this.celebrateLeadReply(replyText, now);
     }
-    if (payload.partnerReply && this.actors[1]) {
-      this.chatHistory.push({ role: 'partner', text: payload.partnerReply });
-      const partner = this.actors[1];
+
+    if (partnerText && this.actors[1]) {
+      const existingPartner = reusingStream && st ? this.findChatMsg(st.partnerMsgId) : undefined;
+      if (existingPartner) {
+        existingPartner.text = partnerText;
+        existingPartner.streaming = false;
+      } else {
+        this.chatHistory.push({
+          id: this.nextChatMsgId(),
+          role: 'partner',
+          text: partnerText,
+          streaming: false
+        });
+      }
       this.scheduleTimer(() => {
-        if (!this.actors.includes(partner)) return;
-        const tNow = Date.now();
-        this.launchJump(partner, -95, false);
-        partner.happyUntil = tNow + 2600;
-        this.setActorBubble(
-          partner,
-          payload.partnerReply!.length > 16 ? `${payload.partnerReply!.slice(0, 15)}…` : payload.partnerReply!,
-          4200,
-          tNow
-        );
-        this.emitSparks(partner.x, partner.y - 20, 4, 'heart');
-        this.wake();
-      }, 420);
+        this.celebratePartnerReply(partnerText);
+      }, 220);
     }
-    if (this.chatHistory.length > 14) {
-      this.chatHistory = this.chatHistory.slice(-14);
+
+    for (const m of this.chatHistory) {
+      if (m.streaming) m.streaming = false;
     }
+    this.trimChatHistory();
     this.renderChatPopup();
     this.wake();
   }
@@ -2548,6 +2836,7 @@ export class PrismMascotStage {
     this.closeMiniMenu();
     this.chatLoading = false;
     this.pendingReqId = '';
+    this.chatStreamState = null;
     this.timedOutReqIds.clear();
     this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
     this.reducedMotionMql = null;
@@ -3052,6 +3341,7 @@ export class PrismMascotStage {
   }
 
   private openChatPopup(): void {
+    this.opts.onWarmupAssistant?.({ model: this.activeModel, effort: this.activeEffort });
     if (this.chatHost) {
       this.renderChatPopup();
       return;
@@ -3067,6 +3357,7 @@ export class PrismMascotStage {
 
   private dispatchAsk(kind: MascotQuickAskKind, question?: string): void {
     if (this.chatLoading) return;
+    this.finishActiveStream();
     const reqId = `mreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     this.pendingReqId = reqId;
     this.chatLoading = true;
@@ -3081,7 +3372,8 @@ export class PrismMascotStage {
             ? '给我打打气聊两句'
             : question || '';
     if (userLabel) {
-      this.chatHistory.push({ role: 'user', text: userLabel });
+      this.chatHistory.push({ id: this.nextChatMsgId(), role: 'user', text: userLabel });
+      this.trimChatHistory();
     }
     const lead = this.actors[0];
     if (lead) {
@@ -3091,33 +3383,7 @@ export class PrismMascotStage {
     this.renderChatPopup();
     this.wake();
 
-    this.clearChatTimeout();
-    const timeoutMs = this.resolveChatTimeoutMs();
-    this.chatTimeoutTimer = window.setTimeout(() => {
-      this.chatTimeoutTimer = null;
-      if (this.destroyed || !this.chatLoading || this.pendingReqId !== reqId) return;
-      this.timedOutReqIds.add(reqId);
-      if (this.timedOutReqIds.size > 16) {
-        const oldest = this.timedOutReqIds.values().next().value;
-        if (oldest !== undefined) this.timedOutReqIds.delete(oldest);
-      }
-      this.chatLoading = false;
-      this.pendingReqId = '';
-      this.chatHistory.push({
-        role: 'pet',
-        text: '响应超时未收到回复（可能 Sidecar 正在重连或模型繁忙），已自动解锁，请重试 ✦',
-        meta: 'timeout'
-      });
-      if (this.chatHistory.length > 14) {
-        this.chatHistory = this.chatHistory.slice(-14);
-      }
-      const curLead = this.actors[0];
-      if (curLead) {
-        this.setActorBubble(curLead, '超时啦，点我再试一次~', 3600);
-      }
-      this.renderChatPopup();
-      this.wake();
-    }, timeoutMs);
+    this.armChatTimeout(reqId);
 
     if (this.opts.onAskAssistant) {
       try {
@@ -3178,14 +3444,22 @@ export class PrismMascotStage {
       ? `当前模型：${modelDisplay} · ${effortTag}（自动优选）`
       : `当前模型：${modelDisplay} · ${effortTag}`;
 
+    const visibleHistory = this.chatHistory.slice(-6);
+    const hasActiveStreamBubble = Boolean(
+      this.chatStreamState &&
+        this.chatLoading &&
+        visibleHistory.some((m) => m.id === this.chatStreamState?.petMsgId)
+    );
     const msgsHtml =
-      this.chatHistory.length > 0
-        ? this.chatHistory
-            .slice(-6)
+      visibleHistory.length > 0
+        ? visibleHistory
             .map((m) => {
               const cls = m.role === 'user' ? 'msg-u' : m.role === 'partner' ? 'msg-p2' : 'msg-p';
               const tag = m.role === 'user' ? '你' : m.role === 'partner' ? '伙伴' : '主宠';
-              return `<div class="msg ${cls}"><span class="tag">${tag}</span><span class="txt">${escHtml(m.text)}</span>${m.meta ? `<div class="meta">${escHtml(m.meta)}</div>` : ''}</div>`;
+              const isStreaming = Boolean(m.streaming && !this.reducedMotion);
+              const caretHtml = isStreaming ? '<span class="tw-caret" aria-hidden="true"></span>' : '';
+              const metaHtml = m.meta && !m.streaming ? `<div class="meta">${escHtml(m.meta)}</div>` : '';
+              return `<div class="msg ${cls}${isStreaming ? ' is-streaming' : ''}" data-msg-id="${escHtml(m.id)}"><span class="tag">${tag}</span><span class="txt">${escHtml(m.text)}</span>${caretHtml}${metaHtml}</div>`;
             })
             .join('')
         : `<div class="empty">点上方快捷卡片，或直接和我聊两句 ✦</div>`;
@@ -3242,11 +3516,23 @@ export class PrismMascotStage {
         .pm-svg-ico { display:block; flex-shrink:0; }
         .msgs { min-height:112px; max-height:260px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; margin-bottom:10px; padding-right:2px; }
         .empty { flex:1; display:flex; align-items:center; justify-content:center; font-size:11.5px; color:${dark ? '#94a3b8' : '#64748b'}; padding:16px 8px; text-align:center; }
-        .msg { padding:6px 8.5px; border-radius:9px; font-size:11.5px; word-break:break-word; }
+        .msg { padding:6px 8.5px; border-radius:9px; font-size:11.5px; word-break:break-word; border:1px solid transparent; transition:border-color 180ms ease; }
         .msg-u { align-self:flex-end; background:${dark ? 'rgba(139,92,246,0.22)' : 'rgba(99,102,241,0.12)'}; max-width:86%; }
         .msg-p { align-self:flex-start; background:${dark ? 'rgba(255,255,255,0.06)' : '#f1f5f9'}; max-width:92%; }
         .msg-p2 { align-self:flex-start; background:${dark ? 'rgba(45,212,191,0.12)' : 'rgba(20,184,166,0.10)'}; max-width:88%; }
+        .msg.is-streaming { border-color:${dark ? 'rgba(56,189,248,0.28)' : 'rgba(14,165,233,0.26)'}; }
         .tag { font-size:9.5px; font-weight:700; opacity:0.7; margin-right:5px; }
+        .txt { white-space:pre-wrap; }
+        .tw-caret {
+          display:inline-block; width:2px; height:12px; margin-left:2px; border-radius:1px; vertical-align:-1.5px;
+          background:${dark ? '#38bdf8' : '#0284c7'};
+          box-shadow:0 0 6px ${dark ? 'rgba(56,189,248,0.65)' : 'rgba(2,132,199,0.35)'};
+          animation:tw-blink 0.85s ease-in-out infinite;
+        }
+        @keyframes tw-blink {
+          0%, 45% { opacity: 1; }
+          60%, 100% { opacity: 0.14; }
+        }
         .meta { font-size:9.5px; opacity:0.58; margin-top:2px; }
         .loading { font-size:11px; color:#38bdf8; padding:4px 2px; }
         .form { display:flex; gap:6px; }
@@ -3280,7 +3566,7 @@ export class PrismMascotStage {
         </div>
         <div class="msgs">
           ${msgsHtml}
-          ${this.chatLoading ? `<div class="loading">✦ 宠物正在调用 ${escHtml(modelDisplay)} 整理中…</div>` : ''}
+          ${this.chatLoading && !hasActiveStreamBubble ? `<div class="loading">✦ 宠物正在调用 ${escHtml(modelDisplay)} 整理中…</div>` : ''}
         </div>
         <div class="form">
           <input class="inp" type="text" placeholder="问宠物进度、用量或随便聊一句…" ${this.chatLoading ? 'disabled' : ''} />

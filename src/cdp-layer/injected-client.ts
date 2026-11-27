@@ -1988,6 +1988,17 @@ function bootstrapLayer2(): void {
       effort: CFG.flags.mascotEffort || 'low',
       isDark: isDarkInit,
       animated: CFG.motionLevel !== 'off',
+      onWarmupAssistant: (req) => {
+        if (typeof window.__agyPrismLayer2Bridge !== 'function') return;
+        window.__agyPrismLayer2Bridge(
+          JSON.stringify({
+            docGen: CFG.docGen,
+            type: 'mascot_warmup',
+            model: req.model,
+            effort: req.effort
+          })
+        );
+      },
       onAskAssistant: (req) => {
         if (typeof window.__agyPrismLayer2Bridge !== 'function') {
           mascotStage?.receiveAssistantReply({
@@ -3371,6 +3382,15 @@ function bootstrapLayer2(): void {
       }
       return res;
     }
+    if (action.type === 'mascot_stream') {
+      mascotStage?.receiveAssistantStream({
+        requestId: action.requestId,
+        reply: action.reply || '',
+        partnerReply: action.partnerReply,
+        modelUsed: action.modelUsed
+      });
+      return { ok: true, message: 'mascot_stream_delivered' };
+    }
     if (action.type === 'mascot_reply' && action.reply) {
       mascotStage?.receiveAssistantReply({
         requestId: action.requestId,
@@ -3384,6 +3404,16 @@ function bootstrapLayer2(): void {
       CFG.flags.mascotModel = action.model;
       if (action.effort) CFG.flags.mascotEffort = action.effort;
       mascotStage?.setModelSelection(action.model, action.effort || CFG.flags.mascotEffort || 'low');
+      if (CFG.flags.mascot && typeof window.__agyPrismLayer2Bridge === 'function') {
+        window.__agyPrismLayer2Bridge(
+          JSON.stringify({
+            docGen: CFG.docGen,
+            type: 'mascot_warmup',
+            model: action.model,
+            effort: action.effort || CFG.flags.mascotEffort || 'low'
+          })
+        );
+      }
       return { ok: true, message: 'mascot_model_updated' };
     }
     if (action.type === 'toast' && action.message) {
