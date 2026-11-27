@@ -1216,6 +1216,60 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.doesNotMatch(appSrc2, /reload-analytics-btn/, '应移除全局总览重复的重扫刷新按钮绑定');
   const udSrc = readFileSync(join(ROOT, 'src/app-ui/usage-overview.ts'), 'utf8');
   assert.match(udSrc, /export function renderOverviewQuotaCard\(/, '应导出双池平铺配额模块');
+  const { renderOverviewQuotaCard } = await importTs('src/app-ui/usage-overview.ts');
+  const quotaOrderHtml = renderOverviewQuotaCard(
+    {
+      fetchedAtMs: Date.now(),
+      source: 'daemon_file',
+      lsVersion: 'test',
+      endpointHost: '127.0.0.1:0',
+      state: 'available',
+      account: { name: 'test', emailMasked: 'te***@example.com', tier: 'Pro', planName: 'Pro' },
+      groups: [
+        {
+          groupId: 'group-0',
+          displayName: 'Gemini Models',
+          description: '',
+          state: 'available',
+          primaryBucket: null,
+          buckets: [
+            {
+              bucketId: 'b-weekly',
+              displayName: 'Weekly',
+              description: '',
+              window: 'weekly',
+              remainingFraction: 0.76,
+              remainingPercent: 76,
+              resetTime: null,
+              resetAtMs: null,
+              pacePercentPerHour: 0.95,
+              etaExhaustedMs: null,
+              state: 'available'
+            },
+            {
+              bucketId: 'b-5h',
+              displayName: '5h',
+              description: '',
+              window: '5h',
+              remainingFraction: 0.94,
+              remainingPercent: 94,
+              resetTime: null,
+              resetAtMs: null,
+              pacePercentPerHour: 4.33,
+              etaExhaustedMs: null,
+              state: 'available'
+            }
+          ]
+        }
+      ],
+      models: [],
+      nextResetAtMs: null
+    },
+    (s) => s
+  );
+  const idx5h = quotaOrderHtml.indexOf('5 小时窗口');
+  const idx7d = quotaOrderHtml.indexOf('7 天周窗口');
+  assert.ok(idx5h > -1 && idx7d > -1 && idx5h < idx7d, '双池配额卡应先展示 5 小时窗口再展示 7 天周窗口');
   assert.match(udSrc, /export function renderOverviewKpiStrip\(/, '应导出五格等高 KPI 模块');
   assert.match(udSrc, /export function renderOverviewTrendCard\(/, '应导出五通道趋势与模型拆分模块');
   assert.match(udSrc, /export function renderOverviewHeatmapCard\(/, '应导出 53 周光学青热力图模块');

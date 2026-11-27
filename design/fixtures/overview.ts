@@ -146,15 +146,6 @@ export const OVERVIEW_DEFAULT: OverviewFixture = {
       tone: 'ok',
       windows: [
         {
-          label: '7 天周窗口',
-          paceVerdict: '节奏平稳',
-          remainingPercent: 80,
-          usedPercent: 20,
-          elapsedPercent: 24,
-          resetText: '5 天 21 时后重置',
-          rateText: '~1.31%/h',
-        },
-        {
           label: '5 小时窗口',
           paceVerdict: '余量宽裕',
           remainingPercent: 90,
@@ -162,6 +153,15 @@ export const OVERVIEW_DEFAULT: OverviewFixture = {
           elapsedPercent: 36,
           resetText: '3 时 13 分后重置',
           rateText: '~6.55%/h',
+        },
+        {
+          label: '7 天周窗口',
+          paceVerdict: '节奏平稳',
+          remainingPercent: 80,
+          usedPercent: 20,
+          elapsedPercent: 24,
+          resetText: '5 天 21 时后重置',
+          rateText: '~1.31%/h',
         },
       ],
     },
@@ -171,7 +171,7 @@ export const OVERVIEW_DEFAULT: OverviewFixture = {
       tone: 'ok',
       windows: [
         {
-          label: '7 天周窗口',
+          label: '5 小时窗口',
           paceVerdict: '满额待用',
           remainingPercent: 100,
           usedPercent: 0,
@@ -180,7 +180,7 @@ export const OVERVIEW_DEFAULT: OverviewFixture = {
           rateText: '采样累积中',
         },
         {
-          label: '5 小时窗口',
+          label: '7 天周窗口',
           paceVerdict: '满额待用',
           remainingPercent: 100,
           usedPercent: 0,

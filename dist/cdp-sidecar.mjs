@@ -4377,6 +4377,11 @@ function classifyFraction(fraction, lowThresholdPct) {
   if (fraction * 100 <= lowThresholdPct) return "low";
   return "available";
 }
+function quotaWindowSortRank(windowName) {
+  if (windowName === "5h" || /5h|5\s*hour|five/i.test(windowName)) return 0;
+  if (windowName === "weekly" || /week|7d|7\s*day/i.test(windowName)) return 1;
+  return 2;
+}
 function loadSamples(filePath) {
   try {
     if (!existsSync8(filePath)) return [];
@@ -4524,6 +4529,7 @@ var QuotaService = class {
           state: classifyFraction(frac, lowThresholdPct)
         };
       });
+      buckets.sort((a, b) => quotaWindowSortRank(a.window) - quotaWindowSortRank(b.window));
       const sorted = [...buckets].sort((a, b) => {
         if (a.remainingFraction !== b.remainingFraction) {
           return a.remainingFraction - b.remainingFraction;

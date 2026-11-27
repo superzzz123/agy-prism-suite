@@ -79,6 +79,13 @@ function classifyFraction(fraction: number | null, lowThresholdPct: number): Quo
   return 'available';
 }
 
+/** 展示用窗口排序权重：先 5 小时窗口，再 7 天周窗口，其余保持原序 */
+function quotaWindowSortRank(windowName: string): number {
+  if (windowName === '5h' || /5h|5\s*hour|five/i.test(windowName)) return 0;
+  if (windowName === 'weekly' || /week|7d|7\s*day/i.test(windowName)) return 1;
+  return 2;
+}
+
 function loadSamples(filePath: string): QuotaSampleRecord[] {
   try {
     if (!existsSync(filePath)) return [];
@@ -265,6 +272,9 @@ export class QuotaService {
           state: classifyFraction(frac, lowThresholdPct)
         };
       });
+
+      // 统一展示顺序：先 5 小时窗口，再 7 天周窗口
+      buckets.sort((a, b) => quotaWindowSortRank(a.window) - quotaWindowSortRank(b.window));
 
       // 优先选择最紧缩窗口（余量最低，同余量优先 5h）作为主指示窗口
       const sorted = [...buckets].sort((a, b) => {

@@ -349,6 +349,17 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string): 
   `;
 }
 
+function quotaWindowSortRank(windowName: string): number {
+  if (windowName === '5h' || /5h|5\s*hour|five/i.test(windowName)) return 0;
+  if (windowName === 'weekly' || /week|7d|7\s*day/i.test(windowName)) return 1;
+  return 2;
+}
+
+/** 渲染前确保窗口顺序固定为：先 5 小时窗口，再 7 天周窗口 */
+function sortQuotaBuckets(buckets: readonly QuotaBucketItem[]): QuotaBucketItem[] {
+  return [...buckets].sort((a, b) => quotaWindowSortRank(a.window) - quotaWindowSortRank(b.window));
+}
+
 /** 双池平铺配额卡片（对齐 ADG design/modules/overview-quota.tsx OverviewQuotaCard） */
 export function renderOverviewQuotaCard(quota: QuotaSnapshot, esc: (s: string) => string): string {
   if (quota.groups.length === 0) {
@@ -365,6 +376,7 @@ export function renderOverviewQuotaCard(quota: QuotaSnapshot, esc: (s: string) =
       ${quota.groups
         .map((g) => {
           const tone = quotaTone(g.state);
+          const orderedBuckets = sortQuotaBuckets(g.buckets);
           return `
             <div class="ov-quota-pool">
               <div class="ov-quota-pool-head">
@@ -375,7 +387,7 @@ export function renderOverviewQuotaCard(quota: QuotaSnapshot, esc: (s: string) =
                 </span>
               </div>
               <div class="ov-quota-windows">
-                ${g.buckets.map((b) => renderQuotaWindowItem(b, esc)).join('')}
+                ${orderedBuckets.map((b) => renderQuotaWindowItem(b, esc)).join('')}
               </div>
             </div>
           `;
