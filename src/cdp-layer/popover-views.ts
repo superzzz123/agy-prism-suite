@@ -8,7 +8,9 @@ import {
   buildContextVisualsCss,
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
+import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
+  PrismThemeMode,
   QuotaBucketItem,
   QuotaGroupItem,
   SessionMetrics,
@@ -27,6 +29,7 @@ export type UsageDetailView = 'requests' | 'session';
 export interface PopoverRenderState {
   kind: PopKind;
   isDark: boolean;
+  themeMode?: PrismThemeMode;
   session: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
   quotaGroups: QuotaGroupItem[];
@@ -157,17 +160,43 @@ function fmtShortTimeRange(startMs: number, endMs: number): string {
 // 图表 1：每轮上下文变化趋势（交互式全宽面积折线图 + 压缩节点标注 + 鼠标追踪气泡）
 // ---------------------------------------------------------------------------
 function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, isDark: boolean): string {
-  const turns = s?.recentTurns ?? [];
-  if (turns.length === 0) {
+  const baseTurns = s?.recentTurns ?? [];
+  if (baseTurns.length === 0) {
     return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制上下文变化曲线</div>`;
   }
+  // 刚完成原生压缩、尚未发起下一轮对话时，在趋势图末尾追加压缩检查点以便实时展现绿色释放拐点（不污染用量明细表）
+  const lastBase = baseTurns[baseTurns.length - 1];
+  const turns: SessionTurnPoint[] =
+    s?.contextEstimatedAfterCompaction && s.contextUsedTokens > 0 && s.contextUsedTokens < lastBase.usedTokens
+      ? [
+          ...baseTurns,
+          {
+            idx: lastBase.idx + 1,
+            timestampMs: s.lastCompactionTimestampMs ?? Date.now(),
+            usedTokens: s.contextUsedTokens,
+            deltaTokens: s.contextUsedTokens - lastBase.usedTokens,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            cacheHitRate: 0,
+            costUsd: 0,
+            tps: null,
+            ttftMs: null,
+            streamingMs: null,
+            durationMs: null,
+            modelName: s.modelName,
+            status: 'ok'
+          }
+        ]
+      : baseTurns;
 
   const w = 510;
-  const h = 76;
+  const h = 114;
   const padL = 36;
   const padR = 12;
-  const padT = 11;
-  const padB = 15;
+  const padT = 12;
+  const padB = 16;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const baseLineY = padT + plotH;
@@ -347,11 +376,11 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
   }
 
   const w = 510;
-  const h = 78;
+  const h = 92;
   const padL = 32;
   const padR = 12;
-  const padT = 11;
-  const padB = 15;
+  const padT = 12;
+  const padB = 16;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -502,11 +531,17 @@ interface HeatBucketSpec {
 function buildSessionHeatmapHtml(
   turns: SessionTurnPoint[],
   metric: HeatmapMetric,
-  isDark: boolean
+  isDark: boolean,
+  themeMode: PrismThemeMode = 'host'
 ): { html: string; rangeLabel: string; spanText: string; unitText: string } {
+  // 空格子按主题匹配独立底色与细描边，避免在浅/暗主题卡片底色上融色隐形
+  const themePop = themeMode !== 'host' ? getPrismThemeSpec(themeMode).popover : undefined;
+  const emptyBg = themePop?.heatEmptyBg ?? (isDark ? '#23283a' : '#e5eaf2');
+  const emptyBorder = themePop?.heatEmptyBorder ?? (isDark ? 'rgba(148, 163, 184, 0.20)' : 'rgba(100, 116, 139, 0.24)');
+  const activeBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(79, 70, 229, 0.16)';
   const palette = isDark
-    ? ['#1d2030', '#312e81', '#4338ca', '#6366f1', '#818cf8']
-    : ['#eff2f7', '#c7d2fe', '#a5b4fc', '#7c8cf8', '#4f46e5'];
+    ? [emptyBg, '#312e81', '#4338ca', '#6366f1', '#818cf8']
+    : [emptyBg, '#c7d2fe', '#a5b4fc', '#7c8cf8', '#4f46e5'];
 
   const dated = turns.filter((t) => typeof t.timestampMs === 'number' && t.timestampMs > 0);
   if (dated.length === 0) {
@@ -714,7 +749,7 @@ function buildSessionHeatmapHtml(
   const svgW = 524;
   const targetPlotW = svgW - leftAxisW - 2;
   const cellW = (targetPlotW - gap * Math.max(0, colCount - 1)) / Math.max(1, colCount);
-  const cellH = Math.max(11, Math.min(18, cellW * 0.78));
+  const cellH = Math.max(9.5, Math.min(12.5, cellW * 0.68));
   const stepX = cellW + gap;
   const stepY = cellH + gap;
   const topAxisH = 14;
@@ -765,13 +800,25 @@ function buildSessionHeatmapHtml(
         sl.requests > 0
           ? `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} 次请求 · Token ${fmtNum(sl.tokens)} · 估 ${fmtCost(sl.costUsd, true)}`
           : `${formatSlotRange(sl.startMs, sl.endMs)} · 无请求`;
+      const isEmpty = lvl === 0;
+      const inset = isEmpty ? 0.4 : 0;
+      const rx = (x + inset).toFixed(1);
+      const ry = (y + inset).toFixed(1);
+      const rw = Math.max(1, cellW - inset * 2).toFixed(1);
+      const rh = Math.max(1, cellH - inset * 2).toFixed(1);
+      const stroke = isEmpty ? emptyBorder : activeBorder;
+      const strokeW = isEmpty ? '0.8' : '0.5';
       rects.push(
-        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellW.toFixed(1)}" height="${cellH.toFixed(1)}" rx="3" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
+        `<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" rx="3" fill="${palette[lvl]}" stroke="${stroke}" stroke-width="${strokeW}" vector-effect="non-scaling-stroke"><title>${esc(tip)}</title></rect>`
       );
     }
   }
 
-  const legendSquares = palette.map((col) => `<span class="cv-hm-sq" style="background:${col};"></span>`).join('');
+  const legendSquares = palette
+    .map((col, idx) =>
+      `<span class="cv-hm-sq${idx === 0 ? ' is-empty' : ''}" style="background:${col};${idx === 0 ? `border:1px solid ${emptyBorder};` : ''}"></span>`
+    )
+    .join('');
   const rangeLabel = fmtShortTimeRange(minTs, maxTs);
   const spanText = fmtSpanLabel(rawSpanMs);
 
@@ -832,11 +879,13 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const statusMeta =
     !s || max <= 0
       ? { cls: '', txt: '读取中' }
-      : pct >= 80
-        ? { cls: 'is-danger', txt: '临界警戒' }
-        : pct >= 60
-          ? { cls: 'is-warn', txt: '水位偏高' }
-          : { cls: 'is-ok', txt: '充裕' };
+      : s.compactingInProgress
+        ? { cls: 'is-warn', txt: '压缩中…' }
+        : pct >= 80
+          ? { cls: 'is-danger', txt: '临界警戒' }
+          : pct >= 60
+            ? { cls: 'is-warn', txt: '水位偏高' }
+            : { cls: 'is-ok', txt: '充裕' };
 
   const mainSegsHtml =
     cats.length > 0 && max > 0
@@ -913,6 +962,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
         <span class="cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
         ${cacheWinPill}
         ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn" title="本会话累计已触发 ${s.compactionCount} 次上下文压缩">压缩 ${s.compactionCount}</span>` : ''}
+        ${s?.contextEstimatedAfterCompaction ? `<span class="cv-pill is-ok" title="已依据静态基础上下文与压缩摘要长度实时更新（释放约 ${fmtNum(s.lastCompactionFreedTokens ?? 0)}），下轮对话自动校准">实时估算</span>` : ''}
       </div>
       <div class="cv-top-acts">
         <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新数据">↻</button>
@@ -935,7 +985,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
             ${
               showCompact
                 ? `<button type="button" class="cv-compact-btn" data-act="compact" title="上下文已超过 80%，安全发送 /compact 压缩（若输入框已有草稿不会覆盖）">⚡ 压缩</button>`
-                : `<span class="cv-eta-hint">${esc(etaTxt)}</span>`
+                : `<span class="cv-eta-hint">${esc(s?.contextEstimatedAfterCompaction && (s.lastCompactionFreedTokens ?? 0) > 0 ? `已释放 ~${fmtNum(s.lastCompactionFreedTokens ?? 0)} · 下轮校准` : etaTxt)}</span>`
             }
           </div>
           <div class="cv-rem-line">
@@ -988,7 +1038,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       </div>
     </div>
 
-    <div class="cv-card">
+    <div class="cv-card cv-card-grow cv-trend-card">
       <div class="cv-sec-title">
         <span title="展示每轮发送给模型的上下文体积变化：总量=累计上下文体积，单轮增量=每轮净增减（绿色表示压缩释放）">每轮上下文变化</span>
         <div class="cv-seg">
@@ -1056,7 +1106,7 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
           ? { cls: 'is-warn', txt: '高效稳健' }
           : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
 
-  const recentRows = [...turns].reverse().slice(0, 10);
+  const recentRows = [...turns].reverse().slice(0, 6);
 
   return `
     <div class="cv-top-strip">
@@ -1126,7 +1176,7 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
       </div>
     </div>
 
-    <div class="cv-card">
+    <div class="cv-card cv-card-grow">
       <div class="cv-sec-title">
         <span>逐轮性能明细</span>
         <span>最新 ${recentRows.length} 轮</span>
@@ -1248,7 +1298,7 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
         }
       </div>
 
-      <div class="cv-card" style="margin-bottom:0;">
+      <div class="cv-card cv-card-grow" style="margin-bottom:0;">
         <div class="cv-sec-title">
           <span>上下文解剖台 · 分类清单</span>
           <span>${cats.length > 0 ? `${cats.length} 类 · ${fmtNum(used)}` : '暂无明细'}</span>
@@ -1437,7 +1487,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
     }
   }
 
-  const hm = buildSessionHeatmapHtml(turns, st.heatmapMetric, st.isDark);
+  const hm = buildSessionHeatmapHtml(turns, st.heatmapMetric, st.isDark, st.themeMode ?? 'host');
 
   const filteredRows =
     st.usageFilter === 'high_cache'
@@ -1496,7 +1546,7 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
 
     ${renderQuotaWindowStripHtml(st.quotaGroups, st.quotaState, st.modelLabel, st.isDark)}
 
-    <div class="cv-card" style="padding:6.5px 9px;">
+    <div class="cv-card cv-hm-card" style="padding:6.5px 9px;">
       ${hm.html}
     </div>
 
@@ -1594,6 +1644,18 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
           : { cls: 'is-warn', txt: '持续运行中' };
 
   const liveElapsedMs = tp ? (isRunning ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) : 0;
+  const stepDurs = (tp?.recentTimeline ?? [])
+    .map((s) => s.durationMs)
+    .filter((d): d is number => typeof d === 'number' && d > 0);
+  const avgStepMs = stepDurs.length > 0 ? Math.round(stepDurs.reduce((a, b) => a + b, 0) / stepDurs.length) : null;
+  const phaseSubText =
+    !tp || tp.phase === 'idle'
+      ? '等待指令触发'
+      : tp.phase === 'completed'
+        ? '全部步骤已收敛'
+        : tp.phase === 'error'
+          ? '请检查异常回执'
+          : '持续同步最新进度';
 
   return `
     <div class="cv-top-strip">
@@ -1623,11 +1685,33 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
           <div class="cv-task-title">${esc(tp.headline)}</div>
           <div class="cv-task-sub">${esc(tp.subline || `工具调用 ${tp.toolCallCount} 次 · 状态自动同步`)}</div>
           <div class="cv-task-meta">
-            <span>工具调用 <strong>${tp.toolCallCount}</strong></span>
+            <span>来源 <strong>${tp.source === 'steps' ? '步骤清单' : tp.source === 'checklist' ? '任务文件' : '执行轨迹'}</strong></span>
             <span>·</span>
-            <span>累计用时 <strong data-task-elapsed-start="${isRunning ? tp.startedAtMs : 0}">${fmtMmSs(liveElapsedMs)}</strong></span>
-            ${tp.errorCount > 0 ? `<span>·</span><span style="color:#fb7185;">重试/异常 ${tp.errorCount}</span>` : ''}
+            <span>${phaseSubText}</span>
           </div>
+        </div>
+      </div>
+
+      <div class="cv-kpi-4">
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">步骤进度</div>
+          <div class="cv-kpi-val is-save">${tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps}` : `${pct}%`}</div>
+          <div class="cv-kpi-sub">${tp.totalSteps > 0 ? `完成率 ${pct}%` : phasePill.txt}</div>
+        </div>
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">工具调用</div>
+          <div class="cv-kpi-val">${tp.toolCallCount}</div>
+          <div class="cv-kpi-sub">本轮累计操作</div>
+        </div>
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">累计用时</div>
+          <div class="cv-kpi-val is-speed"><span data-task-elapsed-start="${isRunning ? tp.startedAtMs : 0}">${fmtMmSs(liveElapsedMs)}</span></div>
+          <div class="cv-kpi-sub">${avgStepMs ? `步均 ${fmtSecShort(avgStepMs)}` : '实时计时'}</div>
+        </div>
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">状态健康</div>
+          <div class="cv-kpi-val" style="${tp.errorCount > 0 ? `color:${st.isDark ? '#fb7185' : '#e11d48'};` : ''}">${tp.errorCount > 0 ? `重试 ${tp.errorCount}` : '零异常'}</div>
+          <div class="cv-kpi-sub">${tp.errorCount > 0 ? '已自动恢复/重试' : '执行链路平稳'}</div>
         </div>
       </div>
 
@@ -1637,7 +1721,7 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
               <div class="cv-sec-title"><span>任务步骤清单</span><span>${tp.completedSteps} / ${tp.totalSteps} 已完成</span></div>
               <div class="cv-task-list">
                 ${tp.items
-                  .map((it) => {
+                  .map((it, idx) => {
                     const cls =
                       it.status === 'done'
                         ? 'is-done'
@@ -1647,7 +1731,8 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
                             ? 'is-err'
                             : '';
                     const ico = it.status === 'done' ? '✓' : it.status === 'in_progress' ? '◌' : it.status === 'failed' ? '!' : '○';
-                    return `<div class="cv-task-row ${cls}"><span class="cv-task-ico">${ico}</span><span class="cv-task-row-t" title="${esc(it.title)}">${esc(it.title)}</span></div>`;
+                    const stTxt = it.status === 'done' ? '已完成' : it.status === 'in_progress' ? '进行中' : it.status === 'failed' ? '失败' : '待执行';
+                    return `<div class="cv-task-row ${cls}"><span class="cv-task-ico">${ico}</span><span class="cv-task-row-t" title="${esc(it.title)}">${idx + 1}. ${esc(it.title)}</span><span class="cv-task-st">${stTxt}</span></div>`;
                   })
                   .join('')}
               </div>
@@ -1655,7 +1740,7 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
           : ''
       }
 
-      <div class="cv-card">
+      <div class="cv-card cv-card-grow">
         <div class="cv-sec-title"><span>最近步骤活动轨迹</span><span>最近 ${tp.recentTimeline.length} 步</span></div>
         ${
           tp.recentTimeline.length > 0
@@ -1688,30 +1773,38 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   return renderUsagePopHtml(st);
 }
 
-export const UNIFIED_POPOVER_WIDTH = 564;
-export const UNIFIED_POPOVER_HEIGHT = 460;
+export const UNIFIED_POPOVER_WIDTH = 576;
+export const UNIFIED_POPOVER_HEIGHT = 560;
 
 export function getPopoverWidth(_kind: PopKind): number {
   return UNIFIED_POPOVER_WIDTH;
 }
 
 // ---------------------------------------------------------------------------
-// Shadow DOM 隔离样式（极简精致、克制字号、绝无重叠）
+// Shadow DOM 隔离样式（融合 10 套主题色盘、极简精致、零外层上下滚动条）
 // ---------------------------------------------------------------------------
-export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): string {
-  const panelBg = isDark ? 'rgba(17, 19, 26, 0.98)' : 'rgba(255, 255, 255, 0.985)';
-  const cardBg = isDark ? 'rgba(255, 255, 255, 0.033)' : '#f8fafc';
-  const subCardBg = isDark ? 'rgba(255, 255, 255, 0.032)' : '#ffffff';
-  const border = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.28)';
-  const borderSub = isDark ? 'rgba(255, 255, 255, 0.072)' : 'rgba(148, 163, 184, 0.18)';
-  const text = isDark ? '#eceef2' : '#0f172a';
-  const muted = isDark ? '#949cad' : '#64748b';
-  const hoverBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.045)';
-  const trackBg = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)';
-  const indigo = isDark ? '#818cf8' : '#4f46e5';
-  const rim = isDark
-    ? 'linear-gradient(90deg, transparent 8%, rgba(147, 197, 253, 0.42) 50%, transparent 92%)'
-    : 'linear-gradient(90deg, transparent 8%, rgba(99, 102, 241, 0.42) 50%, transparent 92%)';
+export function buildStandalonePopoverCss(
+  isDark: boolean,
+  kind: PopKind,
+  themeMode: PrismThemeMode = 'host'
+): string {
+  const themePop = themeMode !== 'host' ? getPrismThemeSpec(themeMode).popover : undefined;
+  const panelBg = themePop?.panelBg ?? (isDark ? 'rgba(17, 19, 26, 0.98)' : 'rgba(255, 255, 255, 0.985)');
+  const cardBg = themePop?.cardBg ?? (isDark ? 'rgba(255, 255, 255, 0.033)' : '#f8fafc');
+  const subCardBg = themePop?.subCardBg ?? (isDark ? 'rgba(255, 255, 255, 0.032)' : '#ffffff');
+  const border = themePop?.border ?? (isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(148, 163, 184, 0.28)');
+  const borderSub = themePop?.borderSub ?? (isDark ? 'rgba(255, 255, 255, 0.072)' : 'rgba(148, 163, 184, 0.18)');
+  const text = themePop?.text ?? (isDark ? '#eceef2' : '#0f172a');
+  const muted = themePop?.muted ?? (isDark ? '#949cad' : '#64748b');
+  const hoverBg = themePop?.hoverBg ?? (isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.045)');
+  const trackBg = themePop?.trackBg ?? (isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)');
+  const indigo = themePop?.indigo ?? (isDark ? '#818cf8' : '#4f46e5');
+  const rim =
+    themePop?.rim ??
+    (isDark
+      ? 'linear-gradient(90deg, transparent 8%, rgba(147, 197, 253, 0.42) 50%, transparent 92%)'
+      : 'linear-gradient(90deg, transparent 8%, rgba(99, 102, 241, 0.42) 50%, transparent 92%)');
+  const theadBg = themePop?.theadBg ?? (isDark ? '#181b24' : '#f8fafc');
   const panelW = getPopoverWidth(kind);
 
   return `
@@ -1725,7 +1818,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       flex-direction: column;
       background: ${panelBg};
       border: 1px solid ${border};
-      border-radius: 12px;
+      border-radius: 13px;
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}),
         0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.18'}),
@@ -1745,13 +1838,34 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-body {
       flex: 1 1 auto;
       min-height: 0;
+      display: flex;
+      flex-direction: column;
       overflow-y: auto;
       overflow-x: hidden;
-      display: block;
-      padding: 8px 10px 9px;
+      overscroll-behavior: contain;
+      padding: 9px 11px 10px;
+    }
+    .cv-body > * {
+      flex-shrink: 0;
     }
     .cv-body::-webkit-scrollbar { width: 4px; height: 4px; }
     .cv-body::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+    .cv-card-grow {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex !important;
+      flex-direction: column;
+    }
+    .cv-trend-card {
+      min-height: 132px;
+      justify-content: space-between;
+    }
+    .cv-trend-card .cv-speed-chart-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+    }
 
     /* 无大标题栏：严格单行不换行首行信息与微按钮 */
     .cv-top-strip {
@@ -1852,9 +1966,9 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       display: block;
       background: ${cardBg};
       border: 1px solid ${borderSub};
-      border-radius: 8.5px;
-      padding: 7px 9px;
-      margin-bottom: 6px;
+      border-radius: 9px;
+      padding: 8px 10px;
+      margin-bottom: 7px;
     }
     .cv-card:last-child { margin-bottom: 0; }
     .cv-sec-title {
@@ -1870,11 +1984,11 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-lbl { font-size: 9px; color: ${muted}; }
     .cv-empty { font-size: 9.5px; color: ${muted}; text-align: center; padding: 10px 0; }
 
-    /* 上下文可视化双列布局（匹配 108x108 精致光学舞台） */
+    /* 上下文可视化双列布局（匹配 122x122 光学水晶三棱镜舞台） */
     .cv-ctx-grid {
       display: grid;
-      grid-template-columns: 110px minmax(0, 1fr);
-      gap: 11px;
+      grid-template-columns: 124px minmax(0, 1fr);
+      gap: 12px;
       align-items: center;
     }
     .cv-viz-col {
@@ -2039,13 +2153,13 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
 
     /* KPI 卡片 */
-    .cv-kpi-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5.5px; margin-bottom: 7px; }
-    .cv-kpi-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .cv-kpi-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 7px; }
+    .cv-kpi-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6.5px; }
     .cv-kpi {
       background: ${subCardBg};
       border: 1px solid ${borderSub};
-      border-radius: 8px;
-      padding: 6px 8px;
+      border-radius: 8.5px;
+      padding: 7px 9px;
       min-width: 0;
     }
     .cv-kpi-lbl { font-size: 9px; color: ${muted}; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2096,10 +2210,12 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-latest-v.is-up { color: ${isDark ? '#fbbf24' : '#d97706'}; }
     .cv-latest-v.is-down { color: ${isDark ? '#34d399' : '#059669'}; }
 
-    /* 紧凑性能表 */
+    /* 紧凑性能表（自动吃满剩余高度，零外层滚动条） */
     .cv-speed-tbl-wrap {
-      max-height: 116px;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
     }
     .cv-speed-tbl-wrap::-webkit-scrollbar { width: 4px; }
     .cv-speed-tbl-wrap::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
@@ -2190,6 +2306,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     }
 
     /* 用量热力图 + 3 格筛选卡 + 10 列明细表 */
+    .cv-hm-card { background: ${subCardBg}; }
     .cv-hm-wrap { width: 100%; overflow-x: auto; }
     .cv-hm-svg { width: 100%; height: auto; display: block; }
     .cv-hm-legend {
@@ -2201,7 +2318,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       color: ${muted};
     }
     .cv-hm-scale { display: inline-flex; align-items: center; gap: 3px; }
-    .cv-hm-sq { width: 8.5px; height: 8.5px; border-radius: 2px; display: inline-block; }
+    .cv-hm-sq { width: 9px; height: 9px; border-radius: 2.5px; display: inline-block; box-sizing: border-box; }
 
     .cv-summary-line {
       font-size: 9.5px;
@@ -2264,8 +2381,10 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       margin-bottom: 5px;
     }
     .cv-req-wrap {
-      max-height: 132px;
+      flex: 1 1 0;
+      min-height: 112px;
       overflow: auto;
+      overscroll-behavior: contain;
       border: 1px solid ${borderSub};
       border-radius: 8.5px;
       background: ${subCardBg};
@@ -2282,7 +2401,7 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       position: sticky;
       top: 0;
       z-index: 2;
-      background: ${isDark ? '#181b24' : '#f8fafc'};
+      background: ${theadBg};
       color: ${muted};
       font-size: 8px;
       font-weight: 600;
@@ -2306,8 +2425,9 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
     .cv-st.is-err { color: ${isDark ? '#fb7185' : '#e11d48'}; }
 
-    /* 本会话拆解上下结构（零空白浪费） */
-    .cv-session-stack { display: flex; flex-direction: column; gap: 7px; }
+    /* 本会话拆解上下结构（弹性占满剩余高度，零外层滚动条） */
+    .cv-session-stack { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 7px; }
+    .cv-session-stack > .cv-card:not(.cv-card-grow) { flex-shrink: 0; }
     .cv-donut-wide { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; align-items: center; }
     .cv-donut-svg { width: 68px; height: 68px; display: block; }
     .cv-donut-metrics {
@@ -2332,8 +2452,10 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       text-overflow: ellipsis;
     }
     .cv-cat-list {
-      max-height: 168px;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
       padding-right: 2px;
     }
     .cv-cat-list::-webkit-scrollbar { width: 4px; }
@@ -2411,17 +2533,17 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-speed-tip strong { color: ${isDark ? '#fde68a' : '#b45309'}; font-size: 10.5px; }
 
     /* 任务进度弹框样式 */
-    .cv-task-hero { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+    .cv-task-hero { display: flex; align-items: center; gap: 11px; padding: 9px 11px; }
     .cv-task-ring-wrap { position: relative; width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; }
     .cv-task-ring-txt { position: absolute; font-size: 10px; font-weight: 700; color: ${text}; font-variant-numeric: tabular-nums; }
     .cv-task-title { font-size: 12px; font-weight: 700; color: ${text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cv-task-sub { font-size: 10px; color: ${muted}; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cv-task-meta { display: flex; gap: 6px; font-size: 9.5px; color: ${muted}; margin-top: 5px; font-variant-numeric: tabular-nums; }
+    .cv-task-sub { font-size: 10px; color: ${muted}; margin-top: 1.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-task-meta { display: flex; gap: 6px; font-size: 9px; color: ${muted}; margin-top: 3.5px; font-variant-numeric: tabular-nums; }
     .cv-task-meta strong { color: ${text}; }
-    .cv-task-list { display: flex; flex-direction: column; gap: 4px; max-height: 118px; overflow-y: auto; }
+    .cv-task-list { display: flex; flex-direction: column; gap: 4px; max-height: 158px; overflow-y: auto; overscroll-behavior: contain; }
     .cv-task-row {
-      display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: 6px;
-      font-size: 10.5px; color: ${text}; background: ${isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.025)'};
+      display: flex; align-items: center; gap: 7px; padding: 4.5px 8px; border-radius: 6.5px;
+      font-size: 10.5px; color: ${text}; background: ${isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.028)'};
     }
     .cv-task-row.is-active { background: ${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(14,165,233,0.10)'}; font-weight: 600; }
     .cv-task-row.is-done { color: ${muted}; }
@@ -2429,13 +2551,25 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
     .cv-task-row.is-active .cv-task-ico { color: #38bdf8; }
     .cv-task-row.is-err .cv-task-ico { color: #fb7185; }
     .cv-task-ico { width: 12px; text-align: center; font-weight: 700; flex-shrink: 0; }
-    .cv-task-row-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cv-timeline { display: flex; flex-direction: column; gap: 5px; padding-left: 4px; }
-    .cv-tl-row { display: flex; align-items: center; gap: 8px; font-size: 10px; color: ${text}; }
+    .cv-task-row-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-task-st { font-size: 8.5px; color: ${muted}; flex-shrink: 0; padding: 1px 5px; border-radius: 999px; background: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)'}; }
+    .cv-task-row.is-active .cv-task-st { color: ${isDark ? '#7dd3fc' : '#0369a1'}; background: ${isDark ? 'rgba(56,189,248,0.18)' : 'rgba(14,165,233,0.14)'}; }
+    .cv-timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 4.5px; padding-right: 2px; }
+    .cv-timeline::-webkit-scrollbar { width: 4px; }
+    .cv-timeline::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+    .cv-tl-row {
+      display: flex; align-items: center; gap: 8px; font-size: 10px; color: ${text};
+      padding: 4.5px 8px; border-radius: 6.5px;
+      background: ${subCardBg}; border: 1px solid ${borderSub};
+    }
+    .cv-tl-row.is-running {
+      border-color: ${isDark ? 'rgba(56,189,248,0.38)' : 'rgba(14,165,233,0.34)'};
+      background: ${isDark ? 'rgba(56,189,248,0.08)' : 'rgba(14,165,233,0.06)'};
+    }
     .cv-tl-dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
     .cv-tl-row.is-running .cv-tl-dot { background: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,0.28); }
     .cv-tl-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cv-tl-dur { font-variant-numeric: tabular-nums; color: ${muted}; flex-shrink: 0; font-size: 9.5px; }
+    .cv-tl-dur { font-variant-numeric: tabular-nums; color: ${muted}; flex-shrink: 0; font-size: 9px; padding: 1px 5px; border-radius: 4px; background: ${isDark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.045)'}; }
     .cv-tl-row.is-running .cv-tl-dur { color: #38bdf8; font-weight: 600; }
 
     ${buildContextVisualsCss(isDark)}

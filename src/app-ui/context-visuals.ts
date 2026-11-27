@@ -944,8 +944,37 @@ function renderGaugeHtml(data: ContextVizData): string {
 }
 
 // ---------------------------------------------------------------------------
-// 方案 0（默认）：与插件品牌图标一致的多面三棱镜晶体（2D Canvas 实时波浪 + 折射光谱 + 鼠标互动）
+// 方案 0（默认）：光学多面水晶三棱镜 v2（2D Canvas 3D 环绕双星轨 + 内部折射光锥 + 6 色色散扇面 + 水晶焦散流体 + 扫光 + 点击折射爆裂）
 // ---------------------------------------------------------------------------
+interface PrismBubble {
+  x: number;
+  y: number;
+  r: number;
+  vy: number;
+  wobble: number;
+  alpha: number;
+}
+
+interface PrismSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  r: number;
+  life: number;
+  diamond: boolean;
+}
+
+interface PrismPulseRing {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  color: string;
+  life: number;
+}
+
 class BrandPrismCanvas {
   private readonly ctx: CanvasRenderingContext2D;
   private rafId: number | null = null;
@@ -953,11 +982,14 @@ class BrandPrismCanvas {
   private targetPct = 0;
   private initialized = false;
   private phase = 0;
-  private energy = 0.42;
+  private energy = 0.45;
   private hoverBoost = 0;
   private targetHover = 0;
   private pointerNormX = 0;
-  private sparks: Array<{ x: number; y: number; vx: number; vy: number; color: string; r: number; life: number }> = [];
+  private pointerNormY = 0;
+  private sparks: PrismSpark[] = [];
+  private rings: PrismPulseRing[] = [];
+  private bubbles: PrismBubble[] = [];
   private isDark: boolean;
   private animated = true;
   private destroyed = false;
@@ -967,12 +999,24 @@ class BrandPrismCanvas {
     if (!c) throw new Error('2D canvas unavailable');
     this.ctx = c;
     this.isDark = isDark;
+    this.seedBubbles();
     canvas.style.cursor = 'pointer';
     canvas.addEventListener('mousemove', this.onMove);
     canvas.addEventListener('mouseleave', this.onLeave);
     canvas.addEventListener('click', this.onClick);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
+  }
+
+  private seedBubbles(): void {
+    this.bubbles = Array.from({ length: 12 }, (_, idx) => ({
+      x: 52 + ((idx * 17) % 40),
+      y: 78 + ((idx * 13) % 40),
+      r: 1.0 + (idx % 3) * 0.65,
+      vy: 8 + (idx % 4) * 4.5,
+      wobble: idx * 0.9,
+      alpha: 0.35 + (idx % 4) * 0.14
+    }));
   }
 
   private readonly onVisibility = () => {
@@ -982,35 +1026,44 @@ class BrandPrismCanvas {
   private readonly onMove = (ev: MouseEvent) => {
     if (!this.animated) return;
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return;
     this.pointerNormX = clamp(((ev.clientX - rect.left) / rect.width - 0.5) * 2, -1, 1);
+    this.pointerNormY = clamp(((ev.clientY - rect.top) / rect.height - 0.5) * 2, -1, 1);
     this.targetHover = 1;
-    this.energy = Math.min(1.25, this.energy + 0.04);
+    this.energy = Math.min(1.35, this.energy + 0.045);
     this.wake();
   };
 
   private readonly onLeave = () => {
     this.targetHover = 0;
     this.pointerNormX = 0;
+    this.pointerNormY = 0;
   };
 
   private readonly onClick = () => {
     if (!this.animated) return;
-    this.energy = Math.min(1.5, this.energy + 0.85);
-    const cols = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24'];
-    for (let i = 0; i < 10 && this.sparks.length < 24; i++) {
-      const ang = -Math.PI * 0.9 + (Math.PI * 1.8 * i) / 10;
-      const spd = 24 + Math.random() * 44;
+    this.energy = Math.min(1.8, this.energy + 1.05);
+    const cols = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#60a5fa'];
+    for (let i = 0; i < 16 && this.sparks.length < 36; i++) {
+      const ang = (Math.PI * 2 * i) / 16 + (Math.random() - 0.5) * 0.25;
+      const spd = 30 + Math.random() * 54;
       this.sparks.push({
-        x: 64,
-        y: 22,
+        x: 72,
+        y: 66,
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
+        vy: Math.sin(ang) * spd - 6,
         color: cols[i % cols.length],
-        r: 1.4 + Math.random() * 1.4,
-        life: 1
+        r: 1.5 + Math.random() * 1.7,
+        life: 1,
+        diamond: i % 2 === 0
       });
     }
+    const tone = resolveContextTone(this.currentPct);
+    this.rings.push(
+      { x: 72, y: 68, r: 10, maxR: 62, color: tone.light, life: 1 },
+      { x: 72, y: 68, r: 6, maxR: 46, color: '#a78bfa', life: 0.92 }
+    );
+    if (this.rings.length > 6) this.rings.splice(0, this.rings.length - 6);
     this.wake();
   };
 
@@ -1018,14 +1071,15 @@ class BrandPrismCanvas {
     this.isDark = isDark;
     const next = clamp(pct, 0, 100);
     this.targetPct = next;
-    this.animated = animated;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    this.animated = animated && !reduced;
     if (!this.initialized) {
       this.initialized = true;
       this.currentPct = next;
-    } else {
-      this.energy = Math.min(1.2, this.energy + 0.25);
+    } else if (Math.abs(next - this.currentPct) > 0.5) {
+      this.energy = Math.min(1.35, this.energy + 0.32);
     }
-    if (!animated) {
+    if (!this.animated) {
       this.currentPct = next;
       this.stop();
       this.render();
@@ -1062,25 +1116,63 @@ class BrandPrismCanvas {
       const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
       last = now;
       this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
-      this.phase += dt * (2.4 + this.energy * 1.8);
-      this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.2));
+      this.phase += dt * (2.1 + this.energy * 1.45);
+      this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.15));
       this.hoverBoost += (this.targetHover - this.hoverBoost) * Math.min(1, dt * 8);
+
+      // 更新内部上升微气泡
+      const frac = clamp(this.currentPct / 100, 0, 1);
+      const fillY = 119 - frac * 98;
+      for (const b of this.bubbles) {
+        b.y -= b.vy * (1 + this.hoverBoost * 0.45 + this.energy * 0.3) * dt;
+        b.wobble += dt * 3.1;
+        if (b.y < fillY + 3 || b.y > 119) {
+          b.y = 114 + Math.random() * 5;
+          b.x = 50 + Math.random() * 44;
+        }
+      }
+
+      // 更新折射星尘
       for (let i = this.sparks.length - 1; i >= 0; i--) {
         const sp = this.sparks[i];
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
-        sp.life -= dt * 1.65;
+        sp.vx *= Math.exp(-dt * 1.4);
+        sp.vy *= Math.exp(-dt * 1.4);
+        sp.life -= dt * 1.35;
         if (sp.life <= 0) this.sparks.splice(i, 1);
       }
+
+      // 更新脉冲扩散环
+      for (let i = this.rings.length - 1; i >= 0; i--) {
+        const rg = this.rings[i];
+        rg.r += (rg.maxR - rg.r) * Math.min(1, dt * 5.2);
+        rg.life -= dt * 1.65;
+        if (rg.life <= 0) this.rings.splice(i, 1);
+      }
+
       this.render();
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
 
+  private drawDiamondStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, outerR: number, innerR: number): void {
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / 4;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
   private render(): void {
-    const w = 128;
-    const h = 128;
+    const w = 144;
+    const h = 144;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
       this.canvas.width = Math.round(w * dpr);
@@ -1092,187 +1184,526 @@ class BrandPrismCanvas {
 
     const tone = resolveContextTone(this.currentPct);
     const frac = clamp(this.currentPct / 100, 0, 1);
-    const sway = Math.sin(this.phase * 0.7) * 2.2 + this.pointerNormX * 4;
-    const strokeBase = this.isDark ? 'rgba(226,232,240,0.58)' : 'rgba(15,23,42,0.46)';
+    const isCritical = this.currentPct >= 80;
+    const isHigh = this.currentPct >= 60;
+    const sway = Math.sin(this.phase * 0.65) * 2.4 + this.pointerNormX * 5.2;
+    const tiltY = this.pointerNormY * 3.2;
+    const pulse = 0.5 + 0.5 * Math.sin(this.phase * 1.15);
 
-    // 1. 外部倾斜虚线光学轨道环（复刻品牌图标基因）
-    ctx.save();
-    ctx.translate(64, 70);
-    ctx.rotate(-0.21 + Math.sin(this.phase * 0.45) * 0.03);
-    ctx.strokeStyle = this.isDark ? 'rgba(148,163,184,0.28)' : 'rgba(71,85,105,0.24)';
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([4, 4]);
-    ctx.lineDashOffset = -this.phase * 5;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 48, 16.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    // 棱镜顶点坐标（居中大气 3D 刻面三棱镜）
+    const apexX = 72 + this.pointerNormX * 1.6;
+    const apexY = 17 + tiltY * 0.35;
+    const leftX = 27;
+    const leftY = 104;
+    const rightX = 117;
+    const rightY = 104;
+    const botX = 72;
+    const botY = 120;
+    const centerRidgeX = 72 + this.pointerNormX * 3.2;
+    const centerRidgeY = 89 + tiltY * 0.5;
 
-    // 2. 左侧入射白光 + 右侧三道折射彩虹光束（随鼠标与动画灵动呼吸）
-    const beamAlpha = 0.68 + this.hoverBoost * 0.28 + Math.sin(this.phase) * 0.10;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = this.isDark ? `rgba(226,232,240,${(0.45 + this.hoverBoost * 0.25).toFixed(2)})` : `rgba(51,65,85,${(0.36 + this.hoverBoost * 0.22).toFixed(2)})`;
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(10, 68 + sway * 0.3);
-    ctx.lineTo(42, 59);
-    ctx.stroke();
-
-    const rays: Array<[number, number, string]> = [
-      [58, 46 - sway * 0.5, '#38bdf8'],
-      [63, 61 + sway * 0.15, '#a78bfa'],
-      [68, 76 + sway * 0.6, '#34d399']
-    ];
-    for (const [sy, ey, col] of rays) {
-      ctx.strokeStyle = col;
-      ctx.globalAlpha = clamp(beamAlpha, 0.4, 0.98);
-      ctx.lineWidth = 2.4 + this.hoverBoost * 0.8;
-      ctx.beginPath();
-      ctx.moveTo(82, sy);
-      ctx.lineTo(118, ey);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // 3. 棱镜多面体玻璃底壳（顶 64,18 / 左 26,92 / 底 64,105 / 右 102,92）
     const drawPrismPath = () => {
       ctx.beginPath();
-      ctx.moveTo(64, 18);
-      ctx.lineTo(102, 92);
-      ctx.lineTo(64, 105);
-      ctx.lineTo(26, 92);
+      ctx.moveTo(apexX, apexY);
+      ctx.lineTo(rightX, rightY);
+      ctx.lineTo(botX, botY);
+      ctx.lineTo(leftX, leftY);
       ctx.closePath();
     };
 
+    // 1. 柔和能量背景光场（随水位状态渐变呼吸，临界态增柔光脉动）
+    ctx.save();
+    const auraR = 54 + pulse * 5 + this.hoverBoost * 8;
+    const auraGrad = ctx.createRadialGradient(72, 74, 6, 72, 74, auraR);
+    const auraRgb = hexToRgb(tone.mid);
+    const auraAlpha = this.isDark
+      ? (isCritical ? 0.28 : 0.20) + this.hoverBoost * 0.10 + pulse * 0.05
+      : (isCritical ? 0.20 : 0.14) + this.hoverBoost * 0.08 + pulse * 0.04;
+    auraGrad.addColorStop(0, `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${auraAlpha.toFixed(3)})`);
+    auraGrad.addColorStop(0.55, `rgba(139,92,246,${(auraAlpha * 0.42).toFixed(3)})`);
+    auraGrad.addColorStop(1, 'rgba(56,189,248,0)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(72, 74, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 底部透射焦散投影（棱镜悬浮立体底座感）
+    const baseShadow = ctx.createRadialGradient(72 + sway * 0.4, 129, 4, 72 + sway * 0.4, 129, 42);
+    baseShadow.addColorStop(0, `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${this.isDark ? 0.34 : 0.24})`);
+    baseShadow.addColorStop(0.6, this.isDark ? 'rgba(15,23,42,0.32)' : 'rgba(15,23,42,0.10)');
+    baseShadow.addColorStop(1, 'rgba(15,23,42,0)');
+    ctx.fillStyle = baseShadow;
+    ctx.beginPath();
+    ctx.ellipse(72 + sway * 0.4, 129, 40, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. 3D 环绕双层光学轨道 —— 后半弧（在棱镜后方穿过）
+    const orbitTilt = -0.22 + Math.sin(this.phase * 0.42) * 0.035 + this.pointerNormY * 0.04;
+    const drawOrbitHalf = (front: boolean) => {
+      ctx.save();
+      ctx.translate(72, 80);
+      ctx.rotate(orbitTilt);
+      ctx.beginPath();
+      if (front) ctx.ellipse(0, 0, 58, 19, 0, 0, Math.PI);
+      else ctx.ellipse(0, 0, 58, 19, 0, Math.PI, Math.PI * 2);
+      ctx.strokeStyle = this.isDark
+        ? `rgba(148,187,255,${front ? 0.42 : 0.20})`
+        : `rgba(71,85,105,${front ? 0.32 : 0.16})`;
+      ctx.lineWidth = front ? 1.55 : 1.15;
+      ctx.setLineDash([4.5, 4]);
+      ctx.lineDashOffset = -this.phase * 6.5;
+      ctx.stroke();
+
+      // 内层细星环
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      if (front) ctx.ellipse(0, 0, 48, 13.5, 0, 0.1, Math.PI - 0.1);
+      else ctx.ellipse(0, 0, 48, 13.5, 0, Math.PI + 0.1, Math.PI * 2 - 0.1);
+      ctx.strokeStyle = this.isDark
+        ? `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${front ? 0.30 : 0.14})`
+        : `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${front ? 0.26 : 0.12})`;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+
+      // 轨道上运行的光子卫星（根据 sin(angle) 判断位于前半弧还是后半弧）
+      const satellites = [
+        { ang: this.phase * 0.85, rx: 58, ry: 19, col: '#38bdf8', r: 2.3 },
+        { ang: this.phase * 0.85 + Math.PI * 0.72, rx: 58, ry: 19, col: '#a78bfa', r: 2.0 },
+        { ang: -this.phase * 0.62 + 1.4, rx: 48, ry: 13.5, col: tone.light, r: 1.8 }
+      ];
+      for (const sat of satellites) {
+        const sSin = Math.sin(sat.ang);
+        const isFrontSat = sSin >= 0;
+        if (isFrontSat !== front) continue;
+        const sx = Math.cos(sat.ang) * sat.rx;
+        const sy = sSin * sat.ry;
+        // 微弱彗星尾迹
+        for (let t = 1; t <= 3; t++) {
+          const prevAng = sat.ang - (sat.rx === 58 ? 0.11 : -0.11) * t;
+          const tx = Math.cos(prevAng) * sat.rx;
+          const ty = Math.sin(prevAng) * sat.ry;
+          ctx.fillStyle = sat.col;
+          ctx.globalAlpha = (front ? 0.36 : 0.18) * (1 - t * 0.26);
+          ctx.beginPath();
+          ctx.arc(tx, ty, Math.max(0.7, sat.r - t * 0.45), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = front ? 0.95 : 0.48;
+        ctx.fillStyle = sat.col;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sat.r + this.hoverBoost * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    drawOrbitHalf(false);
+
+    // 3. 左侧准直入射光束 + 右侧连续 6 色光谱折射扇面（与棱镜实时联动）
+    const entryX = 48;
+    const entryY = 63;
+    const exitTopY = 56;
+    const exitBotY = 78;
+    const beamAlpha = clamp(0.68 + this.hoverBoost * 0.24 + pulse * 0.08, 0.5, 0.98);
+
+    // 3a. 左侧入射白光（外柔晕 + 核心亮束 + 沿光束流动光点）
+    ctx.save();
+    ctx.lineCap = 'round';
+    const inStartX = 6;
+    const inStartY = 74 + sway * 0.36;
+    const inGlowGrad = ctx.createLinearGradient(inStartX, inStartY, entryX, entryY);
+    inGlowGrad.addColorStop(0, this.isDark ? 'rgba(226,232,240,0.08)' : 'rgba(51,65,85,0.08)');
+    inGlowGrad.addColorStop(0.6, this.isDark ? 'rgba(226,232,240,0.52)' : 'rgba(51,65,85,0.42)');
+    inGlowGrad.addColorStop(1, this.isDark ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.72)');
+    ctx.strokeStyle = inGlowGrad;
+    ctx.lineWidth = 5.4;
+    ctx.globalAlpha = 0.28 + this.hoverBoost * 0.16;
+    ctx.beginPath();
+    ctx.moveTo(inStartX, inStartY);
+    ctx.lineTo(entryX, entryY);
+    ctx.stroke();
+
+    ctx.lineWidth = 2.1 + this.hoverBoost * 0.45;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(inStartX, inStartY);
+    ctx.lineTo(entryX, entryY);
+    ctx.stroke();
+
+    // 沿入射光束推进的光脉冲粒子
+    const inPulseT = (this.phase * 0.42) % 1;
+    const ipx = inStartX + (entryX - inStartX) * inPulseT;
+    const ipy = inStartY + (entryY - inStartY) * inPulseT;
+    ctx.fillStyle = this.isDark ? '#ffffff' : '#0ea5e9';
+    ctx.globalAlpha = Math.sin(inPulseT * Math.PI) * 0.9;
+    ctx.beginPath();
+    ctx.arc(ipx, ipy, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3b. 右侧连续彩虹色散光雾扇面（Dispersion Wash）
+    const fanTopEndY = 39 - sway * 0.55;
+    const fanBotEndY = 93 + sway * 0.65;
+    const fanGrad = ctx.createLinearGradient(96, 65, 138, 66);
+    fanGrad.addColorStop(0, `rgba(255,255,255,${this.isDark ? 0.20 : 0.16})`);
+    fanGrad.addColorStop(0.35, `rgba(56,189,248,${this.isDark ? 0.16 : 0.13})`);
+    fanGrad.addColorStop(0.7, `rgba(167,139,250,${this.isDark ? 0.11 : 0.09})`);
+    fanGrad.addColorStop(1, 'rgba(52,211,153,0)');
+    ctx.fillStyle = fanGrad;
+    ctx.globalAlpha = 0.72 + this.hoverBoost * 0.28;
+    ctx.beginPath();
+    ctx.moveTo(93, exitTopY);
+    ctx.lineTo(138, fanTopEndY);
+    ctx.lineTo(138, fanBotEndY);
+    ctx.lineTo(100, exitBotY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3c. 右侧 5 道精锐折射彩虹光束（红橙 → 金 → 碧绿 → 天青 → 紫罗兰）
+    const rays: Array<{ sx: number; sy: number; ey: number; col: string; w: number }> = [
+      { sx: 92, sy: 57, ey: 41 - sway * 0.62, col: '#fb7185', w: 1.75 },
+      { sx: 94, sy: 61, ey: 53 - sway * 0.30, col: '#fbbf24', w: 1.9 },
+      { sx: 96, sy: 66, ey: 66 + sway * 0.05, col: '#34d399', w: 2.05 },
+      { sx: 98, sy: 71, ey: 79 + sway * 0.35, col: '#38bdf8', w: 2.0 },
+      { sx: 100, sy: 76, ey: 91 + sway * 0.65, col: '#a78bfa', w: 1.8 }
+    ];
+    for (let i = 0; i < rays.length; i++) {
+      const r = rays[i];
+      const rg = ctx.createLinearGradient(r.sx, r.sy, 138, r.ey);
+      rg.addColorStop(0, r.col);
+      rg.addColorStop(0.75, r.col);
+      rg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = rg;
+      ctx.globalAlpha = beamAlpha * (0.86 + 0.14 * Math.sin(this.phase * 1.3 + i * 0.9));
+      ctx.lineWidth = r.w + this.hoverBoost * 0.65;
+      ctx.beginPath();
+      ctx.moveTo(r.sx, r.sy);
+      ctx.lineTo(138, r.ey);
+      ctx.stroke();
+
+      // 沿彩虹光束飘出的微光尘
+      const moteT = (this.phase * 0.34 + i * 0.21) % 1;
+      const mx = r.sx + (136 - r.sx) * moteT;
+      const my = r.sy + (r.ey - r.sy) * moteT;
+      ctx.fillStyle = r.col;
+      ctx.globalAlpha = Math.sin(moteT * Math.PI) * (0.72 + this.hoverBoost * 0.22);
+      ctx.beginPath();
+      ctx.arc(mx, my, 1.35 + (i % 2) * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 4. 棱镜多面体玻璃底壳 + 内部折射光锥 + 三层物理流体 + 微气泡 + 焦散 + 玻璃扫光
     ctx.save();
     drawPrismPath();
-    const glassBg = ctx.createLinearGradient(28, 20, 100, 104);
+    const glassBg = ctx.createLinearGradient(leftX, apexY, rightX, botY);
     if (this.isDark) {
-      glassBg.addColorStop(0, 'rgba(125,211,252,0.12)');
-      glassBg.addColorStop(0.55, 'rgba(167,139,250,0.10)');
-      glassBg.addColorStop(1, 'rgba(15,23,42,0.52)');
+      glassBg.addColorStop(0, 'rgba(186, 230, 253, 0.19)');
+      glassBg.addColorStop(0.45, 'rgba(167, 139, 250, 0.13)');
+      glassBg.addColorStop(1, 'rgba(15, 23, 42, 0.62)');
     } else {
-      glassBg.addColorStop(0, 'rgba(241,245,249,0.92)');
-      glassBg.addColorStop(0.6, 'rgba(224,242,254,0.55)');
-      glassBg.addColorStop(1, 'rgba(226,232,240,0.68)');
+      glassBg.addColorStop(0, 'rgba(255, 255, 255, 0.94)');
+      glassBg.addColorStop(0.48, 'rgba(224, 242, 254, 0.66)');
+      glassBg.addColorStop(1, 'rgba(226, 232, 240, 0.78)');
     }
     ctx.fillStyle = glassBg;
     ctx.fill();
 
-    // 4. 在棱镜内部裁切绘制水位液体（权威色盘 + 轻柔波面）
+    // 裁切在棱镜玻璃内部绘制光学与流体内容
     ctx.clip();
-    const topY = 20;
-    const botY = 105;
-    const fillY = botY - frac * (botY - topY);
-    const amp = this.animated ? (1.6 + this.energy * 1.9) * Math.sin(Math.min(1, frac * 2.4) * Math.PI * 0.5) : 0.6;
 
-    if (frac > 0.005) {
-      // 后层柔和波
+    // 4a. 内部折射光锥（从左侧入射点向右侧出射面散开）
+    const innerCone = ctx.createLinearGradient(entryX, entryY, 100, 66);
+    innerCone.addColorStop(0, this.isDark ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.75)');
+    innerCone.addColorStop(0.55, 'rgba(125,211,252,0.22)');
+    innerCone.addColorStop(1, 'rgba(196,181,253,0.16)');
+    ctx.fillStyle = innerCone;
+    ctx.beginPath();
+    ctx.moveTo(entryX - 2, entryY);
+    ctx.lineTo(95, exitTopY - 2);
+    ctx.lineTo(103, exitBotY + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4b. 三层物理水位液体（远景波 + 主梯度波 + 半月液面高光线）
+    const topY = 21;
+    const fillY = botY - frac * (botY - topY);
+    const waveScale = Math.sin(Math.min(1, frac * 2.5) * Math.PI * 0.5);
+    const amp = this.animated ? (1.8 + this.energy * 2.2) * waveScale : 0.7 * waveScale;
+
+    if (frac > 0.004) {
+      // 后层景深波
       ctx.beginPath();
-      ctx.moveTo(20, botY + 6);
-      for (let x = 22; x <= 106; x += 4) {
-        const y = fillY + Math.sin(x * 0.085 + this.phase * 0.9 + 1.4) * amp * 0.85;
+      ctx.moveTo(22, botY + 8);
+      for (let x = 22; x <= 122; x += 4) {
+        const y = fillY - 1.2 + Math.sin(x * 0.075 + this.phase * 0.85 + 1.5) * amp * 0.85;
         ctx.lineTo(x, y);
       }
-      ctx.lineTo(108, botY + 6);
+      ctx.lineTo(122, botY + 8);
       ctx.closePath();
       ctx.fillStyle = tone.light;
-      ctx.globalAlpha = 0.45;
+      ctx.globalAlpha = 0.42;
       ctx.fill();
 
-      // 主液面波
-      ctx.globalAlpha = 0.88;
-      const liqGrad = ctx.createLinearGradient(64, fillY - 4, 64, botY);
+      // 主液面主体
+      ctx.globalAlpha = 0.90;
+      const liqGrad = ctx.createLinearGradient(72, fillY - 6, 72, botY);
       liqGrad.addColorStop(0, tone.light);
-      liqGrad.addColorStop(0.45, tone.mid);
+      liqGrad.addColorStop(0.42, tone.mid);
       liqGrad.addColorStop(1, tone.deep);
       ctx.beginPath();
-      ctx.moveTo(20, botY + 6);
-      for (let x = 22; x <= 106; x += 4) {
-        const y = fillY + Math.sin(x * 0.095 + this.phase + this.pointerNormX * 1.4) * amp;
+      ctx.moveTo(22, botY + 8);
+      const crestPts: Array<[number, number]> = [];
+      for (let x = 22; x <= 122; x += 4) {
+        const y =
+          fillY +
+          Math.sin(x * 0.088 + this.phase + this.pointerNormX * 1.7) * amp +
+          Math.cos(x * 0.045 - this.phase * 0.6) * amp * 0.28;
         ctx.lineTo(x, y);
+        crestPts.push([x, y]);
       }
-      ctx.lineTo(108, botY + 6);
+      ctx.lineTo(122, botY + 8);
       ctx.closePath();
       ctx.fillStyle = liqGrad;
       ctx.fill();
+
+      // 液下焦散折射光带（随相位柔和摆动）
+      ctx.save();
+      ctx.globalAlpha = this.isDark ? 0.24 : 0.28;
+      const caustX = 72 + Math.sin(this.phase * 0.9) * 14;
+      const caustGrad = ctx.createLinearGradient(caustX - 18, fillY, caustX + 18, botY);
+      caustGrad.addColorStop(0, 'rgba(255,255,255,0.65)');
+      caustGrad.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+      caustGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = caustGrad;
+      ctx.beginPath();
+      ctx.moveTo(caustX - 10, fillY);
+      ctx.lineTo(caustX + 8, fillY);
+      ctx.lineTo(caustX + 22, botY);
+      ctx.lineTo(caustX - 18, botY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // 液面高光半月弯月线（Meniscus Rim）
+      if (crestPts.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(crestPts[0][0], crestPts[0][1]);
+        for (let i = 1; i < crestPts.length; i++) {
+          ctx.lineTo(crestPts[i][0], crestPts[i][1]);
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+        ctx.lineWidth = 1.45;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 液体内部晶莹微气泡
+      for (const b of this.bubbles) {
+        if (b.y < fillY + 4) continue;
+        const bx = b.x + Math.sin(b.wobble) * 2.2;
+        const depthFade = clamp((b.y - fillY) / 14, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = b.alpha * depthFade;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(bx, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
-    // 三面刻面玻璃叠加质感（左面微青、右面微紫、底面折射棱面）
+    // 4c. 3D 三面玻璃刻面明暗叠层（左面晶蓝高光、右面深紫折射、底面翡翠棱台）
     ctx.globalAlpha = 1;
-    ctx.fillStyle = 'rgba(125,211,252,0.14)';
+    const leftFacet = ctx.createLinearGradient(leftX, apexY, centerRidgeX, centerRidgeY);
+    leftFacet.addColorStop(0, 'rgba(255,255,255,0.28)');
+    leftFacet.addColorStop(0.5, 'rgba(125,211,252,0.14)');
+    leftFacet.addColorStop(1, 'rgba(56,189,248,0.04)');
+    ctx.fillStyle = leftFacet;
     ctx.beginPath();
-    ctx.moveTo(64, 18);
-    ctx.lineTo(26, 92);
-    ctx.lineTo(64, 79);
+    ctx.moveTo(apexX, apexY);
+    ctx.lineTo(leftX, leftY);
+    ctx.lineTo(centerRidgeX, centerRidgeY);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = 'rgba(196,181,253,0.12)';
+    const rightFacet = ctx.createLinearGradient(centerRidgeX, apexY, rightX, rightY);
+    rightFacet.addColorStop(0, 'rgba(196,181,253,0.14)');
+    rightFacet.addColorStop(1, this.isDark ? 'rgba(15,23,42,0.28)' : 'rgba(99,102,241,0.10)');
+    ctx.fillStyle = rightFacet;
     ctx.beginPath();
-    ctx.moveTo(64, 18);
-    ctx.lineTo(102, 92);
-    ctx.lineTo(64, 79);
+    ctx.moveTo(apexX, apexY);
+    ctx.lineTo(rightX, rightY);
+    ctx.lineTo(centerRidgeX, centerRidgeY);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = 'rgba(52,211,153,0.14)';
+    const botFacet = ctx.createLinearGradient(leftX, centerRidgeY, rightX, botY);
+    botFacet.addColorStop(0, 'rgba(52,211,153,0.18)');
+    botFacet.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+    botFacet.addColorStop(1, 'rgba(56,189,248,0.16)');
+    ctx.fillStyle = botFacet;
     ctx.beginPath();
-    ctx.moveTo(26, 92);
-    ctx.lineTo(64, 79);
-    ctx.lineTo(102, 92);
-    ctx.lineTo(64, 105);
+    ctx.moveTo(leftX, leftY);
+    ctx.lineTo(centerRidgeX, centerRidgeY);
+    ctx.lineTo(rightX, rightY);
+    ctx.lineTo(botX, botY);
     ctx.closePath();
     ctx.fill();
+
+    // 4d. 动态斜向玻璃镜面扫光（Specular Sheen，周期掠过 + 指针交互追踪）
+    const sheenCycle = ((this.phase * 0.22) % 2.4) - 0.6;
+    const sheenPos = this.hoverBoost > 0.2 ? 0.5 + this.pointerNormX * 0.36 : sheenCycle;
+    if (sheenPos > -0.35 && sheenPos < 1.35) {
+      const sx = 24 + sheenPos * 96;
+      const sheenGrad = ctx.createLinearGradient(sx - 18, 16, sx + 18, 118);
+      sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
+      sheenGrad.addColorStop(0.48, `rgba(255,255,255,${this.isDark ? 0.22 : 0.38})`);
+      sheenGrad.addColorStop(0.52, `rgba(255,255,255,${this.isDark ? 0.30 : 0.48})`);
+      sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(20, 14, 108, 112);
+    }
     ctx.restore();
 
-    // 5. 棱镜清晰轮廓 + 中央白色高光棱脊 + 顶部折射光点
+    // 5. 棱镜清晰晶边轮廓 + 内部 3D 主棱脊与次棱线 + 临界警戒柔和呼吸光边
     ctx.save();
+    if (isCritical || isHigh) {
+      drawPrismPath();
+      ctx.strokeStyle = isCritical
+        ? `rgba(244,63,94,${(0.32 + pulse * 0.34).toFixed(3)})`
+        : `rgba(245,158,11,${(0.22 + pulse * 0.22).toFixed(3)})`;
+      ctx.lineWidth = isCritical ? 4.4 : 3.2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
     drawPrismPath();
-    ctx.strokeStyle = strokeBase;
-    ctx.lineWidth = 2.1;
+    const borderGrad = ctx.createLinearGradient(leftX, apexY, rightX, botY);
+    if (this.isDark) {
+      borderGrad.addColorStop(0, 'rgba(224,242,254,0.88)');
+      borderGrad.addColorStop(0.5, 'rgba(167,139,250,0.68)');
+      borderGrad.addColorStop(1, 'rgba(94,234,212,0.75)');
+    } else {
+      borderGrad.addColorStop(0, 'rgba(30,41,59,0.58)');
+      borderGrad.addColorStop(0.5, 'rgba(79,70,229,0.52)');
+      borderGrad.addColorStop(1, 'rgba(13,148,136,0.58)');
+    }
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 2.0;
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.72)';
-    ctx.lineWidth = 1.6;
+    // 内部 3D 刻面棱线（顶→中脊、左→中脊、右→中脊、中脊→底）
     ctx.lineCap = 'round';
+    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.88)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(64, 19);
-    ctx.lineTo(64, 79);
+    ctx.moveTo(apexX, apexY + 1.5);
+    ctx.lineTo(centerRidgeX, centerRidgeY);
     ctx.stroke();
 
-    // 顶角星光圆点
-    const glowR = 3.2 + Math.sin(this.phase * 1.5) * 0.7 + this.hoverBoost * 1.1;
-    ctx.fillStyle = '#7dd3fc';
+    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.18)';
+    ctx.lineWidth = 1.05;
     ctx.beginPath();
-    ctx.arc(64, 18, glowR, 0, Math.PI * 2);
+    ctx.moveTo(leftX + 1.5, leftY - 0.5);
+    ctx.lineTo(centerRidgeX, centerRidgeY);
+    ctx.lineTo(rightX - 1.5, rightY - 0.5);
+    ctx.moveTo(centerRidgeX, centerRidgeY);
+    ctx.lineTo(botX, botY - 1.5);
+    ctx.stroke();
+
+    // 左侧入射点折射焦斑
+    const hitR = 2.6 + pulse * 0.7 + this.hoverBoost * 0.8;
+    const hitGlow = ctx.createRadialGradient(entryX, entryY, 0.5, entryX, entryY, hitR * 2.4);
+    hitGlow.addColorStop(0, '#ffffff');
+    hitGlow.addColorStop(0.5, 'rgba(125,211,252,0.55)');
+    hitGlow.addColorStop(1, 'rgba(125,211,252,0)');
+    ctx.fillStyle = hitGlow;
+    ctx.beginPath();
+    ctx.arc(entryX, entryY, hitR * 2.4, 0, Math.PI * 2);
     ctx.fill();
 
-    // 百分比居中徽章（高对比度，清晰可读）
-    const pctText = `${Math.round(this.currentPct)}%`;
-    ctx.font = '800 14px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
-    const tw = ctx.measureText(pctText).width;
-    const pw = tw + 12;
-    ctx.fillStyle = this.isDark ? 'rgba(15,23,42,0.78)' : 'rgba(255,255,255,0.88)';
+    // 顶角精致四角菱形星芒
+    const starOuter = 6.2 + pulse * 1.4 + this.hoverBoost * 1.8;
+    const starInner = 1.7 + this.hoverBoost * 0.35;
+    const starGlow = ctx.createRadialGradient(apexX, apexY, 0.5, apexX, apexY, starOuter * 1.4);
+    starGlow.addColorStop(0, '#ffffff');
+    starGlow.addColorStop(0.45, 'rgba(125,211,252,0.62)');
+    starGlow.addColorStop(1, 'rgba(125,211,252,0)');
+    ctx.fillStyle = starGlow;
     ctx.beginPath();
-    ctx.roundRect(64 - pw / 2, 62, pw, 20, 10);
+    ctx.arc(apexX, apexY, starOuter * 1.4, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    this.drawDiamondStar(ctx, apexX, apexY, starOuter, starInner);
+    ctx.fill();
+    ctx.restore();
+
+    // 6. 3D 环绕双层光学轨道 —— 前半弧（横跨棱镜前方形成真 3D 立体纵深）
+    drawOrbitHalf(true);
+
+    // 7. 百分比毛玻璃微边框胶囊（高对比度、深浅色皆锐利清晰）
+    ctx.save();
+    const pctText = `${Math.round(this.currentPct)}%`;
+    ctx.font = '800 15px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+    const tw = ctx.measureText(pctText).width;
+    const pw = Math.max(46, tw + 16);
+    const ph = 23;
+    const px = 72 - pw / 2;
+    const py = 72 - ph / 2 + 6;
+
+    ctx.fillStyle = this.isDark ? 'rgba(12, 16, 28, 0.84)' : 'rgba(255, 255, 255, 0.92)';
+    ctx.shadowColor = this.isDark ? 'rgba(2, 6, 23, 0.55)' : 'rgba(15, 23, 42, 0.14)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 11.5);
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = isCritical
+      ? 'rgba(244, 63, 94, 0.65)'
+      : isHigh
+        ? 'rgba(245, 158, 11, 0.55)'
+        : this.isDark
+          ? 'rgba(125, 211, 252, 0.42)'
+          : 'rgba(15, 23, 42, 0.16)';
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
     ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(pctText, 64, 72.5);
+    ctx.fillText(pctText, 72, py + ph / 2 + 0.5);
     ctx.restore();
 
-    // 点击星尘
+    // 8. 点击脉冲光环与菱形光谱星尘
+    for (const rg of this.rings) {
+      ctx.save();
+      ctx.globalAlpha = clamp(rg.life * 0.72, 0, 1);
+      ctx.strokeStyle = rg.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (const sp of this.sparks) {
       ctx.save();
       ctx.globalAlpha = clamp(sp.life, 0, 1);
       ctx.fillStyle = sp.color;
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
-      ctx.fill();
+      if (sp.diamond) {
+        this.drawDiamondStar(ctx, sp.x, sp.y, sp.r * 1.9, sp.r * 0.6);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
   }
@@ -1512,18 +1943,18 @@ export function buildContextVisualsCss(isDark: boolean): string {
   const borderSub = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(148,163,184,0.22)';
   return `
     .cviz-stage {
-      width: 108px;
-      height: 108px;
+      width: 122px;
+      height: 122px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
-    canvas.cviz-prism-canvas { width: 108px; height: 108px; display: block; }
-    canvas.cviz-vial-canvas { width: 58px; height: 106px; display: block; }
-    canvas.cviz-orb-canvas { width: 104px; height: 104px; display: block; }
-    canvas.cviz-hg-canvas { width: 100px; height: 106px; display: block; }
-    .cviz-svg { width: 104px; height: 104px; display: block; overflow: visible; }
+    canvas.cviz-prism-canvas { width: 122px; height: 122px; display: block; }
+    canvas.cviz-vial-canvas { width: 62px; height: 114px; display: block; }
+    canvas.cviz-orb-canvas { width: 112px; height: 112px; display: block; }
+    canvas.cviz-hg-canvas { width: 108px; height: 114px; display: block; }
+    .cviz-svg { width: 112px; height: 112px; display: block; overflow: visible; }
 
     /* 10x10 晶格波扫与末端脉冲 */
     .cviz-grid-box {

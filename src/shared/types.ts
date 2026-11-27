@@ -1,9 +1,27 @@
 import type { LocalePack, LocaleSummaryItem, ReservedLocaleSlot } from '../i18n/types.js';
 
-export type PrismThemeMode = 'obsidian' | 'pine' | 'aurora' | 'crystal' | 'host';
+export type PrismThemeMode =
+  | 'obsidian'
+  | 'pine'
+  | 'aurora'
+  | 'nord'
+  | 'crystal'
+  | 'paper'
+  | 'latte'
+  | 'dawn'
+  | 'sage'
+  | 'host';
 export type PrismMotionLevel = 'full' | 'subtle' | 'off';
 export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'model';
-export type MascotSpecies = 'prism-sprite' | 'quantum-fox' | 'astro-owl' | 'crystal-slime';
+export type MascotSpecies =
+  | 'prism-sprite'
+  | 'quantum-fox'
+  | 'astro-owl'
+  | 'crystal-slime'
+  | 'nebula-cat'
+  | 'cyber-shiba'
+  | 'aurora-dragon'
+  | 'star-bunny';
 
 export type FastToolLoadingMode = 'eager' | 'lazy';
 export type FastEditsFormatMode = 'auto' | 'array' | 'string';
@@ -72,6 +90,91 @@ export interface AgyFastUpstreamState {
   missingFiles: string[];
 }
 
+export interface AgyFastCacheMissAttribution {
+  total: number;
+  planModeSwitch: number;
+  modelSwitch: number;
+  errorRetry: number;
+  activeSlowGap: number;
+  idleOrWaitGap: number;
+  asyncWakeupFast: number;
+  fastReplicaOrPrefixMiss: number;
+  compactionResets: number;
+  contextDilutionTurns: number;
+  sustainedCollapseRuns: number;
+  sustainedCollapseTurns: number;
+  maxConsecutiveMisses: number;
+}
+
+export interface AgyFastBenchmarkMetrics {
+  sessions: number;
+  sessionsWithAgyFast: number;
+  sessionsWithSnapshot: number;
+  llmTurns: number;
+  toolTurns: number;
+  totalToolCalls: number;
+  singleToolTurnRatio: number;
+  consecutiveSingleChainsExtraTurns: number;
+  activeTimeSec: number;
+  llmTimeSec: number;
+  streamWaitSec: number;
+  toolExecTimeSec: number;
+  totalOutputTokens: number;
+  effectiveTps: number;
+  editFileCalls: number;
+  redundantSameTurnEditFileCalls: number;
+  runCommandCalls: number;
+  readonlySearchRunCommandCalls: number;
+  agyFastToolCalls: {
+    batch_search: number;
+    apply_edits: number;
+    read_slices: number;
+    quick_outline?: number;
+    run_checks: number;
+  };
+  agyEagerCalls: number;
+  agyLazyCalls: number;
+  agyCliCalls: number;
+  mcpSpillCalls: number;
+  agyTruncatedCalls: number;
+  agyMaxResultsCappedCalls: number;
+  agyErrorCalls: number;
+  agyVerifyFailedCalls: number;
+  agyUnpairedResultCalls: number;
+  agyCorruptedArgCalls: number;
+  agyCorruptedArgWastedSec: number;
+  agyCorruptedArgWastedOutTokens: number;
+  swarmWorkerSessions: number;
+  swarmWorkerSessionsWithAgyFast: number;
+  multiMcpTurns: number;
+  multiSameMcpTurns: number;
+  multiDiffMcpTurns: number;
+  multiRunCommandTurns: number;
+  mediaLoadedCount: number;
+  multimodalHighCtxTurns: number;
+  avgContextTokens: number;
+  over150kContextRatio: number;
+  avgCacheHitRate: number;
+  over60sGapRatio: number;
+  cacheMissAttribution: AgyFastCacheMissAttribution;
+}
+
+export interface AgyFastBenchmarkSplitReport {
+  overall: AgyFastBenchmarkMetrics;
+  withAgyFast: AgyFastBenchmarkMetrics;
+  withoutAgyFast: AgyFastBenchmarkMetrics;
+}
+
+export interface AgyFastBenchmarkResult {
+  ok: boolean;
+  recent: number;
+  generatedAtMs: number;
+  report?: AgyFastBenchmarkSplitReport | null;
+  warning?: string;
+  output: string;
+  error?: string;
+}
+
 export interface PluginSettings {
   version: number;
   appearance: {
@@ -105,11 +208,15 @@ export interface PluginSettings {
   };
   layer2Cdp: {
     enabled: boolean;
+    autoRelaunchCdp: boolean;
     theme: boolean;
     vial: boolean;
     mascot: boolean;
     mascotSpecies: MascotSpecies;
     mascotDuo: boolean;
+    mascotRoster: MascotSpecies[];
+    mascotModel: string;
+    mascotEffort: AutoTitleEffort;
     taskProgress: boolean;
     unreadBadge: boolean;
     codeFold: boolean;
@@ -229,6 +336,17 @@ export interface RequestLogRow {
 
 export type UsageTimeRange = 'today' | '7d' | '30d' | 'all';
 
+export interface UsageBucketSlice {
+  tokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  requests: number;
+  costUsd: number;
+  streamTok: number;
+  streamMs: number;
+}
+
 export interface UsageTrendBucket {
   key: string;
   label: string;
@@ -240,12 +358,40 @@ export interface UsageTrendBucket {
   requests: number;
   costUsd: number;
   topModel: string;
+  avgTps?: number | null;
+  timedCount?: number;
+  byModel?: Record<string, UsageBucketSlice>;
+  byProvider?: Record<string, UsageBucketSlice>;
+  byModelProvider?: Record<string, UsageBucketSlice>;
+  bySource?: Record<string, UsageBucketSlice>;
 }
 
 export interface RichModelUsageRow extends ModelUsageRow {
   avgTps: number | null;
   peakTps: number | null;
   avgTtftMs: number | null;
+  sharePercent: number;
+  provider?: string;
+  timedSpeedCount?: number;
+  ttftCount?: number;
+  failedRequests?: number;
+}
+
+export interface UsageDimensionRow {
+  key: string;
+  label: string;
+  requests: number;
+  tokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  cacheHitRate: number;
+  avgTps: number | null;
+  peakTps: number | null;
+  timedSpeedCount: number;
+  avgTtftMs: number | null;
+  ttftCount: number;
   sharePercent: number;
 }
 
@@ -259,6 +405,8 @@ export interface RichUsageDashboardData {
   cliRequests: number;
   cliTokens: number;
   totalRequests: number;
+  failedRequests?: number;
+  unpricedRequests?: number;
   totalTokens: number;
   totalInputTokens: number;
   totalCacheReadTokens: number;
@@ -270,6 +418,9 @@ export interface RichUsageDashboardData {
   estimatedCacheSavedUsd: number;
   avgStreamingTps: number | null;
   peakStreamingTps: number | null;
+  timedSpeedCount?: number;
+  avgTtftMs?: number | null;
+  ttftCount?: number;
   medianTtftMs: number | null;
   p90TtftMs: number | null;
   activeDaysCount: number;
@@ -283,6 +434,8 @@ export interface RichUsageDashboardData {
   trendBuckets: UsageTrendBucket[];
   heatmapMode: '53w' | 'recent_28d';
   heatmap: HeatmapDay[];
+  /** 完整 53 周每日热力图（始终覆盖近 53 周 371 天，用于经典年历热力图展示） */
+  heatmap53w?: HeatmapDay[];
   /** 智能裁剪起点后的周历热力图（从最早活跃周起始，保底 12 周、最多 53 周，消除左侧大段空白） */
   trimmedWeeksHeatmap?: HeatmapDay[];
   /** 今日 24 小时 × 15 分钟精细热力切片（96 格） */
@@ -310,6 +463,9 @@ export interface RichUsageDashboardData {
     }>;
   }>;
   models: RichModelUsageRow[];
+  providerBreakdown?: UsageDimensionRow[];
+  sourceBreakdown?: UsageDimensionRow[];
+  modelProviderBreakdown?: UsageDimensionRow[];
   recentSessions: Array<{
     conversationId: string;
     title: string;
@@ -370,6 +526,14 @@ export interface SessionMetrics {
   estimatedCostUsd: number;
   lastRequestAtMs?: number | null;
   cacheDropCount?: number;
+  /** 是否处于“刚刚完成压缩、尚未发起下一轮对话”的压缩后实时估算态（下轮对话自动回归服务端精确值） */
+  contextEstimatedAfterCompaction?: boolean;
+  /** 当前会话是否正在执行原生上下文压缩（step_type=23 进行中） */
+  compactingInProgress?: boolean;
+  /** 最新一次已完成压缩的时间戳 */
+  lastCompactionTimestampMs?: number | null;
+  /** 最新一次压缩释放的 token 估算量 */
+  lastCompactionFreedTokens?: number;
 }
 
 export interface TaskProgressItem {
@@ -488,7 +652,7 @@ export interface HookAuditItem {
 
 export interface Layer2StatusInfo {
   enabled: boolean;
-  state: 'disabled' | 'waiting_cdp_port' | 'connected' | 'error';
+  state: 'disabled' | 'waiting_cdp_port' | 'relaunching' | 'connected' | 'error';
   message: string;
   launchCommand: string;
   updatedAtMs: number;

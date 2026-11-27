@@ -207,11 +207,11 @@ test('新建对话默认模型持久化、全客户端换肤安全门禁与高�
   assert.equal(
     selectCheapestFastCliModel({
       models: [
-        { modelId: 'gemini-3-pro', label: 'Gemini 3 Pro', state: 'available' },
-        { modelId: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite', state: 'available' }
+        { modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', state: 'available' },
+        { modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'available' }
       ]
     }),
-    'gemini-2.5-flash-lite'
+    'gemini-3.8-flash-low'
   );
   const fb = buildLocalFallbackReply({
     kind: 'session_summary',
@@ -283,4 +283,1181 @@ test('本轮 12 项视觉与交互修复门禁：品牌棱镜默认态、跨平�
   assert.match(popSrc2, /data-ctx-interactive="1"/, '上下文变化图应升级为交互式面积折线图');
   assert.match(popSrc2, /cvCtxAreaGrad/, '上下文变化折线图应包含渐变面积填充');
   assert.match(popSrc2, /\.cv-top-pills\s*\{[^}]*flex-wrap:\s*nowrap/, '弹框顶栏应强制单行不换行');
+
+  // 6. 分栏切换防闪白渲染卫生门禁（FX 像素预算 + 休眠隐藏 + 布局退避 + 宠物 GPU translate3d）
+  const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
+  assert.match(fxSrc, /FX_MAX_PIXEL_BUDGET/, '全屏 FX 画布必须限制像素预算防止 4K 纹理撑爆合成器');
+  assert.match(fxSrc, /pauseForLayoutShift/, '全屏 FX 画布必须在分栏伸缩时瞬时退让');
+  assert.match(fxSrc, /display:none/, '全屏 FX 画布空闲时必须移出 GPU 合成树');
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  assert.match(mascotSrc, /translate3d\(/, '宠物舞台定位应使用 GPU translate3d 避免布局重排');
+});
+
+test('宿主页 Toast 通知栏：顶部居中避让顶栏与底部输入框、同组状态升级与零底栏遮挡门禁', async () => {
+  const {
+    classifyToastTone,
+    computeHostToastAnchor,
+    resolveToastGroupKey
+  } = await importTs('src/cdp-layer/host-toast.ts');
+
+  // 1. 常规窗口（有左侧对话列表、顶栏 42px）：对齐主对话区水平中心，并避开顶栏
+  const normal = computeHostToastAnchor({
+    composerRect: { left: 320, right: 1320, top: 760, bottom: 880, width: 1000, height: 120 },
+    headerBottom: 42,
+    viewportWidth: 1440
+  });
+  assert.equal(normal.top, 52);
+  assert.equal(normal.left, 820);
+  assert.equal(normal.maxWidth, 520);
+
+  // 2. 右侧打开辅助面板：自动收缩并对齐中间对话区中心，不压左右两栏
+  const withSidePane = computeHostToastAnchor({
+    composerRect: { left: 280, right: 980, top: 760, bottom: 880, width: 700, height: 120 },
+    headerBottom: 44,
+    viewportWidth: 1440
+  });
+  assert.equal(withSidePane.top, 54);
+  assert.equal(withSidePane.left, 630);
+  assert.equal(withSidePane.maxWidth, 520);
+
+  // 3. 窄视口（320px）无输入框回退：不越界且保留 16px 安全边距
+  const narrow = computeHostToastAnchor({
+    composerRect: null,
+    headerBottom: null,
+    viewportWidth: 320
+  });
+  assert.equal(narrow.top, 54);
+  assert.equal(narrow.left, 160);
+  assert.equal(narrow.maxWidth, 288);
+
+  // 4. AI 智能起名同组升级与语义色调分类
+  assert.equal(classifyToastTone('正在使用 AI 生成标题…'), 'loading');
+  assert.equal(classifyToastTone('AI 已更新标题：⚙️ 本地AI工具 | 清理残留与缓存'), 'success');
+  assert.equal(classifyToastTone('AI 起名未生效：skipped_locked'), 'warning');
+  assert.equal(resolveToastGroupKey('正在使用 AI 生成标题…'), 'auto-title');
+  assert.equal(resolveToastGroupKey('AI 已更新标题：⚙️ 本地AI工具 | 清理残留与缓存'), 'auto-title');
+  assert.equal(resolveToastGroupKey('AI 起名未生效：error'), 'auto-title');
+
+  // 5. 回归门禁：injected-client 中不再硬编码遮挡底部输入框工具栏的 bottom:24px Toast
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.ok(!clientSrc.includes('left:50%;bottom:24px'), '宿主 Toast 不应继续硬编码在 bottom:24px 遮挡底部工具栏');
+  assert.match(clientSrc, /new HostToastManager\(/, '应通过 HostToastManager 统一管理宿主页通知栏');
+});
+
+test('桌面宠物防遮挡与点击穿透：画布穿透、Queued Messages 自动抬升与底层按钮避让门禁', async () => {
+  const { resolveEffectiveAnchorTop, hasUnderlyingInteractiveControl } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  // 1. 静态门禁：画布必须永久 pointer-events: none，交互收束到精准热区并支持 pointer capture 与隐藏/避让穿透
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  assert.match(mascotSrc, /canvas\s*\{(?:[^}]|\$\{[^}]+\})*pointer-events:\s*none/, '宠物 canvas 必须为 pointer-events: none，严禁整块空白区吞点击');
+  assert.match(mascotSrc, /\.pet-hit\s*\{(?:[^}]|\$\{[^}]+\})*pointer-events:\s*auto/, '宠物交互必须收束到紧贴躯干的 .pet-hit 精准热区');
+  assert.match(mascotSrc, /setPointerCapture/, '宠物热区拖拽应使用 setPointerCapture 保证拖出热区后仍顺滑');
+  assert.match(mascotSrc, /lostpointercapture/, '宠物热区应监听 lostpointercapture 清理拖拽状态');
+  assert.match(mascotSrc, /-webkit-user-select:\s*none/, '拖拽热区应包含 -webkit-user-select: none 兼容 Safari/WebKit');
+  assert.match(mascotSrc, /:host\(\[data-pass-through="1"\]\)\s*\.pet-hit/, '命中底层原生控件时必须支持整体穿透避让');
+  assert.match(mascotSrc, /:host\(\[data-hidden="1"\]\)\s*\.pet-hit/, '隐藏态必须禁用热区点击，杜绝隐形遮挡');
+
+  // 2. 行为单测：构造轻量 DOM 节点验证上方 Queued Messages 卡片自动抬升，且不误把聊天滚动消息流当卡片
+  const makeNode = ({
+    id = '',
+    tagName = 'DIV',
+    rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+    textContent = '',
+    scrollHeight = rect.height,
+    clientHeight = rect.height,
+    isMessage = false,
+    interactive = false,
+    cursor = 'default',
+    overflowY = 'visible'
+  }) => {
+    const node = {
+      id,
+      tagName,
+      dataset: {},
+      textContent,
+      scrollHeight,
+      clientHeight,
+      parentElement: null,
+      children: [],
+      _style: { overflowY, cursor, backgroundColor: 'rgb(255, 255, 255)', borderTopWidth: '1px', borderBottomWidth: '1px', boxShadow: 'none' },
+      getBoundingClientRect: () => ({ ...rect }),
+      contains(target) {
+        if (target === node) return true;
+        return node.children.some((c) => c.contains(target));
+      },
+      matches(sel) {
+        if (isMessage && sel.includes('agent-response')) return true;
+        if (interactive && (sel.includes('button') || sel.includes('role="button"'))) return true;
+        return false;
+      },
+      querySelector(sel) {
+        if (isMessage && sel.includes('agent-response')) return node;
+        if (interactive && sel.includes('button')) return node;
+        for (const c of node.children) {
+          const hit = c.querySelector(sel);
+          if (hit) return hit;
+        }
+        return null;
+      },
+      closest(sel) {
+        let cur = node;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      getAttribute() {
+        return null;
+      }
+    };
+    return node;
+  };
+  const append = (parent, child) => {
+    child.parentElement = parent;
+    parent.children.push(child);
+    return child;
+  };
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  try {
+    const root = makeNode({ id: 'root', rect: { left: 0, top: 0, right: 1200, bottom: 900, width: 1200, height: 900 } });
+    const footerWrap = append(root, makeNode({ rect: { left: 100, top: 680, right: 900, bottom: 880, width: 800, height: 200 } }));
+    const composer = append(footerWrap, makeNode({ rect: { left: 100, top: 780, right: 900, bottom: 880, width: 800, height: 100 }, textContent: 'input' }));
+
+    globalThis.window = {
+      innerHeight: 900,
+      innerWidth: 1200,
+      getComputedStyle: (el) => el._style || { overflowY: 'visible', cursor: 'default', backgroundColor: 'transparent', borderTopWidth: '0px', borderBottomWidth: '0px', boxShadow: 'none' }
+    };
+    globalThis.document = {
+      body: root,
+      documentElement: root,
+      elementsFromPoint: () => []
+    };
+
+    // 场景 A：无上方卡片时，停靠基准紧贴 composer 顶边
+    const plain = resolveEffectiveAnchorTop(composer);
+    assert.equal(plain.top, 780);
+    assert.equal(plain.stackEls.length, 0);
+
+    // 场景 B：上方紧邻 Queued Messages 卡片（72px 高，间距 8px）时，自动抬升至卡片顶边
+    const queuedCard = append(
+      footerWrap,
+      makeNode({
+        rect: { left: 100, top: 700, right: 900, bottom: 772, width: 800, height: 72 },
+        textContent: 'Queued Messages 1 Waiting on 1 subagent'
+      })
+    );
+    const lifted = resolveEffectiveAnchorTop(composer);
+    assert.equal(lifted.top, 700, '存在 Queued Messages 卡片时，宠物锚点必须抬升到卡片顶边之外');
+    assert.equal(lifted.stackEls.length, 1);
+    assert.equal(lifted.stackEls[0], queuedCard);
+
+    // 场景 C：再往上是聊天消息流节点时，绝不把消息流误判为停靠卡片继续抬升
+    append(
+      footerWrap,
+      makeNode({
+        rect: { left: 100, top: 610, right: 900, bottom: 690, width: 800, height: 80 },
+        textContent: 'assistant reply',
+        isMessage: true
+      })
+    );
+    const ignoreMsg = resolveEffectiveAnchorTop(composer);
+    assert.equal(ignoreMsg.top, 700, '不应将聊天消息气泡误判为输入框停靠卡片');
+
+    // 场景 C2：深层嵌套（14 层）滚动对话区中的 Markdown 表格行 <tr> 紧贴输入框上方时，绝不能让宠物爬到表格上！
+    const scrollFeed = append(
+      root,
+      makeNode({
+        rect: { left: 100, top: 60, right: 900, bottom: 770, width: 800, height: 710 },
+        scrollHeight: 2400,
+        clientHeight: 710,
+        overflowY: 'auto'
+      })
+    );
+    let wrapper = scrollFeed;
+    for (let d = 0; d < 12; d++) {
+      wrapper = append(wrapper, makeNode({ rect: { left: 100, top: 400, right: 900, bottom: 768, width: 800, height: 368 } }));
+    }
+    const tableEl = append(wrapper, makeNode({ tagName: 'TABLE', rect: { left: 100, top: 480, right: 900, bottom: 768, width: 800, height: 288 } }));
+    const tbodyEl = append(tableEl, makeNode({ tagName: 'TBODY', rect: { left: 100, top: 480, right: 900, bottom: 768, width: 800, height: 288 } }));
+    const trRow2 = append(tbodyEl, makeNode({ tagName: 'TR', rect: { left: 100, top: 678, right: 900, bottom: 768, width: 800, height: 90 }, textContent: '00:18 - 00:28 表格内容行' }));
+    const tdCell = append(trRow2, makeNode({ tagName: 'TD', rect: { left: 500, top: 678, right: 900, bottom: 768, width: 400, height: 90 }, textContent: '8 种光学可视化' }));
+
+    // 构造无 Queued Messages、仅上方为聊天表格的场景
+    const cleanWrap = append(root, makeNode({ rect: { left: 100, top: 780, right: 900, bottom: 880, width: 800, height: 100 } }));
+    const cleanComposer = append(cleanWrap, makeNode({ rect: { left: 100, top: 780, right: 900, bottom: 880, width: 800, height: 100 }, textContent: 'input' }));
+    globalThis.document.elementsFromPoint = () => [tdCell, trRow2, tbodyEl, tableEl, wrapper, scrollFeed];
+    const tableProbe = resolveEffectiveAnchorTop(cleanComposer);
+    assert.equal(tableProbe.top, 780, '绝不应把聊天内容中的深层嵌套表格行 <tr> 误判为停靠卡片导致宠物爬到表格上');
+    assert.equal(tableProbe.stackEls.length, 0);
+
+    // 场景 D：底层命中原生按钮时返回 true，命中普通背景或宠物自身 host 时返回 false
+    const ownHost = makeNode({ id: 'agy-prism-l2-mascot-host', rect: { left: 600, top: 640, right: 864, bottom: 708, width: 264, height: 68 } });
+    const deleteBtn = makeNode({
+      tagName: 'BUTTON',
+      rect: { left: 820, top: 730, right: 844, bottom: 754, width: 24, height: 24 },
+      interactive: true,
+      cursor: 'pointer'
+    });
+    const plainBg = makeNode({
+      tagName: 'DIV',
+      rect: { left: 100, top: 100, right: 900, bottom: 700, width: 800, height: 600 },
+      interactive: false,
+      cursor: 'default'
+    });
+
+    globalThis.document.elementsFromPoint = () => [ownHost, deleteBtn, plainBg];
+    assert.equal(hasUnderlyingInteractiveControl(830, 740, ownHost), true, '下方存在删除/编辑等按钮时必须识别为可交互控件并穿透');
+
+    globalThis.document.elementsFromPoint = () => [ownHost, plainBg];
+    assert.equal(hasUnderlyingInteractiveControl(700, 660, ownHost), false, '下方为普通非交互背景时不应误触发穿透');
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
+test('8 种宠物阵容（最多 3 只）持久化与弹框/右键菜单高质感 SVG 图标门禁', async () => {
+  const { ALL_MASCOT_SPECIES, MAX_MASCOT_ROSTER, loadSettings, saveSettings } = await importTs('src/shared/settings.ts');
+  const { renderMascotUiIcon } = await importTs('src/cdp-layer/prism-mascot.ts');
+  const { buildLocalFallbackReply } = await importTs('src/core/mascot-assistant.ts');
+
+  // 1. 物种数量与最多 3 只上限校验
+  assert.equal(ALL_MASCOT_SPECIES.length, 8);
+  assert.equal(MAX_MASCOT_ROSTER, 3);
+  for (const sp of ['nebula-cat', 'cyber-shiba', 'aurora-dragon', 'star-bunny']) {
+    assert.ok(ALL_MASCOT_SPECIES.includes(sp), `应包含新增宠物物种 ${sp}`);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-roster-'));
+  try {
+    // 传入 5 只（含重复和非法物种）应自动去重并截断为最多 3 只
+    const saved = saveSettings(dir, {
+      layer2Cdp: {
+        mascot: true,
+        mascotRoster: ['nebula-cat', 'cyber-shiba', 'nebula-cat', 'unknown-pet', 'aurora-dragon', 'star-bunny']
+      }
+    });
+    assert.deepEqual(saved.layer2Cdp.mascotRoster, ['nebula-cat', 'cyber-shiba', 'aurora-dragon']);
+    assert.equal(saved.layer2Cdp.mascotSpecies, 'nebula-cat');
+    assert.equal(saved.layer2Cdp.mascotDuo, true);
+
+    const reloaded = loadSettings(dir);
+    assert.deepEqual(reloaded.layer2Cdp.mascotRoster, ['nebula-cat', 'cyber-shiba', 'aurora-dragon']);
+
+    // 切回单宠时自动同步 mascotDuo=false
+    const single = saveSettings(dir, { layer2Cdp: { mascotRoster: ['star-bunny'] } });
+    assert.deepEqual(single.layer2Cdp.mascotRoster, ['star-bunny']);
+    assert.equal(single.layer2Cdp.mascotSpecies, 'star-bunny');
+    assert.equal(single.layer2Cdp.mascotDuo, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. 新宠助理人设校验
+  const catReply = buildLocalFallbackReply({
+    kind: 'cheer',
+    species: 'nebula-cat',
+    duo: true,
+    roster: ['nebula-cat', 'cyber-shiba', 'star-bunny'],
+    session: null,
+    taskProgress: null,
+    quota: null,
+    todayUsage: null
+  });
+  assert.match(catReply.reply, /星云小猫/);
+
+  // 3. 宠物弹框与右键菜单全新渐变 SVG 图标校验（彻底移除土味 Emoji）
+  for (const name of ['brand', 'summary', 'usage', 'cheer', 'feed', 'play', 'dock', 'chat']) {
+    const svg = renderMascotUiIcon(name, 'test');
+    assert.match(svg, /^<svg\b[^>]*viewBox="0 0 20 20"/, `${name} 应输出标准 20x20 SVG`);
+    assert.match(svg, /linearGradient/, `${name} 应包含渐变质感层次`);
+    assert.match(svg, new RegExp(`pm-test-${name}-`), `${name} 渐变 ID 应按 scope 隔离避免冲突`);
+  }
+
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  for (const ugly of ['📊', '📈', '✨ 打气互动', '🍬 投喂', '🎮 ', '💬 打开宠物']) {
+    assert.ok(!mascotSrc.includes(ugly), `宠物弹框/右键菜单不应再保留系统原生 Emoji：${ugly}`);
+  }
+  const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
+  assert.match(settingsViewSrc, /选择出战宠物（最多 3 只）/, '设置页应明确展示最多选择 3 只宠物');
+  for (const label of ['星云小猫', '赛博柴犬', '极光幼龙', '星糖月兔']) {
+    assert.ok(settingsViewSrc.includes(label), `设置页应展示新增宠物：${label}`);
+  }
+});
+
+test('长按模型选择：移除上方蓄能胶囊，仅保留模型框整框填充并在填满后弹出元素选择器', () => {
+  const src = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  const dist = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+
+  // 不再渲染旧版顶部弹出蓄能胶囊与底部细进度条
+  assert.ok(!src.includes('hold-pill'), '源码不应再包含 .hold-pill 弹出进度浮层');
+  assert.ok(!src.includes('元素实验台蓄能中'), '源码不应再包含蓄能胶囊文案');
+  assert.ok(!src.includes('hold-bar-track'), '源码不应再使用旧版底部细条轨道');
+  assert.ok(!dist.includes('hold-pill'), '构建产物不应再包含 .hold-pill');
+  assert.ok(!dist.includes('元素实验台蓄能中'), '构建产物不应再包含蓄能胶囊文案');
+
+  // 保留模型框整框填充层与推进光锋，填满后弹出元素选择器
+  assert.match(src, /\.hold-fill\s*\{[\s\S]*inset:\s*0;[\s\S]*clip-path:\s*inset\(0 100% 0 0\);/);
+  assert.match(src, /fillEl\.style\.clipPath\s*=\s*`inset\(0 \$\{\(\(1 - p\) \* 100\)\.toFixed\(2\)\}% 0 0\)`/);
+  assert.match(src, /updateVisual\?\.\(1\);[\s\S]*cancelHold\(true\);[\s\S]*openModelLabPopup\(targetTrigger\);/);
+  assert.ok(dist.includes('hold-fill-track'), '构建产物应包含整框填充容器 .hold-fill-track');
+});
+
+test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 套深浅主题全链路门禁', async () => {
+  const { PRISM_THEME_SPECS, isLightPrismTheme, isDarkPrismTheme } = await importTs('src/shared/themes.ts');
+  const { saveSettings, loadSettings } = await importTs('src/shared/settings.ts');
+  const { buildFullHostThemeCss } = await importTs('src/cdp-layer/prism-fx.ts');
+  const { UNIFIED_POPOVER_HEIGHT, buildStandalonePopoverCss } = await importTs('src/cdp-layer/popover-views.ts');
+
+  // 1. 弹出框高度抬升至 >= 560 且主体弹性排布、防兄弟压扁重叠、无固定截断高度
+  assert.ok(UNIFIED_POPOVER_HEIGHT >= 560, `弹窗高度应 >= 560，当前 ${UNIFIED_POPOVER_HEIGHT}`);
+  const popCssPaper = buildStandalonePopoverCss(false, 'context', 'paper');
+  assert.match(popCssPaper, /\.cv-body\s*\{[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/);
+  assert.match(popCssPaper, /\.cv-body\s*>\s*\*\s*\{[\s\S]*flex-shrink:\s*0;/, '直系子块必须禁止 flex-shrink 压缩，防止用量筛选卡被压扁重叠');
+  assert.match(popCssPaper, /\.cv-req-wrap\s*\{[\s\S]*flex:\s*1 1 0;/, '请求明细表必须采用 flex: 1 1 0 仅占剩余高度');
+  assert.match(popCssPaper, /\.cv-card-grow\s*\{[\s\S]*flex:\s*1 1 0;/, '弹性生长卡片必须采用 flex: 1 1 0 填满留白');
+  assert.match(popCssPaper, /#f4efe3/, '暖纸书卷主题应渗透到独立弹窗配色');
+  assert.ok(!popCssPaper.includes('max-height: 116px'), '速度性能表不应再硬编码 116px 截断');
+  assert.ok(!popCssPaper.includes('max-height: 132px'), '请求明细表不应再硬编码 132px 截断');
+  const popSrcAll = readFileSync(join(ROOT, 'src/cdp-layer/popover-views.ts'), 'utf8');
+  assert.match(popSrcAll, /cv-card cv-card-grow cv-trend-card/, '上下文趋势卡片应弹性铺满消除底部留白');
+  const taskSvcSrc = readFileSync(join(ROOT, 'src/core/task-progress.ts'), 'utf8');
+  assert.match(taskSvcSrc, /timeline\.slice\(-12\)\.reverse\(\)/, '任务轨迹应保留最近 12 步避免底部空白');
+
+  // 2. 光学水晶三棱镜 v2 特效检查（双层 3D 轨道 + 内部折射光锥 + 5 色色散 + 微气泡与焦散 + 扫光 + 点击脉冲环）
+  const vizSrc = readFileSync(join(ROOT, 'src/app-ui/context-visuals.ts'), 'utf8');
+  assert.match(vizSrc, /drawOrbitHalf\(false\)/, '应先画后半轨道形成真 3D 环绕');
+  assert.match(vizSrc, /drawOrbitHalf\(true\)/, '应后画前半轨道横跨棱镜前方');
+  assert.match(vizSrc, /innerCone/, '应包含棱镜内部折射光锥');
+  assert.match(vizSrc, /fanGrad/, '应包含右侧连续光谱色散光雾扇面');
+  assert.match(vizSrc, /caustGrad/, '应包含液下焦散折射光带');
+  assert.match(vizSrc, /sheenGrad/, '应包含玻璃刻面动态扫光');
+  assert.match(vizSrc, /PrismPulseRing/, '应包含点击折射扩散光环');
+  assert.match(vizSrc, /prefers-reduced-motion:\s*reduce/, '棱镜动效应尊重系统减弱动态效果偏好');
+
+  // 3. 彻底移除侧边栏入口与渲染逻辑
+  const serverSrc = readFileSync(join(ROOT, 'src/mcp/server.ts'), 'utf8');
+  const appSrc = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
+  const pluginManifest = readFileSync(join(ROOT, 'plugin.json'), 'utf8');
+  assert.ok(!serverSrc.includes('open_prism_monitor'), 'MCP server 不应再注册 open_prism_monitor');
+  assert.ok(!serverSrc.includes('aux_pane'), 'MCP server 不应再声明 aux_pane 侧边栏入口');
+  assert.ok(!appSrc.includes('renderMonitorShell'), 'app.ts 不应再保留侧边栏渲染壳');
+  assert.ok(!pluginManifest.includes('Prism Monitor'), 'plugin.json 推荐提示词不应再提及 Prism Monitor 侧边栏');
+
+  // 4. 10 套深浅主题（5 套精选浅色 + 4 套暗色 + 1 套跟随系统）全链路校验
+  assert.equal(PRISM_THEME_SPECS.length, 10);
+  const lightIds = ['crystal', 'paper', 'latte', 'dawn', 'sage'];
+  const darkIds = ['obsidian', 'pine', 'aurora', 'nord'];
+  for (const id of lightIds) {
+    assert.equal(isLightPrismTheme(id), true, `${id} 应归类为浅色主题`);
+    const hostCss = buildFullHostThemeCss(id, 'prism', true);
+    assert.match(hostCss, /color-scheme:\s*light/, `${id} 全客户端换肤应声明 light color-scheme`);
+    assert.ok(!hostCss.includes('backdrop-filter'), `${id} 全客户端换肤禁止 backdrop-filter`);
+    assert.ok(!hostCss.includes(':has('), `${id} 全客户端换肤禁止 :has()`);
+  }
+  for (const id of darkIds) {
+    assert.equal(isDarkPrismTheme(id), true, `${id} 应归类为暗色主题`);
+    const hostCss = buildFullHostThemeCss(id, 'prism', true);
+    assert.match(hostCss, /color-scheme:\s*dark/, `${id} 全客户端换肤应声明 dark color-scheme`);
+  }
+
+  // 持久化校验新主题
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-theme10-'));
+  try {
+    for (const id of ['paper', 'latte', 'dawn', 'sage', 'nord']) {
+      const saved = saveSettings(dir, { appearance: { theme: id } });
+      assert.equal(saved.appearance.theme, id);
+      assert.equal(loadSettings(dir).appearance.theme, id);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // CSS 浅色泛化检查
+  const css = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(css, /html\[data-prism-theme="paper"\]/);
+  assert.match(css, /html\[data-prism-theme="latte"\]/);
+  assert.match(css, /html\[data-prism-theme="dawn"\]/);
+  assert.match(css, /html\[data-prism-theme="sage"\]/);
+  assert.match(css, /html\[data-prism-theme="nord"\]/);
+  assert.match(css, /html\[data-prism-scheme="light"\]/);
+
+  // 5. 精简高密度用量统计大盘：5 格一体 KPI + 趋势图 + 53 周热力图 + 10 列请求明细 + 置底模型速度表，且余量区原样保留
+  const appSrc2 = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
+  assert.match(appSrc2, /card quota-hero-card[\s\S]*renderQuotaPools\(data\.quota\)/, '实时模型额度余量卡片必须原样保留');
+  assert.match(appSrc2, /renderUsageOverviewSection\(/, '用量统计部分应接入参考图风格组件');
+  const udSrc = readFileSync(join(ROOT, 'src/app-ui/usage-overview.ts'), 'utf8');
+  assert.match(udSrc, /ud-kpi-strip/, '应包含 5 格一体 KPI 横条');
+  assert.match(udSrc, /ud-chart-stage/, '应包含交互式多系列堆叠柱/折线图');
+  assert.doesNotMatch(udSrc, /拆分维度|data-split-dim=|模型·供应商/, '趋势图右上角不应再显示拆分维度控件');
+  assert.match(udSrc, /ud-speed-table/, '应包含模型速度可排序独立卡片');
+  assert.doesNotMatch(udSrc, /ud-speed-dim-btn|data-speed-dim="provider"/, '模型速度卡片应去掉供应商切换控件');
+  assert.match(udSrc, /最近 53 周的每日用量/, '应包含经典 53 周用量热力图');
+  assert.doesNotMatch(udSrc, /ud-filter-3|ud-source-tab/, '请求明细卡片应去掉顶部分类页签');
+  assert.match(udSrc, /ud-req-table/, '应包含精简请求明细表');
+  assert.match(udSrc, /class="card ud-logs-card"[\s\S]*?<div class="card-title">请求统计<\/div>/, '请求统计卡片应包含与热力图、模型速度统一的标题栏');
+  assert.doesNotMatch(udSrc, />AGENT<|>请求模型<|>供应商 · 账号</, '请求明细表应去掉 AGENT、请求模型与供应商列');
+  const idxHeat = udSrc.indexOf('class="card ud-heatmap-card"');
+  const idxLogs = udSrc.indexOf('class="card ud-logs-card"');
+  const idxSpeed = udSrc.indexOf('class="card ud-speed-card"');
+  assert.ok(idxHeat > 0 && idxLogs > idxHeat && idxSpeed > idxLogs, '卡片顺序应为：热力图 -> 请求记录 -> 模型速度（置底）');
+  assert.doesNotMatch(appSrc2, /\{\s*id:\s*'hooks'/, '运行诊断不应再作为顶层独立页签出现');
+  assert.match(appSrc2, /req === 'hooks'[\s\S]*activeTab = 'settings'[\s\S]*settingsSection = 'diagnostics'/, '外部传入 hooks 页签时应平滑定位至偏好设置下的运行诊断分组');
+  const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
+  assert.match(settingsViewSrc, /id:\s*'diagnostics'/, '偏好设置子菜单应包含运行诊断分组');
+  assert.match(settingsViewSrc, /安全与合规自检[\s\S]*桌面体验增强连接状态[\s\S]*自动化任务执行日志/, '运行诊断完整内容应下放至偏好设置下');
+
+  const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
+  const richCheck = new SqliteAnalyticsService().getRichUsageDashboard('30d', 20);
+  assert.ok(Array.isArray(richCheck.heatmap53w) && richCheck.heatmap53w.length >= 364, '应提供完整 53 周每日热力图数据');
+  assert.ok(Array.isArray(richCheck.providerBreakdown), '应提供供应商维度拆分数据');
+  assert.ok(Array.isArray(richCheck.sourceBreakdown), '应提供 Agent/来源维度拆分数据');
+
+  // 6. 用量弹框会话热力图空格子可见性与描边门禁（防止在拿铁柔雾等主题下与底色融色隐形）
+  const { renderPopoverBodyHtml } = await importTs('src/cdp-layer/popover-views.ts');
+  for (const spec of PRISM_THEME_SPECS) {
+    if (!spec.popover) continue;
+    assert.ok(spec.popover.heatEmptyBg, `${spec.id} 应配置热力图空格底色`);
+    assert.ok(spec.popover.heatEmptyBorder, `${spec.id} 应配置热力图空格描边`);
+    assert.notEqual(
+      spec.popover.heatEmptyBg.toLowerCase(),
+      spec.popover.subCardBg.toLowerCase(),
+      `${spec.id} 热力图空格底色不可与热力图卡片底色相同`
+    );
+    assert.notEqual(
+      spec.popover.heatEmptyBg.toLowerCase(),
+      spec.popover.cardBg.toLowerCase(),
+      `${spec.id} 热力图空格底色不可与通用卡片底色相同`
+    );
+  }
+  const nowMs = Date.now();
+  const usageHtmlLatte = renderPopoverBodyHtml({
+    kind: 'usage',
+    isDark: false,
+    themeMode: 'latte',
+    session: {
+      conversationId: 'hm-test',
+      title: '热力图测试',
+      modelName: 'Gemini 4 Neon',
+      generationCount: 2,
+      contextUsedTokens: 10000,
+      contextMaxTokens: 100000,
+      contextPercent: 10,
+      totalInputTokens: 2000,
+      totalCacheReadTokens: 8000,
+      totalOutputTokens: 500,
+      totalThinkingTokens: 100,
+      cacheHitRate: 80,
+      estimatedCostUsd: 0.02,
+      compactionCount: 0,
+      recentTurns: [],
+      allTurns: [
+        { idx: 1, timestampMs: nowMs - 60_000, modelName: 'Gemini 4 Neon', inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 250, thinkingTokens: 50, usedTokens: 5000, deltaTokens: 5000, cacheHitRate: 80, costUsd: 0.01, tps: 100, status: 'ok' },
+        { idx: 2, timestampMs: nowMs, modelName: 'Gemini 4 Neon', inputTokens: 1000, cacheReadTokens: 4000, outputTokens: 250, thinkingTokens: 50, usedTokens: 10000, deltaTokens: 5000, cacheHitRate: 80, costUsd: 0.01, tps: 120, status: 'ok' }
+      ],
+      categories: []
+    },
+    quotaGroups: [],
+    quotaState: 'ok',
+    modelLabel: 'Gemini 4 Neon',
+    vizStyle: 'prism',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChart: 'line',
+    heatmapMetric: 'tokens',
+    usageFilter: 'all',
+    usageView: 'requests',
+    compactNotice: ''
+  });
+  assert.match(usageHtmlLatte, /cv-card cv-hm-card/, '热力图容器应使用独立高对比卡片样式');
+  assert.match(usageHtmlLatte, /fill="#e4e8f0"\s+stroke="rgba\(76, 79, 105, 0\.22\)"/, 'latte 主题空格子应具备独立色阶与描边');
+  assert.match(usageHtmlLatte, /cv-hm-sq is-empty"[^>]*border:1px solid/, '图例第一格应带边框避免隐形');
+});
+
+test('原生 /compact 触发器：精准点击内层菜单子项生成原生 Pill，未生成 Pill 时绝不误发纯文本', async () => {
+  const { triggerSafeCompact, hasCompactSlashPill, findInteractiveOptionTarget } = await importTs(
+    'src/cdp-layer/compact-trigger.ts'
+  );
+
+  // 构建轻量模拟 DOM 环境以回归验证 Antigravity 宿主真实结构（外层 option 无 onClick，内层 GJb 子节点挂 onClick）
+  const origWindow = globalThis.window;
+  const origDocument = globalThis.document;
+  const origMouseEvent = globalThis.MouseEvent;
+  const origKeyboardEvent = globalThis.KeyboardEvent;
+  const origHTMLElement = globalThis.HTMLElement;
+
+  class MockEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+  }
+  class MockEl {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase();
+      this.textContent = '';
+      this.attributes = new Map();
+      this.children = [];
+      this.parentElement = null;
+      this.isConnected = true;
+      this.disabled = false;
+      this._rect = { width: 120, height: 28 };
+      this._clickHandler = null;
+    }
+    get firstElementChild() {
+      return this.children[0] || null;
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attributes.has(k) ? this.attributes.get(k) : null;
+    }
+    getBoundingClientRect() {
+      return this._rect;
+    }
+    closest() {
+      return null;
+    }
+    matches() {
+      return false;
+    }
+    focus() {}
+    blur() {}
+    dispatchEvent() {
+      return true;
+    }
+    click() {
+      this._clickHandler?.();
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (sel === '*') out.push(c);
+          else if (sel.includes('slashCommand:compact') && c.getAttribute('data-uri') === 'slashCommand:compact') out.push(c);
+          else if (sel.includes('collapse_all') && c.getAttribute('data-symbol-name') === 'collapse_all') out.push(c);
+          else if (sel.includes('cursor-pointer') && (c.getAttribute('class') || '').includes('cursor-pointer')) out.push(c);
+          else if (sel.includes('send-button') && c.getAttribute('data-testid') === 'send-button') out.push(c);
+          else if (sel.includes('data-lexical-editor') && c.getAttribute('data-lexical-editor') === 'true') out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  function setupHarness({ innerSelectWorks = true, lexEnterWorks = false } = {}) {
+    const composer = new MockEl('div');
+    composer.setAttribute('data-testid', 'agent-input-box');
+    const editor = new MockEl('div');
+    editor.setAttribute('data-lexical-editor', 'true');
+    editor.setAttribute('contenteditable', 'true');
+    const sendBtn = new MockEl('button');
+    sendBtn.setAttribute('data-testid', 'send-button');
+    sendBtn._rect = { width: 0, height: 0 }; // 初始空输入时不可见
+    let sendClicks = 0;
+    let sentWithPill = false;
+
+    const menuOption = new MockEl('div');
+    menuOption.setAttribute('id', 'typeahead-item-0');
+    menuOption.setAttribute('role', 'option');
+    menuOption.setAttribute('aria-selected', 'true');
+    // 复现真实宿主拼接文案（compact 与描述之间无空格）
+    menuOption.textContent = 'compactCompact the conversation now (summarize history to free up the context window).';
+
+    const innerRow = new MockEl('div');
+    innerRow.setAttribute('class', 'flex w-full cursor-pointer bg-secondary');
+    const iconSvg = new MockEl('svg');
+    iconSvg.setAttribute('data-symbol-name', 'collapse_all');
+    innerRow.appendChild(iconSvg);
+    menuOption.appendChild(innerRow);
+
+    let menuOpen = false;
+    const convertToNativePill = () => {
+      const pill = new MockEl('span');
+      pill.setAttribute('data-uri', 'slashCommand:compact');
+      editor.children = [pill];
+      editor.textContent = 'compact ';
+      menuOpen = false;
+      menuOption.isConnected = false;
+      sendBtn._rect = { width: 28, height: 28 };
+    };
+
+    if (innerSelectWorks) {
+      innerRow['__reactProps$test'] = { onClick: convertToNativePill };
+      innerRow._clickHandler = convertToNativePill;
+    }
+
+    const CLEAR_CMD = { type: 'CLEAR_EDITOR_COMMAND' };
+    const ENTER_CMD = { type: 'KEY_ENTER_COMMAND' };
+    const cmdMap = new Map([
+      [CLEAR_CMD, new Set()],
+      [ENTER_CMD, new Set()]
+    ]);
+    editor.__lexicalEditor = {
+      _commands: cmdMap,
+      dispatchCommand(cmd) {
+        if (cmd === CLEAR_CMD) {
+          editor.children = [];
+          editor.textContent = '';
+          menuOpen = false;
+          sendBtn._rect = { width: 0, height: 0 };
+          return true;
+        }
+        if (cmd === ENTER_CMD && menuOpen && lexEnterWorks) {
+          convertToNativePill();
+          return true;
+        }
+        return false;
+      },
+      getEditorState: () => ({ toJSON: () => ({ root: { children: [] } }) })
+    };
+
+    sendBtn._clickHandler = () => {
+      sendClicks++;
+      sentWithPill = hasCompactSlashPill(editor);
+      editor.children = [];
+      editor.textContent = '';
+      sendBtn._rect = { width: 0, height: 0 };
+    };
+
+    composer.appendChild(editor);
+    composer.appendChild(sendBtn);
+
+    globalThis.HTMLElement = MockEl;
+    globalThis.MouseEvent = MockEvent;
+    globalThis.KeyboardEvent = MockEvent;
+    globalThis.window = { setTimeout, getSelection: () => null };
+    globalThis.document = {
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          editor.textContent += String(val || '');
+          if (editor.textContent.trim() === '/compact') {
+            menuOpen = true;
+            menuOption.isConnected = true;
+            sendBtn._rect = { width: 28, height: 28 };
+          }
+          return true;
+        }
+        return false;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      querySelectorAll(sel) {
+        if (sel.includes('agent-input-box')) return [composer];
+        if (sel.includes('role="option"')) return menuOpen ? [menuOption] : [];
+        if (sel.includes('send-button')) return [sendBtn];
+        if (sel.includes('data-lexical-editor')) return [editor];
+        return [];
+      }
+    };
+
+    return { editor, menuOption, innerRow, getSendState: () => ({ sendClicks, sentWithPill }) };
+  }
+
+  try {
+    // 场景 1：点击内层 GJb 子节点生成原生 Pill 并发送
+    const h1 = setupHarness({ innerSelectWorks: true });
+    assert.equal(findInteractiveOptionTarget(h1.menuOption), h1.innerRow, '应优先命中绑定 onClick 的内层交互元素');
+    const r1 = await triggerSafeCompact(null);
+    assert.equal(r1.ok, true, '内层点击生成原生 Pill 后应成功发送');
+    assert.equal(r1.pillCreated, true);
+    assert.equal(r1.activationMethod, 'inner_click');
+    assert.deepEqual(h1.getSendState(), { sendClicks: 1, sentWithPill: true }, '发送时必须携带原生 slashCommand:compact 节点');
+
+    // 场景 2：点击不生效时自动降级到 Lexical KEY_ENTER_COMMAND 激活菜单项
+    const h2 = setupHarness({ innerSelectWorks: false, lexEnterWorks: true });
+    const r2 = await triggerSafeCompact(null);
+    assert.equal(r2.ok, true, '降级 Lexical KEY_ENTER_COMMAND 应成功生成原生 Pill 并发送');
+    assert.equal(r2.activationMethod, 'lexical_enter');
+    assert.deepEqual(h2.getSendState(), { sendClicks: 1, sentWithPill: true });
+
+    // 场景 3：菜单始终未能转成原生 Pill 时，必须拒绝提交，绝不把纯文本 /compact 误发给模型！
+    const h3 = setupHarness({ innerSelectWorks: false, lexEnterWorks: false });
+    const r3 = await triggerSafeCompact(null);
+    assert.equal(r3.ok, false, '未生成原生 Pill 时必须返回失败');
+    assert.equal(r3.pillCreated, false);
+    assert.equal(h3.getSendState().sendClicks, 0, '未生成原生 Pill 时严禁点击发送按钮（防止误发纯文本）');
+    assert.equal(h3.editor.textContent, '/compact', '失败时应保留 /compact 方便用户手动点选菜单');
+
+    // 场景 4：dryRun 应生成原生 Pill、检测发送按钮就绪，然后彻底清空复原且零提交
+    const h4 = setupHarness({ innerSelectWorks: true });
+    const r4 = await triggerSafeCompact(null, { dryRun: true });
+    assert.equal(r4.ok, true);
+    assert.equal(r4.pillCreated, true);
+    assert.equal(r4.sendBtnReady, true);
+    assert.equal(r4.restoredEmpty, true);
+    assert.equal(h4.getSendState().sendClicks, 0, 'dryRun 绝不能触发真实发送');
+    assert.equal(h4.editor.textContent, '', 'dryRun 结束后编辑器应彻底清空');
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.document = origDocument;
+    globalThis.MouseEvent = origMouseEvent;
+    globalThis.KeyboardEvent = origKeyboardEvent;
+    globalThis.HTMLElement = origHTMLElement;
+  }
+});
+
+test('原生压缩后实时刷新：压缩完成未发下轮消息时立即重算水位，下轮对话后自动无缝校准', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
+  const { renderPopoverBodyHtml } = await importTs('src/cdp-layer/popover-views.ts');
+
+  // 简易 protobuf 编码助手（构造真实 steps/gen_metadata 结构）
+  const encVarint = (n) => {
+    const out = [];
+    let v = BigInt(n);
+    while (v >= 0x80n) {
+      out.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const fVarint = (field, val) => Buffer.concat([encVarint((field << 3) | 0), encVarint(val)]);
+  const fBytes = (field, buf) => {
+    const b = typeof buf === 'string' ? Buffer.from(buf, 'utf8') : buf;
+    return Buffer.concat([encVarint((field << 3) | 2), encVarint(b.length), b]);
+  };
+  const makeCat = (label, tokens) => Buffer.concat([fBytes(1, label), fVarint(4, tokens)]);
+  const makeGenBlob = ({ stepIdx, used, max, cats }) => {
+    const bd = Buffer.concat(cats.map((c) => fBytes(1, makeCat(c.label, c.tokens))));
+    const ctx = Buffer.concat([fVarint(1, used), fBytes(3, bd), fVarint(4, max)]);
+    const start = fBytes(10, ctx);
+    const usage = Buffer.concat([fVarint(2, 2000), fVarint(3, 800), fVarint(5, Math.max(0, used - 2000))]);
+    const chat = Buffer.concat([fBytes(4, usage), fBytes(9, start), fBytes(21, 'Gemini 4 Neon (XHigh)')]);
+    return Buffer.concat([fBytes(1, chat), fVarint(2, stepIdx)]);
+  };
+  const makeStepMeta = (tsSec, respTok) => {
+    const ts = fVarint(1, tsSec);
+    const usage = respTok > 0 ? Buffer.concat([fVarint(3, respTok + 200), fVarint(9, 200), fVarint(10, respTok)]) : null;
+    return Buffer.concat([fBytes(1, ts), fBytes(8, ts), ...(usage ? [fBytes(9, usage)] : [])]);
+  };
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-prism-compact-live-'));
+  try {
+    const convDir = join(tmpRoot, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const convId = 'conv-compact-realtime-test';
+    const dbPath = join(convDir, `${convId}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+    `);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    // 1) 压缩前最后一轮：469,536 / 512,000（静态基础 45,894 + 对话历史 423,642）
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      0,
+      makeGenBlob({
+        stepIdx: 202,
+        used: 469536,
+        max: 512000,
+        cats: [
+          { label: 'System Prompt', tokens: 3824 },
+          { label: 'Skills', tokens: 15171 },
+          { label: 'Tools', tokens: 26899 },
+          { label: 'Chat Messages', tokens: 423642 }
+        ]
+      })
+    );
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      202,
+      15,
+      3,
+      makeStepMeta(nowSec - 30, 0),
+      null
+    );
+    // 2) 插入进行中的压缩步骤（step_type=23, status=2）
+    db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)').run(
+      204,
+      23,
+      2,
+      makeStepMeta(nowSec - 5, 0),
+      null
+    );
+
+    const svc = new SqliteAnalyticsService(tmpRoot);
+    const during = svc.getActiveSessionMetrics(convId, { strict: true });
+    assert.ok(during, '应读取到进行中会话');
+    assert.equal(during.compactingInProgress, true, '压缩进行中应标记 compactingInProgress');
+    assert.equal(during.contextUsedTokens, 469536, '压缩尚未完成前不应提前下调上下文');
+    assert.equal(during.contextEstimatedAfterCompaction, false);
+
+    // 3) 压缩完成（status=3，responseTokens=4205），此时尚未发起下一轮对话（无新 gen_metadata）
+    db.prepare('UPDATE steps SET status = 3, metadata = ? WHERE idx = 204').run(makeStepMeta(nowSec, 4205));
+    const afterCompact = svc.getActiveSessionMetrics(convId, { strict: true });
+    assert.ok(afterCompact);
+    assert.equal(afterCompact.compactingInProgress, false, '压缩完成后 compactingInProgress 应归位');
+    assert.equal(afterCompact.compactionCount, 1);
+    assert.equal(afterCompact.contextEstimatedAfterCompaction, true, '应进入压缩后实时估算态');
+    assert.equal(afterCompact.contextUsedTokens, 45894 + 4205, '应立即下调为静态基础 + 压缩摘要精确 token 数');
+    assert.equal(afterCompact.contextUsagePercent, 9.8);
+    assert.equal(afterCompact.lastCompactionFreedTokens, 469536 - (45894 + 4205));
+    const chatCat = afterCompact.categories.find((c) => c.label === 'Chat Messages');
+    assert.equal(chatCat?.tokens, 4205, 'Chat Messages 分类应同步缩减为压缩摘要大小');
+    assert.equal(afterCompact.allTurns?.length, 1, '不应往真实请求明细 allTurns 注入假请求');
+
+    // 验证上下文弹框渲染：自动隐藏 80% 压缩按钮、显示实时估算标签与绿色压缩释放拐点
+    const popHtml = renderPopoverBodyHtml({
+      kind: 'context',
+      isDark: true,
+      themeMode: 'obsidian',
+      session: afterCompact,
+      quotaGroups: [],
+      quotaState: 'ok',
+      modelLabel: 'Gemini 4 Neon',
+      vizStyle: 'prism',
+      subTrack: 'comp',
+      trendMode: 'total',
+      speedChart: 'line',
+      heatmapMetric: 'tokens',
+      usageFilter: 'all',
+      usageView: 'requests',
+      compactNotice: ''
+    });
+    assert.match(popHtml, /实时估算/, '上下文弹框应展示压缩后实时估算徽标');
+    assert.match(popHtml, /已释放 ~419\.4K/, '上下文弹框应提示本次压缩释放量');
+    assert.match(popHtml, /data-pt-drop="1"/, '趋势图应即时画出绿色压缩释放拐点');
+    assert.doesNotMatch(popHtml, /data-act="compact"/, '压缩降到 9.8% 后应自动收起 80% 压缩按钮');
+
+    // 4) 用户发起下一轮对话，写入新 gen_metadata（stepIdx=206 > 204）后无缝切换回服务端精确值
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+      1,
+      makeGenBlob({
+        stepIdx: 206,
+        used: 53120,
+        max: 512000,
+        cats: [
+          { label: 'System Prompt', tokens: 3824 },
+          { label: 'Skills', tokens: 15171 },
+          { label: 'Tools', tokens: 26899 },
+          { label: 'Chat Messages', tokens: 7226 }
+        ]
+      })
+    );
+    const afterNextTurn = svc.getActiveSessionMetrics(convId, { strict: true });
+    assert.ok(afterNextTurn);
+    assert.equal(afterNextTurn.contextEstimatedAfterCompaction, false, '下一轮对话后应自动退出估算态');
+    assert.equal(afterNextTurn.contextUsedTokens, 53120, '应无缝切换回服务端精确上报值');
+    db.close();
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('宠物动效、互动与对话进度联动演出：步骤里程碑、工具分类、高速流式、缓存暴击与无障碍控制门禁', async () => {
+  const {
+    classifyMascotToolKind,
+    deriveProgressMilestone,
+    renderMascotUiIcon
+  } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  // 1. 工具类型自动识别
+  assert.equal(classifyMascotToolKind('edit_file', '修改样式'), 'code');
+  assert.equal(classifyMascotToolKind('batch_search', '检索源码'), 'search');
+  assert.equal(classifyMascotToolKind('run_command', '执行构建测试'), 'command');
+  assert.equal(classifyMascotToolKind('invoke_subagent', '等子代理回报'), 'subagent');
+  assert.equal(classifyMascotToolKind('', ''), 'generic');
+
+  // 2. 对话进度里程碑状态机校验
+  const s0 = { phase: 'thinking', completedSteps: 0, totalSteps: 5, percent: 0, toolCallCount: 0, streamingTps: 40, contextUsagePercent: 30, cacheHitRate: 50, generationCount: 1 };
+  const s1 = { ...s0, phase: 'running_tool', completedSteps: 1, percent: 20, toolName: 'edit_file' };
+  const m1 = deriveProgressMilestone(s0, s1);
+  assert.equal(m1.event, 'step_advance');
+  assert.equal(m1.toolKind, 'code');
+  assert.equal(m1.ratio, 0.2);
+
+  const sHalf = { ...s1, completedSteps: 3, percent: 60 };
+  assert.equal(deriveProgressMilestone(s1, sHalf).event, 'halfway', '跨越 50% 应触发过半里程碑');
+
+  const sSprint = { ...sHalf, completedSteps: 4, percent: 80 };
+  assert.equal(deriveProgressMilestone(sHalf, sSprint).event, 'sprint', '进入 >=80% 应触发冲刺收尾态');
+
+  const sTurbo = { ...sSprint, streamingTps: 118.8 };
+  const mTurbo = deriveProgressMilestone(sSprint, sTurbo);
+  assert.equal(mTurbo.event, 'turbo_stream', '流式输出 >=75 tok/s 应触发光速冲浪特效');
+  assert.match(mTurbo.label, /119 tok\/s/);
+
+  const sCache = { ...sTurbo, generationCount: 2, cacheHitRate: 95.1 };
+  assert.equal(deriveProgressMilestone(sTurbo, sCache).event, 'cache_boost', '新一轮缓存命中 >=85% 应触发翡翠缓存暴击');
+
+  const sHigh = { ...sCache, contextUsagePercent: 84 };
+  assert.equal(deriveProgressMilestone(sCache, sHigh).event, 'context_high', '上下文首次 >=80% 应触发高水位预警');
+
+  const sFresh = { ...sHigh, contextUsagePercent: 22 };
+  assert.equal(deriveProgressMilestone(sHigh, sFresh).event, 'context_fresh', '压缩后上下文骤降应触发净化泡泡演出');
+
+  const sDone = { ...sSprint, phase: 'completed', completedSteps: 5, percent: 100 };
+  assert.equal(deriveProgressMilestone(sSprint, sDone).event, 'grand_celebrate', '完成任务应触发大庆祝烟花盛典');
+
+  const sErr = { ...sSprint, phase: 'error' };
+  assert.equal(deriveProgressMilestone(sSprint, sErr).event, 'error_comfort', '异常阶段应触发受惊抖动与伙伴安抚');
+
+  // 3. 新增才艺/暂停恢复 SVG 图标与无障碍/打字/进度链路回归门禁
+  for (const icon of ['talent', 'pause', 'resume']) {
+    const svg = renderMascotUiIcon(icon, 'motion');
+    assert.match(svg, /^<svg\b[^>]*viewBox="0 0 20 20"/);
+    assert.match(svg, /linearGradient/);
+  }
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  assert.match(mascotSrc, /prefers-reduced-motion:\s*reduce/, '宠物动效应尊重系统 prefers-reduced-motion 偏好');
+  assert.ok(!mascotSrc.includes('drawProgressTrack('), '不应在宠物脚底绘制突兀的蓝色进度线');
+  assert.match(mascotSrc, /emitFirework\(/, '应包含棱镜小烟花礼花演出');
+  assert.match(mascotSrc, /notifyUserTyping\(/, '应支持输入框打字节律与发送消息共鸣');
+  assert.match(mascotSrc, /petStrokeDist/, '应支持鼠标顺毛抚摸撒娇互动');
+  assert.match(mascotSrc, /data-a="pause"/, '右键菜单应提供动效暂停/恢复控制');
+
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.match(clientSrc, /mascotStage\?\.syncConversationProgress\(/, '宿主页遥测应同步驱动宠物对话进度演出');
+  assert.match(clientSrc, /mascotStage\?\.notifyUserTyping\('type'\)/, '宿主页编辑器输入应触发宠物打字共鸣');
+});
+
+test('长按防误判时长、模型选择弹框 100% 实底不透明与 Codex 思考等级持续特效门禁', async () => {
+  const { buildFullHostThemeCss, resolveOpaquePopupBg } = await importTs('src/cdp-layer/prism-fx.ts');
+  const { PRISM_THEME_IDS } = await importTs('src/shared/themes.ts');
+
+  // 1. 全部 10 套主题的实底弹框色均应为 100% 不透明 Hex，且宿主 --glass 禁止半透明 rgba
+  for (const id of PRISM_THEME_IDS) {
+    const bgDark = resolveOpaquePopupBg(id, true);
+    const bgLight = resolveOpaquePopupBg(id, false);
+    assert.match(bgDark, /^#[0-9a-f]{6}$/i, `${id} (dark) 实底弹框背景应为不透明 6 位 Hex，当前 ${bgDark}`);
+    assert.match(bgLight, /^#[0-9a-f]{6}$/i, `${id} (light) 实底弹框背景应为不透明 6 位 Hex，当前 ${bgLight}`);
+    if (id !== 'host') {
+      const css = buildFullHostThemeCss(id, 'prism', true);
+      const glassMatch = css.match(/--glass:\s*([^;]+);/);
+      assert.ok(glassMatch, `${id} 全客户端换肤应声明 --glass`);
+      assert.ok(!glassMatch[1].includes('rgba'), `${id} 的 --glass 必须完全不透明，不可含 rgba：${glassMatch[1]}`);
+    }
+  }
+
+  // 2. 长按防误判策略时长门禁与单击零干扰检查
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  const visualDelay = Number(clientSrc.match(/const MODEL_HOLD_VISUAL_DELAY_MS = (\d+);/)?.[1] || 0);
+  const suppressMs = Number(clientSrc.match(/const MODEL_HOLD_SUPPRESS_CLICK_MS = (\d+);/)?.[1] || 0);
+  const triggerMs = Number(clientSrc.match(/const MODEL_HOLD_TRIGGER_MS = (\d+);/)?.[1] || 0);
+  assert.ok(visualDelay >= 300, `单击宽限保护期应 >= 300ms 防止误判，当前 ${visualDelay}`);
+  assert.ok(suppressMs >= 480 && suppressMs > visualDelay, `中断长按拦截 click 阈值应 >= 480ms 且大于视觉延迟，当前 ${suppressMs}`);
+  assert.ok(triggerMs >= 1200, `总长按检测时长应 >= 1200ms 减少与单击冲突，当前 ${triggerMs}`);
+  assert.match(clientSrc, /if\s*\(!CFG\.flags\.effortSlider\)\s*return;/, '关闭长按实验台开关时不得拦截模型按钮事件');
+  assert.match(clientSrc, /aria-expanded'\) === 'true'/, '原生下拉框展开态点击应直接放行收起');
+  assert.match(clientSrc, /\[data-base-ui-portal\]\s*\[role="listbox"\]/, '应强制原生模型选择弹框实底不透明');
+  assert.match(clientSrc, /const panelBg = resolveOpaquePopupBg\(themeMode, isDark\);/, 'Model Lab 弹框背景必须使用 100% 不透明实底');
+  assert.ok(!clientSrc.includes('rgba(17, 19, 26, 0.98)'), 'Model Lab 暗色弹框不应再带半透明 alpha');
+  assert.ok(!clientSrc.includes('rgba(255, 255, 255, 0.985)'), 'Model Lab 浅色弹框不应再带半透明 alpha');
+
+  // 3. Codex 风格思考等级滑块 + 持续流光星云特效（双端样式与无障碍门禁）
+  const mlabSrc = readFileSync(join(ROOT, 'src/app-ui/model-lab.ts'), 'utf8');
+  const stylesCss = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+  const distApp = readFileSync(join(ROOT, 'dist/app.html'), 'utf8');
+
+  assert.match(mlabSrc, /type="range"[\s\S]*class="mlab-effort-range"/, '思考等级滑块应采用原生 <input type="range">');
+  assert.match(mlabSrc, /CODEX_STAR_SPECS/, '应包含 Codex Ultra 风格星尘粒子定义');
+  assert.ok(!mlabSrc.includes('mlab-effort-fx-btn'), '已按要求移除思考条暂停按钮保持界面简洁');
+  assert.ok(!mlabSrc.includes('mlab-effort-reset-btn'), '已按要求移除思考条刷新按钮保持界面简洁');
+  assert.match(clientSrc, /::-webkit-slider-thumb/, 'Shadow DOM 应独立声明 WebKit 滑块伪元素');
+  assert.match(clientSrc, /::-moz-range-thumb/, 'Shadow DOM 应独立声明 Firefox 滑块伪元素');
+  assert.match(clientSrc, /@keyframes codexStarDrift/, 'Shadow DOM 应包含星河粒子漂流加速动画');
+  assert.match(clientSrc, /@keyframes codexStreamFlow/, 'Shadow DOM 应包含能量流纹持续加速动画');
+  assert.match(clientSrc, /@keyframes codexAuroraDrift/, 'Shadow DOM 应包含星云极光持续流动动画');
+  assert.match(clientSrc, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*codexStarDrift/, '持续特效必须遵守 prefers-reduced-motion: no-preference');
+  assert.match(stylesCss, /@keyframes codexStarDrift/, '全屏 Model Lab 样式应同步包含星河粒子漂流加速动画');
+  assert.match(stylesCss, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*codexStarDrift/, '全屏 Model Lab 持续特效必须遵守 prefers-reduced-motion: no-preference');
+  assert.match(clientSrc, /\[data-base-ui-portal\]\s*\[data-side\]\s*>\s*\[data-open\]:not\(\[role="tooltip"\]\)/, '应覆盖 Base UI Popover/Menu 真实 [data-side] > [data-open] 弹框容器');
+  assert.match(clientSrc, /if \(expectedDocGen && expectedDocGen !== CFG\.docGen\) return;/, '热重载清理应校验 docGen 防止旧连接误杀新版注入脚本');
+  const sidecarSrc = readFileSync(join(ROOT, 'src/cdp-layer/sidecar.ts'), 'utf8');
+  assert.match(sidecarSrc, /__agyPrismLayer2Cleanup\(\$\{JSON\.stringify\(docGen\)\}\)/, 'sidecar 卸载旧连接时应携带 docGen 防竞态');
+  assert.match(clientSrc, /__agyPrismLayer2Cleanup/, '应注册清理函数');
+  assert.match(clientSrc, /--track-h:\s*14px;[\s\S]*--thumb-size:\s*18px;/, 'Model Lab 浮层思考等级条应上下加宽便于点击');
+  assert.match(clientSrc, /--mlab-pair-w:\s*229px;[\s\S]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/, '浮层元素框组与思考等级条应共享同一宽度上下对齐');
+  assert.match(stylesCss, /--track-h:\s*16px;[\s\S]*--thumb-size:\s*20px;/, '全屏 Model Lab 思考等级条应上下加宽便于点击');
+  assert.match(stylesCss, /--mlab-pair-w:\s*264px;[\s\S]*grid-template-columns:\s*repeat\(6,\s*minmax\(0,\s*1fr\)\)/, '全屏元素框组与思考等级条应共享同一宽度上下对齐');
+  assert.match(clientSrc, /\[data-heat="low"\]\s*\{\s*--star-speed:\s*2\.6;[\s\S]*\[data-heat="xhigh"\][\s\S]*--star-speed:\s*0\.92;/, '思考等级提升应以舒缓阶梯加快星尘粒子流动倍速');
+  assert.match(clientSrc, /\.mlab-codex-dot\s*\{[\s\S]*width:\s*5\.5px;[\s\S]*height:\s*5\.5px;/, 'Model Lab 思考条四档节点应为明显可点击圆点');
+  assert.match(clientSrc, /new ModelMenuEffortIntegrator\(/, '应把 Codex 思考等级拖动条集成到原生模型选择弹框内容中');
+  const barSrc = readFileSync(join(ROOT, 'src/cdp-layer/codex-effort-bar.ts'), 'utf8');
+  assert.match(barSrc, /min-height:\s*40px;/, '原生模型选择框内嵌思考等级条应上下加宽至 40px 便于点击');
+  assert.match(barSrc, /\.cm-dot\s*\{[\s\S]*width:\s*5\.5px;[\s\S]*height:\s*5\.5px;/, '原生菜单思考条四档节点应为明显可点击圆点');
+  assert.ok(!barSrc.includes('cm-fx-btn') && !barSrc.includes('cm-reset-btn'), '原生模型选择框内嵌思考条应已移除暂停与刷新按钮');
+  assert.match(barSrc, /keepMenuOpen:\s*true/, '原生模型选择框切思考等级应开启 keepMenuOpen 避免自动关闭');
+  assert.match(barSrc, /setPointerCapture/, '原生菜单滑块拖拽应锁定指针防止越界松手误关闭弹框');
+  assert.match(barSrc, /captureOpenMenuControllers/, '切档前应捕获 React 受控开关回调以零闪烁保活');
+  assert.match(clientSrc, /if \(options\.keepMenuOpen\)[\s\S]*ctx\.outerUnwrappedSetSelected/, 'keepMenuOpen 模式应优先调用最外层无关闭副作用的 setter');
+  assert.match(clientSrc, /extractOpenMenuControllers/, '应支持从展开态菜单 Fiber 提取受控开关回调（含 Base UI store 与 useState）');
+  assert.match(clientSrc, /captureTriggerOpenState/, '应快照展开态触发器属性避免误判导致重复开关闪烁');
+  assert.match(clientSrc, /bypassModelHoldUntil/, '程序化保活重开菜单时应绕过长按拦截器');
+  assert.match(barSrc, /forceKeepOpenViaFiber\(\);/, '切档后应在同一次 React 批处理内同步保活避免关闭刷新');
+  assert.match(barSrc, /@keyframes cmStreamFlow/, '原生模型菜单内嵌滑块应包含能量流纹与分级提速');
+  assert.ok(distClient.includes('data-agy-prism-model-menu-effort'), '构建产物应包含原生模型菜单内嵌思考等级条');
+  assert.ok(distClient.includes('mlab-codex-stream'), '构建产物 dist/cdp-client.js 应包含能量流纹加速特效');
+  assert.ok(distApp.includes('mlab-codex-stream'), '构建产物 dist/app.html 应包含能量流纹加速特效');
+
+  // 4. 原生模型选择弹框内嵌思考等级族映射单元测试
+  const {
+    resolveCurrentModelEffortGroup,
+    detectHeatLevelFromLabel,
+    normalizeModelFamilyKey
+  } = await importTs('src/cdp-layer/codex-effort-bar.ts');
+  assert.equal(detectHeatLevelFromLabel('Gemini 4 Neon 极高'), 'xhigh');
+  assert.equal(detectHeatLevelFromLabel('Gemini 4 Carbon 中'), 'medium');
+  assert.equal(normalizeModelFamilyKey('Gemini 4 Neon (Extra High)'), 'Gemini 4 Neon');
+  const neonGroup = resolveCurrentModelEffortGroup(
+    [
+      { label: 'Gemini 4 Neon (Low)', modelId: 'neon-low' },
+      { label: 'Gemini 4 Neon (Medium)', modelId: 'neon-med' },
+      { label: 'Gemini 4 Neon (High)', modelId: 'neon-high' },
+      { label: 'Gemini 4 Neon (Extra High)', modelId: 'neon-xhigh' },
+      { label: 'GPT-OSS 120B (Medium)', modelId: 'gpt-oss' }
+    ],
+    'Gemini 4 Neon (Extra High)'
+  );
+  assert.equal(neonGroup?.familyLabel, 'Gemini 4 Neon');
+  assert.equal(neonGroup?.currentHeat, 'xhigh');
+  assert.deepEqual(neonGroup?.supportedHeats, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(neonGroup?.variantByHeat.high?.modelId, 'neon-high');
+
+  const ossGroup = resolveCurrentModelEffortGroup(
+    [
+      { label: 'Gemini 4 Neon (High)', modelId: 'neon-high' },
+      { label: 'GPT-OSS 120B (Medium)', modelId: 'gpt-oss' }
+    ],
+    'GPT-OSS 120B (Medium)'
+  );
+  assert.equal(ossGroup?.familyLabel, 'GPT-OSS 120B');
+  assert.deepEqual(ossGroup?.supportedHeats, ['medium']);
+});
+
+test('宠物默认模型选择、切换持久化与 agy CLI 结构化输出解析门禁', async () => {
+  const { loadSettings, saveSettings } = await importTs('src/shared/settings.ts');
+  const {
+    selectCheapestFastCliModel,
+    resolveMascotCliModel,
+    parseJsonReply
+  } = await importTs('src/core/mascot-assistant.ts');
+
+  // 1. settings 默认值与持久化校验
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agy-prism-mascot-model-'));
+  try {
+    const def = loadSettings(tmpDir);
+    assert.equal(def.layer2Cdp.mascotModel, 'auto');
+    assert.equal(def.layer2Cdp.mascotEffort, 'low');
+
+    const saved = saveSettings(tmpDir, {
+      layer2Cdp: {
+        mascotModel: 'gemini-4-hydrogen',
+        mascotEffort: 'medium'
+      }
+    });
+    assert.equal(saved.layer2Cdp.mascotModel, 'gemini-4-hydrogen');
+    assert.equal(saved.layer2Cdp.mascotEffort, 'medium');
+
+    const reloaded = loadSettings(tmpDir);
+    assert.equal(reloaded.layer2Cdp.mascotModel, 'gemini-4-hydrogen');
+    assert.equal(reloaded.layer2Cdp.mascotEffort, 'medium');
+
+    // 非法模型 ID 自动回落 auto
+    const sanitized = saveSettings(tmpDir, {
+      layer2Cdp: {
+        mascotModel: 'bad model with spaces!!',
+        mascotEffort: 'invalid'
+      }
+    });
+    assert.equal(sanitized.layer2Cdp.mascotModel, 'auto');
+    assert.equal(sanitized.layer2Cdp.mascotEffort, 'low');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2. 自动选型与指定模型解析（对齐当前 agy CLI 合法带 effort 后缀模型 ID）
+  assert.equal(selectCheapestFastCliModel(null), 'gemini-3.8-flash-low');
+  assert.equal(
+    selectCheapestFastCliModel({
+      models: [
+        { modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'exhausted' },
+        { modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', state: 'available' }
+      ]
+    }),
+    'gemini-4-hydrogen-low'
+  );
+  assert.equal(
+    resolveMascotCliModel('auto', 'low', {
+      models: [{ modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'available' }]
+    }).cliModel,
+    'gemini-3.8-flash-low'
+  );
+  assert.deepEqual(
+    resolveMascotCliModel('gemini-4-hydrogen', 'high', null),
+    {
+      cliModel: 'gemini-4-hydrogen-high',
+      effectiveEffort: 'high',
+      displayLabel: 'Gemini 4 Hydrogen (High)'
+    }
+  );
+  // gpt-oss-120b 仅支持 medium，选择 low 时自动对齐 medium
+  assert.deepEqual(
+    resolveMascotCliModel('gpt-oss-120b', 'low', null),
+    {
+      cliModel: 'gpt-oss-120b-medium',
+      effectiveEffort: 'medium',
+      displayLabel: 'GPT-OSS 120B (Medium)'
+    }
+  );
+
+  // 3. parseJsonReply 优先读取 structured_output、解包双层 JSON、兼容多行 response 并拦截 ERROR
+  assert.deepEqual(
+    parseJsonReply(JSON.stringify({
+      status: 'SUCCESS',
+      response: '{"reply":"旧轮"}\n{"reply":"新轮"}\n',
+      structured_output: { reply: '星云小猫来啦！', partnerReply: '阿柴报到！' }
+    })),
+    { reply: '星云小猫来啦！', partnerReply: '阿柴报到！' }
+  );
+  assert.deepEqual(
+    parseJsonReply(JSON.stringify({
+      status: 'SUCCESS',
+      structured_output: { reply: '{"reply":"解包后的干净文本","partnerReply":"一起加油"}' }
+    })),
+    { reply: '解包后的干净文本', partnerReply: '一起加油' }
+  );
+  assert.deepEqual(
+    parseJsonReply(JSON.stringify({
+      status: 'SUCCESS',
+      response: '{"reply":"第一轮"}\n{"reply":"最终轮回复"}\n'
+    })),
+    { reply: '最终轮回复', partnerReply: undefined }
+  );
+  assert.equal(
+    parseJsonReply(JSON.stringify({
+      status: 'ERROR',
+      error: 'invalid model selection'
+    })),
+    null
+  );
+
+  // 4. UI 与桥接源码门禁（模型切换集中在设置页，宠物弹窗只简洁展示当前模型）
+  const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
+  const appSrc = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  assert.ok(settingsViewSrc.includes('id="mascot-model-select"'), '设置页应包含宠物默认模型下拉选择器');
+  assert.ok(settingsViewSrc.includes('mascot-effort-btn'), '设置页应包含宠物思考等级切换按钮');
+  assert.ok(appSrc.includes('mascotModel'), '设置页脚本应持久化 mascotModel');
+  assert.ok(!mascotSrc.includes('class="model-bar"'), '宠物快聊弹框不应内嵌突兀的模型下拉切换条');
+  assert.ok(mascotSrc.includes('当前模型：'), '宠物快聊弹框顶部应简洁展示当前模型');
 });

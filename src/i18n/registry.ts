@@ -81,10 +81,19 @@ function getCompiledPatterns(pack: LocalePack): Array<{ rx: RegExp; replace: str
   return compiled;
 }
 
+export const MAX_HOST_TEXT_LENGTH = 360;
+
+function normalizeLookupText(text: string): string {
+  return text
+    .replace(/[\u00A0\s]+/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"');
+}
+
 /**
  * 翻译一段 Antigravity 宿主 UI 原文：
  * - 仅执行精确全匹配或受控整段正则模板替换，保留原首尾空白
- * - 英文或未命中任何词条时原样返回，绝不误伤代码标识符与用户正文
+ * - 兼容多行空白折叠与弯引号归一化，未命中任何词条时原样返回，绝不误伤代码标识符与用户正文
  */
 export function translateHostText(raw: string, pack: LocalePack | null | undefined): string {
   if (!pack || !raw) return raw;
@@ -93,24 +102,38 @@ export function translateHostText(raw: string, pack: LocalePack | null | undefin
   const patterns = getCompiledPatterns(pack);
   if (!hasExact && patterns.length === 0) return raw;
 
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 240) return raw;
+  const leadingLen = raw.length - raw.trimStart().length;
+  const trailingStart = raw.trimEnd().length;
+  const trimmed = raw.slice(leadingLen, trailingStart);
+  if (!trimmed || trimmed.length > MAX_HOST_TEXT_LENGTH) return raw;
 
-  // 1. 精确全匹配
+  const leading = raw.slice(0, leadingLen);
+  const trailing = raw.slice(trailingStart);
+
+  // 1. 精确全匹配（优先原文，再尝试空白折叠与引号归一化）
   if (hasExact && Object.prototype.hasOwnProperty.call(exactDict, trimmed)) {
     const translated = exactDict[trimmed];
     if (translated && translated !== trimmed) {
-      return raw.replace(trimmed, translated);
+      return `${leading}${translated}${trailing}`;
+    }
+    return raw;
+  }
+
+  const normalized = normalizeLookupText(trimmed);
+  if (hasExact && normalized !== trimmed && Object.prototype.hasOwnProperty.call(exactDict, normalized)) {
+    const translated = exactDict[normalized];
+    if (translated && translated !== normalized) {
+      return `${leading}${translated}${trailing}`;
     }
     return raw;
   }
 
   // 2. 结构化动态模板匹配
   for (const { rx, replace } of patterns) {
-    if (rx.test(trimmed)) {
-      const translated = trimmed.replace(rx, replace);
-      if (translated && translated !== trimmed) {
-        return raw.replace(trimmed, translated);
+    if (rx.test(normalized)) {
+      const translated = normalized.replace(rx, replace);
+      if (translated && translated !== normalized) {
+        return `${leading}${translated}${trailing}`;
       }
     }
   }

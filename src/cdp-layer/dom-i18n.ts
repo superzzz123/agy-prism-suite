@@ -4,7 +4,7 @@
 // 2. WeakMap 永久记忆原始英文文本与属性，支持 简/繁/英/外挂语言 无损直切，关闭即 100% 瞬间还原
 // 3. 严格跳过代码块、编辑器、终端、用户对话正文与插件自身 Shadow DOM，杜绝任何误伤
 
-import { translateHostText } from '../i18n/registry.js';
+import { MAX_HOST_TEXT_LENGTH, translateHostText } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
 
 const TRANSLATABLE_ATTRS = [
@@ -37,21 +37,31 @@ const SKIP_TEXT_ANCESTOR_SELECTOR = [
   '[contenteditable=""]',
   '[data-lexical-editor]',
   '.monaco-editor',
+  '.view-lines',
   '.xterm',
   '.cm-editor',
   '.ProseMirror',
   '.prose',
   '.markdown',
   '.markdown-body',
+  '[role="code"]',
+  '[class*="shiki"]',
+  '[class*="hljs"]',
   '[data-testid*="markdown"]',
   '[data-testid*="message-content"]',
   '[data-testid*="code-block"]',
+  '[data-testid*="code-view"]',
+  '[data-testid*="file-view"]',
+  '[data-testid*="diff-view"]',
   '[data-agy-prism-inline-monitor]',
+  '[data-agy-prism-model-menu-effort]',
   '#agy-prism-l2-popover-host',
   '#agy-prism-l2-mlab-host',
   '#agy-prism-l2-hold-host',
   '#agy-prism-l2-ctxmenu-host',
-  '#agy-prism-l2-mascot-host'
+  '#agy-prism-l2-ctx-menu',
+  '#agy-prism-l2-mascot-host',
+  '#agy-prism-l2-fx-canvas'
 ].join(',');
 
 /** 绝不翻译属性（aria-label/title/placeholder）的祖先选择器（允许输入控件与设置选项翻译属性） */
@@ -65,14 +75,23 @@ const SKIP_ATTR_ANCESTOR_SELECTOR = [
   'pre',
   'code',
   '.monaco-editor',
+  '.view-lines',
   '.xterm',
   '.cm-editor',
+  '[role="code"]',
+  '[class*="shiki"]',
+  '[class*="hljs"]',
+  '[data-testid*="code-view"]',
+  '[data-testid*="file-view"]',
   '[data-agy-prism-inline-monitor]',
+  '[data-agy-prism-model-menu-effort]',
   '#agy-prism-l2-popover-host',
   '#agy-prism-l2-mlab-host',
   '#agy-prism-l2-hold-host',
   '#agy-prism-l2-ctxmenu-host',
-  '#agy-prism-l2-mascot-host'
+  '#agy-prism-l2-ctx-menu',
+  '#agy-prism-l2-mascot-host',
+  '#agy-prism-l2-fx-canvas'
 ].join(',');
 
 export interface DomI18nStats {
@@ -88,26 +107,73 @@ function isPackActive(pack: LocalePack | null): pack is LocalePack {
   return hasExact || hasPatterns;
 }
 
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const DOCUMENT_FRAGMENT_NODE = 11;
+
+const INITIAL_SYNC_BUDGET = 1200;
+const CHUNK_NODE_BUDGET = 600;
+const CHUNK_MIN_NODES = 120;
+const CHUNK_TIME_SLICE_MS = 10;
+const MAX_MULTI_TEXT_CHILDREN = 16;
+
+function isNodeConnected(node: Node): boolean {
+  return node.isConnected !== false;
+}
+
 export class HostDomTranslator {
   private activePack: LocalePack | null = null;
   private observer: MutationObserver | null = null;
-  private flushTimer: number | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private continueRafId: number | null = null;
+  private clickRescanTimer: ReturnType<typeof setTimeout> | null = null;
+  private clickListenerAttached = false;
   private pendingRoots = new Set<Node>();
+  private scanStack: Node[] = [];
   private mutating = false;
 
   private origTexts = new WeakMap<Text, string>();
   private lastAppliedTexts = new WeakMap<Text, string>();
   private touchedTexts = new Set<Text>();
+  private multiTextElements = new WeakSet<Element>();
 
   private origAttrs = new WeakMap<Element, Map<string, string>>();
   private lastAppliedAttrs = new WeakMap<Element, Map<string, string>>();
   private touchedElements = new Set<Element>();
   private preservedTriggers = new Set<Element>();
 
+  private readonly onDocumentClick = (ev: Event): void => {
+    if (!this.activePack) return;
+    const rawTarget = ev.target;
+    const targetEl =
+      rawTarget && typeof (rawTarget as Node).nodeType === 'number'
+        ? (rawTarget as Node).nodeType === ELEMENT_NODE
+          ? (rawTarget as Element)
+          : (rawTarget as Node).parentElement
+        : null;
+    if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
+
+    // 点击设置导航、Tab 或展开按钮后安排一次轻量兜底补扫，覆盖 CSS 显隐/Portal 复用等非 childList 切换场景
+    if (this.clickRescanTimer !== null) {
+      clearTimeout(this.clickRescanTimer);
+    }
+    this.clickRescanTimer = setTimeout(() => {
+      this.clickRescanTimer = null;
+      if (!this.activePack || !document.body) return;
+      const scope =
+        targetEl && isNodeConnected(targetEl) && typeof targetEl.closest === 'function'
+          ? targetEl.closest('[role="dialog"], [aria-modal="true"], [role="tabpanel"], main') ?? document.body
+          : document.body;
+      this.pendingRoots.add(scope);
+      this.scheduleFlush(16);
+    }, 140);
+  };
+
   /** 切换当前生效语言包；传入 null 或无词条的英文包时 100% 无损还原原文并停止监听 */
   public apply(pack: LocalePack | null): void {
-    this.clearFlushTimer();
+    this.clearTimers();
     this.pendingRoots.clear();
+    this.scanStack.length = 0;
 
     if (!isPackActive(pack)) {
       this.stopObserver();
@@ -120,11 +186,17 @@ export class HostDomTranslator {
     this.withMutationGuard(() => {
       this.retranslateTrackedNodes();
       if (document.body) {
-        this.scanSubtree(document.body);
+        this.scanStack.push(document.body);
+        this.drainScanStack(INITIAL_SYNC_BUDGET, Number.POSITIVE_INFINITY);
       }
-      this.pruneDisconnected();
+      if (this.scanStack.length === 0) {
+        this.pruneDisconnected();
+      }
     });
     this.ensureObserver();
+    if (this.scanStack.length > 0) {
+      this.scheduleContinuation();
+    }
   }
 
   /** 热重载或插件卸载时彻底停止监听并还原全部宿主文本 */
@@ -147,14 +219,24 @@ export class HostDomTranslator {
     try {
       fn();
     } finally {
+      // 同步清空本轮自身修改 DOM 产生的记录，彻底消除自我回流与配额空耗
+      this.observer?.takeRecords();
       this.mutating = false;
     }
   }
 
-  private clearFlushTimer(): void {
+  private clearTimers(): void {
     if (this.flushTimer !== null) {
-      window.clearTimeout(this.flushTimer);
+      clearTimeout(this.flushTimer);
       this.flushTimer = null;
+    }
+    if (this.continueRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.continueRafId);
+      this.continueRafId = null;
+    }
+    if (this.clickRescanTimer !== null) {
+      clearTimeout(this.clickRescanTimer);
+      this.clickRescanTimer = null;
     }
   }
 
@@ -163,70 +245,244 @@ export class HostDomTranslator {
       this.observer.disconnect();
       this.observer = null;
     }
+    if (this.clickListenerAttached && typeof document !== 'undefined') {
+      document.removeEventListener('click', this.onDocumentClick, true);
+      this.clickListenerAttached = false;
+    }
   }
 
   private ensureObserver(): void {
-    if (this.observer || !document.body) return;
-    this.observer = new MutationObserver((records) => {
-      if (this.mutating || !this.activePack) return;
-      for (const rec of records) {
-        if (rec.type === 'childList') {
-          for (const added of rec.addedNodes) {
-            if (added.nodeType === Node.ELEMENT_NODE || added.nodeType === Node.TEXT_NODE) {
-              this.pendingRoots.add(added);
+    if (!document.body) return;
+    if (!this.observer && typeof MutationObserver === 'function') {
+      this.observer = new MutationObserver((records) => {
+        if (this.mutating || !this.activePack) return;
+        for (const rec of records) {
+          if (rec.type === 'childList') {
+            let sawTextChange = false;
+            for (const added of rec.addedNodes) {
+              if (added.nodeType === ELEMENT_NODE) {
+                this.pendingRoots.add(added);
+              } else if (added.nodeType === TEXT_NODE) {
+                sawTextChange = true;
+                this.pendingRoots.add(added);
+              }
             }
+            if (!sawTextChange) {
+              for (const removed of rec.removedNodes) {
+                if (removed.nodeType === TEXT_NODE) {
+                  sawTextChange = true;
+                  break;
+                }
+              }
+            }
+            if (sawTextChange && rec.target && rec.target.nodeType === ELEMENT_NODE) {
+              this.pendingRoots.add(rec.target);
+            }
+          } else if (rec.type === 'characterData') {
+            if (rec.target) {
+              const parent = rec.target.parentElement;
+              if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
+                this.pendingRoots.add(parent);
+              } else {
+                this.pendingRoots.add(rec.target);
+              }
+            }
+          } else if (rec.type === 'attributes') {
+            if (rec.target) this.pendingRoots.add(rec.target);
           }
-        } else if (rec.type === 'characterData' || rec.type === 'attributes') {
-          if (rec.target) this.pendingRoots.add(rec.target);
         }
-      }
-      if (this.pendingRoots.size > 0) {
-        this.scheduleFlush();
-      }
-    });
-    this.observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: [...TRANSLATABLE_ATTRS]
-    });
+        if (this.pendingRoots.size > 0) {
+          this.scheduleFlush(32);
+        }
+      });
+      this.observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [...TRANSLATABLE_ATTRS]
+      });
+    }
+    if (!this.clickListenerAttached && typeof document.addEventListener === 'function') {
+      document.addEventListener('click', this.onDocumentClick, { capture: true, passive: true });
+      this.clickListenerAttached = true;
+    }
   }
 
-  private scheduleFlush(): void {
-    if (this.flushTimer !== null) return;
-    this.flushTimer = window.setTimeout(() => {
+  private scheduleFlush(delayMs = 32): void {
+    if (this.flushTimer !== null || this.continueRafId !== null) return;
+    this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      if (!this.activePack || this.pendingRoots.size === 0) {
-        this.pendingRoots.clear();
-        return;
+      this.runFlushSlice();
+    }, delayMs);
+  }
+
+  private scheduleContinuation(): void {
+    if (this.continueRafId !== null || this.flushTimer !== null) return;
+    const canUseRaf =
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || !document.hidden);
+    if (canUseRaf) {
+      this.continueRafId = requestAnimationFrame(() => {
+        this.continueRafId = null;
+        this.runFlushSlice();
+      });
+    } else {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        this.runFlushSlice();
+      }, 16);
+    }
+  }
+
+  private enqueuePendingRootsToStack(): void {
+    if (this.pendingRoots.size === 0) return;
+    const candidates = [...this.pendingRoots].filter((n) => isNodeConnected(n));
+    this.pendingRoots.clear();
+    if (candidates.length === 0) return;
+
+    // 小批次做祖先去重，避免父子节点重复进栈
+    let filtered = candidates;
+    if (candidates.length > 1 && candidates.length <= 64) {
+      const elementCandidates = candidates.filter((n): n is Element => n.nodeType === ELEMENT_NODE);
+      if (elementCandidates.length > 0) {
+        filtered = candidates.filter((node) => {
+          for (const el of elementCandidates) {
+            if (el !== node && typeof el.contains === 'function' && el.contains(node)) {
+              return false;
+            }
+          }
+          return true;
+        });
       }
-      const roots = [...this.pendingRoots];
+    }
+
+    for (let i = filtered.length - 1; i >= 0; i--) {
+      this.scanStack.push(filtered[i]);
+    }
+  }
+
+  private runFlushSlice(): void {
+    if (!this.activePack) {
       this.pendingRoots.clear();
-      this.withMutationGuard(() => {
-        for (const node of roots) {
-          if (!node.isConnected) continue;
-          if (node.nodeType === Node.TEXT_NODE) {
-            this.processTextNode(node as Text);
-          } else if (node.nodeType === Node.ELEMENT_NODE) {
-            this.scanSubtree(node as Element);
+      this.scanStack.length = 0;
+      return;
+    }
+    this.enqueuePendingRootsToStack();
+    if (this.scanStack.length === 0) return;
+
+    this.withMutationGuard(() => {
+      this.drainScanStack(CHUNK_NODE_BUDGET, CHUNK_TIME_SLICE_MS);
+      if (this.scanStack.length === 0 && this.pendingRoots.size === 0) {
+        this.pruneDisconnected();
+      }
+    });
+
+    // 若本时间片未扫完或期间有新节点入队，无缝续排下一片，绝不丢弃任何节点
+    if (this.scanStack.length > 0 || this.pendingRoots.size > 0) {
+      this.scheduleContinuation();
+    }
+  }
+
+  private drainScanStack(maxNodes: number, maxMs: number): void {
+    const startMs = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+    const visitedMultiParents = new Set<Element>();
+    let processed = 0;
+
+    while (this.scanStack.length > 0 && processed < maxNodes) {
+      if (
+        processed >= CHUNK_MIN_NODES &&
+        maxMs < Number.POSITIVE_INFINITY &&
+        startMs > 0 &&
+        performance.now() - startMs >= maxMs
+      ) {
+        break;
+      }
+
+      const node = this.scanStack.pop()!;
+      if (!isNodeConnected(node)) continue;
+
+      if (node.nodeType === TEXT_NODE) {
+        const textNode = node as Text;
+        const parent = textNode.parentElement;
+        if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
+          if (!visitedMultiParents.has(parent)) {
+            visitedMultiParents.add(parent);
+            this.processMultiTextElement(parent);
+          }
+        } else {
+          this.processTextNode(textNode);
+        }
+        processed++;
+      } else if (node.nodeType === ELEMENT_NODE) {
+        const el = node as Element;
+        if (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) {
+          continue;
+        }
+        this.processElementAttributes(el);
+        processed++;
+
+        if (this.isPureMultiTextElement(el)) {
+          visitedMultiParents.add(el);
+          this.processMultiTextElement(el);
+          continue;
+        }
+
+        const children = el.childNodes;
+        for (let i = children.length - 1; i >= 0; i--) {
+          const child = children[i];
+          if (child.nodeType === ELEMENT_NODE) {
+            const childEl = child as Element;
+            if (typeof childEl.matches === 'function' && childEl.matches(SKIP_ATTR_ANCESTOR_SELECTOR)) {
+              continue;
+            }
+            this.scanStack.push(childEl);
+          } else if (child.nodeType === TEXT_NODE) {
+            this.scanStack.push(child);
           }
         }
-        this.pruneDisconnected();
-      });
-    }, 24);
+
+        // 穿透宿主的开放 Shadow DOM（插件自身 Shadow host 已被 SKIP_ATTR_ANCESTOR_SELECTOR 拦截）
+        const sr = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot;
+        if (sr && sr.childNodes) {
+          for (let i = sr.childNodes.length - 1; i >= 0; i--) {
+            const child = sr.childNodes[i];
+            if (child.nodeType === ELEMENT_NODE || child.nodeType === TEXT_NODE) {
+              this.scanStack.push(child);
+            }
+          }
+        }
+      } else if (node.nodeType === DOCUMENT_FRAGMENT_NODE) {
+        const children = node.childNodes;
+        for (let i = children.length - 1; i >= 0; i--) {
+          const child = children[i];
+          if (child.nodeType === ELEMENT_NODE || child.nodeType === TEXT_NODE) {
+            this.scanStack.push(child);
+          }
+        }
+      }
+    }
   }
 
   private retranslateTrackedNodes(): void {
+    const visitedMultiParents = new Set<Element>();
     for (const node of [...this.touchedTexts]) {
-      if (!node.isConnected) {
+      if (!isNodeConnected(node)) {
         this.touchedTexts.delete(node);
         continue;
       }
-      this.processTextNode(node);
+      const parent = node.parentElement;
+      if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
+        if (!visitedMultiParents.has(parent)) {
+          visitedMultiParents.add(parent);
+          this.processMultiTextElement(parent);
+        }
+      } else {
+        this.processTextNode(node);
+      }
     }
     for (const el of [...this.touchedElements]) {
-      if (!el.isConnected) {
+      if (!isNodeConnected(el)) {
         this.touchedElements.delete(el);
         continue;
       }
@@ -234,31 +490,78 @@ export class HostDomTranslator {
     }
   }
 
-  private scanSubtree(rootEl: Element): void {
-    if (rootEl.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
-    this.processElementAttributes(rootEl);
+  private isPureMultiTextElement(el: Element): boolean {
+    const count = el.childNodes?.length ?? 0;
+    if (count < 2 || count > MAX_MULTI_TEXT_CHILDREN) return false;
+    for (let i = 0; i < count; i++) {
+      if (el.childNodes[i].nodeType !== TEXT_NODE) return false;
+    }
+    if (typeof el.closest === 'function' && el.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) {
+      return false;
+    }
+    return true;
+  }
 
-    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: (node: Node) => {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const el = node as Element;
-          if (el.matches(SKIP_ATTR_ANCESTOR_SELECTOR)) {
-            return NodeFilter.FILTER_REJECT;
+  /**
+   * 处理 React 插值拆分为多个相邻 Text 子节点的纯文本元素（如 `Show {n} breakdowns`、`Your plan: {name}`）：
+   * - 绝不增删任何 Text 节点，100% 保持 React Fiber 引用稳定
+   * - 将整句译文写入首个 Text 节点，其余兄弟 Text 节点临时置空，卸载或切换语言时按 origTexts 逐个无损还原
+   */
+  private processMultiTextElement(el: Element): void {
+    const pack = this.activePack;
+    if (!pack) return;
+    if (!this.isPureMultiTextElement(el)) return;
+
+    const textNodes: Text[] = [];
+    const origParts: string[] = [];
+    for (let i = 0; i < el.childNodes.length; i++) {
+      const tn = el.childNodes[i] as Text;
+      textNodes.push(tn);
+      const current = tn.nodeValue ?? '';
+      const lastApplied = this.lastAppliedTexts.get(tn);
+      let orig: string;
+      if (this.origTexts.has(tn) && lastApplied === current) {
+        orig = this.origTexts.get(tn)!;
+      } else {
+        orig = current;
+        this.origTexts.set(tn, orig);
+      }
+      origParts.push(orig);
+    }
+
+    const combinedOrig = origParts.join('');
+    const combinedTrimmed = combinedOrig.trim();
+    if (combinedTrimmed && combinedTrimmed.length <= MAX_HOST_TEXT_LENGTH) {
+      const next = translateHostText(combinedOrig, pack);
+      if (next !== combinedOrig) {
+        this.multiTextElements.add(el);
+        for (let i = 0; i < textNodes.length; i++) {
+          const tn = textNodes[i];
+          const targetVal = i === 0 ? next : '';
+          if (tn.nodeValue !== targetVal) {
+            tn.nodeValue = targetVal;
           }
-          return NodeFilter.FILTER_ACCEPT;
+          this.lastAppliedTexts.set(tn, targetVal);
+          this.touchedTexts.add(tn);
         }
-        return NodeFilter.FILTER_ACCEPT;
+        return;
       }
-    });
+    }
 
-    let cur: Node | null = walker.nextNode();
-    while (cur) {
-      if (cur.nodeType === Node.TEXT_NODE) {
-        this.processTextNode(cur as Text);
-      } else if (cur.nodeType === Node.ELEMENT_NODE) {
-        this.processElementAttributes(cur as Element);
+    // 未命中整句翻译：若此前曾被整组翻译过，先将各兄弟节点还原为自身原文，再回退单节点独立翻译
+    if (this.multiTextElements.has(el)) {
+      for (let i = 0; i < textNodes.length; i++) {
+        const tn = textNodes[i];
+        const orig = origParts[i];
+        if (this.lastAppliedTexts.get(tn) === (tn.nodeValue ?? '') && tn.nodeValue !== orig) {
+          tn.nodeValue = orig;
+        }
+        this.lastAppliedTexts.delete(tn);
+        this.touchedTexts.delete(tn);
       }
-      cur = walker.nextNode();
+    }
+    for (const tn of textNodes) {
+      this.processTextNode(tn);
     }
   }
 
@@ -266,11 +569,11 @@ export class HostDomTranslator {
     const pack = this.activePack;
     if (!pack) return;
     const parent = node.parentElement;
-    if (!parent || parent.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) return;
+    if (!parent || (typeof parent.closest === 'function' && parent.closest(SKIP_TEXT_ANCESTOR_SELECTOR))) return;
 
     const current = node.nodeValue ?? '';
     const trimmed = current.trim();
-    if (!trimmed || trimmed.length > 240) return;
+    if (!trimmed || trimmed.length > MAX_HOST_TEXT_LENGTH) return;
 
     const lastApplied = this.lastAppliedTexts.get(node);
     let orig: string;
@@ -298,7 +601,7 @@ export class HostDomTranslator {
   private processElementAttributes(el: Element): void {
     const pack = this.activePack;
     if (!pack) return;
-    if (el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
+    if (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
 
     let anyActive = false;
     let origMap = this.origAttrs.get(el);
@@ -308,7 +611,7 @@ export class HostDomTranslator {
       if (!el.hasAttribute(attr)) continue;
       const current = el.getAttribute(attr) ?? '';
       const trimmed = current.trim();
-      if (!trimmed || trimmed.length > 240) continue;
+      if (!trimmed || trimmed.length > MAX_HOST_TEXT_LENGTH) continue;
 
       const lastApplied = lastMap?.get(attr);
       let orig: string;

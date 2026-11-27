@@ -2,8 +2,8 @@
 
 
 // src/mcp/server.ts
-import { existsSync as existsSync12, readFileSync as readFileSync11 } from "node:fs";
-import { dirname as dirname3, join as join12, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync13, readFileSync as readFileSync12 } from "node:fs";
+import { dirname as dirname3, join as join13, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/quota-service.ts
@@ -632,6 +632,15 @@ var STATIC_MODEL_PRICING = [
   { match: /haiku/i, inputPerM: 0.8, cacheReadPerM: 0.08, outputPerM: 4 },
   { match: /gpt-5|o3|o4/i, inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10 }
 ];
+function inferModelProvider(modelName) {
+  const m = (modelName || "").toLowerCase();
+  if (m.includes("gemini") || m.includes("gemma")) return "Google";
+  if (m.includes("claude")) return "Anthropic";
+  if (m.includes("gpt") || m.includes("o1") || m.includes("o3") || m.includes("o4")) return "OpenAI";
+  if (m.includes("deepseek")) return "DeepSeek";
+  if (m.includes("qwen")) return "Qwen";
+  return "\u672C\u5730\u4F1A\u8BDD";
+}
 function estimateCostUsd(modelName, inputTokens, cacheReadTokens, outputTokens) {
   const tier = STATIC_MODEL_PRICING.find((p) => p.match.test(modelName)) ?? {
     inputPerM: 1.25,
@@ -805,6 +814,8 @@ var SqliteAnalyticsService = class {
       } catch {
       }
       let compactionCount = 0;
+      let latestCompletedCompaction = null;
+      let latestRunningCompactionIdx = -1;
       let stepCount = 0;
       const stepTimeMap = /* @__PURE__ */ new Map();
       try {
@@ -813,6 +824,7 @@ var SqliteAnalyticsService = class {
         const hasStepType = colNames.has("step_type");
         const hasMetadata = colNames.has("metadata");
         const hasStatus = colNames.has("status");
+        const hasStepPayload = colNames.has("step_payload");
         const selectCols = [
           "idx",
           hasStepType ? "step_type" : "0 AS step_type",
@@ -822,16 +834,55 @@ var SqliteAnalyticsService = class {
         const rows = db.prepare(`SELECT ${selectCols} FROM steps`).all();
         stepCount = rows.length;
         for (const r of rows) {
-          if (hasStepType && Number(r.step_type) === 23) compactionCount++;
           const idx = Number(r.idx);
+          const status = Number(r.status ?? 0);
+          let createdMs = null;
+          let completedMs = null;
+          let stepMeta = null;
           if (hasMetadata && r.metadata instanceof Uint8Array && r.metadata.length > 0) {
             try {
-              const sm = decodeFields(r.metadata);
-              const createdMs = decodeTimestampMs(firstBytes(sm, 1));
-              const completedMs = decodeTimestampMs(firstBytes(sm, 7));
-              stepTimeMap.set(idx, { createdMs, completedMs, status: Number(r.status ?? 0) });
+              stepMeta = decodeFields(r.metadata);
+              createdMs = decodeTimestampMs(firstBytes(stepMeta, 1));
+              completedMs = decodeTimestampMs(firstBytes(stepMeta, 7)) ?? decodeTimestampMs(firstBytes(stepMeta, 8));
+              stepTimeMap.set(idx, { createdMs, completedMs, status });
             } catch {
             }
+          }
+          if (hasStepType && Number(r.step_type) === 23) {
+            if (status === 3 || status === 0) {
+              compactionCount++;
+              let summaryTokens = 0;
+              if (stepMeta) {
+                const usage = nestedFields(stepMeta, 9);
+                const respTok = firstNumber(usage, 10, 0);
+                const outTok = firstNumber(usage, 3, 0);
+                const thinkTok = firstNumber(usage, 9, 0);
+                summaryTokens = respTok > 0 ? respTok : Math.max(0, outTok - thinkTok);
+              }
+              if (!latestCompletedCompaction || idx >= latestCompletedCompaction.stepIdx) {
+                latestCompletedCompaction = {
+                  stepIdx: idx,
+                  timestampMs: completedMs ?? createdMs,
+                  summaryTokens,
+                  summaryBytes: 0
+                };
+              }
+            } else if (status === 1 || status === 2) {
+              if (idx > latestRunningCompactionIdx) latestRunningCompactionIdx = idx;
+            }
+          }
+        }
+        if (latestCompletedCompaction && latestCompletedCompaction.summaryTokens <= 0 && hasStepPayload) {
+          try {
+            const payloadRows = db.prepare(`SELECT step_payload FROM steps WHERE idx = ${Math.trunc(latestCompletedCompaction.stepIdx)} LIMIT 1`).all();
+            const payloadRow = payloadRows[0];
+            if (payloadRow?.step_payload instanceof Uint8Array && payloadRow.step_payload.length > 0) {
+              const sp = decodeFields(payloadRow.step_payload);
+              const f30 = nestedFields(sp, 30);
+              const summaryBytes = firstBytes(f30, 5)?.length ?? 0;
+              latestCompletedCompaction.summaryBytes = summaryBytes;
+            }
+          } catch {
           }
         }
       } catch {
@@ -859,10 +910,13 @@ var SqliteAnalyticsService = class {
         }
         if (hasErr) g.status = "error";
       }
+      const compactingInProgress = latestRunningCompactionIdx >= 0 && (!latestCompletedCompaction || latestRunningCompactionIdx > latestCompletedCompaction.stepIdx);
       const parsed = {
         stamp,
         generations,
         compactionCount,
+        latestCompletedCompaction,
+        compactingInProgress,
         stepCount,
         lastTimestampMs: fallbackMtime
       };
@@ -965,16 +1019,64 @@ var SqliteAnalyticsService = class {
     }
     const totalPrompt = totalInput + totalCache;
     const cacheHitRate = totalPrompt > 0 ? Number((totalCache / totalPrompt * 100).toFixed(1)) : 0;
-    const used = latestContext?.usedTokens ?? 0;
+    let used = latestContext?.usedTokens ?? 0;
     const max = latestContext?.maxTokens ?? 0;
-    const usagePct = max > 0 ? Number(Math.min(100, used / max * 100).toFixed(1)) : 0;
-    const categories = (latestContext?.categories ?? []).map((c) => ({
+    let categories = (latestContext?.categories ?? []).map((c) => ({
       key: c.key,
       label: c.label,
       tokens: c.tokens,
       percent: max > 0 ? Number((c.tokens / max * 100).toFixed(1)) : 0,
       children: c.children
     }));
+    let maxGenStepIdx = -1;
+    let lastGenTs = null;
+    for (const g of parsed.generations) {
+      for (const sIdx of g.stepIndices) {
+        if (sIdx > maxGenStepIdx) maxGenStepIdx = sIdx;
+      }
+      if (g.timestampMs && (lastGenTs === null || g.timestampMs > lastGenTs)) {
+        lastGenTs = g.timestampMs;
+      }
+    }
+    const cp = parsed.latestCompletedCompaction;
+    const isPostCompactionPendingNextTurn = Boolean(
+      cp && latestContext && max > 0 && used > 0 && (maxGenStepIdx >= 0 ? cp.stepIdx > maxGenStepIdx : (cp.timestampMs ?? 0) > (lastGenTs ?? 0))
+    );
+    let contextEstimatedAfterCompaction = false;
+    let lastCompactionFreedTokens = 0;
+    if (isPostCompactionPendingNextTurn && cp && latestContext) {
+      const isChatCategory = (label) => /chat\s*messages/i.test(label.trim());
+      const staticCats = categories.filter((c) => !isChatCategory(c.label));
+      const prevChatCat = categories.find((c) => isChatCategory(c.label));
+      const staticBaseTokens = staticCats.length > 0 ? staticCats.reduce((acc, c) => acc + c.tokens, 0) : Math.min(used, Math.round(max * 0.08));
+      const rawSummaryTokens = cp.summaryTokens > 0 ? cp.summaryTokens : cp.summaryBytes > 0 ? Math.round(cp.summaryBytes / 3.5) : 1500;
+      const prevChatTokens = prevChatCat?.tokens ?? Math.max(0, used - staticBaseTokens);
+      const compactedChatTokens = prevChatTokens > 0 ? Math.min(prevChatTokens, Math.max(600, rawSummaryTokens)) : Math.max(600, rawSummaryTokens);
+      const estimatedUsed = Math.min(used, staticBaseTokens + compactedChatTokens);
+      if (estimatedUsed < used) {
+        lastCompactionFreedTokens = used - estimatedUsed;
+        used = estimatedUsed;
+        contextEstimatedAfterCompaction = true;
+        const updatedCats = categories.map(
+          (c) => isChatCategory(c.label) ? {
+            ...c,
+            tokens: compactedChatTokens,
+            percent: max > 0 ? Number((compactedChatTokens / max * 100).toFixed(1)) : 0
+          } : c
+        );
+        if (!prevChatCat && categories.length > 0) {
+          updatedCats.push({
+            key: "cat-compacted-chat",
+            label: "Chat Messages",
+            tokens: compactedChatTokens,
+            percent: max > 0 ? Number((compactedChatTokens / max * 100).toFixed(1)) : 0,
+            children: []
+          });
+        }
+        categories = updatedCats;
+      }
+    }
+    const usagePct = max > 0 ? Number(Math.min(100, used / max * 100).toFixed(1)) : 0;
     let cacheDropCount = 0;
     for (let i = 1; i < allTurns.length; i++) {
       const prev = allTurns[i - 1];
@@ -1016,7 +1118,11 @@ var SqliteAnalyticsService = class {
       subagentCount,
       estimatedCostUsd: Number(costUsd.toFixed(4)),
       lastRequestAtMs,
-      cacheDropCount
+      cacheDropCount,
+      contextEstimatedAfterCompaction,
+      compactingInProgress: parsed.compactingInProgress,
+      lastCompactionTimestampMs: cp?.timestampMs ?? null,
+      lastCompactionFreedTokens
     };
   }
   listDbFiles(dir, source) {
@@ -1046,6 +1152,32 @@ var SqliteAnalyticsService = class {
     } catch {
       return [];
     }
+  }
+  /** 轻量获取单个会话 .db 与 .db-wal 的合并修改指纹（仅 2 次 statSync，供 Sidecar 秒级变更推送） */
+  getConversationDbStamp(conversationId) {
+    const id = conversationId?.trim();
+    if (!id) return "";
+    const candidates = [
+      join4(this.desktopDir, "conversations", `${id}.db`),
+      join4(this.cliDir, "conversations", `${id}.db`)
+    ];
+    for (const filePath of candidates) {
+      if (!existsSync4(filePath)) continue;
+      try {
+        const mainSt = statSync2(filePath);
+        let walPart = "none";
+        try {
+          const walSt = statSync2(`${filePath}-wal`);
+          walPart = `${Math.trunc(walSt.mtimeMs)}:${walSt.size}`;
+        } catch {
+          walPart = "none";
+        }
+        return `${Math.trunc(mainSt.mtimeMs)}:${mainSt.size}|${walPart}`;
+      } catch {
+        return "";
+      }
+    }
+    return "";
   }
   getActiveSessionMetrics(preferredConversationId, options) {
     const summaries = this.readSummariesMap();
@@ -1447,54 +1579,63 @@ var SqliteAnalyticsService = class {
       });
     }
     const trendGranularity = range === "today" ? "hour" : range === "all" ? "week" : "day";
+    const makeTrendEntry = (label) => ({
+      label,
+      tokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      outputTokens: 0,
+      thinkingTokens: 0,
+      requests: 0,
+      costUsd: 0,
+      streamTok: 0,
+      streamMs: 0,
+      timedCount: 0,
+      modelTokens: /* @__PURE__ */ new Map(),
+      byModel: /* @__PURE__ */ new Map(),
+      byProvider: /* @__PURE__ */ new Map(),
+      byModelProvider: /* @__PURE__ */ new Map(),
+      bySource: /* @__PURE__ */ new Map()
+    });
+    const addBucketSlice = (map, key, tok, inTok, cacheTok, outTok, cost, sTok, sMs) => {
+      const cur = map.get(key) ?? {
+        tokens: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        requests: 0,
+        costUsd: 0,
+        streamTok: 0,
+        streamMs: 0
+      };
+      cur.tokens += tok;
+      cur.inputTokens += inTok;
+      cur.cacheReadTokens += cacheTok;
+      cur.outputTokens += outTok;
+      cur.requests += 1;
+      cur.costUsd += cost;
+      cur.streamTok += sTok;
+      cur.streamMs += sMs;
+      map.set(key, cur);
+    };
     const trendMap = /* @__PURE__ */ new Map();
     if (trendGranularity === "hour") {
       for (let h = 0; h < 24; h++) {
         const k = String(h).padStart(2, "0");
-        trendMap.set(k, {
-          label: `${k}:00`,
-          tokens: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          thinkingTokens: 0,
-          requests: 0,
-          costUsd: 0,
-          modelTokens: /* @__PURE__ */ new Map()
-        });
+        trendMap.set(k, makeTrendEntry(`${k}:00`));
       }
     } else if (trendGranularity === "day") {
       const days = range === "7d" ? 7 : 30;
       for (let i = days - 1; i >= 0; i--) {
         const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
         const k = toDateKey(d);
-        trendMap.set(k, {
-          label: `${d.getMonth() + 1}/${d.getDate()}`,
-          tokens: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          thinkingTokens: 0,
-          requests: 0,
-          costUsd: 0,
-          modelTokens: /* @__PURE__ */ new Map()
-        });
+        trendMap.set(k, makeTrendEntry(`${d.getMonth() + 1}/${d.getDate()}`));
       }
     } else {
       for (let w = 15; w >= 0; w--) {
         const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - w * 7);
         const k = `W${15 - w}`;
-        trendMap.set(k, {
-          label: `${d.getMonth() + 1}/${d.getDate()}`,
-          tokens: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          thinkingTokens: 0,
-          requests: 0,
-          costUsd: 0,
-          modelTokens: /* @__PURE__ */ new Map()
-        });
+        trendMap.set(k, makeTrendEntry(`${d.getMonth() + 1}/${d.getDate()}`));
       }
     }
     const hourlyDistribution = new Array(24).fill(0);
@@ -1506,6 +1647,8 @@ var SqliteAnalyticsService = class {
     let cliRequests = 0;
     let cliTokens = 0;
     let totalRequests = 0;
+    let failedRequests = 0;
+    let unpricedRequests = 0;
     let totalInputTokens = 0;
     let totalCacheReadTokens = 0;
     let totalOutputTokens = 0;
@@ -1515,9 +1658,50 @@ var SqliteAnalyticsService = class {
     let cacheDropCount = 0;
     let streamTokSum = 0;
     let streamMsSum = 0;
+    let timedSpeedCount = 0;
     let peakStreamingTps = 0;
     const ttftSamples = [];
     const modelAgg = /* @__PURE__ */ new Map();
+    const providerAgg = /* @__PURE__ */ new Map();
+    const sourceAgg = /* @__PURE__ */ new Map();
+    const modelProviderAgg = /* @__PURE__ */ new Map();
+    const addDimAgg = (map, key, label, opts) => {
+      const cur = map.get(key) ?? {
+        label,
+        requests: 0,
+        failedRequests: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        costUsd: 0,
+        streamTok: 0,
+        streamMs: 0,
+        timedSpeedCount: 0,
+        peakTps: 0,
+        ttftSum: 0,
+        ttftCnt: 0,
+        provider: opts.provider
+      };
+      cur.requests += 1;
+      if (opts.failed) cur.failedRequests += 1;
+      cur.inputTokens += opts.inTok;
+      cur.cacheReadTokens += opts.cacheTok;
+      cur.outputTokens += opts.outTok;
+      cur.thinkingTokens += opts.thinkTok;
+      cur.costUsd += opts.cost;
+      if (opts.sMs > 0 && opts.sTok > 0) {
+        cur.streamTok += opts.sTok;
+        cur.streamMs += opts.sMs;
+        cur.timedSpeedCount += 1;
+        if (opts.tpsVal !== null && opts.tpsVal > cur.peakTps) cur.peakTps = opts.tpsVal;
+      }
+      if (opts.ttftMs && opts.ttftMs > 0 && opts.ttftMs < 18e4) {
+        cur.ttftSum += opts.ttftMs;
+        cur.ttftCnt += 1;
+      }
+      map.set(key, cur);
+    };
     const recentSessions = [];
     const recentRequests = [];
     for (const f of allFiles) {
@@ -1588,6 +1772,8 @@ var SqliteAnalyticsService = class {
         if (rangeStartMs > 0 && ts < rangeStartMs) continue;
         sessionHadInRange = true;
         totalRequests++;
+        if (g.status === "error") failedRequests++;
+        if (cost <= 0 && tok > 0) unpricedRequests++;
         totalInputTokens += g.inputTokens;
         totalCacheReadTokens += g.cacheReadTokens;
         totalOutputTokens += g.outputTokens;
@@ -1604,16 +1790,25 @@ var SqliteAnalyticsService = class {
           cliTokens += tok;
         }
         let tps = null;
+        let sTok = 0;
+        let sMs = 0;
         if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
-          streamTokSum += g.outputTokens;
-          streamMsSum += g.streamingMs;
-          const v = g.outputTokens / (g.streamingMs / 1e3);
+          sTok = g.outputTokens;
+          sMs = g.streamingMs;
+          streamTokSum += sTok;
+          streamMsSum += sMs;
+          timedSpeedCount++;
+          const v = sTok / (sMs / 1e3);
           tps = Number(v.toFixed(1));
           if (v > peakStreamingTps) peakStreamingTps = v;
         }
         if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 18e4) {
           ttftSamples.push(g.ttftMs);
         }
+        const mKey = g.modelName || "Unknown";
+        const providerName = inferModelProvider(mKey);
+        const mpKey = `${mKey} \xB7 ${providerName}`;
+        const srcLabel = f.source === "desktop" ? "Antigravity" : "Antigravity CLI";
         let tKey = null;
         if (trendGranularity === "hour") {
           tKey = String(dObj.getHours()).padStart(2, "0");
@@ -1633,40 +1828,34 @@ var SqliteAnalyticsService = class {
           tb.thinkingTokens += g.thinkingTokens;
           tb.requests += 1;
           tb.costUsd += cost;
-          const mKey2 = g.modelName || "Unknown";
-          tb.modelTokens.set(mKey2, (tb.modelTokens.get(mKey2) ?? 0) + tok);
+          if (sMs > 0 && sTok > 0) {
+            tb.streamTok += sTok;
+            tb.streamMs += sMs;
+            tb.timedCount += 1;
+          }
+          tb.modelTokens.set(mKey, (tb.modelTokens.get(mKey) ?? 0) + tok);
+          addBucketSlice(tb.byModel, mKey, tok, g.inputTokens, g.cacheReadTokens, g.outputTokens, cost, sTok, sMs);
+          addBucketSlice(tb.byProvider, providerName, tok, g.inputTokens, g.cacheReadTokens, g.outputTokens, cost, sTok, sMs);
+          addBucketSlice(tb.byModelProvider, mpKey, tok, g.inputTokens, g.cacheReadTokens, g.outputTokens, cost, sTok, sMs);
+          addBucketSlice(tb.bySource, srcLabel, tok, g.inputTokens, g.cacheReadTokens, g.outputTokens, cost, sTok, sMs);
         }
-        const mKey = g.modelName || "Unknown";
-        const curM = modelAgg.get(mKey) ?? {
-          requests: 0,
-          inputTokens: 0,
-          cacheReadTokens: 0,
-          outputTokens: 0,
-          thinkingTokens: 0,
-          costUsd: 0,
-          streamTok: 0,
-          streamMs: 0,
-          peakTps: 0,
-          ttftSum: 0,
-          ttftCnt: 0
+        const dimPayload = {
+          provider: providerName,
+          failed: g.status === "error",
+          inTok: g.inputTokens,
+          cacheTok: g.cacheReadTokens,
+          outTok: g.outputTokens,
+          thinkTok: g.thinkingTokens,
+          cost,
+          sTok,
+          sMs,
+          tpsVal: tps,
+          ttftMs: g.ttftMs
         };
-        curM.requests += 1;
-        curM.inputTokens += g.inputTokens;
-        curM.cacheReadTokens += g.cacheReadTokens;
-        curM.outputTokens += g.outputTokens;
-        curM.thinkingTokens += g.thinkingTokens;
-        curM.costUsd += cost;
-        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
-          curM.streamTok += g.outputTokens;
-          curM.streamMs += g.streamingMs;
-          const v = g.outputTokens / (g.streamingMs / 1e3);
-          if (v > curM.peakTps) curM.peakTps = v;
-        }
-        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 18e4) {
-          curM.ttftSum += g.ttftMs;
-          curM.ttftCnt += 1;
-        }
-        modelAgg.set(mKey, curM);
+        addDimAgg(modelAgg, mKey, mKey, dimPayload);
+        addDimAgg(providerAgg, providerName, providerName, dimPayload);
+        addDimAgg(sourceAgg, srcLabel, srcLabel, dimPayload);
+        addDimAgg(modelProviderAgg, mpKey, mpKey, dimPayload);
         if (recentRequests.length < maxRequests * 3) {
           recentRequests.push({
             timestampMs: ts,
@@ -1765,6 +1954,7 @@ var SqliteAnalyticsService = class {
       });
     };
     const heatmap = toLeveledHeatmap(rawHeatEntries);
+    const heatmap53w = toLeveledHeatmap(all53wEntries);
     const firstActiveIdx = all53wEntries.findIndex(([, v]) => v.tokens > 0 || v.requests > 0);
     let trimStartIdx = Math.max(0, all53wEntries.length - 84);
     if (firstActiveIdx >= 0) {
@@ -1788,10 +1978,18 @@ var SqliteAnalyticsService = class {
     }
     const totalTokens = totalInputTokens + totalCacheReadTokens + totalOutputTokens;
     const totalPrompt = totalInputTokens + totalCacheReadTokens;
-    const overallCacheHitRate = totalPrompt > 0 ? Number((totalCacheReadTokens / totalPrompt * 100).toFixed(1)) : 0;
+    const overallCacheHitRate = totalPrompt > 0 ? Number((totalCacheReadTokens / totalPrompt * 100).toFixed(2)) : 0;
     ttftSamples.sort((a, b) => a - b);
+    const avgTtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples.reduce((acc, v) => acc + v, 0) / ttftSamples.length) : null;
     const medianTtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.floor(ttftSamples.length * 0.5)]) : null;
     const p90TtftMs = ttftSamples.length > 0 ? Math.round(ttftSamples[Math.min(ttftSamples.length - 1, Math.floor(ttftSamples.length * 0.9))]) : null;
+    const mapToRecord = (m) => {
+      const out = {};
+      for (const [k, v] of m.entries()) {
+        out[k] = { ...v, costUsd: Number(v.costUsd.toFixed(4)) };
+      }
+      return out;
+    };
     const trendBuckets = [...trendMap.entries()].map(([key, v]) => {
       let topModel = "";
       let topTok = 0;
@@ -1811,27 +2009,61 @@ var SqliteAnalyticsService = class {
         thinkingTokens: v.thinkingTokens,
         requests: v.requests,
         costUsd: Number(v.costUsd.toFixed(4)),
-        topModel
+        topModel,
+        avgTps: v.streamMs > 0 ? Number((v.streamTok / (v.streamMs / 1e3)).toFixed(1)) : null,
+        timedCount: v.timedCount,
+        byModel: mapToRecord(v.byModel),
+        byProvider: mapToRecord(v.byProvider),
+        byModelProvider: mapToRecord(v.byModelProvider),
+        bySource: mapToRecord(v.bySource)
       };
     });
+    const toDimRows = (map) => [...map.entries()].map(([key, v]) => {
+      const tok = v.inputTokens + v.cacheReadTokens + v.outputTokens;
+      const prompt = v.inputTokens + v.cacheReadTokens;
+      return {
+        key,
+        label: v.label,
+        requests: v.requests,
+        tokens: tok,
+        inputTokens: v.inputTokens,
+        cacheReadTokens: v.cacheReadTokens,
+        outputTokens: v.outputTokens,
+        costUsd: Number(v.costUsd.toFixed(4)),
+        cacheHitRate: prompt > 0 ? Number((v.cacheReadTokens / prompt * 100).toFixed(2)) : 0,
+        avgTps: v.streamMs > 0 ? Number((v.streamTok / (v.streamMs / 1e3)).toFixed(1)) : null,
+        peakTps: v.peakTps > 0 ? Number(v.peakTps.toFixed(1)) : null,
+        timedSpeedCount: v.timedSpeedCount,
+        avgTtftMs: v.ttftCnt > 0 ? Math.round(v.ttftSum / v.ttftCnt) : null,
+        ttftCount: v.ttftCnt,
+        sharePercent: totalTokens > 0 ? Number((tok / totalTokens * 100).toFixed(1)) : 0
+      };
+    }).sort((a, b) => b.tokens - a.tokens);
     const models = [...modelAgg.entries()].map(([modelName, v]) => {
       const mTok = v.inputTokens + v.cacheReadTokens + v.outputTokens;
       const mPrompt = v.inputTokens + v.cacheReadTokens;
       return {
         modelName,
+        provider: v.provider ?? inferModelProvider(modelName),
         requests: v.requests,
+        failedRequests: v.failedRequests,
         inputTokens: v.inputTokens,
         cacheReadTokens: v.cacheReadTokens,
         outputTokens: v.outputTokens,
         thinkingTokens: v.thinkingTokens,
-        cacheHitRate: mPrompt > 0 ? Number((v.cacheReadTokens / mPrompt * 100).toFixed(1)) : 0,
+        cacheHitRate: mPrompt > 0 ? Number((v.cacheReadTokens / mPrompt * 100).toFixed(2)) : 0,
         estimatedCostUsd: Number(v.costUsd.toFixed(4)),
         avgTps: v.streamMs > 0 ? Number((v.streamTok / (v.streamMs / 1e3)).toFixed(1)) : null,
         peakTps: v.peakTps > 0 ? Number(v.peakTps.toFixed(1)) : null,
+        timedSpeedCount: v.timedSpeedCount,
         avgTtftMs: v.ttftCnt > 0 ? Math.round(v.ttftSum / v.ttftCnt) : null,
+        ttftCount: v.ttftCnt,
         sharePercent: totalTokens > 0 ? Number((mTok / totalTokens * 100).toFixed(1)) : 0
       };
     }).sort((a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens));
+    const providerBreakdown = toDimRows(providerAgg);
+    const sourceBreakdown = toDimRows(sourceAgg);
+    const modelProviderBreakdown = toDimRows(modelProviderAgg);
     recentRequests.sort((a, b) => b.timestampMs - a.timestampMs);
     recentSessions.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
     const spanDenom = range === "today" ? 1 : range === "7d" ? 7 : range === "30d" ? Math.max(1, Math.min(30, activeDaysCount || 1)) : Math.max(1, activeDaysCount);
@@ -1845,6 +2077,8 @@ var SqliteAnalyticsService = class {
       cliRequests,
       cliTokens,
       totalRequests,
+      failedRequests,
+      unpricedRequests,
       totalTokens,
       totalInputTokens,
       totalCacheReadTokens,
@@ -1856,6 +2090,9 @@ var SqliteAnalyticsService = class {
       estimatedCacheSavedUsd: Number(estimatedCacheSavedUsd.toFixed(4)),
       avgStreamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1e3)).toFixed(1)) : null,
       peakStreamingTps: peakStreamingTps > 0 ? Number(peakStreamingTps.toFixed(1)) : null,
+      timedSpeedCount,
+      avgTtftMs,
+      ttftCount: ttftSamples.length,
       medianTtftMs,
       p90TtftMs,
       activeDaysCount,
@@ -1869,10 +2106,14 @@ var SqliteAnalyticsService = class {
       trendBuckets,
       heatmapMode,
       heatmap,
+      heatmap53w,
       trimmedWeeksHeatmap,
       todayQuarterSlots,
       weeklyHourMatrix,
       models,
+      providerBreakdown,
+      sourceBreakdown,
+      modelProviderBreakdown,
       recentSessions: recentSessions.slice(0, 12),
       recentRequests: recentRequests.slice(0, maxRequests)
     };
@@ -1916,9 +2157,10 @@ function summarizeToolCall(call) {
   const args = call.args && typeof call.args === "object" ? call.args : {};
   const prettyName = TOOL_LABEL_MAP[rawName] || rawName.replace(/^mcp_[^_]+_/, "");
   if (typeof args.toolSummary === "string" && args.toolSummary.trim()) {
+    const summary = args.toolSummary.trim();
     return {
-      label: `${prettyName} \xB7 ${args.toolSummary.trim().slice(0, 34)}`,
-      detail: args.toolSummary.trim()
+      label: `${prettyName} \xB7 ${summary.length > 56 ? `${summary.slice(0, 56)}\u2026` : summary}`,
+      detail: summary
     };
   }
   if (typeof args.Path === "string" && args.Path.trim()) {
@@ -1926,14 +2168,17 @@ function summarizeToolCall(call) {
     return { label: `${prettyName} \xB7 ${file}`, detail: args.Path.trim() };
   }
   if (typeof args.CommandLine === "string" && args.CommandLine.trim()) {
-    const cmd = args.CommandLine.trim().split("\n")[0].slice(0, 36);
-    return { label: `\u547D\u4EE4 \xB7 ${cmd}`, detail: args.CommandLine.trim().slice(0, 140) };
+    const first = args.CommandLine.trim().split("\n")[0];
+    return {
+      label: `\u547D\u4EE4 \xB7 ${first.length > 56 ? `${first.slice(0, 56)}\u2026` : first}`,
+      detail: args.CommandLine.trim().slice(0, 160)
+    };
   }
   if (typeof args.Role === "string" && args.Role.trim()) {
-    return { label: `\u5B50\u4EE3\u7406 \xB7 ${args.Role.trim().slice(0, 28)}`, detail: args.Role.trim() };
+    return { label: `\u5B50\u4EE3\u7406 \xB7 ${args.Role.trim().slice(0, 42)}`, detail: args.Role.trim() };
   }
   if (typeof args.query === "string" && args.query.trim()) {
-    return { label: `\u641C\u7D22 \xB7 ${args.query.trim().slice(0, 28)}`, detail: args.query.trim() };
+    return { label: `\u641C\u7D22 \xB7 ${args.query.trim().slice(0, 46)}`, detail: args.query.trim() };
   }
   return { label: prettyName, detail: rawName };
 }
@@ -2172,7 +2417,7 @@ var TaskProgressService = class {
       updatedAtMs,
       elapsedMs,
       items: latestSteps.slice(0, 14),
-      recentTimeline: timeline.slice(-6).reverse()
+      recentTimeline: timeline.slice(-12).reverse()
     };
     this.cache.set(cid, { stamp, snapshot });
     return snapshot;
@@ -2346,8 +2591,267 @@ function resolveCliModelAndEffort(configuredModel, configuredEffort) {
 import { existsSync as existsSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync3, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { join as join7 } from "node:path";
+
+// src/shared/themes.ts
+var PRISM_THEME_SPECS = [
+  // ===== 精选浅色主题（5 套） =====
+  {
+    id: "crystal",
+    scheme: "light",
+    name: "\u51B0\u5DDD\u7409\u7483",
+    nameTw: "\u51B0\u5DDD\u7409\u7483",
+    nameEn: "Glacier Quartz",
+    desc: "\u901A\u900F\u51B7\u767D\u51B0\u84DD\u6D45\u8272",
+    swatch: "linear-gradient(135deg,#f4f7fc 0%,#e0f2fe 54%,#0d9488 100%)",
+    dots: ["#f4f7fc", "#ffffff", "#0d9488"],
+    popover: {
+      panelBg: "rgba(255, 255, 255, 0.985)",
+      cardBg: "#f6f9fd",
+      subCardBg: "#ffffff",
+      border: "rgba(148, 163, 184, 0.28)",
+      borderSub: "rgba(148, 163, 184, 0.19)",
+      text: "#0f172a",
+      muted: "#5b6b82",
+      hoverBg: "rgba(15, 23, 42, 0.045)",
+      trackBg: "rgba(15, 23, 42, 0.08)",
+      indigo: "#0d9488",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(14, 165, 233, 0.48) 50%, transparent 92%)",
+      theadBg: "#f3f7fc",
+      heatEmptyBg: "#e6ecf5",
+      heatEmptyBorder: "rgba(100, 116, 139, 0.24)"
+    }
+  },
+  {
+    id: "paper",
+    scheme: "light",
+    name: "\u6696\u7EB8\u4E66\u5377",
+    nameTw: "\u6696\u7D19\u66F8\u5377",
+    nameEn: "Flexoki Paper",
+    desc: "\u7C73\u767D\u7F8A\u76AE\u7EB8\u6696\u8C03\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#faf7f0 0%,#efe7d6 54%,#24837b 100%)",
+    dots: ["#faf7f0", "#fffdf8", "#24837b"],
+    popover: {
+      panelBg: "rgba(253, 250, 243, 0.985)",
+      cardBg: "#f4efe3",
+      subCardBg: "#fffdf8",
+      border: "rgba(92, 80, 62, 0.22)",
+      borderSub: "rgba(92, 80, 62, 0.13)",
+      text: "#23201c",
+      muted: "#665e52",
+      hoverBg: "rgba(65, 53, 36, 0.05)",
+      trackBg: "rgba(65, 53, 36, 0.09)",
+      indigo: "#24837b",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(188, 82, 21, 0.42) 50%, transparent 92%)",
+      theadBg: "#f1ebe0",
+      heatEmptyBg: "#ebe4d5",
+      heatEmptyBorder: "rgba(92, 80, 62, 0.22)"
+    }
+  },
+  {
+    id: "latte",
+    scheme: "light",
+    name: "\u62FF\u94C1\u67D4\u96FE",
+    nameTw: "\u62FF\u9435\u67D4\u9727",
+    nameEn: "Catppuccin Latte",
+    desc: "\u67D4\u548C\u5976\u6CB9\u7C89\u5F69\u84DD\u7D2B",
+    swatch: "linear-gradient(135deg,#eff1f5 0%,#dce0e8 50%,#1e66f5 78%,#8839ef 100%)",
+    dots: ["#eff1f5", "#fafbfd", "#1e66f5"],
+    popover: {
+      panelBg: "rgba(248, 249, 252, 0.985)",
+      cardBg: "#eff1f5",
+      subCardBg: "#ffffff",
+      border: "rgba(76, 79, 105, 0.20)",
+      borderSub: "rgba(76, 79, 105, 0.12)",
+      text: "#4c4f69",
+      muted: "#6c6f85",
+      hoverBg: "rgba(76, 79, 105, 0.055)",
+      trackBg: "rgba(76, 79, 105, 0.10)",
+      indigo: "#1e66f5",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(136, 57, 239, 0.44) 50%, transparent 92%)",
+      theadBg: "#e8ebf1",
+      heatEmptyBg: "#e4e8f0",
+      heatEmptyBorder: "rgba(76, 79, 105, 0.22)"
+    }
+  },
+  {
+    id: "dawn",
+    scheme: "light",
+    name: "\u73AB\u7470\u6668\u66E6",
+    nameTw: "\u73AB\u7470\u6668\u66E6",
+    nameEn: "Ros\xE9 Pine Dawn",
+    desc: "\u4F4E\u9971\u548C\u67D4\u7C89\u66AE\u7D2B\u96C5\u81F4",
+    swatch: "linear-gradient(135deg,#faf4ed 0%,#f2e9e1 52%,#b4637a 82%,#907aa9 100%)",
+    dots: ["#faf4ed", "#fffaf3", "#b4637a"],
+    popover: {
+      panelBg: "rgba(255, 250, 244, 0.985)",
+      cardBg: "#f5eee6",
+      subCardBg: "#fffcf8",
+      border: "rgba(87, 82, 121, 0.20)",
+      borderSub: "rgba(87, 82, 121, 0.12)",
+      text: "#464164",
+      muted: "#6e6987",
+      hoverBg: "rgba(87, 82, 121, 0.05)",
+      trackBg: "rgba(87, 82, 121, 0.095)",
+      indigo: "#b4637a",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(180, 99, 122, 0.45) 50%, transparent 92%)",
+      theadBg: "#f2eae1",
+      heatEmptyBg: "#eee4db",
+      heatEmptyBorder: "rgba(87, 82, 121, 0.21)"
+    }
+  },
+  {
+    id: "sage",
+    scheme: "light",
+    name: "\u9752\u5C9A\u7AF9\u97F5",
+    nameTw: "\u9752\u5D50\u7AF9\u97FB",
+    nameEn: "Everforest Sage",
+    desc: "\u6E05\u96C5\u6DE1\u9752\u68EE\u7CFB\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#f2f6ee 0%,#e2ecdc 52%,#2d8659 100%)",
+    dots: ["#f2f6ee", "#fafdf7", "#2d8659"],
+    popover: {
+      panelBg: "rgba(249, 252, 246, 0.985)",
+      cardBg: "#ecf2e7",
+      subCardBg: "#fcfef9",
+      border: "rgba(39, 55, 45, 0.19)",
+      borderSub: "rgba(39, 55, 45, 0.11)",
+      text: "#27372d",
+      muted: "#53675b",
+      hoverBg: "rgba(39, 55, 45, 0.05)",
+      trackBg: "rgba(39, 55, 45, 0.09)",
+      indigo: "#2d8659",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(45, 134, 89, 0.44) 50%, transparent 92%)",
+      theadBg: "#e7efe1",
+      heatEmptyBg: "#e0ebda",
+      heatEmptyBorder: "rgba(39, 55, 45, 0.21)"
+    }
+  },
+  // ===== 深邃暗色与自适应主题（5 套） =====
+  {
+    id: "obsidian",
+    scheme: "dark",
+    name: "\u661F\u8680\u66DC\u77F3",
+    nameTw: "\u661F\u8755\u66DC\u77F3",
+    nameEn: "Eclipse Obsidian",
+    desc: "\u51B7\u77F3\u58A8\u65D7\u8230\u6697\u8272",
+    swatch: "linear-gradient(135deg,#0b0d12 0%,#1a1e28 55%,#2dd4bf 100%)",
+    dots: ["#0b0d12", "#1a1e28", "#2dd4bf"],
+    popover: {
+      panelBg: "rgba(17, 19, 26, 0.98)",
+      cardBg: "rgba(255, 255, 255, 0.035)",
+      subCardBg: "rgba(255, 255, 255, 0.032)",
+      border: "rgba(255, 255, 255, 0.11)",
+      borderSub: "rgba(255, 255, 255, 0.072)",
+      text: "#eceef2",
+      muted: "#949cad",
+      hoverBg: "rgba(255, 255, 255, 0.07)",
+      trackBg: "rgba(255, 255, 255, 0.09)",
+      indigo: "#818cf8",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(45, 212, 191, 0.45) 50%, transparent 92%)",
+      theadBg: "#181b24",
+      heatEmptyBg: "#23283a",
+      heatEmptyBorder: "rgba(148, 163, 184, 0.20)"
+    }
+  },
+  {
+    id: "pine",
+    scheme: "dark",
+    name: "\u677E\u70DF\u58A8\u97F5",
+    nameTw: "\u677E\u7159\u58A8\u97FB",
+    nameEn: "Smoky Pine",
+    desc: "\u4F4E\u84DD\u5149\u6696\u70AD\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#11100e 0%,#26211a 55%,#f59e0b 100%)",
+    dots: ["#11100e", "#221f1b", "#f59e0b"],
+    popover: {
+      panelBg: "rgba(22, 20, 17, 0.98)",
+      cardBg: "rgba(245, 232, 210, 0.04)",
+      subCardBg: "rgba(245, 232, 210, 0.034)",
+      border: "rgba(245, 232, 210, 0.13)",
+      borderSub: "rgba(245, 232, 210, 0.08)",
+      text: "#f3ede2",
+      muted: "#aba08e",
+      hoverBg: "rgba(245, 232, 210, 0.08)",
+      trackBg: "rgba(245, 232, 210, 0.10)",
+      indigo: "#fbbf24",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(245, 158, 11, 0.48) 50%, transparent 92%)",
+      theadBg: "#1f1c18",
+      heatEmptyBg: "#2d2720",
+      heatEmptyBorder: "rgba(245, 232, 210, 0.19)"
+    }
+  },
+  {
+    id: "aurora",
+    scheme: "dark",
+    name: "\u6781\u5149\u5E7B\u5883",
+    nameTw: "\u6975\u5149\u5E7B\u5883",
+    nameEn: "Aurora Borealis",
+    desc: "\u6DF1\u84DD\u591C\u5E55\u6D41\u52A8\u5149\u5E26",
+    swatch: "linear-gradient(135deg,#070b16 0%,#1e3a8a 48%,#38bdf8 78%,#a78bfa 100%)",
+    dots: ["#070b16", "#151e34", "#38bdf8"],
+    popover: {
+      panelBg: "rgba(13, 19, 36, 0.98)",
+      cardBg: "rgba(148, 187, 255, 0.048)",
+      subCardBg: "rgba(148, 187, 255, 0.036)",
+      border: "rgba(148, 187, 255, 0.16)",
+      borderSub: "rgba(148, 187, 255, 0.10)",
+      text: "#edf4ff",
+      muted: "#93a7cc",
+      hoverBg: "rgba(125, 211, 252, 0.09)",
+      trackBg: "rgba(148, 187, 255, 0.12)",
+      indigo: "#38bdf8",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(56, 189, 248, 0.52) 45%, rgba(167, 139, 250, 0.5) 65%, transparent 92%)",
+      theadBg: "#131c32",
+      heatEmptyBg: "#1d2946",
+      heatEmptyBorder: "rgba(148, 187, 255, 0.22)"
+    }
+  },
+  {
+    id: "nord",
+    scheme: "dark",
+    name: "\u5317\u6B27\u6781\u591C",
+    nameTw: "\u5317\u6B50\u6975\u591C",
+    nameEn: "Nord Polar Night",
+    desc: "\u7ECF\u5178\u51B0\u971C\u96FE\u84DD\u4F4E\u75B2\u52B3",
+    swatch: "linear-gradient(135deg,#242933 0%,#3b4252 54%,#88c0d0 100%)",
+    dots: ["#242933", "#2e3440", "#88c0d0"],
+    popover: {
+      panelBg: "rgba(40, 46, 57, 0.985)",
+      cardBg: "rgba(236, 239, 244, 0.048)",
+      subCardBg: "rgba(236, 239, 244, 0.038)",
+      border: "rgba(216, 222, 233, 0.15)",
+      borderSub: "rgba(216, 222, 233, 0.09)",
+      text: "#eceff4",
+      muted: "#aeb9cc",
+      hoverBg: "rgba(136, 192, 208, 0.11)",
+      trackBg: "rgba(216, 222, 233, 0.12)",
+      indigo: "#88c0d0",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(136, 192, 208, 0.52) 50%, transparent 92%)",
+      theadBg: "#2c3340",
+      heatEmptyBg: "#3c4456",
+      heatEmptyBorder: "rgba(216, 222, 233, 0.22)"
+    }
+  },
+  {
+    id: "host",
+    scheme: "auto",
+    name: "\u8DDF\u968F\u7CFB\u7EDF",
+    nameTw: "\u8DDF\u96A8\u7CFB\u7D71",
+    nameEn: "Follow System",
+    desc: "\u81EA\u9002\u5E94\u5F53\u524D\u4E3B\u754C\u9762",
+    swatch: "linear-gradient(135deg,#0f172a 0%,#0f172a 50%,#f1f5f9 50%,#f1f5f9 100%)",
+    dots: ["#0f172a", "#64748b", "#f1f5f9"]
+  }
+];
+var PRISM_THEME_IDS = PRISM_THEME_SPECS.map((t) => t.id);
+var THEME_BY_ID = new Map(PRISM_THEME_SPECS.map((t) => [t.id, t]));
+function isPrismThemeMode(val) {
+  return typeof val === "string" && THEME_BY_ID.has(val);
+}
+
+// src/shared/settings.ts
 var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
 var DEFAULT_AUTO_TITLE_MODEL = "gemini-3.8-flash";
+var DEFAULT_MASCOT_MODEL = "auto";
+var DEFAULT_MASCOT_EFFORT = "low";
 var DEFAULT_SETTINGS = {
   version: 1,
   appearance: {
@@ -2407,11 +2911,15 @@ var DEFAULT_SETTINGS = {
   },
   layer2Cdp: {
     enabled: false,
+    autoRelaunchCdp: true,
     theme: true,
     vial: true,
     mascot: true,
     mascotSpecies: "prism-sprite",
     mascotDuo: false,
+    mascotRoster: ["prism-sprite"],
+    mascotModel: DEFAULT_MASCOT_MODEL,
+    mascotEffort: DEFAULT_MASCOT_EFFORT,
     taskProgress: true,
     unreadBadge: true,
     codeFold: false,
@@ -2435,7 +2943,7 @@ function clampInt(val, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(val)));
 }
 function normalizeTheme(val) {
-  if (val === "obsidian" || val === "pine" || val === "aurora" || val === "crystal" || val === "host") return val;
+  if (isPrismThemeMode(val)) return val;
   return DEFAULT_SETTINGS.appearance.theme;
 }
 function normalizeMotionLevel(val) {
@@ -2446,9 +2954,39 @@ function normalizeAccentPreset(val) {
   if (val === "prism" || val === "iris" || val === "amber" || val === "cobalt" || val === "model") return val;
   return DEFAULT_SETTINGS.appearance.accentPreset;
 }
+var MAX_MASCOT_ROSTER = 3;
+var ALL_MASCOT_SPECIES = [
+  "prism-sprite",
+  "quantum-fox",
+  "astro-owl",
+  "crystal-slime",
+  "nebula-cat",
+  "cyber-shiba",
+  "aurora-dragon",
+  "star-bunny"
+];
+function isMascotSpecies(val) {
+  return typeof val === "string" && ALL_MASCOT_SPECIES.includes(val);
+}
 function normalizeMascotSpecies(val) {
-  if (val === "prism-sprite" || val === "quantum-fox" || val === "astro-owl" || val === "crystal-slime") return val;
+  if (isMascotSpecies(val)) return val;
   return DEFAULT_SETTINGS.layer2Cdp.mascotSpecies;
+}
+function pickNextMascotSpecies(primary) {
+  const idx = ALL_MASCOT_SPECIES.indexOf(primary);
+  return ALL_MASCOT_SPECIES[(idx + 1) % ALL_MASCOT_SPECIES.length];
+}
+function normalizeMascotRoster(rawRoster, fallbackSpecies, fallbackDuo) {
+  if (Array.isArray(rawRoster)) {
+    const out = [];
+    for (const item of rawRoster) {
+      if (!isMascotSpecies(item) || out.includes(item)) continue;
+      out.push(item);
+      if (out.length >= MAX_MASCOT_ROSTER) break;
+    }
+    if (out.length > 0) return out;
+  }
+  return fallbackDuo ? [fallbackSpecies, pickNextMascotSpecies(fallbackSpecies)] : [fallbackSpecies];
 }
 function normalizeToolLoading(val) {
   return val === "lazy" ? "lazy" : "eager";
@@ -2476,6 +3014,14 @@ function normalizeAutoTitleModel(val) {
     if (cleaned && /^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
   }
   return DEFAULT_AUTO_TITLE_MODEL;
+}
+function normalizeMascotModel(val) {
+  if (typeof val === "string") {
+    const cleaned = val.trim().slice(0, 120);
+    if (!cleaned || cleaned.toLowerCase() === "auto") return DEFAULT_MASCOT_MODEL;
+    if (/^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
+  }
+  return DEFAULT_MASCOT_MODEL;
 }
 function normalizeCustomPrompt(val) {
   if (typeof val !== "string") return "";
@@ -2564,19 +3110,28 @@ function mergeSettings(raw) {
       backgroundIntervalSec: clampInt(q.backgroundIntervalSec, DEFAULT_SETTINGS.quota.backgroundIntervalSec, 60, 600),
       lowThresholdPercent: clampInt(q.lowThresholdPercent, DEFAULT_SETTINGS.quota.lowThresholdPercent, 5, 50)
     },
-    layer2Cdp: {
-      enabled: typeof l2.enabled === "boolean" ? l2.enabled : DEFAULT_SETTINGS.layer2Cdp.enabled,
-      theme: typeof l2.theme === "boolean" ? l2.theme : DEFAULT_SETTINGS.layer2Cdp.theme,
-      vial: typeof l2.vial === "boolean" ? l2.vial : DEFAULT_SETTINGS.layer2Cdp.vial,
-      mascot: typeof l2.mascot === "boolean" ? l2.mascot : DEFAULT_SETTINGS.layer2Cdp.mascot,
-      mascotSpecies: normalizeMascotSpecies(l2.mascotSpecies),
-      mascotDuo: typeof l2.mascotDuo === "boolean" ? l2.mascotDuo : DEFAULT_SETTINGS.layer2Cdp.mascotDuo,
-      taskProgress: typeof l2.taskProgress === "boolean" ? l2.taskProgress : DEFAULT_SETTINGS.layer2Cdp.taskProgress,
-      unreadBadge: typeof l2.unreadBadge === "boolean" ? l2.unreadBadge : DEFAULT_SETTINGS.layer2Cdp.unreadBadge,
-      codeFold: typeof l2.codeFold === "boolean" ? l2.codeFold : DEFAULT_SETTINGS.layer2Cdp.codeFold,
-      effortSlider: typeof l2.effortSlider === "boolean" ? l2.effortSlider : DEFAULT_SETTINGS.layer2Cdp.effortSlider,
-      contextMenuBtw: typeof l2.contextMenuBtw === "boolean" ? l2.contextMenuBtw : DEFAULT_SETTINGS.layer2Cdp.contextMenuBtw
-    }
+    layer2Cdp: (() => {
+      const fallbackSpecies = normalizeMascotSpecies(l2.mascotSpecies);
+      const fallbackDuo = typeof l2.mascotDuo === "boolean" ? l2.mascotDuo : DEFAULT_SETTINGS.layer2Cdp.mascotDuo;
+      const mascotRoster = normalizeMascotRoster(l2.mascotRoster, fallbackSpecies, fallbackDuo);
+      return {
+        enabled: typeof l2.enabled === "boolean" ? l2.enabled : DEFAULT_SETTINGS.layer2Cdp.enabled,
+        autoRelaunchCdp: typeof l2.autoRelaunchCdp === "boolean" ? l2.autoRelaunchCdp : DEFAULT_SETTINGS.layer2Cdp.autoRelaunchCdp,
+        theme: typeof l2.theme === "boolean" ? l2.theme : DEFAULT_SETTINGS.layer2Cdp.theme,
+        vial: typeof l2.vial === "boolean" ? l2.vial : DEFAULT_SETTINGS.layer2Cdp.vial,
+        mascot: typeof l2.mascot === "boolean" ? l2.mascot : DEFAULT_SETTINGS.layer2Cdp.mascot,
+        mascotSpecies: mascotRoster[0],
+        mascotDuo: mascotRoster.length >= 2,
+        mascotRoster,
+        mascotModel: normalizeMascotModel(l2.mascotModel),
+        mascotEffort: normalizeAutoTitleEffort(l2.mascotEffort),
+        taskProgress: typeof l2.taskProgress === "boolean" ? l2.taskProgress : DEFAULT_SETTINGS.layer2Cdp.taskProgress,
+        unreadBadge: typeof l2.unreadBadge === "boolean" ? l2.unreadBadge : DEFAULT_SETTINGS.layer2Cdp.unreadBadge,
+        codeFold: typeof l2.codeFold === "boolean" ? l2.codeFold : DEFAULT_SETTINGS.layer2Cdp.codeFold,
+        effortSlider: typeof l2.effortSlider === "boolean" ? l2.effortSlider : DEFAULT_SETTINGS.layer2Cdp.effortSlider,
+        contextMenuBtw: typeof l2.contextMenuBtw === "boolean" ? l2.contextMenuBtw : DEFAULT_SETTINGS.layer2Cdp.contextMenuBtw
+      };
+    })()
   };
 }
 function loadSettings(dataDir2) {
@@ -2646,10 +3201,31 @@ function saveSettings(dataDir2, patch) {
       ...current.quota,
       ...patchObj.quota && typeof patchObj.quota === "object" ? patchObj.quota : {}
     },
-    layer2Cdp: {
-      ...current.layer2Cdp,
-      ...patchObj.layer2Cdp && typeof patchObj.layer2Cdp === "object" ? patchObj.layer2Cdp : {}
-    }
+    layer2Cdp: (() => {
+      const patchL2 = patchObj.layer2Cdp && typeof patchObj.layer2Cdp === "object" ? patchObj.layer2Cdp : {};
+      const mergedL2 = {
+        ...current.layer2Cdp,
+        ...patchL2
+      };
+      if (!Array.isArray(patchL2.mascotRoster) && (patchL2.mascotSpecies !== void 0 || typeof patchL2.mascotDuo === "boolean")) {
+        const nextPrimary = normalizeMascotSpecies(
+          patchL2.mascotSpecies !== void 0 ? patchL2.mascotSpecies : current.layer2Cdp.mascotSpecies
+        );
+        const curRoster = current.layer2Cdp.mascotRoster;
+        if (typeof patchL2.mascotDuo === "boolean") {
+          if (patchL2.mascotDuo) {
+            const partner = curRoster.find((sp) => sp !== nextPrimary) ?? pickNextMascotSpecies(nextPrimary);
+            mergedL2.mascotRoster = [nextPrimary, partner];
+          } else {
+            mergedL2.mascotRoster = [nextPrimary];
+          }
+        } else {
+          const rest = curRoster.filter((sp) => sp !== nextPrimary);
+          mergedL2.mascotRoster = [nextPrimary, ...rest].slice(0, Math.max(1, curRoster.length));
+        }
+      }
+      return mergedL2;
+    })()
   });
   const filePath = join7(dataDir2, "settings.json");
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -3555,7 +4131,7 @@ function updatePluginRulesFromVendor(pluginRoot2, version) {
     "\u672C\u63D2\u4EF6\u4E25\u683C\u8FD0\u884C\u5728 Google Antigravity \u5B98\u65B9\u5408\u89C4\u6846\u67B6\u5185\uFF0C\u6574\u5408\u5149\u5B66\u76D1\u63A7\u770B\u677F\uFF08`agy-prism-suite_prism`\uFF09\u4E0E\u6258\u7BA1\u4E0A\u6E38 `INK-Q/agy-fast` \u6279\u91CF\u63D0\u901F\u5957\u4EF6\uFF08`agy-prism-suite_fast`\uFF09\u3002",
     "",
     "## 1. \u9762\u677F\u4E0E\u989D\u5EA6\u67E5\u8BE2",
-    "- \u7528\u6237\u8BE2\u95EE\u5B9E\u65F6 5h/7d \u6A21\u578B\u989D\u5EA6\u3001\u4E0A\u4E0B\u6587\u6C34\u4F4D\u300153 \u5468\u70ED\u529B\u56FE\u6216\u5E0C\u671B\u4F7F\u7528 Model Lab \u5143\u7D20\u5468\u671F\u8868\u67E5\u770B\u6A21\u578B\u4F59\u91CF\u65F6\uFF0C\u8C03\u7528 `open_prism_monitor`\uFF08\u53F3\u4FA7\u6D6E\u7A97\uFF09\u6216 `open_prism_dashboard`\uFF08\u5168\u5C4F\u770B\u677F\uFF09\u3002",
+    "- \u7528\u6237\u8BE2\u95EE\u5B9E\u65F6 5h/7d \u6A21\u578B\u989D\u5EA6\u3001\u4E0A\u4E0B\u6587\u6C34\u4F4D\u300153 \u5468\u70ED\u529B\u56FE\u6216\u5E0C\u671B\u4F7F\u7528 Model Lab \u5143\u7D20\u5468\u671F\u8868\u67E5\u770B\u6A21\u578B\u4F59\u91CF\u65F6\uFF0C\u8C03\u7528 `open_prism_dashboard`\uFF08\u5168\u5C4F\u770B\u677F\uFF09\u3002",
     "- \u5207\u52FF\u731C\u6D4B\u989D\u5EA6\u6216\u7F16\u9020\u6A21\u578B\u5269\u4F59\u6BD4\u4F8B\u3002",
     "- \u82E5\u68C0\u6D4B\u5230 `SessionStart` \u6CE8\u5165\u7684\u542F\u52A8\u5FEB\u7167\uFF08`[agy-fast` \u6216 `[agy-prism-suite startup snapshot]`\uFF09\uFF0C\u76F4\u63A5\u590D\u7528\u5176 Git \u4E0E\u76EE\u5F55\u4FE1\u606F\uFF0C\u52FF\u91CD\u590D\u8FD0\u884C `ls` \u6216 `git status`\u3002",
     ""
@@ -3716,26 +4292,68 @@ async function syncAgyFastUpstream(pluginRoot2, options) {
 }
 async function runAgyFastBenchmark(pluginRoot2, recent = 10) {
   const benchPath = join9(resolveVendorDir(pluginRoot2), "dist", "benchmark.mjs");
-  if (!existsSync9(benchPath)) {
-    return { ok: false, output: "", error: "\u672A\u627E\u5230 vendor/agy-fast/dist/benchmark.mjs\uFF0C\u8BF7\u5148\u540C\u6B65\u4E0A\u6E38 agy-fast\u3002" };
-  }
   const safeRecent = Math.max(1, Math.min(50, Math.round(recent)));
+  const generatedAtMs = Date.now();
+  if (!existsSync9(benchPath)) {
+    return {
+      ok: false,
+      recent: safeRecent,
+      generatedAtMs,
+      report: null,
+      output: "",
+      error: "\u672A\u627E\u5230 vendor/agy-fast/dist/benchmark.mjs\uFF0C\u8BF7\u5148\u540C\u6B65\u4E0A\u6E38 agy-fast\u3002"
+    };
+  }
   try {
     const { stdout, stderr } = await execFileAsync(
       "node",
-      [benchPath, "analyze", "--local", "--recent", String(safeRecent)],
+      [benchPath, "analyze", "--local", "--recent", String(safeRecent), "--split-usage", "--json"],
       {
         timeout: 25e3,
         maxBuffer: 2e6,
         env: { ...process.env, NO_COLOR: "1" }
       }
     );
-    const cleaned = `${stdout}${stderr ? `
-${stderr}` : ""}`.replace(/\x1b\[[0-9;]*m/g, "").trim();
-    return { ok: true, output: cleaned || "(\u672C\u5730\u6682\u65E0\u53EF\u5206\u6790\u7684 Antigravity \u4F1A\u8BDD\u65E5\u5FD7)" };
+    const cleanedStdout = stdout.replace(/\x1b\[[0-9;]*m/g, "").trim();
+    const cleanedStderr = stderr.replace(/\x1b\[[0-9;]*m/g, "").trim();
+    if (!cleanedStdout) {
+      return {
+        ok: true,
+        recent: safeRecent,
+        generatedAtMs,
+        report: null,
+        warning: cleanedStderr || void 0,
+        output: "\u672C\u5730\u6682\u65E0\u53EF\u5206\u6790\u7684 Antigravity \u4F1A\u8BDD\u65E5\u5FD7"
+      };
+    }
+    const parsed = JSON.parse(cleanedStdout);
+    if (!parsed || !parsed.overall || !parsed.withAgyFast || !parsed.withoutAgyFast) {
+      return {
+        ok: false,
+        recent: safeRecent,
+        generatedAtMs,
+        report: null,
+        warning: cleanedStderr || void 0,
+        output: "",
+        error: "\u57FA\u51C6\u8FD4\u56DE\u6570\u636E\u7F3A\u5C11\u5206\u7EC4\u6307\u6807\u7ED3\u6784\uFF0C\u8BF7\u5C1D\u8BD5\u540C\u6B65\u4E0A\u6E38 agy-fast\u3002"
+      };
+    }
+    const report = parsed;
+    const summary = `\u5DF2\u5206\u6790\u8FD1 ${report.overall.sessions} \u4E2A\u4F1A\u8BDD\uFF08\u542F\u7528 agy-fast ${report.overall.sessionsWithAgyFast}/${report.overall.sessions}\uFF0C\u6709\u6548\u541E\u5410 ${report.overall.effectiveTps.toFixed(1)} tok/s\uFF09`;
+    return {
+      ok: true,
+      recent: safeRecent,
+      generatedAtMs,
+      report,
+      warning: cleanedStderr || void 0,
+      output: summary
+    };
   } catch (err) {
     return {
       ok: false,
+      recent: safeRecent,
+      generatedAtMs,
+      report: null,
       output: "",
       error: err instanceof Error ? err.message : String(err)
     };
@@ -3762,7 +4380,6 @@ var LOCALE_EN = {
     "topbar.refresh": "Refresh",
     "topbar.refreshing": "Refreshing...",
     "tab.overview": "Global Overview",
-    "tab.monitor": "Live Workspace",
     "tab.quota": "Models & Quota",
     "tab.analytics": "Global Overview",
     "tab.search": "Session Center",
@@ -3770,9 +4387,16 @@ var LOCALE_EN = {
     "tab.settings": "Preferences",
     "settings.appearance.title": "Visual Themes & Motion",
     "settings.appearance.theme": "Color Theme",
-    "settings.appearance.theme.desc": "5 curated optical themes persisted immediately across panels and host",
+    "settings.appearance.theme.desc": "10 curated light & dark themes (5 soothing light palettes) synced across panels and host",
     "settings.theme.obsidian": "Eclipse Obsidian",
+    "settings.theme.pine": "Smoky Pine",
+    "settings.theme.aurora": "Aurora Borealis",
+    "settings.theme.nord": "Nord Polar Night",
     "settings.theme.crystal": "Glacier Quartz",
+    "settings.theme.paper": "Flexoki Paper",
+    "settings.theme.latte": "Catppuccin Latte",
+    "settings.theme.dawn": "Ros\xE9 Pine Dawn",
+    "settings.theme.sage": "Everforest Sage",
     "settings.theme.host": "Follow System",
     "settings.i18n.title": "Language & Localization",
     "settings.i18n.enabled": "Enable Global Localization",
@@ -4489,7 +5113,126 @@ var HOST_SETTINGS_EXACT_ZH_CN = {
   "Files modified by the agent in this conversation": "\u667A\u80FD\u4F53\u5728\u672C\u5BF9\u8BDD\u4E2D\u4FEE\u6539\u8FC7\u7684\u6587\u4EF6\u5217\u8868",
   "Only stored on your machine.": "\u4EC5\u4FDD\u5B58\u5728\u4F60\u7684\u672C\u673A\u8BBE\u5907\u4E2D\u3002",
   "Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.": "\u8D1F\u8D23\u6267\u884C\u5177\u4F53\u8BA1\u5212\uFF08\u68C0\u7D22\u3001\u7F16\u8F91\u3001\u6784\u5EFA\u4E0E\u6D4B\u8BD5\uFF09\uFF0C\u5EFA\u8BAE\u9009\u62E9\u66F4\u5FEB\u3001\u6210\u672C\u66F4\u4F4E\u7684\u6A21\u578B\u3002",
-  "The conversation was compacted while generating this response.": "\u751F\u6210\u6B64\u56DE\u590D\u671F\u95F4\u5DF2\u81EA\u52A8\u538B\u7F29\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u3002"
+  "The conversation was compacted while generating this response.": "\u751F\u6210\u6B64\u56DE\u590D\u671F\u95F4\u5DF2\u81EA\u52A8\u538B\u7F29\u5BF9\u8BDD\u4E0A\u4E0B\u6587\u3002",
+  // ===== 通用、应用、快捷键、模型与用量、浏览器、侧边栏与独立对话补全 =====
+  "Knowledge Work": "\u77E5\u8BC6\u5DE5\u4F5C",
+  "Simplified interface for research, writing, and everyday tasks.": "\u9762\u5411\u7814\u7A76\u3001\u5199\u4F5C\u4E0E\u65E5\u5E38\u4EFB\u52A1\u7684\u7B80\u6D01\u754C\u9762\u3002",
+  "Software Engineering": "\u8F6F\u4EF6\u5DE5\u7A0B",
+  "Full interface for coding, developer tools, and managing agents.": "\u9762\u5411\u7F16\u7801\u3001\u5F00\u53D1\u8005\u5DE5\u5177\u4E0E\u7BA1\u7406\u667A\u80FD\u4F53\u7684\u5B8C\u6574\u754C\u9762\u3002",
+  "Keyboard shortcuts": "\u952E\u76D8\u5FEB\u6377\u952E",
+  "Voice mode": "\u8BED\u97F3\u6A21\u5F0F",
+  "The voice used in Voice mode. Powered by Gemini Live.": "\u8BED\u97F3\u6A21\u5F0F\u6240\u4F7F\u7528\u7684\u97F3\u8272\uFF0C\u7531 Gemini Live \u9A71\u52A8\u3002",
+  "The voice used in Voice mode.": "\u8BED\u97F3\u6A21\u5F0F\u6240\u4F7F\u7528\u7684\u97F3\u8272\u3002",
+  "Powered by Gemini Live.": "\u7531 Gemini Live \u9A71\u52A8\u3002",
+  "Not set": "\u672A\u8BBE\u7F6E",
+  "Change": "\u66F4\u6539",
+  "Change...": "\u66F4\u6539\u2026",
+  // 设置侧栏与全局入口
+  "Show All": "\u663E\u793A\u5168\u90E8",
+  "Show Less": "\u6536\u8D77\u5217\u8868",
+  "Not in Project": "\u672A\u5F52\u5C5E\u9879\u76EE",
+  "Conversations": "\u5BF9\u8BDD",
+  "Give Feedback": "\u63D0\u4EA4\u53CD\u9988",
+  // 应用程序页
+  "Manage Antigravity app settings.": "\u7BA1\u7406 Antigravity \u5E94\u7528\u8BBE\u7F6E\u3002",
+  "Notification settings": "\u901A\u77E5\u8BBE\u7F6E",
+  "To modify notification settings, open your operating system's system preferences.": "\u82E5\u8981\u4FEE\u6539\u901A\u77E5\u8BBE\u7F6E\uFF0C\u8BF7\u6253\u5F00\u64CD\u4F5C\u7CFB\u7EDF\u7684\u7CFB\u7EDF\u504F\u597D\u8BBE\u7F6E\u3002",
+  "Open System Preferences": "\u6253\u5F00\u7CFB\u7EDF\u504F\u597D\u8BBE\u7F6E",
+  "Open System Settings": "\u6253\u5F00\u7CFB\u7EDF\u8BBE\u7F6E",
+  "Version": "\u7248\u672C",
+  // 快捷键页
+  "Keyboard shortcuts for quick navigation and control.": "\u7528\u4E8E\u5FEB\u901F\u5BFC\u822A\u4E0E\u64CD\u4F5C\u7684\u952E\u76D8\u5FEB\u6377\u952E\u3002",
+  "Search shortcuts...": "\u641C\u7D22\u5FEB\u6377\u952E\u2026",
+  "Select Previous Conversation": "\u5207\u6362\u5230\u4E0A\u4E00\u4E2A\u5BF9\u8BDD",
+  "Select Next Conversation": "\u5207\u6362\u5230\u4E0B\u4E00\u4E2A\u5BF9\u8BDD",
+  "Select Previous Tab": "\u5207\u6362\u5230\u4E0A\u4E00\u4E2A\u6807\u7B7E\u9875",
+  "Select Next Tab": "\u5207\u6362\u5230\u4E0B\u4E00\u4E2A\u6807\u7B7E\u9875",
+  "Previous Conversation": "\u4E0A\u4E00\u4E2A\u5BF9\u8BDD",
+  "Next Conversation": "\u4E0B\u4E00\u4E2A\u5BF9\u8BDD",
+  "Previous Tab": "\u4E0A\u4E00\u4E2A\u6807\u7B7E\u9875",
+  "Next Tab": "\u4E0B\u4E00\u4E2A\u6807\u7B7E\u9875",
+  "Focus Chat Input": "\u805A\u7126\u5BF9\u8BDD\u8F93\u5165\u6846",
+  "Focus Message Input": "\u805A\u7126\u6D88\u606F\u8F93\u5165\u6846",
+  "Focus Editor": "\u805A\u7126\u7F16\u8F91\u5668",
+  "Focus Terminal": "\u805A\u7126\u7EC8\u7AEF",
+  "Focus Sidebar": "\u805A\u7126\u4FA7\u8FB9\u680F",
+  "Toggle Left Sidebar": "\u5207\u6362\u5DE6\u4FA7\u8FB9\u680F",
+  "Toggle Right Sidebar": "\u5207\u6362\u53F3\u4FA7\u8FB9\u680F",
+  "Toggle Bottom Panel": "\u5207\u6362\u5E95\u90E8\u9762\u677F",
+  "Toggle Full Screen": "\u5207\u6362\u5168\u5C4F",
+  "Toggle Fullscreen": "\u5207\u6362\u5168\u5C4F",
+  "Toggle Developer Tools": "\u5207\u6362\u5F00\u53D1\u8005\u5DE5\u5177",
+  "Open Shortcuts": "\u6253\u5F00\u5FEB\u6377\u952E\u8BBE\u7F6E",
+  "Open Inbox": "\u6253\u5F00\u6536\u4EF6\u7BB1",
+  "Open Projects": "\u6253\u5F00\u9879\u76EE\u5217\u8868",
+  "Open Plugins": "\u6253\u5F00\u63D2\u4EF6\u7BA1\u7406",
+  "Open Automations": "\u6253\u5F00\u81EA\u52A8\u5316",
+  "Close Window": "\u5173\u95ED\u7A97\u53E3",
+  "Close All Tabs": "\u5173\u95ED\u5168\u90E8\u6807\u7B7E\u9875",
+  "Reload Window": "\u91CD\u65B0\u52A0\u8F7D\u7A97\u53E3",
+  "Copy Last Response": "\u590D\u5236\u6700\u540E\u4E00\u6761\u56DE\u590D",
+  "Regenerate Response": "\u91CD\u65B0\u751F\u6210\u56DE\u590D",
+  "Stop Agent": "\u505C\u6B62\u667A\u80FD\u4F53",
+  "Stop Generation": "\u505C\u6B62\u751F\u6210",
+  "Reset all shortcuts": "\u91CD\u7F6E\u5168\u90E8\u5FEB\u6377\u952E",
+  "Reset to defaults": "\u6062\u590D\u9ED8\u8BA4\u8BBE\u7F6E",
+  "Clear shortcut": "\u6E05\u9664\u5FEB\u6377\u952E",
+  "Record shortcut": "\u5F55\u5236\u5FEB\u6377\u952E",
+  "Press keys...": "\u8BF7\u6309\u4E0B\u5FEB\u6377\u952E\u2026",
+  "No shortcuts found": "\u672A\u627E\u5230\u5339\u914D\u7684\u5FEB\u6377\u952E",
+  "No matching shortcuts": "\u672A\u627E\u5230\u5339\u914D\u7684\u5FEB\u6377\u952E",
+  "Editing": "\u7F16\u8F91",
+  "Panels": "\u9762\u677F",
+  "Tabs": "\u6807\u7B7E\u9875",
+  "Window": "\u7A97\u53E3",
+  // 模型与用量页
+  "Models & Usage": "\u6A21\u578B\u4E0E\u7528\u91CF",
+  "Your plan:": "\u5F53\u524D\u8BA2\u9605\u65B9\u6848\uFF1A",
+  "You are subscribed to the best Google AI plan.": "\u4F60\u5DF2\u8BA2\u9605\u6700\u9AD8\u7EA7\u522B\u7684 Google AI \u65B9\u6848\u3002",
+  "Upgrade plan": "\u5347\u7EA7\u65B9\u6848",
+  "Manage plan": "\u7BA1\u7406\u8BA2\u9605\u65B9\u6848",
+  "Manage subscription": "\u7BA1\u7406\u8BA2\u9605",
+  "When toggled on, Antigravity will use your AI credits to fulfill model requests once you're out of model quota. Antigravity will always use your model quota first before using AI credits.": "\u5F00\u542F\u540E\uFF0C\u5F53\u6A21\u578B\u914D\u989D\u8017\u5C3D\u65F6\uFF0CAntigravity \u5C06\u4F7F\u7528\u4F60\u7684 AI \u79EF\u5206\u7EE7\u7EED\u5904\u7406\u6A21\u578B\u8BF7\u6C42\u3002\u7CFB\u7EDF\u59CB\u7EC8\u4F18\u5148\u6D88\u8017\u6A21\u578B\u914D\u989D\uFF0C\u518D\u4F7F\u7528 AI \u79EF\u5206\u3002",
+  "Choose the models Orchestrator uses. A larger, smarter orchestrator model with a faster, cheaper executor gives high quality for fewer tokens.": "\u9009\u62E9\u7F16\u6392\u5668\u4F7F\u7528\u7684\u6A21\u578B\u7EC4\u5408\u3002\u4F7F\u7528\u66F4\u5F3A\u5927\u7684\u7F16\u6392\u4E3B\u6A21\u578B\u642D\u914D\u66F4\u5FEB\u3001\u66F4\u4F4E\u6210\u672C\u7684\u6267\u884C\u5B50\u6A21\u578B\uFF0C\u80FD\u4EE5\u66F4\u5C11 Token \u83B7\u5F97\u9AD8\u8D28\u91CF\u8F93\u51FA\u3002",
+  "Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.": "\u8D1F\u8D23\u89C4\u5212\u4EFB\u52A1\u3001\u5236\u5B9A\u8BBE\u8BA1\u51B3\u7B56\u5E76\u5BA1\u6838\u7ED3\u679C\uFF0C\u5EFA\u8BAE\u9009\u62E9\u9876\u7EA7\u6A21\u578B\u3002\u4F60\u4E5F\u53EF\u4EE5\u5728\u6A21\u578B\u83DC\u5355\u7684\u7F16\u6392\u5668\u4E00\u680F\u4E2D\u6309\u5BF9\u8BDD\u5355\u72EC\u6307\u5B9A\u3002",
+  "Gemini Models": "Gemini \u6A21\u578B",
+  "Claude Models": "Claude \u6A21\u578B",
+  "Partner Models": "\u5408\u4F5C\u6A21\u578B",
+  "Other Models": "\u5176\u4ED6\u6A21\u578B",
+  "Third-Party Models": "\u7B2C\u4E09\u65B9\u6A21\u578B",
+  "Model Quotas": "\u6A21\u578B\u914D\u989D",
+  "Weekly Limit Remaining": "\u6BCF\u5468\u5269\u4F59\u914D\u989D",
+  "Five Hour Limit Remaining": "5 \u5C0F\u65F6\u5269\u4F59\u914D\u989D",
+  "5-Hour Limit Remaining": "5 \u5C0F\u65F6\u5269\u4F59\u914D\u989D",
+  "Daily Limit Remaining": "\u6BCF\u65E5\u5269\u4F59\u914D\u989D",
+  "Monthly Limit Remaining": "\u6BCF\u6708\u5269\u4F59\u914D\u989D",
+  "You have used some of your weekly limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5B8C\u5168\u91CD\u7F6E\u5012\u8BA1\u65F6\uFF1A",
+  "You have used some of your 5-hour limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5B8C\u5168\u91CD\u7F6E\u5012\u8BA1\u65F6\uFF1A",
+  "You have used some of your five-hour limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5B8C\u5168\u91CD\u7F6E\u5012\u8BA1\u65F6\uFF1A",
+  "You have used all of your weekly limit, it will fully refresh in": "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5B8C\u5168\u91CD\u7F6E\u5012\u8BA1\u65F6\uFF1A",
+  "You have used all of your 5-hour limit, it will fully refresh in": "\u4F60\u7684 5 \u5C0F\u65F6\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5B8C\u5168\u91CD\u7F6E\u5012\u8BA1\u65F6\uFF1A",
+  "You haven't used any of your weekly limit.": "\u4F60\u5C1A\u672A\u4F7F\u7528\u6BCF\u5468\u914D\u989D\u3002",
+  "You haven't used any of your 5-hour limit.": "\u4F60\u5C1A\u672A\u4F7F\u7528 5 \u5C0F\u65F6\u914D\u989D\u3002",
+  // 浏览器页
+  "Folder where files downloaded in the built-in browser are saved.": "\u5185\u7F6E\u6D4F\u89C8\u5668\u4E0B\u8F7D\u6587\u4EF6\u7684\u9ED8\u8BA4\u4FDD\u5B58\u76EE\u5F55\u3002",
+  "Clear visited URLs and autocomplete suggestions from the built-in browser.": "\u6E05\u9664\u5185\u7F6E\u6D4F\u89C8\u5668\u4E2D\u5DF2\u8BBF\u95EE\u7684\u7F51\u5740\u8BB0\u5F55\u4E0E\u81EA\u52A8\u8865\u5168\u5EFA\u8BAE\u3002",
+  "Configure allowed and denied URLs for the browser subagent. It runs in the built-in browser, so no separate browser install is needed.": "\u914D\u7F6E\u6D4F\u89C8\u5668\u5B50\u4EE3\u7406\u5141\u8BB8\u548C\u7981\u6B62\u8BBF\u95EE\u7684\u7F51\u5740\u89C4\u5219\u3002\u5B83\u5728\u5185\u7F6E\u6D4F\u89C8\u5668\u4E2D\u8FD0\u884C\uFF0C\u65E0\u9700\u989D\u5916\u5B89\u88C5\u72EC\u7ACB\u6D4F\u89C8\u5668\u3002",
+  // 独立对话与自定义页
+  "Settings for conversations outside of projects.": "\u4E0D\u5C5E\u4E8E\u4EFB\u4F55\u9879\u76EE\u7684\u72EC\u7ACB\u5BF9\u8BDD\u8BBE\u7F6E\u3002",
+  "Settings for conversations in this project.": "\u6B64\u9879\u76EE\u5185\u5BF9\u8BDD\u7684\u4E13\u5C5E\u8BBE\u7F6E\u3002",
+  "The breakdown below shows token usage from customizations like rules, skills, and MCP. If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.": "\u4E0B\u65B9\u660E\u7EC6\u5C55\u793A\u4E86\u89C4\u5219\u3001\u6280\u80FD\u4E0E MCP \u7B49\u81EA\u5B9A\u4E49\u9879\u7684 Token \u5360\u7528\u3002\u82E5\u8D85\u51FA\u9884\u7B97\uFF0C\u8F83\u5927\u7684\u89C4\u5219\u4F1A\u964D\u7EA7\u4E3A\u8DEF\u5F84\u5F15\u7528\uFF0C\u8F83\u5927\u7684\u81EA\u5B9A\u4E49\u9879\u5C06\u88AB\u81EA\u52A8\u6392\u9664\u3002",
+  "Other Customizations": "\u5176\u4ED6\u81EA\u5B9A\u4E49\u9879",
+  "Mcp Tools": "MCP \u5DE5\u5177",
+  "Show breakdowns": "\u67E5\u770B\u660E\u7EC6",
+  "Hide breakdowns": "\u6536\u8D77\u660E\u7EC6",
+  "Global": "\u5168\u5C40",
+  "Built-in": "\u5185\u7F6E",
+  "Plugin:": "\u63D2\u4EF6\uFF1A",
+  "No rules": "\u6682\u65E0\u89C4\u5219",
+  "No skills": "\u6682\u65E0\u6280\u80FD",
+  "No subagents": "\u6682\u65E0\u5B50\u4EE3\u7406",
+  "No MCP servers": "\u6682\u65E0 MCP \u670D\u52A1",
+  "No hooks": "\u6682\u65E0\u94A9\u5B50"
 };
 var HOST_SETTINGS_EXACT_ZH_TW = {
   "Account": "\u5E33\u865F",
@@ -4732,7 +5475,133 @@ var HOST_SETTINGS_EXACT_ZH_TW = {
   "Show system notifications when your action is needed or the agent finishes.": "\u9700\u8981\u4F60\u7684\u78BA\u8A8D\u6216\u667A\u6167\u9AD4\u5B8C\u6210\u4EFB\u52D9\u6642\u63A8\u9001\u7CFB\u7D71\u901A\u77E5\u3002",
   "Set the volume of agent sounds.": "\u8ABF\u6574\u667A\u6167\u9AD4\u63D0\u793A\u97F3\u7684\u97F3\u91CF\u5927\u5C0F\u3002",
   "Only stored on your machine.": "\u50C5\u5132\u5B58\u65BC\u4F60\u7684\u672C\u6A5F\u88DD\u7F6E\u4E2D\u3002",
-  "The conversation was compacted while generating this response.": "\u7522\u751F\u6B64\u56DE\u8986\u671F\u9593\u5DF2\u81EA\u52D5\u58D3\u7E2E\u5C0D\u8A71\u4E0A\u4E0B\u6587\u3002"
+  "The conversation was compacted while generating this response.": "\u7522\u751F\u6B64\u56DE\u8986\u671F\u9593\u5DF2\u81EA\u52D5\u58D3\u7E2E\u5C0D\u8A71\u4E0A\u4E0B\u6587\u3002",
+  "Controls permissions for remote conversations.": "\u63A7\u5236\u96F2\u7AEF\u9060\u7AEF\u5C0D\u8A71\u7684\u64CD\u4F5C\u6B0A\u9650\u3002",
+  "Controls the actions the agent can take.": "\u63A7\u5236\u667A\u6167\u9AD4\u53EF\u81EA\u4E3B\u57F7\u884C\u7684\u64CD\u4F5C\u7BC4\u570D\u3002",
+  "Configure what the agent can do in local and remote conversations.": "\u8A2D\u5B9A\u667A\u6167\u9AD4\u5728\u672C\u6A5F\u8207\u9060\u7AEF\u5C0D\u8A71\u4E2D\u53EF\u57F7\u884C\u7684\u64CD\u4F5C\u6B0A\u9650\u3002",
+  "Manage your model quota and credits.": "\u7BA1\u7406\u4F60\u7684\u6A21\u578B\u914D\u984D\u8207 AI \u9EDE\u6578\u9918\u984D\u3002",
+  "Manage your notification preferences.": "\u7BA1\u7406\u684C\u9762\u901A\u77E5\u8207\u63D0\u793A\u97F3\u504F\u597D\u8A2D\u5B9A\u3002",
+  "Work with local agents from another device.": "\u900F\u904E\u5176\u4ED6\u88DD\u7F6E\u9060\u7AEF\u5354\u4F5C\u63A7\u5236\u672C\u6A5F\u667A\u6167\u9AD4\u3002",
+  "Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.": "\u8CA0\u8CAC\u57F7\u884C\u5177\u9AD4\u8A08\u756B\uFF08\u6AA2\u7D22\u3001\u7DE8\u8F2F\u3001\u5EFA\u7F6E\u8207\u6E2C\u8A66\uFF09\uFF0C\u5EFA\u8B70\u9078\u64C7\u66F4\u5FEB\u3001\u6210\u672C\u66F4\u4F4E\u7684\u6A21\u578B\u3002",
+  "Navigation": "\u5C0E\u89BD",
+  "Open Conversation Picker": "\u958B\u555F\u5C0D\u8A71\u9078\u64C7\u5668",
+  "Open File Search": "\u958B\u555F\u6A94\u6848\u641C\u5C0B",
+  "Open Command Palette": "\u958B\u555F\u547D\u4EE4\u9762\u677F",
+  "Close Tab": "\u95DC\u9589\u5206\u9801",
+  "Reopen Closed Tab": "\u91CD\u65B0\u958B\u555F\u5DF2\u95DC\u9589\u5206\u9801",
+  "Learn more": "\u77AD\u89E3\u66F4\u591A",
+  "Knowledge Work": "\u77E5\u8B58\u5DE5\u4F5C",
+  "Simplified interface for research, writing, and everyday tasks.": "\u9762\u5411\u7814\u7A76\u3001\u5BEB\u4F5C\u8207\u65E5\u5E38\u4EFB\u52D9\u7684\u7C21\u6F54\u4ECB\u9762\u3002",
+  "Software Engineering": "\u8EDF\u9AD4\u5DE5\u7A0B",
+  "Full interface for coding, developer tools, and managing agents.": "\u9762\u5411\u7A0B\u5F0F\u958B\u767C\u3001\u958B\u767C\u8005\u5DE5\u5177\u8207\u7BA1\u7406\u667A\u6167\u9AD4\u7684\u5B8C\u6574\u4ECB\u9762\u3002",
+  "Keyboard shortcuts": "\u9375\u76E4\u5FEB\u6377\u9375",
+  "Voice mode": "\u8A9E\u97F3\u6A21\u5F0F",
+  "The voice used in Voice mode. Powered by Gemini Live.": "\u8A9E\u97F3\u6A21\u5F0F\u6240\u4F7F\u7528\u7684\u97F3\u8272\uFF0C\u7531 Gemini Live \u9A45\u52D5\u3002",
+  "The voice used in Voice mode.": "\u8A9E\u97F3\u6A21\u5F0F\u6240\u4F7F\u7528\u7684\u97F3\u8272\u3002",
+  "Powered by Gemini Live.": "\u7531 Gemini Live \u9A45\u52D5\u3002",
+  "Not set": "\u672A\u8A2D\u5B9A",
+  "Change": "\u8B8A\u66F4",
+  "Change...": "\u8B8A\u66F4\u2026",
+  "Show All": "\u986F\u793A\u5168\u90E8",
+  "Show Less": "\u6536\u5408\u6E05\u55AE",
+  "Not in Project": "\u672A\u6B78\u5C6C\u5C08\u6848",
+  "Conversations": "\u5C0D\u8A71",
+  "Give Feedback": "\u63D0\u4F9B\u610F\u898B\u56DE\u994B",
+  "Manage Antigravity app settings.": "\u7BA1\u7406 Antigravity \u61C9\u7528\u7A0B\u5F0F\u8A2D\u5B9A\u3002",
+  "Notification settings": "\u901A\u77E5\u8A2D\u5B9A",
+  "To modify notification settings, open your operating system's system preferences.": "\u82E5\u8981\u4FEE\u6539\u901A\u77E5\u8A2D\u5B9A\uFF0C\u8ACB\u958B\u555F\u4F5C\u696D\u7CFB\u7D71\u7684\u7CFB\u7D71\u504F\u597D\u8A2D\u5B9A\u3002",
+  "Open System Preferences": "\u958B\u555F\u7CFB\u7D71\u504F\u597D\u8A2D\u5B9A",
+  "Open System Settings": "\u958B\u555F\u7CFB\u7D71\u8A2D\u5B9A",
+  "Version": "\u7248\u672C",
+  "Keyboard shortcuts for quick navigation and control.": "\u7528\u65BC\u5FEB\u901F\u5C0E\u89BD\u8207\u64CD\u4F5C\u7684\u9375\u76E4\u5FEB\u6377\u9375\u3002",
+  "Search shortcuts...": "\u641C\u5C0B\u5FEB\u6377\u9375\u2026",
+  "Select Previous Conversation": "\u5207\u63DB\u81F3\u4E0A\u4E00\u500B\u5C0D\u8A71",
+  "Select Next Conversation": "\u5207\u63DB\u81F3\u4E0B\u4E00\u500B\u5C0D\u8A71",
+  "Select Previous Tab": "\u5207\u63DB\u81F3\u4E0A\u4E00\u500B\u5206\u9801",
+  "Select Next Tab": "\u5207\u63DB\u81F3\u4E0B\u4E00\u500B\u5206\u9801",
+  "Previous Conversation": "\u4E0A\u4E00\u500B\u5C0D\u8A71",
+  "Next Conversation": "\u4E0B\u4E00\u500B\u5C0D\u8A71",
+  "Previous Tab": "\u4E0A\u4E00\u500B\u5206\u9801",
+  "Next Tab": "\u4E0B\u4E00\u500B\u5206\u9801",
+  "Focus Chat Input": "\u805A\u7126\u5C0D\u8A71\u8F38\u5165\u6846",
+  "Focus Message Input": "\u805A\u7126\u8A0A\u606F\u8F38\u5165\u6846",
+  "Focus Editor": "\u805A\u7126\u7DE8\u8F2F\u5668",
+  "Focus Terminal": "\u805A\u7126\u7D42\u7AEF\u6A5F",
+  "Focus Sidebar": "\u805A\u7126\u5074\u908A\u6B04",
+  "Toggle Left Sidebar": "\u5207\u63DB\u5DE6\u5074\u908A\u6B04",
+  "Toggle Right Sidebar": "\u5207\u63DB\u53F3\u5074\u908A\u6B04",
+  "Toggle Bottom Panel": "\u5207\u63DB\u5E95\u90E8\u9762\u677F",
+  "Toggle Full Screen": "\u5207\u63DB\u5168\u87A2\u5E55",
+  "Toggle Fullscreen": "\u5207\u63DB\u5168\u87A2\u5E55",
+  "Toggle Developer Tools": "\u5207\u63DB\u958B\u767C\u4EBA\u54E1\u5DE5\u5177",
+  "Open Shortcuts": "\u958B\u555F\u5FEB\u6377\u9375\u8A2D\u5B9A",
+  "Open Inbox": "\u958B\u555F\u6536\u4EF6\u5323",
+  "Open Projects": "\u958B\u555F\u5C08\u6848\u6E05\u55AE",
+  "Open Plugins": "\u958B\u555F\u5916\u639B\u7BA1\u7406",
+  "Open Automations": "\u958B\u555F\u81EA\u52D5\u5316",
+  "Close Window": "\u95DC\u9589\u8996\u7A97",
+  "Close All Tabs": "\u95DC\u9589\u5168\u90E8\u5206\u9801",
+  "Reload Window": "\u91CD\u65B0\u8F09\u5165\u8996\u7A97",
+  "Copy Last Response": "\u8907\u88FD\u6700\u5F8C\u4E00\u5247\u56DE\u8986",
+  "Regenerate Response": "\u91CD\u65B0\u7522\u751F\u56DE\u8986",
+  "Stop Agent": "\u505C\u6B62\u667A\u6167\u9AD4",
+  "Stop Generation": "\u505C\u6B62\u7522\u751F",
+  "Reset all shortcuts": "\u91CD\u8A2D\u5168\u90E8\u5FEB\u6377\u9375",
+  "Reset to defaults": "\u9084\u539F\u9810\u8A2D\u8A2D\u5B9A",
+  "Clear shortcut": "\u6E05\u9664\u5FEB\u6377\u9375",
+  "Record shortcut": "\u9304\u88FD\u5FEB\u6377\u9375",
+  "Press keys...": "\u8ACB\u6309\u4E0B\u5FEB\u6377\u9375\u2026",
+  "No shortcuts found": "\u627E\u4E0D\u5230\u7B26\u5408\u7684\u5FEB\u6377\u9375",
+  "No matching shortcuts": "\u627E\u4E0D\u5230\u7B26\u5408\u7684\u5FEB\u6377\u9375",
+  "Editing": "\u7DE8\u8F2F",
+  "Panels": "\u9762\u677F",
+  "Tabs": "\u5206\u9801",
+  "Window": "\u8996\u7A97",
+  "Models & Usage": "\u6A21\u578B\u8207\u7528\u91CF",
+  "Your plan:": "\u76EE\u524D\u8A02\u95B1\u65B9\u6848\uFF1A",
+  "You are subscribed to the best Google AI plan.": "\u4F60\u5DF2\u8A02\u95B1\u6700\u9AD8\u7B49\u7D1A\u7684 Google AI \u65B9\u6848\u3002",
+  "Upgrade plan": "\u5347\u7D1A\u65B9\u6848",
+  "Manage plan": "\u7BA1\u7406\u8A02\u95B1\u65B9\u6848",
+  "Manage subscription": "\u7BA1\u7406\u8A02\u95B1",
+  "When toggled on, Antigravity will use your AI credits to fulfill model requests once you're out of model quota. Antigravity will always use your model quota first before using AI credits.": "\u958B\u555F\u5F8C\uFF0C\u7576\u6A21\u578B\u914D\u984D\u7528\u76E1\u6642\uFF0CAntigravity \u5C07\u4F7F\u7528\u4F60\u7684 AI \u9EDE\u6578\u7E7C\u7E8C\u8655\u7406\u6A21\u578B\u8ACB\u6C42\u3002\u7CFB\u7D71\u59CB\u7D42\u512A\u5148\u6D88\u8017\u6A21\u578B\u914D\u984D\uFF0C\u518D\u4F7F\u7528 AI \u9EDE\u6578\u3002",
+  "Choose the models Orchestrator uses. A larger, smarter orchestrator model with a faster, cheaper executor gives high quality for fewer tokens.": "\u9078\u64C7\u7DE8\u6392\u5668\u4F7F\u7528\u7684\u6A21\u578B\u7D44\u5408\u3002\u4F7F\u7528\u66F4\u5F37\u5927\u7684\u7DE8\u6392\u4E3B\u6A21\u578B\u642D\u914D\u66F4\u5FEB\u3001\u66F4\u4F4E\u6210\u672C\u7684\u57F7\u884C\u5B50\u6A21\u578B\uFF0C\u80FD\u4EE5\u66F4\u5C11 Token \u7372\u5F97\u9AD8\u54C1\u8CEA\u8F38\u51FA\u3002",
+  "Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.": "\u8CA0\u8CAC\u898F\u5283\u4EFB\u52D9\u3001\u5236\u5B9A\u8A2D\u8A08\u6C7A\u7B56\u4E26\u5BE9\u6838\u7D50\u679C\uFF0C\u5EFA\u8B70\u9078\u64C7\u9802\u7D1A\u6A21\u578B\u3002\u4F60\u4E5F\u53EF\u4EE5\u5728\u6A21\u578B\u9078\u55AE\u7684\u7DE8\u6392\u5668\u4E00\u6B04\u4E2D\u6309\u5C0D\u8A71\u55AE\u7368\u6307\u5B9A\u3002",
+  "Gemini Models": "Gemini \u6A21\u578B",
+  "Claude Models": "Claude \u6A21\u578B",
+  "Partner Models": "\u5408\u4F5C\u6A21\u578B",
+  "Other Models": "\u5176\u4ED6\u6A21\u578B",
+  "Third-Party Models": "\u7B2C\u4E09\u65B9\u6A21\u578B",
+  "Model Quotas": "\u6A21\u578B\u914D\u984D",
+  "Weekly Limit Remaining": "\u6BCF\u9031\u5269\u9918\u914D\u984D",
+  "Five Hour Limit Remaining": "5 \u5C0F\u6642\u5269\u9918\u914D\u984D",
+  "5-Hour Limit Remaining": "5 \u5C0F\u6642\u5269\u9918\u914D\u984D",
+  "Daily Limit Remaining": "\u6BCF\u65E5\u5269\u9918\u914D\u984D",
+  "Monthly Limit Remaining": "\u6BCF\u6708\u5269\u9918\u914D\u984D",
+  "You have used some of your weekly limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5B8C\u5168\u91CD\u8A2D\u5012\u6578\uFF1A",
+  "You have used some of your 5-hour limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5B8C\u5168\u91CD\u8A2D\u5012\u6578\uFF1A",
+  "You have used some of your five-hour limit, it will fully refresh in": "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5B8C\u5168\u91CD\u8A2D\u5012\u6578\uFF1A",
+  "You have used all of your weekly limit, it will fully refresh in": "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5B8C\u5168\u91CD\u8A2D\u5012\u6578\uFF1A",
+  "You have used all of your 5-hour limit, it will fully refresh in": "\u4F60\u7684 5 \u5C0F\u6642\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5B8C\u5168\u91CD\u8A2D\u5012\u6578\uFF1A",
+  "You haven't used any of your weekly limit.": "\u4F60\u5C1A\u672A\u4F7F\u7528\u6BCF\u9031\u914D\u984D\u3002",
+  "You haven't used any of your 5-hour limit.": "\u4F60\u5C1A\u672A\u4F7F\u7528 5 \u5C0F\u6642\u914D\u984D\u3002",
+  "Folder where files downloaded in the built-in browser are saved.": "\u5167\u5EFA\u700F\u89BD\u5668\u4E0B\u8F09\u6A94\u6848\u7684\u9810\u8A2D\u5132\u5B58\u8CC7\u6599\u593E\u3002",
+  "Clear visited URLs and autocomplete suggestions from the built-in browser.": "\u6E05\u9664\u5167\u5EFA\u700F\u89BD\u5668\u4E2D\u5DF2\u9020\u8A2A\u7684\u7DB2\u5740\u7D00\u9304\u8207\u81EA\u52D5\u5B8C\u6210\u5EFA\u8B70\u3002",
+  "Configure allowed and denied URLs for the browser subagent. It runs in the built-in browser, so no separate browser install is needed.": "\u8A2D\u5B9A\u700F\u89BD\u5668\u5B50\u4EE3\u7406\u5141\u8A31\u8207\u7981\u6B62\u5B58\u53D6\u7684\u7DB2\u5740\u898F\u5247\u3002\u5B83\u65BC\u5167\u5EFA\u700F\u89BD\u5668\u57F7\u884C\uFF0C\u7121\u9808\u984D\u5916\u5B89\u88DD\u7368\u7ACB\u700F\u89BD\u5668\u3002",
+  "Settings for conversations outside of projects.": "\u4E0D\u5C6C\u65BC\u4EFB\u4F55\u5C08\u6848\u7684\u7368\u7ACB\u5C0D\u8A71\u8A2D\u5B9A\u3002",
+  "Settings for conversations in this project.": "\u6B64\u5C08\u6848\u5167\u5C0D\u8A71\u7684\u5C08\u5C6C\u8A2D\u5B9A\u3002",
+  "The breakdown below shows token usage from customizations like rules, skills, and MCP. If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.": "\u4E0B\u65B9\u660E\u7D30\u986F\u793A\u898F\u5247\u3001\u6280\u80FD\u8207 MCP \u7B49\u81EA\u8A02\u9805\u76EE\u7684 Token \u7528\u91CF\u3002\u82E5\u8D85\u51FA\u9810\u7B97\uFF0C\u8F03\u5927\u7684\u898F\u5247\u6703\u964D\u7D1A\u70BA\u8DEF\u5F91\u6307\u6A19\uFF0C\u8F03\u5927\u7684\u81EA\u8A02\u9805\u76EE\u5C07\u81EA\u52D5\u6392\u9664\u3002",
+  "Other Customizations": "\u5176\u4ED6\u81EA\u8A02\u9805\u76EE",
+  "Mcp Tools": "MCP \u5DE5\u5177",
+  "Show breakdowns": "\u6AA2\u8996\u660E\u7D30",
+  "Hide breakdowns": "\u6536\u5408\u660E\u7D30",
+  "Global": "\u5168\u57DF",
+  "Built-in": "\u5167\u5EFA",
+  "Plugin:": "\u5916\u639B\uFF1A",
+  "No rules": "\u5C1A\u7121\u898F\u5247",
+  "No skills": "\u5C1A\u7121\u6280\u80FD",
+  "No subagents": "\u5C1A\u7121\u5B50\u4EE3\u7406",
+  "No MCP servers": "\u5C1A\u7121 MCP \u670D\u52D9",
+  "No hooks": "\u5C1A\u7121\u639B\u9264"
 };
 var HOST_SETTINGS_PATTERNS_ZH_CN = [
   { pattern: "^Started (\\d+) subagents?$", replace: "\u5DF2\u542F\u52A8 $1 \u4E2A\u5B50\u4EE3\u7406" },
@@ -4744,7 +5613,44 @@ var HOST_SETTINGS_PATTERNS_ZH_CN = [
   { pattern: "^(\\d+) servers? connected$", replace: "\u5DF2\u8FDE\u63A5 $1 \u4E2A\u670D\u52A1" },
   { pattern: "^(\\d+) conversations?$", replace: "$1 \u4E2A\u5BF9\u8BDD" },
   { pattern: "^(\\d+) matches$", replace: "$1 \u5904\u5339\u914D" },
-  { pattern: "^(\\d+) of (\\d+)$", replace: "$1 / $2" }
+  { pattern: "^(\\d+) of (\\d+)$", replace: "$1 / $2" },
+  { pattern: "^Your plan:\\s*(.+)$", replace: "\u5F53\u524D\u8BA2\u9605\u65B9\u6848\uFF1A$1" },
+  { pattern: "^You are subscribed to the (.+) plan\\.$", replace: "\u4F60\u5F53\u524D\u8BA2\u9605\u7684\u662F $1 \u65B9\u6848\u3002" },
+  { pattern: "^Plugin:\\s*(.+)$", replace: "\u63D2\u4EF6\uFF1A$1" },
+  { pattern: "^Show (\\d+) breakdowns?$", replace: "\u67E5\u770B $1 \u9879\u660E\u7EC6" },
+  { pattern: "^Hide (\\d+) breakdowns?$", replace: "\u6536\u8D77 $1 \u9879\u660E\u7EC6" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) days?, (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5929 $2 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) days?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5929\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6 $2 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) seconds?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u79D2\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in less than a minute\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728\u4E0D\u5230 1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u5468\u914D\u989D\uFF0C\u5C06\u5728 $1 \u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) days?, (\\d+) hours?\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5929 $2 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) days?\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5929\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6 $2 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u7684\u6BCF\u5468\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6 $2 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728 $1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) seconds?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728 $1 \u79D2\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in less than a minute\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728\u4E0D\u5230 1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u65F6\u914D\u989D\uFF0C\u5C06\u5728 $1 \u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u65F6\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6 $2 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u65F6\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5C0F\u65F6\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u65F6\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u5206\u949F\u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u7684 5 \u5C0F\u65F6\u914D\u989D\u5DF2\u7528\u5C3D\uFF0C\u5C06\u5728 $1 \u540E\u5B8C\u5168\u91CD\u7F6E\u3002" },
+  { pattern: "^(\\d+) days?, (\\d+) hours?$", replace: "$1 \u5929 $2 \u5C0F\u65F6" },
+  { pattern: "^(\\d+) hours?, (\\d+) minutes?$", replace: "$1 \u5C0F\u65F6 $2 \u5206\u949F" },
+  { pattern: "^(\\d+) minutes?, (\\d+) seconds?$", replace: "$1 \u5206\u949F $2 \u79D2" },
+  { pattern: "^(\\d+) days?$", replace: "$1 \u5929" },
+  { pattern: "^(\\d+) hours?$", replace: "$1 \u5C0F\u65F6" },
+  { pattern: "^(\\d+) minutes?$", replace: "$1 \u5206\u949F" },
+  { pattern: "^(\\d+) seconds?$", replace: "$1 \u79D2" },
+  { pattern: "^less than a minute$", flags: "i", replace: "\u4E0D\u5230 1 \u5206\u949F" }
 ];
 var HOST_SETTINGS_PATTERNS_ZH_TW = [
   { pattern: "^Started (\\d+) subagents?$", replace: "\u5DF2\u555F\u52D5 $1 \u500B\u5B50\u4EE3\u7406" },
@@ -4756,7 +5662,44 @@ var HOST_SETTINGS_PATTERNS_ZH_TW = [
   { pattern: "^(\\d+) servers? connected$", replace: "\u5DF2\u9023\u63A5 $1 \u500B\u670D\u52D9" },
   { pattern: "^(\\d+) conversations?$", replace: "$1 \u500B\u5C0D\u8A71" },
   { pattern: "^(\\d+) matches$", replace: "$1 \u8655\u76F8\u7B26" },
-  { pattern: "^(\\d+) of (\\d+)$", replace: "$1 / $2" }
+  { pattern: "^(\\d+) of (\\d+)$", replace: "$1 / $2" },
+  { pattern: "^Your plan:\\s*(.+)$", replace: "\u76EE\u524D\u8A02\u95B1\u65B9\u6848\uFF1A$1" },
+  { pattern: "^You are subscribed to the (.+) plan\\.$", replace: "\u4F60\u76EE\u524D\u8A02\u95B1\u7684\u662F $1 \u65B9\u6848\u3002" },
+  { pattern: "^Plugin:\\s*(.+)$", replace: "\u5916\u639B\uFF1A$1" },
+  { pattern: "^Show (\\d+) breakdowns?$", replace: "\u6AA2\u8996 $1 \u9805\u660E\u7D30" },
+  { pattern: "^Hide (\\d+) breakdowns?$", replace: "\u6536\u5408 $1 \u9805\u660E\u7D30" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) days?, (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5929 $2 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) days?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5929\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5C0F\u6642 $2 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (\\d+) seconds?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u79D2\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in less than a minute\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC\u4E0D\u5230 1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your weekly limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206\u6BCF\u9031\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) days?, (\\d+) hours?\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5929 $2 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) days?\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5929\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5C0F\u6642 $2 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your weekly limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u7684\u6BCF\u9031\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5C0F\u6642 $2 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) seconds?\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC $1 \u79D2\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in less than a minute\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC\u4E0D\u5230 1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u5DF2\u4F7F\u7528\u90E8\u5206 5 \u5C0F\u6642\u914D\u984D\uFF0C\u5C07\u65BC $1 \u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u6642\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5C0F\u6642 $2 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u6642\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5C0F\u6642\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) minutes?\\.$", replace: "\u4F60\u7684 5 \u5C0F\u6642\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5206\u9418\u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^You have used all of your (?:5-hour|five-hour) limit, it will fully refresh in (.+)\\.$", replace: "\u4F60\u7684 5 \u5C0F\u6642\u914D\u984D\u5DF2\u7528\u76E1\uFF0C\u5C07\u65BC $1 \u5F8C\u5B8C\u5168\u91CD\u8A2D\u3002" },
+  { pattern: "^(\\d+) days?, (\\d+) hours?$", replace: "$1 \u5929 $2 \u5C0F\u6642" },
+  { pattern: "^(\\d+) hours?, (\\d+) minutes?$", replace: "$1 \u5C0F\u6642 $2 \u5206\u9418" },
+  { pattern: "^(\\d+) minutes?, (\\d+) seconds?$", replace: "$1 \u5206\u9418 $2 \u79D2" },
+  { pattern: "^(\\d+) days?$", replace: "$1 \u5929" },
+  { pattern: "^(\\d+) hours?$", replace: "$1 \u5C0F\u6642" },
+  { pattern: "^(\\d+) minutes?$", replace: "$1 \u5206\u9418" },
+  { pattern: "^(\\d+) seconds?$", replace: "$1 \u79D2" },
+  { pattern: "^less than a minute$", flags: "i", replace: "\u4E0D\u5230 1 \u5206\u9418" }
 ];
 
 // src/i18n/locales/zh-CN.ts
@@ -5061,7 +6004,6 @@ var LOCALE_ZH_CN = {
     "topbar.refresh": "\u5237\u65B0\u6570\u636E",
     "topbar.refreshing": "\u5237\u65B0\u4E2D...",
     "tab.overview": "\u5168\u5C40\u603B\u89C8",
-    "tab.monitor": "\u4FA7\u8FB9\u5DE5\u4F5C\u8231",
     "tab.quota": "\u6A21\u578B\u4E0E\u989D\u5EA6",
     "tab.analytics": "\u5168\u5C40\u603B\u89C8",
     "tab.search": "\u4F1A\u8BDD\u4E2D\u5FC3",
@@ -5069,9 +6011,16 @@ var LOCALE_ZH_CN = {
     "tab.settings": "\u504F\u597D\u8BBE\u7F6E",
     "settings.appearance.title": "\u89C6\u89C9\u4E3B\u9898\u4E0E\u52A8\u6548\u8BBE\u7F6E",
     "settings.appearance.theme": "\u754C\u9762\u914D\u8272\u4E3B\u9898",
-    "settings.appearance.theme.desc": "5 \u5957\u5149\u5B66\u98CE\u683C\u4E3B\u9898\uFF0C\u652F\u6301\u5373\u65F6\u9884\u89C8\u5207\u6362\u5E76\u540C\u6B65\u81F3\u684C\u9762\u4E3B\u754C\u9762",
+    "settings.appearance.theme.desc": "10 \u5957\u7CBE\u9009\u7ECF\u5178\u6DF1\u6D45\u914D\u8272\u4E3B\u9898\uFF08\u542B 5 \u5957\u62A4\u773C\u6D45\u8272\uFF09\uFF0C\u5373\u65F6\u9884\u89C8\u5E76\u540C\u6B65\u81F3\u684C\u9762\u4E3B\u754C\u9762",
     "settings.theme.obsidian": "\u661F\u8680\u66DC\u77F3",
+    "settings.theme.pine": "\u677E\u70DF\u58A8\u97F5",
+    "settings.theme.aurora": "\u6781\u5149\u5E7B\u5883",
+    "settings.theme.nord": "\u5317\u6B27\u6781\u591C",
     "settings.theme.crystal": "\u51B0\u5DDD\u7409\u7483",
+    "settings.theme.paper": "\u6696\u7EB8\u4E66\u5377",
+    "settings.theme.latte": "\u62FF\u94C1\u67D4\u96FE",
+    "settings.theme.dawn": "\u73AB\u7470\u6668\u66E6",
+    "settings.theme.sage": "\u9752\u5C9A\u7AF9\u97F5",
     "settings.theme.host": "\u8DDF\u968F\u7CFB\u7EDF",
     "settings.i18n.title": "\u754C\u9762\u8BED\u8A00\u4E0E\u5168\u91CF\u7FFB\u8BD1",
     "settings.i18n.enabled": "\u542F\u7528\u5168\u5C40\u6C49\u5316\u4E0E\u591A\u8BED\u8A00\u5207\u6362",
@@ -5393,7 +6342,6 @@ var LOCALE_ZH_TW = {
     "topbar.refresh": "\u91CD\u65B0\u6574\u7406",
     "topbar.refreshing": "\u66F4\u65B0\u4E2D...",
     "tab.overview": "\u5168\u57DF\u7E3D\u89BD",
-    "tab.monitor": "\u5074\u908A\u5DE5\u4F5C\u8259",
     "tab.quota": "\u6A21\u578B\u8207\u984D\u5EA6",
     "tab.analytics": "\u5168\u57DF\u7E3D\u89BD",
     "tab.search": "\u5C0D\u8A71\u4E2D\u5FC3",
@@ -5401,9 +6349,16 @@ var LOCALE_ZH_TW = {
     "tab.settings": "\u504F\u597D\u8A2D\u5B9A",
     "settings.appearance.title": "\u8996\u89BA\u4E3B\u984C\u8207\u52D5\u6548\u8A2D\u5B9A",
     "settings.appearance.theme": "\u4ECB\u9762\u914D\u8272\u4E3B\u984C",
-    "settings.appearance.theme.desc": "5 \u5957\u5149\u5B78\u98A8\u683C\u4E3B\u984C\uFF0C\u652F\u63F4\u5373\u6642\u9810\u89BD\u5207\u63DB\u4E26\u540C\u6B65\u81F3\u684C\u9762\u4E3B\u4ECB\u9762",
+    "settings.appearance.theme.desc": "10 \u5957\u7CBE\u9078\u7D93\u5178\u6DF1\u6DFA\u914D\u8272\u4E3B\u984C\uFF08\u542B 5 \u5957\u8B77\u773C\u6DFA\u8272\uFF09\uFF0C\u5373\u6642\u9810\u89BD\u4E26\u540C\u6B65\u81F3\u684C\u9762\u4E3B\u4ECB\u9762",
     "settings.theme.obsidian": "\u661F\u8755\u66DC\u77F3",
+    "settings.theme.pine": "\u677E\u7159\u58A8\u97FB",
+    "settings.theme.aurora": "\u6975\u5149\u5E7B\u5883",
+    "settings.theme.nord": "\u5317\u6B50\u6975\u591C",
     "settings.theme.crystal": "\u51B0\u5DDD\u7409\u7483",
+    "settings.theme.paper": "\u6696\u7D19\u66F8\u5377",
+    "settings.theme.latte": "\u62FF\u9435\u67D4\u9727",
+    "settings.theme.dawn": "\u73AB\u7470\u6668\u66E6",
+    "settings.theme.sage": "\u9752\u5D50\u7AF9\u97FB",
     "settings.theme.host": "\u8DDF\u96A8\u7CFB\u7D71",
     "settings.i18n.title": "\u4ECB\u9762\u8A9E\u8A00\u8207\u5168\u91CF\u7FFB\u8B6F",
     "settings.i18n.enabled": "\u555F\u7528\u5168\u57DF\u6F22\u5316\u8207\u591A\u8A9E\u8A00\u5207\u63DB",
@@ -5623,24 +6578,531 @@ function exportCustomLocaleTemplate(dataDir2) {
 }
 
 // src/mcp/server.ts
-import { writeFileSync as writeFileSync7, mkdirSync as mkdirSync8 } from "node:fs";
+import { writeFileSync as writeFileSync8, mkdirSync as mkdirSync9 } from "node:fs";
 
-// src/mcp/fast-tools.ts
+// src/cdp-layer/host-relauncher.ts
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import {
-  chmodSync,
+  closeSync,
   existsSync as existsSync11,
   mkdirSync as mkdirSync7,
-  readdirSync as readdirSync4,
+  openSync,
   readFileSync as readFileSync10,
+  readlinkSync,
   renameSync as renameSync6,
   statSync as statSync6,
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync6
 } from "node:fs";
-import { dirname as dirname2, extname, isAbsolute, join as join11, relative, resolve as resolve2 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { join as join11 } from "node:path";
 import { promisify as promisify2 } from "node:util";
 var execFileAsync2 = promisify2(execFile2);
+var RELAUNCH_SAME_PID_COOLDOWN_MS = 6e4;
+var RELAUNCH_MIN_GAP_MS = 12e3;
+var RELAUNCH_WINDOW_MS = 18e4;
+var RELAUNCH_MAX_ATTEMPTS_IN_WINDOW = 2;
+var RELAUNCH_LOCK_STALE_MS = 35e3;
+var GUARD_FILE = "cdp-relaunch-guard.json";
+var LOCK_FILE = "cdp-relaunch.lock";
+var LOG_FILE = "cdp-relaunch.log";
+function parsePsSnapshot(stdout) {
+  const entries = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(rawLine);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const ppid = Number.parseInt(match[2], 10);
+    const command = match[3];
+    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid) && ppid >= 0 && command) {
+      entries.push({ pid, ppid, command });
+    }
+  }
+  return entries;
+}
+function detectMacDesktopHost(entries) {
+  const mainExecRe = /^["']?(\/[^"'\r\n]*?\/Antigravity\.app)\/Contents\/MacOS\/Antigravity(?=["']?(?:\s|$))/i;
+  const debugPortRe = /(?:^|\s)--remote-debugging-port(?:=\d+|\s+\d+)?(?=\s|$)/i;
+  let bareMatch = null;
+  for (const entry of entries) {
+    const low = entry.command.toLowerCase();
+    if (low.includes("--type=") || low.includes("antigravity helper") || low.includes("sidecar_sdk") || low.includes("cdp-sidecar") || low.includes("language_server") || low.includes("crashpad")) {
+      continue;
+    }
+    const match = mainExecRe.exec(entry.command);
+    if (!match) continue;
+    const appBundlePath = match[1];
+    if (debugPortRe.test(entry.command)) {
+      return {
+        state: "cdp",
+        pid: entry.pid,
+        appBundlePath,
+        command: entry.command
+      };
+    }
+    if (!bareMatch) {
+      bareMatch = {
+        state: "bare",
+        pid: entry.pid,
+        appBundlePath,
+        command: entry.command
+      };
+    }
+  }
+  return bareMatch ?? { state: "none", pid: null, appBundlePath: null, command: null };
+}
+function isProcessDescendantOf(entries, childPid, ancestorPid) {
+  if (childPid <= 0 || ancestorPid <= 0) return false;
+  if (childPid === ancestorPid) return true;
+  const ppidMap = /* @__PURE__ */ new Map();
+  for (const e of entries) {
+    ppidMap.set(e.pid, e.ppid);
+  }
+  const visited = /* @__PURE__ */ new Set();
+  let cursor = childPid;
+  for (let depth = 0; depth < 32; depth++) {
+    if (visited.has(cursor)) return false;
+    visited.add(cursor);
+    const parent = ppidMap.get(cursor);
+    if (!parent || parent <= 1) return false;
+    if (parent === ancestorPid) return true;
+    cursor = parent;
+  }
+  return false;
+}
+function resolveSingletonLockPath(platform = process.platform) {
+  if (platform === "darwin") {
+    return join11(homedir7(), "Library", "Application Support", "Antigravity", "SingletonLock");
+  }
+  return join11(process.env.XDG_CONFIG_HOME || join11(homedir7(), ".config"), "Antigravity", "SingletonLock");
+}
+function readSingletonLockPid(lockPath = resolveSingletonLockPath()) {
+  try {
+    const dest = readlinkSync(lockPath);
+    const tail = dest.slice(dest.lastIndexOf("-") + 1).trim();
+    const pid = Number.parseInt(tail, 10);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+function loadRelaunchGuard(dataDir2) {
+  const filePath = join11(dataDir2, GUARD_FILE);
+  if (!existsSync11(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync10(filePath, "utf8"));
+    if (typeof parsed.lastAttemptAtMs !== "number") return null;
+    return {
+      lastAttemptAtMs: parsed.lastAttemptAtMs,
+      lastBarePid: typeof parsed.lastBarePid === "number" ? parsed.lastBarePid : 0,
+      windowStartMs: typeof parsed.windowStartMs === "number" ? parsed.windowStartMs : parsed.lastAttemptAtMs,
+      attemptsInWindow: typeof parsed.attemptsInWindow === "number" ? parsed.attemptsInWindow : 0,
+      lastTargetApp: typeof parsed.lastTargetApp === "string" ? parsed.lastTargetApp : "",
+      lastResult: parsed.lastResult === "triggered" || parsed.lastResult === "connected" || parsed.lastResult === "blocked_loop" || parsed.lastResult === "error" ? parsed.lastResult : "triggered",
+      lastMessage: typeof parsed.lastMessage === "string" ? parsed.lastMessage : ""
+    };
+  } catch {
+    return null;
+  }
+}
+function saveRelaunchGuard(dataDir2, state) {
+  try {
+    mkdirSync7(dataDir2, { recursive: true });
+    const filePath = join11(dataDir2, GUARD_FILE);
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    writeFileSync6(tmpPath, `${JSON.stringify(state, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    renameSync6(tmpPath, filePath);
+  } catch {
+  }
+}
+function evaluateRelaunchGuard(guard, barePid, nowMs = Date.now()) {
+  if (!guard || guard.lastResult === "connected") {
+    return {
+      allow: true,
+      reason: "ok",
+      nextAttemptsInWindow: 1,
+      nextWindowStartMs: nowMs
+    };
+  }
+  const elapsedSinceLast = nowMs - guard.lastAttemptAtMs;
+  if (guard.lastBarePid === barePid && elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_SAME_PID_COOLDOWN_MS) {
+    return {
+      allow: false,
+      reason: "same_pid_cooldown",
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+  if (elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_MIN_GAP_MS) {
+    return {
+      allow: false,
+      reason: "min_gap_cooldown",
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+  const inWindow = nowMs - guard.windowStartMs >= 0 && nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
+  const activeCount = inWindow ? guard.attemptsInWindow : 0;
+  if (activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
+    return {
+      allow: false,
+      reason: "loop_breaker",
+      nextAttemptsInWindow: activeCount,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+  return {
+    allow: true,
+    reason: "ok",
+    nextAttemptsInWindow: activeCount + 1,
+    nextWindowStartMs: inWindow ? guard.windowStartMs : nowMs
+  };
+}
+function tryAcquireRelaunchLock(lockFile) {
+  try {
+    const fd = openSync(lockFile, "wx", 384);
+    writeFileSync6(fd, `${process.pid}:${Date.now()}
+`, "utf8");
+    closeSync(fd);
+    return true;
+  } catch (err) {
+    const code = err?.code;
+    if (code !== "EEXIST") return false;
+    try {
+      const st = statSync6(lockFile);
+      if (Date.now() - st.mtimeMs > RELAUNCH_LOCK_STALE_MS) {
+        unlinkSync2(lockFile);
+        const fd = openSync(lockFile, "wx", 384);
+        writeFileSync6(fd, `${process.pid}:${Date.now()}
+`, "utf8");
+        closeSync(fd);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+}
+function buildMacRelaunchShellScript() {
+  return [
+    "set -u",
+    'TARGET_APP="$1"',
+    'BARE_PID="$2"',
+    'LOG_FILE="$3"',
+    'LOCK_FILE="$4"',
+    'SINGLETON_LOCK="$5"',
+    "",
+    "unset ELECTRON_RUN_AS_NODE",
+    "unset NODE_OPTIONS",
+    "unset AGY_BROWSER_ACTIVE_PORT_FILE",
+    "",
+    "cleanup_lock() {",
+    '  /bin/rm -f "$LOCK_FILE" 2>/dev/null || true',
+    "}",
+    "trap cleanup_lock EXIT INT TERM HUP",
+    "",
+    "log_line() {",
+    `  printf '[%s] %s\\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" >> "$LOG_FILE" 2>/dev/null || true`,
+    "}",
+    "",
+    "is_singleton_held() {",
+    '  if [ -L "$SINGLETON_LOCK" ]; then',
+    '    LINK_TARGET="$(/usr/bin/readlink "$SINGLETON_LOCK" 2>/dev/null || true)"',
+    '    LOCK_PID="${LINK_TARGET##*-}"',
+    '    case "$LOCK_PID" in',
+    "      ''|*[!0-9]*) return 0 ;;",
+    '      *) /bin/kill -0 "$LOCK_PID" 2>/dev/null && return 0 || return 1 ;;',
+    "    esac",
+    "  fi",
+    '  [ -e "$SINGLETON_LOCK" ]',
+    "}",
+    "",
+    "list_app_family_pids() {",
+    `  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" '`,
+    "    BEGIN {",
+    "      app_low = tolower(app)",
+    '      macos_pfx = app_low "/contents/macos/"',
+    '      fw_pfx = app_low "/contents/frameworks/"',
+    "    }",
+    "    {",
+    "      pid = $1",
+    "      cmd = $0",
+    '      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)',
+    "      low = tolower(cmd)",
+    '      if (index(low, "sidecar_sdk") > 0 || index(low, "cdp-sidecar") > 0) next',
+    "      if (index(low, macos_pfx) > 0 || index(low, fw_pfx) > 0) print pid",
+    "    }",
+    "  '",
+    "}",
+    "",
+    "has_cdp_main_running() {",
+    `  /bin/ps -ax -o command= | /usr/bin/awk -v app="$TARGET_APP" '`,
+    "    BEGIN {",
+    "      app_low = tolower(app)",
+    '      main_pfx = app_low "/contents/macos/antigravity"',
+    "      found = 0",
+    "    }",
+    "    {",
+    "      low = tolower($0)",
+    '      if (index(low, "--type=") > 0 || index(low, "antigravity helper") > 0 || index(low, "sidecar_sdk") > 0) next',
+    "      pos = index(low, main_pfx)",
+    "      if (pos == 0) next",
+    "      after = substr(low, pos + length(main_pfx), 1)",
+    '      if (after != "" && after != " " && after != "\\t" && after != "\\"") next',
+    '      if (index(low, "--remote-debugging-port") > 0) found = 1',
+    "    }",
+    "    END { exit(found ? 0 : 1) }",
+    "  '",
+    "}",
+    "",
+    'log_line "Start graceful relaunch: barePid=$BARE_PID targetApp=$TARGET_APP"',
+    "/bin/sleep 0.35",
+    "",
+    "if has_cdp_main_running; then",
+    '  log_line "Detected CDP Antigravity instance before quit; aborting"',
+    "  exit 0",
+    "fi",
+    "",
+    'if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    '  /bin/kill -TERM "$BARE_PID" 2>/dev/null || true',
+    "fi",
+    "",
+    "WAIT_STEP=0",
+    "APPLESCRIPT_SENT=0",
+    'while [ "$WAIT_STEP" -lt 65 ]; do',
+    "  MAIN_ALIVE=0",
+    '  if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    "    MAIN_ALIVE=1",
+    "  fi",
+    '  FAMILY_PIDS="$(list_app_family_pids || true)"',
+    '  if [ "$MAIN_ALIVE" -eq 0 ] && [ -z "$FAMILY_PIDS" ] && ! is_singleton_held; then',
+    "    break",
+    "  fi",
+    '  if [ "$WAIT_STEP" -eq 24 ] && [ "$MAIN_ALIVE" -eq 1 ] && [ "$APPLESCRIPT_SENT" -eq 0 ]; then',
+    "    APPLESCRIPT_SENT=1",
+    '    log_line "Main pid=$BARE_PID still alive after SIGTERM; fallback AppleScript quit"',
+    `    ( /usr/bin/osascript -e 'tell application id "com.google.antigravity" to quit' >/dev/null 2>&1 || true ) &`,
+    "  fi",
+    "  /bin/sleep 0.15",
+    "  WAIT_STEP=$((WAIT_STEP + 1))",
+    "done",
+    "",
+    'REMAINING_PIDS="$(list_app_family_pids || true)"',
+    'if [ -n "$REMAINING_PIDS" ]; then',
+    `  log_line "Sending SIGTERM to remaining helper pids: $(printf '%s' "$REMAINING_PIDS" | /usr/bin/tr '\\n' ' ')"`,
+    "  for P in $REMAINING_PIDS; do",
+    '    /bin/kill -TERM "$P" 2>/dev/null || true',
+    "  done",
+    "  EXTRA_STEP=0",
+    '  while [ "$EXTRA_STEP" -lt 35 ]; do',
+    '    REMAINING_PIDS="$(list_app_family_pids || true)"',
+    '    if [ -z "$REMAINING_PIDS" ] && ! is_singleton_held; then',
+    "      break",
+    "    fi",
+    "    /bin/sleep 0.12",
+    "    EXTRA_STEP=$((EXTRA_STEP + 1))",
+    "  done",
+    "fi",
+    "",
+    "if has_cdp_main_running; then",
+    '  log_line "CDP Antigravity instance already active after wait; skip open"',
+    "  exit 0",
+    "fi",
+    "",
+    'if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    '  log_line "Bare pid=$BARE_PID refused to exit in time; aborting relaunch"',
+    "  exit 1",
+    "fi",
+    "",
+    "/bin/sleep 0.45",
+    "",
+    'if /usr/bin/open -na "$TARGET_APP" --args --remote-debugging-port=0 >/dev/null 2>&1; then',
+    '  log_line "Relaunched $TARGET_APP with --remote-debugging-port=0 successfully"',
+    "else",
+    '  log_line "Failed to relaunch $TARGET_APP via open -na"',
+    "  exit 1",
+    "fi"
+  ].join("\n");
+}
+async function readCurrentPsSnapshot() {
+  const { stdout } = await execFileAsync2("/bin/ps", ["-ax", "-o", "pid=,ppid=,command="], {
+    encoding: "utf8",
+    timeout: 3e3,
+    maxBuffer: 4 * 1024 * 1024
+  });
+  return parsePsSnapshot(stdout);
+}
+async function triggerHostRelaunchForCdp(options) {
+  if (process.platform !== "darwin") {
+    return {
+      ok: false,
+      outcome: "unsupported",
+      message: "\u5F53\u524D\u5E73\u53F0\u6682\u4E0D\u652F\u6301\u81EA\u52A8\u91CD\u542F\uFF0C\u8BF7\u4F7F\u7528\u5E26 --remote-debugging-port=0 \u7684\u547D\u4EE4\u624B\u52A8\u542F\u52A8 Antigravity\u3002"
+    };
+  }
+  let entries;
+  try {
+    entries = await readCurrentPsSnapshot();
+  } catch (err) {
+    return {
+      ok: false,
+      outcome: "error",
+      message: `\u8BFB\u53D6\u672C\u673A\u8FDB\u7A0B\u5217\u8868\u5931\u8D25\uFF1A${String(err)}`
+    };
+  }
+  const host = detectMacDesktopHost(entries);
+  if (host.state === "cdp") {
+    return {
+      ok: true,
+      outcome: "already_cdp",
+      message: "\u68C0\u6D4B\u5230 Antigravity \u5DF2\u643A\u5E26 --remote-debugging-port \u542F\u52A8\uFF0C\u6B63\u5728\u7B49\u5F85\u4E3B\u7A97\u53E3\u5C31\u7EEA\u3002",
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath
+    };
+  }
+  if (host.state === "none" || !host.pid || !host.appBundlePath) {
+    return {
+      ok: false,
+      outcome: "no_host",
+      message: "\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u7684 Antigravity \u684C\u9762\u4E3B\u8FDB\u7A0B\uFF0C\u65E0\u9700\u6267\u884C\u81EA\u52A8\u91CD\u542F\u3002"
+    };
+  }
+  if (options.reason === "auto" && options.requireAncestorMatch !== false) {
+    const selfPid = options.currentPid ?? process.pid;
+    const selfExec = (options.currentExecPath ?? process.execPath).toLowerCase();
+    const isDescendant = isProcessDescendantOf(entries, selfPid, host.pid);
+    const isHelperWithMatchingLock = selfExec.includes("antigravity.app/contents/frameworks/antigravity helper") && readSingletonLockPid() === host.pid;
+    if (!isDescendant && !isHelperWithMatchingLock) {
+      return {
+        ok: false,
+        outcome: "not_desktop_sidecar",
+        message: "\u5F53\u524D\u8FDB\u7A0B\u975E\u684C\u9762\u7AEF Antigravity \u6258\u7BA1\u5B50\u8FDB\u7A0B\uFF0C\u5DF2\u8DF3\u8FC7\u81EA\u52A8\u91CD\u542F\u3002",
+        hostPid: host.pid,
+        appBundlePath: host.appBundlePath
+      };
+    }
+  }
+  mkdirSync7(options.dataDir, { recursive: true });
+  const nowMs = Date.now();
+  const prevGuard = loadRelaunchGuard(options.dataDir);
+  const decision = options.reason === "manual" ? { allow: true, reason: "ok", nextAttemptsInWindow: 1, nextWindowStartMs: nowMs } : evaluateRelaunchGuard(prevGuard, host.pid, nowMs);
+  if (!decision.allow) {
+    if (decision.reason === "loop_breaker") {
+      saveRelaunchGuard(options.dataDir, {
+        lastAttemptAtMs: prevGuard?.lastAttemptAtMs ?? nowMs,
+        lastBarePid: host.pid,
+        windowStartMs: decision.nextWindowStartMs,
+        attemptsInWindow: decision.nextAttemptsInWindow,
+        lastTargetApp: host.appBundlePath,
+        lastResult: "blocked_loop",
+        lastMessage: "\u77ED\u65F6\u95F4\u5185\u8FDE\u7EED\u81EA\u52A8\u91CD\u542F\u540E\u4ECD\u672A\u8FDE\u63A5\u8C03\u8BD5\u7AEF\u53E3\uFF0C\u5DF2\u89E6\u53D1\u9632\u6B7B\u5FAA\u73AF\u7194\u65AD"
+      });
+      return {
+        ok: false,
+        outcome: "loop_breaker",
+        message: "3 \u5206\u949F\u5185\u5DF2\u81EA\u52A8\u91CD\u542F 2 \u6B21\u4ECD\u672A\u68C0\u6D4B\u5230\u8C03\u8BD5\u7AEF\u53E3\uFF0C\u5DF2\u6682\u505C\u81EA\u52A8\u91CD\u542F\uFF08\u9632\u6B7B\u5FAA\u73AF\u4FDD\u62A4\uFF09\u3002\u8BF7\u68C0\u67E5\u7CFB\u7EDF\u72B6\u6001\u6216\u5728\u300C\u504F\u597D\u8BBE\u7F6E \u2192 \u8FD0\u884C\u8BCA\u65AD\u300D\u4E2D\u624B\u52A8\u91CD\u8BD5\u3002",
+        hostPid: host.pid,
+        appBundlePath: host.appBundlePath,
+        logPath: join11(options.dataDir, LOG_FILE)
+      };
+    }
+    return {
+      ok: true,
+      outcome: "cooldown",
+      message: "\u5DF2\u89E6\u53D1 Antigravity \u6E29\u548C\u91CD\u542F\uFF0C\u6B63\u5728\u7B49\u5F85\u65B0\u5B9E\u4F8B\u5C31\u7EEA\u2026",
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath: join11(options.dataDir, LOG_FILE)
+    };
+  }
+  const lockFile = join11(options.dataDir, LOCK_FILE);
+  if (!tryAcquireRelaunchLock(lockFile)) {
+    return {
+      ok: true,
+      outcome: "lock_busy",
+      message: "\u91CD\u542F\u4EFB\u52A1\u6B63\u5728\u6267\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u5019\u2026",
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath: join11(options.dataDir, LOG_FILE)
+    };
+  }
+  const logPath = join11(options.dataDir, LOG_FILE);
+  const singletonLock = resolveSingletonLockPath("darwin");
+  saveRelaunchGuard(options.dataDir, {
+    lastAttemptAtMs: nowMs,
+    lastBarePid: host.pid,
+    windowStartMs: decision.nextWindowStartMs,
+    attemptsInWindow: decision.nextAttemptsInWindow,
+    lastTargetApp: host.appBundlePath,
+    lastResult: "triggered",
+    lastMessage: `\u5DF2\u89E6\u53D1\u6E29\u548C\u91CD\u542F\uFF08${options.reason === "manual" ? "\u624B\u52A8" : "\u81EA\u52A8"}\uFF0CbarePid=${host.pid}\uFF09`
+  });
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.AGY_BROWSER_ACTIVE_PORT_FILE;
+  try {
+    const child = spawn3(
+      "/bin/sh",
+      ["-c", buildMacRelaunchShellScript(), "--", host.appBundlePath, String(host.pid), logPath, lockFile, singletonLock],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: cleanEnv
+      }
+    );
+    child.unref();
+    return {
+      ok: true,
+      outcome: "triggered",
+      message: "\u68C0\u6D4B\u5230 Antigravity \u672A\u5E26\u8C03\u8BD5\u7AEF\u53E3\u542F\u52A8\uFF0C\u6B63\u5728\u81EA\u52A8\u6E29\u548C\u91CD\u542F\u5E76\u5F00\u542F\u6865\u63A5\u7AEF\u53E3\u2026",
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath
+    };
+  } catch (err) {
+    try {
+      unlinkSync2(lockFile);
+    } catch {
+    }
+    saveRelaunchGuard(options.dataDir, {
+      lastAttemptAtMs: nowMs,
+      lastBarePid: host.pid,
+      windowStartMs: decision.nextWindowStartMs,
+      attemptsInWindow: decision.nextAttemptsInWindow,
+      lastTargetApp: host.appBundlePath,
+      lastResult: "error",
+      lastMessage: `\u6D3E\u751F\u91CD\u542F\u811A\u672C\u5931\u8D25\uFF1A${String(err)}`
+    });
+    return {
+      ok: false,
+      outcome: "error",
+      message: `\u65E0\u6CD5\u542F\u52A8\u81EA\u52A8\u91CD\u542F\u811A\u672C\uFF1A${String(err)}`,
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath
+    };
+  }
+}
+
+// src/mcp/fast-tools.ts
+import { execFile as execFile3, spawn as spawn4 } from "node:child_process";
+import {
+  chmodSync,
+  existsSync as existsSync12,
+  mkdirSync as mkdirSync8,
+  readdirSync as readdirSync4,
+  readFileSync as readFileSync11,
+  renameSync as renameSync7,
+  statSync as statSync7,
+  unlinkSync as unlinkSync3,
+  writeFileSync as writeFileSync7
+} from "node:fs";
+import { dirname as dirname2, extname, isAbsolute, join as join12, relative, resolve as resolve2 } from "node:path";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile3);
 var MAX_OUTPUT_BYTES = 8500;
 var SHARED_CHECKS_BUDGET_MS = 17e4;
 var SKIP_WALK_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "__pycache__"]);
@@ -5672,7 +7134,7 @@ ${tail}`;
 }
 function assertSafeCwd(cwdArg) {
   const cwd = typeof cwdArg === "string" && cwdArg.trim() ? resolve2(cwdArg.trim()) : "";
-  if (!cwd || !isAbsolute(cwd) || !existsSync11(cwd)) {
+  if (!cwd || !isAbsolute(cwd) || !existsSync12(cwd)) {
     throw new Error("\u5FC5\u987B\u63D0\u4F9B\u5B58\u5728\u7684\u7EDD\u5BF9\u8DEF\u5F84 cwd");
   }
   return cwd;
@@ -5694,9 +7156,9 @@ function walkFilesSimple(root, maxFiles = 2e3) {
     }
     for (const name of entries) {
       if (SKIP_WALK_DIRS.has(name)) continue;
-      const full = join11(cur, name);
+      const full = join12(cur, name);
       try {
-        const st = statSync6(full);
+        const st = statSync7(full);
         if (st.isDirectory()) stack.push(full);
         else if (st.isFile() && st.size <= 2e6) out.push(full);
       } catch {
@@ -5720,7 +7182,7 @@ async function runSingleQuery(cwd, q) {
       return `[git \u62E6\u622A] \u4EC5\u5141\u8BB8\u53EA\u8BFB git \u5B50\u547D\u4EE4\u4E14\u7981\u6B62\u5371\u9669\u53C2\u6570\uFF1A${q.pattern}`;
     }
     try {
-      const { stdout } = await execFileAsync2(
+      const { stdout } = await execFileAsync3(
         "git",
         ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "gpg.program=false", "--no-pager", ...parts],
         {
@@ -5756,7 +7218,7 @@ async function runSingleQuery(cwd, q) {
       q.pattern,
       searchBase
     ];
-    const { stdout } = await execFileAsync2("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
+    const { stdout } = await execFileAsync3("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
     const lines = stdout.split("\n").filter(Boolean).slice(0, limit).map((l) => l.replace(`${cwd}/`, ""));
     return lines.length > 0 ? lines.join("\n") : "(\u65E0\u5339\u914D)";
   } catch (err) {
@@ -5769,7 +7231,7 @@ async function runSingleQuery(cwd, q) {
     for (const file of files) {
       if (hits.length >= limit) break;
       try {
-        const lines = readFileSync10(file, "utf8").split("\n");
+        const lines = readFileSync11(file, "utf8").split("\n");
         for (let i = 0; i < lines.length && hits.length < limit; i++) {
           const line = lines[i];
           const matched = rx ? rx.test(line) : (q.caseSensitive === false ? line.toLowerCase() : line).includes(needle);
@@ -5803,7 +7265,7 @@ ${body}`;
   return { content: [{ type: "text", text: fitUtf8(merged, budget) }] };
 }
 function extractSymbols(filePath) {
-  const text = readFileSync10(filePath, "utf8");
+  const text = readFileSync11(filePath, "utf8");
   const lines = text.split("\n");
   const ext = extname(filePath).toLowerCase();
   const symbols = [];
@@ -5834,7 +7296,7 @@ function handleQuickOutline(args) {
   const out = [];
   for (const p of paths) {
     const abs = resolveInside(cwd, String(p));
-    if (!existsSync11(abs)) {
+    if (!existsSync12(abs)) {
       out.push(`${p}: [\u6587\u4EF6\u4E0D\u5B58\u5728]`);
       continue;
     }
@@ -5849,7 +7311,7 @@ function handleReadSlices(args) {
   const sections = [];
   for (const p of outlines) {
     const abs = resolveInside(cwd, String(p));
-    sections.push(existsSync11(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
+    sections.push(existsSync12(abs) ? extractSymbols(abs) : `${p}: [\u4E0D\u5B58\u5728]`);
   }
   for (const spec of lineRanges) {
     const str = String(spec);
@@ -5858,11 +7320,11 @@ function handleReadSlices(args) {
     const filePart = str.slice(0, colon);
     const rangePart = str.slice(colon + 1);
     const abs = resolveInside(cwd, filePart);
-    if (!existsSync11(abs)) {
+    if (!existsSync12(abs)) {
       sections.push(`${filePart}: [\u4E0D\u5B58\u5728]`);
       continue;
     }
-    const lines = readFileSync10(abs, "utf8").split("\n");
+    const lines = readFileSync11(abs, "utf8").split("\n");
     for (const seg of rangePart.split(",")) {
       const [sRaw, eRaw] = seg.split("-");
       const start = Math.max(1, Number.parseInt(sRaw, 10) || 1);
@@ -5876,7 +7338,7 @@ ${slice}`);
 }
 function runShellCommand(command, cwd, timeoutMs) {
   return new Promise((resolvePromise) => {
-    const child = spawn3("sh", ["-c", command], {
+    const child = spawn4("sh", ["-c", command], {
       cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -5921,7 +7383,7 @@ async function handleApplyEdits(args) {
   for (const item of rawEdits) {
     const ed = item;
     const abs = resolveInside(cwd, ed.path);
-    const existed = existsSync11(abs);
+    const existed = existsSync12(abs);
     if (typeof ed.create === "string") {
       if (existed && !ed.overwrite) {
         errors.push(`${ed.path}: \u6587\u4EF6\u5DF2\u5B58\u5728\u4E14\u672A\u8BBE overwrite=true`);
@@ -5932,8 +7394,8 @@ async function handleApplyEdits(args) {
         rel: ed.path,
         nextContent: ed.create,
         existed,
-        prevContent: existed ? readFileSync10(abs) : null,
-        mode: existed ? statSync6(abs).mode : 420
+        prevContent: existed ? readFileSync11(abs) : null,
+        mode: existed ? statSync7(abs).mode : 420
       });
       continue;
     }
@@ -5941,7 +7403,7 @@ async function handleApplyEdits(args) {
       errors.push(`${ed.path}: \u76EE\u6807\u6587\u4EF6\u4E0D\u5B58\u5728`);
       continue;
     }
-    const prevBuf = readFileSync10(abs);
+    const prevBuf = readFileSync11(abs);
     let content = prevBuf.toString("utf8");
     let failed = false;
     for (const h of ed.hunks ?? []) {
@@ -5964,7 +7426,7 @@ async function handleApplyEdits(args) {
       }
     }
     if (!failed) {
-      planned.push({ abs, rel: ed.path, nextContent: content, existed: true, prevContent: prevBuf, mode: statSync6(abs).mode });
+      planned.push({ abs, rel: ed.path, nextContent: content, existed: true, prevContent: prevBuf, mode: statSync7(abs).mode });
     }
   }
   if (errors.length > 0 && !bestEffort) {
@@ -5975,21 +7437,21 @@ ${errors.join("\n")}` }], isError: true };
     const written = [];
     try {
       for (const p of planned) {
-        mkdirSync7(dirname2(p.abs), { recursive: true });
+        mkdirSync8(dirname2(p.abs), { recursive: true });
         const tmp = `${p.abs}.prism-tmp-${process.pid}-${Date.now()}`;
-        writeFileSync6(tmp, p.nextContent, "utf8");
+        writeFileSync7(tmp, p.nextContent, "utf8");
         chmodSync(tmp, p.mode);
-        renameSync6(tmp, p.abs);
+        renameSync7(tmp, p.abs);
         written.push(p);
       }
     } catch (err) {
       for (const w of written.reverse()) {
         try {
           if (w.existed && w.prevContent) {
-            writeFileSync6(w.abs, w.prevContent);
+            writeFileSync7(w.abs, w.prevContent);
             chmodSync(w.abs, w.mode);
           } else {
-            unlinkSync2(w.abs);
+            unlinkSync3(w.abs);
           }
         } catch {
         }
@@ -6311,7 +7773,7 @@ ${json}`);
 var PLUGIN_VERSION = "0.1.0";
 var APP_URI = "ui://agy-prism-suite/app.html";
 var __dirname = dirname3(fileURLToPath(import.meta.url));
-var pluginRoot = existsSync12(resolve3(__dirname, "../plugin.json")) ? resolve3(__dirname, "..") : resolve3(__dirname, "../..");
+var pluginRoot = existsSync13(resolve3(__dirname, "../plugin.json")) ? resolve3(__dirname, "..") : resolve3(__dirname, "../..");
 function parseDataDirArg(argv) {
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
@@ -6326,9 +7788,9 @@ function parseDataDirArg(argv) {
 }
 function resolveAppHtmlPath() {
   const fromEnv = process.env.AGY_PRISM_APP_HTML?.trim();
-  if (fromEnv && existsSync12(fromEnv)) return fromEnv;
+  if (fromEnv && existsSync13(fromEnv)) return fromEnv;
   const adjacent = resolve3(__dirname, "app.html");
-  if (existsSync12(adjacent)) return adjacent;
+  if (existsSync13(adjacent)) return adjacent;
   return resolve3(__dirname, "../../dist/app.html");
 }
 function formatQuotaSummaryText(quota) {
@@ -6382,33 +7844,15 @@ var searchService = new SessionSearchService();
 var taskProgressService = new TaskProgressService();
 var TOOLS = [
   {
-    name: "open_prism_monitor",
-    title: "Prism Monitor",
-    description: "\u6253\u5F00 Agy Prism \u4FA7\u8FB9\u5DE5\u4F5C\u8231\uFF08\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587\u76D1\u63A7\u3001\u4EFB\u52A1\u8FDB\u5EA6\u30015h/7d \u989D\u5EA6\u4E0E\u91CD\u547D\u540D/\u667A\u80FD\u8D77\u540D/\u538B\u7F29\u7B49\u5FEB\u6377\u64CD\u4F5C\uFF09\u3002",
-    inputSchema: {
-      type: "object",
-      properties: {
-        conversationId: { type: "string", description: "\u53EF\u9009\uFF1A\u6307\u5B9A\u67E5\u770B\u7684\u4F1A\u8BDD ID" }
-      },
-      additionalProperties: false
-    },
-    _meta: {
-      ui: { resourceUri: APP_URI },
-      "com.google.antigravity/ui": {
-        entrypoints: [{ type: "aux_pane", title: "Prism Monitor" }]
-      }
-    }
-  },
-  {
     name: "open_prism_dashboard",
     title: "Prism Suite",
-    description: "\u6253\u5F00 Agy Prism Suite \u5168\u5C4F\u5DE5\u4F5C\u53F0\uFF08\u5168\u5C40\u603B\u89C8\u4E0E\u70ED\u529B\u56FE\u3001\u8BBF\u95EE\u8BB0\u5F55\u3001\u6A21\u578B\u989D\u5EA6\u5B9E\u9A8C\u53F0\u3001\u4F1A\u8BDD\u4E2D\u5FC3\u3001\u8FD0\u884C\u8BCA\u65AD\u4E0E\u504F\u597D\u8BBE\u7F6E\uFF09\u3002",
+    description: "\u6253\u5F00 Agy Prism Suite \u5168\u5C4F\u5DE5\u4F5C\u53F0\uFF08\u5168\u5C40\u603B\u89C8\u4E0E\u70ED\u529B\u56FE\u3001\u9ED8\u8BA4\u6A21\u578B\u5B9E\u9A8C\u53F0\u3001\u504F\u597D\u8BBE\u7F6E\u4E0E\u8FD0\u884C\u8BCA\u65AD\uFF09\u3002",
     inputSchema: {
       type: "object",
       properties: {
         tab: {
           type: "string",
-          enum: ["overview", "quota", "analytics", "search", "hooks", "settings"],
+          enum: ["overview", "quota", "analytics", "hooks", "settings"],
           description: "\u53EF\u9009\uFF1A\u9ED8\u8BA4\u6253\u5F00\u7684\u9875\u7B7E"
         }
       },
@@ -6472,6 +7916,17 @@ var TOOLS = [
       properties: {
         conversationId: { type: "string" }
       },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  {
+    name: "app_relaunch_host_cdp",
+    title: "Relaunch Host With CDP",
+    description: "\u5185\u90E8\u89C6\u56FE\u5DE5\u5177\uFF1A\u5F53 Antigravity \u672A\u5E26\u8C03\u8BD5\u7AEF\u53E3\u542F\u52A8\u65F6\uFF0C\u6E29\u548C\u91CD\u542F\u5E76\u9644\u5E26 --remote-debugging-port=0\u3002",
+    inputSchema: {
+      type: "object",
+      properties: {},
       additionalProperties: false
     },
     _meta: { ui: { visibility: ["app"] } }
@@ -6594,10 +8049,10 @@ function readLayer2Status(enabled) {
       updatedAtMs: Date.now()
     };
   }
-  const statusFile = join12(dataDir, "layer2-status.json");
+  const statusFile = join13(dataDir, "layer2-status.json");
   try {
-    if (existsSync12(statusFile)) {
-      const parsed = JSON.parse(readFileSync11(statusFile, "utf8"));
+    if (existsSync13(statusFile)) {
+      const parsed = JSON.parse(readFileSync12(statusFile, "utf8"));
       return {
         enabled: true,
         state: parsed.state || "waiting_cdp_port",
@@ -6658,7 +8113,7 @@ startStdioMcpServer({
       throw new Error(`Unknown resource URI: ${uri}`);
     }
     const htmlPath = resolveAppHtmlPath();
-    const html = readFileSync11(htmlPath, "utf8");
+    const html = readFileSync12(htmlPath, "utf8");
     return {
       uri: APP_URI,
       mimeType: "text/html;profile=mcp-app",
@@ -6668,14 +8123,6 @@ startStdioMcpServer({
   },
   callTool: async (name, args) => {
     switch (name) {
-      case "open_prism_monitor": {
-        const cid = typeof args.conversationId === "string" ? args.conversationId : void 0;
-        const overview = await buildOverview("monitor", { conversationId: cid });
-        return {
-          content: [{ type: "text", text: formatQuotaSummaryText(overview.quota) }],
-          structuredContent: overview
-        };
-      }
       case "open_prism_dashboard": {
         const tab = typeof args.tab === "string" ? args.tab : "overview";
         const overview = await buildOverview("dashboard", { activeTab: tab });
@@ -6685,9 +8132,8 @@ startStdioMcpServer({
         };
       }
       case "app_get_overview": {
-        const mode = args.mode === "dashboard" ? "dashboard" : "monitor";
         const cid = typeof args.conversationId === "string" ? args.conversationId : void 0;
-        const overview = await buildOverview(mode, {
+        const overview = await buildOverview("dashboard", {
           forceRefresh: Boolean(args.forceRefresh),
           conversationId: cid
         });
@@ -6732,9 +8178,9 @@ startStdioMcpServer({
           };
         }
         try {
-          mkdirSync8(dataDir, { recursive: true });
-          const actionPath = join12(dataDir, "host-action.json");
-          writeFileSync7(
+          mkdirSync9(dataDir, { recursive: true });
+          const actionPath = join13(dataDir, "host-action.json");
+          writeFileSync8(
             actionPath,
             JSON.stringify({
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -6755,6 +8201,18 @@ startStdioMcpServer({
             isError: true
           };
         }
+      }
+      case "app_relaunch_host_cdp": {
+        const res = await triggerHostRelaunchForCdp({
+          dataDir,
+          reason: "manual",
+          requireAncestorMatch: false
+        });
+        return {
+          content: [{ type: "text", text: res.message }],
+          structuredContent: res,
+          isError: !res.ok
+        };
       }
       case "app_search_sessions": {
         const query = typeof args.query === "string" ? args.query : "";

@@ -66,9 +66,10 @@ function summarizeToolCall(call: RawToolCall): { label: string; detail: string }
   const prettyName = TOOL_LABEL_MAP[rawName] || rawName.replace(/^mcp_[^_]+_/, '');
 
   if (typeof args.toolSummary === 'string' && args.toolSummary.trim()) {
+    const summary = args.toolSummary.trim();
     return {
-      label: `${prettyName} · ${args.toolSummary.trim().slice(0, 34)}`,
-      detail: args.toolSummary.trim()
+      label: `${prettyName} · ${summary.length > 56 ? `${summary.slice(0, 56)}…` : summary}`,
+      detail: summary
     };
   }
   if (typeof args.Path === 'string' && args.Path.trim()) {
@@ -76,14 +77,17 @@ function summarizeToolCall(call: RawToolCall): { label: string; detail: string }
     return { label: `${prettyName} · ${file}`, detail: args.Path.trim() };
   }
   if (typeof args.CommandLine === 'string' && args.CommandLine.trim()) {
-    const cmd = args.CommandLine.trim().split('\n')[0].slice(0, 36);
-    return { label: `命令 · ${cmd}`, detail: args.CommandLine.trim().slice(0, 140) };
+    const first = args.CommandLine.trim().split('\n')[0];
+    return {
+      label: `命令 · ${first.length > 56 ? `${first.slice(0, 56)}…` : first}`,
+      detail: args.CommandLine.trim().slice(0, 160)
+    };
   }
   if (typeof args.Role === 'string' && args.Role.trim()) {
-    return { label: `子代理 · ${args.Role.trim().slice(0, 28)}`, detail: args.Role.trim() };
+    return { label: `子代理 · ${args.Role.trim().slice(0, 42)}`, detail: args.Role.trim() };
   }
   if (typeof args.query === 'string' && args.query.trim()) {
-    return { label: `搜索 · ${args.query.trim().slice(0, 28)}`, detail: args.query.trim() };
+    return { label: `搜索 · ${args.query.trim().slice(0, 46)}`, detail: args.query.trim() };
   }
   return { label: prettyName, detail: rawName };
 }
@@ -374,7 +378,7 @@ export class TaskProgressService {
       updatedAtMs,
       elapsedMs,
       items: latestSteps.slice(0, 14),
-      recentTimeline: timeline.slice(-6).reverse()
+      recentTimeline: timeline.slice(-12).reverse()
     };
 
     this.cache.set(cid, { stamp, snapshot });

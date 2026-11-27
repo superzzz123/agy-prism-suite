@@ -1,9 +1,8 @@
 // Layer 2 独立可选 Sidecar 守护进程
-// 严格遵守安全边界：默认关闭不连接；绝不静默杀进程重启客户端；强制顶层主 Frame + docGen 防护
+// 安全边界：默认关闭不连接；开启自动重启开关后仅对未带调试端口的桌面主进程执行温和重启并带防死循环熔断；强制顶层主 Frame + docGen 防护
 
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +15,8 @@ import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { Layer2StatusInfo, MascotSpecies, PluginSettings } from '../shared/types.js';
+import type { AutoTitleEffort, Layer2StatusInfo, MascotSpecies, PluginSettings } from '../shared/types.js';
+import { resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
 
 interface CdpTarget {
   id: string;
@@ -39,16 +39,57 @@ const activeSessions = new Map<
     ws: WebSocket;
     docGen: string;
     mainContextId: number | null;
+    lastConversationId: string;
+    lastIsNewChat: boolean;
+    lastDbStamp: string;
+    pushTelemetry: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
     send: (method: string, params?: Record<string, unknown>) => number;
     cleanup: () => void;
   }
 >();
 let lastSettingsFingerprint = '';
+let pollInFlight = false;
+let quickRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function resolveClientBundlePath(): string {
   const adjacent = resolve(__dirname, 'cdp-client.js');
   if (existsSync(adjacent)) return adjacent;
   return resolve(__dirname, '../../dist/cdp-client.js');
+}
+
+function readFileSig(filePath: string): string {
+  try {
+    const st = statSync(filePath);
+    return st.size > 1024 ? `${Math.trunc(st.mtimeMs)}:${st.size}` : '';
+  } catch {
+    return '';
+  }
+}
+
+const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
+const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
+
+function computeSettingsFingerprint(settings: PluginSettings): string {
+  const activeCustomPack = settings.localization.enabled
+    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+    : null;
+  let clientBundleSig = '';
+  try {
+    const st = statSync(resolveClientBundlePath());
+    clientBundleSig = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+  } catch {
+    clientBundleSig = '';
+  }
+  return JSON.stringify({
+    appearance: settings.appearance,
+    l2: settings.layer2Cdp,
+    localization: settings.localization,
+    defaultModel: settings.defaultModel,
+    clientBundleSig,
+    customPackTag: activeCustomPack
+      ? `${activeCustomPack.code}:${Object.keys(activeCustomPack.exact).length}:${activeCustomPack.patterns.length}`
+      : ''
+  });
 }
 
 function buildInjectSource(settings: PluginSettings, docGen: string): string {
@@ -180,7 +221,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
         send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier });
       }
       send('Runtime.evaluate', {
-        expression: 'window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup()',
+        expression: `window.__agyPrismLayer2Cleanup && window.__agyPrismLayer2Cleanup(${JSON.stringify(docGen)})`,
         silent: true
       });
     } catch {
@@ -197,7 +238,17 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   };
 
   ws.addEventListener('open', () => {
-    activeSessions.set(target.id, { ws, docGen, mainContextId: null, send, cleanup });
+    activeSessions.set(target.id, {
+      ws,
+      docGen,
+      mainContextId: null,
+      lastConversationId: '',
+      lastIsNewChat: false,
+      lastDbStamp: '',
+      pushTelemetry: pushTelemetryToPage,
+      send,
+      cleanup
+    });
     send('Page.enable');
     send('Runtime.enable');
     send('Page.getFrameTree');
@@ -205,6 +256,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     const script = buildInjectSource(settings, docGen);
     addScriptReqId = send('Page.addScriptToEvaluateOnNewDocument', { source: script });
     send('Runtime.evaluate', { expression: script, silent: true });
+    resetRelaunchGuard(dataDir);
     writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
   });
 
@@ -250,7 +302,10 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           kind?: MascotAskKind;
           species?: MascotSpecies;
           duo?: boolean;
+          roster?: MascotSpecies[];
           question?: string;
+          model?: string;
+          effort?: AutoTitleEffort;
         };
         if (body.docGen !== docGen) return;
         const notifyToast = (message: string) => {
@@ -260,22 +315,39 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           });
         };
         if (body.type === 'pull_metrics') {
+          const entry = activeSessions.get(target.id);
+          if (entry) {
+            const cid = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+            entry.lastConversationId = cid;
+            entry.lastIsNewChat = Boolean(body.isNewChat);
+            entry.lastDbStamp = cid && !entry.lastIsNewChat ? analyticsService.getConversationDbStamp(cid) : '';
+          }
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
         } else if (body.type === 'mascot_ask') {
           void (async () => {
+            const latestSettings = loadSettings(dataDir);
             const isBlank = Boolean(body.isNewChat);
             const strict = isBlank || Boolean(body.conversationId);
             const [quota, session, todayUsage] = await Promise.all([
-              quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: settings.quota.lowThresholdPercent }),
+              quotaService.getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent }),
               Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
               Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
             ]);
             const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+            const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
+            const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
+            const requestedEffort =
+              body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
+                ? body.effort
+                : latestSettings.layer2Cdp.mascotEffort;
             const res = await runMascotQuickQuery({
               kind: body.kind || 'cheer',
-              species: body.species || settings.layer2Cdp.mascotSpecies || 'prism-sprite',
-              duo: Boolean(body.duo),
+              species: body.species || roster[0] || latestSettings.layer2Cdp.mascotSpecies || 'prism-sprite',
+              duo: Boolean(body.duo || roster.length >= 2),
+              roster,
               question: body.question,
+              model: requestedModel,
+              effort: requestedEffort,
               session,
               taskProgress,
               quota,
@@ -358,45 +430,102 @@ function detachAll(): void {
   }
 }
 
-async function pollLoop(): Promise<void> {
-  const settings = loadSettings(dataDir);
-  if (!settings.layer2Cdp.enabled) {
-    if (activeSessions.size > 0) detachAll();
-    writeStatus('disabled', '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。', false);
+function scheduleQuickRetry(delayMs = 1500): void {
+  if (quickRetryTimer) return;
+  quickRetryTimer = setTimeout(() => {
+    quickRetryTimer = null;
+    void pollLoop();
+  }, delayMs);
+}
+
+async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort: number | null): Promise<void> {
+  if (activeSessions.size > 0) return;
+  const allowAutoRelaunch =
+    settings.layer2Cdp.autoRelaunchCdp &&
+    process.platform === 'darwin' &&
+    process.env.AGY_PRISM_NO_AUTO_RELAUNCH !== '1';
+
+  if (!allowAutoRelaunch) {
+    const msg = discoveredPort
+      ? `已发现端口 ${discoveredPort}，等待 Antigravity 主窗口就绪（若非调试模式启动，可在偏好设置开启自动温和重启）`
+      : '未检测到调试端口（可在偏好设置开启「自动温和重启」，或在「偏好设置 → 运行诊断」中手动一键重启）';
+    writeStatus('waiting_cdp_port', msg, true);
     return;
   }
 
-  const activeCustomPack = settings.localization.enabled
-    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-    : null;
-  const fp = JSON.stringify({
-    appearance: settings.appearance,
-    l2: settings.layer2Cdp,
-    localization: settings.localization,
-    defaultModel: settings.defaultModel,
-    customPackTag: activeCustomPack
-      ? `${activeCustomPack.code}:${Object.keys(activeCustomPack.exact).length}:${activeCustomPack.patterns.length}`
-      : ''
+  const res = await triggerHostRelaunchForCdp({
+    dataDir,
+    reason: 'auto',
+    requireAncestorMatch: true
   });
-  if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
-    detachAll();
-  }
-  lastSettingsFingerprint = fp;
 
-  const port = readDebugPort();
-  if (!port) {
-    writeStatus('waiting_cdp_port', '未发现 DevToolsActivePort（绝不静默强杀宿主，请按指引带调试端口启动）', true);
+  if (res.outcome === 'already_cdp') {
+    writeStatus(
+      'waiting_cdp_port',
+      discoveredPort ? `已发现端口 ${discoveredPort}，等待 Antigravity 主窗口就绪…` : res.message,
+      true
+    );
+    scheduleQuickRetry(1500);
     return;
   }
 
-  const targets = await listHubTargets(port);
-  if (targets.length === 0) {
-    writeStatus('waiting_cdp_port', `已发现端口 ${port}，等待 Antigravity 主窗口就绪`, true);
+  if (res.outcome === 'triggered' || res.outcome === 'cooldown' || res.outcome === 'lock_busy') {
+    writeStatus('relaunching', res.message, true);
     return;
   }
 
-  for (const t of targets) {
-    attachTarget(t, settings);
+  if (res.outcome === 'loop_breaker') {
+    writeStatus('error', res.message, true);
+    return;
+  }
+
+  writeStatus('waiting_cdp_port', res.message, true);
+}
+
+async function pollLoop(): Promise<void> {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    // 若自身 dist/cdp-sidecar.mjs 已被重新构建，则干净卸载并优雅退出，交由宿主 restart_policy=always 拉起新版
+    if (initialSelfBundleSig) {
+      const currentSelfSig = readFileSig(selfBundlePath);
+      if (currentSelfSig && currentSelfSig !== initialSelfBundleSig) {
+        gracefulExit();
+        return;
+      }
+    }
+
+    const settings = loadSettings(dataDir);
+    if (!settings.layer2Cdp.enabled) {
+      if (activeSessions.size > 0) detachAll();
+      writeStatus('disabled', '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。', false);
+      return;
+    }
+
+    const fp = computeSettingsFingerprint(settings);
+    if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
+      detachAll();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    lastSettingsFingerprint = fp;
+
+    const port = readDebugPort();
+    if (!port) {
+      await handleMissingCdpTargets(settings, null);
+      return;
+    }
+
+    const targets = await listHubTargets(port);
+    if (targets.length === 0) {
+      await handleMissingCdpTargets(settings, port);
+      return;
+    }
+
+    for (const t of targets) {
+      attachTarget(t, settings);
+    }
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -428,6 +557,18 @@ function gracefulExit(): void {
 process.on('SIGTERM', gracefulExit);
 process.on('SIGINT', gracefulExit);
 
+/** 轻量检测当前已打开会话 .db/.db-wal 落盘变更（压缩完成、单轮回复结束等），秒级主动推送前端实时刷新 */
+function watchActiveConversationChanges(): void {
+  if (activeSessions.size === 0) return;
+  for (const session of activeSessions.values()) {
+    if (!session.lastConversationId || session.lastIsNewChat) continue;
+    const nextStamp = analyticsService.getConversationDbStamp(session.lastConversationId);
+    if (!nextStamp || nextStamp === session.lastDbStamp) continue;
+    session.lastDbStamp = nextStamp;
+    void session.pushTelemetry(false, session.lastConversationId, false);
+  }
+}
+
 void pollLoop();
 setInterval(() => {
   void pollLoop();
@@ -435,3 +576,6 @@ setInterval(() => {
 setInterval(() => {
   consumeHostActionQueue();
 }, 800);
+setInterval(() => {
+  watchActiveConversationChanges();
+}, 1200);

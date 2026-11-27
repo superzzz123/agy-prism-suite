@@ -64,6 +64,45 @@ interface BrewOutcome {
 }
 
 const HEAT_ORDER: HeatLevel[] = ['low', 'medium', 'high', 'xhigh'];
+const MAX_RECIPE_SLOTS = 6;
+
+interface CodexStarSpec {
+  left: string;
+  top: string;
+  size: number;
+  delay: string;
+  dur: string;
+  dx: number;
+  dy: number;
+  bright?: boolean;
+}
+
+/** Codex Ultra 风格持续星云粒子坐标与相位表（16 颗星河漂流微粒，速度随 --star-speed 随等级递进加快） */
+const CODEX_STAR_SPECS: readonly CodexStarSpec[] = [
+  { left: '6%', top: '32%', size: 1.5, delay: '-0.2s', dur: '2.4s', dx: 12, dy: -1.4 },
+  { left: '12%', top: '66%', size: 2.2, delay: '-1.1s', dur: '2.9s', dx: 15, dy: 1.4, bright: true },
+  { left: '18%', top: '42%', size: 1.3, delay: '-0.6s', dur: '2.1s', dx: 11, dy: -1.1 },
+  { left: '24%', top: '60%', size: 1.8, delay: '-1.6s', dur: '2.6s', dx: 16, dy: 1.3 },
+  { left: '30%', top: '34%', size: 2.3, delay: '-0.4s', dur: '3.1s', dx: 14, dy: -1.5, bright: true },
+  { left: '37%', top: '66%', size: 1.5, delay: '-1.3s', dur: '2.2s', dx: 13, dy: 1.2 },
+  { left: '43%', top: '46%', size: 1.9, delay: '-0.9s', dur: '2.7s', dx: 15, dy: -1.3 },
+  { left: '49%', top: '56%', size: 1.5, delay: '-1.8s', dur: '2.3s', dx: 16, dy: 1.4 },
+  { left: '56%', top: '36%', size: 2.3, delay: '-0.5s', dur: '3.0s', dx: 15, dy: -1.4, bright: true },
+  { left: '62%', top: '64%', size: 1.6, delay: '-1.4s', dur: '2.5s', dx: 13, dy: 1.2 },
+  { left: '68%', top: '42%', size: 2.0, delay: '-0.3s', dur: '2.8s', dx: 14, dy: -1.3 },
+  { left: '74%', top: '58%', size: 1.4, delay: '-1.2s', dur: '2.2s', dx: 12, dy: 1.1 },
+  { left: '80%', top: '38%', size: 2.4, delay: '-0.8s', dur: '3.1s', dx: 13, dy: -1.4, bright: true },
+  { left: '86%', top: '62%', size: 1.6, delay: '-1.5s', dur: '2.5s', dx: 11, dy: 1.2 },
+  { left: '91%', top: '46%', size: 1.5, delay: '-0.7s', dur: '2.3s', dx: 10, dy: -1.0 },
+  { left: '95%', top: '54%', size: 2.0, delay: '-1.9s', dur: '2.7s', dx: 9, dy: 1.0, bright: true }
+];
+
+const HEAT_CODEX_META: Record<HeatLevel, { title: string; short: string; badge: string }> = {
+  low: { title: 'Low', short: 'Low', badge: '极速低延迟' },
+  medium: { title: 'Medium', short: 'Med', badge: '均衡日常' },
+  high: { title: 'High', short: 'High', badge: '深度推理' },
+  xhigh: { title: 'Extra High', short: 'XHigh', badge: '极限星云' }
+};
 
 function detectHeatFromLabel(label: string): HeatLevel | null {
   if (/\bxhigh\b|extra\s*high|\bmax\b/i.test(label)) return 'xhigh';
@@ -100,6 +139,8 @@ export class ModelLabWidget {
   private autoCloseTimer: number | null = null;
   private switchRaf: number | null = null;
   private switchGuardTimer: number | null = null;
+  private overloadTimer: number | null = null;
+  private overloadSplashTimer: number | null = null;
   private pendingCommitOutcome: BrewOutcome | null = null;
   private cellByCoord = new Map<string, HTMLButtonElement>();
   private cellBySymbol = new Map<string, HTMLButtonElement>();
@@ -116,6 +157,10 @@ export class ModelLabWidget {
   private readonly switchHudEl: HTMLElement;
   private readonly slotsEl: HTMLElement;
   private readonly targetPreviewEl: HTMLElement;
+  private readonly effortDeckEl: HTMLElement;
+  private readonly effortSliderEl: HTMLElement;
+  private readonly effortRangeEl: HTMLInputElement;
+  private readonly effortNameBtnEl: HTMLButtonElement;
   private readonly brewBtnEl: HTMLButtonElement;
   private readonly toastEl: HTMLElement;
   private readonly flaskSlotEl: HTMLElement;
@@ -178,22 +223,62 @@ export class ModelLabWidget {
           <div class="mlab-controls">
             <div class="mlab-slots-line">
               <div class="mlab-slots-row" aria-label="元素配方槽位"></div>
-              <div class="mlab-target-preview" title="点击右侧按钮立即应用该模型与思考等级"></div>
+              <div class="mlab-target-preview" title="点击右下角按钮立即应用该模型与思考等级"></div>
+              <div class="mlab-utility-group">
+                <button type="button" class="mlab-chaos-btn" title="随机投入 6 颗不稳定元素触发炸炉彩蛋">乱配</button>
+                <span class="mlab-utility-sep" aria-hidden="true"></span>
+                <button type="button" class="mlab-clear-btn" title="清空配方槽">清空</button>
+              </div>
             </div>
             <div class="mlab-heat-row">
-              <span class="mlab-heat-label">思考</span>
-              <div class="mlab-heat-seg" role="group" aria-label="思考等级">
-                ${HEAT_SPECS.map(
-                  (h) =>
-                    `<button type="button" class="mlab-heat-btn ${h.id === 'medium' ? 'is-active' : ''}" data-heat="${h.id}" title="${h.label}：${h.desc}">${h.shortLabel}</button>`
-                ).join('')}
+              <div class="mlab-effort-deck" data-heat="medium" data-fx-paused="false">
+                <span class="mlab-effort-bolt" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
+                  </svg>
+                </span>
+                <div class="mlab-codex-slider" data-heat="medium" style="--slider-ratio:0.3333;--slider-progress:33.33%;">
+                  <div class="mlab-codex-aura" aria-hidden="true"></div>
+                  <div class="mlab-codex-track" aria-hidden="true">
+                    <div class="mlab-codex-fill">
+                      <div class="mlab-codex-aurora"></div>
+                      <div class="mlab-codex-stream"></div>
+                      <div class="mlab-codex-flow"></div>
+                      <div class="mlab-codex-flow mlab-codex-flow-b"></div>
+                      <div class="mlab-codex-stars">
+                        ${CODEX_STAR_SPECS.map(
+                          (s) =>
+                            `<span class="mlab-codex-star${s.bright ? ' is-bright' : ''}" style="left:${s.left};top:${s.top};width:${s.size}px;height:${s.size}px;--sd:${s.delay};--st:${s.dur};--sx:${s.dx}px;--sy:${s.dy}px;"></span>`
+                        ).join('')}
+                      </div>
+                    </div>
+                    <div class="mlab-codex-dots">
+                      ${HEAT_SPECS.map(
+                        (h, idx) =>
+                          `<span class="mlab-codex-dot${idx <= 1 ? ' is-passed' : ''}${h.id === 'medium' ? ' is-active' : ''}" data-heat="${h.id}" style="--stop-ratio:${(idx / (HEAT_SPECS.length - 1)).toFixed(4)};"></span>`
+                      ).join('')}
+                    </div>
+                    <div class="mlab-codex-thumb">
+                      <span class="mlab-codex-thumb-ring"></span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    class="mlab-effort-range"
+                    min="0"
+                    max="${HEAT_SPECS.length - 1}"
+                    step="1"
+                    value="1"
+                    aria-label="思考等级"
+                    aria-valuetext="Medium：均衡日常思考"
+                  />
+                </div>
+                <button type="button" class="mlab-effort-name" title="点击循环切换思考等级">Med</button>
               </div>
-              <button type="button" class="mlab-chaos-btn" title="随机投入 5 颗不稳定元素触发炸炉彩蛋">🎲 乱配</button>
-              <button type="button" class="mlab-clear-btn" title="清空配方槽">清空</button>
+              <div class="mlab-action-col">
+                <button type="button" class="mlab-brew-btn" data-heat="medium">${esc(this.actionLabel)}</button>
+              </div>
             </div>
-          </div>
-          <div class="mlab-action-col">
-            <button type="button" class="mlab-brew-btn" data-heat="medium">${esc(this.actionLabel)}</button>
           </div>
         </div>
 
@@ -213,6 +298,10 @@ export class ModelLabWidget {
     this.switchHudEl = container.querySelector('.mlab-switch-hud') as HTMLElement;
     this.slotsEl = container.querySelector('.mlab-slots-row') as HTMLElement;
     this.targetPreviewEl = container.querySelector('.mlab-target-preview') as HTMLElement;
+    this.effortDeckEl = container.querySelector('.mlab-effort-deck') as HTMLElement;
+    this.effortSliderEl = container.querySelector('.mlab-codex-slider') as HTMLElement;
+    this.effortRangeEl = container.querySelector('.mlab-effort-range') as HTMLInputElement;
+    this.effortNameBtnEl = container.querySelector('.mlab-effort-name') as HTMLButtonElement;
     this.brewBtnEl = container.querySelector('.mlab-brew-btn') as HTMLButtonElement;
     this.toastEl = container.querySelector('.mlab-birth-toast') as HTMLElement;
     this.flaskSlotEl = container.querySelector('.mlab-flask-slot') as HTMLElement;
@@ -228,12 +317,13 @@ export class ModelLabWidget {
     this.rebuildBindings();
     this.renderSlots();
     this.bindControls();
-    this.refreshPreviewAndHeatSupport();
+    this.applyHeatUi(this.heat, false);
   }
 
   setAnimated(enabled: boolean): void {
     this.vialAnimated = enabled;
     this.flask?.setAnimated(enabled);
+    this.syncEffortFxState();
   }
 
   setModels(models: ModelQuotaItem[]): void {
@@ -295,6 +385,16 @@ export class ModelLabWidget {
       window.clearTimeout(this.switchGuardTimer);
       this.switchGuardTimer = null;
     }
+    if (this.overloadTimer !== null) {
+      window.clearTimeout(this.overloadTimer);
+      this.overloadTimer = null;
+    }
+    if (this.overloadSplashTimer !== null) {
+      window.clearTimeout(this.overloadSplashTimer);
+      this.overloadSplashTimer = null;
+    }
+    this.panelEl.classList.remove('is-overload-shake', 'is-detonating');
+    this.flaskSlotEl.classList.remove('is-detonating');
   }
 
   private cancelAutoClose(): void {
@@ -636,14 +736,48 @@ export class ModelLabWidget {
     }
   }
 
+  private syncEffortFxState(): void {
+    this.effortDeckEl.dataset.fxPaused = this.vialAnimated ? 'false' : 'true';
+  }
+
+  private syncCodexEffortVisual(next: HeatLevel): void {
+    const idx = Math.max(0, HEAT_ORDER.indexOf(next));
+    const maxIdx = HEAT_ORDER.length - 1;
+    const ratio = maxIdx > 0 ? idx / maxIdx : 0;
+    const pct = `${(ratio * 100).toFixed(2)}%`;
+    const spec = HEAT_SPECS.find((h) => h.id === next) || HEAT_SPECS[1];
+    const meta = HEAT_CODEX_META[next];
+
+    this.effortDeckEl.dataset.heat = next;
+    this.effortSliderEl.dataset.heat = next;
+    this.effortSliderEl.style.setProperty('--slider-ratio', ratio.toFixed(4));
+    this.effortSliderEl.style.setProperty('--slider-progress', pct);
+
+    // 同步原生 <input type="range"> 属性与 CSS 变量（兼容无 typed attr()/progress() 环境）
+    this.effortRangeEl.value = String(idx);
+    this.effortRangeEl.setAttribute('aria-valuetext', `${spec.label}：${spec.desc}`);
+    this.effortRangeEl.style.setProperty('--attr-min', '0');
+    this.effortRangeEl.style.setProperty('--attr-max', String(maxIdx));
+    this.effortRangeEl.style.setProperty('--control-value', String(idx));
+
+    this.effortNameBtnEl.textContent = meta.short;
+    this.effortNameBtnEl.title = `${meta.title}（${meta.badge}）· 点击切换下一档`;
+
+    for (const dot of this.effortSliderEl.querySelectorAll<HTMLElement>('.mlab-codex-dot')) {
+      const dh = dot.dataset.heat as HeatLevel;
+      const dIdx = HEAT_ORDER.indexOf(dh);
+      dot.classList.toggle('is-passed', dIdx <= idx);
+      dot.classList.toggle('is-active', dh === next);
+    }
+    this.syncEffortFxState();
+  }
+
   private applyHeatUi(next: HeatLevel, syncFlask = true): void {
     this.heat = next;
     this.panelEl.dataset.heat = next;
     this.brewBtnEl.dataset.heat = next;
     this.flaskSlotEl.dataset.heat = next;
-    for (const b of this.panelEl.querySelectorAll<HTMLButtonElement>('.mlab-heat-btn')) {
-      b.classList.toggle('is-active', b.dataset.heat === next);
-    }
+    this.syncCodexEffortVisual(next);
     if (syncFlask) this.syncFlaskFromSlots(false);
     this.refreshPreviewAndHeatSupport();
   }
@@ -651,7 +785,7 @@ export class ModelLabWidget {
   private onPickElement(el: ElementInfo, cellBtn: HTMLButtonElement): void {
     this.cancelAutoClose();
     if (this.brewing) return;
-    if (this.slots.length >= 5) this.slots.shift();
+    if (this.slots.length >= MAX_RECIPE_SLOTS) this.slots.shift();
     this.slots.push(el);
 
     cellBtn.classList.add('is-picked-flash');
@@ -698,7 +832,7 @@ export class ModelLabWidget {
       (e) => !this.bindingBySymbol.has(e.symbol) && !THINKING_CATALYST_MAP[e.symbol]
     );
     const picks: ElementInfo[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < MAX_RECIPE_SLOTS; i++) {
       picks.push(pool[Math.floor(Math.random() * pool.length)]);
     }
     picks.forEach((el, idx) => {
@@ -789,14 +923,21 @@ export class ModelLabWidget {
       accent = '#fde68a';
     }
 
+    const heatAgitation =
+      this.heat === 'xhigh' ? 0.34 : this.heat === 'high' ? 0.24 : this.heat === 'medium' ? 0.15 : 0.08;
+    const heatBubble =
+      this.heat === 'xhigh' ? 0.46 : this.heat === 'high' ? 0.32 : this.heat === 'medium' ? 0.20 : 0.10;
+    const heatSteam =
+      this.heat === 'xhigh' ? 0.32 : this.heat === 'high' ? 0.16 : this.heat === 'medium' ? 0.05 : 0;
+
     this.flask?.update(
       {
         level,
         color,
         accentColor: accent,
-        agitation: st.level === 'critical' ? 0.68 : this.heat === 'xhigh' ? 0.42 : st.level === 'volatile' ? 0.35 : 0.14,
-        bubbleRate: st.level === 'critical' ? 0.88 : this.heat === 'xhigh' ? 0.58 : st.level === 'volatile' ? 0.45 : 0.18,
-        steamRate: st.level === 'critical' ? 0.75 : this.heat === 'xhigh' ? 0.42 : st.level === 'volatile' ? 0.22 : 0
+        agitation: st.level === 'critical' ? 0.72 : st.level === 'volatile' ? Math.max(0.38, heatAgitation) : heatAgitation,
+        bubbleRate: st.level === 'critical' ? 0.90 : st.level === 'volatile' ? Math.max(0.48, heatBubble) : heatBubble,
+        steamRate: st.level === 'critical' ? 0.78 : st.level === 'volatile' ? Math.max(0.24, heatSteam) : heatSteam
       },
       withSplash ? 0.75 : 0
     );
@@ -805,7 +946,7 @@ export class ModelLabWidget {
 
   private renderSlots(): void {
     const html: string[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < MAX_RECIPE_SLOTS; i++) {
       const item = this.slots[i];
       if (!item) {
         html.push('<div class="mlab-slot is-empty"></div>');
@@ -842,14 +983,39 @@ export class ModelLabWidget {
   }
 
   private bindControls(): void {
-    const heatButtons = this.panelEl.querySelectorAll<HTMLButtonElement>('.mlab-heat-btn');
-    for (const btn of heatButtons) {
-      btn.addEventListener('click', () => {
-        if (this.brewing) return;
-        const next = (btn.dataset.heat as HeatLevel) || 'medium';
+    // 仅键盘导航时显示柔和焦环，避免鼠标点击滑块出现生硬蓝色聚焦框
+    this.effortRangeEl.addEventListener('pointerdown', () => {
+      this.effortSliderEl.classList.remove('is-kb-focus');
+    });
+    this.effortRangeEl.addEventListener('keydown', () => {
+      this.effortSliderEl.classList.add('is-kb-focus');
+    });
+    this.effortRangeEl.addEventListener('blur', () => {
+      this.effortSliderEl.classList.remove('is-kb-focus');
+    });
+
+    // 原生 range 滑块实时联动（完整保留拖拽、点击轨道跳转、键盘方向键与无障碍支持）
+    this.effortRangeEl.addEventListener('input', () => {
+      if (this.brewing) {
+        this.effortRangeEl.value = String(Math.max(0, HEAT_ORDER.indexOf(this.heat)));
+        return;
+      }
+      const rawIdx = Number(this.effortRangeEl.value);
+      const next = HEAT_ORDER[Math.max(0, Math.min(HEAT_ORDER.length - 1, Math.round(rawIdx)))] || 'medium';
+      if (next !== this.heat) {
         this.applyHeatUi(next, true);
-      });
-    }
+      } else {
+        this.syncCodexEffortVisual(next);
+      }
+    });
+
+    // 点击彩色档位名快速循环切换下一思考等级
+    this.effortNameBtnEl.addEventListener('click', () => {
+      if (this.brewing) return;
+      const curIdx = Math.max(0, HEAT_ORDER.indexOf(this.heat));
+      const next = HEAT_ORDER[(curIdx + 1) % HEAT_ORDER.length];
+      this.applyHeatUi(next, true);
+    });
 
     this.panelEl.querySelector('.mlab-chaos-btn')?.addEventListener('click', () => this.fillRandomChaos());
     this.panelEl.querySelector('.mlab-clear-btn')?.addEventListener('click', () => {
@@ -967,11 +1133,25 @@ export class ModelLabWidget {
     const st = this.updateStabilityUi();
     const { binding } = this.resolveActiveBinding();
 
-    // 标示当前所选模型真实支持的思考档位（不支持的档位以柔淡虚线提示）
-    for (const btn of this.panelEl.querySelectorAll<HTMLButtonElement>('.mlab-heat-btn')) {
-      const h = btn.dataset.heat as HeatLevel;
+    // 标示当前所选模型真实支持的思考档位（不支持的档位以柔淡虚线圆点提示）
+    for (const dot of this.effortSliderEl.querySelectorAll<HTMLElement>('.mlab-codex-dot')) {
+      const h = dot.dataset.heat as HeatLevel;
       const supported = !binding || binding.supportedHeats.length === 0 || binding.supportedHeats.includes(h);
-      btn.classList.toggle('is-dim', !supported);
+      dot.classList.toggle('is-dim', !supported);
+    }
+
+    const curSupported = !binding || binding.supportedHeats.length === 0 || binding.supportedHeats.includes(this.heat);
+    const meta = HEAT_CODEX_META[this.heat];
+    if (!curSupported && binding) {
+      const fallbackHeat = this.pickVariantForHeat(binding, this.heat).actualHeat;
+      const fallbackLbl = HEAT_SPECS.find((h) => h.id === fallbackHeat)?.shortLabel || fallbackHeat;
+      this.effortNameBtnEl.textContent = `${meta.short}→${fallbackLbl}`;
+      this.effortNameBtnEl.classList.add('is-fallback');
+      this.effortNameBtnEl.title = `当前模型不支持 ${meta.title}，将自动回退 ${fallbackLbl}`;
+    } else {
+      this.effortNameBtnEl.textContent = meta.short;
+      this.effortNameBtnEl.classList.remove('is-fallback');
+      this.effortNameBtnEl.title = `${meta.title}（${meta.badge}）· 点击切换下一档`;
     }
 
     if (st.unstable) {
@@ -993,22 +1173,30 @@ export class ModelLabWidget {
     if (outcome.explosive) {
       this.brewBtnEl.textContent = '过载!!';
       this.brewBtnEl.classList.add('is-brewing');
-      this.panelEl.classList.add('is-overload-shake');
+      this.panelEl.classList.add('is-overload-shake', 'is-detonating');
+      this.flaskSlotEl.classList.add('is-detonating');
       this.flask?.update(
         {
-          level: Math.max(0.48, Math.min(0.78, 0.34 + this.slots.length * 0.09)),
+          level: Math.max(0.54, Math.min(0.82, 0.38 + this.slots.length * 0.09)),
           color: '#ef4444',
           accentColor: '#facc15',
           agitation: 1.0,
           bubbleRate: 1.0,
           steamRate: 1.0
         },
-        1.0
+        1.2
       );
-      window.setTimeout(() => {
-        this.panelEl.classList.remove('is-overload-shake');
+      this.flask?.splash(1.35);
+      this.overloadSplashTimer = window.setTimeout(() => {
+        this.overloadSplashTimer = null;
+        this.flask?.splash(1.25);
+      }, 360);
+      this.overloadTimer = window.setTimeout(() => {
+        this.overloadTimer = null;
+        this.panelEl.classList.remove('is-overload-shake', 'is-detonating');
+        this.flaskSlotEl.classList.remove('is-detonating');
         this.triggerExplosiveReset(outcome.explodeReason || '未知不稳定反应');
-      }, 760);
+      }, 840);
       return;
     }
 
@@ -1457,6 +1645,8 @@ export class ModelLabWidget {
     this.renderSlots();
     this.applyHeatUi('low', false);
     this.syncFlaskFromSlots(false);
+    this.panelEl.classList.remove('is-overload-shake', 'is-detonating');
+    this.flaskSlotEl.classList.remove('is-detonating');
     this.panelEl.style.transition = 'opacity 260ms ease';
     this.panelEl.style.opacity = '1';
     this.brewBtnEl.textContent = this.actionLabel;

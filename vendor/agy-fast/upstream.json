@@ -3,7 +3,7 @@
   "channel": "release",
   "version": "v0.3.2",
   "commit": "24939e5188485a6110edf5a5e0ca86cfa92cd2cc",
-  "syncedAtMs": 1795710504722,
+  "syncedAtMs": 1795749719165,
   "files": {
     "LICENSE": "aa90776067e37068a2f9ad3c88e626ea0143c7dc07e3ddf1fa793c3811970cc0",
     "dist/mcp-server.mjs": "6560e06c820a03cdad2d214ed2521807c808f8bab02b0df7b85191f7ad88d435",

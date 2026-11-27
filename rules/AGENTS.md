@@ -3,7 +3,7 @@
 本插件严格运行在 Google Antigravity 官方合规框架内，整合光学监控看板（`agy-prism-suite_prism`）与托管上游 `INK-Q/agy-fast` 批量提速套件（`agy-prism-suite_fast`）。
 
 ## 1. 面板与额度查询
-- 用户询问实时 5h/7d 模型额度、上下文水位、53 周热力图或希望使用 Model Lab 元素周期表查看模型余量时，调用 `open_prism_monitor`（右侧浮窗）或 `open_prism_dashboard`（全屏看板）。
+- 用户询问实时 5h/7d 模型额度、上下文水位、53 周热力图或希望使用 Model Lab 元素周期表查看模型余量时，调用 `open_prism_dashboard`（全屏看板）。
 - 切勿猜测额度或编造模型剩余比例。
 - 若检测到 `SessionStart` 注入的启动快照（`[agy-fast` 或 `[agy-prism-suite startup snapshot]`），直接复用其 Git 与目录信息，勿重复运行 `ls` 或 `git status`。
 

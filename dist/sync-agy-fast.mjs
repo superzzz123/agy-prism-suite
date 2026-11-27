@@ -22,6 +22,258 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+// src/shared/themes.ts
+var PRISM_THEME_SPECS = [
+  // ===== 精选浅色主题（5 套） =====
+  {
+    id: "crystal",
+    scheme: "light",
+    name: "\u51B0\u5DDD\u7409\u7483",
+    nameTw: "\u51B0\u5DDD\u7409\u7483",
+    nameEn: "Glacier Quartz",
+    desc: "\u901A\u900F\u51B7\u767D\u51B0\u84DD\u6D45\u8272",
+    swatch: "linear-gradient(135deg,#f4f7fc 0%,#e0f2fe 54%,#0d9488 100%)",
+    dots: ["#f4f7fc", "#ffffff", "#0d9488"],
+    popover: {
+      panelBg: "rgba(255, 255, 255, 0.985)",
+      cardBg: "#f6f9fd",
+      subCardBg: "#ffffff",
+      border: "rgba(148, 163, 184, 0.28)",
+      borderSub: "rgba(148, 163, 184, 0.19)",
+      text: "#0f172a",
+      muted: "#5b6b82",
+      hoverBg: "rgba(15, 23, 42, 0.045)",
+      trackBg: "rgba(15, 23, 42, 0.08)",
+      indigo: "#0d9488",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(14, 165, 233, 0.48) 50%, transparent 92%)",
+      theadBg: "#f3f7fc",
+      heatEmptyBg: "#e6ecf5",
+      heatEmptyBorder: "rgba(100, 116, 139, 0.24)"
+    }
+  },
+  {
+    id: "paper",
+    scheme: "light",
+    name: "\u6696\u7EB8\u4E66\u5377",
+    nameTw: "\u6696\u7D19\u66F8\u5377",
+    nameEn: "Flexoki Paper",
+    desc: "\u7C73\u767D\u7F8A\u76AE\u7EB8\u6696\u8C03\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#faf7f0 0%,#efe7d6 54%,#24837b 100%)",
+    dots: ["#faf7f0", "#fffdf8", "#24837b"],
+    popover: {
+      panelBg: "rgba(253, 250, 243, 0.985)",
+      cardBg: "#f4efe3",
+      subCardBg: "#fffdf8",
+      border: "rgba(92, 80, 62, 0.22)",
+      borderSub: "rgba(92, 80, 62, 0.13)",
+      text: "#23201c",
+      muted: "#665e52",
+      hoverBg: "rgba(65, 53, 36, 0.05)",
+      trackBg: "rgba(65, 53, 36, 0.09)",
+      indigo: "#24837b",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(188, 82, 21, 0.42) 50%, transparent 92%)",
+      theadBg: "#f1ebe0",
+      heatEmptyBg: "#ebe4d5",
+      heatEmptyBorder: "rgba(92, 80, 62, 0.22)"
+    }
+  },
+  {
+    id: "latte",
+    scheme: "light",
+    name: "\u62FF\u94C1\u67D4\u96FE",
+    nameTw: "\u62FF\u9435\u67D4\u9727",
+    nameEn: "Catppuccin Latte",
+    desc: "\u67D4\u548C\u5976\u6CB9\u7C89\u5F69\u84DD\u7D2B",
+    swatch: "linear-gradient(135deg,#eff1f5 0%,#dce0e8 50%,#1e66f5 78%,#8839ef 100%)",
+    dots: ["#eff1f5", "#fafbfd", "#1e66f5"],
+    popover: {
+      panelBg: "rgba(248, 249, 252, 0.985)",
+      cardBg: "#eff1f5",
+      subCardBg: "#ffffff",
+      border: "rgba(76, 79, 105, 0.20)",
+      borderSub: "rgba(76, 79, 105, 0.12)",
+      text: "#4c4f69",
+      muted: "#6c6f85",
+      hoverBg: "rgba(76, 79, 105, 0.055)",
+      trackBg: "rgba(76, 79, 105, 0.10)",
+      indigo: "#1e66f5",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(136, 57, 239, 0.44) 50%, transparent 92%)",
+      theadBg: "#e8ebf1",
+      heatEmptyBg: "#e4e8f0",
+      heatEmptyBorder: "rgba(76, 79, 105, 0.22)"
+    }
+  },
+  {
+    id: "dawn",
+    scheme: "light",
+    name: "\u73AB\u7470\u6668\u66E6",
+    nameTw: "\u73AB\u7470\u6668\u66E6",
+    nameEn: "Ros\xE9 Pine Dawn",
+    desc: "\u4F4E\u9971\u548C\u67D4\u7C89\u66AE\u7D2B\u96C5\u81F4",
+    swatch: "linear-gradient(135deg,#faf4ed 0%,#f2e9e1 52%,#b4637a 82%,#907aa9 100%)",
+    dots: ["#faf4ed", "#fffaf3", "#b4637a"],
+    popover: {
+      panelBg: "rgba(255, 250, 244, 0.985)",
+      cardBg: "#f5eee6",
+      subCardBg: "#fffcf8",
+      border: "rgba(87, 82, 121, 0.20)",
+      borderSub: "rgba(87, 82, 121, 0.12)",
+      text: "#464164",
+      muted: "#6e6987",
+      hoverBg: "rgba(87, 82, 121, 0.05)",
+      trackBg: "rgba(87, 82, 121, 0.095)",
+      indigo: "#b4637a",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(180, 99, 122, 0.45) 50%, transparent 92%)",
+      theadBg: "#f2eae1",
+      heatEmptyBg: "#eee4db",
+      heatEmptyBorder: "rgba(87, 82, 121, 0.21)"
+    }
+  },
+  {
+    id: "sage",
+    scheme: "light",
+    name: "\u9752\u5C9A\u7AF9\u97F5",
+    nameTw: "\u9752\u5D50\u7AF9\u97FB",
+    nameEn: "Everforest Sage",
+    desc: "\u6E05\u96C5\u6DE1\u9752\u68EE\u7CFB\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#f2f6ee 0%,#e2ecdc 52%,#2d8659 100%)",
+    dots: ["#f2f6ee", "#fafdf7", "#2d8659"],
+    popover: {
+      panelBg: "rgba(249, 252, 246, 0.985)",
+      cardBg: "#ecf2e7",
+      subCardBg: "#fcfef9",
+      border: "rgba(39, 55, 45, 0.19)",
+      borderSub: "rgba(39, 55, 45, 0.11)",
+      text: "#27372d",
+      muted: "#53675b",
+      hoverBg: "rgba(39, 55, 45, 0.05)",
+      trackBg: "rgba(39, 55, 45, 0.09)",
+      indigo: "#2d8659",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(45, 134, 89, 0.44) 50%, transparent 92%)",
+      theadBg: "#e7efe1",
+      heatEmptyBg: "#e0ebda",
+      heatEmptyBorder: "rgba(39, 55, 45, 0.21)"
+    }
+  },
+  // ===== 深邃暗色与自适应主题（5 套） =====
+  {
+    id: "obsidian",
+    scheme: "dark",
+    name: "\u661F\u8680\u66DC\u77F3",
+    nameTw: "\u661F\u8755\u66DC\u77F3",
+    nameEn: "Eclipse Obsidian",
+    desc: "\u51B7\u77F3\u58A8\u65D7\u8230\u6697\u8272",
+    swatch: "linear-gradient(135deg,#0b0d12 0%,#1a1e28 55%,#2dd4bf 100%)",
+    dots: ["#0b0d12", "#1a1e28", "#2dd4bf"],
+    popover: {
+      panelBg: "rgba(17, 19, 26, 0.98)",
+      cardBg: "rgba(255, 255, 255, 0.035)",
+      subCardBg: "rgba(255, 255, 255, 0.032)",
+      border: "rgba(255, 255, 255, 0.11)",
+      borderSub: "rgba(255, 255, 255, 0.072)",
+      text: "#eceef2",
+      muted: "#949cad",
+      hoverBg: "rgba(255, 255, 255, 0.07)",
+      trackBg: "rgba(255, 255, 255, 0.09)",
+      indigo: "#818cf8",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(45, 212, 191, 0.45) 50%, transparent 92%)",
+      theadBg: "#181b24",
+      heatEmptyBg: "#23283a",
+      heatEmptyBorder: "rgba(148, 163, 184, 0.20)"
+    }
+  },
+  {
+    id: "pine",
+    scheme: "dark",
+    name: "\u677E\u70DF\u58A8\u97F5",
+    nameTw: "\u677E\u7159\u58A8\u97FB",
+    nameEn: "Smoky Pine",
+    desc: "\u4F4E\u84DD\u5149\u6696\u70AD\u62A4\u773C",
+    swatch: "linear-gradient(135deg,#11100e 0%,#26211a 55%,#f59e0b 100%)",
+    dots: ["#11100e", "#221f1b", "#f59e0b"],
+    popover: {
+      panelBg: "rgba(22, 20, 17, 0.98)",
+      cardBg: "rgba(245, 232, 210, 0.04)",
+      subCardBg: "rgba(245, 232, 210, 0.034)",
+      border: "rgba(245, 232, 210, 0.13)",
+      borderSub: "rgba(245, 232, 210, 0.08)",
+      text: "#f3ede2",
+      muted: "#aba08e",
+      hoverBg: "rgba(245, 232, 210, 0.08)",
+      trackBg: "rgba(245, 232, 210, 0.10)",
+      indigo: "#fbbf24",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(245, 158, 11, 0.48) 50%, transparent 92%)",
+      theadBg: "#1f1c18",
+      heatEmptyBg: "#2d2720",
+      heatEmptyBorder: "rgba(245, 232, 210, 0.19)"
+    }
+  },
+  {
+    id: "aurora",
+    scheme: "dark",
+    name: "\u6781\u5149\u5E7B\u5883",
+    nameTw: "\u6975\u5149\u5E7B\u5883",
+    nameEn: "Aurora Borealis",
+    desc: "\u6DF1\u84DD\u591C\u5E55\u6D41\u52A8\u5149\u5E26",
+    swatch: "linear-gradient(135deg,#070b16 0%,#1e3a8a 48%,#38bdf8 78%,#a78bfa 100%)",
+    dots: ["#070b16", "#151e34", "#38bdf8"],
+    popover: {
+      panelBg: "rgba(13, 19, 36, 0.98)",
+      cardBg: "rgba(148, 187, 255, 0.048)",
+      subCardBg: "rgba(148, 187, 255, 0.036)",
+      border: "rgba(148, 187, 255, 0.16)",
+      borderSub: "rgba(148, 187, 255, 0.10)",
+      text: "#edf4ff",
+      muted: "#93a7cc",
+      hoverBg: "rgba(125, 211, 252, 0.09)",
+      trackBg: "rgba(148, 187, 255, 0.12)",
+      indigo: "#38bdf8",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(56, 189, 248, 0.52) 45%, rgba(167, 139, 250, 0.5) 65%, transparent 92%)",
+      theadBg: "#131c32",
+      heatEmptyBg: "#1d2946",
+      heatEmptyBorder: "rgba(148, 187, 255, 0.22)"
+    }
+  },
+  {
+    id: "nord",
+    scheme: "dark",
+    name: "\u5317\u6B27\u6781\u591C",
+    nameTw: "\u5317\u6B50\u6975\u591C",
+    nameEn: "Nord Polar Night",
+    desc: "\u7ECF\u5178\u51B0\u971C\u96FE\u84DD\u4F4E\u75B2\u52B3",
+    swatch: "linear-gradient(135deg,#242933 0%,#3b4252 54%,#88c0d0 100%)",
+    dots: ["#242933", "#2e3440", "#88c0d0"],
+    popover: {
+      panelBg: "rgba(40, 46, 57, 0.985)",
+      cardBg: "rgba(236, 239, 244, 0.048)",
+      subCardBg: "rgba(236, 239, 244, 0.038)",
+      border: "rgba(216, 222, 233, 0.15)",
+      borderSub: "rgba(216, 222, 233, 0.09)",
+      text: "#eceff4",
+      muted: "#aeb9cc",
+      hoverBg: "rgba(136, 192, 208, 0.11)",
+      trackBg: "rgba(216, 222, 233, 0.12)",
+      indigo: "#88c0d0",
+      rim: "linear-gradient(90deg, transparent 8%, rgba(136, 192, 208, 0.52) 50%, transparent 92%)",
+      theadBg: "#2c3340",
+      heatEmptyBg: "#3c4456",
+      heatEmptyBorder: "rgba(216, 222, 233, 0.22)"
+    }
+  },
+  {
+    id: "host",
+    scheme: "auto",
+    name: "\u8DDF\u968F\u7CFB\u7EDF",
+    nameTw: "\u8DDF\u96A8\u7CFB\u7D71",
+    nameEn: "Follow System",
+    desc: "\u81EA\u9002\u5E94\u5F53\u524D\u4E3B\u754C\u9762",
+    swatch: "linear-gradient(135deg,#0f172a 0%,#0f172a 50%,#f1f5f9 50%,#f1f5f9 100%)",
+    dots: ["#0f172a", "#64748b", "#f1f5f9"]
+  }
+];
+var PRISM_THEME_IDS = PRISM_THEME_SPECS.map((t) => t.id);
+var THEME_BY_ID = new Map(PRISM_THEME_SPECS.map((t) => [t.id, t]));
+
 // src/shared/settings.ts
 var DEFAULT_AGY_FAST_REPO = "https://github.com/INK-Q/agy-fast.git";
 
@@ -290,7 +542,7 @@ function updatePluginRulesFromVendor(pluginRoot2, version) {
     "\u672C\u63D2\u4EF6\u4E25\u683C\u8FD0\u884C\u5728 Google Antigravity \u5B98\u65B9\u5408\u89C4\u6846\u67B6\u5185\uFF0C\u6574\u5408\u5149\u5B66\u76D1\u63A7\u770B\u677F\uFF08`agy-prism-suite_prism`\uFF09\u4E0E\u6258\u7BA1\u4E0A\u6E38 `INK-Q/agy-fast` \u6279\u91CF\u63D0\u901F\u5957\u4EF6\uFF08`agy-prism-suite_fast`\uFF09\u3002",
     "",
     "## 1. \u9762\u677F\u4E0E\u989D\u5EA6\u67E5\u8BE2",
-    "- \u7528\u6237\u8BE2\u95EE\u5B9E\u65F6 5h/7d \u6A21\u578B\u989D\u5EA6\u3001\u4E0A\u4E0B\u6587\u6C34\u4F4D\u300153 \u5468\u70ED\u529B\u56FE\u6216\u5E0C\u671B\u4F7F\u7528 Model Lab \u5143\u7D20\u5468\u671F\u8868\u67E5\u770B\u6A21\u578B\u4F59\u91CF\u65F6\uFF0C\u8C03\u7528 `open_prism_monitor`\uFF08\u53F3\u4FA7\u6D6E\u7A97\uFF09\u6216 `open_prism_dashboard`\uFF08\u5168\u5C4F\u770B\u677F\uFF09\u3002",
+    "- \u7528\u6237\u8BE2\u95EE\u5B9E\u65F6 5h/7d \u6A21\u578B\u989D\u5EA6\u3001\u4E0A\u4E0B\u6587\u6C34\u4F4D\u300153 \u5468\u70ED\u529B\u56FE\u6216\u5E0C\u671B\u4F7F\u7528 Model Lab \u5143\u7D20\u5468\u671F\u8868\u67E5\u770B\u6A21\u578B\u4F59\u91CF\u65F6\uFF0C\u8C03\u7528 `open_prism_dashboard`\uFF08\u5168\u5C4F\u770B\u677F\uFF09\u3002",
     "- \u5207\u52FF\u731C\u6D4B\u989D\u5EA6\u6216\u7F16\u9020\u6A21\u578B\u5269\u4F59\u6BD4\u4F8B\u3002",
     "- \u82E5\u68C0\u6D4B\u5230 `SessionStart` \u6CE8\u5165\u7684\u542F\u52A8\u5FEB\u7167\uFF08`[agy-fast` \u6216 `[agy-prism-suite startup snapshot]`\uFF09\uFF0C\u76F4\u63A5\u590D\u7528\u5176 Git \u4E0E\u76EE\u5F55\u4FE1\u606F\uFF0C\u52FF\u91CD\u590D\u8FD0\u884C `ls` \u6216 `git status`\u3002",
     ""

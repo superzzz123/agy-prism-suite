@@ -76,15 +76,15 @@ test('MCP Server 协议握手、UI 资源读取、额度与设置端到端测试
     assert.ok(init.result?.capabilities?.tools);
     assert.ok(init.result?.capabilities?.resources);
 
-    // 2. tools/list 验证双官方入口 + app-only 可见性隔离
+    // 2. tools/list 验证仅保留全屏看板官方入口（已移除 Prism Monitor 侧边栏）+ app-only 可见性隔离
     const toolsResp = await client.request('tools/list');
     const tools = toolsResp.result?.tools || [];
     const monitorTool = tools.find((t) => t.name === 'open_prism_monitor');
     const dashTool = tools.find((t) => t.name === 'open_prism_dashboard');
     const appQuotaTool = tools.find((t) => t.name === 'app_get_quota');
 
-    assert.equal(monitorTool?._meta?.ui?.resourceUri, 'ui://agy-prism-suite/app.html');
-    assert.equal(monitorTool?._meta?.['com.google.antigravity/ui']?.entrypoints?.[0]?.type, 'aux_pane');
+    assert.equal(monitorTool, undefined, '已移除侧边栏，不应再注册 open_prism_monitor');
+    assert.equal(dashTool?._meta?.ui?.resourceUri, 'ui://agy-prism-suite/app.html');
     assert.equal(dashTool?._meta?.['com.google.antigravity/ui']?.entrypoints?.[0]?.type, 'global');
     assert.deepEqual(appQuotaTool?._meta?.ui?.visibility, ['app']);
 

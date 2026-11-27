@@ -340,7 +340,6 @@ function findScrollableMessageContainer(fromEl: HTMLElement): HTMLElement | null
 function extractConversationRowInfo(row: HTMLElement): {
   conversationId: string;
   title: string;
-  isPinned: boolean;
   kebabBtn: HTMLButtonElement | null;
 } | null {
   const link = row.querySelector<HTMLAnchorElement>('a[href*="/c/"]') || row.closest<HTMLAnchorElement>('a[href*="/c/"]');
@@ -352,13 +351,9 @@ function extractConversationRowInfo(row: HTMLElement): {
   const titleNode =
     row.querySelector<HTMLElement>('[data-testid="conversation-title"], span.truncate, p.truncate') || link || row;
   const title = (titleNode.textContent || '').replace(/\s+/g, ' ').trim();
-
-  const pinBtn = row.querySelector<HTMLButtonElement>('[data-testid="conversation-pin-button"]');
-  const pinLabel = `${pinBtn?.getAttribute('aria-label') || ''} ${pinBtn?.getAttribute('title') || ''}`.toLowerCase();
-  const isPinned = pinLabel.includes('unpin') || pinLabel.includes('取消置顶') || pinBtn?.getAttribute('aria-pressed') === 'true';
   const kebabBtn = row.querySelector<HTMLButtonElement>('button[data-testid="conversation-kebab"]');
 
-  return { conversationId, title: title || conversationId.slice(0, 8), isPinned, kebabBtn };
+  return { conversationId, title: title || conversationId.slice(0, 8), kebabBtn };
 }
 
 function isBlockedContextTarget(target: HTMLElement): boolean {
@@ -371,7 +366,7 @@ function isBlockedContextTarget(target: HTMLElement): boolean {
   }
   if (
     target.closest(
-      '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, [data-agy-prism-inline-monitor]'
+      '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort]'
     )
   ) {
     return true;
@@ -665,25 +660,11 @@ export class PrismContextMenuController {
 
   /** 对话列表右键菜单：纯文字零图标，极简原生风格 */
   private buildSidebarMenu(
-    info: { conversationId: string; title: string; isPinned: boolean; kebabBtn: HTMLButtonElement | null },
+    info: { conversationId: string; title: string; kebabBtn: HTMLButtonElement | null },
     clientX: number,
     clientY: number
   ): MenuEntry[] {
     return [
-      {
-        label: info.isPinned ? '取消置顶' : '置顶对话',
-        run: () => {
-          this.cb.onSessionAction({ conversationId: info.conversationId, pinned: !info.isPinned });
-          this.toast(info.isPinned ? '已取消置顶' : '已置顶对话');
-        }
-      },
-      {
-        label: '添加星标',
-        run: () => {
-          this.cb.onSessionAction({ conversationId: info.conversationId, starred: true });
-          this.toast('已添加星标');
-        }
-      },
       {
         label: '重命名…',
         run: () => this.openInlineRenameDialog(info.conversationId, info.title, clientX, clientY)

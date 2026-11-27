@@ -7,7 +7,7 @@
    - 运行态配置、采样和缓存全部存放在官方 `${PLUGIN_DATA}` 目录。
 2. **Layer 2（可选解耦增强层，Phase 4 落地）**
    - 独立放在 `sidecars/prism-ui/`，读取 `${PLUGIN_DATA}/settings.json` 的 `layer2Cdp` 开关。
-   - 绝不静默杀进程重启客户端，绝不篡改出站推理请求。
+   - 不修改客户端本体、不生成额外 `.app` 启动器；开启 `layer2Cdp.autoRelaunchCdp` 时仅对未带 `--remote-debugging-port` 的桌面主进程执行温和重启并附带防死循环熔断，绝不篡改出站推理请求。
 
 ## 分阶段路线
 

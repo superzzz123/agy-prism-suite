@@ -392,9 +392,16 @@ export class ContextVialCanvas {
 
   private detectDark(): boolean {
     const html = document.documentElement;
+    const scheme = html.getAttribute('data-prism-scheme');
+    if (scheme === 'light') return false;
+    if (scheme === 'dark') return true;
     const prismTheme = html.getAttribute('data-prism-theme');
-    if (prismTheme === 'crystal') return false;
-    if (prismTheme === 'obsidian' || prismTheme === 'pine' || prismTheme === 'aurora') return true;
+    if (prismTheme === 'crystal' || prismTheme === 'paper' || prismTheme === 'latte' || prismTheme === 'dawn' || prismTheme === 'sage') {
+      return false;
+    }
+    if (prismTheme === 'obsidian' || prismTheme === 'pine' || prismTheme === 'aurora' || prismTheme === 'nord') {
+      return true;
+    }
     const attr = html.getAttribute('data-theme');
     if (html.classList.contains('dark') || attr === 'dark' || attr === 'obsidian') return true;
     if (html.classList.contains('light') || attr === 'light' || attr === 'crystal') return false;

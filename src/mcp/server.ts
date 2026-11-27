@@ -27,6 +27,7 @@ import {
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { triggerHostRelaunchForCdp } from '../cdp-layer/host-relauncher.js';
 import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot, UsageTimeRange } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
@@ -126,33 +127,15 @@ const taskProgressService = new TaskProgressService();
 
 const TOOLS: McpToolDefinition[] = [
   {
-    name: 'open_prism_monitor',
-    title: 'Prism Monitor',
-    description: '打开 Agy Prism 侧边工作舱（当前会话上下文监控、任务进度、5h/7d 额度与重命名/智能起名/压缩等快捷操作）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        conversationId: { type: 'string', description: '可选：指定查看的会话 ID' }
-      },
-      additionalProperties: false
-    },
-    _meta: {
-      ui: { resourceUri: APP_URI },
-      'com.google.antigravity/ui': {
-        entrypoints: [{ type: 'aux_pane', title: 'Prism Monitor' }]
-      }
-    }
-  },
-  {
     name: 'open_prism_dashboard',
     title: 'Prism Suite',
-    description: '打开 Agy Prism Suite 全屏工作台（全局总览与热力图、访问记录、模型额度实验台、会话中心、运行诊断与偏好设置）。',
+    description: '打开 Agy Prism Suite 全屏工作台（全局总览与热力图、默认模型实验台、偏好设置与运行诊断）。',
     inputSchema: {
       type: 'object',
       properties: {
         tab: {
           type: 'string',
-          enum: ['overview', 'quota', 'analytics', 'search', 'hooks', 'settings'],
+          enum: ['overview', 'quota', 'analytics', 'hooks', 'settings'],
           description: '可选：默认打开的页签'
         }
       },
@@ -216,6 +199,17 @@ const TOOLS: McpToolDefinition[] = [
       properties: {
         conversationId: { type: 'string' }
       },
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_relaunch_host_cdp',
+    title: 'Relaunch Host With CDP',
+    description: '内部视图工具：当 Antigravity 未带调试端口启动时，温和重启并附带 --remote-debugging-port=0。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false
     },
     _meta: { ui: { visibility: ['app'] } }
@@ -422,14 +416,6 @@ startStdioMcpServer({
   },
   callTool: async (name: string, args: Record<string, unknown>) => {
     switch (name) {
-      case 'open_prism_monitor': {
-        const cid = typeof args.conversationId === 'string' ? args.conversationId : undefined;
-        const overview = await buildOverview('monitor', { conversationId: cid });
-        return {
-          content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota) }],
-          structuredContent: overview
-        };
-      }
       case 'open_prism_dashboard': {
         const tab = typeof args.tab === 'string' ? args.tab : 'overview';
         const overview = await buildOverview('dashboard', { activeTab: tab });
@@ -439,9 +425,8 @@ startStdioMcpServer({
         };
       }
       case 'app_get_overview': {
-        const mode = args.mode === 'dashboard' ? 'dashboard' : 'monitor';
         const cid = typeof args.conversationId === 'string' ? args.conversationId : undefined;
-        const overview = await buildOverview(mode, {
+        const overview = await buildOverview('dashboard', {
           forceRefresh: Boolean(args.forceRefresh),
           conversationId: cid
         });
@@ -512,6 +497,18 @@ startStdioMcpServer({
             isError: true
           };
         }
+      }
+      case 'app_relaunch_host_cdp': {
+        const res = await triggerHostRelaunchForCdp({
+          dataDir,
+          reason: 'manual',
+          requireAncestorMatch: false
+        });
+        return {
+          content: [{ type: 'text', text: res.message }],
+          structuredContent: res,
+          isError: !res.ok
+        };
       }
       case 'app_search_sessions': {
         const query = typeof args.query === 'string' ? args.query : '';

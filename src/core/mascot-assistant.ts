@@ -9,7 +9,9 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveCliModelAndEffort } from '../shared/auto-title-presets.js';
 import type {
+  AutoTitleEffort,
   MascotSpecies,
   QuotaSnapshot,
   RichUsageDashboardData,
@@ -23,7 +25,10 @@ export interface MascotAskInput {
   kind: MascotAskKind;
   species: MascotSpecies;
   duo: boolean;
+  roster?: MascotSpecies[];
   question?: string;
+  model?: string;
+  effort?: AutoTitleEffort;
   session: SessionMetrics | null;
   taskProgress: TaskProgressSnapshot | null;
   quota: QuotaSnapshot | null;
@@ -36,14 +41,19 @@ export interface MascotAskResult {
   partnerReply?: string;
   modelUsed: string;
   usedFallback?: boolean;
+  errorReason?: string;
   durationMs: number;
 }
 
 const SPECIES_PERSONA: Record<MascotSpecies, { name: string; style: string }> = {
-  'prism-sprite': { name: '棱镜精灵', style: '灵动清澈、喜欢用光学与光谱比喻、简短温柔' },
-  'quantum-fox': { name: '量子狐', style: '机灵元气、干劲十足、带一点俏皮鼓励感' },
-  'astro-owl': { name: '夜航猫头鹰', style: '沉稳靠谱、条理清晰、像贴心架构师伙伴' },
-  'crystal-slime': { name: '水晶史莱姆', style: '软萌治愈、轻松幽默、擅长缓解写代码焦虑' }
+  'prism-sprite': { name: '棱镜光灵', style: '灵动清澈、喜欢用光学与光谱比喻、简短温柔' },
+  'quantum-fox': { name: '量子星狐', style: '机灵元气、干劲十足、带一点俏皮鼓励感' },
+  'astro-owl': { name: '星云猫头鹰', style: '沉稳靠谱、条理清晰、像贴心架构师伙伴' },
+  'crystal-slime': { name: '琉璃水滴灵', style: '软萌治愈、轻松幽默、擅长缓解写代码焦虑' },
+  'nebula-cat': { name: '星云小猫', style: '慵懒优雅、傲娇又贴心、偶尔带一点小猫式轻快语调' },
+  'cyber-shiba': { name: '赛博柴犬', style: '热情忠诚、活力满满、像随时给你加油打气的阿柴战友' },
+  'aurora-dragon': { name: '极光幼龙', style: '飒爽敏锐、爱守护代码堡垒、带一点奇幻极光气质' },
+  'star-bunny': { name: '星糖月兔', style: '软糯温柔、细腻体贴、总记得提醒节奏与护眼' }
 };
 
 const MASCOT_REPLY_SCHEMA = JSON.stringify({
@@ -76,26 +86,66 @@ function findAgyBinary(): string | null {
   return null;
 }
 
-/** 从本机可见模型中择优挑选最低成本极速模型（优先 flash-lite / flash / haiku / mini） */
-export function selectCheapestFastCliModel(quota: QuotaSnapshot | null): string {
+/** 从本机可见模型中择优挑选最低成本极速模型（对齐当前 agy CLI 合法模型族与思考等级） */
+export function selectCheapestFastCliModel(
+  quota: QuotaSnapshot | null,
+  effort: AutoTitleEffort = 'low'
+): string {
   const models = quota?.models ?? [];
-  const candidates = models
+  const available = models
     .filter((m) => m.state !== 'exhausted')
     .map((m) => `${m.modelId} ${m.label}`.toLowerCase());
 
-  if (candidates.some((s) => s.includes('flash-lite') || s.includes('flash_lite'))) {
-    return 'gemini-2.5-flash-lite';
+  if (available.some((s) => s.includes('3.8-flash') || s.includes('3.8 flash') || s.includes('flash'))) {
+    return resolveCliModelAndEffort('gemini-3.8-flash', effort).cliModel;
   }
-  if (candidates.some((s) => s.includes('gemini-3-flash') || s.includes('gemini 3 flash'))) {
-    return 'gemini-3-flash';
+  if (available.some((s) => s.includes('hydrogen'))) {
+    return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;
   }
-  if (candidates.some((s) => s.includes('flash'))) {
-    return 'gemini-3-flash';
+  if (available.some((s) => s.includes('argon'))) {
+    return resolveCliModelAndEffort('gemini-4-argon', effort).cliModel;
   }
-  if (candidates.some((s) => s.includes('haiku'))) {
-    return 'claude-haiku-4-5';
+  if (available.some((s) => s.includes('sonnet'))) {
+    return resolveCliModelAndEffort('claude-sonnet-5-5', effort).cliModel;
   }
-  return 'gemini-3-flash';
+  if (available.some((s) => s.includes('gpt-oss') || s.includes('120b'))) {
+    return resolveCliModelAndEffort('gpt-oss-120b', effort).cliModel;
+  }
+  if (available.some((s) => s.includes('carbon'))) {
+    return resolveCliModelAndEffort('gemini-4-carbon', effort).cliModel;
+  }
+  if (available.some((s) => s.includes('neon'))) {
+    return resolveCliModelAndEffort('gemini-4-neon', effort).cliModel;
+  }
+  if (available.some((s) => s.includes('opus'))) {
+    return resolveCliModelAndEffort('claude-opus-5-5', effort).cliModel;
+  }
+  return resolveCliModelAndEffort('gemini-3.8-flash', effort).cliModel;
+}
+
+/** 结合用户配置的宠物模型、思考等级与配额快照，解析最终传给 agy CLI 的精确参数 */
+export function resolveMascotCliModel(
+  configuredModel: string | undefined,
+  configuredEffort: AutoTitleEffort | undefined,
+  quota: QuotaSnapshot | null
+): { cliModel: string; effectiveEffort: AutoTitleEffort; displayLabel: string } {
+  const effort: AutoTitleEffort = configuredEffort ?? 'low';
+  const raw = (configuredModel || 'auto').trim();
+  if (!raw || raw.toLowerCase() === 'auto') {
+    const autoCliModel = selectCheapestFastCliModel(quota, effort);
+    const resolved = resolveCliModelAndEffort(autoCliModel, effort);
+    return {
+      cliModel: resolved.cliModel,
+      effectiveEffort: resolved.effectiveEffort,
+      displayLabel: resolved.displayLabel
+    };
+  }
+  const resolved = resolveCliModelAndEffort(raw, effort);
+  return {
+    cliModel: resolved.cliModel,
+    effectiveEffort: resolved.effectiveEffort,
+    displayLabel: resolved.displayLabel
+  };
 }
 
 function fmtTok(n: number): string {
@@ -208,13 +258,19 @@ function buildPromptText(input: MascotAskInput): string {
     taskLine = `开发者对你说：「${(input.question || '').trim().slice(0, 220)}」。请结合上方实时数据用简洁自然、符合人设的中文回答（不超过 95 字）。`;
   }
 
-  const duoRule = input.duo
-    ? '当前开启了双宠伴侣模式，请额外在 partnerReply 中提供 1 句简短接梗附和（不超过 22 字）。'
-    : '无需 partnerReply，可留空字符串。';
+  const squadCount = Math.max(input.roster?.length ?? 0, input.duo ? 2 : 1);
+  const partnerNames = (input.roster ?? [])
+    .slice(1)
+    .map((sp) => SPECIES_PERSONA[sp]?.name)
+    .filter(Boolean);
+  const duoRule =
+    squadCount >= 2
+      ? `当前同台共有 ${squadCount} 只宠物${partnerNames.length ? `（伙伴：${partnerNames.join('、')}）` : ''}，请额外在 partnerReply 中提供 1 句伙伴简短接梗附和（不超过 22 字）。`
+      : '无需 partnerReply，可留空字符串。';
 
   return [
     `你是 Antigravity 桌面宠物「${persona.name}」，性格：${persona.style}。`,
-    '只输出符合 JSON Schema 的 JSON 对象，严禁输出多余解释或 Markdown 代码块。',
+    '请直接按结构化字段填写纯中文自然语言回复：reply 与 partnerReply 字段值内禁止再嵌套 JSON 或 Markdown 代码块。',
     duoRule,
     '',
     '【实时只读状态】',
@@ -225,62 +281,169 @@ function buildPromptText(input: MascotAskInput): string {
   ].join('\n');
 }
 
-function parseJsonReply(rawStdout: string): { reply?: string; partnerReply?: string } | null {
-  const trimmed = rawStdout.trim();
-  if (!trimmed) return null;
+function unwrapNestedReplyFields(
+  rawReply: string,
+  rawPartner?: string
+): { reply: string; partnerReply?: string } {
+  let reply = rawReply.trim();
+  let partnerReply = rawPartner?.trim() || undefined;
 
-  const tryParse = (s: string): Record<string, unknown> | null => {
+  // 若模型误将 JSON 对象再次序列化写入 reply 字符串中，自动安全解包
+  for (let depth = 0; depth < 2 && reply.startsWith('{') && reply.endsWith('}'); depth += 1) {
     try {
-      const obj = JSON.parse(s);
-      return obj && typeof obj === 'object' ? (obj as Record<string, unknown>) : null;
+      const inner = JSON.parse(reply) as Record<string, unknown>;
+      if (inner && typeof inner === 'object' && typeof inner.reply === 'string' && inner.reply.trim()) {
+        reply = inner.reply.trim();
+        if (!partnerReply && typeof inner.partnerReply === 'string' && inner.partnerReply.trim()) {
+          partnerReply = inner.partnerReply.trim();
+        }
+        continue;
+      }
+    } catch {
+      // 非 JSON 文本，保持原样
+    }
+    break;
+  }
+
+  return { reply, partnerReply };
+}
+
+function extractReplyFromObject(obj: unknown): { reply: string; partnerReply?: string } | null {
+  if (!obj || typeof obj !== 'object') return null;
+  const rec = obj as Record<string, unknown>;
+  if (typeof rec.reply === 'string' && rec.reply.trim()) {
+    return unwrapNestedReplyFields(
+      rec.reply,
+      typeof rec.partnerReply === 'string' ? rec.partnerReply : undefined
+    );
+  }
+  return null;
+}
+
+function parseReplyTextBlock(rawText: string): { reply: string; partnerReply?: string } | null {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const tryObj = (s: string): { reply: string; partnerReply?: string } | null => {
+    try {
+      return extractReplyFromObject(JSON.parse(s));
     } catch {
       return null;
     }
   };
 
-  const outer = tryParse(trimmed);
-  if (outer) {
-    if (typeof outer.reply === 'string') {
-      return {
-        reply: outer.reply.trim(),
-        partnerReply: typeof outer.partnerReply === 'string' ? outer.partnerReply.trim() : undefined
-      };
+  // 1. 整体作为 JSON 对象解析
+  const whole = tryObj(cleaned);
+  if (whole) return whole;
+
+  // 2. 兼容 agy 多轮结构化输出在 response 中产生的多行 JSON（按行倒序取最后一条有效回复）
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const lineHit = tryObj(lines[i]);
+    if (lineHit) return lineHit;
+  }
+
+  // 3. 若文本内嵌非嵌套 JSON 对象片段，取最后一个含 "reply" 的片段
+  const flatMatches = cleaned.match(/\{[^{}]*"reply"\s*:\s*"[\s\S]*?"[^{}]*\}/g);
+  if (flatMatches) {
+    for (let i = flatMatches.length - 1; i >= 0; i -= 1) {
+      const hit = tryObj(flatMatches[i]);
+      if (hit) return hit;
     }
+  }
+
+  // 4. 若本身像损坏的 JSON，不再直接把原始花括号吐给用户
+  if (cleaned.startsWith('{') || cleaned.startsWith('[')) return null;
+  return { reply: cleaned.slice(0, 140) };
+}
+
+export function parseJsonReply(rawStdout: string): { reply?: string; partnerReply?: string } | null {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return null;
+
+  let outer: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') {
+      outer = parsed as Record<string, unknown>;
+    }
+  } catch {
+    outer = null;
+  }
+
+  if (outer) {
+    if (outer.status === 'ERROR') return null;
+
+    // 优先读取 agy --output-format json --json-schema 的标准结构化结果字段
+    const fromStructured = extractReplyFromObject(outer.structured_output);
+    if (fromStructured) return fromStructured;
+
+    const fromDirect = extractReplyFromObject(outer);
+    if (fromDirect) return fromDirect;
+
     const candidateStr =
-      (typeof outer.result === 'string' && outer.result) ||
       (typeof outer.response === 'string' && outer.response) ||
+      (typeof outer.result === 'string' && outer.result) ||
       (typeof outer.text === 'string' && outer.text) ||
       (typeof outer.output === 'string' && outer.output) ||
       '';
     if (candidateStr) {
-      const inner = tryParse(candidateStr.trim().replace(/^```json\s*|\s*```$/g, ''));
-      if (inner && typeof inner.reply === 'string') {
-        return {
-          reply: inner.reply.trim(),
-          partnerReply: typeof inner.partnerReply === 'string' ? inner.partnerReply.trim() : undefined
-        };
-      }
-      return { reply: candidateStr.trim().slice(0, 140) };
+      const fromText = parseReplyTextBlock(candidateStr);
+      if (fromText) return fromText;
     }
+    return null;
   }
 
-  const match = trimmed.match(/\{[\s\S]*?"reply"\s*:\s*"[\s\S]*?\}/);
-  if (match) {
-    const inner = tryParse(match[0]);
-    if (inner && typeof inner.reply === 'string') {
-      return {
-        reply: inner.reply.trim(),
-        partnerReply: typeof inner.partnerReply === 'string' ? inner.partnerReply.trim() : undefined
-      };
-    }
-  }
-  return null;
+  return parseReplyTextBlock(trimmed);
 }
 
-/** 调用本机官方 agy CLI 最低成本模型完成宠物汇总或互动问答（25s 超时保护 + 自动无缝降级） */
+function resolveMascotTimeoutSec(effort: AutoTitleEffort): number {
+  if (effort === 'low') return 35;
+  if (effort === 'medium') return 50;
+  return 75;
+}
+
+function extractCliErrorReason(stdout: string, stderr: string, code: number | null): string {
+  const trimmed = stdout.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as { status?: string; error?: string };
+      if (parsed.status === 'ERROR' && typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim().slice(0, 160);
+      }
+    } catch {
+      // 忽略非 JSON 输出
+    }
+  }
+  const errLine = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (errLine) return errLine.slice(0, 160);
+  if (typeof code === 'number' && code !== 0) return `agy CLI exit ${code}`;
+  return 'unparsed structured reply';
+}
+
+function summarizeShortErrorTag(reason: string): string {
+  const lower = reason.toLowerCase();
+  if (lower.includes('invalid model')) return '模型参数不兼容';
+  if (lower.includes('auth') || lower.includes('login') || lower.includes('unauthorized')) return '未登录或凭据失效';
+  if (lower.includes('quota') || lower.includes('exhausted') || lower.includes('rate')) return '额度不足或限流';
+  if (lower.includes('timeout')) return '响应超时';
+  return '本地兜底';
+}
+
+/** 调用本机官方 agy CLI 所选模型完成宠物汇总或互动问答（动态超时保护 + 自动无缝降级） */
 export async function runMascotQuickQuery(input: MascotAskInput): Promise<MascotAskResult> {
   const startMs = Date.now();
-  const cliModel = selectCheapestFastCliModel(input.quota);
+  const { cliModel, effectiveEffort } = resolveMascotCliModel(input.model, input.effort, input.quota);
   const agyBin = findAgyBinary();
 
   if (!agyBin) {
@@ -289,8 +452,9 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
       ok: true,
       reply: fb.reply,
       partnerReply: fb.partnerReply,
-      modelUsed: 'local-fallback',
+      modelUsed: 'local-fallback (未找到 agy CLI)',
       usedFallback: true,
+      errorReason: 'agy CLI not found',
       durationMs: Date.now() - startMs
     };
   }
@@ -309,6 +473,8 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
 
   const scratchCwd = mkdtempSync(join(tmpdir(), 'agy-prism-mascot-'));
   const promptText = buildPromptText(input);
+  const printTimeoutSec = resolveMascotTimeoutSec(effectiveEffort);
+  const hardTimeoutMs = (printTimeoutSec + 10) * 1000;
 
   return new Promise((resolvePromise) => {
     const child = spawn(
@@ -318,10 +484,10 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
         '--output-format', 'json',
         '--json-schema', MASCOT_REPLY_SCHEMA,
         '--model', cliModel,
-        '--effort', 'low',
+        '--effort', effectiveEffort,
         '--disable-slash-commands',
         '--sandbox',
-        '--print-timeout', '22s'
+        '--print-timeout', `${printTimeoutSec}s`
       ],
       {
         cwd: scratchCwd,
@@ -331,6 +497,7 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
     );
 
     let stdout = '';
+    let stderr = '';
     let settled = false;
 
     const finish = (res: MascotAskResult) => {
@@ -358,15 +525,20 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
         partnerReply: fb.partnerReply,
         modelUsed: `${cliModel} (超时转本地快报)`,
         usedFallback: true,
+        errorReason: `agy CLI timeout (${printTimeoutSec}s)`,
         durationMs: Date.now() - startMs
       });
-    }, 26_000);
+    }, hardTimeoutMs);
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       stdout += chunk;
     });
-    child.on('error', () => {
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('error', (err) => {
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
@@ -374,10 +546,11 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
         partnerReply: fb.partnerReply,
         modelUsed: 'local-fallback',
         usedFallback: true,
+        errorReason: err.message,
         durationMs: Date.now() - startMs
       });
     });
-    child.on('close', () => {
+    child.on('close', (code) => {
       const parsed = parseJsonReply(stdout);
       if (parsed?.reply) {
         finish({
@@ -390,13 +563,16 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
         });
         return;
       }
+      const reason = extractCliErrorReason(stdout, stderr, code);
+      const shortTag = summarizeShortErrorTag(reason);
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
         reply: fb.reply,
         partnerReply: fb.partnerReply,
-        modelUsed: `${cliModel} (本地兜底)`,
+        modelUsed: `${cliModel} (${shortTag})`,
         usedFallback: true,
+        errorReason: reason,
         durationMs: Date.now() - startMs
       });
     });

@@ -9,6 +9,7 @@
 //    - 底边 2px 地平线工作流光与三态余晖
 //    - 空闲 1.2s 自动停表真 0fps，失焦 0ms 冻结。
 
+import { isLightPrismTheme } from '../shared/themes.js';
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode } from '../shared/types.js';
 
 export type HorizonGlowState = 'idle' | 'working' | 'success' | 'warning' | 'error';
@@ -86,7 +87,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     cardBorder: 'rgba(255, 255, 255, 0.085)',
     border: 'rgba(255, 255, 255, 0.09)',
     shell: '#0a0c12',
-    glass: 'rgba(17, 20, 29, 0.88)',
+    glass: '#11141d',
     glassBorder: 'rgba(255, 255, 255, 0.11)',
     glassHighlight: 'rgba(255, 255, 255, 0.06)',
     scrim: 'rgba(4, 6, 10, 0.72)',
@@ -120,7 +121,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     cardBorder: 'rgba(94, 234, 212, 0.12)',
     border: 'rgba(94, 234, 212, 0.11)',
     shell: '#0c1413',
-    glass: 'rgba(16, 28, 25, 0.88)',
+    glass: '#101c19',
     glassBorder: 'rgba(94, 234, 212, 0.15)',
     glassHighlight: 'rgba(94, 234, 212, 0.06)',
     scrim: 'rgba(4, 11, 10, 0.72)',
@@ -154,7 +155,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     cardBorder: 'rgba(125, 211, 252, 0.14)',
     border: 'rgba(139, 92, 246, 0.16)',
     shell: '#0b1020',
-    glass: 'rgba(17, 25, 48, 0.88)',
+    glass: '#111930',
     glassBorder: 'rgba(125, 211, 252, 0.18)',
     glassHighlight: 'rgba(167, 139, 250, 0.08)',
     scrim: 'rgba(5, 8, 20, 0.74)',
@@ -189,7 +190,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     cardBorder: 'rgba(15, 23, 42, 0.09)',
     border: 'rgba(15, 23, 42, 0.09)',
     shell: '#eff4fa',
-    glass: 'rgba(255, 255, 255, 0.88)',
+    glass: '#ffffff',
     glassBorder: 'rgba(15, 23, 42, 0.10)',
     glassHighlight: 'rgba(255, 255, 255, 0.72)',
     scrim: 'rgba(15, 23, 42, 0.24)',
@@ -205,8 +206,189 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     composerFocusBorder: 'rgba(14, 165, 233, 0.54)',
     scrollThumb: 'rgba(100, 116, 139, 0.26)',
     scrollThumbHover: 'rgba(100, 116, 139, 0.46)'
+  },
+  paper: {
+    isDark: false,
+    background: '#faf7f0',
+    foreground: '#23201c',
+    secondary: '#f2ece0',
+    secondaryFg: '#3a342c',
+    muted: '#ebe3d3',
+    mutedFg: '#665e52',
+    placeholder: '#968d7f',
+    sidebar: '#f4efe4',
+    sidebarSecondary: '#ebe4d5',
+    sidebarMuted: '#ede6d8',
+    content: '#faf7f0',
+    card: '#fffdf8',
+    cardBorder: 'rgba(65, 53, 36, 0.11)',
+    border: 'rgba(65, 53, 36, 0.11)',
+    shell: '#f5f0e5',
+    glass: '#fffdf8',
+    glassBorder: 'rgba(65, 53, 36, 0.12)',
+    glassHighlight: 'rgba(255, 255, 255, 0.78)',
+    scrim: 'rgba(35, 32, 28, 0.22)',
+    onyxFrame: '#f2ece0',
+    onyxWell: '#e8e0cf',
+    onyxRaised: '#fffdf8',
+    onyxSelected: '#e2efe9',
+    onyxKey: '#ece5d6',
+    codeBlockBg: '#f3ede0',
+    homeGlow: 'radial-gradient(ellipse 68% 40% at 50% 0%, rgba(188, 82, 21, 0.10), transparent 72%)',
+    composerBg: '#fffdf8',
+    composerBorder: 'rgba(65, 53, 36, 0.14)',
+    composerFocusBorder: 'rgba(36, 131, 123, 0.56)',
+    scrollThumb: 'rgba(110, 100, 84, 0.28)',
+    scrollThumbHover: 'rgba(110, 100, 84, 0.48)'
+  },
+  latte: {
+    isDark: false,
+    background: '#eff1f5',
+    foreground: '#4c4f69',
+    secondary: '#e6e9ef',
+    secondaryFg: '#4c4f69',
+    muted: '#dce0e8',
+    mutedFg: '#6c6f85',
+    placeholder: '#8c8fa1',
+    sidebar: '#e6e9ef',
+    sidebarSecondary: '#dce0e8',
+    sidebarMuted: '#dfe3ec',
+    content: '#eff1f5',
+    card: '#fafbfd',
+    cardBorder: 'rgba(76, 79, 105, 0.12)',
+    border: 'rgba(76, 79, 105, 0.12)',
+    shell: '#e8ebf1',
+    glass: '#fafbfd',
+    glassBorder: 'rgba(76, 79, 105, 0.13)',
+    glassHighlight: 'rgba(255, 255, 255, 0.75)',
+    scrim: 'rgba(76, 79, 105, 0.24)',
+    onyxFrame: '#e6e9ef',
+    onyxWell: '#dce0e8',
+    onyxRaised: '#fafbfd',
+    onyxSelected: '#dbe6ff',
+    onyxKey: '#e2e6ee',
+    codeBlockBg: '#e8ebf1',
+    homeGlow:
+      'radial-gradient(ellipse 56% 38% at 32% 0%, rgba(30, 102, 245, 0.11), transparent 70%), radial-gradient(ellipse 56% 38% at 72% 0%, rgba(136, 57, 239, 0.10), transparent 70%)',
+    composerBg: '#fafbfd',
+    composerBorder: 'rgba(76, 79, 105, 0.15)',
+    composerFocusBorder: 'rgba(30, 102, 245, 0.54)',
+    scrollThumb: 'rgba(108, 111, 133, 0.28)',
+    scrollThumbHover: 'rgba(108, 111, 133, 0.48)'
+  },
+  dawn: {
+    isDark: false,
+    background: '#faf4ed',
+    foreground: '#464164',
+    secondary: '#f2e9e1',
+    secondaryFg: '#575279',
+    muted: '#eae0d7',
+    mutedFg: '#6e6987',
+    placeholder: '#9893a5',
+    sidebar: '#f4ede8',
+    sidebarSecondary: '#ebe2da',
+    sidebarMuted: '#ede4dc',
+    content: '#faf4ed',
+    card: '#fffaf3',
+    cardBorder: 'rgba(87, 82, 121, 0.12)',
+    border: 'rgba(87, 82, 121, 0.12)',
+    shell: '#f5eee6',
+    glass: '#fffaf3',
+    glassBorder: 'rgba(87, 82, 121, 0.13)',
+    glassHighlight: 'rgba(255, 255, 255, 0.78)',
+    scrim: 'rgba(70, 65, 100, 0.22)',
+    onyxFrame: '#f2e9e1',
+    onyxWell: '#e8ded5',
+    onyxRaised: '#fffaf3',
+    onyxSelected: '#f3dfe6',
+    onyxKey: '#ede3da',
+    codeBlockBg: '#f3ebe2',
+    homeGlow:
+      'radial-gradient(ellipse 62% 38% at 40% 0%, rgba(180, 99, 122, 0.12), transparent 70%), radial-gradient(ellipse 52% 34% at 74% 4%, rgba(144, 122, 169, 0.10), transparent 70%)',
+    composerBg: '#fffaf3',
+    composerBorder: 'rgba(87, 82, 121, 0.14)',
+    composerFocusBorder: 'rgba(180, 99, 122, 0.54)',
+    scrollThumb: 'rgba(121, 117, 147, 0.28)',
+    scrollThumbHover: 'rgba(121, 117, 147, 0.48)'
+  },
+  sage: {
+    isDark: false,
+    background: '#f2f6ee',
+    foreground: '#27372d',
+    secondary: '#e7efe1',
+    secondaryFg: '#314438',
+    muted: '#dce7d4',
+    mutedFg: '#53675b',
+    placeholder: '#829689',
+    sidebar: '#ebf2e5',
+    sidebarSecondary: '#e1ebd9',
+    sidebarMuted: '#e3ecd9',
+    content: '#f2f6ee',
+    card: '#fafdf7',
+    cardBorder: 'rgba(39, 55, 45, 0.11)',
+    border: 'rgba(39, 55, 45, 0.11)',
+    shell: '#ecf3e6',
+    glass: '#fafdf7',
+    glassBorder: 'rgba(39, 55, 45, 0.12)',
+    glassHighlight: 'rgba(255, 255, 255, 0.78)',
+    scrim: 'rgba(39, 55, 45, 0.22)',
+    onyxFrame: '#e7efe1',
+    onyxWell: '#dce6d4',
+    onyxRaised: '#fafdf7',
+    onyxSelected: '#d6ecdf',
+    onyxKey: '#e2ebdb',
+    codeBlockBg: '#e9f0e2',
+    homeGlow: 'radial-gradient(ellipse 68% 40% at 50% 0%, rgba(45, 134, 89, 0.12), transparent 72%)',
+    composerBg: '#fafdf7',
+    composerBorder: 'rgba(39, 55, 45, 0.14)',
+    composerFocusBorder: 'rgba(45, 134, 89, 0.54)',
+    scrollThumb: 'rgba(83, 103, 91, 0.28)',
+    scrollThumbHover: 'rgba(83, 103, 91, 0.48)'
+  },
+  nord: {
+    isDark: true,
+    background: '#242933',
+    foreground: '#eceff4',
+    secondary: '#2e3440',
+    secondaryFg: '#e5e9f0',
+    muted: '#3b4252',
+    mutedFg: '#aeb9cc',
+    placeholder: '#7b88a1',
+    sidebar: '#282e39',
+    sidebarSecondary: '#323946',
+    sidebarMuted: '#343b49',
+    content: '#242933',
+    card: '#2e3440',
+    cardBorder: 'rgba(216, 222, 233, 0.11)',
+    border: 'rgba(216, 222, 233, 0.12)',
+    shell: '#262c36',
+    glass: '#2e3440',
+    glassBorder: 'rgba(216, 222, 233, 0.15)',
+    glassHighlight: 'rgba(236, 239, 244, 0.06)',
+    scrim: 'rgba(20, 24, 31, 0.70)',
+    onyxFrame: '#2b313c',
+    onyxWell: '#20252e',
+    onyxRaised: '#3b4252',
+    onyxSelected: '#434c5e',
+    onyxKey: '#384050',
+    codeBlockBg: '#272d38',
+    homeGlow: 'radial-gradient(ellipse 66% 42% at 50% 0%, rgba(136, 192, 208, 0.15), transparent 72%)',
+    composerBg: '#2e3440',
+    composerBorder: 'rgba(216, 222, 233, 0.16)',
+    composerFocusBorder: 'rgba(136, 192, 208, 0.58)',
+    scrollThumb: 'rgba(216, 222, 233, 0.24)',
+    scrollThumbHover: 'rgba(216, 222, 233, 0.42)'
   }
 };
+
+/** 返回 100% 不透明实色弹框底色（完全遮挡背后内容，绝不透底） */
+export function resolveOpaquePopupBg(themeMode: PrismThemeMode, isDark: boolean): string {
+  if (themeMode !== 'host') {
+    const pal = HOST_THEMES[themeMode];
+    if (pal?.glass) return pal.glass;
+  }
+  return isDark ? '#11131a' : '#ffffff';
+}
 
 export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostTheme: boolean): () => void {
   const htmlEl = document.documentElement;
@@ -402,17 +584,24 @@ export interface PrismFxOptions {
 
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
 const FX_IDLE_SLEEP_MS = 1200;
+const FX_MAX_PIXEL_BUDGET = 2_000_000;
+const FX_MIN_FRAME_MS = 24;
 
 export class PrismInteractiveFx {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private rafId: number | null = null;
   private rectRefreshTimer: number | null = null;
+  private resizeDebounceTimer: number | null = null;
+  private layoutResumeTimer: number | null = null;
   private destroyed = false;
 
   private width = 0;
   private height = 0;
   private dpr = 1;
+  private lastFrameMs = 0;
+  private lastRectRefreshMs = 0;
+  private layoutPauseUntilMs = 0;
 
   private pointerX = -9999;
   private pointerY = -9999;
@@ -438,7 +627,10 @@ export class PrismInteractiveFx {
 
   constructor(private readonly opts: PrismFxOptions) {
     this.accent = resolveAccentPalette(opts.accentPreset);
-    this.isDark = opts.themeMode !== 'crystal';
+    this.isDark =
+      opts.themeMode === 'host'
+        ? !document.body.classList.contains('theme-light')
+        : !isLightPrismTheme(opts.themeMode);
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.fullMotion = opts.motionLevel === 'full' && !this.reducedMotion;
 
@@ -450,8 +642,9 @@ export class PrismInteractiveFx {
     const canvas = document.createElement('canvas');
     canvas.id = FX_CANVAS_ID;
     canvas.setAttribute('aria-hidden', 'true');
+    // 空闲时保持 display:none，避免常驻 4K 全屏 GPU 合成层导致宿主分栏切换掉瓦片白闪
     canvas.style.cssText =
-      'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147482380;';
+      'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147482380;display:none;';
     document.body.appendChild(canvas);
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -473,6 +666,11 @@ export class PrismInteractiveFx {
       this.pointerY = ny;
       this.pointerActive = true;
       this.lastActivityMs = now;
+      if (now < this.layoutPauseUntilMs) return;
+      if (now - this.lastRectRefreshMs > 2600) {
+        this.lastRectRefreshMs = now;
+        scheduleRectRefresh();
+      }
 
       if (this.fullMotion) {
         this.trail.push({ x: nx, y: ny, ts: now });
@@ -560,12 +758,20 @@ export class PrismInteractiveFx {
       if (this.rectRefreshTimer !== null) window.clearTimeout(this.rectRefreshTimer);
       this.rectRefreshTimer = window.setTimeout(() => {
         this.rectRefreshTimer = null;
-        this.refreshTargetRects();
-      }, 140);
+        if (performance.now() >= this.layoutPauseUntilMs) {
+          this.refreshTargetRects();
+        }
+      }, 180);
     };
     const onResize = () => {
-      this.resize();
-      scheduleRectRefresh();
+      // 窗口/分栏缩放期间瞬时退让全屏合成层，防止重分配 GPU 纹理引发主界面闪白
+      this.pauseForLayoutShift(420);
+      if (this.resizeDebounceTimer !== null) window.clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = window.setTimeout(() => {
+        this.resizeDebounceTimer = null;
+        this.resize();
+        this.refreshTargetRects();
+      }, 220);
     };
     const onVisChange = () => {
       if (document.hidden) {
@@ -594,11 +800,27 @@ export class PrismInteractiveFx {
     bind(window, 'scroll', scheduleRectRefresh as EventListener, { passive: true, capture: true });
     bind(document, 'visibilitychange', onVisChange as EventListener);
     bind(window, 'blur', onBlur as EventListener);
+  }
 
-    const periodic = window.setInterval(() => {
-      if (!document.hidden) this.refreshTargetRects();
-    }, 3500);
-    this.disposers.push(() => window.clearInterval(periodic));
+  /** 分栏展开/收起或窗口缩放期间瞬时退让全屏 FX 合成层，彻底避免 Chromium 瓦片重建白闪 */
+  public pauseForLayoutShift(durationMs = 460): void {
+    if (this.destroyed || !this.canvas) return;
+    const now = performance.now();
+    this.layoutPauseUntilMs = Math.max(this.layoutPauseUntilMs, now + durationMs);
+    this.ripples = [];
+    this.trail = [];
+    this.dust = [];
+    this.pointerOpacity = 0;
+    this.stopLoop();
+    if (this.layoutResumeTimer !== null) window.clearTimeout(this.layoutResumeTimer);
+    this.layoutResumeTimer = window.setTimeout(() => {
+      this.layoutResumeTimer = null;
+      if (this.destroyed || document.hidden) return;
+      this.refreshTargetRects();
+      if (this.horizonState === 'working') {
+        this.ensureRunning();
+      }
+    }, durationMs + 40);
   }
 
   /** 在指定屏幕坐标发射一束棱镜星尘爆发（如弹出元素实验台时联动调用） */
@@ -644,16 +866,25 @@ export class PrismInteractiveFx {
 
   private resize(): void {
     if (!this.canvas || !this.ctx) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.width = window.innerWidth;
     this.height = window.innerHeight;
-    this.canvas.width = Math.max(1, Math.round(this.width * this.dpr));
-    this.canvas.height = Math.max(1, Math.round(this.height * this.dpr));
+    // 像素总量硬预算封顶（<=2M 像素），防止 4K Retina 全屏 30MB+ 纹理拖垮 Chromium 合成器
+    const rawDpr = window.devicePixelRatio || 1;
+    const budgetDpr = Math.sqrt(FX_MAX_PIXEL_BUDGET / Math.max(1, this.width * this.height));
+    const nextDpr = Math.max(0.75, Math.min(rawDpr, 1.25, budgetDpr));
+    const nextW = Math.max(1, Math.round(this.width * nextDpr));
+    const nextH = Math.max(1, Math.round(this.height * nextDpr));
+    this.dpr = nextDpr;
+    if (this.canvas.width !== nextW || this.canvas.height !== nextH) {
+      this.canvas.width = nextW;
+      this.canvas.height = nextH;
+    }
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
   private refreshTargetRects(): void {
     if (this.destroyed || !this.canvas) return;
+    this.lastRectRefreshMs = performance.now();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const selectors = [
@@ -678,17 +909,26 @@ export class PrismInteractiveFx {
   }
 
   private ensureRunning(): void {
-    if (this.destroyed || !this.ctx || document.hidden || this.rafId !== null) return;
+    if (this.destroyed || !this.ctx || !this.canvas || document.hidden || this.rafId !== null) return;
+    if (performance.now() < this.layoutPauseUntilMs) return;
+    if (this.canvas.style.display === 'none') {
+      this.canvas.style.display = 'block';
+    }
     const loop = (now: number) => {
-      if (this.destroyed || document.hidden) {
-        this.rafId = null;
+      if (this.destroyed || document.hidden || now < this.layoutPauseUntilMs) {
+        this.stopLoop();
         return;
       }
+      if (now - this.lastFrameMs < FX_MIN_FRAME_MS) {
+        this.rafId = window.requestAnimationFrame(loop);
+        return;
+      }
+      this.lastFrameMs = now;
       const keepAlive = this.drawFrame(now);
       if (keepAlive) {
         this.rafId = window.requestAnimationFrame(loop);
       } else {
-        this.rafId = null;
+        this.stopLoop();
       }
     };
     this.rafId = window.requestAnimationFrame(loop);
@@ -701,6 +941,9 @@ export class PrismInteractiveFx {
     }
     if (this.ctx) {
       this.ctx.clearRect(0, 0, this.width, this.height);
+    }
+    if (this.canvas && this.canvas.style.display !== 'none') {
+      this.canvas.style.display = 'none';
     }
   }
 
@@ -952,6 +1195,14 @@ export class PrismInteractiveFx {
     if (this.rectRefreshTimer !== null) {
       window.clearTimeout(this.rectRefreshTimer);
       this.rectRefreshTimer = null;
+    }
+    if (this.resizeDebounceTimer !== null) {
+      window.clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = null;
+    }
+    if (this.layoutResumeTimer !== null) {
+      window.clearTimeout(this.layoutResumeTimer);
+      this.layoutResumeTimer = null;
     }
     while (this.disposers.length > 0) {
       try {

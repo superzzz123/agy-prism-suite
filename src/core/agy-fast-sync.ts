@@ -18,6 +18,8 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { DEFAULT_AGY_FAST_REPO } from '../shared/settings.js';
 import type {
+  AgyFastBenchmarkResult,
+  AgyFastBenchmarkSplitReport,
   AgyFastUpstreamState,
   FastToolLoadingMode,
   FastUpstreamChannel
@@ -373,7 +375,7 @@ export function updatePluginRulesFromVendor(pluginRoot: string, version: string)
     '本插件严格运行在 Google Antigravity 官方合规框架内，整合光学监控看板（`agy-prism-suite_prism`）与托管上游 `INK-Q/agy-fast` 批量提速套件（`agy-prism-suite_fast`）。',
     '',
     '## 1. 面板与额度查询',
-    '- 用户询问实时 5h/7d 模型额度、上下文水位、53 周热力图或希望使用 Model Lab 元素周期表查看模型余量时，调用 `open_prism_monitor`（右侧浮窗）或 `open_prism_dashboard`（全屏看板）。',
+    '- 用户询问实时 5h/7d 模型额度、上下文水位、53 周热力图或希望使用 Model Lab 元素周期表查看模型余量时，调用 `open_prism_dashboard`（全屏看板）。',
     '- 切勿猜测额度或编造模型剩余比例。',
     '- 若检测到 `SessionStart` 注入的启动快照（`[agy-fast` 或 `[agy-prism-suite startup snapshot]`），直接复用其 Git 与目录信息，勿重复运行 `ls` 或 `git status`。',
     ''
@@ -551,29 +553,73 @@ export async function syncAgyFastUpstream(
 export async function runAgyFastBenchmark(
   pluginRoot: string,
   recent = 10
-): Promise<{ ok: boolean; output: string; error?: string }> {
+): Promise<AgyFastBenchmarkResult> {
   const benchPath = join(resolveVendorDir(pluginRoot), 'dist', 'benchmark.mjs');
-  if (!existsSync(benchPath)) {
-    return { ok: false, output: '', error: '未找到 vendor/agy-fast/dist/benchmark.mjs，请先同步上游 agy-fast。' };
-  }
   const safeRecent = Math.max(1, Math.min(50, Math.round(recent)));
+  const generatedAtMs = Date.now();
+  if (!existsSync(benchPath)) {
+    return {
+      ok: false,
+      recent: safeRecent,
+      generatedAtMs,
+      report: null,
+      output: '',
+      error: '未找到 vendor/agy-fast/dist/benchmark.mjs，请先同步上游 agy-fast。'
+    };
+  }
   try {
     const { stdout, stderr } = await execFileAsync(
       'node',
-      [benchPath, 'analyze', '--local', '--recent', String(safeRecent)],
+      [benchPath, 'analyze', '--local', '--recent', String(safeRecent), '--split-usage', '--json'],
       {
         timeout: 25_000,
         maxBuffer: 2_000_000,
         env: { ...process.env, NO_COLOR: '1' }
       }
     );
-    const cleaned = `${stdout}${stderr ? `\n${stderr}` : ''}`
-      .replace(/\x1b\[[0-9;]*m/g, '')
-      .trim();
-    return { ok: true, output: cleaned || '(本地暂无可分析的 Antigravity 会话日志)' };
+    const cleanedStdout = stdout.replace(/\x1b\[[0-9;]*m/g, '').trim();
+    const cleanedStderr = stderr.replace(/\x1b\[[0-9;]*m/g, '').trim();
+
+    if (!cleanedStdout) {
+      return {
+        ok: true,
+        recent: safeRecent,
+        generatedAtMs,
+        report: null,
+        warning: cleanedStderr || undefined,
+        output: '本地暂无可分析的 Antigravity 会话日志'
+      };
+    }
+
+    const parsed = JSON.parse(cleanedStdout) as Partial<AgyFastBenchmarkSplitReport>;
+    if (!parsed || !parsed.overall || !parsed.withAgyFast || !parsed.withoutAgyFast) {
+      return {
+        ok: false,
+        recent: safeRecent,
+        generatedAtMs,
+        report: null,
+        warning: cleanedStderr || undefined,
+        output: '',
+        error: '基准返回数据缺少分组指标结构，请尝试同步上游 agy-fast。'
+      };
+    }
+
+    const report = parsed as AgyFastBenchmarkSplitReport;
+    const summary = `已分析近 ${report.overall.sessions} 个会话（启用 agy-fast ${report.overall.sessionsWithAgyFast}/${report.overall.sessions}，有效吞吐 ${report.overall.effectiveTps.toFixed(1)} tok/s）`;
+    return {
+      ok: true,
+      recent: safeRecent,
+      generatedAtMs,
+      report,
+      warning: cleanedStderr || undefined,
+      output: summary
+    };
   } catch (err) {
     return {
       ok: false,
+      recent: safeRecent,
+      generatedAtMs,
+      report: null,
       output: '',
       error: err instanceof Error ? err.message : String(err)
     };

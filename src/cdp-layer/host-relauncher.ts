@@ -1,0 +1,649 @@
+// Antigravity 桌面端调试端口探测与脱离宿主进程组的温和自动重启模块（纯净室实现）
+// 仅针对桌面 GUI 主进程，绝不修改客户端本体，绝不生成额外 .app，不误伤独立 CLI 进程。
+
+import { execFile, spawn } from 'node:child_process';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export interface ProcessEntry {
+  pid: number;
+  ppid: number;
+  command: string;
+}
+
+export interface DesktopHostInfo {
+  state: 'cdp' | 'bare' | 'none';
+  pid: number | null;
+  appBundlePath: string | null;
+  command: string | null;
+}
+
+export interface RelaunchGuardState {
+  lastAttemptAtMs: number;
+  lastBarePid: number;
+  windowStartMs: number;
+  attemptsInWindow: number;
+  lastTargetApp: string;
+  lastResult: 'triggered' | 'connected' | 'blocked_loop' | 'error';
+  lastMessage: string;
+}
+
+export interface GuardDecision {
+  allow: boolean;
+  reason: 'ok' | 'same_pid_cooldown' | 'min_gap_cooldown' | 'loop_breaker';
+  nextAttemptsInWindow: number;
+  nextWindowStartMs: number;
+}
+
+export type RelaunchOutcome =
+  | 'triggered'
+  | 'already_cdp'
+  | 'no_host'
+  | 'not_desktop_sidecar'
+  | 'cooldown'
+  | 'loop_breaker'
+  | 'lock_busy'
+  | 'unsupported'
+  | 'error';
+
+export interface RelaunchTriggerResult {
+  ok: boolean;
+  outcome: RelaunchOutcome;
+  message: string;
+  hostPid?: number | null;
+  appBundlePath?: string | null;
+  logPath?: string;
+}
+
+export const RELAUNCH_SAME_PID_COOLDOWN_MS = 60_000;
+export const RELAUNCH_MIN_GAP_MS = 12_000;
+export const RELAUNCH_WINDOW_MS = 180_000;
+export const RELAUNCH_MAX_ATTEMPTS_IN_WINDOW = 2;
+const RELAUNCH_LOCK_STALE_MS = 35_000;
+
+const GUARD_FILE = 'cdp-relaunch-guard.json';
+const LOCK_FILE = 'cdp-relaunch.lock';
+const LOG_FILE = 'cdp-relaunch.log';
+
+/** 解析 `ps -ax -o pid=,ppid=,command=` 输出 */
+export function parsePsSnapshot(stdout: string): ProcessEntry[] {
+  const entries: ProcessEntry[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(rawLine);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1], 10);
+    const ppid = Number.parseInt(match[2], 10);
+    const command = match[3];
+    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid) && ppid >= 0 && command) {
+      entries.push({ pid, ppid, command });
+    }
+  }
+  return entries;
+}
+
+/** 识别 macOS Antigravity 桌面主进程及其是否携带 --remote-debugging-port */
+export function detectMacDesktopHost(entries: readonly ProcessEntry[]): DesktopHostInfo {
+  const mainExecRe = /^["']?(\/[^"'\r\n]*?\/Antigravity\.app)\/Contents\/MacOS\/Antigravity(?=["']?(?:\s|$))/i;
+  const debugPortRe = /(?:^|\s)--remote-debugging-port(?:=\d+|\s+\d+)?(?=\s|$)/i;
+
+  let bareMatch: DesktopHostInfo | null = null;
+
+  for (const entry of entries) {
+    const low = entry.command.toLowerCase();
+    if (
+      low.includes('--type=') ||
+      low.includes('antigravity helper') ||
+      low.includes('sidecar_sdk') ||
+      low.includes('cdp-sidecar') ||
+      low.includes('language_server') ||
+      low.includes('crashpad')
+    ) {
+      continue;
+    }
+
+    const match = mainExecRe.exec(entry.command);
+    if (!match) continue;
+
+    const appBundlePath = match[1];
+    if (debugPortRe.test(entry.command)) {
+      // 只要存在已携带调试端口的桌面主进程，即视为已就绪，绝不触发重启
+      return {
+        state: 'cdp',
+        pid: entry.pid,
+        appBundlePath,
+        command: entry.command
+      };
+    }
+
+    if (!bareMatch) {
+      bareMatch = {
+        state: 'bare',
+        pid: entry.pid,
+        appBundlePath,
+        command: entry.command
+      };
+    }
+  }
+
+  return bareMatch ?? { state: 'none', pid: null, appBundlePath: null, command: null };
+}
+
+/** 沿着 PPID 链判断 childPid 是否隶属于 ancestorPid（含循环防死循环保护） */
+export function isProcessDescendantOf(
+  entries: readonly ProcessEntry[],
+  childPid: number,
+  ancestorPid: number
+): boolean {
+  if (childPid <= 0 || ancestorPid <= 0) return false;
+  if (childPid === ancestorPid) return true;
+  const ppidMap = new Map<number, number>();
+  for (const e of entries) {
+    ppidMap.set(e.pid, e.ppid);
+  }
+  const visited = new Set<number>();
+  let cursor = childPid;
+  for (let depth = 0; depth < 32; depth++) {
+    if (visited.has(cursor)) return false;
+    visited.add(cursor);
+    const parent = ppidMap.get(cursor);
+    if (!parent || parent <= 1) return false;
+    if (parent === ancestorPid) return true;
+    cursor = parent;
+  }
+  return false;
+}
+
+/** 解析 macOS Antigravity SingletonLock 指向的主进程 PID */
+export function resolveSingletonLockPath(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'Antigravity', 'SingletonLock');
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'Antigravity', 'SingletonLock');
+}
+
+export function readSingletonLockPid(lockPath = resolveSingletonLockPath()): number | null {
+  try {
+    const dest = readlinkSync(lockPath);
+    const tail = dest.slice(dest.lastIndexOf('-') + 1).trim();
+    const pid = Number.parseInt(tail, 10);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadRelaunchGuard(dataDir: string): RelaunchGuardState | null {
+  const filePath = join(dataDir, GUARD_FILE);
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<RelaunchGuardState>;
+    if (typeof parsed.lastAttemptAtMs !== 'number') return null;
+    return {
+      lastAttemptAtMs: parsed.lastAttemptAtMs,
+      lastBarePid: typeof parsed.lastBarePid === 'number' ? parsed.lastBarePid : 0,
+      windowStartMs: typeof parsed.windowStartMs === 'number' ? parsed.windowStartMs : parsed.lastAttemptAtMs,
+      attemptsInWindow: typeof parsed.attemptsInWindow === 'number' ? parsed.attemptsInWindow : 0,
+      lastTargetApp: typeof parsed.lastTargetApp === 'string' ? parsed.lastTargetApp : '',
+      lastResult:
+        parsed.lastResult === 'triggered' ||
+        parsed.lastResult === 'connected' ||
+        parsed.lastResult === 'blocked_loop' ||
+        parsed.lastResult === 'error'
+          ? parsed.lastResult
+          : 'triggered',
+      lastMessage: typeof parsed.lastMessage === 'string' ? parsed.lastMessage : ''
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveRelaunchGuard(dataDir: string, state: RelaunchGuardState): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const filePath = join(dataDir, GUARD_FILE);
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch {
+    // 忽略持久化失败
+  }
+}
+
+/** 成功连接 CDP 后重置防死循环计数 */
+export function resetRelaunchGuard(dataDir: string): void {
+  const prev = loadRelaunchGuard(dataDir);
+  if (!prev) return;
+  if (prev.attemptsInWindow === 0 && prev.lastResult === 'connected') return;
+  saveRelaunchGuard(dataDir, {
+    ...prev,
+    attemptsInWindow: 0,
+    windowStartMs: Date.now(),
+    lastResult: 'connected',
+    lastMessage: 'CDP 桥接已成功连接，自动重启熔断计数已重置'
+  });
+}
+
+/** 评估是否允许对 barePid 发起自动重启（含同 PID 冷却、最小间隔冷却与滑窗熔断） */
+export function evaluateRelaunchGuard(
+  guard: RelaunchGuardState | null,
+  barePid: number,
+  nowMs = Date.now()
+): GuardDecision {
+  if (!guard || guard.lastResult === 'connected') {
+    return {
+      allow: true,
+      reason: 'ok',
+      nextAttemptsInWindow: 1,
+      nextWindowStartMs: nowMs
+    };
+  }
+
+  const elapsedSinceLast = nowMs - guard.lastAttemptAtMs;
+  if (guard.lastBarePid === barePid && elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_SAME_PID_COOLDOWN_MS) {
+    return {
+      allow: false,
+      reason: 'same_pid_cooldown',
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
+  if (elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_MIN_GAP_MS) {
+    return {
+      allow: false,
+      reason: 'min_gap_cooldown',
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
+  const inWindow = nowMs - guard.windowStartMs >= 0 && nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
+  const activeCount = inWindow ? guard.attemptsInWindow : 0;
+  if (activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
+    return {
+      allow: false,
+      reason: 'loop_breaker',
+      nextAttemptsInWindow: activeCount,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
+  return {
+    allow: true,
+    reason: 'ok',
+    nextAttemptsInWindow: activeCount + 1,
+    nextWindowStartMs: inWindow ? guard.windowStartMs : nowMs
+  };
+}
+
+function tryAcquireRelaunchLock(lockFile: string): boolean {
+  try {
+    const fd = openSync(lockFile, 'wx', 0o600);
+    writeFileSync(fd, `${process.pid}:${Date.now()}\n`, 'utf8');
+    closeSync(fd);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EEXIST') return false;
+    try {
+      const st = statSync(lockFile);
+      if (Date.now() - st.mtimeMs > RELAUNCH_LOCK_STALE_MS) {
+        unlinkSync(lockFile);
+        const fd = openSync(lockFile, 'wx', 0o600);
+        writeFileSync(fd, `${process.pid}:${Date.now()}\n`, 'utf8');
+        closeSync(fd);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+}
+
+/** 构造脱离宿主进程组运行的 macOS 温和退出与带调试端口重启脚本（参数通过 $1..$5 传入，零拼接注入风险） */
+export function buildMacRelaunchShellScript(): string {
+  return [
+    'set -u',
+    'TARGET_APP="$1"',
+    'BARE_PID="$2"',
+    'LOG_FILE="$3"',
+    'LOCK_FILE="$4"',
+    'SINGLETON_LOCK="$5"',
+    '',
+    'unset ELECTRON_RUN_AS_NODE',
+    'unset NODE_OPTIONS',
+    'unset AGY_BROWSER_ACTIVE_PORT_FILE',
+    '',
+    'cleanup_lock() {',
+    '  /bin/rm -f "$LOCK_FILE" 2>/dev/null || true',
+    '}',
+    'trap cleanup_lock EXIT INT TERM HUP',
+    '',
+    'log_line() {',
+    '  printf \'[%s] %s\\n\' "$(/bin/date -u \'+%Y-%m-%dT%H:%M:%SZ\')" "$1" >> "$LOG_FILE" 2>/dev/null || true',
+    '}',
+    '',
+    'is_singleton_held() {',
+    '  if [ -L "$SINGLETON_LOCK" ]; then',
+    '    LINK_TARGET="$(/usr/bin/readlink "$SINGLETON_LOCK" 2>/dev/null || true)"',
+    '    LOCK_PID="${LINK_TARGET##*-}"',
+    '    case "$LOCK_PID" in',
+    '      \'\'|*[!0-9]*) return 0 ;;',
+    '      *) /bin/kill -0 "$LOCK_PID" 2>/dev/null && return 0 || return 1 ;;',
+    '    esac',
+    '  fi',
+    '  [ -e "$SINGLETON_LOCK" ]',
+    '}',
+    '',
+    'list_app_family_pids() {',
+    '  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" \'',
+    '    BEGIN {',
+    '      app_low = tolower(app)',
+    '      macos_pfx = app_low "/contents/macos/"',
+    '      fw_pfx = app_low "/contents/frameworks/"',
+    '    }',
+    '    {',
+    '      pid = $1',
+    '      cmd = $0',
+    '      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)',
+    '      low = tolower(cmd)',
+    '      if (index(low, "sidecar_sdk") > 0 || index(low, "cdp-sidecar") > 0) next',
+    '      if (index(low, macos_pfx) > 0 || index(low, fw_pfx) > 0) print pid',
+    '    }',
+    '  \'',
+    '}',
+    '',
+    'has_cdp_main_running() {',
+    '  /bin/ps -ax -o command= | /usr/bin/awk -v app="$TARGET_APP" \'',
+    '    BEGIN {',
+    '      app_low = tolower(app)',
+    '      main_pfx = app_low "/contents/macos/antigravity"',
+    '      found = 0',
+    '    }',
+    '    {',
+    '      low = tolower($0)',
+    '      if (index(low, "--type=") > 0 || index(low, "antigravity helper") > 0 || index(low, "sidecar_sdk") > 0) next',
+    '      pos = index(low, main_pfx)',
+    '      if (pos == 0) next',
+    '      after = substr(low, pos + length(main_pfx), 1)',
+    '      if (after != "" && after != " " && after != "\\t" && after != "\\"") next',
+    '      if (index(low, "--remote-debugging-port") > 0) found = 1',
+    '    }',
+    '    END { exit(found ? 0 : 1) }',
+    '  \'',
+    '}',
+    '',
+    'log_line "Start graceful relaunch: barePid=$BARE_PID targetApp=$TARGET_APP"',
+    '/bin/sleep 0.35',
+    '',
+    'if has_cdp_main_running; then',
+    '  log_line "Detected CDP Antigravity instance before quit; aborting"',
+    '  exit 0',
+    'fi',
+    '',
+    'if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    '  /bin/kill -TERM "$BARE_PID" 2>/dev/null || true',
+    'fi',
+    '',
+    'WAIT_STEP=0',
+    'APPLESCRIPT_SENT=0',
+    'while [ "$WAIT_STEP" -lt 65 ]; do',
+    '  MAIN_ALIVE=0',
+    '  if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    '    MAIN_ALIVE=1',
+    '  fi',
+    '  FAMILY_PIDS="$(list_app_family_pids || true)"',
+    '  if [ "$MAIN_ALIVE" -eq 0 ] && [ -z "$FAMILY_PIDS" ] && ! is_singleton_held; then',
+    '    break',
+    '  fi',
+    '  if [ "$WAIT_STEP" -eq 24 ] && [ "$MAIN_ALIVE" -eq 1 ] && [ "$APPLESCRIPT_SENT" -eq 0 ]; then',
+    '    APPLESCRIPT_SENT=1',
+    '    log_line "Main pid=$BARE_PID still alive after SIGTERM; fallback AppleScript quit"',
+    '    ( /usr/bin/osascript -e \'tell application id "com.google.antigravity" to quit\' >/dev/null 2>&1 || true ) &',
+    '  fi',
+    '  /bin/sleep 0.15',
+    '  WAIT_STEP=$((WAIT_STEP + 1))',
+    'done',
+    '',
+    'REMAINING_PIDS="$(list_app_family_pids || true)"',
+    'if [ -n "$REMAINING_PIDS" ]; then',
+    '  log_line "Sending SIGTERM to remaining helper pids: $(printf \'%s\' "$REMAINING_PIDS" | /usr/bin/tr \'\\n\' \' \')"',
+    '  for P in $REMAINING_PIDS; do',
+    '    /bin/kill -TERM "$P" 2>/dev/null || true',
+    '  done',
+    '  EXTRA_STEP=0',
+    '  while [ "$EXTRA_STEP" -lt 35 ]; do',
+    '    REMAINING_PIDS="$(list_app_family_pids || true)"',
+    '    if [ -z "$REMAINING_PIDS" ] && ! is_singleton_held; then',
+    '      break',
+    '    fi',
+    '    /bin/sleep 0.12',
+    '    EXTRA_STEP=$((EXTRA_STEP + 1))',
+    '  done',
+    'fi',
+    '',
+    'if has_cdp_main_running; then',
+    '  log_line "CDP Antigravity instance already active after wait; skip open"',
+    '  exit 0',
+    'fi',
+    '',
+    'if /bin/kill -0 "$BARE_PID" 2>/dev/null; then',
+    '  log_line "Bare pid=$BARE_PID refused to exit in time; aborting relaunch"',
+    '  exit 1',
+    'fi',
+    '',
+    '/bin/sleep 0.45',
+    '',
+    'if /usr/bin/open -na "$TARGET_APP" --args --remote-debugging-port=0 >/dev/null 2>&1; then',
+    '  log_line "Relaunched $TARGET_APP with --remote-debugging-port=0 successfully"',
+    'else',
+    '  log_line "Failed to relaunch $TARGET_APP via open -na"',
+    '  exit 1',
+    'fi'
+  ].join('\n');
+}
+
+async function readCurrentPsSnapshot(): Promise<ProcessEntry[]> {
+  const { stdout } = await execFileAsync('/bin/ps', ['-ax', '-o', 'pid=,ppid=,command='], {
+    encoding: 'utf8',
+    timeout: 3000,
+    maxBuffer: 4 * 1024 * 1024
+  });
+  return parsePsSnapshot(stdout);
+}
+
+/** 探测桌面宿主进程状态并在满足条件时派生脱离进程组的温和重启脚本 */
+export async function triggerHostRelaunchForCdp(options: {
+  dataDir: string;
+  reason: 'auto' | 'manual';
+  requireAncestorMatch?: boolean;
+  currentPid?: number;
+  currentExecPath?: string;
+}): Promise<RelaunchTriggerResult> {
+  if (process.platform !== 'darwin') {
+    return {
+      ok: false,
+      outcome: 'unsupported',
+      message: '当前平台暂不支持自动重启，请使用带 --remote-debugging-port=0 的命令手动启动 Antigravity。'
+    };
+  }
+
+  let entries: ProcessEntry[];
+  try {
+    entries = await readCurrentPsSnapshot();
+  } catch (err) {
+    return {
+      ok: false,
+      outcome: 'error',
+      message: `读取本机进程列表失败：${String(err)}`
+    };
+  }
+
+  const host = detectMacDesktopHost(entries);
+  if (host.state === 'cdp') {
+    return {
+      ok: true,
+      outcome: 'already_cdp',
+      message: '检测到 Antigravity 已携带 --remote-debugging-port 启动，正在等待主窗口就绪。',
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath
+    };
+  }
+
+  if (host.state === 'none' || !host.pid || !host.appBundlePath) {
+    return {
+      ok: false,
+      outcome: 'no_host',
+      message: '未检测到运行中的 Antigravity 桌面主进程，无需执行自动重启。'
+    };
+  }
+
+  // 自动模式下要求确认当前 sidecar 确实由桌面端拉起，防止独立 CLI 会话误重启 GUI
+  if (options.reason === 'auto' && options.requireAncestorMatch !== false) {
+    const selfPid = options.currentPid ?? process.pid;
+    const selfExec = (options.currentExecPath ?? process.execPath).toLowerCase();
+    const isDescendant = isProcessDescendantOf(entries, selfPid, host.pid);
+    const isHelperWithMatchingLock =
+      selfExec.includes('antigravity.app/contents/frameworks/antigravity helper') &&
+      readSingletonLockPid() === host.pid;
+    if (!isDescendant && !isHelperWithMatchingLock) {
+      return {
+        ok: false,
+        outcome: 'not_desktop_sidecar',
+        message: '当前进程非桌面端 Antigravity 托管子进程，已跳过自动重启。',
+        hostPid: host.pid,
+        appBundlePath: host.appBundlePath
+      };
+    }
+  }
+
+  mkdirSync(options.dataDir, { recursive: true });
+  const nowMs = Date.now();
+  const prevGuard = loadRelaunchGuard(options.dataDir);
+  const decision =
+    options.reason === 'manual'
+      ? { allow: true as const, reason: 'ok' as const, nextAttemptsInWindow: 1, nextWindowStartMs: nowMs }
+      : evaluateRelaunchGuard(prevGuard, host.pid, nowMs);
+
+  if (!decision.allow) {
+    if (decision.reason === 'loop_breaker') {
+      saveRelaunchGuard(options.dataDir, {
+        lastAttemptAtMs: prevGuard?.lastAttemptAtMs ?? nowMs,
+        lastBarePid: host.pid,
+        windowStartMs: decision.nextWindowStartMs,
+        attemptsInWindow: decision.nextAttemptsInWindow,
+        lastTargetApp: host.appBundlePath,
+        lastResult: 'blocked_loop',
+        lastMessage: '短时间内连续自动重启后仍未连接调试端口，已触发防死循环熔断'
+      });
+      return {
+        ok: false,
+        outcome: 'loop_breaker',
+        message:
+          '3 分钟内已自动重启 2 次仍未检测到调试端口，已暂停自动重启（防死循环保护）。请检查系统状态或在「偏好设置 → 运行诊断」中手动重试。',
+        hostPid: host.pid,
+        appBundlePath: host.appBundlePath,
+        logPath: join(options.dataDir, LOG_FILE)
+      };
+    }
+    return {
+      ok: true,
+      outcome: 'cooldown',
+      message: '已触发 Antigravity 温和重启，正在等待新实例就绪…',
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath: join(options.dataDir, LOG_FILE)
+    };
+  }
+
+  const lockFile = join(options.dataDir, LOCK_FILE);
+  if (!tryAcquireRelaunchLock(lockFile)) {
+    return {
+      ok: true,
+      outcome: 'lock_busy',
+      message: '重启任务正在执行中，请稍候…',
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath: join(options.dataDir, LOG_FILE)
+    };
+  }
+
+  const logPath = join(options.dataDir, LOG_FILE);
+  const singletonLock = resolveSingletonLockPath('darwin');
+
+  saveRelaunchGuard(options.dataDir, {
+    lastAttemptAtMs: nowMs,
+    lastBarePid: host.pid,
+    windowStartMs: decision.nextWindowStartMs,
+    attemptsInWindow: decision.nextAttemptsInWindow,
+    lastTargetApp: host.appBundlePath,
+    lastResult: 'triggered',
+    lastMessage: `已触发温和重启（${options.reason === 'manual' ? '手动' : '自动'}，barePid=${host.pid}）`
+  });
+
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.AGY_BROWSER_ACTIVE_PORT_FILE;
+
+  try {
+    const child = spawn(
+      '/bin/sh',
+      ['-c', buildMacRelaunchShellScript(), '--', host.appBundlePath, String(host.pid), logPath, lockFile, singletonLock],
+      {
+        detached: true,
+        stdio: 'ignore',
+        env: cleanEnv
+      }
+    );
+    child.unref();
+    return {
+      ok: true,
+      outcome: 'triggered',
+      message: '检测到 Antigravity 未带调试端口启动，正在自动温和重启并开启桥接端口…',
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath
+    };
+  } catch (err) {
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      // 忽略清理失败
+    }
+    saveRelaunchGuard(options.dataDir, {
+      lastAttemptAtMs: nowMs,
+      lastBarePid: host.pid,
+      windowStartMs: decision.nextWindowStartMs,
+      attemptsInWindow: decision.nextAttemptsInWindow,
+      lastTargetApp: host.appBundlePath,
+      lastResult: 'error',
+      lastMessage: `派生重启脚本失败：${String(err)}`
+    });
+    return {
+      ok: false,
+      outcome: 'error',
+      message: `无法启动自动重启脚本：${String(err)}`,
+      hostPid: host.pid,
+      appBundlePath: host.appBundlePath,
+      logPath
+    };
+  }
+}

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isPrismThemeMode } from './themes.js';
 import type {
   AutoTitleEffort,
   FastEditsFormatMode,
@@ -15,6 +16,8 @@ import type {
 
 export const DEFAULT_AGY_FAST_REPO = 'https://github.com/INK-Q/agy-fast.git';
 export const DEFAULT_AUTO_TITLE_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_MASCOT_MODEL = 'auto';
+export const DEFAULT_MASCOT_EFFORT: AutoTitleEffort = 'low';
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   version: 1,
@@ -75,11 +78,15 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   },
   layer2Cdp: {
     enabled: false,
+    autoRelaunchCdp: true,
     theme: true,
     vial: true,
     mascot: true,
     mascotSpecies: 'prism-sprite',
     mascotDuo: false,
+    mascotRoster: ['prism-sprite'],
+    mascotModel: DEFAULT_MASCOT_MODEL,
+    mascotEffort: DEFAULT_MASCOT_EFFORT,
     taskProgress: true,
     unreadBadge: true,
     codeFold: false,
@@ -106,7 +113,7 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
 }
 
 function normalizeTheme(val: unknown): PrismThemeMode {
-  if (val === 'obsidian' || val === 'pine' || val === 'aurora' || val === 'crystal' || val === 'host') return val;
+  if (isPrismThemeMode(val)) return val;
   return DEFAULT_SETTINGS.appearance.theme;
 }
 
@@ -120,9 +127,47 @@ function normalizeAccentPreset(val: unknown): PrismAccentPreset {
   return DEFAULT_SETTINGS.appearance.accentPreset;
 }
 
-function normalizeMascotSpecies(val: unknown): MascotSpecies {
-  if (val === 'prism-sprite' || val === 'quantum-fox' || val === 'astro-owl' || val === 'crystal-slime') return val;
+export const MAX_MASCOT_ROSTER = 3;
+export const ALL_MASCOT_SPECIES: readonly MascotSpecies[] = [
+  'prism-sprite',
+  'quantum-fox',
+  'astro-owl',
+  'crystal-slime',
+  'nebula-cat',
+  'cyber-shiba',
+  'aurora-dragon',
+  'star-bunny'
+];
+
+function isMascotSpecies(val: unknown): val is MascotSpecies {
+  return typeof val === 'string' && (ALL_MASCOT_SPECIES as readonly string[]).includes(val);
+}
+
+export function normalizeMascotSpecies(val: unknown): MascotSpecies {
+  if (isMascotSpecies(val)) return val;
   return DEFAULT_SETTINGS.layer2Cdp.mascotSpecies;
+}
+
+function pickNextMascotSpecies(primary: MascotSpecies): MascotSpecies {
+  const idx = ALL_MASCOT_SPECIES.indexOf(primary);
+  return ALL_MASCOT_SPECIES[(idx + 1) % ALL_MASCOT_SPECIES.length];
+}
+
+export function normalizeMascotRoster(
+  rawRoster: unknown,
+  fallbackSpecies: MascotSpecies,
+  fallbackDuo: boolean
+): MascotSpecies[] {
+  if (Array.isArray(rawRoster)) {
+    const out: MascotSpecies[] = [];
+    for (const item of rawRoster) {
+      if (!isMascotSpecies(item) || out.includes(item)) continue;
+      out.push(item);
+      if (out.length >= MAX_MASCOT_ROSTER) break;
+    }
+    if (out.length > 0) return out;
+  }
+  return fallbackDuo ? [fallbackSpecies, pickNextMascotSpecies(fallbackSpecies)] : [fallbackSpecies];
 }
 
 function normalizeToolLoading(val: unknown): FastToolLoadingMode {
@@ -156,6 +201,15 @@ function normalizeAutoTitleModel(val: unknown): string {
     if (cleaned && /^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
   }
   return DEFAULT_AUTO_TITLE_MODEL;
+}
+
+function normalizeMascotModel(val: unknown): string {
+  if (typeof val === 'string') {
+    const cleaned = val.trim().slice(0, 120);
+    if (!cleaned || cleaned.toLowerCase() === 'auto') return DEFAULT_MASCOT_MODEL;
+    if (/^[a-zA-Z0-9._:/-]+$/.test(cleaned)) return cleaned;
+  }
+  return DEFAULT_MASCOT_MODEL;
 }
 
 function normalizeCustomPrompt(val: unknown): string {
@@ -291,19 +345,29 @@ export function mergeSettings(raw: unknown): PluginSettings {
       backgroundIntervalSec: clampInt(q.backgroundIntervalSec, DEFAULT_SETTINGS.quota.backgroundIntervalSec, 60, 600),
       lowThresholdPercent: clampInt(q.lowThresholdPercent, DEFAULT_SETTINGS.quota.lowThresholdPercent, 5, 50)
     },
-    layer2Cdp: {
-      enabled: typeof l2.enabled === 'boolean' ? l2.enabled : DEFAULT_SETTINGS.layer2Cdp.enabled,
-      theme: typeof l2.theme === 'boolean' ? l2.theme : DEFAULT_SETTINGS.layer2Cdp.theme,
-      vial: typeof l2.vial === 'boolean' ? l2.vial : DEFAULT_SETTINGS.layer2Cdp.vial,
-      mascot: typeof l2.mascot === 'boolean' ? l2.mascot : DEFAULT_SETTINGS.layer2Cdp.mascot,
-      mascotSpecies: normalizeMascotSpecies(l2.mascotSpecies),
-      mascotDuo: typeof l2.mascotDuo === 'boolean' ? l2.mascotDuo : DEFAULT_SETTINGS.layer2Cdp.mascotDuo,
-      taskProgress: typeof l2.taskProgress === 'boolean' ? l2.taskProgress : DEFAULT_SETTINGS.layer2Cdp.taskProgress,
-      unreadBadge: typeof l2.unreadBadge === 'boolean' ? l2.unreadBadge : DEFAULT_SETTINGS.layer2Cdp.unreadBadge,
-      codeFold: typeof l2.codeFold === 'boolean' ? l2.codeFold : DEFAULT_SETTINGS.layer2Cdp.codeFold,
-      effortSlider: typeof l2.effortSlider === 'boolean' ? l2.effortSlider : DEFAULT_SETTINGS.layer2Cdp.effortSlider,
-      contextMenuBtw: typeof l2.contextMenuBtw === 'boolean' ? l2.contextMenuBtw : DEFAULT_SETTINGS.layer2Cdp.contextMenuBtw
-    }
+    layer2Cdp: (() => {
+      const fallbackSpecies = normalizeMascotSpecies(l2.mascotSpecies);
+      const fallbackDuo = typeof l2.mascotDuo === 'boolean' ? l2.mascotDuo : DEFAULT_SETTINGS.layer2Cdp.mascotDuo;
+      const mascotRoster = normalizeMascotRoster(l2.mascotRoster, fallbackSpecies, fallbackDuo);
+      return {
+        enabled: typeof l2.enabled === 'boolean' ? l2.enabled : DEFAULT_SETTINGS.layer2Cdp.enabled,
+        autoRelaunchCdp:
+          typeof l2.autoRelaunchCdp === 'boolean' ? l2.autoRelaunchCdp : DEFAULT_SETTINGS.layer2Cdp.autoRelaunchCdp,
+        theme: typeof l2.theme === 'boolean' ? l2.theme : DEFAULT_SETTINGS.layer2Cdp.theme,
+        vial: typeof l2.vial === 'boolean' ? l2.vial : DEFAULT_SETTINGS.layer2Cdp.vial,
+        mascot: typeof l2.mascot === 'boolean' ? l2.mascot : DEFAULT_SETTINGS.layer2Cdp.mascot,
+        mascotSpecies: mascotRoster[0],
+        mascotDuo: mascotRoster.length >= 2,
+        mascotRoster,
+        mascotModel: normalizeMascotModel(l2.mascotModel),
+        mascotEffort: normalizeAutoTitleEffort(l2.mascotEffort),
+        taskProgress: typeof l2.taskProgress === 'boolean' ? l2.taskProgress : DEFAULT_SETTINGS.layer2Cdp.taskProgress,
+        unreadBadge: typeof l2.unreadBadge === 'boolean' ? l2.unreadBadge : DEFAULT_SETTINGS.layer2Cdp.unreadBadge,
+        codeFold: typeof l2.codeFold === 'boolean' ? l2.codeFold : DEFAULT_SETTINGS.layer2Cdp.codeFold,
+        effortSlider: typeof l2.effortSlider === 'boolean' ? l2.effortSlider : DEFAULT_SETTINGS.layer2Cdp.effortSlider,
+        contextMenuBtw: typeof l2.contextMenuBtw === 'boolean' ? l2.contextMenuBtw : DEFAULT_SETTINGS.layer2Cdp.contextMenuBtw
+      };
+    })()
   };
 }
 
@@ -387,10 +451,35 @@ export function saveSettings(dataDir: string, patch: Partial<PluginSettings> | R
       ...current.quota,
       ...(patchObj.quota && typeof patchObj.quota === 'object' ? patchObj.quota : {})
     },
-    layer2Cdp: {
-      ...current.layer2Cdp,
-      ...(patchObj.layer2Cdp && typeof patchObj.layer2Cdp === 'object' ? patchObj.layer2Cdp : {})
-    }
+    layer2Cdp: (() => {
+      const patchL2 =
+        patchObj.layer2Cdp && typeof patchObj.layer2Cdp === 'object'
+          ? (patchObj.layer2Cdp as Record<string, unknown>)
+          : {};
+      const mergedL2: Record<string, unknown> = {
+        ...current.layer2Cdp,
+        ...patchL2
+      };
+      // 兼容旧调用仅更新 mascotSpecies / mascotDuo 而未传 mascotRoster 的场景
+      if (!Array.isArray(patchL2.mascotRoster) && (patchL2.mascotSpecies !== undefined || typeof patchL2.mascotDuo === 'boolean')) {
+        const nextPrimary = normalizeMascotSpecies(
+          patchL2.mascotSpecies !== undefined ? patchL2.mascotSpecies : current.layer2Cdp.mascotSpecies
+        );
+        const curRoster = current.layer2Cdp.mascotRoster;
+        if (typeof patchL2.mascotDuo === 'boolean') {
+          if (patchL2.mascotDuo) {
+            const partner = curRoster.find((sp) => sp !== nextPrimary) ?? pickNextMascotSpecies(nextPrimary);
+            mergedL2.mascotRoster = [nextPrimary, partner];
+          } else {
+            mergedL2.mascotRoster = [nextPrimary];
+          }
+        } else {
+          const rest = curRoster.filter((sp) => sp !== nextPrimary);
+          mergedL2.mascotRoster = [nextPrimary, ...rest].slice(0, Math.max(1, curRoster.length));
+        }
+      }
+      return mergedL2;
+    })()
   });
 
   const filePath = join(dataDir, 'settings.json');
