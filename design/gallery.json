@@ -29,8 +29,19 @@
       ]
     },
     {
+      "title": "Overview",
+      "assets": [
+        "modules/overview-quota.tsx",
+        "modules/overview-kpi.tsx",
+        "modules/overview-trend.tsx",
+        "modules/overview-heatmap.tsx",
+        "modules/overview-activity.tsx"
+      ]
+    },
+    {
       "title": "Surfaces",
       "assets": [
+        "surfaces/overview.tsx",
         "surfaces/settings-home.tsx",
         "surfaces/settings-appearance.tsx",
         "surfaces/settings-desktop.tsx",

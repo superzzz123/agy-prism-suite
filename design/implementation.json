@@ -94,6 +94,30 @@
       "design": [{ "source": "design/modules/settings-diagnostics.tsx", "part": "SettingsDiagnosticsModule" }]
     },
     {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderOverviewQuotaCard" },
+      "design": [{ "source": "design/modules/overview-quota.tsx", "part": "OverviewQuotaCard" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderOverviewKpiStrip" },
+      "design": [{ "source": "design/modules/overview-kpi.tsx", "part": "OverviewKpiStrip" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderOverviewTrendCard" },
+      "design": [{ "source": "design/modules/overview-trend.tsx", "part": "OverviewTrendCard" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderOverviewHeatmapCard" },
+      "design": [{ "source": "design/modules/overview-heatmap.tsx", "part": "OverviewHeatmapCard" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderOverviewActivityCard" },
+      "design": [{ "source": "design/modules/overview-activity.tsx", "part": "OverviewActivityCard" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/usage-overview.ts", "symbol": "renderUsageOverviewSection" },
+      "design": [{ "source": "design/surfaces/overview.tsx" }]
+    },
+    {
       "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsView" },
       "design": [
         { "source": "design/surfaces/settings-home.tsx" },
@@ -107,6 +131,11 @@
     }
   ],
   "captureExemptions": [
+    {
+      "source": "design/surfaces/overview.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
     {
       "source": "design/surfaces/settings-home.tsx",
       "frame": "default",

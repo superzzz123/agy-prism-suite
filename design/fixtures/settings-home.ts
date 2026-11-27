@@ -65,7 +65,7 @@ export const QUOTA_THRESHOLD_OPTIONS = [
 export const WORKBENCH_TABS = [
   { id: 'overview', label: '全局总览' },
   { id: 'quota', label: '默认模型' },
-  { id: 'settings', label: '设置' },
+  { id: 'settings', label: '偏好设置' },
 ] as const;
 
 export const SETTINGS_HOME_DEFAULT: SettingsHomeFixture = {

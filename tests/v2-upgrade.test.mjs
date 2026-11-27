@@ -688,25 +688,23 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.match(css, /html\[data-prism-theme="nord"\]/);
   assert.match(css, /html\[data-prism-scheme="light"\]/);
 
-  // 5. 精简高密度用量统计大盘：5 格一体 KPI + 趋势图 + 53 周热力图 + 10 列请求明细 + 置底模型速度表，且余量区原样保留
+  // 5. 新版净室全局总览：单行控制带（无重复重扫按钮）+ 双池平铺配额 + 等高 5 格 KPI（失败温和后置）+ 五通道趋势拆分（分指标榜首高亮）+ 53 周光学青热力图 + 融合明细/速度卡
   const appSrc2 = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
-  assert.match(appSrc2, /card quota-hero-card[\s\S]*renderQuotaPools\(data\.quota\)/, '实时模型额度余量卡片必须原样保留');
-  assert.match(appSrc2, /renderUsageOverviewSection\(/, '用量统计部分应接入参考图风格组件');
+  assert.match(appSrc2, /renderUsageOverviewSection\(\{[\s\S]*quota:\s*data\.quota/, '全局总览应统一交由模块化 renderUsageOverviewSection 渲染');
+  assert.doesNotMatch(appSrc2, /reload-analytics-btn/, '应移除全局总览重复的重扫刷新按钮绑定');
   const udSrc = readFileSync(join(ROOT, 'src/app-ui/usage-overview.ts'), 'utf8');
-  assert.match(udSrc, /ud-kpi-strip/, '应包含 5 格一体 KPI 横条');
+  assert.match(udSrc, /export function renderOverviewQuotaCard\(/, '应导出双池平铺配额模块');
+  assert.match(udSrc, /export function renderOverviewKpiStrip\(/, '应导出五格等高 KPI 模块');
+  assert.match(udSrc, /export function renderOverviewTrendCard\(/, '应导出五通道趋势与模型拆分模块');
+  assert.match(udSrc, /export function renderOverviewHeatmapCard\(/, '应导出 53 周光学青热力图模块');
+  assert.match(udSrc, /export function renderOverviewActivityCard\(/, '应导出融合明细与模型速度模块');
+  assert.doesNotMatch(udSrc, /reload-analytics-btn/, '全局总览控制带不应重复渲染重扫按钮');
+  assert.match(udSrc, /ov-metric-top/, '右侧模型用量列表应按指标维度高亮榜首数值');
   assert.match(udSrc, /ud-chart-stage/, '应包含交互式多系列堆叠柱/折线图');
-  assert.doesNotMatch(udSrc, /拆分维度|data-split-dim=|模型·供应商/, '趋势图右上角不应再显示拆分维度控件');
-  assert.match(udSrc, /ud-speed-table/, '应包含模型速度可排序独立卡片');
-  assert.doesNotMatch(udSrc, /ud-speed-dim-btn|data-speed-dim="provider"/, '模型速度卡片应去掉供应商切换控件');
-  assert.match(udSrc, /最近 53 周的每日用量/, '应包含经典 53 周用量热力图');
-  assert.doesNotMatch(udSrc, /ud-filter-3|ud-source-tab/, '请求明细卡片应去掉顶部分类页签');
-  assert.match(udSrc, /ud-req-table/, '应包含精简请求明细表');
-  assert.match(udSrc, /class="card ud-logs-card"[\s\S]*?<div class="card-title">请求统计<\/div>/, '请求统计卡片应包含与热力图、模型速度统一的标题栏');
-  assert.doesNotMatch(udSrc, />AGENT<|>请求模型<|>供应商 · 账号</, '请求明细表应去掉 AGENT、请求模型与供应商列');
-  const idxHeat = udSrc.indexOf('class="card ud-heatmap-card"');
-  const idxLogs = udSrc.indexOf('class="card ud-logs-card"');
-  const idxSpeed = udSrc.indexOf('class="card ud-speed-card"');
-  assert.ok(idxHeat > 0 && idxLogs > idxHeat && idxSpeed > idxLogs, '卡片顺序应为：热力图 -> 请求记录 -> 模型速度（置底）');
+  assert.match(udSrc, /ud-req-table/, '应包含 10 列精简请求明细表');
+  assert.match(udSrc, /ud-speed-table/, '应包含内置吞吐对比条的可排序模型速度表');
+  assert.match(udSrc, /data-activity-tab="requests"[\s\S]*data-activity-tab="speed"/, '底部明细卡片应支持请求明细与模型速度页签切换');
+  assert.doesNotMatch(udSrc, /ud-kpi-sub \$\{failedRequests > 0 \? 'is-err'/, '请求 KPI 中的失败数不应使用扎眼红色样式');
   assert.doesNotMatch(appSrc2, /\{\s*id:\s*'hooks'/, '运行诊断不应再作为顶层独立页签出现');
   assert.match(appSrc2, /req === 'hooks'[\s\S]*activeTab = 'settings'[\s\S]*settingsSection = 'diagnostics'/, '外部传入 hooks 页签时应平滑定位至偏好设置下的运行诊断分组');
   const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
@@ -1460,4 +1458,70 @@ test('宠物默认模型选择、切换持久化与 agy CLI 结构化输出解�
   assert.ok(appSrc.includes('mascotModel'), '设置页脚本应持久化 mascotModel');
   assert.ok(!mascotSrc.includes('class="model-bar"'), '宠物快聊弹框不应内嵌突兀的模型下拉切换条');
   assert.ok(mascotSrc.includes('当前模型：'), '宠物快聊弹框顶部应简洁展示当前模型');
+});
+
+test('工作台顶栏固定几何去重与 Composer 外框 Aurora 任务光效契约门禁', async () => {
+  const { renderWorkbenchHeader } = await importTs('src/app-ui/settings-controls.ts');
+  const {
+    COMPOSER_AURORA_HOST_ID,
+    computeAuroraSpeedRate,
+    evalAuroraWaveCrest
+  } = await importTs('src/cdp-layer/prism-fx.ts');
+
+  // 1. 顶栏契约：不含重复品牌 Logo/标题，与左侧导览 12px 左对齐，不随设置页签切换布局类
+  const esc = (s) => String(s);
+  const tabs = [
+    { id: 'overview', label: '全局总览' },
+    { id: 'quota', label: '默认模型' },
+    { id: 'settings', label: '偏好设置' }
+  ];
+  const overviewHeader = renderWorkbenchHeader({
+    tabs,
+    activeTab: 'overview',
+    syncedAt: '02:02',
+    themeLabelText: '跟随系统',
+    refreshLabelText: '刷新数据',
+    loadingOverview: false,
+    esc
+  });
+  const settingsHeader = renderWorkbenchHeader({
+    tabs,
+    activeTab: 'settings',
+    syncedAt: '02:02',
+    themeLabelText: '跟随系统',
+    refreshLabelText: '刷新数据',
+    loadingOverview: false,
+    esc
+  });
+  assert.ok(!overviewHeader.includes('ps-header-brand'), '顶栏不应重复渲染插件品牌区');
+  assert.ok(!overviewHeader.includes('Agy Prism Suite'), '顶栏不应重复渲染插件名称');
+  assert.ok(!settingsHeader.includes('is-sidebar-aligned'), '切到设置页不应改变顶栏容器布局类');
+
+  const css = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(css, /scrollbar-gutter:\s*stable/, '页面应稳定滚动条槽宽防止切页水平抖动');
+  assert.match(css, /\.ps-header\s*\{[^}]*padding:\s*0\s+12px/, '顶栏左侧内边距应与侧栏 12px 严格左对齐');
+  assert.ok(!css.includes('.ps-header.is-sidebar-aligned'), '样式中不应残留仅设置页生效的顶栏宽度差异规则');
+
+  // 2. Composer 外框波峰 Aurora 契约：整圈连续均匀光谱 + 跟随轮转的柔和波峰（64px 留白无截断）+ TPS 线性倍速 + 平滑渐隐
+  assert.equal(COMPOSER_AURORA_HOST_ID, 'agy-prism-l2-composer-aurora');
+  assert.equal(computeAuroraSpeedRate(null), 1, '无 TPS 采样时应使用 100 tps 默认 1x 基准速度');
+  assert.equal(computeAuroraSpeedRate(100), 1, '100 tps 应为 1x 基准速度');
+  assert.equal(computeAuroraSpeedRate(50), 0.5, '50 tps 应为一半速度');
+  assert.equal(computeAuroraSpeedRate(200), 2, '200 tps 应为两倍速度');
+
+  // 验证行波包络存在明显柔和波峰与波谷，且随相位顺向移动
+  const samples0 = Array.from({ length: 40 }, (_, i) => evalAuroraWaveCrest(i / 40, 0));
+  const samplesShifted = Array.from({ length: 40 }, (_, i) => evalAuroraWaveCrest(i / 40, 0.25));
+  assert.ok(Math.max(...samples0) - Math.min(...samples0) > 0.35, '波峰包络应形成清晰的柔和凸起与波谷');
+  assert.notDeepEqual(samples0, samplesShifted, '波峰分布应跟随轮转相位平滑移动');
+
+  const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
+  assert.ok(!fxSrc.includes('this.height - 2.5'), '不应保留旧版窗口底部 2.5px 光条绘制逻辑');
+  assert.match(fxSrc, /AURORA_CANVAS_BLEED\s*=\s*64/, '极光画布四周应留足 64px 羽化空间以彻底消除硬截断');
+  assert.match(fxSrc, /createConicGradient/, '极光主光条应使用单次连续圆锥渐变填充，彻底消除分段线段竖纹');
+  assert.ok(!fxSrc.includes('midSamples'), '不应使用分段短线段描边渲染主光条');
+  assert.match(fxSrc, /destination-out/, '应通过 destination-out 精准镂空输入框内部');
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.ok(clientSrc.includes('COMPOSER_AURORA_HOST_ID'), '卸载清理列表应登记 Composer Aurora 宿主节点');
+  assert.ok(clientSrc.includes('setStreamingTps('), '应将当前对话平均 TPS 同步至极光速度控制');
 });

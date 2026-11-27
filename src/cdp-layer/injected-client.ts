@@ -40,6 +40,7 @@ import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
 import { HostToastManager, TOAST_HOST_ID } from './host-toast.js';
 import {
   buildFullHostThemeCss,
+  COMPOSER_AURORA_HOST_ID,
   PrismInteractiveFx,
   resolveAccentPalette,
   resolveOpaquePopupBg,
@@ -155,6 +156,7 @@ const LEGACY_IDS = [
   HOLD_HOST_ID,
   MENU_HOST_ID,
   AURORA_LAYER_ID,
+  COMPOSER_AURORA_HOST_ID,
   MASCOT_HOST_ID,
   TOAST_HOST_ID,
   'agy-prism-l2-popover',
@@ -1880,12 +1882,13 @@ function bootstrapLayer2(): void {
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
-  // 1.2 净室鼠标互动特效 + 地平线流光画布（近场卡片棱镜扫光 + 局部微点阵 + 点击波纹，空闲 1.2s 自动真 0fps）
+  // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕
   const interactiveFx = new PrismInteractiveFx({
     themeMode: CFG.themeMode,
     accentPreset: CFG.accentPreset,
     motionLevel: CFG.motionLevel || 'full',
-    enabled: Boolean(CFG.flags.theme)
+    enabled: Boolean(CFG.flags.theme),
+    auroraEnabled: Boolean(CFG.flags.theme || CFG.flags.taskProgress)
   });
   disposers.push(() => interactiveFx.destroy());
 
@@ -2130,6 +2133,7 @@ function bootstrapLayer2(): void {
       isNewChat: true
     });
     interactiveFx.setHorizonState('idle');
+    interactiveFx.setStreamingTps(null);
   };
 
   const pullTelemetry = (forceRefresh = false) => {
@@ -3425,6 +3429,8 @@ function bootstrapLayer2(): void {
 
     // 同步任务运行态给宠物：任务进行期间绝对禁止进入睡眠！
     mascotStage?.setTaskRunning(isNowRunning);
+    // 同步当前对话平均 TPS 给 Composer 极光动效（100 tps 为 1x 基准）
+    interactiveFx.setStreamingTps(payload.session?.streamingTps ?? null);
 
     if (wasRunning && tp?.phase === 'completed' && !domRunning) {
       if (CFG.flags.unreadBadge && (document.hidden || !document.hasFocus())) {

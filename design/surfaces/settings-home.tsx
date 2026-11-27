@@ -36,7 +36,7 @@ export default () => [
     width={1160}
     height={780}
     locale="zh-CN"
-    note="设置首页默认态：顶栏与侧栏严格对齐 + 真实棱镜 Logo + 高频控件 + 2x2 模块入口"
+    note="设置首页默认态：精简全宽顶栏（复用宿主品牌栏）+ 左侧导览 + 高频控件 + 2x2 模块入口"
   >
     <SettingsHomeSurface data={SETTINGS_HOME_DEFAULT} />
   </Frame>,

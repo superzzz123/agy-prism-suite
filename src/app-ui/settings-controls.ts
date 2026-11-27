@@ -1,7 +1,5 @@
 // 设置中心与工作台共享 UI 原子控件（对齐 ADG design/components/controls.tsx 与 card.tsx）
 
-import { renderPrismBrandSvg } from '../shared/brand-icon.js';
-
 export type SettingsIconName =
   | 'sliders-horizontal'
   | 'palette'
@@ -21,7 +19,10 @@ export type SettingsIconName =
   | 'cat'
   | 'dog'
   | 'feather'
-  | 'rabbit';
+  | 'rabbit'
+  | 'search'
+  | 'bar-chart-2'
+  | 'trending-up';
 
 const ICON_PATHS: Record<SettingsIconName, string> = {
   'sliders-horizontal':
@@ -44,7 +45,10 @@ const ICON_PATHS: Record<SettingsIconName, string> = {
   cat: '<path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5"/><path d="M16 14v.5"/><path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/>',
   dog: '<path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/><path d="M16 14v.5"/><path d="M8 14v.5"/><path d="M4.42 11.247A13.152 13.152 0 0 0 4 14.556C4 18.728 7.582 21 12 21s8-2.272 8-6.444a11.702 11.702 0 0 0-.493-3.309"/><path d="M8 5a5 5 0 0 1 8 0"/><path d="M17.5 3.5c2 1 3.5 4.5 2.5 7.5"/><path d="M6.5 3.5C4.5 4.5 3 8 4 11"/>',
   feather: '<path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/>',
-  rabbit: '<path d="M13 16a3 3 0 0 1 2.24 5"/><path d="M18 12h.01"/><path d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"/><path d="M20 8.54V4a2 2 0 1 0-4 0v3"/>'
+  rabbit: '<path d="M13 16a3 3 0 0 1 2.24 5"/><path d="M18 12h.01"/><path d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"/><path d="M20 8.54V4a2 2 0 1 0-4 0v3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  'bar-chart-2': '<line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/>',
+  'trending-up': '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>'
 };
 
 export function renderSettingsIcon(name: SettingsIconName, size = 15, extraClass = ''): string {
@@ -59,41 +63,32 @@ export function renderWorkbenchHeader(opts: {
   themeLabelText: string;
   refreshLabelText: string;
   loadingOverview: boolean;
-  alignWithSidebar: boolean;
   esc: (s: string) => string;
 }): string {
-  const { tabs, activeTab, syncedAt, themeLabelText, refreshLabelText, loadingOverview, alignWithSidebar, esc } = opts;
+  const { tabs, activeTab, syncedAt, themeLabelText, refreshLabelText, loadingOverview, esc } = opts;
   return `
-    <header class="ps-header${alignWithSidebar ? ' is-sidebar-aligned' : ''}">
-      <div class="ps-header-brand">
-        <span class="ps-brand-logo">${renderPrismBrandSvg(24)}</span>
-        <span class="ps-brand-name">Agy Prism Suite</span>
-      </div>
-      <div class="ps-header-main">
-        <div class="ps-header-inner">
-          <nav class="ps-tabs" aria-label="主导航">
-            ${tabs
-              .map(
-                (t) =>
-                  `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}">${esc(t.label)}</button>`
-              )
-              .join('')}
-          </nav>
-          <div class="ps-header-actions">
-            <span class="ps-synced-at">
-              <span>更新于</span>
-              <span class="ps-mono ps-tabular">${esc(syncedAt)}</span>
-            </span>
-            <button type="button" id="quick-theme-btn" class="ps-btn ps-btn-secondary">
-              ${renderSettingsIcon('sun-moon', 14, 'ps-ico-muted')}
-              <span>${esc(themeLabelText)}</span>
-            </button>
-            <button type="button" id="refresh-btn" class="ps-btn ps-btn-primary"${loadingOverview ? ' disabled' : ''}>
-              ${renderSettingsIcon('refresh-cw', 13)}
-              <span>${esc(refreshLabelText)}</span>
-            </button>
-          </div>
-        </div>
+    <header class="ps-header">
+      <nav class="ps-tabs" aria-label="主导航">
+        ${tabs
+          .map(
+            (t) =>
+              `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}">${esc(t.label)}</button>`
+          )
+          .join('')}
+      </nav>
+      <div class="ps-header-actions">
+        <span class="ps-synced-at">
+          <span>更新于</span>
+          <span class="ps-mono ps-tabular">${esc(syncedAt)}</span>
+        </span>
+        <button type="button" id="quick-theme-btn" class="ps-btn ps-btn-secondary">
+          ${renderSettingsIcon('sun-moon', 14, 'ps-ico-muted')}
+          <span>${esc(themeLabelText)}</span>
+        </button>
+        <button type="button" id="refresh-btn" class="ps-btn ps-btn-primary"${loadingOverview ? ' disabled' : ''}>
+          ${renderSettingsIcon('refresh-cw', 13)}
+          <span>${esc(refreshLabelText)}</span>
+        </button>
       </div>
     </header>
   `;

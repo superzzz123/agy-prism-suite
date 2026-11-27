@@ -6,13 +6,817 @@
 //    - 彗星折射双色拖尾 + 速度感知微星尘
 //    - 近场卡片 1px 棱镜边框扫光 + 极柔和径向玻璃内晕
 //    - 局部微光学点阵 + 点击双环波纹 & 菱形星芒迸发 + 按住聚能旋转光环
-//    - 底边 2px 地平线工作流光与三态余晖
+//    - 围绕主输入框（Composer）外框的极光（Aurora）任务运行态光晕与三态余晖
 //    - 空闲 1.2s 自动停表真 0fps，失焦 0ms 冻结。
 
 import { isLightPrismTheme } from '../shared/themes.js';
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode } from '../shared/types.js';
 
 export type HorizonGlowState = 'idle' | 'working' | 'success' | 'warning' | 'error';
+
+export const COMPOSER_AURORA_HOST_ID = 'agy-prism-l2-composer-aurora';
+
+interface AuroraSpectrum {
+  primary: string;
+  secondary: string;
+  tertiary: string;
+  quaternary: string;
+  highlight: string;
+}
+
+const AURORA_SPECTRUM_MAP: Record<PrismAccentPreset, AuroraSpectrum> = {
+  prism: {
+    primary: '#34d399',
+    secondary: '#2dd4bf',
+    tertiary: '#38bdf8',
+    quaternary: '#818cf8',
+    highlight: '#c084fc'
+  },
+  iris: {
+    primary: '#a78bfa',
+    secondary: '#ec4899',
+    tertiary: '#38bdf8',
+    quaternary: '#6366f1',
+    highlight: '#f472b6'
+  },
+  amber: {
+    primary: '#fbbf24',
+    secondary: '#fb7185',
+    tertiary: '#2dd4bf',
+    quaternary: '#f59e0b',
+    highlight: '#fdba74'
+  },
+  cobalt: {
+    primary: '#3b82f6',
+    secondary: '#22d3ee',
+    tertiary: '#818cf8',
+    quaternary: '#2dd4bf',
+    highlight: '#93c5fd'
+  },
+  model: {
+    primary: '#14b8a6',
+    secondary: '#38bdf8',
+    tertiary: '#a78bfa',
+    quaternary: '#f472b6',
+    highlight: '#34d399'
+  }
+};
+
+export function resolveAuroraSpectrum(preset?: PrismAccentPreset): AuroraSpectrum {
+  return AURORA_SPECTRUM_MAP[preset || 'prism'] || AURORA_SPECTRUM_MAP.prism;
+}
+
+export const AURORA_DEFAULT_TPS = 100;
+const AURORA_CANVAS_BLEED = 64;
+const AURORA_PERIMETER_SAMPLES = 180;
+const AURORA_MIN_FRAME_MS = 22;
+
+type RgbTriplet = readonly [number, number, number];
+
+function parseHexToRgb(hex: string): RgbTriplet {
+  const clean = hex.replace('#', '');
+  const n = Number.parseInt(clean, 16);
+  if (!Number.isFinite(n)) return [45, 212, 191];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function buildSpectrumRgbStops(sp: AuroraSpectrum): readonly RgbTriplet[] {
+  return [
+    parseHexToRgb(sp.primary),
+    parseHexToRgb(sp.tertiary),
+    parseHexToRgb(sp.quaternary),
+    parseHexToRgb(sp.highlight),
+    parseHexToRgb(sp.secondary)
+  ];
+}
+
+const STATE_RGB_STOPS: Record<'success' | 'warning' | 'error', readonly RgbTriplet[]> = {
+  success: [
+    [16, 185, 129],
+    [45, 212, 191],
+    [52, 211, 153],
+    [110, 231, 183],
+    [5, 150, 105]
+  ],
+  warning: [
+    [245, 158, 11],
+    [251, 191, 36],
+    [251, 146, 60],
+    [253, 230, 138],
+    [217, 119, 6]
+  ],
+  error: [
+    [225, 29, 72],
+    [244, 63, 94],
+    [251, 113, 133],
+    [253, 164, 175],
+    [190, 18, 60]
+  ]
+};
+
+/** 均匀周期性采样 5 色极光光谱（保证整圈 0~1 无接缝、无突变） */
+function samplePeriodicSpectrum(stops: readonly RgbTriplet[], tRaw: number): RgbTriplet {
+  const n = stops.length;
+  const t = ((tRaw % 1) + 1) % 1;
+  const scaled = t * n;
+  const idx0 = Math.floor(scaled) % n;
+  const idx1 = (idx0 + 1) % n;
+  const frac = scaled - Math.floor(scaled);
+  // 余弦平滑插值进一步消除色带拐点
+  const smooth = 0.5 - 0.5 * Math.cos(frac * Math.PI);
+  const a = stops[idx0];
+  const b = stops[idx1];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * smooth),
+    Math.round(a[1] + (b[1] - a[1]) * smooth),
+    Math.round(a[2] + (b[2] - a[2]) * smooth)
+  ];
+}
+
+/** 随主色环同向游走的柔和波峰包络函数（三组互质行波叠加，形成自然起伏的向外凸起光波） */
+export function evalAuroraWaveCrest(u: number, phase: number): number {
+  const tau = Math.PI * 2;
+  const p1 = (u - phase) * 2 + 0.14 * Math.sin(phase * tau * 0.37);
+  const p2 = (u - phase * 0.81) * 3 + 0.39;
+  const p3 = (u - phase * 1.23) * 5 + 0.71;
+  const w1 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p1 * tau)), 3.2);
+  const w2 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p2 * tau)), 3.8);
+  const w3 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p3 * tau)), 4.6);
+  return Math.min(1.15, w1 * 0.62 + w2 * 0.48 + w3 * 0.34);
+}
+
+/** 根据当前对话平均 TPS 计算极光流转与波峰移动倍率（100 tps = 1x，50 tps = 0.5x，200 tps = 2x） */
+export function computeAuroraSpeedRate(tps: number | null | undefined): number {
+  if (typeof tps !== 'number' || !Number.isFinite(tps) || tps <= 0) {
+    return 1;
+  }
+  return Math.max(0.2, Math.min(5, Math.round((tps / AURORA_DEFAULT_TPS) * 1000) / 1000));
+}
+
+function isSidePanelComposer(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(
+      '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]'
+    )
+  );
+}
+
+function findPrimaryComposerCard(): HTMLElement | null {
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '.surface-composer-card, [data-testid="agent-input-box"], .surface-composer'
+  );
+  let fallback: HTMLElement | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const el = candidates[i];
+    if (isSidePanelComposer(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 120 || r.height < 36) continue;
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue;
+    if (el.classList.contains('surface-composer-card')) return el;
+    if (!fallback) fallback = el;
+  }
+  return fallback;
+}
+
+interface ComposerFrameGeometry {
+  outer: { x: number; y: number; w: number; h: number; r: number };
+  inner: { x: number; y: number; w: number; h: number; r: number };
+  gapWidth: number;
+}
+
+interface PerimeterSample {
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+  u: number;
+}
+
+function sampleRoundedRectPerimeter(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rRaw: number,
+  count: number
+): PerimeterSample[] {
+  const r = Math.max(0, Math.min(rRaw, w / 2, h / 2));
+  const straightW = Math.max(0, w - 2 * r);
+  const straightH = Math.max(0, h - 2 * r);
+  const arcLen = (Math.PI * r) / 2;
+  const totalLen = 2 * straightW + 2 * straightH + 4 * arcLen;
+  if (totalLen <= 0) return [];
+
+  const segEnds = [
+    straightW,
+    straightW + arcLen,
+    straightW + arcLen + straightH,
+    straightW + 2 * arcLen + straightH,
+    2 * straightW + 2 * arcLen + straightH,
+    2 * straightW + 3 * arcLen + straightH,
+    2 * straightW + 3 * arcLen + 2 * straightH,
+    totalLen
+  ];
+
+  const out: PerimeterSample[] = [];
+  for (let i = 0; i < count; i++) {
+    const u = i / count;
+    const d = u * totalLen;
+    let px = x;
+    let py = y;
+    let nx = 0;
+    let ny = -1;
+
+    if (d < segEnds[0]) {
+      px = x + r + d;
+      py = y;
+      nx = 0;
+      ny = -1;
+    } else if (d < segEnds[1]) {
+      const a = -Math.PI / 2 + ((d - segEnds[0]) / Math.max(1e-4, arcLen)) * (Math.PI / 2);
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+      px = x + w - r + nx * r;
+      py = y + r + ny * r;
+    } else if (d < segEnds[2]) {
+      px = x + w;
+      py = y + r + (d - segEnds[1]);
+      nx = 1;
+      ny = 0;
+    } else if (d < segEnds[3]) {
+      const a = ((d - segEnds[2]) / Math.max(1e-4, arcLen)) * (Math.PI / 2);
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+      px = x + w - r + nx * r;
+      py = y + h - r + ny * r;
+    } else if (d < segEnds[4]) {
+      px = x + w - r - (d - segEnds[3]);
+      py = y + h;
+      nx = 0;
+      ny = 1;
+    } else if (d < segEnds[5]) {
+      const a = Math.PI / 2 + ((d - segEnds[4]) / Math.max(1e-4, arcLen)) * (Math.PI / 2);
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+      px = x + r + nx * r;
+      py = y + h - r + ny * r;
+    } else if (d < segEnds[6]) {
+      px = x;
+      py = y + h - r - (d - segEnds[5]);
+      nx = -1;
+      ny = 0;
+    } else {
+      const a = Math.PI + ((d - segEnds[6]) / Math.max(1e-4, arcLen)) * (Math.PI / 2);
+      nx = Math.cos(a);
+      ny = Math.sin(a);
+      px = x + r + nx * r;
+      py = y + r + ny * r;
+    }
+
+    out.push({ x: px, y: py, nx, ny, u });
+  }
+  return out;
+}
+
+function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, rRaw: number): void {
+  const r = Math.max(0, Math.min(rRaw, w / 2, h / 2));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function measureComposerFrameGeometry(innerEl: HTMLElement): ComposerFrameGeometry | null {
+  const ir = innerEl.getBoundingClientRect();
+  if (ir.width < 120 || ir.height < 36) return null;
+
+  const rawInnerR = Number.parseFloat(window.getComputedStyle(innerEl).borderTopLeftRadius || '');
+  const innerR = Number.isFinite(rawInnerR) ? Math.max(8, Math.min(28, Math.round(rawInnerR))) : 16;
+
+  let outerRect: { x: number; y: number; w: number; h: number; r: number } | null = null;
+  let cur: HTMLElement | null = innerEl.parentElement;
+  for (let depth = 0; depth < 3 && cur && cur !== document.body; depth++) {
+    const pr = cur.getBoundingClientRect();
+    const padL = ir.left - pr.left;
+    const padR = pr.right - ir.right;
+    const padT = ir.top - pr.top;
+    const padB = pr.bottom - ir.bottom;
+    const minPad = Math.min(padL, padR, padT, padB);
+    const maxPad = Math.max(padL, padR, padT, padB);
+    if (minPad >= 2 && maxPad <= 16) {
+      const rawOuterR = Number.parseFloat(window.getComputedStyle(cur).borderTopLeftRadius || '');
+      const outerR =
+        Number.isFinite(rawOuterR) && rawOuterR > 0
+          ? Math.max(innerR + 2, Math.min(36, Math.round(rawOuterR)))
+          : Math.round(innerR + (padL + padT) / 2);
+      outerRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height, r: outerR };
+      break;
+    }
+    cur = cur.parentElement;
+  }
+
+  if (!outerRect) {
+    const fallbackGap = 6;
+    outerRect = {
+      x: ir.left - fallbackGap,
+      y: ir.top - fallbackGap,
+      w: ir.width + fallbackGap * 2,
+      h: ir.height + fallbackGap * 2,
+      r: innerR + fallbackGap
+    };
+  }
+
+  const ox = Math.round(outerRect.x * 2) / 2;
+  const oy = Math.round(outerRect.y * 2) / 2;
+  const ow = Math.round(outerRect.w * 2) / 2;
+  const oh = Math.round(outerRect.h * 2) / 2;
+  const ix = Math.round(ir.left * 2) / 2;
+  const iy = Math.round(ir.top * 2) / 2;
+  const iw = Math.round(ir.width * 2) / 2;
+  const ih = Math.round(ir.height * 2) / 2;
+  const avgGap = Math.max(
+    3,
+    ((ix - ox) + (ox + ow - (ix + iw)) + (iy - oy) + (oy + oh - (iy + ih))) / 4
+  );
+
+  return {
+    outer: { x: ox, y: oy, w: ow, h: oh, r: outerRect.r },
+    inner: { x: ix, y: iy, w: iw, h: ih, r: innerR },
+    gapWidth: Math.round(avgGap * 2) / 2
+  };
+}
+
+function resolveSafeOverlayZIndex(composerEl: HTMLElement): number {
+  let maxComposerZ = 0;
+  let cur: HTMLElement | null = composerEl;
+  while (cur && cur !== document.body) {
+    const raw = window.getComputedStyle(cur).zIndex;
+    const z = Number.parseInt(raw, 10);
+    if (Number.isFinite(z) && z > maxComposerZ) maxComposerZ = z;
+    cur = cur.parentElement;
+  }
+
+  let minPortalZ = 2147482360;
+  const portals = document.querySelectorAll<HTMLElement>(
+    '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]'
+  );
+  for (let i = 0; i < portals.length; i++) {
+    const r = portals[i].getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const z = Number.parseInt(window.getComputedStyle(portals[i]).zIndex, 10);
+    if (Number.isFinite(z) && z > 0 && z < minPortalZ) minPortalZ = z;
+  }
+
+  const desired = Math.max(15, maxComposerZ + 1);
+  return Math.max(1, Math.min(desired, minPortalZ - 1));
+}
+
+export interface ComposerAuroraOptions {
+  themeMode: PrismThemeMode;
+  accentPreset?: PrismAccentPreset;
+  motionLevel: PrismMotionLevel;
+  enabled: boolean;
+}
+
+export class ComposerAuroraOverlay {
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private observedEl: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private rafId: number | null = null;
+  private layoutResumeTimer: number | null = null;
+  private layoutPauseUntilMs = 0;
+  private state: HorizonGlowState = 'idle';
+  private visualStage = 'idle';
+  private fadeStartMs = 0;
+  private holdUntilMs = 0;
+  private fadeDurationMs = 1500;
+  private masterOpacity = 0;
+  private phase = 0;
+  private lastTickMs = 0;
+  private lastGeomCheckMs = 0;
+  private targetSpeedRate = 1;
+  private currentSpeedRate = 1;
+  private destroyed = false;
+  private lastGeomKey = '';
+  private lastZIndex = -1;
+  private canvasW = 0;
+  private canvasH = 0;
+  private geom: ComposerFrameGeometry | null = null;
+  private outerSamples: PerimeterSample[] = [];
+  private readonly isDark: boolean;
+  private readonly subtle: boolean;
+  private readonly baseLapSec: number;
+  private readonly workingStops: readonly RgbTriplet[];
+  private activeStops: readonly RgbTriplet[];
+  private readonly disposers: Array<() => void> = [];
+
+  constructor(opts: ComposerAuroraOptions) {
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    this.isDark =
+      opts.themeMode === 'host'
+        ? !document.body.classList.contains('theme-light')
+        : !isLightPrismTheme(opts.themeMode);
+    this.subtle = opts.motionLevel === 'subtle';
+    this.baseLapSec = this.subtle ? 28 : 18;
+    this.workingStops = buildSpectrumRgbStops(resolveAuroraSpectrum(opts.accentPreset));
+    this.activeStops = this.workingStops;
+
+    if (!opts.enabled || opts.motionLevel === 'off' || reducedMotion) {
+      return;
+    }
+
+    document.getElementById(COMPOSER_AURORA_HOST_ID)?.remove();
+    const canvas = document.createElement('canvas');
+    canvas.id = COMPOSER_AURORA_HOST_ID;
+    canvas.dataset.state = 'idle';
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.style.cssText =
+      'position:fixed;left:0;top:0;pointer-events:none;z-index:18;display:none;will-change:transform;';
+    canvas.style.setProperty('--aurora-speed-rate', '1');
+    document.body.appendChild(canvas);
+
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.isActive()) this.syncGeometry();
+      });
+    }
+
+    const onViewportChange = () => {
+      if (this.isActive()) this.syncGeometry();
+    };
+    const onVisChange = () => {
+      if (document.hidden) {
+        this.suspendVisual();
+      } else if (this.state === 'working') {
+        this.ensureLoop();
+      }
+    };
+
+    const bind = (t: EventTarget, name: string, fn: EventListener, options?: AddEventListenerOptions | boolean) => {
+      t.addEventListener(name, fn, options);
+      this.disposers.push(() => t.removeEventListener(name, fn, options));
+    };
+    bind(window, 'resize', onViewportChange, { passive: true });
+    bind(window, 'scroll', onViewportChange, { passive: true, capture: true });
+    bind(document, 'visibilitychange', onVisChange);
+  }
+
+  private isActive(): boolean {
+    return this.state !== 'idle' || this.masterOpacity > 0.004;
+  }
+
+  private setVisualStage(stage: string): void {
+    this.visualStage = stage;
+    if (this.canvas) this.canvas.dataset.state = stage;
+  }
+
+  /** 根据当前对话平均 TPS 无跳变调节极光轮转与波峰移速（100 tps = 1x，50 tps = 0.5x，200 tps = 2x） */
+  public setStreamingTps(tps: number | null | undefined): void {
+    if (this.destroyed || !this.canvas) return;
+    const nextRate = computeAuroraSpeedRate(tps);
+    this.targetSpeedRate = nextRate;
+    this.canvas.style.setProperty('--aurora-speed-rate', String(nextRate));
+  }
+
+  public getSpeedRate(): number {
+    return this.targetSpeedRate;
+  }
+
+  public setState(next: HorizonGlowState): void {
+    if (this.destroyed || !this.canvas) return;
+
+    const isFadingOut =
+      this.visualStage.startsWith('fading-') ||
+      this.visualStage === 'success' ||
+      this.visualStage === 'warning' ||
+      this.visualStage === 'error';
+    // 正在自然渐隐结束态时，忽略后续例行 idle 轮询，不打断退场渐隐
+    if (next === 'idle' && isFadingOut) return;
+    if (next === this.state && next !== 'success' && next !== 'error') return;
+
+    const now = performance.now();
+    this.state = next;
+
+    if (next === 'idle') {
+      if (this.masterOpacity <= 0.004 && this.canvas.style.display === 'none') {
+        this.setVisualStage('idle');
+        this.stopLoop();
+        return;
+      }
+      this.holdUntilMs = 0;
+      this.fadeStartMs = now;
+      this.fadeDurationMs = 1500;
+      this.setVisualStage('fading-idle');
+      this.ensureLoop();
+      return;
+    }
+
+    if (next === 'working') {
+      this.activeStops = this.workingStops;
+      this.holdUntilMs = 0;
+      this.fadeStartMs = 0;
+      this.setVisualStage('working');
+      this.ensureLoop();
+      return;
+    }
+
+    // success / warning / error：保持顺滑轮转并过渡到语义色，短暂停留后 1.8s/1.65s 柔和渐隐
+    this.activeStops = STATE_RGB_STOPS[next];
+    this.holdUntilMs = now + (this.masterOpacity > 0.2 ? 260 : 400);
+    this.fadeStartMs = 0;
+    this.fadeDurationMs = next === 'success' ? 1800 : 1650;
+    this.setVisualStage(next);
+    this.ensureLoop();
+  }
+
+  public pauseForLayoutShift(durationMs = 460): void {
+    if (this.destroyed || !this.canvas) return;
+    const now = performance.now();
+    this.layoutPauseUntilMs = Math.max(this.layoutPauseUntilMs, now + durationMs);
+    this.suspendVisual();
+    if (this.layoutResumeTimer !== null) window.clearTimeout(this.layoutResumeTimer);
+    this.layoutResumeTimer = window.setTimeout(() => {
+      this.layoutResumeTimer = null;
+      if (this.destroyed || document.hidden) return;
+      if (this.state === 'working') {
+        this.ensureLoop();
+      }
+    }, durationMs + 40);
+  }
+
+  private suspendVisual(): void {
+    this.stopLoop();
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.ctx) {
+      this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+    }
+    if (this.canvas && this.canvas.style.display !== 'none') {
+      this.canvas.style.display = 'none';
+    }
+  }
+
+  private ensureLoop(): void {
+    if (this.destroyed || !this.canvas || !this.ctx || document.hidden) return;
+    if (performance.now() < this.layoutPauseUntilMs) return;
+    const synced = this.syncGeometry();
+    if (synced && this.canvas.style.display === 'none') {
+      this.canvas.style.display = 'block';
+    }
+    if (this.rafId !== null) return;
+    this.lastTickMs = performance.now();
+    const loop = (now: number) => {
+      if (this.destroyed || document.hidden || now < this.layoutPauseUntilMs) {
+        this.stopLoop();
+        return;
+      }
+      if (now - this.lastTickMs < AURORA_MIN_FRAME_MS) {
+        this.rafId = window.requestAnimationFrame(loop);
+        return;
+      }
+      const dt = Math.min(0.06, Math.max(0.001, (now - this.lastTickMs) / 1000));
+      this.lastTickMs = now;
+      if (now - this.lastGeomCheckMs >= 140) {
+        this.lastGeomCheckMs = now;
+        this.syncGeometry();
+      }
+      const alive = this.renderFrame(now, dt);
+      if (alive) {
+        this.rafId = window.requestAnimationFrame(loop);
+      } else {
+        this.state = 'idle';
+        this.setVisualStage('idle');
+        this.stopLoop();
+      }
+    };
+    this.rafId = window.requestAnimationFrame(loop);
+  }
+
+  private syncGeometry(): boolean {
+    if (!this.canvas || !this.ctx) return false;
+    const el = findPrimaryComposerCard();
+    if (!el) {
+      if (this.canvas.style.display !== 'none') this.canvas.style.display = 'none';
+      this.geom = null;
+      return false;
+    }
+    if (el !== this.observedEl) {
+      if (this.observedEl && this.resizeObserver) {
+        try {
+          this.resizeObserver.unobserve(this.observedEl);
+        } catch {
+          // 忽略节点卸载异常
+        }
+      }
+      this.observedEl = el;
+      this.resizeObserver?.observe(el);
+    }
+
+    const geom = measureComposerFrameGeometry(el);
+    if (!geom) {
+      if (this.canvas.style.display !== 'none') this.canvas.style.display = 'none';
+      this.geom = null;
+      return false;
+    }
+
+    this.geom = geom;
+    const { outer, inner } = geom;
+    const geomKey = `${outer.x}|${outer.y}|${outer.w}|${outer.h}|${outer.r}|${inner.x}|${inner.y}|${inner.w}|${inner.h}|${inner.r}`;
+    if (geomKey !== this.lastGeomKey) {
+      this.lastGeomKey = geomKey;
+      const cw = Math.ceil(outer.w + AURORA_CANVAS_BLEED * 2);
+      const ch = Math.ceil(outer.h + AURORA_CANVAS_BLEED * 2);
+      const nextDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
+      this.canvasW = cw;
+      this.canvasH = ch;
+      this.canvas.style.width = `${cw}px`;
+      this.canvas.style.height = `${ch}px`;
+      this.canvas.style.transform = `translate3d(${outer.x - AURORA_CANVAS_BLEED}px, ${outer.y - AURORA_CANVAS_BLEED}px, 0)`;
+      const pw = Math.round(cw * nextDpr);
+      const ph = Math.round(ch * nextDpr);
+      if (this.canvas.width !== pw || this.canvas.height !== ph) {
+        this.canvas.width = pw;
+        this.canvas.height = ph;
+      }
+      this.ctx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
+
+      const ox = AURORA_CANVAS_BLEED;
+      const oy = AURORA_CANVAS_BLEED;
+      this.outerSamples = sampleRoundedRectPerimeter(ox, oy, outer.w, outer.h, outer.r, AURORA_PERIMETER_SAMPLES);
+    }
+
+    const nextZ = resolveSafeOverlayZIndex(el);
+    if (nextZ !== this.lastZIndex) {
+      this.lastZIndex = nextZ;
+      this.canvas.style.zIndex = String(nextZ);
+    }
+
+    if (this.canvas.style.display !== 'block' && this.isActive() && performance.now() >= this.layoutPauseUntilMs) {
+      this.canvas.style.display = 'block';
+    }
+    return true;
+  }
+
+  private renderFrame(now: number, dt: number): boolean {
+    const ctx = this.ctx;
+    const geom = this.geom;
+    if (!ctx || !geom || this.outerSamples.length === 0) {
+      return this.state === 'working';
+    }
+
+    // 1. 顺滑追踪当前对话 TPS 速度倍率（无相位跳变）
+    this.currentSpeedRate += (this.targetSpeedRate - this.currentSpeedRate) * Math.min(1, dt * 6);
+    this.phase = (this.phase + (dt * this.currentSpeedRate) / this.baseLapSec) % 1;
+
+    // 2. 更新整体淡入 / 渐隐透明度状态机
+    if (this.state === 'working') {
+      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 2.4);
+    } else if (this.holdUntilMs > 0 && now < this.holdUntilMs) {
+      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 3.2);
+    } else {
+      if (this.fadeStartMs === 0) {
+        this.fadeStartMs = now;
+        if (this.state === 'success' || this.state === 'warning' || this.state === 'error') {
+          this.setVisualStage(`fading-${this.state}`);
+        }
+      }
+      const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(200, this.fadeDurationMs));
+      this.masterOpacity = Math.pow(1 - progress, 2.2);
+      if (progress >= 1 || this.masterOpacity <= 0.004) {
+        this.masterOpacity = 0;
+        ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+        return false;
+      }
+    }
+
+    const op = this.masterOpacity;
+    const stops = this.activeStops;
+    const phase = this.phase;
+    const { outer, inner } = geom;
+    const ox = AURORA_CANVAS_BLEED;
+    const oy = AURORA_CANVAS_BLEED;
+    const ix = AURORA_CANVAS_BLEED + (inner.x - outer.x);
+    const iy = AURORA_CANVAS_BLEED + (inner.y - outer.y);
+    const cxBox = ox + outer.w / 2;
+    const cyBox = oy + outer.h / 2;
+    const halfW = Math.max(1, outer.w / 2);
+    const halfH = Math.max(1, outer.h / 2);
+
+    ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+
+    // 3. Pass 1: 随轮转同向移动的柔和波峰外溢光晕（64px 充裕留白，径向羽化归零，彻底无截断感）
+    const crestAlphaBase = (this.isDark ? (this.subtle ? 0.009 : 0.014) : this.subtle ? 0.006 : 0.010) * op;
+    const crestAlphaPeak = (this.isDark ? (this.subtle ? 0.030 : 0.048) : this.subtle ? 0.020 : 0.034) * op;
+    for (let i = 0; i < this.outerSamples.length; i++) {
+      const pt = this.outerSamples[i];
+      const crest = evalAuroraWaveCrest(pt.u, phase);
+      const uAngle = ((Math.atan2((pt.y - cyBox) / halfH, (pt.x - cxBox) / halfW) / (Math.PI * 2)) + 1) % 1;
+      const [r, g, b] = samplePeriodicSpectrum(stops, uAngle - phase);
+      const push = crest * (this.subtle ? 5.5 : 8.5);
+      const rad = 14 + crest * (this.subtle ? 16 : 22);
+      const cx = pt.x + pt.nx * push;
+      const cy = pt.y + pt.ny * push;
+      const a0 = crestAlphaBase + crest * crestAlphaPeak;
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+      grad.addColorStop(0, `rgba(${r},${g},${b},${a0.toFixed(4)})`);
+      grad.addColorStop(0.42, `rgba(${r},${g},${b},${(a0 * 0.42).toFixed(4)})`);
+      grad.addColorStop(0.76, `rgba(${r},${g},${b},${(a0 * 0.10).toFixed(4)})`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 4. Pass 2: 单次连续圆锥渐变铺满整圈内外框间隙 + 内侧柔亮光缘（零分段线段、零竖纹、无白条）
+    const buildConicFill = (): CanvasGradient | string => {
+      if (typeof ctx.createConicGradient === 'function') {
+        const g = ctx.createConicGradient(phase * Math.PI * 2, 0, 0);
+        const stepCount = 20;
+        for (let i = 0; i <= stepCount; i++) {
+          const t = i / stepCount;
+          const [r, gr, b] = samplePeriodicSpectrum(stops, t);
+          g.addColorStop(t, `rgb(${r},${gr},${b})`);
+        }
+        return g;
+      }
+      const [r, gr, b] = stops[0];
+      return `rgb(${r},${gr},${b})`;
+    };
+    const conicFill = buildConicFill();
+
+    const channelAlpha = (this.isDark ? (this.subtle ? 0.50 : 0.72) : this.subtle ? 0.34 : 0.48) * op;
+    ctx.save();
+    traceRoundedRect(ctx, ox, oy, outer.w, outer.h, outer.r);
+    ctx.clip();
+    ctx.translate(cxBox, cyBox);
+    ctx.scale(halfW, halfH);
+    ctx.globalAlpha = channelAlpha;
+    ctx.fillStyle = conicFill;
+    ctx.fillRect(-1.25, -1.25, 2.5, 2.5);
+    ctx.restore();
+
+    const rimBoostAlpha = (this.isDark ? (this.subtle ? 0.24 : 0.34) : this.subtle ? 0.18 : 0.26) * op;
+    ctx.save();
+    traceRoundedRect(ctx, ix - 1.25, iy - 1.25, inner.w + 2.5, inner.h + 2.5, inner.r + 1.25);
+    ctx.clip();
+    ctx.translate(cxBox, cyBox);
+    ctx.scale(halfW, halfH);
+    ctx.globalAlpha = rimBoostAlpha;
+    ctx.fillStyle = conicFill;
+    ctx.fillRect(-1.25, -1.25, 2.5, 2.5);
+    ctx.restore();
+
+    // 5. Pass 3: 精准镂空内输入框内部，确保文本与控件区 100% 清澈零蒙雾
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000';
+    traceRoundedRect(ctx, ix + 0.5, iy + 0.5, inner.w - 1, inner.h - 1, Math.max(0, inner.r - 0.5));
+    ctx.fill();
+    ctx.restore();
+
+    return true;
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    this.stopLoop();
+    if (this.layoutResumeTimer !== null) {
+      window.clearTimeout(this.layoutResumeTimer);
+      this.layoutResumeTimer = null;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.observedEl = null;
+    while (this.disposers.length > 0) {
+      try {
+        this.disposers.pop()?.();
+      } catch {
+        // 忽略清理异常
+      }
+    }
+    this.canvas?.remove();
+    this.canvas = null;
+    this.ctx = null;
+  }
+}
 
 interface AccentPalette {
   rgb: string;
@@ -580,6 +1384,7 @@ export interface PrismFxOptions {
   accentPreset?: PrismAccentPreset;
   motionLevel: PrismMotionLevel;
   enabled: boolean;
+  auroraEnabled?: boolean;
 }
 
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
@@ -616,8 +1421,7 @@ export class PrismInteractiveFx {
   private ripples: ClickRipple[] = [];
   private trail: TrailPoint[] = [];
   private dust: FxDustParticle[] = [];
-  private horizonState: HorizonGlowState = 'idle';
-  private horizonFlashUntilMs = 0;
+  private readonly composerAurora: ComposerAuroraOverlay;
 
   private readonly disposers: Array<() => void> = [];
   private readonly accent: AccentPalette;
@@ -633,6 +1437,12 @@ export class PrismInteractiveFx {
         : !isLightPrismTheme(opts.themeMode);
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.fullMotion = opts.motionLevel === 'full' && !this.reducedMotion;
+    this.composerAurora = new ComposerAuroraOverlay({
+      themeMode: opts.themeMode,
+      accentPreset: opts.accentPreset,
+      motionLevel: opts.motionLevel,
+      enabled: opts.auroraEnabled ?? opts.enabled
+    });
 
     if (!opts.enabled || opts.motionLevel === 'off' || this.reducedMotion) {
       return;
@@ -778,7 +1588,6 @@ export class PrismInteractiveFx {
         this.stopLoop();
       } else {
         this.refreshTargetRects();
-        if (this.horizonState === 'working') this.ensureRunning();
       }
     };
     const onBlur = () => {
@@ -804,7 +1613,9 @@ export class PrismInteractiveFx {
 
   /** 分栏展开/收起或窗口缩放期间瞬时退让全屏 FX 合成层，彻底避免 Chromium 瓦片重建白闪 */
   public pauseForLayoutShift(durationMs = 460): void {
-    if (this.destroyed || !this.canvas) return;
+    if (this.destroyed) return;
+    this.composerAurora.pauseForLayoutShift(durationMs);
+    if (!this.canvas) return;
     const now = performance.now();
     this.layoutPauseUntilMs = Math.max(this.layoutPauseUntilMs, now + durationMs);
     this.ripples = [];
@@ -817,9 +1628,6 @@ export class PrismInteractiveFx {
       this.layoutResumeTimer = null;
       if (this.destroyed || document.hidden) return;
       this.refreshTargetRects();
-      if (this.horizonState === 'working') {
-        this.ensureRunning();
-      }
     }, durationMs + 40);
   }
 
@@ -850,18 +1658,13 @@ export class PrismInteractiveFx {
   }
 
   public setHorizonState(state: HorizonGlowState): void {
-    if (this.destroyed || !this.canvas) return;
-    if (state === this.horizonState && state !== 'success' && state !== 'error') return;
-    this.horizonState = state;
-    const now = performance.now();
-    if (state === 'success' || state === 'warning' || state === 'error') {
-      this.horizonFlashUntilMs = now + 2400;
-      this.lastActivityMs = now;
-      this.ensureRunning();
-    } else if (state === 'working') {
-      this.lastActivityMs = now;
-      this.ensureRunning();
-    }
+    if (this.destroyed) return;
+    this.composerAurora.setState(state);
+  }
+
+  public setStreamingTps(tps: number | null | undefined): void {
+    if (this.destroyed) return;
+    this.composerAurora.setStreamingTps(tps);
   }
 
   private resize(): void {
@@ -1151,46 +1954,12 @@ export class PrismInteractiveFx {
       this.ripples = nextRipples;
     }
 
-    // 8. 底部 2px 地平线工作流光与三态余晖
-    let horizonActive = false;
-    if (this.horizonState === 'working') {
-      horizonActive = true;
-      const phase = ((now * 0.00055) % 1) * this.width;
-      const bandW = Math.max(220, this.width * 0.34);
-      const grad = ctx.createLinearGradient(phase - bandW, 0, phase + bandW, 0);
-      grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(0.32, `rgba(${this.accent.rgb}, 0.78)`);
-      grad.addColorStop(0.52, `rgba(${this.accent.rgb2}, 0.92)`);
-      grad.addColorStop(0.75, `rgba(${this.accent.rgb}, 0.55)`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, this.height - 2.5, this.width, 2.5);
-    } else if (this.horizonState !== 'idle' && now < this.horizonFlashUntilMs) {
-      horizonActive = true;
-      const leftRatio = Math.max(0, (this.horizonFlashUntilMs - now) / 2400);
-      const rgb =
-        this.horizonState === 'success'
-          ? '52, 211, 153'
-          : this.horizonState === 'warning'
-            ? '245, 158, 11'
-            : '244, 63, 94';
-      const grad = ctx.createLinearGradient(0, 0, this.width, 0);
-      grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(0.2, `rgba(${rgb}, ${(leftRatio * 0.65).toFixed(3)})`);
-      grad.addColorStop(0.5, `rgba(${rgb}, ${(leftRatio * 0.92).toFixed(3)})`);
-      grad.addColorStop(0.8, `rgba(${rgb}, ${(leftRatio * 0.65).toFixed(3)})`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, this.height - 2.5, this.width, 2.5);
-    } else if (this.horizonState !== 'idle') {
-      this.horizonState = 'idle';
-    }
-
-    return this.pointerOpacity > 0.008 || this.pointerDown || trailActive || dustActive || activeRipples || horizonActive;
+    return this.pointerOpacity > 0.008 || this.pointerDown || trailActive || dustActive || activeRipples;
   }
 
   public destroy(): void {
     this.destroyed = true;
+    this.composerAurora.destroy();
     this.stopLoop();
     if (this.rectRefreshTimer !== null) {
       window.clearTimeout(this.rectRefreshTimer);

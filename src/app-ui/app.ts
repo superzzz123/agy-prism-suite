@@ -14,14 +14,11 @@ import type {
   PrismAccentPreset,
   PrismMotionLevel,
   PrismThemeMode,
-  QuotaBucketItem,
-  QuotaSnapshot,
   RichUsageDashboardData,
   UsageAnalyticsSummary,
   UsageTimeRange
 } from '../shared/types.js';
 import { DEFAULT_AUTO_TITLE_PROMPT } from '../shared/auto-title-presets.js';
-import { renderPrismBrandSvg } from '../shared/brand-icon.js';
 import { PRISM_THEME_IDS, getPrismThemeSpec, isLightPrismTheme } from '../shared/themes.js';
 import { registerLocalePack, tPlugin } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
@@ -38,7 +35,9 @@ import {
 } from './fast-benchmark-view.js';
 import {
   bindUsageChartInteractions,
+  fmtQuotaResetText,
   renderUsageOverviewSection,
+  type UsageActivityTab,
   type UsageChartMetric,
   type UsageChartType,
   type UsageDashboardUiState,
@@ -66,6 +65,7 @@ const usageUiState: UsageDashboardUiState = {
   speedSortKey: 'tps',
   speedSortDir: 'desc',
   heatMetric: 'tokens',
+  activityTab: 'requests',
   logQuery: ''
 };
 let settingsSection: SettingsSectionId = 'home';
@@ -161,20 +161,6 @@ function fmtNum(n: number): string {
   return String(Math.round(n));
 }
 
-function fmtCountdown(resetAtMs: number | null): string {
-  if (!resetAtMs) return '未计重置';
-  const diff = resetAtMs - Date.now();
-  if (diff <= 0) return '即将重置';
-  const totalSec = Math.floor(diff / 1000);
-  const d = Math.floor(totalSec / 86400);
-  const h = Math.floor((totalSec % 86400) / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (d > 0) return `${d}天 ${h}时 ${m}分`;
-  if (h > 0) return `${h}时 ${m}分 ${s}秒`;
-  return `${m}分 ${s}秒`;
-}
-
 function fmtTime(ms: number): string {
   if (!ms) return '-';
   const d = new Date(ms);
@@ -185,25 +171,6 @@ function fmtClock(ms: number): string {
   if (!ms) return '--:--';
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-function stateLabel(state: string): string {
-  const map: Record<string, string> = {
-    available: '充裕',
-    low: '偏低',
-    exhausted: '已耗尽',
-    no_permission: '权限受限',
-    stale: '待刷新',
-    error: '异常',
-    unknown: '未知'
-  };
-  return map[state] || state;
-}
-
-function ringColor(state: string): string {
-  if (state === 'exhausted' || state === 'error' || state === 'no_permission') return '#fb7185';
-  if (state === 'low') return '#f59e0b';
-  return 'var(--p-accent, #2dd4bf)';
 }
 
 function themeLabel(mode: PrismThemeMode): string {
@@ -269,7 +236,7 @@ function startCountdownTicker(): void {
     for (const el of nodes) {
       const ms = Number(el.dataset.resetMs || '0');
       if (ms > 0) {
-        el.textContent = `重置：${fmtCountdown(ms)}`;
+        el.textContent = fmtQuotaResetText(ms);
         if (ms <= now) shouldProbe = true;
       }
     }
@@ -363,87 +330,6 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<void>
   }
 }
 
-function renderQuotaBucket(b: QuotaBucketItem): string {
-  const r = 18;
-  const circ = 2 * Math.PI * r;
-  const offset = circ * (1 - b.remainingFraction);
-  const color = ringColor(b.state);
-  const winLabel = b.window === '5h' ? '5 小时窗口' : b.window === 'weekly' ? '7 天周窗口' : b.window;
-  const paceText = b.pacePercentPerHour !== null ? `消耗速率 ~${b.pacePercentPerHour}%/h` : '速率采样累积中';
-  const usedPct = Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent)));
-  const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
-  let elapsedPct: number | null = null;
-  if (windowDurationMs > 0 && b.resetAtMs && b.resetAtMs > Date.now()) {
-    const leftMs = b.resetAtMs - Date.now();
-    elapsedPct = Math.max(0, Math.min(100, Math.round(((windowDurationMs - leftMs) / windowDurationMs) * 100)));
-  }
-  const paceCompare =
-    elapsedPct !== null
-      ? usedPct > elapsedPct + 12
-        ? '消耗快于时间'
-        : usedPct + 12 < elapsedPct
-          ? '余量宽裕'
-          : '节奏平稳'
-      : '';
-  return `
-    <div class="bucket-item">
-      <div class="ring-wrap">
-        <svg class="ring-svg" viewBox="0 0 46 46">
-          <circle class="ring-track" cx="23" cy="23" r="${r}" />
-          <circle class="ring-fill" cx="23" cy="23" r="${r}" stroke="${color}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" />
-        </svg>
-        <div class="ring-text mono">${Math.round(b.remainingPercent)}%</div>
-      </div>
-      <div class="bucket-info">
-        <div class="bucket-win">${esc(winLabel)}${paceCompare ? ` <span class="card-meta">· ${esc(paceCompare)}</span>` : ''}</div>
-        <div class="bucket-reset mono" data-reset-ms="${b.resetAtMs ?? 0}">重置：${fmtCountdown(b.resetAtMs)}</div>
-        <div class="bucket-pace">${esc(paceText)}</div>
-        <div class="quota-pace-track" title="色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}">
-          <div class="quota-pace-fill" style="width:${usedPct}%;background:${color};"></div>
-          ${elapsedPct !== null ? `<div class="quota-pace-marker" style="left:${elapsedPct}%;"></div>` : ''}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderQuotaPools(quota: QuotaSnapshot): string {
-  if (quota.groups.length === 0) {
-    return `<div class="empty-hint">${esc(quota.errorMessage || '暂未读取到共享配额数据，请点击刷新重试')}</div>`;
-  }
-  return `
-    <div class="grid-2">
-      ${quota.groups
-        .map(
-          (g) => `
-        <div class="quota-pool-card">
-          <div class="quota-pool-head">
-            <strong>${esc(g.displayName)}</strong>
-            <span class="badge ${g.state}">${stateLabel(g.state)}</span>
-          </div>
-          <div class="quota-buckets">
-            ${g.buckets.map((b) => renderQuotaBucket(b)).join('')}
-          </div>
-        </div>
-      `
-        )
-        .join('')}
-    </div>
-  `;
-}
-
-/** 账号订阅类型高级徽标（提取 tier / planName 并去重展示） */
-function renderAccountTierBadge(quota: QuotaSnapshot): string {
-  const tier = (quota.account?.tier || '').trim();
-  const plan = (quota.account?.planName || '').trim();
-  let label = tier;
-  if (plan && !tier.toLowerCase().includes(plan.toLowerCase())) {
-    label = tier ? `${tier} · ${plan}` : plan;
-  }
-  if (!label) return '';
-  return `<span class="plan-tier-badge" title="当前登录账号订阅计划"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12,2 20,9 12,22 4,9"/></svg><span>${esc(label)}</span></span>`;
-}
-
 function effortDisplayName(effort: string): string {
   if (effort === 'low') return '低 · 极速';
   if (effort === 'high') return '高 · 深度';
@@ -451,14 +337,14 @@ function effortDisplayName(effort: string): string {
   return '中 · 均衡';
 }
 
-/** 全局总览主页（保留顶部 5h/7d 余量卡片原样不变 + 下方按参考图重构的高密度用量统计大盘） */
+/** 全局总览主页（对齐 ADG design/surfaces/overview.tsx：单行控制带 + 双池平铺配额 + 五格 KPI + 趋势拆分 + 热力图 + 融合明细/速度卡） */
 function renderOverviewTab(data: OverviewPayload): string {
   const rich: RichUsageDashboardData | null = analyticsData?.richUsage ?? data.richUsage ?? null;
   const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
-  const tierBadge = renderAccountTierBadge(data.quota);
   usageUiState.range = usageRange;
 
-  const usageSectionHtml = renderUsageOverviewSection({
+  return renderUsageOverviewSection({
+    quota: data.quota,
     rich,
     bundle,
     analytics: analyticsData,
@@ -468,27 +354,6 @@ function renderOverviewTab(data: OverviewPayload): string {
     state: usageUiState,
     esc
   });
-
-  return `
-    <!-- 1. 置顶：实时模型额度余量（5h / 7d 双窗口 + 账号订阅类型徽标，保持原有展示效果不变） -->
-    <div class="card quota-hero-card">
-      <div class="card-head">
-        <div class="card-title" style="flex-wrap:wrap;">
-          <span>实时模型额度余量（5 小时 / 7 天双窗口）</span>
-          <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
-          ${tierBadge}
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          ${data.quota.account.emailMasked ? `<span class="card-meta mono">${esc(data.quota.account.emailMasked)}</span>` : ''}
-          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">配置默认模型 →</button>
-        </div>
-      </div>
-      ${renderQuotaPools(data.quota)}
-    </div>
-
-    <!-- 2. 用量统计大盘（按参考图样式重构：5 格 KPI + 堆叠图与拆分 + 模型速度 + 53 周热力图 + 3 格筛选卡与明细表） -->
-    ${usageSectionHtml}
-  `;
 }
 
 /** 默认模型元素实验台（去掉冗余用量表，专注配置全局新建对话默认模型与思考强度） */
@@ -573,9 +438,8 @@ function render(): void {
       activeTab,
       syncedAt: fmtClock(overview.quota.fetchedAtMs),
       themeLabelText: themeLabel(overview.settings.appearance.theme),
-      refreshLabelText: loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'),
-      loadingOverview,
-      alignWithSidebar: activeTab === 'settings',
+      refreshLabelText: loadingOverview || loadingAnalytics ? uiText('topbar.refreshing') : uiText('topbar.refresh'),
+      loadingOverview: loadingOverview || loadingAnalytics,
       esc
     })}
     <div id="tab-content" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
@@ -742,9 +606,15 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
-  document.getElementById('reload-analytics-btn')?.addEventListener('click', () => {
-    void ensureAnalyticsLoaded(true);
-  });
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.ov-activity-tab-btn')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.activityTab as UsageActivityTab | undefined;
+      if (next && next !== usageUiState.activityTab) {
+        usageUiState.activityTab = next;
+        render();
+      }
+    });
+  }
 
   const logFilterInput = document.getElementById('overview-log-filter') as HTMLInputElement | null;
   logFilterInput?.addEventListener('input', () => {
