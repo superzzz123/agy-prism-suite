@@ -6,11 +6,12 @@ import type { ContextCategoryItem } from '../shared/types.js';
 import { ContextVialCanvas, resolveContextTone, type ContextTone } from './flask-vial.js';
 
 export type ContextVizStyle =
+  | 'prism'
   | 'vial'
   | 'orb'
   | 'grid'
   | 'gauge'
-  | 'prism'
+  | 'bars'
   | 'rings'
   | 'hourglass';
 
@@ -22,11 +23,12 @@ export interface ContextVizSpec {
 }
 
 export const CONTEXT_VIZ_SPECS: readonly ContextVizSpec[] = [
+  { id: 'prism', label: '品牌三棱镜', short: '棱镜', desc: '与插件图标一致的多面折射晶体，内部液面实时呼吸并折射光谱' },
   { id: 'vial', label: '光学试管', short: '试管', desc: '硼硅圆底玻璃试管与实时液面微澜' },
   { id: 'orb', label: '流体水球', short: '水球', desc: '球形玻璃罩内双层流体波与焦散光晕' },
   { id: 'grid', label: '晶格矩阵', short: '晶格', desc: '10×10 光学微晶格波扫矩阵，每格代表 1%' },
   { id: 'gauge', label: '精密仪表', short: '仪表', desc: '240° 刻度仪表弧与脉冲游标流光' },
-  { id: 'prism', label: '棱镜能量', short: '棱镜', desc: '12 节多面体切面持续充能折射柱' },
+  { id: 'bars', label: '光谱阶梯', short: '光阶', desc: '12 节同色系持续充能阶梯能量柱' },
   { id: 'rings', label: '同心双环', short: '双环', desc: '外环上下文占比与扫描光环 + 内环缓存命中' },
   { id: 'hourglass', label: '折光沙漏', short: '沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' }
 ] as const;
@@ -941,7 +943,342 @@ function renderGaugeHtml(data: ContextVizData): string {
   `;
 }
 
-function renderPrismHtml(data: ContextVizData): string {
+// ---------------------------------------------------------------------------
+// 方案 0（默认）：与插件品牌图标一致的多面三棱镜晶体（2D Canvas 实时波浪 + 折射光谱 + 鼠标互动）
+// ---------------------------------------------------------------------------
+class BrandPrismCanvas {
+  private readonly ctx: CanvasRenderingContext2D;
+  private rafId: number | null = null;
+  private currentPct = 0;
+  private targetPct = 0;
+  private initialized = false;
+  private phase = 0;
+  private energy = 0.42;
+  private hoverBoost = 0;
+  private targetHover = 0;
+  private pointerNormX = 0;
+  private sparks: Array<{ x: number; y: number; vx: number; vy: number; color: string; r: number; life: number }> = [];
+  private isDark: boolean;
+  private animated = true;
+  private destroyed = false;
+
+  constructor(private readonly canvas: HTMLCanvasElement, isDark: boolean) {
+    const c = canvas.getContext('2d');
+    if (!c) throw new Error('2D canvas unavailable');
+    this.ctx = c;
+    this.isDark = isDark;
+    canvas.style.cursor = 'pointer';
+    canvas.addEventListener('mousemove', this.onMove);
+    canvas.addEventListener('mouseleave', this.onLeave);
+    canvas.addEventListener('click', this.onClick);
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.render();
+  }
+
+  private readonly onVisibility = () => {
+    if (!document.hidden && this.animated && !this.destroyed) this.wake();
+  };
+
+  private readonly onMove = (ev: MouseEvent) => {
+    if (!this.animated) return;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    this.pointerNormX = clamp(((ev.clientX - rect.left) / rect.width - 0.5) * 2, -1, 1);
+    this.targetHover = 1;
+    this.energy = Math.min(1.25, this.energy + 0.04);
+    this.wake();
+  };
+
+  private readonly onLeave = () => {
+    this.targetHover = 0;
+    this.pointerNormX = 0;
+  };
+
+  private readonly onClick = () => {
+    if (!this.animated) return;
+    this.energy = Math.min(1.5, this.energy + 0.85);
+    const cols = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24'];
+    for (let i = 0; i < 10 && this.sparks.length < 24; i++) {
+      const ang = -Math.PI * 0.9 + (Math.PI * 1.8 * i) / 10;
+      const spd = 24 + Math.random() * 44;
+      this.sparks.push({
+        x: 64,
+        y: 22,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: cols[i % cols.length],
+        r: 1.4 + Math.random() * 1.4,
+        life: 1
+      });
+    }
+    this.wake();
+  };
+
+  update(pct: number, isDark: boolean, animated: boolean): void {
+    this.isDark = isDark;
+    const next = clamp(pct, 0, 100);
+    this.targetPct = next;
+    this.animated = animated;
+    if (!this.initialized) {
+      this.initialized = true;
+      this.currentPct = next;
+    } else {
+      this.energy = Math.min(1.2, this.energy + 0.25);
+    }
+    if (!animated) {
+      this.currentPct = next;
+      this.stop();
+      this.render();
+      return;
+    }
+    this.render();
+    this.wake();
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.stop();
+    this.canvas.removeEventListener('mousemove', this.onMove);
+    this.canvas.removeEventListener('mouseleave', this.onLeave);
+    this.canvas.removeEventListener('click', this.onClick);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private stop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private wake(): void {
+    if (this.destroyed || !this.animated || this.rafId !== null) return;
+    let last = performance.now();
+    const tick = (now: number) => {
+      if (this.destroyed || !this.animated || document.hidden) {
+        this.rafId = null;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
+      last = now;
+      this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
+      this.phase += dt * (2.4 + this.energy * 1.8);
+      this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.2));
+      this.hoverBoost += (this.targetHover - this.hoverBoost) * Math.min(1, dt * 8);
+      for (let i = this.sparks.length - 1; i >= 0; i--) {
+        const sp = this.sparks[i];
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.life -= dt * 1.65;
+        if (sp.life <= 0) this.sparks.splice(i, 1);
+      }
+      this.render();
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private render(): void {
+    const w = 128;
+    const h = 128;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+    }
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const tone = resolveContextTone(this.currentPct);
+    const frac = clamp(this.currentPct / 100, 0, 1);
+    const sway = Math.sin(this.phase * 0.7) * 2.2 + this.pointerNormX * 4;
+    const strokeBase = this.isDark ? 'rgba(226,232,240,0.58)' : 'rgba(15,23,42,0.46)';
+
+    // 1. 外部倾斜虚线光学轨道环（复刻品牌图标基因）
+    ctx.save();
+    ctx.translate(64, 70);
+    ctx.rotate(-0.21 + Math.sin(this.phase * 0.45) * 0.03);
+    ctx.strokeStyle = this.isDark ? 'rgba(148,163,184,0.28)' : 'rgba(71,85,105,0.24)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -this.phase * 5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 48, 16.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. 左侧入射白光 + 右侧三道折射彩虹光束（随鼠标与动画灵动呼吸）
+    const beamAlpha = 0.68 + this.hoverBoost * 0.28 + Math.sin(this.phase) * 0.10;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = this.isDark ? `rgba(226,232,240,${(0.45 + this.hoverBoost * 0.25).toFixed(2)})` : `rgba(51,65,85,${(0.36 + this.hoverBoost * 0.22).toFixed(2)})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(10, 68 + sway * 0.3);
+    ctx.lineTo(42, 59);
+    ctx.stroke();
+
+    const rays: Array<[number, number, string]> = [
+      [58, 46 - sway * 0.5, '#38bdf8'],
+      [63, 61 + sway * 0.15, '#a78bfa'],
+      [68, 76 + sway * 0.6, '#34d399']
+    ];
+    for (const [sy, ey, col] of rays) {
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = clamp(beamAlpha, 0.4, 0.98);
+      ctx.lineWidth = 2.4 + this.hoverBoost * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(82, sy);
+      ctx.lineTo(118, ey);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 3. 棱镜多面体玻璃底壳（顶 64,18 / 左 26,92 / 底 64,105 / 右 102,92）
+    const drawPrismPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(64, 18);
+      ctx.lineTo(102, 92);
+      ctx.lineTo(64, 105);
+      ctx.lineTo(26, 92);
+      ctx.closePath();
+    };
+
+    ctx.save();
+    drawPrismPath();
+    const glassBg = ctx.createLinearGradient(28, 20, 100, 104);
+    if (this.isDark) {
+      glassBg.addColorStop(0, 'rgba(125,211,252,0.12)');
+      glassBg.addColorStop(0.55, 'rgba(167,139,250,0.10)');
+      glassBg.addColorStop(1, 'rgba(15,23,42,0.52)');
+    } else {
+      glassBg.addColorStop(0, 'rgba(241,245,249,0.92)');
+      glassBg.addColorStop(0.6, 'rgba(224,242,254,0.55)');
+      glassBg.addColorStop(1, 'rgba(226,232,240,0.68)');
+    }
+    ctx.fillStyle = glassBg;
+    ctx.fill();
+
+    // 4. 在棱镜内部裁切绘制水位液体（权威色盘 + 轻柔波面）
+    ctx.clip();
+    const topY = 20;
+    const botY = 105;
+    const fillY = botY - frac * (botY - topY);
+    const amp = this.animated ? (1.6 + this.energy * 1.9) * Math.sin(Math.min(1, frac * 2.4) * Math.PI * 0.5) : 0.6;
+
+    if (frac > 0.005) {
+      // 后层柔和波
+      ctx.beginPath();
+      ctx.moveTo(20, botY + 6);
+      for (let x = 22; x <= 106; x += 4) {
+        const y = fillY + Math.sin(x * 0.085 + this.phase * 0.9 + 1.4) * amp * 0.85;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(108, botY + 6);
+      ctx.closePath();
+      ctx.fillStyle = tone.light;
+      ctx.globalAlpha = 0.45;
+      ctx.fill();
+
+      // 主液面波
+      ctx.globalAlpha = 0.88;
+      const liqGrad = ctx.createLinearGradient(64, fillY - 4, 64, botY);
+      liqGrad.addColorStop(0, tone.light);
+      liqGrad.addColorStop(0.45, tone.mid);
+      liqGrad.addColorStop(1, tone.deep);
+      ctx.beginPath();
+      ctx.moveTo(20, botY + 6);
+      for (let x = 22; x <= 106; x += 4) {
+        const y = fillY + Math.sin(x * 0.095 + this.phase + this.pointerNormX * 1.4) * amp;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(108, botY + 6);
+      ctx.closePath();
+      ctx.fillStyle = liqGrad;
+      ctx.fill();
+    }
+
+    // 三面刻面玻璃叠加质感（左面微青、右面微紫、底面折射棱面）
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(125,211,252,0.14)';
+    ctx.beginPath();
+    ctx.moveTo(64, 18);
+    ctx.lineTo(26, 92);
+    ctx.lineTo(64, 79);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(196,181,253,0.12)';
+    ctx.beginPath();
+    ctx.moveTo(64, 18);
+    ctx.lineTo(102, 92);
+    ctx.lineTo(64, 79);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(52,211,153,0.14)';
+    ctx.beginPath();
+    ctx.moveTo(26, 92);
+    ctx.lineTo(64, 79);
+    ctx.lineTo(102, 92);
+    ctx.lineTo(64, 105);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 5. 棱镜清晰轮廓 + 中央白色高光棱脊 + 顶部折射光点
+    ctx.save();
+    drawPrismPath();
+    ctx.strokeStyle = strokeBase;
+    ctx.lineWidth = 2.1;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(64, 19);
+    ctx.lineTo(64, 79);
+    ctx.stroke();
+
+    // 顶角星光圆点
+    const glowR = 3.2 + Math.sin(this.phase * 1.5) * 0.7 + this.hoverBoost * 1.1;
+    ctx.fillStyle = '#7dd3fc';
+    ctx.beginPath();
+    ctx.arc(64, 18, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 百分比居中徽章（高对比度，清晰可读）
+    const pctText = `${Math.round(this.currentPct)}%`;
+    ctx.font = '800 14px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+    const tw = ctx.measureText(pctText).width;
+    const pw = tw + 12;
+    ctx.fillStyle = this.isDark ? 'rgba(15,23,42,0.78)' : 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.roundRect(64 - pw / 2, 62, pw, 20, 10);
+    ctx.fill();
+    ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pctText, 64, 72.5);
+    ctx.restore();
+
+    // 点击星尘
+    for (const sp of this.sparks) {
+      ctx.save();
+      ctx.globalAlpha = clamp(sp.life, 0, 1);
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+function renderBarsHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
   const segCount = 12;
   const filled = Math.round((pct / 100) * segCount);
@@ -970,7 +1307,7 @@ function renderPrismHtml(data: ContextVizData): string {
   }).join('');
 
   return `
-    <div class="cviz-prism-wrap" title="12 节同色系光学棱镜持续充能柱">
+    <div class="cviz-prism-wrap" title="12 节同色系光谱阶梯持续充能柱">
       <div class="cviz-prism-col">${bars}</div>
       <div class="cviz-prism-scale">
         <span>100%</span>
@@ -1057,12 +1394,13 @@ function renderRingsHtml(data: ContextVizData): string {
 // ---------------------------------------------------------------------------
 export class ContextVisualController {
   private style: ContextVizStyle;
+  private brandPrism: BrandPrismCanvas | null = null;
   private vial: ContextVialCanvas | null = null;
   private orb: LiquidOrbCanvas | null = null;
   private hourglass: RefractionHourglassCanvas | null = null;
   private lastData: ContextVizData | null = null;
 
-  constructor(private readonly container: HTMLElement, initialStyle: ContextVizStyle) {
+  constructor(private readonly container: HTMLElement, initialStyle: ContextVizStyle = 'prism') {
     this.style = initialStyle;
   }
 
@@ -1081,6 +1419,18 @@ export class ContextVisualController {
 
   update(data: ContextVizData): void {
     this.lastData = data;
+    if (this.style === 'prism') {
+      if (!this.brandPrism) {
+        this.container.innerHTML = `<canvas class="cviz-prism-canvas" title="移动鼠标偏折棱镜光谱，点击迸发折射星尘"></canvas>`;
+        const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
+        if (canvas) {
+          this.brandPrism = new BrandPrismCanvas(canvas, data.isDark);
+        }
+      }
+      this.brandPrism?.update(data.pct, data.isDark, data.animated);
+      return;
+    }
+
     if (this.style === 'vial') {
       if (!this.vial) {
         this.container.innerHTML = `<canvas class="cviz-vial-canvas" title="移动鼠标轻晃试管，点击激起气泡"></canvas>`;
@@ -1125,8 +1475,8 @@ export class ContextVisualController {
       this.container.innerHTML = renderGridHtml(data);
     } else if (this.style === 'gauge') {
       this.container.innerHTML = renderGaugeHtml(data);
-    } else if (this.style === 'prism') {
-      this.container.innerHTML = renderPrismHtml(data);
+    } else if (this.style === 'bars') {
+      this.container.innerHTML = renderBarsHtml(data);
     } else if (this.style === 'rings') {
       this.container.innerHTML = renderRingsHtml(data);
     }
@@ -1138,6 +1488,10 @@ export class ContextVisualController {
   }
 
   private teardownActive(): void {
+    if (this.brandPrism) {
+      this.brandPrism.destroy();
+      this.brandPrism = null;
+    }
     if (this.vial) {
       this.vial.destroy();
       this.vial = null;
@@ -1165,6 +1519,7 @@ export function buildContextVisualsCss(isDark: boolean): string {
       justify-content: center;
       flex-shrink: 0;
     }
+    canvas.cviz-prism-canvas { width: 108px; height: 108px; display: block; }
     canvas.cviz-vial-canvas { width: 58px; height: 106px; display: block; }
     canvas.cviz-orb-canvas { width: 104px; height: 104px; display: block; }
     canvas.cviz-hg-canvas { width: 100px; height: 106px; display: block; }

@@ -42,8 +42,7 @@ import { renderSettingsView, type SettingsSectionId } from './settings-view.js';
 
 type DashboardTabId = 'overview' | 'quota' | 'search' | 'hooks' | 'settings';
 type HeatMetricMode = 'tokens' | 'requests' | 'cost';
-type TrendMetricMode = 'tokens' | 'cost' | 'requests';
-type HeatmapViewPref = 'auto' | 'recent_28d' | '53w';
+type HeatmapViewPref = 'smart' | 'weeks';
 type LogFilterMode = 'all' | 'high_cache' | 'low_cache' | 'dropped' | 'cli';
 
 const app = new App({ name: 'Agy Prism Suite', version: '0.1.0' }, {});
@@ -61,16 +60,15 @@ let searchQuery = '';
 let logFilterQuery = '';
 let logFilterMode: LogFilterMode = 'all';
 let usageRange: UsageTimeRange = '30d';
-let trendMetric: TrendMetricMode = 'tokens';
 let heatMetric: HeatMetricMode = 'tokens';
-let heatmapViewPref: HeatmapViewPref = 'auto';
+let heatmapViewPref: HeatmapViewPref = 'smart';
 let settingsSection: SettingsSectionId = 'all';
 let titlePromptDraft: string | null = null;
 let defaultModelTip = '';
 
 let viewMode: 'monitor' | 'dashboard' = 'dashboard';
 let activeTab: DashboardTabId = 'overview';
-let monitorVizStyle: ContextVizStyle = 'vial';
+let monitorVizStyle: ContextVizStyle = 'prism';
 let monitorRenaming = false;
 let monitorActionTip = '';
 let sessionCenterRenamingId: string | null = null;
@@ -468,18 +466,31 @@ function renderCacheWindowBadge(s: SessionMetrics): string {
   return `<span class="badge unknown" title="距离上次请求已超 5 分钟，下轮可能需重建部分缓存">缓存窗已冷却${esc(dropHint)}</span>`;
 }
 
-/** 侧边栏专属工作舱（精简高效，专注当前会话监控 + 一键高频操作） */
+/** 账号订阅类型高级徽标（提取 tier / planName 并去重展示） */
+function renderAccountTierBadge(quota: QuotaSnapshot): string {
+  const tier = (quota.account?.tier || '').trim();
+  const plan = (quota.account?.planName || '').trim();
+  let label = tier;
+  if (plan && !tier.toLowerCase().includes(plan.toLowerCase())) {
+    label = tier ? `${tier} · ${plan}` : plan;
+  }
+  if (!label) return '';
+  return `<span class="plan-tier-badge" title="当前登录账号订阅计划"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12,2 20,9 12,22 4,9"/></svg><span>${esc(label)}</span></span>`;
+}
+
+/** 侧边栏专属工作舱（严格窄栏自适应，杜绝画布溢出遮挡） */
 function renderMonitorShell(data: OverviewPayload): string {
   const s = data.activeSession;
   const locked = Boolean(data.activeSessionTitleLocked);
   const needCompact = Boolean(s && s.contextUsagePercent >= 75);
+  const tierBadge = renderAccountTierBadge(data.quota);
 
   return `
-    <div class="topbar" style="margin-bottom:10px;">
+    <div class="topbar">
       <div class="brand">
-        <div class="brand-mark">${renderPrismBrandSvg(22)}</div>
-        <div>
-          <div class="brand-title" style="font-size:14px;">Prism 侧边工作舱</div>
+        <div class="brand-mark">${renderPrismBrandSvg(20)}</div>
+        <div style="min-width:0;">
+          <div class="brand-title" style="font-size:13.5px;">Prism 侧边监控舱</div>
           <div class="brand-sub mono">更新于 ${fmtTime(data.quota.fetchedAtMs)}</div>
         </div>
       </div>
@@ -499,8 +510,8 @@ function renderMonitorShell(data: OverviewPayload): string {
       ${
         s
           ? `
-        <div style="font-weight:700;font-size:13.5px;line-height:1.35;margin-bottom:4px;word-break:break-word;">${esc(s.title)}</div>
-        <div class="card-meta mono" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">
+        <div style="font-weight:700;font-size:13px;line-height:1.38;margin-bottom:4px;word-break:break-word;">${esc(s.title)}</div>
+        <div class="card-meta mono" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:6px;">
           <span>${fmtNum(s.contextUsedTokens)} / ${s.contextMaxTokens > 0 ? fmtNum(s.contextMaxTokens) : '—'}</span>
           <span>·</span>
           <span>${s.generationCount} 轮</span>
@@ -513,11 +524,11 @@ function renderMonitorShell(data: OverviewPayload): string {
         <!-- 一键高频快捷操作栏 -->
         <div class="quick-actions-bar">
           <button type="button" id="mon-rename-toggle" class="btn is-sm">重命名</button>
-          <button type="button" id="mon-ai-title-preview" class="btn is-sm" data-cid="${esc(s.conversationId)}">AI 预览起名</button>
-          <button type="button" id="mon-ai-title-apply" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">AI 一键起名</button>
+          <button type="button" id="mon-ai-title-preview" class="btn is-sm" data-cid="${esc(s.conversationId)}">AI 预览</button>
+          <button type="button" id="mon-ai-title-apply" class="btn is-sm is-primary" data-cid="${esc(s.conversationId)}">AI 起名</button>
           <button type="button" id="title-lock-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}" data-next="${locked ? 'unlock' : 'lock'}">${locked ? '解锁标题' : '锁定标题'}</button>
-          <button type="button" id="mon-compact-btn" class="btn is-sm ${needCompact ? 'is-danger' : 'is-primary'}" data-cid="${esc(s.conversationId)}" title="向当前主对话发送安全 /compact 压缩指令（未连接时自动复制）">${needCompact ? '⚡ 立即压缩上下文' : '⚡ 压缩上下文'}</button>
-          <button type="button" id="mon-pin-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">置顶会话</button>
+          <button type="button" id="mon-compact-btn" class="btn is-sm ${needCompact ? 'is-danger' : 'is-primary'}" data-cid="${esc(s.conversationId)}" title="向当前主对话发送安全 /compact 压缩指令（未连接时自动复制）">${needCompact ? '立即压缩' : '压缩上下文'}</button>
+          <button type="button" id="mon-pin-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">置顶</button>
           <button type="button" id="mon-star-btn" class="btn is-sm" data-cid="${esc(s.conversationId)}">星标</button>
           <button type="button" id="mon-copy-id" class="btn is-sm" data-cid="${esc(s.conversationId)}">复制 ID</button>
         </div>
@@ -534,36 +545,36 @@ function renderMonitorShell(data: OverviewPayload): string {
 
         ${monitorActionTip ? `<div id="mon-action-tip" class="card-meta mono" style="margin-top:6px;color:var(--p-accent);">${esc(monitorActionTip)}</div>` : ''}
 
-        <!-- 实时上下文 7 形态可视化 -->
-        <div style="margin-top:12px;">
+        <!-- 实时上下文 8 形态可视化（尺寸严格锁定，绝不溢出遮挡） -->
+        <div style="margin-top:11px;">
           <div class="viz-switcher-mini">
             ${CONTEXT_VIZ_SPECS.map(
               (sp) =>
                 `<button type="button" class="viz-pill mon-viz-btn ${monitorVizStyle === sp.id ? 'is-active' : ''}" data-viz="${sp.id}" title="${esc(`${sp.label}：${sp.desc}`)}">${esc(sp.short)}</button>`
             ).join('')}
           </div>
-          <div class="vial-hero" style="align-items:center;">
-            <div id="prism-monitor-viz-mount" style="width:128px;height:142px;flex-shrink:0;display:flex;align-items:center;justify-content:center;"></div>
+          <div class="vial-hero">
+            <div id="prism-monitor-viz-mount"></div>
             <div class="vial-stats">
-              <div class="grid-4" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;">
-                <div class="kpi-tile">
+              <div class="grid-4" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
+                <div class="kpi-tile" style="padding:8px 10px;">
                   <div class="kpi-label">流式速度</div>
-                  <div class="kpi-value mono">${s.streamingTps !== null ? `${s.streamingTps} t/s` : '—'}</div>
+                  <div class="kpi-value mono" style="font-size:14.5px;">${s.streamingTps !== null ? `${s.streamingTps} t/s` : '—'}</div>
                 </div>
-                <div class="kpi-tile">
+                <div class="kpi-tile" style="padding:8px 10px;">
                   <div class="kpi-label">首字延迟</div>
-                  <div class="kpi-value mono">${s.avgTtftMs !== null ? `${s.avgTtftMs}ms` : '—'}</div>
+                  <div class="kpi-value mono" style="font-size:14.5px;">${s.avgTtftMs !== null ? fmtDurationZh(s.avgTtftMs) : '—'}</div>
                 </div>
-                <div class="kpi-tile">
+                <div class="kpi-tile" style="padding:8px 10px;">
                   <div class="kpi-label">缓存命中</div>
-                  <div class="kpi-value mono">${s.cacheHitRate}%</div>
+                  <div class="kpi-value mono" style="font-size:14.5px;">${s.cacheHitRate}%</div>
                 </div>
-                <div class="kpi-tile">
+                <div class="kpi-tile" style="padding:8px 10px;">
                   <div class="kpi-label">参考费用</div>
-                  <div class="kpi-value mono">$${s.estimatedCostUsd.toFixed(3)}</div>
+                  <div class="kpi-value mono" style="font-size:14.5px;">${fmtCostCompact(s.estimatedCostUsd)}</div>
                 </div>
               </div>
-              <div style="margin-top:8px;">
+              <div style="margin-top:7px;">
                 ${s.categories
                   .slice(0, 4)
                   .map(
@@ -586,33 +597,65 @@ function renderMonitorShell(data: OverviewPayload): string {
       }
     </div>
 
-    <div class="card">
+    <div class="card quota-hero-card">
       <div class="card-head">
-        <div class="card-title">5 小时 / 7 天配额余量</div>
-        <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
+        <div class="card-title">
+          <span>5 小时 / 7 天配额余量</span>
+          <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
+        </div>
+        ${tierBadge}
       </div>
       ${renderQuotaPools(data.quota)}
     </div>
   `;
 }
 
-function computeHeatmapQuantileThresholds(days: HeatmapDay[], metric: HeatMetricMode): [number, number, number] {
-  const nonZero = days
-    .map((d) => (metric === 'requests' ? d.requests : metric === 'cost' ? (d.costUsd ?? 0) : d.tokens))
-    .filter((v) => v > 0)
-    .sort((a, b) => a - b);
+function fmtDurationZh(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 10) return `≈${sec.toFixed(1)} 秒`;
+  if (sec < 60) return `≈${Math.round(sec)} 秒`;
+  const m = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return rem > 0 ? `≈${m}分${rem}秒` : `≈${m}分钟`;
+}
+
+function fmtCostCompact(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  if (usd < 1) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+function shortModelLabel(name: string): string {
+  if (name.length <= 24) return name;
+  return `${name.slice(0, 22)}…`;
+}
+
+function computeQuantileThresholds(values: number[]): [number, number, number] {
+  const nonZero = values.filter((v) => v > 0).sort((a, b) => a - b);
   if (nonZero.length === 0) return [0, 0, 0];
   const at = (p: number) => nonZero[Math.min(nonZero.length - 1, Math.floor((nonZero.length - 1) * p))];
   return [at(0.25), at(0.55), at(0.82)];
 }
 
-function computeHeatmapLevel(d: HeatmapDay, metric: HeatMetricMode, thresholds: [number, number, number]): number {
-  const val = metric === 'requests' ? d.requests : metric === 'cost' ? (d.costUsd ?? 0) : d.tokens;
+function valToHeatLevel(val: number, thresholds: [number, number, number]): number {
   if (val <= 0) return 0;
   if (val >= thresholds[2] && thresholds[2] > 0) return 4;
   if (val >= thresholds[1] && thresholds[1] > 0) return 3;
   if (val >= thresholds[0] && thresholds[0] > 0) return 2;
   return 1;
+}
+
+function pickMetricVal(item: { tokens: number; requests: number; costUsd?: number }, metric: HeatMetricMode): number {
+  return metric === 'requests' ? item.requests : metric === 'cost' ? (item.costUsd ?? 0) : item.tokens;
+}
+
+function fmtHeatShortVal(item: { tokens: number; requests: number; costUsd?: number }, metric: HeatMetricMode): string {
+  if (metric === 'requests') return item.requests > 0 ? `${item.requests}次` : '—';
+  if (metric === 'cost') return (item.costUsd ?? 0) > 0 ? fmtCostCompact(item.costUsd ?? 0) : '—';
+  return item.tokens > 0 ? fmtNum(item.tokens) : '—';
 }
 
 function copyTextFallback(text: string): Promise<boolean> {
@@ -648,7 +691,203 @@ function effortDisplayName(effort: string): string {
   return '中 · 均衡';
 }
 
-/** 全局总览主页（默认全屏首页：多周期时间范围 + 高密 Hero 指标 + 习惯分析 + 全宽趋势柱图 + 无空白热力图 + 5h/7d 配额 + 模型排行 + 异常掉缓存访问明细） */
+/** 渲染高颜值多周期光学热力图（随周期智能呈现 24h×15m / 7d×24h / 30d 日历卡 / 智能裁剪周历） */
+function renderUnifiedHeatmapBody(
+  rich: RichUsageDashboardData | null,
+  fallbackDays: HeatmapDay[],
+  range: UsageTimeRange,
+  pref: HeatmapViewPref,
+  metric: HeatMetricMode,
+  scannedSessions: number
+): { title: string; subtitle: string; bodyHtml: string; footLeft: string } {
+  const todayKey = (() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  })();
+  const hourAxis = Array.from({ length: 24 }, (_, h) =>
+    `<span class="hm-hour-tick mono">${h % 3 === 0 ? String(h).padStart(2, '0') : ''}</span>`
+  ).join('');
+
+  // 模式 A：今日 24 小时 × 15 分钟精细热力矩阵（96 格）
+  if (pref === 'smart' && range === 'today' && rich?.todayQuarterSlots && rich.todayQuarterSlots.length === 96) {
+    const slots = rich.todayQuarterSlots;
+    const thresholds = computeQuantileThresholds(slots.map((sl) => pickMetricVal(sl, metric)));
+    const activeSlots = slots.filter((sl) => pickMetricVal(sl, metric) > 0).length;
+    const rowLabels = [':00', ':15', ':30', ':45'];
+    const rowsHtml = rowLabels
+      .map((rl, q) => {
+        const cells = Array.from({ length: 24 }, (_, h) => {
+          const sl = slots[h * 4 + q];
+          const lv = valToHeatLevel(pickMetricVal(sl, metric), thresholds);
+          const tip = `今天 ${sl.label}–${String(h).padStart(2, '0')}:${String(q * 15 + 14).padStart(2, '0')} · ${fmtNum(sl.tokens)} tokens · ${sl.requests} 次请求 · ${fmtCostCompact(sl.costUsd)}`;
+          return `<div class="hm-mcell l${lv}" title="${esc(tip)}"></div>`;
+        }).join('');
+        return `<div class="hm-matrix-row is-no-right"><span class="hm-row-label mono">${rl}</span><div class="hm-matrix-cells">${cells}</div></div>`;
+      })
+      .join('');
+    return {
+      title: '今日 24 小时用量热力矩阵（15 分钟 / 格）',
+      subtitle: '纵轴为每小时四刻钟、横轴为 00–23 时 · 悬停任意格子查看精确消耗明细',
+      bodyHtml: `
+        <div class="hm-stage">
+          <div class="hm-matrix-axis-row is-no-right"><span></span><div class="hm-hour-ticks">${hourAxis}</div></div>
+          <div class="hm-matrix-rows">${rowsHtml}</div>
+        </div>
+      `,
+      footLeft: `今日活跃 ${activeSlots} / 96 个时段 · 覆盖桌面端 + CLI`
+    };
+  }
+
+  // 模式 B：近 7 天 × 24 小时日-时热力矩阵
+  if (pref === 'smart' && range === '7d' && rich?.weeklyHourMatrix && rich.weeklyHourMatrix.length > 0) {
+    const rows = rich.weeklyHourMatrix;
+    const allVals: number[] = [];
+    for (const r of rows) {
+      for (const h of r.hours) allVals.push(pickMetricVal(h, metric));
+    }
+    const thresholds = computeQuantileThresholds(allVals);
+    const activeHours = allVals.filter((v) => v > 0).length;
+    const rowsHtml = rows
+      .map((r) => {
+        const cells = r.hours
+          .map((h) => {
+            const lv = valToHeatLevel(pickMetricVal(h, metric), thresholds);
+            const tip = `${r.date}（周${r.weekday}）${String(h.hour).padStart(2, '0')}:00 · ${fmtNum(h.tokens)} tokens · ${h.requests} 次请求 · ${fmtCostCompact(h.costUsd)}`;
+            return `<div class="hm-mcell l${lv}" title="${esc(tip)}"></div>`;
+          })
+          .join('');
+        const rowSum = fmtHeatShortVal(
+          { tokens: r.totalTokens, requests: r.totalRequests, costUsd: r.totalCostUsd },
+          metric
+        );
+        return `
+          <div class="hm-matrix-row">
+            <span class="hm-row-label mono"><span>${esc(r.shortLabel)}</span><span style="opacity:.65;">周${r.weekday}</span></span>
+            <div class="hm-matrix-cells">${cells}</div>
+            <span class="hm-row-total mono">${esc(rowSum)}</span>
+          </div>
+        `;
+      })
+      .join('');
+    return {
+      title: '近 7 天 × 24 小时用量热力矩阵',
+      subtitle: '纵轴为最近 7 天、横轴为 00–23 时 · 一眼定位全天编码峰值与节奏分布',
+      bodyHtml: `
+        <div class="hm-stage">
+          <div class="hm-matrix-axis-row"><span></span><div class="hm-hour-ticks">${hourAxis}</div><span class="hm-row-total">日合计</span></div>
+          <div class="hm-matrix-rows">${rowsHtml}</div>
+        </div>
+      `,
+      footLeft: `近 7 天共活跃 ${activeHours} 个小时 · 扫描 ${scannedSessions} 个会话`
+    };
+  }
+
+  // 模式 C：近 30 天精致 10×3 日历热力卡（默认视图，零大片空白）
+  if (pref === 'smart' && range === '30d') {
+    const weekdayNames = ['日', '一', '二', '三', '四', '五', '六'];
+    const raw30: HeatmapDay[] =
+      rich?.trendGranularity === 'day' && rich.trendBuckets.length >= 28
+        ? rich.trendBuckets.slice(-30).map((b) => ({
+            date: b.key,
+            tokens: b.tokens,
+            requests: b.requests,
+            costUsd: b.costUsd,
+            level: 0
+          }))
+        : fallbackDays.slice(-30);
+
+    if (raw30.length > 0) {
+      const vals = raw30.map((d) => pickMetricVal(d, metric));
+      const maxVal = vals.reduce((m, v) => (v > m ? v : m), 0);
+      const thresholds = computeQuantileThresholds(vals);
+      const activeCnt = vals.filter((v) => v > 0).length;
+      const cardsHtml = raw30
+        .map((d) => {
+          const val = pickMetricVal(d, metric);
+          const lv = valToHeatLevel(val, thresholds);
+          const barPct = maxVal > 0 && val > 0 ? Math.max(10, Math.round((val / maxVal) * 100)) : 0;
+          const dt = new Date(`${d.date}T12:00:00`);
+          const wk = Number.isNaN(dt.getTime()) ? '' : `周${weekdayNames[dt.getDay()]}`;
+          const tip = `${d.date} ${wk} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求 · ${fmtCostCompact(d.costUsd ?? 0)}`;
+          const isToday = d.date === todayKey;
+          return `
+            <div class="hm-day-card l${lv} ${isToday ? 'is-today' : ''}" title="${esc(tip)}">
+              <div class="hm-day-head mono">
+                <span>${esc(d.date.slice(5))}</span>
+                <span class="hm-day-wk">${wk}</span>
+              </div>
+              <div class="hm-day-val mono">${esc(fmtHeatShortVal(d, metric))}</div>
+              <div class="hm-day-bar"><span style="width:${barPct}%;"></span></div>
+            </div>
+          `;
+        })
+        .join('');
+      return {
+        title: '近 30 天用量日历热力图',
+        subtitle: '10×3 对称日历热力卡 · 光学分位数分级 · 直览每日用量强度与占比条',
+        bodyHtml: `<div class="hm-stage"><div class="hm-cal-30d">${cardsHtml}</div></div>`,
+        footLeft: `近 ${raw30.length} 天中活跃 ${activeCnt} 天 · 扫描 ${scannedSessions} 个会话`
+      };
+    }
+  }
+
+  // 模式 D：智能裁剪周历热力图（自动从最早活跃周开始，保底 12 周，带月轴与星期轴）
+  const weekDays =
+    rich?.trimmedWeeksHeatmap && rich.trimmedWeeksHeatmap.length > 0
+      ? rich.trimmedWeeksHeatmap
+      : fallbackDays.slice(-84);
+  if (weekDays.length === 0) {
+    return {
+      title: '历史用量周历热力图',
+      subtitle: '正在汇总历史用量热力数据...',
+      bodyHtml: '<div class="empty-hint">正在汇总活跃热力图数据...</div>',
+      footLeft: `共扫描 ${scannedSessions} 个会话`
+    };
+  }
+  const vals = weekDays.map((d) => pickMetricVal(d, metric));
+  const thresholds = computeQuantileThresholds(vals);
+  const weekCount = Math.max(1, Math.ceil(weekDays.length / 7));
+  const activeCnt = vals.filter((v) => v > 0).length;
+
+  let prevMonth = '';
+  const monthLabels: string[] = [];
+  for (let w = 0; w < weekCount; w++) {
+    const day = weekDays[w * 7];
+    const m = day ? day.date.slice(0, 7) : '';
+    const mNum = day ? `${Number(day.date.slice(5, 7))}月` : '';
+    if (m && m !== prevMonth) {
+      monthLabels.push(`<span class="hm-month-lbl mono">${mNum}</span>`);
+      prevMonth = m;
+    } else {
+      monthLabels.push('<span class="hm-month-lbl"></span>');
+    }
+  }
+
+  const cellsHtml = weekDays
+    .map((d) => {
+      const lv = valToHeatLevel(pickMetricVal(d, metric), thresholds);
+      const tip = `${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求 · ${fmtCostCompact(d.costUsd ?? 0)}`;
+      return `<div class="heat-cell l${lv}" title="${esc(tip)}"></div>`;
+    })
+    .join('');
+
+  return {
+    title: `活跃周历热力图（近 ${weekCount} 周智能聚焦）`,
+    subtitle: '自动裁剪早期空白周 · 按非零分位数映射星蓝光学色阶 · 悬停查看单日明细',
+    bodyHtml: `
+      <div class="hm-weeks-wrap">
+        <div class="hm-weeks-months" style="grid-template-columns:repeat(${weekCount},minmax(12px,1fr));">${monthLabels.join('')}</div>
+        <div class="hm-weeks-body">
+          <div class="hm-week-days"><span>日</span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span></div>
+          <div class="heatmap-grid">${cellsHtml}</div>
+        </div>
+      </div>
+    `,
+    footLeft: `展示 ${weekDays.length} 天（活跃 ${activeCnt} 天）· 共扫描 ${scannedSessions} 个历史会话`
+  };
+}
+
+/** 全局总览主页（默认全屏首页：额度与订阅类型置顶 + 6 格对称 KPI + 高颜值多周期热力图 + 模型排行 + 对齐弹框的访问明细） */
 function renderOverviewTab(data: OverviewPayload): string {
   const rich: RichUsageDashboardData | null = analyticsData?.richUsage ?? data.richUsage ?? null;
   const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
@@ -680,25 +919,8 @@ function renderOverviewTab(data: OverviewPayload): string {
   const medTtft = rich?.medianTtftMs ?? a?.avgTtftMs ?? data.activeSession?.avgTtftMs ?? null;
   const p90Ttft = rich?.p90TtftMs ?? null;
 
-  // 热力图视图自适应：默认根据真实活跃跨度选择 28 天大格或 53 周全宽，也可手动切换
-  const full53wDays: HeatmapDay[] = bundle?.heatmap ?? a?.heatmap ?? rich?.heatmap ?? [];
-  const rawRichHeat: HeatmapDay[] = rich?.heatmap ?? full53wDays;
-  const resolvedHeatMode: 'recent_28d' | '53w' =
-    heatmapViewPref === 'auto' ? (rich?.heatmapMode ?? (full53wDays.length <= 28 ? 'recent_28d' : '53w')) : heatmapViewPref;
-  const heatmapDays: HeatmapDay[] =
-    resolvedHeatMode === 'recent_28d'
-      ? (rawRichHeat.length <= 28 ? rawRichHeat : rawRichHeat.slice(-28))
-      : full53wDays.length > 28
-        ? full53wDays
-        : rawRichHeat;
-  const heatThresholds = computeHeatmapQuantileThresholds(heatmapDays, heatMetric);
-
-  // 趋势柱状图数据
-  const trendBuckets = rich?.trendBuckets ?? [];
-  const maxTrendVal = trendBuckets.reduce((mx, b) => {
-    const v = trendMetric === 'cost' ? b.costUsd : trendMetric === 'requests' ? b.requests : b.tokens;
-    return v > mx ? v : mx;
-  }, 0);
+  const fallbackHeatDays: HeatmapDay[] = bundle?.heatmap ?? a?.heatmap ?? rich?.heatmap ?? [];
+  const hmView = renderUnifiedHeatmapBody(rich, fallbackHeatDays, usageRange, heatmapViewPref, heatMetric, scannedSessions);
 
   const modelRows = rich?.models ?? [];
   const recentSessions = rich?.recentSessions ?? a?.recentSessions ?? [];
@@ -720,10 +942,27 @@ function renderOverviewTab(data: OverviewPayload): string {
     { id: 'all', label: '全部历史' }
   ];
   const rangeLabel = rangeChoices.find((r) => r.id === usageRange)?.label || '近 30 天';
+  const tierBadge = renderAccountTierBadge(data.quota);
 
   return `
-    <!-- 时间范围切换与口径摘要条 -->
-    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <!-- 1. 置顶：实时模型额度余量（5h / 7d 双窗口 + 账号订阅类型徽标） -->
+    <div class="card quota-hero-card">
+      <div class="card-head">
+        <div class="card-title" style="flex-wrap:wrap;">
+          <span>实时模型额度余量（5 小时 / 7 天双窗口）</span>
+          <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
+          ${tierBadge}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          ${data.quota.account.emailMasked ? `<span class="card-meta mono">${esc(data.quota.account.emailMasked)}</span>` : ''}
+          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">配置默认模型 →</button>
+        </div>
+      </div>
+      ${renderQuotaPools(data.quota)}
+    </div>
+
+    <!-- 2. 时间范围切换与口径摘要条 -->
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         ${rangeChoices
           .map(
@@ -736,10 +975,10 @@ function renderOverviewTab(data: OverviewPayload): string {
       <button type="button" id="reload-analytics-btn" class="btn is-sm">${loadingAnalytics ? '汇总中...' : '重扫本地统计'}</button>
     </div>
 
-    <!-- 6 格高密度 Hero 指标矩阵 -->
-    <div class="hero-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));">
+    <!-- 3. 6 格严格对称 KPI 矩阵（绝不出现 5+1 孤儿换行大片空白） -->
+    <div class="overview-kpi-grid">
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>总 Token（${rangeLabel}）</span><span class="mono">${fmtNum(activeSessionsInRange)} 会话</span></div>
+        <div class="hero-stat-label"><span>总 Token</span><span class="mono">${fmtNum(activeSessionsInRange)} 会话</span></div>
         <div class="hero-stat-val mono">${fmtNum(totalTokens)}</div>
         <div class="tok-split-bar" title="缓存读 ${pctCache}% · 常规输入 ${pctInput}% · 输出 ${pctOutput}% · 思考 ${pctThink}%">
           <span style="width:${pctCache}%;background:#38bdf8;"></span>
@@ -747,13 +986,13 @@ function renderOverviewTab(data: OverviewPayload): string {
           <span style="width:${pctOutput}%;background:#34d399;"></span>
           <span style="width:${pctThink}%;background:#f59e0b;"></span>
         </div>
-        <div class="hero-stat-sub mono">缓存 ${pctCache}% · 输入 ${pctInput}% · 输出 ${pctOutput}%</div>
+        <div class="hero-stat-sub mono">缓 ${pctCache}% · 入 ${pctInput}% · 出 ${pctOutput}%</div>
       </div>
 
       <div class="hero-stat">
         <div class="hero-stat-label">
           <span>估算费用</span>
-          ${cacheSaved > 0 ? `<span class="badge available" style="font-size:10px;padding:1px 6px;">省 $${cacheSaved.toFixed(2)}</span>` : '<span class="mono">离线折算</span>'}
+          ${cacheSaved > 0 ? `<span class="badge available" style="font-size:10px;padding:1px 6px;">省 $${cacheSaved.toFixed(0)}</span>` : '<span class="mono">离线折算</span>'}
         </div>
         <div class="hero-stat-val mono">$${totalCost.toFixed(2)}</div>
         <div class="hero-stat-sub mono">输出 ${fmtNum(tokOutput)} · 思考 ${fmtNum(tokThink)}</div>
@@ -766,12 +1005,12 @@ function renderOverviewTab(data: OverviewPayload): string {
         </div>
         <div class="hero-stat-val mono">${overallCache}%</div>
         <div class="hero-stat-sub mono">
-          命中 ${fmtNum(tokCache)}${cacheDrops > 0 ? ` · <span style="color:#f59e0b;font-weight:600;">掉缓存 ${cacheDrops} 次</span>` : ' · 无异常掉缓存'}
+          命中 ${fmtNum(tokCache)}${cacheDrops > 0 ? ` · <span style="color:#f59e0b;font-weight:600;">掉 ${cacheDrops} 次</span>` : ' · 稳定'}
         </div>
       </div>
 
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>请求次数</span><span class="mono">${rich?.activeDaysCount ?? 0} 活跃天</span></div>
+        <div class="hero-stat-label"><span>请求次数</span><span class="mono">${rich?.activeDaysCount ?? 0} 天</span></div>
         <div class="hero-stat-val mono">${fmtNum(totalRequests)}</div>
         <div class="hero-stat-sub mono">桌面 ${fmtNum(desktopReqs)} · CLI ${fmtNum(cliReqs)}</div>
       </div>
@@ -783,13 +1022,13 @@ function renderOverviewTab(data: OverviewPayload): string {
       </div>
 
       <div class="hero-stat">
-        <div class="hero-stat-label"><span>首字延迟 (TTFT)</span><span class="mono">P50 / P90</span></div>
-        <div class="hero-stat-val mono">${medTtft !== null ? `${medTtft}ms` : '—'}</div>
-        <div class="hero-stat-sub mono">P90 ${p90Ttft !== null ? `${p90Ttft}ms` : '—'}</div>
+        <div class="hero-stat-label"><span>首字延迟</span><span class="mono">P50 / P90</span></div>
+        <div class="hero-stat-val mono">${medTtft !== null ? fmtDurationZh(medTtft) : '—'}</div>
+        <div class="hero-stat-sub mono">P90 ${p90Ttft !== null ? fmtDurationZh(p90Ttft) : '—'}</div>
       </div>
     </div>
 
-    <!-- 活跃习惯与工作节奏速览条 -->
+    <!-- 活跃习惯与工作节奏速览条（4 列对称） -->
     ${
       rich
         ? `<div class="habit-strip">
@@ -813,134 +1052,38 @@ function renderOverviewTab(data: OverviewPayload): string {
         : ''
     }
 
-    <!-- 用量趋势堆叠柱状图（铺满全宽，支持 Token / 费用 / 请求切换） -->
+    <!-- 4. 高颜值多周期用量活跃热力图（替代旧柱状图与 53 周大段冷灰网格） -->
     <div class="card">
       <div class="card-head">
         <div>
-          <div class="card-title">用量趋势分布（${rangeLabel}）</div>
-          <div class="card-meta">按${rich?.trendGranularity === 'hour' ? '小时' : rich?.trendGranularity === 'week' ? '周' : '天'}汇总 · 蓝=缓存读取 / 紫=常规输入 / 绿=模型输出 · 悬停查看明细</div>
+          <div class="card-title">${esc(hmView.title)}</div>
+          <div class="card-meta">${esc(hmView.subtitle)}</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'tokens' ? 'is-primary' : ''}" data-trend="tokens">Token 堆叠</button>
-          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'cost' ? 'is-primary' : ''}" data-trend="cost">估算费用</button>
-          <button type="button" class="btn is-sm trend-metric-btn ${trendMetric === 'requests' ? 'is-primary' : ''}" data-trend="requests">请求次数</button>
-        </div>
-      </div>
-      ${
-        trendBuckets.length > 0
-          ? `<div class="trend-bars-grid" style="grid-template-columns:repeat(${trendBuckets.length},minmax(0,1fr));">
-              ${trendBuckets
-                .map((b, idx) => {
-                  const val = trendMetric === 'cost' ? b.costUsd : trendMetric === 'requests' ? b.requests : b.tokens;
-                  const totalH = maxTrendVal > 0 && val > 0 ? Math.max(6, Math.round((val / maxTrendVal) * 100)) : 0;
-                  const tip = `${b.key} · ${fmtNum(b.tokens)} tokens (缓存 ${fmtNum(b.cacheReadTokens)} / 输入 ${fmtNum(b.inputTokens)} / 输出 ${fmtNum(b.outputTokens)}) · ${b.requests} 次请求 · $${b.costUsd.toFixed(3)}${b.topModel ? ` · 主力 ${b.topModel}` : ''}`;
-                  const showLbl = trendBuckets.length <= 16 || idx % Math.ceil(trendBuckets.length / 12) === 0 || idx === trendBuckets.length - 1;
-                  let innerBars = '';
-                  if (totalH > 0) {
-                    if (trendMetric === 'tokens') {
-                      const bt = Math.max(1, b.cacheReadTokens + b.inputTokens + b.outputTokens);
-                      const hOut = Math.max(1, Math.round((b.outputTokens / bt) * totalH));
-                      const hIn = Math.max(1, Math.round((b.inputTokens / bt) * totalH));
-                      const hCache = Math.max(1, totalH - hOut - hIn);
-                      innerBars = `<div class="trend-seg-output" style="height:${hOut}%;"></div><div class="trend-seg-input" style="height:${hIn}%;"></div><div class="trend-seg-cache" style="height:${hCache}%;"></div>`;
-                    } else if (trendMetric === 'cost') {
-                      innerBars = `<div class="trend-seg-input" style="height:${totalH}%;"></div>`;
-                    } else {
-                      innerBars = `<div class="trend-seg-output" style="height:${totalH}%;"></div>`;
-                    }
-                  }
-                  return `
-                    <div class="trend-col" title="${esc(tip)}">
-                      <div class="trend-bar-track">${innerBars}</div>
-                      <div class="trend-lbl mono">${showLbl ? esc(b.label) : '&nbsp;'}</div>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>`
-          : '<div class="empty-hint">该时间范围内暂无趋势数据</div>'
-      }
-    </div>
-
-    <!-- 5h / 7d 全局配额余量（含周期时间推进参考标尺） -->
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">
-          实时模型额度余量（5 小时 / 7 天双窗口）
-          <span class="badge ${data.quota.state}">${stateLabel(data.quota.state)}</span>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          ${data.quota.account.emailMasked ? `<span class="card-meta mono">${esc(data.quota.account.emailMasked)}</span>` : ''}
-          <button type="button" class="btn is-sm jump-tab-btn" data-jump-tab="quota">配置默认模型 →</button>
-        </div>
-      </div>
-      ${renderQuotaPools(data.quota)}
-    </div>
-
-    <!-- 自适应全宽无空白活跃热力图 -->
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">${resolvedHeatMode === 'recent_28d' ? '近 28 天活跃热力图（全宽大格）' : '53 周全年活跃热力图（全宽自适应）'}</div>
-          <div class="card-meta">采用非零分位数分级 · 自动铺满卡片宽度消除空白 · 悬停查看单日完整明细</div>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="btn is-sm heat-mode-btn ${resolvedHeatMode === 'recent_28d' ? 'is-primary' : ''}" data-hmode="recent_28d">近 28 天</button>
-          <button type="button" class="btn is-sm heat-mode-btn ${resolvedHeatMode === '53w' ? 'is-primary' : ''}" data-hmode="53w">53 周全景</button>
+          <button type="button" class="btn is-sm heat-mode-btn ${heatmapViewPref === 'smart' ? 'is-primary' : ''}" data-hmode="smart">周期视图</button>
+          <button type="button" class="btn is-sm heat-mode-btn ${heatmapViewPref === 'weeks' ? 'is-primary' : ''}" data-hmode="weeks">周历视图</button>
           <span style="width:1px;height:14px;background:var(--p-border);"></span>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'tokens' ? 'is-primary' : ''}" data-metric="tokens">Token</button>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'requests' ? 'is-primary' : ''}" data-metric="requests">请求数</button>
           <button type="button" class="btn is-sm heat-metric-btn ${heatMetric === 'cost' ? 'is-primary' : ''}" data-metric="cost">估算费用</button>
         </div>
       </div>
-      ${
-        heatmapDays.length > 0
-          ? `
-        <div class="heatmap-wrap">
-          <div class="heatmap-grid ${resolvedHeatMode === 'recent_28d' ? 'is-28d' : ''}">
-            ${heatmapDays
-              .map((d) => {
-                const lv = computeHeatmapLevel(d, heatMetric, heatThresholds);
-                const costTxt = typeof d.costUsd === 'number' ? ` · $${d.costUsd.toFixed(3)}` : '';
-                const tip = `${d.date} · ${fmtNum(d.tokens)} tokens · ${d.requests} 次请求${costTxt}`;
-                if (resolvedHeatMode === 'recent_28d') {
-                  const valLabel =
-                    heatMetric === 'requests'
-                      ? d.requests > 0
-                        ? `${d.requests}次`
-                        : ''
-                      : heatMetric === 'cost'
-                        ? (d.costUsd ?? 0) > 0
-                          ? `$${(d.costUsd ?? 0).toFixed(2)}`
-                          : ''
-                        : d.tokens > 0
-                          ? fmtNum(d.tokens)
-                          : '';
-                  return `<div class="heat-cell l${lv}" title="${esc(tip)}"><span>${d.date.slice(5)}</span>${valLabel ? `<span class="mono" style="font-size:9px;opacity:0.9;">${valLabel}</span>` : ''}</div>`;
-                }
-                return `<div class="heat-cell l${lv}" title="${esc(tip)}"></div>`;
-              })
-              .join('')}
-          </div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-          <span class="card-meta mono">展示 ${heatmapDays.length} 天 · 共扫描 ${scannedSessions} 个历史会话</span>
-          <span class="heat-legend">
-            <span>少</span>
-            <span class="heat-legend-dot" style="background:var(--p-heat-0);"></span>
-            <span class="heat-legend-dot" style="background:var(--p-heat-1);"></span>
-            <span class="heat-legend-dot" style="background:var(--p-heat-2);"></span>
-            <span class="heat-legend-dot" style="background:var(--p-heat-3);"></span>
-            <span class="heat-legend-dot" style="background:var(--p-heat-4);"></span>
-            <span>多</span>
-          </span>
-        </div>
-      `
-          : '<div class="empty-hint">正在汇总活跃热力图数据...</div>'
-      }
+      ${hmView.bodyHtml}
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:9px;flex-wrap:wrap;gap:6px;">
+        <span class="card-meta mono">${esc(hmView.footLeft)}</span>
+        <span class="heat-legend">
+          <span>少</span>
+          <span class="heat-legend-dot" style="background:var(--p-heat-0);"></span>
+          <span class="heat-legend-dot" style="background:var(--p-heat-1);"></span>
+          <span class="heat-legend-dot" style="background:var(--p-heat-2);"></span>
+          <span class="heat-legend-dot" style="background:var(--p-heat-3);"></span>
+          <span class="heat-legend-dot" style="background:var(--p-heat-4);"></span>
+          <span>多</span>
+        </span>
+      </div>
     </div>
 
-    <!-- 双栏：模型用量排行（占比条 + 速度 + 费用） + 最近活跃会话 -->
+    <!-- 5. 双栏：模型用量排行 + 最近活跃会话 -->
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
@@ -951,7 +1094,7 @@ function renderOverviewTab(data: OverviewPayload): string {
           modelRows.length > 0
             ? `<div style="overflow-x:auto;">
                 <table class="data-table">
-                  <thead><tr><th>模型 & 占比</th><th>请求</th><th>缓存率</th><th>均速 / 峰值</th><th>参考费</th></tr></thead>
+                  <thead><tr><th>模型 & 占比</th><th class="r">请求</th><th class="r">缓存率</th><th class="r">均速 / 峰值</th><th class="r">参考费</th></tr></thead>
                   <tbody>
                     ${modelRows
                       .slice(0, 10)
@@ -965,10 +1108,10 @@ function renderOverviewTab(data: OverviewPayload): string {
                           </div>
                           <div class="model-share-bar"><div class="model-share-fill" style="width:${Math.max(2, m.sharePercent)}%;"></div></div>
                         </td>
-                        <td class="mono">${m.requests}</td>
-                        <td class="mono">${m.cacheHitRate}%</td>
-                        <td class="mono" style="white-space:nowrap;">${m.avgTps !== null ? `${m.avgTps}` : '—'}${m.peakTps !== null ? ` / ${m.peakTps}` : ''} t/s</td>
-                        <td class="mono">$${m.estimatedCostUsd.toFixed(3)}</td>
+                        <td class="r mono">${m.requests}</td>
+                        <td class="r mono">${m.cacheHitRate}%</td>
+                        <td class="r mono">${m.avgTps !== null ? `${m.avgTps}` : '—'}${m.peakTps !== null ? ` / ${m.peakTps}` : ''} t/s</td>
+                        <td class="r mono log-cost">${fmtCostCompact(m.estimatedCostUsd)}</td>
                       </tr>
                     `
                       )
@@ -1006,12 +1149,12 @@ function renderOverviewTab(data: OverviewPayload): string {
       </div>
     </div>
 
-    <!-- 全局最近访问记录表（含短间隔异常掉缓存标注） -->
+    <!-- 6. 全局访问记录明细表（完全对齐对话弹框字段：时间/所属会话/实际模型/输入/输出/缓存命中率/费用/首字耗时/耗时/速度/状态） -->
     <div class="card">
       <div class="card-head">
         <div>
           <div class="card-title">全局访问记录明细（最新 ${filteredLogs.length} / ${rawLogs.length} 条）</div>
-          <div class="card-meta">按时间倒序汇总模型调用、缓存命中、异常掉缓存预警与吞吐耗时</div>
+          <div class="card-meta">悬停输入 / 输出列可查看新增输入、缓存读取与深度思考拆分明细</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <input id="overview-log-filter" class="input" style="width:170px;padding:4.5px 9px;font-size:11.5px;" placeholder="筛选会话名或模型..." value="${esc(logFilterQuery)}" />
@@ -1024,44 +1167,55 @@ function renderOverviewTab(data: OverviewPayload): string {
       </div>
       ${
         filteredLogs.length > 0
-          ? `<div style="overflow-x:auto;max-height:360px;">
+          ? `<div style="overflow-x:auto;max-height:380px;">
               <table class="data-table">
                 <thead>
                   <tr>
                     <th>时间</th>
                     <th>所属会话</th>
-                    <th>来源</th>
-                    <th>模型</th>
-                    <th>输入 / 缓存</th>
-                    <th>输出</th>
-                    <th>缓存率</th>
-                    <th>速度</th>
-                    <th>耗时</th>
-                    <th>费用</th>
+                    <th>实际模型</th>
+                    <th class="r">输入</th>
+                    <th class="r">输出</th>
+                    <th class="r">缓存命中率</th>
+                    <th class="r">费用</th>
+                    <th class="r">首字耗时</th>
+                    <th class="r">耗时</th>
+                    <th class="r">速度</th>
+                    <th class="r">状态</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${filteredLogs
-                    .slice(0, 60)
-                    .map(
-                      (r) => `
-                    <tr>
-                      <td class="mono" style="white-space:nowrap;">${fmtTime(r.timestampMs)}</td>
-                      <td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.conversationTitle)}">${esc(r.conversationTitle)}</td>
-                      <td><span class="badge unknown" style="font-size:10px;padding:1px 6px;">${r.source === 'desktop' ? '桌面' : 'CLI'}</span></td>
-                      <td class="mono" style="white-space:nowrap;">${esc(r.modelName)}</td>
-                      <td class="mono" style="white-space:nowrap;">${fmtNum(r.inputTokens)} / ${fmtNum(r.cacheReadTokens)}</td>
-                      <td class="mono">${fmtNum(r.outputTokens)}</td>
-                      <td class="mono" style="white-space:nowrap;">
-                        <span class="badge ${r.cacheHitRate >= 80 ? 'available' : r.cacheHitRate < 40 ? 'low' : 'unknown'}" style="font-size:10px;padding:1px 6px;">${r.cacheHitRate}%</span>
-                        ${r.cacheDropped ? '<span class="badge low" style="font-size:9.5px;padding:1px 5px;margin-left:3px;" title="5 分钟热窗内连续请求缓存命中率骤降">掉缓存</span>' : ''}
-                      </td>
-                      <td class="mono">${r.tps !== null ? `${r.tps} t/s` : '—'}</td>
-                      <td class="mono">${r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'}</td>
-                      <td class="mono">$${r.costUsd.toFixed(4)}</td>
-                    </tr>
-                  `
-                    )
+                    .slice(0, 80)
+                    .map((r) => {
+                      const totalIn = r.totalInputTokens ?? r.inputTokens + r.cacheReadTokens;
+                      const dur = r.durationMs ?? r.streamingMs;
+                      const durCls = !dur ? '' : dur >= 30_000 ? 'log-dur-slow' : dur >= 10_000 ? 'log-dur-mid' : 'log-dur-fast';
+                      const inTip = `新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`;
+                      const outTip =
+                        r.thinkingTokens > 0
+                          ? `总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）`
+                          : `总输出 ${fmtNum(r.outputTokens)}`;
+                      const ok = (r.status ?? 'ok') === 'ok';
+                      const srcPrefix = r.source === 'cli' ? '[CLI] ' : '';
+                      return `
+                      <tr>
+                        <td class="mono" style="white-space:nowrap;color:var(--p-text-muted);">${fmtTime(r.timestampMs)}</td>
+                        <td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(`${srcPrefix}${r.conversationTitle}`)}">${esc(`${srcPrefix}${r.conversationTitle}`)}</td>
+                        <td style="max-width:175px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550;" title="${esc(r.modelName)}">${esc(shortModelLabel(r.modelName))}</td>
+                        <td class="r mono" title="${esc(inTip)}">${fmtNum(totalIn)}</td>
+                        <td class="r mono" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
+                        <td class="r mono">
+                          ${r.cacheHitRate.toFixed(2)}%${r.cacheDropped ? ' <span class="badge low" style="font-size:9.5px;padding:0.5px 5px;" title="5 分钟热窗内连续请求缓存命中率骤降">掉缓存</span>' : ''}
+                        </td>
+                        <td class="r mono log-cost">${fmtCostCompact(r.costUsd)}</td>
+                        <td class="r mono">${fmtDurationZh(r.ttftMs)}</td>
+                        <td class="r mono ${durCls}">${fmtDurationZh(dur)}</td>
+                        <td class="r mono">${r.tps !== null ? `${r.tps} tok/s` : '—'}</td>
+                        <td class="r"><span class="log-st ${ok ? 'is-ok' : 'is-err'}">● ${ok ? '成功' : '异常'}</span></td>
+                      </tr>
+                    `;
+                    })
                     .join('')}
                 </tbody>
               </table>
@@ -1540,22 +1694,12 @@ function bindEvents(data: OverviewPayload): void {
     render();
   });
 
-  // 全局总览：时间范围、趋势指标、热力图视图与维度、重扫、访问记录筛选
+  // 全局总览：时间范围、热力图视图与维度、重扫、访问记录筛选
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.usage-range-btn')) {
     btn.addEventListener('click', () => {
       const r = btn.dataset.range as UsageTimeRange | undefined;
       if (r && r !== usageRange) {
         void ensureAnalyticsLoaded(true, r);
-      }
-    });
-  }
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.trend-metric-btn')) {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.trend as TrendMetricMode | undefined;
-      if (m) {
-        trendMetric = m;
-        render();
       }
     });
   }

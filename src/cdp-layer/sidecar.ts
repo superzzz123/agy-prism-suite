@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
+import { detectInstalledApps, executeLocalFileAction } from '../core/file-actions.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
 import { runMascotQuickQuery, type MascotAskKind } from '../core/mascot-assistant.js';
 import { QuotaService } from '../core/quota-service.js';
@@ -64,6 +65,7 @@ function buildInjectSource(settings: PluginSettings, docGen: string): string {
     flags: settings.layer2Cdp,
     localization: settings.localization,
     defaultModel: settings.defaultModel,
+    installedApps: detectInstalledApps().map((a) => ({ id: a.id, label: a.label, kind: a.kind })),
     customLocalePack
   });
   const bundleCode = readFileSync(resolveClientBundlePath(), 'utf8');
@@ -324,15 +326,21 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             });
           }
         } else if (body.type === 'open_local_file' && body.filePath) {
-          const targetPath = resolve(body.filePath);
-          if (!existsSync(targetPath)) {
-            notifyToast('目标路径在本地不存在');
-          } else if (process.platform === 'darwin') {
-            const args = body.reveal ? ['-R', targetPath] : [targetPath];
-            execFile('open', args, { timeout: 5000 }, (err) => {
-              if (err) notifyToast(`打开失败：${err.message}`);
-            });
-          }
+          const fileAction =
+            body.action === 'reveal' || body.action === 'open_with' || body.action === 'copy_file'
+              ? body.action
+              : body.reveal
+                ? 'reveal'
+                : 'default';
+          void executeLocalFileAction({
+            filePath: body.filePath,
+            action: fileAction,
+            appId: typeof (body as Record<string, unknown>).appId === 'string' ? String((body as Record<string, unknown>).appId) : undefined,
+            line: typeof (body as Record<string, unknown>).line === 'number' ? Number((body as Record<string, unknown>).line) : undefined,
+            col: typeof (body as Record<string, unknown>).col === 'number' ? Number((body as Record<string, unknown>).col) : undefined
+          }).then((res) => {
+            notifyToast(res.message);
+          });
         }
       }
     } catch {

@@ -2,11 +2,10 @@
 
 
 // src/cdp-layer/sidecar.ts
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir8 } from "node:os";
-import { dirname, join as join11, resolve } from "node:path";
+import { existsSync as existsSync12, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync5, unlinkSync as unlinkSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir9 } from "node:os";
+import { dirname as dirname2, join as join12, resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/auto-title-service.ts
@@ -1162,9 +1161,322 @@ async function runAutoTitleWorker(options) {
   }
 }
 
+// src/core/file-actions.ts
+import { execFile, spawn as spawn2 } from "node:child_process";
+import { existsSync as existsSync5, statSync as statSync4 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname, extname, join as join5, resolve } from "node:path";
+var WINDOWS_DANGEROUS_EXTS = /* @__PURE__ */ new Set([
+  ".exe",
+  ".bat",
+  ".cmd",
+  ".com",
+  ".ps1",
+  ".psm1",
+  ".vbs",
+  ".vbe",
+  ".js",
+  ".jse",
+  ".wsf",
+  ".wsh",
+  ".msi",
+  ".msp",
+  ".lnk",
+  ".scr",
+  ".pif",
+  ".reg",
+  ".hta",
+  ".cpl",
+  ".jar",
+  ".appref-ms"
+]);
+var BATCH_UNSAFE_RE = /[&|<>^%!`"\r\n]/;
+var cachedApps = null;
+function findFirstExisting(paths) {
+  for (const p of paths) {
+    if (p && existsSync5(p)) return p;
+  }
+  return null;
+}
+function detectInstalledApps(force = false) {
+  const now = Date.now();
+  if (!force && cachedApps && now - cachedApps.ts < 6e4) {
+    return cachedApps.items;
+  }
+  const out = [];
+  const home = homedir4();
+  if (process.platform === "darwin") {
+    const appRoots = ["/Applications", join5(home, "Applications")];
+    const macSpecs = [
+      { id: "vscode", label: "Visual Studio Code", kind: "editor", bundle: "Visual Studio Code.app", cliRel: "Contents/Resources/app/bin/code" },
+      { id: "vscode-insiders", label: "VS Code Insiders", kind: "editor", bundle: "Visual Studio Code - Insiders.app", cliRel: "Contents/Resources/app/bin/code" },
+      { id: "cursor", label: "Cursor", kind: "editor", bundle: "Cursor.app", cliRel: "Contents/Resources/app/bin/cursor" },
+      { id: "windsurf", label: "Windsurf", kind: "editor", bundle: "Windsurf.app", cliRel: "Contents/Resources/app/bin/windsurf" },
+      { id: "trae", label: "Trae", kind: "editor", bundle: "Trae.app", cliRel: "Contents/Resources/app/bin/trae" },
+      { id: "zed", label: "Zed", kind: "editor", bundle: "Zed.app", cliRel: "Contents/MacOS/cli" },
+      { id: "sublime", label: "Sublime Text", kind: "editor", bundle: "Sublime Text.app", cliRel: "Contents/SharedSupport/bin/subl" },
+      { id: "idea", label: "IntelliJ IDEA", kind: "editor", bundle: "IntelliJ IDEA.app", cliRel: "Contents/MacOS/idea" },
+      { id: "webstorm", label: "WebStorm", kind: "editor", bundle: "WebStorm.app", cliRel: "Contents/MacOS/webstorm" },
+      { id: "pycharm", label: "PyCharm", kind: "editor", bundle: "PyCharm.app", cliRel: "Contents/MacOS/pycharm" },
+      { id: "goland", label: "GoLand", kind: "editor", bundle: "GoLand.app", cliRel: "Contents/MacOS/goland" },
+      { id: "xcode", label: "Xcode", kind: "editor", bundle: "Xcode.app" },
+      { id: "iterm", label: "iTerm", kind: "terminal", bundle: "iTerm.app" },
+      { id: "warp", label: "Warp", kind: "terminal", bundle: "Warp.app" },
+      { id: "ghostty", label: "Ghostty", kind: "terminal", bundle: "Ghostty.app" },
+      { id: "terminal", label: "\u7EC8\u7AEF (Terminal)", kind: "terminal", bundle: "Utilities/Terminal.app" }
+    ];
+    for (const sp of macSpecs) {
+      const candidates = sp.bundle.startsWith("Utilities/") ? [`/System/Applications/${sp.bundle}`, `/Applications/${sp.bundle}`] : appRoots.map((root) => join5(root, sp.bundle));
+      const appPath = findFirstExisting(candidates);
+      if (!appPath) continue;
+      const cliPath = sp.cliRel && existsSync5(join5(appPath, sp.cliRel)) ? join5(appPath, sp.cliRel) : void 0;
+      out.push({ id: sp.id, label: sp.label, kind: sp.kind, execPath: appPath, cliPath });
+    }
+  } else if (process.platform === "win32") {
+    const localApp = process.env.LOCALAPPDATA || join5(home, "AppData", "Local");
+    const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const progFiles86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const winSpecs = [
+      {
+        id: "vscode",
+        label: "Visual Studio Code",
+        kind: "editor",
+        paths: [
+          join5(localApp, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
+          join5(progFiles, "Microsoft VS Code", "bin", "code.cmd")
+        ]
+      },
+      {
+        id: "cursor",
+        label: "Cursor",
+        kind: "editor",
+        paths: [join5(localApp, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd")]
+      },
+      {
+        id: "windsurf",
+        label: "Windsurf",
+        kind: "editor",
+        paths: [join5(localApp, "Programs", "Windsurf", "bin", "windsurf.cmd")]
+      },
+      {
+        id: "notepadpp",
+        label: "Notepad++",
+        kind: "editor",
+        paths: [join5(progFiles, "Notepad++", "notepad++.exe"), join5(progFiles86, "Notepad++", "notepad++.exe")]
+      },
+      {
+        id: "sublime",
+        label: "Sublime Text",
+        kind: "editor",
+        paths: [join5(progFiles, "Sublime Text", "subl.exe"), join5(progFiles, "Sublime Text 3", "subl.exe")]
+      },
+      {
+        id: "wt",
+        label: "Windows Terminal",
+        kind: "terminal",
+        paths: [join5(localApp, "Microsoft", "WindowsApps", "wt.exe")]
+      },
+      {
+        id: "git-bash",
+        label: "Git Bash",
+        kind: "terminal",
+        paths: [join5(progFiles, "Git", "git-bash.exe")]
+      }
+    ];
+    for (const sp of winSpecs) {
+      const hit = findFirstExisting(sp.paths);
+      if (hit) {
+        out.push({ id: sp.id, label: sp.label, kind: sp.kind, execPath: hit, cliPath: hit });
+      }
+    }
+  } else {
+    const linuxSpecs = [
+      { id: "vscode", label: "Visual Studio Code", kind: "editor", paths: ["/usr/bin/code", "/usr/local/bin/code"] },
+      { id: "cursor", label: "Cursor", kind: "editor", paths: ["/usr/bin/cursor", "/usr/local/bin/cursor"] },
+      { id: "zed", label: "Zed", kind: "editor", paths: ["/usr/bin/zed", join5(home, ".local/bin/zed")] }
+    ];
+    for (const sp of linuxSpecs) {
+      const hit = findFirstExisting(sp.paths);
+      if (hit) out.push({ id: sp.id, label: sp.label, kind: sp.kind, execPath: hit, cliPath: hit });
+    }
+  }
+  cachedApps = { ts: now, items: out };
+  return out;
+}
+function normalizeLocalFilePath(rawPath) {
+  let s = rawPath.trim();
+  let line;
+  let col;
+  const hashIdx = s.lastIndexOf("#");
+  if (hashIdx > 0) {
+    const frag = s.slice(hashIdx + 1);
+    const m = frag.match(/^L?(\d+)(?:(?:C|:)(\d+))?(?:-L?\d+)?$/i);
+    if (m) {
+      line = Number.parseInt(m[1], 10);
+      if (m[2]) col = Number.parseInt(m[2], 10);
+      s = s.slice(0, hashIdx);
+    }
+  }
+  if (s.startsWith("file://")) {
+    s = s.replace(/^file:\/\//i, "");
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+    }
+    if (/^\/[A-Za-z]:\//.test(s)) {
+      s = s.slice(1).replace(/\//g, "\\");
+    } else if (process.platform === "win32" && s.startsWith("//")) {
+      s = `\\\\${s.slice(2).replace(/\//g, "\\")}`;
+    }
+  }
+  const normalized = /^[A-Za-z]:[\\/]/.test(s) || s.startsWith("\\\\") ? s : resolve(s);
+  return { path: normalized, line, col };
+}
+function spawnDetached(bin, args, opts) {
+  return new Promise((resolvePromise) => {
+    try {
+      const child = spawn2(bin, args, {
+        detached: true,
+        stdio: "ignore",
+        cwd: opts?.cwd,
+        windowsVerbatimArguments: opts?.windowsVerbatimArguments,
+        windowsHide: true
+      });
+      child.on("error", (err) => resolvePromise({ ok: false, error: err.message }));
+      child.unref();
+      resolvePromise({ ok: true });
+    } catch (err) {
+      resolvePromise({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+}
+async function executeLocalFileAction(req) {
+  const parsed = normalizeLocalFilePath(req.filePath);
+  const targetPath = parsed.path;
+  const line = req.line ?? parsed.line;
+  const col = req.col ?? parsed.col;
+  if (!existsSync5(targetPath)) {
+    return { ok: false, message: `\u8DEF\u5F84\u4E0D\u5B58\u5728\uFF1A${targetPath}` };
+  }
+  let isDir = false;
+  try {
+    isDir = statSync4(targetPath).isDirectory();
+  } catch {
+  }
+  const folderDir = isDir ? targetPath : dirname(targetPath);
+  if (req.action === "copy_file") {
+    if (process.platform === "darwin") {
+      return new Promise((resolvePromise) => {
+        execFile(
+          "osascript",
+          ["-e", 'set the clipboard to POSIX file (system attribute "AGY_COPY_FILE_PATH")'],
+          { env: { ...process.env, AGY_COPY_FILE_PATH: targetPath }, timeout: 5e3 },
+          (err) => {
+            if (err) resolvePromise({ ok: false, message: `\u590D\u5236\u6587\u4EF6\u5931\u8D25\uFF1A${err.message}` });
+            else resolvePromise({ ok: true, message: "\u5DF2\u590D\u5236\u6587\u4EF6\u5230\u526A\u8D34\u677F" });
+          }
+        );
+      });
+    }
+    if (process.platform === "win32") {
+      return new Promise((resolvePromise) => {
+        execFile(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -LiteralPath $env:AGY_COPY_FILE_PATH"],
+          { env: { ...process.env, AGY_COPY_FILE_PATH: targetPath }, windowsHide: true, timeout: 6e3 },
+          (err) => {
+            if (err) resolvePromise({ ok: false, message: `\u590D\u5236\u6587\u4EF6\u5931\u8D25\uFF1A${err.message}` });
+            else resolvePromise({ ok: true, message: "\u5DF2\u590D\u5236\u6587\u4EF6\u5230\u526A\u8D34\u677F" });
+          }
+        );
+      });
+    }
+    return { ok: false, message: "\u5F53\u524D\u5E73\u53F0\u6682\u4E0D\u652F\u6301\u590D\u5236\u6587\u4EF6\u5BF9\u8C61\uFF0C\u8BF7\u4F7F\u7528\u590D\u5236\u8DEF\u5F84" };
+  }
+  if (req.action === "reveal") {
+    if (process.platform === "darwin") {
+      const r2 = await spawnDetached("open", ["-R", targetPath]);
+      return r2.ok ? { ok: true, message: "\u5DF2\u5728 Finder \u4E2D\u663E\u793A" } : { ok: false, message: r2.error || "\u6253\u5F00 Finder \u5931\u8D25" };
+    }
+    if (process.platform === "win32") {
+      const isDriveRoot = /^[A-Za-z]:\\?$/.test(targetPath);
+      const args = isDriveRoot ? [targetPath] : [`/select,"${targetPath.replace(/"/g, "")}"`];
+      const r2 = await spawnDetached("explorer.exe", args, { windowsVerbatimArguments: !isDriveRoot });
+      return r2.ok ? { ok: true, message: "\u5DF2\u5728\u8D44\u6E90\u7BA1\u7406\u5668\u4E2D\u663E\u793A" } : { ok: false, message: r2.error || "\u6253\u5F00\u8D44\u6E90\u7BA1\u7406\u5668\u5931\u8D25" };
+    }
+    const r = await spawnDetached("xdg-open", [folderDir]);
+    return r.ok ? { ok: true, message: "\u5DF2\u6253\u5F00\u6240\u5728\u6587\u4EF6\u5939" } : { ok: false, message: r.error || "\u6253\u5F00\u6587\u4EF6\u5939\u5931\u8D25" };
+  }
+  if (req.action === "default") {
+    if (process.platform === "win32" && !isDir) {
+      const ext = extname(targetPath).toLowerCase();
+      if (WINDOWS_DANGEROUS_EXTS.has(ext)) {
+        return { ok: false, message: `\u5B89\u5168\u62E6\u622A\uFF1A\u7981\u6B62\u4EE5\u9ED8\u8BA4\u65B9\u5F0F\u76F4\u63A5\u8FD0\u884C ${ext} \u6587\u4EF6\uFF0C\u8BF7\u6539\u7528\u7F16\u8F91\u5668\u6253\u5F00` };
+      }
+      const r2 = await spawnDetached("explorer.exe", [targetPath]);
+      return r2.ok ? { ok: true, message: "\u5DF2\u7528\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00" } : { ok: false, message: r2.error || "\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00\u5931\u8D25" };
+    }
+    if (process.platform === "darwin") {
+      const r2 = await spawnDetached("open", [targetPath]);
+      return r2.ok ? { ok: true, message: "\u5DF2\u7528\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00" } : { ok: false, message: r2.error || "\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00\u5931\u8D25" };
+    }
+    const r = await spawnDetached("xdg-open", [targetPath]);
+    return r.ok ? { ok: true, message: "\u5DF2\u7528\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00" } : { ok: false, message: r.error || "\u9ED8\u8BA4\u5E94\u7528\u6253\u5F00\u5931\u8D25" };
+  }
+  if (req.action === "open_with" && req.appId) {
+    const apps = detectInstalledApps();
+    const app = apps.find((a) => a.id === req.appId);
+    if (!app) return { ok: false, message: `\u672A\u627E\u5230\u5E94\u7528\uFF1A${req.appId}` };
+    if (app.kind === "terminal") {
+      if (process.platform === "darwin") {
+        const r2 = await spawnDetached("open", ["-a", app.execPath, folderDir]);
+        return r2.ok ? { ok: true, message: `\u5DF2\u5728 ${app.label} \u4E2D\u6253\u5F00\u76EE\u5F55` } : { ok: false, message: r2.error || "\u6253\u5F00\u7EC8\u7AEF\u5931\u8D25" };
+      }
+      if (process.platform === "win32") {
+        const args = app.id === "wt" ? ["-d", folderDir] : [`--cd=${folderDir}`];
+        const r2 = await spawnDetached(app.execPath, args);
+        return r2.ok ? { ok: true, message: `\u5DF2\u5728 ${app.label} \u4E2D\u6253\u5F00\u76EE\u5F55` } : { ok: false, message: r2.error || "\u6253\u5F00\u7EC8\u7AEF\u5931\u8D25" };
+      }
+      return { ok: false, message: "\u6682\u4E0D\u652F\u6301\u5728\u6B64\u5E73\u53F0\u62C9\u8D77\u8BE5\u7EC8\u7AEF" };
+    }
+    const lineTarget = line && !isDir ? `${targetPath}:${line}${col ? `:${col}` : ""}` : targetPath;
+    if (app.cliPath) {
+      if (process.platform === "win32" && app.cliPath.toLowerCase().endsWith(".cmd")) {
+        if (BATCH_UNSAFE_RE.test(targetPath)) {
+          return { ok: false, message: "\u8DEF\u5F84\u542B\u7279\u6B8A\u5B57\u7B26\uFF0C\u65E0\u6CD5\u901A\u8FC7\u6279\u5904\u7406\u542F\u52A8\u5668\u6253\u5F00" };
+        }
+        const args = line && !isDir ? ["/d", "/s", "/c", `"${app.cliPath}" -g "${lineTarget}"`] : ["/d", "/s", "/c", `"${app.cliPath}" "${targetPath}"`];
+        const r2 = await spawnDetached("cmd.exe", args, { windowsVerbatimArguments: true });
+        return r2.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r2.error || "\u6253\u5F00\u5931\u8D25" };
+      }
+      if (["vscode", "vscode-insiders", "cursor", "windsurf", "trae"].includes(app.id)) {
+        const args = line && !isDir ? ["-g", lineTarget] : [targetPath];
+        const r2 = await spawnDetached(app.cliPath, args);
+        return r2.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r2.error || "\u6253\u5F00\u5931\u8D25" };
+      }
+      if (app.id === "zed" || app.id === "sublime") {
+        const r2 = await spawnDetached(app.cliPath, [lineTarget]);
+        return r2.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r2.error || "\u6253\u5F00\u5931\u8D25" };
+      }
+      if (["idea", "webstorm", "pycharm", "goland"].includes(app.id)) {
+        const args = line && !isDir ? ["--line", String(line), targetPath] : [targetPath];
+        const r2 = await spawnDetached(app.cliPath, args);
+        return r2.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r2.error || "\u6253\u5F00\u5931\u8D25" };
+      }
+    }
+    if (process.platform === "darwin") {
+      const r2 = await spawnDetached("open", ["-a", app.execPath, targetPath]);
+      return r2.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r2.error || "\u6253\u5F00\u5931\u8D25" };
+    }
+    const r = await spawnDetached(app.execPath, [targetPath]);
+    return r.ok ? { ok: true, message: `\u5DF2\u7528 ${app.label} \u6253\u5F00` } : { ok: false, message: r.error || "\u6253\u5F00\u5931\u8D25" };
+  }
+  return { ok: false, message: "\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u64CD\u4F5C" };
+}
+
 // src/core/locale-loader.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // src/i18n/locales/en.ts
 var LOCALE_EN = {
@@ -2856,7 +3168,7 @@ var packRegistry = new Map(
 // src/core/locale-loader.ts
 var LOCALE_CODE_RE = /^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/;
 function resolveLocalesDir(dataDir2) {
-  return join5(dataDir2, "locales");
+  return join6(dataDir2, "locales");
 }
 function sanitizeStringRecord(raw) {
   const out = {};
@@ -2909,14 +3221,14 @@ function parseLocalePackFile(filePath) {
 }
 function scanCustomLocalePacks(dataDir2) {
   const dir = resolveLocalesDir(dataDir2);
-  if (!existsSync5(dir)) return [];
+  if (!existsSync6(dir)) return [];
   const result = [];
   const seen = /* @__PURE__ */ new Set();
   try {
     const entries = readdirSync2(dir).sort();
     for (const name of entries) {
       if (!name.endsWith(".json") || name.endsWith(".example.json")) continue;
-      const pack = parseLocalePackFile(join5(dir, name));
+      const pack = parseLocalePackFile(join6(dir, name));
       if (!pack || seen.has(pack.code)) continue;
       seen.add(pack.code);
       result.push(pack);
@@ -2946,10 +3258,10 @@ function loadActiveCustomLocalePack(dataDir2, localeCode) {
 }
 
 // src/core/mascot-assistant.ts
-import { execFileSync as execFileSync2, spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync6, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
-import { homedir as homedir4, tmpdir as tmpdir2 } from "node:os";
-import { join as join6 } from "node:path";
+import { execFileSync as execFileSync2, spawn as spawn3 } from "node:child_process";
+import { existsSync as existsSync7, mkdtempSync as mkdtempSync2, rmSync as rmSync2 } from "node:fs";
+import { homedir as homedir5, tmpdir as tmpdir2 } from "node:os";
+import { join as join7 } from "node:path";
 var SPECIES_PERSONA = {
   "prism-sprite": { name: "\u68F1\u955C\u7CBE\u7075", style: "\u7075\u52A8\u6E05\u6F88\u3001\u559C\u6B22\u7528\u5149\u5B66\u4E0E\u5149\u8C31\u6BD4\u55BB\u3001\u7B80\u77ED\u6E29\u67D4" },
   "quantum-fox": { name: "\u91CF\u5B50\u72D0", style: "\u673A\u7075\u5143\u6C14\u3001\u5E72\u52B2\u5341\u8DB3\u3001\u5E26\u4E00\u70B9\u4FCF\u76AE\u9F13\u52B1\u611F" },
@@ -2967,17 +3279,17 @@ var MASCOT_REPLY_SCHEMA = JSON.stringify({
 function findAgyBinary2() {
   const candidates = [
     process.env.AGY_BIN?.trim(),
-    join6(homedir4(), ".local", "bin", "agy"),
+    join7(homedir5(), ".local", "bin", "agy"),
     "/opt/homebrew/bin/agy",
     "/usr/local/bin/agy",
     "/Applications/Antigravity.app/Contents/Resources/app/bin/agy"
   ].filter((p) => Boolean(p));
   for (const p of candidates) {
-    if (existsSync6(p)) return p;
+    if (existsSync7(p)) return p;
   }
   try {
     const out = execFileSync2("which", ["agy"], { encoding: "utf8", timeout: 2500 }).trim();
-    if (out && existsSync6(out)) return out;
+    if (out && existsSync7(out)) return out;
   } catch {
   }
   return null;
@@ -3174,10 +3486,10 @@ async function runMascotQuickQuery(input) {
   ]) {
     delete childEnv[key];
   }
-  const scratchCwd = mkdtempSync2(join6(tmpdir2(), "agy-prism-mascot-"));
+  const scratchCwd = mkdtempSync2(join7(tmpdir2(), "agy-prism-mascot-"));
   const promptText = buildPromptText(input);
   return new Promise((resolvePromise) => {
-    const child = spawn2(
+    const child = spawn3(
       agyBin,
       [
         "--input-format",
@@ -3275,8 +3587,8 @@ async function runMascotQuickQuery(input) {
 }
 
 // src/core/quota-service.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync5, readFileSync as readFileSync6, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join8 } from "node:path";
 var CACHE_TTL_MS = 15e3;
 var STALE_THRESHOLD_MS = 18e4;
 var MAX_SAMPLES = 240;
@@ -3300,7 +3612,7 @@ function classifyFraction(fraction, lowThresholdPct) {
 }
 function loadSamples(filePath) {
   try {
-    if (!existsSync7(filePath)) return [];
+    if (!existsSync8(filePath)) return [];
     const parsed = JSON.parse(readFileSync6(filePath, "utf8"));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -3310,7 +3622,7 @@ function loadSamples(filePath) {
 function saveSamples(dataDir2, samples) {
   try {
     mkdirSync5(dataDir2, { recursive: true });
-    const filePath = join7(dataDir2, "quota-samples.json");
+    const filePath = join8(dataDir2, "quota-samples.json");
     const tmpPath = `${filePath}.${process.pid}.tmp`;
     writeFileSync4(tmpPath, JSON.stringify(samples.slice(-MAX_SAMPLES)), { encoding: "utf8", mode: 384 });
     renameSync4(tmpPath, filePath);
@@ -3400,7 +3712,7 @@ var QuotaService = class {
         state: classifyFraction(frac, lowThresholdPct)
       };
     });
-    const samplesPath = join7(this.dataDir, "quota-samples.json");
+    const samplesPath = join8(this.dataDir, "quota-samples.json");
     const samples = loadSamples(samplesPath);
     let samplesDirty = false;
     const rawGroups = summaryRes.data?.response?.groups ?? [];
@@ -3492,9 +3804,9 @@ var QuotaService = class {
 };
 
 // src/core/session-search.ts
-import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync9, readFileSync as readFileSync7 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join9 } from "node:path";
 function stripSystemTags(text) {
   return text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, " ").replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, " ").replace(/<\/?USER_REQUEST>/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -3510,7 +3822,7 @@ function extractSnippet(text, queryLower) {
 var SessionSearchService = class {
   appDataDir;
   constructor(appDataDir) {
-    this.appDataDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join8(homedir5(), ".gemini", "antigravity");
+    this.appDataDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join9(homedir6(), ".gemini", "antigravity");
   }
   async listSessions(options) {
     const res = await callConversationServiceRpc("ListConversations", {
@@ -3563,7 +3875,7 @@ var SessionSearchService = class {
           archived: sess.archived
         });
       }
-      const transcriptPath = join8(
+      const transcriptPath = join9(
         this.appDataDir,
         "brain",
         sess.conversationId,
@@ -3571,7 +3883,7 @@ var SessionSearchService = class {
         "logs",
         "transcript.jsonl"
       );
-      if (!existsSync8(transcriptPath)) continue;
+      if (!existsSync9(transcriptPath)) continue;
       try {
         const raw = readFileSync7(transcriptPath, "utf8");
         if (!raw.toLowerCase().includes(qLower)) continue;
@@ -3645,10 +3957,10 @@ var SessionSearchService = class {
 };
 
 // src/core/sqlite-analytics.ts
-import { existsSync as existsSync9, readdirSync as readdirSync3, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync10, readdirSync as readdirSync3, statSync as statSync5 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir as homedir6 } from "node:os";
-import { basename as basename2, join as join9 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { basename as basename2, join as join10 } from "node:path";
 
 // src/core/protobuf.ts
 function readVarint(bytes, start) {
@@ -3850,9 +4162,9 @@ var SqliteAnalyticsService = class {
   desktopDir;
   cliDir;
   constructor(appDataDir) {
-    const home = homedir6();
-    this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join9(home, ".gemini", "antigravity");
-    this.cliDir = join9(home, ".gemini", "antigravity-cli");
+    const home = homedir7();
+    this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join10(home, ".gemini", "antigravity");
+    this.cliDir = join10(home, ".gemini", "antigravity-cli");
   }
   isSqliteAvailable() {
     return DatabaseSyncClass !== null;
@@ -3860,8 +4172,8 @@ var SqliteAnalyticsService = class {
   readSummariesMap() {
     const map = /* @__PURE__ */ new Map();
     if (!DatabaseSyncClass) return map;
-    const dbPath = join9(this.desktopDir, "conversation_summaries.db");
-    if (!existsSync9(dbPath)) return map;
+    const dbPath = join10(this.desktopDir, "conversation_summaries.db");
+    if (!existsSync10(dbPath)) return map;
     let db = null;
     try {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
@@ -3888,15 +4200,15 @@ var SqliteAnalyticsService = class {
     return map;
   }
   readConversationDb(filePath) {
-    if (!DatabaseSyncClass || !existsSync9(filePath)) return null;
+    if (!DatabaseSyncClass || !existsSync10(filePath)) return null;
     let stamp = "";
     let fallbackMtime = 0;
     try {
-      const mainSt = statSync4(filePath);
+      const mainSt = statSync5(filePath);
       fallbackMtime = mainSt.mtimeMs;
       let walPart = "";
       try {
-        const walSt = statSync4(`${filePath}-wal`);
+        const walSt = statSync5(`${filePath}-wal`);
         walPart = `${walSt.mtimeMs}:${walSt.size}`;
         if (walSt.mtimeMs > fallbackMtime) fallbackMtime = walSt.mtimeMs;
       } catch {
@@ -4142,16 +4454,16 @@ var SqliteAnalyticsService = class {
     };
   }
   listDbFiles(dir, source) {
-    const convDir = join9(dir, "conversations");
-    if (!existsSync9(convDir)) return [];
+    const convDir = join10(dir, "conversations");
+    if (!existsSync10(convDir)) return [];
     try {
       return readdirSync3(convDir).filter((f) => f.endsWith(".db")).map((f) => {
-        const filePath = join9(convDir, f);
+        const filePath = join10(convDir, f);
         let mtimeMs = 0;
         try {
-          mtimeMs = statSync4(filePath).mtimeMs;
+          mtimeMs = statSync5(filePath).mtimeMs;
           try {
-            const walMtime = statSync4(`${filePath}-wal`).mtimeMs;
+            const walMtime = statSync5(`${filePath}-wal`).mtimeMs;
             if (walMtime > mtimeMs) mtimeMs = walMtime;
           } catch {
           }
@@ -4180,8 +4492,8 @@ var SqliteAnalyticsService = class {
     const strict = Boolean(options?.strict);
     const targetId = preferredConversationId !== void 0 ? preferredConversationId.trim() : strict ? "" : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || "";
     if (targetId) {
-      const desktopFile = join9(this.desktopDir, "conversations", `${targetId}.db`);
-      if (existsSync9(desktopFile)) {
+      const desktopFile = join10(this.desktopDir, "conversations", `${targetId}.db`);
+      if (existsSync10(desktopFile)) {
         const parsed2 = this.readConversationDb(desktopFile);
         if (parsed2) {
           return this.buildSessionMetrics(
@@ -4193,8 +4505,8 @@ var SqliteAnalyticsService = class {
           );
         }
       }
-      const cliFile = join9(this.cliDir, "conversations", `${targetId}.db`);
-      if (existsSync9(cliFile)) {
+      const cliFile = join10(this.cliDir, "conversations", `${targetId}.db`);
+      if (existsSync10(cliFile)) {
         const parsed2 = this.readConversationDb(cliFile);
         if (parsed2) {
           return this.buildSessionMetrics(targetId, "cli", parsed2, summaries.get(targetId), 0);
@@ -4533,6 +4845,41 @@ var SqliteAnalyticsService = class {
     for (let cursor = new Date(start53w); cursor <= endDay; cursor.setDate(cursor.getDate() + 1)) {
       heatMap53w.set(toDateKey(cursor), { tokens: 0, requests: 0, costUsd: 0 });
     }
+    const todayQuarterSlots = [];
+    for (let h = 0; h < 24; h++) {
+      for (let q = 0; q < 4; q++) {
+        const hh = String(h).padStart(2, "0");
+        const mm = String(q * 15).padStart(2, "0");
+        todayQuarterSlots.push({
+          hour: h,
+          quarter: q,
+          label: `${hh}:${mm}`,
+          tokens: 0,
+          requests: 0,
+          costUsd: 0
+        });
+      }
+    }
+    const weekdayNames = ["\u65E5", "\u4E00", "\u4E8C", "\u4E09", "\u56DB", "\u4E94", "\u516D"];
+    const weeklyHourMap = /* @__PURE__ */ new Map();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      const key = toDateKey(d);
+      weeklyHourMap.set(key, {
+        date: key,
+        shortLabel: `${d.getMonth() + 1}/${d.getDate()}`,
+        weekday: weekdayNames[d.getDay()],
+        totalTokens: 0,
+        totalRequests: 0,
+        totalCostUsd: 0,
+        hours: Array.from({ length: 24 }, (_, hour) => ({
+          hour,
+          tokens: 0,
+          requests: 0,
+          costUsd: 0
+        }))
+      });
+    }
     const trendGranularity = range === "today" ? "hour" : range === "all" ? "week" : "day";
     const trendMap = /* @__PURE__ */ new Map();
     if (trendGranularity === "hour") {
@@ -4645,6 +4992,27 @@ var SqliteAnalyticsService = class {
           hCell.costUsd += cost;
         }
         activeDayTokens.set(dKey, (activeDayTokens.get(dKey) ?? 0) + tok);
+        if (ts >= todayStart && ts < todayStart + 864e5) {
+          const qIdx = dObj.getHours() * 4 + Math.floor(dObj.getMinutes() / 15);
+          const qSlot = todayQuarterSlots[qIdx];
+          if (qSlot) {
+            qSlot.tokens += tok;
+            qSlot.requests += 1;
+            qSlot.costUsd += cost;
+          }
+        }
+        const weekRow = weeklyHourMap.get(dKey);
+        if (weekRow) {
+          const hr = weekRow.hours[dObj.getHours()];
+          if (hr) {
+            hr.tokens += tok;
+            hr.requests += 1;
+            hr.costUsd += cost;
+          }
+          weekRow.totalTokens += tok;
+          weekRow.totalRequests += 1;
+          weekRow.totalCostUsd += cost;
+        }
         sessionTotalTok += tok;
         if (g.modelName && g.modelName !== "Unknown") latestModel = g.modelName;
         if (g.context) {
@@ -4806,27 +5174,52 @@ var SqliteAnalyticsService = class {
     const earliestActiveMs = allNonZeroDates.length > 0 ? Date.parse(`${allNonZeroDates[0]}T00:00:00`) : nowMs;
     const activeSpanDays = Math.ceil((nowMs - earliestActiveMs) / 864e5);
     const heatmapMode = activeSpanDays <= 35 && range !== "all" ? "recent_28d" : "53w";
-    const rawHeatEntries = heatmapMode === "recent_28d" ? [...heatMap53w.entries()].slice(-28) : [...heatMap53w.entries()];
-    const nonZeroVals = rawHeatEntries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
-    const p25 = nonZeroVals[Math.floor(nonZeroVals.length * 0.25)] ?? 1;
-    const p50 = nonZeroVals[Math.floor(nonZeroVals.length * 0.5)] ?? 1;
-    const p80 = nonZeroVals[Math.floor(nonZeroVals.length * 0.8)] ?? 1;
-    const heatmap = rawHeatEntries.map(([date, v]) => {
-      let level = 0;
-      if (v.tokens > 0) {
-        if (v.tokens >= p80) level = 4;
-        else if (v.tokens >= p50) level = 3;
-        else if (v.tokens >= p25) level = 2;
-        else level = 1;
-      }
-      return {
-        date,
-        tokens: v.tokens,
-        requests: v.requests,
-        costUsd: Number(v.costUsd.toFixed(4)),
-        level
-      };
-    });
+    const all53wEntries = [...heatMap53w.entries()];
+    const rawHeatEntries = heatmapMode === "recent_28d" ? all53wEntries.slice(-28) : all53wEntries;
+    const toLeveledHeatmap = (entries) => {
+      const nz = entries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
+      const q25 = nz[Math.floor(nz.length * 0.25)] ?? 1;
+      const q50 = nz[Math.floor(nz.length * 0.5)] ?? 1;
+      const q80 = nz[Math.floor(nz.length * 0.8)] ?? 1;
+      return entries.map(([date, v]) => {
+        let level = 0;
+        if (v.tokens > 0) {
+          if (v.tokens >= q80) level = 4;
+          else if (v.tokens >= q50) level = 3;
+          else if (v.tokens >= q25) level = 2;
+          else level = 1;
+        }
+        return {
+          date,
+          tokens: v.tokens,
+          requests: v.requests,
+          costUsd: Number(v.costUsd.toFixed(4)),
+          level
+        };
+      });
+    };
+    const heatmap = toLeveledHeatmap(rawHeatEntries);
+    const firstActiveIdx = all53wEntries.findIndex(([, v]) => v.tokens > 0 || v.requests > 0);
+    let trimStartIdx = Math.max(0, all53wEntries.length - 84);
+    if (firstActiveIdx >= 0) {
+      const aligned = Math.max(0, Math.floor(firstActiveIdx / 7) * 7 - 7);
+      trimStartIdx = Math.min(trimStartIdx, aligned);
+    }
+    trimStartIdx = Math.floor(trimStartIdx / 7) * 7;
+    const trimmedWeeksHeatmap = toLeveledHeatmap(all53wEntries.slice(trimStartIdx));
+    const weeklyHourMatrix = [...weeklyHourMap.values()].map(
+      (row) => ({
+        ...row,
+        totalCostUsd: Number(row.totalCostUsd.toFixed(4)),
+        hours: row.hours.map((h) => ({
+          ...h,
+          costUsd: Number(h.costUsd.toFixed(4))
+        }))
+      })
+    );
+    for (const sl of todayQuarterSlots) {
+      sl.costUsd = Number(sl.costUsd.toFixed(4));
+    }
     const totalTokens = totalInputTokens + totalCacheReadTokens + totalOutputTokens;
     const totalPrompt = totalInputTokens + totalCacheReadTokens;
     const overallCacheHitRate = totalPrompt > 0 ? Number((totalCacheReadTokens / totalPrompt * 100).toFixed(1)) : 0;
@@ -4910,6 +5303,9 @@ var SqliteAnalyticsService = class {
       trendBuckets,
       heatmapMode,
       heatmap,
+      trimmedWeeksHeatmap,
+      todayQuarterSlots,
+      weeklyHourMatrix,
       models,
       recentSessions: recentSessions.slice(0, 12),
       recentRequests: recentRequests.slice(0, maxRequests)
@@ -4918,9 +5314,9 @@ var SqliteAnalyticsService = class {
 };
 
 // src/core/task-progress.ts
-import { existsSync as existsSync10, readFileSync as readFileSync8, statSync as statSync5 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { basename as basename3, join as join10 } from "node:path";
+import { existsSync as existsSync11, readFileSync as readFileSync8, statSync as statSync6 } from "node:fs";
+import { homedir as homedir8 } from "node:os";
+import { basename as basename3, join as join11 } from "node:path";
 var TOOL_LABEL_MAP = {
   read_file: "\u8BFB\u53D6\u6587\u4EF6",
   write_file: "\u5199\u5165\u6587\u4EF6",
@@ -5014,7 +5410,7 @@ function unwrapJsonString(val) {
 }
 function readTailLines(filePath, maxBytes = 14e5) {
   try {
-    const st = statSync5(filePath);
+    const st = statSync6(filePath);
     if (st.size <= 0) return [];
     const content = readFileSync8(filePath, "utf8");
     const slice = content.length > maxBytes ? content.slice(-maxBytes) : content;
@@ -5031,19 +5427,19 @@ var TaskProgressService = class {
   brainRoot;
   cache = /* @__PURE__ */ new Map();
   constructor(brainRoot) {
-    this.brainRoot = brainRoot || join10(homedir7(), ".gemini", "antigravity", "brain");
+    this.brainRoot = brainRoot || join11(homedir8(), ".gemini", "antigravity", "brain");
   }
   getTaskProgress(conversationId) {
     const cid = (conversationId || "").trim();
     if (!cid) return null;
-    const convDir = join10(this.brainRoot, cid);
-    if (!existsSync10(convDir)) return null;
-    const transcriptPath = join10(convDir, ".system_generated", "logs", "transcript.jsonl");
-    const taskMdPath = join10(convDir, "task.md");
-    const planMdPath = join10(convDir, "plan.md");
+    const convDir = join11(this.brainRoot, cid);
+    if (!existsSync11(convDir)) return null;
+    const transcriptPath = join11(convDir, ".system_generated", "logs", "transcript.jsonl");
+    const taskMdPath = join11(convDir, "task.md");
+    const planMdPath = join11(convDir, "plan.md");
     const statStamp = (p) => {
       try {
-        const s = statSync5(p);
+        const s = statSync6(p);
         return `${s.mtimeMs}:${s.size}`;
       } catch {
         return "0";
@@ -5054,7 +5450,7 @@ var TaskProgressService = class {
     if (hit && hit.stamp === stamp) {
       return hit.snapshot;
     }
-    const lines = existsSync10(transcriptPath) ? readTailLines(transcriptPath) : [];
+    const lines = existsSync11(transcriptPath) ? readTailLines(transcriptPath) : [];
     const parsedLines = [];
     for (const line of lines) {
       try {
@@ -5141,9 +5537,9 @@ var TaskProgressService = class {
       }
     }
     let source = latestSteps.length > 0 ? "steps" : "transcript";
-    if (latestSteps.length === 0 && existsSync10(taskMdPath)) {
+    if (latestSteps.length === 0 && existsSync11(taskMdPath)) {
       try {
-        const st = statSync5(taskMdPath);
+        const st = statSync6(taskMdPath);
         if (st.mtimeMs + 5 * 6e4 >= startedAtMs) {
           const leaves = parseMarkdownChecklistLeaves(readFileSync8(taskMdPath, "utf8"));
           if (leaves.length > 0) {
@@ -5218,7 +5614,7 @@ var TaskProgressService = class {
 };
 
 // src/cdp-layer/sidecar.ts
-var __dirname = dirname(fileURLToPath(import.meta.url));
+var __dirname = dirname2(fileURLToPath(import.meta.url));
 var dataDir = resolveDataDir();
 var quotaService = new QuotaService(dataDir);
 var analyticsService = new SqliteAnalyticsService();
@@ -5227,9 +5623,9 @@ var searchService = new SessionSearchService();
 var activeSessions = /* @__PURE__ */ new Map();
 var lastSettingsFingerprint = "";
 function resolveClientBundlePath() {
-  const adjacent = resolve(__dirname, "cdp-client.js");
-  if (existsSync11(adjacent)) return adjacent;
-  return resolve(__dirname, "../../dist/cdp-client.js");
+  const adjacent = resolve2(__dirname, "cdp-client.js");
+  if (existsSync12(adjacent)) return adjacent;
+  return resolve2(__dirname, "../../dist/cdp-client.js");
 }
 function buildInjectSource(settings, docGen) {
   const customLocalePack = settings.localization.enabled ? loadActiveCustomLocalePack(dataDir, settings.localization.locale) : null;
@@ -5243,6 +5639,7 @@ function buildInjectSource(settings, docGen) {
     flags: settings.layer2Cdp,
     localization: settings.localization,
     defaultModel: settings.defaultModel,
+    installedApps: detectInstalledApps().map((a) => ({ id: a.id, label: a.label, kind: a.kind })),
     customLocalePack
   });
   const bundleCode = readFileSync9(resolveClientBundlePath(), "utf8");
@@ -5252,7 +5649,7 @@ ${bundleCode}`;
 function writeStatus(state, message, enabled) {
   try {
     mkdirSync6(dataDir, { recursive: true });
-    const filePath = join11(dataDir, "layer2-status.json");
+    const filePath = join12(dataDir, "layer2-status.json");
     const payload = {
       enabled,
       state,
@@ -5269,18 +5666,18 @@ function writeStatus(state, message, enabled) {
 }
 function resolveDevToolsPortFile() {
   const fromEnv = process.env.AGY_BROWSER_ACTIVE_PORT_FILE?.trim();
-  if (fromEnv && existsSync11(fromEnv)) return fromEnv;
+  if (fromEnv && existsSync12(fromEnv)) return fromEnv;
   if (process.platform === "darwin") {
-    return join11(homedir8(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
+    return join12(homedir9(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
   }
   if (process.platform === "win32") {
-    return join11(process.env.APPDATA || join11(homedir8(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort");
+    return join12(process.env.APPDATA || join12(homedir9(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort");
   }
-  return join11(process.env.XDG_CONFIG_HOME || join11(homedir8(), ".config"), "Antigravity", "DevToolsActivePort");
+  return join12(process.env.XDG_CONFIG_HOME || join12(homedir9(), ".config"), "Antigravity", "DevToolsActivePort");
 }
 function readDebugPort() {
   const p = resolveDevToolsPortFile();
-  if (!existsSync11(p)) return null;
+  if (!existsSync12(p)) return null;
   try {
     const firstLine = readFileSync9(p, "utf8").split(/\r?\n/)[0]?.trim() || "";
     const port = Number.parseInt(firstLine, 10);
@@ -5461,15 +5858,16 @@ function attachTarget(target, settings) {
             });
           }
         } else if (body.type === "open_local_file" && body.filePath) {
-          const targetPath = resolve(body.filePath);
-          if (!existsSync11(targetPath)) {
-            notifyToast("\u76EE\u6807\u8DEF\u5F84\u5728\u672C\u5730\u4E0D\u5B58\u5728");
-          } else if (process.platform === "darwin") {
-            const args = body.reveal ? ["-R", targetPath] : [targetPath];
-            execFile("open", args, { timeout: 5e3 }, (err) => {
-              if (err) notifyToast(`\u6253\u5F00\u5931\u8D25\uFF1A${err.message}`);
-            });
-          }
+          const fileAction = body.action === "reveal" || body.action === "open_with" || body.action === "copy_file" ? body.action : body.reveal ? "reveal" : "default";
+          void executeLocalFileAction({
+            filePath: body.filePath,
+            action: fileAction,
+            appId: typeof body.appId === "string" ? String(body.appId) : void 0,
+            line: typeof body.line === "number" ? Number(body.line) : void 0,
+            col: typeof body.col === "number" ? Number(body.col) : void 0
+          }).then((res) => {
+            notifyToast(res.message);
+          });
         }
       }
     } catch {
@@ -5518,8 +5916,8 @@ async function pollLoop() {
 }
 function consumeHostActionQueue() {
   if (activeSessions.size === 0) return;
-  const actionPath = join11(dataDir, "host-action.json");
-  if (!existsSync11(actionPath)) return;
+  const actionPath = join12(dataDir, "host-action.json");
+  if (!existsSync12(actionPath)) return;
   try {
     const raw = readFileSync9(actionPath, "utf8");
     unlinkSync2(actionPath);

@@ -32,11 +32,11 @@ html[data-prism-theme="obsidian"] {
   --p-cell-hover: #262b38;
   --p-cell-text: #e2e8f0;
   --p-glow: radial-gradient(ellipse 56% 36% at 50% 0%, rgba(56, 189, 248, 0.18) 0%, rgba(99, 102, 241, 0.09) 50%, transparent 100%);
-  --p-heat-0: #1b202b;
-  --p-heat-1: #134e4a;
-  --p-heat-2: #0f766e;
-  --p-heat-3: #14b8a6;
-  --p-heat-4: #5eead4;
+  --p-heat-0: #182032;
+  --p-heat-1: #173a5e;
+  --p-heat-2: #1d64a8;
+  --p-heat-3: #38bdf8;
+  --p-heat-4: #818cf8;
   --p-scroll-thumb: rgba(148, 163, 184, 0.34);
   --p-scroll-track: transparent;
 }
@@ -116,8 +116,8 @@ html[data-prism-theme="aurora"] {
     radial-gradient(ellipse 58% 36% at 82% 6%, rgba(168, 85, 247, 0.22) 0%, transparent 65%),
     radial-gradient(ellipse 45% 28% at 50% 100%, rgba(20, 184, 166, 0.12) 0%, transparent 70%);
   --p-heat-0: #131c31;
-  --p-heat-1: #164e63;
-  --p-heat-2: #0284c7;
+  --p-heat-1: #1b3a66;
+  --p-heat-2: #2563eb;
   --p-heat-3: #38bdf8;
   --p-heat-4: #a78bfa;
   --p-scroll-thumb: rgba(125, 211, 252, 0.3);
@@ -155,11 +155,11 @@ html[data-prism-theme="crystal"] {
   --p-cell-hover: #e1e8f5;
   --p-cell-text: #1e293b;
   --p-glow: radial-gradient(ellipse 62% 34% at 50% 0%, rgba(56, 189, 248, 0.16) 0%, rgba(139, 92, 246, 0.08) 54%, transparent 100%);
-  --p-heat-0: #e8eef6;
-  --p-heat-1: #99f6e4;
-  --p-heat-2: #2dd4bf;
-  --p-heat-3: #0d9488;
-  --p-heat-4: #115e59;
+  --p-heat-0: #edf2f9;
+  --p-heat-1: #cde3ff;
+  --p-heat-2: #7db6ff;
+  --p-heat-3: #3b82f6;
+  --p-heat-4: #1d4ed8;
   --p-scroll-thumb: rgba(100, 116, 139, 0.34);
   --p-scroll-track: transparent;
 }
@@ -195,11 +195,11 @@ html[data-prism-theme="host"] {
   --p-cell-hover: var(--color-background-secondary, #282e3d);
   --p-cell-text: var(--color-text-primary, #e2e8f0);
   --p-glow: none;
-  --p-heat-0: rgba(148, 163, 184, 0.16);
-  --p-heat-1: rgba(20, 184, 166, 0.3);
-  --p-heat-2: rgba(20, 184, 166, 0.52);
-  --p-heat-3: rgba(20, 184, 166, 0.76);
-  --p-heat-4: #14b8a6;
+  --p-heat-0: rgba(148, 163, 184, 0.14);
+  --p-heat-1: rgba(59, 130, 246, 0.24);
+  --p-heat-2: rgba(59, 130, 246, 0.48);
+  --p-heat-3: rgba(37, 99, 235, 0.74);
+  --p-heat-4: #2563eb;
   --p-scroll-thumb: rgba(148, 163, 184, 0.35);
   --p-scroll-track: transparent;
 }
@@ -283,9 +283,170 @@ html[data-prism-theme="aurora"][data-prism-motion="full"] body::before {
 }
 
 .prism-root.is-monitor-shell {
-  max-width: 520px;
-  padding: 10px 12px 20px;
+  max-width: 100%;
+  padding: 10px 11px 20px;
+  overflow-x: hidden;
 }
+
+.prism-root.is-monitor-shell .topbar {
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.prism-root.is-monitor-shell .card {
+  padding: 12px 13px;
+  border-radius: 14px;
+  margin-bottom: 10px;
+}
+
+.prism-root.is-monitor-shell .grid-2,
+.prism-root.is-monitor-shell .quota-buckets {
+  grid-template-columns: 1fr;
+}
+
+.prism-root.is-monitor-shell .vial-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.prism-root.is-monitor-shell .vial-stats {
+  flex: 1 1 180px;
+  min-width: 0;
+  width: 100%;
+}
+
+.prism-root.is-monitor-shell .viz-switcher-mini {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.prism-root.is-monitor-shell .viz-pill {
+  text-align: center;
+  padding: 3.5px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#prism-monitor-viz-mount {
+  width: 112px;
+  height: 112px;
+  max-width: 112px;
+  max-height: 112px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--p-surface-2);
+  border: 1px solid var(--p-border);
+}
+
+#prism-monitor-viz-mount canvas,
+#prism-monitor-viz-mount svg {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* 8 形态上下文可视化核心样式（确保侧边栏与弹框严格一致，永不撑爆布局） */
+.cviz-stage {
+  width: 108px;
+  height: 108px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+canvas.cviz-prism-canvas { width: 106px; height: 106px; display: block; }
+canvas.cviz-vial-canvas { width: 58px; height: 104px; display: block; }
+canvas.cviz-orb-canvas { width: 102px; height: 102px; display: block; }
+canvas.cviz-hg-canvas { width: 98px; height: 104px; display: block; }
+.cviz-svg { width: 102px; height: 102px; display: block; overflow: visible; }
+.cviz-grid-box {
+  width: 100px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+.cviz-grid-10 {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--p-surface-3);
+  border: 1px solid var(--p-border);
+}
+.cviz-cell { aspect-ratio: 1; border-radius: 2px; display: block; }
+.cviz-cell.is-wave { animation: cvizGridWave 3.2s ease-in-out infinite; }
+.cviz-cell.is-tip { animation: cvizTipPulse 1.5s ease-in-out infinite; }
+@keyframes cvizGridWave {
+  0%, 100% { opacity: 0.78; filter: brightness(0.96); }
+  50% { opacity: 1; filter: brightness(1.24); }
+}
+@keyframes cvizTipPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
+}
+.cviz-mini-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--p-text-muted);
+  padding: 0 2px;
+  font-variant-numeric: tabular-nums;
+}
+.cviz-arc-flow { stroke-dasharray: 22 180; animation: cvizArcFlow 2.8s linear infinite; }
+@keyframes cvizArcFlow { from { stroke-dashoffset: 202; } to { stroke-dashoffset: 0; } }
+.cviz-knob-ping { transform-box: fill-box; transform-origin: center; animation: cvizKnobPing 2.1s ease-out infinite; }
+@keyframes cvizKnobPing { 0% { opacity: 0.85; transform: scale(0.85); } 100% { opacity: 0; transform: scale(2.15); } }
+.cviz-orbit-spin { animation: cvizOrbitSpin 6.5s linear infinite; }
+@keyframes cvizOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.cviz-ring-breathe { animation: cvizRingBreathe 2.8s ease-in-out infinite; }
+@keyframes cvizRingBreathe { 0%, 100% { opacity: 0.56; } 50% { opacity: 0.92; } }
+.cviz-prism-wrap {
+  width: 96px;
+  height: 102px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 7px;
+  padding: 2px 0;
+}
+.cviz-prism-col {
+  width: 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3.5px;
+  border-radius: 7.5px;
+  background: var(--p-surface-3);
+  border: 1px solid var(--p-border);
+}
+.cviz-prism-seg { flex: 1; border-radius: 2px; min-height: 4.5px; transition: transform 140ms ease, filter 140ms ease; }
+.cviz-prism-seg.is-charge { animation: cvizPrismCharge 2.4s ease-in-out infinite; }
+.cviz-prism-seg.is-top-glow { animation: cvizTopGlow 1.8s ease-in-out infinite; }
+@keyframes cvizPrismCharge { 0%, 100% { opacity: 0.8; filter: brightness(0.95); } 45% { opacity: 1; filter: brightness(1.28); } }
+@keyframes cvizTopGlow { 0%, 100% { opacity: 0.88; filter: brightness(1); } 50% { opacity: 1; filter: brightness(1.36); } }
+.cviz-prism-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  font-size: 9px;
+  color: var(--p-text-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 0;
+}
+.cviz-prism-pct { font-size: 13.5px; font-weight: 700; letter-spacing: -0.02em; }
 
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -484,6 +645,43 @@ html[data-prism-theme="aurora"][data-prism-motion="full"] body::before {
   margin-bottom: 14px;
 }
 
+/* 概览页 6 格 KPI 严格对称网格（6 列 / 3+3 / 2+2+2，绝不出现 5+1 孤儿卡片与大片空白） */
+.overview-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 1120px) {
+  .overview-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 660px) {
+  .overview-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.overview-kpi-grid .hero-stat {
+  min-width: 0;
+  padding: 11px 12px;
+  overflow: hidden;
+}
+
+.overview-kpi-grid .hero-stat-val {
+  font-size: 18px;
+  white-space: nowrap;
+}
+
+.overview-kpi-grid .hero-stat-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .hero-stat {
   background: var(--p-surface-2);
   border: 1px solid var(--p-border);
@@ -501,6 +699,7 @@ html[data-prism-theme="aurora"][data-prism-motion="full"] body::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
 }
 
 .hero-stat-val {
@@ -513,6 +712,71 @@ html[data-prism-theme="aurora"][data-prism-motion="full"] body::before {
 .hero-stat-sub {
   font-size: 11px;
   color: var(--p-text-dim);
+}
+
+/* 置顶额度卡片与账号订阅类型徽章 */
+.quota-hero-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.quota-hero-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, var(--p-accent), var(--p-accent-2), #38bdf8);
+  opacity: 0.82;
+}
+
+.plan-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--p-accent);
+  background: linear-gradient(135deg, var(--p-accent-bg), rgba(139, 92, 246, 0.14));
+  border: 1px solid var(--p-accent-border);
+  white-space: nowrap;
+}
+
+.plan-tier-badge svg {
+  flex-shrink: 0;
+}
+
+/* 设置页统一线性矢量图标徽章 */
+.sec-icon-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--p-accent);
+  background: var(--p-accent-bg);
+  border: 1px solid var(--p-accent-border);
+}
+
+.preset-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+
+.preset-card-title .sec-icon-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
 }
 
 /* 状态徽标 */
@@ -1641,129 +1905,313 @@ html[data-prism-theme="crystal"] .mlab-chaos-btn {
   font-weight: 600;
 }
 
-.heatmap-wrap {
-  width: 100%;
-  overflow-x: auto;
-  padding: 6px 0 4px;
+.data-table th.r,
+.data-table td.r {
+  text-align: right;
+  white-space: nowrap;
 }
 
-/* 53 周全宽自适应网格：100% 铺满卡片宽度，彻底消除右侧大片空白 */
+/* 访问记录表语义色（对齐对话弹框风格） */
+.log-cost {
+  color: var(--p-badge-ok-text);
+  font-weight: 650;
+}
+.log-dur-fast { color: var(--p-badge-ok-text); font-weight: 600; }
+.log-dur-mid { color: var(--p-badge-warn-text); font-weight: 600; }
+.log-dur-slow { color: var(--p-badge-err-text); font-weight: 650; }
+.log-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.log-st.is-ok { color: var(--p-badge-ok-text); }
+.log-st.is-err { color: var(--p-badge-err-text); }
+
+/* ================= 全新高颜值多周期光学热力图 ================= */
+.hm-stage {
+  width: 100%;
+  padding: 4px 0 2px;
+}
+
+/* 1) 今日 24h×15m 精细矩阵 & 近 7 天 7×24 日-时热力矩阵 */
+.hm-matrix-axis-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 62px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.hm-matrix-axis-row.is-no-right {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+
+.hm-hour-ticks {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.hm-hour-tick {
+  text-align: center;
+  font-size: 9.5px;
+  color: var(--p-text-dim);
+  line-height: 1.2;
+}
+
+.hm-matrix-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hm-matrix-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 62px;
+  align-items: center;
+  gap: 8px;
+}
+
+.hm-matrix-row.is-no-right {
+  grid-template-columns: 44px minmax(0, 1fr);
+}
+
+.hm-row-label {
+  font-size: 11px;
+  color: var(--p-text-muted);
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.hm-row-total {
+  font-size: 10.5px;
+  color: var(--p-text-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.hm-matrix-cells {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.hm-mcell {
+  height: 22px;
+  border-radius: 5px;
+  background: var(--p-heat-0);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  transition: transform 130ms ease, box-shadow 130ms ease, filter 130ms ease;
+  cursor: pointer;
+}
+
+.hm-mcell:hover {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 1.5px var(--p-accent), 0 4px 12px rgba(59, 130, 246, 0.25);
+  z-index: 2;
+}
+
+.hm-mcell.l1 { background: var(--p-heat-1); border-color: transparent; }
+.hm-mcell.l2 { background: var(--p-heat-2); border-color: transparent; }
+.hm-mcell.l3 { background: var(--p-heat-3); border-color: transparent; }
+.hm-mcell.l4 { background: var(--p-heat-4); border-color: transparent; box-shadow: 0 0 10px rgba(59, 130, 246, 0.22); }
+
+/* 2) 近 30 天精致 10×3 日历热力卡（零空白、信息密度与观感兼具） */
+.hm-cal-30d {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 7px;
+}
+
+@media (max-width: 960px) {
+  .hm-cal-30d {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 580px) {
+  .hm-cal-30d {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.hm-day-card {
+  position: relative;
+  min-height: 58px;
+  border-radius: 10px;
+  padding: 6px 7px 7px;
+  background: var(--p-heat-0);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.hm-day-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--p-accent);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
+  z-index: 2;
+}
+
+.hm-day-card.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--p-accent);
+}
+
+.hm-day-card.l1 { background: var(--p-heat-1); border-color: transparent; }
+.hm-day-card.l2 { background: var(--p-heat-2); border-color: transparent; }
+.hm-day-card.l3 { background: var(--p-heat-3); border-color: transparent; }
+.hm-day-card.l4 { background: var(--p-heat-4); border-color: transparent; }
+
+.hm-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  line-height: 1.1;
+  color: var(--p-text-muted);
+}
+
+.hm-day-wk {
+  font-size: 9.5px;
+  opacity: 0.72;
+}
+
+.hm-day-val {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--p-text);
+  line-height: 1.2;
+}
+
+.hm-day-card.l0 .hm-day-val {
+  color: var(--p-text-dim);
+  font-weight: 500;
+  font-size: 10.5px;
+}
+
+.hm-day-card.l2 .hm-day-head,
+.hm-day-card.l2 .hm-day-val,
+.hm-day-card.l3 .hm-day-head,
+.hm-day-card.l3 .hm-day-val,
+.hm-day-card.l4 .hm-day-head,
+.hm-day-card.l4 .hm-day-val {
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.35);
+}
+
+html[data-prism-theme="crystal"] .hm-day-card.l1 .hm-day-head,
+html[data-prism-theme="crystal"] .hm-day-card.l1 .hm-day-val {
+  color: #1e3a8a;
+}
+
+.hm-day-bar {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.hm-day-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.hm-day-card.l0 .hm-day-bar > span {
+  background: transparent;
+}
+
+.hm-day-card.l1 .hm-day-bar > span {
+  background: var(--p-accent);
+}
+
+/* 3) 智能裁剪周历热力图（含月份轴 + 星期轴，消除左侧几十周死灰空白） */
+.hm-weeks-wrap {
+  width: 100%;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+}
+
+.hm-weeks-months {
+  display: grid;
+  padding-left: 30px;
+  margin-bottom: 5px;
+  gap: 4px;
+}
+
+.hm-month-lbl {
+  font-size: 10px;
+  color: var(--p-text-dim);
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.hm-weeks-body {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+
+.hm-week-days {
+  display: grid;
+  grid-template-rows: repeat(7, minmax(12px, 1fr));
+  gap: 4px;
+  align-items: center;
+}
+
+.hm-week-days > span {
+  font-size: 9.5px;
+  color: var(--p-text-dim);
+  text-align: right;
+  line-height: 1;
+}
+
 .heatmap-grid {
   display: grid;
   width: 100%;
-  grid-template-rows: repeat(7, minmax(11px, 1fr));
+  grid-template-rows: repeat(7, minmax(13px, 1fr));
   grid-auto-flow: column;
-  grid-auto-columns: minmax(10px, 1fr);
-  gap: 3px;
-}
-
-/* 近 28 天大格模式（活跃周期短时自动启用，铺满全宽零冷灰空白） */
-.heatmap-grid.is-28d {
-  grid-template-rows: repeat(2, minmax(26px, 1fr));
-  grid-auto-flow: row;
-  grid-template-columns: repeat(14, minmax(0, 1fr));
-  gap: 6px;
+  grid-auto-columns: minmax(12px, 1fr);
+  gap: 4px;
 }
 
 .heat-cell {
   width: 100%;
   aspect-ratio: 1 / 1;
-  min-height: 11px;
-  border-radius: 3.5px;
+  min-height: 12px;
+  max-height: 24px;
+  border-radius: 4.5px;
   background: var(--p-heat-0);
   border: 1px solid rgba(148, 163, 184, 0.14);
-  transition: transform 130ms ease, border-color 130ms ease, filter 130ms ease;
-}
-
-.heatmap-grid.is-28d .heat-cell {
-  aspect-ratio: auto;
-  min-height: 36px;
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--p-text-muted);
-  padding: 2px;
-}
-
-.heatmap-grid.is-28d .heat-cell.l2,
-.heatmap-grid.is-28d .heat-cell.l3,
-.heatmap-grid.is-28d .heat-cell.l4 {
-  color: #ffffff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
+  cursor: pointer;
 }
 
 .heat-cell:hover {
   transform: scale(1.18);
   border-color: var(--p-accent);
+  box-shadow: 0 0 0 1.5px var(--p-accent);
   z-index: 2;
-  filter: brightness(1.15);
-}
-
-.heatmap-grid.is-28d .heat-cell:hover {
-  transform: translateY(-2px);
 }
 
 .heat-cell.l1 { background: var(--p-heat-1); border-color: transparent; }
 .heat-cell.l2 { background: var(--p-heat-2); border-color: transparent; }
 .heat-cell.l3 { background: var(--p-heat-3); border-color: transparent; }
 .heat-cell.l4 { background: var(--p-heat-4); border-color: transparent; }
-
-/* 全局用量趋势柱状图（参考专业 Usage Insights，自适应铺满全宽） */
-.trend-bars-grid {
-  display: grid;
-  width: 100%;
-  height: 132px;
-  align-items: end;
-  gap: 5px;
-  padding: 12px 4px 4px;
-  border-bottom: 1px solid var(--p-border);
-}
-
-.trend-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  height: 100%;
-  min-width: 0;
-  cursor: pointer;
-}
-
-.trend-bar-track {
-  width: 100%;
-  max-width: 34px;
-  height: 98px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  border-radius: 6px 6px 2px 2px;
-  background: var(--p-surface-2);
-  overflow: hidden;
-  transition: transform 150ms ease, box-shadow 150ms ease;
-}
-
-.trend-col:hover .trend-bar-track {
-  transform: translateY(-2px);
-  box-shadow: 0 0 0 1.5px var(--p-accent-border);
-}
-
-.trend-seg-cache { background: linear-gradient(180deg, #38bdf8, #0ea5e9); }
-.trend-seg-input { background: linear-gradient(180deg, #a78bfa, #7c3aed); }
-.trend-seg-output { background: linear-gradient(180deg, #34d399, #10b981); }
-
-.trend-lbl {
-  font-size: 9.5px;
-  color: var(--p-text-dim);
-  margin-top: 5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
 
 .tok-split-bar {
   display: flex;
@@ -1778,9 +2226,15 @@ html[data-prism-theme="crystal"] .mlab-chaos-btn {
 
 .habit-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
   margin-bottom: 13px;
+}
+
+@media (max-width: 720px) {
+  .habit-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .habit-pill {
@@ -1792,6 +2246,7 @@ html[data-prism-theme="crystal"] .mlab-chaos-btn {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   box-shadow: var(--p-top-shine);
 }
 

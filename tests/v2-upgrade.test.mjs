@@ -230,3 +230,51 @@ test('新建对话默认模型持久化、全客户端换肤安全门禁与高�
   assert.ok(!popSrc.includes('增量 Δ'), '增量按钮不应再含三角符号 Δ');
   assert.ok(!popSrc.includes('产出 / Δ'), '速度明细表头不应再含三角符号 Δ');
 });
+
+test('本轮 12 项视觉与交互修复门禁：品牌棱镜默认态、跨平台文件右键、侧边栏防崩溃与多周期热力图', async () => {
+  const { CONTEXT_VIZ_SPECS } = await importTs('src/app-ui/context-visuals.ts');
+  const { normalizeLocalFilePath } = await importTs('src/core/file-actions.ts');
+  const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
+
+  // 1. 品牌同款多面三棱镜排第 1 位设为默认，原 12 节竖柱改名光阶
+  assert.equal(CONTEXT_VIZ_SPECS.length, 8);
+  assert.equal(CONTEXT_VIZ_SPECS[0].id, 'prism');
+  assert.equal(CONTEXT_VIZ_SPECS[0].short, '棱镜');
+  const barsSpec = CONTEXT_VIZ_SPECS.find((s) => s.id === 'bars');
+  assert.ok(barsSpec, '原 12 节分格柱应改名为 bars');
+  assert.equal(barsSpec.short, '光阶');
+
+  // 2. 跨平台本地路径清洗（macOS file:// + 行号、Windows 盘符路径）
+  const macParsed = normalizeLocalFilePath('file:///Users/demo/project/src/app.ts#L120-L145');
+  assert.equal(macParsed.path, '/Users/demo/project/src/app.ts');
+  assert.equal(macParsed.line, 120);
+  const winParsed = normalizeLocalFilePath('file:///C:/Users/Alice/work/main.ts#L42');
+  assert.equal(winParsed.path, 'C:\\Users\\Alice\\work\\main.ts');
+  assert.equal(winParsed.line, 42);
+
+  // 3. 侧边栏防撑爆 CSS、对称 KPI、订阅徽标、多周期热力图与设置页去土味 Emoji 门禁
+  const css = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(css, /canvas\.cviz-vial-canvas\s*\{[^}]*width:\s*58px/);
+  assert.match(css, /canvas\.cviz-prism-canvas/);
+  assert.match(css, /\.overview-kpi-grid/);
+  assert.match(css, /\.plan-tier-badge/);
+  assert.match(css, /\.hm-cal-30d/);
+  assert.match(css, /\.sec-icon-badge/);
+
+  const settingsSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
+  assert.ok(!settingsSrc.includes('📊'), '核心监控模块标题不应保留土味 📊 Emoji');
+
+  const menuSrc = readFileSync(join(ROOT, 'src/cdp-layer/context-menus.ts'), 'utf8');
+  assert.ok(!menuSrc.includes('📌'), '对话列表右键菜单不应含花哨 Emoji 图标');
+  assert.ok(!menuSrc.includes('⭐'), '对话列表右键菜单不应含花哨 Emoji 图标');
+  assert.match(menuSrc, /在资源管理器中显示/);
+  assert.match(menuSrc, /在 Finder 中显示/);
+
+  // 4. 多周期热力图数据结构校验（今日 96 格 / 近 7 天 × 24h / 智能裁剪周历）
+  const analytics = new SqliteAnalyticsService();
+  const rich = analytics.getRichUsageDashboard('30d', 20);
+  assert.equal(rich.todayQuarterSlots?.length, 96);
+  assert.equal(rich.weeklyHourMatrix?.length, 7);
+  assert.equal(rich.weeklyHourMatrix?.[0]?.hours?.length, 24);
+  assert.ok((rich.trimmedWeeksHeatmap?.length ?? 0) >= 84 && (rich.trimmedWeeksHeatmap?.length ?? 0) <= 378);
+});

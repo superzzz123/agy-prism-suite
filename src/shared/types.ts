@@ -283,6 +283,32 @@ export interface RichUsageDashboardData {
   trendBuckets: UsageTrendBucket[];
   heatmapMode: '53w' | 'recent_28d';
   heatmap: HeatmapDay[];
+  /** 智能裁剪起点后的周历热力图（从最早活跃周起始，保底 12 周、最多 53 周，消除左侧大段空白） */
+  trimmedWeeksHeatmap?: HeatmapDay[];
+  /** 今日 24 小时 × 15 分钟精细热力切片（96 格） */
+  todayQuarterSlots?: Array<{
+    hour: number;
+    quarter: number;
+    label: string;
+    tokens: number;
+    requests: number;
+    costUsd: number;
+  }>;
+  /** 近 7 天 × 24 小时日-时热力矩阵 */
+  weeklyHourMatrix?: Array<{
+    date: string;
+    shortLabel: string;
+    weekday: string;
+    totalTokens: number;
+    totalRequests: number;
+    totalCostUsd: number;
+    hours: Array<{
+      hour: number;
+      tokens: number;
+      requests: number;
+      costUsd: number;
+    }>;
+  }>;
   models: RichModelUsageRow[];
   recentSessions: Array<{
     conversationId: string;

@@ -78,11 +78,59 @@ const MOTION_SPECS: Array<{ id: PrismMotionLevel; label: string }> = [
   { id: 'off', label: '静态省电' }
 ];
 
-const MASCOT_SPECS: Array<{ id: MascotSpecies; icon: string; name: string; desc: string }> = [
-  { id: 'prism-sprite', icon: '◇', name: '棱镜光灵', desc: '折射微光谱的悬浮小晶体' },
-  { id: 'quantum-fox', icon: '🦊', name: '量子星狐', desc: '尾带流光星尘的灵动小狐' },
-  { id: 'astro-owl', icon: '🦉', name: '星云猫头鹰', desc: '陪你熬夜写代码的守夜伙伴' },
-  { id: 'crystal-slime', icon: '💧', name: '琉璃水滴灵', desc: 'Q 弹晃动的高光果冻精灵' }
+type IconName =
+  | 'preset-full'
+  | 'preset-focus'
+  | 'preset-eco'
+  | 'locale'
+  | 'appearance'
+  | 'desktop'
+  | 'autotitle'
+  | 'fast'
+  | 'core'
+  | 'mascot-prism'
+  | 'mascot-fox'
+  | 'mascot-owl'
+  | 'mascot-slime';
+
+/** 统一极简线性矢量图标（自动适配深浅主题与强调色，替代突兀彩色 Emoji） */
+function renderSecIcon(name: IconName, size = 15): string {
+  const paths: Record<IconName, string> = {
+    'preset-full':
+      '<path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>',
+    'preset-focus':
+      '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+    'preset-eco':
+      '<path d="M19 5c-6.5 0-11 4.2-11 10.5 0 1.4.4 2.7 1.1 3.5.8.1 1.7.2 2.6.2 6.2 0 9.3-4.6 9.3-11.2V5h-2z"/><path d="M8.5 16.5c2-2.6 5-4.7 8.5-6"/>',
+    locale:
+      '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/>',
+    appearance:
+      '<path d="M12 3L4 19h16L12 3z"/><path d="M12 3v16"/><path d="M16 11.5l4.5-1.5M17.2 14l3.8.5"/>',
+    desktop:
+      '<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M8 20h8M12 16v4"/><path d="M7.5 10l2.2 2 4.8-4.5"/>',
+    autotitle:
+      '<path d="M20.2 11.8l-7.6 7.6a2 2 0 0 1-2.8 0L4 13.6V4h9.6l6.6 6.6a1.7 1.7 0 0 1 0 2.4z"/><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/>',
+    fast:
+      '<path d="M13 2L4.8 13.2h6.4L10.6 22 19.2 10.8h-6.4L13 2z"/>',
+    core:
+      '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M6.5 13.5h2.6l2-5 2.4 7.2 1.8-3.2h2.2"/>',
+    'mascot-prism':
+      '<polygon points="12,3 20,18.5 4,18.5"/><path d="M12 3v15.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+    'mascot-fox':
+      '<path d="M5 5l3.5 4.2h7L19 5l1 7.5L12 20 4 12.5 5 5z"/><circle cx="9.2" cy="12.6" r="1" fill="currentColor" stroke="none"/><circle cx="14.8" cy="12.6" r="1" fill="currentColor" stroke="none"/>',
+    'mascot-owl':
+      '<path d="M6 6.5L8.8 9h6.4L18 6.5c1 2.2 1.2 4.8.6 7.2-.8 3.2-3.4 5.5-6.6 6.3-3.2-.8-5.8-3.1-6.6-6.3-.6-2.4-.4-5 .6-7.2z"/><circle cx="9.4" cy="12.2" r="1.6"/><circle cx="14.6" cy="12.2" r="1.6"/><path d="M11 15l1 1.3 1-1.3"/>',
+    'mascot-slime':
+      '<path d="M12 4.5c4.6 4.8 7 8 7 10.7a7 7 0 1 1-14 0c0-2.7 2.4-5.9 7-10.7z"/><circle cx="9.6" cy="14.6" r="1" fill="currentColor" stroke="none"/><circle cx="14.4" cy="14.6" r="1" fill="currentColor" stroke="none"/>'
+  };
+  return `<span class="sec-icon-badge" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg></span>`;
+}
+
+const MASCOT_SPECS: Array<{ id: MascotSpecies; iconName: IconName; name: string; desc: string }> = [
+  { id: 'prism-sprite', iconName: 'mascot-prism', name: '棱镜光灵', desc: '折射微光谱的悬浮小晶体' },
+  { id: 'quantum-fox', iconName: 'mascot-fox', name: '量子星狐', desc: '尾带流光星尘的灵动小狐' },
+  { id: 'astro-owl', iconName: 'mascot-owl', name: '星云猫头鹰', desc: '陪你熬夜写代码的守夜伙伴' },
+  { id: 'crystal-slime', iconName: 'mascot-slime', name: '琉璃水滴灵', desc: 'Q 弹晃动的高光果冻精灵' }
 ];
 
 function renderSwitchRow(key: string, label: string, desc: string, checked: boolean, esc: (s: string) => string): string {
@@ -160,15 +208,15 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
     <!-- 顶部场景一键预设 -->
     <div class="preset-strip">
       <button type="button" class="preset-card settings-preset-btn ${isFullPreset ? 'is-active' : ''}" data-preset="full">
-        <div style="font-weight:700;font-size:13px;margin-bottom:3px;">✨ 全效光影模式</div>
+        <div class="preset-card-title">${renderSecIcon('preset-full', 14)}<span>全效光影模式</span></div>
         <div class="card-meta">灵动主题光效 + 物理水瓶动效 + 桌面宠物伴侣全开</div>
       </button>
       <button type="button" class="preset-card settings-preset-btn ${isFocusPreset ? 'is-active' : ''}" data-preset="focus">
-        <div style="font-weight:700;font-size:13px;margin-bottom:3px;">🎯 专注编码模式</div>
+        <div class="preset-card-title">${renderSecIcon('preset-focus', 14)}<span>专注编码模式</span></div>
         <div class="card-meta">克制轻动效 + 紧凑布局 + 隐藏桌面宠物，零视觉干扰</div>
       </button>
       <button type="button" class="preset-card settings-preset-btn ${isEcoPreset ? 'is-active' : ''}" data-preset="eco">
-        <div style="font-weight:700;font-size:13px;margin-bottom:3px;">🍃 极简省电模式</div>
+        <div class="preset-card-title">${renderSecIcon('preset-eco', 14)}<span>极简省电模式</span></div>
         <div class="card-meta">全面关闭动效与宠物动画，极低 CPU/GPU 占用</div>
       </button>
     </div>
@@ -188,7 +236,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">🌐 ${esc(uiText('settings.i18n.title'))}</div>
+          <div class="card-title">${renderSecIcon('locale')}<span>${esc(uiText('settings.i18n.title'))}</span></div>
           <span class="badge ${loc.enabled ? 'available' : 'unknown'}">${loc.enabled ? esc(activeLocaleDisplay) : '已关闭'}</span>
         </div>
         ${
@@ -246,7 +294,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">🎨 ${esc(uiText('settings.appearance.title'))}</div>
+          <div class="card-title">${renderSecIcon('appearance')}<span>${esc(uiText('settings.appearance.title'))}</span></div>
           <span class="card-meta">修改后即时生效并自动保存</span>
         </div>
 
@@ -302,7 +350,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">✨ 桌面体验增强与宠物伴侣</div>
+          <div class="card-title">${renderSecIcon('desktop')}<span>桌面体验增强与宠物伴侣</span></div>
           <span class="badge ${d.enabled ? 'available' : 'unknown'}">${d.enabled ? '已开启' : '已关闭'}</span>
         </div>
 
@@ -311,7 +359,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ${renderSwitchRow('layer2Cdp.vial', '对话框内嵌统计胶囊与三大分析弹框', '在输入框旁实时显示上下文占用、流式速度与会话总计，点击弹出可视化详单', d.vial, esc)}
         ${renderSwitchRow('layer2Cdp.taskProgress', '对话统计栏实时任务进度胶囊', '自动跟踪任务步骤清单、当前阶段、工具执行轨迹与实时跳秒计时', d.taskProgress, esc)}
         ${renderSwitchRow('layer2Cdp.effortSlider', '长按模型按钮呼出元素实验台', '长按模型切换按钮弹出 118 格周期表，支持自由切换模型与思考等级', d.effortSlider, esc)}
-        ${renderSwitchRow('layer2Cdp.contextMenuBtw', '对话列表与内容双区右键增强菜单', '左侧对话列表右键支持置顶/星标/重命名/AI 起名/归档；右侧内容区支持文件定位、代码块引用折叠、划词 /btw 追问与一键压缩（按 Shift+右键打开原生菜单）', d.contextMenuBtw, esc)}
+        ${renderSwitchRow('layer2Cdp.contextMenuBtw', '对话列表与内容双区右键增强菜单', '左侧对话列表右键支持置顶/星标/重命名/AI 起名/归档；右侧内容区支持文件打开方式与目录定位、代码块折叠引用、划词 /btw 追问与一键压缩（按 Shift+右键打开原生菜单）', d.contextMenuBtw, esc)}
         ${renderSwitchRow('layer2Cdp.unreadBadge', '后台任务完成窗口标题提醒', '窗口处于后台且本轮任务完成时，在窗口标题前置 (N) 提示，切回即清零', d.unreadBadge, esc)}
         ${renderSwitchRow('layer2Cdp.codeFold', '超长代码块一键折叠按钮', '自动为超过 36 行的代码块顶栏附带便捷展开/折叠切换按钮', d.codeFold, esc)}
 
@@ -324,7 +372,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
             ${MASCOT_SPECS.map(
               (m) => `
               <button type="button" class="mascot-card mascot-pick-btn ${d.mascotSpecies === m.id ? 'is-active' : ''}" data-species="${m.id}">
-                <div style="font-size:18px;line-height:1.2;margin-bottom:4px;">${m.icon}</div>
+                <div style="margin-bottom:6px;">${renderSecIcon(m.iconName, 16)}</div>
                 <div style="font-weight:650;font-size:12.5px;">${esc(m.name)}</div>
                 <div class="card-meta" style="font-size:11px;">${esc(m.desc)}</div>
               </button>
@@ -342,7 +390,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">🏷️ ${esc(uiText('settings.autoTitle.title'))}</div>
+          <div class="card-title">${renderSecIcon('autotitle')}<span>${esc(uiText('settings.autoTitle.title'))}</span></div>
           <div style="display:flex;gap:6px;align-items:center;">
             <span class="badge ${usingCustomRule ? 'low' : 'available'}">${usingCustomRule ? '自定义规则' : '默认规则'}</span>
             <span class="badge ${at.enabled ? 'available' : 'unknown'}">${at.enabled ? '已开启' : '已关闭'}</span>
@@ -425,7 +473,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">⚡ ${esc(uiText('settings.fastSuite.title'))}</div>
+          <div class="card-title">${renderSecIcon('fast')}<span>${esc(uiText('settings.fastSuite.title'))}</span></div>
           <span class="badge ${upBadgeCls}">${esc(upBadgeTxt)}</span>
         </div>
         <div class="card-meta" style="margin-bottom:8px;">
@@ -489,7 +537,7 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
         ? `
       <div class="card">
         <div class="card-head">
-          <div class="card-title">📊 核心监控与数据模块</div>
+          <div class="card-title">${renderSecIcon('core')}<span>核心监控与数据模块</span></div>
           <span class="card-meta">本地只读分析，保护隐私安全</span>
         </div>
         ${renderSwitchRow('modules.quotaMonitor', '实时模型额度监控', '持续跟踪 5 小时与 7 天双窗口额度余量与重置倒计时', s.modules.quotaMonitor, esc)}

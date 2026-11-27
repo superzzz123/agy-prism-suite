@@ -26,7 +26,7 @@ import type {
 } from '../shared/types.js';
 import { getLocalePack, registerLocalePack } from '../i18n/registry.js';
 import type { LocalePack } from '../i18n/types.js';
-import { PrismContextMenuController } from './context-menus.js';
+import { PrismContextMenuController, type InstalledAppSummary } from './context-menus.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
 import { buildFullHostThemeCss, PrismInteractiveFx, resolveAccentPalette, syncHostBodyThemeClass } from './prism-fx.js';
 import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
@@ -56,6 +56,7 @@ export interface Layer2BootConfig {
   flags: PluginSettings['layer2Cdp'];
   localization?: PluginSettings['localization'];
   defaultModel?: PluginSettings['defaultModel'];
+  installedApps?: InstalledAppSummary[];
   customLocalePack?: LocalePack | null;
 }
 
@@ -115,7 +116,7 @@ const MENU_HOST_ID = 'agy-prism-l2-ctxmenu-host';
 const AURORA_LAYER_ID = 'agy-prism-l2-aurora-layer';
 const MASCOT_HOST_ID = 'agy-prism-l2-mascot-host';
 
-const LS_VIZ_KEY = 'agy-prism-ctx-viz-style';
+const LS_VIZ_KEY = 'agy-prism-ctx-viz-style-v2';
 const LS_SPEED_CHART_KEY = 'agy-prism-speed-chart-mode';
 const LS_HM_METRIC_KEY = 'agy-prism-heatmap-metric';
 
@@ -1333,7 +1334,7 @@ function bootstrapLayer2(): void {
   let compactNotice = '';
 
   const vizIds = CONTEXT_VIZ_SPECS.map((s) => s.id);
-  let vizStyle: ContextVizStyle = readPref<ContextVizStyle>(LS_VIZ_KEY, vizIds, 'vial');
+  let vizStyle: ContextVizStyle = readPref<ContextVizStyle>(LS_VIZ_KEY, vizIds, 'prism');
   let subTrack: SubTrackMode = 'comp';
   let trendMode: TrendMode = 'total';
   let speedChart: SpeedChartMode = readPref<SpeedChartMode>(LS_SPEED_CHART_KEY, ['line', 'bar'], 'line');
@@ -2560,6 +2561,7 @@ function bootstrapLayer2(): void {
     };
     ctxMenuCtrl = new PrismContextMenuController({
       isDark: () => resolveIsDark(CFG.themeMode),
+      installedApps: CFG.installedApps ?? [],
       onFillComposer: (text, mode = 'append') => {
         const { editor } = findMainComposerAndEditor(null);
         if (!editor) {
@@ -2580,7 +2582,7 @@ function bootstrapLayer2(): void {
       },
       onSessionAction: (payload) => postBridge({ type: 'session_action', ...payload }),
       onAutoTitleAction: (payload) => postBridge({ type: 'auto_title_action', ...payload }),
-      onOpenLocalFile: (payload) => postBridge({ type: 'open_local_file', ...payload }),
+      onFileAction: (payload) => postBridge({ type: 'open_local_file', ...payload }),
       onShowToast: (msg) => showHostToast(msg)
     });
     disposers.push(() => {

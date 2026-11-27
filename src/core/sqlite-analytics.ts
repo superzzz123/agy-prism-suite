@@ -1074,6 +1074,48 @@ export class SqliteAnalyticsService {
       heatMap53w.set(toDateKey(cursor), { tokens: 0, requests: 0, costUsd: 0 });
     }
 
+    // 今日 24h × 15min 精细热力切片（96 格）
+    const todayQuarterSlots: NonNullable<RichUsageDashboardData['todayQuarterSlots']> = [];
+    for (let h = 0; h < 24; h++) {
+      for (let q = 0; q < 4; q++) {
+        const hh = String(h).padStart(2, '0');
+        const mm = String(q * 15).padStart(2, '0');
+        todayQuarterSlots.push({
+          hour: h,
+          quarter: q,
+          label: `${hh}:${mm}`,
+          tokens: 0,
+          requests: 0,
+          costUsd: 0
+        });
+      }
+    }
+
+    // 近 7 天 × 24 小时日-时热力矩阵
+    const weekdayNames = ['日', '一', '二', '三', '四', '五', '六'];
+    const weeklyHourMap = new Map<
+      string,
+      NonNullable<RichUsageDashboardData['weeklyHourMatrix']>[number]
+    >();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      const key = toDateKey(d);
+      weeklyHourMap.set(key, {
+        date: key,
+        shortLabel: `${d.getMonth() + 1}/${d.getDate()}`,
+        weekday: weekdayNames[d.getDay()],
+        totalTokens: 0,
+        totalRequests: 0,
+        totalCostUsd: 0,
+        hours: Array.from({ length: 24 }, (_, hour) => ({
+          hour,
+          tokens: 0,
+          requests: 0,
+          costUsd: 0
+        }))
+      });
+    }
+
     const trendGranularity: 'hour' | 'day' | 'week' =
       range === 'today' ? 'hour' : range === 'all' ? 'week' : 'day';
     const trendMap = new Map<
@@ -1234,6 +1276,28 @@ export class SqliteAnalyticsService {
           hCell.costUsd += cost;
         }
         activeDayTokens.set(dKey, (activeDayTokens.get(dKey) ?? 0) + tok);
+
+        if (ts >= todayStart && ts < todayStart + 86_400_000) {
+          const qIdx = dObj.getHours() * 4 + Math.floor(dObj.getMinutes() / 15);
+          const qSlot = todayQuarterSlots[qIdx];
+          if (qSlot) {
+            qSlot.tokens += tok;
+            qSlot.requests += 1;
+            qSlot.costUsd += cost;
+          }
+        }
+        const weekRow = weeklyHourMap.get(dKey);
+        if (weekRow) {
+          const hr = weekRow.hours[dObj.getHours()];
+          if (hr) {
+            hr.tokens += tok;
+            hr.requests += 1;
+            hr.costUsd += cost;
+          }
+          weekRow.totalTokens += tok;
+          weekRow.totalRequests += 1;
+          weekRow.totalCostUsd += cost;
+        }
 
         sessionTotalTok += tok;
         if (g.modelName && g.modelName !== 'Unknown') latestModel = g.modelName;
@@ -1409,31 +1473,60 @@ export class SqliteAnalyticsService {
     const activeSpanDays = Math.ceil((nowMs - earliestActiveMs) / 86_400_000);
     const heatmapMode: '53w' | 'recent_28d' = activeSpanDays <= 35 && range !== 'all' ? 'recent_28d' : '53w';
 
+    const all53wEntries = [...heatMap53w.entries()];
     const rawHeatEntries =
       heatmapMode === 'recent_28d'
-        ? [...heatMap53w.entries()].slice(-28)
-        : [...heatMap53w.entries()];
+        ? all53wEntries.slice(-28)
+        : all53wEntries;
 
-    const nonZeroVals = rawHeatEntries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
-    const p25 = nonZeroVals[Math.floor(nonZeroVals.length * 0.25)] ?? 1;
-    const p50 = nonZeroVals[Math.floor(nonZeroVals.length * 0.5)] ?? 1;
-    const p80 = nonZeroVals[Math.floor(nonZeroVals.length * 0.8)] ?? 1;
-    const heatmap: HeatmapDay[] = rawHeatEntries.map(([date, v]) => {
-      let level: 0 | 1 | 2 | 3 | 4 = 0;
-      if (v.tokens > 0) {
-        if (v.tokens >= p80) level = 4;
-        else if (v.tokens >= p50) level = 3;
-        else if (v.tokens >= p25) level = 2;
-        else level = 1;
-      }
-      return {
-        date,
-        tokens: v.tokens,
-        requests: v.requests,
-        costUsd: Number(v.costUsd.toFixed(4)),
-        level
-      };
-    });
+    const toLeveledHeatmap = (entries: Array<[string, { tokens: number; requests: number; costUsd: number }]>): HeatmapDay[] => {
+      const nz = entries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
+      const q25 = nz[Math.floor(nz.length * 0.25)] ?? 1;
+      const q50 = nz[Math.floor(nz.length * 0.5)] ?? 1;
+      const q80 = nz[Math.floor(nz.length * 0.8)] ?? 1;
+      return entries.map(([date, v]) => {
+        let level: 0 | 1 | 2 | 3 | 4 = 0;
+        if (v.tokens > 0) {
+          if (v.tokens >= q80) level = 4;
+          else if (v.tokens >= q50) level = 3;
+          else if (v.tokens >= q25) level = 2;
+          else level = 1;
+        }
+        return {
+          date,
+          tokens: v.tokens,
+          requests: v.requests,
+          costUsd: Number(v.costUsd.toFixed(4)),
+          level
+        };
+      });
+    };
+
+    const heatmap: HeatmapDay[] = toLeveledHeatmap(rawHeatEntries);
+
+    // 智能裁剪周历起点：从最早活跃日前 1 周的周日开始（最少保留 12 周 84 天，最多 53 周）
+    const firstActiveIdx = all53wEntries.findIndex(([, v]) => v.tokens > 0 || v.requests > 0);
+    let trimStartIdx = Math.max(0, all53wEntries.length - 84);
+    if (firstActiveIdx >= 0) {
+      const aligned = Math.max(0, Math.floor(firstActiveIdx / 7) * 7 - 7);
+      trimStartIdx = Math.min(trimStartIdx, aligned);
+    }
+    trimStartIdx = Math.floor(trimStartIdx / 7) * 7;
+    const trimmedWeeksHeatmap: HeatmapDay[] = toLeveledHeatmap(all53wEntries.slice(trimStartIdx));
+
+    const weeklyHourMatrix: NonNullable<RichUsageDashboardData['weeklyHourMatrix']> = [...weeklyHourMap.values()].map(
+      (row) => ({
+        ...row,
+        totalCostUsd: Number(row.totalCostUsd.toFixed(4)),
+        hours: row.hours.map((h) => ({
+          ...h,
+          costUsd: Number(h.costUsd.toFixed(4))
+        }))
+      })
+    );
+    for (const sl of todayQuarterSlots) {
+      sl.costUsd = Number(sl.costUsd.toFixed(4));
+    }
 
     const totalTokens = totalInputTokens + totalCacheReadTokens + totalOutputTokens;
     const totalPrompt = totalInputTokens + totalCacheReadTokens;
@@ -1526,6 +1619,9 @@ export class SqliteAnalyticsService {
       trendBuckets,
       heatmapMode,
       heatmap,
+      trimmedWeeksHeatmap,
+      todayQuarterSlots,
+      weeklyHourMatrix,
       models,
       recentSessions: recentSessions.slice(0, 12),
       recentRequests: recentRequests.slice(0, maxRequests)

@@ -80,7 +80,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     placeholder: '#636d83',
     sidebar: '#0c0e14',
     sidebarSecondary: '#141824',
-    sidebarMuted: '#8893ab',
+    sidebarMuted: '#151926',
     content: '#08090d',
     card: '#11141d',
     cardBorder: 'rgba(255, 255, 255, 0.085)',
@@ -114,7 +114,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     placeholder: '#5c7870',
     sidebar: '#0e1715',
     sidebarSecondary: '#162421',
-    sidebarMuted: '#7f9d94',
+    sidebarMuted: '#152420',
     content: '#0b1211',
     card: '#111c1a',
     cardBorder: 'rgba(94, 234, 212, 0.12)',
@@ -148,7 +148,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     placeholder: '#63769f',
     sidebar: '#0c1224',
     sidebarSecondary: '#15203b',
-    sidebarMuted: '#899dc8',
+    sidebarMuted: '#15203b',
     content: '#090d1b',
     card: '#111930',
     cardBorder: 'rgba(125, 211, 252, 0.14)',
@@ -182,8 +182,8 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     mutedFg: '#475569',
     placeholder: '#94a3b8',
     sidebar: '#eef3f9',
-    sidebarSecondary: '#e2ebf5',
-    sidebarMuted: '#64748b',
+    sidebarSecondary: '#e4ecf6',
+    sidebarMuted: '#e6edf6',
     content: '#f5f8fc',
     card: '#ffffff',
     cardBorder: 'rgba(15, 23, 42, 0.09)',
@@ -329,14 +329,6 @@ export function buildFullHostThemeCss(
     .surface-composer-card:focus-within {
       border-color: ${t.composerFocusBorder} !important;
       box-shadow: 0 0 0 1px rgba(${accent.rgb}, 0.28), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? '0.16' : '0.10'}) !important;
-    }
-
-    [data-testid="conversation-row-sidebar"]:hover {
-      background-color: ${t.onyxRaised} !important;
-    }
-    [data-testid="conversation-row-sidebar"][aria-current="page"],
-    [data-testid="conversation-row-sidebar"][data-active="true"] {
-      background-color: ${t.onyxSelected} !important;
     }
 
     pre {

@@ -577,19 +577,20 @@ function buildSessionHeatmapHtml(
   const activeSlots = slots.filter((sl) => sl.requests > 0);
   const maxVal = activeSlots.length > 0 ? Math.max(...activeSlots.map(getVal), 0.0001) : 1;
 
-  // 严格铺满精巧卡片有效宽度（522px），当真实列数很小时自适应紧凑块宽
-  const leftAxisW = 28;
-  const gap = 2.4;
-  const targetPlotW = 522 - leftAxisW - 2;
-  const rawCell = (targetPlotW - gap * Math.max(0, colCount - 1)) / Math.max(1, colCount);
-  const cellSize = Number(Math.max(9.2, Math.min(18, rawCell)).toFixed(1));
-  const step = cellSize + gap;
-  const topAxisH = 13;
-  const svgW = leftAxisW + colCount * step + 2;
-  const svgH = topAxisH + rows * step + 2;
+  // 彻底铺满卡片 100% 宽度（522px）：列宽自适应铺满绝不截断，彻底消灭右侧大片空白
+  const leftAxisW = 30;
+  const gap = 3;
+  const svgW = 524;
+  const targetPlotW = svgW - leftAxisW - 2;
+  const cellW = (targetPlotW - gap * Math.max(0, colCount - 1)) / Math.max(1, colCount);
+  const cellH = Math.max(11, Math.min(18, cellW * 0.78));
+  const stepX = cellW + gap;
+  const stepY = cellH + gap;
+  const topAxisH = 14;
+  const svgH = topAxisH + rows * stepY + 1;
   const lblCol = isDark ? '#7c8496' : '#94a3b8';
 
-  // 顶部时间刻度（防重叠间隔，末列右对齐防裁切）
+  // 顶部时间刻度（均匀铺满整行，末列右对齐防裁切）
   const maxLabels = colStepMs >= 3_600_000 ? 6 : 8;
   const labelStride = Math.max(2, Math.ceil(colCount / maxLabels));
   const colAxisSvg: string[] = [];
@@ -598,22 +599,22 @@ function buildSessionHeatmapHtml(
   for (let c = 0; c < colCount; c++) {
     const isLast = c === colCount - 1;
     if (c % labelStride !== 0 && !isLast) continue;
-    if (isLast && c - lastAxisCol < Math.max(3, Math.floor(labelStride * 0.6))) continue;
+    if (isLast && c - lastAxisCol < Math.max(2, Math.floor(labelStride * 0.55))) continue;
     const txt = formatColAxis(alignedStartMs + c * colStepMs);
     if (txt === lastAxisText && !isLast) continue;
     lastAxisText = txt;
     lastAxisCol = c;
-    const tx = isLast ? leftAxisW + colCount * step - gap : leftAxisW + c * step;
+    const tx = isLast ? leftAxisW + colCount * stepX - gap : leftAxisW + c * stepX;
     const anchor = isLast ? 'end' : 'start';
     colAxisSvg.push(
-      `<text x="${tx.toFixed(1)}" y="10" text-anchor="${anchor}" fill="${lblCol}" font-size="8.5">${txt}</text>`
+      `<text x="${tx.toFixed(1)}" y="10.5" text-anchor="${anchor}" fill="${lblCol}" font-size="8.5">${txt}</text>`
     );
   }
 
   const rowAxisSvg = rowLabels
     .map(
       (rl) =>
-        `<text x="0" y="${(topAxisH + rl.row * step + cellSize - 2).toFixed(1)}" fill="${lblCol}" font-size="8.5">${rl.text}</text>`
+        `<text x="0" y="${(topAxisH + rl.row * stepY + cellH - 2).toFixed(1)}" fill="${lblCol}" font-size="8.5">${rl.text}</text>`
     )
     .join('');
 
@@ -627,14 +628,14 @@ function buildSessionHeatmapHtml(
         const ratio = v / maxVal;
         lvl = ratio > 0.72 ? 4 : ratio > 0.44 ? 3 : ratio > 0.18 ? 2 : 1;
       }
-      const x = leftAxisW + c * step;
-      const y = topAxisH + r * step;
+      const x = leftAxisW + c * stepX;
+      const y = topAxisH + r * stepY;
       const tip =
         sl.requests > 0
           ? `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} 次请求 · Token ${fmtNum(sl.tokens)} · 估 ${fmtCost(sl.costUsd, true)}`
           : `${formatSlotRange(sl.startMs, sl.endMs)} · 无请求`;
       rects.push(
-        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellSize}" height="${cellSize}" rx="2.5" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellW.toFixed(1)}" height="${cellH.toFixed(1)}" rx="3" fill="${palette[lvl]}"><title>${esc(tip)}</title></rect>`
       );
     }
   }
@@ -645,7 +646,7 @@ function buildSessionHeatmapHtml(
 
   const html = `
     <div class="cv-hm-wrap">
-      <svg class="cv-hm-svg" style="max-width:${svgW.toFixed(0)}px;" viewBox="0 0 ${svgW.toFixed(0)} ${svgH.toFixed(0)}" preserveAspectRatio="xMinYMid meet">
+      <svg class="cv-hm-svg" style="width:100%;max-width:100%;" viewBox="0 0 ${svgW} ${svgH.toFixed(0)}" preserveAspectRatio="none">
         ${colAxisSvg.join('')}
         ${rowAxisSvg}
         ${rects.join('')}
@@ -1793,10 +1794,10 @@ export function buildStandalonePopoverCss(isDark: boolean, kind: PopKind): strin
       margin-bottom: 6px;
     }
 
-    /* 7 种可视化样式切换条 */
+    /* 8 种可视化样式切换条（含默认品牌三棱镜） */
     .cv-viz-bar {
       display: grid;
-      grid-template-columns: repeat(7, minmax(0, 1fr));
+      grid-template-columns: repeat(8, minmax(0, 1fr));
       gap: 3px;
       margin-top: 8px;
       padding-top: 7px;
