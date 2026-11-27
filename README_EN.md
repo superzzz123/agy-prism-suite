@@ -18,6 +18,7 @@
   </p>
 
   <p>
+    <a href="#demo-video">Demo Video</a> ·
     <a href="#compliance">Compliance</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
@@ -37,6 +38,16 @@
 **Agy Prism Suite** is an independently built, dual-layer all-in-one productivity plugin suite for **Google Antigravity**. Operating strictly within Google Antigravity's official plugin boundaries, it unifies **5h/7d quota monitoring, 53-week read-only SQLite usage analytics, live TPS/TTFT speed diagnostics, 8 optical context visualizers, a 118-element Model Lab picker, an inline Codex Nebula thinking-effort slider inside the native model menu, cross-session search, 3-in-1 official Hooks, a managed 5-in-1 coding acceleration bridge, 10 light/dark optical themes, 8 interactive animated desktop mascots, extensible i18n, and cross-platform context menus** — all with **zero external runtime dependencies**.
 
 > **中文简介**：**Agy Prism Suite** 是严格遵守 Google Antigravity 官方规则的双层解耦全能插件套件，涵盖 5h/7d 配额与 53 周用量统计、TPS/TTFT 速度诊断、8 种光学上下文可视化、118 格元素表选择器、原生内嵌四档星云思考等级滑块、三合一官方 Hooks、5 合 1 提速、10 套深浅主题、8 种粒子特效互动萌宠与多语言汉化。完整中文文档见 [README.md](./README.md)。
+
+<a id="demo-video"></a>
+
+### 🎬 Product Showcase Video (54s · 7-Scene Walkthrough)
+
+https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
+
+<p align="center">
+  <sub>Generated with Google Flow (Omni 1.2 Flash) from fully sanitized demo frames · Bilingual subtitles &amp; ambient audio · Storyboard &amp; prompts in <a href="./docs/VIDEO_STORYBOARD_FLOW.md">docs/VIDEO_STORYBOARD_FLOW.md</a></sub>
+</p>
 
 ---
 
