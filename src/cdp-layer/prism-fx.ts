@@ -67,17 +67,60 @@ export function resolveAuroraSpectrum(preset?: PrismAccentPreset): AuroraSpectru
 }
 
 export const AURORA_DEFAULT_TPS = 100;
+export const AURORA_BASE_LAP_SEC_FULL = 14;
+export const AURORA_BASE_LAP_SEC_SUBTLE = 21;
 const AURORA_CANVAS_BLEED = 64;
-const AURORA_PERIMETER_SAMPLES = 180;
-const AURORA_MIN_FRAME_MS = 22;
+const AURORA_PERIMETER_SAMPLES = 200;
+const AURORA_MIN_FRAME_MS = 16;
 
 type RgbTriplet = readonly [number, number, number];
+type OklabTriplet = readonly [number, number, number];
 
 function parseHexToRgb(hex: string): RgbTriplet {
   const clean = hex.replace('#', '');
   const n = Number.parseInt(clean, 16);
   if (!Number.isFinite(n)) return [45, 212, 191];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function srgbChannelToLinear(v: number): number {
+  const c = v / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbChannel(v: number): number {
+  const c = Math.max(0, Math.min(1, v));
+  const s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(Math.max(0, Math.min(1, s)) * 255);
+}
+
+function rgbToOklab(rgb: RgbTriplet): OklabTriplet {
+  const r = srgbChannelToLinear(rgb[0]);
+  const g = srgbChannelToLinear(rgb[1]);
+  const b = srgbChannelToLinear(rgb[2]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  ];
+}
+
+function oklabToRgb(lab: OklabTriplet): RgbTriplet {
+  const [L, A, B] = lab;
+  const l_ = L + 0.3963377774 * A + 0.2158037573 * B;
+  const m_ = L - 0.1055613458 * A - 0.0638541728 * B;
+  const s_ = L - 0.0894841775 * A - 1.2914855480 * B;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  return [
+    linearToSrgbChannel(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    linearToSrgbChannel(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    linearToSrgbChannel(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+  ];
 }
 
 function buildSpectrumRgbStops(sp: AuroraSpectrum): readonly RgbTriplet[] {
@@ -114,7 +157,7 @@ const STATE_RGB_STOPS: Record<'success' | 'warning' | 'error', readonly RgbTripl
   ]
 };
 
-/** 均匀周期性采样 5 色极光光谱（保证整圈 0~1 无接缝、无突变） */
+/** 均匀周期性采样 5 色极光光谱（采用 OKLab 感知均匀插值，消除互补色过渡发灰并保证整圈 0~1 无接缝） */
 function samplePeriodicSpectrum(stops: readonly RgbTriplet[], tRaw: number): RgbTriplet {
   const n = stops.length;
   const t = ((tRaw % 1) + 1) % 1;
@@ -124,25 +167,35 @@ function samplePeriodicSpectrum(stops: readonly RgbTriplet[], tRaw: number): Rgb
   const frac = scaled - Math.floor(scaled);
   // 余弦平滑插值进一步消除色带拐点
   const smooth = 0.5 - 0.5 * Math.cos(frac * Math.PI);
-  const a = stops[idx0];
-  const b = stops[idx1];
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * smooth),
-    Math.round(a[1] + (b[1] - a[1]) * smooth),
-    Math.round(a[2] + (b[2] - a[2]) * smooth)
-  ];
+  const a = rgbToOklab(stops[idx0]);
+  const b = rgbToOklab(stops[idx1]);
+  return oklabToRgb([
+    a[0] + (b[0] - a[0]) * smooth,
+    a[1] + (b[1] - a[1]) * smooth,
+    a[2] + (b[2] - a[2]) * smooth
+  ]);
 }
 
-/** 随主色环同向游走的柔和波峰包络函数（三组互质行波叠加，形成自然起伏的向外凸起光波） */
+/** 主传播波浪包络函数（三组整数空间波数 + 柔和色散相速顺向行波，整圈首尾无缝，随 TPS 基准速度流畅滚涌） */
 export function evalAuroraWaveCrest(u: number, phase: number): number {
   const tau = Math.PI * 2;
-  const p1 = (u - phase) * 2 + 0.14 * Math.sin(phase * tau * 0.37);
-  const p2 = (u - phase * 0.81) * 3 + 0.39;
-  const p3 = (u - phase * 1.23) * 5 + 0.71;
-  const w1 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p1 * tau)), 3.2);
-  const w2 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p2 * tau)), 3.8);
-  const w3 = Math.pow(Math.max(0, 0.5 + 0.5 * Math.sin(p3 * tau)), 4.6);
-  return Math.min(1.15, w1 * 0.62 + w2 * 0.48 + w3 * 0.34);
+  const p1 = 3 * (u - phase * 0.95);
+  const p2 = 5 * (u - phase * 1.08) + 0.27;
+  const p3 = 7 * (u - phase * 1.22) + 0.61;
+  const w1 = Math.pow(0.5 + 0.5 * Math.sin(p1 * tau), 1.85);
+  const w2 = Math.pow(0.5 + 0.5 * Math.sin(p2 * tau), 2.15);
+  const w3 = Math.pow(0.5 + 0.5 * Math.sin(p3 * tau), 2.45);
+  return Math.min(1.2, w1 * 0.48 + w2 * 0.46 + w3 * 0.22);
+}
+
+/** 叠层二次传播波浪包络函数（与主波略微错速，交织形成舒缓的丝绸叠浪层次） */
+export function evalAuroraSecondaryWave(u: number, phase: number): number {
+  const tau = Math.PI * 2;
+  const p1 = 3 * (u - phase * 0.72) + 0.42;
+  const p2 = 5 * (u - phase * 0.88) + 0.13;
+  const w1 = Math.pow(0.5 + 0.5 * Math.sin(p1 * tau), 1.9);
+  const w2 = Math.pow(0.5 + 0.5 * Math.sin(p2 * tau), 2.25);
+  return Math.min(1.15, w1 * 0.56 + w2 * 0.50);
 }
 
 /** 根据当前对话平均 TPS 计算极光流转与波峰移动倍率（100 tps = 1x，50 tps = 0.5x，200 tps = 2x） */
@@ -278,6 +331,26 @@ function sampleRoundedRectPerimeter(
   return out;
 }
 
+interface WavePoint {
+  x: number;
+  y: number;
+}
+
+/** 追加首尾 C1 平滑闭合的二次贝塞尔中点样条子路径（用于无缝液态波浪轮廓与 evenodd 波脊环） */
+function appendClosedSmoothWaveSubpath(ctx: CanvasRenderingContext2D, pts: readonly WavePoint[]): void {
+  const n = pts.length;
+  if (n < 3) return;
+  const last = pts[n - 1];
+  const first = pts[0];
+  ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+  for (let i = 0; i < n; i++) {
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) * 0.5, (cur.y + next.y) * 0.5);
+  }
+  ctx.closePath();
+}
+
 function traceRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, rRaw: number): void {
   const r = Math.max(0, Math.min(rRaw, w / 2, h / 2));
   ctx.beginPath();
@@ -388,6 +461,8 @@ export interface ComposerAuroraOptions {
 export class ComposerAuroraOverlay {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private waveCanvas: HTMLCanvasElement | null = null;
+  private waveCtx: CanvasRenderingContext2D | null = null;
   private observedEl: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -411,6 +486,10 @@ export class ComposerAuroraOverlay {
   private canvasH = 0;
   private geom: ComposerFrameGeometry | null = null;
   private outerSamples: PerimeterSample[] = [];
+  private waveOuterPts: WavePoint[] = [];
+  private waveMidPts: WavePoint[] = [];
+  private wavePrimaryPts: WavePoint[] = [];
+  private waveRimInnerPts: WavePoint[] = [];
   private readonly isDark: boolean;
   private readonly subtle: boolean;
   private readonly baseLapSec: number;
@@ -425,7 +504,7 @@ export class ComposerAuroraOverlay {
         ? !document.body.classList.contains('theme-light')
         : !isLightPrismTheme(opts.themeMode);
     this.subtle = opts.motionLevel === 'subtle';
-    this.baseLapSec = this.subtle ? 28 : 18;
+    this.baseLapSec = this.subtle ? AURORA_BASE_LAP_SEC_SUBTLE : AURORA_BASE_LAP_SEC_FULL;
     this.workingStops = buildSpectrumRgbStops(resolveAuroraSpectrum(opts.accentPreset));
     this.activeStops = this.workingStops;
 
@@ -445,6 +524,9 @@ export class ComposerAuroraOverlay {
 
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    const waveCanvas = document.createElement('canvas');
+    this.waveCanvas = waveCanvas;
+    this.waveCtx = waveCanvas.getContext('2d');
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -655,10 +737,22 @@ export class ComposerAuroraOverlay {
         this.canvas.height = ph;
       }
       this.ctx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
+      if (this.waveCanvas && this.waveCtx) {
+        if (this.waveCanvas.width !== pw || this.waveCanvas.height !== ph) {
+          this.waveCanvas.width = pw;
+          this.waveCanvas.height = ph;
+        }
+        this.waveCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
+      }
 
       const ox = AURORA_CANVAS_BLEED;
       const oy = AURORA_CANVAS_BLEED;
       this.outerSamples = sampleRoundedRectPerimeter(ox, oy, outer.w, outer.h, outer.r, AURORA_PERIMETER_SAMPLES);
+      const allocPts = () => this.outerSamples.map((pt) => ({ x: pt.x, y: pt.y }));
+      this.waveOuterPts = allocPts();
+      this.waveMidPts = allocPts();
+      this.wavePrimaryPts = allocPts();
+      this.waveRimInnerPts = allocPts();
     }
 
     const nextZ = resolveSafeOverlayZIndex(el);
@@ -680,9 +774,9 @@ export class ComposerAuroraOverlay {
       return this.state === 'working';
     }
 
-    // 1. 顺滑追踪当前对话 TPS 速度倍率（无相位跳变）
+    // 1. 顺滑追踪当前对话 TPS 速度倍率，相位单调连续递增（消除整圈取模导致的波浪相位跳变）
     this.currentSpeedRate += (this.targetSpeedRate - this.currentSpeedRate) * Math.min(1, dt * 6);
-    this.phase = (this.phase + (dt * this.currentSpeedRate) / this.baseLapSec) % 1;
+    this.phase += (dt * this.currentSpeedRate) / this.baseLapSec;
 
     // 2. 更新整体淡入 / 渐隐透明度状态机
     if (this.state === 'working') {
@@ -708,6 +802,7 @@ export class ComposerAuroraOverlay {
     const op = this.masterOpacity;
     const stops = this.activeStops;
     const phase = this.phase;
+    const conicPhase = ((phase % 1) + 1) % 1;
     const { outer, inner } = geom;
     const ox = AURORA_CANVAS_BLEED;
     const oy = AURORA_CANVAS_BLEED;
@@ -717,38 +812,16 @@ export class ComposerAuroraOverlay {
     const cyBox = oy + outer.h / 2;
     const halfW = Math.max(1, outer.w / 2);
     const halfH = Math.max(1, outer.h / 2);
+    const fillSpanX = (halfW + AURORA_CANVAS_BLEED) / halfW;
+    const fillSpanY = (halfH + AURORA_CANVAS_BLEED) / halfH;
 
     ctx.clearRect(0, 0, this.canvasW, this.canvasH);
 
-    // 3. Pass 1: 随轮转同向移动的柔和波峰外溢光晕（64px 充裕留白，径向羽化归零，彻底无截断感）
-    const crestAlphaBase = (this.isDark ? (this.subtle ? 0.009 : 0.014) : this.subtle ? 0.006 : 0.010) * op;
-    const crestAlphaPeak = (this.isDark ? (this.subtle ? 0.030 : 0.048) : this.subtle ? 0.020 : 0.034) * op;
-    for (let i = 0; i < this.outerSamples.length; i++) {
-      const pt = this.outerSamples[i];
-      const crest = evalAuroraWaveCrest(pt.u, phase);
-      const uAngle = ((Math.atan2((pt.y - cyBox) / halfH, (pt.x - cxBox) / halfW) / (Math.PI * 2)) + 1) % 1;
-      const [r, g, b] = samplePeriodicSpectrum(stops, uAngle - phase);
-      const push = crest * (this.subtle ? 5.5 : 8.5);
-      const rad = 14 + crest * (this.subtle ? 16 : 22);
-      const cx = pt.x + pt.nx * push;
-      const cy = pt.y + pt.ny * push;
-      const a0 = crestAlphaBase + crest * crestAlphaPeak;
-      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-      grad.addColorStop(0, `rgba(${r},${g},${b},${a0.toFixed(4)})`);
-      grad.addColorStop(0.42, `rgba(${r},${g},${b},${(a0 * 0.42).toFixed(4)})`);
-      grad.addColorStop(0.76, `rgba(${r},${g},${b},${(a0 * 0.10).toFixed(4)})`);
-      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 4. Pass 2: 单次连续圆锥渐变铺满整圈内外框间隙 + 内侧柔亮光缘（零分段线段、零竖纹、无白条）
-    const buildConicFill = (): CanvasGradient | string => {
-      if (typeof ctx.createConicGradient === 'function') {
-        const g = ctx.createConicGradient(phase * Math.PI * 2, 0, 0);
-        const stepCount = 20;
+    // 3. 构建单次连续圆锥渐变（复用于波浪离屏缓冲与主画布，零分段线段、零竖纹）
+    const buildConicFill = (targetCtx: CanvasRenderingContext2D): CanvasGradient | string => {
+      if (typeof targetCtx.createConicGradient === 'function') {
+        const g = targetCtx.createConicGradient(conicPhase * Math.PI * 2, 0, 0);
+        const stepCount = 24;
         for (let i = 0; i <= stepCount; i++) {
           const t = i / stepCount;
           const [r, gr, b] = samplePeriodicSpectrum(stops, t);
@@ -759,31 +832,137 @@ export class ComposerAuroraOverlay {
       const [r, gr, b] = stops[0];
       return `rgb(${r},${gr},${b})`;
     };
-    const conicFill = buildConicFill();
 
-    const channelAlpha = (this.isDark ? (this.subtle ? 0.50 : 0.72) : this.subtle ? 0.34 : 0.48) * op;
+    const mainConicFill = buildConicFill(ctx);
+    const waveCtx = this.waveCtx;
+    const waveCanvas = this.waveCanvas;
+    const waveConicFill = waveCtx ? buildConicFill(waveCtx) : mainConicFill;
+
+    // 4. 采样多列顺向行波位移点集（外层漫射波浪晕 + 叠层二次浪带 + 主传播液态浪带 + 波峰流光脊）
+    const outerAmp = this.subtle ? 10 : 16.5;
+    const midAmp = this.subtle ? 7.5 : 12.2;
+    const primaryAmp = this.subtle ? 6.5 : 10.8;
+    const maxRidgeThick = this.subtle ? 1.8 : 2.8;
+    const sampleCount = this.outerSamples.length;
+    for (let i = 0; i < sampleCount; i++) {
+      const pt = this.outerSamples[i];
+      const crest = evalAuroraWaveCrest(pt.u, phase);
+      const secondary = evalAuroraSecondaryWave(pt.u, phase);
+
+      const dispOuter = 1.5 + (crest * 0.68 + secondary * 0.42) * outerAmp;
+      const dispMid = 0.5 + secondary * midAmp;
+      const dispPrimary = crest * primaryAmp;
+      const ridgeWeight = Math.max(0, (crest - 0.24) / 0.76);
+      const dispRimInner = Math.max(0, dispPrimary - ridgeWeight * maxRidgeThick);
+
+      this.waveOuterPts[i].x = pt.x + pt.nx * dispOuter;
+      this.waveOuterPts[i].y = pt.y + pt.ny * dispOuter;
+      this.waveMidPts[i].x = pt.x + pt.nx * dispMid;
+      this.waveMidPts[i].y = pt.y + pt.ny * dispMid;
+      this.wavePrimaryPts[i].x = pt.x + pt.nx * dispPrimary;
+      this.wavePrimaryPts[i].y = pt.y + pt.ny * dispPrimary;
+      this.waveRimInnerPts[i].x = pt.x + pt.nx * dispRimInner;
+      this.waveRimInnerPts[i].y = pt.y + pt.ny * dispRimInner;
+    }
+
+    // 离屏绘制单层平滑波浪并以各向同性高斯羽化合成到主画布（避免 scale 缩放拉伸模糊核或裁剪硬边）
+    const compositeWaveLayer = (
+      outerPts: readonly WavePoint[],
+      innerCutPts: readonly WavePoint[] | null,
+      alpha: number,
+      blurPx: number,
+      blendMode: GlobalCompositeOperation = 'source-over'
+    ): void => {
+      if (alpha <= 0.002) return;
+      if (waveCtx && waveCanvas) {
+        waveCtx.clearRect(0, 0, this.canvasW, this.canvasH);
+        waveCtx.save();
+        waveCtx.beginPath();
+        appendClosedSmoothWaveSubpath(waveCtx, outerPts);
+        if (innerCutPts) {
+          appendClosedSmoothWaveSubpath(waveCtx, innerCutPts);
+          waveCtx.clip('evenodd');
+        } else {
+          waveCtx.clip();
+        }
+        waveCtx.translate(cxBox, cyBox);
+        waveCtx.scale(halfW, halfH);
+        waveCtx.fillStyle = waveConicFill;
+        waveCtx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
+        waveCtx.restore();
+
+        ctx.save();
+        ctx.globalCompositeOperation = blendMode;
+        ctx.globalAlpha = alpha;
+        if (blurPx > 0 && 'filter' in ctx) {
+          ctx.filter = `blur(${blurPx}px)`;
+        }
+        ctx.drawImage(waveCanvas, 0, 0, this.canvasW, this.canvasH);
+        ctx.restore();
+        return;
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = blendMode;
+      ctx.beginPath();
+      appendClosedSmoothWaveSubpath(ctx, outerPts);
+      if (innerCutPts) {
+        appendClosedSmoothWaveSubpath(ctx, innerCutPts);
+        ctx.clip('evenodd');
+      } else {
+        ctx.clip();
+      }
+      ctx.translate(cxBox, cyBox);
+      ctx.scale(halfW, halfH);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = mainConicFill;
+      ctx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
+      ctx.restore();
+    };
+
+    // 5. Pass 1: 多层传播波浪带（外层羽化浪晕 -> 叠层二次丝绸波 -> 主传播液态波 -> 游走波峰亮脊）
+    const outerHaloAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.42) : this.subtle ? 0.24 : 0.36) * op;
+    compositeWaveLayer(this.waveOuterPts, null, outerHaloAlpha, this.subtle ? 7.5 : 10.5);
+
+    const midWaveAlpha = (this.isDark ? (this.subtle ? 0.34 : 0.48) : this.subtle ? 0.28 : 0.42) * op;
+    compositeWaveLayer(this.waveMidPts, null, midWaveAlpha, this.subtle ? 3.2 : 4.4);
+
+    const primaryWaveAlpha = (this.isDark ? (this.subtle ? 0.44 : 0.62) : this.subtle ? 0.36 : 0.54) * op;
+    compositeWaveLayer(this.wavePrimaryPts, null, primaryWaveAlpha, this.subtle ? 1.5 : 2.0);
+
+    const crestRidgeAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.34 : 0.48) * op;
+    compositeWaveLayer(
+      this.wavePrimaryPts,
+      this.waveRimInnerPts,
+      crestRidgeAlpha,
+      this.subtle ? 0.8 : 1.1,
+      this.isDark ? 'lighter' : 'source-over'
+    );
+
+    // 6. Pass 2: 单次连续圆锥渐变铺满整圈内外框间隙 + 内侧柔亮光缘
+    const channelAlpha = (this.isDark ? (this.subtle ? 0.58 : 0.82) : this.subtle ? 0.46 : 0.66) * op;
     ctx.save();
     traceRoundedRect(ctx, ox, oy, outer.w, outer.h, outer.r);
     ctx.clip();
     ctx.translate(cxBox, cyBox);
     ctx.scale(halfW, halfH);
     ctx.globalAlpha = channelAlpha;
-    ctx.fillStyle = conicFill;
-    ctx.fillRect(-1.25, -1.25, 2.5, 2.5);
+    ctx.fillStyle = mainConicFill;
+    ctx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
     ctx.restore();
 
-    const rimBoostAlpha = (this.isDark ? (this.subtle ? 0.24 : 0.34) : this.subtle ? 0.18 : 0.26) * op;
+    const rimBoostAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.24 : 0.34) * op;
     ctx.save();
-    traceRoundedRect(ctx, ix - 1.25, iy - 1.25, inner.w + 2.5, inner.h + 2.5, inner.r + 1.25);
+    traceRoundedRect(ctx, ix - 1.5, iy - 1.5, inner.w + 3, inner.h + 3, inner.r + 1.5);
     ctx.clip();
     ctx.translate(cxBox, cyBox);
     ctx.scale(halfW, halfH);
     ctx.globalAlpha = rimBoostAlpha;
-    ctx.fillStyle = conicFill;
-    ctx.fillRect(-1.25, -1.25, 2.5, 2.5);
+    ctx.fillStyle = mainConicFill;
+    ctx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
     ctx.restore();
 
-    // 5. Pass 3: 精准镂空内输入框内部，确保文本与控件区 100% 清澈零蒙雾
+    // 7. Pass 3: 精准镂空内输入框内部，确保文本与控件区 100% 清澈零蒙雾
     ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
     ctx.globalAlpha = 1;
@@ -815,6 +994,12 @@ export class ComposerAuroraOverlay {
     this.canvas?.remove();
     this.canvas = null;
     this.ctx = null;
+    this.waveCanvas = null;
+    this.waveCtx = null;
+    this.waveOuterPts = [];
+    this.waveMidPts = [];
+    this.wavePrimaryPts = [];
+    this.waveRimInnerPts = [];
   }
 }
 

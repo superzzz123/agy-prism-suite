@@ -1463,9 +1463,12 @@ test('宠物默认模型选择、切换持久化与 agy CLI 结构化输出解�
 test('工作台顶栏固定几何去重与 Composer 外框 Aurora 任务光效契约门禁', async () => {
   const { renderWorkbenchHeader } = await importTs('src/app-ui/settings-controls.ts');
   const {
+    AURORA_BASE_LAP_SEC_FULL,
+    AURORA_BASE_LAP_SEC_SUBTLE,
     COMPOSER_AURORA_HOST_ID,
     computeAuroraSpeedRate,
-    evalAuroraWaveCrest
+    evalAuroraWaveCrest,
+    evalAuroraSecondaryWave
   } = await importTs('src/cdp-layer/prism-fx.ts');
 
   // 1. 顶栏契约：不含重复品牌 Logo/标题，与左侧导览 12px 左对齐，不随设置页签切换布局类
@@ -1504,21 +1507,32 @@ test('工作台顶栏固定几何去重与 Composer 外框 Aurora 任务光效�
 
   // 2. Composer 外框波峰 Aurora 契约：整圈连续均匀光谱 + 跟随轮转的柔和波峰（64px 留白无截断）+ TPS 线性倍速 + 平滑渐隐
   assert.equal(COMPOSER_AURORA_HOST_ID, 'agy-prism-l2-composer-aurora');
+  assert.equal(AURORA_BASE_LAP_SEC_FULL, 14, '全效模式标准基准单圈周期应为 14s（100 tps = 1x）');
+  assert.equal(AURORA_BASE_LAP_SEC_SUBTLE, 21, '柔和模式标准基准单圈周期应为 21s（100 tps = 1x）');
   assert.equal(computeAuroraSpeedRate(null), 1, '无 TPS 采样时应使用 100 tps 默认 1x 基准速度');
   assert.equal(computeAuroraSpeedRate(100), 1, '100 tps 应为 1x 基准速度');
   assert.equal(computeAuroraSpeedRate(50), 0.5, '50 tps 应为一半速度');
   assert.equal(computeAuroraSpeedRate(200), 2, '200 tps 应为两倍速度');
+  assert.ok(computeAuroraSpeedRate(30) < computeAuroraSpeedRate(100) && computeAuroraSpeedRate(100) < computeAuroraSpeedRate(180), 'TPS 越低转速应越慢，TPS 越高转速应越快');
 
-  // 验证行波包络存在明显柔和波峰与波谷，且随相位顺向移动
+  // 验证主/次传播行波包络存在明显波峰波谷、整圈 0/1 首尾无缝闭合且随相位顺向移动
   const samples0 = Array.from({ length: 40 }, (_, i) => evalAuroraWaveCrest(i / 40, 0));
   const samplesShifted = Array.from({ length: 40 }, (_, i) => evalAuroraWaveCrest(i / 40, 0.25));
-  assert.ok(Math.max(...samples0) - Math.min(...samples0) > 0.35, '波峰包络应形成清晰的柔和凸起与波谷');
-  assert.notDeepEqual(samples0, samplesShifted, '波峰分布应跟随轮转相位平滑移动');
+  const secondary0 = Array.from({ length: 40 }, (_, i) => evalAuroraSecondaryWave(i / 40, 0));
+  const secondaryShifted = Array.from({ length: 40 }, (_, i) => evalAuroraSecondaryWave(i / 40, 0.25));
+  assert.ok(Math.max(...samples0) - Math.min(...samples0) > 0.55, '主传播波浪包络应形成清晰的波峰与波谷落差');
+  assert.ok(Math.max(...secondary0) - Math.min(...secondary0) > 0.5, '叠层二次波浪包络应形成清晰起伏');
+  assert.notDeepEqual(samples0, samplesShifted, '主波峰分布应跟随轮转相位顺向传播');
+  assert.notDeepEqual(secondary0, secondaryShifted, '叠层二次波峰分布应随相位顺向传播');
+  assert.ok(Math.abs(evalAuroraWaveCrest(0, 0.37) - evalAuroraWaveCrest(1, 0.37)) < 1e-9, '主传播波在 u=0 与 u=1 处应无缝衔接');
+  assert.ok(Math.abs(evalAuroraSecondaryWave(0, 0.37) - evalAuroraSecondaryWave(1, 0.37)) < 1e-9, '二次传播波在 u=0 与 u=1 处应无缝衔接');
 
   const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
   assert.ok(!fxSrc.includes('this.height - 2.5'), '不应保留旧版窗口底部 2.5px 光条绘制逻辑');
   assert.match(fxSrc, /AURORA_CANVAS_BLEED\s*=\s*64/, '极光画布四周应留足 64px 羽化空间以彻底消除硬截断');
   assert.match(fxSrc, /createConicGradient/, '极光主光条应使用单次连续圆锥渐变填充，彻底消除分段线段竖纹');
+  assert.match(fxSrc, /appendClosedSmoothWaveSubpath/, '外轮廓传播波浪应使用平滑闭合样条绘制而非生硬矩形');
+  assert.match(fxSrc, /rgbToOklab/, '极光光谱周期采样应使用 OKLab 感知均匀插值避免互补色过渡发灰');
   assert.ok(!fxSrc.includes('midSamples'), '不应使用分段短线段描边渲染主光条');
   assert.match(fxSrc, /destination-out/, '应通过 destination-out 精准镂空输入框内部');
   const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
