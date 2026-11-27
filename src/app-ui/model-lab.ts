@@ -104,6 +104,49 @@ const HEAT_CODEX_META: Record<HeatLevel, { title: string; short: string; badge: 
   xhigh: { title: 'Extra High', short: 'XHigh', badge: '极限星云' }
 };
 
+/** 标准 Gemini 标志内凹四芒星几何路径（viewBox 0 0 28 28，四对称四分之一圆弧） */
+export const GEMINI_FOUR_POINT_STAR_PATH =
+  'M14 0C14 7.732 20.268 14 28 14C20.268 14 14 20.268 14 28C14 20.268 7.732 14 0 14C7.732 14 14 7.732 14 0Z';
+
+const GEMINI_STAR_CORE_PATH =
+  'M14 5.8C14 10.33 17.67 14 22.2 14C17.67 14 14 17.67 14 22.2C14 17.67 10.33 14 5.8 14C10.33 14 14 10.33 14 5.8Z';
+
+/**
+ * 渲染零 url(#id) 依赖的 8 切面立体紫水晶 Gemini 标志四芒星 SVG：
+ * 主色调为宝石紫，按左上 45° 顶光划分亮紫/星云紫/深紫水晶 8 个棱锥晶面 + 十字脊线高光，立体感强且在任何 Shadow DOM 下 100% 锐利显色。
+ */
+export function renderGeminiStarSvg(className = 'mlab-gemini-star', _gradId?: string): string {
+  return [
+    `<svg class="${className}" viewBox="0 0 28 28" aria-hidden="true" focusable="false">`,
+    // 外层深紫水晶轮廓底座（奠定清晰轮廓与立体背光边）
+    `<path d="${GEMINI_FOUR_POINT_STAR_PATH}" fill="#5B21B6"/>`,
+    // 8 个 3D 宝石切面：左上受光最亮（浅薰衣草紫），右下背光最深（暗紫晶），自然形成立起的中轴棱脊
+    `<path d="M14 0C14 7.732 7.732 14 0 14L14 14Z" fill="#DDD6FE"/>`,
+    `<path d="M14 0C14 7.732 20.268 14 28 14L14 14Z" fill="#A855F7"/>`,
+    `<path d="M0 14C7.732 14 14 20.268 14 28L14 14Z" fill="#9333EA"/>`,
+    `<path d="M28 14C20.268 14 14 20.268 14 28L14 14Z" fill="#581C87"/>`,
+    // 上下左右 4 条二次细切棱面（增强钻石般多面体折光与体积感）
+    `<path d="M14 0L16.8 11.2L14 14L11.2 11.2Z" fill="#F3E8FF" fill-opacity="0.72"/>`,
+    `<path d="M0 14L11.2 11.2L14 14L11.2 16.8Z" fill="#C4B5FD" fill-opacity="0.62"/>`,
+    `<path d="M28 14L16.8 11.2L14 14L16.8 16.8Z" fill="#7E22CE" fill-opacity="0.72"/>`,
+    `<path d="M14 28L16.8 16.8L14 14L11.2 16.8Z" fill="#4C1D95" fill-opacity="0.78"/>`,
+    // 中心凸起星核高光 + 四向锐利晶脊反光
+    `<path d="${GEMINI_STAR_CORE_PATH}" fill="#FAF5FF" fill-opacity="0.66"/>`,
+    `<path d="M14 1.6L14.65 13.35L26.4 14L14.65 14.65L14 26.4L13.35 14.65L1.6 14L13.35 13.35Z" fill="#FFFFFF" fill-opacity="0.58"/>`,
+    `<path d="${GEMINI_FOUR_POINT_STAR_PATH}" fill="none" stroke="#EDE9FE" stroke-opacity="0.52" stroke-width="0.55"/>`,
+    `</svg>`
+  ].join('');
+}
+
+/** 渲染 3D 立体四芒星夹层厚晶壁 SVG（用于 preserve-3d 多层堆叠，使侧转 90° 时依然呈现厚实紫水晶立体边缘） */
+export function renderGeminiStarDepthSvg(className = 'gfly-depth-svg', fill = '#6D28D9'): string {
+  return [
+    `<svg class="${className}" viewBox="0 0 28 28" aria-hidden="true" focusable="false">`,
+    `<path d="${GEMINI_FOUR_POINT_STAR_PATH}" fill="${fill}" stroke="#C4B5FD" stroke-opacity="0.42" stroke-width="0.9"/>`,
+    `</svg>`
+  ].join('');
+}
+
 function detectHeatFromLabel(label: string): HeatLevel | null {
   if (/\bxhigh\b|extra\s*high|\bmax\b/i.test(label)) return 'xhigh';
   if (/(?<!extra\s)\bhigh\b/i.test(label)) return 'high';
@@ -190,7 +233,11 @@ export class ModelLabWidget {
         </div>
         <div class="mlab-top-bar">
           <div class="mlab-top-left">
-            <span class="mlab-sparkle" aria-hidden="true">✦</span>
+            <span class="mlab-sparkle" aria-hidden="true">
+              ${renderGeminiStarSvg('mlab-gemini-star')}
+              <span class="mlab-star-glint" aria-hidden="true"></span>
+              <span class="mlab-star-landing-ring" aria-hidden="true"></span>
+            </span>
             <span class="mlab-cur-pill" title="当前生效模型">
               <span class="mlab-cur-sym">Ne</span>
               <span class="mlab-cur-name">Model Lab</span>

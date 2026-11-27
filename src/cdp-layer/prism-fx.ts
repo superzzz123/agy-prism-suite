@@ -1591,6 +1591,7 @@ export class PrismInteractiveFx {
   private dpr = 1;
   private lastFrameMs = 0;
   private lastRectRefreshMs = 0;
+  private lastHoldSparkMs = 0;
   private layoutPauseUntilMs = 0;
 
   private pointerX = -9999;
@@ -1816,25 +1817,93 @@ export class PrismInteractiveFx {
     }, durationMs + 40);
   }
 
-  /** 在指定屏幕坐标发射一束棱镜星尘爆发（如弹出元素实验台时联动调用） */
-  public triggerPrismBurst(x: number, y: number, count = 18): void {
+  /** 长按蓄能推进期间持续发射光锋火星与向心聚能棱镜粒子（自动节流并遵守粒子预算） */
+  public emitHoldChargeSpark(
+    edgeX: number,
+    centerY: number,
+    centerX: number,
+    progress: number,
+    halfHeight: number
+  ): void {
+    if (this.destroyed || !this.canvas || !this.fullMotion) return;
+    const now = performance.now();
+    const minGap = progress >= 0.72 ? 26 : 42;
+    if (now - this.lastHoldSparkMs < minGap) return;
+    this.lastHoldSparkMs = now;
+    this.lastActivityMs = now;
+
+    // 1. 沿光锋前沿向后飘散的细密菱形火花
+    const sparkCount = progress >= 0.7 ? 2 : 1;
+    for (let i = 0; i < sparkCount && this.dust.length < 86; i++) {
+      const sy = centerY + (Math.random() - 0.5) * Math.max(12, halfHeight * 1.65);
+      const speed = 28 + progress * 68 + Math.random() * 34;
+      const angle = Math.PI + (Math.random() - 0.5) * 1.15;
+      this.dust.push({
+        x: edgeX,
+        y: sy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 10,
+        size: 1.5 + progress * 1.4 + Math.random() * 0.9,
+        rot: Math.random() * Math.PI,
+        vrot: (Math.random() - 0.5) * 9,
+        bornMs: now,
+        ttlMs: 260 + Math.random() * 190,
+        useAlt: Math.random() > 0.45,
+        diamond: true
+      });
+    }
+
+    // 2. 中后段（p >= 0.36）外围聚能吸积粒子：从按钮外环 40~76px 处向中心汇聚
+    if (progress >= 0.36 && this.dust.length < 86) {
+      const pullCount = progress >= 0.76 ? 2 : 1;
+      for (let i = 0; i < pullCount && this.dust.length < 86; i++) {
+        const theta = Math.random() * Math.PI * 2;
+        const dist = 42 + Math.random() * 36;
+        const sx = centerX + Math.cos(theta) * dist;
+        const sy = centerY + Math.sin(theta) * dist;
+        const inwardSpeed = 95 + progress * 95;
+        this.dust.push({
+          x: sx,
+          y: sy,
+          vx: -Math.cos(theta) * inwardSpeed,
+          vy: -Math.sin(theta) * inwardSpeed,
+          size: 1.4 + progress * 1.2,
+          rot: theta,
+          vrot: (Math.random() - 0.5) * 6,
+          bornMs: now,
+          ttlMs: 290 + Math.random() * 140,
+          useAlt: i % 2 === 1,
+          diamond: progress >= 0.65
+        });
+      }
+    }
+    this.ensureRunning();
+  }
+
+  /** 在指定屏幕坐标发射一束慢舒展紫晶棱镜星尘爆发（如弹出元素实验台时联动调用） */
+  public triggerPrismBurst(x: number, y: number, count = 28): void {
     if (this.destroyed || !this.canvas || !this.fullMotion) return;
     const now = performance.now();
     this.lastActivityMs = now;
-    this.ripples.push({ x, y, startMs: now, durationMs: 740, maxRadius: 145 });
-    for (let i = 0; i < count && this.dust.length < 72; i++) {
-      const ang = -Math.PI * 0.9 + (Math.PI * 0.8 * i) / Math.max(1, count - 1) + (Math.random() - 0.5) * 0.25;
-      const spd = 75 + Math.random() * 115;
+    // 进一步放慢爆炸波纹扩散与星尘飘散节奏，与慢镜头紫水晶四芒星同步舒展
+    this.ripples.push({ x, y, startMs: now, durationMs: 1280, maxRadius: 185 });
+    this.ripples.push({ x, y, startMs: now + 160, durationMs: 1500, maxRadius: 138 });
+    for (let i = 0; i < count && this.dust.length < 92; i++) {
+      const isRadial = i % 3 === 0;
+      const ang = isRadial
+        ? (Math.PI * 2 * i) / Math.max(1, count) + (Math.random() - 0.5) * 0.22
+        : -Math.PI * 0.92 + (Math.PI * 0.84 * i) / Math.max(1, count - 1) + (Math.random() - 0.5) * 0.24;
+      const spd = (isRadial ? 58 : 54) + Math.random() * 82;
       this.dust.push({
         x,
         y,
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 35,
-        size: 2.4 + Math.random() * 2.2,
+        vy: Math.sin(ang) * spd - (isRadial ? 12 : 30),
+        size: 2.3 + Math.random() * 2.5,
         rot: Math.random() * Math.PI,
-        vrot: (Math.random() - 0.5) * 7,
+        vrot: (Math.random() - 0.5) * 4.5,
         bornMs: now,
-        ttlMs: 560 + Math.random() * 320,
+        ttlMs: 1050 + Math.random() * 520,
         useAlt: i % 2 === 0,
         diamond: true
       });
@@ -2114,6 +2183,11 @@ export class PrismInteractiveFx {
       const nextRipples: ClickRipple[] = [];
       for (const rp of this.ripples) {
         const elapsed = now - rp.startMs;
+        if (elapsed < 0) {
+          nextRipples.push(rp);
+          activeRipples = true;
+          continue;
+        }
         if (elapsed >= rp.durationMs) continue;
         nextRipples.push(rp);
         activeRipples = true;

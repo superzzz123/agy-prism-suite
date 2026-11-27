@@ -6,7 +6,7 @@
 //    - 上下文弹框：7 种可自由切换可视化（试管/水晶球/晶格/仪表弧/棱镜柱/双环/沙漏）+ ≥80% 一键安全压缩
 //    - 速度弹框：默认平滑趋势折线图（可切换柱状图）+ 逐轮性能明细
 //    - 用量弹框：53 周三维度热力图 + 3 格筛选卡 + 11 列详细请求表 + 本会话拆解
-// 4. 长按模型名称（1280ms，前 340ms 单击保护期防误判）弹出 100% 不透明 Shadow DOM 隔离的 118 格 Model Lab 元素周期表
+// 4. 长按模型名称（1024ms，前 300ms 单击保护期防误判）弹出 100% 不透明 Shadow DOM 隔离的 118 格 Model Lab 元素周期表
 // 5. Shadow DOM 隔离的右键 /btw 与快捷斜杠菜单
 
 import {
@@ -15,7 +15,12 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import { resolveContextTone } from '../app-ui/flask-vial.js';
-import { ModelLabWidget, type HostModelChoice } from '../app-ui/model-lab.js';
+import {
+  ModelLabWidget,
+  renderGeminiStarDepthSvg,
+  renderGeminiStarSvg,
+  type HostModelChoice
+} from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/themes.js';
 import type {
@@ -38,6 +43,12 @@ import { PrismContextMenuController, type InstalledAppSummary } from './context-
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
 import { HostToastManager, TOAST_HOST_ID } from './host-toast.js';
+import { ModelHoldGuard, type HoldBoundsRect } from './model-hold-guard.js';
+import {
+  buildHoldHintHostCss,
+  HOLD_HINT_HOST_ID,
+  ModelHoldHintController
+} from './model-hold-hint.js';
 import {
   buildFullHostThemeCss,
   COMPOSER_AURORA_HOST_ID,
@@ -134,6 +145,7 @@ const LONGPRESS_BOUND_ATTR = 'data-agy-prism-lp-bound';
 const POPOVER_HOST_ID = 'agy-prism-l2-popover-host';
 const MLAB_HOST_ID = 'agy-prism-l2-mlab-host';
 const HOLD_HOST_ID = 'agy-prism-l2-hold-host';
+const GEMINI_FLY_HOST_ID = 'agy-prism-l2-gemini-fly-host';
 const MENU_HOST_ID = 'agy-prism-l2-ctxmenu-host';
 const AURORA_LAYER_ID = 'agy-prism-l2-aurora-layer';
 const MASCOT_HOST_ID = 'agy-prism-l2-mascot-host';
@@ -142,18 +154,23 @@ const LS_VIZ_KEY = 'agy-prism-ctx-viz-style-v2';
 const LS_SPEED_CHART_KEY = 'agy-prism-speed-chart-mode';
 const LS_HM_METRIC_KEY = 'agy-prism-heatmap-metric';
 
-/** 模型按钮长按防误判策略常量：前 340ms 为纯净单击保护期，>= 540ms 才视为意图蓄能，1280ms 满格呼出实验台 */
-const MODEL_HOLD_VISUAL_DELAY_MS = 340;
-const MODEL_HOLD_SUPPRESS_CLICK_MS = 540;
-const MODEL_HOLD_TRIGGER_MS = 1280;
+/** 模型按钮长按防误判策略常量：前 300ms 为纯净单击保护期，>= 480ms 才视为意图蓄能，1024ms 满格呼出实验台（较 1280ms 提速 20%） */
+const MODEL_HOLD_VISUAL_DELAY_MS = 300;
+const MODEL_HOLD_SUPPRESS_CLICK_MS = 480;
+const MODEL_HOLD_TRIGGER_MS = 1024;
 const MODEL_HOLD_MOVE_TOLERANCE_PX = 14;
-const MODEL_HOLD_SUPPRESS_WINDOW_MS = 260;
+const MODEL_HOLD_BOUNDS_MARGIN_PX = 10;
+const MODEL_HOLD_SUPPRESS_WINDOW_MS = 480;
+const MODEL_LAB_OPEN_DEBOUNCE_MS = 280;
+const MODEL_LAB_NATIVE_MENU_GUARD_MS = 520;
 
 const LEGACY_IDS = [
   STYLE_ID,
   POPOVER_HOST_ID,
   MLAB_HOST_ID,
   HOLD_HOST_ID,
+  GEMINI_FLY_HOST_ID,
+  HOLD_HINT_HOST_ID,
   MENU_HOST_ID,
   AURORA_LAYER_ID,
   COMPOSER_AURORA_HOST_ID,
@@ -385,6 +402,149 @@ function extractOpenMenuControllers(elements: Array<HTMLElement | null | undefin
   return controllers;
 }
 
+function invokeCloseMenuSafely(fn: (...args: unknown[]) => unknown): void {
+  try {
+    fn(false);
+  } catch {
+    try {
+      fn(false, { reason: 'escape-key', event: new Event('change') });
+    } catch {
+      // 忽略签名不兼容回调
+    }
+  }
+}
+
+/** 从已展开原生菜单与触发按钮的 React Fiber 中提取受控关闭开关（供弹出元素选择器时静默收起宿主菜单） */
+function extractCloseMenuControllers(elements: Array<HTMLElement | null | undefined>): Array<() => void> {
+  const controllers: Array<() => void> = [];
+  const seen = new Set<unknown>();
+  const addController = (key: unknown, invoker: () => void) => {
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    controllers.push(invoker);
+  };
+
+  for (const el of elements) {
+    if (!el) continue;
+    const fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    if (!fiberKey) continue;
+    let cur = (el as unknown as Record<string, unknown>)[fiberKey] as Record<string, unknown> | null;
+    let steps = 0;
+    while (cur && steps < 90) {
+      steps++;
+      const props = (cur.memoizedProps ?? cur.pendingProps) as Record<string, unknown> | undefined;
+      const candidates: Array<Record<string, unknown>> = [];
+      if (props && typeof props === 'object') {
+        candidates.push(props);
+        if (props.value && typeof props.value === 'object') {
+          candidates.push(props.value as Record<string, unknown>);
+        }
+      }
+
+      for (const val of candidates) {
+        const store = val.store as Record<string, unknown> | undefined;
+        const storeState = store?.state as Record<string, unknown> | undefined;
+        const storeIsOpen =
+          storeState?.open === true ||
+          (typeof store?.select === 'function' &&
+            (() => {
+              try {
+                return (store.select as (k: string) => unknown)('open') === true;
+              } catch {
+                return false;
+              }
+            })());
+
+        if ((val.open === true || storeIsOpen) && typeof val.setOpen === 'function') {
+          const fn = (val.setOpen as (...args: unknown[]) => unknown).bind(val);
+          addController(val.setOpen, () => invokeCloseMenuSafely(fn));
+        }
+        if ((val.open === true || storeIsOpen) && typeof val.onOpenChange === 'function') {
+          const fn = (val.onOpenChange as (...args: unknown[]) => unknown).bind(val);
+          addController(val.onOpenChange, () => invokeCloseMenuSafely(fn));
+        }
+        const floatingCtx = val.floatingRootContext as Record<string, unknown> | undefined;
+        if (floatingCtx && floatingCtx.open === true && typeof floatingCtx.onOpenChange === 'function') {
+          const fn = (floatingCtx.onOpenChange as (...args: unknown[]) => unknown).bind(floatingCtx);
+          addController(floatingCtx.onOpenChange, () => invokeCloseMenuSafely(fn));
+        }
+        if (val.isOpen === true && typeof val.setIsOpen === 'function') {
+          const fn = (val.setIsOpen as (...args: unknown[]) => unknown).bind(val);
+          addController(val.setIsOpen, () => invokeCloseMenuSafely(fn));
+        }
+        if (val.menuOpen === true && typeof val.setMenuOpen === 'function') {
+          const fn = (val.setMenuOpen as (...args: unknown[]) => unknown).bind(val);
+          addController(val.setMenuOpen, () => invokeCloseMenuSafely(fn));
+        }
+      }
+
+      const fiberType = cur.type as { displayName?: string; name?: string } | string | undefined;
+      const compName = typeof fiberType === 'function' || typeof fiberType === 'object' ? String(fiberType?.displayName || fiberType?.name || '') : '';
+      if (compName && /menu|popover|dropdown|model|select|floating/i.test(compName)) {
+        let hook = cur.memoizedState as Record<string, unknown> | null | undefined;
+        let hSteps = 0;
+        while (hook && typeof hook === 'object' && hSteps < 20) {
+          hSteps++;
+          const queue = hook.queue as { dispatch?: unknown } | undefined;
+          if (hook.memoizedState === true && typeof queue?.dispatch === 'function') {
+            const dispatch = queue.dispatch as (v: boolean) => void;
+            addController(dispatch, () => dispatch(false));
+          }
+          hook = hook.next as Record<string, unknown> | null | undefined;
+        }
+      }
+
+      cur = (cur.return as Record<string, unknown> | null) ?? null;
+    }
+  }
+  return controllers;
+}
+
+/** 检测页面中是否已有展开态的原生模型选择下拉菜单（严格排除 Tooltip 与小型气泡，防止把悬停提示误判成菜单展开） */
+function findVisibleNativeModelMenu(): HTMLElement | null {
+  const effortHost = document.querySelector<HTMLElement>(`[${MODEL_MENU_EFFORT_ATTR}]`);
+  const effortMenu = effortHost?.parentElement ?? null;
+  if (
+    effortMenu &&
+    effortMenu.isConnected &&
+    !effortMenu.hasAttribute('data-closed') &&
+    !effortMenu.hasAttribute('data-ending-style') &&
+    !effortMenu.hasAttribute('hidden') &&
+    effortMenu.getBoundingClientRect().height > 100
+  ) {
+    return effortMenu;
+  }
+
+  const portals = document.querySelectorAll<HTMLElement>(
+    '[data-testid="model-selector-menu"], [data-testid="model-selector-popover"], [data-base-ui-portal] [role="listbox"], [data-base-ui-portal] [role="menu"], [data-floating-ui-portal] [role="listbox"], [data-radix-popper-content-wrapper] [role="listbox"]'
+  );
+  for (const el of portals) {
+    if (!el.isConnected) continue;
+    if (el.hasAttribute('data-closed') || el.hasAttribute('data-ending-style') || el.hasAttribute('hidden')) continue;
+    if (el.getAttribute('role') === 'tooltip' || el.querySelector('[role="tooltip"], [data-agy-prism-hold-hint]')) {
+      continue;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 180 || rect.height < 120) continue;
+    const text = (el.textContent || '').toLowerCase();
+    // 仅匹配真实模型家族名，绝不用泛词 model/模型，杜绝把「选择模型 ⌘/」等提示气泡误判为下拉菜单
+    if (/gemini|claude|gpt|sonnet|opus|flash/.test(text)) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function isNativeModelMenuOpen(trigger: HTMLElement | null): boolean {
+  if (!trigger) return false;
+  // 严禁检查 data-popup-open / data-open：Base UI Tooltip.Trigger 悬停弹出「选择模型 ⌘/」时也会给按钮挂上 data-popup-open，
+  // 若误判为菜单已展开会直接导致悬停后长按完全无反应！仅以 aria-expanded="true" 与真实可见列表菜单为准。
+  if (trigger.getAttribute('aria-expanded') === 'true') {
+    return true;
+  }
+  return Boolean(findVisibleNativeModelMenu());
+}
+
 function findLiveModelTrigger(preferred?: HTMLElement | null): HTMLElement | null {
   if (preferred && preferred.isConnected) return preferred;
   const candidates = Array.from(
@@ -572,7 +732,8 @@ function buildHostSafeCss(
   .mlab-boom-canvas {
     position: fixed; inset: 0; width: 100vw; height: 100vh;
     pointer-events: none; z-index: 2147483610;
-  }`;
+  }
+  ${buildHoldHintHostCss(isDark)}`;
 
   return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme)}`;
 }
@@ -661,27 +822,87 @@ function buildInlineBarShadowCss(isDark: boolean): string {
 }
 
 function buildHoldProgressShadowCss(isDark: boolean): string {
-  const trackBg = isDark ? 'rgba(139, 92, 246, 0.10)' : 'rgba(99, 102, 241, 0.08)';
+  const trackBg = isDark ? 'rgba(15, 23, 42, 0.22)' : 'rgba(99, 102, 241, 0.08)';
   const frameShadow = isDark
-    ? 'inset 0 0 0 1.5px rgba(139, 92, 246, 0.72), 0 0 18px rgba(56, 189, 248, 0.30)'
-    : 'inset 0 0 0 1.5px rgba(99, 102, 241, 0.62), 0 0 14px rgba(99, 102, 241, 0.22)';
+    ? 'inset 0 0 0 1px rgba(148, 163, 184, 0.22), 0 0 22px rgba(56, 189, 248, 0.34), 0 0 38px rgba(139, 92, 246, 0.22)'
+    : 'inset 0 0 0 1px rgba(99, 102, 241, 0.28), 0 0 18px rgba(99, 102, 241, 0.26), 0 0 30px rgba(56, 189, 248, 0.16)';
   const hotShadow = isDark
-    ? 'inset 0 0 0 2px rgba(236, 72, 153, 0.85), 0 0 28px rgba(139, 92, 246, 0.56)'
-    : 'inset 0 0 0 2px rgba(236, 72, 153, 0.75), 0 0 22px rgba(139, 92, 246, 0.38)';
+    ? 'inset 0 0 0 1.5px rgba(244, 114, 182, 0.56), 0 0 28px rgba(139, 92, 246, 0.58), 0 0 48px rgba(236, 72, 153, 0.36)'
+    : 'inset 0 0 0 1.5px rgba(236, 72, 153, 0.48), 0 0 24px rgba(139, 92, 246, 0.40), 0 0 40px rgba(236, 72, 153, 0.24)';
+  const overchargeShadow = isDark
+    ? 'inset 0 0 0 2px rgba(255, 255, 255, 0.72), 0 0 34px rgba(56, 189, 248, 0.78), 0 0 56px rgba(168, 85, 247, 0.56)'
+    : 'inset 0 0 0 2px rgba(139, 92, 246, 0.72), 0 0 28px rgba(56, 189, 248, 0.56), 0 0 48px rgba(168, 85, 247, 0.40)';
   const burstShadow = isDark
-    ? 'inset 0 0 0 2.5px rgba(56, 189, 248, 0.95), 0 0 36px rgba(168, 85, 247, 0.78)'
-    : 'inset 0 0 0 2.5px rgba(56, 189, 248, 0.90), 0 0 30px rgba(139, 92, 246, 0.56)';
+    ? 'inset 0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 0 46px rgba(56, 189, 248, 0.95), 0 0 72px rgba(168, 85, 247, 0.78)'
+    : 'inset 0 0 0 2.5px rgba(56, 189, 248, 0.92), 0 0 38px rgba(139, 92, 246, 0.66), 0 0 60px rgba(236, 72, 153, 0.44)';
   const fillBg = isDark
-    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(0, 0, 0, 0.08) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.42) 0%, rgba(139, 92, 246, 0.48) 52%, rgba(236, 72, 153, 0.52) 100%)'
-    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0) 48%, rgba(15, 23, 42, 0.04) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.34) 0%, rgba(139, 92, 246, 0.40) 52%, rgba(236, 72, 153, 0.44) 100%)';
+    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.04) 42%, rgba(0, 0, 0, 0.10) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.46) 0%, rgba(99, 102, 241, 0.52) 34%, rgba(168, 85, 247, 0.56) 68%, rgba(236, 72, 153, 0.58) 100%)'
+    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0) 46%, rgba(15, 23, 42, 0.04) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.36) 0%, rgba(99, 102, 241, 0.42) 36%, rgba(168, 85, 247, 0.46) 70%, rgba(236, 72, 153, 0.48) 100%)';
   const fillHotBg = isDark
-    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.04) 45%, rgba(0, 0, 0, 0.06) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.50) 0%, rgba(139, 92, 246, 0.56) 52%, rgba(236, 72, 153, 0.60) 100%)'
-    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 48%, rgba(15, 23, 42, 0.04) 100%), linear-gradient(90deg, rgba(56, 189, 248, 0.42) 0%, rgba(139, 92, 246, 0.48) 52%, rgba(236, 72, 153, 0.52) 100%)';
+    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.06) 40%, rgba(0, 0, 0, 0.06) 100%), linear-gradient(90deg, rgba(34, 211, 238, 0.56) 0%, rgba(129, 140, 248, 0.60) 32%, rgba(192, 132, 252, 0.64) 64%, rgba(244, 114, 182, 0.68) 88%, rgba(251, 191, 36, 0.62) 100%)'
+    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.04) 44%, rgba(15, 23, 42, 0.04) 100%), linear-gradient(90deg, rgba(14, 165, 233, 0.44) 0%, rgba(99, 102, 241, 0.50) 34%, rgba(168, 85, 247, 0.54) 66%, rgba(236, 72, 153, 0.56) 88%, rgba(245, 158, 11, 0.52) 100%)';
+  const auraBg = isDark
+    ? 'radial-gradient(ellipse at 50% 50%, rgba(139, 92, 246, 0.44) 0%, rgba(56, 189, 248, 0.28) 42%, rgba(236, 72, 153, 0.16) 70%, transparent 100%)'
+    : 'radial-gradient(ellipse at 50% 50%, rgba(99, 102, 241, 0.34) 0%, rgba(56, 189, 248, 0.22) 45%, rgba(236, 72, 153, 0.12) 72%, transparent 100%)';
+  const auraHotBg = isDark
+    ? 'radial-gradient(ellipse at 50% 50%, rgba(56, 189, 248, 0.58) 0%, rgba(168, 85, 247, 0.46) 42%, rgba(236, 72, 153, 0.30) 70%, transparent 100%)'
+    : 'radial-gradient(ellipse at 50% 50%, rgba(56, 189, 248, 0.44) 0%, rgba(139, 92, 246, 0.34) 45%, rgba(236, 72, 153, 0.20) 72%, transparent 100%)';
+
   return `
     *, *::before, *::after { box-sizing: border-box; }
-    @keyframes holdShockwave {
-      0% { transform: translate(-50%, -50%) scale(0.4); opacity: 0.9; }
-      100% { transform: translate(-50%, -50%) scale(3.2); opacity: 0; }
+    @keyframes holdRingOrbit {
+      from { transform: translate(-50%, -50%) rotate(0deg); }
+      to { transform: translate(-50%, -50%) rotate(360deg); }
+    }
+    @keyframes holdFillShimmer {
+      0% { transform: translate3d(-135%, 0, 0) skewX(-24deg); opacity: 0; }
+      22% { opacity: 0.92; }
+      78% { opacity: 0.92; }
+      100% { transform: translate3d(260%, 0, 0) skewX(-24deg); opacity: 0; }
+    }
+    @keyframes holdGridFlow {
+      from { transform: translate3d(-24px, 0, 0); }
+      to { transform: translate3d(0, 0, 0); }
+    }
+    @keyframes holdShockwavePrimary {
+      0% { transform: translate(-50%, -50%) scale(0.32); opacity: 0.98; }
+      45% { opacity: 0.84; }
+      100% { transform: translate(-50%, -50%) scale(4.2); opacity: 0; }
+    }
+    @keyframes holdShockwaveSecondary {
+      0% { transform: translate(-50%, -50%) scale(0.25) rotate(0deg); opacity: 0.90; }
+      100% { transform: translate(-50%, -50%) scale(3.5) rotate(36deg); opacity: 0; }
+    }
+    @keyframes holdStarburst {
+      0% { transform: translate(-50%, -50%) scale(0.25) rotate(0deg); opacity: 0.98; }
+      45% { transform: translate(-50%, -50%) scale(1.22) rotate(24deg); opacity: 0.92; }
+      100% { transform: translate(-50%, -50%) scale(1.85) rotate(52deg); opacity: 0; }
+    }
+    @keyframes holdFlashFade {
+      0% { opacity: 0.92; }
+      100% { opacity: 0; }
+    }
+    .hold-aura {
+      position: fixed;
+      pointer-events: none;
+      border-radius: 14px;
+      background: ${auraBg};
+      opacity: 0;
+      filter: blur(10px);
+      will-change: transform, opacity;
+      transition: opacity 160ms ease;
+    }
+    .hold-aura.is-hot {
+      background: ${auraHotBg};
+    }
+    .hold-aura.is-burst {
+      opacity: 0 !important;
+      transition: opacity 280ms ease-out, transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .hold-aura:not([data-motion="off"]).is-burst {
+        transform: scale(1.55) !important;
+      }
     }
     .hold-frame {
       position: fixed;
@@ -690,15 +911,22 @@ function buildHoldProgressShadowCss(isDark: boolean): string {
       overflow: clip;
       background: ${trackBg};
       box-shadow: ${frameShadow};
-      transition: opacity 200ms ease, box-shadow 180ms ease;
+      will-change: transform, opacity;
+      transition: opacity 220ms ease, box-shadow 150ms ease;
     }
     @media (prefers-reduced-motion: no-preference) {
       .hold-frame {
-        transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, box-shadow 180ms ease;
+        transition:
+          transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+          opacity 220ms ease,
+          box-shadow 150ms ease;
       }
     }
     .hold-frame.is-hot {
       box-shadow: ${hotShadow};
+    }
+    .hold-frame.is-overcharge {
+      box-shadow: ${overchargeShadow};
     }
     .hold-frame.is-burst {
       opacity: 0;
@@ -706,49 +934,274 @@ function buildHoldProgressShadowCss(isDark: boolean): string {
     }
     @media (prefers-reduced-motion: no-preference) {
       .hold-frame:not([data-motion="off"]).is-burst {
-        transform: scale(1.08);
+        transform: scale(1.13);
+        transition:
+          transform 300ms cubic-bezier(0.16, 1, 0.3, 1),
+          opacity 240ms ease-out,
+          box-shadow 180ms ease;
+        transition-timing-function:
+          linear(0, 0.42 14%, 1.09 38%, 0.98 62%, 1.01 82%, 1),
+          ease-out,
+          ease;
+      }
+    }
+    .hold-ring-spin {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 1.8px;
+      overflow: hidden;
+      pointer-events: none;
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+      opacity: 0.92;
+      z-index: 4;
+    }
+    .hold-ring-spin::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 240%;
+      aspect-ratio: 1 / 1;
+      transform: translate(-50%, -50%);
+      background: conic-gradient(
+        from 0deg,
+        rgba(56, 189, 248, 0.12) 0deg,
+        rgba(56, 189, 248, 0.98) 54deg,
+        rgba(129, 140, 248, 0.95) 118deg,
+        rgba(236, 72, 153, 0.98) 186deg,
+        rgba(251, 191, 36, 0.94) 246deg,
+        rgba(255, 255, 255, 0.96) 292deg,
+        rgba(56, 189, 248, 0.12) 360deg
+      );
+      will-change: transform;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .hold-frame:not([data-motion="off"]) .hold-ring-spin::before {
+        animation: holdRingOrbit 1.15s linear infinite;
+      }
+      .hold-frame:not([data-motion="off"]).is-hot .hold-ring-spin::before {
+        animation-duration: 0.74s;
+      }
+      .hold-frame:not([data-motion="off"]).is-overcharge .hold-ring-spin::before {
+        animation-duration: 0.48s;
       }
     }
     .hold-fill-track {
       position: absolute;
       inset: 0;
       overflow: clip;
+      border-radius: inherit;
     }
     .hold-fill {
       position: absolute;
       inset: 0;
       background: ${fillBg};
-      box-shadow: inset 0 1px 0 ${isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(255, 255, 255, 0.45)'};
+      box-shadow:
+        inset 0 1px 0 ${isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(255, 255, 255, 0.62)'},
+        inset 0 -1px 0 ${isDark ? 'rgba(56, 189, 248, 0.22)' : 'rgba(99, 102, 241, 0.20)'};
       clip-path: inset(0 100% 0 0);
       will-change: clip-path;
     }
-    .hold-frame.is-hot .hold-fill {
+    .hold-frame.is-hot .hold-fill,
+    .hold-frame.is-overcharge .hold-fill {
       background: ${fillHotBg};
+    }
+    .hold-fill-shimmer {
+      position: absolute;
+      inset: -10% auto -10% 0;
+      width: 44%;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, ${isDark ? '0.32' : '0.52'}) 42%,
+        rgba(125, 211, 252, ${isDark ? '0.46' : '0.42'}) 58%,
+        transparent 100%
+      );
+      opacity: 0;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .hold-frame:not([data-motion="off"]) .hold-fill-shimmer {
+        animation: holdFillShimmer 760ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+      .hold-frame:not([data-motion="off"]).is-hot .hold-fill-shimmer {
+        animation-duration: 540ms;
+      }
+    }
+    .hold-prism-grid {
+      position: absolute;
+      inset: 0 -24px 0 0;
+      background-image: repeating-linear-gradient(
+        -52deg,
+        rgba(255, 255, 255, ${isDark ? '0.13' : '0.24'}) 0px,
+        rgba(255, 255, 255, ${isDark ? '0.13' : '0.24'}) 1px,
+        transparent 1px,
+        transparent 8px
+      );
+      opacity: 0;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .hold-frame:not([data-motion="off"]) .hold-prism-grid {
+        animation: holdGridFlow 460ms linear infinite;
+      }
     }
     .hold-fill-edge {
       position: absolute;
       top: 0;
       bottom: 0;
       left: 0;
-      width: 2.5px;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(125, 211, 252, 0.95) 45%, rgba(236, 72, 153, 0.95));
-      box-shadow: 0 0 10px rgba(139, 92, 246, 0.85), 0 0 4px rgba(255, 255, 255, 0.75);
+      width: 3px;
+      background: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.98) 0%,
+        rgba(125, 211, 252, 0.98) 38%,
+        rgba(192, 132, 252, 0.98) 72%,
+        rgba(244, 114, 182, 0.98) 100%
+      );
+      box-shadow:
+        -6px 0 14px rgba(139, 92, 246, 0.88),
+        0 0 12px rgba(56, 189, 248, 0.96),
+        0 0 4px rgba(255, 255, 255, 0.95);
       opacity: 0;
+      z-index: 3;
       will-change: transform, opacity;
+    }
+    .hold-fill-edge::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 100%;
+      width: 24px;
+      background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.30) 55%, rgba(255, 255, 255, 0.56));
+      pointer-events: none;
+    }
+    .hold-edge-flare {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 14px;
+      height: 14px;
+      transform: translate(-50%, -50%) scale(0.75);
+      background:
+        radial-gradient(circle, rgba(255, 255, 255, 0.98) 0%, rgba(125, 211, 252, 0.82) 34%, transparent 72%);
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+    .hold-frame-flash {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.95) 0%, rgba(125, 211, 252, 0.65) 48%, rgba(168, 85, 247, 0.42) 100%);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .hold-frame.is-burst .hold-frame-flash {
+      animation: holdFlashFade 760ms ease-out forwards;
     }
     .hold-shockwave {
       position: fixed;
       width: 44px;
       height: 44px;
       border-radius: 50%;
-      border: 2.5px solid #38bdf8;
-      box-shadow: 0 0 22px rgba(139, 92, 246, 0.85), inset 0 0 12px rgba(56, 189, 248, 0.65);
       pointer-events: none;
       opacity: 0;
+      will-change: transform, opacity;
+    }
+    .hold-shockwave-primary {
+      border: 2.5px solid #a855f7;
+      box-shadow:
+        0 0 28px rgba(168, 85, 247, 0.92),
+        0 0 46px rgba(139, 92, 246, 0.78),
+        inset 0 0 14px rgba(243, 232, 255, 0.78);
+    }
+    .hold-shockwave-secondary {
+      width: 36px;
+      height: 36px;
+      border: 2px solid #c084fc;
+      box-shadow:
+        0 0 24px rgba(192, 132, 252, 0.85),
+        0 0 40px rgba(99, 102, 241, 0.58),
+        inset 0 0 10px rgba(233, 213, 255, 0.68);
+    }
+    .hold-starburst {
+      position: fixed;
+      width: 86px;
+      height: 86px;
+      pointer-events: none;
+      opacity: 0;
+      will-change: transform, opacity;
+      background:
+        radial-gradient(ellipse 50% 6% at 50% 50%, rgba(255, 255, 255, 0.96) 0%, rgba(192, 132, 252, 0.84) 44%, transparent 100%),
+        radial-gradient(ellipse 6% 50% at 50% 50%, rgba(255, 255, 255, 0.96) 0%, rgba(147, 51, 234, 0.86) 44%, transparent 100%),
+        radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.92) 0%, rgba(168, 85, 247, 0.56) 28%, transparent 62%);
+    }
+    .hold-gemini-star {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 34px;
+      height: 34px;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 8;
+      will-change: transform, opacity;
+      filter:
+        drop-shadow(0 2px 6px rgba(88, 28, 135, 0.48))
+        drop-shadow(0 0 12px rgba(168, 85, 247, 0.92))
+        drop-shadow(0 0 22px rgba(192, 132, 252, 0.72));
+    }
+    .hold-gemini-star .hold-gemini-star-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .hold-gemini-star.is-hot {
+      filter:
+        drop-shadow(0 2px 8px rgba(88, 28, 135, 0.56))
+        drop-shadow(0 0 16px rgba(168, 85, 247, 0.96))
+        drop-shadow(0 0 28px rgba(216, 180, 254, 0.84));
+    }
+    .hold-gemini-star.is-burst {
+      opacity: 0 !important;
+      transition: opacity 110ms ease-out;
+    }
+    .hold-gemini-sat {
+      position: fixed;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 7;
+      will-change: transform, opacity;
+      filter:
+        drop-shadow(0 1px 4px rgba(88, 28, 135, 0.42))
+        drop-shadow(0 0 10px rgba(168, 85, 247, 0.85));
+    }
+    .hold-gemini-sat-1 { width: 15px; height: 15px; }
+    .hold-gemini-sat-2 { width: 11px; height: 11px; }
+    .hold-gemini-sat svg { width: 100%; height: 100%; display: block; }
+    .hold-gemini-sat.is-burst {
+      opacity: 0 !important;
+      transition: opacity 120ms ease-out;
     }
     @media (prefers-reduced-motion: no-preference) {
-      .hold-shockwave:not([data-motion="off"]).is-burst {
-        animation: holdShockwave 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      .hold-shockwave-primary:not([data-motion="off"]).is-burst {
+        animation: holdShockwavePrimary 1050ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+      .hold-shockwave-secondary:not([data-motion="off"]).is-burst {
+        animation: holdShockwaveSecondary 1280ms cubic-bezier(0.16, 1, 0.3, 1) 160ms forwards;
+      }
+      .hold-starburst:not([data-motion="off"]).is-burst {
+        animation: holdStarburst 980ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
       }
     }
   `;
@@ -780,21 +1233,18 @@ function buildModelLabShadowCss(
   return `
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    @keyframes mlabFadeOnly {
+      0% { opacity: 0; }
+      100% { opacity: 1; }
+    }
     @keyframes mlabPrismReveal {
       0% {
         opacity: 0;
-        transform: translateY(24px) scale(0.80);
-        filter: blur(4px);
-      }
-      65% {
-        opacity: 1;
-        transform: translateY(-4px) scale(1.022);
-        filter: blur(0px);
+        transform: translateY(20px) scale(0.84);
       }
       100% {
         opacity: 1;
         transform: translateY(0) scale(1);
-        filter: blur(0px);
       }
     }
     @keyframes mlabRevealSheen {
@@ -809,7 +1259,13 @@ function buildModelLabShadowCss(
       max-width: calc(100vw - 24px);
       color: ${text};
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
-      animation: mlabPrismReveal 360ms cubic-bezier(0.18, 1.24, 0.36, 1) forwards;
+      animation: mlabFadeOnly 170ms ease-out forwards;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .mlab-popup {
+        animation: mlabPrismReveal 380ms cubic-bezier(0.18, 1.24, 0.36, 1) forwards;
+        animation-timing-function: linear(0, 0.38 12%, 1.07 34%, 0.98 58%, 1.01 78%, 1);
+      }
     }
     .mlab-panel {
       position: relative;
@@ -833,8 +1289,13 @@ function buildModelLabShadowCss(
       width: 42%;
       pointer-events: none;
       background: linear-gradient(90deg, transparent, rgba(125, 211, 252, ${isDark ? '0.22' : '0.32'}), rgba(167, 139, 250, ${isDark ? '0.24' : '0.26'}), transparent);
-      animation: mlabRevealSheen 620ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+      opacity: 0;
       z-index: 9;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .mlab-panel::after {
+        animation: mlabRevealSheen 620ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+      }
     }
     .mlab-panel.is-switching {
       border-color: var(--sw-color, #6366f1);
@@ -924,7 +1385,114 @@ function buildModelLabShadowCss(
     }
     .mlab-top-left { display: flex; align-items: center; gap: 5px; min-width: 0; }
     .mlab-top-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
-    .mlab-sparkle { font-size: 11px; color: ${isDark ? '#c4b5fd' : '#6366f1'}; }
+    @keyframes mlabGeminiStarLand {
+      0% { transform: perspective(220px) scale(2.0) rotateY(48deg); filter: drop-shadow(0 2px 10px rgba(88, 28, 135, 0.65)) drop-shadow(0 0 22px rgba(168, 85, 247, 0.98)) drop-shadow(0 0 32px rgba(216, 180, 254, 0.92)); }
+      100% { transform: perspective(220px) scale(1) rotateY(0deg); filter: drop-shadow(0 1px 4px rgba(88, 28, 135, 0.42)) drop-shadow(0 0 9px rgba(168, 85, 247, 0.72)); }
+    }
+    @keyframes mlabGeminiStarTwinkle {
+      0%, 100% {
+        transform: perspective(220px) scale(0.94) rotateY(-20deg);
+        opacity: 0.86;
+        filter: drop-shadow(0 1px 4px rgba(88, 28, 135, 0.38)) drop-shadow(0 0 7px rgba(147, 51, 234, 0.56));
+      }
+      45% {
+        transform: perspective(220px) scale(1.22) rotateY(22deg);
+        opacity: 1;
+        filter: drop-shadow(0 2px 8px rgba(88, 28, 135, 0.52)) drop-shadow(0 0 14px rgba(168, 85, 247, 0.98)) drop-shadow(0 0 22px rgba(216, 180, 254, 0.86));
+      }
+      72% {
+        transform: perspective(220px) scale(1.02) rotateY(0deg);
+        opacity: 0.95;
+        filter: drop-shadow(0 1px 5px rgba(88, 28, 135, 0.42)) drop-shadow(0 0 9px rgba(147, 51, 234, 0.70));
+      }
+    }
+    @keyframes mlabGeminiGlintPulse {
+      0%, 100% { transform: scale(0.2); opacity: 0; }
+      45% { transform: scale(1.25); opacity: 0.96; }
+      75% { transform: scale(0.35); opacity: 0.25; }
+    }
+    @keyframes mlabGeminiLandingRing {
+      0% { transform: translate(-50%, -50%) scale(0.28); opacity: 0.98; }
+      100% { transform: translate(-50%, -50%) scale(2.65); opacity: 0; }
+    }
+    .mlab-sparkle {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      transition: opacity 100ms ease, background 260ms ease;
+    }
+    .mlab-sparkle.is-awaiting-landing {
+      opacity: 0;
+    }
+    .mlab-sparkle.is-landed {
+      background: radial-gradient(circle, rgba(168, 85, 247, 0.26) 0%, rgba(139, 92, 246, 0.12) 56%, transparent 100%);
+    }
+    .mlab-gemini-star {
+      width: 22px;
+      height: 22px;
+      display: block;
+      filter: drop-shadow(0 1px 4px rgba(88, 28, 135, 0.42)) drop-shadow(0 0 8px rgba(168, 85, 247, 0.68));
+      will-change: transform, opacity;
+    }
+    .mlab-star-glint {
+      position: absolute;
+      right: -3px;
+      top: -3px;
+      width: 11px;
+      height: 11px;
+      pointer-events: none;
+      opacity: 0;
+      will-change: transform, opacity;
+      background:
+        radial-gradient(ellipse 50% 10% at 50% 50%, #ffffff 0%, #e9d5ff 52%, transparent 100%),
+        radial-gradient(ellipse 10% 50% at 50% 50%, #ffffff 0%, #c084fc 52%, transparent 100%);
+    }
+    .mlab-star-landing-ring {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      border: 2.5px solid #a855f7;
+      box-shadow:
+        0 0 22px rgba(168, 85, 247, 0.94),
+        0 0 34px rgba(192, 132, 252, 0.78),
+        inset 0 0 12px rgba(250, 245, 255, 0.90);
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-50%, -50%) scale(0.28);
+      will-change: transform, opacity;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .mlab-sparkle.is-landed .mlab-gemini-star {
+        animation:
+          mlabGeminiStarLand 520ms cubic-bezier(0.22, 1.38, 0.36, 1) forwards,
+          mlabGeminiStarTwinkle 1.9s ease-in-out 520ms infinite;
+        animation-timing-function:
+          linear(0, 0.36 12%, 1.12 34%, 0.95 56%, 1.03 76%, 1),
+          ease-in-out;
+      }
+      .mlab-sparkle.is-landed .mlab-star-glint {
+        animation: mlabGeminiGlintPulse 1.9s ease-in-out 460ms infinite;
+      }
+      .mlab-sparkle.is-landed .mlab-star-landing-ring {
+        animation: mlabGeminiLandingRing 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+    }
+    .mlab-panel.is-star-landed {
+      border-color: rgba(168, 85, 247, 0.76);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.24' : '0.98'}),
+        0 0 0 1.5px rgba(168, 85, 247, 0.48),
+        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.78' : '0.22'}),
+        0 0 48px rgba(147, 51, 234, ${isDark ? '0.52' : '0.34'});
+    }
     .mlab-cur-pill {
       display: inline-flex; align-items: center; gap: 4.5px;
       padding: 2px 7px 2px 3px; border-radius: 7px;
@@ -1938,6 +2506,8 @@ function bootstrapLayer2(): void {
       };
     },
     reopenModelMenu: () => {
+      // 元素选择器处于打开态时，严禁任何保活逻辑把原生模型选择弹框重新顶出
+      if (openMlabHost) return;
       // 安全铁律：若页面上仍有可见且未退场的原生模型选择框，绝对禁止误点触发器把菜单点关再点开
       const existingHost = document.querySelector<HTMLElement>(`[${MODEL_MENU_EFFORT_ATTR}]`);
       const existingMenu = existingHost?.parentElement;
@@ -2195,7 +2765,403 @@ function bootstrapLayer2(): void {
     }
   };
 
+  let ignoreInternalEscapeForMlab = false;
+  let stopNativeMenuGuard: (() => void) | null = null;
+  let modelHoldGuardRef: ModelHoldGuard | null = null;
+  let holdHintCtrlRef: ModelHoldHintController | null = null;
+
+  const dismissNativeModelMenuSilently = (triggerEl: HTMLElement | null) => {
+    const visibleMenu = findVisibleNativeModelMenu();
+    const isOpen = Boolean(visibleMenu) || isNativeModelMenuOpen(triggerEl);
+    if (!isOpen) return;
+    const closers = extractCloseMenuControllers([visibleMenu, triggerEl]);
+    for (const closeFn of closers) {
+      try {
+        closeFn();
+      } catch {
+        // 忽略已卸载组件的回调异常
+      }
+    }
+    if (isNativeModelMenuOpen(triggerEl)) {
+      ignoreInternalEscapeForMlab = true;
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      } finally {
+        ignoreInternalEscapeForMlab = false;
+      }
+    }
+  };
+
+  const armNativeMenuGuard = (triggerEl: HTMLElement) => {
+    stopNativeMenuGuard?.();
+    const timers: number[] = [];
+    const checkAndDismiss = () => {
+      if (!openMlabHost) {
+        cleanup();
+        return;
+      }
+      if (isNativeModelMenuOpen(triggerEl)) {
+        dismissNativeModelMenuSilently(triggerEl);
+      }
+    };
+    const triggerObs = new MutationObserver(() => checkAndDismiss());
+    triggerObs.observe(triggerEl, {
+      attributes: true,
+      attributeFilter: ['aria-expanded']
+    });
+    const portalObs = new MutationObserver(() => checkAndDismiss());
+    if (document.body) {
+      portalObs.observe(document.body, { childList: true });
+    }
+    const cleanup = () => {
+      triggerObs.disconnect();
+      portalObs.disconnect();
+      for (const id of timers) window.clearTimeout(id);
+      timers.length = 0;
+      if (stopNativeMenuGuard === cleanup) {
+        stopNativeMenuGuard = null;
+      }
+    };
+    timers.push(
+      window.setTimeout(checkAndDismiss, 16),
+      window.setTimeout(checkAndDismiss, 72),
+      window.setTimeout(checkAndDismiss, 180),
+      window.setTimeout(checkAndDismiss, 360),
+      window.setTimeout(cleanup, MODEL_LAB_NATIVE_MENU_GUARD_MS)
+    );
+    stopNativeMenuGuard = cleanup;
+  };
+
+  let geminiFlyHost: HTMLElement | null = null;
+  let geminiFlyRaf: number | null = null;
+  let geminiLandClearTimer: number | null = null;
+  let lastHoldStarOrigin: { x: number; y: number } | null = null;
+
+  const cleanupGeminiStarFlight = () => {
+    if (geminiFlyRaf !== null) {
+      cancelAnimationFrame(geminiFlyRaf);
+      geminiFlyRaf = null;
+    }
+    if (geminiLandClearTimer !== null) {
+      window.clearTimeout(geminiLandClearTimer);
+      geminiLandClearTimer = null;
+    }
+    if (geminiFlyHost) {
+      geminiFlyHost.remove();
+      geminiFlyHost = null;
+    }
+    for (const stale of document.querySelectorAll(`#${GEMINI_FLY_HOST_ID}`)) {
+      stale.remove();
+    }
+  };
+  disposers.push(cleanupGeminiStarFlight);
+
+  /** 长按慢速爆炸后绽放一颗 3D 立体紫水晶 Gemini 四芒星，保持竖直状态绕 Y 轴立体自转两整圈，再优雅慢缩精准落到元素选择器顶栏星位持续闪烁 */
+  const launchGeminiStarToModelLab = (
+    start: { x: number; y: number },
+    mount: HTMLElement,
+    popupLeft: number,
+    popupBottom: number
+  ) => {
+    cleanupGeminiStarFlight();
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const sparkleEl = mount.querySelector<HTMLElement>('.mlab-sparkle');
+    const panelEl = mount.querySelector<HTMLElement>('.mlab-panel');
+    if (!sparkleEl) return;
+
+    if (CFG.motionLevel === 'off' || reducedMotion) {
+      sparkleEl.classList.remove('is-awaiting-landing');
+      sparkleEl.classList.add('is-landed');
+      return;
+    }
+
+    // 初算元素选择器顶栏星位静止坐标，并在面板展开完成后实时校准为 sparkleEl.getBoundingClientRect() 精确中心
+    let relX = 0;
+    let relY = 0;
+    let cur: HTMLElement | null = sparkleEl;
+    while (cur && cur !== mount) {
+      relX += cur.offsetLeft;
+      relY += cur.offsetTop;
+      cur = cur.offsetParent as HTMLElement | null;
+    }
+    const mountW = mount.offsetWidth || 548;
+    const mountH = mount.offsetHeight || 340;
+    const popupTop = window.innerHeight - popupBottom - mountH;
+    let targetX = popupLeft + relX + (sparkleEl.offsetWidth || 24) * 0.5;
+    let targetY = popupTop + relY + (sparkleEl.offsetHeight || 24) * 0.5;
+
+    // 爆炸后立体大四芒星绽放亮相的视觉黄金点（位于元素选择器中前上方）
+    const heroX = Math.max(96, Math.min(window.innerWidth - 96, popupLeft + mountW * 0.5));
+    const heroY = Math.max(96, Math.min(window.innerHeight - 120, popupTop + mountH * 0.44));
+
+    sparkleEl.classList.add('is-awaiting-landing');
+
+    const host = document.createElement('div');
+    host.id = GEMINI_FLY_HOST_ID;
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483090;pointer-events:none;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        .gfly-halo {
+          position: fixed;
+          left: 0;
+          top: 0;
+          width: 210px;
+          height: 210px;
+          border-radius: 50%;
+          pointer-events: none;
+          opacity: 0;
+          will-change: transform, opacity;
+          background:
+            radial-gradient(circle, rgba(250, 245, 255, 0.88) 0%, rgba(168, 85, 247, 0.48) 30%, rgba(124, 58, 237, 0.30) 58%, rgba(99, 102, 241, 0.14) 76%, transparent 100%);
+          filter: blur(10px);
+        }
+        .gfly-rays {
+          position: fixed;
+          left: 0;
+          top: 0;
+          width: 240px;
+          height: 240px;
+          pointer-events: none;
+          opacity: 0;
+          will-change: transform, opacity;
+          background:
+            radial-gradient(ellipse 50% 2.6% at 50% 50%, rgba(255, 255, 255, 0.96) 0%, rgba(192, 132, 252, 0.78) 46%, transparent 100%),
+            radial-gradient(ellipse 2.6% 50% at 50% 50%, rgba(255, 255, 255, 0.96) 0%, rgba(147, 51, 234, 0.78) 46%, transparent 100%);
+        }
+        /* 外层负责定位/缩放/透明度与 3D 透视，不放 filter 以免扁平化内部 preserve-3d */
+        .gfly-stage {
+          position: fixed;
+          left: 0;
+          top: 0;
+          width: 140px;
+          height: 140px;
+          pointer-events: none;
+          opacity: 0;
+          perspective: 760px;
+          will-change: transform, opacity;
+        }
+        .gfly-star-3d {
+          position: relative;
+          width: 100%;
+          height: 100%;
+          transform-style: preserve-3d;
+          will-change: transform;
+        }
+        .gfly-layer {
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+        }
+        /* 5 层真实 Z 轴厚度紫水晶实体堆叠：侧转至 90° 时依然呈现清晰 12px 紫晶厚壁而不成纸片 */
+        .gfly-layer-back {
+          transform: translateZ(-6px) rotateY(180deg);
+          filter: drop-shadow(0 6px 16px rgba(59, 7, 100, 0.46));
+        }
+        .gfly-layer-d1 { transform: translateZ(-3.5px); }
+        .gfly-layer-core { transform: translateZ(0px); }
+        .gfly-layer-d2 { transform: translateZ(3.5px); }
+        .gfly-layer-front {
+          transform: translateZ(6px);
+          filter:
+            drop-shadow(0 0 14px rgba(168, 85, 247, 0.88))
+            drop-shadow(0 0 28px rgba(192, 132, 252, 0.62));
+        }
+        .gfly-layer-glare {
+          transform: translateZ(6.8px);
+          opacity: 0;
+          filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.95));
+        }
+        .gfly-trail {
+          position: fixed;
+          left: 0;
+          top: 0;
+          width: 140px;
+          height: 140px;
+          pointer-events: none;
+          opacity: 0;
+          perspective: 760px;
+          will-change: transform, opacity;
+          filter:
+            drop-shadow(0 0 14px rgba(168, 85, 247, 0.78))
+            drop-shadow(0 0 24px rgba(139, 92, 246, 0.52));
+        }
+        svg { width: 100%; height: 100%; display: block; }
+      </style>
+      <div class="gfly-halo"></div>
+      <div class="gfly-rays"></div>
+      <div class="gfly-trail gfly-trail-3">${renderGeminiStarSvg('gfly-svg-t3')}</div>
+      <div class="gfly-trail gfly-trail-2">${renderGeminiStarSvg('gfly-svg-t2')}</div>
+      <div class="gfly-trail gfly-trail-1">${renderGeminiStarSvg('gfly-svg-t1')}</div>
+      <div class="gfly-stage">
+        <div class="gfly-star-3d">
+          <div class="gfly-layer gfly-layer-back">${renderGeminiStarSvg('gfly-svg-back')}</div>
+          <div class="gfly-layer gfly-layer-d1">${renderGeminiStarDepthSvg('gfly-svg-d1', '#4C1D95')}</div>
+          <div class="gfly-layer gfly-layer-core">${renderGeminiStarDepthSvg('gfly-svg-core', '#7E22CE')}</div>
+          <div class="gfly-layer gfly-layer-d2">${renderGeminiStarDepthSvg('gfly-svg-d2', '#9333EA')}</div>
+          <div class="gfly-layer gfly-layer-front">${renderGeminiStarSvg('gfly-svg-front')}</div>
+          <div class="gfly-layer gfly-layer-glare">${renderGeminiStarDepthSvg('gfly-svg-glare', '#FAF5FF')}</div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(host);
+    geminiFlyHost = host;
+
+    const haloEl = shadow.querySelector<HTMLElement>('.gfly-halo');
+    const raysEl = shadow.querySelector<HTMLElement>('.gfly-rays');
+    const stageEl = shadow.querySelector<HTMLElement>('.gfly-stage');
+    const star3dEl = shadow.querySelector<HTMLElement>('.gfly-star-3d');
+    const glareEl = shadow.querySelector<HTMLElement>('.gfly-layer-glare');
+    const trail1El = shadow.querySelector<HTMLElement>('.gfly-trail-1');
+    const trail2El = shadow.querySelector<HTMLElement>('.gfly-trail-2');
+    const trail3El = shadow.querySelector<HTMLElement>('.gfly-trail-3');
+
+    // 三段慢镜头竖直 3D 立体演出（全程严格只转一整圈 0° -> 360°，全程 pointer-events:none 不阻挡操作）：
+    // 1) 0 ~ 1200ms（1.2s 慢速炸出）：正面竖直从爆炸中心缓缓升腾舒展为 ~158px 立体紫水晶 Gemini 四芒星
+    // 2) 1200 ~ 2500ms（1.3s）：保持竖直状态绕 Y 轴缓慢立体自转恰好一整圈（rotateY: 0° -> 360°）
+    // 3) 2500 ~ 3700ms（1.2s）：不再继续旋转，保持竖直正面慢慢缩小（158px -> 22px）精准落到元素选择器顶栏星位
+    const BLOOM_END_MS = 1200;
+    const SPIN_ONE_TURN_END_MS = 2500;
+    const TOTAL_MS = 3700;
+    const startTs = performance.now();
+
+    const evalState = (ms: number, endX: number, endY: number) => {
+      const clampedMs = Math.max(0, Math.min(TOTAL_MS, ms));
+      if (clampedMs <= BLOOM_END_MS) {
+        const t = clampedMs / BLOOM_END_MS;
+        // 慢镜头柔和绽放曲线：保持正面竖直浮现，不提前旋转
+        const ease = 1 - Math.pow(1 - t, 3);
+        const overshoot = Math.sin(t * Math.PI) * 0.08;
+        const x = start.x + (heroX - start.x) * ease;
+        const y = start.y + (heroY - start.y) * ease - Math.sin(t * Math.PI) * 30;
+        const scale = 0.14 + ease * 0.99 + overshoot;
+        const rotY = 0;
+        const tiltX = 10 - ease * 2;
+        const op = Math.min(1, t * 2.2);
+        return { x, y, scale, rotY, tiltX, op, phase: 'bloom' as const, flyT: 0 };
+      }
+
+      if (clampedMs <= SPIN_ONE_TURN_END_MS) {
+        const t = (clampedMs - BLOOM_END_MS) / (SPIN_ONE_TURN_END_MS - BLOOM_END_MS);
+        const breathe = Math.sin(t * Math.PI * 2) * 0.04;
+        const x = heroX;
+        const y = heroY - Math.sin(t * Math.PI) * 5;
+        const scale = 1.13 + breathe;
+        // 竖直状态绕 Y 轴缓慢立体旋转恰好一整圈（360deg，耗时 1300ms）
+        const rotProgress = t - Math.sin(t * Math.PI * 2) * 0.025;
+        const rotY = rotProgress * 360;
+        const tiltX = 8 + Math.sin(t * Math.PI * 2) * 3.5;
+        return { x, y, scale, rotY, tiltX, op: 1, phase: 'spin' as const, flyT: 0 };
+      }
+
+      const rawFlyT = (clampedMs - SPIN_ONE_TURN_END_MS) / (TOTAL_MS - SPIN_ONE_TURN_END_MS);
+      const t = Math.max(0, Math.min(1, rawFlyT));
+      const u = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const inv = 1 - u;
+      const ctrlX = (heroX + endX) * 0.5 - 48;
+      const ctrlY = Math.min(heroY, endY) - 68;
+      const x = inv * inv * heroX + 2 * inv * u * ctrlX + u * u * endX;
+      const y = inv * inv * heroY + 2 * inv * u * ctrlY + u * u * endY;
+      // 从 1.13（~158px）慢慢缩小至 0.16（~22.4px），不再多转圈（锁定 rotY = 360° 正面平稳落位）
+      const scale = 1.13 * Math.pow(0.16 / 1.13, u);
+      const rotY = 360;
+      const tiltX = 8 * (1 - u);
+      const op = t > 0.95 ? Math.max(0, 1 - (t - 0.95) / 0.05) : 1;
+      return { x, y, scale, rotY, tiltX, op, phase: 'shrink' as const, flyT: t };
+    };
+
+    const step = () => {
+      if (!openMlabHost || !geminiFlyHost) {
+        cleanupGeminiStarFlight();
+        return;
+      }
+      const elapsed = performance.now() - startTs;
+
+      // 元素选择器弹入（380ms）结束后实时读取 sparkleEl 真实中心，确保 100% 像素级精准落位
+      if (elapsed >= 360 && sparkleEl.isConnected) {
+        const liveRect = sparkleEl.getBoundingClientRect();
+        if (liveRect.width > 0 && liveRect.height > 0) {
+          targetX = liveRect.left + liveRect.width * 0.5;
+          targetY = liveRect.top + liveRect.height * 0.5;
+        }
+      }
+
+      const main = evalState(elapsed, targetX, targetY);
+      // 随 Y 轴立体转角动态折射镜面闪光（晶面掠过 45°/135°/225°/315° 受光角时高光微闪）
+      const specFlash = Math.pow(Math.abs(Math.sin((main.rotY * Math.PI) / 90)), 3);
+
+      if (haloEl) {
+        const haloOp =
+          main.phase === 'bloom'
+            ? main.op * 0.80
+            : main.phase === 'spin'
+              ? 0.78 + specFlash * 0.18
+              : Math.max(0, (1 - main.flyT * 1.05) * 0.78);
+        const haloScale = main.scale * (1.14 + specFlash * 0.08);
+        haloEl.style.opacity = haloOp.toFixed(2);
+        haloEl.style.transform = `translate3d(${main.x.toFixed(1)}px, ${main.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${haloScale.toFixed(3)})`;
+      }
+      if (raysEl) {
+        const raysOp =
+          main.phase === 'bloom'
+            ? main.op * 0.78
+            : main.phase === 'spin'
+              ? 0.58 + specFlash * 0.36
+              : Math.max(0, (1 - main.flyT * 1.35) * 0.72);
+        raysEl.style.opacity = raysOp.toFixed(2);
+        // 十字射线同样保持竖直水平不打转，仅随立体镜面受光缩放呼吸
+        raysEl.style.transform = `translate3d(${main.x.toFixed(1)}px, ${main.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${(main.scale * (0.98 + specFlash * 0.20)).toFixed(3)})`;
+      }
+      if (stageEl) {
+        stageEl.style.opacity = main.op.toFixed(2);
+        stageEl.style.transform = `translate3d(${main.x.toFixed(1)}px, ${main.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${main.scale.toFixed(3)})`;
+      }
+      if (star3dEl) {
+        star3dEl.style.transform = `rotateX(${main.tiltX.toFixed(1)}deg) rotateY(${main.rotY.toFixed(1)}deg)`;
+      }
+      if (glareEl) {
+        glareEl.style.opacity = (specFlash * 0.36).toFixed(2);
+      }
+
+      // 慢缩落位阶段拖拽 3 颗竖直 3D 紫晶残影
+      const trails: Array<[HTMLElement | null, number, number]> = [
+        [trail1El, 75, 0.48],
+        [trail2El, 155, 0.30],
+        [trail3El, 235, 0.18]
+      ];
+      for (const [el, lagMs, baseOp] of trails) {
+        if (!el) continue;
+        if (main.phase !== 'shrink' || elapsed - lagMs < SPIN_ONE_TURN_END_MS) {
+          el.style.opacity = '0';
+          continue;
+        }
+        const st = evalState(elapsed - lagMs, targetX, targetY);
+        const fade = Math.max(0, 1 - main.flyT * 0.92);
+        el.style.opacity = (baseOp * fade).toFixed(2);
+        el.style.transform = `translate3d(${st.x.toFixed(1)}px, ${st.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${(st.scale * 0.86).toFixed(3)}) rotateY(${st.rotY.toFixed(1)}deg)`;
+      }
+
+      if (elapsed >= TOTAL_MS) {
+        cleanupGeminiStarFlight();
+        sparkleEl.classList.remove('is-awaiting-landing');
+        sparkleEl.classList.add('is-landed');
+        panelEl?.classList.add('is-star-landed');
+        interactiveFx.triggerPrismBurst(targetX, targetY, 18);
+        geminiLandClearTimer = window.setTimeout(() => {
+          geminiLandClearTimer = null;
+          panelEl?.classList.remove('is-star-landed');
+        }, 760);
+        return;
+      }
+      geminiFlyRaf = requestAnimationFrame(step);
+    };
+    geminiFlyRaf = requestAnimationFrame(step);
+  };
+
   const closeModelLabPopup = () => {
+    cleanupGeminiStarFlight();
+    stopNativeMenuGuard?.();
     activeMlabWidget?.destroy();
     activeMlabWidget = null;
     if (openMlabHost) {
@@ -2553,9 +3519,11 @@ function bootstrapLayer2(): void {
     closePopover();
     closeCtxMenu();
 
-    // 若原生下拉菜单恰好处于展开态，先发 Escape 收起避免遮挡
-    if (triggerEl.getAttribute('aria-expanded') === 'true') {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    // 若原生下拉菜单恰好处于展开态，先静默收起避免与元素选择器叠盖
+    holdHintCtrlRef?.dismissTransientHint();
+    dismissNativeModelMenuSilently(triggerEl);
+    if (document.activeElement === triggerEl) {
+      triggerEl.blur();
     }
 
     // 彻底清扫可能残留的历史孤儿元素选择器节点
@@ -2587,13 +3555,16 @@ function bootstrapLayer2(): void {
     mount.style.bottom = `${bottom}px`;
     mount.style.transformOrigin = `${Math.round(originX)}px bottom`;
 
-    // 弹出瞬间在触发按钮处迸发棱镜星尘光爆特效
-    interactiveFx.triggerPrismBurst(r.left + r.width * 0.5, r.top + r.height * 0.35, 18);
+    // 弹出瞬间在触发按钮处迸发棱镜星尘光爆特效（28 颗全向+升腾星尘与双层波纹）
+    interactiveFx.triggerPrismBurst(r.left + r.width * 0.5, r.top + r.height * 0.35, 28);
 
     shadow.appendChild(style);
     shadow.appendChild(mount);
     document.body.appendChild(host);
     openMlabHost = host;
+    modelHoldGuardRef?.markModelLabOpened(performance.now());
+    // 弹出后短窗口内持续守护：绝不允许宿主异步事件把原生模型选择弹框顶出
+    armNativeMenuGuard(triggerEl);
 
     activeMlabWidget = new ModelLabWidget(mount, {
       onModelPicked: (modelLabel, heat, _symbol, modelId) => {
@@ -2638,10 +3609,17 @@ function bootstrapLayer2(): void {
         (triggerEl.textContent || '').trim();
       activeMlabWidget.setHostModelChoices(choices, currentLbl);
     }
+
+    // 在最终模型列表与顶栏布局就绪后，发射 Gemini 标志四芒星沿弧线精准降落在元素选择器顶栏星位
+    const launchOrigin = lastHoldStarOrigin;
+    lastHoldStarOrigin = null;
+    if (launchOrigin) {
+      launchGeminiStarToModelLab(launchOrigin, mount, left, bottom);
+    }
     pullTelemetry(false);
   };
 
-  // 长按蓄能进度特效控制器（仅保留模型选择框整框填充进度，填满后弹出元素选择器）
+  // 长按蓄能进度特效控制器（仅保留模型选择框整框棱镜聚能填充，填满后棱镜裂变爆发弹出元素选择器）
   let holdHost: HTMLElement | null = null;
   let holdRaf: number | null = null;
   const cleanupHoldOverlay = (withBurst = false) => {
@@ -2653,10 +3631,16 @@ function bootstrapLayer2(): void {
     const dying = holdHost;
     holdHost = null;
     if (withBurst && dying.shadowRoot) {
+      dying.shadowRoot.querySelector('.hold-aura')?.classList.add('is-burst');
       dying.shadowRoot.querySelector('.hold-frame')?.classList.add('is-burst');
-      dying.shadowRoot.querySelector('.hold-shockwave')?.classList.add('is-burst');
-      window.setTimeout(() => dying.remove(), 380);
+      dying.shadowRoot.querySelector('.hold-gemini-star')?.classList.add('is-burst');
+      dying.shadowRoot.querySelectorAll('.hold-gemini-sat').forEach((n) => n.classList.add('is-burst'));
+      dying.shadowRoot.querySelector('.hold-shockwave-primary')?.classList.add('is-burst');
+      dying.shadowRoot.querySelector('.hold-shockwave-secondary')?.classList.add('is-burst');
+      dying.shadowRoot.querySelector('.hold-starburst')?.classList.add('is-burst');
+      window.setTimeout(() => dying.remove(), 1520);
     } else {
+      lastHoldStarOrigin = null;
       dying.remove();
     }
   };
@@ -2665,7 +3649,8 @@ function bootstrapLayer2(): void {
   const createHoldOverlay = (triggerEl: HTMLElement) => {
     cleanupHoldOverlay(false);
     const isDark = resolveIsDark(CFG.themeMode);
-    const motionAttr = CFG.motionLevel === 'off' ? 'off' : 'on';
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const motionAttr = CFG.motionLevel === 'off' || reducedMotion ? 'off' : 'on';
     const rect = triggerEl.getBoundingClientRect();
     const rawRadius = getComputedStyle(triggerEl).borderRadius?.trim() || '';
     const frameRadius = !rawRadius || /^(?:0(?:px|%|em|rem)?\s*)+$/.test(rawRadius) ? '8px' : rawRadius;
@@ -2675,23 +3660,51 @@ function bootstrapLayer2(): void {
     const shadow = host.attachShadow({ mode: 'open' });
     const centerX = rect.left + rect.width * 0.5;
     const centerY = rect.top + rect.height * 0.5;
+    const halfHeight = rect.height * 0.5;
 
     shadow.innerHTML = `
       <style>${buildHoldProgressShadowCss(isDark)}</style>
+      <div class="hold-aura" data-motion="${motionAttr}"></div>
       <div class="hold-frame" role="progressbar" aria-label="长按蓄能开启元素实验台" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-motion="${motionAttr}">
+        <div class="hold-ring-spin" aria-hidden="true"></div>
         <div class="hold-fill-track">
-          <div class="hold-fill"></div>
-          <div class="hold-fill-edge"></div>
+          <div class="hold-fill">
+            <div class="hold-fill-shimmer"></div>
+            <div class="hold-prism-grid"></div>
+          </div>
+          <div class="hold-fill-edge">
+            <div class="hold-edge-flare"></div>
+          </div>
         </div>
+        <div class="hold-frame-flash" aria-hidden="true"></div>
       </div>
-      <div class="hold-shockwave" data-motion="${motionAttr}" style="left:${centerX}px;top:${centerY}px;"></div>
+      <div class="hold-shockwave hold-shockwave-primary" data-motion="${motionAttr}" style="left:${centerX}px;top:${centerY}px;"></div>
+      <div class="hold-shockwave hold-shockwave-secondary" data-motion="${motionAttr}" style="left:${centerX}px;top:${centerY}px;"></div>
+      <div class="hold-starburst" data-motion="${motionAttr}" style="left:${centerX}px;top:${centerY}px;"></div>
+      <div class="hold-gemini-sat hold-gemini-sat-1" data-motion="${motionAttr}">${renderGeminiStarSvg('hold-gemini-sat-svg-1')}</div>
+      <div class="hold-gemini-sat hold-gemini-sat-2" data-motion="${motionAttr}">${renderGeminiStarSvg('hold-gemini-sat-svg-2')}</div>
+      <div class="hold-gemini-star" data-motion="${motionAttr}">${renderGeminiStarSvg('hold-gemini-star-svg')}</div>
     `;
     document.body.appendChild(host);
     holdHost = host;
 
+    const auraEl = shadow.querySelector<HTMLElement>('.hold-aura');
     const frameEl = shadow.querySelector<HTMLElement>('.hold-frame');
     const fillEl = shadow.querySelector<HTMLElement>('.hold-fill');
+    const gridEl = shadow.querySelector<HTMLElement>('.hold-prism-grid');
     const edgeEl = shadow.querySelector<HTMLElement>('.hold-fill-edge');
+    const flareEl = shadow.querySelector<HTMLElement>('.hold-edge-flare');
+    const geminiStarEl = shadow.querySelector<HTMLElement>('.hold-gemini-star');
+    const geminiSat1El = shadow.querySelector<HTMLElement>('.hold-gemini-sat-1');
+    const geminiSat2El = shadow.querySelector<HTMLElement>('.hold-gemini-sat-2');
+
+    if (auraEl) {
+      const pad = 6;
+      auraEl.style.left = `${rect.left - pad}px`;
+      auraEl.style.top = `${rect.top - pad}px`;
+      auraEl.style.width = `${rect.width + pad * 2}px`;
+      auraEl.style.height = `${rect.height + pad * 2}px`;
+    }
     if (frameEl) {
       frameEl.style.left = `${rect.left}px`;
       frameEl.style.top = `${rect.top}px`;
@@ -2706,16 +3719,68 @@ function bootstrapLayer2(): void {
       if (fillEl) {
         fillEl.style.clipPath = `inset(0 ${((1 - p) * 100).toFixed(2)}% 0 0)`;
       }
+      if (gridEl) {
+        const gridOp = p < 0.35 ? 0 : Math.min(0.85, (p - 0.35) * 1.35);
+        gridEl.style.opacity = gridOp.toFixed(2);
+      }
+      if (auraEl) {
+        auraEl.style.opacity = (0.14 + p * 0.84).toFixed(2);
+        auraEl.classList.toggle('is-hot', p >= 0.55);
+        if (motionAttr !== 'off') {
+          const auraScale = 0.96 + p * 0.11;
+          auraEl.style.transform = `scale(${auraScale.toFixed(3)})`;
+        }
+      }
       if (edgeEl) {
         const showEdge = p > 0.01 && p < 0.99;
         edgeEl.style.opacity = showEdge ? '1' : '0';
         if (showEdge) {
-          edgeEl.style.transform = `translate3d(${(p * rect.width).toFixed(1)}px, 0, 0) translateX(-100%)`;
+          const edgeOffset = p * rect.width;
+          edgeEl.style.transform = `translate3d(${edgeOffset.toFixed(1)}px, 0, 0) translateX(-100%)`;
+          if (flareEl) {
+            const flareScale = 0.72 + p * 0.68;
+            flareEl.style.transform = `translate(-50%, -50%) scale(${flareScale.toFixed(2)})`;
+          }
+          if (motionAttr !== 'off') {
+            interactiveFx.emitHoldChargeSpark(rect.left + edgeOffset, centerY, centerX, p, halfHeight);
+          }
+        }
+      }
+      if (geminiStarEl) {
+        // 悬浮在模型按钮上沿干净视野区，保持竖直状态绕 Y 轴立体自转
+        const starX = rect.left + Math.max(12, Math.min(rect.width - 8, p * rect.width));
+        const starY = rect.top - 12 - Math.sin(p * Math.PI) * 6;
+        lastHoldStarOrigin = { x: starX, y: starY };
+        const starOp = p <= 0.01 ? 0 : Math.min(1, p * 5);
+        const starScale = 0.56 + p * 0.72 + (p > 0.75 ? (p - 0.75) * 0.32 : 0);
+        const starRotY = motionAttr === 'off' ? 0 : p * 360;
+        geminiStarEl.style.opacity = starOp.toFixed(2);
+        geminiStarEl.style.transform = `translate3d(${starX.toFixed(1)}px, ${starY.toFixed(1)}px, 0) translate(-50%, -50%) perspective(260px) scale(${starScale.toFixed(3)}) rotateY(${starRotY.toFixed(1)}deg)`;
+        geminiStarEl.classList.toggle('is-hot', p >= 0.55);
+
+        if (geminiSat1El) {
+          const s1Op = p < 0.2 ? 0 : Math.min(0.92, (p - 0.2) * 1.4);
+          const s1Scale = 0.55 + p * 0.55;
+          geminiSat1El.style.opacity = s1Op.toFixed(2);
+          geminiSat1El.style.transform = `translate3d(${(starX - 22).toFixed(1)}px, ${(starY - 12).toFixed(1)}px, 0) translate(-50%, -50%) perspective(220px) scale(${s1Scale.toFixed(2)}) rotateY(${(-starRotY * 0.75).toFixed(1)}deg)`;
+        }
+        if (geminiSat2El) {
+          const s2Op = p < 0.42 ? 0 : Math.min(0.86, (p - 0.42) * 1.7);
+          const s2Scale = 0.5 + p * 0.6;
+          geminiSat2El.style.opacity = s2Op.toFixed(2);
+          geminiSat2El.style.transform = `translate3d(${(starX + 20).toFixed(1)}px, ${(starY - 10).toFixed(1)}px, 0) translate(-50%, -50%) perspective(220px) scale(${s2Scale.toFixed(2)}) rotateY(${(starRotY * 0.9).toFixed(1)}deg)`;
         }
       }
       if (frameEl) {
         frameEl.setAttribute('aria-valuenow', String(pct));
-        frameEl.classList.toggle('is-hot', p >= 0.65);
+        frameEl.classList.toggle('is-hot', p >= 0.55);
+        frameEl.classList.toggle('is-overcharge', p >= 0.78);
+        if (motionAttr !== 'off' && p > 0.62 && p < 1) {
+          const chargeScale = 1 + (p - 0.62) * 0.085;
+          frameEl.style.transform = `scale(${chargeScale.toFixed(4)})`;
+        } else if (motionAttr !== 'off' && p <= 0.62) {
+          frameEl.style.transform = '';
+        }
       }
     };
   };
@@ -3039,52 +4104,72 @@ function bootstrapLayer2(): void {
   //    通过 document capture 统一托管并纳入 disposers，彻底避免热重载残留监听器并避免短按单击与长按误判冲突
   {
     const HOLD_MS = MODEL_HOLD_TRIGGER_MS;
-    const VISUAL_DELAY_MS = MODEL_HOLD_VISUAL_DELAY_MS;
-    const SUPPRESS_CLICK_MS = MODEL_HOLD_SUPPRESS_CLICK_MS;
-    const MOVE_TOLERANCE_PX = MODEL_HOLD_MOVE_TOLERANCE_PX;
+    const holdGuard = new ModelHoldGuard({
+      visualDelayMs: MODEL_HOLD_VISUAL_DELAY_MS,
+      suppressClickMs: MODEL_HOLD_SUPPRESS_CLICK_MS,
+      triggerMs: MODEL_HOLD_TRIGGER_MS,
+      moveTolerancePx: MODEL_HOLD_MOVE_TOLERANCE_PX,
+      boundsMarginPx: MODEL_HOLD_BOUNDS_MARGIN_PX,
+      suppressWindowMs: MODEL_HOLD_SUPPRESS_WINDOW_MS,
+      openDebounceMs: MODEL_LAB_OPEN_DEBOUNCE_MS
+    });
+    modelHoldGuardRef = holdGuard;
+
     let activeTrigger: HTMLElement | null = null;
-    let pressing = false;
-    let visualShown = false;
-    let triggered = false;
-    let suppressNextClick = false;
-    let suppressTarget: HTMLElement | null = null;
-    let suppressClickTimer: number | null = null;
-    let downX = 0;
-    let downY = 0;
-    let startTs = 0;
     let holdTimer: number | null = null;
     let updateVisual: ((p: number) => void) | null = null;
 
+    const MODEL_TRIGGER_SELECTOR =
+      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]';
+
     const findModelTrigger = (ev: Event): HTMLElement | null => {
       const target = ev.target;
-      if (!(target instanceof Element)) return null;
-      const btn = target.closest<HTMLElement>(
-        '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
-      );
+      const startEl =
+        target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+      let btn = startEl?.closest<HTMLElement>(MODEL_TRIGGER_SELECTOR) ?? null;
+      if (!btn && typeof ev.composedPath === 'function') {
+        for (const node of ev.composedPath()) {
+          if (node instanceof HTMLElement && node.matches(MODEL_TRIGGER_SELECTOR)) {
+            btn = node;
+            break;
+          }
+        }
+      }
       if (!btn || btn.closest('[data-testid="subagent-tab-conversation"]')) return null;
       return btn;
     };
 
-    const clearSuppressClick = () => {
-      suppressNextClick = false;
-      suppressTarget = null;
-      if (suppressClickTimer !== null) {
-        window.clearTimeout(suppressClickTimer);
-        suppressClickTimer = null;
-      }
+    const holdHintCtrl = new ModelHoldHintController({
+      isEnabled: () => Boolean(CFG.flags.effortSlider),
+      isDark: () => resolveIsDark(CFG.themeMode),
+      getLocale: () => CFG.localization?.locale || 'zh-CN',
+      isMotionEnabled: () => CFG.motionLevel !== 'off',
+      isBusyOrBlocked: () =>
+        Boolean(openMlabHost) ||
+        holdGuard.isPressing() ||
+        holdGuard.isTriggeredHeld() ||
+        Boolean(findVisibleNativeModelMenu()),
+      findModelTrigger
+    });
+    holdHintCtrlRef = holdHintCtrl;
+    holdHintCtrl.start();
+    disposers.push(() => {
+      holdHintCtrl.destroy();
+      if (holdHintCtrlRef === holdHintCtrl) holdHintCtrlRef = null;
+    });
+
+    const isEventInsideModelLab = (ev: Event): boolean => {
+      if (!openMlabHost) return false;
+      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+      return path.includes(openMlabHost);
     };
 
-    const armSuppressClick = (targetEl: HTMLElement | null) => {
-      clearSuppressClick();
-      suppressNextClick = true;
-      suppressTarget = targetEl;
-      suppressClickTimer = window.setTimeout(() => {
-        clearSuppressClick();
-      }, MODEL_HOLD_SUPPRESS_WINDOW_MS);
+    const swallowEvent = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
     };
 
     const cancelHold = (burst = false) => {
-      pressing = false;
       if (holdTimer !== null) {
         window.clearTimeout(holdTimer);
         holdTimer = null;
@@ -3098,10 +4183,13 @@ function bootstrapLayer2(): void {
     };
 
     const completeHold = () => {
-      if (!pressing || triggered || !activeTrigger) return;
+      if (!activeTrigger) return;
+      if (!holdGuard.triggerIfPressing(performance.now())) return;
       const targetTrigger = activeTrigger;
-      triggered = true;
-      armSuppressClick(targetTrigger);
+      if (!lastHoldStarOrigin) {
+        const r = targetTrigger.getBoundingClientRect();
+        lastHoldStarOrigin = { x: r.right - 6, y: r.top + r.height * 0.5 };
+      }
       updateVisual?.(1);
       cancelHold(true);
       openModelLabPopup(targetTrigger);
@@ -3109,29 +4197,43 @@ function bootstrapLayer2(): void {
 
     disposers.push(() => {
       cancelHold(false);
-      clearSuppressClick();
+      holdGuard.resetAll();
+      if (modelHoldGuardRef === holdGuard) {
+        modelHoldGuardRef = null;
+      }
     });
 
-    // 捕获阶段仅在启用长按实验台且原生菜单未展开时屏蔽 mousedown 传播，防止残留监听器干扰并保留原生收起体验
+    // 在 window 捕获阶段先于 document / React / Base UI 拦截模型按钮 mousedown，
+    // 防止蓄能期间或元素选择器打开态提前把原生模型下拉菜单顶出
     addListener(
-      document,
+      window,
       'mousedown',
       (ev) => {
         if (!CFG.flags.effortSlider) return;
-        if (performance.now() < bypassModelHoldUntil) return;
         const me = ev as MouseEvent;
-        if (me.button !== 0 || me.metaKey || me.ctrlKey || me.altKey || me.shiftKey) return;
         const trigger = findModelTrigger(ev);
-        if (trigger && trigger.getAttribute('aria-expanded') !== 'true') {
+        const decision = holdGuard.onMouseDown({
+          button: me.button,
+          hasModifier: me.metaKey || me.ctrlKey || me.altKey || me.shiftKey,
+          isModelTrigger: Boolean(trigger),
+          isNativeMenuOpen: isNativeModelMenuOpen(trigger),
+          isModelLabOpen: Boolean(openMlabHost),
+          isBypassed: performance.now() < bypassModelHoldUntil,
+          isEnabled: Boolean(CFG.flags.effortSlider),
+          isImeComposing: false
+        });
+        if (decision.swallow) {
+          swallowEvent(ev);
+        } else if (decision.stopPropagation) {
           ev.stopPropagation();
         }
       },
       true
     );
 
-    // 捕获阶段处理：点击外部自动关闭全部浮层 + 模型按钮长按蓄能状态机
+    // window 捕获阶段处理：点击外部自动关闭浮层 + 模型按钮长按蓄能与防误触状态机
     addListener(
-      document,
+      window,
       'pointerdown',
       (ev) => {
         const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
@@ -3140,54 +4242,92 @@ function bootstrapLayer2(): void {
         const inMlab = openMlabHost ? path.includes(openMlabHost) : false;
         const inMenu = openMenuHost ? path.includes(openMenuHost) : false;
         const trigger = findModelTrigger(ev);
+        const wasMlabOpen = Boolean(openMlabHost);
 
         if (openPopoverHost && !inPop && !inBar) closePopover();
-        if (openMlabHost && !inMlab) closeModelLabPopup();
         if (openMenuHost && !inMenu) closeCtxMenu();
+        // 点击元素选择器外部且非模型按钮时正常关闭；点在模型按钮上由状态机统一做防抖与吞 click 处理
+        if (openMlabHost && !inMlab && !trigger) {
+          closeModelLabPopup();
+        }
 
-        const pe = ev as PointerEvent;
-        if (!CFG.flags.effortSlider) return;
-        if (performance.now() < bypassModelHoldUntil) return;
-        if (!trigger || pe.button !== 0 || pe.metaKey || pe.ctrlKey || pe.altKey || pe.shiftKey) return;
-
-        // 原生模型下拉菜单已展开时，本次点击意在收起菜单，直接放行不启动长按
-        if (trigger.getAttribute('aria-expanded') === 'true') {
-          cancelHold(false);
-          clearSuppressClick();
+        if (!CFG.flags.effortSlider) {
+          if (openMlabHost && !inMlab) closeModelLabPopup();
           return;
         }
 
-        // 拦截 pointerdown 传播：避免蓄能期间顶出原生菜单，并立即清空上次残留的 click 抑制窗口
-        ev.stopPropagation();
-        cancelHold(false);
-        clearSuppressClick();
+        const pe = ev as PointerEvent;
+        const rect = trigger ? trigger.getBoundingClientRect() : null;
+        const triggerRect: HoldBoundsRect | null = rect
+          ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+          : null;
 
+        const decision = holdGuard.onPointerDown({
+          now: performance.now(),
+          pointerId: pe.pointerId,
+          isPrimary: pe.isPrimary !== false,
+          button: pe.button,
+          hasModifier: pe.metaKey || pe.ctrlKey || pe.altKey || pe.shiftKey,
+          isModelTrigger: Boolean(trigger),
+          isNativeMenuOpen: isNativeModelMenuOpen(trigger),
+          isModelLabOpen: wasMlabOpen,
+          isInModelLab: inMlab,
+          isBypassed: performance.now() < bypassModelHoldUntil,
+          isEnabled: Boolean(CFG.flags.effortSlider),
+          isImeComposing: false,
+          clientX: pe.clientX,
+          clientY: pe.clientY,
+          triggerRect
+        });
+
+        if (decision.action === 'absorb_while_mlab_open') {
+          if (decision.closeModelLab) {
+            closeModelLabPopup();
+          }
+          swallowEvent(ev);
+          return;
+        }
+
+        if (decision.action === 'release_native_menu') {
+          cancelHold(false);
+          return;
+        }
+
+        if (decision.action !== 'start_hold' || !trigger) {
+          return;
+        }
+
+        // 拦截 pointerdown 传播：避免蓄能期间顶出原生菜单，同时保留正常单击的合成 click
+        ev.stopPropagation();
+        holdHintCtrl.dismissTransientHint();
+        cancelHold(false);
         activeTrigger = trigger;
-        pressing = true;
-        visualShown = false;
-        triggered = false;
-        downX = pe.clientX;
-        downY = pe.clientY;
-        startTs = performance.now();
 
         holdTimer = window.setTimeout(() => completeHold(), HOLD_MS);
 
-        const tick = (now: number) => {
-          if (!pressing || !activeTrigger) return;
-          const elapsed = now - startTs;
-          // 前 VISUAL_DELAY_MS（340ms）为纯净单击保护期，不渲染蓄能层、不闪烁按压描边
-          if (elapsed >= VISUAL_DELAY_MS && !updateVisual) {
-            visualShown = true;
+        const tick = () => {
+          if (!activeTrigger || !holdGuard.isPressing()) return;
+          const step = holdGuard.onTick(performance.now());
+          // 前 MODEL_HOLD_VISUAL_DELAY_MS（300ms）为纯净单击保护期，不渲染蓄能层、不闪烁按压描边
+          if (step.showVisual && !updateVisual) {
             activeTrigger.setAttribute('data-agy-prism-pressing', '1');
             updateVisual = createHoldOverlay(activeTrigger);
           }
-          const progress = Math.min(1, Math.max(0, (elapsed - VISUAL_DELAY_MS) / (HOLD_MS - VISUAL_DELAY_MS)));
-          updateVisual?.(progress);
-          if (elapsed >= HOLD_MS) {
-            completeHold();
+          updateVisual?.(step.progress);
+          if (step.triggered) {
+            const targetTrigger = activeTrigger;
+            if (!lastHoldStarOrigin) {
+              const r = targetTrigger.getBoundingClientRect();
+              lastHoldStarOrigin = { x: r.right - 6, y: r.top + r.height * 0.5 };
+            }
+            updateVisual?.(1);
+            cancelHold(true);
+            openModelLabPopup(targetTrigger);
             return;
           }
-          holdRaf = requestAnimationFrame(tick);
+          if (step.active) {
+            holdRaf = requestAnimationFrame(tick);
+          }
         };
         holdRaf = requestAnimationFrame(tick);
       },
@@ -3198,100 +4338,139 @@ function bootstrapLayer2(): void {
       window,
       'pointermove',
       (ev) => {
-        if (!pressing) return;
+        if (!holdGuard.isPressing()) return;
         const pe = ev as PointerEvent;
-        if (Math.hypot(pe.clientX - downX, pe.clientY - downY) > MOVE_TOLERANCE_PX) {
-          const elapsed = performance.now() - startTs;
-          const targetRef = activeTrigger;
+        const res = holdGuard.onPointerMove({
+          now: performance.now(),
+          pointerId: pe.pointerId,
+          clientX: pe.clientX,
+          clientY: pe.clientY
+        });
+        if (res.cancelled) {
           cancelHold(false);
-          // 仅当已明确进入实质长按阶段后移出取消，才抑制随后的 click；正常单击期轻微手抖不吞点击
-          if (visualShown && elapsed >= SUPPRESS_CLICK_MS) {
-            armSuppressClick(targetRef);
-          }
         }
       },
       true
     );
 
-    const handleRelease = (ev: Event) => {
-      if (!pressing && !triggered) return;
-      if (pressing && !triggered) {
-        const elapsed = performance.now() - startTs;
-        const targetRef = activeTrigger;
-        const enteredIntentionalHold = visualShown && elapsed >= SUPPRESS_CLICK_MS;
-        cancelHold(false);
-        // 仅当按住 >= 540ms（已明确进入实质蓄能推进）后中途松手才拦截 click；
-        // 常规单击或偏慢触控板点击（< 540ms）一律放行原生 click，彻底消除单击失灵误判
-        if (enteredIntentionalHold) {
-          armSuppressClick(targetRef);
+    addListener(
+      window,
+      'pointerup',
+      (ev) => {
+        const pe = ev as PointerEvent;
+        const res = holdGuard.onPointerUp({
+          now: performance.now(),
+          pointerId: pe.pointerId,
+          isModelTrigger: Boolean(findModelTrigger(ev))
+        });
+        if (res.cancelHold) {
+          cancelHold(false);
         }
-      } else if (triggered) {
-        triggered = false;
-        ev.preventDefault();
-        ev.stopPropagation();
-      }
-    };
+        if (res.swallow) {
+          swallowEvent(ev);
+        }
+      },
+      true
+    );
 
-    addListener(window, 'pointerup', handleRelease, true);
-    addListener(window, 'mouseup', handleRelease, true);
-    addListener(window, 'pointercancel', () => {
-      if (pressing) {
-        const elapsed = performance.now() - startTs;
-        const targetRef = activeTrigger;
-        cancelHold(false);
-        if (visualShown && elapsed >= SUPPRESS_CLICK_MS) {
-          armSuppressClick(targetRef);
+    addListener(
+      window,
+      'mouseup',
+      (ev) => {
+        const res = holdGuard.onMouseUp({
+          now: performance.now(),
+          isModelTrigger: Boolean(findModelTrigger(ev))
+        });
+        if (res.cancelHold) {
+          cancelHold(false);
         }
-      }
-    }, true);
+        if (res.swallow) {
+          swallowEvent(ev);
+        }
+      },
+      true
+    );
+
+    addListener(
+      window,
+      'pointercancel',
+      () => {
+        const res = holdGuard.onInterrupt('pointercancel', performance.now());
+        if (res.cancelHold) cancelHold(false);
+      },
+      true
+    );
+
     addListener(window, 'blur', () => {
-      if (pressing) cancelHold(false);
+      const res = holdGuard.onInterrupt('blur', performance.now());
+      if (res.cancelHold) cancelHold(false);
     });
+
+    addListener(document, 'visibilitychange', () => {
+      if (!document.hidden) return;
+      const res = holdGuard.onInterrupt('visibilityhidden', performance.now());
+      if (res.cancelHold) cancelHold(false);
+    });
+
     addListener(
       window,
       'wheel',
       () => {
-        if (pressing) {
-          const elapsed = performance.now() - startTs;
-          const targetRef = activeTrigger;
-          cancelHold(false);
-          if (visualShown && elapsed >= SUPPRESS_CLICK_MS) {
-            armSuppressClick(targetRef);
-          }
-        }
+        const res = holdGuard.onInterrupt('wheel', performance.now());
+        if (res.cancelHold) cancelHold(false);
       },
       { capture: true, passive: true }
     );
+
     addListener(
-      document,
+      window,
       'contextmenu',
       () => {
-        if (pressing) cancelHold(false);
+        const res = holdGuard.onInterrupt('contextmenu', performance.now());
+        if (res.cancelHold) cancelHold(false);
       },
       true
     );
 
     addListener(
-      document,
+      window,
       'click',
       (ev) => {
-        if (!suppressNextClick) return;
-        const trigger = findModelTrigger(ev);
-        if (trigger && (!suppressTarget || suppressTarget === trigger)) {
-          clearSuppressClick();
-          ev.preventDefault();
-          ev.stopPropagation();
+        const res = holdGuard.onClick({
+          now: performance.now(),
+          isModelTrigger: Boolean(findModelTrigger(ev)),
+          isInModelLab: isEventInsideModelLab(ev),
+          isModelLabOpen: Boolean(openMlabHost)
+        });
+        if (res.swallow) {
+          swallowEvent(ev);
         }
       },
       true
     );
 
     addListener(
-      document,
+      window,
+      'auxclick',
+      (ev) => {
+        if (holdGuard.isTriggeredHeld() || (Boolean(openMlabHost) && Boolean(findModelTrigger(ev)))) {
+          swallowEvent(ev);
+        }
+      },
+      true
+    );
+
+    addListener(
+      window,
       'keydown',
       (ev) => {
-        if ((ev as KeyboardEvent).key === 'Escape') {
-          if (pressing) cancelHold(false);
+        if (ignoreInternalEscapeForMlab) return;
+        const ke = ev as KeyboardEvent;
+        if (holdGuard.isPressing()) {
+          const res = holdGuard.onInterrupt('keydown', performance.now());
+          if (res.cancelHold) cancelHold(false);
+        }
+        if (ke.key === 'Escape') {
           closePopover();
           closeModelLabPopup();
           closeCtxMenu();

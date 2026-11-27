@@ -1828,7 +1828,7 @@ test('长按防误判时长、模型选择弹框 100% 实底不透明与 Codex �
   const triggerMs = Number(clientSrc.match(/const MODEL_HOLD_TRIGGER_MS = (\d+);/)?.[1] || 0);
   assert.ok(visualDelay >= 300, `单击宽限保护期应 >= 300ms 防止误判，当前 ${visualDelay}`);
   assert.ok(suppressMs >= 480 && suppressMs > visualDelay, `中断长按拦截 click 阈值应 >= 480ms 且大于视觉延迟，当前 ${suppressMs}`);
-  assert.ok(triggerMs >= 1200, `总长按检测时长应 >= 1200ms 减少与单击冲突，当前 ${triggerMs}`);
+  assert.equal(triggerMs, 1024, `总长按检测时长应较原 1280ms 精确减少 20% 为 1024ms，当前 ${triggerMs}`);
   assert.match(clientSrc, /if\s*\(!CFG\.flags\.effortSlider\)\s*return;/, '关闭长按实验台开关时不得拦截模型按钮事件');
   assert.match(clientSrc, /aria-expanded'\) === 'true'/, '原生下拉框展开态点击应直接放行收起');
   assert.match(clientSrc, /\[data-base-ui-portal\]\s*\[role="listbox"\]/, '应强制原生模型选择弹框实底不透明');
@@ -2560,4 +2560,635 @@ test('宠物快聊零Token常驻预热、真流式直推与对话框实时同步
     if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
     else globalThis.cancelAnimationFrame = prevCancelRaf;
   }
+});
+
+test('长按提速 20%、炫酷棱镜聚能特效与弹出元素选择器后防误弹原生模型框全场景门禁', async () => {
+  const { ModelHoldGuard } = await importTs('src/cdp-layer/model-hold-guard.ts');
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+
+  const cfg = {
+    visualDelayMs: 300,
+    suppressClickMs: 480,
+    triggerMs: 1024,
+    moveTolerancePx: 14,
+    boundsMarginPx: 10,
+    suppressWindowMs: 480,
+    openDebounceMs: 280
+  };
+  const rect = { left: 100, top: 600, right: 240, bottom: 632 };
+
+  // 1. 常规单击（110ms）与偏慢触控板点击（410ms < 480ms）：完整放行原生 click，绝不吞正常单击
+  {
+    const g = new ModelHoldGuard(cfg);
+    assert.equal(
+      g.onPointerDown({
+        now: 1000,
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        hasModifier: false,
+        isModelTrigger: true,
+        isNativeMenuOpen: false,
+        isModelLabOpen: false,
+        isInModelLab: false,
+        isBypassed: false,
+        isEnabled: true,
+        isImeComposing: false,
+        clientX: 150,
+        clientY: 616,
+        triggerRect: rect
+      }).action,
+      'start_hold'
+    );
+    assert.equal(g.onTick(1110).showVisual, false, '300ms 单击保护期内不应渲染蓄能视觉');
+    assert.deepEqual(g.onPointerUp({ now: 1110, pointerId: 1, isModelTrigger: true }), { cancelHold: true, swallow: false });
+    assert.deepEqual(g.onMouseUp({ now: 1111, isModelTrigger: true }), { cancelHold: false, swallow: false });
+    assert.deepEqual(g.onClick({ now: 1112, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }), { swallow: false });
+
+    // 偏慢点击（410ms，已刚进入视觉起势但 < 480ms）松手仍放行原生 click
+    g.onPointerDown({
+      now: 2000,
+      pointerId: 2,
+      isPrimary: true,
+      button: 0,
+      hasModifier: false,
+      isModelTrigger: true,
+      isNativeMenuOpen: false,
+      isModelLabOpen: false,
+      isInModelLab: false,
+      isBypassed: false,
+      isEnabled: true,
+      isImeComposing: false,
+      clientX: 150,
+      clientY: 616,
+      triggerRect: rect
+    });
+    assert.equal(g.onTick(2360).showVisual, true);
+    assert.deepEqual(g.onPointerUp({ now: 2410, pointerId: 2, isModelTrigger: true }), { cancelHold: true, swallow: false });
+    assert.deepEqual(g.onClick({ now: 2412, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }), { swallow: false });
+  }
+
+  // 2. 长按满 1024ms 弹出元素选择器后，即便用户停顿 1500ms 才松手，pointerup/mouseup/click 全链路拦截，绝不弹出原生模型框
+  {
+    const g = new ModelHoldGuard(cfg);
+    g.onPointerDown({
+      now: 5000,
+      pointerId: 7,
+      isPrimary: true,
+      button: 0,
+      hasModifier: false,
+      isModelTrigger: true,
+      isNativeMenuOpen: false,
+      isModelLabOpen: false,
+      isInModelLab: false,
+      isBypassed: false,
+      isEnabled: true,
+      isImeComposing: false,
+      clientX: 160,
+      clientY: 616,
+      triggerRect: rect
+    });
+    assert.equal(g.onTick(6023).triggered, false, '未满 1024ms 不应提前触发');
+    const done = g.onTick(6024);
+    assert.equal(done.triggered, true, '到达 1024ms（减时 20%）应精确触发元素选择器');
+    assert.equal(g.isTriggeredHeld(), true);
+
+    // 弹出元素选择器后按住不动 1500ms 再松手（远超旧版 260ms 致命短窗！）
+    assert.deepEqual(g.onPointerUp({ now: 7524, pointerId: 7, isModelTrigger: true }), { cancelHold: false, swallow: true });
+    assert.deepEqual(g.onMouseUp({ now: 7525, isModelTrigger: true }), { cancelHold: false, swallow: true });
+    assert.deepEqual(g.onClick({ now: 7526, isModelTrigger: true, isInModelLab: false, isModelLabOpen: true }), { swallow: true });
+    // 哪怕手指松手微偏到父容器触发了幽灵 click，120ms 内同样吸收，绝不误触
+    assert.deepEqual(g.onClick({ now: 7540, isModelTrigger: false, isInModelLab: false, isModelLabOpen: true }), { swallow: true });
+    // 元素选择器内部的任何点击永远 100% 放行
+    assert.deepEqual(g.onClick({ now: 7530, isModelTrigger: false, isInModelLab: true, isModelLabOpen: true }), { swallow: false });
+  }
+
+  // 3. 元素选择器打开后：280ms 防抖期内手抖点模型按钮不误关、不弹原生框；超过防抖期点击仅关闭元素选择器，绝不顺手弹出原生模型框
+  {
+    const g = new ModelHoldGuard(cfg);
+    g.markModelLabOpened(10_000);
+    // 弹出 120ms 内手抖点击模型按钮
+    const bounceDown = g.onPointerDown({
+      now: 10_120,
+      pointerId: 9,
+      isPrimary: true,
+      button: 0,
+      hasModifier: false,
+      isModelTrigger: true,
+      isNativeMenuOpen: false,
+      isModelLabOpen: true,
+      isInModelLab: false,
+      isBypassed: false,
+      isEnabled: true,
+      isImeComposing: false,
+      clientX: 160,
+      clientY: 616,
+      triggerRect: rect
+    });
+    assert.deepEqual(bounceDown, { action: 'absorb_while_mlab_open', closeModelLab: false, swallow: true });
+    assert.equal(g.onMouseDown({ button: 0, hasModifier: false, isModelTrigger: true, isNativeMenuOpen: false, isModelLabOpen: true, isBypassed: false, isEnabled: true, isImeComposing: false }).swallow, true);
+    assert.equal(g.onPointerUp({ now: 10_150, pointerId: 9, isModelTrigger: true }).swallow, true);
+    assert.equal(g.onMouseUp({ now: 10_151, isModelTrigger: true }).swallow, true);
+    assert.equal(g.onClick({ now: 10_152, isModelTrigger: true, isInModelLab: false, isModelLabOpen: true }).swallow, true);
+
+    // 弹出 600ms 后点击模型按钮关闭元素选择器，哪怕拖到按钮外松手也能收紧保护窗并吞掉 click，不弹原生模型框
+    const closeDown = g.onPointerDown({
+      now: 10_600,
+      pointerId: 10,
+      isPrimary: true,
+      button: 0,
+      hasModifier: false,
+      isModelTrigger: true,
+      isNativeMenuOpen: false,
+      isModelLabOpen: true,
+      isInModelLab: false,
+      isBypassed: false,
+      isEnabled: true,
+      isImeComposing: false,
+      clientX: 160,
+      clientY: 616,
+      triggerRect: rect
+    });
+    assert.deepEqual(closeDown, { action: 'absorb_while_mlab_open', closeModelLab: true, swallow: true });
+    // 模拟已关闭元素选择器后的紧随 mousedown/pointerup/mouseup/click
+    assert.equal(g.onMouseDown({ button: 0, hasModifier: false, isModelTrigger: true, isNativeMenuOpen: false, isModelLabOpen: false, isBypassed: false, isEnabled: true, isImeComposing: false }).swallow, true);
+    assert.equal(g.onPointerUp({ now: 10_640, pointerId: 10, isModelTrigger: false }).swallow, true);
+    assert.equal(g.onMouseUp({ now: 10_641, isModelTrigger: false }).swallow, true);
+    assert.equal(g.onClick({ now: 10_642, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }).swallow, true);
+
+    // 之后再次正常单击模型按钮应丝滑放行原生模型选择弹框
+    assert.equal(
+      g.onPointerDown({
+        now: 11_200,
+        pointerId: 11,
+        isPrimary: true,
+        button: 0,
+        hasModifier: false,
+        isModelTrigger: true,
+        isNativeMenuOpen: false,
+        isModelLabOpen: false,
+        isInModelLab: false,
+        isBypassed: false,
+        isEnabled: true,
+        isImeComposing: false,
+        clientX: 160,
+        clientY: 616,
+        triggerRect: rect
+      }).action,
+      'start_hold'
+    );
+    assert.equal(g.onPointerUp({ now: 11_290, pointerId: 11, isModelTrigger: true }).swallow, false);
+    assert.equal(g.onClick({ now: 11_292, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }).swallow, false);
+  }
+
+  // 4. 误触防护：中途放弃（>= 480ms）吞 click、多指忽略、越界取消、IME 拼字跳过
+  {
+    const g = new ModelHoldGuard(cfg);
+    // 输入法拼字期间不触发长按
+    assert.equal(
+      g.onPointerDown({
+        now: 100,
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        hasModifier: false,
+        isModelTrigger: true,
+        isNativeMenuOpen: false,
+        isModelLabOpen: false,
+        isInModelLab: false,
+        isBypassed: false,
+        isEnabled: true,
+        isImeComposing: true,
+        clientX: 150,
+        clientY: 616,
+        triggerRect: rect
+      }).action,
+      'passthrough'
+    );
+
+    g.onPointerDown({
+      now: 1000,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      hasModifier: false,
+      isModelTrigger: true,
+      isNativeMenuOpen: false,
+      isModelLabOpen: false,
+      isInModelLab: false,
+      isBypassed: false,
+      isEnabled: true,
+      isImeComposing: false,
+      clientX: 150,
+      clientY: 616,
+      triggerRect: rect
+    });
+    g.onTick(1620);
+    // 副手指移动与抬起不中断主指蓄能
+    assert.equal(g.onPointerMove({ now: 1630, pointerId: 99, clientX: 900, clientY: 900 }).cancelled, false);
+    assert.equal(g.onPointerUp({ now: 1635, pointerId: 99, isModelTrigger: false }).cancelHold, false);
+    assert.equal(g.isPressing(), true);
+    // 主指在 650ms 滑出容差取消：明确反悔，应武装 suppressClick 避免意外弹出原生模型框
+    const moved = g.onPointerMove({ now: 1650, pointerId: 1, clientX: 185, clientY: 616 });
+    assert.deepEqual(moved, { cancelled: true, armedSuppress: true });
+    assert.equal(g.onClick({ now: 1670, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }).swallow, true);
+  }
+
+  // 5. 炫酷棱镜聚能特效、物理弹簧缓动、静默收起守卫与构建产物门禁
+  assert.match(clientSrc, /\.hold-ring-spin[\s\S]*conic-gradient/, '应包含围绕按钮轮廓旋转的棱镜光束描边');
+  assert.match(clientSrc, /@keyframes holdFillShimmer/, '应包含全息流光扫光填充动效');
+  assert.match(clientSrc, /@keyframes holdShockwavePrimary[\s\S]*@keyframes holdShockwaveSecondary[\s\S]*@keyframes holdStarburst/, '满格爆发应包含双层异相冲击波与棱镜星芒十字核');
+  assert.match(clientSrc, /transition-timing-function:\s*linear\(/, '释放与入场应采用带回退的物理弹簧 linear() 缓动');
+  assert.match(clientSrc, /dismissNativeModelMenuSilently/, '打开元素选择器时应具备静默收起原生模型菜单守卫');
+  assert.match(clientSrc, /reopenModelMenu:\s*\(\)\s*=>\s*\{\s*\/\/[^\n]*\n\s*if\s*\(openMlabHost\)\s*return;/, '元素选择器打开期间禁止保活回调重开原生模型框');
+  assert.match(fxSrc, /emitHoldChargeSpark\(/, 'PrismInteractiveFx 应支持长按蓄能光锋火星与向心聚能粒子');
+  assert.ok(distClient.includes('hold-ring-spin'), '构建产物应包含炫酷棱镜旋转光环');
+  assert.ok(distClient.includes('hold-starburst'), '构建产物应包含满格星芒爆发特效');
+
+  // 6. Gemini 标志四芒星蓄能随行 + 弧线飞落至元素选择器顶栏星位门禁
+  const { GEMINI_FOUR_POINT_STAR_PATH, renderGeminiStarSvg, renderGeminiStarDepthSvg } = await importTs('src/app-ui/model-lab.ts');
+  const renderedStar = renderGeminiStarSvg('test-gemini-star');
+  assert.ok(renderedStar.includes('<svg class="test-gemini-star"'), 'renderGeminiStarSvg 应输出指定 class 的 SVG');
+  assert.ok(renderedStar.includes(GEMINI_FOUR_POINT_STAR_PATH), 'SVG 应包含标准四对称内凹 Gemini 四芒星路径');
+  assert.ok(renderedStar.includes('#A855F7') && renderedStar.includes('#581C87') && renderedStar.includes('#DDD6FE'), 'SVG 主色调应为多切面立体宝石紫');
+  assert.ok(!renderedStar.includes('url(#'), 'Shadow DOM 中的四芒星 SVG 不可依赖易失效的 linearGradient url(#id)');
+  assert.ok(renderGeminiStarDepthSvg().includes(GEMINI_FOUR_POINT_STAR_PATH), '应导出 3D 夹层厚晶壁 SVG');
+  const mlabSrc = readFileSync(join(ROOT, 'src/app-ui/model-lab.ts'), 'utf8');
+  const stylesCss = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(mlabSrc, /export const GEMINI_FOUR_POINT_STAR_PATH/, 'Model Lab 应定义标准 Gemini 四芒星 SVG 路径');
+  assert.match(mlabSrc, /renderGeminiStarSvg\('mlab-gemini-star'\)/, '元素选择器顶栏星位应渲染 Gemini 四芒星 SVG');
+  assert.match(mlabSrc, /class="mlab-star-glint"/, '元素选择器顶栏星位应包含着陆后闪烁十字星芒');
+  assert.match(mlabSrc, /class="mlab-star-landing-ring"/, '元素选择器顶栏星位应内置着陆涟漪环');
+  assert.match(stylesCss, /\.mlab-gemini-star\s*\{/, '全屏工作台样式应同步适配 Gemini 四芒星尺寸与发光');
+  assert.match(clientSrc, /\.hold-gemini-star\s*\{/, '长按蓄能层应包含随光锋推进旋转的 Gemini 四芒星');
+  assert.match(clientSrc, /\.gfly-stage\s*\{[\s\S]*width:\s*140px;[\s\S]*perspective:\s*760px;/, '爆炸后应绽放 140px 真 3D 透视紫水晶四芒星舞台');
+  assert.match(clientSrc, /\.gfly-star-3d\s*\{[\s\S]*transform-style:\s*preserve-3d;/, '四芒星应采用真 3D preserve-3d 多层厚晶立体结构');
+  assert.match(clientSrc, /BLOOM_END_MS\s*=\s*1200;[\s\S]*SPIN_ONE_TURN_END_MS\s*=\s*2500;[\s\S]*rotProgress\s*\*\s*360;/, '应慢速炸出（1200ms）并在竖直态绕 Y 轴慢速立体自转恰好一整圈（1300ms，360°）');
+  assert.match(clientSrc, /const rotY = 360;/, '缩小落位段应锁定 360° 正面落位，确保全程严格只转一圈');
+  assert.match(clientSrc, /rotateY\(\$\{main\.rotY\.toFixed\(1\)\}deg\)/, '应采用竖直态绕 Y 轴立体旋转而非平面打转');
+  assert.match(clientSrc, /launchGeminiStarToModelLab\(/, '满格呼出元素选择器时应发射 Gemini 四芒星沿弧线落位');
+  assert.match(clientSrc, /is-awaiting-landing[\s\S]*is-landed/, '元素选择器星位应具备等待着陆隐身与着陆弹性共鸣态');
+  assert.match(clientSrc, /@keyframes mlabGeminiStarLand[\s\S]*@keyframes mlabGeminiStarTwinkle[\s\S]*@keyframes mlabGeminiGlintPulse[\s\S]*@keyframes mlabGeminiLandingRing/, '着陆后应具备弹性定格、持续星芒闪烁与涟漪扩散');
+  assert.ok(distClient.includes('agy-prism-l2-gemini-fly-host'), '构建产物应包含 Gemini 四芒星弧线飞落浮层');
+  assert.ok(distClient.includes('hold-gemini-star'), '构建产物应包含蓄能随行 Gemini 四芒星');
+
+  // 7. 回归门禁：严禁把 Base UI Tooltip 悬停触发的 data-popup-open/data-open 误判成模型菜单已展开而阻断长按
+  const isMenuOpenFn = clientSrc.match(/function isNativeModelMenuOpen[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(isMenuOpenFn.length > 0, '应存在 isNativeModelMenuOpen 函数');
+  assert.ok(!isMenuOpenFn.includes("hasAttribute('data-popup-open')"), 'isNativeModelMenuOpen 绝不可依赖会被 Tooltip 污染的 data-popup-open');
+  assert.ok(!isMenuOpenFn.includes("hasAttribute('data-open')"), 'isNativeModelMenuOpen 绝不可依赖会被 Tooltip 污染的 data-open');
+  const findMenuFn = clientSrc.match(/function findVisibleNativeModelMenu[\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(!findMenuFn.includes('model|模型'), 'findVisibleNativeModelMenu 不可用泛词 model/模型 防止误命中「选择模型 ⌘/」Tooltip');
+});
+
+test('模型按钮悬停长按提示：无缝融合原生「选择模型 ⌘/」气泡、去重防误伤与无原生气泡兜底门禁', async () => {
+  const {
+    HOLD_HINT_ATTR,
+    HOLD_HINT_HOST_ID,
+    ModelHoldHintController,
+    isModelTooltipText,
+    resolveHoldHintText
+  } = await importTs('src/cdp-layer/model-hold-hint.ts');
+  const domI18nSrc = readFileSync(join(ROOT, 'src/cdp-layer/dom-i18n.ts'), 'utf8');
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+
+  // 1. 文本识别与多语种紧凑提示校验
+  assert.equal(isModelTooltipText('选择模型 ⌘/'), true);
+  assert.equal(isModelTooltipText('Select model ⌘/'), true);
+  assert.equal(isModelTooltipText('Select model Ctrl+/'), true);
+  assert.equal(isModelTooltipText('選擇模型 ⌘/'), true);
+  assert.equal(isModelTooltipText('选择模型（⌘/）'), true);
+  assert.equal(isModelTooltipText('添加附件 ⌘U'), false);
+  assert.equal(isModelTooltipText('Gemini 4 Neon High Gemini 4 Argon Low Claude 4 Sonnet'), false);
+
+  assert.equal(resolveHoldHintText('选择模型 ⌘/', 'zh-CN'), '长按元素选择器');
+  assert.equal(resolveHoldHintText('選擇模型 ⌘/', 'zh-TW'), '長按元素選擇器');
+  assert.equal(resolveHoldHintText('Select model ⌘/', 'en'), 'Hold for Element Lab');
+  assert.equal(resolveHoldHintText('', 'zh-CN'), '长按打开元素选择器');
+
+  // 2. 轻量 DOM 沙箱验证：原生 Tooltip 融合、嵌套容器去重、翻译动态同步、不误伤下拉菜单、无原生气泡兜底与零重叠
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevElement = globalThis.Element;
+  const prevNode = globalThis.Node;
+
+  class FakeNode {
+    constructor(nodeType = 1) {
+      this.nodeType = nodeType;
+      this.childNodes = [];
+      this.parentElement = null;
+      this.isConnected = true;
+    }
+    get children() {
+      return this.childNodes.filter((n) => n.nodeType === 1);
+    }
+    appendChild(child) {
+      child.parentElement = this;
+      child.isConnected = this.isConnected;
+      this.childNodes.push(child);
+      return child;
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.childNodes.indexOf(this);
+        if (idx >= 0) this.parentElement.childNodes.splice(idx, 1);
+        this.parentElement = null;
+      }
+      this.isConnected = false;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+  }
+
+  class FakeTextNode extends FakeNode {
+    constructor(val) {
+      super(3);
+      this.nodeValue = val;
+    }
+    get textContent() {
+      return this.nodeValue;
+    }
+    set textContent(v) {
+      this.nodeValue = String(v);
+    }
+    cloneNode() {
+      return new FakeTextNode(this.nodeValue);
+    }
+  }
+
+  class FakeElement extends FakeNode {
+    constructor(tagName = 'div') {
+      super(1);
+      this.tagName = tagName.toUpperCase();
+      this.attrs = new Map();
+      this.style = { cssText: '' };
+      this.listeners = new Map();
+      this._rect = { left: 120, top: 560, width: 140, height: 32, right: 260, bottom: 592 };
+      this.shadowRoot = null;
+    }
+    get id() {
+      return this.attrs.get('id') || '';
+    }
+    set id(v) {
+      this.attrs.set('id', String(v));
+    }
+    get className() {
+      return this.attrs.get('class') || '';
+    }
+    set className(v) {
+      this.attrs.set('class', String(v));
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    }
+    getBoundingClientRect() {
+      return this._rect;
+    }
+    get textContent() {
+      return this.childNodes.map((c) => c.textContent).join('');
+    }
+    set textContent(v) {
+      this.childNodes = v ? [new FakeTextNode(String(v))] : [];
+    }
+    set innerHTML(html) {
+      this.childNodes = [];
+      if (html.includes('agy-prism-hold-hint-text')) {
+        const star = new FakeElement('span');
+        star.className = 'agy-prism-hold-hint-star';
+        star.textContent = '✦';
+        const txt = new FakeElement('span');
+        txt.className = 'agy-prism-hold-hint-text';
+        this.appendChild(star);
+        this.appendChild(txt);
+      } else if (html.includes('hold-hint-pop')) {
+        const pop = new FakeElement('div');
+        pop.className = 'hold-hint-pop';
+        pop.setAttribute('role', 'tooltip');
+        const accent = new FakeElement('span');
+        accent.className = 'accent';
+        pop.appendChild(accent);
+        this.appendChild(pop);
+      }
+    }
+    attachShadow() {
+      this.shadowRoot = new FakeElement('shadow-root');
+      return this.shadowRoot;
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    dispatchEvent(ev) {
+      for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(ev);
+      return true;
+    }
+    matches(sel) {
+      return sel
+        .split(',')
+        .map((s) => s.trim())
+        .some((part) => {
+          if (part === `[${HOLD_HINT_ATTR}]` || part === `[${HOLD_HINT_ATTR}="1"]`) {
+            return this.getAttribute(HOLD_HINT_ATTR) === '1';
+          }
+          if (part === `#${HOLD_HINT_HOST_ID}`) return this.id === HOLD_HINT_HOST_ID;
+          if (part === '.agy-prism-hold-hint-text') return this.className.includes('agy-prism-hold-hint-text');
+          if (part === '.hold-hint-pop') return this.className.includes('hold-hint-pop');
+          if (part === '.accent') return this.className.includes('accent');
+          if (part === '[role="tooltip"]') return this.getAttribute('role') === 'tooltip';
+          if (part === '[data-base-ui-portal] [data-popup]') return this.hasAttribute('data-popup');
+          if (part === '[data-base-ui-portal] [data-side] > [data-open]') return this.hasAttribute('data-open');
+          if (part === '[role="option"]' || part === '[role="menuitem"]' || part === '[data-agy-prism-model-menu-effort]') {
+            const attr = part.slice(1, -1);
+            if (attr.includes('=')) {
+              const [k, rawV] = attr.split('=');
+              return this.getAttribute(k) === rawV.replace(/"/g, '');
+            }
+            return this.hasAttribute(attr);
+          }
+          return false;
+        });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches?.(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.childNodes) {
+          if (c.nodeType === 1) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    cloneNode(deep = false) {
+      const copy = new FakeElement(this.tagName);
+      for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+      copy._rect = { ...this._rect };
+      if (deep) {
+        for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    }
+  }
+
+  try {
+    const body = new FakeElement('body');
+    const docListeners = new Map();
+    const winListeners = new Map();
+
+    globalThis.Node = FakeNode;
+    globalThis.Element = FakeElement;
+    globalThis.HTMLElement = FakeElement;
+    globalThis.document = {
+      body,
+      createElement: (tag) => new FakeElement(tag),
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      querySelector: (sel) => body.querySelector(sel),
+      addEventListener: (type, fn) => {
+        const list = docListeners.get(type) || [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      removeEventListener: (type, fn) => {
+        const list = docListeners.get(type) || [];
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+    };
+    globalThis.window = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener: (type, fn) => {
+        const list = winListeners.get(type) || [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener: (type, fn) => {
+        const list = winListeners.get(type) || [];
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+    };
+
+    // 构造嵌套原生 Tooltip（外层 data-open 包内层 role="tooltip"：选择模型 ⌘/）
+    const outerOpen = new FakeElement('div');
+    outerOpen.setAttribute('data-open', '');
+    const innerTip = new FakeElement('div');
+    innerTip.setAttribute('role', 'tooltip');
+    const titleSpan = new FakeElement('span');
+    titleSpan.textContent = 'Select model ';
+    const kbd = new FakeElement('kbd');
+    kbd.textContent = '⌘/';
+    innerTip.appendChild(titleSpan);
+    innerTip.appendChild(kbd);
+    outerOpen.appendChild(innerTip);
+    body.appendChild(outerOpen);
+
+    // 另放一个展开的模型下拉菜单（绝不可误注入长按提示）
+    const dropdown = new FakeElement('div');
+    dropdown.setAttribute('data-open', '');
+    dropdown._rect = { left: 100, top: 200, width: 280, height: 320, right: 380, bottom: 520 };
+    const opt = new FakeElement('div');
+    opt.setAttribute('role', 'option');
+    opt.textContent = '选择模型';
+    dropdown.appendChild(opt);
+    body.appendChild(dropdown);
+
+    let enabled = true;
+    const trigger = new FakeElement('button');
+    const ctrl = new ModelHoldHintController({
+      isEnabled: () => enabled,
+      isDark: () => false,
+      getLocale: () => 'zh-CN',
+      isMotionEnabled: () => true,
+      isBusyOrBlocked: () => false,
+      findModelTrigger: (ev) => (ev.target === trigger ? trigger : null)
+    });
+    ctrl.start();
+
+    // 英文原文气泡：只向最内层注入 1 次，文案自动匹配英文
+    assert.equal(ctrl.scanNativeTooltips(), 1, '嵌套结构仅应命中并增强最内层原生 Tooltip');
+    assert.equal(body.querySelectorAll(`[${HOLD_HINT_ATTR}="1"]`).length, 1, '禁止重复注入双徽标');
+    assert.equal(dropdown.querySelectorAll(`[${HOLD_HINT_ATTR}="1"]`).length, 0, '不得误伤模型下拉菜单');
+    assert.equal(innerTip.querySelector('.agy-prism-hold-hint-text')?.textContent, 'Hold for Element Lab');
+
+    // 当 dom-i18n 将「Select model」翻译为「选择模型」后再次扫描，文案应无缝同步为中文且不重复插入
+    titleSpan.textContent = '选择模型 ';
+    assert.equal(ctrl.scanNativeTooltips(), 1);
+    assert.equal(body.querySelectorAll(`[${HOLD_HINT_ATTR}="1"]`).length, 1);
+    assert.equal(innerTip.querySelector('.agy-prism-hold-hint-text')?.textContent, '长按元素选择器');
+
+    // 开关关闭时应彻底清除已注入的提示节点
+    enabled = false;
+    assert.equal(ctrl.scanNativeTooltips(), 0);
+    assert.equal(body.querySelectorAll(`[${HOLD_HINT_ATTR}="1"]`).length, 0, '关闭开关后应无痕移除长按提示');
+
+    // 移除原生气泡、重新开启开关后，悬停 450ms 应浮现 Shadow DOM 兜底胶囊；随后原生气泡出现时兜底自动隐退保持零重叠
+    outerOpen.remove();
+    enabled = true;
+    for (const fn of docListeners.get('pointerover') || []) fn({ target: trigger });
+    await new Promise((r) => setTimeout(r, 460));
+    const fallbackHost = body.querySelector(`#${HOLD_HINT_HOST_ID}`);
+    assert.ok(fallbackHost, '宿主未弹原生 Tooltip 时应浮现 Shadow DOM 兜底长按提示');
+    assert.equal(fallbackHost.shadowRoot?.querySelector('.accent')?.textContent, '长按打开元素选择器');
+
+    // 原生 Tooltip 出现后兜底气泡必须立即隐退，保证最多只有一个提示气泡
+    body.appendChild(outerOpen);
+    outerOpen.isConnected = true;
+    innerTip.isConnected = true;
+    assert.equal(ctrl.scanNativeTooltips(), 1);
+    assert.equal(body.querySelector(`#${HOLD_HINT_HOST_ID}`), null, '原生 Tooltip 出现后应自动收起兜底气泡杜绝双层重叠');
+
+    ctrl.destroy();
+    assert.equal(body.querySelectorAll(`[${HOLD_HINT_ATTR}="1"]`).length, 0, '销毁控制器时应清理全部注入徽标');
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevHTMLElement === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = prevHTMLElement;
+    if (prevElement === undefined) delete globalThis.Element;
+    else globalThis.Element = prevElement;
+    if (prevNode === undefined) delete globalThis.Node;
+    else globalThis.Node = prevNode;
+  }
+
+  // 3. dom-i18n 白名单保护与构建产物校验
+  assert.ok(domI18nSrc.includes('[data-agy-prism-hold-hint]'), 'dom-i18n 必须跳过长按提示徽标防止循环重写');
+  assert.ok(domI18nSrc.includes('#agy-prism-l2-hold-hint-host'), 'dom-i18n 必须跳过长按兜底浮层');
+  assert.ok(distClient.includes('data-agy-prism-hold-hint'), '构建产物应包含悬停长按提示融合逻辑');
 });
