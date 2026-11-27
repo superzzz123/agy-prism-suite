@@ -156,7 +156,7 @@ function tryUpstreamSessionStart(
   const upstreamScript = join(vendorDir, 'dist', 'session-start.mjs');
   if (!existsSync(upstreamScript)) return null;
 
-  const res = spawnSync('node', [upstreamScript], {
+  const res = spawnSync(process.execPath, [upstreamScript], {
     input: rawStdin,
     encoding: 'utf8',
     timeout: 3200,

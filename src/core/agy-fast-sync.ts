@@ -251,7 +251,7 @@ export async function checkAgyFastUpstreamUpdate(
 /** 隔离启动上游 mcp-server.mjs 做真实 JSON-RPC 握手冒烟校验，确保同步产物健康可用 */
 async function smokeTestUpstreamMcp(mcpServerPath: string): Promise<string[]> {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn('node', [mcpServerPath], {
+    const child = spawn(process.execPath, [mcpServerPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, AGY_FAST_AUTO_UPDATE: 'off' }
     });

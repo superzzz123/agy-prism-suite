@@ -438,7 +438,7 @@ async function checkAgyFastUpstreamUpdate(pluginRoot2, options) {
 }
 async function smokeTestUpstreamMcp(mcpServerPath) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn("node", [mcpServerPath], {
+    const child = spawn(process.execPath, [mcpServerPath], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, AGY_FAST_AUTO_UPDATE: "off" }
     });

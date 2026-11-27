@@ -230,7 +230,7 @@ flowchart LR
 ## 🚀 Installation & Quick Start
 
 ### Prerequisites
-- **Google Antigravity** desktop app (and optional `agy` CLI for manifest validation, background auto-titling, and mascot quick Q&A)
+- **Google Antigravity** desktop app **`v2.34.0+`** (required for MCP Apps interactive views & global sidebar entry; plus optional `agy` CLI for manifest validation, auto-enable, background auto-titling, and mascot quick Q&A)
 - **Node.js `>= 22.13.0`** (uses built-in `node:sqlite` and `node:test`, zero native addons; verify with `node -v`)
 
 ---
@@ -276,38 +276,32 @@ npm run build
 
 #### 2. Install into Antigravity's Plugins Directory
 
-- **Option 2A (Recommended on macOS / Linux / Windows Developer Mode) — Symlink Install**
-  Keeps your checkout linked so future `git pull && npm run build` updates take effect immediately:
+- **Option 2A (Recommended on macOS / Linux / Windows) — Unified Installer**
+  Creates a symlink (automatically using an admin-free `junction` on Windows, or falling back to atomic copy if symlink permissions are restricted), enables the plugin via `agy` when available, and triggers a live MCP refresh on a running Antigravity instance:
   ```bash
   npm run install:local
   ```
-  > Creates `~/.gemini/config/plugins/agy-prism-suite -> <your checkout>` and refuses to overwrite an existing non-symlink directory.
+  > Keeps your checkout linked so future `git pull && npm run build` updates take effect immediately; refuses to overwrite an unknown non-symlink directory.
 
-- **Option 2B (Alternative when symlinks are unavailable) — Manual Copy**
-  - **macOS / Linux**:
-    ```bash
-    mkdir -p ~/.gemini/config/plugins
-    cp -R ~/agy-prism-suite ~/.gemini/config/plugins/agy-prism-suite
-    ```
-  - **Windows (PowerShell)**:
-    ```powershell
-    $target = "$env:USERPROFILE\.gemini\config\plugins\agy-prism-suite"
-    New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-    Copy-Item -Recurse -Force "$HOME\agy-prism-suite" $target
-    ```
+- **Option 2B (Standalone Copy, No Symlink) — Atomic Copy Install**
+  Stages only runtime-required files into a temporary folder, verifies `dist/` artifacts, and atomically swaps them in (excluding `node_modules/` and large screenshots to avoid partial-copy MCP startup races):
+  ```bash
+  node scripts/install.mjs --copy
+  ```
 
 #### 3. Verify Environment & Compliance (Recommended)
 
 ```bash
-npm run doctor            # Check Node.js, node:sqlite, agy CLI, build artifacts, symlink & local RPC
+npm run doctor            # Check Node.js, node:sqlite, agy CLI, build artifacts, mount state, local LS & Prism Suite sidebar entry
 npm run test:compliance   # Run static compliance red-line gate
 npm run validate          # Run official `agy plugin validate --strict .`
 ```
 
 #### 4. Enable in Antigravity
-1. Open **Customizations / Plugins** in Antigravity and enable **`Agy Prism Suite`** (restart Antigravity once if it does not appear immediately).
-2. If you previously installed overlapping plugins (`oil-agy-title`, `agy-powertools`, `agy-fast`, `obsidian-prism`), disable overlapping ones as needed.
-3. Launch **`Prism Suite`** to use all Layer 1 features immediately. To enable the optional Layer 2 telemetry popovers, inline Codex effort slider, 10 themes, 8 mascots, or host localization, toggle them on in **Settings → Desktop & Mascots**.
+1. Open **Customizations / Plugins** in Antigravity and confirm **`Agy Prism Suite`** is enabled.
+2. **First-Install Note**: The left-sidebar **`Prism Suite`** entry (which hosts **Settings / Preferences**) is registered dynamically by the `agy-prism-suite_prism` MCP App server. If **`Prism Suite`** does not appear in the sidebar right after your first install, **restart Antigravity once** (or toggle the plugin Off → On in **Customizations → Installed**, or click **Restart** on `agy-prism-suite_prism` in **MCP Servers**).
+3. If you previously installed overlapping plugins (`oil-agy-title`, `agy-powertools`, `agy-fast`, `obsidian-prism`), disable overlapping ones as needed.
+4. Open **`Prism Suite`** from the left sidebar to use all Layer 1 features immediately. To enable the optional Layer 2 telemetry popovers, inline Codex effort slider, 10 themes, 8 mascots, or host localization, toggle them on in **Settings → Desktop & Mascots**.
 
 ---
 

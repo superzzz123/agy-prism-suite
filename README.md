@@ -315,7 +315,7 @@ agy-prism-suite/
 ## 🚀 安装与使用指南
 
 ### 环境要求
-- **Google Antigravity** 桌面端（及可选 `agy` CLI，用于插件校验、后台自动命名与宠物问答）
+- **Google Antigravity** 桌面端 **`v2.34.0+`**（支持 MCP Apps 交互视图与左侧栏全局入口；以及可选 `agy` CLI，用于插件校验、自动启用、后台自动命名与宠物问答）
 - **Node.js `>= 22.13.0`**（原生内置 `node:sqlite` 与 `node:test`，无需编译 C++ 扩展；可通过 `node -v` 核对）
 
 ---
@@ -361,38 +361,32 @@ npm run build
 
 #### 2. 安装到 Antigravity 插件目录
 
-- **方式 2A（推荐，macOS / Linux / 已开启开发者模式的 Windows）—— 软链安装**
-  后续 `git pull && npm run build` 即可直接热更新，无需重复拷贝：
+- **方式 2A（推荐，macOS / Linux / Windows 通用）—— 统一安装脚本**
+  自动创建软链（Windows 自动使用免管理员权限的 `junction`；若权限受限则自动降级为原子复制），并自动尝试通过 `agy` 启用插件与向运行中的 Antigravity 触发 MCP 热刷新：
   ```bash
   npm run install:local
   ```
-  > 该脚本会自动创建软链 `~/.gemini/config/plugins/agy-prism-suite -> 你的仓库路径`，如目标位置已有非软链目录则会安全拒绝覆盖。
+  > 软链模式下后续 `git pull && npm run build` 即可直接更新；如目标位置已有非本脚本管理的普通目录，脚本会安全拒绝覆盖。
 
-- **方式 2B（备选，无软链权限的 Windows 等环境）—— 手动复制安装**
-  - **macOS / Linux**：
-    ```bash
-    mkdir -p ~/.gemini/config/plugins
-    cp -R ~/agy-prism-suite ~/.gemini/config/plugins/agy-prism-suite
-    ```
-  - **Windows (PowerShell)**：
-    ```powershell
-    $target = "$env:USERPROFILE\.gemini\config\plugins\agy-prism-suite"
-    New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-    Copy-Item -Recurse -Force "$HOME\agy-prism-suite" $target
-    ```
+- **方式 2B（需要独立副本、不保留软链依赖时）—— 原子复制安装**
+  仅拷贝运行时必需文件到临时目录校验完成后再原子切入插件目录（排除 `node_modules/` 与截图，避免 `cp -R` / `Copy-Item` 中途被 Antigravity 监听器读到半成品导致 MCP 启动失败）：
+  ```bash
+  node scripts/install.mjs --copy
+  ```
 
 #### 3. 运行诊断与合规校验（推荐）
 
 ```bash
-npm run doctor            # 检查 Node、node:sqlite、agy CLI、构建产物、软链与本机只读 RPC
+npm run doctor            # 检查 Node、node:sqlite、agy CLI、构建产物、挂载状态、LS 连通性与 Prism Suite 入口注册态
 npm run test:compliance   # 运行合规红线静态门禁
 npm run validate          # 执行官方 agy plugin validate --strict .
 ```
 
 #### 4. 在 Antigravity 中启用与使用
-1. 打开 Antigravity 的 **Customizations / Plugins** 页面，确认启用 **`Agy Prism Suite`**（如未立即出现可重启一次 Antigravity）。
-2. 如曾安装同类旧插件（如 `oil-agy-title`、`agy-powertools`、`agy-fast`、`obsidian-prism`），建议按需停用以避免功能重叠触发。
-3. 在导航入口或对话中打开 **`Prism Suite`** 即可使用 Layer 1 全部功能；如需启用三大独立遥测弹框、原生菜单内嵌思考滑块、10 套换肤、8 萌宠伴侣或全局汉化，请在工作台 **「偏好设置 → 桌面增强与宠物」** 中按需开启。
+1. 打开 Antigravity 的 **Customizations / Plugins** 页面，确认 **`Agy Prism Suite`** 已启用。
+2. **首次安装重要提示**：左侧栏 **`Prism Suite`**（含「偏好设置」入口）属于 MCP App 全局入口，需由运行中的 MCP 服务握手注册后才会显示。若首次安装完成后当前窗口左侧栏未立即出现 **`Prism Suite`**，**重启一次 Antigravity 即可显示**（也可在 **Customizations → Installed** 将本插件开关切一次关→开，或在 **MCP Servers** 中对 `agy-prism-suite_prism` 点一次 **Restart**）。
+3. 如曾安装同类旧插件（如 `oil-agy-title`、`agy-powertools`、`agy-fast`、`obsidian-prism`），建议按需停用以避免功能重叠触发。
+4. 在左侧栏打开 **`Prism Suite`** 即可使用 Layer 1 全部功能；如需启用三大独立遥测弹框、原生菜单内嵌思考滑块、10 套换肤、8 萌宠伴侣或全局汉化，请在工作台 **「偏好设置 → 桌面增强与宠物」** 中按需开启。
 
 ---
 

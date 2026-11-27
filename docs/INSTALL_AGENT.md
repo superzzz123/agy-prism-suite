@@ -62,13 +62,8 @@ npm run build
 npm run install:local
 ```
 
-- **macOS / Linux / 已开启开发者模式的 Windows**：`scripts/install.mjs` 会自动建立软链 `~/.gemini/config/plugins/agy-prism-suite -> ~/agy-prism-suite`，便于后续直接 `git pull && npm run build` 热更新。
-- **Windows 无软链权限降级方案**：若 `npm run install:local` 报 `EPERM` 无法创建符号链接，请改为安全复制（前提是目标目录不存在，若已存在先征询用户确认）：
-  ```powershell
-  $target = "$env:USERPROFILE\.gemini\config\plugins\agy-prism-suite"
-  New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-  Copy-Item -Recurse "$HOME\agy-prism-suite" $target
-  ```
+- **macOS / Linux / Windows**：`scripts/install.mjs` 会自动建立软链（Windows 自动使用免管理员权限的 `junction`；若受限于环境权限无法建链，则自动降级为仅含运行时文件的**原子复制安装**），并在安装完成后尝试执行 `agy plugin enable agy-prism-suite` 及向运行中的 Antigravity Language Server 发送 `RefreshMcpServers` 热刷新。
+- 如用户明确希望不依赖软链，可直接运行 `node scripts/install.mjs --copy`（先落盘至同盘 staging 临时目录校验后再原子切入，严禁直接用 `cp -R` / `Copy-Item -Recurse` 拷贝含 `node_modules` 的整仓目录，避免中途触发 Antigravity 目录监听导致 MCP 首次启动失败）。
 
 ### Step 4：核对版本并执行诊断与合规校验
 
@@ -79,6 +74,8 @@ npm run test:compliance
 npm run validate    # 若本机已安装 agy CLI
 ```
 
+> 重点关注 `npm run doctor` 输出中的 **`Plugin in LS`** 与 **`MCP Servers: prism=..., sidebarEntry=Prism Suite (OK)`**。如果 `sidebarEntry` 显示 `MISSING` 或 `prism=NOT_LOADED`，说明运行中的 Antigravity 尚未拉起新增 MCP 服务，须在回报清单中明确提醒用户重启一次 Antigravity。
+
 ---
 
 ## 4. 自动升级流程（Upgrade）
@@ -86,16 +83,17 @@ npm run validate    # 若本机已安装 agy CLI
 当用户要求升级已安装的 Agy Prism Suite 时：
 
 1. 进入仓库目录（默认 `~/agy-prism-suite`），先执行 `git status --short` 确认无未保存本地修改（若有，先询问用户）。
-2. 执行拉取与重新构建校验：
+2. 执行拉取、重新构建、安装更新与校验：
    ```bash
    git pull --ff-only
    npm install
    npm run build
+   npm run install:local
    npm run test:compliance
    npm run validate
    ```
-3. 若当初采用的是 Windows 手动复制安装（非软链），同步将最新构建目录更新至 `%USERPROFILE%\.gemini\config\plugins\agy-prism-suite`。
-4. 向用户汇报升级前后版本号与校验结果，并提醒在 Antigravity 中重载插件即可生效。
+3. `npm run install:local` 会自动识别既有软链或原子复制安装并原地安全刷新，无需手动手工覆盖目录。
+4. 向用户汇报升级前后版本号与校验结果，并提醒在 Antigravity 中重载或重启以加载最新 MCP 服务进程。
 
 ---
 
@@ -122,4 +120,4 @@ Agent 完成操作后，必须向用户简洁汇报以下 5 项信息：
 2. **环境与校验状态**：Node.js 版本、`npm run doctor`、`npm run test:compliance` 及 `npm run validate` 结果。
 3. **旧插件重叠提醒**：若 `install:local` 检测到 `oil-agy-title`、`agy-powertools`、`agy-fast` 或 `obsidian-prism`，仅列出提示供用户在 **Customizations / Plugins** 页面自行决定是否关闭，**不得擅自停用或删除**。
 4. **启用与按需开启提示**：提醒用户在 **Customizations / Plugins** 确认启用 **Agy Prism Suite**；如需启用 Layer 2 桌面增强（遥测弹框、思考滑块、主题换肤、萌宠与全局汉化），可在工作台「偏好设置 → 桌面增强与宠物」自行开启。
-5. **重载 / 重启提醒**：如插件列表未即时刷新，温和提醒用户在方便时手动重载插件或重启 Antigravity 即可。
+5. **重启 / 重载提醒**：明确告知用户——首次安装新增 MCP App 全局入口时，即使后台已刷新，已打开窗口的左侧栏也可能尚未立刻渲染出 **`Prism Suite`**（偏好设置入口）；**如未看到入口，请在方便时重启一次 Antigravity**（或在 **Customizations → Installed** 将插件开关切一次关→开 / 在 **MCP Servers** 重启 `agy-prism-suite_prism`），同时要求 Antigravity 桌面端版本为 `v2.34.0+`。

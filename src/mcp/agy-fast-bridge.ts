@@ -90,7 +90,7 @@ function runCliMode(dataDir: string, upstreamPath: string, cliArgs: string[]): v
       process.exit(2);
     }
   }
-  const res = spawnSync('node', [upstreamPath, ...cliArgs], {
+  const res = spawnSync(process.execPath, [upstreamPath, ...cliArgs], {
     stdio: 'inherit',
     env: {
       ...process.env,
@@ -103,7 +103,7 @@ function runCliMode(dataDir: string, upstreamPath: string, cliArgs: string[]): v
 
 function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
   const initSettings = loadSettings(dataDir);
-  const child = spawn('node', [upstreamPath], {
+  const child = spawn(process.execPath, [upstreamPath], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: {
       ...process.env,

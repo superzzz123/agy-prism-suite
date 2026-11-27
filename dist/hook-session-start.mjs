@@ -784,7 +784,7 @@ function tryUpstreamSessionStart(rawStdin, editsFormat) {
   const vendorDir = resolve2(pluginRoot, "vendor", "agy-fast");
   const upstreamScript = join4(vendorDir, "dist", "session-start.mjs");
   if (!existsSync4(upstreamScript)) return null;
-  const res = spawnSync("node", [upstreamScript], {
+  const res = spawnSync(process.execPath, [upstreamScript], {
     input: rawStdin,
     encoding: "utf8",
     timeout: 3200,
