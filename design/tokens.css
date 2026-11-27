@@ -1,0 +1,114 @@
+:root {
+  /* Surfaces and chrome (Crystal light) */
+  --canvas: #f4f7fc;
+  --surface: #ffffff;
+  --surface-subtle: #f1f5fb;
+  --surface-hover: #e8eef8;
+  --border: #dfe6f0;
+  --border-strong: #c5d1e2;
+
+  /* Typography colors */
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #5b687c;
+
+  /* Accent and selection */
+  --accent: #0d9488;
+  --accent-surface: #e6f6f4;
+  --accent-border: #99d5ce;
+  --accent-text: #0f766e;
+  --accent-contrast: #ffffff;
+
+  /* Semantic status */
+  --ok: #0d9488;
+  --ok-surface: #e6f6f4;
+  --ok-text: #0f766e;
+  --warning: #b45309;
+  --warning-surface: #fef3c7;
+  --danger: #e11d48;
+  --danger-surface: #ffe4e6;
+
+  /* Interactive controls */
+  --switch-off: #cbd5e1;
+  --switch-on: #0d9488;
+  --switch-knob: #ffffff;
+  --switch-disabled: #e2e8f0;
+  --switch-disabled-border: #cbd5e1;
+  --switch-disabled-knob: #94a3b8;
+  --segment-track: #e6ecf5;
+  --segment-active: #ffffff;
+  --segment-active-border: #d4deec;
+  --segment-disabled-border: #94a3b8;
+
+  /* Typography scale */
+  --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --text-page: 18px;
+  --text-section: 14px;
+  --text-body: 13px;
+  --text-meta: 12px;
+  --text-caption: 11px;
+
+  /* Radii and sizing */
+  --radius-pill: 999px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-shell: 16px;
+  --control-height: 28px;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px #0f172a0a;
+  --shadow-knob: 0 1px 3px #0f172a2e;
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme="dark"] {
+  /* Surfaces and chrome (Obsidian dark) */
+  --canvas: #0b0d12;
+  --surface: #13161e;
+  --surface-subtle: #1a1e28;
+  --surface-hover: #232836;
+  --border: #252a36;
+  --border-strong: #374054;
+
+  /* Typography colors */
+  --text: #eef1f7;
+  --text-secondary: #9aa3b5;
+  --text-muted: #8893a8;
+
+  /* Accent and selection */
+  --accent: #2dd4bf;
+  --accent-surface: #112d2c;
+  --accent-border: #1e5b56;
+  --accent-text: #5eead4;
+  --accent-contrast: #062825;
+
+  /* Semantic status */
+  --ok: #2dd4bf;
+  --ok-surface: #112d2c;
+  --ok-text: #5eead4;
+  --warning: #fcd34d;
+  --warning-surface: #2c2312;
+  --danger: #fda4af;
+  --danger-surface: #301820;
+
+  /* Interactive controls */
+  --switch-off: #2c3344;
+  --switch-on: #14b8a6;
+  --switch-knob: #f8fafc;
+  --switch-disabled: #1c212d;
+  --switch-disabled-border: #30384a;
+  --switch-disabled-knob: #647087;
+  --segment-track: #0c0f16;
+  --segment-active: #232938;
+  --segment-active-border: #343d52;
+  --segment-disabled-border: #4b566d;
+
+  /* Shadows */
+  --shadow-card: 0 2px 8px #00000040;
+  --shadow-knob: 0 1px 3px #00000066;
+}

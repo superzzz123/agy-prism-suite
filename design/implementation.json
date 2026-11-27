@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "mappings": [
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsSwitch" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "Switch" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsSegmented" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "SegmentedControl" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsStatusDot" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "StatusDot" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsStatusBadge" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "StatusBadge" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsActionButton" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "ActionButton" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/styles.css" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "SelectField" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsChevronHint" },
+      "design": [{ "source": "design/components/controls.tsx", "part": "ChevronHint" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsPanelCard" },
+      "design": [{ "source": "design/components/card.tsx", "part": "PanelCard" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsPageHeader" },
+      "design": [{ "source": "design/components/card.tsx", "part": "PageHeader" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsSectionLabel" },
+      "design": [{ "source": "design/components/card.tsx", "part": "SectionLabel" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsSettingRow" },
+      "design": [{ "source": "design/components/card.tsx", "part": "SettingRow" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderPsSettingGridCell" },
+      "design": [{ "source": "design/components/card.tsx", "part": "SettingGridCell" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-controls.ts", "symbol": "renderWorkbenchHeader" },
+      "design": [{ "source": "design/modules/settings-header.tsx", "part": "SettingsHeader" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsSidebar" },
+      "design": [{ "source": "design/modules/settings-sidebar.tsx", "part": "SettingsSidebar" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsStatusStrip" },
+      "design": [{ "source": "design/modules/settings-status.tsx", "part": "SettingsStatusStrip" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsQuickControls" },
+      "design": [{ "source": "design/modules/settings-quick.tsx", "part": "SettingsQuickControls" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsModuleGrid" },
+      "design": [{ "source": "design/modules/settings-modules.tsx", "part": "SettingsModuleGrid" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsAppearanceSection" },
+      "design": [{ "source": "design/modules/settings-appearance.tsx", "part": "SettingsAppearanceModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsDesktopSection" },
+      "design": [{ "source": "design/modules/settings-desktop.tsx", "part": "SettingsDesktopModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsAutotitleSection" },
+      "design": [{ "source": "design/modules/settings-autotitle.tsx", "part": "SettingsAutotitleModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsFastSection" },
+      "design": [{ "source": "design/modules/settings-fast.tsx", "part": "SettingsFastModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsCoreSection" },
+      "design": [{ "source": "design/modules/settings-core.tsx", "part": "SettingsCoreModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsDiagnosticsSection" },
+      "design": [{ "source": "design/modules/settings-diagnostics.tsx", "part": "SettingsDiagnosticsModule" }]
+    },
+    {
+      "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsView" },
+      "design": [
+        { "source": "design/surfaces/settings-home.tsx" },
+        { "source": "design/surfaces/settings-appearance.tsx" },
+        { "source": "design/surfaces/settings-desktop.tsx" },
+        { "source": "design/surfaces/settings-autotitle.tsx" },
+        { "source": "design/surfaces/settings-fast.tsx" },
+        { "source": "design/surfaces/settings-core.tsx" },
+        { "source": "design/surfaces/settings-diagnostics.tsx" }
+      ]
+    }
+  ],
+  "captureExemptions": [
+    {
+      "source": "design/surfaces/settings-home.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-home.tsx",
+      "frame": "layer2-off",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-appearance.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-desktop.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-autotitle.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-fast.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-core.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    },
+    {
+      "source": "design/surfaces/settings-diagnostics.tsx",
+      "frame": "default",
+      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
+    }
+  ]
+}

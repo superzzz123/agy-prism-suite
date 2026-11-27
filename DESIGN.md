@@ -17,3 +17,12 @@
 - **Phase 3**：5 合 1 编码提速 MCP 工具与精简路由规则。
 - **Phase 4**：Layer 2 可选净室 CDP 皮肤与快捷交互模块。
 - **Phase 5**：停用旧插件全量实机验收并登记个人项目清单。
+
+## UI 设计源工作流（ADG）
+
+- 本仓库使用全局 **ADG**（`adg.config.mjs`，`requires: '>=0.17.17'`，零依赖 string-JSX 模式，不引入运行时前端框架依赖）。
+- 工具链契约与资产规则遵循 [ADG design-toolkit](https://github.com/whzxc/agent-design-gallery/blob/main/docs/design-toolkit.md) 与 [ADG asset-rules](https://github.com/whzxc/agent-design-gallery/blob/main/docs/asset-rules.md)；界面文案遵循 Home UI 文案原则（保留承载状态/约束的信息，剔除装饰性标语与重复徽标）。
+- **视觉方向**：光学棱镜净室工作台——`crystal` 浅色与 `obsidian` 暗色双主题由 `design/tokens.css` 单一驱动，高对比度发丝边框、克制强调色与充足留白。
+- **支持形态与语言**：桌面全屏工作台主视口（`1160×780`），以简体中文（`zh-CN`）作为代表语言，双主题自动渲染。
+- **实现映射**：所有生产态设置中心组件、模块与 7 个页面表面均在 [design/implementation.json](design/implementation.json) 中绑定到 `src/app-ui/settings-controls.ts`、`src/app-ui/settings-view.ts` 与 `src/app-ui/styles.css`。
+- **品牌视觉资源**：`design/art/prism-logo.svg`（显示尺寸 `24×24`，源文件约 `1.4 KB`）与 `src/shared/brand-icon.ts` 保持同一光学棱镜矢量几何。

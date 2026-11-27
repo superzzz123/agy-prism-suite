@@ -2,3 +2,9 @@ node_modules/
 .DS_Store
 *.log
 .tmp/
+output/design/
+design/.adg/
+
+/design/.adg/
+
+/output/design/

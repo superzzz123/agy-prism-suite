@@ -711,7 +711,7 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.match(appSrc2, /req === 'hooks'[\s\S]*activeTab = 'settings'[\s\S]*settingsSection = 'diagnostics'/, '外部传入 hooks 页签时应平滑定位至偏好设置下的运行诊断分组');
   const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
   assert.match(settingsViewSrc, /id:\s*'diagnostics'/, '偏好设置子菜单应包含运行诊断分组');
-  assert.match(settingsViewSrc, /安全与合规自检[\s\S]*桌面体验增强连接状态[\s\S]*自动化任务执行日志/, '运行诊断完整内容应下放至偏好设置下');
+  assert.match(settingsViewSrc, /安全与合规自检[\s\S]*桌面增强连接[\s\S]*自动化执行日志/, '运行诊断完整内容应下放至偏好设置下');
 
   const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
   const richCheck = new SqliteAnalyticsService().getRichUsageDashboard('30d', 20);

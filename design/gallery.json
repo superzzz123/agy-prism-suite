@@ -1,0 +1,44 @@
+{
+  "groups": [
+    {
+      "title": "Components",
+      "assets": [
+        "components/controls.tsx",
+        "components/card.tsx"
+      ]
+    },
+    {
+      "title": "Settings Core",
+      "assets": [
+        "modules/settings-header.tsx",
+        "modules/settings-sidebar.tsx",
+        "modules/settings-status.tsx",
+        "modules/settings-quick.tsx",
+        "modules/settings-modules.tsx"
+      ]
+    },
+    {
+      "title": "Settings Sections",
+      "assets": [
+        "modules/settings-appearance.tsx",
+        "modules/settings-desktop.tsx",
+        "modules/settings-autotitle.tsx",
+        "modules/settings-fast.tsx",
+        "modules/settings-core.tsx",
+        "modules/settings-diagnostics.tsx"
+      ]
+    },
+    {
+      "title": "Surfaces",
+      "assets": [
+        "surfaces/settings-home.tsx",
+        "surfaces/settings-appearance.tsx",
+        "surfaces/settings-desktop.tsx",
+        "surfaces/settings-autotitle.tsx",
+        "surfaces/settings-fast.tsx",
+        "surfaces/settings-core.tsx",
+        "surfaces/settings-diagnostics.tsx"
+      ]
+    }
+  ]
+}

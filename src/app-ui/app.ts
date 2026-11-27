@@ -31,6 +31,7 @@ import {
   type FastActionOutputState,
   type SettingsSectionId
 } from './settings-view.js';
+import { renderWorkbenchHeader } from './settings-controls.js';
 import {
   parseLegacyBenchmarkMarkdown,
   renderFastActionPanelContent
@@ -67,7 +68,7 @@ const usageUiState: UsageDashboardUiState = {
   heatMetric: 'tokens',
   logQuery: ''
 };
-let settingsSection: SettingsSectionId = 'all';
+let settingsSection: SettingsSectionId = 'home';
 let titlePromptDraft: string | null = null;
 let fastActionOutput: FastActionOutputState | null = null;
 let fastActionReqSeq = 0;
@@ -178,6 +179,12 @@ function fmtTime(ms: number): string {
   if (!ms) return '-';
   const d = new Date(ms);
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function fmtClock(ms: number): string {
+  if (!ms) return '--:--';
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function stateLabel(state: string): string {
@@ -537,10 +544,11 @@ function render(): void {
   }
 
   root.classList.toggle('is-compact', overview.settings.appearance.compactDensity);
+  root.classList.toggle('is-settings-shell', activeTab === 'settings');
 
   const tabs: Array<{ id: DashboardTabId; label: string }> = [
     { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
-    { id: 'quota', label: uiText('tab.defaultModel', undefined, '默认模型实验台') },
+    { id: 'quota', label: uiText('tab.defaultModel', undefined, '默认模型') },
     { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置') }
   ];
 
@@ -560,30 +568,17 @@ function render(): void {
   }
 
   root.innerHTML = `
-    <div class="topbar">
-      <div class="brand">
-        <div class="brand-mark">${renderPrismBrandSvg(24)}</div>
-        <div>
-          <div class="brand-title">Agy Prism Suite</div>
-          <div class="brand-sub mono">${esc(uiText('brand.subtitle', { time: fmtTime(overview.quota.fetchedAtMs) }))}</div>
-        </div>
-      </div>
-      <div class="topbar-actions">
-        <button type="button" id="quick-theme-btn" class="btn">${esc(uiText('topbar.theme', { theme: themeLabel(overview.settings.appearance.theme) }))}</button>
-        <button type="button" id="refresh-btn" class="btn is-primary">${esc(loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'))}</button>
-      </div>
-    </div>
-
-    <div class="tab-bar">
-      ${tabs
-        .map(
-          (t) =>
-            `<button type="button" class="tab-btn ${activeTab === t.id ? 'is-active' : ''}" data-tab="${t.id}">${esc(t.label)}</button>`
-        )
-        .join('')}
-    </div>
-
-    <div id="tab-content">${bodyHtml}</div>
+    ${renderWorkbenchHeader({
+      tabs,
+      activeTab,
+      syncedAt: fmtClock(overview.quota.fetchedAtMs),
+      themeLabelText: themeLabel(overview.settings.appearance.theme),
+      refreshLabelText: loadingOverview ? uiText('topbar.refreshing') : uiText('topbar.refresh'),
+      loadingOverview,
+      alignWithSidebar: activeTab === 'settings',
+      esc
+    })}
+    <div id="tab-content" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
   `;
 
   bindEvents(overview);
@@ -969,6 +964,19 @@ function bindEvents(data: OverviewPayload): void {
       } else if (parts.length === 3) {
         void updateSettingPatch({ [parts[0]]: { [parts[1]]: { [parts[2]]: input.checked } } });
       }
+    });
+  }
+
+  // 设置首页「监控与数据」模块总开关（联动三项核心只读模块）
+  for (const input of document.querySelectorAll<HTMLInputElement>('input[data-module-core-toggle]')) {
+    input.addEventListener('change', () => {
+      void updateSettingPatch({
+        modules: {
+          quotaMonitor: input.checked,
+          usageDashboard: input.checked,
+          compactRehydrate: input.checked
+        }
+      });
     });
   }
 
