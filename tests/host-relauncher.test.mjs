@@ -185,3 +185,91 @@ test('autoRelaunchCdp 偏好设置默认开启并支持关闭与向后兼容旧�
   const settingsView = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
   assert.match(settingsView, /layer2Cdp\.autoRelaunchCdp/);
 });
+
+test('Windows 桌面宿主进程识别、跨平台启动命令与 PowerShell 重启脚本契约', async () => {
+  const {
+    parseWindowsProcessSnapshot,
+    detectWindowsDesktopHost,
+    isProcessDescendantOf,
+    formatManualLaunchCommand,
+    buildWindowsRelaunchPowerShellScript
+  } = await importTs('src/cdp-layer/host-relauncher.ts');
+
+  const bareJson = JSON.stringify([
+    {
+      ProcessId: 30252,
+      ParentProcessId: 11280,
+      ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      CommandLine: '"C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" '
+    },
+    {
+      ProcessId: 25604,
+      ParentProcessId: 30252,
+      ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      CommandLine: '"C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" --type=gpu-process'
+    },
+    {
+      ProcessId: 2336,
+      ParentProcessId: 30252,
+      ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server.exe',
+      CommandLine: 'language_server.exe --standalone --subclient_type hub'
+    },
+    {
+      ProcessId: 33904,
+      ParentProcessId: 2336,
+      ExecutablePath: 'C:\\Windows\\system32\\cmd.exe',
+      CommandLine: 'cmd.exe /c ""agy-node.cmd" ../../dist/cdp-sidecar.mjs"'
+    },
+    {
+      ProcessId: 34728,
+      ParentProcessId: 33904,
+      ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      CommandLine:
+        '"C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" --import=file:///C:/sidecar_sdk/register_loader.js ../../dist/cdp-sidecar.mjs'
+    }
+  ]);
+
+  const bareEntries = parseWindowsProcessSnapshot(bareJson);
+  const bareHost = detectWindowsDesktopHost(bareEntries);
+  assert.equal(bareHost.state, 'bare');
+  assert.equal(bareHost.pid, 30252);
+  assert.equal(bareHost.appBundlePath, 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe');
+  assert.equal(isProcessDescendantOf(bareEntries, 34728, 30252), true);
+
+  // 单对象 ConvertTo-Json 输出也应兼容，且带 --remote-debugging-port 时优先识别为 cdp
+  const cdpSingle = JSON.stringify({
+    ProcessId: 40100,
+    ParentProcessId: 11280,
+    ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+    CommandLine: '"C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" --remote-debugging-port=0'
+  });
+  const cdpHost = detectWindowsDesktopHost(parseWindowsProcessSnapshot(cdpSingle));
+  assert.equal(cdpHost.state, 'cdp');
+  assert.equal(cdpHost.pid, 40100);
+
+  // 仅有 sidecar_sdk 进程时绝不误判为桌面主进程
+  const sidecarOnly = JSON.stringify([
+    {
+      ProcessId: 34728,
+      ParentProcessId: 33904,
+      ExecutablePath: 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      CommandLine: '"C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" --import=file:///C:/sidecar_sdk/register_loader.js ../../dist/cdp-sidecar.mjs'
+    }
+  ]);
+  assert.equal(detectWindowsDesktopHost(parseWindowsProcessSnapshot(sidecarOnly)).state, 'none');
+
+  // 跨平台手动启动命令校验
+  assert.equal(formatManualLaunchCommand('darwin'), 'open -n -a "Antigravity" --args --remote-debugging-port=0');
+  assert.equal(
+    formatManualLaunchCommand('win32', 'C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe'),
+    '& "C:\\Users\\tester\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe" --remote-debugging-port=0'
+  );
+
+  // Windows PowerShell 重启脚本安全特征校验
+  const psScript = buildWindowsRelaunchPowerShellScript("C:\\Users\\O'Neil\\cfg.json");
+  assert.match(psScript, /O''Neil/);
+  assert.match(psScript, /ELECTRON_RUN_AS_NODE/);
+  assert.match(psScript, /--remote-debugging-port=0/);
+  assert.match(psScript, /sidecar_sdk/);
+  assert.match(psScript, /ConvertFrom-Json/);
+});

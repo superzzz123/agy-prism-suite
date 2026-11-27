@@ -7,7 +7,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, posix, resolve } from 'node:path';
 
 export interface InstalledAppEntry {
   id: string;
@@ -187,8 +187,13 @@ export function normalizeLocalFilePath(rawPath: string): { path: string; line?: 
     }
   }
 
-  // Windows 绝对盘符/UNC 路径直接保留，其余路径走本机 resolve
-  const normalized = /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\') ? s : resolve(s);
+  // Windows 绝对盘符/UNC 路径直接保留，POSIX 绝对路径用 posix.normalize 保留跨平台形态，其余路径走本机 resolve
+  const normalized =
+    /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\')
+      ? s
+      : s.startsWith('/')
+        ? posix.normalize(s)
+        : resolve(s);
   return { path: normalized, line, col };
 }
 

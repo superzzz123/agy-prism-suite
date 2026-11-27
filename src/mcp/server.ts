@@ -27,7 +27,7 @@ import {
 import { readRecentHookAudits } from '../shared/audit.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
-import { triggerHostRelaunchForCdp } from '../cdp-layer/host-relauncher.js';
+import { formatManualLaunchCommand, triggerHostRelaunchForCdp } from '../cdp-layer/host-relauncher.js';
 import type { AutoTitleEffort, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, QuotaSnapshot, UsageTimeRange } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
@@ -324,7 +324,7 @@ const RESOURCES: McpResourceDefinition[] = [
 ];
 
 function readLayer2Status(enabled: boolean): Layer2StatusInfo {
-  const launchCommand = 'open -n -a "Antigravity" --args --remote-debugging-port=0';
+  const launchCommand = formatManualLaunchCommand();
   if (!enabled) {
     return {
       enabled: false,
@@ -342,7 +342,7 @@ function readLayer2Status(enabled: boolean): Layer2StatusInfo {
         enabled: true,
         state: parsed.state || 'waiting_cdp_port',
         message: parsed.message || '正在等待 Antigravity 桌面窗口就绪',
-        launchCommand,
+        launchCommand: parsed.launchCommand || launchCommand,
         updatedAtMs: parsed.updatedAtMs || Date.now()
       };
     }

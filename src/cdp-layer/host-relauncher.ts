@@ -24,6 +24,7 @@ export interface ProcessEntry {
   pid: number;
   ppid: number;
   command: string;
+  executablePath?: string;
 }
 
 export interface DesktopHostInfo {
@@ -96,10 +97,132 @@ export function parsePsSnapshot(stdout: string): ProcessEntry[] {
   return entries;
 }
 
+const DEBUG_PORT_RE = /(?:^|\s)--remote-debugging-port(?:=\d+|\s+\d+)?(?=\s|$)/i;
+
+function resolveDefaultWindowsAntigravityExe(env: NodeJS.ProcessEnv = process.env): string {
+  const localAppData = env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  const candidates = [
+    join(localAppData, 'Programs', 'antigravity', 'Antigravity.exe'),
+    join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
+    env.ProgramFiles ? join(env.ProgramFiles, 'Antigravity', 'Antigravity.exe') : ''
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+/** 按当前平台生成备用手动启动命令（绝不写死 macOS 路径） */
+export function formatManualLaunchCommand(
+  platform: NodeJS.Platform = process.platform,
+  targetPath?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const cleaned = targetPath?.trim();
+  if (platform === 'darwin') {
+    return `open -n -a "${cleaned || 'Antigravity'}" --args --remote-debugging-port=0`;
+  }
+  if (platform === 'win32') {
+    const exe = cleaned || resolveDefaultWindowsAntigravityExe(env);
+    return `& "${exe}" --remote-debugging-port=0`;
+  }
+  return `"${cleaned || 'antigravity'}" --remote-debugging-port=0`;
+}
+
+function normalizeWinPath(p: string): string {
+  return p.trim().replace(/^["']+|["']+$/g, '').replace(/\//g, '\\').toLowerCase();
+}
+
+function extractLeadingWinExe(command: string): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"')) {
+    const endQuote = trimmed.indexOf('"', 1);
+    if (endQuote > 1) return trimmed.slice(1, endQuote);
+  }
+  const match = /^([^\s"]+?\.(?:exe))(?=\s|$)/i.exec(trimmed);
+  return match ? match[1] : null;
+}
+
+/** 解析 Windows PowerShell Win32_Process JSON 快照 */
+export function parseWindowsProcessSnapshot(stdout: string): ProcessEntry[] {
+  const raw = stdout.trim();
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  const entries: ProcessEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const pid = typeof rec.ProcessId === 'number' ? rec.ProcessId : Number.parseInt(String(rec.ProcessId ?? ''), 10);
+    const ppid =
+      typeof rec.ParentProcessId === 'number'
+        ? rec.ParentProcessId
+        : Number.parseInt(String(rec.ParentProcessId ?? ''), 10);
+    const executablePath = typeof rec.ExecutablePath === 'string' ? rec.ExecutablePath.trim() : '';
+    const command = typeof rec.CommandLine === 'string' ? rec.CommandLine.trim() : executablePath;
+    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid) && ppid >= 0 && (command || executablePath)) {
+      entries.push({ pid, ppid, command, executablePath: executablePath || undefined });
+    }
+  }
+  return entries;
+}
+
+/** 识别 Windows Antigravity 桌面主进程及其是否携带 --remote-debugging-port */
+export function detectWindowsDesktopHost(entries: readonly ProcessEntry[]): DesktopHostInfo {
+  let bareMatch: DesktopHostInfo | null = null;
+
+  for (const entry of entries) {
+    const lowCmd = entry.command.toLowerCase();
+    if (
+      lowCmd.includes('--type=') ||
+      lowCmd.includes('sidecar_sdk') ||
+      lowCmd.includes('cdp-sidecar') ||
+      lowCmd.includes('--import=') ||
+      lowCmd.includes('language_server') ||
+      lowCmd.includes('crashpad') ||
+      lowCmd.includes('antigravity-cli')
+    ) {
+      continue;
+    }
+
+    const exe = (entry.executablePath || extractLeadingWinExe(entry.command) || '').trim();
+    const normExe = normalizeWinPath(exe);
+    if (!normExe || (!normExe.endsWith('\\antigravity.exe') && normExe !== 'antigravity.exe')) {
+      continue;
+    }
+
+    if (DEBUG_PORT_RE.test(entry.command)) {
+      return {
+        state: 'cdp',
+        pid: entry.pid,
+        appBundlePath: exe,
+        command: entry.command
+      };
+    }
+
+    if (!bareMatch) {
+      bareMatch = {
+        state: 'bare',
+        pid: entry.pid,
+        appBundlePath: exe,
+        command: entry.command
+      };
+    }
+  }
+
+  return bareMatch ?? { state: 'none', pid: null, appBundlePath: null, command: null };
+}
+
 /** 识别 macOS Antigravity 桌面主进程及其是否携带 --remote-debugging-port */
 export function detectMacDesktopHost(entries: readonly ProcessEntry[]): DesktopHostInfo {
   const mainExecRe = /^["']?(\/[^"'\r\n]*?\/Antigravity\.app)\/Contents\/MacOS\/Antigravity(?=["']?(?:\s|$))/i;
-  const debugPortRe = /(?:^|\s)--remote-debugging-port(?:=\d+|\s+\d+)?(?=\s|$)/i;
+  const debugPortRe = DEBUG_PORT_RE;
 
   let bareMatch: DesktopHostInfo | null = null;
 
@@ -460,7 +583,175 @@ export function buildMacRelaunchShellScript(): string {
   ].join('\n');
 }
 
+function psSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** 构造 Windows 温和退出并带 --remote-debugging-port=0 重启的 PowerShell 工作脚本（参数从 JSON 文件读取，零拼接注入风险） */
+export function buildWindowsRelaunchPowerShellScript(configFilePath: string): string {
+  const quotedCfg = psSingleQuote(configFilePath);
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$ConfigPath = ${quotedCfg}`,
+    '$LockFile = $null',
+    '$LogFile = $null',
+    '',
+    'function Write-RelaunchLog([string]$msg) {',
+    '  if (-not $LogFile) { return }',
+    '  $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")',
+    '  Add-Content -LiteralPath $LogFile -Value "[$ts] $msg" -Encoding UTF8',
+    '}',
+    '',
+    'function Get-MatchingAntigravityProcs([string]$targetExe, [bool]$mainOnly) {',
+    '  $normTarget = $targetExe.ToLowerInvariant()',
+    '  @(Get-CimInstance Win32_Process -Filter "Name=\'Antigravity.exe\'" | Where-Object {',
+    '    $exe = [string]$_.ExecutablePath',
+    '    if ($exe -and $exe.ToLowerInvariant() -ne $normTarget) { return $false }',
+    '    $cmd = [string]$_.CommandLine',
+    '    $low = $cmd.ToLowerInvariant()',
+    '    if ($low.Contains("sidecar_sdk") -or $low.Contains("cdp-sidecar") -or $low.Contains("--import=")) { return $false }',
+    '    if ($mainOnly -and ($low.Contains("--type=") -or $low.Contains("language_server") -or $low.Contains("crashpad"))) { return $false }',
+    '    return $true',
+    '  })',
+    '}',
+    '',
+    'function Test-CdpMainRunning([string]$targetExe) {',
+    '  $mains = Get-MatchingAntigravityProcs -targetExe $targetExe -mainOnly $true',
+    '  foreach ($p in $mains) {',
+    '    if ([string]$p.CommandLine -match "(?:^|\\s)--remote-debugging-port(?:=\\d+|\\s+\\d+)?(?=\\s|$)") { return $true }',
+    '  }',
+    '  return $false',
+    '}',
+    '',
+    'try {',
+    '  if (-not (Test-Path -LiteralPath $ConfigPath)) { exit 1 }',
+    '  $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+    '  $TargetExe = [string]$cfg.targetExe',
+    '  $BarePid = [int]$cfg.barePid',
+    '  $LogFile = [string]$cfg.logFile',
+    '  $LockFile = [string]$cfg.lockFile',
+    '  if (-not $TargetExe -or -not (Test-Path -LiteralPath $TargetExe)) {',
+    '    Write-RelaunchLog "Target executable missing: $TargetExe"',
+    '    exit 1',
+    '  }',
+    '',
+    '  Remove-Item Env:ELECTRON_RUN_AS_NODE,Env:NODE_OPTIONS,Env:AGY_BROWSER_ACTIVE_PORT_FILE -ErrorAction SilentlyContinue',
+    '  Write-RelaunchLog "Start graceful relaunch (win32): barePid=$BarePid targetExe=$TargetExe"',
+    '  Start-Sleep -Milliseconds 350',
+    '',
+    '  if (Test-CdpMainRunning -targetExe $TargetExe) {',
+    '    Write-RelaunchLog "Detected CDP Antigravity instance before quit; aborting"',
+    '    exit 0',
+    '  }',
+    '',
+    '  # 1. 先向主窗口发送温和关闭请求',
+    '  $bareProc = Get-Process -Id $BarePid -ErrorAction SilentlyContinue',
+    '  if ($bareProc -and $bareProc.MainWindowHandle -ne 0) {',
+    '    [void]$bareProc.CloseMainWindow()',
+    '  }',
+    '  foreach ($m in (Get-MatchingAntigravityProcs -targetExe $TargetExe -mainOnly $true)) {',
+    '    $gp = Get-Process -Id ([int]$m.ProcessId) -ErrorAction SilentlyContinue',
+    '    if ($gp -and $gp.MainWindowHandle -ne 0) { [void]$gp.CloseMainWindow() }',
+    '  }',
+    '',
+    '  $graceDeadline = (Get-Date).AddSeconds(6)',
+    '  while ((Get-Date) -lt $graceDeadline) {',
+    '    $alive = Get-MatchingAntigravityProcs -targetExe $TargetExe -mainOnly $false',
+    '    if ($alive.Count -eq 0) { break }',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    '',
+    '  # 2. 对未能自行退出的残留渲染/主进程执行终止（排除 sidecar_sdk）',
+    '  $remaining = Get-MatchingAntigravityProcs -targetExe $TargetExe -mainOnly $false',
+    '  if ($remaining.Count -gt 0) {',
+    '    $ids = ($remaining | ForEach-Object { [int]$_.ProcessId }) -join " "',
+    '    Write-RelaunchLog "Stopping remaining Antigravity family pids: $ids"',
+    '    foreach ($r in $remaining) {',
+    '      Stop-Process -Id ([int]$r.ProcessId) -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '    $stopDeadline = (Get-Date).AddSeconds(6)',
+    '    while ((Get-Date) -lt $stopDeadline) {',
+    '      if ((Get-MatchingAntigravityProcs -targetExe $TargetExe -mainOnly $false).Count -eq 0) { break }',
+    '      Start-Sleep -Milliseconds 200',
+    '    }',
+    '  }',
+    '',
+    '  if (Test-CdpMainRunning -targetExe $TargetExe) {',
+    '    Write-RelaunchLog "CDP Antigravity instance already active after wait; skip launch"',
+    '    exit 0',
+    '  }',
+    '',
+    '  if (Get-Process -Id $BarePid -ErrorAction SilentlyContinue) {',
+    '    Write-RelaunchLog "Bare pid=$BarePid refused to exit in time; aborting relaunch"',
+    '    exit 1',
+    '  }',
+    '',
+    '  Start-Sleep -Milliseconds 500',
+    '',
+    '  # 刷新用户与系统 PATH，确保新安装的 CLI 工具（如 agy）能被重启后的桌面端继承',
+    '  $machPath = [Environment]::GetEnvironmentVariable("Path", "Machine")',
+    '  $userPath = [Environment]::GetEnvironmentVariable("Path", "User")',
+    '  $mergedPath = @($userPath, $machPath) | Where-Object { $_ }',
+    '  if ($mergedPath.Count -gt 0) { $env:Path = ($mergedPath -join ";") }',
+    '  Remove-Item Env:ELECTRON_RUN_AS_NODE,Env:NODE_OPTIONS,Env:AGY_BROWSER_ACTIVE_PORT_FILE -ErrorAction SilentlyContinue',
+    '',
+    '  $started = Start-Process -FilePath $TargetExe -ArgumentList "--remote-debugging-port=0" -PassThru',
+    '  if ($started) {',
+    '    Write-RelaunchLog "Relaunched $TargetExe with --remote-debugging-port=0 successfully (pid=$($started.Id))"',
+    '  } else {',
+    '    Write-RelaunchLog "Relaunched $TargetExe with --remote-debugging-port=0"',
+    '  }',
+    '} catch {',
+    '  Write-RelaunchLog ("Relaunch script error: " + $_.Exception.Message)',
+    '  exit 1',
+    '} finally {',
+    '  if ($LockFile) { Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue }',
+    '  if ($ConfigPath) { Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue }',
+    '  if ($PSCommandPath) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }',
+    '}'
+  ].join('\r\n');
+}
+
+function buildWindowsDetachedTriggerScript(): string {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    '$worker = $env:AGY_PRISM_RELAUNCH_WORKER',
+    'if (-not $worker -or -not (Test-Path -LiteralPath $worker)) { exit 1 }',
+    '$psArgs = \'-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "\' + $worker + \'"\'',
+    '$launched = $false',
+    '# 优先通过用户桌面 Explorer ShellWindows 派发，脱离 Electron Job Object 并保持在交互式桌面会话内',
+    'try {',
+    '  $swType = [Type]::GetTypeFromCLSID([Guid]"9BA05972-F6A8-11CF-A442-00A0C90A8F39")',
+    '  $shellWindows = [Activator]::CreateInstance($swType)',
+    '  $hwnd = 0',
+    '  $desktopDisp = $shellWindows.FindWindowSW(0, 0, 8, [ref]$hwnd, 1)',
+    '  if ($desktopDisp -and $desktopDisp.Document -and $desktopDisp.Document.Application) {',
+    '    $desktopDisp.Document.Application.ShellExecute("powershell.exe", $psArgs, "", "open", 0)',
+    '    $launched = $true',
+    '  }',
+    '} catch {}',
+    'if (-not $launched) {',
+    '  Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", $worker) -WindowStyle Hidden',
+    '}'
+  ].join('\r\n');
+}
+
 async function readCurrentPsSnapshot(): Promise<ProcessEntry[]> {
+  if (process.platform === 'win32') {
+    const psCmd =
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress';
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      {
+        encoding: 'utf8',
+        timeout: 6000,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true
+      }
+    );
+    return parseWindowsProcessSnapshot(stdout);
+  }
   const { stdout } = await execFileAsync('/bin/ps', ['-ax', '-o', 'pid=,ppid=,command='], {
     encoding: 'utf8',
     timeout: 3000,
@@ -477,7 +768,7 @@ export async function triggerHostRelaunchForCdp(options: {
   currentPid?: number;
   currentExecPath?: string;
 }): Promise<RelaunchTriggerResult> {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') {
     return {
       ok: false,
       outcome: 'unsupported',
@@ -496,7 +787,7 @@ export async function triggerHostRelaunchForCdp(options: {
     };
   }
 
-  const host = detectMacDesktopHost(entries);
+  const host = process.platform === 'win32' ? detectWindowsDesktopHost(entries) : detectMacDesktopHost(entries);
   if (host.state === 'cdp') {
     return {
       ok: true,
@@ -520,10 +811,12 @@ export async function triggerHostRelaunchForCdp(options: {
     const selfPid = options.currentPid ?? process.pid;
     const selfExec = (options.currentExecPath ?? process.execPath).toLowerCase();
     const isDescendant = isProcessDescendantOf(entries, selfPid, host.pid);
-    const isHelperWithMatchingLock =
-      selfExec.includes('antigravity.app/contents/frameworks/antigravity helper') &&
-      readSingletonLockPid() === host.pid;
-    if (!isDescendant && !isHelperWithMatchingLock) {
+    const isDesktopSidecarHelper =
+      process.platform === 'win32'
+        ? normalizeWinPath(selfExec) === normalizeWinPath(host.appBundlePath)
+        : selfExec.includes('antigravity.app/contents/frameworks/antigravity helper') &&
+          readSingletonLockPid() === host.pid;
+    if (!isDescendant && !isDesktopSidecarHelper) {
       return {
         ok: false,
         outcome: 'not_desktop_sidecar',
@@ -586,7 +879,6 @@ export async function triggerHostRelaunchForCdp(options: {
   }
 
   const logPath = join(options.dataDir, LOG_FILE);
-  const singletonLock = resolveSingletonLockPath('darwin');
 
   saveRelaunchGuard(options.dataDir, {
     lastAttemptAtMs: nowMs,
@@ -604,16 +896,55 @@ export async function triggerHostRelaunchForCdp(options: {
   delete cleanEnv.AGY_BROWSER_ACTIVE_PORT_FILE;
 
   try {
-    const child = spawn(
-      '/bin/sh',
-      ['-c', buildMacRelaunchShellScript(), '--', host.appBundlePath, String(host.pid), logPath, lockFile, singletonLock],
-      {
-        detached: true,
-        stdio: 'ignore',
-        env: cleanEnv
-      }
-    );
-    child.unref();
+    if (process.platform === 'win32') {
+      const stamp = `${process.pid}-${nowMs}`;
+      const configPath = join(options.dataDir, `cdp-relaunch-win-${stamp}.json`);
+      const workerPath = join(options.dataDir, `cdp-relaunch-win-${stamp}.ps1`);
+      writeFileSync(
+        configPath,
+        `${JSON.stringify(
+          {
+            targetExe: host.appBundlePath,
+            barePid: host.pid,
+            logFile: logPath,
+            lockFile
+          },
+          null,
+          2
+        )}\n`,
+        { encoding: 'utf8', mode: 0o600 }
+      );
+      writeFileSync(workerPath, `\uFEFF${buildWindowsRelaunchPowerShellScript(configPath)}\r\n`, {
+        encoding: 'utf8',
+        mode: 0o600
+      });
+      const encodedTrigger = Buffer.from(buildWindowsDetachedTriggerScript(), 'utf16le').toString('base64');
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedTrigger],
+        {
+          stdio: 'ignore',
+          windowsHide: true,
+          env: {
+            ...cleanEnv,
+            AGY_PRISM_RELAUNCH_WORKER: workerPath
+          }
+        }
+      );
+      child.unref();
+    } else {
+      const singletonLock = resolveSingletonLockPath('darwin');
+      const child = spawn(
+        '/bin/sh',
+        ['-c', buildMacRelaunchShellScript(), '--', host.appBundlePath, String(host.pid), logPath, lockFile, singletonLock],
+        {
+          detached: true,
+          stdio: 'ignore',
+          env: cleanEnv
+        }
+      );
+      child.unref();
+    }
     return {
       ok: true,
       outcome: 'triggered',

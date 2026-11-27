@@ -16,7 +16,7 @@ import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 import type { AutoTitleEffort, Layer2StatusInfo, MascotSpecies, PluginSettings } from '../shared/types.js';
-import { resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
+import { formatManualLaunchCommand, resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
 
 interface CdpTarget {
   id: string;
@@ -121,7 +121,7 @@ function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled:
       enabled,
       state,
       message,
-      launchCommand: 'open -n -a "Antigravity" --args --remote-debugging-port=0',
+      launchCommand: formatManualLaunchCommand(),
       updatedAtMs: Date.now()
     };
     const tmp = `${filePath}.${process.pid}.tmp`;
@@ -442,7 +442,7 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
   if (activeSessions.size > 0) return;
   const allowAutoRelaunch =
     settings.layer2Cdp.autoRelaunchCdp &&
-    process.platform === 'darwin' &&
+    (process.platform === 'darwin' || process.platform === 'win32') &&
     process.env.AGY_PRISM_NO_AUTO_RELAUNCH !== '1';
 
   if (!allowAutoRelaunch) {
