@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
 import { detectInstalledApps, executeLocalFileAction } from '../core/file-actions.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
+import { fetchConversationRunState } from '../core/ls-client.js';
 import {
   disposeMascotWarmSession,
   runMascotQuickQuery,
@@ -20,7 +21,13 @@ import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { AutoTitleEffort, Layer2StatusInfo, MascotSpecies, PluginSettings } from '../shared/types.js';
+import type {
+  AutoTitleEffort,
+  ConversationRunState,
+  Layer2StatusInfo,
+  MascotSpecies,
+  PluginSettings
+} from '../shared/types.js';
 import { formatManualLaunchCommand, resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
 
 interface CdpTarget {
@@ -47,6 +54,9 @@ const activeSessions = new Map<
     lastConversationId: string;
     lastIsNewChat: boolean;
     lastDbStamp: string;
+    lastTranscriptStamp: string;
+    lastRunState: ConversationRunState | null;
+    telemetrySeq: number;
     pushTelemetry: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
     send: (method: string, params?: Record<string, unknown>) => number;
     cleanup: () => void;
@@ -198,19 +208,43 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   };
 
   const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string, isNewChat = false) => {
-    const strict = isNewChat || Boolean(conversationId);
-    const [quota, session] = await Promise.all([
+    const entry = activeSessions.get(target.id);
+    const reqSeq = entry ? ++entry.telemetrySeq : 0;
+    const reqCid = isNewChat ? '' : (conversationId?.trim() || '');
+    const strict = isNewChat || Boolean(reqCid);
+    const [quota, session, prefetchedRunState] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
       Promise.resolve(
-        isNewChat ? null : analyticsService.getActiveSessionMetrics(conversationId, { strict })
-      )
+        isNewChat ? null : analyticsService.getActiveSessionMetrics(reqCid || undefined, { strict })
+      ),
+      reqCid ? fetchConversationRunState(reqCid, 1200) : Promise.resolve(null)
     ]);
-    const taskProgress = !isNewChat && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+    const targetCid = isNewChat ? '' : (session?.conversationId || reqCid);
+    const runState =
+      !isNewChat && targetCid
+        ? reqCid === targetCid
+          ? prefetchedRunState
+          : await fetchConversationRunState(targetCid, 1200)
+        : null;
+    const currentEntry = activeSessions.get(target.id);
+    if (currentEntry) {
+      // 丢弃切会话或新请求之后迟到的过期响应，避免旧会话运行态串台覆盖新会话
+      if (reqSeq > 0 && reqSeq < currentEntry.telemetrySeq) return;
+      if (currentEntry.lastIsNewChat !== Boolean(isNewChat)) return;
+      if (currentEntry.lastConversationId && reqCid && currentEntry.lastConversationId !== reqCid) return;
+      currentEntry.lastRunState = runState;
+      if (targetCid) {
+        currentEntry.lastTranscriptStamp = taskProgressService.getTranscriptStamp(targetCid);
+      }
+    }
+    const taskProgress = !isNewChat && targetCid ? taskProgressService.getTaskProgress(targetCid, { runState }) : null;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
       groups: quota.groups,
       models: quota.models,
+      conversationId: targetCid || null,
+      runState,
       session,
       taskProgress
     });
@@ -250,6 +284,9 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       lastConversationId: '',
       lastIsNewChat: false,
       lastDbStamp: '',
+      lastTranscriptStamp: '',
+      lastRunState: null,
+      telemetrySeq: 0,
       pushTelemetry: pushTelemetryToPage,
       send,
       cleanup
@@ -334,9 +371,12 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           const entry = activeSessions.get(target.id);
           if (entry) {
             const cid = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+            const changedConv = entry.lastConversationId !== cid || entry.lastIsNewChat !== Boolean(body.isNewChat);
             entry.lastConversationId = cid;
             entry.lastIsNewChat = Boolean(body.isNewChat);
             entry.lastDbStamp = cid && !entry.lastIsNewChat ? analyticsService.getConversationDbStamp(cid) : '';
+            entry.lastTranscriptStamp = cid && !entry.lastIsNewChat ? taskProgressService.getTranscriptStamp(cid) : '';
+            if (changedConv) entry.lastRunState = null;
           }
           void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
         } else if (body.type === 'mascot_warmup') {
@@ -374,7 +414,9 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
                 Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
                 Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
               ]);
-              const taskProgress = !isBlank && session ? taskProgressService.getTaskProgress(session.conversationId) : null;
+              const targetCid = isBlank ? '' : (session?.conversationId || (typeof body.conversationId === 'string' ? body.conversationId.trim() : ''));
+              const runState = targetCid ? await fetchConversationRunState(targetCid, 600) : null;
+              const taskProgress = targetCid ? taskProgressService.getTaskProgress(targetCid, { runState }) : null;
               const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
               const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
               const requestedEffort =
@@ -624,15 +666,39 @@ function gracefulExit(): void {
 process.on('SIGTERM', gracefulExit);
 process.on('SIGINT', gracefulExit);
 
-/** 轻量检测当前已打开会话 .db/.db-wal 落盘变更（压缩完成、单轮回复结束等），秒级主动推送前端实时刷新 */
-function watchActiveConversationChanges(): void {
-  if (activeSessions.size === 0) return;
-  for (const session of activeSessions.values()) {
-    if (!session.lastConversationId || session.lastIsNewChat) continue;
-    const nextStamp = analyticsService.getConversationDbStamp(session.lastConversationId);
-    if (!nextStamp || nextStamp === session.lastDbStamp) continue;
-    session.lastDbStamp = nextStamp;
-    void session.pushTelemetry(false, session.lastConversationId, false);
+let watchTickCount = 0;
+let watchInFlight = false;
+
+/** 轻量检测当前已打开会话 .db/.db-wal、transcript.jsonl 与服务端 runState 变更，秒级主动推送前端实时刷新 */
+async function watchActiveConversationChanges(): Promise<void> {
+  if (activeSessions.size === 0 || watchInFlight) return;
+  watchInFlight = true;
+  watchTickCount++;
+  try {
+    for (const session of activeSessions.values()) {
+      if (!session.lastConversationId || session.lastIsNewChat) continue;
+      const cid = session.lastConversationId;
+      const nextDbStamp = analyticsService.getConversationDbStamp(cid);
+      const nextTranscriptStamp = taskProgressService.getTranscriptStamp(cid);
+      const dbChanged = Boolean(nextDbStamp && nextDbStamp !== session.lastDbStamp);
+      const transcriptChanged = Boolean(nextTranscriptStamp && nextTranscriptStamp !== session.lastTranscriptStamp);
+
+      let runStateChanged = false;
+      if (!dbChanged && !transcriptChanged && (session.lastRunState === 'RUN_STATE_RUNNING' || watchTickCount % 3 === 0)) {
+        const nextRunState = await fetchConversationRunState(cid, 800);
+        if (nextRunState !== null && nextRunState !== session.lastRunState) {
+          session.lastRunState = nextRunState;
+          runStateChanged = true;
+        }
+      }
+
+      if (!dbChanged && !transcriptChanged && !runStateChanged) continue;
+      if (nextDbStamp) session.lastDbStamp = nextDbStamp;
+      if (nextTranscriptStamp) session.lastTranscriptStamp = nextTranscriptStamp;
+      void session.pushTelemetry(false, cid, false);
+    }
+  } finally {
+    watchInFlight = false;
   }
 }
 
@@ -644,5 +710,5 @@ setInterval(() => {
   consumeHostActionQueue();
 }, 800);
 setInterval(() => {
-  watchActiveConversationChanges();
+  void watchActiveConversationChanges();
 }, 1200);

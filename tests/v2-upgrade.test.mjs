@@ -3192,3 +3192,245 @@ test('模型按钮悬停长按提示：无缝融合原生「选择模型 ⌘/」
   assert.ok(domI18nSrc.includes('#agy-prism-l2-hold-hint-host'), 'dom-i18n 必须跳过长按兜底浮层');
   assert.ok(distClient.includes('data-agy-prism-hold-hint'), '构建产物应包含悬停长按提示融合逻辑');
 });
+
+test('执行态判定与 Composer Aurora 生命周期契约：工具思考间隙不闪烁、暂停/跨轮不残留、仅主输入框生效', async () => {
+  const { TaskProgressService, isRunningTaskPhase } = await importTs('src/core/task-progress.ts');
+  const {
+    detectHostComposerRunState,
+    resolveEffectiveExecutionState
+  } = await importTs('src/cdp-layer/execution-state.ts');
+
+  const brainDir = mkdtempSync(join(tmpdir(), 'agy-prism-exec-state-'));
+  try {
+    const t0 = Date.parse('2026-11-29T15:50:00Z');
+    const iso = (offsetSec) => new Date(t0 + offsetSec * 1000).toISOString();
+
+    // 1. 工具返回 GENERIC|DONE 后模型深度思考间隙 + 服务端 RUN_STATE_RUNNING：绝不能闪断为 completed
+    const cidRunning = 'conv-running-gap-001';
+    const runningLogDir = join(brainDir, cidRunning, '.system_generated', 'logs');
+    mkdirSync(runningLogDir, { recursive: true });
+    writeFileSync(
+      join(runningLogDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: iso(0) }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: iso(3),
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }]
+        }),
+        JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: iso(25), content: 'ok' })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const svc = new TaskProgressService(brainDir);
+    const snapRunning = svc.getTaskProgress(cidRunning, { runState: 'RUN_STATE_RUNNING', nowMs: t0 + 95_000 });
+    assert.ok(snapRunning);
+    assert.equal(snapRunning.phase, 'thinking', '服务端 RUN_STATE_RUNNING 期间即使处于工具返回后的长思考间隙也必须保持 thinking');
+    assert.equal(isRunningTaskPhase(snapRunning.phase), true);
+
+    // 同一文件未变更但服务端切到 RUN_STATE_IDLE（用户手动暂停/停止）：缓存绝不能冻结旧 running 态
+    const snapPausedAfterStop = svc.getTaskProgress(cidRunning, { runState: 'RUN_STATE_IDLE', nowMs: t0 + 96_000 });
+    assert.ok(snapPausedAfterStop);
+    assert.equal(snapPausedAfterStop.phase, 'paused', '同一 transcript 在服务端转为 IDLE 且无终态回复时必须立刻转为 paused，绝不复用缓存运行态');
+    assert.equal(isRunningTaskPhase(snapPausedAfterStop.phase), false);
+
+    // 离线无 runState 兜底时，推进 nowMs 超过超时窗口也不得被文件缓存永久锁死在运行态
+    const snapOfflineTimeout = svc.getTaskProgress(cidRunning, { nowMs: t0 + 180_000 });
+    assert.ok(snapOfflineTimeout);
+    assert.equal(isRunningTaskPhase(snapOfflineTimeout.phase), false, '无 runState 兜底超时后必须退出运行态');
+
+    // 2. 已暂停/结束的任务若遗留 update_steps=in_progress（类似真实暂停会话）：在 IDLE 下必须判为 paused 而非运行中
+    const cidPausedSteps = 'conv-paused-steps-002';
+    const pausedLogDir = join(brainDir, cidPausedSteps, '.system_generated', 'logs');
+    mkdirSync(pausedLogDir, { recursive: true });
+    writeFileSync(
+      join(pausedLogDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: iso(0) }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: iso(5),
+          tool_calls: [
+            {
+              name: 'update_steps',
+              args: {
+                steps: JSON.stringify([
+                  { title: '写文档', status: 'done' },
+                  { title: '派发 Codex 任务', status: 'in_progress' }
+                ])
+              }
+            }
+          ]
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: iso(20),
+          content: '派发失败，已暂停等待你排查 ARC 后继续。'
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const snapPausedSteps = svc.getTaskProgress(cidPausedSteps, { runState: 'RUN_STATE_IDLE', nowMs: t0 + 25_000 });
+    assert.ok(snapPausedSteps);
+    assert.equal(snapPausedSteps.phase, 'paused', '遗留 in_progress 且服务端 IDLE 的任务必须识别为 paused 而非运行中');
+    assert.equal(isRunningTaskPhase(snapPausedSteps.phase), false);
+
+    // 3. 多轮对话 USER_EXPLICIT 边界隔离：第 1 轮遗留的 in_progress 步骤绝不污染第 2 轮已完成的回复
+    const cidMultiTurn = 'conv-multi-turn-003';
+    const multiLogDir = join(brainDir, cidMultiTurn, '.system_generated', 'logs');
+    mkdirSync(multiLogDir, { recursive: true });
+    writeFileSync(
+      join(multiLogDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: iso(0) }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: iso(5),
+          tool_calls: [{ name: 'update_steps', args: { steps: JSON.stringify([{ title: '旧轮未完项', status: 'in_progress' }]) } }]
+        }),
+        JSON.stringify({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: iso(100) }),
+        JSON.stringify({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: iso(110),
+          content: '新的一轮已完整回答完毕。'
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const snapMulti = svc.getTaskProgress(cidMultiTurn, { runState: 'RUN_STATE_IDLE', nowMs: t0 + 120_000 });
+    assert.ok(snapMulti);
+    assert.equal(snapMulti.phase, 'completed', '第 2 轮（USER_EXPLICIT 起点）应隔离第 1 轮遗留步骤并准确识别为 completed');
+    assert.equal(snapMulti.totalSteps, 0);
+
+    // 4. 权威执行态归并：宿主取消按钮 / Fiber / 服务端 runState 优先级、跨会话防串台、单次结束余晖与暂停静默退场
+    const runningResolved = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidRunning,
+      payloadConversationId: cidRunning,
+      host: { hasPrimaryComposer: true, hasCancelButton: true, fiberIsRunning: true, conversationId: cidRunning },
+      serverRunState: 'RUN_STATE_IDLE',
+      taskProgress: snapPausedAfterStop,
+      previousRunning: true
+    });
+    assert.equal(runningResolved.isRunning, true);
+    assert.equal(runningResolved.auroraState, 'working', '主输入框存在可见取消按钮时必须保持 Aurora working');
+
+    const pausedOverride = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidRunning,
+      payloadConversationId: cidRunning,
+      host: { hasPrimaryComposer: true, hasCancelButton: false, fiberIsRunning: false, conversationId: cidRunning },
+      serverRunState: 'RUN_STATE_RUNNING',
+      taskProgress: snapRunning,
+      previousRunning: true
+    });
+    assert.equal(pausedOverride.isRunning, false, '宿主主输入框 isRunning=false 且无取消按钮时必须立刻停止运行态，不被过期遥测反压');
+    assert.equal(pausedOverride.phase, 'paused');
+    assert.equal(pausedOverride.auroraState, 'idle', '手动暂停/取消后 Aurora 必须退场为 idle，不得继续常亮或误播成功绿光');
+    assert.equal(pausedOverride.didJustComplete, false);
+
+    const completeEdge = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidMultiTurn,
+      payloadConversationId: cidMultiTurn,
+      host: { hasPrimaryComposer: true, hasCancelButton: false, fiberIsRunning: false, conversationId: cidMultiTurn },
+      serverRunState: 'RUN_STATE_IDLE',
+      taskProgress: snapMulti,
+      previousRunning: false,
+      pendingEndTransition: true
+    });
+    assert.equal(completeEdge.didJustComplete, true);
+    assert.equal(completeEdge.auroraState, 'success', '真实运行结束边沿应触发一次 success 余晖');
+
+    const idleSteady = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidMultiTurn,
+      payloadConversationId: cidMultiTurn,
+      host: { hasPrimaryComposer: true, hasCancelButton: false, fiberIsRunning: false, conversationId: cidMultiTurn },
+      serverRunState: 'RUN_STATE_IDLE',
+      taskProgress: snapMulti,
+      previousRunning: false,
+      pendingEndTransition: false
+    });
+    assert.equal(idleSteady.auroraState, 'idle', '空闲态后续轮询必须稳定保持 idle，绝不反复重燃余晖');
+
+    const crossConvStale = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidPausedSteps,
+      payloadConversationId: cidRunning,
+      host: { hasPrimaryComposer: true, hasCancelButton: false, fiberIsRunning: null },
+      serverRunState: 'RUN_STATE_RUNNING',
+      taskProgress: snapRunning,
+      previousRunning: false
+    });
+    assert.equal(crossConvStale.isRunning, false, '切会话后迟到的旧会话 running 遥测必须被丢弃');
+    assert.equal(crossConvStale.auroraState, 'idle');
+
+    // 5. DOM 探测：识别主输入框 input-cancel-button，严格忽略子代理标签页内的取消按钮
+    const makeBtn = (testid, visible, inSubagent) => ({
+      getBoundingClientRect: () => (visible ? { width: 28, height: 28, left: 0, top: 0, right: 28, bottom: 28 } : { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }),
+      closest: (sel) => (inSubagent && sel.includes('subagent-tab-conversation') ? {} : null),
+      getAttribute: (k) => (k === 'data-testid' ? testid : null)
+    });
+    const subagentComposer = {
+      classList: { contains: (c) => c === 'surface-composer-card' },
+      closest: (sel) => (sel.includes('subagent-tab-conversation') ? {} : null),
+      getBoundingClientRect: () => ({ width: 500, height: 80, left: 600, top: 700, right: 1100, bottom: 780 }),
+      querySelectorAll: () => [makeBtn('input-cancel-button', true, true)]
+    };
+    const mainComposerIdle = {
+      classList: { contains: (c) => c === 'surface-composer-card' },
+      closest: () => null,
+      getBoundingClientRect: () => ({ width: 640, height: 86, left: 260, top: 700, right: 900, bottom: 786 }),
+      querySelectorAll: () => [],
+      '__reactFiber$test': {
+        memoizedProps: { isRunning: false, cancelInvocation: () => {}, cascadeId: cidPausedSteps },
+        return: null
+      }
+    };
+    const prevWin = globalThis.window;
+    globalThis.window = {
+      innerWidth: 1280,
+      innerHeight: 900,
+      getComputedStyle: () => ({ display: 'flex', visibility: 'visible', opacity: '1' })
+    };
+    try {
+      const probeIdle = detectHostComposerRunState({
+        querySelectorAll: () => [subagentComposer, mainComposerIdle]
+      });
+      assert.equal(probeIdle.hasPrimaryComposer, true);
+      assert.equal(probeIdle.hasCancelButton, false, '不得把子代理侧栏的取消按钮误判为主对话运行中');
+      assert.equal(probeIdle.fiberIsRunning, false);
+      assert.equal(probeIdle.conversationId, cidPausedSteps);
+
+      mainComposerIdle.querySelectorAll = () => [makeBtn('input-cancel-button', true, false)];
+      mainComposerIdle['__reactFiber$test'].memoizedProps.isRunning = true;
+      const probeRunning = detectHostComposerRunState({
+        querySelectorAll: () => [subagentComposer, mainComposerIdle]
+      });
+      assert.equal(probeRunning.hasCancelButton, true, '必须准确识别 Antigravity 主输入框的 data-testid="input-cancel-button"');
+      assert.equal(probeRunning.fiberIsRunning, true);
+    } finally {
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+    }
+  } finally {
+    rmSync(brainDir, { recursive: true, force: true });
+  }
+});

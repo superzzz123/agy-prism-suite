@@ -551,10 +551,13 @@ export interface TaskTimelineStep {
   timestampMs: number;
 }
 
+export type ConversationRunState = 'RUN_STATE_IDLE' | 'RUN_STATE_RUNNING' | 'RUN_STATE_CANCELLING';
+
 export interface TaskProgressSnapshot {
   conversationId: string;
   source: 'steps' | 'checklist' | 'transcript';
-  phase: 'idle' | 'thinking' | 'running_tool' | 'waiting_subagent' | 'completed' | 'error';
+  phase: 'idle' | 'thinking' | 'running_tool' | 'waiting_subagent' | 'paused' | 'completed' | 'error';
+  runState?: ConversationRunState | null;
   headline: string;
   subline: string;
   totalSteps: number;

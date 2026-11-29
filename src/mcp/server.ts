@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
@@ -368,7 +369,10 @@ async function buildOverview(
     lowThresholdPercent: settings.quota.lowThresholdPercent
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
-  const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId) : null;
+  const runState = activeSession ? await fetchConversationRunState(activeSession.conversationId, 1000) : null;
+  const taskProgress = activeSession
+    ? taskProgressService.getTaskProgress(activeSession.conversationId, { runState })
+    : null;
   const richUsage = mode === 'dashboard' ? analyticsService.getRichUsageDashboard('30d', 140) : null;
   const detailedUsage = mode === 'dashboard' ? analyticsService.getDetailedUsageBundle(220, 120) : null;
   const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;

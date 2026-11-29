@@ -61,7 +61,7 @@ export type MascotProgressEventKind =
   | 'error_comfort';
 
 export interface MascotProgressCue {
-  phase: 'idle' | 'thinking' | 'running_tool' | 'waiting_subagent' | 'completed' | 'error';
+  phase: 'idle' | 'thinking' | 'running_tool' | 'waiting_subagent' | 'paused' | 'completed' | 'error';
   completedSteps: number;
   totalSteps: number;
   percent: number | null;

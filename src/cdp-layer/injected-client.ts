@@ -25,6 +25,7 @@ import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/themes.js';
 import type {
   AutoTitleEffort,
+  ConversationRunState,
   ModelQuotaItem,
   PluginSettings,
   QuotaGroupItem,
@@ -42,6 +43,12 @@ import {
 import { PrismContextMenuController, type InstalledAppSummary } from './context-menus.js';
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
+import {
+  detectHostComposerRunState,
+  isRunningTaskPhase,
+  resolveEffectiveExecutionState,
+  type EffectiveExecutionState
+} from './execution-state.js';
 import { HostToastManager, TOAST_HOST_ID } from './host-toast.js';
 import { ModelHoldGuard, type HoldBoundsRect } from './model-hold-guard.js';
 import {
@@ -93,6 +100,8 @@ export interface Layer2TelemetryPayload {
   quotaState: string;
   groups: QuotaGroupItem[];
   models: ModelQuotaItem[];
+  conversationId?: string | null;
+  runState?: ConversationRunState | null;
   session: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
 }
@@ -808,6 +817,7 @@ function buildInlineBarShadowCss(isDark: boolean): string {
       animation: taskPulse 1.5s ease-in-out infinite;
     }
     .unit-task.is-done .task-dot { background: #22c55e; }
+    .unit-task.is-paused .task-dot { background: #f59e0b; }
     .unit-task.is-err .task-dot { background: #fb7185; }
     @keyframes taskPulse {
       0%, 100% { transform: scale(1); opacity: 1; }
@@ -2640,9 +2650,12 @@ function bootstrapLayer2(): void {
     );
   }
 
-  // 1.4 后台任务完成窗口标题 (N) 未读提醒
+  // 1.4 后台任务完成窗口标题 (N) 未读提醒与统一执行态追踪
   let unreadCompletedCount = 0;
-  let lastTaskPhase: TaskProgressSnapshot['phase'] | null = null;
+  let lastObservedRunning = false;
+  let lastEffectivePhase: TaskProgressSnapshot['phase'] = 'idle';
+  let pendingEndTransition: { routeKey: string; atMs: number } | null = null;
+  let lastEdgePullAtMs = 0;
   const syncWindowUnreadTitle = () => {
     const base = document.title.replace(/^\(\d+\)\s+/, '');
     document.title = unreadCompletedCount > 0 ? `(${unreadCompletedCount}) ${base}` : base;
@@ -2689,7 +2702,7 @@ function bootstrapLayer2(): void {
     const trigger = document.querySelector<HTMLElement>(
       '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
     );
-    const fiberCid = extractHostModelContext(trigger)?.conversationId;
+    const fiberCid = extractHostModelContext(trigger)?.conversationId || detectHostComposerRunState().conversationId;
     const hasTurns = Boolean(
       document.querySelector('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]')
     );
@@ -2699,11 +2712,66 @@ function bootstrapLayer2(): void {
     return { conversationId: isNewChat ? undefined : cid, isNewChat, routeKey };
   };
 
+  const evaluateCurrentExecutionState = (
+    includeEndEdge: boolean
+  ): {
+    convState: { conversationId?: string; isNewChat: boolean; routeKey: string };
+    resolved: EffectiveExecutionState;
+  } => {
+    const convState = detectCurrentConversationState();
+    const host = detectHostComposerRunState();
+    const pendingValid = Boolean(
+      includeEndEdge &&
+        pendingEndTransition &&
+        pendingEndTransition.routeKey === convState.routeKey &&
+        Date.now() - pendingEndTransition.atMs <= 6000
+    );
+    const payloadCid =
+      telemetry?.conversationId ??
+      telemetry?.session?.conversationId ??
+      telemetry?.taskProgress?.conversationId ??
+      null;
+    const resolved = resolveEffectiveExecutionState({
+      isNewChat: convState.isNewChat,
+      currentConversationId: convState.conversationId,
+      payloadConversationId: payloadCid,
+      host,
+      serverRunState: telemetry?.runState ?? telemetry?.taskProgress?.runState ?? null,
+      taskProgress: telemetry?.taskProgress ?? null,
+      previousRunning: includeEndEdge ? lastObservedRunning : false,
+      pendingEndTransition: pendingValid
+    });
+    return { convState, resolved };
+  };
+
+  const getEffectiveTaskProgressForUi = (): TaskProgressSnapshot | null => {
+    const tp = telemetry?.taskProgress ?? null;
+    if (!tp) return null;
+    const { resolved } = evaluateCurrentExecutionState(false);
+    if (tp.phase === resolved.phase) return tp;
+    return {
+      ...tp,
+      phase: resolved.phase,
+      headline:
+        resolved.phase === 'paused'
+          ? tp.totalSteps > 0
+            ? `任务已暂停（${tp.completedSteps}/${tp.totalSteps}）`
+            : '任务已暂停'
+          : resolved.isRunning && !isRunningTaskPhase(tp.phase)
+            ? tp.headline && tp.headline !== '本轮响应已完成'
+              ? tp.headline
+              : '模型思考与推演中'
+            : tp.headline
+    };
+  };
+
   const resetSessionTelemetryImmediately = () => {
     if (telemetry) {
-      telemetry = { ...telemetry, session: null, taskProgress: null };
+      telemetry = { ...telemetry, conversationId: null, runState: null, session: null, taskProgress: null };
     }
-    lastTaskPhase = null;
+    lastObservedRunning = false;
+    lastEffectivePhase = 'idle';
+    pendingEndTransition = null;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
     }
@@ -2720,7 +2788,7 @@ function bootstrapLayer2(): void {
       toolCallCount: 0,
       isNewChat: true
     });
-    interactiveFx.setHorizonState('idle');
+    interactiveFx.setHorizonState('idle', { immediate: true });
     interactiveFx.setStreamingTps(null);
   };
 
@@ -3243,7 +3311,7 @@ function bootstrapLayer2(): void {
         isDark,
         themeMode: CFG.themeMode,
         session: s,
-        taskProgress: telemetry?.taskProgress ?? null,
+        taskProgress: getEffectiveTaskProgressForUi(),
         quotaGroups: telemetry?.groups ?? [],
         quotaState: telemetry?.quotaState ?? 'unknown',
         modelLabel,
@@ -3888,34 +3956,48 @@ function bootstrapLayer2(): void {
           ? `本次会话总计：${fmtNum(sessionTokens)}（估 ${fmtCost(s.estimatedCostUsd)}）· 点击查看当前会话时段热力图与请求明细`
           : '点击查看当前会话用量热力图与请求明细';
     }
-    // 单元 4：实时任务进度胶囊
+    // 单元 4：实时任务进度胶囊（与权威宿主/服务端执行态严格一致，支持运行/暂停/完成/异常四态区分）
     const taskBtn = root.querySelector<HTMLElement>('.unit-task');
     const taskVal = root.querySelector<HTMLElement>('.task-val');
     const tp = telemetry?.taskProgress ?? null;
     if (taskBtn) {
       taskBtn.style.display = CFG.flags.taskProgress === false ? 'none' : '';
-      const isRun = Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+      const { resolved } = evaluateCurrentExecutionState(false);
+      const effectivePhase = resolved.phase;
+      const isRun = resolved.isRunning;
+      const isPaused = effectivePhase === 'paused';
+      const isDone = effectivePhase === 'completed';
+      const isErr = effectivePhase === 'error';
       taskBtn.classList.toggle('is-running', isRun);
-      taskBtn.classList.toggle('is-done', tp?.phase === 'completed');
-      taskBtn.classList.toggle('is-err', tp?.phase === 'error');
-      const liveElapsedSec = tp ? Math.max(0, Math.floor((isRun ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) / 1000)) : 0;
+      taskBtn.classList.toggle('is-paused', isPaused);
+      taskBtn.classList.toggle('is-done', isDone);
+      taskBtn.classList.toggle('is-err', isErr);
+      const liveElapsedSec = tp
+        ? Math.max(0, Math.floor((isRun ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) / 1000))
+        : 0;
       const mmss = `${Math.floor(liveElapsedSec / 60)}:${String(liveElapsedSec % 60).padStart(2, '0')}`;
       if (taskVal) {
-        if (!tp || (tp.phase === 'idle' && tp.totalSteps === 0 && tp.toolCallCount === 0)) {
+        if (!isRun && !isPaused && !isErr && (!tp || (effectivePhase === 'idle' && tp.totalSteps === 0 && tp.toolCallCount === 0))) {
           taskVal.textContent = '待命';
-        } else if (tp.totalSteps > 0) {
+        } else if (isPaused) {
+          taskVal.textContent = tp && tp.totalSteps > 0 ? `已暂停 ${tp.completedSteps}/${tp.totalSteps}` : '已暂停';
+        } else if (tp && tp.totalSteps > 0) {
           taskVal.textContent = isRun ? `${tp.completedSteps}/${tp.totalSteps} · ${mmss}` : `${tp.completedSteps}/${tp.totalSteps}`;
         } else if (isRun) {
-          taskVal.textContent = `${tp.toolCallCount > 0 ? `${tp.toolCallCount}步` : '思考'} · ${mmss}`;
-        } else if (tp.phase === 'error') {
+          taskVal.textContent = tp
+            ? `${tp.toolCallCount > 0 ? `${tp.toolCallCount}步` : '思考'} · ${mmss}`
+            : '执行中';
+        } else if (isErr) {
           taskVal.textContent = '异常';
         } else {
-          taskVal.textContent = tp.toolCallCount > 0 ? `完成 ${tp.toolCallCount}步` : '已完成';
+          taskVal.textContent = tp && tp.toolCallCount > 0 ? `完成 ${tp.toolCallCount}步` : '已完成';
         }
       }
       taskBtn.title = tp
-        ? `任务进度：${tp.headline}${tp.subline ? `（${tp.subline}）` : ''} · 点击查看完整清单与步骤时间轴`
-        : '点击查看当前对话任务进度与步骤时间轴';
+        ? `任务进度：${isPaused ? (tp.totalSteps > 0 ? `任务已暂停（${tp.completedSteps}/${tp.totalSteps}）` : '任务已暂停') : tp.headline}${tp.subline ? `（${tp.subline}）` : ''} · 点击查看完整清单与步骤时间轴`
+        : isRun
+          ? '任务正在执行中 · 点击查看任务进度与步骤时间轴'
+          : '点击查看当前对话任务进度与步骤时间轴';
     }
   };
 
@@ -4065,6 +4147,7 @@ function bootstrapLayer2(): void {
     hostToast.syncPosition();
     syncLongCodeBlocks();
     maybeApplyDefaultModelForNewChat(primaryComposer);
+    syncExecutionVisualState('dom');
   };
 
   // 4.0 新建空白对话自动应用全局默认模型与思考强度（每个全新空白对话仅应用一次，绝不覆盖老对话）
@@ -4604,13 +4687,151 @@ function bootstrapLayer2(): void {
     delete window.__agyPrismLayer2RunAction;
   });
 
+  const syncExecutionVisualState = (source: 'telemetry' | 'dom' | 'tick') => {
+    const { convState, resolved } = evaluateCurrentExecutionState(source === 'telemetry');
+    const tp = telemetry?.taskProgress ?? null;
+
+    if (source !== 'telemetry') {
+      const runningFlipped = resolved.isRunning !== lastObservedRunning;
+      const phaseChanged = resolved.phase !== lastEffectivePhase;
+      mascotStage?.setTaskRunning(resolved.isRunning);
+
+      if (runningFlipped) {
+        lastObservedRunning = resolved.isRunning;
+        lastEffectivePhase = resolved.phase;
+        if (resolved.isRunning) {
+          pendingEndTransition = null;
+          interactiveFx.setHorizonState('working');
+        } else {
+          pendingEndTransition = { routeKey: convState.routeKey, atMs: Date.now() };
+          interactiveFx.setHorizonState('idle');
+        }
+        for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+          updateInlineMonitorVisual(bar);
+        }
+        if (openPopoverHost && openPopoverKind === 'task' && refreshOpenPopover) {
+          refreshOpenPopover();
+        }
+        const now = Date.now();
+        if (now - lastEdgePullAtMs >= 300) {
+          lastEdgePullAtMs = now;
+          pullTelemetry(false);
+        }
+      } else {
+        if (resolved.isRunning) {
+          // 运行中保持 working（且在布局退避/可见性恢复后确保循环自愈）
+          interactiveFx.setHorizonState('working');
+        }
+        if (phaseChanged) {
+          lastEffectivePhase = resolved.phase;
+          for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+            updateInlineMonitorVisual(bar);
+          }
+        }
+      }
+      return;
+    }
+
+    // 权威遥测到达：统一驱动 Composer Aurora、监控胶囊、宠物状态机与后台完成未读提醒
+    mascotStage?.setTaskRunning(resolved.isRunning);
+    interactiveFx.setStreamingTps(telemetry?.session?.streamingTps ?? null);
+
+    if (resolved.isRunning || resolved.didJustComplete || resolved.didJustError || resolved.didJustPause) {
+      pendingEndTransition = null;
+    } else if (pendingEndTransition && Date.now() - pendingEndTransition.atMs > 6000) {
+      pendingEndTransition = null;
+    }
+
+    if (resolved.didJustComplete) {
+      if (CFG.flags.unreadBadge && (document.hidden || !document.hasFocus())) {
+        unreadCompletedCount++;
+        syncWindowUnreadTitle();
+      }
+      mascotStage?.setMood('celebrate', '任务大功告成 ✦');
+      interactiveFx.setHorizonState('success');
+    } else if (resolved.isRunning) {
+      const stepTag = tp && tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps} ` : '';
+      if (resolved.phase === 'waiting_subagent') {
+        mascotStage?.setMood('waiting_subagent', `${stepTag}等子代理回报`);
+      } else if (resolved.phase === 'running_tool') {
+        const toolLabel = tp?.recentTimeline?.[0]?.label || tp?.headline || '执行工具中';
+        mascotStage?.setMood('running_tool', `${stepTag}${toolLabel}`);
+      } else {
+        mascotStage?.setMood('thinking', `${stepTag}${tp?.headline || '思考推演中…'}`);
+      }
+      interactiveFx.setHorizonState('working');
+    } else if (resolved.phase === 'error') {
+      mascotStage?.setMood('error', '任务遇到异常');
+      // 仅在真实“运行中 -> 异常”边沿点亮一次红光余晖，空闲轮询绝不反复重燃
+      interactiveFx.setHorizonState(resolved.didJustError ? 'error' : 'idle');
+    } else if (resolved.phase === 'paused') {
+      const pausedNote = tp && tp.totalSteps > 0 ? `已暂停 ${tp.completedSteps}/${tp.totalSteps}` : '';
+      mascotStage?.setMood('idle', pausedNote);
+      interactiveFx.setHorizonState('idle');
+    } else {
+      const lowTh = CFG.lowThresholdPercent ?? 20;
+      const minPoolPct = (telemetry?.groups ?? []).reduce((mn, g) => {
+        const p = g.primaryBucket?.remainingPercent;
+        return typeof p === 'number' && p < mn ? p : mn;
+      }, 100);
+      const ctxPct = telemetry?.session?.contextUsagePercent ?? 0;
+      let nextMood: MascotMoodState = 'idle';
+      let note = '';
+      if (minPoolPct <= lowTh) {
+        nextMood = 'low_quota';
+        note = `⚡ 额度仅剩 ${Math.round(minPoolPct)}%`;
+      } else if (ctxPct >= 80) {
+        nextMood = 'high_ctx';
+        note = `🧪 上下文 ${Math.round(ctxPct)}% 建议压缩`;
+      }
+      // 非执行态绝不保留或反复闪烁输入框极光
+      interactiveFx.setHorizonState('idle');
+      mascotStage?.setMood(nextMood, note);
+    }
+
+    mascotStage?.syncConversationProgress({
+      phase: resolved.phase,
+      completedSteps: tp?.completedSteps ?? 0,
+      totalSteps: tp?.totalSteps ?? 0,
+      percent: tp?.percent ?? null,
+      toolCallCount: tp?.toolCallCount ?? 0,
+      toolName: tp?.recentTimeline?.[0]?.toolName,
+      headline: tp?.recentTimeline?.[0]?.label || tp?.headline,
+      streamingTps: telemetry?.session?.streamingTps ?? null,
+      contextUsagePercent: telemetry?.session?.contextUsagePercent ?? 0,
+      cacheHitRate: telemetry?.session?.cacheHitRate ?? 0,
+      generationCount: telemetry?.session?.generationCount ?? 0,
+      isNewChat: !telemetry?.session && convState.isNewChat
+    });
+    lastObservedRunning = resolved.isRunning;
+    lastEffectivePhase = resolved.phase;
+  };
+
   // 接收只读遥测：驱动统计栏 4 单元 + 4 弹框 + 光学宠物细粒度共情状态机 + 后台完成未读提醒
   window.__agyPrismLayer2PushTelemetry = (payload: Layer2TelemetryPayload) => {
-    telemetry = payload;
+    const convState = detectCurrentConversationState();
+    const payloadCid =
+      payload.conversationId ?? payload.session?.conversationId ?? payload.taskProgress?.conversationId ?? null;
+    const isStaleConvPayload =
+      (convState.isNewChat && Boolean(payloadCid)) ||
+      Boolean(convState.conversationId && payloadCid && convState.conversationId !== payloadCid);
+
+    if (isStaleConvPayload && telemetry) {
+      // 仅更新全局配额信息，忽略切会话后迟到的旧会话遥测
+      telemetry = {
+        ...telemetry,
+        fetchedAtMs: payload.fetchedAtMs,
+        quotaState: payload.quotaState,
+        groups: payload.groups,
+        models: payload.models
+      };
+    } else if (!isStaleConvPayload) {
+      telemetry = payload;
+    }
 
     // 监测原生压缩完成并即时播报释放后的最新上下文水位
     if (pendingCompactWatch) {
-      const s = payload.session;
+      const s = telemetry?.session ?? null;
       const elapsed = Date.now() - pendingCompactWatch.startedAtMs;
       if (elapsed > 95_000) {
         pendingCompactWatch = null;
@@ -4633,6 +4854,9 @@ function bootstrapLayer2(): void {
         }
       }
     }
+
+    syncExecutionVisualState('telemetry');
+
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
     }
@@ -4642,89 +4866,6 @@ function bootstrapLayer2(): void {
     if (activeMlabWidget && payload.models) {
       activeMlabWidget.setModels(payload.models);
     }
-
-    const tp = payload.taskProgress ?? null;
-    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
-    const isNowRunning =
-      domRunning ||
-      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
-    const wasRunning = lastTaskPhase === 'thinking' || lastTaskPhase === 'running_tool' || lastTaskPhase === 'waiting_subagent';
-
-    // 同步任务运行态给宠物：任务进行期间绝对禁止进入睡眠！
-    mascotStage?.setTaskRunning(isNowRunning);
-    // 同步当前对话平均 TPS 给 Composer 极光动效（100 tps 为 1x 基准）
-    interactiveFx.setStreamingTps(payload.session?.streamingTps ?? null);
-
-    if (wasRunning && tp?.phase === 'completed' && !domRunning) {
-      if (CFG.flags.unreadBadge && (document.hidden || !document.hasFocus())) {
-        unreadCompletedCount++;
-        syncWindowUnreadTitle();
-      }
-      mascotStage?.setMood('celebrate', '任务大功告成 ✦');
-      interactiveFx.setHorizonState('success');
-    } else if (isNowRunning) {
-      const stepTag = tp && tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps} ` : '';
-      if (tp?.phase === 'waiting_subagent') {
-        mascotStage?.setMood('waiting_subagent', `${stepTag}等子代理回报`);
-      } else if (tp?.phase === 'running_tool') {
-        const toolLabel = tp.recentTimeline?.[0]?.label || tp.headline || '执行工具中';
-        mascotStage?.setMood('running_tool', `${stepTag}${toolLabel}`);
-      } else {
-        mascotStage?.setMood('thinking', `${stepTag}${tp?.headline || '思考推演中…'}`);
-      }
-      interactiveFx.setHorizonState('working');
-    } else if (tp?.phase === 'error') {
-      mascotStage?.setMood('error', '任务遇到异常');
-      interactiveFx.setHorizonState('error');
-    } else {
-      const lowTh = CFG.lowThresholdPercent ?? 20;
-      const minPoolPct = (payload.groups ?? []).reduce((mn, g) => {
-        const p = g.primaryBucket?.remainingPercent;
-        return typeof p === 'number' && p < mn ? p : mn;
-      }, 100);
-      const ctxPct = payload.session?.contextUsagePercent ?? 0;
-      let nextMood: MascotMoodState = 'idle';
-      let note = '';
-      if (minPoolPct <= lowTh) {
-        nextMood = 'low_quota';
-        note = `⚡ 额度仅剩 ${Math.round(minPoolPct)}%`;
-        interactiveFx.setHorizonState('warning');
-      } else if (ctxPct >= 80) {
-        nextMood = 'high_ctx';
-        note = `🧪 上下文 ${Math.round(ctxPct)}% 建议压缩`;
-        interactiveFx.setHorizonState('warning');
-      } else {
-        interactiveFx.setHorizonState('idle');
-      }
-      mascotStage?.setMood(nextMood, note);
-    }
-    const resolvedPhase =
-      wasRunning && tp?.phase === 'completed' && !domRunning
-        ? 'completed'
-        : isNowRunning
-          ? tp?.phase === 'waiting_subagent'
-            ? 'waiting_subagent'
-            : tp?.phase === 'running_tool'
-              ? 'running_tool'
-              : 'thinking'
-          : tp?.phase === 'error'
-            ? 'error'
-            : 'idle';
-    mascotStage?.syncConversationProgress({
-      phase: resolvedPhase,
-      completedSteps: tp?.completedSteps ?? 0,
-      totalSteps: tp?.totalSteps ?? 0,
-      percent: tp?.percent ?? null,
-      toolCallCount: tp?.toolCallCount ?? 0,
-      toolName: tp?.recentTimeline?.[0]?.toolName,
-      headline: tp?.recentTimeline?.[0]?.label || tp?.headline,
-      streamingTps: payload.session?.streamingTps ?? null,
-      contextUsagePercent: payload.session?.contextUsagePercent ?? 0,
-      cacheHitRate: payload.session?.cacheHitRate ?? 0,
-      generationCount: payload.session?.generationCount ?? 0,
-      isNewChat: !payload.session
-    });
-    lastTaskPhase = tp?.phase ?? (domRunning ? 'thinking' : null);
   };
   disposers.push(() => {
     delete window.__agyPrismLayer2PushTelemetry;
@@ -4758,16 +4899,12 @@ function bootstrapLayer2(): void {
   observer.observe(document.body, { childList: true, subtree: true });
   disposers.push(() => observer.disconnect());
 
-  // 1 秒本地轻量跳秒（仅任务运行中更新计时文案，空闲零开销）+ 运行态 3.5 秒自动增量拉取进度
+  // 1 秒本地轻量跳秒 + 即时宿主执行态校准（启动/停止秒级响应，空闲零额外遥测）
   const tickTimer = window.setInterval(() => {
     mascotStage?.recheckAnchor();
+    syncExecutionVisualState('tick');
     const tp = telemetry?.taskProgress;
-    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
-    const isRun =
-      domRunning ||
-      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
-    mascotStage?.setTaskRunning(isRun);
-    if (!isRun) return;
+    if (!lastObservedRunning) return;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
     }
@@ -4785,15 +4922,11 @@ function bootstrapLayer2(): void {
   let fastPollCounter = 0;
   const pollTimer = window.setInterval(() => {
     fastPollCounter++;
-    const tp = telemetry?.taskProgress;
-    const domRunning = Boolean(document.querySelector('button[aria-label*="Stop"], [data-testid="stop-button"]'));
+    const { resolved } = evaluateCurrentExecutionState(false);
     const compactWatching =
       Boolean(telemetry?.session?.compactingInProgress) ||
       Boolean(pendingCompactWatch && Date.now() - pendingCompactWatch.startedAtMs < 95_000);
-    const isActive =
-      domRunning ||
-      compactWatching ||
-      Boolean(tp && (tp.phase === 'thinking' || tp.phase === 'running_tool' || tp.phase === 'waiting_subagent'));
+    const isActive = resolved.isRunning || compactWatching;
     mascotStage?.setTaskRunning(isActive);
     if (isActive || fastPollCounter >= 15) {
       fastPollCounter = 0;

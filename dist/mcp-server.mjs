@@ -6,10 +6,6 @@ import { existsSync as existsSync13, readFileSync as readFileSync12 } from "node
 import { dirname as dirname3, join as join13, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// src/core/quota-service.ts
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "node:fs";
-import { join as join2 } from "node:path";
-
 // src/core/ls-client.ts
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -153,8 +149,28 @@ async function callConversationServiceRpc(method, body, timeoutMs = 5e3) {
   }
   return lastResult;
 }
+function normalizeConversationRunState(raw) {
+  if (raw === "RUN_STATE_RUNNING" || raw === "RUN_STATE_CANCELLING" || raw === "RUN_STATE_IDLE") {
+    return raw;
+  }
+  return null;
+}
+async function fetchConversationRunState(conversationId, timeoutMs = 1200) {
+  const cid = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!cid) return null;
+  const res = await callConversationServiceRpc(
+    "GetConversation",
+    { conversationId: cid },
+    timeoutMs
+  );
+  if (!res.ok || !res.data) return null;
+  const raw = res.data.state?.runState ?? res.data.conversation?.state?.runState;
+  return normalizeConversationRunState(raw);
+}
 
 // src/core/quota-service.ts
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "node:fs";
+import { join as join2 } from "node:path";
 var CACHE_TTL_MS = 15e3;
 var STALE_THRESHOLD_MS = 18e4;
 var MAX_SAMPLES = 240;
@@ -2130,6 +2146,36 @@ var SqliteAnalyticsService = class {
 import { existsSync as existsSync5, readFileSync as readFileSync4, statSync as statSync3 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { basename as basename2, join as join5 } from "node:path";
+var TERMINAL_NON_RUNNING_STATUSES = /* @__PURE__ */ new Set([
+  "DONE",
+  "ERROR",
+  "INVALID",
+  "CANCELED",
+  "CANCELLED",
+  "FAILED",
+  "ABORTED",
+  "PAUSED"
+]);
+var ACTIVE_TRANSCRIPT_STATUSES = /* @__PURE__ */ new Set([
+  "PENDING",
+  "RUNNING",
+  "IN_PROGRESS",
+  "GENERATING",
+  "STREAMING"
+]);
+function isUserTurnEvent(ev) {
+  if (!ev) return false;
+  return ev.source === "USER" || ev.source === "USER_EXPLICIT" || ev.type === "USER_INPUT";
+}
+function isFinalAssistantReply(ev) {
+  if (!ev) return false;
+  const hasTools = Array.isArray(ev.tool_calls) && ev.tool_calls.length > 0;
+  if (hasTools) return false;
+  if (ev.type !== "PLANNER_RESPONSE") return false;
+  const status = String(ev.status || "").toUpperCase();
+  if (status && status !== "DONE") return false;
+  return typeof ev.content === "string" && ev.content.trim().length > 0;
+}
 var TOOL_LABEL_MAP = {
   read_file: "\u8BFB\u53D6\u6587\u4EF6",
   write_file: "\u5199\u5165\u6587\u4EF6",
@@ -2246,26 +2292,33 @@ var TaskProgressService = class {
   constructor(brainRoot) {
     this.brainRoot = brainRoot || join5(homedir4(), ".gemini", "antigravity", "brain");
   }
-  getTaskProgress(conversationId) {
+  getTranscriptStamp(conversationId) {
     const cid = (conversationId || "").trim();
-    if (!cid) return null;
+    if (!cid) return "";
     const convDir = join5(this.brainRoot, cid);
-    if (!existsSync5(convDir)) return null;
+    if (!existsSync5(convDir)) return "";
     const transcriptPath = join5(convDir, ".system_generated", "logs", "transcript.jsonl");
     const taskMdPath = join5(convDir, "task.md");
     const planMdPath = join5(convDir, "plan.md");
     const statStamp = (p) => {
       try {
         const s = statSync3(p);
-        return `${s.mtimeMs}:${s.size}`;
+        return `${Math.trunc(s.mtimeMs)}:${s.size}`;
       } catch {
         return "0";
       }
     };
-    const stamp = `${statStamp(transcriptPath)}|${statStamp(taskMdPath)}|${statStamp(planMdPath)}`;
+    return `${statStamp(transcriptPath)}|${statStamp(taskMdPath)}|${statStamp(planMdPath)}`;
+  }
+  parseConversationFiles(cid, nowMs) {
+    const convDir = join5(this.brainRoot, cid);
+    if (!existsSync5(convDir)) return null;
+    const transcriptPath = join5(convDir, ".system_generated", "logs", "transcript.jsonl");
+    const taskMdPath = join5(convDir, "task.md");
+    const stamp = this.getTranscriptStamp(cid);
     const hit = this.cache.get(cid);
     if (hit && hit.stamp === stamp) {
-      return hit.snapshot;
+      return hit;
     }
     const lines = existsSync5(transcriptPath) ? readTailLines(transcriptPath) : [];
     const parsedLines = [];
@@ -2277,15 +2330,15 @@ var TaskProgressService = class {
     }
     let turnStartIdx = 0;
     for (let i = parsedLines.length - 1; i >= 0; i--) {
-      if (parsedLines[i].source === "USER") {
+      if (isUserTurnEvent(parsedLines[i])) {
         turnStartIdx = i;
         break;
       }
     }
     const turnEvents = parsedLines.slice(turnStartIdx);
     const firstTs = turnEvents.find((e) => e.created_at)?.created_at;
-    const lastEvent = turnEvents[turnEvents.length - 1];
-    const startedAtMs = firstTs ? Date.parse(firstTs) : Date.now();
+    const lastEvent = turnEvents[turnEvents.length - 1] ?? null;
+    const startedAtMs = firstTs ? Date.parse(firstTs) : nowMs;
     const updatedAtMs = lastEvent?.created_at ? Date.parse(lastEvent.created_at) : startedAtMs;
     let latestSteps = [];
     let latestFocus = "";
@@ -2339,14 +2392,13 @@ var TaskProgressService = class {
           }
           toolCallCount++;
           const { label, detail } = summarizeToolCall(call);
-          const isLastEvent = i === turnEvents.length - 1;
           const durationMs = nextTs && nextTs >= evTs ? nextTs - evTs : null;
           timeline.push({
             id: `${ev.step_index ?? i}-${toolCallCount}`,
             toolName: name,
             label,
             detail,
-            status: isLastEvent && ev.status !== "DONE" ? "running" : "done",
+            status: "done",
             durationMs,
             timestampMs: evTs
           });
@@ -2367,30 +2419,103 @@ var TaskProgressService = class {
       } catch {
       }
     }
+    const entry = {
+      stamp,
+      source,
+      latestSteps,
+      latestFocus,
+      toolCallCount,
+      errorCount,
+      lastErrorReason,
+      activeSubagents,
+      timeline,
+      startedAtMs,
+      updatedAtMs,
+      turnEventCount: turnEvents.length,
+      lastEvent,
+      lastEventHasToolCalls: Array.isArray(lastEvent?.tool_calls) && lastEvent.tool_calls.length > 0,
+      lastEventIsUser: isUserTurnEvent(lastEvent),
+      lastEventIsFinalReply: isFinalAssistantReply(lastEvent)
+    };
+    this.cache.set(cid, entry);
+    return entry;
+  }
+  getTaskProgress(conversationId, options) {
+    const cid = (conversationId || "").trim();
+    if (!cid) return null;
+    const nowMs = typeof options?.nowMs === "number" && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    const runState = options?.runState ?? null;
+    const parsed = this.parseConversationFiles(cid, nowMs);
+    if (!parsed) {
+      if (runState === "RUN_STATE_RUNNING") {
+        return {
+          conversationId: cid,
+          source: "transcript",
+          phase: "thinking",
+          runState,
+          headline: "\u6A21\u578B\u601D\u8003\u4E0E\u63A8\u6F14\u4E2D",
+          subline: "",
+          totalSteps: 0,
+          completedSteps: 0,
+          percent: null,
+          toolCallCount: 0,
+          errorCount: 0,
+          startedAtMs: nowMs,
+          updatedAtMs: nowMs,
+          elapsedMs: 0,
+          items: [],
+          recentTimeline: []
+        };
+      }
+      return null;
+    }
+    const {
+      source,
+      latestSteps,
+      latestFocus,
+      toolCallCount,
+      errorCount,
+      lastErrorReason,
+      activeSubagents,
+      timeline,
+      startedAtMs,
+      updatedAtMs,
+      turnEventCount,
+      lastEvent,
+      lastEventHasToolCalls,
+      lastEventIsUser,
+      lastEventIsFinalReply
+    } = parsed;
     const totalSteps = latestSteps.filter((s) => s.status !== "skipped").length;
     const completedSteps = latestSteps.filter((s) => s.status === "done").length;
     const hasInProgressStep = latestSteps.some((s) => s.status === "in_progress");
     const hasFailedStep = latestSteps.some((s) => s.status === "failed");
     const percent = totalSteps > 0 ? Math.round(completedSteps / totalSteps * 100) : null;
-    const ageSinceLastMs = Math.max(0, Date.now() - updatedAtMs);
-    const lastHasToolCalls = Array.isArray(lastEvent?.tool_calls) && lastEvent.tool_calls.length > 0;
-    const lastIsUser = lastEvent?.source === "USER";
-    const isLikelyRunning = hasInProgressStep || lastEvent?.status && lastEvent.status !== "DONE" || (lastIsUser || lastHasToolCalls) && ageSinceLastMs < 45e3;
+    const ageSinceLastMs = Math.max(0, nowMs - updatedAtMs);
+    const lastStatus = String(lastEvent?.status || "").toUpperCase();
+    const isLastCanceled = lastStatus === "CANCELED" || lastStatus === "CANCELLED" || lastStatus === "PAUSED";
+    const isLastError = lastEvent?.type === "ERROR_MESSAGE" || lastStatus === "ERROR" || lastStatus === "FAILED";
+    let isLikelyRunning = false;
+    if (runState === "RUN_STATE_RUNNING") {
+      isLikelyRunning = true;
+    } else if (runState === "RUN_STATE_IDLE" || runState === "RUN_STATE_CANCELLING") {
+      isLikelyRunning = false;
+    } else if (!lastEventIsFinalReply && !TERMINAL_NON_RUNNING_STATUSES.has(lastStatus)) {
+      isLikelyRunning = ACTIVE_TRANSCRIPT_STATUSES.has(lastStatus) && ageSinceLastMs < 12e4 || (lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === "GENERIC") && ageSinceLastMs < 45e3 || hasInProgressStep && ageSinceLastMs < 18e4;
+    } else if (!lastEventIsFinalReply && lastStatus === "DONE") {
+      isLikelyRunning = (lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === "GENERIC") && ageSinceLastMs < 45e3 || hasInProgressStep && ageSinceLastMs < 18e4;
+    }
     let phase = "idle";
     let headline = "\u7B49\u5F85\u65B0\u4EFB\u52A1";
     let subline = "";
-    if (hasFailedStep || errorCount > 0 && !isLikelyRunning && lastEvent?.type === "ERROR_MESSAGE") {
-      phase = "error";
-      headline = "\u6267\u884C\u9047\u5230\u5F02\u5E38";
-      subline = lastErrorReason || "\u8BF7\u67E5\u770B\u5BF9\u8BDD\u8F93\u51FA\u6392\u67E5\u8BE6\u60C5";
-    } else if (isLikelyRunning) {
+    if (isLikelyRunning) {
       if (latestFocus) {
-        phase = lastHasToolCalls ? "running_tool" : "thinking";
+        phase = lastEventHasToolCalls ? "running_tool" : "thinking";
         headline = latestFocus;
       } else if (activeSubagents > 0 && timeline.some((t) => t.toolName === "invoke_subagent")) {
         phase = "waiting_subagent";
         headline = `\u5E76\u884C\u534F\u4F5C\u4E2D\uFF08${activeSubagents} \u4E2A\u5B50\u4EFB\u52A1\uFF09`;
-      } else if (lastHasToolCalls && timeline.length > 0) {
+      } else if (lastEventHasToolCalls && timeline.length > 0) {
         phase = "running_tool";
         headline = `\u6B63\u5728\u6267\u884C\uFF1A${timeline[timeline.length - 1].label}`;
       } else {
@@ -2402,16 +2527,29 @@ var TaskProgressService = class {
       } else if (totalSteps > 0) {
         subline = `\u6E05\u5355\u8FDB\u5EA6 ${completedSteps}/${totalSteps}`;
       }
-    } else if (totalSteps > 0 || toolCallCount > 0 || turnEvents.length > 1) {
+    } else if (hasFailedStep || errorCount > 0 && isLastError) {
+      phase = "error";
+      headline = "\u6267\u884C\u9047\u5230\u5F02\u5E38";
+      subline = lastErrorReason || "\u8BF7\u67E5\u770B\u5BF9\u8BDD\u8F93\u51FA\u6392\u67E5\u8BE6\u60C5";
+    } else if (runState === "RUN_STATE_CANCELLING" || isLastCanceled || turnEventCount > 0 && (hasInProgressStep || !lastEventIsFinalReply && (lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === "GENERIC"))) {
+      phase = "paused";
+      headline = totalSteps > 0 ? `\u4EFB\u52A1\u5DF2\u6682\u505C\uFF08${completedSteps}/${totalSteps}\uFF09` : "\u4EFB\u52A1\u5DF2\u6682\u505C";
+      subline = runState === "RUN_STATE_CANCELLING" ? "\u6B63\u5728\u505C\u6B62\u6267\u884C" : toolCallCount > 0 ? `\u5DF2\u6267\u884C ${toolCallCount} \u6B21\u5DE5\u5177\u64CD\u4F5C \xB7 \u7B49\u5F85\u7EE7\u7EED` : "\u6267\u884C\u5DF2\u6682\u505C \xB7 \u7B49\u5F85\u7EE7\u7EED";
+    } else if (totalSteps > 0 || toolCallCount > 0 || turnEventCount > 1 || lastEventIsFinalReply) {
       phase = "completed";
       headline = totalSteps > 0 ? completedSteps >= totalSteps ? `\u5DF2\u5B8C\u6210 ${completedSteps}/${totalSteps} \u9879\u4EFB\u52A1` : `\u4EFB\u52A1\u8FDB\u5EA6 ${completedSteps}/${totalSteps}` : "\u672C\u8F6E\u54CD\u5E94\u5DF2\u5B8C\u6210";
       subline = toolCallCount > 0 ? `\u5171\u6267\u884C ${toolCallCount} \u6B21\u5DE5\u5177\u64CD\u4F5C` : "";
     }
-    const elapsedMs = Math.max(0, (isLikelyRunning ? Date.now() : updatedAtMs) - startedAtMs);
-    const snapshot = {
+    const elapsedMs = Math.max(0, (isLikelyRunning ? nowMs : updatedAtMs) - startedAtMs);
+    const recentTimeline = timeline.slice(-12).reverse().map((item, idx) => ({
+      ...item,
+      status: isLikelyRunning && lastEventHasToolCalls && idx === 0 ? "running" : "done"
+    }));
+    return {
       conversationId: cid,
       source,
       phase,
+      runState,
       headline,
       subline,
       totalSteps,
@@ -2423,10 +2561,8 @@ var TaskProgressService = class {
       updatedAtMs,
       elapsedMs,
       items: latestSteps.slice(0, 14),
-      recentTimeline: timeline.slice(-12).reverse()
+      recentTimeline
     };
-    this.cache.set(cid, { stamp, snapshot });
-    return snapshot;
   }
 };
 
@@ -8379,7 +8515,8 @@ async function buildOverview(mode, options) {
     lowThresholdPercent: settings.quota.lowThresholdPercent
   });
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
-  const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId) : null;
+  const runState = activeSession ? await fetchConversationRunState(activeSession.conversationId, 1e3) : null;
+  const taskProgress = activeSession ? taskProgressService.getTaskProgress(activeSession.conversationId, { runState }) : null;
   const richUsage = mode === "dashboard" ? analyticsService.getRichUsageDashboard("30d", 140) : null;
   const detailedUsage = mode === "dashboard" ? analyticsService.getDetailedUsageBundle(220, 120) : null;
   const titleState = activeSession ? loadThreadState(dataDir, activeSession.conversationId) : null;

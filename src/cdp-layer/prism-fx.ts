@@ -575,8 +575,19 @@ export class ComposerAuroraOverlay {
     return this.targetSpeedRate;
   }
 
-  public setState(next: HorizonGlowState): void {
+  public setState(next: HorizonGlowState, options?: { immediate?: boolean }): void {
     if (this.destroyed || !this.canvas) return;
+    const immediate = Boolean(options?.immediate);
+
+    if (next === 'idle' && immediate) {
+      this.state = 'idle';
+      this.masterOpacity = 0;
+      this.holdUntilMs = 0;
+      this.fadeStartMs = 0;
+      this.setVisualStage('idle');
+      this.stopLoop();
+      return;
+    }
 
     const isFadingOut =
       this.visualStage.startsWith('fading-') ||
@@ -585,7 +596,13 @@ export class ComposerAuroraOverlay {
       this.visualStage === 'error';
     // 正在自然渐隐结束态时，忽略后续例行 idle 轮询，不打断退场渐隐
     if (next === 'idle' && isFadingOut) return;
-    if (next === this.state && next !== 'success' && next !== 'error') return;
+    if (next === this.state && next !== 'success' && next !== 'error') {
+      // 运行中若因布局退避或可见性切换导致 rAF 暂停，再次收到 working 信号时自愈拉起循环
+      if (next === 'working' && this.rafId === null) {
+        this.ensureLoop();
+      }
+      return;
+    }
 
     const now = performance.now();
     this.state = next;
@@ -598,7 +615,7 @@ export class ComposerAuroraOverlay {
       }
       this.holdUntilMs = 0;
       this.fadeStartMs = now;
-      this.fadeDurationMs = 1500;
+      this.fadeDurationMs = 1100;
       this.setVisualStage('fading-idle');
       this.ensureLoop();
       return;
@@ -631,7 +648,7 @@ export class ComposerAuroraOverlay {
     this.layoutResumeTimer = window.setTimeout(() => {
       this.layoutResumeTimer = null;
       if (this.destroyed || document.hidden) return;
-      if (this.state === 'working') {
+      if (this.isActive()) {
         this.ensureLoop();
       }
     }, durationMs + 40);
@@ -1911,9 +1928,9 @@ export class PrismInteractiveFx {
     this.ensureRunning();
   }
 
-  public setHorizonState(state: HorizonGlowState): void {
+  public setHorizonState(state: HorizonGlowState, options?: { immediate?: boolean }): void {
     if (this.destroyed) return;
-    this.composerAurora.setState(state);
+    this.composerAurora.setState(state, options);
   }
 
   public setStreamingTps(tps: number | null | undefined): void {

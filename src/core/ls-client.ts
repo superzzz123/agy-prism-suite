@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ConversationRunState } from '../shared/types.js';
 
 export interface LsEndpoint {
   baseUrl: string;
@@ -201,4 +202,32 @@ export async function callConversationServiceRpc<T>(
     }
   }
   return lastResult;
+}
+
+export function normalizeConversationRunState(raw: unknown): ConversationRunState | null {
+  if (raw === 'RUN_STATE_RUNNING' || raw === 'RUN_STATE_CANCELLING' || raw === 'RUN_STATE_IDLE') {
+    return raw;
+  }
+  return null;
+}
+
+interface GetConversationStateResponse {
+  state?: { runState?: string };
+  conversation?: { state?: { runState?: string } };
+}
+
+export async function fetchConversationRunState(
+  conversationId?: string | null,
+  timeoutMs = 1200
+): Promise<ConversationRunState | null> {
+  const cid = typeof conversationId === 'string' ? conversationId.trim() : '';
+  if (!cid) return null;
+  const res = await callConversationServiceRpc<GetConversationStateResponse>(
+    'GetConversation',
+    { conversationId: cid },
+    timeoutMs
+  );
+  if (!res.ok || !res.data) return null;
+  const raw = res.data.state?.runState ?? res.data.conversation?.state?.runState;
+  return normalizeConversationRunState(raw);
 }

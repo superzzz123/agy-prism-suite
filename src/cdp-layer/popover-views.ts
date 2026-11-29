@@ -1628,20 +1628,24 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
   const ringStroke =
     tp?.phase === 'error'
       ? '#fb7185'
-      : tp?.phase === 'completed'
-        ? '#22c55e'
-        : isRunning
-          ? '#38bdf8'
-          : '#94a3b8';
+      : tp?.phase === 'paused'
+        ? '#f59e0b'
+        : tp?.phase === 'completed'
+          ? '#22c55e'
+          : isRunning
+            ? '#38bdf8'
+            : '#94a3b8';
 
   const phasePill =
     !tp || tp.phase === 'idle'
       ? { cls: '', txt: '空闲待命' }
-      : tp.phase === 'completed'
-        ? { cls: 'is-ok', txt: '本轮已完成' }
-        : tp.phase === 'error'
-          ? { cls: 'is-danger', txt: '执行异常' }
-          : { cls: 'is-warn', txt: '持续运行中' };
+      : tp.phase === 'paused'
+        ? { cls: 'is-warn', txt: '已暂停' }
+        : tp.phase === 'completed'
+          ? { cls: 'is-ok', txt: '本轮已完成' }
+          : tp.phase === 'error'
+            ? { cls: 'is-danger', txt: '执行异常' }
+            : { cls: 'is-warn', txt: '持续运行中' };
 
   const liveElapsedMs = tp ? (isRunning ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) : 0;
   const stepDurs = (tp?.recentTimeline ?? [])
@@ -1651,11 +1655,13 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
   const phaseSubText =
     !tp || tp.phase === 'idle'
       ? '等待指令触发'
-      : tp.phase === 'completed'
-        ? '全部步骤已收敛'
-        : tp.phase === 'error'
-          ? '请检查异常回执'
-          : '持续同步最新进度';
+      : tp.phase === 'paused'
+        ? '执行已暂停，可随时继续'
+        : tp.phase === 'completed'
+          ? '全部步骤已收敛'
+          : tp.phase === 'error'
+            ? '请检查异常回执'
+            : '持续同步最新进度';
 
   return `
     <div class="cv-top-strip">

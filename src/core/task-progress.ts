@@ -5,14 +5,72 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import type {
+  ConversationRunState,
   TaskProgressItem,
   TaskProgressSnapshot,
   TaskTimelineStep
 } from '../shared/types.js';
 
-interface CachedTaskSnapshot {
+export interface TaskProgressQueryOptions {
+  runState?: ConversationRunState | null;
+  nowMs?: number;
+}
+
+interface ParsedTranscriptCacheEntry {
   stamp: string;
-  snapshot: TaskProgressSnapshot;
+  source: TaskProgressSnapshot['source'];
+  latestSteps: TaskProgressItem[];
+  latestFocus: string;
+  toolCallCount: number;
+  errorCount: number;
+  lastErrorReason: string;
+  activeSubagents: number;
+  timeline: TaskTimelineStep[];
+  startedAtMs: number;
+  updatedAtMs: number;
+  turnEventCount: number;
+  lastEvent: RawTranscriptLine | null;
+  lastEventHasToolCalls: boolean;
+  lastEventIsUser: boolean;
+  lastEventIsFinalReply: boolean;
+}
+
+const TERMINAL_NON_RUNNING_STATUSES = new Set([
+  'DONE',
+  'ERROR',
+  'INVALID',
+  'CANCELED',
+  'CANCELLED',
+  'FAILED',
+  'ABORTED',
+  'PAUSED'
+]);
+
+const ACTIVE_TRANSCRIPT_STATUSES = new Set([
+  'PENDING',
+  'RUNNING',
+  'IN_PROGRESS',
+  'GENERATING',
+  'STREAMING'
+]);
+
+export function isRunningTaskPhase(phase?: TaskProgressSnapshot['phase'] | null): boolean {
+  return phase === 'thinking' || phase === 'running_tool' || phase === 'waiting_subagent';
+}
+
+function isUserTurnEvent(ev: RawTranscriptLine | undefined | null): boolean {
+  if (!ev) return false;
+  return ev.source === 'USER' || ev.source === 'USER_EXPLICIT' || ev.type === 'USER_INPUT';
+}
+
+function isFinalAssistantReply(ev: RawTranscriptLine | undefined | null): boolean {
+  if (!ev) return false;
+  const hasTools = Array.isArray(ev.tool_calls) && ev.tool_calls.length > 0;
+  if (hasTools) return false;
+  if (ev.type !== 'PLANNER_RESPONSE') return false;
+  const status = String(ev.status || '').toUpperCase();
+  if (status && status !== 'DONE') return false;
+  return typeof ev.content === 'string' && ev.content.trim().length > 0;
 }
 
 interface RawToolCall {
@@ -156,36 +214,41 @@ function readTailLines(filePath: string, maxBytes = 1_400_000): string[] {
 
 export class TaskProgressService {
   private readonly brainRoot: string;
-  private readonly cache = new Map<string, CachedTaskSnapshot>();
+  private readonly cache = new Map<string, ParsedTranscriptCacheEntry>();
 
   constructor(brainRoot?: string) {
     this.brainRoot = brainRoot || join(homedir(), '.gemini', 'antigravity', 'brain');
   }
 
-  getTaskProgress(conversationId?: string | null): TaskProgressSnapshot | null {
+  getTranscriptStamp(conversationId?: string | null): string {
     const cid = (conversationId || '').trim();
-    if (!cid) return null;
+    if (!cid) return '';
+    const convDir = join(this.brainRoot, cid);
+    if (!existsSync(convDir)) return '';
+    const transcriptPath = join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
+    const taskMdPath = join(convDir, 'task.md');
+    const planMdPath = join(convDir, 'plan.md');
+    const statStamp = (p: string): string => {
+      try {
+        const s = statSync(p);
+        return `${Math.trunc(s.mtimeMs)}:${s.size}`;
+      } catch {
+        return '0';
+      }
+    };
+    return `${statStamp(transcriptPath)}|${statStamp(taskMdPath)}|${statStamp(planMdPath)}`;
+  }
 
+  private parseConversationFiles(cid: string, nowMs: number): ParsedTranscriptCacheEntry | null {
     const convDir = join(this.brainRoot, cid);
     if (!existsSync(convDir)) return null;
 
     const transcriptPath = join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
     const taskMdPath = join(convDir, 'task.md');
-    const planMdPath = join(convDir, 'plan.md');
-
-    const statStamp = (p: string): string => {
-      try {
-        const s = statSync(p);
-        return `${s.mtimeMs}:${s.size}`;
-      } catch {
-        return '0';
-      }
-    };
-
-    const stamp = `${statStamp(transcriptPath)}|${statStamp(taskMdPath)}|${statStamp(planMdPath)}`;
+    const stamp = this.getTranscriptStamp(cid);
     const hit = this.cache.get(cid);
     if (hit && hit.stamp === stamp) {
-      return hit.snapshot;
+      return hit;
     }
 
     const lines = existsSync(transcriptPath) ? readTailLines(transcriptPath) : [];
@@ -198,10 +261,10 @@ export class TaskProgressService {
       }
     }
 
-    // 定位最新一轮用户消息起始下标
+    // 定位最新一轮用户消息起始下标（兼容真实 transcript 的 USER_EXPLICIT / USER_INPUT 与单测的 USER）
     let turnStartIdx = 0;
     for (let i = parsedLines.length - 1; i >= 0; i--) {
-      if (parsedLines[i].source === 'USER') {
+      if (isUserTurnEvent(parsedLines[i])) {
         turnStartIdx = i;
         break;
       }
@@ -209,8 +272,8 @@ export class TaskProgressService {
 
     const turnEvents = parsedLines.slice(turnStartIdx);
     const firstTs = turnEvents.find((e) => e.created_at)?.created_at;
-    const lastEvent = turnEvents[turnEvents.length - 1];
-    const startedAtMs = firstTs ? Date.parse(firstTs) : Date.now();
+    const lastEvent = turnEvents[turnEvents.length - 1] ?? null;
+    const startedAtMs = firstTs ? Date.parse(firstTs) : nowMs;
     const updatedAtMs = lastEvent?.created_at ? Date.parse(lastEvent.created_at) : startedAtMs;
 
     let latestSteps: TaskProgressItem[] = [];
@@ -275,14 +338,13 @@ export class TaskProgressService {
 
           toolCallCount++;
           const { label, detail } = summarizeToolCall(call);
-          const isLastEvent = i === turnEvents.length - 1;
           const durationMs = nextTs && nextTs >= evTs ? nextTs - evTs : null;
           timeline.push({
             id: `${ev.step_index ?? i}-${toolCallCount}`,
             toolName: name,
             label,
             detail,
-            status: isLastEvent && ev.status !== 'DONE' ? 'running' : 'done',
+            status: 'done',
             durationMs,
             timestampMs: evTs
           });
@@ -308,37 +370,125 @@ export class TaskProgressService {
       }
     }
 
+    const entry: ParsedTranscriptCacheEntry = {
+      stamp,
+      source,
+      latestSteps,
+      latestFocus,
+      toolCallCount,
+      errorCount,
+      lastErrorReason,
+      activeSubagents,
+      timeline,
+      startedAtMs,
+      updatedAtMs,
+      turnEventCount: turnEvents.length,
+      lastEvent,
+      lastEventHasToolCalls: Array.isArray(lastEvent?.tool_calls) && lastEvent.tool_calls.length > 0,
+      lastEventIsUser: isUserTurnEvent(lastEvent),
+      lastEventIsFinalReply: isFinalAssistantReply(lastEvent)
+    };
+    this.cache.set(cid, entry);
+    return entry;
+  }
+
+  getTaskProgress(
+    conversationId?: string | null,
+    options?: TaskProgressQueryOptions
+  ): TaskProgressSnapshot | null {
+    const cid = (conversationId || '').trim();
+    if (!cid) return null;
+
+    const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    const runState = options?.runState ?? null;
+    const parsed = this.parseConversationFiles(cid, nowMs);
+
+    if (!parsed) {
+      if (runState === 'RUN_STATE_RUNNING') {
+        return {
+          conversationId: cid,
+          source: 'transcript',
+          phase: 'thinking',
+          runState,
+          headline: '模型思考与推演中',
+          subline: '',
+          totalSteps: 0,
+          completedSteps: 0,
+          percent: null,
+          toolCallCount: 0,
+          errorCount: 0,
+          startedAtMs: nowMs,
+          updatedAtMs: nowMs,
+          elapsedMs: 0,
+          items: [],
+          recentTimeline: []
+        };
+      }
+      return null;
+    }
+
+    const {
+      source,
+      latestSteps,
+      latestFocus,
+      toolCallCount,
+      errorCount,
+      lastErrorReason,
+      activeSubagents,
+      timeline,
+      startedAtMs,
+      updatedAtMs,
+      turnEventCount,
+      lastEvent,
+      lastEventHasToolCalls,
+      lastEventIsUser,
+      lastEventIsFinalReply
+    } = parsed;
+
     const totalSteps = latestSteps.filter((s) => s.status !== 'skipped').length;
     const completedSteps = latestSteps.filter((s) => s.status === 'done').length;
     const hasInProgressStep = latestSteps.some((s) => s.status === 'in_progress');
     const hasFailedStep = latestSteps.some((s) => s.status === 'failed');
     const percent = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : null;
 
-    // 推断当前精细运行阶段
-    const ageSinceLastMs = Math.max(0, Date.now() - updatedAtMs);
-    const lastHasToolCalls = Array.isArray(lastEvent?.tool_calls) && lastEvent.tool_calls.length > 0;
-    const lastIsUser = lastEvent?.source === 'USER';
-    const isLikelyRunning =
-      hasInProgressStep ||
-      (lastEvent?.status && lastEvent.status !== 'DONE') ||
-      ((lastIsUser || lastHasToolCalls) && ageSinceLastMs < 45_000);
+    const ageSinceLastMs = Math.max(0, nowMs - updatedAtMs);
+    const lastStatus = String(lastEvent?.status || '').toUpperCase();
+    const isLastCanceled = lastStatus === 'CANCELED' || lastStatus === 'CANCELLED' || lastStatus === 'PAUSED';
+    const isLastError =
+      lastEvent?.type === 'ERROR_MESSAGE' || lastStatus === 'ERROR' || lastStatus === 'FAILED';
+
+    // 运行态判定优先级：
+    // 1. 存在官方 ConversationService.GetConversation 的权威 runState 时严格以服务端状态为准
+    //    （彻底杜绝工具与思考间隙误判“已完成”，也杜绝已暂停/取消任务因遗留 in_progress 误判“运行中”）；
+    // 2. 离线/无 runState 回退时使用带超时上限的安全启发式，且终态回复/错误/取消绝不误判为运行中。
+    let isLikelyRunning = false;
+    if (runState === 'RUN_STATE_RUNNING') {
+      isLikelyRunning = true;
+    } else if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') {
+      isLikelyRunning = false;
+    } else if (!lastEventIsFinalReply && !TERMINAL_NON_RUNNING_STATUSES.has(lastStatus)) {
+      isLikelyRunning =
+        (ACTIVE_TRANSCRIPT_STATUSES.has(lastStatus) && ageSinceLastMs < 120_000) ||
+        ((lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC') && ageSinceLastMs < 45_000) ||
+        (hasInProgressStep && ageSinceLastMs < 180_000);
+    } else if (!lastEventIsFinalReply && lastStatus === 'DONE') {
+      isLikelyRunning =
+        ((lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC') && ageSinceLastMs < 45_000) ||
+        (hasInProgressStep && ageSinceLastMs < 180_000);
+    }
 
     let phase: TaskProgressSnapshot['phase'] = 'idle';
     let headline = '等待新任务';
     let subline = '';
 
-    if (hasFailedStep || (errorCount > 0 && !isLikelyRunning && lastEvent?.type === 'ERROR_MESSAGE')) {
-      phase = 'error';
-      headline = '执行遇到异常';
-      subline = lastErrorReason || '请查看对话输出排查详情';
-    } else if (isLikelyRunning) {
+    if (isLikelyRunning) {
       if (latestFocus) {
-        phase = lastHasToolCalls ? 'running_tool' : 'thinking';
+        phase = lastEventHasToolCalls ? 'running_tool' : 'thinking';
         headline = latestFocus;
       } else if (activeSubagents > 0 && timeline.some((t) => t.toolName === 'invoke_subagent')) {
         phase = 'waiting_subagent';
         headline = `并行协作中（${activeSubagents} 个子任务）`;
-      } else if (lastHasToolCalls && timeline.length > 0) {
+      } else if (lastEventHasToolCalls && timeline.length > 0) {
         phase = 'running_tool';
         headline = `正在执行：${timeline[timeline.length - 1].label}`;
       } else {
@@ -350,7 +500,26 @@ export class TaskProgressService {
       } else if (totalSteps > 0) {
         subline = `清单进度 ${completedSteps}/${totalSteps}`;
       }
-    } else if (totalSteps > 0 || toolCallCount > 0 || turnEvents.length > 1) {
+    } else if (hasFailedStep || (errorCount > 0 && isLastError)) {
+      phase = 'error';
+      headline = '执行遇到异常';
+      subline = lastErrorReason || '请查看对话输出排查详情';
+    } else if (
+      runState === 'RUN_STATE_CANCELLING' ||
+      isLastCanceled ||
+      (turnEventCount > 0 &&
+        (hasInProgressStep ||
+          (!lastEventIsFinalReply && (lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC'))))
+    ) {
+      phase = 'paused';
+      headline = totalSteps > 0 ? `任务已暂停（${completedSteps}/${totalSteps}）` : '任务已暂停';
+      subline =
+        runState === 'RUN_STATE_CANCELLING'
+          ? '正在停止执行'
+          : toolCallCount > 0
+            ? `已执行 ${toolCallCount} 次工具操作 · 等待继续`
+            : '执行已暂停 · 等待继续';
+    } else if (totalSteps > 0 || toolCallCount > 0 || turnEventCount > 1 || lastEventIsFinalReply) {
       phase = 'completed';
       headline =
         totalSteps > 0
@@ -361,12 +530,17 @@ export class TaskProgressService {
       subline = toolCallCount > 0 ? `共执行 ${toolCallCount} 次工具操作` : '';
     }
 
-    const elapsedMs = Math.max(0, (isLikelyRunning ? Date.now() : updatedAtMs) - startedAtMs);
+    const elapsedMs = Math.max(0, (isLikelyRunning ? nowMs : updatedAtMs) - startedAtMs);
+    const recentTimeline = timeline.slice(-12).reverse().map((item, idx) => ({
+      ...item,
+      status: isLikelyRunning && lastEventHasToolCalls && idx === 0 ? ('running' as const) : ('done' as const)
+    }));
 
-    const snapshot: TaskProgressSnapshot = {
+    return {
       conversationId: cid,
       source,
       phase,
+      runState,
       headline,
       subline,
       totalSteps,
@@ -378,10 +552,7 @@ export class TaskProgressService {
       updatedAtMs,
       elapsedMs,
       items: latestSteps.slice(0, 14),
-      recentTimeline: timeline.slice(-12).reverse()
+      recentTimeline
     };
-
-    this.cache.set(cid, { stamp, snapshot });
-    return snapshot;
   }
 }
