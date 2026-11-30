@@ -1,4 +1,5 @@
 import type { LocalePack } from '../types.js';
+import { PLUGIN_UI_EN } from './plugin-ui-en.js';
 
 export const LOCALE_EN: LocalePack = {
   code: 'en',
@@ -9,44 +10,5 @@ export const LOCALE_EN: LocalePack = {
   // 英文为 Antigravity 源语言，宿主文本保持原貌零改写
   exact: {},
   patterns: [],
-  pluginUi: {
-    'brand.subtitle': 'Global Analytics & Prism Engine · Updated {time}',
-    'topbar.theme': 'Theme: {theme}',
-    'topbar.refresh': 'Refresh',
-    'topbar.refreshing': 'Refreshing...',
-    'tab.overview': 'Global Overview',
-    'tab.quota': 'Models & Quota',
-    'tab.analytics': 'Global Overview',
-    'tab.search': 'Session Center',
-    'tab.hooks': 'Diagnostics',
-    'tab.settings': 'Preferences',
-    'settings.appearance.title': 'Visual Themes & Motion',
-    'settings.appearance.theme': 'Color Theme',
-    'settings.appearance.theme.desc': '10 curated light & dark themes (5 soothing light palettes) synced across panels and host',
-    'settings.theme.obsidian': 'Eclipse Obsidian',
-    'settings.theme.pine': 'Smoky Pine',
-    'settings.theme.aurora': 'Aurora Borealis',
-    'settings.theme.nord': 'Nord Polar Night',
-    'settings.theme.crystal': 'Glacier Quartz',
-    'settings.theme.paper': 'Flexoki Paper',
-    'settings.theme.latte': 'Catppuccin Latte',
-    'settings.theme.dawn': 'Rosé Pine Dawn',
-    'settings.theme.sage': 'Everforest Sage',
-    'settings.theme.host': 'Follow System',
-    'settings.i18n.title': 'Language & Localization',
-    'settings.i18n.enabled': 'Enable Global Localization',
-    'settings.i18n.enabled.desc': 'Reversible live UI translation covering menus, popups & Settings options; turn off to restore original text immediately',
-    'settings.i18n.hostUi': 'Translate Antigravity Main UI & Settings',
-    'settings.i18n.hostUi.desc': 'Localize sidebar, system settings, dropdown options, menus & tooltips while never touching code or chat content',
-    'settings.i18n.pluginUi': 'Sync Plugin Dashboard Language',
-    'settings.i18n.pluginUi.desc': 'Apply the selected language to Agy Prism Suite tabs, controls and labels',
-    'settings.i18n.lang': 'Display Language',
-    'settings.i18n.lang.desc': 'Switch Simplified Chinese, Traditional Chinese, English, or custom extension language packs',
-    'settings.i18n.future': 'Reserved Future Language Slots & Extension Pack Entry',
-    'settings.i18n.exportBtn': 'Export Custom Locale Template',
-    'settings.layer1.title': 'Core Monitoring & Data',
-    'settings.autoTitle.title': 'Auto-Title Engine (Model / Effort / Custom Rules)',
-    'settings.fastSuite.title': 'agy-fast Code Acceleration Suite',
-    'settings.layer2.title': 'Desktop Experience & Prism Mascot'
-  }
+  pluginUi: PLUGIN_UI_EN
 };

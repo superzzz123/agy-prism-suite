@@ -3,6 +3,9 @@
 // 才会将提交识别为原生 /compact 命令；纯文本 "/compact" 会被当作普通消息发给模型。
 // 且宿主 Typeahead 菜单项的点击回调（selectAndClose）绑定在 role="option" 的内层子元素上，直接对外层 click() 不会冒泡向下触发。
 
+import { cdpT } from '../i18n/cdp-i18n.js';
+import { findLexicalCommand as lookupLexicalCommand, type LexicalEditorElement } from './composer-utils.js';
+
 export interface CompactTriggerResult {
   ok: boolean;
   message: string;
@@ -11,17 +14,6 @@ export interface CompactTriggerResult {
   sendBtnReady?: boolean;
   restoredEmpty?: boolean;
   activationMethod?: string;
-}
-
-interface LexicalLikeEditor {
-  _commands?: Map<unknown, unknown>;
-  dispatchCommand?: (command: unknown, payload: unknown) => boolean;
-  getEditorState?: () => { toJSON?: () => unknown; _nodeMap?: Map<string, { clear?: () => void }> };
-  update?: (fn: () => void) => void;
-}
-
-interface LexicalEditorElement extends HTMLElement {
-  __lexicalEditor?: LexicalLikeEditor;
 }
 
 function waitMs(ms: number): Promise<void> {
@@ -124,26 +116,11 @@ export function hasCompactSlashPill(editor: HTMLElement): boolean {
   return false;
 }
 
-function findLexicalCommand(editor: HTMLElement, commandType: string): unknown | null {
-  const lex = (editor as LexicalEditorElement).__lexicalEditor;
-  const cmds = lex?._commands;
-  if (!cmds || typeof cmds.keys !== 'function') return null;
-  for (const key of cmds.keys()) {
-    if (key && typeof key === 'object' && (key as { type?: unknown }).type === commandType) {
-      return key;
-    }
-    if (String(key) === commandType) {
-      return key;
-    }
-  }
-  return null;
-}
-
 function dispatchLexicalCommand(editor: HTMLElement, commandType: string, payload: unknown): boolean {
   const lex = (editor as LexicalEditorElement).__lexicalEditor;
   if (!lex || typeof lex.dispatchCommand !== 'function') return false;
-  const cmd = findLexicalCommand(editor, commandType);
-  if (!cmd) return false;
+  const cmd = lookupLexicalCommand(lex, commandType);
+  if (cmd === undefined) return false;
   try {
     lex.dispatchCommand(cmd, payload);
     return true;
@@ -502,7 +479,7 @@ export async function triggerSafeCompact(
   options?: { dryRun?: boolean; onStatus?: (msg: string) => void }
 ): Promise<CompactTriggerResult> {
   if (compactInFlight) {
-    return { ok: false, message: '正在执行上下文压缩，请稍候…' };
+    return { ok: false, message: cdpT('正在执行上下文压缩，请稍候…', 'Compacting context, please wait...') };
   }
   compactInFlight = true;
   try {
@@ -520,7 +497,7 @@ async function runSafeCompactInternal(
 
   if (!editor) {
     navigator.clipboard?.writeText('/compact').catch(() => {});
-    return { ok: false, message: '未定位到主对话输入框，已复制 /compact 到剪贴板' };
+    return { ok: false, message: cdpT('未定位到主对话输入框，已复制 /compact 到剪贴板', 'Main chat input not found; copied /compact to clipboard') };
   }
 
   let pillCreated = hasCompactSlashPill(editor);
@@ -531,14 +508,14 @@ async function runSafeCompactInternal(
     const existing = cleanEditorText(editor);
     if (existing.length > 0 && existing !== '/compact') {
       navigator.clipboard?.writeText('/compact').catch(() => {});
-      return { ok: false, message: '输入框已有草稿未覆盖，已复制 /compact' };
+      return { ok: false, message: cdpT('输入框已有草稿未覆盖，已复制 /compact', 'Composer already has a draft; copied /compact to clipboard') };
     }
 
     if (existing !== '/compact') {
       const wrote = await insertTextIntoLexicalEditor(editor, '/compact', 'replace_if_empty');
       if (!wrote.ok) {
         navigator.clipboard?.writeText('/compact').catch(() => {});
-        return { ok: false, message: '编辑器未接受自动写入，已复制 /compact，请粘贴发送' };
+        return { ok: false, message: cdpT('编辑器未接受自动写入，已复制 /compact，请粘贴发送', 'Editor rejected auto-insert; copied /compact — paste to send') };
       }
     } else {
       // 输入框已有纯文本 /compact 但菜单可能未开启：先聚焦光标置尾；若未弹菜单则清空重写一次以激活 Typeahead
@@ -551,7 +528,7 @@ async function runSafeCompactInternal(
         const rewrote = await insertTextIntoLexicalEditor(editor, '/compact', 'replace_if_empty');
         if (!rewrote.ok) {
           navigator.clipboard?.writeText('/compact').catch(() => {});
-          return { ok: false, message: '无法激活斜杠菜单，已复制 /compact，请手动键入 / 选择' };
+          return { ok: false, message: cdpT('无法激活斜杠菜单，已复制 /compact，请手动键入 / 选择', 'Unable to open slash menu; copied /compact — type / to select') };
         }
       }
     }
@@ -592,10 +569,10 @@ async function runSafeCompactInternal(
       ok: pillCreated && restoredEmpty,
       message:
         pillCreated && restoredEmpty
-          ? `dryRun 成功生成原生 /compact 指令（${activationMethod || 'unknown'}）且已清空复原`
+          ? cdpT(`dryRun 成功生成原生 /compact 指令（${activationMethod || 'unknown'}）且已清空复原`, `dryRun created native /compact command (${activationMethod || 'unknown'}) and restored empty`)
           : !pillCreated
-            ? `dryRun 未能生成原生 /compact 实体节点（typeaheadFound=${typeaheadFound}）`
-            : 'dryRun 生成成功但编辑器未清空复原',
+            ? cdpT(`dryRun 未能生成原生 /compact 实体节点（typeaheadFound=${typeaheadFound}）`, `dryRun failed to create native /compact mention (typeaheadFound=${typeaheadFound})`)
+            : cdpT('dryRun 生成成功但编辑器未清空复原', 'dryRun succeeded but editor was not cleared'),
       typeaheadFound,
       pillCreated,
       sendBtnReady,
@@ -607,8 +584,8 @@ async function runSafeCompactInternal(
   // 严格安全门禁：未生成原生 slashCommand:compact Pill 时绝不点击发送，彻底杜绝纯文本 /compact 误发给模型！
   if (!pillCreated || !hasCompactSlashPill(editor)) {
     const message = typeaheadFound
-      ? '已展开斜杠菜单但未能自动选中原生 compact，请直接在菜单中点选 compact 执行压缩'
-      : '已填入 /compact 但未检测到原生斜杠菜单，请键入 / 并点选 compact 执行压缩';
+      ? cdpT('已展开斜杠菜单但未能自动选中原生 compact，请直接在菜单中点选 compact 执行压缩', 'Slash menu opened but could not auto-select compact; click compact in the menu to run')
+      : cdpT('已填入 /compact 但未检测到原生斜杠菜单，请键入 / 并点选 compact 执行压缩', 'Inserted /compact but native slash menu was not detected; type / and pick compact');
     options?.onStatus?.(message);
     return {
       ok: false,
@@ -628,7 +605,7 @@ async function runSafeCompactInternal(
   // 等待原生发送按钮解锁并提交（仅在确认原生 Pill 仍存在时提交）
   for (let i = 0; i < 14; i++) {
     if (!hasCompactSlashPill(editor) && cleanEditorText(editor) === '') {
-      const msg = '已触发原生 /compact 上下文压缩';
+      const msg = cdpT('已触发原生 /compact 上下文压缩', 'Triggered native /compact context compaction');
       options?.onStatus?.(msg);
       return {
         ok: true,
@@ -657,7 +634,7 @@ async function runSafeCompactInternal(
       }
 
       if (!hasCompactSlashPill(editor)) {
-        const msg = '已触发原生 /compact 上下文压缩';
+        const msg = cdpT('已触发原生 /compact 上下文压缩', 'Triggered native /compact context compaction');
         options?.onStatus?.(msg);
         return {
           ok: true,
@@ -675,7 +652,7 @@ async function runSafeCompactInternal(
   }
 
   // 原生 Pill 已就位但当前不可发送（例如会话正忙/加载中），保留已生成的原生指令提示用户
-  const pendingMsg = '已插入原生 /compact 指令，请待当前会话就绪后点击发送';
+  const pendingMsg = cdpT('已插入原生 /compact 指令，请待当前会话就绪后点击发送', 'Inserted native /compact command; click Send once the chat is ready');
   options?.onStatus?.(pendingMsg);
   return {
     ok: false,

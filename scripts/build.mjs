@@ -1,4 +1,5 @@
-import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { build, transform } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,34 +10,66 @@ const distDir = resolve(rootDir, 'dist');
 
 mkdirSync(distDir, { recursive: true });
 
+/** 将内置多语言词典单独产物化为 JSON（避免 mcp-server 与 cdp-sidecar 各自内联 ~148KB 重复前端词典） */
+async function buildBuiltinLocaleAssets() {
+  const regResult = await build({
+    entryPoints: [resolve(rootDir, 'src/i18n/registry.ts')],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    charset: 'utf8',
+    sourcemap: false
+  });
+  const b64 = Buffer.from(regResult.outputFiles[0].text, 'utf8').toString('base64');
+  const mod = await import(`data:text/javascript;base64,${b64}`);
+  const packs = Array.isArray(mod.BUILTIN_LOCALE_PACKS) ? mod.BUILTIN_LOCALE_PACKS : [];
+  const meta = packs.map((p) => ({
+    code: p.code,
+    name: p.name,
+    nativeName: p.nativeName,
+    direction: p.direction,
+    exactCount: Object.keys(p.exact || {}).length,
+    patternCount: Array.isArray(p.patterns) ? p.patterns.length : 0
+  }));
+  writeFileSync(resolve(distDir, 'builtin-locale-meta.json'), `${JSON.stringify(meta)}\n`, 'utf8');
+  writeFileSync(resolve(distDir, 'builtin-locales.json'), `${JSON.stringify(packs)}\n`, 'utf8');
+}
+
 async function main() {
-  // 1. 构建零依赖 Stdio MCP Server、agy-fast 开关代理桥接、上游同步 CLI 与三合一官方 Hooks（Node ESM）
+  // 1. 并发构建全部 Node 产物（MCP Server、代理桥接、CLI、Hooks 与 Sidecar）
   const nodeTargets = [
     { entry: 'src/mcp/server.ts', out: 'mcp-server.mjs' },
     { entry: 'src/mcp/agy-fast-bridge.ts', out: 'agy-fast-bridge.mjs' },
     { entry: 'src/cli/sync-agy-fast.ts', out: 'sync-agy-fast.mjs' },
+    { entry: 'src/cli/statusline.ts', out: 'cli-statusline.mjs' },
     { entry: 'src/hooks/session-start.ts', out: 'hook-session-start.mjs' },
     { entry: 'src/hooks/compact-rehydrate.ts', out: 'hook-compact-rehydrate.mjs' },
+    { entry: 'src/hooks/pre-tool-guard.ts', out: 'hook-pre-tool-guard.mjs' },
     { entry: 'src/hooks/auto-title.ts', out: 'hook-auto-title.mjs' },
     { entry: 'src/cdp-layer/sidecar.ts', out: 'cdp-sidecar.mjs' }
   ];
 
-  for (const t of nodeTargets) {
-    await build({
-      entryPoints: [resolve(rootDir, t.entry)],
-      outfile: resolve(distDir, t.out),
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      target: 'node22',
-      sourcemap: false,
-      minify: false,
-      external: ['node:sqlite'],
-      banner: {
-        js: '#!/usr/bin/env node\n'
-      }
-    });
-  }
+  const nodeBuildPromise = Promise.all(
+    nodeTargets.map((t) =>
+      build({
+        entryPoints: [resolve(rootDir, t.entry)],
+        outfile: resolve(distDir, t.out),
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node22',
+        charset: 'utf8',
+        sourcemap: false,
+        minify: true,
+        external: ['node:sqlite'],
+        banner: {
+          js: '#!/usr/bin/env node\n'
+        }
+      })
+    )
+  );
 
   // 2. 构建 Layer 2 净室宿主页客户端单文件 IIFE（供 cdp-sidecar 读取注入）
   await build({
@@ -44,6 +77,7 @@ async function main() {
     outfile: resolve(distDir, 'cdp-client.js'),
     bundle: true,
     platform: 'browser',
+    charset: 'utf8',
     format: 'iife',
     target: 'es2022',
     minify: true,
@@ -56,14 +90,23 @@ async function main() {
     bundle: true,
     write: false,
     platform: 'browser',
+    charset: 'utf8',
     format: 'esm',
     target: 'es2022',
     minify: true,
     sourcemap: false
   });
 
+  const localeAssetsPromise = buildBuiltinLocaleAssets();
+  const cssRaw = readFileSync(resolve(rootDir, 'src/app-ui/styles.css'), 'utf8');
+  const [, , cssResult] = await Promise.all([
+    nodeBuildPromise,
+    localeAssetsPromise,
+    transform(cssRaw, { loader: 'css', minify: true })
+  ]);
+
   const jsCode = uiResult.outputFiles[0].text;
-  const cssCode = readFileSync(resolve(rootDir, 'src/app-ui/styles.css'), 'utf8');
+  const cssCode = cssResult.code;
 
   // 防止脚本内联中出现 </script> 意外闭合标签
   const safeJs = jsCode.replace(/<\/script>/gi, '<\\/script>');
@@ -88,7 +131,38 @@ async function main() {
   const htmlOut = resolve(distDir, 'app.html');
   writeFileSync(htmlOut, html, 'utf8');
 
-  for (const file of ['mcp-server.mjs', 'agy-fast-bridge.mjs', 'sync-agy-fast.mjs', 'hook-session-start.mjs', 'hook-compact-rehydrate.mjs', 'hook-auto-title.mjs', 'cdp-sidecar.mjs', 'cdp-client.js', 'app.html']) {
+  // 4. 写入轻量构建元信息，供无 .git 目录的运行时包安装识别本地版本与提交
+  let buildVersion = '0.3.0';
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(rootDir, 'plugin.json'), 'utf8'));
+    if (manifest?.version) buildVersion = String(manifest.version).trim();
+  } catch {
+    // 忽略读取异常
+  }
+  let buildCommit = '';
+  try {
+    buildCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+  } catch {
+    buildCommit = '';
+  }
+  writeFileSync(
+    resolve(distDir, 'build-meta.json'),
+    `${JSON.stringify({ version: buildVersion, commit: buildCommit, builtAt: new Date().toISOString() }, null, 2)}\n`,
+    'utf8'
+  );
+
+  for (const file of [
+    ...nodeTargets.map((t) => t.out),
+    'cdp-client.js',
+    'app.html',
+    'builtin-locale-meta.json',
+    'builtin-locales.json',
+    'build-meta.json'
+  ]) {
     const size = (statSync(resolve(distDir, file)).size / 1024).toFixed(1);
     console.log(`[build] dist/${file.padEnd(28)} (${size} KB)`);
   }

@@ -2,6 +2,7 @@
 // 仅针对桌面 GUI 主进程，绝不修改客户端本体，绝不生成额外 .app，不误伤独立 CLI 进程。
 
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -17,6 +18,8 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { detectPlatformRuntime } from '../core/platform-env.js';
+import { pickLocaleText } from '../i18n/locale-utils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -114,15 +117,35 @@ function resolveDefaultWindowsAntigravityExe(env: NodeJS.ProcessEnv = process.en
 
 /** 按当前平台生成备用手动启动命令（绝不写死 macOS 路径） */
 export function formatManualLaunchCommand(
-  platform: NodeJS.Platform = process.platform,
+  platform?: NodeJS.Platform,
   targetPath?: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  locale?: string
 ): string {
+  const effectivePlatform = platform ?? process.platform;
   const cleaned = targetPath?.trim();
-  if (platform === 'darwin') {
+  // 只有省略平台时展示当前远端形态的指引；显式平台调用保持原有命令契约。
+  if (platform === undefined && effectivePlatform === 'linux') {
+    const runtime = detectPlatformRuntime({ env, locale });
+    if (runtime.isWsl2) {
+      return pickLocaleText(
+        locale,
+        '请在 Windows 侧启动 Antigravity：Antigravity.exe --remote-debugging-port=0',
+        'Launch Antigravity on Windows: Antigravity.exe --remote-debugging-port=0'
+      );
+    }
+    if (runtime.isRemoteSsh) {
+      return pickLocaleText(
+        locale,
+        '请在本地客户端开启桌面增强，或使用 SSH 端口转发并设置 AGY_CDP_HOST / AGY_CDP_PORT',
+        'Enable Layer 2 on your local desktop client, or forward the port over SSH with AGY_CDP_HOST / AGY_CDP_PORT'
+      );
+    }
+  }
+  if (effectivePlatform === 'darwin') {
     return `open -n -a "${cleaned || 'Antigravity'}" --args --remote-debugging-port=0`;
   }
-  if (platform === 'win32') {
+  if (effectivePlatform === 'win32') {
     const exe = cleaned || resolveDefaultWindowsAntigravityExe(env);
     return `& "${exe}" --remote-debugging-port=0`;
   }
@@ -337,14 +360,18 @@ export function loadRelaunchGuard(dataDir: string): RelaunchGuardState | null {
 }
 
 function saveRelaunchGuard(dataDir: string, state: RelaunchGuardState): void {
+  let tmpPath = '';
   try {
     mkdirSync(dataDir, { recursive: true });
     const filePath = join(dataDir, GUARD_FILE);
-    const tmpPath = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(tmpPath, filePath);
+    tmpPath = '';
   } catch {
-    // 忽略持久化失败
+    if (tmpPath && existsSync(tmpPath)) {
+      try { unlinkSync(tmpPath); } catch { /* 忽略清理异常 */ }
+    }
   }
 }
 
@@ -396,6 +423,16 @@ export function evaluateRelaunchGuard(
     };
   }
 
+  // 一旦触发过 loop_breaker 熔断，须由用户手动重试或成功连上 CDP 后 resetRelaunchGuard 解锁，不能在 3 分钟滑窗后无限复活
+  if (guard.lastResult === 'blocked_loop') {
+    return {
+      allow: false,
+      reason: 'loop_breaker',
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
   const inWindow = nowMs - guard.windowStartMs >= 0 && nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
   const activeCount = inWindow ? guard.attemptsInWindow : 0;
   if (activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
@@ -415,12 +452,19 @@ export function evaluateRelaunchGuard(
   };
 }
 
+function createLockFileOnce(lockFile: string): boolean {
+  const fd = openSync(lockFile, 'wx', 0o600);
+  try {
+    writeFileSync(fd, `${process.pid}:${Date.now()}\n`, 'utf8');
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function tryAcquireRelaunchLock(lockFile: string): boolean {
   try {
-    const fd = openSync(lockFile, 'wx', 0o600);
-    writeFileSync(fd, `${process.pid}:${Date.now()}\n`, 'utf8');
-    closeSync(fd);
-    return true;
+    return createLockFileOnce(lockFile);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== 'EEXIST') return false;
@@ -428,10 +472,7 @@ function tryAcquireRelaunchLock(lockFile: string): boolean {
       const st = statSync(lockFile);
       if (Date.now() - st.mtimeMs > RELAUNCH_LOCK_STALE_MS) {
         unlinkSync(lockFile);
-        const fd = openSync(lockFile, 'wx', 0o600);
-        writeFileSync(fd, `${process.pid}:${Date.now()}\n`, 'utf8');
-        closeSync(fd);
-        return true;
+        return createLockFileOnce(lockFile);
       }
     } catch {
       return false;
@@ -767,12 +808,18 @@ export async function triggerHostRelaunchForCdp(options: {
   requireAncestorMatch?: boolean;
   currentPid?: number;
   currentExecPath?: string;
+  locale?: string;
 }): Promise<RelaunchTriggerResult> {
+  const loc = options.locale;
   if (process.platform !== 'darwin' && process.platform !== 'win32') {
     return {
       ok: false,
       outcome: 'unsupported',
-      message: '当前平台暂不支持自动重启，请使用带 --remote-debugging-port=0 的命令手动启动 Antigravity。'
+      message: pickLocaleText(
+        loc,
+        '当前平台暂不支持自动重启，请使用带 --remote-debugging-port=0 的命令手动启动 Antigravity。',
+        'Automatic relaunch is not supported on this platform. Start Antigravity manually with --remote-debugging-port=0.'
+      )
     };
   }
 
@@ -783,7 +830,7 @@ export async function triggerHostRelaunchForCdp(options: {
     return {
       ok: false,
       outcome: 'error',
-      message: `读取本机进程列表失败：${String(err)}`
+      message: pickLocaleText(loc, '读取本机进程列表失败：{err}', 'Failed to inspect local processes: {err}', undefined, { err: String(err) })
     };
   }
 
@@ -792,7 +839,11 @@ export async function triggerHostRelaunchForCdp(options: {
     return {
       ok: true,
       outcome: 'already_cdp',
-      message: '检测到 Antigravity 已携带 --remote-debugging-port 启动，正在等待主窗口就绪。',
+      message: pickLocaleText(
+        loc,
+        '检测到 Antigravity 已携带 --remote-debugging-port 启动，正在等待主窗口就绪。',
+        'Antigravity is already running with --remote-debugging-port; waiting for the main window.'
+      ),
       hostPid: host.pid,
       appBundlePath: host.appBundlePath
     };
@@ -802,7 +853,11 @@ export async function triggerHostRelaunchForCdp(options: {
     return {
       ok: false,
       outcome: 'no_host',
-      message: '未检测到运行中的 Antigravity 桌面主进程，无需执行自动重启。'
+      message: pickLocaleText(
+        loc,
+        '未检测到运行中的 Antigravity 桌面主进程，无需执行自动重启。',
+        'No running Antigravity desktop main process detected; auto-relaunch skipped.'
+      )
     };
   }
 
@@ -820,7 +875,11 @@ export async function triggerHostRelaunchForCdp(options: {
       return {
         ok: false,
         outcome: 'not_desktop_sidecar',
-        message: '当前进程非桌面端 Antigravity 托管子进程，已跳过自动重启。',
+        message: pickLocaleText(
+          loc,
+          '当前进程非桌面端 Antigravity 托管子进程，已跳过自动重启。',
+          'Current process is not hosted by Antigravity Desktop; auto-relaunch skipped.'
+        ),
         hostPid: host.pid,
         appBundlePath: host.appBundlePath
       };
@@ -844,13 +903,16 @@ export async function triggerHostRelaunchForCdp(options: {
         attemptsInWindow: decision.nextAttemptsInWindow,
         lastTargetApp: host.appBundlePath,
         lastResult: 'blocked_loop',
-        lastMessage: '短时间内连续自动重启后仍未连接调试端口，已触发防死循环熔断'
+        lastMessage: pickLocaleText(loc, '短时间内连续自动重启后仍未连接调试端口，已触发防死循环熔断', 'Auto-relaunch loop breaker triggered after consecutive failures')
       });
       return {
         ok: false,
         outcome: 'loop_breaker',
-        message:
+        message: pickLocaleText(
+          loc,
           '3 分钟内已自动重启 2 次仍未检测到调试端口，已暂停自动重启（防死循环保护）。请检查系统状态或在「偏好设置 → 运行诊断」中手动重试。',
+          'Auto-relaunch paused after 2 attempts within 3 minutes without detecting a debug port (loop protection). Check system status or retry in Preferences → Diagnostics.'
+        ),
         hostPid: host.pid,
         appBundlePath: host.appBundlePath,
         logPath: join(options.dataDir, LOG_FILE)
@@ -859,7 +921,7 @@ export async function triggerHostRelaunchForCdp(options: {
     return {
       ok: true,
       outcome: 'cooldown',
-      message: '已触发 Antigravity 温和重启，正在等待新实例就绪…',
+      message: pickLocaleText(loc, '已触发 Antigravity 温和重启，正在等待新实例就绪…', 'Gentle relaunch triggered; waiting for new Antigravity instance…'),
       hostPid: host.pid,
       appBundlePath: host.appBundlePath,
       logPath: join(options.dataDir, LOG_FILE)
@@ -871,7 +933,7 @@ export async function triggerHostRelaunchForCdp(options: {
     return {
       ok: true,
       outcome: 'lock_busy',
-      message: '重启任务正在执行中，请稍候…',
+      message: pickLocaleText(loc, '重启任务正在执行中，请稍候…', 'Relaunch is already in progress, please wait…'),
       hostPid: host.pid,
       appBundlePath: host.appBundlePath,
       logPath: join(options.dataDir, LOG_FILE)
@@ -887,7 +949,13 @@ export async function triggerHostRelaunchForCdp(options: {
     attemptsInWindow: decision.nextAttemptsInWindow,
     lastTargetApp: host.appBundlePath,
     lastResult: 'triggered',
-    lastMessage: `已触发温和重启（${options.reason === 'manual' ? '手动' : '自动'}，barePid=${host.pid}）`
+    lastMessage: pickLocaleText(
+      loc,
+      '已触发温和重启（{mode}，barePid={pid}）',
+      'Gentle relaunch triggered ({mode}, barePid={pid})',
+      undefined,
+      { mode: options.reason === 'manual' ? pickLocaleText(loc, '手动', 'manual') : pickLocaleText(loc, '自动', 'auto'), pid: host.pid }
+    )
   });
 
   const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -931,6 +999,9 @@ export async function triggerHostRelaunchForCdp(options: {
           }
         }
       );
+      child.on('error', () => {
+        try { unlinkSync(lockFile); } catch { /* 忽略清理异常 */ }
+      });
       child.unref();
     } else {
       const singletonLock = resolveSingletonLockPath('darwin');
@@ -943,12 +1014,19 @@ export async function triggerHostRelaunchForCdp(options: {
           env: cleanEnv
         }
       );
+      child.on('error', () => {
+        try { unlinkSync(lockFile); } catch { /* 忽略清理异常 */ }
+      });
       child.unref();
     }
     return {
       ok: true,
       outcome: 'triggered',
-      message: '检测到 Antigravity 未带调试端口启动，正在自动温和重启并开启桥接端口…',
+      message: pickLocaleText(
+        loc,
+        '检测到 Antigravity 未带调试端口启动，正在自动温和重启并开启桥接端口…',
+        'Antigravity started without a debug port; triggering gentle relaunch to enable CDP bridge…'
+      ),
       hostPid: host.pid,
       appBundlePath: host.appBundlePath,
       logPath
@@ -966,12 +1044,12 @@ export async function triggerHostRelaunchForCdp(options: {
       attemptsInWindow: decision.nextAttemptsInWindow,
       lastTargetApp: host.appBundlePath,
       lastResult: 'error',
-      lastMessage: `派生重启脚本失败：${String(err)}`
+      lastMessage: pickLocaleText(loc, '派生重启脚本失败：{err}', 'Failed to spawn relaunch script: {err}', undefined, { err: String(err) })
     });
     return {
       ok: false,
       outcome: 'error',
-      message: `无法启动自动重启脚本：${String(err)}`,
+      message: pickLocaleText(loc, '无法启动自动重启脚本：{err}', 'Unable to launch auto-relaunch script: {err}', undefined, { err: String(err) }),
       hostPid: host.pid,
       appBundlePath: host.appBundlePath,
       logPath

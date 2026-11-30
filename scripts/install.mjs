@@ -40,7 +40,8 @@ const RUNTIME_FILES = [
   'package.json',
   'LICENSE',
   'README.md',
-  'README_EN.md'
+  'README_EN.md',
+  'CHANGELOG.md'
 ];
 
 const RUNTIME_DIRS = ['assets', 'dist', 'rules', 'sidecars', 'vendor'];
@@ -187,7 +188,9 @@ export async function refreshRunningAntigravity(options = {}) {
     if (!pluginsRes.ok) continue;
 
     const plugins = Array.isArray(pluginsRes.data?.plugins) ? pluginsRes.data.plugins : [];
-    const matched = plugins.find((p) => p?.name === PLUGIN_NAME || String(p?.path || '').endsWith(`/${PLUGIN_NAME}`));
+    const matched = plugins.find(
+      (p) => p?.name === PLUGIN_NAME || String(p?.path || '').replace(/\\/g, '/').endsWith(`/${PLUGIN_NAME}`)
+    );
     const pluginDiscovered = Boolean(matched);
     const pluginDisabled = Boolean(matched?.disabled);
 
@@ -250,12 +253,19 @@ function isOwnedCopyDirectory(targetPath) {
   }
 }
 
+function lstatOrNull(filePath) {
+  try {
+    return lstatSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
 export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force = false } = {}) {
   mkdirSync(pluginsDir, { recursive: true });
-  const exists = existsSync(targetPath);
-  if (exists) {
-    const st = lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
+  const existingStat = lstatOrNull(targetPath);
+  if (existingStat) {
+    if (existingStat.isSymbolicLink()) {
       unlinkSync(targetPath);
     } else if (!isOwnedCopyDirectory(targetPath) || (!force && !existsSync(join(targetPath, COPY_RECEIPT_FILE)))) {
       throw new Error(`目标路径已存在非本脚本管理的目录，拒绝覆盖：${targetPath}（如需强制替换请加 --force）`);
@@ -288,6 +298,21 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
       throw new Error('staging 校验失败：缺少 dist/mcp-server.mjs 或 dist/app.html');
     }
 
+    let copiedVersion = '';
+    try {
+      const m = JSON.parse(readFileSync(join(stageDir, 'plugin.json'), 'utf8'));
+      if (m?.version) copiedVersion = String(m.version).trim();
+    } catch {
+      copiedVersion = '';
+    }
+    let copiedCommit = '';
+    try {
+      const bm = JSON.parse(readFileSync(join(stageDir, 'dist', 'build-meta.json'), 'utf8'));
+      if (bm?.commit) copiedCommit = String(bm.commit).trim();
+    } catch {
+      copiedCommit = '';
+    }
+
     writeFileSync(
       join(stageDir, COPY_RECEIPT_FILE),
       `${JSON.stringify(
@@ -295,6 +320,8 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
           name: PLUGIN_NAME,
           mode: 'copy',
           sourceRoot: rootDir,
+          version: copiedVersion,
+          commit: copiedCommit,
           installedAt: new Date().toISOString()
         },
         null,
@@ -305,16 +332,13 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
 
     let movedExisting = false;
     try {
-      if (existsSync(targetPath)) {
+      if (lstatOrNull(targetPath)) {
         renameSync(targetPath, backupDir);
         movedExisting = true;
       }
       renameSync(stageDir, targetPath);
-      if (movedExisting) {
-        rmSync(backupDir, { recursive: true, force: true });
-      }
     } catch (swapErr) {
-      if (movedExisting && !existsSync(targetPath) && existsSync(backupDir)) {
+      if (movedExisting && !lstatOrNull(targetPath) && lstatOrNull(backupDir)) {
         try {
           renameSync(backupDir, targetPath);
         } catch {
@@ -322,6 +346,14 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
         }
       }
       throw swapErr;
+    }
+
+    if (movedExisting) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // 原子替换已成功，忽略旧备份目录清理锁冲突
+      }
     }
   } finally {
     if (existsSync(stageDir)) {
@@ -416,10 +448,14 @@ export async function runInstall(options = {}) {
           symlinkSync(rootDir, targetLink, linkType);
           statusText = `已更新软链：${targetLink} -> ${rootDir}`;
         }
-      } else if (existsSync(join(targetLink, COPY_RECEIPT_FILE))) {
+      } else if (mode === 'auto' && existsSync(join(targetLink, COPY_RECEIPT_FILE))) {
         copyRuntimeAtomically(rootDir, pluginsDir, targetLink, { force: true });
         installMode = 'copy';
         statusText = `检测到已有复制安装，已原子更新：${targetLink}`;
+      } else if (mode === 'link' && existsSync(join(targetLink, COPY_RECEIPT_FILE))) {
+        rmSync(targetLink, { recursive: true, force: true });
+        symlinkSync(rootDir, targetLink, linkType);
+        statusText = `已将原有复制安装切换为软链（${linkType}）：${targetLink} -> ${rootDir}`;
       } else {
         throw new Error(`目标路径已存在非软链目录，拒绝覆盖：${targetLink}（如需改用原子复制替换，请运行 node scripts/install.mjs --copy --force）`);
       }

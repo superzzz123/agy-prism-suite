@@ -1,9 +1,19 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { detectRetryStorm } from '../core/output-compressor.js';
 import { appendHookAudit } from '../shared/audit.js';
-import { loadSettings, resolveDataDir } from '../shared/settings.js';
+import { detectLongLoopBurnWarning } from '../shared/context-budget.js';
+import {
+  isPrismInternalWorkerEnv,
+  isSafeWorkspaceFile,
+  readFileTailUtf8,
+  redactSecrets,
+  stripSystemNoise,
+  trimUtf8
+} from '../shared/security-utils.js';
+import { loadSettings, normalizeCompactAnchorRules, resolveDataDir } from '../shared/settings.js';
 
 interface PreInvocationInput {
   conversationId?: string;
@@ -16,22 +26,93 @@ interface RehydrateStateMap {
   [conversationId: string]: {
     lastCheckpointToken: string;
     lastLineCount: number;
+    lastLoopWarnLine?: number;
+    lastRetryStormSig?: string;
+    lastContextBudgetTier?: string;
+    lastBurnMilestoneM?: number;
     updatedAtMs: number;
   };
+}
+
+/**
+ * 0-Token AI 死循环检测：分析最近若干条记录，仅在连续真正报错或对完全相同的工具参数反复调用时提示
+ */
+function detectAgentLoopWarning(lines: string[]): string | null {
+  const tail = lines.slice(-24);
+  let consecutiveErrors = 0;
+  let maxConsecutiveErrors = 0;
+  let lastToolSig = '';
+  let consecutiveSameTool = 0;
+  let maxConsecutiveSameTool = 0;
+  let repeatedCall = '';
+
+  for (const line of tail) {
+    try {
+      const rec = JSON.parse(line) as {
+        type?: string;
+        status?: string;
+        content?: string;
+        tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+      };
+      const type = String(rec.type ?? '');
+      // 遇新用户指令重置计数，避免跨轮误报
+      if (type.includes('USER_INPUT')) {
+        consecutiveErrors = 0;
+        lastToolSig = '';
+        consecutiveSameTool = 0;
+        continue;
+      }
+
+      const isErr =
+        type === 'ERROR_MESSAGE' ||
+        rec.status === 'ERROR' ||
+        ((type.includes('RESULT') || type.includes('TOOL')) &&
+          typeof rec.content === 'string' &&
+          /\b(exit code [1-9]|command failed|error TS\d+|SyntaxError)\b/i.test(rec.content));
+
+      if (isErr) {
+        consecutiveErrors++;
+        if (consecutiveErrors > maxConsecutiveErrors) maxConsecutiveErrors = consecutiveErrors;
+      } else if (type.includes('PLANNER_RESPONSE') || type.includes('RESULT') || rec.status === 'DONE') {
+        // 正常执行步骤清零连续报错计数
+        consecutiveErrors = 0;
+      }
+
+      if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+        for (const c of rec.tool_calls) {
+          const name = String(c.name || '').trim();
+          if (!name) continue;
+          const argsKey = JSON.stringify(c.args ?? {}).slice(0, 160);
+          const sig = `${name}:${argsKey}`;
+          if (sig === lastToolSig) {
+            consecutiveSameTool++;
+          } else {
+            lastToolSig = sig;
+            consecutiveSameTool = 1;
+          }
+          if (consecutiveSameTool > maxConsecutiveSameTool) {
+            maxConsecutiveSameTool = consecutiveSameTool;
+            repeatedCall = name;
+          }
+        }
+      }
+    } catch {
+      // 忽略截断行
+    }
+  }
+
+  if (maxConsecutiveErrors >= 3) {
+    return `⚠️ **Agy Prism 死循环提示（0 Token 仅你可见）**：检测到近期已连续出现 ${maxConsecutiveErrors} 次执行异常，建议暂停并核查前置报错或使用 Smart Handoff 整理思路。`;
+  }
+  if (maxConsecutiveSameTool >= 4 && repeatedCall) {
+    return `⚠️ **Agy Prism 重复调用提示（0 Token 仅你可见）**：检测到近期对完全相同参数连续重复调用 \`${repeatedCall}\` 达 ${maxConsecutiveSameTool} 次，请留意是否陷入原地打转。`;
+  }
+  return null;
 }
 
 const MAX_INJECT_BYTES = 42_000;
 const SOFT_DEADLINE_MS = 6500;
 const COLD_START_SKIP_DISTANCE = 16;
-
-const BLOCKED_SEGMENTS = new Set([
-  '.git', 'node_modules', '__pycache__', '.ssh', '.aws', '.gnupg', '.kube', '.docker', 'tmp', 'temp'
-]);
-const BLOCKED_NAME_REGEX = /^(\.env.*|.*secret.*|.*credential.*|token\.json|id_rsa.*)$/i;
-const BLOCKED_EXTS = new Set([
-  '.pem', '.key', '.ppk', '.p8', '.gpg', '.db', '.sqlite', '.png', '.jpg', '.jpeg', '.webp',
-  '.gif', '.mp4', '.pdf', '.zip', '.tar', '.gz', '.wasm', '.exe', '.dll', '.so', '.dylib'
-]);
 
 function readStdinSafe(): string {
   try {
@@ -39,22 +120,6 @@ function readStdinSafe(): string {
   } catch {
     return '';
   }
-}
-
-function redactSecrets(text: string): string {
-  return text
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{12,})\b/g, '[REDACTED_TOKEN]')
-    .replace(/\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_JWT]')
-    .replace(/((?:password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*["']?)([^\s"',;]{8,})/gi, '$1[REDACTED]');
-}
-
-function stripSystemNoise(text: string): string {
-  return text
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
-    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, '')
-    .replace(/<\/?USER_REQUEST>/g, '')
-    .trim();
 }
 
 function loadState(stateFile: string): RehydrateStateMap {
@@ -78,54 +143,20 @@ function saveState(dataDir: string, stateFile: string, state: RehydrateStateMap)
   }
 }
 
-function isSafeWorkspaceFile(filePath: string, workspaceRoots: string[]): boolean {
-  if (!filePath || !isAbsolute(filePath) || filePath.includes('\0') || filePath.includes('..')) {
-    return false;
-  }
-  try {
-    const lst = lstatSync(filePath);
-    if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 1_500_000) return false;
-    const real = realpathSync(filePath);
-    const inRoot = workspaceRoots.some((root) => {
-      try {
-        const realRoot = realpathSync(root);
-        return real === realRoot || real.startsWith(`${realRoot}/`);
-      } catch {
-        return false;
-      }
-    });
-    if (!inRoot) return false;
-    const parts = real.split('/');
-    if (parts.some((p) => BLOCKED_SEGMENTS.has(p))) return false;
-    const name = basename(real);
-    if (BLOCKED_NAME_REGEX.test(name)) return false;
-    if (BLOCKED_EXTS.has(extname(name).toLowerCase())) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function trimUtf8(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  let out = text;
-  while (out.length > 0 && Buffer.byteLength(`${out}\n...[truncated]`, 'utf8') > maxBytes) {
-    out = out.slice(0, Math.floor(out.length * 0.85));
-  }
-  // 闭合未关闭的代码围栏
-  const fences = (out.match(/```/g) ?? []).length;
-  return fences % 2 === 1 ? `${out}\n\`\`\`\n...[truncated]` : `${out}\n...[truncated]`;
-}
-
 function main(): void {
-  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1') {
+  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1' || isPrismInternalWorkerEnv()) {
     process.stdout.write('{}\n');
     return;
   }
   const startMs = Date.now();
   const dataDir = resolveDataDir();
   const settings = loadSettings(dataDir);
-  if (!settings.modules.compactRehydrate) {
+  const wantRehydrate = Boolean(settings.modules.compactRehydrate);
+  const wantLoopWarn = Boolean(settings.guardrails.loopWarningEnabled);
+  const wantRetryStorm = Boolean(settings.guardrails.retryStormWarningEnabled);
+  const wantContextBudgetWarn = settings.guardrails.contextBudgetWarnEnabled !== false;
+  const wantCompactAnchors = Boolean(settings.guardrails.compactAnchorRulesEnabled);
+  if (!wantRehydrate && !wantLoopWarn && !wantRetryStorm && !wantContextBudgetWarn) {
     process.stdout.write('{}\n');
     return;
   }
@@ -158,13 +189,154 @@ function main(): void {
     return;
   }
 
-  const rawLog = readFileSync(transcriptPath, 'utf8');
-  if (!rawLog.includes('CHECKPOINT')) {
+  // 优先用尾部窗口读取做死循环检测与 CHECKPOINT 存在探测，避免每次 PreInvocation 全量读盘
+  const tailRead = readFileTailUtf8(transcriptPath, 96_000);
+  if (!tailRead) {
     process.stdout.write('{}\n');
     return;
   }
+  const tailLines = tailRead.content.split('\n').filter((l) => l.trim().length > 0);
+  const stateFile = join(dataDir, 'rehydrate-state.json');
+  const stateMap = loadState(stateFile);
+  const prev = stateMap[cid];
+  let currentLoopWarnLine = prev?.lastLoopWarnLine;
+  let currentRetryStormSig = prev?.lastRetryStormSig;
+  let currentContextBudgetTier = prev?.lastContextBudgetTier;
+  let currentBurnMilestoneM = prev?.lastBurnMilestoneM;
 
-  const lines = rawLog.split('\n').filter((l) => l.trim().length > 0);
+  const emitSteps: Array<Record<string, unknown>> = [];
+
+  // 0-Token 死循环提醒：使用官方 metadata.user_markdown 且 systemMessage 置空，绝不向模型上下文注入任何 Token
+  if (wantLoopWarn && tailLines.length >= 4) {
+    const approxStamp = tailRead.size;
+    const lastWarnLine = prev?.lastLoopWarnLine ?? -1;
+    if (lastWarnLine < 0 || Math.abs(approxStamp - lastWarnLine) >= 512) {
+      const loopMsg = detectAgentLoopWarning(tailLines);
+      if (loopMsg) {
+        emitSteps.push({
+          systemMessage: {
+            systemMessage: '',
+            metadata: { user_markdown: loopMsg }
+          }
+        });
+        currentLoopWarnLine = approxStamp;
+        stateMap[cid] = {
+          lastCheckpointToken: prev?.lastCheckpointToken ?? '',
+          lastLineCount: tailLines.length,
+          lastLoopWarnLine: currentLoopWarnLine,
+          lastRetryStormSig: currentRetryStormSig,
+          lastContextBudgetTier: currentContextBudgetTier,
+          lastBurnMilestoneM: currentBurnMilestoneM,
+          updatedAtMs: Date.now()
+        };
+        saveState(dataDir, stateFile, stateMap);
+        appendHookAudit(dataDir, {
+          tsMs: Date.now(),
+          hook: 'compact-rehydrate',
+          conversationId: cid,
+          status: 'applied',
+          summary: '触发 0-Token 死循环/重复调用提醒（仅用户可见）'
+        });
+      }
+    }
+  }
+
+  // 死循环提醒优先；风暴提醒复用已读尾部窗口且只写用户可见元数据，模型正文严格为空。
+  if (wantRetryStorm) {
+    const storm = detectRetryStorm(transcriptPath, settings.guardrails.retryStormThreshold, tailRead);
+    if (storm.detected && storm.signature && storm.signature !== prev?.lastRetryStormSig) {
+      const labels = { upstream_503: '503 上游不可用', rate_limit: '429 请求限流', timeout: '请求超时', same_error: '同类连续报错', none: '同类连续报错' };
+      const stormMarkdown = `⚠️ **Agy Prism 重试风暴止损预警（0 Token 仅你可见）**\n\n**${labels[storm.errorKind]} · 连续 ${storm.consecutiveCount} 次**\n\n${storm.advice}\n\n脱敏样本：${redactSecrets(storm.sampleMessage).slice(0, 400)}`;
+      emitSteps.push({ systemMessage: { systemMessage: '', metadata: { user_markdown: stormMarkdown } } });
+      currentRetryStormSig = storm.signature;
+      stateMap[cid] = { lastCheckpointToken: prev?.lastCheckpointToken ?? '', lastLineCount: tailLines.length,
+        lastLoopWarnLine: currentLoopWarnLine, lastRetryStormSig: currentRetryStormSig,
+        lastContextBudgetTier: currentContextBudgetTier, lastBurnMilestoneM: currentBurnMilestoneM, updatedAtMs: Date.now() };
+      saveState(dataDir, stateFile, stateMap);
+      appendHookAudit(dataDir, { tsMs: Date.now(), hook: 'compact-rehydrate', conversationId: cid, status: 'applied',
+        summary: `重试风暴止损预警：${labels[storm.errorKind]}，连续 ${storm.consecutiveCount} 次` });
+    }
+  }
+
+  // 0-Token 长循环缓存重读预警（仅当本轮未触发更高优先级的死循环/风暴警报时输出，防止单轮多重刷屏）
+  if (wantContextBudgetWarn && emitSteps.length === 0 && tailLines.length >= 3) {
+    const burnWarn = detectLongLoopBurnWarning(
+      tailLines,
+      {
+        lastContextBudgetTier: currentContextBudgetTier,
+        lastBurnMilestoneM: currentBurnMilestoneM
+      },
+      {
+        enabled: true,
+        softK: settings.guardrails.contextBudgetSoftK,
+        hardK: settings.guardrails.contextBudgetHardK,
+        truncated: tailRead.truncated
+      }
+    );
+    if (burnWarn) {
+      emitSteps.push({
+        systemMessage: {
+          systemMessage: '',
+          metadata: { user_markdown: burnWarn.markdown }
+        }
+      });
+      currentContextBudgetTier = burnWarn.nextContextBudgetTier ?? currentContextBudgetTier;
+      currentBurnMilestoneM = burnWarn.nextBurnMilestoneM ?? currentBurnMilestoneM;
+      stateMap[cid] = {
+        lastCheckpointToken: prev?.lastCheckpointToken ?? '',
+        lastLineCount: tailLines.length,
+        lastLoopWarnLine: currentLoopWarnLine,
+        lastRetryStormSig: currentRetryStormSig,
+        lastContextBudgetTier: currentContextBudgetTier,
+        lastBurnMilestoneM: currentBurnMilestoneM,
+        updatedAtMs: Date.now()
+      };
+      saveState(dataDir, stateFile, stateMap);
+      appendHookAudit(dataDir, {
+        tsMs: Date.now(),
+        hook: 'compact-rehydrate',
+        conversationId: cid,
+        status: 'applied',
+        summary: `0-Token 长循环预警：${burnWarn.summary}`
+      });
+    }
+  }
+
+  if (!wantRehydrate || !tailRead.content.includes('CHECKPOINT')) {
+    if (emitSteps.length > 0) {
+      process.stdout.write(`${JSON.stringify({ injectSteps: emitSteps })}\n`);
+    } else {
+      process.stdout.write('{}\n');
+    }
+    return;
+  }
+
+  // 先在已读 96KB 尾部尝试定位最新 CHECKPOINT；若携带稳定 step_index 且已处理则直接短路，避免每轮白读 8MB
+  if (prev?.lastCheckpointToken && tailRead.truncated) {
+    for (let i = tailLines.length - 1; i >= 0; i--) {
+      if (!tailLines[i].includes('CHECKPOINT')) continue;
+      try {
+        const rec = JSON.parse(tailLines[i]) as Record<string, unknown>;
+        if (String(rec.type ?? '').includes('CHECKPOINT')) {
+          if (rec.step_index !== undefined && rec.step_index !== null) {
+            const fastToken = createHash('sha256')
+              .update(`${rec.step_index}|${rec.created_at ?? rec.timestamp ?? ''}`)
+              .digest('hex')
+              .slice(0, 12);
+            if (fastToken === prev.lastCheckpointToken) {
+              process.stdout.write(emitSteps.length > 0 ? `${JSON.stringify({ injectSteps: emitSteps })}\n` : '{}\n');
+              return;
+            }
+          }
+          break;
+        }
+      } catch { /* 忽略单行异常 */ }
+    }
+  }
+
+  // 尾部存在未处理或无稳定 step_index 的 CHECKPOINT 时再读取必要范围定位压缩点
+  const fullTail = tailRead.truncated ? readFileTailUtf8(transcriptPath, 8_000_000) : tailRead;
+  const lines = (fullTail?.content ?? tailRead.content).split('\n').filter((l) => l.trim().length > 0);
   let latestCpIdx = -1;
   let latestCpToken = '';
 
@@ -185,34 +357,37 @@ function main(): void {
   }
 
   if (latestCpIdx < 0 || !latestCpToken) {
-    process.stdout.write('{}\n');
+    process.stdout.write(emitSteps.length > 0 ? `${JSON.stringify({ injectSteps: emitSteps })}\n` : '{}\n');
     return;
   }
-
-  const stateFile = join(dataDir, 'rehydrate-state.json');
-  const stateMap = loadState(stateFile);
-  const prev = stateMap[cid];
 
   // 已处理过该检查点，毫秒级放行
   if (prev && prev.lastCheckpointToken === latestCpToken) {
-    process.stdout.write('{}\n');
+    process.stdout.write(emitSteps.length > 0 ? `${JSON.stringify({ injectSteps: emitSteps })}\n` : '{}\n');
     return;
   }
 
-  // 冷启动保护：若首次建档且最新压缩点距今超过 16 条记录，仅记录基线不重复注入历史
+  // 冷启动保护：若首次建档且最新压缩点距今超过 16 条记录，仅记录基线不重复注入历史（保留死循环提醒水位）
   if (!prev && lines.length - 1 - latestCpIdx > COLD_START_SKIP_DISTANCE) {
-    stateMap[cid] = { lastCheckpointToken: latestCpToken, lastLineCount: lines.length, updatedAtMs: Date.now() };
+    stateMap[cid] = {
+      lastCheckpointToken: latestCpToken,
+      lastLineCount: lines.length,
+      ...(currentLoopWarnLine !== undefined ? { lastLoopWarnLine: currentLoopWarnLine } : {}),
+      ...(currentRetryStormSig ? { lastRetryStormSig: currentRetryStormSig } : {}),
+      ...(currentBurnMilestoneM ? { lastBurnMilestoneM: currentBurnMilestoneM } : {}),
+      updatedAtMs: Date.now()
+    };
     saveState(dataDir, stateFile, stateMap);
-    process.stdout.write('{}\n');
+    process.stdout.write(emitSteps.length > 0 ? `${JSON.stringify({ injectSteps: emitSteps })}\n` : '{}\n');
     return;
   }
 
-  // 命中新压缩检查点，读取 transcript_full.jsonl（若存在）重建 4 节脉络
+  // 命中新压缩检查点，读取 transcript_full.jsonl（尾部 8MB 上限防 OOM）重建 4 节脉络
   const fullPath = join(dirname(transcriptPath), 'transcript_full.jsonl');
-  const sourceLines =
-    existsSync(fullPath) && !lstatSync(fullPath).isSymbolicLink()
-      ? readFileSync(fullPath, 'utf8').split('\n').filter((l) => l.trim().length > 0)
-      : lines;
+  const fullSourceRead = existsSync(fullPath) ? readFileTailUtf8(fullPath, 8_000_000) : null;
+  const sourceLines = fullSourceRead
+    ? fullSourceRead.content.split('\n').filter((l) => l.trim().length > 0)
+    : lines;
 
   const userRequests: string[] = [];
   const recentExchanges: string[] = [];
@@ -276,14 +451,19 @@ function main(): void {
     sections.push(`## 2. 压缩前近期上下文\n${recentExchanges.slice(-8).join('\n')}`);
   }
 
-  // 第 3 节：规范文档摘要（最多 2 份安全文件）
+  // 第 3 节：规范文档摘要（最多 2 份安全文件，单文件独立 try/catch 防并发变动吞整次恢复）
   const safeSpecs = specDocs.filter((p) => isSafeWorkspaceFile(p, workspaceRoots)).slice(0, 2);
   if (safeSpecs.length > 0 && Date.now() - startMs < SOFT_DEADLINE_MS) {
-    const blocks = safeSpecs.map((p) => {
-      const content = redactSecrets(readFileSync(p, 'utf8')).slice(0, 2800);
-      return `### ${basename(p)} (${p})\n${content}`;
-    });
-    sections.push(`## 3. 活跃规范文档\n${blocks.join('\n\n')}`);
+    const blocks: string[] = [];
+    for (const p of safeSpecs) {
+      try {
+        const content = redactSecrets(readFileSync(p, 'utf8')).slice(0, 2800);
+        blocks.push(`### ${basename(p)} (${p})\n${content}`);
+      } catch {
+        // 单文件竞态消失跳过
+      }
+    }
+    if (blocks.length > 0) sections.push(`## 3. 活跃规范文档\n${blocks.join('\n\n')}`);
   }
 
   // 第 4 节：活跃工作区文件（最多 3 写 + 3 读）
@@ -292,8 +472,21 @@ function main(): void {
     ...touchedReadFiles.filter((p) => isSafeWorkspaceFile(p, workspaceRoots) && !touchedWriteFiles.includes(p)).slice(-3)
   ];
   if (activeFiles.length > 0 && Date.now() - startMs < SOFT_DEADLINE_MS) {
-    const list = activeFiles.map((p) => `- ${p} (${statSync(p).size} bytes)`).join('\n');
-    sections.push(`## 4. 活跃工作区文件列表\n${list}`);
+    const items: string[] = [];
+    for (const p of activeFiles) {
+      try {
+        items.push(`- ${p} (${statSync(p).size} bytes)`);
+      } catch {
+        // 忽略并发消失的文件
+      }
+    }
+    if (items.length > 0) sections.push(`## 4. 活跃工作区文件列表\n${items.join('\n')}`);
+  }
+
+  // 仅在真正恢复新检查点时追加锚点，普通轮次保持零注入。
+  if (wantCompactAnchors) {
+    const anchorRules = normalizeCompactAnchorRules(settings.guardrails.compactAnchorRules);
+    if (anchorRules.length > 0) sections.push(`## 5. 核心约束锚点\n${anchorRules.map((rule, idx) => `${idx + 1}. ${rule}`).join('\n')}`);
   }
 
   const finalPayload = trimUtf8(sections.join('\n\n'), MAX_INJECT_BYTES);
@@ -301,6 +494,9 @@ function main(): void {
   stateMap[cid] = {
     lastCheckpointToken: latestCpToken,
     lastLineCount: lines.length,
+    ...(currentLoopWarnLine !== undefined ? { lastLoopWarnLine: currentLoopWarnLine } : {}),
+    ...(currentRetryStormSig ? { lastRetryStormSig: currentRetryStormSig } : {}),
+    ...(currentBurnMilestoneM ? { lastBurnMilestoneM: currentBurnMilestoneM } : {}),
     updatedAtMs: Date.now()
   };
   saveState(dataDir, stateFile, stateMap);
@@ -314,9 +510,10 @@ function main(): void {
     detail: `请求 ${userRequests.length} 条，安全文件 ${activeFiles.length} 个`
   });
 
+  emitSteps.push({ systemMessage: { systemMessage: finalPayload } });
   process.stdout.write(
     `${JSON.stringify({
-      injectSteps: [{ systemMessage: { systemMessage: finalPayload } }]
+      injectSteps: emitSteps
     })}\n`
   );
 }

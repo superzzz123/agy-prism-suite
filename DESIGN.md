@@ -17,6 +17,9 @@
 - **Phase 3**：5 合 1 编码提速 MCP 工具与精简路由规则。
 - **Phase 4**：Layer 2 可选净室 CDP 皮肤与快捷交互模块。
 - **Phase 5**：停用旧插件全量实机验收并登记个人项目清单。
+- **Phase 6（v0.2.0）**：共享安全脱敏底座、分模型 Prompt Cache TTL 倒计时、Context X-Ray 污染度透视、10 秒本机烧额度零隐私 SVG 体检卡、Subagent/Swarm 递归归因与模型一致性核验、一键 Smart Handoff 交接包与脱敏会话 Markdown 导出、跨会话五态任务雷达与多通道异步提醒（音效 / OS 通知 / 7 渠道单向 Webhook）。
+- **Phase 7（v0.3.0）**：官方 `PreToolUse` 确定性安全闸门与 `PreInvocation` 0-Token 死循环提醒（`metadata.user_markdown`）、Git Drift 漂移检测与被动行级 WAL 快照安全撤回、Antigravity CLI（`agy`）原生 `<20ms` 光学 StatusLine HUD 与备份接线、4 档一键场景预设、脱敏配置导出导入与多插件冲突 / Skills 基线诊断。
+- **Phase 8（v0.4.0）**：会话休眠分组与批量归档 + ADG 净室只读工作区文件树与外部 IDE 行号直达（M8.1）、脱敏思考要点中文按需摘要与 Layer 2 工程手感打磨（IME 保护 / 窄窗纯图标降级 / 250ms Hover Intent / 紧凑排版与长工具块折叠，M8.2）、Remote SSH & WSL2（NAT / Mirrored）跨平台加固与全平台运行诊断矩阵（M8.3）。
 
 ## UI 设计源工作流（ADG）
 

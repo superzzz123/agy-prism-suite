@@ -6,6 +6,7 @@
 
 import type { HeatLevel } from '../shared/elements-catalog.js';
 import type { PrismThemeMode } from '../shared/types.js';
+import { cdpT, isCdpEnglish } from '../i18n/cdp-i18n.js';
 
 export const MODEL_MENU_EFFORT_ATTR = 'data-agy-prism-model-menu-effort';
 
@@ -41,12 +42,22 @@ interface MiniStarSpec {
 
 const HEAT_ORDER: readonly HeatLevel[] = ['low', 'medium', 'high', 'xhigh'];
 
-const HEAT_META: Record<HeatLevel, { zh: string; en: string; desc: string }> = {
-  low: { zh: '低', en: 'Low', desc: '极速低延迟' },
-  medium: { zh: '中', en: 'Medium', desc: '均衡日常思考' },
-  high: { zh: '高', en: 'High', desc: '深度复杂推理' },
-  xhigh: { zh: '极高', en: 'Extra High', desc: '极限星云推导' }
+const HEAT_META: Record<HeatLevel, { zh: string; en: string; shortEn: string; desc: string; descEn: string }> = {
+  low: { zh: '低', en: 'Low', shortEn: 'Low', desc: '极速低延迟', descEn: 'Ultra-fast low latency' },
+  medium: { zh: '中', en: 'Medium', shortEn: 'Med', desc: '均衡日常思考', descEn: 'Balanced everyday reasoning' },
+  high: { zh: '高', en: 'High', shortEn: 'High', desc: '深度复杂推理', descEn: 'Deep complex reasoning' },
+  xhigh: { zh: '极高', en: 'Extra High', shortEn: 'Max', desc: '极限星云推导', descEn: 'Maximum depth reasoning' }
 };
+
+function heatLabel(heat: HeatLevel): string {
+  const m = HEAT_META[heat];
+  return isCdpEnglish() ? m.shortEn : cdpT(m.zh, m.shortEn);
+}
+
+function heatDesc(heat: HeatLevel): string {
+  const m = HEAT_META[heat];
+  return cdpT(m.desc, m.descEn);
+}
 
 /** 16 颗纤巧星河漂流粒子（速度通过 --star-speed 随 Low → Medium → High → Extra High 逐档加快） */
 export const CODEX_COMPACT_STARS: readonly MiniStarSpec[] = [
@@ -808,7 +819,7 @@ export class ModelMenuEffortIntegrator {
               <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
             </svg>
           </span>
-          <span class="cm-label">思考</span>
+          <span class="cm-label">${cdpT('思考', 'Effort')}</span>
         </div>
         <div class="cm-slider" data-heat="${initialGroup.currentHeat}" style="--slider-ratio:${initRatio.toFixed(4)};">
           <div class="cm-aura" aria-hidden="true"></div>
@@ -840,12 +851,12 @@ export class ModelMenuEffortIntegrator {
             max="${HEAT_ORDER.length - 1}"
             step="1"
             value="${initIdx}"
-            aria-label="思考等级"
-            aria-valuetext="${HEAT_META[initialGroup.currentHeat].zh}：${HEAT_META[initialGroup.currentHeat].desc}"
+            aria-label="${cdpT('思考等级', 'Reasoning effort')}"
+            aria-valuetext="${heatLabel(initialGroup.currentHeat)}: ${heatDesc(initialGroup.currentHeat)}"
           />
         </div>
         <div class="cm-right">
-          <button type="button" class="cm-level" title="点击切换下一思考等级"></button>
+          <button type="button" class="cm-level" title="${cdpT('点击切换下一思考等级', 'Click to cycle reasoning effort')}"></button>
         </div>
       </div>
     `;
@@ -875,20 +886,25 @@ export class ModelMenuEffortIntegrator {
       sliderEl.style.setProperty('--slider-ratio', ratio.toFixed(4));
 
       rangeEl.value = String(idx);
-      rangeEl.setAttribute('aria-valuetext', `${meta.zh} (${meta.en})：${meta.desc}`);
+      const dispLabel = heatLabel(heat);
+      const dispDesc = heatDesc(heat);
+      rangeEl.setAttribute('aria-valuetext', isCdpEnglish() ? `${meta.en}: ${dispDesc}` : `${dispLabel} (${meta.en})：${dispDesc}`);
       rangeEl.style.setProperty('--attr-min', '0');
       rangeEl.style.setProperty('--attr-max', String(maxIdx));
       rangeEl.style.setProperty('--control-value', String(idx));
 
-      leftEl.title = `当前模型：${currentGroup.familyLabel}`;
+      leftEl.title = cdpT(`当前模型：${currentGroup.familyLabel}`, `Current model: ${currentGroup.familyLabel}`);
       if (fallbackText) {
         levelBtnEl.textContent = fallbackText;
         levelBtnEl.classList.add('is-fallback');
         levelBtnEl.title = `${currentGroup.familyLabel} · ${fallbackText}`;
       } else {
-        levelBtnEl.textContent = meta.zh;
+        levelBtnEl.textContent = dispLabel;
         levelBtnEl.classList.remove('is-fallback');
-        levelBtnEl.title = `${currentGroup.familyLabel} · ${meta.zh}（${meta.desc}）· 点击切换下一档`;
+        levelBtnEl.title = cdpT(
+          `${currentGroup.familyLabel} · ${dispLabel}（${dispDesc}）· 点击切换下一档`,
+          `${currentGroup.familyLabel} · ${meta.en} (${dispDesc}) · Click to cycle`
+        );
       }
 
       const supported = currentGroup.supportedHeats;
@@ -1023,7 +1039,7 @@ export class ModelMenuEffortIntegrator {
       const supported = currentGroup.supportedHeats;
       const actual = pickNearestSupportedHeat(supported, desired);
       const variant = currentGroup.variantByHeat[actual];
-      const fallbackNote = supported.length === 1 ? '固定' : '';
+      const fallbackNote = supported.length === 1 ? cdpT('固定', 'Fixed') : '';
 
       renderState(actual, fallbackNote);
       if (!variant?.label) return;
@@ -1082,7 +1098,7 @@ export class ModelMenuEffortIntegrator {
       const supported = currentGroup.supportedHeats;
       const previewNote =
         supported.length > 0 && !supported.includes(next)
-          ? `→${HEAT_META[pickNearestSupportedHeat(supported, next)].zh}`
+          ? `→${heatLabel(pickNearestSupportedHeat(supported, next))}`
           : '';
       renderState(next, previewNote);
     });
@@ -1103,7 +1119,7 @@ export class ModelMenuEffortIntegrator {
       commitHeat(next);
     });
 
-    renderState(initialGroup.currentHeat, initialGroup.supportedHeats.length === 1 ? '固定' : '');
+    renderState(initialGroup.currentHeat, initialGroup.supportedHeats.length === 1 ? cdpT('固定', 'Fixed') : '');
 
     const usageRow = this.findUsageFooterDirectChild(menuEl);
     if (usageRow && usageRow.parentElement === menuEl) {

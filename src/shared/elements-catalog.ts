@@ -1,5 +1,7 @@
 // 完整 118 号化学元素百科与 4 档推理力度共享配置（供 MCP App 与 Layer 2 Model Lab 共用）
 
+import { normalizePluginLocale } from '../i18n/locale-utils.js';
+
 export type HeatLevel = 'low' | 'medium' | 'high' | 'xhigh';
 
 export interface HeatSpec {
@@ -311,3 +313,125 @@ export const ALL_ELEMENTS: ElementInfo[] = RAW_ELEMENTS.map(
     heavy: HEAVY_SYMBOLS.has(symbol)
   })
 );
+
+const HEAT_DESC_I18N: Record<HeatLevel, readonly [string, string]> = {
+  low: ['極速低延遲回應', 'Ultra-fast, low-latency response'],
+  medium: ['均衡日常思考', 'Balanced everyday thinking'],
+  high: ['深度複雜推理', 'Deep complex reasoning'],
+  xhigh: ['極限架構與深度推導', 'Maximum architecture & deep reasoning']
+};
+
+const CATALYST_LABEL_I18N: Record<string, readonly [string, string]> = {
+  He: ['極速冷卻 · 切至 Low', 'Rapid Cooling · Switch to Low'],
+  N: ['輕盈惰化 · 切至 Low', 'Light Inerting · Switch to Low'],
+  B: ['穩態均衡 · 切至 Medium', 'Steady Balance · Switch to Medium'],
+  Mg: ['平衡催化 · 切至 Medium', 'Balanced Catalyst · Switch to Medium'],
+  Al: ['日常均衡 · 切至 Medium', 'Daily Balance · Switch to Medium'],
+  Ti: ['高強增壓 · 切至 High', 'High-Strength Boost · Switch to High'],
+  Fe: ['深度催化 · 切至 High', 'Deep Catalyst · Switch to High'],
+  Co: ['藍焰推理 · 切至 High', 'Blue-Flame Reasoning · Switch to High'],
+  Au: ['高階熔煉 · 切至 High', 'High-Tier Smelting · Switch to High'],
+  Pt: ['超頻催化 · 切至 Extra High', 'Overclock Catalyst · Switch to Extra High'],
+  W: ['極溫聚焦 · 切至 Extra High', 'High-Temp Focus · Switch to Extra High'],
+  Ir: ['極限推導 · 切至 Extra High', 'Extreme Reasoning · Switch to Extra High']
+};
+
+const FAMILY_LABEL_I18N: Record<string, readonly [string, string]> = {
+  非金属: ['非金屬', 'Nonmetal'],
+  稀有气体: ['稀有氣體', 'Noble Gas'],
+  碱金属: ['鹼金屬', 'Alkali Metal'],
+  碱土金属: ['鹼土金屬', 'Alkaline Earth'],
+  类金属: ['類金屬', 'Metalloid'],
+  卤素: ['鹵素', 'Halogen'],
+  贫金属: ['貧金屬', 'Post-Transition'],
+  过渡金属: ['過渡金屬', 'Transition Metal'],
+  放射性类金属: ['放射性類金屬', 'Radioactive Metalloid'],
+  放射性卤素: ['放射性鹵素', 'Radioactive Halogen'],
+  放射性稀有气体: ['放射性稀有氣體', 'Radioactive Noble Gas'],
+  放射性碱金属: ['放射性鹼金屬', 'Radioactive Alkali'],
+  放射性碱土金属: ['放射性鹼土金屬', 'Radioactive Alkaline Earth'],
+  超重元素: ['超重元素', 'Superheavy Element'],
+  超重卤素: ['超重鹵素', 'Superheavy Halogen'],
+  超重稀有位: ['超重稀有位', 'Superheavy Noble'],
+  镧系稀土: ['鑭系稀土', 'Lanthanide'],
+  放射性稀土: ['放射性稀土', 'Radioactive Lanthanide'],
+  锕系放射性: ['錒系放射性', 'Actinide']
+};
+
+const CORE_ELEMENT_INTRO_EN: Record<string, string> = {
+  H: 'Lightest element in the cosmos; symbolizes rapid, featherweight responses.',
+  He: 'Inert cryogenic noble gas; ideal for cool, low-latency tasks.',
+  B: 'Heat-resistant metalloid used in borosilicate lab glass.',
+  C: 'Backbone of organic complexity, from graphite to diamond.',
+  N: '78% of Earth’s atmosphere; cryogenic coolant for fast, steady runs.',
+  O: 'Vital oxidizer fueling orchestration across complex workflows.',
+  F: 'Most electronegative element; fast, reactive flash energy.',
+  Ne: 'Radiant red-orange neon glow; flagship creativity and precision.',
+  Mg: 'Bright lightweight metal balancing reactivity and stability.',
+  Al: 'Abundant lightweight metal for balanced everyday tasks.',
+  Si: 'Foundation of modern silicon chips and AI compute.',
+  Ar: 'Reliable noble shield gas for dependable high-frequency work.',
+  Ti: 'High-strength aerospace metal for deep reasoning.',
+  Fe: 'End-point of stellar fusion; steel backbone of complex logic.',
+  Co: 'Deep cobalt-blue turbine metal for intense reasoning.',
+  Kr: 'Brilliant violet-white discharge gas symbolizing deep synthesis.',
+  Xe: 'Ion-thruster propellant representing versatile cross-domain power.',
+  W: 'Highest melting point of pure metals (3422°C) for extreme focus.',
+  Ir: 'Ultra-dense corrosion-proof metal for maximum derivation.',
+  Pt: 'Premier catalytic noble metal for overclocked synthesis.',
+  Au: 'Timeless conductive noble metal forged in neutron-star mergers.',
+  U: 'Classic fissile fuel; unstable in excess—triggers chain reactions!',
+  Pu: 'Deep-space RTG core and volatile critical-mass overload catalyst!',
+  Og: 'Heaviest known element (#118); extreme relativistic instability!'
+};
+
+export function getHeatSpecDesc(spec: HeatSpec, locale?: string | null): string {
+  const norm = normalizePluginLocale(locale);
+  if (norm === 'en') return HEAT_DESC_I18N[spec.id][1];
+  if (norm === 'zh-TW') return HEAT_DESC_I18N[spec.id][0];
+  return spec.desc;
+}
+
+export function getFeaturedModelDisplayName(feat: FeaturedModelElement, locale?: string | null): string {
+  const norm = normalizePluginLocale(locale);
+  if (norm === 'en') {
+    if (feat.familyKey === 'orchestrator') return 'Orchestrator';
+    if (feat.familyKey === 'gpt') return 'GPT-OSS / 3rd-Party';
+  } else if (norm === 'zh-TW') {
+    if (feat.familyKey === 'orchestrator') return 'Orchestrator 編排器';
+  }
+  return feat.displayName;
+}
+
+export function getCatalystLabel(symbol: string, locale?: string | null): string | undefined {
+  const base = THINKING_CATALYST_MAP[symbol];
+  if (!base) return undefined;
+  const norm = normalizePluginLocale(locale);
+  const row = CATALYST_LABEL_I18N[symbol];
+  if (norm === 'en') return row?.[1] ?? base.label;
+  if (norm === 'zh-TW') return row?.[0] ?? base.label;
+  return base.label;
+}
+
+export function getElementDisplayName(el: ElementInfo, locale?: string | null): string {
+  return normalizePluginLocale(locale) === 'en' ? el.enName : el.zhName;
+}
+
+export function getElementFamilyLabel(el: ElementInfo, locale?: string | null): string {
+  const norm = normalizePluginLocale(locale);
+  const row = FAMILY_LABEL_I18N[el.familyLabel];
+  if (norm === 'en') return row?.[1] ?? el.familyLabel;
+  if (norm === 'zh-TW') return row?.[0] ?? el.familyLabel;
+  return el.familyLabel;
+}
+
+export function getElementIntro(el: ElementInfo, locale?: string | null): string {
+  const norm = normalizePluginLocale(locale);
+  if (norm === 'en') {
+    if (CORE_ELEMENT_INTRO_EN[el.symbol]) return CORE_ELEMENT_INTRO_EN[el.symbol];
+    const fam = FAMILY_LABEL_I18N[el.familyLabel]?.[1] ?? 'Element';
+    if (el.radioactive) return `Radioactive ${fam.toLowerCase()} (#${el.z}, mass ${el.mass}) — volatile in excess.`;
+    return `${fam} · Atomic #${el.z} · Atomic mass ${el.mass}.`;
+  }
+  return el.intro;
+}

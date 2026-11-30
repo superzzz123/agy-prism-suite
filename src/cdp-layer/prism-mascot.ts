@@ -6,7 +6,8 @@
 // 3. 最多 6 宠宽度自适应同台与 36 种趣味剧本：贴贴、能量球接力、老鹰捉小鸡、康加舞、圆舞曲、拔河、多米诺、全家福、流星雨、杂技、躲猫猫、代码评审、下午茶、彩虹冲刺、打哈欠、蹦迪舞池、彩虹拱桥、星海钓鱼、聚光灯独舞、星夜篝火、量子传送门、放风筝、追激光点、极速站会、围剿野生Bug、烫手火球、弹簧床、叠罗汉、抢椅子、纸飞机、太极操等
 // 4. 内置轻量宠物聊汇微窗（双击或点 ✦ 按钮/右键菜单唤起）：支持调用最低成本默认模型汇总当前进度、今日用量快报或自由互动对话
 
-import { resolveCliModelAndEffort } from '../shared/auto-title-presets.js';
+import { cdpT } from '../i18n/cdp-i18n.js';
+import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import type { AutoTitleEffort, MascotSpecies } from '../shared/types.js';
 
 export type MascotMoodState =
@@ -30,6 +31,8 @@ export interface MascotOptions {
   effort?: AutoTitleEffort;
   isDark: boolean;
   animated: boolean;
+  /** 关闭快聊仅移除问答入口，保留宠物展示、投喂和气泡互动。 */
+  quickChatEnabled?: boolean;
   /** 快聊等待回复超时上限（毫秒），超时后自动解锁输入并提示重试 */
   chatTimeoutMs?: number;
   /** 打开快聊窗时触发后端零 Token 预热常驻流式 Worker，缩短首字等待时间 */
@@ -238,7 +241,8 @@ const ALL_SPECIES: MascotSpecies[] = [
   'nebula-cat',
   'cyber-shiba',
   'aurora-dragon',
-  'star-bunny'
+  'star-bunny',
+  'quad-star'
 ];
 export const MAX_MASCOT_STAGE_ROSTER = 6;
 const MAX_ROSTER = MAX_MASCOT_STAGE_ROSTER;
@@ -452,69 +456,79 @@ export function renderMascotUiIcon(name: MascotUiIconName, scope = 'ui', size = 
   return `<svg class="pm-svg-ico" width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" aria-hidden="true">${svgByKind[name]}</svg>`;
 }
 
-const DUO_BANTER_PAIRS: Array<[string, string]> = [
-  ['贴贴充电 ✦', '能量 +100%!'],
-  ['今天手感真好', '缓存也拉满啦~'],
-  ['来接光球！', '稳稳接住 ✦'],
-  ['思路超顺畅', '一起冲冲冲!'],
-  ['喝口水吧 ☕', '护眼最重要~'],
-  ['碰个头好运来', 'Bug 退散 ✨'],
-  ['今天效率爆表', '必须加鸡腿 ✦'],
-  ['击掌庆祝！', '默契满分 ♥']
+const DUO_BANTER_PAIRS: Array<[[string, string], [string, string]]> = [
+  [['贴贴充电 ✦', 'Boop recharge ✦'], ['能量 +100%!', 'Energy +100%!']],
+  [['今天手感真好', 'In the zone today'], ['缓存也拉满啦~', 'Cache maxed too~']],
+  [['来接光球！', 'Catch the orb!'], ['稳稳接住 ✦', 'Got it ✦']],
+  [['思路超顺畅', 'Ideas flowing'], ['一起冲冲冲!', "Let's ship it!"]],
+  [['喝口水吧 ☕', 'Hydrate break ☕'], ['护眼最重要~', 'Rest your eyes~']],
+  [['碰个头好运来', 'Lucky headboop'], ['Bug 退散 ✨', 'Bugs begone ✨']],
+  [['今天效率爆表', 'Peak velocity!'], ['必须加鸡腿 ✦', 'Treat earned ✦']],
+  [['击掌庆祝！', 'High five!'], ['默契满分 ♥', 'Perfect sync ♥']]
 ];
 
-const WORK_DUO_LINES: Array<[string, string]> = [
-  ['正在冲刺中⚡', '我来递咖啡 ☕'],
-  ['专注推演中…', '稳住，能搞定!'],
-  ['代码飞速产出', '加油加油 ✦'],
-  ['逻辑超丝滑', '单测必全绿 ✓'],
-  ['思路已就位', '后勤应援拉满 ⚡']
+const WORK_DUO_LINES: Array<[[string, string], [string, string]]> = [
+  [['正在冲刺中⚡', 'Sprinting ⚡'], ['我来递咖啡 ☕', 'Coffee incoming ☕']],
+  [['专注推演中…', 'Deep thinking…'], ['稳住，能搞定!', 'We got this!']],
+  [['代码飞速产出', 'Shipping fast'], ['加油加油 ✦', 'Keep going ✦']],
+  [['逻辑超丝滑', 'Clean logic'], ['单测必全绿 ✓', 'All tests green ✓']],
+  [['思路已就位', 'Plan locked in'], ['后勤应援拉满 ⚡', 'Full support ⚡']]
 ];
 
-const SQUAD_CHEER_LINES: string[] = [
-  '全员应援 ✦',
-  '代码必过 ⚡',
-  '零报错护体 ✨',
-  '气势拉满啦!',
-  '灵感 +999 ♪',
-  '稳操胜券 ♥'
+const SQUAD_CHEER_LINES: Array<[string, string]> = [
+  ['全员应援 ✦', 'Squad cheer ✦'],
+  ['代码必过 ⚡', 'Builds will pass ⚡'],
+  ['零报错护体 ✨', 'Zero-error shield ✨'],
+  ['气势拉满啦!', 'Full hype!'],
+  ['灵感 +999 ♪', 'Inspiration +999 ♪'],
+  ['稳操胜券 ♥', 'Victory assured ♥']
 ];
 
-const SING_LYRICS: string[] = [
-  '♪ 写代码真快乐~',
-  '♬ 零 Bug 协奏曲',
-  '♪ 节奏超稳哒',
-  '♫ 缓存全命中啦~',
-  '♩ 构建一次通过!',
-  '♬ 星空下的旋律 ✦'
+const SING_LYRICS: Array<[string, string]> = [
+  ['♪ 写代码真快乐~', '♪ Coding feels great~'],
+  ['♬ 零 Bug 协奏曲', '♬ Zero-Bug Concerto'],
+  ['♪ 节奏超稳哒', '♪ Smooth rhythm'],
+  ['♫ 缓存全命中啦~', '♫ 100% cache hit~'],
+  ['♩ 构建一次通过!', '♩ Green on first build!'],
+  ['♬ 星空下的旋律 ✦', '♬ Starlight melody ✦']
 ];
 
-const COFFEE_BREAK_LINES: string[] = [
-  '摸鱼续命 3 秒 ☕',
-  '冰美式续杯!',
-  '颈椎转一圈~',
-  '喝口温水润润喉',
-  '远眺 20 秒护眼 ✦',
-  '充好电继续冲!'
+const COFFEE_BREAK_LINES: Array<[string, string]> = [
+  ['摸鱼续命 3 秒 ☕', '3s coffee recharge ☕'],
+  ['冰美式续杯!', 'Iced Americano refill!'],
+  ['颈椎转一圈~', 'Roll those shoulders~'],
+  ['喝口温水润润喉', 'Sip some water'],
+  ['远眺 20 秒护眼 ✦', '20s eye break ✦'],
+  ['充好电继续冲!', 'Recharged, back to it!']
 ];
 
-const CODE_REVIEW_LINES: string[] = [
-  '这行写得真优雅',
-  'LGTM 秒过 ✓',
-  '边界考虑超周全',
-  '单测全绿啦 ✦',
-  '零耦合好评!',
-  '绝无 Bug 护体 ✨'
+const CODE_REVIEW_LINES: Array<[string, string]> = [
+  ['这行写得真优雅', 'Super clean line'],
+  ['LGTM 秒过 ✓', 'Instant LGTM ✓'],
+  ['边界考虑超周全', 'Edge cases covered'],
+  ['单测全绿啦 ✦', 'Tests all green ✦'],
+  ['零耦合好评!', 'Zero coupling!'],
+  ['绝无 Bug 护体 ✨', 'Bug-free aura ✨']
 ];
 
-const METEOR_WISH_LINES: string[] = [
-  '快看流星 🌠',
-  '许愿零线上 Bug!',
-  '愿需求永不变更~',
-  '愿额度用不完 ✦',
-  '愿构建秒过 ⚡',
-  '许个小小心愿 ♥'
+const METEOR_WISH_LINES: Array<[string, string]> = [
+  ['快看流星 🌠', 'Shooting star 🌠'],
+  ['许愿零线上 Bug!', 'Wish for zero prod bugs!'],
+  ['愿需求永不变更~', 'No scope creep~'],
+  ['愿额度用不完 ✦', 'Endless quota ✦'],
+  ['愿构建秒过 ⚡', 'Instant green builds ⚡'],
+  ['许个小小心愿 ♥', 'Making a tiny wish ♥']
 ];
+
+function pickBilingualLine(items: ReadonlyArray<[string, string]>, idx: number): string {
+  const pair = items[idx % items.length];
+  return cdpT(pair[0], pair[1]);
+}
+
+function pickBilingualPair(items: ReadonlyArray<[[string, string], [string, string]]>): [string, string] {
+  const pair = items[Math.floor(Math.random() * items.length)];
+  return [cdpT(pair[0][0], pair[0][1]), cdpT(pair[1][0], pair[1][1])];
+}
 
 const SOLO_SOCIAL_SCRIPTS: readonly MascotSocialScriptKind[] = [
   'wave_jump',
@@ -729,10 +743,10 @@ export function deriveProgressMilestone(
       : classifyMascotToolKind(next.toolName, next.headline);
 
   if (next.phase === 'completed' && prev && prev.phase !== 'completed') {
-    return { event: 'grand_celebrate', ratio: 1, toolKind, label: '任务圆满完成 ✦' };
+    return { event: 'grand_celebrate', ratio: 1, toolKind, label: cdpT('任务圆满完成 ✦', 'Task complete ✦') };
   }
   if (next.phase === 'error' && prev && prev.phase !== 'error') {
-    return { event: 'error_comfort', ratio, toolKind, label: '稳住一起修' };
+    return { event: 'error_comfort', ratio, toolKind, label: cdpT('稳住一起修', "Let's fix it") };
   }
   const prevCtx = prev?.contextUsagePercent ?? 0;
   const nextCtx = next.contextUsagePercent ?? 0;
@@ -740,16 +754,16 @@ export function deriveProgressMilestone(
     (next.isNewChat && prev && !prev.isNewChat) ||
     (prev && prevCtx >= 55 && nextCtx > 0 && prevCtx - nextCtx >= 25 && nextCtx <= 45)
   ) {
-    return { event: 'context_fresh', ratio, toolKind, label: '焕然一新 ✦' };
+    return { event: 'context_fresh', ratio, toolKind, label: cdpT('焕然一新 ✦', 'Fresh start ✦') };
   }
   if (next.completedSteps > (prev?.completedSteps ?? 0)) {
     if ((prevRatio ?? 0) < 0.5 && (ratio ?? 0) >= 0.5 && (ratio ?? 0) < 1) {
-      return { event: 'halfway', ratio, toolKind, label: '进度过半 ✦' };
+      return { event: 'halfway', ratio, toolKind, label: cdpT('进度过半 ✦', 'Halfway ✦') };
     }
     if ((prevRatio ?? 0) < 0.8 && (ratio ?? 0) >= 0.8 && (ratio ?? 0) < 1) {
-      return { event: 'sprint', ratio, toolKind, label: '冲刺收尾 ⚡' };
+      return { event: 'sprint', ratio, toolKind, label: cdpT('冲刺收尾 ⚡', 'Final sprint ⚡') };
     }
-    const stepLabel = next.totalSteps > 0 ? `${next.completedSteps}/${next.totalSteps}` : '+1 步';
+    const stepLabel = next.totalSteps > 0 ? `${next.completedSteps}/${next.totalSteps}` : cdpT('+1 步', '+1 step');
     return { event: 'step_advance', ratio, toolKind, label: stepLabel };
   }
   const working =
@@ -770,11 +784,11 @@ export function deriveProgressMilestone(
       event: 'cache_boost',
       ratio,
       toolKind,
-      label: `缓存 ${Math.round(next.cacheHitRate || 0)}%`
+      label: cdpT('缓存 {pct}%', 'Cache {pct}%', { pct: Math.round(next.cacheHitRate || 0) })
     };
   }
   if (nextCtx >= 80 && prevCtx < 80) {
-    return { event: 'context_high', ratio, toolKind, label: `水位 ${Math.round(nextCtx)}%` };
+    return { event: 'context_high', ratio, toolKind, label: cdpT('水位 {pct}%', 'Ctx {pct}%', { pct: Math.round(nextCtx) }) };
   }
   return { event: 'none', ratio, toolKind, label: '' };
 }
@@ -1486,7 +1500,7 @@ export class PrismMascotStage {
       </style>
       <canvas width="${this.stageW * 2}" height="${STAGE_H * 2}" aria-hidden="true"></canvas>
       <div class="hit-layer"></div>
-      <button type="button" class="chat-fab" title="唤醒宠物小聊 & 最低模型快捷汇总" aria-label="打开宠物伴侣快聊">✦</button>
+      ${this.opts.quickChatEnabled !== false ? `<button type="button" class="chat-fab" title="${escHtml(cdpT('唤醒宠物小聊 & 最低模型快捷汇总', 'Open pet quick chat & low-cost summary'))}" aria-label="${escHtml(cdpT('打开宠物伴侣快聊', 'Open pet companion chat'))}">✦</button>` : ''}
     `;
     document.body.appendChild(host);
     this.host = host;
@@ -1509,6 +1523,29 @@ export class PrismMascotStage {
     });
   }
 
+  public refreshLocale(): void {
+    if (this.destroyed) return;
+    if (this.chatBtn) {
+      this.chatBtn.title = cdpT('唤醒宠物小聊 & 最低模型快捷汇总', 'Open pet quick chat & low-cost summary');
+      this.chatBtn.setAttribute('aria-label', cdpT('打开宠物伴侣快聊', 'Open pet companion chat'));
+    }
+    const hitTitle = this.opts.quickChatEnabled !== false
+      ? cdpT('左键戳一戳 · 双击打开宠物问答/汇总 · 右键菜单（投喂/互动/切换停靠侧） · 按住可拖拽', 'Click to poke · Double-click for chat/summary · Right-click menu · Drag to move')
+      : cdpT('左键戳一戳 · 右键菜单（投喂/互动/切换停靠侧） · 按住可拖拽', 'Click to poke · Right-click menu · Drag to move');
+    for (const actor of this.actors) {
+      const btn = this.hitEls.get(actor.id);
+      if (!btn) continue;
+      btn.title = hitTitle;
+      const role = actor.id === 0 ? cdpT('主宠物', 'Lead pet') : cdpT('伙伴宠物', 'Partner pet');
+      btn.setAttribute(
+        'aria-label',
+        cdpT('{role}交互手柄：左键互动、按住拖动或聚焦后使用方向键移动，右键打开菜单', '{role} handle: click to interact, drag or use arrow keys to move, right-click for menu', { role })
+      );
+    }
+    if (this.menuHost) this.closeMiniMenu();
+    if (this.chatHost) this.renderChatPopup();
+  }
+
   private rebuildHitButtons(): void {
     if (!this.hitLayer) return;
     this.hitLayer.innerHTML = '';
@@ -1519,10 +1556,13 @@ export class PrismMascotStage {
       btn.type = 'button';
       btn.className = 'pet-hit';
       btn.dataset.actorId = String(actor.id);
-      btn.title = '左键戳一戳 · 双击打开宠物问答/汇总 · 右键菜单（投喂/互动/切换停靠侧） · 按住可拖拽';
+      btn.title = this.opts.quickChatEnabled !== false
+        ? cdpT('左键戳一戳 · 双击打开宠物问答/汇总 · 右键菜单（投喂/互动/切换停靠侧） · 按住可拖拽', 'Click to poke · Double-click for chat/summary · Right-click menu · Drag to move')
+        : cdpT('左键戳一戳 · 右键菜单（投喂/互动/切换停靠侧） · 按住可拖拽', 'Click to poke · Right-click menu · Drag to move');
+      const role = actor.id === 0 ? cdpT('主宠物', 'Lead pet') : cdpT('伙伴宠物', 'Partner pet');
       btn.setAttribute(
         'aria-label',
-        `${actor.id === 0 ? '主宠物' : '伙伴宠物'}交互手柄：左键互动、按住拖动或聚焦后使用方向键移动，右键打开菜单`
+        cdpT('{role}交互手柄：左键互动、按住拖动或聚焦后使用方向键移动，右键打开菜单', '{role} handle: click to interact, drag or use arrow keys to move, right-click for menu', { role })
       );
       btn.addEventListener('pointerenter', (ev) => this.onActorEnter(actor, ev));
       btn.addEventListener('pointermove', (ev) => this.onActorMove(actor, btn, ev));
@@ -1692,7 +1732,7 @@ export class PrismMascotStage {
         }, idx * 120);
       });
       if (lead) {
-        lead.bubbleText = '过半啦！稳步推进 ✦';
+        lead.bubbleText = cdpT('过半啦！稳步推进 ✦', 'Halfway there! Steady pace ✦');
         lead.bubbleUntil = now + 2600;
         this.emitBadge(lead.x, lead.y - 36, label || '50% ✦', '#a78bfa');
       }
@@ -1702,9 +1742,9 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 18, 5, 'bolt');
       });
       if (lead) {
-        lead.bubbleText = '最后冲刺收尾 ⚡';
+        lead.bubbleText = cdpT('最后冲刺收尾 ⚡', 'Final sprint ⚡');
         lead.bubbleUntil = now + 2500;
-        this.emitBadge(lead.x, lead.y - 35, label || '冲刺 ⚡', '#f59e0b');
+        this.emitBadge(lead.x, lead.y - 35, label || cdpT('冲刺 ⚡', 'Sprint ⚡'), '#f59e0b');
       }
     } else if (event === 'turbo_stream' && lead) {
       this.emitRing(lead.x, GROUND_Y - 6, '#38bdf8', 30);
@@ -1723,7 +1763,7 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 20, 6, 'bubble');
       });
       if (lead) {
-        this.setActorBubble(lead, '清爽新局，满血出发 ✦', 2400, now);
+        this.setActorBubble(lead, cdpT('清爽新局，满血出发 ✦', 'Fresh slate, full energy ✦'), 2400, now);
       }
     } else if (event === 'context_high' && lead) {
       this.emitRing(lead.x, GROUND_Y - 6, '#f59e0b', 28);
@@ -1732,7 +1772,11 @@ export class PrismMascotStage {
     } else if (event === 'grand_celebrate') {
       this.playGrandCelebration();
     } else if (event === 'error_comfort') {
-      const comfortLines = ['别慌，一起修 ♥', '我来帮你看日志~', '稳住能解决 ✦'];
+      const comfortLines = [
+        cdpT('别慌，一起修 ♥', "Don't worry, let's fix it ♥"),
+        cdpT('我来帮你看日志~', "I'll help check logs~"),
+        cdpT('稳住能解决 ✦', 'Stay calm, we got this ✦')
+      ];
       this.actors.forEach((a, idx) => {
         if (!this.reducedMotion) a.shakeUntil = now + 680;
         if (idx === 0) {
@@ -1776,7 +1820,7 @@ export class PrismMascotStage {
     const lead = this.actors[0];
     this.launchJump(lead, -122, false);
     lead.happyUntil = now + 1600;
-    lead.bubbleText = '收到！出发 ✦';
+    lead.bubbleText = cdpT('收到！出发 ✦', 'Copy that! On it ✦');
     lead.bubbleUntil = now + 1700;
     this.emitRing(lead.x, GROUND_Y - 2, '#38bdf8', 28);
     this.emitSparks(lead.x, lead.y - 22, 5, 'star');
@@ -1879,7 +1923,7 @@ export class PrismMascotStage {
       if (this.actors.length >= 2 && prev !== next && Math.random() < 0.65) {
         const partnerIdx = 1 + Math.floor(Math.random() * (this.actors.length - 1));
         const partner = this.actors[partnerIdx] ?? this.actors[1];
-        const pair = WORK_DUO_LINES[Math.floor(Math.random() * WORK_DUO_LINES.length)];
+        const pair = pickBilingualPair(WORK_DUO_LINES);
         this.setActorBubble(partner, pair[1], 2600, now);
         this.launchJump(partner, -82, false);
       }
@@ -1889,10 +1933,16 @@ export class PrismMascotStage {
 
     if (next === 'celebrate' && prev !== 'celebrate') {
       this.lastInteractAt = now;
-      const celebrateExtras = ['太棒啦！击掌 🙌', '完美收官 ✦', '全场欢呼 🎉', '实力拉满 ⚡', '开心起飞~'];
+      const celebrateExtras = [
+        cdpT('太棒啦！击掌 🙌', 'Awesome! High five 🙌'),
+        cdpT('完美收官 ✦', 'Clean finish ✦'),
+        cdpT('全场欢呼 🎉', 'Cheers all around 🎉'),
+        cdpT('实力拉满 ⚡', 'Full power ⚡'),
+        cdpT('开心起飞~', 'Lifting off~')
+      ];
       this.actors.forEach((a, idx) => {
         if (idx === 0) {
-          this.setActorBubble(a, note || '大功告成 ✦', 3200, now);
+          this.setActorBubble(a, note || cdpT('大功告成 ✦', 'All done ✦'), 3200, now);
         } else if (idx <= 2) {
           this.setActorBubble(a, celebrateExtras[(idx - 1) % celebrateExtras.length], 3200, now);
         }
@@ -1905,19 +1955,19 @@ export class PrismMascotStage {
     } else if ((next === 'low_quota' || next === 'high_ctx') && (prev !== next || note !== prevNote)) {
       const lead = this.actors[0];
       if (lead) {
-        this.setActorBubble(lead, note || (next === 'high_ctx' ? '🧪 建议压缩' : '⚡ 额度偏低'), 4500, now);
+        this.setActorBubble(lead, note || (next === 'high_ctx' ? cdpT('🧪 建议压缩', '🧪 Compact soon') : cdpT('⚡ 额度偏低', '⚡ Low quota')), 4500, now);
         this.launchJump(lead, -85, false);
       }
       this.wake();
     } else if (next === 'error' && prev !== 'error') {
       const lead = this.actors[0];
       if (lead) {
-        this.setActorBubble(lead, note || '出错啦，一起排查', 4000, now);
+        this.setActorBubble(lead, note || cdpT('出错啦，一起排查', 'Hit an error, checking'), 4000, now);
         if (!this.reducedMotion) lead.shakeUntil = now + 620;
         this.emitSparks(lead.x, lead.y - 22, 4, 'sweat');
       }
       if (this.actors[1]) {
-        this.setActorBubble(this.actors[1], '别急，稳住！', 3200, now);
+        this.setActorBubble(this.actors[1], cdpT('别急，稳住！', 'Stay calm!'), 3200, now);
       }
       this.wake();
     }
@@ -2000,14 +2050,17 @@ export class PrismMascotStage {
         this.chatHistory.push({
           id: this.nextChatMsgId(),
           role: 'pet',
-          text: '响应超时未收到回复（可能 Sidecar 正在重连或模型繁忙），已自动解锁，请重试 ✦',
+          text: cdpT(
+            '响应超时未收到回复（可能 Sidecar 正在重连或模型繁忙），已自动解锁，请重试 ✦',
+            'Response timed out (Sidecar may be reconnecting or the model is busy). Unlocked—please retry ✦'
+          ),
           meta: 'timeout'
         });
         this.trimChatHistory();
       }
       const curLead = this.actors[0];
       if (curLead) {
-        this.setActorBubble(curLead, '超时啦，点我再试一次~', 3600);
+        this.setActorBubble(curLead, cdpT('超时啦，点我再试一次~', 'Timed out, tap to retry~'), 3600);
       }
       this.renderChatPopup();
       this.wake();
@@ -2356,9 +2409,9 @@ export class PrismMascotStage {
       };
       from.dir = dx >= 0 ? 1 : -1;
       to.dir = dx >= 0 ? -1 : 1;
-      this.setActorBubble(from, '接住光球！', 1900, now);
+      this.setActorBubble(from, cdpT('接住光球！', 'Catch the orb!'), 1900, now);
     } else if (chosen === 'cheer_duo' && this.actors.length >= 2) {
-      const pair = WORK_DUO_LINES[Math.floor(Math.random() * WORK_DUO_LINES.length)];
+      const pair = pickBilingualPair(WORK_DUO_LINES);
       this.setActorBubble(this.actors[0], pair[0], 2200, now);
       this.launchJump(this.actors[0], -105, false);
       this.actors.slice(1).forEach((partner, idx) => {
@@ -2373,7 +2426,7 @@ export class PrismMascotStage {
           } else if (idx === 1) {
             this.setActorBubble(
               partner,
-              SQUAD_CHEER_LINES[Math.floor(Math.random() * SQUAD_CHEER_LINES.length)],
+              pickBilingualLine(SQUAD_CHEER_LINES, Math.floor(Math.random() * SQUAD_CHEER_LINES.length)),
               2200,
               tNow
             );
@@ -2387,7 +2440,14 @@ export class PrismMascotStage {
     } else if (chosen === 'wave_jump') {
       // 按水平 x 坐标从左到右触发真正的体育场人浪后空翻
       const ordered = [...this.actors].sort((a, b) => a.x - b.x);
-      const labels = ['一二跳 ✦', '跟着起飞!', '完美落地 ♪', '人浪来袭!', '优雅空翻~', '压轴起飞 ✦'];
+      const labels = [
+        cdpT('一二跳 ✦', 'Jump! ✦'),
+        cdpT('跟着起飞!', 'Lift off!'),
+        cdpT('完美落地 ♪', 'Nailed it ♪'),
+        cdpT('人浪来袭!', 'Wave time!'),
+        cdpT('优雅空翻~', 'Smooth flip~'),
+        cdpT('压轴起飞 ✦', 'Grand finale ✦')
+      ];
       ordered.forEach((a, idx) => {
         scheduleSocial(() => {
           if (a.dragging) return;
@@ -2408,7 +2468,7 @@ export class PrismMascotStage {
         scheduleSocial(() => {
           const tNow = Date.now();
           if (idx < 3 || idx === this.actors.length - 1) {
-            this.setActorBubble(a, SING_LYRICS[(startOffset + idx) % SING_LYRICS.length], 2200, tNow);
+            this.setActorBubble(a, pickBilingualLine(SING_LYRICS, startOffset + idx), 2200, tNow);
           }
           this.emitSparks(a.x, a.y - 24, 4, 'note');
         }, idx * 320);
@@ -2421,10 +2481,10 @@ export class PrismMascotStage {
         a.happyUntil = now + 2200;
         this.emitSparks(a.x, a.y - 20, 4, 'bubble');
       }
-      this.setActorBubble(this.actors[0], '伸个大懒腰~ ✦', 2200, now);
+      this.setActorBubble(this.actors[0], cdpT('伸个大懒腰~ ✦', 'Big stretch~ ✦'), 2200, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '肩颈放松一下~', 2000);
+          this.setActorBubble(this.actors[1], cdpT('肩颈放松一下~', 'Relax shoulders~'), 2000);
         }, 550);
       }
     } else if (chosen === 'firework_show') {
@@ -2432,7 +2492,7 @@ export class PrismMascotStage {
         this.launchJump(a, -118 - (idx % 3) * 10, false);
         a.happyUntil = now + 3200;
       });
-      this.setActorBubble(this.actors[0], '看星火绽放 ✦', 2400, now);
+      this.setActorBubble(this.actors[0], cdpT('看星火绽放 ✦', 'Watch the fireworks ✦'), 2400, now);
       const bursts = this.actors.length >= 4 ? [0.18, 0.42, 0.64, 0.84] : [0.28, 0.56, 0.78];
       bursts.forEach((ratio, idx) => {
         scheduleSocial(() => {
@@ -2440,10 +2500,10 @@ export class PrismMascotStage {
         }, idx * 240);
       });
     } else if (chosen === 'conga' && this.actors.length >= 2) {
-      this.setActorBubble(this.actors[0], '康加小火车发车啦 🚂', 2200, now);
+      this.setActorBubble(this.actors[0], cdpT('康加小火车发车啦 🚂', 'Conga train departing 🚂'), 2200, now);
       if (this.actors.length >= 2) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[this.actors.length - 1], '滴嘟滴嘟跟紧~ ♪', 2100);
+          this.setActorBubble(this.actors[this.actors.length - 1], cdpT('滴嘟滴嘟跟紧~ ♪', 'Choo choo, stay close~ ♪'), 2100);
         }, 520);
       }
       for (const a of this.actors) {
@@ -2451,10 +2511,10 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 20, 3, 'note');
       }
     } else if (chosen === 'orbit_dance' && this.actors.length >= 2) {
-      this.setActorBubble(this.actors[0], '优雅编花篮圆舞曲~', 2300, now);
+      this.setActorBubble(this.actors[0], cdpT('优雅编花篮圆舞曲~', 'Waltz time~'), 2300, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '换个舞伴转圈圈 ♪', 2100);
+          this.setActorBubble(this.actors[1], cdpT('换个舞伴转圈圈 ♪', 'Spin with a partner ♪'), 2100);
         }, 700);
       }
       for (const a of this.actors) {
@@ -2468,7 +2528,7 @@ export class PrismMascotStage {
         a.scaleX = 1.32;
         a.scaleY = 0.42;
       }
-      this.setActorBubble(this.actors[0], '嘘…藏好啦 👀', 1150, now);
+      this.setActorBubble(this.actors[0], cdpT('嘘…藏好啦 👀', 'Shh… hidden 👀'), 1150, now);
     } else if (chosen === 'coffee_break') {
       const startIdx = Math.floor(Math.random() * COFFEE_BREAK_LINES.length);
       this.actors.forEach((a, idx) => {
@@ -2476,14 +2536,14 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 22, 3, 'bubble');
         if (idx < 3) {
           scheduleSocial(() => {
-            this.setActorBubble(a, COFFEE_BREAK_LINES[(startIdx + idx) % COFFEE_BREAK_LINES.length], 2300);
+            this.setActorBubble(a, pickBilingualLine(COFFEE_BREAK_LINES, startIdx + idx), 2300);
             this.emitSparks(a.x, a.y - 22, 3, 'heart');
           }, idx * 450);
         }
       });
     } else if (chosen === 'code_review' && this.actors.length >= 2) {
       const reviewer = this.actors[leaderIdx] ?? this.actors[0];
-      this.setActorBubble(reviewer, '开始萌宠代码评审 🔍', 1600, now);
+      this.setActorBubble(reviewer, cdpT('开始萌宠代码评审 🔍', 'Pet code review time 🔍'), 1600, now);
       for (const a of this.actors) {
         this.emitSparks(a.x, a.y - 22, 3, 'code');
       }
@@ -2494,7 +2554,7 @@ export class PrismMascotStage {
         a.scaleX = 1.24;
         a.scaleY = 0.68;
       }
-      this.setActorBubble(this.actors[0], '杂技蓄力…三二一!', 700, now);
+      this.setActorBubble(this.actors[0], cdpT('杂技蓄力…三二一!', 'Acrobatics… 3, 2, 1!'), 700, now);
     } else if (chosen === 'meteor_wish') {
       const meteorCount = this.reducedMotion ? 3 : Math.min(9, 5 + this.actors.length);
       const colors = ['#7dd3fc', '#c4b5fd', '#fde68a', '#f9a8d4', '#6ee7b7'];
@@ -2517,16 +2577,16 @@ export class PrismMascotStage {
         a.happyUntil = now + 4000;
         if (idx < 3) {
           scheduleSocial(() => {
-            this.setActorBubble(a, METEOR_WISH_LINES[(wishOffset + idx) % METEOR_WISH_LINES.length], 2400);
+            this.setActorBubble(a, pickBilingualLine(METEOR_WISH_LINES, wishOffset + idx), 2400);
             this.emitSparks(a.x, a.y - 24, 4, 'star');
           }, 260 + idx * 520);
         }
       });
     } else if (chosen === 'rainbow_parade') {
-      this.setActorBubble(this.actors[0], '极光涡轮冲刺 ⚡', 2200, now);
+      this.setActorBubble(this.actors[0], cdpT('极光涡轮冲刺 ⚡', 'Aurora turbo dash ⚡'), 2200, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '吃我七彩尾气 ✦', 2000);
+          this.setActorBubble(this.actors[1], cdpT('吃我七彩尾气 ✦', 'Eat my prism dust ✦'), 2000);
         }, 420);
       }
       for (const a of this.actors) {
@@ -2534,7 +2594,7 @@ export class PrismMascotStage {
       }
     } else if (chosen === 'domino_hop' && this.actors.length >= 2) {
       const ordered = [...this.actors].sort((a, b) => a.x - b.x);
-      this.setActorBubble(ordered[0], '多米诺接力冲撞!', 1700, now);
+      this.setActorBubble(ordered[0], cdpT('多米诺接力冲撞!', 'Domino chain hop!'), 1700, now);
       ordered.forEach((a, idx) => {
         scheduleSocial(() => {
           if (a.dragging) return;
@@ -2547,29 +2607,33 @@ export class PrismMascotStage {
           this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 24);
           this.emitSparks(a.x, a.y - 18, 5, isLast ? 'confetti' : 'spark');
           if (isLast) {
-            this.setActorBubble(a, '压轴连环空翻 ✦', 2200, tNow);
+            this.setActorBubble(a, cdpT('压轴连环空翻 ✦', 'Combo backflip ✦'), 2200, tNow);
           } else if (idx === 1) {
-            this.setActorBubble(a, '哎呀弹飞啦~', 1600, tNow);
+            this.setActorBubble(a, cdpT('哎呀弹飞啦~', 'Boing! Launched~'), 1600, tNow);
           }
         }, idx * 240);
       });
     } else if (chosen === 'group_photo' && this.actors.length >= 2) {
-      this.setActorBubble(this.actors[0], '集合拍全家福 📸', 1500, now);
+      this.setActorBubble(this.actors[0], cdpT('集合拍全家福 📸', 'Group photo time 📸'), 1500, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], 'C 位让给我~', 1200);
+          this.setActorBubble(this.actors[1], cdpT('C 位让给我~', 'Center spot is mine~'), 1200);
         }, 380);
       }
     } else if (chosen === 'tug_of_war' && this.actors.length >= 2) {
       const ordered = [...this.actors].sort((a, b) => a.x - b.x);
-      this.setActorBubble(ordered[0], '一二拉！左边冲 ⚡', 2000, now);
-      this.setActorBubble(ordered[ordered.length - 1], '右边绝不认输!', 2000, now);
+      this.setActorBubble(ordered[0], cdpT('一二拉！左边冲 ⚡', 'Heave! Left side ⚡'), 2000, now);
+      this.setActorBubble(ordered[ordered.length - 1], cdpT('右边绝不认输!', 'Right never quits!'), 2000, now);
       for (const a of this.actors) {
         a.happyUntil = now + 3800;
       }
     } else if (chosen === 'nap_yawn') {
       const ordered = [...this.actors].sort((a, b) => a.x - b.x);
-      const yawnLines = ['哈欠…有点困 🥱', '被传染打哈欠了~', '我也困了…呼'];
+      const yawnLines = [
+        cdpT('哈欠…有点困 🥱', 'Yawn… sleepy 🥱'),
+        cdpT('被传染打哈欠了~', 'Contagious yawn~'),
+        cdpT('我也困了…呼', 'Me too… zzz')
+      ];
       ordered.forEach((a, idx) => {
         scheduleSocial(() => {
           if (a.dragging) return;
@@ -2592,10 +2656,15 @@ export class PrismMascotStage {
           a.happyUntil = tNow + 2000;
           this.emitSparks(a.x, a.y - 20, 4, 'bolt');
         }
-        this.setActorBubble(this.actors[0], '甩甩头瞬间清醒 ✦', 2000, tNow);
+        this.setActorBubble(this.actors[0], cdpT('甩甩头瞬间清醒 ✦', 'Shake it off, wide awake ✦'), 2000, tNow);
       }, ordered.length * 360 + 520);
     } else if (chosen === 'disco_party') {
-      const discoLines = ['灯光音响就位 🪩', '今夜不加班蹦迪!', 'DJ 切歌 ♪', '赛博舞王在此 ✦'];
+      const discoLines = [
+        cdpT('灯光音响就位 🪩', 'Lights & beats ready 🪩'),
+        cdpT('今夜不加班蹦迪!', 'No overtime, disco time!'),
+        cdpT('DJ 切歌 ♪', 'DJ drop the beat ♪'),
+        cdpT('赛博舞王在此 ✦', 'Cyber dance star ✦')
+      ];
       this.setActorBubble(this.actors[0], discoLines[0], 2100, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
@@ -2607,10 +2676,10 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 22, 4, 'confetti');
       }
     } else if (chosen === 'rainbow_bridge') {
-      this.setActorBubble(this.actors[0], '彩虹拱桥出来啦 🌈', 2200, now);
+      this.setActorBubble(this.actors[0], cdpT('彩虹拱桥出来啦 🌈', 'Rainbow bridge appears 🌈'), 2200, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '好运连连 ✦', 2000);
+          this.setActorBubble(this.actors[1], cdpT('好运连连 ✦', 'Good vibes only ✦'), 2000);
         }, 700);
       }
       for (const a of this.actors) {
@@ -2618,24 +2687,29 @@ export class PrismMascotStage {
         this.emitSparks(a.x, a.y - 20, 4, 'petal');
       }
     } else if (chosen === 'fishing_pond') {
-      this.setActorBubble(this.actors[0], '愿者上钩 🎣', 1650, now);
+      this.setActorBubble(this.actors[0], cdpT('愿者上钩 🎣', 'Casting the line 🎣'), 1650, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '今天绝不空军~', 1400);
+          this.setActorBubble(this.actors[1], cdpT('今天绝不空军~', 'Big catch incoming~'), 1400);
         }, 420);
       }
     } else if (chosen === 'spotlight_solo') {
       const star = this.actors[leaderIdx] ?? this.actors[0];
-      this.setActorBubble(star, '今日 C 位登场 🌟', 2200, now);
+      this.setActorBubble(star, cdpT('今日 C 位登场 🌟', 'Spotlight solo 🌟'), 2200, now);
       const fan = this.actors.find((a) => a.id !== star.id);
       if (fan) {
         scheduleSocial(() => {
-          this.setActorBubble(fan, '全场打 Call 安可 ♥', 2200);
+          this.setActorBubble(fan, cdpT('全场打 Call 安可 ♥', 'Encore! Bravo ♥'), 2200);
         }, 680);
       }
       for (const a of this.actors) a.happyUntil = now + 4000;
     } else if (chosen === 'campfire_story') {
-      const storyLines = ['烤火聊个架构故事 🔥', '听说零点上线不报错…', '烤棉花糖真香 ✦', '好暖和呀 ♥'];
+      const storyLines = [
+        cdpT('烤火聊个架构故事 🔥', 'Campfire architecture tales 🔥'),
+        cdpT('听说零点上线不报错…', 'Legend of a midnight deploy…'),
+        cdpT('烤棉花糖真香 ✦', 'Toasty marshmallows ✦'),
+        cdpT('好暖和呀 ♥', 'So cozy ♥')
+      ];
       this.setActorBubble(this.actors[0], storyLines[0], 2100, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
@@ -2644,10 +2718,10 @@ export class PrismMascotStage {
       }
       for (const a of this.actors) a.happyUntil = now + 4200;
     } else if (chosen === 'magic_portal') {
-      this.setActorBubble(this.actors[0], '量子传送门启动 🌀', 2100, now);
+      this.setActorBubble(this.actors[0], cdpT('量子传送门启动 🌀', 'Quantum portal online 🌀'), 2100, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '咻—瞬间移动!', 2000);
+          this.setActorBubble(this.actors[1], cdpT('咻—瞬间移动!', 'Zoop—teleported!'), 2000);
         }, 850);
       }
       for (const a of this.actors) a.happyUntil = now + 4000;
@@ -2657,10 +2731,10 @@ export class PrismMascotStage {
         this.social.propX = clamp(lead.x + 26, 24, Math.max(24, this.stageW - 24));
         this.social.propY = 16;
       }
-      this.setActorBubble(lead, '趁着微风放风筝 🪁', 2200, now);
+      this.setActorBubble(lead, cdpT('趁着微风放风筝 🪁', 'Flying a kite in the breeze 🪁'), 2200, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '飞高高别挂树上~', 2100);
+          this.setActorBubble(this.actors[1], cdpT('飞高高别挂树上~', 'Soar high, dodge trees~'), 2100);
         }, 680);
       }
       for (const a of this.actors) a.happyUntil = now + 4000;
@@ -2670,14 +2744,19 @@ export class PrismMascotStage {
         this.social.propX = clamp(this.stageW * (0.25 + Math.random() * 0.5), margin, Math.max(margin, this.stageW - margin));
         this.social.propY = GROUND_Y - 5;
       }
-      this.setActorBubble(this.actors[0], '抓到那个小红点 🔴', 1900, now);
+      this.setActorBubble(this.actors[0], cdpT('抓到那个小红点 🔴', 'Get that red dot 🔴'), 1900, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '别跑！这次必中!', 1600);
+          this.setActorBubble(this.actors[1], cdpT('别跑！这次必中!', "Don't run! Gotcha!"), 1600);
         }, 600);
       }
     } else if (chosen === 'standup_meeting' && this.actors.length >= 2) {
-      const standupLines = ['每日站会 3 秒搞定 📋', '昨日已提测，无阻塞 ✓', '今日继续丝滑交付 ⚡', '进度 100% 稳稳的!'];
+      const standupLines = [
+        cdpT('每日站会 3 秒搞定 📋', '3-second daily standup 📋'),
+        cdpT('昨日已提测，无阻塞 ✓', 'Shipped yesterday, no blockers ✓'),
+        cdpT('今日继续丝滑交付 ⚡', 'Smooth shipping today ⚡'),
+        cdpT('进度 100% 稳稳的!', '100% on track!')
+      ];
       this.setActorBubble(this.actors[0], standupLines[0], 1700, now);
       const ordered = [...this.actors].sort((a, b) => a.x - b.x);
       ordered.forEach((a, idx) => {
@@ -2697,10 +2776,10 @@ export class PrismMascotStage {
         this.social.propY = GROUND_Y - 7;
         this.social.propVx = paradeDir * 44;
       }
-      this.setActorBubble(this.actors[0], '发现野生 Bug！冲 🐛', 1800, now);
+      this.setActorBubble(this.actors[0], cdpT('发现野生 Bug！冲 🐛', 'Wild bug spotted! Charge 🐛'), 1800, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '断点两面包抄 ⚡', 1500);
+          this.setActorBubble(this.actors[1], cdpT('断点两面包抄 ⚡', 'Setting breakpoints ⚡'), 1500);
         }, 480);
       }
     } else if (chosen === 'hot_potato' && this.actors.length >= 2) {
@@ -2719,24 +2798,24 @@ export class PrismMascotStage {
         hot: true,
         trail: []
       };
-      this.setActorBubble(from, '烫烫烫快接住 🔥', 1600, now);
+      this.setActorBubble(from, cdpT('烫烫烫快接住 🔥', 'Hot! Catch it 🔥'), 1600, now);
     } else if (chosen === 'trampoline') {
       if (this.social) {
         this.social.propX = this.stageW * 0.5;
         this.social.propPhase = 0;
       }
-      this.setActorBubble(this.actors[0], '弹簧床起飞 🤸', 2100, now);
+      this.setActorBubble(this.actors[0], cdpT('弹簧床起飞 🤸', 'Trampoline launch 🤸'), 2100, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '弹弹弹太上头啦~', 2000);
+          this.setActorBubble(this.actors[1], cdpT('弹弹弹太上头啦~', 'Bouncing is addictive~'), 2000);
         }, 720);
       }
       for (const a of this.actors) a.happyUntil = now + 4000;
     } else if (chosen === 'pyramid_cheer' && this.actors.length >= 2) {
-      this.setActorBubble(this.actors[0], '叠罗汉开始！稳住 🎪', 1800, now);
+      this.setActorBubble(this.actors[0], cdpT('叠罗汉开始！稳住 🎪', 'Pyramid stack! Hold steady 🎪'), 1800, now);
       for (const a of this.actors) a.happyUntil = now + 3800;
     } else if (chosen === 'musical_chairs' && this.actors.length >= 2) {
-      this.setActorBubble(this.actors[0], '音乐停就抢凳子 🪑', 1800, now);
+      this.setActorBubble(this.actors[0], cdpT('音乐停就抢凳子 🪑', 'Grab a chair when music stops 🪑'), 1800, now);
       for (const a of this.actors) {
         a.happyUntil = now + 3600;
         this.emitSparks(a.x, a.y - 22, 2, 'note');
@@ -2753,18 +2832,18 @@ export class PrismMascotStage {
         this.social.planeTrail = [{ x: startX, y: lead.y - 18 }];
       }
       this.launchJump(lead, -92, false);
-      this.setActorBubble(lead, '放飞梦想纸飞机 ✈️', 2200, now);
+      this.setActorBubble(lead, cdpT('放飞梦想纸飞机 ✈️', 'Launching paper plane ✈️'), 2200, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '飞得好稳！划个大圈~', 2000);
+          this.setActorBubble(this.actors[1], cdpT('飞得好稳！划个大圈~', 'Gliding smooth! Big loop~'), 2000);
         }, 760);
       }
       for (const a of this.actors) a.happyUntil = now + 3800;
     } else if (chosen === 'tai_chi') {
-      this.setActorBubble(this.actors[0], '吸气…呼气…放轻松 ☯', 2400, now);
+      this.setActorBubble(this.actors[0], cdpT('吸气…呼气…放轻松 ☯', 'Inhale… exhale… zen ☯'), 2400, now);
       if (this.actors[1]) {
         scheduleSocial(() => {
-          this.setActorBubble(this.actors[1], '以静制动写代码~', 2300);
+          this.setActorBubble(this.actors[1], cdpT('以静制动写代码~', 'Calm mind, clean code~'), 2300);
         }, 1200);
       }
       for (const a of this.actors) {
@@ -3015,7 +3094,12 @@ export class PrismMascotStage {
           this.emitSparks(actor.x, actor.y - 20, 2, 'note');
         }
         if (now >= actor.bubbleUntil) {
-          const purrs = ['呼噜噜~ ♥', '好舒服呀~', '再摸摸头 ♥', '满血治愈 ✦'];
+          const purrs = [
+            cdpT('呼噜噜~ ♥', 'Purr~ ♥'),
+            cdpT('好舒服呀~', 'So comfy~'),
+            cdpT('再摸摸头 ♥', 'More headpats ♥'),
+            cdpT('满血治愈 ✦', 'Fully healed ✦')
+          ];
           actor.bubbleText = purrs[Math.floor(Math.random() * purrs.length)];
           actor.bubbleUntil = now + 1900;
         }
@@ -3088,7 +3172,7 @@ export class PrismMascotStage {
     const now = Date.now();
     if (!moved) {
       // 双击直接唤起宠物聊汇微窗
-      if (now - this.lastClickAt < 320) {
+      if (this.opts.quickChatEnabled !== false && now - this.lastClickAt < 320) {
         this.lastClickAt = 0;
         this.openChatPopup();
         return;
@@ -3103,7 +3187,7 @@ export class PrismMascotStage {
       actor.scaleY = 1.14;
       if (Math.abs(throwVx) > 130 && !this.reducedMotion) {
         actor.spinVel = (throwVx >= 0 ? 1 : -1) * Math.PI * 4.5;
-        actor.bubbleText = '起飞啦~ ✦';
+        actor.bubbleText = cdpT('起飞啦~ ✦', 'Wheee~ ✦');
         actor.bubbleUntil = now + 1500;
       }
       this.emitRing(actor.x, actor.y - 6, '#38bdf8', 22);
@@ -3122,29 +3206,35 @@ export class PrismMascotStage {
     const other = this.actors.find((p) => p.id !== actor.id);
     if (actor.pokeCount >= 5) {
       actor.sulkUntil = now + 7000;
-      actor.bubbleText = '哼！顺毛或投喂哄我';
+      actor.bubbleText = cdpT('哼！顺毛或投喂哄我', 'Hmph! Pet or feed me');
       actor.bubbleUntil = now + 3200;
       if (other) {
         other.dir = actor.x >= other.x ? 1 : -1;
-        other.bubbleText = '别气啦摸摸头~';
+        other.bubbleText = cdpT('别气啦摸摸头~', 'There there, calm down~');
         other.bubbleUntil = now + 2600;
       }
     } else if (isComboFlip) {
       actor.happyUntil = now + 2600;
-      actor.bubbleText = '看我后空翻 ✦';
+      actor.bubbleText = cdpT('看我后空翻 ✦', 'Watch this backflip ✦');
       actor.bubbleUntil = now + 2000;
       this.emitSparks(actor.x, actor.y - 22, 7, 'note');
       this.emitBadge(actor.x, actor.y - 34, `${actor.comboCount}x ✦`, '#f472b6');
     } else {
       actor.happyUntil = now + 2000;
-      const lines = ['在呢 ✦', '灵感满满!', '摸摸我或双击快聊~'];
+      const lines = [
+        cdpT('在呢 ✦', 'Here ✦'),
+        cdpT('灵感满满!', 'Full of ideas!'),
+        this.opts.quickChatEnabled !== false
+          ? cdpT('摸摸我或双击快聊~', 'Pet me or double-click to chat~')
+          : cdpT('摸摸我吧~', 'Pet me~')
+      ];
       actor.bubbleText = lines[(actor.pokeCount - 1) % lines.length];
       actor.bubbleUntil = now + 1900;
       this.emitSparks(actor.x, actor.y - 22, 5, 'star');
       if (other && Math.random() < 0.7) {
         other.dir = actor.x >= other.x ? 1 : -1;
         this.launchJump(other, -85, false);
-        other.bubbleText = '我也在哦 ✦';
+        other.bubbleText = cdpT('我也在哦 ✦', "I'm here too ✦");
         other.bubbleUntil = now + 1700;
       }
     }
@@ -3208,13 +3298,13 @@ export class PrismMascotStage {
     const sh = host.attachShadow({ mode: 'open' });
     const left = clamp(clientX, 10, window.innerWidth - 238);
     const top = clamp(clientY - 306, 10, window.innerHeight - 314);
-    const nextDockLabel = this.dockSide === 'right' ? '左侧' : '右侧';
+    const nextDockLabel = this.dockSide === 'right' ? cdpT('左侧', 'left side') : cdpT('右侧', 'right side');
     const playLabel =
       this.actors.length >= 3
-        ? `${this.actors.length} 宠派对 / 随机剧本`
+        ? cdpT('{count} 宠派对 / 随机剧本', '{count}-pet party / random skit', { count: this.actors.length })
         : this.actors.length === 2
-          ? '双宠贴贴 / 趣味互动'
-          : '原地开心转圈';
+          ? cdpT('双宠贴贴 / 趣味互动', 'Duo boop / fun skit')
+          : cdpT('原地开心转圈', 'Happy spin');
     sh.innerHTML = `
       <style>
         .m {
@@ -3256,16 +3346,17 @@ export class PrismMascotStage {
         .pm-svg-ico { display:block; flex-shrink:0; }
         hr { border:none;border-top:1px solid ${dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.09)'}; margin:5px 4px; }
       </style>
-      <div class="m" role="menu" aria-label="宠物互动快捷菜单">
-        <button type="button" role="menuitem" data-a="feed"><span class="mi-l"><span class="mi-ic ic-feed">${renderMascotUiIcon('feed', 'menu', 14)}</span><span>投喂星糖 / 咖啡</span></span><span class="mi-tag">消气</span></button>
-        <button type="button" role="menuitem" data-a="play"><span class="mi-l"><span class="mi-ic ic-play">${renderMascotUiIcon('play', 'menu', 14)}</span><span>${playLabel}</span></span><span class="mi-tag">互动</span></button>
-        <button type="button" role="menuitem" data-a="talent"><span class="mi-l"><span class="mi-ic ic-talent">${renderMascotUiIcon('talent', 'menu', 14)}</span><span>才艺秀 / 随机剧场</span></span><span class="mi-tag">36剧</span></button>
-        <button type="button" role="menuitem" data-a="dock"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon('dock', 'menu', 14)}</span><span>移到输入框${nextDockLabel}</span></span><span class="mi-tag">避让</span></button>
-        <button type="button" role="menuitem" data-a="pause"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon(this.userPaused ? 'resume' : 'pause', 'menu', 14)}</span><span>${this.userPaused ? '恢复宠物动效' : '暂停宠物动效'}</span></span><span class="mi-tag">${this.userPaused ? '静止' : '运行'}</span></button>
-        <hr />
-        <button type="button" role="menuitem" data-a="summary"><span class="mi-l"><span class="mi-ic ic-summary">${renderMascotUiIcon('summary', 'menu', 14)}</span><span>总结当前会话进度</span></span><span class="mi-tag">Flash</span></button>
-        <button type="button" role="menuitem" data-a="today"><span class="mi-l"><span class="mi-ic ic-usage">${renderMascotUiIcon('usage', 'menu', 14)}</span><span>今日用量与额度快报</span></span><span class="mi-tag">Flash</span></button>
-        <button type="button" role="menuitem" data-a="chat"><span class="mi-l"><span class="mi-ic ic-chat">${renderMascotUiIcon('chat', 'menu', 14)}</span><span>打开宠物小聊窗口…</span></span><span class="mi-tag">问答</span></button>
+      <div class="m" role="menu" aria-label="${escHtml(cdpT('宠物互动快捷菜单', 'Pet companion quick menu'))}">
+        <button type="button" role="menuitem" data-a="feed"><span class="mi-l"><span class="mi-ic ic-feed">${renderMascotUiIcon('feed', 'menu', 14)}</span><span>${escHtml(cdpT('投喂星糖 / 咖啡', 'Feed star candy / coffee'))}</span></span><span class="mi-tag">${escHtml(cdpT('消气', 'Cheer'))}</span></button>
+        <button type="button" role="menuitem" data-a="play"><span class="mi-l"><span class="mi-ic ic-play">${renderMascotUiIcon('play', 'menu', 14)}</span><span>${escHtml(playLabel)}</span></span><span class="mi-tag">${escHtml(cdpT('互动', 'Play'))}</span></button>
+        <button type="button" role="menuitem" data-a="talent"><span class="mi-l"><span class="mi-ic ic-talent">${renderMascotUiIcon('talent', 'menu', 14)}</span><span>${escHtml(cdpT('才艺秀 / 随机剧场', 'Talent show / random skit'))}</span></span><span class="mi-tag">${escHtml(cdpT('36剧', '36'))}</span></button>
+        <button type="button" role="menuitem" data-a="dock"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon('dock', 'menu', 14)}</span><span>${escHtml(cdpT('移到输入框{side}', 'Move to composer {side}', { side: nextDockLabel }))}</span></span><span class="mi-tag">${escHtml(cdpT('避让', 'Dock'))}</span></button>
+        <button type="button" role="menuitem" data-a="pause"><span class="mi-l"><span class="mi-ic">${renderMascotUiIcon(this.userPaused ? 'resume' : 'pause', 'menu', 14)}</span><span>${escHtml(this.userPaused ? cdpT('恢复宠物动效', 'Resume pet motion') : cdpT('暂停宠物动效', 'Pause pet motion'))}</span></span><span class="mi-tag">${escHtml(this.userPaused ? cdpT('静止', 'Paused') : cdpT('运行', 'Live'))}</span></button>
+        ${this.opts.quickChatEnabled !== false ? `<hr />
+        <button type="button" role="menuitem" data-a="summary"><span class="mi-l"><span class="mi-ic ic-summary">${renderMascotUiIcon('summary', 'menu', 14)}</span><span>${escHtml(cdpT('总结当前会话进度', 'Summarize session progress'))}</span></span><span class="mi-tag">Flash</span></button>
+        <button type="button" role="menuitem" data-a="today"><span class="mi-l"><span class="mi-ic ic-usage">${renderMascotUiIcon('usage', 'menu', 14)}</span><span>${escHtml(cdpT('今日用量与额度快报', "Today's usage & quota brief"))}</span></span><span class="mi-tag">Flash</span></button>
+        <button type="button" role="menuitem" data-a="chat"><span class="mi-l"><span class="mi-ic ic-chat">${renderMascotUiIcon('chat', 'menu', 14)}</span><span>${escHtml(cdpT('打开宠物小聊窗口…', 'Open pet quick chat…'))}</span></span><span class="mi-tag">${escHtml(cdpT('问答', 'Chat'))}</span></button>
+        ` : ''}
       </div>
     `;
     document.body.appendChild(host);
@@ -3292,8 +3383,13 @@ export class PrismMascotStage {
           this.emitRing(a.x, GROUND_Y - 2, '#fb7185', 24);
           this.emitSparks(a.x, a.y - 22, 6, 'heart');
         }
-        this.setActorBubble(target, Math.random() > 0.5 ? '☕ 真香~' : '满血复活 ✦', 2600, now);
-        const feedExtras = ['分我一颗~ ♥', '能量拉满 ✦', '超好吃的!', '干饭真快乐 ♪'];
+        this.setActorBubble(target, Math.random() > 0.5 ? cdpT('☕ 真香~', '☕ Tasty~') : cdpT('满血复活 ✦', 'Full energy ✦'), 2600, now);
+        const feedExtras = [
+          cdpT('分我一颗~ ♥', 'Save me one~ ♥'),
+          cdpT('能量拉满 ✦', 'Energy maxed ✦'),
+          cdpT('超好吃的!', 'So yummy!'),
+          cdpT('干饭真快乐 ♪', 'Snack time joy ♪')
+        ];
         const others = this.actors.filter((a) => a.id !== target.id);
         others.slice(0, 2).forEach((other, idx) => {
           this.setActorBubble(other, feedExtras[idx % feedExtras.length], 2400, now);
@@ -3341,6 +3437,7 @@ export class PrismMascotStage {
   }
 
   private openChatPopup(): void {
+    if (this.opts.quickChatEnabled === false) return;
     this.opts.onWarmupAssistant?.({ model: this.activeModel, effort: this.activeEffort });
     if (this.chatHost) {
       this.renderChatPopup();
@@ -3356,7 +3453,7 @@ export class PrismMascotStage {
   }
 
   private dispatchAsk(kind: MascotQuickAskKind, question?: string): void {
-    if (this.chatLoading) return;
+    if (this.opts.quickChatEnabled === false || this.chatLoading) return;
     this.finishActiveStream();
     const reqId = `mreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     this.pendingReqId = reqId;
@@ -3365,11 +3462,11 @@ export class PrismMascotStage {
 
     const userLabel =
       kind === 'session_summary'
-        ? '帮我总结一下当前会话进度'
+        ? cdpT('帮我总结一下当前会话进度', 'Summarize my current session progress')
         : kind === 'today_brief'
-          ? '播报一下今天的用量与额度'
+          ? cdpT('播报一下今天的用量与额度', "Give me today's usage and quota brief")
           : kind === 'cheer'
-            ? '给我打打气聊两句'
+            ? cdpT('给我打打气聊两句', 'Cheer me up with a quick chat')
             : question || '';
     if (userLabel) {
       this.chatHistory.push({ id: this.nextChatMsgId(), role: 'user', text: userLabel });
@@ -3377,7 +3474,7 @@ export class PrismMascotStage {
     }
     const lead = this.actors[0];
     if (lead) {
-      this.setActorBubble(lead, '思考回答中…', 8000);
+      this.setActorBubble(lead, cdpT('思考回答中…', 'Thinking…'), 8000);
       lead.vy = -80;
     }
     this.renderChatPopup();
@@ -3400,7 +3497,7 @@ export class PrismMascotStage {
       } catch {
         this.receiveAssistantReply({
           requestId: reqId,
-          reply: '发送请求时发生异常，已自动解锁，请重试 ✦',
+          reply: cdpT('发送请求时发生异常，已自动解锁，请重试 ✦', 'Request error. Input unlocked—please retry ✦'),
           modelUsed: 'error'
         });
       }
@@ -3408,7 +3505,7 @@ export class PrismMascotStage {
       this.scheduleTimer(() => {
         this.receiveAssistantReply({
           requestId: reqId,
-          reply: '宠物助理通道未连接，打开增强模式后即可使用最低成本模型汇总问答 ✦',
+          reply: cdpT('宠物助理通道未连接，打开增强模式后即可使用最低成本模型汇总问答 ✦', 'Pet assistant bridge offline. Enable Enhanced Mode to use low-cost summaries ✦'),
           modelUsed: 'offline'
         });
       }, 240);
@@ -3440,9 +3537,10 @@ export class PrismMascotStage {
         ? 'XHigh'
         : resolvedModel.effectiveEffort[0].toUpperCase() + resolvedModel.effectiveEffort.slice(1);
     const modelDisplay = resolvedModel.preset ? resolvedModel.preset.label : resolvedModel.cliModel;
+    const modelPrefix = cdpT('当前模型：', 'Model: ');
     const subLabel = isAutoModel
-      ? `当前模型：${modelDisplay} · ${effortTag}（自动优选）`
-      : `当前模型：${modelDisplay} · ${effortTag}`;
+      ? `${modelPrefix}${modelDisplay} · ${effortTag}${cdpT('（自动优选）', ' (Auto)')}`
+      : `${modelPrefix}${modelDisplay} · ${effortTag}`;
 
     const visibleHistory = this.chatHistory.slice(-6);
     const hasActiveStreamBubble = Boolean(
@@ -3455,14 +3553,14 @@ export class PrismMascotStage {
         ? visibleHistory
             .map((m) => {
               const cls = m.role === 'user' ? 'msg-u' : m.role === 'partner' ? 'msg-p2' : 'msg-p';
-              const tag = m.role === 'user' ? '你' : m.role === 'partner' ? '伙伴' : '主宠';
+              const tag = m.role === 'user' ? cdpT('你', 'You') : m.role === 'partner' ? cdpT('伙伴', 'Buddy') : cdpT('主宠', 'Pet');
               const isStreaming = Boolean(m.streaming && !this.reducedMotion);
               const caretHtml = isStreaming ? '<span class="tw-caret" aria-hidden="true"></span>' : '';
               const metaHtml = m.meta && !m.streaming ? `<div class="meta">${escHtml(m.meta)}</div>` : '';
-              return `<div class="msg ${cls}${isStreaming ? ' is-streaming' : ''}" data-msg-id="${escHtml(m.id)}"><span class="tag">${tag}</span><span class="txt">${escHtml(m.text)}</span>${caretHtml}${metaHtml}</div>`;
+              return `<div class="msg ${cls}${isStreaming ? ' is-streaming' : ''}" data-msg-id="${escHtml(m.id)}"><span class="tag">${escHtml(tag)}</span><span class="txt">${escHtml(m.text)}</span>${caretHtml}${metaHtml}</div>`;
             })
             .join('')
-        : `<div class="empty">点上方快捷卡片，或直接和我聊两句 ✦</div>`;
+        : `<div class="empty">${escHtml(cdpT('点上方快捷卡片，或直接和我聊两句 ✦', 'Pick a quick prompt above, or just say hi ✦'))}</div>`;
 
     this.chatHost.shadowRoot.innerHTML = `
       <style>
@@ -3553,24 +3651,24 @@ export class PrismMascotStage {
           <div class="head-l">
             <span class="brand-ic">${renderMascotUiIcon('brand', 'chat', 16)}</span>
             <div>
-              <div class="title">宠物伴侣快聊</div>
+              <div class="title">${escHtml(cdpT('宠物伴侣快聊', 'Pet Companion Chat'))}</div>
               <div class="sub" title="${escHtml(subLabel)}">${escHtml(subLabel)}</div>
             </div>
           </div>
-          <button type="button" class="x" aria-label="关闭">×</button>
+          <button type="button" class="x" aria-label="${escHtml(cdpT('关闭', 'Close'))}">×</button>
         </div>
         <div class="chips">
-          <button type="button" class="chip" data-k="session_summary" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('summary', 'chip', 15)}<span>总结当前进度</span></button>
-          <button type="button" class="chip" data-k="today_brief" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('usage', 'chip', 15)}<span>今日用量快报</span></button>
-          <button type="button" class="chip" data-k="cheer" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('cheer', 'chip', 15)}<span>打气互动</span></button>
+          <button type="button" class="chip" data-k="session_summary" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('summary', 'chip', 15)}<span>${escHtml(cdpT('总结当前进度', 'Session Summary'))}</span></button>
+          <button type="button" class="chip" data-k="today_brief" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('usage', 'chip', 15)}<span>${escHtml(cdpT('今日用量快报', "Today's Usage"))}</span></button>
+          <button type="button" class="chip" data-k="cheer" ${this.chatLoading ? 'disabled' : ''}>${renderMascotUiIcon('cheer', 'chip', 15)}<span>${escHtml(cdpT('打气互动', 'Cheer Up'))}</span></button>
         </div>
         <div class="msgs">
           ${msgsHtml}
-          ${this.chatLoading && !hasActiveStreamBubble ? `<div class="loading">✦ 宠物正在调用 ${escHtml(modelDisplay)} 整理中…</div>` : ''}
+          ${this.chatLoading && !hasActiveStreamBubble ? `<div class="loading">${escHtml(cdpT('✦ 宠物正在调用 {model} 整理中…', '✦ Asking {model}…', { model: modelDisplay }))}</div>` : ''}
         </div>
         <div class="form">
-          <input class="inp" type="text" placeholder="问宠物进度、用量或随便聊一句…" ${this.chatLoading ? 'disabled' : ''} />
-          <button type="button" class="send" ${this.chatLoading ? 'disabled' : ''}>发送</button>
+          <input class="inp" type="text" placeholder="${escHtml(cdpT('问宠物进度、用量或随便聊一句…', 'Ask about progress, usage, or chat…'))}" ${this.chatLoading ? 'disabled' : ''} />
+          <button type="button" class="send" ${this.chatLoading ? 'disabled' : ''}>${escHtml(cdpT('发送', 'Send'))}</button>
         </div>
       </div>
     `;
@@ -3742,7 +3840,11 @@ export class PrismMascotStage {
           }
         } else if (sc.stage === 0) {
           sc.stage = 1;
-          const peekLines = ['哇！抓到你了 ✦', '吓你一跳哈哈!', '躲猫猫大成功 ♥'];
+          const peekLines = [
+            cdpT('哇！抓到你了 ✦', 'Boo! Found you ✦'),
+            cdpT('吓你一跳哈哈!', 'Gotcha haha!'),
+            cdpT('躲猫猫大成功 ♥', 'Peek-a-boo win ♥')
+          ];
           this.actors.forEach((a, idx) => {
             if (a.dragging) return;
             this.launchJump(a, -142 - (idx % 2) * 10, !this.reducedMotion);
@@ -3773,8 +3875,8 @@ export class PrismMascotStage {
             this.emitRing(a.x, GROUND_Y - 2, ringPalette[idx % ringPalette.length], 28);
             this.emitSparks(a.x, a.y - 22, 7, 'confetti');
           });
-          this.setActorBubble(this.actors[0], '满分 10.0 大风车 ✦', 2200, now);
-          if (this.actors[1]) this.setActorBubble(this.actors[1], '杂技团起飞 🎪', 2000, now);
+          this.setActorBubble(this.actors[0], cdpT('满分 10.0 大风车 ✦', '10.0 pinwheel flip ✦'), 2200, now);
+          if (this.actors[1]) this.setActorBubble(this.actors[1], cdpT('杂技团起飞 🎪', 'Circus lift-off 🎪'), 2000, now);
         }
       } else if (sc.kind === 'coffee_break') {
         const centerX = this.stageW * 0.5;
@@ -3880,9 +3982,9 @@ export class PrismMascotStage {
         if (sc.stage === 0 && sc.phase >= 1.55) {
           sc.stage = 1;
           const revOffset = Math.floor(Math.random() * CODE_REVIEW_LINES.length);
-          this.setActorBubble(reviewer, CODE_REVIEW_LINES[revOffset % CODE_REVIEW_LINES.length], 2200, now);
+          this.setActorBubble(reviewer, pickBilingualLine(CODE_REVIEW_LINES, revOffset), 2200, now);
           if (peers[0]) {
-            this.setActorBubble(peers[0], 'LGTM 全票通过 ✓', 2200, now);
+            this.setActorBubble(peers[0], cdpT('LGTM 全票通过 ✓', 'Unanimous LGTM ✓'), 2200, now);
           }
           for (const a of this.actors) {
             if (a.dragging) continue;
@@ -3907,9 +4009,9 @@ export class PrismMascotStage {
         if (sc.stage === 0 && sc.phase >= 1.6) {
           sc.stage = 1;
           sc.flashAlpha = this.reducedMotion ? 0.22 : 0.72;
-          this.setActorBubble(this.actors[0], '3、2、1 茄子 📸', 2200, now);
+          this.setActorBubble(this.actors[0], cdpT('3、2、1 茄子 📸', '3, 2, 1 cheese 📸'), 2200, now);
           if (this.actors.length >= 2) {
-            this.setActorBubble(this.actors[this.actors.length - 1], '绝美全家福 ♥', 2100, now);
+            this.setActorBubble(this.actors[this.actors.length - 1], cdpT('绝美全家福 ♥', 'Picture perfect ♥'), 2100, now);
           }
           for (const a of this.actors) {
             if (a.dragging) continue;
@@ -3960,8 +4062,8 @@ export class PrismMascotStage {
               this.launchJump(a, -118, !this.reducedMotion);
               a.happyUntil = now + 2200;
             });
-            this.setActorBubble(leftTeam[0], '哎呀绳子断啦哈哈', 2000, now);
-            this.setActorBubble(rightTeam[rightTeam.length - 1], '平局！再来一局 ✦', 2000, now);
+            this.setActorBubble(leftTeam[0], cdpT('哎呀绳子断啦哈哈', 'Oops rope snapped!'), 2000, now);
+            this.setActorBubble(rightTeam[rightTeam.length - 1], cdpT('平局！再来一局 ✦', 'Tie! Rematch ✦'), 2000, now);
           }
         }
       } else if (this.actors.length >= 2) {
@@ -3988,7 +4090,7 @@ export class PrismMascotStage {
                 this.launchJump(a1, -115, false);
                 a0.happyUntil = now + 2600;
                 a1.happyUntil = now + 2600;
-                const pair = DUO_BANTER_PAIRS[Math.floor(Math.random() * DUO_BANTER_PAIRS.length)];
+                const pair = pickBilingualPair(DUO_BANTER_PAIRS);
                 this.setActorBubble(a0, pair[0], 2200, now);
                 const scriptIdSnap = sc.id;
                 this.scheduleTimer(() => {
@@ -4004,7 +4106,7 @@ export class PrismMascotStage {
                   b.dir = midX >= b.x ? 1 : -1;
                   b.happyUntil = now + 2600;
                   if (bIdx === 0) {
-                    this.setActorBubble(b, '带上大家一起贴贴 ♥', 2100, now);
+                    this.setActorBubble(b, cdpT('带上大家一起贴贴 ♥', 'Group boop ♥'), 2100, now);
                   }
                   this.emitSparks(b.x, b.y - 20, 3, 'heart');
                 });
@@ -4084,8 +4186,8 @@ export class PrismMascotStage {
               this.launchJump(a, -120, false);
               a.happyUntil = now + 2400;
             }
-            this.setActorBubble(this.actors[0], '上大货了！超级锦鲤 ✨', 2300, now);
-            if (this.actors[1]) this.setActorBubble(this.actors[1], '今晚加餐啦 ♥', 2000, now);
+            this.setActorBubble(this.actors[0], cdpT('上大货了！超级锦鲤 ✨', 'Huge catch! Lucky koi ✨'), 2300, now);
+            if (this.actors[1]) this.setActorBubble(this.actors[1], cdpT('今晚加餐啦 ♥', 'Feast tonight ♥'), 2000, now);
           }
         } else {
           sc.propVy = (sc.propVy ?? 0) + 290 * dt;
@@ -4201,7 +4303,7 @@ export class PrismMascotStage {
             a.vx = 0;
             this.emitSparks(a.x, a.y - 24, 2, 'sweat');
           }
-          this.setActorBubble(this.actors[0], '诶？小红点咋没了？', 1600, now);
+          this.setActorBubble(this.actors[0], cdpT('诶？小红点咋没了？', 'Huh? Where did the dot go?'), 1600, now);
         }
       } else if (sc.kind === 'standup_meeting' && this.actors.length >= 2) {
         const centerX = this.stageW * 0.5;
@@ -4215,7 +4317,7 @@ export class PrismMascotStage {
           });
         } else if (sc.stage === 0) {
           sc.stage = 1;
-          this.setActorBubble(this.actors[0], '散会！干饭写代码 ✦', 1900, now);
+          this.setActorBubble(this.actors[0], cdpT('散会！干饭写代码 ✦', 'Adjourned! Back to coding ✦'), 1900, now);
           this.actors.forEach((a, idx) => {
             if (a.dragging) return;
             a.vx = (idx % 2 === 0 ? -1 : 1) * 66;
@@ -4253,7 +4355,7 @@ export class PrismMascotStage {
               this.launchJump(a, -126, !this.reducedMotion);
               a.happyUntil = now + 2200;
             }
-            this.setActorBubble(this.actors[0], 'Bug 已修复 ✓ 真爽!', 2100, now);
+            this.setActorBubble(this.actors[0], cdpT('Bug 已修复 ✓ 真爽!', 'Bug squashed ✓ Nice!'), 2100, now);
           }
         }
       } else if (sc.kind === 'trampoline') {
@@ -4309,12 +4411,12 @@ export class PrismMascotStage {
           });
           if (sc.stage === 0 && sc.phase >= 0.85) {
             sc.stage = 1;
-            this.setActorBubble(topActors[0], '站高点比耶 ✌️', 1800, now);
+            this.setActorBubble(topActors[0], cdpT('站高点比耶 ✌️', 'Top view, peace ✌️'), 1800, now);
             this.emitSparks(centerX, GROUND_Y - 34, 6, 'star');
           }
         } else if (sc.stage < 2) {
           sc.stage = 2;
-          this.setActorBubble(this.actors[0], '叠罗汉大成功 ✦', 1800, now);
+          this.setActorBubble(this.actors[0], cdpT('叠罗汉大成功 ✦', 'Pyramid success ✦'), 1800, now);
           this.actors.forEach((a, idx) => {
             if (a.dragging) return;
             a.vx = (idx % 2 === 0 ? -1 : 1) * 58;
@@ -4341,9 +4443,9 @@ export class PrismMascotStage {
           if (sc.stage === 0) {
             sc.stage = 1;
             const loser = this.actors[this.actors.length - 1];
-            this.setActorBubble(this.actors[0], '抢到凳子啦！耶 ♪', 2100, now);
+            this.setActorBubble(this.actors[0], cdpT('抢到凳子啦！耶 ♪', 'Got a seat! Yay ♪'), 2100, now);
             if (loser) {
-              this.setActorBubble(loser, '哎呀慢了半拍 😅', 2100, now);
+              this.setActorBubble(loser, cdpT('哎呀慢了半拍 😅', 'Too slow 😅'), 2100, now);
               if (!this.reducedMotion) loser.shakeUntil = now + 680;
               this.emitSparks(loser.x, loser.y - 22, 4, 'sweat');
             }
@@ -4424,8 +4526,8 @@ export class PrismMascotStage {
             ? ['#ef4444', '#f97316', '#fbbf24', '#fb7185']
             : ['#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#2dd4bf', '#818cf8', '#fb7185'];
           const catchLines = o.hot
-            ? ['好烫快传 🔥', '接稳别炸!', '甩给你啦!', '快要爆了 ⚡']
-            : ['接招~', '漂亮接杀 ✦', '空中接力!', '反手扣球 ⚡'];
+            ? [cdpT('好烫快传 🔥', 'Hot! Pass it 🔥'), cdpT('接稳别炸!', "Don't drop it!"), cdpT('甩给你啦!', 'Over to you!'), cdpT('快要爆了 ⚡', 'About to blow ⚡')]
+            : [cdpT('接招~', 'Heads up~'), cdpT('漂亮接杀 ✦', 'Nice catch ✦'), cdpT('空中接力!', 'Air relay!'), cdpT('反手扣球 ⚡', 'Spike pass ⚡')];
           o.vx = dx / flightT;
           o.vy = o.hot ? -118 : -135;
           o.targetActorIdx = nextIdx;
@@ -4434,7 +4536,9 @@ export class PrismMascotStage {
           catcher.dir = dx >= 0 ? 1 : -1;
           this.setActorBubble(
             catcher,
-            o.bouncesLeft === 0 ? (o.hot ? '小心最后一下!' : '完美收球 ✦') : catchLines[o.bouncesLeft % catchLines.length],
+            o.bouncesLeft === 0
+              ? (o.hot ? cdpT('小心最后一下!', 'Watch the last pass!') : cdpT('完美收球 ✦', 'Clean catch ✦'))
+              : catchLines[o.bouncesLeft % catchLines.length],
             1400,
             now
           );
@@ -4444,7 +4548,7 @@ export class PrismMascotStage {
             this.emitSparks(catcher.x, catcher.y - 20, 10, 'confetti');
             this.emitSparks(catcher.x, catcher.y - 24, 4, 'sweat');
             if (!this.reducedMotion) catcher.shakeUntil = now + 680;
-            this.setActorBubble(catcher, '哎呀在我手里爆啦 😅', 2200, now);
+            this.setActorBubble(catcher, cdpT('哎呀在我手里爆啦 😅', 'Boom! Blew up on me 😅'), 2200, now);
           }
           this.orb = null;
         }
@@ -5346,6 +5450,8 @@ export class PrismMascotStage {
       this.drawAuroraDragon(ctx, a, blink, isSulking, isHappy);
     } else if (a.species === 'star-bunny') {
       this.drawStarBunny(ctx, a, blink, isSulking, isHappy);
+    } else if (a.species === 'quad-star') {
+      this.drawQuadStar(ctx, a, blink, isSulking, isHappy);
     } else {
       this.drawCrystalSlime(ctx, a, blink, isSulking, isHappy);
     }
@@ -5875,5 +5981,121 @@ export class PrismMascotStage {
     ctx.beginPath();
     ctx.arc(1, -7.4, 1.05, Math.PI * 0.1, Math.PI);
     ctx.stroke();
+  }
+
+  /** 四芒星灵：悬浮内凹光学四芒星身躯、十字星脊高光、伴生微星与灵动双眸 */
+  private drawQuadStar(ctx: CanvasRenderingContext2D, a: PetActor, blink: boolean, sulk: boolean, happy: boolean): void {
+    const cy = -12.4;
+    const pulse = Math.sin(a.phase * 1.85);
+    const rx = 13.4 + pulse * 0.45;
+    const ryTop = 13.0 + pulse * 0.45;
+    const ryBot = 11.8 + pulse * 0.3;
+    const ctrl = 2.75;
+
+    // 外层柔和星辉光晕（无 shadowBlur，保持 6 宠同台高帧率）
+    const aura = ctx.createRadialGradient(0, cy, 2.5, 0, cy, 16.5 + pulse * 1.1);
+    aura.addColorStop(0, 'rgba(96, 165, 250, 0.36)');
+    aura.addColorStop(0.55, 'rgba(167, 139, 250, 0.16)');
+    aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, cy, 16.5 + pulse * 1.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 两颗交替闪烁的伴生迷你四芒微星
+    const drawMiniFourStar = (mx: number, my: number, r: number, color: string, alpha: number) => {
+      if (r <= 0.4 || alpha <= 0.05) return;
+      const c = r * 0.24;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(mx, my - r);
+      ctx.quadraticCurveTo(mx + c, my - c, mx + r, my);
+      ctx.quadraticCurveTo(mx + c, my + c, mx, my + r);
+      ctx.quadraticCurveTo(mx - c, my + c, mx - r, my);
+      ctx.quadraticCurveTo(mx - c, my - c, mx, my - r);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+    const tw1 = 0.5 + 0.5 * Math.sin(a.phase * 2.4);
+    const tw2 = 0.5 + 0.5 * Math.sin(a.phase * 2.4 + Math.PI * 0.9);
+    drawMiniFourStar(-11.4, -20.8 + pulse * 0.8, 2.1 + tw1 * (happy ? 1.5 : 1.0), happy ? '#fde047' : '#7dd3fc', 0.55 + tw1 * 0.45);
+    drawMiniFourStar(11.6, -5.2 - pulse * 0.7, 1.8 + tw2 * (happy ? 1.4 : 0.9), '#c4b5fd', 0.48 + tw2 * 0.46);
+
+    // 内凹光学四芒星主体轮廓
+    const traceStarPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(0, cy - ryTop);
+      ctx.quadraticCurveTo(ctrl, cy - ctrl, rx, cy);
+      ctx.quadraticCurveTo(ctrl, cy + ctrl, 0, cy + ryBot);
+      ctx.quadraticCurveTo(-ctrl, cy + ctrl, -rx, cy);
+      ctx.quadraticCurveTo(-ctrl, cy - ctrl, 0, cy - ryTop);
+      ctx.closePath();
+    };
+
+    const g = ctx.createLinearGradient(-rx, cy - ryTop, rx, cy + ryBot);
+    g.addColorStop(0, '#bae6fd');
+    g.addColorStop(0.32, '#60a5fa');
+    g.addColorStop(0.7, '#818cf8');
+    g.addColorStop(1, '#c084fc');
+    ctx.fillStyle = g;
+    traceStarPath();
+    ctx.fill();
+
+    // 中心柔白星核高光（增强面庞层次与双眼对比度）
+    const core = ctx.createRadialGradient(0, cy - 0.6, 0.8, 0, cy, 8.6);
+    core.addColorStop(0, 'rgba(255, 255, 255, 0.86)');
+    core.addColorStop(0.62, 'rgba(224, 242, 254, 0.42)');
+    core.addColorStop(1, 'rgba(224, 242, 254, 0)');
+    ctx.fillStyle = core;
+    traceStarPath();
+    ctx.fill();
+
+    // 十字立体星脊高光与洁净描边
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)';
+    ctx.lineWidth = 0.85;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, cy - ryTop + 2.2);
+    ctx.lineTo(0, cy - 5.4);
+    ctx.moveTo(0, cy + 5.2);
+    ctx.lineTo(0, cy + ryBot - 2.0);
+    ctx.moveTo(-rx + 2.2, cy);
+    ctx.lineTo(-6.2, cy);
+    ctx.moveTo(6.2, cy);
+    ctx.lineTo(rx - 2.2, cy);
+    ctx.stroke();
+
+    traceStarPath();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.lineWidth = 1.05;
+    ctx.stroke();
+    ctx.restore();
+
+    // 柔粉双颊与灵动表情
+    if (!sulk) {
+      ctx.fillStyle = 'rgba(244, 114, 182, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(-5.4, cy + 2.1, 1.5, 0.9, 0, 0, Math.PI * 2);
+      ctx.ellipse(5.4, cy + 2.1, 1.5, 0.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    this.drawEyes(ctx, blink, sulk, happy, cy + 0.2);
+
+    if (!sulk) {
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 0.95;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (happy) {
+        ctx.arc(0, cy + 2.2, 1.7, 0.15 * Math.PI, 0.85 * Math.PI);
+      } else {
+        ctx.arc(0, cy + 2.1, 1.25, 0.2 * Math.PI, 0.8 * Math.PI);
+      }
+      ctx.stroke();
+    }
   }
 }

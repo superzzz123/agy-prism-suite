@@ -8,8 +8,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPrismInternalWorkerEnv } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 import type { FastSuiteToolsConfig } from '../shared/types.js';
+import { startStdioMcpServer } from './protocol.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -223,8 +225,28 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
   });
 }
 
+function runInternalWorkerStubMode(): void {
+  startStdioMcpServer({
+    serverInfo: { name: 'agy-prism-suite-fast-stub', version: '0.3.0' },
+    listTools: () => [],
+    listResources: () => [],
+    readResource: async (uri: string) => {
+      throw new Error(`Resource unavailable in internal worker mode: ${uri}`);
+    },
+    callTool: async (name: string) => ({
+      content: [{ type: 'text', text: `Tool ${name} disabled inside internal Prism worker.` }],
+      isError: true
+    })
+  });
+}
+
 function main(): void {
   const { dataDir, passthroughArgs } = parseDataDirArg(process.argv.slice(2));
+  if (passthroughArgs[0] !== '--cli' && isPrismInternalWorkerEnv()) {
+    // 后台命名 / 桌宠 / 摘要 Worker 禁止递归拉起 vendor/agy-fast 子进程与工具定义，直接返回空 MCP 桩
+    runInternalWorkerStubMode();
+    return;
+  }
   const upstreamPath = resolveUpstreamServerPath();
   if (!existsSync(upstreamPath)) {
     const errText = `未找到上游托管文件 ${upstreamPath}，请执行 npm run sync:agy-fast 同步上游。`;

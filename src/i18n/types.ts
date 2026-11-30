@@ -8,6 +8,21 @@ export interface LocalePatternRule {
   replace: string;
 }
 
+/** 插件界面词典，保持开放字符串键以兼容外部语言包。 */
+export type PluginUiDictionary = Record<string, string>;
+
+/** MCP App 仅需插件文案与轻量元数据，避免携带宿主翻译词典。 */
+export interface AppLocalePack {
+  code: string;
+  name: string;
+  nativeName: string;
+  direction: 'ltr' | 'rtl';
+  builtin?: boolean;
+  pluginUi: PluginUiDictionary;
+  exactCount?: number;
+  patternCount?: number;
+}
+
 export interface LocalePack {
   /** BCP-47 语言代码，例如 zh-CN / zh-TW / en / ja / ko */
   code: string;
@@ -31,7 +46,7 @@ export interface LocalePack {
   /**
    * Agy Prism Suite 插件自身界面文案表（key -> 译文，支持 {param} 占位符）
    */
-  pluginUi: Record<string, string>;
+  pluginUi: PluginUiDictionary;
 }
 
 export interface ReservedLocaleSlot {

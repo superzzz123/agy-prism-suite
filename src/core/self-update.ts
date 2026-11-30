@@ -1,0 +1,1730 @@
+// Agy Prism Suite 插件自更新核心引擎（纯 Node 22 标准库，零外部运行时依赖）
+// 严格遵守合规边界：
+// 1. 绝不后台静默联网或静默覆盖——所有远端请求与本地更新均须由用户显式触发；
+// 2. 绝不强杀重启 Antigravity 客户端，仅在更新后调用本机 RefreshMcpServers 热刷新并提醒用户按需重启；
+// 3. 完整保护用户配置与数据目录（${PLUGIN_DATA}）及本地未提交开发代码，复制/Release 安装采用同盘 staging 原子替换与失败自动回滚。
+
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { DEFAULT_PLUGIN_REPO_URL } from '../shared/settings.js';
+import type {
+  PluginInstallMode,
+  PluginSettings,
+  PluginUpdateApplyResult,
+  PluginUpdateChannel,
+  PluginUpdateCheckResult,
+  PluginUpdateEntry,
+  PluginUpdateState
+} from '../shared/types.js';
+
+const execFileAsync = promisify(execFile);
+
+export const PLUGIN_NAME = 'agy-prism-suite';
+export const COPY_RECEIPT_FILE = '.agy-prism-copy.json';
+export const BUILD_META_FILE = 'dist/build-meta.json';
+
+// 运行时白名单文件与目录（与 scripts/install.mjs 保持严格一致，额外纳入 CHANGELOG.md 以便本地展示更新历史）
+export const UPDATE_RUNTIME_FILES = [
+  'plugin.json',
+  'mcp_config.json',
+  'hooks.json',
+  'package.json',
+  'LICENSE',
+  'README.md',
+  'README_EN.md',
+  'CHANGELOG.md'
+] as const;
+
+export const UPDATE_RUNTIME_DIRS = ['assets', 'dist', 'rules', 'sidecars', 'vendor'] as const;
+
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com'
+]);
+
+const MAX_REDIRECT_HOPS = 5;
+const MAX_TEXT_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_ARCHIVE_RESPONSE_BYTES = 50 * 1024 * 1024;
+const MAX_TAR_ENTRIES = 5000;
+const MAX_TAR_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
+const inFlightApplyMap = new Map<string, Promise<PluginUpdateApplyResult>>();
+
+const GIT_ENV_SAFE = {
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'never'
+};
+
+export interface ParsedGitHubRepo {
+  owner: string;
+  repo: string;
+  webUrl: string;
+  gitUrl: string;
+  releasesUrl: string;
+  issuesUrl: string;
+}
+
+export interface ChangelogSection {
+  version: string;
+  date: string;
+  isUnreleased: boolean;
+  body: string;
+  highlights: string[];
+}
+
+export interface SelfUpdateRuntimeDeps {
+  fetchImpl?: typeof fetch;
+  execGit?: (args: string[], cwd?: string, timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
+  refreshLs?: (appDataDir?: string) => Promise<string[]>;
+  allowLocalTestUrls?: boolean;
+  appDataDir?: string;
+}
+
+/** 解析并校验 GitHub 仓库地址，统一规范化为无 .git 后缀的 HTTPS 主页链接 */
+export function parseGitHubRepoUrl(rawUrl?: string): ParsedGitHubRepo {
+  const cleaned = (rawUrl || DEFAULT_PLUGIN_REPO_URL).trim().replace(/\/+$/, '');
+  const fallback = DEFAULT_PLUGIN_REPO_URL.replace(/\/+$/, '').replace(/\.git$/i, '');
+  try {
+    const u = new URL(cleaned.replace(/\.git$/i, ''));
+    if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'github.com') {
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && /^[A-Za-z0-9_.-]+$/.test(parts[0]) && /^[A-Za-z0-9_.-]+$/.test(parts[1])) {
+        const owner = parts[0];
+        const repo = parts[1].replace(/\.git$/i, '');
+        const webUrl = `https://github.com/${owner}/${repo}`;
+        return {
+          owner,
+          repo,
+          webUrl,
+          gitUrl: `${webUrl}.git`,
+          releasesUrl: `${webUrl}/releases`,
+          issuesUrl: `${webUrl}/issues`
+        };
+      }
+    }
+  } catch {
+    // 非标准 URL 回退到默认仓库
+  }
+  const m = /github\.com\/([^/]+)\/([^/]+)/i.exec(fallback);
+  const owner = m?.[1] || 'superzzz123';
+  const repo = m?.[2] || 'agy-prism-suite';
+  const webUrl = `https://github.com/${owner}/${repo}`;
+  return {
+    owner,
+    repo,
+    webUrl,
+    gitUrl: `${webUrl}.git`,
+    releasesUrl: `${webUrl}/releases`,
+    issuesUrl: `${webUrl}/issues`
+  };
+}
+
+/** 校验下载 URL 仅指向安全白名单主机（默认强制 HTTPS） */
+export function isSafeUpdateUrl(rawUrl: string, allowLocalTestUrls = false): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (allowLocalTestUrls && parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+      return true;
+    }
+    if (parsed.protocol !== 'https:') return false;
+    return ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeVersionStr(raw: string): string {
+  return String(raw || '').trim().replace(/^v/i, '');
+}
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+function parseSemver(raw: string): ParsedSemver | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split('.').filter(Boolean) : []
+  };
+}
+
+export function parseSemverTuple(raw: string): [number, number, number] | null {
+  const parsed = parseSemver(raw);
+  return parsed ? [parsed.major, parsed.minor, parsed.patch] : null;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return normalizeVersionStr(a).localeCompare(normalizeVersionStr(b));
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  // SemVer 2.0.0：无预发布标识的正式版高于同号预发布版
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return aPre.length - bPre.length;
+}
+
+/** 从 Markdown 更新正文抽取精简可读的要点列表（保留分类前缀，过滤空行与 HTML 注释） */
+export function extractHighlightsFromMarkdown(markdown: string, maxItems = 14): string[] {
+  const stripped = String(markdown || '').replace(/<!--[\s\S]*?-->/g, '');
+  const lines = stripped.split(/\r?\n/);
+  const items: string[] = [];
+  let currentGroup = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const h3 = /^###\s+(.+)$/.exec(line);
+    if (h3) {
+      currentGroup = h3[1].trim();
+      continue;
+    }
+    const bullet = /^[-*+]\s+(.+)$/.exec(line);
+    if (bullet) {
+      const content = bullet[1]
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .trim();
+      if (!content || /^(暂无|none|n\/a|待补充)$/i.test(content)) continue;
+      items.push(currentGroup ? `[${currentGroup}] ${content}` : content);
+      if (items.length >= maxItems) break;
+    }
+  }
+
+  if (items.length === 0) {
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('>')) continue;
+      items.push(line.slice(0, 160));
+      if (items.length >= 4) break;
+    }
+  }
+  return items;
+}
+
+/** 解析 Keep a Changelog 风格 Markdown，按版本号切分章节与要点 */
+export function parseChangelogMarkdown(markdown: string): ChangelogSection[] {
+  const cleaned = String(markdown || '').replace(/\r\n/g, '\n');
+  const headingRe = /^##\s+\[?([^\]\n]+?)\]?(?:\s*[-–—]\s*(\d{4}-\d{2}-\d{2}))?\s*$/gm;
+  const matches: Array<{ version: string; date: string; start: number; bodyStart: number }> = [];
+
+  let m: RegExpExecArray | null;
+  while ((m = headingRe.exec(cleaned)) !== null) {
+    matches.push({
+      version: m[1].trim(),
+      date: (m[2] || '').trim(),
+      start: m.index,
+      bodyStart: headingRe.lastIndex
+    });
+  }
+
+  const sections: ChangelogSection[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].start : cleaned.length;
+    const rawBody = cleaned.slice(cur.bodyStart, nextStart).replace(/<!--[\s\S]*?-->/g, '').trim();
+    const isUnreleased = /^unreleased$/i.test(cur.version) || cur.version === '待发布';
+    const normVer = isUnreleased ? 'Unreleased' : normalizeVersionStr(cur.version);
+    sections.push({
+      version: normVer,
+      date: cur.date,
+      isUnreleased,
+      body: rawBody,
+      highlights: extractHighlightsFromMarkdown(rawBody)
+    });
+  }
+  return sections;
+}
+
+function defaultExecGit(args: string[], cwd?: string, timeoutMs = 15_000): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync('git', args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: 4_000_000,
+    env: { ...process.env, ...GIT_ENV_SAFE },
+    windowsHide: true
+  });
+}
+
+function readJsonSafe<T>(filePath: string): T | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function readInstalledPluginVersion(pluginRoot: string): string {
+  const manifest = readJsonSafe<{ version?: string }>(join(pluginRoot, 'plugin.json'));
+  if (manifest?.version && typeof manifest.version === 'string' && manifest.version.trim()) {
+    return normalizeVersionStr(manifest.version);
+  }
+  const pkg = readJsonSafe<{ version?: string }>(join(pluginRoot, 'package.json'));
+  if (pkg?.version && typeof pkg.version === 'string' && pkg.version.trim()) {
+    return normalizeVersionStr(pkg.version);
+  }
+  return '0.3.0';
+}
+
+function readGitDirInfoSync(repoDir: string): { commit: string; branch: string } {
+  const gitPath = join(repoDir, '.git');
+  if (!existsSync(gitPath)) return { commit: '', branch: '' };
+  try {
+    let gitDir = gitPath;
+    if (lstatSync(gitPath).isFile()) {
+      const ptr = readFileSync(gitPath, 'utf8').trim();
+      const matched = /^gitdir:\s*(.+)$/i.exec(ptr);
+      if (matched) gitDir = resolve(repoDir, matched[1].trim());
+    }
+    const headRaw = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
+    if (headRaw.startsWith('ref:')) {
+      const refName = headRaw.slice(4).trim();
+      const branch = refName.startsWith('refs/heads/') ? refName.slice('refs/heads/'.length) : refName;
+      const looseRefPath = join(gitDir, refName);
+      if (existsSync(looseRefPath)) {
+        return { commit: readFileSync(looseRefPath, 'utf8').trim(), branch };
+      }
+      const packedPath = join(gitDir, 'packed-refs');
+      if (existsSync(packedPath)) {
+        const lines = readFileSync(packedPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+          const [hash, name] = line.trim().split(/\s+/);
+          if (name === refName && hash) return { commit: hash, branch };
+        }
+      }
+      return { commit: '', branch };
+    }
+    return { commit: /^[0-9a-f]{7,40}$/i.test(headRaw) ? headRaw : '', branch: 'detached' };
+  } catch {
+    return { commit: '', branch: '' };
+  }
+}
+
+function readLocalChangelogPreview(pluginRoot: string, currentVersion: string): string[] {
+  const clPath = join(pluginRoot, 'CHANGELOG.md');
+  if (!existsSync(clPath)) return [];
+  try {
+    const sections = parseChangelogMarkdown(readFileSync(clPath, 'utf8'));
+    const exact = sections.find((sec) => !sec.isUnreleased && sec.version === currentVersion && sec.highlights.length > 0);
+    if (exact) return exact.highlights.slice(0, 6);
+    const first = sections.find((sec) => sec.highlights.length > 0);
+    return first ? first.highlights.slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 100% 纯本地只读探测当前插件版本、安装方式与更新能力（绝不发起任何网络请求） */
+export function readPluginUpdateState(
+  pluginRoot: string,
+  settings?: PluginSettings
+): PluginUpdateState {
+  const repoInfo = parseGitHubRepoUrl(settings?.updates?.repoUrl || DEFAULT_PLUGIN_REPO_URL);
+  const channel: PluginUpdateChannel = settings?.updates?.channel === 'main' ? 'main' : 'release';
+  const currentVersion = readInstalledPluginVersion(pluginRoot);
+
+  let resolvedRoot = pluginRoot;
+  try {
+    resolvedRoot = realpathSync(pluginRoot);
+  } catch {
+    resolvedRoot = pluginRoot;
+  }
+
+  const receipt = readJsonSafe<{ mode?: string; sourceRoot?: string; commit?: string; version?: string }>(
+    join(pluginRoot, COPY_RECEIPT_FILE)
+  );
+  const buildMeta = readJsonSafe<{ version?: string; commit?: string; builtAt?: string }>(
+    join(pluginRoot, BUILD_META_FILE)
+  );
+
+  let installMode: PluginInstallMode = 'unknown';
+  let sourceRoot = '';
+  let gitDirForMeta = '';
+
+  if (receipt) {
+    if (receipt.mode === 'release') {
+      installMode = 'release-copy';
+    } else if (receipt.sourceRoot && existsSync(join(receipt.sourceRoot, '.git'))) {
+      installMode = 'git-copy';
+      sourceRoot = receipt.sourceRoot;
+      gitDirForMeta = receipt.sourceRoot;
+    } else {
+      installMode = 'release-copy';
+      sourceRoot = receipt.sourceRoot || '';
+    }
+  } else if (existsSync(join(resolvedRoot, '.git'))) {
+    installMode = 'git-link';
+    sourceRoot = resolvedRoot;
+    gitDirForMeta = resolvedRoot;
+  } else if (existsSync(join(pluginRoot, 'plugin.json'))) {
+    installMode = 'release-copy';
+  }
+
+  const gitMeta = gitDirForMeta ? readGitDirInfoSync(gitDirForMeta) : { commit: '', branch: '' };
+  const currentCommit = gitMeta.commit || receipt?.commit || buildMeta?.commit || '';
+  const gitBranch = gitMeta.branch || '';
+
+  return {
+    currentVersion,
+    currentCommit,
+    repoUrl: repoInfo.webUrl,
+    releasesUrl: repoInfo.releasesUrl,
+    issuesUrl: repoInfo.issuesUrl,
+    channel,
+    installMode,
+    pluginRoot,
+    sourceRoot,
+    gitDirty: false,
+    gitBranch,
+    canOneClickUpdate: installMode !== 'unknown',
+    blockReason: installMode === 'unknown' ? '未识别到有效的插件安装目录' : undefined,
+    localChangelogPreview: readLocalChangelogPreview(pluginRoot, currentVersion)
+  };
+}
+
+async function detectGitDirty(repoDir: string, execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>): Promise<boolean> {
+  if (!repoDir || !existsSync(join(repoDir, '.git'))) return false;
+  try {
+    const { stdout } = await execGit(['status', '--porcelain'], repoDir, 5000);
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface GitHubReleaseApiItem {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  published_at?: string;
+  html_url?: string;
+  target_commitish?: string;
+  assets?: GitHubReleaseAsset[];
+}
+
+interface GitHubCommitApiItem {
+  sha?: string;
+  html_url?: string;
+  commit?: {
+    message?: string;
+    author?: { date?: string };
+    committer?: { date?: string };
+  };
+}
+
+async function readResponseBufferLimited(resp: Response, maxBytes: number): Promise<Buffer> {
+  const clHeader = resp.headers?.get?.('content-length');
+  if (clHeader) {
+    const expected = Number(clHeader);
+    if (Number.isFinite(expected) && expected > maxBytes) {
+      throw new Error(`响应体超过体积上限（${expected} > ${maxBytes} 字节）`);
+    }
+  }
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`响应体超过体积上限（${buf.length} > ${maxBytes} 字节）`);
+    }
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`响应体超过体积上限（>${maxBytes} 字节）`);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/** 强制逐跳校验白名单的受控 HTTP GET（防止重定向跳转到非受信主机） */
+async function fetchSafeWithRedirects(
+  fetchImpl: typeof fetch,
+  rawUrl: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  allowLocalTestUrls = false
+): Promise<{ ok: boolean; status: number; response?: Response; error?: string }> {
+  let currentUrl = rawUrl;
+  const deadline = Date.now() + timeoutMs;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    if (!isSafeUpdateUrl(currentUrl, allowLocalTestUrls)) {
+      return { ok: false, status: 0, error: `安全拦截：下载地址不在白名单范围内（${currentUrl}）` };
+    }
+    const remainingMs = Math.max(1000, deadline - Date.now());
+    const resp = await fetchImpl(currentUrl, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(remainingMs)
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers?.get?.('location');
+      if (!location) {
+        return { ok: false, status: resp.status, error: `HTTP ${resp.status} 缺少重定向目标` };
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    if (!resp.ok) {
+      return { ok: false, status: resp.status, error: `HTTP ${resp.status}` };
+    }
+    return { ok: true, status: resp.status, response: resp };
+  }
+  return { ok: false, status: 0, error: `安全拦截：重定向次数超过上限（${MAX_REDIRECT_HOPS} 次）` };
+}
+
+async function fetchJsonWithTimeout<T>(
+  fetchImpl: typeof fetch,
+  url: string,
+  timeoutMs = 12_000,
+  allowLocalTestUrls = false
+): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+  try {
+    const res = await fetchSafeWithRedirects(
+      fetchImpl,
+      url,
+      {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'agy-prism-suite-updater'
+      },
+      timeoutMs,
+      allowLocalTestUrls
+    );
+    if (!res.ok || !res.response) {
+      return { ok: false, status: res.status, error: res.error };
+    }
+    const buf = await readResponseBufferLimited(res.response, MAX_TEXT_RESPONSE_BYTES);
+    const data = JSON.parse(buf.toString('utf8')) as T;
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function fetchTextWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  timeoutMs = 12_000,
+  allowLocalTestUrls = false
+): Promise<{ ok: boolean; status: number; text?: string; error?: string }> {
+  try {
+    const res = await fetchSafeWithRedirects(
+      fetchImpl,
+      url,
+      { 'User-Agent': 'agy-prism-suite-updater' },
+      timeoutMs,
+      allowLocalTestUrls
+    );
+    if (!res.ok || !res.response) {
+      return { ok: false, status: res.status, error: res.error };
+    }
+    const buf = await readResponseBufferLimited(res.response, MAX_TEXT_RESPONSE_BYTES);
+    return { ok: true, status: res.status, text: buf.toString('utf8') };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function pickReleaseAssets(assets: GitHubReleaseAsset[] | undefined): { assetUrl?: string; checksumUrl?: string } {
+  const list = Array.isArray(assets) ? assets : [];
+  const tarAsset =
+    list.find((a) => typeof a.name === 'string' && /runtime\.tar\.gz$/i.test(a.name)) ||
+    list.find((a) => typeof a.name === 'string' && /\.tar\.gz$/i.test(a.name));
+  const checksumAsset = list.find((a) => typeof a.name === 'string' && /sha256/i.test(a.name));
+  return {
+    assetUrl: tarAsset?.browser_download_url || undefined,
+    checksumUrl: checksumAsset?.browser_download_url || undefined
+  };
+}
+
+function summarizeEntriesMarkdown(entries: PluginUpdateEntry[]): string {
+  if (entries.length === 0) return '';
+  return entries
+    .map((entry) => {
+      const head = `### ${entry.title || entry.tag}${entry.publishedAt ? ` (${entry.publishedAt.slice(0, 10)})` : ''}`;
+      if (entry.highlights.length > 0) {
+        return `${head}\n${entry.highlights.map((h) => `- ${h}`).join('\n')}`;
+      }
+      return entry.body ? `${head}\n${entry.body}` : head;
+    })
+    .join('\n\n');
+}
+
+function buildEntriesFromCommits(
+  commits: GitHubCommitApiItem[],
+  repoInfo: ParsedGitHubRepo,
+  latestCommit: string
+): PluginUpdateEntry[] {
+  const lines = commits
+    .slice(0, 25)
+    .map((c) => {
+      const shortSha = (c.sha || '').slice(0, 7);
+      const firstLine = (c.commit?.message || '').split(/\r?\n/)[0]?.trim() || '';
+      if (!firstLine) return '';
+      return shortSha ? `${firstLine} (${shortSha})` : firstLine;
+    })
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+  const latestDate = commits[0]?.commit?.committer?.date || commits[0]?.commit?.author?.date || '';
+  return [
+    {
+      version: `main@${latestCommit.slice(0, 7)}`,
+      tag: 'main',
+      title: `main 分支最新提交 (${lines.length})`,
+      publishedAt: latestDate,
+      body: lines.map((l) => `- ${l}`).join('\n'),
+      highlights: lines,
+      url: `${repoInfo.webUrl}/commits/main`,
+      source: 'git-commits'
+    }
+  ];
+}
+
+async function resolveRemoteViaGitLsRemote(
+  gitUrl: string,
+  channel: PluginUpdateChannel,
+  execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>
+): Promise<{ version: string; tag: string; commit: string } | null> {
+  try {
+    const { stdout } = await execGit(['ls-remote', '--tags', '--heads', gitUrl], undefined, 15_000);
+    const heads = new Map<string, string>();
+    const tags = new Map<string, string>();
+    const peeled = new Map<string, string>();
+    for (const line of stdout.split(/\r?\n/)) {
+      const [hash, ref] = line.trim().split(/\s+/);
+      if (!hash || !ref) continue;
+      if (ref.startsWith('refs/heads/')) {
+        heads.set(ref.slice('refs/heads/'.length), hash);
+      } else if (ref.startsWith('refs/tags/')) {
+        const name = ref.slice('refs/tags/'.length);
+        if (name.endsWith('^{}')) peeled.set(name.slice(0, -3), hash);
+        else tags.set(name, hash);
+      }
+    }
+    if (channel === 'release') {
+      const semverTags = Array.from(tags.keys()).filter((t) => {
+        const parsed = parseSemver(t);
+        return parsed !== null && parsed.prerelease.length === 0;
+      });
+      semverTags.sort((a, b) => compareSemver(a, b));
+      const latestTag = semverTags[semverTags.length - 1];
+      if (latestTag) {
+        return {
+          version: normalizeVersionStr(latestTag),
+          tag: latestTag,
+          commit: peeled.get(latestTag) || tags.get(latestTag) || ''
+        };
+      }
+    }
+    const mainHash = heads.get('main') || heads.get('master') || '';
+    const branch = heads.has('main') ? 'main' : 'master';
+    if (!mainHash) return null;
+    return {
+      version: `${branch}@${mainHash.slice(0, 7)}`,
+      tag: branch,
+      commit: mainHash
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 手动检查远端更新并汇总结构化更新内容（支持 GitHub Release 正式版与 main 开发版双通道） */
+export async function checkPluginUpdate(
+  pluginRoot: string,
+  options?: {
+    channel?: PluginUpdateChannel;
+    repoUrl?: string;
+    settings?: PluginSettings;
+    deps?: SelfUpdateRuntimeDeps;
+  }
+): Promise<PluginUpdateCheckResult> {
+  const fetchImpl = options?.deps?.fetchImpl ?? globalThis.fetch;
+  const execGit = options?.deps?.execGit ?? defaultExecGit;
+  const local = readPluginUpdateState(pluginRoot, options?.settings);
+  const repoInfo = parseGitHubRepoUrl(options?.repoUrl || options?.settings?.updates?.repoUrl || local.repoUrl);
+  const channel: PluginUpdateChannel = options?.channel || local.channel || 'release';
+  const checkedAtMs = Date.now();
+
+  // 实时核验 Git 工作树是否干净，保护开发者未提交代码
+  const gitDirty = local.installMode === 'git-link' ? await detectGitDirty(local.sourceRoot, execGit) : false;
+  const canOneClickUpdate = local.installMode !== 'unknown' && !gitDirty;
+  const blockReason = gitDirty
+    ? '当前本地仓库存在未提交改动，为防止覆盖已保护性禁用一键更新；请先提交或暂存本地修改后再更新。'
+    : local.blockReason;
+
+  const baseFail = (error: string): PluginUpdateCheckResult => ({
+    ok: false,
+    checkedAtMs,
+    channel,
+    repoUrl: repoInfo.webUrl,
+    currentVersion: local.currentVersion,
+    currentCommit: local.currentCommit,
+    latestVersion: local.currentVersion,
+    latestTag: `v${local.currentVersion}`,
+    latestCommit: local.currentCommit,
+    hasUpdate: false,
+    aheadCount: 0,
+    installMode: local.installMode,
+    gitDirty,
+    canOneClickUpdate,
+    blockReason,
+    notesSource: 'none',
+    entries: [],
+    summaryMarkdown: '',
+    releaseUrl: repoInfo.releasesUrl,
+    error
+  });
+
+  try {
+    const apiBase = `https://api.github.com/repos/${repoInfo.owner}/${repoInfo.repo}`;
+    const rawBase = `https://raw.githubusercontent.com/${repoInfo.owner}/${repoInfo.repo}`;
+
+    // 1. 正式版通道：优先读取 GitHub Releases，跨版本聚合更新日志；若尚未发正式版则回退至 main 预览
+    if (channel === 'release') {
+      const relRes = await fetchJsonWithTimeout<GitHubReleaseApiItem[]>(fetchImpl, `${apiBase}/releases?per_page=10`);
+      if (relRes.ok && Array.isArray(relRes.data)) {
+        const stableReleases = relRes.data.filter((r) => !r.draft && !r.prerelease && r.tag_name);
+        if (stableReleases.length > 0) {
+          stableReleases.sort((a, b) => compareSemver(String(b.tag_name || ''), String(a.tag_name || '')));
+          const latest = stableReleases[0];
+          const latestTag = String(latest.tag_name || '').trim();
+          const latestVersion = normalizeVersionStr(latestTag);
+          const hasUpdate = compareSemver(latestVersion, local.currentVersion) > 0;
+          const assets = pickReleaseAssets(latest.assets);
+
+          // 汇总所有高于当前版本的 Release 更新说明；若已是最新则展示当前最新 Release 摘要
+          const targetReleases = hasUpdate
+            ? stableReleases.filter((r) => compareSemver(normalizeVersionStr(String(r.tag_name || '')), local.currentVersion) > 0)
+            : [latest];
+
+          // 如果任意目标 Release 正文为空，尝试从最新 tag 的 CHANGELOG.md 补充
+          let remoteChangelogSections: ChangelogSection[] | null = null;
+          if (targetReleases.some((r) => !String(r.body || '').trim())) {
+            const clRes = await fetchTextWithTimeout(fetchImpl, `${rawBase}/${encodeURIComponent(latestTag)}/CHANGELOG.md`);
+            if (clRes.ok && clRes.text) {
+              remoteChangelogSections = parseChangelogMarkdown(clRes.text);
+            }
+          }
+
+          const entries: PluginUpdateEntry[] = targetReleases.map((r) => {
+            const tag = String(r.tag_name || '').trim();
+            const ver = normalizeVersionStr(tag);
+            let body = String(r.body || '').trim();
+            let source: PluginUpdateEntry['source'] = 'github-release';
+            if (!body && remoteChangelogSections) {
+              const matched = remoteChangelogSections.find((sec) => !sec.isUnreleased && sec.version === ver);
+              if (matched?.body) {
+                body = matched.body;
+                source = 'changelog';
+              }
+            }
+            const highlights = extractHighlightsFromMarkdown(body);
+            return {
+              version: ver,
+              tag,
+              title: String(r.name || tag).trim(),
+              publishedAt: String(r.published_at || ''),
+              body,
+              highlights,
+              url: String(r.html_url || `${repoInfo.releasesUrl}/tag/${encodeURIComponent(tag)}`),
+              source
+            };
+          });
+
+          return {
+            ok: true,
+            checkedAtMs,
+            channel,
+            repoUrl: repoInfo.webUrl,
+            currentVersion: local.currentVersion,
+            currentCommit: local.currentCommit,
+            latestVersion,
+            latestTag,
+            latestCommit: String(latest.target_commitish || ''),
+            hasUpdate,
+            aheadCount: hasUpdate ? targetReleases.length : 0,
+            installMode: local.installMode,
+            gitDirty,
+            canOneClickUpdate,
+            blockReason,
+            notesSource: entries.some((e) => e.source === 'github-release') ? 'github-release' : entries.length > 0 ? 'changelog' : 'none',
+            entries,
+            summaryMarkdown: summarizeEntriesMarkdown(entries),
+            releaseUrl: String(latest.html_url || repoInfo.releasesUrl),
+            assetUrl: assets.assetUrl,
+            checksumUrl: assets.checksumUrl
+          };
+        }
+
+        // 仓库尚未发布任何 GitHub Release：优雅回退查看 main 最新提交与远端 CHANGELOG.md
+        const mainFallback = await checkMainBranchUpdate({
+          fetchImpl,
+          execGit,
+          apiBase,
+          rawBase,
+          repoInfo,
+          local,
+          checkedAtMs,
+          gitDirty,
+          canOneClickUpdate,
+          blockReason,
+          reportedChannel: 'release',
+          noReleaseFallbackNote: '仓库尚未发布正式 GitHub Release，已自动展示 main 分支最新变更。'
+        });
+        return mainFallback;
+      }
+
+      // GitHub API 失败或限流时，通过 git ls-remote + raw CHANGELOG.md 降级校验
+      const lsTarget = await resolveRemoteViaGitLsRemote(repoInfo.gitUrl, 'release', execGit);
+      if (lsTarget) {
+        const isSemverTag = parseSemverTuple(lsTarget.tag) !== null;
+        const hasUpdate = isSemverTag
+          ? compareSemver(lsTarget.version, local.currentVersion) > 0
+          : Boolean(local.currentCommit && lsTarget.commit && local.currentCommit !== lsTarget.commit);
+        const clRes = await fetchTextWithTimeout(fetchImpl, `${rawBase}/${encodeURIComponent(lsTarget.tag)}/CHANGELOG.md`);
+        const entries: PluginUpdateEntry[] = [];
+        if (clRes.ok && clRes.text) {
+          const secs = parseChangelogMarkdown(clRes.text);
+          const picked = isSemverTag
+            ? secs.filter((s) => !s.isUnreleased && (hasUpdate ? compareSemver(s.version, local.currentVersion) > 0 : s.version === lsTarget.version))
+            : secs.filter((s) => s.isUnreleased && s.highlights.length > 0);
+          for (const sec of picked.slice(0, 5)) {
+            entries.push({
+              version: sec.version,
+              tag: sec.isUnreleased ? 'main' : `v${sec.version}`,
+              title: sec.isUnreleased ? '待发布更新 (CHANGELOG)' : `v${sec.version}`,
+              publishedAt: sec.date,
+              body: sec.body,
+              highlights: sec.highlights,
+              url: repoInfo.releasesUrl,
+              source: 'changelog'
+            });
+          }
+        }
+        return {
+          ok: true,
+          checkedAtMs,
+          channel,
+          repoUrl: repoInfo.webUrl,
+          currentVersion: local.currentVersion,
+          currentCommit: local.currentCommit,
+          latestVersion: lsTarget.version,
+          latestTag: lsTarget.tag,
+          latestCommit: lsTarget.commit,
+          hasUpdate,
+          aheadCount: hasUpdate ? 1 : 0,
+          installMode: local.installMode,
+          gitDirty,
+          canOneClickUpdate,
+          blockReason,
+          notesSource: entries.length > 0 ? 'changelog' : 'none',
+          entries,
+          summaryMarkdown: summarizeEntriesMarkdown(entries),
+          releaseUrl: isSemverTag ? `${repoInfo.releasesUrl}/tag/${encodeURIComponent(lsTarget.tag)}` : repoInfo.webUrl,
+          fallbackNotice: `GitHub API 暂不可用（${relRes.error || '限流'}），已通过只读 Git 与 CHANGELOG 完成校验。`
+        };
+      }
+      return baseFail(relRes.error || '无法连接 GitHub 检查更新');
+    }
+
+    // 2. main 开发版通道
+    return await checkMainBranchUpdate({
+      fetchImpl,
+      execGit,
+      apiBase,
+      rawBase,
+      repoInfo,
+      local,
+      checkedAtMs,
+      gitDirty,
+      canOneClickUpdate,
+      blockReason,
+      reportedChannel: 'main'
+    });
+  } catch (err) {
+    return baseFail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function checkMainBranchUpdate(params: {
+  fetchImpl: typeof fetch;
+  execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>;
+  apiBase: string;
+  rawBase: string;
+  repoInfo: ParsedGitHubRepo;
+  local: PluginUpdateState;
+  checkedAtMs: number;
+  gitDirty: boolean;
+  canOneClickUpdate: boolean;
+  blockReason?: string;
+  reportedChannel: PluginUpdateChannel;
+  noReleaseFallbackNote?: string;
+}): Promise<PluginUpdateCheckResult> {
+  const {
+    fetchImpl,
+    execGit,
+    apiBase,
+    rawBase,
+    repoInfo,
+    local,
+    checkedAtMs,
+    gitDirty,
+    canOneClickUpdate,
+    blockReason,
+    reportedChannel,
+    noReleaseFallbackNote
+  } = params;
+
+  const [headRes, clRes, pkgRes] = await Promise.all([
+    fetchJsonWithTimeout<GitHubCommitApiItem>(fetchImpl, `${apiBase}/commits/main`),
+    fetchTextWithTimeout(fetchImpl, `${rawBase}/main/CHANGELOG.md`),
+    fetchJsonWithTimeout<{ version?: string }>(fetchImpl, `${rawBase}/main/plugin.json`)
+  ]);
+
+  let latestCommit = headRes.ok && headRes.data?.sha ? headRes.data.sha : '';
+  let latestCommitDate = headRes.ok ? (headRes.data?.commit?.committer?.date || headRes.data?.commit?.author?.date || '') : '';
+  let fallbackNotice = noReleaseFallbackNote;
+
+  if (!latestCommit) {
+    const lsTarget = await resolveRemoteViaGitLsRemote(repoInfo.gitUrl, 'main', execGit);
+    if (!lsTarget?.commit) {
+      return {
+        ok: false,
+        checkedAtMs,
+        channel: reportedChannel,
+        repoUrl: repoInfo.webUrl,
+        currentVersion: local.currentVersion,
+        currentCommit: local.currentCommit,
+        latestVersion: local.currentVersion,
+        latestTag: 'main',
+        latestCommit: local.currentCommit,
+        hasUpdate: false,
+        aheadCount: 0,
+        installMode: local.installMode,
+        gitDirty,
+        canOneClickUpdate,
+        blockReason,
+        notesSource: 'none',
+        entries: [],
+        summaryMarkdown: '',
+        releaseUrl: repoInfo.webUrl,
+        error: headRes.error || '无法获取远端 main 分支状态'
+      };
+    }
+    latestCommit = lsTarget.commit;
+    fallbackNotice = fallbackNotice || `GitHub API 暂不可用（${headRes.error || '限流'}），已降级通过只读 Git 完成检测。`;
+  }
+
+  const remoteManifestVersion = pkgRes.ok && pkgRes.data?.version ? normalizeVersionStr(pkgRes.data.version) : '';
+  const hasCommitDiff = Boolean(local.currentCommit && latestCommit && !latestCommit.startsWith(local.currentCommit) && !local.currentCommit.startsWith(latestCommit));
+  const hasVersionDiff = Boolean(remoteManifestVersion && compareSemver(remoteManifestVersion, local.currentVersion) > 0);
+  const hasUpdate = local.currentCommit ? hasCommitDiff : hasVersionDiff || Boolean(latestCommit);
+
+  const entries: PluginUpdateEntry[] = [];
+  let aheadCount = hasUpdate ? 1 : 0;
+
+  // 1) 优先从远端 CHANGELOG.md 抽取 [Unreleased] 与高于本地版本的章节
+  if (clRes.ok && clRes.text) {
+    const sections = parseChangelogMarkdown(clRes.text);
+    const unreleased = sections.find((s) => s.isUnreleased && s.highlights.length > 0);
+    if (unreleased) {
+      entries.push({
+        version: remoteManifestVersion ? `${remoteManifestVersion} (main)` : `main@${latestCommit.slice(0, 7)}`,
+        tag: 'main',
+        title: '待发布更新内容 (CHANGELOG · Unreleased)',
+        publishedAt: latestCommitDate,
+        body: unreleased.body,
+        highlights: unreleased.highlights,
+        url: `${repoInfo.webUrl}/blob/main/CHANGELOG.md`,
+        source: 'changelog'
+      });
+    }
+    const newerVersions = sections.filter(
+      (s) => !s.isUnreleased && compareSemver(s.version, local.currentVersion) > 0 && s.highlights.length > 0
+    );
+    for (const sec of newerVersions.slice(0, 4)) {
+      entries.push({
+        version: sec.version,
+        tag: `v${sec.version}`,
+        title: `v${sec.version}`,
+        publishedAt: sec.date,
+        body: sec.body,
+        highlights: sec.highlights,
+        url: `${repoInfo.webUrl}/blob/main/CHANGELOG.md`,
+        source: 'changelog'
+      });
+    }
+  }
+
+  // 2) 补充 GitHub Compare 提交列表（有本地 commit 且落后远端时）
+  if (hasCommitDiff && local.currentCommit) {
+    const cmpRes = await fetchJsonWithTimeout<{
+      ahead_by?: number;
+      commits?: GitHubCommitApiItem[];
+    }>(fetchImpl, `${apiBase}/compare/${encodeURIComponent(local.currentCommit)}...main`);
+    if (cmpRes.ok && cmpRes.data) {
+      if (typeof cmpRes.data.ahead_by === 'number' && cmpRes.data.ahead_by > 0) {
+        aheadCount = cmpRes.data.ahead_by;
+      }
+      if (Array.isArray(cmpRes.data.commits) && cmpRes.data.commits.length > 0) {
+        const reversed = [...cmpRes.data.commits].reverse();
+        entries.push(...buildEntriesFromCommits(reversed, repoInfo, latestCommit));
+      }
+    }
+  } else if (entries.length === 0 && headRes.ok && headRes.data) {
+    entries.push(...buildEntriesFromCommits([headRes.data], repoInfo, latestCommit));
+  }
+
+  const latestLabel = remoteManifestVersion && hasVersionDiff
+    ? `${remoteManifestVersion} (${latestCommit.slice(0, 7)})`
+    : `main@${latestCommit.slice(0, 7)}`;
+
+  const notesSource = entries.some((e) => e.source === 'changelog')
+    ? 'changelog'
+    : entries.some((e) => e.source === 'git-commits')
+      ? 'git-commits'
+      : 'none';
+
+  return {
+    ok: true,
+    checkedAtMs,
+    channel: reportedChannel,
+    repoUrl: repoInfo.webUrl,
+    currentVersion: local.currentVersion,
+    currentCommit: local.currentCommit,
+    latestVersion: latestLabel,
+    latestTag: 'main',
+    latestCommit,
+    hasUpdate,
+    aheadCount,
+    installMode: local.installMode,
+    gitDirty,
+    canOneClickUpdate,
+    blockReason,
+    notesSource,
+    entries,
+    summaryMarkdown: summarizeEntriesMarkdown(entries),
+    releaseUrl: `${repoInfo.webUrl}/commits/main`,
+    fallbackNotice
+  };
+}
+
+function sha256Buffer(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function parseExpectedChecksum(checksumText: string, fileName: string): string | null {
+  const targetBase = basename(fileName).toLowerCase();
+  for (const rawLine of checksumText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line);
+    if (!m) continue;
+    const candidate = basename(m[2].trim()).toLowerCase();
+    if (candidate === targetBase) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+function readTarNullString(buf: Buffer, start: number, len: number): string {
+  const end = Math.min(buf.length, start + len);
+  let nul = start;
+  while (nul < end && buf[nul] !== 0) nul++;
+  return buf.subarray(start, nul).toString('utf8');
+}
+
+function parseTarSize(buf: Buffer, offset: number): number {
+  const first = buf[offset];
+  // GNU base-256 编码（最高位为 1）
+  if ((first & 0x80) !== 0) {
+    let val = BigInt(first & 0x7f);
+    for (let i = 1; i < 12; i++) {
+      val = (val << 8n) | BigInt(buf[offset + i]);
+    }
+    return Number(val);
+  }
+  const raw = readTarNullString(buf, offset, 12).trim();
+  if (!raw) return 0;
+  const parsed = Number.parseInt(raw, 8);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : -1;
+}
+
+function parsePaxRecords(data: Buffer): { path?: string; size?: number } {
+  const text = data.toString('utf8');
+  let pos = 0;
+  const out: { path?: string; size?: number } = {};
+  while (pos < text.length) {
+    const sp = text.indexOf(' ', pos);
+    if (sp < 0) break;
+    const recLen = Number.parseInt(text.slice(pos, sp), 10);
+    if (!Number.isFinite(recLen) || recLen <= 0) break;
+    const rec = text.slice(sp + 1, pos + recLen).replace(/\n$/, '');
+    const eq = rec.indexOf('=');
+    if (eq > 0) {
+      const key = rec.slice(0, eq);
+      const val = rec.slice(eq + 1);
+      if (key === 'path') out.path = val;
+      else if (key === 'size') {
+        const n = Number(val);
+        if (Number.isFinite(n) && n >= 0) out.size = n;
+      }
+    }
+    pos += recLen;
+  }
+  return out;
+}
+
+/** 解压前逐块解析 POSIX ustar/PAX 头部，拦截符号链接、硬链接、设备文件、路径穿越与归档炸弹 */
+function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
+  const tarBuf = gunzipSync(archiveBuf, { maxOutputLength: MAX_TAR_UNCOMPRESSED_BYTES + 16 * 1024 * 1024 });
+  let offset = 0;
+  let entryCount = 0;
+  let totalFileBytes = 0;
+  let nextPaxPath: string | null = null;
+  let nextPaxSize: number | null = null;
+  let nextGnuLongName: string | null = null;
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    let allZero = true;
+    for (let i = 0; i < 512; i++) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const rawSize = parseTarSize(header, 124);
+    if (rawSize < 0) {
+      throw new Error('安全拦截：更新包 TAR 头部体积字段损坏');
+    }
+    const size = nextPaxSize !== null ? nextPaxSize : rawSize;
+    const typeCode = header[156];
+    const typeFlag = typeCode === 0 ? '0' : String.fromCharCode(typeCode);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tarBuf.length) {
+      throw new Error('安全拦截：更新包 TAR 归档不完整或已截断');
+    }
+    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
+
+    if (typeFlag === 'x' || typeFlag === 'g') {
+      const pax = parsePaxRecords(tarBuf.subarray(dataStart, dataEnd));
+      if (typeFlag === 'x') {
+        if (pax.path) nextPaxPath = pax.path;
+        if (typeof pax.size === 'number') nextPaxSize = pax.size;
+      }
+      offset = nextOffset;
+      continue;
+    }
+    if (typeFlag === 'L') {
+      nextGnuLongName = readTarNullString(tarBuf, dataStart, size);
+      offset = nextOffset;
+      continue;
+    }
+
+    const prefix = readTarNullString(header, 345, 155);
+    const baseName = readTarNullString(header, 0, 100);
+    const rawEntryPath = nextPaxPath ?? nextGnuLongName ?? (prefix ? `${prefix}/${baseName}` : baseName);
+    nextPaxPath = null;
+    nextPaxSize = null;
+    nextGnuLongName = null;
+
+    if (typeFlag !== '0' && typeFlag !== '5') {
+      throw new Error(`安全拦截：更新包包含不允许的条目类型 '${typeFlag}'（${rawEntryPath}）`);
+    }
+    if (!rawEntryPath || rawEntryPath.includes('\0')) {
+      throw new Error('安全拦截：更新包包含非法空路径或空字节条目');
+    }
+    const normalized = rawEntryPath.replace(/\\/g, '/');
+    if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+      throw new Error(`安全拦截：更新包包含绝对路径条目（${rawEntryPath}）`);
+    }
+    if (normalized.split('/').includes('..')) {
+      throw new Error(`安全拦截：更新包包含路径穿越条目（${rawEntryPath}）`);
+    }
+
+    entryCount += 1;
+    if (entryCount > MAX_TAR_ENTRIES) {
+      throw new Error(`安全拦截：更新包条目数超过上限（>${MAX_TAR_ENTRIES}）`);
+    }
+    if (typeFlag === '0') {
+      totalFileBytes += size;
+      if (totalFileBytes > MAX_TAR_UNCOMPRESSED_BYTES) {
+        throw new Error(`安全拦截：更新包解压总体积超过上限（>${MAX_TAR_UNCOMPRESSED_BYTES} 字节）`);
+      }
+    }
+    offset = nextOffset;
+  }
+
+  if (entryCount === 0) {
+    throw new Error('压缩包为空，已中止更新');
+  }
+}
+
+/** 校验 tar.gz 归档条目安全无符号链接/路径穿越后执行解压 */
+async function verifyAndExtractTarGz(archivePath: string, extractDir: string, archiveBuf?: Buffer): Promise<void> {
+  const buf = archiveBuf ?? readFileSync(archivePath);
+  inspectTarGzBufferBeforeExtract(buf);
+  mkdirSync(extractDir, { recursive: true });
+  await execFileAsync('tar', ['-xzf', archivePath, '-C', extractDir], {
+    timeout: 30_000,
+    maxBuffer: 4_000_000,
+    windowsHide: true
+  });
+}
+
+function findExtractedPluginRoot(extractDir: string): string {
+  if (existsSync(join(extractDir, 'plugin.json'))) return extractDir;
+  const children = readdirSync(extractDir).filter((name) => !name.startsWith('.'));
+  if (children.length === 1) {
+    const nested = join(extractDir, children[0]);
+    if (existsSync(join(nested, 'plugin.json'))) return nested;
+  }
+  throw new Error('更新包中未找到有效的 plugin.json 根目录');
+}
+
+function assertNoSymlinksRecursive(dirPath: string): void {
+  for (const name of readdirSync(dirPath)) {
+    const full = join(dirPath, name);
+    const st = lstatSync(full);
+    if (st.isSymbolicLink()) {
+      throw new Error(`安全拦截：更新包内不允许包含符号链接（${name}）`);
+    }
+    if (st.isDirectory()) {
+      assertNoSymlinksRecursive(full);
+    }
+  }
+}
+
+function verifyRuntimeCoreFiles(rootDir: string): { version: string } {
+  const manifestPath = join(rootDir, 'plugin.json');
+  const mcpServerPath = join(rootDir, 'dist', 'mcp-server.mjs');
+  const appHtmlPath = join(rootDir, 'dist', 'app.html');
+  const mcpConfigPath = join(rootDir, 'mcp_config.json');
+
+  if (!existsSync(manifestPath)) throw new Error('更新校验失败：缺少 plugin.json');
+  if (!existsSync(mcpServerPath)) throw new Error('更新校验失败：缺少 dist/mcp-server.mjs');
+  if (!existsSync(appHtmlPath)) throw new Error('更新校验失败：缺少 dist/app.html');
+  if (!existsSync(mcpConfigPath)) throw new Error('更新校验失败：缺少 mcp_config.json');
+
+  const manifest = readJsonSafe<{ name?: string; version?: string }>(manifestPath);
+  if (!manifest || manifest.name !== PLUGIN_NAME) {
+    throw new Error(`更新校验失败：plugin.json 名称不匹配（${manifest?.name || 'unknown'}）`);
+  }
+  return { version: normalizeVersionStr(manifest.version || '0.3.0') };
+}
+
+function pathExistsIncludingBrokenSymlink(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 同盘 staging 原子替换运行时插件目录（完整保护 ${PLUGIN_DATA}，失败自动回滚） */
+function swapRuntimeDirectoryAtomically(
+  sourceRuntimeRoot: string,
+  targetPluginDir: string,
+  receiptInfo: { mode: 'copy' | 'release'; sourceRoot?: string; version: string; commit: string }
+): void {
+  assertNoSymlinksRecursive(sourceRuntimeRoot);
+  const parentDir = dirname(targetPluginDir);
+  mkdirSync(parentDir, { recursive: true });
+
+  const stamp = `${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const stageDir = join(parentDir, `.${PLUGIN_NAME}.update-stage.${stamp}`);
+  const backupDir = join(parentDir, `.${PLUGIN_NAME}.update-backup.${stamp}`);
+
+  try {
+    mkdirSync(stageDir, { recursive: true });
+    for (const relFile of UPDATE_RUNTIME_FILES) {
+      const src = join(sourceRuntimeRoot, relFile);
+      if (pathExistsIncludingBrokenSymlink(src)) {
+        cpSync(src, join(stageDir, relFile), { verbatimSymlinks: true });
+      }
+    }
+    for (const relDir of UPDATE_RUNTIME_DIRS) {
+      const src = join(sourceRuntimeRoot, relDir);
+      if (pathExistsIncludingBrokenSymlink(src)) {
+        cpSync(src, join(stageDir, relDir), { recursive: true, verbatimSymlinks: true });
+      }
+    }
+
+    assertNoSymlinksRecursive(stageDir);
+    verifyRuntimeCoreFiles(stageDir);
+
+    writeFileSync(
+      join(stageDir, COPY_RECEIPT_FILE),
+      `${JSON.stringify(
+        {
+          name: PLUGIN_NAME,
+          mode: receiptInfo.mode,
+          sourceRoot: receiptInfo.sourceRoot || '',
+          version: receiptInfo.version,
+          commit: receiptInfo.commit,
+          updatedAt: new Date().toISOString()
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    );
+
+    let movedExisting = false;
+    try {
+      if (pathExistsIncludingBrokenSymlink(targetPluginDir)) {
+        renameSync(targetPluginDir, backupDir);
+        movedExisting = true;
+      }
+      renameSync(stageDir, targetPluginDir);
+    } catch (swapErr) {
+      if (movedExisting && !pathExistsIncludingBrokenSymlink(targetPluginDir) && pathExistsIncludingBrokenSymlink(backupDir)) {
+        try {
+          renameSync(backupDir, targetPluginDir);
+        } catch {
+          // 忽略回滚次生异常
+        }
+      }
+      throw swapErr;
+    }
+
+    // 备份清理独立于原子替换事务，避免切换已成功后因文件句柄占用触发误回滚
+    if (movedExisting) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // 忽略 Windows 偶发文件锁导致的残留备份目录清理失败
+      }
+    }
+  } finally {
+    if (pathExistsIncludingBrokenSymlink(stageDir)) {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // 忽略临时目录清理异常
+      }
+    }
+  }
+}
+
+function normalizeLoopbackLsBaseUrl(rawAddr: string): string | null {
+  try {
+    const cleaned = rawAddr.trim();
+    const withProto = /^https?:\/\//i.test(cleaned) ? cleaned : `http://${cleaned}`;
+    const u = new URL(withProto);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+      return null;
+    }
+    const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
+/** 轻量尝试通知本机运行中的 Antigravity Language Server 热刷新 MCP 服务 */
+async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
+  const refreshed: string[] = [];
+  const endpoints: Array<{ baseUrl: string; csrfToken: string }> = [];
+  const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (envAddr && envCsrf) {
+    const safeBase = normalizeLoopbackLsBaseUrl(envAddr);
+    if (safeBase) {
+      endpoints.push({ baseUrl: safeBase, csrfToken: envCsrf });
+    }
+  }
+
+  const baseDir =
+    appDataDir ||
+    process.env.ANTIGRAVITY_APP_DATA_DIR ||
+    join(homedir(), '.gemini', 'antigravity');
+  const daemonDir = join(baseDir, 'daemon');
+  if (existsSync(daemonDir)) {
+    try {
+      const files = readdirSync(daemonDir)
+        .filter((n) => /^hub_\d+\.json$/.test(n))
+        .map((n) => {
+          const full = join(daemonDir, n);
+          let mtimeMs = 0;
+          try { mtimeMs = statSync(full).mtimeMs; } catch { mtimeMs = 0; }
+          return { full, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const item of files) {
+        const parsed = readJsonSafe<{ csrfToken?: string; httpPort?: number; pid?: number }>(item.full);
+        const port = Number(parsed?.httpPort);
+        if (!parsed?.csrfToken || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+        try {
+          if (parsed.pid && parsed.pid > 0) process.kill(parsed.pid, 0);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') continue;
+        }
+        endpoints.push({ baseUrl: `http://127.0.0.1:${port}`, csrfToken: parsed.csrfToken });
+      }
+    } catch {
+      // 安全降级
+    }
+  }
+
+  for (const ep of endpoints) {
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-codeium-csrf-token': ep.csrfToken
+      };
+      const pRes = await fetch(`${ep.baseUrl}/exa.language_server_pb.LanguageServerService/GetAllPlugins`, {
+        method: 'POST',
+        headers,
+        body: '{}',
+        signal: AbortSignal.timeout(3000)
+      });
+      if (!pRes.ok) continue;
+      for (const serverName of [`${PLUGIN_NAME}_prism`, `${PLUGIN_NAME}_fast`]) {
+        const r = await fetch(`${ep.baseUrl}/exa.language_server_pb.LanguageServerService/RefreshMcpServers`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ serverName }),
+          signal: AbortSignal.timeout(4000)
+        });
+        if (r.ok) refreshed.push(serverName);
+      }
+      break;
+    } catch {
+      // 单端点失败继续尝试下一端点
+    }
+  }
+  return refreshed;
+}
+
+/** 用户手动点击「一键更新」：按当前安装形态安全拉取或原子替换，并触发热刷新（同目录单飞防并发） */
+export async function applyPluginUpdate(
+  pluginRoot: string,
+  options?: {
+    channel?: PluginUpdateChannel;
+    repoUrl?: string;
+    settings?: PluginSettings;
+    checkSnapshot?: PluginUpdateCheckResult;
+    deps?: SelfUpdateRuntimeDeps;
+  }
+): Promise<PluginUpdateApplyResult> {
+  const lockKey = resolve(pluginRoot);
+  const existing = inFlightApplyMap.get(lockKey);
+  if (existing) return existing;
+
+  const task = applyPluginUpdateInternal(pluginRoot, options).finally(() => {
+    inFlightApplyMap.delete(lockKey);
+  });
+  inFlightApplyMap.set(lockKey, task);
+  return task;
+}
+
+async function applyPluginUpdateInternal(
+  pluginRoot: string,
+  options?: {
+    channel?: PluginUpdateChannel;
+    repoUrl?: string;
+    settings?: PluginSettings;
+    checkSnapshot?: PluginUpdateCheckResult;
+    deps?: SelfUpdateRuntimeDeps;
+  }
+): Promise<PluginUpdateApplyResult> {
+  const fetchImpl = options?.deps?.fetchImpl ?? globalThis.fetch;
+  const execGit = options?.deps?.execGit ?? defaultExecGit;
+  const refreshLs = options?.deps?.refreshLs ?? defaultRefreshLocalLs;
+  const allowLocalTestUrls = Boolean(options?.deps?.allowLocalTestUrls);
+  const steps: string[] = [];
+
+  const local = readPluginUpdateState(pluginRoot, options?.settings);
+  const channel: PluginUpdateChannel = options?.channel || local.channel || 'release';
+  const repoInfo = parseGitHubRepoUrl(options?.repoUrl || options?.settings?.updates?.repoUrl || local.repoUrl);
+
+  const fail = (error: string, strategy: PluginUpdateApplyResult['strategy'] = 'noop'): PluginUpdateApplyResult => ({
+    ok: false,
+    appliedAtMs: Date.now(),
+    strategy,
+    previousVersion: local.currentVersion,
+    newVersion: local.currentVersion,
+    previousCommit: local.currentCommit,
+    newCommit: local.currentCommit,
+    installMode: local.installMode,
+    needsRestart: false,
+    refreshedServers: [],
+    message: error,
+    steps,
+    error
+  });
+
+  if (local.installMode === 'unknown') {
+    return fail('未识别到有效的插件安装目录，无法执行一键更新。');
+  }
+
+  try {
+    // 1. 若外部未传刚查好的快照，先执行一次只读检查获取最新目标与下载资产
+    const check = options?.checkSnapshot?.ok
+      ? options.checkSnapshot
+      : await checkPluginUpdate(pluginRoot, {
+          channel,
+          repoUrl: repoInfo.webUrl,
+          settings: options?.settings,
+          deps: options?.deps
+        });
+
+    if (!check.ok) {
+      return fail(check.error || '更新前检查远端版本失败');
+    }
+    if (!check.hasUpdate) {
+      return {
+        ok: true,
+        appliedAtMs: Date.now(),
+        strategy: 'noop',
+        previousVersion: local.currentVersion,
+        newVersion: local.currentVersion,
+        previousCommit: local.currentCommit,
+        newCommit: local.currentCommit,
+        installMode: local.installMode,
+        needsRestart: false,
+        refreshedServers: [],
+        message: `当前已是最新版本（v${local.currentVersion}），无需更新。`,
+        steps: ['已完成版本核对：本地已是最新']
+      };
+    }
+
+    // 2. 策略 A：Git 软链安装（就地安全快进拉取）
+    if (local.installMode === 'git-link') {
+      const repoDir = local.sourceRoot;
+      if (await detectGitDirty(repoDir, execGit)) {
+        return fail('本地仓库存在未提交改动，已安全拦截一键更新，请先提交或暂存本地修改。', 'git-pull');
+      }
+      steps.push('工作树干净，开始拉取远端更新');
+      await execGit(['fetch', '--tags', 'origin'], repoDir, 30_000);
+
+      const useTagTarget = channel === 'release' && parseSemverTuple(check.latestTag) !== null;
+      if (useTagTarget) {
+        try {
+          await execGit(['merge', '--ff-only', check.latestTag], repoDir, 20_000);
+          steps.push(`已快进至发布标签 ${check.latestTag}`);
+        } catch {
+          // 当前本地分支已有分叉但处于干净状态时，不强行 reset，明确提示用户
+          return fail(
+            `本地分支无法快进合并至 ${check.latestTag}（存在未推送提交或分支偏离），请手动执行 git fetch --tags 并切换版本。`,
+            'git-pull'
+          );
+        }
+      } else {
+        await execGit(['pull', '--ff-only', 'origin', 'main'], repoDir, 30_000);
+        steps.push('已快进拉取 origin/main 最新代码');
+      }
+
+      // 仅当缺失 dist 核心产物且存在本地 node_modules 时才执行本机构建（绝不硬编码 'node'）
+      if ((!existsSync(join(repoDir, 'dist', 'mcp-server.mjs')) || !existsSync(join(repoDir, 'dist', 'app.html')))
+        && existsSync(join(repoDir, 'node_modules'))
+        && existsSync(join(repoDir, 'scripts', 'build.mjs'))) {
+        await execFileAsync(process.execPath, [join(repoDir, 'scripts', 'build.mjs')], {
+          cwd: repoDir,
+          timeout: 60_000,
+          windowsHide: true
+        });
+        steps.push('已重新生成 dist 构建产物');
+      }
+
+      const verified = verifyRuntimeCoreFiles(repoDir);
+      const { stdout: newCommitRaw } = await execGit(['rev-parse', 'HEAD'], repoDir, 5000);
+      const newCommit = newCommitRaw.trim() || check.latestCommit;
+      steps.push(`产物校验通过（v${verified.version}）`);
+
+      const refreshedServers = await refreshLs(options?.deps?.appDataDir).catch(() => []);
+      if (refreshedServers.length > 0) {
+        steps.push(`已发送 MCP 热刷新（${refreshedServers.join(', ')}）`);
+      }
+
+      return {
+        ok: true,
+        appliedAtMs: Date.now(),
+        strategy: 'git-pull',
+        previousVersion: local.currentVersion,
+        newVersion: verified.version,
+        previousCommit: local.currentCommit,
+        newCommit,
+        installMode: local.installMode,
+        needsRestart: true,
+        refreshedServers,
+        message: `更新完成：v${local.currentVersion} → v${verified.version}（${newCommit.slice(0, 7)}），请按需重启或重载 Antigravity 使最新进程生效。`,
+        steps
+      };
+    }
+
+    // 3. 策略 B：复制安装 / Release 安装
+    // 优先使用 Release 运行时包或 GitHub 源码归档（零 Git 依赖），若配置了干净本地 git-copy 源仓且无发布包则走源仓快进 + 原子复制
+    const archiveUrl = check.assetUrl
+      || (channel === 'release' && parseSemverTuple(check.latestTag) !== null
+        ? `https://codeload.github.com/${repoInfo.owner}/${repoInfo.repo}/tar.gz/refs/tags/${encodeURIComponent(check.latestTag)}`
+        : `https://codeload.github.com/${repoInfo.owner}/${repoInfo.repo}/tar.gz/refs/heads/main`);
+
+    if (!isSafeUpdateUrl(archiveUrl, allowLocalTestUrls)) {
+      return fail(`安全拦截：更新包下载地址不在白名单范围内（${archiveUrl}）`, 'release-archive');
+    }
+
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-prism-self-update-'));
+    try {
+      const archiveName = check.assetUrl ? basename(new URL(check.assetUrl).pathname) : `agy-prism-suite-${check.latestTag}.tar.gz`;
+      const archivePath = join(workDir, archiveName);
+
+      steps.push(`正在下载更新包：${archiveName}`);
+      const dlRes = await fetchSafeWithRedirects(
+        fetchImpl,
+        archiveUrl,
+        { 'User-Agent': 'agy-prism-suite-updater' },
+        45_000,
+        allowLocalTestUrls
+      );
+      if (!dlRes.ok || !dlRes.response) {
+        return fail(`下载更新包失败：${dlRes.error || `HTTP ${dlRes.status}`}`, 'release-archive');
+      }
+      const archiveBuf = await readResponseBufferLimited(dlRes.response, MAX_ARCHIVE_RESPONSE_BYTES);
+      if (archiveBuf.length < 128) {
+        return fail('下载的更新包体积异常，已中止替换', 'release-archive');
+      }
+
+      // 若发布附带 SHA256SUMS.txt，强制执行完整性校验（非法校验和地址同样阻断，绝不静默跳过）
+      if (check.checksumUrl) {
+        if (!isSafeUpdateUrl(check.checksumUrl, allowLocalTestUrls)) {
+          return fail(`安全拦截：校验和文件地址不在白名单范围内（${check.checksumUrl}）`, 'release-archive');
+        }
+        const sumRes = await fetchTextWithTimeout(fetchImpl, check.checksumUrl, 12_000, allowLocalTestUrls);
+        if (!sumRes.ok || !sumRes.text) {
+          return fail(`校验和文件下载失败（${sumRes.error || 'unknown'}），为保证安全已中止更新`, 'release-archive');
+        }
+        const expectedHex = parseExpectedChecksum(sumRes.text, archiveName);
+        if (!expectedHex) {
+          return fail(`SHA256SUMS.txt 中未找到 ${archiveName} 的校验记录，已中止更新`, 'release-archive');
+        }
+        const actualHex = sha256Buffer(archiveBuf);
+        if (actualHex !== expectedHex) {
+          return fail(`更新包 SHA-256 校验不匹配（期望 ${expectedHex.slice(0, 12)}…，实际 ${actualHex.slice(0, 12)}…），已中止更新`, 'release-archive');
+        }
+        steps.push('SHA-256 完整性校验通过');
+      }
+
+      writeFileSync(archivePath, archiveBuf);
+      const extractDir = join(workDir, 'extracted');
+      await verifyAndExtractTarGz(archivePath, extractDir, archiveBuf);
+      const extractedRoot = findExtractedPluginRoot(extractDir);
+      const verified = verifyRuntimeCoreFiles(extractedRoot);
+      steps.push(`更新包安全解压并校验通过（v${verified.version}）`);
+
+      const nextCommit = check.latestCommit
+        || readJsonSafe<{ commit?: string }>(join(extractedRoot, BUILD_META_FILE))?.commit
+        || '';
+
+      // 归档替换已脱离本地 git 源仓，统一落盘为 release 收据以防后续重复读取旧源仓 commit
+      swapRuntimeDirectoryAtomically(extractedRoot, pluginRoot, {
+        mode: 'release',
+        sourceRoot: '',
+        version: verified.version,
+        commit: nextCommit
+      });
+      steps.push('已完成同盘 staging 原子替换（用户配置与历史数据完整保留）');
+
+      const refreshedServers = await refreshLs(options?.deps?.appDataDir).catch(() => []);
+      if (refreshedServers.length > 0) {
+        steps.push(`已发送 MCP 热刷新（${refreshedServers.join(', ')}）`);
+      }
+
+      return {
+        ok: true,
+        appliedAtMs: Date.now(),
+        strategy: 'release-archive',
+        previousVersion: local.currentVersion,
+        newVersion: verified.version,
+        previousCommit: local.currentCommit,
+        newCommit: nextCommit,
+        installMode: local.installMode,
+        needsRestart: true,
+        refreshedServers,
+        message: `更新完成：v${local.currentVersion} → v${verified.version}，请按需重启或重载 Antigravity 使最新进程生效。`,
+        steps
+      };
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}

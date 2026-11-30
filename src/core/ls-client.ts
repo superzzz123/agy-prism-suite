@@ -1,7 +1,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { request } from 'node:http';
 import type { ConversationRunState } from '../shared/types.js';
+
+interface RpcOptions {
+  timeoutMs?: number;
+  background?: boolean;
+}
 
 export interface LsEndpoint {
   baseUrl: string;
@@ -38,13 +44,28 @@ function isPidAlive(pid: number | undefined): boolean {
   }
 }
 
+const LS_ENDPOINTS_CACHE_TTL_MS = 2500;
+let cachedLsEndpoints: { key: string; ts: number; endpoints: LsEndpoint[] } | null = null;
+
+function invalidateLsEndpointCache(): void {
+  cachedLsEndpoints = null;
+}
+
 export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
+  const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() || '';
+  const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim() || '';
+  const envVer = process.env.ANTIGRAVITY_LS_VERSION?.trim() || '';
+  const baseDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
+  const cacheKey = `${envAddr}|${envCsrf}|${envVer}|${baseDir}`;
+  const now = Date.now();
+  if (cachedLsEndpoints && cachedLsEndpoints.key === cacheKey && now - cachedLsEndpoints.ts < LS_ENDPOINTS_CACHE_TTL_MS) {
+    return cachedLsEndpoints.endpoints.slice();
+  }
+
   const results: LsEndpoint[] = [];
   const seenHosts = new Set<string>();
 
   // 1. 优先使用宿主透传环境变量
-  const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
-  const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
   if (envAddr && envCsrf) {
     const cleanAddr = envAddr.replace(/^https?:\/\//i, '');
     seenHosts.add(cleanAddr);
@@ -53,14 +74,16 @@ export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
       endpointHost: cleanAddr,
       csrfToken: envCsrf,
       source: 'env',
-      lsVersion: process.env.ANTIGRAVITY_LS_VERSION?.trim() || 'unknown'
+      lsVersion: envVer || 'unknown'
     });
   }
 
   // 2. 降级只读扫描 ~/.gemini/antigravity/daemon/hub_*.json
-  const baseDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
   const daemonDir = join(baseDir, 'daemon');
-  if (!existsSync(daemonDir)) return results;
+  if (!existsSync(daemonDir)) {
+    cachedLsEndpoints = { key: cacheKey, ts: now, endpoints: results };
+    return results.slice();
+  }
 
   try {
     const entries = readdirSync(daemonDir)
@@ -102,7 +125,8 @@ export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
     // 目录不可读时保持静默降级
   }
 
-  return results;
+  cachedLsEndpoints = { key: cacheKey, ts: now, endpoints: results };
+  return results.slice();
 }
 
 async function postConnectJson<T>(
@@ -110,10 +134,40 @@ async function postConnectJson<T>(
   servicePath: string,
   csrfHeaderName: 'x-codeium-csrf-token' | 'x-antigravity-csrf-token',
   body: Record<string, unknown>,
-  timeoutMs = 5000
+  options: number | RpcOptions = 2000
 ): Promise<RpcCallResult<T>> {
   const url = `${endpoint.baseUrl}/${servicePath}`;
+  const timeoutMs = typeof options === 'number' ? options : options.timeoutMs ?? 2000;
   try {
+    if (typeof options !== 'number' && options.background) {
+      // SWR 使用不持有事件循环的本机连接；宿主退出时无需等候历史 Hub 超时。
+      return await new Promise<RpcCallResult<T>>((resolve) => {
+        const req = request(url, {
+          method: 'POST', agent: false, signal: AbortSignal.timeout(timeoutMs),
+          headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', [csrfHeaderName]: endpoint.csrfToken }
+        }, (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => { text += chunk; });
+          res.on('error', (err) => resolve({ ok: false, status: 0, error: err.message, endpoint }));
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            if (status < 200 || status >= 300) {
+              resolve({ ok: false, status, error: text.slice(0, 300) || `HTTP ${status}`, endpoint });
+              return;
+            }
+            try {
+              resolve({ ok: true, status, data: text.trim() ? JSON.parse(text) as T : {} as T, endpoint });
+            } catch (err) {
+              resolve({ ok: false, status: 0, error: String(err), endpoint });
+            }
+          });
+        });
+        req.on('socket', (socket) => socket.unref());
+        req.on('error', (err) => resolve({ ok: false, status: 0, error: err.message, endpoint }));
+        req.end(JSON.stringify(body));
+      });
+    }
     const resp = await fetch(url, {
       method: 'POST',
       headers: {
@@ -122,7 +176,8 @@ async function postConnectJson<T>(
         [csrfHeaderName]: endpoint.csrfToken
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error'
     });
 
     const text = await resp.text();
@@ -147,25 +202,22 @@ async function postConnectJson<T>(
   }
 }
 
-export async function callLanguageServerRpc<T>(
-  method: string,
-  body: Record<string, unknown> = {},
-  timeoutMs = 5000
+async function callConnectRpc<T>(
+  servicePath: string,
+  csrfHeaderName: 'x-codeium-csrf-token' | 'x-antigravity-csrf-token',
+  body: Record<string, unknown>,
+  options: number | RpcOptions,
+  emptyError: string,
+  appDataDir?: string
 ): Promise<RpcCallResult<T>> {
-  const endpoints = discoverLsEndpoints();
+  const endpoints = discoverLsEndpoints(appDataDir);
   if (endpoints.length === 0) {
-    return { ok: false, status: 0, error: '未发现运行中的本地 Antigravity Language Server' };
+    return { ok: false, status: 0, error: emptyError };
   }
 
   let lastResult: RpcCallResult<T> = { ok: false, status: 0, error: '调用失败' };
   for (const ep of endpoints) {
-    const res = await postConnectJson<T>(
-      ep,
-      `exa.language_server_pb.LanguageServerService/${method}`,
-      'x-codeium-csrf-token',
-      body,
-      timeoutMs
-    );
+    const res = await postConnectJson<T>(ep, servicePath, csrfHeaderName, body, options);
     if (res.ok) return res;
     lastResult = res;
     // 若遇 401/403 或连接拒绝则继续尝试下一个活跃 hub
@@ -173,35 +225,39 @@ export async function callLanguageServerRpc<T>(
       return res;
     }
   }
+  // 全部端点不可达或鉴权失败时主动失效缓存，确保下次调用立刻重扫最新 Hub
+  invalidateLsEndpointCache();
   return lastResult;
 }
 
-export async function callConversationServiceRpc<T>(
-  method: 'ListConversations' | 'GetConversation' | 'UpdateConversation',
-  body: Record<string, unknown>,
-  timeoutMs = 5000
+export async function callLanguageServerRpc<T>(
+  method: string,
+  body: Record<string, unknown> = {},
+  options: number | RpcOptions = 2000
 ): Promise<RpcCallResult<T>> {
-  const endpoints = discoverLsEndpoints();
-  if (endpoints.length === 0) {
-    return { ok: false, status: 0, error: '未发现运行中的本地 ConversationService' };
-  }
+  return callConnectRpc<T>(
+    `exa.language_server_pb.LanguageServerService/${method}`,
+    'x-codeium-csrf-token',
+    body,
+    options,
+    '未发现运行中的本地 Antigravity Language Server'
+  );
+}
 
-  let lastResult: RpcCallResult<T> = { ok: false, status: 0, error: '调用失败' };
-  for (const ep of endpoints) {
-    const res = await postConnectJson<T>(
-      ep,
-      `product.v1.ConversationService/${method}`,
-      'x-antigravity-csrf-token',
-      body,
-      timeoutMs
-    );
-    if (res.ok) return res;
-    lastResult = res;
-    if (res.status !== 0 && res.status !== 401 && res.status !== 403) {
-      return res;
-    }
-  }
-  return lastResult;
+export async function callConversationServiceRpc<T>(
+  method: 'ListConversations' | 'GetConversation' | 'UpdateConversation' | 'CreateConversation',
+  body: Record<string, unknown>,
+  options: number | RpcOptions = 2000,
+  appDataDir?: string
+): Promise<RpcCallResult<T>> {
+  return callConnectRpc<T>(
+    `product.v1.ConversationService/${method}`,
+    'x-antigravity-csrf-token',
+    body,
+    options,
+    '未发现运行中的本地 ConversationService',
+    appDataDir
+  );
 }
 
 export function normalizeConversationRunState(raw: unknown): ConversationRunState | null {

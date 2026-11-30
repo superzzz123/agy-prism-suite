@@ -4,14 +4,28 @@ export type ProtoValue = number | Uint8Array;
 export type ProtoFieldMap = Map<number, ProtoValue[]>;
 
 function readVarint(bytes: Uint8Array, start: number): { value: number; next: number } {
-  let result = 0n;
-  let shift = 0n;
+  let value = 0;
+  let shift = 0;
   let offset = start;
-  while (offset < bytes.length && shift <= 63n) {
+  // 前四字节可安全位运算；随后用乘法保留 32～53 位精度，常见字段不分配 BigInt。
+  while (offset < bytes.length && shift <= 49) {
+    const byte = bytes[offset];
+    const payload = byte & 0x7f;
+    if (shift === 49 && payload > 15) break;
+    offset++;
+    value += shift < 28 ? payload << shift : payload * 2 ** shift;
+    if ((byte & 0x80) === 0) return { value, next: offset };
+    shift += 7;
+  }
+  if (offset === bytes.length) return { value, next: offset };
+
+  // 超出安全整数时继续消费原来的最多十字节，再饱和到 MAX_SAFE_INTEGER；截断语义不变。
+  let result = BigInt(value);
+  while (offset < bytes.length && shift <= 63) {
     const byte = bytes[offset++];
-    result |= BigInt(byte & 0x7f) << shift;
+    result |= BigInt(byte & 0x7f) << BigInt(shift);
     if ((byte & 0x80) === 0) break;
-    shift += 7n;
+    shift += 7;
   }
   const num = result > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(result);
   return { value: num, next: offset };

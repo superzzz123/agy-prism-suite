@@ -1,9 +1,16 @@
 // 对话列表 + 文件胶囊/文件树 + 对话内容双区右键增强模块（净室原创实现）
 // 设计规范（吸收成熟桌面插件克制风格）：
-// 1. 极简原生风：对话列表与文件菜单纯文字、零花哨 Emoji，圆角 10px、单行高 30px、柔和浅底悬停；
+// 1. 极简原生风：统一实底语义色板与单色线框图标，圆角 10px、单行高 30px、柔和强调色悬停；
 // 2. 精准识别 Antigravity 文件胶囊（[data-uri]）、a[href^="file://"]、右侧文件树（[role="treeitem"] Fiber）、绝对路径文本；
 // 3. 完整跨平台兼容 macOS（Finder / open -R）/ Windows（资源管理器 / explorer /select）/ Linux（xdg-open），支持「打开方式 ›」动态二级子菜单；
 // 4. Shift + 右键直接放行原生菜单；输入框 / 原生 Portal 菜单 / 本插件浮层全部放行。
+
+import { extractThoughtTarget, HoverIntentController } from './ux-polish.js';
+import { SIDEBAR_TREE_HOST_ID } from './sidebar-switcher.js';
+import { resolveLayer2SurfacePalette } from './prism-fx.js';
+import { copyTextFallback } from './l2-utils.js';
+import { cdpT } from '../i18n/cdp-i18n.js';
+import type { PrismAccentPreset, PrismThemeMode } from '../shared/types.js';
 
 export interface InstalledAppSummary {
   id: string;
@@ -11,9 +18,30 @@ export interface InstalledAppSummary {
   kind: 'editor' | 'terminal';
 }
 
+export interface ContextMenuFolderOption { id: string; projectKey: string; path: string; color?: string; depth?: number }
+export interface ContextMenuTagOption { id: string; name: string; color?: string }
+export interface ContextMenuSessionMeta {
+  conversationId: string; projectKey?: string; pinned?: boolean; starred?: boolean;
+  archived?: boolean; folderId?: string | null; tags?: string[];
+}
+export interface ContextMenuSessionTaxonomyContext {
+  session?: ContextMenuSessionMeta; folders: ContextMenuFolderOption[]; tags: ContextMenuTagOption[]; projectKey?: string;
+}
+
 export interface ContextMenuCallbacks {
   isDark: () => boolean;
+  themeMode?: PrismThemeMode | (() => PrismThemeMode);
+  accentPreset?: PrismAccentPreset | (() => PrismAccentPreset | undefined);
   installedApps: InstalledAppSummary[];
+  resolveWorkspaceRoot?: () => string;
+  interceptDocumentContextMenu?: boolean;
+  onBeforeOpenMenu?: () => void;
+  onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void;
+  onCreateFolder?: (payload: { name: string; projectKey: string; parentId: string | null }) => void;
+  onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string }) => void;
+  onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void;
+  onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void;
+  onToggleProjectFolders?: (payload: { projectKey: string; expand: boolean }) => void;
   onFillComposer: (text: string, mode?: 'append' | 'replace_if_empty') => boolean;
   onTriggerCompact: () => void;
   onSessionAction: (payload: {
@@ -32,12 +60,47 @@ export interface ContextMenuCallbacks {
     col?: number;
   }) => void;
   onShowToast?: (message: string) => void;
+  onSummarizeThought?: (text: string) => void;
+  onExportMarkdownUpTo?: (payload: { upToTurn: number }) => void;
+  thoughtSummaryEnabled?: () => boolean;
+  /** 能力缺省开启，保留旧调用方行为；每次组装菜单时读取。 */
+  walHistoryEnabled?: () => boolean;
+  quickLookEnabled?: () => boolean;
+  taxonomyEnabled?: () => boolean;
+  promptQueueEnabled?: () => boolean;
+  snippetsEnabled?: () => boolean;
+  codeFoldEnabled?: () => boolean;
+  getSessionTaxonomyContext?: (conversationId: string) => ContextMenuSessionTaxonomyContext | null;
+  onMoveToFolder?: (payload: { conversationId: string; folderId: string | null; projectKey?: string }) => void;
+  onCreateFolderAndMove?: (payload: { conversationId: string; name: string; projectKey?: string }) => void;
+  onToggleTag?: (payload: { conversationId: string; tagId: string; nextTags: string[] }) => void;
+  onCreateTagAndApply?: (payload: { conversationId: string; name: string; currentTags: string[] }) => void;
+  onCopyHandoff?: (payload: { conversationId: string; title: string; upToTurn?: number }) => void;
+  onQuoteSessionSummary?: (payload: { conversationId: string; title: string }) => void;
+  onExportSessionMarkdown?: (payload: { conversationId: string; title: string }) => void;
+  onQuickLookFile?: (payload: { filePath: string; line?: number; mode?: 'source' | 'diff' }) => void;
+  onViewWalHistory?: (payload: { filePath: string }) => void;
+  onAddAntigravityIgnore?: (payload: { filePath: string }) => void;
+  onQuoteFilePathOnly?: (payload: { filePath: string; fileName: string; line?: number }) => void;
+  onAddQuoteChip?: (payload: { kind: 'selection' | 'file_path'; label: string; content: string; sourcePath?: string }) => void;
+  onEnqueuePrompt?: (text: string) => void;
+  onSaveSnippet?: (payload: { title: string; trigger: string; content: string }) => void;
+  onNewConversationWithPrompt?: (prompt: string) => void;
+  onQuickLookCodeBlock?: (payload: { code: string; language: string; title: string }) => void;
+  onOpenUrlInInternalBrowser?: (payload: { url: string; target?: HTMLElement | null }) => void;
+  onOpenUrlInDefaultBrowser?: (payload: { url: string; target?: HTMLElement | null }) => void;
+  onCopyUrl?: (payload: { url: string }) => void;
 }
 
 interface MenuEntry {
   label?: string;
+  icon?: MenuIconName;
+  checked?: boolean;
+  dotColor?: string;
+  depth?: number;
   hint?: string;
   danger?: boolean;
+  disabled?: boolean;
   divider?: boolean;
   submenu?: MenuEntry[];
   run?: () => void;
@@ -53,6 +116,141 @@ interface ExtractedFileTarget {
 
 const CTX_HOST_ID = 'agy-prism-l2-ctx-menu';
 const RENAME_HOST_ID = 'agy-prism-l2-rename-dialog';
+
+// 所有菜单使用同一坐标系与线宽，避免平台字体影响图标对齐。
+const MENU_ICON_PATHS = {
+  folder: 'M2 4.5V3h4l1.5 2H14v8H2Z',
+  tag: 'M2 2h5l7 7-5 5-7-7Z M5 5h.01',
+  pin: 'M6 2h5l-1 4 2 3H8l-4 5 M8 9H4l3-3Z',
+  star: 'm8 1.5 2 4.1 4.5.7-3.3 3.2.8 4.5L8 11.9 4 14l.8-4.5L1.5 6.3 6 5.6Z',
+  handoff: 'M9 2H3v12h10V8 M7 7h7 M11 4l3 3-3 3 M5 10h3',
+  quote: 'M2 4h5v5H4v3H2V4Z M9 4h5v5h-3v3H9V4Z',
+  export: 'M8 2v8 M5 7l3 3 3-3 M2 10v4h12v-4',
+  link: 'm6 10 4-4 M6 12l-1 1a2.8 2.8 0 0 1-4-4l3-3a2.8 2.8 0 0 1 4 0 M10 4l1-1a2.8 2.8 0 0 1 4 4l-3 3a2.8 2.8 0 0 1-4 0',
+  edit: 'm3 10 8-8 3 3-8 8-4 1Z M9 4l3 3',
+  more: 'M3 8h.01 M8 8h.01 M13 8h.01',
+  archive: 'M2 2h12v3H2Z M3 5v9h10V5 M6 8h4',
+  plus: 'M8 3v10 M3 8h10',
+  trash: 'M2 4h12 M6 4V2h4v2 M3 4l1 10h8l1-10 M6 7v4 M10 7v4',
+  sparkles: 'm8 2 1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6Z',
+  lock: 'M3 7h10v7H3Z M5 7V5a3 3 0 0 1 6 0v2',
+  copy: 'M6 6h8v8H6Z M10 6V2H2v8h4',
+  code: 'm5 4-4 4 4 4 M11 4l4 4-4 4 M9 2 7 14',
+  terminal: 'm3 4 4 4-4 4 M9 12h4',
+  preview: 'M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+  diff: 'M4 2v9a2 2 0 0 0 2 2h6 M9.2 3.5h4.6 M11.5 1.2v4.6 M2 2h4 M10 11l2 2-2 2',
+  history: 'M2 6a6 6 0 1 1 0 4 M2 2v4h4 M8 4v4l3 2',
+  ignore: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0Z M4 4l8 8',
+  open: 'M9 2h5v5 M14 2 7 9 M6 3H2v11h11v-4',
+  globe: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0Z M2 8h12 M8 2a9.5 9.5 0 0 1 0 12 M8 2a9.5 9.5 0 0 0 0 12',
+  file: 'M3 1.5h6L13 6v8.5H3Z M9 1.5V6h4',
+  chat: 'M2 2h12v9H7l-4 3v-3H2Z M5 5h6 M5 8h4',
+  review: 'M6 2H2v12h12v-4 M8 5l2 2 4-4 M5 10h3',
+  fold: 'm4 2 4 3 4-3 M2 8h12 M4 14l4-3 4 3',
+  queue: 'M2 3h12 M2 7h8 M2 11h6 M12 9v6 M9 12h6',
+  snippet: 'M3 2h10v12l-5-3-5 3Z',
+  compact: 'M2 2l4 4 M2 6h4V2 M14 14l-4-4 M10 14v-4h4',
+  up: 'M8 14V3 M3 8l5-5 5 5',
+  down: 'M8 2v11 M3 8l5 5 5-5',
+  top: 'M2 2h12 M8 14V5 M4 9l4-4 4 4',
+  bottom: 'M2 14h12 M8 2v9 M4 7l4 4 4-4'
+} as const;
+type MenuIconName = keyof typeof MENU_ICON_PATHS;
+
+function renderMenuIconSvg(icon: MenuIconName): string {
+  return `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${MENU_ICON_PATHS[icon]}"/></svg>`;
+}
+
+const CHEVRON_SVG = '<svg class="chev-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8L6 12.5"/></svg>';
+const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l3 3 7-7"/></svg>';
+
+/** 分类颜色来自持久化数据，仅接受颜色字面量与单个变量引用，拒绝声明及标记注入。 */
+function sanitizeCssColor(value?: string): string {
+  if (typeof value !== 'string' || value.length > 128) return '';
+  const color = value.trim();
+  if (/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(color) || /^var\(--[a-z_][\w-]*\)$/i.test(color)) return color;
+  const num = '[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)';
+  const channel = `${num}%?`;
+  const hue = `${num}(?:deg|grad|rad|turn)?`;
+  const rgb = `(?:${channel}\\s*,\\s*${channel}\\s*,\\s*${channel}(?:\\s*,\\s*${channel})?|${channel}\\s+${channel}\\s+${channel}(?:\\s*/\\s*${channel})?)`;
+  const hsl = `(?:${hue}\\s*,\\s*${num}%\\s*,\\s*${num}%(?:\\s*,\\s*${channel})?|${hue}\\s+${num}%\\s+${num}%(?:\\s*/\\s*${channel})?)`;
+  return new RegExp(`^(?:rgba?\\(\\s*${rgb}\\s*\\)|hsla?\\(\\s*${hsl}\\s*\\))$`, 'i').test(color) ? color : '';
+}
+
+/** 主菜单与子菜单复用槽位渲染，勾选提示仍保留原数据契约。 */
+function renderMenuEntry(entry: MenuEntry, index: number, indexAttr: 'idx' | 'sidx'): string {
+  if (entry.divider) return '<hr />';
+  const hasSub = Boolean(entry.submenu?.length);
+  const checked = entry.checked || entry.hint === '✓';
+  const dotColor = sanitizeCssColor(entry.dotColor);
+  const leftSlot = dotColor ? `<span class="dot" aria-hidden="true" style="background:${dotColor}"></span>`
+    : entry.icon ? `<span class="ico" aria-hidden="true">${renderMenuIconSvg(entry.icon)}</span>` : '';
+  const rightSlot = hasSub ? `<span class="chev" aria-hidden="true">${CHEVRON_SVG}</span>`
+    : checked ? `<span class="check-ico" aria-hidden="true">${CHECK_SVG}</span>`
+      : entry.hint ? `<span class="hint">${escHtml(entry.hint)}</span>` : '';
+  const depth = typeof entry.depth === 'number' && entry.depth > 0
+    ? `style="--depth:${Math.min(6, Math.max(0, Math.floor(entry.depth)))}"` : '';
+  return `<button type="button" class="item ${entry.danger ? 'is-danger' : ''}" data-${indexAttr}="${index}" ${hasSub ? 'data-has-sub="1"' : ''} ${checked ? 'data-checked="1"' : ''} ${entry.disabled ? 'disabled' : ''} ${depth}>${leftSlot}<span class="lbl">${escHtml(entry.label || '')}</span>${rightSlot}</button>`;
+}
+
+const MESSAGE_UI_SELECTOR = 'button, svg, style, script, [role="toolbar"], .code-header, [data-agy-prism-fold-btn], [id^="agy-prism-"]';
+
+/** 在副本中剥离展示控件；只有全部有效行都携带连续行号时才移除文本前缀。 */
+export function extractPureCodeText(preEl: HTMLElement): string {
+  const clone = typeof preEl.cloneNode === 'function' ? preEl.cloneNode(true) as HTMLElement : null;
+  clone?.querySelectorAll(`${MESSAGE_UI_SELECTOR}, .line-number, .line-numbers, [data-line-number], td.hljs-ln-numbers`)
+    .forEach((el) => el.remove());
+  const readCode = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent || '';
+    const el = node as HTMLElement;
+    if (el.tagName === 'BR') return '\n';
+    const body = Array.from(node.childNodes ?? []).map(readCode).join('');
+    return /^(TR|DIV|P)$/.test(el.tagName) && !body.endsWith('\n') ? `${body}\n` : body;
+  };
+  const root = clone?.querySelector<HTMLElement>('code') ?? clone;
+  const raw = root?.childNodes?.length ? readCode(root) : (root?.textContent ?? preEl.innerText ?? preEl.textContent ?? '');
+  const lines = raw.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '').split('\n');
+  const numbered = lines.filter((line) => line.trim()).map((line) => line.match(/^\s*(\d+)[\t ]+(\S.*|)$/));
+  const continuous = numbered.length > 1 && numbered.every((match, index) => match
+    && Number.isSafeInteger(Number(match[1])) && (index === 0 || Number(match[1]) === Number(numbered[index - 1]?.[1]) + 1));
+  return (continuous ? lines.map((line) => line.replace(/^\s*\d+[\t ]/, '')) : lines).join('\n');
+}
+
+/** 保留消息语义结构，过滤插件及宿主操作控件，不修改原消息节点。 */
+export function extractCleanMessageMarkdown(msgContainer: HTMLElement): string {
+  if (!msgContainer.childNodes?.length) return (msgContainer.innerText || msgContainer.textContent || '').trim();
+  const walk = (node: Node): string => {
+    if (node.nodeType === 3) return node.textContent || '';
+    if (node.nodeType !== 1) return '';
+    const el = node as HTMLElement;
+    if (el.matches?.(MESSAGE_UI_SELECTOR)) return '';
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'pre') {
+      const code = extractPureCodeText(el);
+      const lang = el.querySelector('code')?.className.match(/language-([\w-]+)/)?.[1] || '';
+      const fence = '`'.repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), (m) => m[0].length + 1)));
+      return `\n\n${fence}${lang}\n${code}\n${fence}\n\n`;
+    }
+    const body = Array.from(el.childNodes).map(walk).join('');
+    if (tag === 'code') {
+      const fence = '`'.repeat(Math.max(1, ...Array.from(body.matchAll(/`+/g), (m) => m[0].length + 1)));
+      return `${fence}${body.includes('`') ? ' ' : ''}${body}${body.includes('`') ? ' ' : ''}${fence}`;
+    }
+    if (/^h[1-6]$/.test(tag)) return `\n\n${'#'.repeat(Number(tag[1]))} ${body.trim()}\n\n`;
+    if (tag === 'li') {
+      const siblings = Array.from(el.parentElement?.children ?? []);
+      const marker = el.parentElement?.tagName === 'OL' ? `${siblings.indexOf(el) + Number(el.parentElement.getAttribute('start') || 1)}.` : '-';
+      return `${marker} ${body.trim().replace(/\n/g, '\n  ')}\n`;
+    }
+    if (tag === 'blockquote') return `\n\n> ${body.trim().replace(/\n/g, '\n> ')}\n\n`;
+    if (tag === 'br') return '\n';
+    if (tag === 'strong' || tag === 'b') return `**${body}**`;
+    if (tag === 'em' || tag === 'i') return `*${body}*`;
+    if (tag === 'a') return `[${body}](${el.getAttribute('href') || ''})`;
+    return /^(p|div|section|article|ul|ol)$/.test(tag) ? `\n\n${body.trim()}\n\n` : body;
+  };
+  return walk(msgContainer).trim();
+}
 
 function escHtml(text: string): string {
   return String(text)
@@ -70,66 +268,146 @@ function isMacPlatform(): boolean {
   return /mac/i.test(navigator.platform || navigator.userAgent || '');
 }
 
+/** 剥离句末标点时保留成对括号，文本命中范围与最终打开的地址共用此规则。 */
+function trimUrlTrailingPunctuation(raw: string): string {
+  const extraClosers: Record<string, number> = {
+    ')': raw.split(')').length - raw.split('(').length,
+    ']': raw.split(']').length - raw.split('[').length,
+    '}': raw.split('}').length - raw.split('{').length
+  };
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw[end - 1];
+    if (/[.,;:!?'">。，；：！？、’”》」』】）]/u.test(last)) end--;
+    else if (extraClosers[last] > 0) { extraClosers[last]--; end--; }
+    else break;
+  }
+  return raw.slice(0, end);
+}
+
+/** 只接受显式的 HTTP(S) 绝对地址，拒绝空白、控制字符与宿主内部协议。 */
+export function normalizeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\u0000-\u001f\u007f\s]/u.test(trimmed) || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimUrlTrailingPunctuation(trimmed));
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 菜单与提示统一展示短主机名，并保留非默认端口。 */
+export function formatUrlHostHint(url: string): string {
+  try {
+    const host = new URL(url).host.replace(/^www\./i, '');
+    return host.length > 24 ? `${host.slice(0, 23)}…` : host;
+  } catch {
+    return '';
+  }
+}
+
+const URL_EXCLUDED_SELECTOR = 'aside, nav, header, input, textarea, select, [contenteditable="true"], [data-lexical-editor="true"], '
+  + '.surface-composer-card, [data-testid="agent-input-box"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar"], '
+  + '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [id^="agy-prism-"]';
+const URL_CONVERSATION_SELECTOR = '[data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="assistant-message"], '
+  + '[data-testid="autoscroll-viewport"], [data-testid="overview-panel"], '
+  + '[data-testid="user-message"], [data-testid="user-message-content"], [data-testid="worked-for-collapsible"], [data-testid="step-plan-chip"], '
+  + '[data-testid="artifact-card"], [data-testid="changed-files-card"], article, .prose, main';
+const CONVERSATION_AREA_SELECTOR = '[data-testid="conversation-view"], [data-testid="autoscroll-viewport"], [data-testid="overview-panel"]';
+const TOOL_BLOCK_SELECTOR = '[data-testid="worked-for-collapsible"], [data-testid="step-plan-chip"], [data-testid="artifact-card"], '
+  + '[data-testid="changed-files-card"], details, [data-testid*="tool"], [data-testid*="thinking"]';
+
+/** 只读链接属性与光标处文本，不包装或改写宿主维护的文本节点。 */
+export function extractConversationUrlAtPoint(
+  target: EventTarget | null, clientX: number, clientY: number, doc: Document = document,
+  opts?: { allowSelectionFallback?: boolean }
+): string | null {
+  const targetNode = target as Node | null;
+  const el = targetNode?.nodeType === 3 ? targetNode.parentElement : target as Element | null;
+  const isConversationTarget = (node: Element): boolean => !node.closest(URL_EXCLUDED_SELECTOR)
+    && Boolean(node.closest(URL_CONVERSATION_SELECTOR)) && !node.closest('[data-uri], a[href^="file://"]');
+  if (!el || typeof el.closest !== 'function' || !isConversationTarget(el)) return null;
+  const link = el.closest<HTMLAnchorElement>('a[href]');
+  if (link) return normalizeHttpUrl(link.getAttribute('href') || '');
+
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    const caret = doc.caretRangeFromPoint(clientX, clientY);
+    node = caret?.startContainer ?? null;
+    offset = caret?.startOffset ?? 0;
+  } else {
+    const caret = (doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null })
+      .caretPositionFromPoint?.(clientX, clientY);
+    node = caret?.offsetNode ?? null;
+    offset = caret?.offset ?? 0;
+  }
+  if (node?.nodeType === 3 && node.parentElement && isConversationTarget(node.parentElement)) {
+    for (const match of (node.textContent || '').matchAll(/https?:\/\/[^\s<>"'`）】」》]+/gi)) {
+      const matchStart = match.index;
+      const cleanRaw = trimUrlTrailingPunctuation(match[0]);
+      const trimmedEnd = matchStart + cleanRaw.length;
+      if (offset < matchStart || offset > trimmedEnd) continue;
+      const url = normalizeHttpUrl(cleanRaw);
+      if (!url) continue;
+      // 光标接口会把行尾空白吸附到末字符；必须再验证鼠标实际落在链接矩形附近。
+      if (typeof doc.createRange === 'function') {
+        const range = doc.createRange();
+        range.setStart(node, matchStart);
+        range.setEnd(node, trimmedEnd);
+        if (typeof range.getClientRects === 'function' && !Array.from(range.getClientRects()).some((rect) =>
+          (rect.width > 0 || rect.height > 0) && clientX >= rect.left - 6 && clientX <= rect.right + 6
+          && clientY >= rect.top - 6 && clientY <= rect.bottom + 6)) continue;
+      }
+      return url;
+    }
+  }
+  if (opts?.allowSelectionFallback === true) {
+    const selection = (doc.defaultView?.getSelection?.() ?? window.getSelection?.())?.toString().trim() || '';
+    return normalizeHttpUrl(selection);
+  }
+  return null;
+}
+
 function revealLabel(): string {
-  if (isMacPlatform()) return '在 Finder 中显示';
-  if (isWindowsPlatform()) return '在资源管理器中显示';
-  return '打开所在文件夹';
+  if (isMacPlatform()) return cdpT('在 Finder 中显示', 'Reveal in Finder');
+  if (isWindowsPlatform()) return cdpT('在资源管理器中显示', 'Reveal in File Explorer');
+  return cdpT('打开所在文件夹', 'Open Containing Folder');
 }
 
 function copyTextSafe(text: string): boolean {
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(text).catch(() => {
-      execCopy(text);
+      copyTextFallback(text);
     });
     return true;
   }
-  return execCopy(text);
+  return copyTextFallback(text);
 }
 
-function execCopy(text: string): boolean {
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-/** 极简原生风菜单样式（参考 macOS / Antigravity 原生克制参数：圆角 10px、单行 30px、零花哨图标） */
-function buildMenuCss(isDark: boolean): string {
-  const bg = isDark ? 'rgba(22, 25, 34, 0.97)' : 'rgba(255, 255, 255, 0.985)';
-  const border = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.11)';
-  const text = isDark ? '#eceff6' : '#0f172a';
-  const muted = isDark ? '#8a95ab' : '#64748b';
-  const hoverBg = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.055)';
-  const dangerCol = isDark ? '#fda4af' : '#dc2626';
-  const dangerHover = isDark ? 'rgba(244, 63, 94, 0.14)' : 'rgba(220, 38, 38, 0.08)';
+/** 三区菜单与内联输入框共享实底色板，保留桌面菜单的紧凑尺寸。 */
+export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentPreset?: PrismAccentPreset): string {
+  const pal = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
   return `
+    :host { --prism-accent: ${pal.accent}; --prism-muted: ${pal.muted}; }
     *, *::before, *::after { box-sizing: border-box; }
     .menu, .submenu {
       position: fixed;
       pointer-events: auto;
-      width: 206px;
+      min-width: 216px;
+      max-width: 276px;
+      width: auto;
       padding: 4px;
       border-radius: 10px;
-      background: ${bg};
-      border: 1px solid ${border};
-      box-shadow: 0 10px 28px rgba(0, 0, 0, ${isDark ? '0.48' : '0.16'});
-      color: ${text};
+      background: ${pal.panelBg};
+      border: 1px solid ${pal.borderStrong};
+      box-shadow: ${pal.shadow}, inset 0 1px 0 ${pal.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.72)'};
+      color: ${pal.text};
       font: 450 12.5px/18px -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       animation: prismMenuIn 95ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .submenu {
-      min-width: 192px;
-      max-width: 244px;
-      width: auto;
       max-height: 340px;
       overflow-y: auto;
     }
@@ -142,47 +420,60 @@ function buildMenuCss(isDark: boolean): string {
       min-height: 30px;
       border: none;
       background: transparent;
-      color: ${text};
-      padding: 6px 10px;
+      color: ${pal.text};
+      padding: 5px 10px;
+      padding-left: calc(10px + var(--depth, 0) * 12px);
       border-radius: 6px;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
       font: inherit;
       text-align: left;
       white-space: nowrap;
       transition: background 90ms ease;
     }
     button.item .lbl {
+      flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     button.item:hover,
     button.item.is-sub-open {
-      background: ${hoverBg};
+      background: ${pal.accentSoft};
+      color: ${pal.text};
     }
-    button.item.is-danger {
-      color: ${dangerCol};
+    button.item:hover .ico,
+    button.item.is-sub-open .ico { color: ${pal.accent}; }
+    button.item:focus-visible { outline: 1px solid ${pal.accent}; outline-offset: -1px; }
+    button.item:disabled { opacity: 0.42; cursor: default; pointer-events: none; }
+    button.item.is-danger,
+    button.item.is-danger .ico {
+      color: ${pal.danger};
     }
     button.item.is-danger:hover {
-      background: ${dangerHover};
+      background: color-mix(in srgb, ${pal.danger} 14%, transparent);
     }
+    .ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: ${pal.muted}; }
+    .dot { width: 7px; height: 7px; margin: 0 3.5px; border-radius: 999px; flex-shrink: 0; }
+    .check-ico { width: 13px; height: 13px; color: ${pal.accent}; flex-shrink: 0; display: inline-flex; }
     .hint {
       font-size: 11px;
-      color: ${muted};
+      color: ${pal.muted};
       flex-shrink: 0;
     }
     .chev {
-      font-size: 13px;
-      line-height: 1;
-      color: ${muted};
+      width: 12px;
+      height: 12px;
+      display: inline-flex;
+      color: ${pal.muted};
       flex-shrink: 0;
     }
     hr {
       border: none;
-      border-top: 1px solid ${border};
+      border-top: 1px solid ${pal.border};
       margin: 4px 6px;
     }
     .rename-box {
@@ -191,10 +482,10 @@ function buildMenuCss(isDark: boolean): string {
       width: 316px;
       padding: 12px;
       border-radius: 12px;
-      background: ${bg};
-      border: 1px solid ${border};
-      box-shadow: 0 18px 46px rgba(0, 0, 0, ${isDark ? '0.62' : '0.20'});
-      color: ${text};
+      background: ${pal.panelBg};
+      border: 1px solid ${pal.borderStrong};
+      box-shadow: ${pal.shadow};
+      color: ${pal.text};
       font: 500 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
     }
     .rename-title {
@@ -206,19 +497,19 @@ function buildMenuCss(isDark: boolean): string {
       width: 100%;
       padding: 7px 10px;
       border-radius: 7px;
-      border: 1px solid ${border};
-      background: ${isDark ? 'rgba(255,255,255,0.06)' : '#f8fafc'};
-      color: ${text};
+      border: 1px solid ${pal.border};
+      background: ${pal.surfaceRaised};
+      color: ${pal.text};
       font: inherit;
       outline: none;
       margin-bottom: 9px;
     }
-    .rename-input:focus { border-color: #0ea5e9; }
+    .rename-input:focus { border-color: ${pal.accent}; }
     .rename-actions { display: flex; justify-content: flex-end; gap: 7px; }
     .rename-btn {
-      border: 1px solid ${border};
+      border: 1px solid ${pal.border};
       background: transparent;
-      color: ${text};
+      color: ${pal.text};
       padding: 5px 11px;
       border-radius: 7px;
       cursor: pointer;
@@ -226,17 +517,31 @@ function buildMenuCss(isDark: boolean): string {
       font-size: 12px;
     }
     .rename-btn.primary {
-      background: #0f766e;
-      border-color: #0f766e;
-      color: #ffffff;
+      background: ${pal.accent};
+      border-color: ${pal.accent};
+      color: ${pal.accentFg};
       font-weight: 600;
     }
+    @media (prefers-reduced-motion: reduce) { .menu, .submenu { animation: none; } button.item { transition: none; } }
   `;
 }
 
-function parseFileUriString(raw: string): ExtractedFileTarget | null {
+function isAbsoluteFilePath(path: string): boolean {
+  return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path);
+}
+
+/** 校验解码后的路径，盘符只允许出现在开头，拒绝协议、对话路由和穿越段。 */
+function isSafeFilePath(path: string): boolean {
+  const withoutDrive = path.replace(/^[A-Za-z]:[\\/]/, '');
+  return Boolean(path && path !== '.' && path !== './') && !/[\u0000-\u001f\u007f-\u009f<>:"|?*#]/u.test(withoutDrive)
+    && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path) && !/^[\\/]c(?:[\\/]|$)/i.test(path)
+    && (isAbsoluteFilePath(path) || !/\s/u.test(path));
+}
+
+function parseFileUriString(raw: string, workspaceRoot?: string): ExtractedFileTarget | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || /[\u0000-\u001f\u007f-\u009f]/u.test(raw)
+    || /^(?:https?|mailto|javascript|data|antigravity|vscode):/i.test(trimmed)) return null;
   let line: number | undefined;
   let col: number | undefined;
   let body = trimmed;
@@ -252,76 +557,161 @@ function parseFileUriString(raw: string): ExtractedFileTarget | null {
     }
   }
 
+  // 从末尾匹配行列号，不会把 Windows 盘符当作行号分隔符。
+  const suffix = body.match(/:(\d+)(?::(\d+))?$/);
+  if (suffix) {
+    line ??= Number(suffix[1]);
+    if (suffix[2]) col ??= Number(suffix[2]);
+    body = body.slice(0, suffix.index);
+  }
+  if ((line !== undefined && (!Number.isSafeInteger(line) || line < 1))
+    || (col !== undefined && (!Number.isSafeInteger(col) || col < 1))) return null;
+
   let filePath = body;
-  if (filePath.startsWith('file://')) {
+  const fileUri = /^file:\/\//i.test(body);
+  if (fileUri) {
     filePath = filePath.replace(/^file:\/\//i, '');
     try {
       filePath = decodeURIComponent(filePath);
     } catch {
-      // 保留原值
+      return null;
     }
+    if (/^localhost\//i.test(filePath)) filePath = filePath.slice('localhost'.length);
+    else if (!isAbsoluteFilePath(filePath)) filePath = `//${filePath}`;
     if (/^\/[A-Za-z]:\//.test(filePath)) {
       filePath = filePath.slice(1).replace(/\//g, '\\');
     }
   }
 
-  if (!filePath || filePath.length < 2) return null;
+  if (!isSafeFilePath(filePath) || !filePath.replace(/[\\/]/g, '')) return null;
+  const cleanRel = filePath.replace(/^(?:\.[\\/])+/, '');
+  if (!isAbsoluteFilePath(filePath)) {
+    filePath = workspaceRoot && isAbsoluteFilePath(workspaceRoot) && isSafeFilePath(workspaceRoot)
+      ? `${workspaceRoot.replace(/[\\/]$/, '')}/${cleanRel}` : cleanRel;
+  }
   const fileName = filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
-  return { rawUri: trimmed, filePath, fileName, line, col };
+  return { rawUri: fileUri ? body : filePath, filePath, fileName, line, col };
 }
 
-/** 沿 React Fiber 向上/向下读取文件树条目的 uri（用于右侧文件树 [role="treeitem"]） */
-function extractUriFromFiber(el: HTMLElement): string | null {
-  const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-  if (!fk) return null;
-  let cur = (el as unknown as Record<string, unknown>)[fk] as Record<string, unknown> | null;
-  for (let i = 0; i < 6 && cur; i++) {
-    const props = cur.memoizedProps as Record<string, unknown> | undefined;
+/** 兼容宿主的字符串和 URI 对象，明确的非文件协议不能降级成普通路径。 */
+function fileUriValue(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return null;
+  const uri = value as { fsPath?: unknown; path?: unknown; scheme?: unknown };
+  if (uri.scheme !== undefined && uri.scheme !== 'file') return null;
+  if (typeof uri.fsPath === 'string') return uri.fsPath;
+  return typeof uri.path === 'string' ? uri.path : null;
+}
+
+/** 先看节点自身属性，再有限向上读取 Fiber；兜底按钮只接受明确文件字段。 */
+function extractUriFromFiber(el: HTMLElement, maxDepth = 10, explicitOnly = false): string | null {
+  const readProps = (value: unknown): string | null => {
+    if (!value || typeof value !== 'object') return null;
+    const props = value as Record<string, unknown>;
     const entry = props?.entry as Record<string, unknown> | undefined;
-    const uri = entry?.uri ?? props?.uri ?? props?.filePath ?? props?.path;
-    if (typeof uri === 'string' && (uri.startsWith('file://') || uri.startsWith('/') || /^[A-Za-z]:\\/.test(uri))) {
-      return uri;
+    const file = props?.file as Record<string, unknown> | undefined;
+    const artifactSnapshot = props?.artifactSnapshot as Record<string, unknown> | undefined;
+    const artifact = props?.artifact as Record<string, unknown> | undefined;
+    const href = fileUriValue(props.href);
+    const values = explicitOnly
+      ? [
+          props.fileUri,
+          props.bookmarkUri,
+          props.artifactAbsoluteUri,
+          artifactSnapshot?.artifactAbsoluteUri,
+          artifactSnapshot?.uri,
+          artifact?.artifactAbsoluteUri,
+          artifact?.uri,
+          /^file:\/\//i.test(href || '') ? href : null
+        ]
+      : [
+          props.fileUri,
+          props.href,
+          props.bookmarkUri,
+          props.artifactAbsoluteUri,
+          artifactSnapshot?.artifactAbsoluteUri,
+          artifactSnapshot?.uri,
+          artifact?.artifactAbsoluteUri,
+          artifact?.uri,
+          entry?.uri,
+          file?.uri,
+          file?.path,
+          file?.filePath,
+          props.uri,
+          props.filePath,
+          props.path,
+          props.relativePath
+        ];
+    for (const value of values) {
+      const uri = fileUriValue(value);
+      if (!uri || /\s/u.test(uri)) continue;
+      const parsed = parseFileUriString(uri);
+      if (parsed && !/\s/u.test(parsed.filePath)) return uri;
     }
+    return null;
+  };
+  const record = el as unknown as Record<string, unknown>;
+  const keys = Object.keys(el);
+  const propsKey = keys.find((key) => key.startsWith('__reactProps$'));
+  const ownUri = propsKey ? readProps(record[propsKey]) : null;
+  if (ownUri) return ownUri;
+  const fiberKey = keys.find((key) => key.startsWith('__reactFiber$'));
+  let cur = fiberKey ? record[fiberKey] as Record<string, unknown> | null : null;
+  for (let depth = 0; depth < maxDepth && cur; depth++) {
+    const uri = readProps(cur.memoizedProps);
+    if (uri) return uri;
     cur = (cur.return as Record<string, unknown> | null) ?? null;
   }
   return null;
 }
 
-/** 全面识别对话胶囊 [data-uri]、file:// 链接、右侧文件树 [role="treeitem"] 与正文绝对路径 */
-function extractFileTarget(target: HTMLElement): ExtractedFileTarget | null {
-  // 1. 优先匹配 Antigravity 对话区文件胶囊：[data-uri="file://..."]
+/** 正文与标题需要路径形态或常见文件后缀，不能把版本号、日期或普通标签当成文件。 */
+function parseVisibleFilePath(raw: string, workspaceRoot?: string): ExtractedFileTarget | null {
+  const parsed = parseFileUriString(raw, workspaceRoot);
+  if (!parsed || raw.length > 4096 || /^v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?$/i.test(parsed.fileName)) return null;
+  const plain = raw.trim().replace(/(?:#L?\d+(?:(?:C|:)\d+)?|:\d+(?::\d+)?)$/i, '');
+  if (/^[\d./\\:-]+$/.test(plain)) return null;
+  const knownExtension = /\.(?:[cm]?[jt]sx?|vue|svelte|py|java|go|rs|c|h|cpp|hpp|cs|swift|kt|rb|php|sh|bash|zsh|ps1|sql|html?|css|scss|less|mdx?|txt|rst|pdf|docx?|xlsx?|pptx?|jsonc?|ya?ml|toml|ini|conf|config|env|xml|csv|tsv|lock|svg|png|jpe?g|gif|webp|ico|avif|mp4|mov|webm|mkv|mp3|wav|ogg|flac)$/i;
+  return isAbsoluteFilePath(plain) || plain.includes('/') || plain.includes('\\') || knownExtension.test(parsed.fileName) ? parsed : null;
+}
+
+/** 覆盖胶囊、文件链接、宿主文件行、行内路径及明确文件按钮，普通超链接交回链接菜单。 */
+export function extractFileTarget(target: HTMLElement, workspaceRoot?: string): ExtractedFileTarget | null {
   const uriNode = target.closest<HTMLElement>('[data-uri]');
-  if (uriNode) {
-    const uri = uriNode.getAttribute('data-uri') || '';
-    if (uri.startsWith('file://') || uri.startsWith('/') || /^[A-Za-z]:[\\/]/.test(uri)) {
-      return parseFileUriString(uri);
+  const direct = parseFileUriString(uriNode?.getAttribute('data-uri') || '', workspaceRoot);
+  if (direct) return direct;
+  const anchor = target.closest<HTMLAnchorElement>('a[href]');
+  if (/^https?:\/\//i.test(anchor?.getAttribute('href') || '')) return null;
+
+  const link = target.closest<HTMLAnchorElement>('a[href^="file://"]');
+  const linked = parseFileUriString(link?.getAttribute('href') || '', workspaceRoot);
+  if (linked) return linked;
+
+  const row = target.closest<HTMLElement>('bdi.context-scope-mention, [data-testid="changed-files-card-file"], '
+    + '[data-testid="artifact-row"], [data-testid="view-file-step"], [role="treeitem"]');
+  if (row) {
+    for (const node of [row, ...row.querySelectorAll<HTMLElement>('[data-uri], a[href^="file://"], [title]')]) {
+      const parsed = parseFileUriString(node.getAttribute('data-uri') || node.getAttribute('href') || '', workspaceRoot)
+        || parseVisibleFilePath(node.getAttribute('title') || '', workspaceRoot);
+      if (parsed) return parsed;
+    }
+    for (const node of [target, row]) {
+      const parsed = parseFileUriString(extractUriFromFiber(node, 10) || '', workspaceRoot);
+      if (parsed) return parsed;
     }
   }
 
-  // 2. 匹配标准 file:// 超链接
-  const link = target.closest<HTMLAnchorElement>('a[href^="file://"]');
-  if (link) {
-    const href = link.getAttribute('href') || '';
-    const parsed = parseFileUriString(href);
-    if (parsed) return parsed;
-  }
-
-  // 3. 匹配右侧文件树 [role="treeitem"]
-  const treeItem = target.closest<HTMLElement>('[role="treeitem"]');
-  if (treeItem) {
-    const uri = extractUriFromFiber(treeItem);
-    if (uri) return parseFileUriString(uri);
-  }
-
-  // 4. 匹配行内 code 中的绝对路径（兼容 macOS/Linux 与 Windows）
   const codeEl = target.closest('code');
   if (codeEl && !codeEl.closest('pre')) {
-    const raw = (codeEl.textContent || '').trim();
-    if (/^(\/[A-Za-z0-9._\-\/]+|[A-Za-z]:\\[^\s]+)$/.test(raw) && raw.length >= 4 && raw.length <= 280) {
-      return parseFileUriString(raw);
-    }
+    const parsed = parseVisibleFilePath(codeEl.textContent || '', workspaceRoot);
+    if (parsed) return parsed;
   }
-
+  const button = target.closest<HTMLElement>('button, a, [role="button"]');
+  if (button?.closest(`${CONVERSATION_AREA_SELECTOR}, [data-testid="agent-response"], [data-testid="worked-for-collapsible"], `
+    + '[data-testid="changed-files-card"], [data-testid="artifact-card"]')) {
+    const uri = extractUriFromFiber(target, 6, true) || extractUriFromFiber(button, 6, true);
+    return parseFileUriString(uri || '', workspaceRoot);
+  }
   return null;
 }
 
@@ -345,8 +735,8 @@ function extractConversationRowInfo(row: HTMLElement): {
   const link = row.querySelector<HTMLAnchorElement>('a[href*="/c/"]') || row.closest<HTMLAnchorElement>('a[href*="/c/"]');
   const href = link?.getAttribute('href') || '';
   const match = href.match(/\/c\/([a-zA-Z0-9_-]+)/);
-  if (!match) return null;
-  const conversationId = match[1];
+  const conversationId = match?.[1] || row.getAttribute('data-cascade-id') || row.getAttribute('data-sidebar-row-id');
+  if (!conversationId) return null;
 
   const titleNode =
     row.querySelector<HTMLElement>('[data-testid="conversation-title"], span.truncate, p.truncate') || link || row;
@@ -366,7 +756,9 @@ function isBlockedContextTarget(target: HTMLElement): boolean {
   }
   if (
     target.closest(
-      '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort]'
+      '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, #agy-prism-l2-thought-summary, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort], '
+      + '#agy-prism-l2-quick-preview, #agy-prism-l2-quick-switcher, #agy-prism-l2-edge-dock, #agy-prism-l2-drag-dropzone, #agy-prism-l2-quote-tray, #agy-prism-l2-selection-pill, #agy-prism-l2-quote-preview, #agy-prism-l2-draft-queue, #agy-prism-l2-composer-dock, #agy-prism-l2-snippets, #agy-prism-l2-scroll-jump, #agy-prism-l2-wal-history'
+      + `, #${SIDEBAR_TREE_HOST_ID}`
     )
   ) {
     return true;
@@ -374,11 +766,23 @@ function isBlockedContextTarget(target: HTMLElement): boolean {
   return false;
 }
 
+/** 跨越影子边界时优先使用事件路径，兼容未提供路径的宿主事件。 */
+function eventInsideHost(ev: Event, host: HTMLElement): boolean {
+  return Boolean(ev.composedPath?.().includes(host)) || ev.target === host
+    || (ev.target instanceof Node && host.contains(ev.target));
+}
+
 export class PrismContextMenuController {
   private openMenuHost: HTMLElement | null = null;
   private openRenameHost: HTMLElement | null = null;
-  private submenuCloseTimer: number | null = null;
+  private menuOpenedAtMs = 0;
+  private wheelAccumPx = 0;
+  private renameOpenedAtMs = 0;
+  private renameFocusTimer: number | null = null;
+  private submenuIntent: HoverIntentController | null = null;
+  private foldedTools = new Map<HTMLElement, { folded: boolean; open?: boolean }>();
   private readonly disposers: Array<() => void> = [];
+  private themeOverrides?: { themeMode?: PrismThemeMode; isDark?: boolean; accentPreset?: PrismAccentPreset };
 
   constructor(private readonly cb: ContextMenuCallbacks) {
     const bind = (t: EventTarget, ev: string, fn: EventListener, opts?: AddEventListenerOptions | boolean) => {
@@ -386,16 +790,18 @@ export class PrismContextMenuController {
       this.disposers.push(() => t.removeEventListener(ev, fn, opts));
     };
 
-    bind(document, 'contextmenu', (ev) => this.handleContextMenu(ev as MouseEvent), true);
+    if (this.cb.interceptDocumentContextMenu !== false) {
+      bind(document, 'contextmenu', (ev) => this.handleContextMenu(ev as MouseEvent), true);
+    }
     bind(
       document,
       'pointerdown',
       (ev) => {
-        const t = ev.target as Node | null;
-        if (this.openMenuHost && t !== this.openMenuHost && !this.openMenuHost.contains(t)) {
+        const openingRightClick = (ev as PointerEvent).button === 2 && Date.now() - this.menuOpenedAtMs < 150;
+        if (this.openMenuHost && !openingRightClick && !eventInsideHost(ev, this.openMenuHost)) {
           this.closeMenu();
         }
-        if (this.openRenameHost && t !== this.openRenameHost && !this.openRenameHost.contains(t)) {
+        if (this.openRenameHost && !eventInsideHost(ev, this.openRenameHost)) {
           this.closeRename();
         }
       },
@@ -406,27 +812,59 @@ export class PrismContextMenuController {
         this.closeAll();
       }
     });
-    bind(window, 'blur', () => this.closeAll());
+    bind(window, 'blur', () => {
+      if (this.openMenuHost && Date.now() - this.menuOpenedAtMs >= 180) this.closeMenu();
+      if (this.openRenameHost && Date.now() - this.renameOpenedAtMs >= 180) this.closeRename();
+    });
     bind(window, 'resize', () => this.closeAll());
-    bind(window, 'wheel', () => this.closeMenu(), { passive: true, capture: true });
+    bind(window, 'wheel', (ev) => {
+      // 双指右键常伴随微滚，保护期后也只接受菜单外足够明确的滚动意图。
+      if (!this.openMenuHost || Date.now() - this.menuOpenedAtMs < 220 || eventInsideHost(ev, this.openMenuHost)) return;
+      const we = ev as WheelEvent;
+      const scale = we.deltaMode === 1 ? 16 : we.deltaMode === 2 ? 120 : 1;
+      this.wheelAccumPx += (Math.abs(we.deltaX || 0) + Math.abs(we.deltaY || 0)) * scale;
+      if (this.wheelAccumPx >= 24) this.closeMenu();
+    }, { passive: true, capture: true });
   }
 
   private toast(msg: string): void {
     this.cb.onShowToast?.(msg);
   }
 
-  closeMenu(): void {
-    if (this.submenuCloseTimer !== null) {
-      window.clearTimeout(this.submenuCloseTimer);
-      this.submenuCloseTimer = null;
+  private resolveThemeArgs(): [PrismThemeMode, boolean, PrismAccentPreset | undefined] {
+    const themeMode = this.themeOverrides?.themeMode
+      ?? (typeof this.cb.themeMode === 'function' ? this.cb.themeMode() : this.cb.themeMode) ?? 'host';
+    const isDark = this.themeOverrides?.isDark ?? this.cb.isDark();
+    const accentPreset = this.themeOverrides && Object.hasOwn(this.themeOverrides, 'accentPreset')
+      ? this.themeOverrides.accentPreset : typeof this.cb.accentPreset === 'function' ? this.cb.accentPreset() : this.cb.accentPreset;
+    return [themeMode, isDark, accentPreset];
+  }
+
+  updateTheme(opts: { themeMode?: PrismThemeMode; isDark?: boolean; accentPreset?: PrismAccentPreset }): void {
+    this.themeOverrides = { ...this.themeOverrides, ...opts };
+    const css = buildMenuCss(...this.resolveThemeArgs());
+    // 仅原位替换样式，保留子菜单展开状态、输入内容及光标，避免重挂载闪烁。
+    for (const host of [this.openMenuHost, this.openRenameHost]) {
+      const style = host?.shadowRoot?.querySelector('style');
+      if (style) style.textContent = css;
     }
+  }
+
+  closeMenu(): void {
+    this.submenuIntent?.destroy();
+    this.submenuIntent = null;
     this.openMenuHost?.remove();
     this.openMenuHost = null;
+    this.menuOpenedAtMs = 0;
+    this.wheelAccumPx = 0;
   }
 
   closeRename(): void {
+    if (this.renameFocusTimer !== null) window.clearTimeout(this.renameFocusTimer);
+    this.renameFocusTimer = null;
     this.openRenameHost?.remove();
     this.openRenameHost = null;
+    this.renameOpenedAtMs = 0;
   }
 
   closeAll(): void {
@@ -434,41 +872,176 @@ export class PrismContextMenuController {
     this.closeRename();
   }
 
+  /** 分区树叶子显式打开会话菜单；原生行不在虚拟列表视口时仍可操作。 */
+  openSidebarConversationMenuAt(info: { conversationId: string; title: string }, clientX: number, clientY: number): void {
+    const cid = info?.conversationId?.trim();
+    if (!cid) return;
+    this.cb.onBeforeOpenMenu?.();
+    let kebabBtn: HTMLButtonElement | null = null;
+    for (const row of document.querySelectorAll<HTMLElement>('[data-testid="conversation-row-sidebar"]')) {
+      const nativeInfo = extractConversationRowInfo(row);
+      if (nativeInfo?.conversationId === cid) { kebabBtn = nativeInfo.kebabBtn; break; }
+    }
+    this.renderMenu(this.buildSidebarMenu({ conversationId: cid,
+      title: info.title || cid.slice(0, 8), kebabBtn }, clientX, clientY), clientX, clientY);
+  }
+
+  /** 文件夹操作支持直接在此分区新建会话、同级排序，并复用内联输入框维护子分区与重命名。 */
+  openFolderContextMenuAt(
+    info: { folderId: string; folderName: string; projectKey: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
+    clientX: number,
+    clientY: number
+  ): void {
+    if (this.cb.taxonomyEnabled?.() === false) return;
+    const folderId = info.folderId.trim();
+    if (!folderId) return;
+    this.cb.onBeforeOpenMenu?.();
+    const entries: MenuEntry[] = [];
+    if (this.cb.onNewSession) {
+      entries.push(
+        { icon: 'chat', label: cdpT('在此分区新建会话', 'New Chat in Folder'), run: () => this.cb.onNewSession?.({ projectKey: info.projectKey, folderId, folderName: info.folderName }) },
+        { divider: true }
+      );
+    }
+    entries.push(
+      { icon: 'plus', label: cdpT('新建子分区', 'New Subfolder'), run: () => this.openInlineInputDialog({
+        title: cdpT('新建子分区', 'New Subfolder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
+        onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey: info.projectKey, parentId: folderId })
+      }) },
+      { icon: 'edit', label: cdpT('重命名分区', 'Rename Folder'), run: () => this.openInlineInputDialog({
+        title: cdpT('重命名分区', 'Rename Folder'), placeholder: cdpT('输入名称', 'Enter name'), initialValue: info.folderName, confirmLabel: cdpT('保存', 'Save'), x: clientX, y: clientY,
+        onConfirm: (name) => { if (name !== info.folderName) this.cb.onRenameFolder?.({ folderId, name, projectKey: info.projectKey }); }
+      }) }
+    );
+    const siblings = info.siblingIds?.filter(Boolean) ?? [];
+    const index = siblings.indexOf(folderId);
+    if (this.cb.onReorderFolders && siblings.length > 1 && index >= 0) {
+      const parentId = info.parentId ?? null;
+      const reorderKey = info.reorderProjectKey ?? info.projectKey;
+      const emitReorder = (orderedFolderIds: string[]) => this.cb.onReorderFolders?.({ projectKey: reorderKey, parentId, orderedFolderIds });
+      entries.push(
+        { divider: true },
+        { icon: 'up', label: cdpT('上移分区', 'Move Up'), disabled: index <= 0, run: () => {
+          if (index <= 0) return;
+          const next = [...siblings];
+          [next[index - 1], next[index]] = [next[index], next[index - 1]];
+          emitReorder(next);
+        } },
+        { icon: 'down', label: cdpT('下移分区', 'Move Down'), disabled: index >= siblings.length - 1, run: () => {
+          if (index >= siblings.length - 1) return;
+          const next = [...siblings];
+          [next[index], next[index + 1]] = [next[index + 1], next[index]];
+          emitReorder(next);
+        } },
+        { icon: 'top', label: cdpT('移至顶部', 'Move to Top'), disabled: index <= 0, run: () => {
+          if (index <= 0) return;
+          emitReorder([folderId, ...siblings.filter((id) => id !== folderId)]);
+        } },
+        { icon: 'bottom', label: cdpT('移至底部', 'Move to Bottom'), disabled: index >= siblings.length - 1, run: () => {
+          if (index >= siblings.length - 1) return;
+          emitReorder([...siblings.filter((id) => id !== folderId), folderId]);
+        } }
+      );
+    }
+    entries.push(
+      { divider: true },
+      { icon: 'trash', label: cdpT('删除分区', 'Delete Folder'), danger: true, run: () => this.cb.onDeleteFolder?.({ folderId, projectKey: info.projectKey }) }
+    );
+    this.renderMenu(entries, clientX, clientY);
+  }
+
+  /** 未分组分区右键菜单：可直接新建会话或在该项目下新建分区。 */
+  openUngroupedContextMenuAt(info: { projectKey: string; projectLabel: string }, clientX: number, clientY: number): void {
+    const projectKey = info.projectKey ?? '';
+    if (!projectKey.trim()) return;
+    const entries: MenuEntry[] = [];
+    if (this.cb.onNewSession) {
+      entries.push({ icon: 'chat', label: cdpT('新建会话', 'New Chat'), run: () => this.cb.onNewSession?.({ projectKey, folderId: null }) });
+    }
+    if (this.cb.taxonomyEnabled?.() !== false && this.cb.onCreateFolder) {
+      if (entries.length) entries.push({ divider: true });
+      entries.push({ icon: 'plus', label: cdpT('在此项目下新建分区', 'New Folder in Project'), run: () => this.openInlineInputDialog({
+        title: cdpT('新建分区', 'New Folder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
+        onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey, parentId: null })
+      }) });
+    }
+    if (!entries.length) return;
+    this.cb.onBeforeOpenMenu?.();
+    this.renderMenu(entries, clientX, clientY);
+  }
+
+  /** 项目头菜单支持新建会话、新建分区及展开/折叠全部分区。 */
+  openProjectContextMenuAt(info: { projectKey: string; projectLabel: string }, clientX: number, clientY: number): void {
+    const projectKey = info.projectKey;
+    if (!projectKey.trim()) return;
+    this.cb.onBeforeOpenMenu?.();
+    const entries: MenuEntry[] = [];
+    if (this.cb.onNewSession) {
+      entries.push({ icon: 'chat', label: cdpT('在此项目新建会话', 'New Chat in Project'), run: () => this.cb.onNewSession?.({ projectKey, folderId: null }) });
+    }
+    if (this.cb.taxonomyEnabled?.() !== false) entries.push(
+      { icon: 'plus', label: cdpT('在此项目下新建分区', 'New Folder in Project'), run: () => this.openInlineInputDialog({
+        title: cdpT('新建分区', 'New Folder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
+        onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey, parentId: null })
+      }) },
+      { divider: true },
+      { icon: 'down', label: cdpT('展开全部分区', 'Expand All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: true }) },
+      { icon: 'up', label: cdpT('折叠全部分区', 'Collapse All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: false }) }
+    );
+    this.renderMenu(entries, clientX, clientY);
+  }
+
   private openInlineRenameDialog(cid: string, currentTitle: string, x: number, y: number): void {
+    this.openInlineInputDialog({ title: cdpT('重命名对话', 'Rename Chat'), placeholder: cdpT('输入新的对话标题...', 'Enter new chat title...'), initialValue: currentTitle,
+      confirmLabel: cdpT('保存', 'Save'), x, y, onConfirm: (next) => {
+        if (next === currentTitle) return;
+        this.cb.onSessionAction({ conversationId: cid, title: next });
+        this.toast(cdpT(`已提交重命名：${next}`, `Renamed: ${next}`));
+      } });
+  }
+
+  private openInlineInputDialog(options: {
+    title: string; placeholder: string; initialValue?: string; confirmLabel: string;
+    x?: number; y?: number; onConfirm: (value: string) => void; fallbackValue?: string;
+  }): void {
+    // 非浏览器调用只使用调用方明确给出的回退值，不凭空创建分区或标签。
+    if (typeof document === 'undefined' || !document.body?.appendChild || options.x === undefined || options.y === undefined) {
+      if (options.fallbackValue) options.onConfirm(options.fallbackValue);
+      return;
+    }
     this.closeAll();
     const host = document.createElement('div');
     host.id = RENAME_HOST_ID;
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483610;';
     const shadow = host.attachShadow({ mode: 'open' });
-    const left = Math.max(12, Math.min(x, window.innerWidth - 332));
-    const top = Math.max(12, Math.min(y, window.innerHeight - 140));
+    const left = Math.max(12, Math.min(options.x, window.innerWidth - 332));
+    const top = Math.max(12, Math.min(options.y, window.innerHeight - 140));
     shadow.innerHTML = `
-      <style>${buildMenuCss(this.cb.isDark())}</style>
+      <style>${buildMenuCss(...this.resolveThemeArgs())}</style>
       <div class="rename-box" style="left:${left}px;top:${top}px;">
-        <div class="rename-title">重命名对话</div>
-        <input class="rename-input" type="text" value="${escHtml(currentTitle)}" placeholder="输入新的对话标题..." />
+        <div class="rename-title">${escHtml(options.title)}</div>
+        <input class="rename-input" type="text" value="${escHtml(options.initialValue || '')}" placeholder="${escHtml(options.placeholder)}" />
         <div class="rename-actions">
-          <button type="button" class="rename-btn cancel">取消</button>
-          <button type="button" class="rename-btn primary save">保存</button>
+          <button type="button" class="rename-btn cancel">${escHtml(cdpT('取消', 'Cancel'))}</button>
+          <button type="button" class="rename-btn primary save">${escHtml(options.confirmLabel)}</button>
         </div>
       </div>
     `;
     document.body.appendChild(host);
     this.openRenameHost = host;
+    this.renameOpenedAtMs = Date.now();
 
     const input = shadow.querySelector<HTMLInputElement>('.rename-input');
     const commit = () => {
       const next = input?.value.trim() || '';
-      if (next && next !== currentTitle) {
-        this.cb.onSessionAction({ conversationId: cid, title: next });
-        this.toast(`已提交重命名：${next}`);
-      }
+      if (next) options.onConfirm(next);
       this.closeRename();
     };
 
     shadow.querySelector('.cancel')?.addEventListener('click', () => this.closeRename());
     shadow.querySelector('.save')?.addEventListener('click', commit);
     input?.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         commit();
@@ -477,9 +1050,9 @@ export class PrismContextMenuController {
         this.closeRename();
       }
     });
-    window.setTimeout(() => {
-      input?.focus();
-      input?.select();
+    this.renameFocusTimer = window.setTimeout(() => {
+      this.renameFocusTimer = null;
+      if (this.openRenameHost === host) { input?.focus(); input?.select(); }
     }, 20);
   }
 
@@ -490,27 +1063,18 @@ export class PrismContextMenuController {
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483605;';
     const shadow = host.attachShadow({ mode: 'open' });
 
-    const htmlItems = entries
-      .map((item, idx) => {
-        if (item.divider) return '<hr />';
-        const hasSub = Boolean(item.submenu && item.submenu.length > 0);
-        const rightSlot = hasSub
-          ? '<span class="chev">›</span>'
-          : item.hint
-            ? `<span class="hint">${escHtml(item.hint)}</span>`
-            : '';
-        return `<button type="button" class="item ${item.danger ? 'is-danger' : ''}" data-idx="${idx}" ${hasSub ? 'data-has-sub="1"' : ''}><span class="lbl">${escHtml(item.label || '')}</span>${rightSlot}</button>`;
-      })
-      .join('');
+    const htmlItems = entries.map((entry, idx) => renderMenuEntry(entry, idx, 'idx')).join('');
 
     shadow.innerHTML = `
-      <style>${buildMenuCss(this.cb.isDark())}</style>
+      <style>${buildMenuCss(...this.resolveThemeArgs())}</style>
       <div class="menu" style="left:${clientX}px;top:${clientY}px;visibility:hidden;">
         ${htmlItems}
       </div>
     `;
     document.body.appendChild(host);
     this.openMenuHost = host;
+    this.menuOpenedAtMs = Date.now();
+    this.wheelAccumPx = 0;
 
     const menuEl = shadow.querySelector<HTMLElement>('.menu');
     if (!menuEl) return;
@@ -524,6 +1088,8 @@ export class PrismContextMenuController {
 
     let activeSubEl: HTMLElement | null = null;
     let activeTriggerBtn: HTMLElement | null = null;
+    const intent = new HoverIntentController();
+    this.submenuIntent = intent;
 
     const removeSubmenu = () => {
       activeSubEl?.remove();
@@ -532,20 +1098,8 @@ export class PrismContextMenuController {
       activeTriggerBtn = null;
     };
 
-    const scheduleCloseSub = () => {
-      if (this.submenuCloseTimer !== null) window.clearTimeout(this.submenuCloseTimer);
-      this.submenuCloseTimer = window.setTimeout(() => {
-        this.submenuCloseTimer = null;
-        removeSubmenu();
-      }, 160);
-    };
-
-    const cancelCloseSub = () => {
-      if (this.submenuCloseTimer !== null) {
-        window.clearTimeout(this.submenuCloseTimer);
-        this.submenuCloseTimer = null;
-      }
-    };
+    const scheduleCloseSub = () => intent.leave(removeSubmenu);
+    const cancelCloseSub = () => intent.cancel();
 
     const openSubmenu = (triggerBtn: HTMLButtonElement, subItems: MenuEntry[]) => {
       cancelCloseSub();
@@ -554,12 +1108,7 @@ export class PrismContextMenuController {
       const subEl = document.createElement('div');
       subEl.className = 'submenu';
       subEl.style.visibility = 'hidden';
-      subEl.innerHTML = subItems
-        .map((it, sIdx) => {
-          if (it.divider) return '<hr />';
-          return `<button type="button" class="item" data-sidx="${sIdx}"><span class="lbl">${escHtml(it.label || '')}</span>${it.hint ? `<span class="hint">${escHtml(it.hint)}</span>` : ''}</button>`;
-        })
-        .join('');
+      subEl.innerHTML = subItems.map((entry, sIdx) => renderMenuEntry(entry, sIdx, 'sidx')).join('');
       shadow.appendChild(subEl);
 
       const tr = triggerBtn.getBoundingClientRect();
@@ -577,9 +1126,10 @@ export class PrismContextMenuController {
       subEl.addEventListener('pointerleave', scheduleCloseSub);
       subEl.addEventListener('click', (sev) => {
         const sbtn = (sev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
-        if (!sbtn) return;
+        if (!sbtn || sbtn.disabled) return;
         const sIdx = Number(sbtn.dataset.sidx);
         const sEntry = subItems[sIdx];
+        if (sEntry?.disabled) return;
         this.closeMenu();
         sEntry?.run?.();
       });
@@ -592,21 +1142,26 @@ export class PrismContextMenuController {
     menuEl.addEventListener('pointerover', (pev) => {
       const btn = (pev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-idx]');
       if (!btn) return;
+      if (pev.relatedTarget instanceof Node && btn.contains(pev.relatedTarget)) return;
       const idx = Number(btn.dataset.idx);
       const entry = entries[idx];
-      if (entry?.submenu && entry.submenu.length > 0) {
-        openSubmenu(btn, entry.submenu);
+      if (!entry?.disabled && entry?.submenu && entry.submenu.length > 0) {
+        intent.enter(String(idx), () => openSubmenu(btn, entry.submenu!));
       } else {
         scheduleCloseSub();
       }
     });
+    menuEl.addEventListener('pointerleave', scheduleCloseSub);
 
     menuEl.addEventListener('click', (ev) => {
       const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-idx]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const idx = Number(btn.dataset.idx);
       const entry = entries[idx];
+      if (entry?.disabled) return;
       if (entry?.submenu && entry.submenu.length > 0) {
+        // 明确点击子菜单父项时应立即展开，并同步激活 hover 状态以便离开后正常延迟收起。
+        intent.activate(String(idx));
         openSubmenu(btn, entry.submenu);
         return;
       }
@@ -622,22 +1177,26 @@ export class PrismContextMenuController {
     if (!target) return;
     if (isBlockedContextTarget(target)) return;
 
-    // 1. 左侧对话列表项（无图标原生纯文字菜单）
+    // 1. 左侧对话列表项（统一线框图标与分类层级）
     const row = target.closest<HTMLElement>('[data-testid="conversation-row-sidebar"]');
     if (row) {
       const info = extractConversationRowInfo(row);
       if (!info) return;
       ev.preventDefault();
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      this.cb.onBeforeOpenMenu?.();
       this.renderMenu(this.buildSidebarMenu(info, ev.clientX, ev.clientY), ev.clientX, ev.clientY);
       return;
     }
 
     // 2. 文件胶囊 [data-uri] / file:// 链接 / 右侧文件树 [role="treeitem"]（跨平台完整文件菜单）
-    const fileTarget = extractFileTarget(target);
+    const fileTarget = extractFileTarget(target, this.cb.resolveWorkspaceRoot?.());
     if (fileTarget) {
       ev.preventDefault();
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      this.cb.onBeforeOpenMenu?.();
       this.renderMenu(this.buildFileMenu(fileTarget), ev.clientX, ev.clientY);
       return;
     }
@@ -650,67 +1209,117 @@ export class PrismContextMenuController {
     }
 
     // 3. 右侧对话内容区（代码块 / 划词选区 / 消息空白）
-    const entries = this.buildContentMenu(target);
+    const entries = this.buildContentMenu(target, ev.clientX, ev.clientY);
     if (!entries || entries.length === 0) return;
 
     ev.preventDefault();
     ev.stopPropagation();
+    ev.stopImmediatePropagation();
+    this.cb.onBeforeOpenMenu?.();
     this.renderMenu(entries, ev.clientX, ev.clientY);
   }
 
-  /** 对话列表右键菜单：纯文字零图标，极简原生风格 */
+  /** 对话列表右键菜单：语义图标与分区色标保持统一纵轴。 */
   private buildSidebarMenu(
     info: { conversationId: string; title: string; kebabBtn: HTMLButtonElement | null },
     clientX: number,
     clientY: number
   ): MenuEntry[] {
+    const { conversationId, title } = info;
+    const taxCtx = this.cb.getSessionTaxonomyContext?.(conversationId);
+    const session = taxCtx?.session;
+    const projectKey = session?.projectKey || taxCtx?.projectKey;
+    const currentTags = session?.tags ?? [];
+    const namedInput = (label: string, onConfirm: (name: string) => void) => this.openInlineInputDialog({
+      title: label, placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY, onConfirm
+    });
     return [
+      ...(this.cb.taxonomyEnabled?.() !== false ? [{ icon: 'folder' as const, label: cdpT('移动到分区', 'Move to Folder'), submenu: [
+        ...(taxCtx?.folders ?? []).filter((folder) => !projectKey || folder.projectKey === projectKey).map((folder) => ({
+          label: folder.path, hint: session?.folderId === folder.id ? '✓' : undefined,
+          depth: folder.depth ?? Math.max(0, folder.path.split(' / ').length - 1),
+          dotColor: sanitizeCssColor(folder.color) || 'var(--prism-accent)', checked: session?.folderId === folder.id,
+          run: () => this.cb.onMoveToFolder?.({ conversationId, folderId: folder.id, projectKey })
+        })),
+        { label: cdpT('未分组', 'Ungrouped'), depth: 0, dotColor: 'var(--prism-muted)', checked: !session?.folderId, hint: !session?.folderId ? '✓' : undefined,
+          run: () => this.cb.onMoveToFolder?.({ conversationId, folderId: null, projectKey }) },
+        { divider: true },
+        { icon: 'plus', label: cdpT('新建分区…', 'New Folder...'), run: () => namedInput(cdpT('新建分区', 'New Folder'), (name) => this.cb.onCreateFolderAndMove?.({ conversationId, name, projectKey })) }
+      ] },
+      { icon: 'tag' as const, label: cdpT('标签管理', 'Manage Tags'), submenu: [
+        ...(taxCtx?.tags ?? []).map((tag) => {
+          const selected = currentTags.includes(tag.id) || currentTags.includes(tag.name);
+          return { label: tag.name, hint: selected ? '✓' : undefined, checked: selected,
+            dotColor: sanitizeCssColor(tag.color) || 'var(--prism-accent)', run: () => this.cb.onToggleTag?.({
+            conversationId, tagId: tag.id,
+            nextTags: selected ? currentTags.filter((id) => id !== tag.id && id !== tag.name) : [...currentTags, tag.id]
+          }) };
+        }),
+        { divider: true },
+        { icon: 'plus', label: cdpT('新建标签…', 'New Tag...'), run: () => namedInput(cdpT('新建标签', 'New Tag'), (name) => this.cb.onCreateTagAndApply?.({ conversationId, name, currentTags: [...currentTags] })) }
+      ] }] as MenuEntry[] : []),
+      { icon: 'pin', label: session?.pinned ? cdpT('取消置顶', 'Unpin Chat') : cdpT('置顶对话', 'Pin Chat'), run: () => {
+        this.cb.onSessionAction({ conversationId, pinned: !session?.pinned });
+        this.toast(session?.pinned ? cdpT('已取消置顶', 'Chat unpinned') : cdpT('已置顶对话', 'Chat pinned'));
+      } },
+      { icon: 'star', label: session?.starred ? cdpT('取消星标', 'Unstar Chat') : cdpT('星标收藏', 'Star Chat'), run: () => {
+        this.cb.onSessionAction({ conversationId, starred: !session?.starred });
+        this.toast(session?.starred ? cdpT('已取消星标', 'Chat unstarred') : cdpT('已星标收藏', 'Chat starred'));
+      } },
+      { divider: true },
+      { icon: 'handoff', label: cdpT('复制交接包（Smart Handoff）', 'Copy Smart Handoff'), run: () => this.cb.onCopyHandoff?.({ conversationId, title }) },
+      { icon: 'quote', label: cdpT('引用此对话摘要到当前输入框', 'Quote Chat Summary to Composer'), run: () => this.cb.onQuoteSessionSummary?.({ conversationId, title }) },
+      { icon: 'export', label: cdpT('导出完整 Markdown', 'Export Full Markdown'), run: () => this.cb.onExportSessionMarkdown?.({ conversationId, title }) },
+      { icon: 'link', label: cdpT('复制深链', 'Copy Deep Link'), run: () => { copyTextSafe(`antigravity://conversation/${info.conversationId}`); this.toast(cdpT('已复制对话深链', 'Copied chat deep link')); } },
+      { divider: true },
       {
-        label: '重命名…',
+        icon: 'edit', label: cdpT('重命名…', 'Rename...'),
         run: () => this.openInlineRenameDialog(info.conversationId, info.title, clientX, clientY)
       },
+      { icon: 'more', label: cdpT('更多标题与复制', 'More Title & Copy'), submenu: [
       {
-        label: 'AI 智能起名',
+        icon: 'sparkles', label: cdpT('AI 智能起名', 'AI Auto-Title'),
         run: () => {
           this.cb.onAutoTitleAction({ conversationId: info.conversationId, action: 'apply' });
-          this.toast('正在使用 AI 生成标题…');
+          this.toast(cdpT('正在使用 AI 生成标题…', 'Generating title with AI...'));
         }
       },
       {
-        label: '切换自动标题锁',
+        icon: 'lock', label: cdpT('切换自动标题锁', 'Toggle Auto-Title Lock'),
         run: () => {
           this.cb.onAutoTitleAction({ conversationId: info.conversationId, action: 'toggle_lock' });
-          this.toast('已切换自动标题锁');
+          this.toast(cdpT('已切换自动标题锁', 'Toggled auto-title lock'));
         }
       },
       { divider: true },
       {
-        label: '复制标题',
+        icon: 'copy', label: cdpT('复制标题', 'Copy Title'),
         run: () => {
           copyTextSafe(info.title);
-          this.toast('已复制对话标题');
+          this.toast(cdpT('已复制对话标题', 'Copied chat title'));
         }
       },
       {
-        label: '复制会话 ID',
+        icon: 'copy', label: cdpT('复制会话 ID', 'Copy Chat ID'),
         run: () => {
           copyTextSafe(info.conversationId);
-          this.toast(`已复制 ID：${info.conversationId}`);
+          this.toast(cdpT(`已复制 ID：${info.conversationId}`, `Copied ID: ${info.conversationId}`));
         }
       },
+      ] },
       { divider: true },
       {
-        label: '归档对话',
+        icon: 'archive', label: cdpT('归档对话', 'Archive Chat'),
         danger: true,
         run: () => {
           this.cb.onSessionAction({ conversationId: info.conversationId, archived: true });
-          this.toast('已归档对话');
+          this.toast(cdpT('已归档对话', 'Chat archived'));
         }
       },
       ...(info.kebabBtn
         ? [
             {
-              label: '更多原生选项…',
+              icon: 'more' as const, label: cdpT('更多原生选项…', 'More Native Options...'),
               run: () => info.kebabBtn?.click()
             }
           ]
@@ -718,7 +1327,7 @@ export class PrismContextMenuController {
     ];
   }
 
-  /** 文件右键菜单：参考 agy-powertools 5 主项 + 「打开方式 ›」跨平台动态二级菜单，纯文字无 Emoji */
+  /** 文件右键菜单：保留跨平台操作与动态打开方式，使用统一线框图标。 */
   private buildFileMenu(ft: ExtractedFileTarget): MenuEntry[] {
     const editors = (this.cb.installedApps || []).filter((a) => a.kind === 'editor');
     const terminals = (this.cb.installedApps || []).filter((a) => a.kind === 'terminal');
@@ -726,7 +1335,7 @@ export class PrismContextMenuController {
     const openWithSub: MenuEntry[] = [];
     for (const ed of editors) {
       openWithSub.push({
-        label: ed.label,
+        icon: 'code', label: ed.label,
         hint: ft.line ? `L${ft.line}` : undefined,
         run: () =>
           this.cb.onFileAction({
@@ -740,175 +1349,333 @@ export class PrismContextMenuController {
     }
     if (editors.length > 0) openWithSub.push({ divider: true });
     openWithSub.push({
-      label: '默认应用',
+      icon: 'open', label: cdpT('默认应用', 'Default App'),
       run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'default' })
     });
     openWithSub.push({
-      label: revealLabel(),
+      icon: 'folder', label: revealLabel(),
       run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'reveal' })
     });
     for (const term of terminals) {
       openWithSub.push({
-        label: `在 ${term.label} 中打开`,
+        icon: 'terminal', label: cdpT(`在 ${term.label} 中打开`, `Open in ${term.label}`),
         run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'open_with', appId: term.id })
       });
     }
 
     return [
+      ...(this.cb.quickLookEnabled?.() !== false ? [
+        { icon: 'preview' as const, label: cdpT('快速预览', 'Quick Look'), run: () => this.cb.onQuickLookFile?.({ filePath: ft.rawUri, line: ft.line, mode: 'source' }) },
+        { icon: 'diff' as const, label: cdpT('查看 Git Diff', 'View Git Diff'), run: () => this.cb.onQuickLookFile?.({ filePath: ft.rawUri, line: ft.line, mode: 'diff' }) }
+      ] : []),
+      ...(this.cb.walHistoryEnabled?.() !== false ? [
+        { icon: 'history' as const, label: cdpT('查看修改历史（WAL 撤回）', 'Edit History (WAL Undo)'), run: () => this.cb.onViewWalHistory?.({ filePath: ft.filePath }) }
+      ] : []),
+      { icon: 'ignore', label: cdpT('加入 .antigravityignore', 'Add to .antigravityignore'), run: () => this.cb.onAddAntigravityIgnore?.({ filePath: ft.filePath }) },
+      { divider: true },
+      { icon: 'link', label: cdpT('仅引用路径（@path，省 Token）', 'Quote Path Only (@path)'), run: () => {
+        if (this.cb.onQuoteFilePathOnly) this.cb.onQuoteFilePathOnly({ filePath: ft.filePath, fileName: ft.fileName, line: ft.line });
+        else this.cb.onFillComposer(`@${ft.filePath}${ft.line ? `#L${ft.line}` : ''} `, 'append');
+      } },
       {
-        label: '引用到输入框',
+        icon: 'quote', label: cdpT('引用到输入框', 'Insert into Composer'),
         run: () => {
           this.cb.onFillComposer(`@${ft.filePath}${ft.line ? `#L${ft.line}` : ''} `, 'append');
         }
       },
       {
-        label: '用默认应用打开',
+        icon: 'open', label: cdpT('用默认应用打开', 'Open with Default App'),
         run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'default' })
       },
       {
-        label: '打开方式',
+        icon: 'open', label: cdpT('打开方式', 'Open With'),
         submenu: openWithSub
       },
       {
-        label: revealLabel(),
+        icon: 'folder', label: revealLabel(),
         run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'reveal' })
       },
       { divider: true },
       {
-        label: '复制文件',
+        icon: 'copy', label: cdpT('复制文件', 'Copy File'),
         run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'copy_file' })
       },
       {
-        label: '复制路径',
+        icon: 'link', label: cdpT('复制路径', 'Copy Path'),
         run: () => {
           copyTextSafe(ft.filePath);
-          this.toast('已复制完整路径');
+          this.toast(cdpT('已复制完整路径', 'Copied full path'));
         }
       },
       {
-        label: '复制文件名',
+        icon: 'file', label: cdpT('复制文件名', 'Copy File Name'),
         hint: ft.fileName.length > 14 ? `${ft.fileName.slice(0, 12)}…` : ft.fileName,
         run: () => {
           copyTextSafe(ft.fileName);
-          this.toast(`已复制 ${ft.fileName}`);
+          this.toast(cdpT(`已复制 ${ft.fileName}`, `Copied ${ft.fileName}`));
         }
       }
     ];
   }
 
-  /** 对话内容区右键菜单：纯文字克制风（代码块 / 划词选区 / 消息空白） */
-  private buildContentMenu(target: HTMLElement): MenuEntry[] | null {
+  /** 链接操作置顶，复制优先复用宿主剪贴板反馈通道。 */
+  private buildUrlMenuEntries(url: string, target: HTMLElement): MenuEntry[] {
+    return [
+      { icon: 'globe', label: cdpT('在内置浏览器中打开', 'Open in Built-in Browser'), hint: formatUrlHostHint(url),
+        run: () => this.cb.onOpenUrlInInternalBrowser?.({ url, target }) },
+      { icon: 'open', label: cdpT('在默认浏览器中打开', 'Open in Default Browser'), hint: isMacPlatform() ? cdpT('⌘点击', '⌘+Click') : cdpT('Ctrl点击', 'Ctrl+Click'),
+        run: () => this.cb.onOpenUrlInDefaultBrowser?.({ url, target }) },
+      { icon: 'link', label: cdpT('复制 URL 地址', 'Copy URL'), run: () => {
+        if (this.cb.onCopyUrl) this.cb.onCopyUrl({ url });
+        else {
+          copyTextSafe(url);
+          this.toast(cdpT(`已复制链接：${url.length > 52 ? `${url.slice(0, 51)}…` : url}`, `Copied link: ${url.length > 52 ? `${url.slice(0, 51)}…` : url}`));
+        }
+      } }
+    ];
+  }
+
+  /** 工具卡片没有常规菜单时仍提供链接操作，其他内容的菜单顺序保持原样。 */
+  private buildContentMenu(target: HTMLElement, clientX?: number, clientY?: number): MenuEntry[] | null {
+    const matchedUrl = extractConversationUrlAtPoint(target, clientX ?? 0, clientY ?? 0, document, { allowSelectionFallback: true });
+    const baseEntries = this.buildBaseContentMenu(target, clientX, clientY);
+    if (!matchedUrl) return baseEntries;
+    const urlEntries = this.buildUrlMenuEntries(matchedUrl, target);
+    return baseEntries?.length ? [...urlEntries, { divider: true }, ...baseEntries] : urlEntries;
+  }
+
+  /** 首次改动时记录原状态，跨菜单反复折叠后卸载仍可完整还原。 */
+  private toggleToolBlocks(tools: HTMLElement[], expand: boolean): void {
+    this.foldedTools ??= new Map();
+    // 清理已随会话切换脱离文档的旧 DOM 引用，防止阻断旧会话子树 GC
+    for (const existing of this.foldedTools.keys()) {
+      if (!existing.isConnected) this.foldedTools.delete(existing);
+    }
+    for (const el of tools) {
+      if (!this.foldedTools.has(el)) this.foldedTools.set(el, { folded: el.classList.contains('agy-prism-tool-folded'),
+        open: el.tagName === 'DETAILS' ? (el as HTMLDetailsElement).open : undefined });
+      el.classList.toggle('agy-prism-tool-folded', !expand);
+      if (el.tagName === 'DETAILS') (el as HTMLDetailsElement).open = expand;
+    }
+  }
+
+  /** 对话内容区右键菜单：代码块、划词选区与消息空白区共享视觉语义。 */
+  private buildBaseContentMenu(target: HTMLElement, clientX?: number, clientY?: number): MenuEntry[] | null {
     const sel = (window.getSelection()?.toString() || '').trim();
     const preEl = target.closest<HTMLElement>('pre');
+    const summarize = this.cb.thoughtSummaryEnabled?.() !== false ? this.cb.onSummarizeThought : undefined;
+    const thought = summarize && !sel ? extractThoughtTarget(target) : null;
+    const thoughtEntries: MenuEntry[] = thought
+      ? [{ icon: 'sparkles', label: cdpT('提炼思考要点', 'Summarize Thought'), hint: cdpT('中文', 'Summary'), run: () => summarize!(thought.text) }]
+      : [];
 
     // 代码块
     if (preEl && sel.length === 0) {
       const codeText = (preEl.innerText || preEl.textContent || '').trim();
       const langClass = preEl.querySelector('code')?.className || '';
       const lang = langClass.match(/language-([a-zA-Z0-9_-]+)/)?.[1] || '';
-      const folded = preEl.parentElement?.classList.contains('agy-prism-code-folded');
+      const folded = preEl.classList.contains('agy-prism-code-folded');
       return [
+        ...thoughtEntries,
+        ...(this.cb.quickLookEnabled?.() !== false ? [{ icon: 'preview' as const, label: cdpT('在快览窗展开查看', 'Expand in Quick Look'), run: () => this.cb.onQuickLookCodeBlock?.({
+          code: extractPureCodeText(preEl), language: lang, title: lang ? 'snippet.' + lang : 'code-block.txt'
+        }) }] : []),
+        { icon: 'code', label: cdpT('仅复制纯代码', 'Copy Pure Code'), run: () => { copyTextSafe(extractPureCodeText(preEl)); this.toast(cdpT('已复制纯代码', 'Copied pure code')); } },
         {
-          label: '复制代码',
+          icon: 'copy', label: cdpT('复制代码', 'Copy Code'),
           run: () => {
             copyTextSafe(codeText);
-            this.toast('已复制代码块');
+            this.toast(cdpT('已复制代码块', 'Copied code block'));
           }
         },
         {
-          label: '引用代码到输入框',
+          icon: 'quote', label: cdpT('引用代码到输入框', 'Quote Code to Composer'),
           run: () => this.cb.onFillComposer(`\n\`\`\`${lang}\n${codeText.slice(0, 1200)}\n\`\`\`\n`, 'append')
         },
         {
-          label: '用 /btw 追问此代码',
+          icon: 'chat', label: cdpT('用 /btw 追问此代码', 'Ask About Code (/btw)'),
           run: () =>
             this.cb.onFillComposer(
-              `/btw 请解释这段${lang ? ` ${lang}` : ''} 代码的关键逻辑：\n\`\`\`${lang}\n${codeText.slice(0, 600)}\n\`\`\``,
+              cdpT(
+                `/btw 请解释这段${lang ? ` ${lang}` : ''} 代码的关键逻辑：\n\`\`\`${lang}\n${codeText.slice(0, 600)}\n\`\`\``,
+                `/btw Explain the key logic of this${lang ? ` ${lang}` : ''} code:\n\`\`\`${lang}\n${codeText.slice(0, 600)}\n\`\`\``
+              ),
               'append'
             )
         },
         {
-          label: '审查并优化代码',
+          icon: 'review', label: cdpT('审查并优化代码', 'Review & Optimize Code'),
           run: () =>
             this.cb.onFillComposer(
-              `请审查这段代码是否存在隐患并给出精简优化建议：\n\`\`\`${lang}\n${codeText.slice(0, 800)}\n\`\`\``,
+              cdpT(
+                `请审查这段代码是否存在隐患并给出精简优化建议：\n\`\`\`${lang}\n${codeText.slice(0, 800)}\n\`\`\``,
+                `Review this code for potential issues and suggest concise improvements:\n\`\`\`${lang}\n${codeText.slice(0, 800)}\n\`\`\``
+              ),
               'append'
             )
         },
-        { divider: true },
-        {
-          label: folded ? '展开代码块' : '折叠代码块',
-          run: () => preEl.parentElement?.classList.toggle('agy-prism-code-folded')
-        }
+        ...(this.cb.codeFoldEnabled?.() !== false ? [{ divider: true }, {
+          icon: 'fold' as const, label: folded ? cdpT('展开代码块', 'Expand Code Block') : cdpT('折叠代码块', 'Collapse Code Block'),
+          run: () => { preEl.classList.toggle('agy-prism-code-folded'); }
+        }] : [])
       ];
     }
 
     // 划词选区
     if (sel.length > 0) {
       return [
+        ...(summarize && sel.length >= 24 ? [{ icon: 'sparkles' as const, label: cdpT('提炼选中要点', 'Summarize Selection'), hint: cdpT('中文', 'Summary'), run: () => summarize(sel) }] : []),
         {
-          label: '复制',
+          icon: 'copy', label: cdpT('复制', 'Copy'),
           run: () => {
             copyTextSafe(sel);
-            this.toast('已复制选中文本');
+            this.toast(cdpT('已复制选中文本', 'Copied selection'));
           }
         },
+        { icon: 'quote', label: cdpT('加入可视化引用芯片', 'Add to Quote Tray'), run: () => {
+          if (this.cb.onAddQuoteChip) this.cb.onAddQuoteChip({ kind: 'selection', label: cdpT('回复片段', 'Excerpt'), content: sel });
+          else this.cb.onFillComposer(`> ${sel.replace(/\n/g, '\n> ')}\n\n`, 'append');
+        } },
         {
-          label: '用 /btw 侧边追问',
+          icon: 'chat', label: cdpT('用 /btw 侧边追问', 'Side Question (/btw)'),
           run: () => {
             const nativeBtw = document.querySelector<HTMLElement>('[data-testid="selection-btw-button"]');
             if (nativeBtw) nativeBtw.click();
-            else this.cb.onFillComposer(`/btw 关于「${sel.slice(0, 180)}」：`, 'append');
+            else this.cb.onFillComposer(cdpT(`/btw 关于「${sel.slice(0, 180)}」：`, `/btw Regarding "${sel.slice(0, 180)}": `), 'append');
           }
         },
         {
-          label: '引用到输入框',
+          icon: 'quote', label: cdpT('引用到输入框', 'Quote to Composer'),
           run: () => this.cb.onFillComposer(`> ${sel.slice(0, 320).replace(/\n/g, '\n> ')}\n\n`, 'append')
         },
         {
-          label: '解释选中内容',
-          run: () => this.cb.onFillComposer(`请用简明中文解释下面这段内容：\n> ${sel.slice(0, 320)}\n`, 'append')
+          icon: 'chat', label: cdpT('解释选中内容', 'Explain Selection'),
+          run: () => this.cb.onFillComposer(cdpT(`请用简明中文解释下面这段内容：\n> ${sel.slice(0, 320)}\n`, `Briefly explain the following excerpt:\n> ${sel.slice(0, 320)}\n`), 'append')
         },
         { divider: true },
-        { label: '填入 /plan', run: () => this.cb.onFillComposer('/plan ', 'replace_if_empty') },
-        { label: '填入 /learn', run: () => this.cb.onFillComposer('/learn ', 'replace_if_empty') },
-        { label: '填入 /grill-me', run: () => this.cb.onFillComposer('/grill-me ', 'replace_if_empty') }
+        ...(this.cb.promptQueueEnabled?.() !== false ? [{ icon: 'queue' as const, label: cdpT('加入 Prompt 队列', 'Add to Prompt Queue'), run: () => this.cb.onEnqueuePrompt?.(sel) }] : []),
+        ...(this.cb.snippetsEnabled?.() !== false ? [{ icon: 'snippet' as const, label: cdpT('存为 ;; 常用片段', 'Save as ;; Snippet'), run: () => {
+          const trigger = `quick-${Date.now().toString(36)}`;
+          this.openInlineInputDialog({ title: cdpT('存为常用片段', 'Save as Snippet'), placeholder: cdpT('触发词，例如 quick-review', 'Trigger, e.g. quick-review'), initialValue: trigger,
+            confirmLabel: cdpT('保存', 'Save'), x: clientX, y: clientY, fallbackValue: trigger,
+            onConfirm: (value) => this.cb.onSaveSnippet?.({ trigger: value.replace(/^;;/, '').trim(), title: sel.slice(0, 40), content: sel }) });
+        } }] : []),
+        { icon: 'plus', label: cdpT('以此问题新开会话', 'Start New Chat with Selection'), run: () => this.cb.onNewConversationWithPrompt?.(sel) },
+        { divider: true },
+        { icon: 'terminal', label: cdpT('快捷斜杠命令', 'Slash Commands'), submenu: [
+        { icon: 'terminal', label: cdpT('填入 /plan', 'Insert /plan'), run: () => this.cb.onFillComposer('/plan ', 'replace_if_empty') },
+        { icon: 'terminal', label: cdpT('填入 /learn', 'Insert /learn'), run: () => this.cb.onFillComposer('/learn ', 'replace_if_empty') },
+        { icon: 'terminal', label: cdpT('填入 /grill-me', 'Insert /grill-me'), run: () => this.cb.onFillComposer('/grill-me ', 'replace_if_empty') }
+        ] }
       ];
     }
 
     // 消息空白区
     const msgContainer = target.closest<HTMLElement>(
-      '[data-testid*="message"], [data-testid*="turn"], article, .prose, main'
+      '[data-testid="agent-response"], [data-testid="user-message"], [data-testid*="message"], article, .prose'
     );
-    if (!msgContainer) return null;
+    if (!msgContainer) {
+      const convArea = target.closest<HTMLElement>(CONVERSATION_AREA_SELECTOR);
+      if (!convArea) return thoughtEntries.length ? thoughtEntries : null;
+      const scroller = document.querySelector<HTMLElement>('[data-testid="autoscroll-viewport"]') || findScrollableMessageContainer(convArea);
+      let tools = Array.from(convArea.querySelectorAll<HTMLElement>(TOOL_BLOCK_SELECTOR));
+      if (!tools.length) {
+        const root = document.querySelector('[data-testid="autoscroll-viewport"], [data-testid="conversation-view"]') || document;
+        tools = Array.from(root.querySelectorAll<HTMLElement>(TOOL_BLOCK_SELECTOR));
+      }
+      const toolsFolded = tools.some((el) => el.classList.contains('agy-prism-tool-folded'));
+      return [
+        ...thoughtEntries,
+        { icon: 'bottom', label: cdpT('滚动到最新底部', 'Scroll to Bottom'), run: () => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) },
+        { icon: 'top', label: cdpT('回到对话顶部', 'Scroll to Top'), run: () => scroller?.scrollTo({ top: 0, behavior: 'smooth' }) },
+        { divider: true },
+        ...(this.cb.codeFoldEnabled?.() !== false ? [{ icon: 'fold' as const, label: toolsFolded ? cdpT('展开全部长工具块', 'Expand All Tool Blocks') : cdpT('折叠全部长工具块', 'Collapse All Tool Blocks'), run: () => {
+          if (!tools.length) { this.toast(cdpT('当前对话没有长工具块', 'No long tool blocks in this chat')); return; }
+          this.toggleToolBlocks(tools, toolsFolded);
+        } }] : []),
+        { icon: 'compact', label: cdpT('压缩当前上下文', 'Compact Context'), hint: '/compact', run: () => this.cb.onTriggerCompact() }
+      ];
+    }
     const scroller = findScrollableMessageContainer(msgContainer);
-    const msgText = (msgContainer.innerText || '').trim();
+    const msgText = (msgContainer.innerText || msgContainer.textContent || '').trim();
+
+    const estimateTurnIndex = (el: HTMLElement): number => {
+      try {
+        const allMsgs = Array.from(
+          document.querySelectorAll<HTMLElement>('[data-testid="agent-response"], [data-testid="user-message"]')
+        ).filter((m) => m.tagName !== 'BUTTON');
+        if (allMsgs.length === 0) return 1;
+        const pos = allMsgs.indexOf(el);
+        const targetIdx = pos >= 0 ? pos : allMsgs.findIndex((m) => m.contains?.(el));
+        if (targetIdx < 0) return Math.max(1, Math.ceil(allMsgs.length / 2));
+        // 若容器同时包含 user 与 assistant 节点，按出现顺序估算用户轮次
+        const userCount = allMsgs
+          .slice(0, targetIdx + 1)
+          .filter((m) => m.getAttribute?.('data-testid') === 'user-message').length;
+        return Math.max(1, userCount || targetIdx + 1);
+      } catch {
+        return 1;
+      }
+    };
+    const upToTurn = estimateTurnIndex(msgContainer);
+    const tools = Array.from(msgContainer.querySelectorAll?.<HTMLElement>(TOOL_BLOCK_SELECTOR) ?? []);
+    const toolsFolded = tools.some((el) => el.classList.contains('agy-prism-tool-folded'));
+    const jumpToUser = (direction: 'previous' | 'next') => {
+      const users = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="user-message"]')).filter((el) => el.tagName !== 'BUTTON');
+      // 文档顺序比屏幕坐标可靠：折叠、滚动和虚拟布局不改变前后语义。
+      const candidates = users.filter((el) => !el.contains(msgContainer) && !msgContainer.contains(el)
+        && Boolean(msgContainer.compareDocumentPosition(el) & (direction === 'previous' ? 2 : 4)));
+      const found = direction === 'previous' ? candidates.at(-1) : candidates[0];
+      if (found) found.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      else this.toast(direction === 'previous' ? cdpT('没有上一条用户提问', 'No previous user message') : cdpT('没有下一条用户提问', 'No next user message'));
+    };
 
     return [
+      ...thoughtEntries,
+      ...(!thought && summarize && msgText.length >= 60 ? [{ icon: 'sparkles' as const, label: cdpT('提炼本条要点', 'Summarize Message'), hint: cdpT('中文', 'Summary'), run: () => summarize(msgText) }] : []),
       {
-        label: '发起 /btw 侧边追问',
+        icon: 'chat', label: cdpT('发起 /btw 侧边追问', 'Start /btw Side Question'),
         run: () => this.cb.onFillComposer('/btw ', 'replace_if_empty')
       },
       {
-        label: '压缩当前上下文',
+        icon: 'compact', label: cdpT('压缩当前上下文', 'Compact Context'),
         hint: '/compact',
         run: () => this.cb.onTriggerCompact()
       },
+      { icon: 'handoff', label: cdpT('从此轮生成交接包', 'Copy Handoff up to Here'), hint: cdpT(`前 ${upToTurn} 轮`, `First ${upToTurn}`), run: () => this.cb.onCopyHandoff?.({
+        conversationId: window.location?.pathname.match(/\/c\/([\w-]+)/)?.[1] || '', title: document.title || '', upToTurn
+      }) },
+      ...(this.cb.onExportMarkdownUpTo
+        ? [
+            {
+              icon: 'export' as const, label: cdpT('导出截至此处 Markdown', 'Export Markdown up to Here'),
+              hint: cdpT(`前 ${upToTurn} 轮`, `First ${upToTurn}`),
+              run: () => this.cb.onExportMarkdownUpTo?.({ upToTurn })
+            }
+          ]
+        : []),
+      { icon: 'copy', label: cdpT('复制本条纯净 Markdown', 'Copy Clean Markdown'), run: () => { copyTextSafe(extractCleanMessageMarkdown(msgContainer)); this.toast(cdpT('已复制纯净 Markdown', 'Copied clean Markdown')); } },
+      ...(this.cb.codeFoldEnabled?.() !== false ? [{ icon: 'fold' as const, label: toolsFolded ? cdpT('展开本条工具卡片', 'Expand Tool Cards') : cdpT('折叠本条工具卡片', 'Collapse Tool Cards'), run: () => {
+        if (!tools.length) { this.toast(cdpT('本条消息没有工具卡片', 'No tool cards in this message')); return; }
+        this.toggleToolBlocks(tools, toolsFolded);
+      } }] : []),
       ...(msgText.length > 0 && msgText.length < 30000
         ? [
             {
-              label: '复制当前消息',
+              icon: 'copy' as const, label: cdpT('复制当前消息', 'Copy Message'),
               run: () => {
                 copyTextSafe(msgText);
-                this.toast('已复制消息内容');
+                this.toast(cdpT('已复制消息内容', 'Copied message'));
               }
             }
           ]
         : []),
       { divider: true },
-      { label: '滚动到顶部', run: () => scroller?.scrollTo({ top: 0, behavior: 'smooth' }) },
+      { icon: 'up', label: cdpT('跳到上一条用户提问', 'Previous User Message'), run: () => jumpToUser('previous') },
+      { icon: 'down', label: cdpT('跳到下一条用户提问', 'Next User Message'), run: () => jumpToUser('next') },
+      { icon: 'top', label: cdpT('滚动到顶部', 'Scroll to Top'), run: () => scroller?.scrollTo({ top: 0, behavior: 'smooth' }) },
       {
-        label: '滚动到最新消息',
+        icon: 'bottom', label: cdpT('滚动到最新消息', 'Scroll to Bottom'),
         run: () => {
           if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
         }
@@ -918,6 +1685,11 @@ export class PrismContextMenuController {
 
   destroy(): void {
     this.closeAll();
+    for (const [el, state] of this.foldedTools) {
+      el.classList.toggle('agy-prism-tool-folded', state.folded);
+      if (state.open !== undefined) (el as HTMLDetailsElement).open = state.open;
+    }
+    this.foldedTools.clear();
     while (this.disposers.length > 0) {
       try {
         this.disposers.pop()?.();

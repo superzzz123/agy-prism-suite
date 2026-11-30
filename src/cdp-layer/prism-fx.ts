@@ -9,12 +9,20 @@
 //    - 围绕主输入框（Composer）外框的极光（Aurora）任务运行态光晕与三态余晖
 //    - 空闲 1.2s 自动停表真 0fps，失焦 0ms 冻结。
 
-import { isLightPrismTheme } from '../shared/themes.js';
-import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode } from '../shared/types.js';
+import { isLightPrismTheme } from '../shared/theme-catalog.js';
+import { resolveAuroraHexColors } from '../shared/aurora-preset-core.js';
+import type {
+  PrismAccentPreset,
+  PrismAuroraColorPreset,
+  PrismAuroraPlacement,
+  PrismMotionLevel,
+  PrismThemeMode
+} from '../shared/types.js';
 
 export type HorizonGlowState = 'idle' | 'working' | 'success' | 'warning' | 'error';
 
 export const COMPOSER_AURORA_HOST_ID = 'agy-prism-l2-composer-aurora';
+export const CONVERSATION_AURORA_HOST_ID = 'agy-prism-l2-conversation-aurora';
 
 interface AuroraSpectrum {
   primary: string;
@@ -69,9 +77,43 @@ export function resolveAuroraSpectrum(preset?: PrismAccentPreset): AuroraSpectru
 export const AURORA_DEFAULT_TPS = 100;
 export const AURORA_BASE_LAP_SEC_FULL = 14;
 export const AURORA_BASE_LAP_SEC_SUBTLE = 21;
+export const AURORA_BREATH_CYCLE_SEC_FULL = 3.8;
+export const AURORA_BREATH_CYCLE_SEC_SUBTLE = 5.2;
 const AURORA_CANVAS_BLEED = 64;
 const AURORA_PERIMETER_SAMPLES = 200;
 const AURORA_MIN_FRAME_MS = 16;
+
+export interface AuroraBreathingSample {
+  level: number;
+  opacityScale: number;
+  spreadScale: number;
+  blurScale: number;
+}
+
+/** 计算对话任务流光的有机呼吸调制系数（恒定舒缓节律 ~0.26Hz / ~0.19Hz，避免随高 TPS 急促频闪） */
+export function evalAuroraBreathing(timeSec: number, subtle: boolean, enabled = true): AuroraBreathingSample {
+  if (!enabled) {
+    return { level: 0.5, opacityScale: 1, spreadScale: 1, blurScale: 1 };
+  }
+  const cycle = subtle ? AURORA_BREATH_CYCLE_SEC_SUBTLE : AURORA_BREATH_CYCLE_SEC_FULL;
+  const normalized = ((timeSec / cycle) % 1 + 1) % 1;
+  // 余弦基波叠加轻微幂次塑形，使吸气圆润舒展、呼气轻盈回落
+  const level = Math.pow(0.5 - 0.5 * Math.cos(normalized * Math.PI * 2), 1.15);
+  if (subtle) {
+    return {
+      level,
+      opacityScale: 0.78 + level * 0.28,
+      spreadScale: 0.86 + level * 0.26,
+      blurScale: 0.92 + level * 0.16
+    };
+  }
+  return {
+    level,
+    opacityScale: 0.64 + level * 0.48,
+    spreadScale: 0.74 + level * 0.52,
+    blurScale: 0.84 + level * 0.34
+  };
+}
 
 type RgbTriplet = readonly [number, number, number];
 type OklabTriplet = readonly [number, number, number];
@@ -131,6 +173,19 @@ function buildSpectrumRgbStops(sp: AuroraSpectrum): readonly RgbTriplet[] {
     parseHexToRgb(sp.highlight),
     parseHexToRgb(sp.secondary)
   ];
+}
+
+/** 结合预设/自定义色标解析极光 RGB 色带（支持 2~5 色周期 OKLab 平滑插值） */
+export function resolveAuroraRgbStops(opts?: {
+  accentPreset?: PrismAccentPreset;
+  colorPreset?: PrismAuroraColorPreset;
+  customColors?: readonly string[];
+}): readonly RgbTriplet[] {
+  const hexColors = resolveAuroraHexColors(opts);
+  if (hexColors.length >= 2) {
+    return hexColors.map(parseHexToRgb);
+  }
+  return buildSpectrumRgbStops(resolveAuroraSpectrum(opts?.accentPreset));
 }
 
 const STATE_RGB_STOPS: Record<'success' | 'warning' | 'error', readonly RgbTriplet[]> = {
@@ -229,6 +284,40 @@ function findPrimaryComposerCard(): HTMLElement | null {
     if (!fallback) fallback = el;
   }
   return fallback;
+}
+
+/** 定位当前活跃的对话任务详情主容器（优先 `[data-testid="conversation-view"]`，避开侧栏与子代理面板）。 */
+export function findPrimaryConversationView(): HTMLElement | null {
+  const composer = findPrimaryComposerCard();
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const views = document.querySelectorAll<HTMLElement>('[data-testid="conversation-view"]');
+  let fallback: HTMLElement | null = null;
+  for (let i = 0; i < views.length; i++) {
+    const el = views[i];
+    if (isSidePanelComposer(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 220 || r.height < 160) continue;
+    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+    if (composer && el.contains(composer)) return el;
+    if (activeEl && el.contains(activeEl)) fallback = el;
+    else if (!fallback) fallback = el;
+  }
+  if (fallback) return fallback;
+  if (!composer) return null;
+  const scrollViewport = composer.closest<HTMLElement>('main, [role="main"]');
+  if (scrollViewport && !isSidePanelComposer(scrollViewport)) {
+    const r = scrollViewport.getBoundingClientRect();
+    if (r.width >= 220 && r.height >= 160) return scrollViewport;
+  }
+  let cur: HTMLElement | null = composer.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    if (!isSidePanelComposer(cur)) {
+      const r = cur.getBoundingClientRect();
+      if (r.width >= 260 && r.height >= window.innerHeight * 0.55) return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return composer.parentElement;
 }
 
 interface ComposerFrameGeometry {
@@ -454,71 +543,83 @@ function resolveSafeOverlayZIndex(composerEl: HTMLElement): number {
 export interface ComposerAuroraOptions {
   themeMode: PrismThemeMode;
   accentPreset?: PrismAccentPreset;
+  auroraBreathing?: boolean;
+  auroraColorPreset?: PrismAuroraColorPreset;
+  auroraCustomColors?: readonly string[];
   motionLevel: PrismMotionLevel;
   enabled: boolean;
 }
 
-export class ComposerAuroraOverlay {
-  private canvas: HTMLCanvasElement | null = null;
-  private ctx: CanvasRenderingContext2D | null = null;
-  private waveCanvas: HTMLCanvasElement | null = null;
-  private waveCtx: CanvasRenderingContext2D | null = null;
-  private observedEl: HTMLElement | null = null;
-  private resizeObserver: ResizeObserver | null = null;
-  private rafId: number | null = null;
-  private layoutResumeTimer: number | null = null;
-  private layoutPauseUntilMs = 0;
-  private state: HorizonGlowState = 'idle';
-  private visualStage = 'idle';
-  private fadeStartMs = 0;
-  private holdUntilMs = 0;
-  private fadeDurationMs = 1500;
-  private masterOpacity = 0;
-  private phase = 0;
-  private lastTickMs = 0;
-  private lastGeomCheckMs = 0;
-  private targetSpeedRate = 1;
-  private currentSpeedRate = 1;
-  private destroyed = false;
-  private lastGeomKey = '';
-  private lastZIndex = -1;
-  private canvasW = 0;
-  private canvasH = 0;
-  private geom: ComposerFrameGeometry | null = null;
-  private outerSamples: PerimeterSample[] = [];
-  private waveOuterPts: WavePoint[] = [];
-  private waveMidPts: WavePoint[] = [];
-  private wavePrimaryPts: WavePoint[] = [];
-  private waveRimInnerPts: WavePoint[] = [];
-  private readonly isDark: boolean;
-  private readonly subtle: boolean;
-  private readonly baseLapSec: number;
-  private readonly workingStops: readonly RgbTriplet[];
-  private activeStops: readonly RgbTriplet[];
-  private readonly disposers: Array<() => void> = [];
+/** 双层极光覆盖层共享的生命周期、状态机、布局退让与画布同步基类。@author wangrong */
+abstract class BaseAuroraOverlay {
+  protected canvas: HTMLCanvasElement | null = null;
+  protected ctx: CanvasRenderingContext2D | null = null;
+  protected waveCanvas: HTMLCanvasElement | null = null;
+  protected waveCtx: CanvasRenderingContext2D | null = null;
+  protected observedEl: HTMLElement | null = null;
+  protected resizeObserver: ResizeObserver | null = null;
+  protected rafId: number | null = null;
+  protected layoutResumeTimer: number | null = null;
+  protected layoutPauseUntilMs = 0;
+  protected state: HorizonGlowState = 'idle';
+  protected visualStage = 'idle';
+  protected fadeStartMs = 0;
+  protected holdUntilMs = 0;
+  protected fadeDurationMs = 1500;
+  protected masterOpacity = 0;
+  protected phase = 0;
+  protected breathTimeSec = 0;
+  protected lastTickMs = 0;
+  protected lastGeomCheckMs = 0;
+  protected geomDirty = true;
+  protected targetSpeedRate = 1;
+  protected currentSpeedRate = 1;
+  protected destroyed = false;
+  protected lastGeomKey = '';
+  protected lastZIndex = -1;
+  protected canvasW = 0;
+  protected canvasH = 0;
+  protected isDark: boolean;
+  protected breathing: boolean;
+  protected readonly subtle: boolean;
+  protected readonly baseLapSec: number;
+  protected workingStops: readonly RgbTriplet[];
+  protected activeStops: readonly RgbTriplet[];
+  protected readonly disposers: Array<() => void> = [];
 
-  constructor(opts: ComposerAuroraOptions) {
+  constructor(
+    protected opts: ComposerAuroraOptions,
+    hostId: string,
+    defaultZIndex: number,
+    protected readonly geomCheckIntervalMs: number
+  ) {
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.isDark =
       opts.themeMode === 'host'
         ? !document.body.classList.contains('theme-light')
         : !isLightPrismTheme(opts.themeMode);
+    this.breathing = opts.auroraBreathing !== false;
     this.subtle = opts.motionLevel === 'subtle';
     this.baseLapSec = this.subtle ? AURORA_BASE_LAP_SEC_SUBTLE : AURORA_BASE_LAP_SEC_FULL;
-    this.workingStops = buildSpectrumRgbStops(resolveAuroraSpectrum(opts.accentPreset));
+    this.workingStops = resolveAuroraRgbStops({
+      accentPreset: opts.accentPreset,
+      colorPreset: opts.auroraColorPreset,
+      customColors: opts.auroraCustomColors
+    });
     this.activeStops = this.workingStops;
 
     if (!opts.enabled || opts.motionLevel === 'off' || reducedMotion) {
       return;
     }
 
-    document.getElementById(COMPOSER_AURORA_HOST_ID)?.remove();
+    document.getElementById(hostId)?.remove();
     const canvas = document.createElement('canvas');
-    canvas.id = COMPOSER_AURORA_HOST_ID;
+    canvas.id = hostId;
     canvas.dataset.state = 'idle';
+    canvas.dataset.breathing = this.breathing ? 'on' : 'off';
     canvas.setAttribute('aria-hidden', 'true');
     canvas.style.cssText =
-      'position:fixed;left:0;top:0;pointer-events:none;z-index:18;display:none;will-change:transform;';
+      `position:fixed;left:0;top:0;pointer-events:none;z-index:${defaultZIndex};display:none;will-change:transform;`;
     canvas.style.setProperty('--aurora-speed-rate', '1');
     document.body.appendChild(canvas);
 
@@ -528,15 +629,18 @@ export class ComposerAuroraOverlay {
     this.waveCanvas = waveCanvas;
     this.waveCtx = waveCanvas.getContext('2d');
 
+    const markDirty = () => {
+      // rAF 运行期合并到下一帧统一测量，避免连续滚动触发高频同步强回流
+      this.geomDirty = true;
+      if (this.isActive() && this.rafId === null && performance.now() >= this.layoutPauseUntilMs) {
+        this.syncGeometry();
+      }
+    };
+
     if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => {
-        if (this.isActive()) this.syncGeometry();
-      });
+      this.resizeObserver = new ResizeObserver(markDirty);
     }
 
-    const onViewportChange = () => {
-      if (this.isActive()) this.syncGeometry();
-    };
     const onVisChange = () => {
       if (document.hidden) {
         this.suspendVisual();
@@ -549,16 +653,43 @@ export class ComposerAuroraOverlay {
       t.addEventListener(name, fn, options);
       this.disposers.push(() => t.removeEventListener(name, fn, options));
     };
-    bind(window, 'resize', onViewportChange, { passive: true });
-    bind(window, 'scroll', onViewportChange, { passive: true, capture: true });
+    bind(window, 'resize', markDirty, { passive: true });
+    bind(window, 'scroll', markDirty, { passive: true, capture: true });
     bind(document, 'visibilitychange', onVisChange);
   }
 
-  private isActive(): boolean {
+  updateTheme(opts: {
+    themeMode?: PrismThemeMode;
+    accentPreset?: PrismAccentPreset;
+    auroraBreathing?: boolean;
+    auroraColorPreset?: PrismAuroraColorPreset;
+    auroraCustomColors?: readonly string[];
+  }): void {
+    if (this.destroyed) return;
+    this.opts = { ...this.opts, ...opts };
+    this.isDark =
+      this.opts.themeMode === 'host'
+        ? !document.body.classList.contains('theme-light')
+        : !isLightPrismTheme(this.opts.themeMode);
+    if (opts.auroraBreathing !== undefined) {
+      this.breathing = opts.auroraBreathing !== false;
+      if (this.canvas) this.canvas.dataset.breathing = this.breathing ? 'on' : 'off';
+    }
+    const previousStops = this.workingStops;
+    this.workingStops = resolveAuroraRgbStops({
+      accentPreset: this.opts.accentPreset,
+      colorPreset: this.opts.auroraColorPreset,
+      customColors: this.opts.auroraCustomColors
+    });
+    // 原位替换工作色带，保留成功/警告/错误语义色、动画相位与已有画布。
+    if (this.activeStops === previousStops) this.activeStops = this.workingStops;
+  }
+
+  protected isActive(): boolean {
     return this.state !== 'idle' || this.masterOpacity > 0.004;
   }
 
-  private setVisualStage(stage: string): void {
+  protected setVisualStage(stage: string): void {
     this.visualStage = stage;
     if (this.canvas) this.canvas.dataset.state = stage;
   }
@@ -597,7 +728,6 @@ export class ComposerAuroraOverlay {
     // 正在自然渐隐结束态时，忽略后续例行 idle 轮询，不打断退场渐隐
     if (next === 'idle' && isFadingOut) return;
     if (next === this.state && next !== 'success' && next !== 'error') {
-      // 运行中若因布局退避或可见性切换导致 rAF 暂停，再次收到 working 信号时自愈拉起循环
       if (next === 'working' && this.rafId === null) {
         this.ensureLoop();
       }
@@ -654,15 +784,16 @@ export class ComposerAuroraOverlay {
     }, durationMs + 40);
   }
 
-  private suspendVisual(): void {
+  protected suspendVisual(): void {
     this.stopLoop();
   }
 
-  private stopLoop(): void {
+  protected stopLoop(): void {
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.lastTickMs = 0;
     if (this.ctx) {
       this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
     }
@@ -671,9 +802,11 @@ export class ComposerAuroraOverlay {
     }
   }
 
-  private ensureLoop(): void {
+  protected ensureLoop(): void {
     if (this.destroyed || !this.canvas || !this.ctx || document.hidden) return;
     if (performance.now() < this.layoutPauseUntilMs) return;
+    this.geomDirty = false;
+    this.lastGeomCheckMs = performance.now();
     const synced = this.syncGeometry();
     if (synced && this.canvas.style.display === 'none') {
       this.canvas.style.display = 'block';
@@ -681,6 +814,7 @@ export class ComposerAuroraOverlay {
     if (this.rafId !== null) return;
     this.lastTickMs = performance.now();
     const loop = (now: number) => {
+      this.rafId = null;
       if (this.destroyed || document.hidden || now < this.layoutPauseUntilMs) {
         this.stopLoop();
         return;
@@ -691,7 +825,8 @@ export class ComposerAuroraOverlay {
       }
       const dt = Math.min(0.06, Math.max(0.001, (now - this.lastTickMs) / 1000));
       this.lastTickMs = now;
-      if (now - this.lastGeomCheckMs >= 140) {
+      if (this.geomDirty || now - this.lastGeomCheckMs >= this.geomCheckIntervalMs) {
+        this.geomDirty = false;
         this.lastGeomCheckMs = now;
         this.syncGeometry();
       }
@@ -707,31 +842,148 @@ export class ComposerAuroraOverlay {
     this.rafId = window.requestAnimationFrame(loop);
   }
 
-  private syncGeometry(): boolean {
+  protected observeTarget(el: HTMLElement): void {
+    if (el === this.observedEl) return;
+    if (this.observedEl && this.resizeObserver) {
+      try {
+        this.resizeObserver.unobserve(this.observedEl);
+      } catch {
+        // 忽略节点卸载异常
+      }
+    }
+    this.observedEl = el;
+    this.resizeObserver?.observe(el);
+  }
+
+  protected hideCanvas(): false {
+    if (this.canvas && this.canvas.style.display !== 'none') {
+      this.canvas.style.display = 'none';
+    }
+    return false;
+  }
+
+  protected applyCanvasSurface(cw: number, ch: number, tx: number, ty: number): void {
+    if (!this.canvas || !this.ctx) return;
+    const nextDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
+    this.canvasW = cw;
+    this.canvasH = ch;
+    this.canvas.style.width = `${cw}px`;
+    this.canvas.style.height = `${ch}px`;
+    this.canvas.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+    const pw = Math.round(cw * nextDpr);
+    const ph = Math.round(ch * nextDpr);
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    this.ctx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
+    if (this.waveCanvas && this.waveCtx) {
+      if (this.waveCanvas.width !== pw || this.waveCanvas.height !== ph) {
+        this.waveCanvas.width = pw;
+        this.waveCanvas.height = ph;
+      }
+      this.waveCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
+    }
+  }
+
+  protected finalizeGeometryOverlay(targetEl: HTMLElement): true {
+    if (!this.canvas) return true;
+    const nextZ = resolveSafeOverlayZIndex(targetEl);
+    if (nextZ !== this.lastZIndex) {
+      this.lastZIndex = nextZ;
+      this.canvas.style.zIndex = String(nextZ);
+    }
+    if (this.canvas.style.display !== 'block' && this.isActive() && performance.now() >= this.layoutPauseUntilMs) {
+      this.canvas.style.display = 'block';
+    }
+    return true;
+  }
+
+  /** 推进速度倍率、连续相位、呼吸时钟与淡入/渐隐包络；完全退场时清空画布并返回 false。 */
+  protected advanceEnvelope(now: number, dt: number): boolean {
+    this.currentSpeedRate += (this.targetSpeedRate - this.currentSpeedRate) * Math.min(1, dt * 6);
+    this.phase += (dt * this.currentSpeedRate) / this.baseLapSec;
+    this.breathTimeSec += dt;
+
+    if (this.state === 'working') {
+      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 2.4);
+      return true;
+    }
+    if (this.holdUntilMs > 0 && now < this.holdUntilMs) {
+      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 3.2);
+      return true;
+    }
+    if (this.fadeStartMs === 0) {
+      this.fadeStartMs = now;
+      if (this.state === 'success' || this.state === 'warning' || this.state === 'error') {
+        this.setVisualStage(`fading-${this.state}`);
+      }
+    }
+    const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(200, this.fadeDurationMs));
+    this.masterOpacity = Math.pow(1 - progress, 2.2);
+    if (progress >= 1 || this.masterOpacity <= 0.004) {
+      this.masterOpacity = 0;
+      this.ctx?.clearRect(0, 0, this.canvasW, this.canvasH);
+      return false;
+    }
+    return true;
+  }
+
+  protected abstract syncGeometry(): boolean;
+  protected abstract renderFrame(now: number, dt: number): boolean;
+  protected onDestroy(): void { /* 子类按需清理额外缓存 */ }
+
+  public destroy(): void {
+    this.destroyed = true;
+    this.stopLoop();
+    if (this.layoutResumeTimer !== null) {
+      window.clearTimeout(this.layoutResumeTimer);
+      this.layoutResumeTimer = null;
+    }
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.observedEl = null;
+    while (this.disposers.length > 0) {
+      try {
+        this.disposers.pop()?.();
+      } catch {
+        // 忽略清理异常
+      }
+    }
+    this.canvas?.remove();
+    this.canvas = null;
+    this.ctx = null;
+    this.waveCanvas = null;
+    this.waveCtx = null;
+    this.onDestroy();
+  }
+}
+
+export class ComposerAuroraOverlay extends BaseAuroraOverlay {
+  private geom: ComposerFrameGeometry | null = null;
+  private outerSamples: PerimeterSample[] = [];
+  private waveOuterPts: WavePoint[] = [];
+  private waveMidPts: WavePoint[] = [];
+  private wavePrimaryPts: WavePoint[] = [];
+  private waveRimInnerPts: WavePoint[] = [];
+
+  constructor(opts: ComposerAuroraOptions) {
+    super(opts, COMPOSER_AURORA_HOST_ID, 18, 140);
+  }
+
+  protected syncGeometry(): boolean {
     if (!this.canvas || !this.ctx) return false;
     const el = findPrimaryComposerCard();
     if (!el) {
-      if (this.canvas.style.display !== 'none') this.canvas.style.display = 'none';
       this.geom = null;
-      return false;
+      return this.hideCanvas();
     }
-    if (el !== this.observedEl) {
-      if (this.observedEl && this.resizeObserver) {
-        try {
-          this.resizeObserver.unobserve(this.observedEl);
-        } catch {
-          // 忽略节点卸载异常
-        }
-      }
-      this.observedEl = el;
-      this.resizeObserver?.observe(el);
-    }
+    this.observeTarget(el);
 
     const geom = measureComposerFrameGeometry(el);
     if (!geom) {
-      if (this.canvas.style.display !== 'none') this.canvas.style.display = 'none';
       this.geom = null;
-      return false;
+      return this.hideCanvas();
     }
 
     this.geom = geom;
@@ -741,26 +993,7 @@ export class ComposerAuroraOverlay {
       this.lastGeomKey = geomKey;
       const cw = Math.ceil(outer.w + AURORA_CANVAS_BLEED * 2);
       const ch = Math.ceil(outer.h + AURORA_CANVAS_BLEED * 2);
-      const nextDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5));
-      this.canvasW = cw;
-      this.canvasH = ch;
-      this.canvas.style.width = `${cw}px`;
-      this.canvas.style.height = `${ch}px`;
-      this.canvas.style.transform = `translate3d(${outer.x - AURORA_CANVAS_BLEED}px, ${outer.y - AURORA_CANVAS_BLEED}px, 0)`;
-      const pw = Math.round(cw * nextDpr);
-      const ph = Math.round(ch * nextDpr);
-      if (this.canvas.width !== pw || this.canvas.height !== ph) {
-        this.canvas.width = pw;
-        this.canvas.height = ph;
-      }
-      this.ctx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-      if (this.waveCanvas && this.waveCtx) {
-        if (this.waveCanvas.width !== pw || this.waveCanvas.height !== ph) {
-          this.waveCanvas.width = pw;
-          this.waveCanvas.height = ph;
-        }
-        this.waveCtx.setTransform(nextDpr, 0, 0, nextDpr, 0, 0);
-      }
+      this.applyCanvasSurface(cw, ch, outer.x - AURORA_CANVAS_BLEED, outer.y - AURORA_CANVAS_BLEED);
 
       const ox = AURORA_CANVAS_BLEED;
       const oy = AURORA_CANVAS_BLEED;
@@ -772,49 +1005,16 @@ export class ComposerAuroraOverlay {
       this.waveRimInnerPts = allocPts();
     }
 
-    const nextZ = resolveSafeOverlayZIndex(el);
-    if (nextZ !== this.lastZIndex) {
-      this.lastZIndex = nextZ;
-      this.canvas.style.zIndex = String(nextZ);
-    }
-
-    if (this.canvas.style.display !== 'block' && this.isActive() && performance.now() >= this.layoutPauseUntilMs) {
-      this.canvas.style.display = 'block';
-    }
-    return true;
+    return this.finalizeGeometryOverlay(el);
   }
 
-  private renderFrame(now: number, dt: number): boolean {
+  protected renderFrame(now: number, dt: number): boolean {
     const ctx = this.ctx;
     const geom = this.geom;
     if (!ctx || !geom || this.outerSamples.length === 0) {
       return this.state === 'working';
     }
-
-    // 1. 顺滑追踪当前对话 TPS 速度倍率，相位单调连续递增（消除整圈取模导致的波浪相位跳变）
-    this.currentSpeedRate += (this.targetSpeedRate - this.currentSpeedRate) * Math.min(1, dt * 6);
-    this.phase += (dt * this.currentSpeedRate) / this.baseLapSec;
-
-    // 2. 更新整体淡入 / 渐隐透明度状态机
-    if (this.state === 'working') {
-      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 2.4);
-    } else if (this.holdUntilMs > 0 && now < this.holdUntilMs) {
-      this.masterOpacity = Math.min(1, this.masterOpacity + dt * 3.2);
-    } else {
-      if (this.fadeStartMs === 0) {
-        this.fadeStartMs = now;
-        if (this.state === 'success' || this.state === 'warning' || this.state === 'error') {
-          this.setVisualStage(`fading-${this.state}`);
-        }
-      }
-      const progress = Math.min(1, (now - this.fadeStartMs) / Math.max(200, this.fadeDurationMs));
-      this.masterOpacity = Math.pow(1 - progress, 2.2);
-      if (progress >= 1 || this.masterOpacity <= 0.004) {
-        this.masterOpacity = 0;
-        ctx.clearRect(0, 0, this.canvasW, this.canvasH);
-        return false;
-      }
-    }
+    if (!this.advanceEnvelope(now, dt)) return false;
 
     const op = this.masterOpacity;
     const stops = this.activeStops;
@@ -834,20 +1034,22 @@ export class ComposerAuroraOverlay {
 
     ctx.clearRect(0, 0, this.canvasW, this.canvasH);
 
-    // 3. 构建单次连续圆锥渐变（复用于波浪离屏缓冲与主画布，零分段线段、零竖纹）
+    // 3. 单次采样 24 段 OKLab 色带并复用于主画布与离屏波浪画布，减少 50% 色带采样开销
+    const stepCount = 24;
+    const sampledColors: string[] = [];
+    for (let i = 0; i <= stepCount; i++) {
+      const [r, gr, b] = samplePeriodicSpectrum(stops, i / stepCount);
+      sampledColors.push(`rgb(${r},${gr},${b})`);
+    }
     const buildConicFill = (targetCtx: CanvasRenderingContext2D): CanvasGradient | string => {
       if (typeof targetCtx.createConicGradient === 'function') {
         const g = targetCtx.createConicGradient(conicPhase * Math.PI * 2, 0, 0);
-        const stepCount = 24;
         for (let i = 0; i <= stepCount; i++) {
-          const t = i / stepCount;
-          const [r, gr, b] = samplePeriodicSpectrum(stops, t);
-          g.addColorStop(t, `rgb(${r},${gr},${b})`);
+          g.addColorStop(i / stepCount, sampledColors[i]);
         }
         return g;
       }
-      const [r, gr, b] = stops[0];
-      return `rgb(${r},${gr},${b})`;
+      return sampledColors[0];
     };
 
     const mainConicFill = buildConicFill(ctx);
@@ -855,11 +1057,13 @@ export class ComposerAuroraOverlay {
     const waveCanvas = this.waveCanvas;
     const waveConicFill = waveCtx ? buildConicFill(waveCtx) : mainConicFill;
 
-    // 4. 采样多列顺向行波位移点集（外层漫射波浪晕 + 叠层二次浪带 + 主传播液态浪带 + 波峰流光脊）
-    const outerAmp = this.subtle ? 10 : 16.5;
-    const midAmp = this.subtle ? 7.5 : 12.2;
-    const primaryAmp = this.subtle ? 6.5 : 10.8;
-    const maxRidgeThick = this.subtle ? 1.8 : 2.8;
+    // 4. 采样多列顺向行波位移点集 + 有机呼吸节律（外层漫射波浪晕 + 叠层二次浪带 + 主传播液态浪带 + 波峰流光脊）
+    const breath = evalAuroraBreathing(this.breathTimeSec, this.subtle, this.breathing);
+    const breathOp = op * breath.opacityScale;
+    const outerAmp = (this.subtle ? 10 : 16.5) * breath.spreadScale;
+    const midAmp = (this.subtle ? 7.5 : 12.2) * breath.spreadScale;
+    const primaryAmp = (this.subtle ? 6.5 : 10.8) * (0.85 + (breath.spreadScale - 1) * 0.65 + 0.15);
+    const maxRidgeThick = (this.subtle ? 1.8 : 2.8) * (0.9 + breath.level * 0.22);
     const sampleCount = this.outerSamples.length;
     for (let i = 0; i < sampleCount; i++) {
       const pt = this.outerSamples[i];
@@ -910,9 +1114,9 @@ export class ComposerAuroraOverlay {
 
         ctx.save();
         ctx.globalCompositeOperation = blendMode;
-        ctx.globalAlpha = alpha;
+        ctx.globalAlpha = Math.min(1, alpha);
         if (blurPx > 0 && 'filter' in ctx) {
-          ctx.filter = `blur(${blurPx}px)`;
+          ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
         }
         ctx.drawImage(waveCanvas, 0, 0, this.canvasW, this.canvasH);
         ctx.restore();
@@ -931,33 +1135,34 @@ export class ComposerAuroraOverlay {
       }
       ctx.translate(cxBox, cyBox);
       ctx.scale(halfW, halfH);
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = Math.min(1, alpha);
       ctx.fillStyle = mainConicFill;
       ctx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
       ctx.restore();
     };
 
     // 5. Pass 1: 多层传播波浪带（外层羽化浪晕 -> 叠层二次丝绸波 -> 主传播液态波 -> 游走波峰亮脊）
-    const outerHaloAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.42) : this.subtle ? 0.24 : 0.36) * op;
-    compositeWaveLayer(this.waveOuterPts, null, outerHaloAlpha, this.subtle ? 7.5 : 10.5);
+    const outerHaloAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.28 : 0.42) : this.subtle ? 0.24 : 0.36) * breathOp);
+    compositeWaveLayer(this.waveOuterPts, null, outerHaloAlpha, (this.subtle ? 7.5 : 10.5) * breath.blurScale);
 
-    const midWaveAlpha = (this.isDark ? (this.subtle ? 0.34 : 0.48) : this.subtle ? 0.28 : 0.42) * op;
-    compositeWaveLayer(this.waveMidPts, null, midWaveAlpha, this.subtle ? 3.2 : 4.4);
+    const midWaveAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.34 : 0.48) : this.subtle ? 0.28 : 0.42) * breathOp);
+    compositeWaveLayer(this.waveMidPts, null, midWaveAlpha, (this.subtle ? 3.2 : 4.4) * breath.blurScale);
 
-    const primaryWaveAlpha = (this.isDark ? (this.subtle ? 0.44 : 0.62) : this.subtle ? 0.36 : 0.54) * op;
-    compositeWaveLayer(this.wavePrimaryPts, null, primaryWaveAlpha, this.subtle ? 1.5 : 2.0);
+    const primaryWaveAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.44 : 0.62) : this.subtle ? 0.36 : 0.54) * breathOp);
+    compositeWaveLayer(this.wavePrimaryPts, null, primaryWaveAlpha, (this.subtle ? 1.5 : 2.0) * breath.blurScale);
 
-    const crestRidgeAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.34 : 0.48) * op;
+    const crestRidgeAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.34 : 0.48) * breathOp);
     compositeWaveLayer(
       this.wavePrimaryPts,
       this.waveRimInnerPts,
       crestRidgeAlpha,
-      this.subtle ? 0.8 : 1.1,
+      (this.subtle ? 0.8 : 1.1) * breath.blurScale,
       this.isDark ? 'lighter' : 'source-over'
     );
 
-    // 6. Pass 2: 单次连续圆锥渐变铺满整圈内外框间隙 + 内侧柔亮光缘
-    const channelAlpha = (this.isDark ? (this.subtle ? 0.58 : 0.82) : this.subtle ? 0.46 : 0.66) * op;
+    // 6. Pass 2: 单次连续圆锥渐变铺满整圈内外框间隙 + 内侧柔亮光缘（槽内亮度使用更克制的呼吸调制保持清晰边界）
+    const channelBreathOp = op * (0.78 + (breath.opacityScale - 0.78) * 0.68);
+    const channelAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.58 : 0.82) : this.subtle ? 0.46 : 0.66) * channelBreathOp);
     ctx.save();
     traceRoundedRect(ctx, ox, oy, outer.w, outer.h, outer.r);
     ctx.clip();
@@ -968,7 +1173,7 @@ export class ComposerAuroraOverlay {
     ctx.fillRect(-fillSpanX, -fillSpanY, fillSpanX * 2, fillSpanY * 2);
     ctx.restore();
 
-    const rimBoostAlpha = (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.24 : 0.34) * op;
+    const rimBoostAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.24 : 0.34) * breathOp);
     ctx.save();
     traceRoundedRect(ctx, ix - 1.5, iy - 1.5, inner.w + 3, inner.h + 3, inner.r + 1.5);
     ctx.clip();
@@ -991,32 +1196,253 @@ export class ComposerAuroraOverlay {
     return true;
   }
 
-  public destroy(): void {
-    this.destroyed = true;
-    this.stopLoop();
-    if (this.layoutResumeTimer !== null) {
-      window.clearTimeout(this.layoutResumeTimer);
-      this.layoutResumeTimer = null;
-    }
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
-    this.observedEl = null;
-    while (this.disposers.length > 0) {
-      try {
-        this.disposers.pop()?.();
-      } catch {
-        // 忽略清理异常
-      }
-    }
-    this.canvas?.remove();
-    this.canvas = null;
-    this.ctx = null;
-    this.waveCanvas = null;
-    this.waveCtx = null;
+  protected override onDestroy(): void {
     this.waveOuterPts = [];
     this.waveMidPts = [];
     this.wavePrimaryPts = [];
     this.waveRimInnerPts = [];
+  }
+}
+
+interface ConversationBottomGeometry {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  composerCutout: { x: number; y: number; w: number; h: number; r: number } | null;
+}
+
+function measureConversationBottomGeometry(viewEl: HTMLElement): ConversationBottomGeometry | null {
+  const r = viewEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const left = Math.max(0, Math.round(r.left));
+  const right = Math.min(vw, Math.round(r.right));
+  const bottom = Math.min(vh, Math.round(r.bottom));
+  const width = right - left;
+  if (width < 200 || bottom < 120) return null;
+
+  const visibleViewH = Math.max(120, bottom - Math.max(0, r.top));
+  const height = Math.max(108, Math.min(240, Math.round(visibleViewH * 0.28)));
+  const top = Math.max(0, bottom - height);
+
+  let composerCutout: ConversationBottomGeometry['composerCutout'] = null;
+  const composer = findPrimaryComposerCard();
+  if (composer && (viewEl.contains(composer) || composer.closest('[data-testid="conversation-view"]') === viewEl)) {
+    const cr = composer.getBoundingClientRect();
+    if (cr.width >= 120 && cr.height >= 36 && cr.bottom > top && cr.top < bottom) {
+      const rawR = Number.parseFloat(window.getComputedStyle(composer).borderTopLeftRadius || '');
+      const radius = Number.isFinite(rawR) ? Math.max(8, Math.min(28, Math.round(rawR))) : 16;
+      composerCutout = {
+        x: cr.left - left,
+        y: cr.top - top,
+        w: cr.width,
+        h: cr.height,
+        r: radius
+      };
+    }
+  }
+
+  return { left, top, width, height, composerCutout };
+}
+
+/**
+ * 贴合对话任务详情视口底边的流光极光地平线覆盖层（净室独立 fixed canvas，不侵入宿主 DOM 与 Containing Block）。
+ * @author wangrong
+ */
+export class ConversationBottomAuroraOverlay extends BaseAuroraOverlay {
+  private geom: ConversationBottomGeometry | null = null;
+
+  constructor(opts: ComposerAuroraOptions) {
+    super(opts, CONVERSATION_AURORA_HOST_ID, 16, 160);
+  }
+
+  protected syncGeometry(): boolean {
+    if (!this.canvas || !this.ctx) return false;
+    const viewEl = findPrimaryConversationView();
+    if (!viewEl) {
+      this.geom = null;
+      return this.hideCanvas();
+    }
+    this.observeTarget(viewEl);
+
+    const geom = measureConversationBottomGeometry(viewEl);
+    if (!geom) {
+      this.geom = null;
+      return this.hideCanvas();
+    }
+
+    this.geom = geom;
+    const cut = geom.composerCutout;
+    const geomKey = `${geom.left}|${geom.top}|${geom.width}|${geom.height}|${cut ? `${Math.round(cut.x)}:${Math.round(cut.y)}:${Math.round(cut.w)}:${Math.round(cut.h)}` : 'none'}`;
+    if (geomKey !== this.lastGeomKey) {
+      this.lastGeomKey = geomKey;
+      this.applyCanvasSurface(geom.width, geom.height, geom.left, geom.top);
+    }
+
+    return this.finalizeGeometryOverlay(viewEl);
+  }
+
+  protected renderFrame(now: number, dt: number): boolean {
+    const ctx = this.ctx;
+    const geom = this.geom;
+    if (!ctx || !geom || this.canvasW <= 0 || this.canvasH <= 0) {
+      return this.state === 'working';
+    }
+    if (!this.advanceEnvelope(now, dt)) return false;
+
+    const w = this.canvasW;
+    const h = this.canvasH;
+    const op = this.masterOpacity;
+    const stops = this.activeStops;
+    const phase = this.phase;
+    const shift = ((phase % 1) + 1) % 1;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // 单次采样横向 20 段 OKLab 色带并复用于 3 层波浪渐变与底边脊线，削减 66% 每帧色带计算与渐变分配
+    const samples = 20;
+    const sampledStops: Array<{ t: number; rgb: RgbTriplet; smoothEdge: number }> = [];
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const edgeFade = t < 0.07 ? t / 0.07 : t > 0.93 ? (1 - t) / 0.07 : 1;
+      sampledStops.push({
+        t,
+        rgb: samplePeriodicSpectrum(stops, t - shift),
+        smoothEdge: edgeFade * edgeFade * (3 - 2 * edgeFade)
+      });
+    }
+    const buildHorizonGradient = (targetCtx: CanvasRenderingContext2D, alphaScale: number): CanvasGradient => {
+      const grad = targetCtx.createLinearGradient(0, 0, w, 0);
+      for (const s of sampledStops) {
+        const [r, g, b] = s.rgb;
+        grad.addColorStop(s.t, `rgba(${r},${g},${b},${(alphaScale * s.smoothEdge).toFixed(4)})`);
+      }
+      return grad;
+    };
+
+    // 1. 底部广域极光漫射幕（由下至上平滑羽化衰减，并叠加有机呼吸起伏）
+    const breath = evalAuroraBreathing(this.breathTimeSec, this.subtle, this.breathing);
+    const breathOp = op * breath.opacityScale;
+    const washAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.24 : 0.34) : this.subtle ? 0.16 : 0.24) * breathOp);
+    const waveCtx = this.waveCtx;
+    const waveCanvas = this.waveCanvas;
+    const ribbonTargetCtx = waveCtx ?? ctx;
+    const waveHorizonGrad = buildHorizonGradient(ribbonTargetCtx, 1);
+
+    const drawRibbonWave = (
+      baseHeightRatio: number,
+      ampRatio: number,
+      phaseOffset: number,
+      useSecondary: boolean,
+      alpha: number,
+      blurPx: number,
+      blendMode: GlobalCompositeOperation = 'source-over'
+    ): void => {
+      if (alpha <= 0.002) return;
+      if (waveCtx && waveCanvas) {
+        waveCtx.clearRect(0, 0, w, h);
+      }
+      ribbonTargetCtx.save();
+      const segs = 48;
+      ribbonTargetCtx.beginPath();
+      ribbonTargetCtx.moveTo(0, h);
+      for (let i = 0; i <= segs; i++) {
+        const u = i / segs;
+        const x = u * w;
+        const env = Math.sin(u * Math.PI);
+        const edge = Math.pow(Math.max(0, env), 0.38);
+        const wave = useSecondary
+          ? evalAuroraSecondaryWave(u, phase + phaseOffset)
+          : evalAuroraWaveCrest(u, phase + phaseOffset);
+        const lift = (baseHeightRatio + wave * ampRatio) * h * edge;
+        ribbonTargetCtx.lineTo(x, Math.max(4, h - lift));
+      }
+      ribbonTargetCtx.lineTo(w, h);
+      ribbonTargetCtx.closePath();
+      ribbonTargetCtx.fillStyle = waveHorizonGrad;
+      ribbonTargetCtx.fill();
+
+      // 垂直方向顶部自然衰减，使极光幕柔顺融入对话区
+      ribbonTargetCtx.globalCompositeOperation = 'destination-in';
+      const vMask = ribbonTargetCtx.createLinearGradient(0, h, 0, Math.max(0, h * (1 - baseHeightRatio - ampRatio - 0.15)));
+      vMask.addColorStop(0, 'rgba(0,0,0,1)');
+      vMask.addColorStop(0.42, 'rgba(0,0,0,0.62)');
+      vMask.addColorStop(0.78, 'rgba(0,0,0,0.18)');
+      vMask.addColorStop(1, 'rgba(0,0,0,0)');
+      ribbonTargetCtx.fillStyle = vMask;
+      ribbonTargetCtx.fillRect(0, 0, w, h);
+      ribbonTargetCtx.restore();
+
+      if (waveCtx && waveCanvas) {
+        ctx.save();
+        ctx.globalCompositeOperation = blendMode;
+        ctx.globalAlpha = Math.min(1, alpha);
+        if (blurPx > 0 && 'filter' in ctx) {
+          ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
+        }
+        ctx.drawImage(waveCanvas, 0, 0, w, h);
+        ctx.restore();
+      }
+    };
+
+    // Pass 1: 外层广域极光幕 + 双层游走液态极光波浪带（呼吸时控制抬升上限防止顶部裁边）
+    const washLiftScale = 0.84 + (breath.spreadScale - 0.74) * 0.5;
+    drawRibbonWave(
+      0.40 * washLiftScale,
+      0.32 * washLiftScale,
+      0,
+      false,
+      washAlpha,
+      (this.subtle ? 12 : 18) * breath.blurScale
+    );
+    const midAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.28 : 0.42) : this.subtle ? 0.20 : 0.30) * breathOp);
+    drawRibbonWave(
+      0.24 * breath.spreadScale,
+      0.26 * breath.spreadScale,
+      0.23,
+      true,
+      midAlpha,
+      (this.subtle ? 6 : 9) * breath.blurScale
+    );
+    const coreAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.34 : 0.50) : this.subtle ? 0.24 : 0.36) * breathOp);
+    drawRibbonWave(
+      0.12 * breath.spreadScale,
+      0.18 * breath.spreadScale,
+      0.55,
+      false,
+      coreAlpha,
+      (this.subtle ? 2.5 : 4) * breath.blurScale,
+      this.isDark ? 'lighter' : 'source-over'
+    );
+
+    // Pass 2: 贴紧对话任务详情最底边的 2.5px 液态棱镜流光脊与呼吸游走亮核
+    const ridgeAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.72 : 0.92) : this.subtle ? 0.58 : 0.78) * breathOp);
+    ctx.save();
+    ctx.fillStyle = buildHorizonGradient(ctx, ridgeAlpha);
+    ctx.fillRect(0, h - 2.5, w, 2.5);
+    const glowBarH = (this.subtle ? 7 : 11) * breath.spreadScale;
+    const glowBarGrad = ctx.createLinearGradient(0, h, 0, h - glowBarH);
+    const [hr, hg, hb] = sampledStops[samples / 2].rgb;
+    glowBarGrad.addColorStop(0, `rgba(${hr},${hg},${hb},${Math.min(1, ridgeAlpha * (0.36 + breath.level * 0.16)).toFixed(4)})`);
+    glowBarGrad.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+    ctx.fillStyle = glowBarGrad;
+    ctx.fillRect(0, h - glowBarH, w, glowBarH);
+    ctx.restore();
+
+    // Pass 3: 若主输入框位于极光漫射区内，轻柔镂空输入框正文区域，保持输入文本 100% 锐利清澈
+    const cut = geom.composerCutout;
+    if (cut) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#000';
+      traceRoundedRect(ctx, cut.x + 1, cut.y + 1, Math.max(0, cut.w - 2), Math.max(0, cut.h - 2), Math.max(0, cut.r - 1));
+      ctx.fill();
+      ctx.restore();
+    }
+
+    return true;
   }
 }
 
@@ -1042,6 +1468,8 @@ export function resolveAccentPalette(preset?: PrismAccentPreset): AccentPalette 
 
 interface HostThemePalette {
   isDark: boolean;
+  /** 扁平精简主题：取消输入框与面板的多余弥散阴影与玻璃内高光 */
+  flat?: boolean;
   background: string;
   foreground: string;
   secondary: string;
@@ -1384,6 +1812,388 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     composerFocusBorder: 'rgba(136, 192, 208, 0.58)',
     scrollThumb: 'rgba(216, 222, 233, 0.24)',
     scrollThumbHover: 'rgba(216, 222, 233, 0.42)'
+  },
+  'github-light': {
+    isDark: false,
+    flat: true,
+    background: '#f6f8fa',
+    foreground: '#1f2328',
+    secondary: '#eef2f6',
+    secondaryFg: '#1f2328',
+    muted: '#e4eaf1',
+    mutedFg: '#59636e',
+    placeholder: '#6e7781',
+    sidebar: '#f0f3f6',
+    sidebarSecondary: '#e6ebf1',
+    sidebarMuted: '#e9eef4',
+    content: '#f6f8fa',
+    card: '#ffffff',
+    cardBorder: 'rgba(31, 35, 40, 0.14)',
+    border: 'rgba(31, 35, 40, 0.14)',
+    shell: '#f0f3f6',
+    glass: '#ffffff',
+    glassBorder: 'rgba(31, 35, 40, 0.15)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(31, 35, 40, 0.24)',
+    onyxFrame: '#eef2f6',
+    onyxWell: '#e4eaf1',
+    onyxRaised: '#ffffff',
+    onyxSelected: '#ddf4ff',
+    onyxKey: '#e8edf3',
+    codeBlockBg: '#f3f6f9',
+    homeGlow: 'none',
+    composerBg: '#ffffff',
+    composerBorder: 'rgba(31, 35, 40, 0.16)',
+    composerFocusBorder: 'rgba(9, 105, 218, 0.65)',
+    scrollThumb: 'rgba(89, 99, 110, 0.26)',
+    scrollThumbHover: 'rgba(89, 99, 110, 0.44)'
+  },
+  snow: {
+    isDark: false,
+    flat: true,
+    background: '#eceff4',
+    foreground: '#2e3440',
+    secondary: '#e5e9f0',
+    secondaryFg: '#2e3440',
+    muted: '#d8dee9',
+    mutedFg: '#4c566a',
+    placeholder: '#6c778c',
+    sidebar: '#eaedf3',
+    sidebarSecondary: '#dfe5ee',
+    sidebarMuted: '#e2e7f0',
+    content: '#eceff4',
+    card: '#f8fafc',
+    cardBorder: 'rgba(46, 52, 64, 0.14)',
+    border: 'rgba(46, 52, 64, 0.14)',
+    shell: '#eaedf3',
+    glass: '#f8fafc',
+    glassBorder: 'rgba(46, 52, 64, 0.15)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(46, 52, 64, 0.24)',
+    onyxFrame: '#e5e9f0',
+    onyxWell: '#d8dee9',
+    onyxRaised: '#f8fafc',
+    onyxSelected: '#d4e2f0',
+    onyxKey: '#dfe5ee',
+    codeBlockBg: '#e5e9f0',
+    homeGlow: 'none',
+    composerBg: '#f8fafc',
+    composerBorder: 'rgba(46, 52, 64, 0.16)',
+    composerFocusBorder: 'rgba(67, 101, 140, 0.64)',
+    scrollThumb: 'rgba(76, 86, 106, 0.26)',
+    scrollThumbHover: 'rgba(76, 86, 106, 0.44)'
+  },
+  'solarized-light': {
+    isDark: false,
+    flat: true,
+    background: '#fdf6e3',
+    foreground: '#2f454c',
+    secondary: '#f3ecd9',
+    secondaryFg: '#2f454c',
+    muted: '#e8e0c9',
+    mutedFg: '#52676f',
+    placeholder: '#73888f',
+    sidebar: '#f3ecd9',
+    sidebarSecondary: '#e8e0c9',
+    sidebarMuted: '#ece5d1',
+    content: '#fdf6e3',
+    card: '#fffcf2',
+    cardBorder: 'rgba(47, 69, 76, 0.15)',
+    border: 'rgba(47, 69, 76, 0.15)',
+    shell: '#f3ecd9',
+    glass: '#fffcf2',
+    glassBorder: 'rgba(47, 69, 76, 0.16)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(47, 69, 76, 0.22)',
+    onyxFrame: '#f3ecd9',
+    onyxWell: '#e8e0c9',
+    onyxRaised: '#fffcf2',
+    onyxSelected: '#dbeaf0',
+    onyxKey: '#ece5d1',
+    codeBlockBg: '#f3ecd9',
+    homeGlow: 'none',
+    composerBg: '#fffcf2',
+    composerBorder: 'rgba(47, 69, 76, 0.18)',
+    composerFocusBorder: 'rgba(22, 104, 158, 0.62)',
+    scrollThumb: 'rgba(82, 103, 111, 0.26)',
+    scrollThumbHover: 'rgba(82, 103, 111, 0.46)'
+  },
+  'stone-light': {
+    isDark: false,
+    flat: true,
+    background: '#f5f4f0',
+    foreground: '#262421',
+    secondary: '#eceae4',
+    secondaryFg: '#262421',
+    muted: '#e2dfd7',
+    mutedFg: '#5f5a53',
+    placeholder: '#7c766e',
+    sidebar: '#efede7',
+    sidebarSecondary: '#e6e3db',
+    sidebarMuted: '#e9e6df',
+    content: '#f5f4f0',
+    card: '#ffffff',
+    cardBorder: 'rgba(38, 36, 33, 0.13)',
+    border: 'rgba(38, 36, 33, 0.13)',
+    shell: '#efede7',
+    glass: '#ffffff',
+    glassBorder: 'rgba(38, 36, 33, 0.14)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(38, 36, 33, 0.22)',
+    onyxFrame: '#eceae4',
+    onyxWell: '#e2dfd7',
+    onyxRaised: '#ffffff',
+    onyxSelected: '#f2e3dc',
+    onyxKey: '#e7e4dc',
+    codeBlockBg: '#f0eee8',
+    homeGlow: 'none',
+    composerBg: '#ffffff',
+    composerBorder: 'rgba(38, 36, 33, 0.16)',
+    composerFocusBorder: 'rgba(179, 74, 39, 0.60)',
+    scrollThumb: 'rgba(95, 90, 83, 0.26)',
+    scrollThumbHover: 'rgba(95, 90, 83, 0.45)'
+  },
+  'mono-light': {
+    isDark: false,
+    flat: true,
+    background: '#fafafa',
+    foreground: '#09090b',
+    secondary: '#f4f4f5',
+    secondaryFg: '#18181b',
+    muted: '#e4e4e7',
+    mutedFg: '#52525b',
+    placeholder: '#71717a',
+    sidebar: '#f4f4f5',
+    sidebarSecondary: '#e4e4e7',
+    sidebarMuted: '#ececef',
+    content: '#fafafa',
+    card: '#ffffff',
+    cardBorder: 'rgba(24, 24, 27, 0.12)',
+    border: 'rgba(24, 24, 27, 0.12)',
+    shell: '#f4f4f5',
+    glass: '#ffffff',
+    glassBorder: 'rgba(24, 24, 27, 0.14)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(9, 9, 11, 0.24)',
+    onyxFrame: '#f4f4f5',
+    onyxWell: '#e4e4e7',
+    onyxRaised: '#ffffff',
+    onyxSelected: '#e4e4e7',
+    onyxKey: '#ececef',
+    codeBlockBg: '#f4f4f5',
+    homeGlow: 'none',
+    composerBg: '#ffffff',
+    composerBorder: 'rgba(24, 24, 27, 0.16)',
+    composerFocusBorder: 'rgba(24, 24, 27, 0.56)',
+    scrollThumb: 'rgba(82, 82, 91, 0.25)',
+    scrollThumbHover: 'rgba(82, 82, 91, 0.45)'
+  },
+  mocha: {
+    isDark: true,
+    background: '#181825',
+    foreground: '#cdd6f4',
+    secondary: '#1e1e2e',
+    secondaryFg: '#cdd6f4',
+    muted: '#313244',
+    mutedFg: '#a6adc8',
+    placeholder: '#7f849c',
+    sidebar: '#181825',
+    sidebarSecondary: '#242436',
+    sidebarMuted: '#252538',
+    content: '#181825',
+    card: '#1e1e2e',
+    cardBorder: 'rgba(205, 214, 244, 0.11)',
+    border: 'rgba(205, 214, 244, 0.12)',
+    shell: '#161622',
+    glass: '#1e1e2e',
+    glassBorder: 'rgba(205, 214, 244, 0.15)',
+    glassHighlight: 'rgba(205, 214, 244, 0.05)',
+    scrim: 'rgba(11, 11, 18, 0.68)',
+    onyxFrame: '#1e1e2e',
+    onyxWell: '#11111b',
+    onyxRaised: '#313244',
+    onyxSelected: '#3b3c52',
+    onyxKey: '#2b2c3e',
+    codeBlockBg: '#181825',
+    homeGlow: 'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(203, 166, 247, 0.11), transparent 72%)',
+    composerBg: '#1e1e2e',
+    composerBorder: 'rgba(205, 214, 244, 0.15)',
+    composerFocusBorder: 'rgba(203, 166, 247, 0.56)',
+    scrollThumb: 'rgba(166, 173, 200, 0.24)',
+    scrollThumbHover: 'rgba(166, 173, 200, 0.42)'
+  },
+  'rose-pine': {
+    isDark: true,
+    background: '#191724',
+    foreground: '#e0def4',
+    secondary: '#1f1d2e',
+    secondaryFg: '#e0def4',
+    muted: '#26233a',
+    mutedFg: '#9e9ab8',
+    placeholder: '#74708f',
+    sidebar: '#191724',
+    sidebarSecondary: '#232034',
+    sidebarMuted: '#26233a',
+    content: '#191724',
+    card: '#1f1d2e',
+    cardBorder: 'rgba(224, 222, 244, 0.11)',
+    border: 'rgba(224, 222, 244, 0.12)',
+    shell: '#161420',
+    glass: '#1f1d2e',
+    glassBorder: 'rgba(224, 222, 244, 0.14)',
+    glassHighlight: 'rgba(235, 188, 186, 0.05)',
+    scrim: 'rgba(13, 11, 20, 0.68)',
+    onyxFrame: '#1f1d2e',
+    onyxWell: '#14121e',
+    onyxRaised: '#2a273f',
+    onyxSelected: '#393552',
+    onyxKey: '#26233a',
+    codeBlockBg: '#191724',
+    homeGlow: 'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(235, 188, 186, 0.10), transparent 72%)',
+    composerBg: '#1f1d2e',
+    composerBorder: 'rgba(224, 222, 244, 0.15)',
+    composerFocusBorder: 'rgba(235, 188, 186, 0.54)',
+    scrollThumb: 'rgba(158, 154, 184, 0.24)',
+    scrollThumbHover: 'rgba(158, 154, 184, 0.42)'
+  },
+  tokyo: {
+    isDark: true,
+    background: '#16161e',
+    foreground: '#c0caf5',
+    secondary: '#1a1b26',
+    secondaryFg: '#c0caf5',
+    muted: '#24283b',
+    mutedFg: '#9aa5ce',
+    placeholder: '#69739c',
+    sidebar: '#16161e',
+    sidebarSecondary: '#1f2335',
+    sidebarMuted: '#222536',
+    content: '#16161e',
+    card: '#1a1b26',
+    cardBorder: 'rgba(192, 202, 245, 0.11)',
+    border: 'rgba(192, 202, 245, 0.12)',
+    shell: '#14141c',
+    glass: '#1a1b26',
+    glassBorder: 'rgba(192, 202, 245, 0.15)',
+    glassHighlight: 'rgba(122, 162, 247, 0.05)',
+    scrim: 'rgba(10, 11, 18, 0.70)',
+    onyxFrame: '#1a1b26',
+    onyxWell: '#13141c',
+    onyxRaised: '#292e42',
+    onyxSelected: '#333952',
+    onyxKey: '#24283b',
+    codeBlockBg: '#16161e',
+    homeGlow: 'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(122, 162, 247, 0.11), transparent 72%)',
+    composerBg: '#1a1b26',
+    composerBorder: 'rgba(192, 202, 245, 0.15)',
+    composerFocusBorder: 'rgba(122, 162, 247, 0.56)',
+    scrollThumb: 'rgba(154, 165, 206, 0.24)',
+    scrollThumbHover: 'rgba(154, 165, 206, 0.42)'
+  },
+  'one-dark': {
+    isDark: true,
+    flat: true,
+    background: '#21252b',
+    foreground: '#dce1ea',
+    secondary: '#282c34',
+    secondaryFg: '#dce1ea',
+    muted: '#2f343f',
+    mutedFg: '#9da5b4',
+    placeholder: '#737b8a',
+    sidebar: '#21252b',
+    sidebarSecondary: '#2c313a',
+    sidebarMuted: '#2d323b',
+    content: '#21252b',
+    card: '#282c34',
+    cardBorder: 'rgba(220, 225, 234, 0.11)',
+    border: 'rgba(220, 225, 234, 0.12)',
+    shell: '#1e2227',
+    glass: '#282c34',
+    glassBorder: 'rgba(220, 225, 234, 0.14)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(18, 21, 26, 0.68)',
+    onyxFrame: '#262a32',
+    onyxWell: '#1b1f25',
+    onyxRaised: '#323844',
+    onyxSelected: '#3b4252',
+    onyxKey: '#2f343f',
+    codeBlockBg: '#21252b',
+    homeGlow: 'none',
+    composerBg: '#282c34',
+    composerBorder: 'rgba(220, 225, 234, 0.15)',
+    composerFocusBorder: 'rgba(97, 175, 239, 0.60)',
+    scrollThumb: 'rgba(157, 165, 180, 0.24)',
+    scrollThumbHover: 'rgba(157, 165, 180, 0.42)'
+  },
+  'github-dark': {
+    isDark: true,
+    flat: true,
+    background: '#0d1117',
+    foreground: '#e6edf3',
+    secondary: '#161b22',
+    secondaryFg: '#e6edf3',
+    muted: '#1c2128',
+    mutedFg: '#8d96a0',
+    placeholder: '#656d76',
+    sidebar: '#0d1117',
+    sidebarSecondary: '#161b22',
+    sidebarMuted: '#1a1f27',
+    content: '#0d1117',
+    card: '#161b22',
+    cardBorder: 'rgba(240, 246, 252, 0.12)',
+    border: 'rgba(240, 246, 252, 0.12)',
+    shell: '#090c10',
+    glass: '#161b22',
+    glassBorder: 'rgba(240, 246, 252, 0.14)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(4, 7, 11, 0.72)',
+    onyxFrame: '#161b22',
+    onyxWell: '#090c10',
+    onyxRaised: '#21262d',
+    onyxSelected: '#1f334d',
+    onyxKey: '#21262d',
+    codeBlockBg: '#161b22',
+    homeGlow: 'none',
+    composerBg: '#161b22',
+    composerBorder: 'rgba(240, 246, 252, 0.15)',
+    composerFocusBorder: 'rgba(88, 166, 255, 0.62)',
+    scrollThumb: 'rgba(141, 150, 160, 0.24)',
+    scrollThumbHover: 'rgba(141, 150, 160, 0.42)'
+  },
+  'mono-dark': {
+    isDark: true,
+    flat: true,
+    background: '#09090b',
+    foreground: '#fafafa',
+    secondary: '#111113',
+    secondaryFg: '#f4f4f5',
+    muted: '#18181b',
+    mutedFg: '#a1a1aa',
+    placeholder: '#71717a',
+    sidebar: '#09090b',
+    sidebarSecondary: '#141417',
+    sidebarMuted: '#18181b',
+    content: '#09090b',
+    card: '#111113',
+    cardBorder: 'rgba(255, 255, 255, 0.11)',
+    border: 'rgba(255, 255, 255, 0.11)',
+    shell: '#070709',
+    glass: '#111113',
+    glassBorder: 'rgba(255, 255, 255, 0.13)',
+    glassHighlight: 'transparent',
+    scrim: 'rgba(0, 0, 0, 0.74)',
+    onyxFrame: '#111113',
+    onyxWell: '#070709',
+    onyxRaised: '#1e1e22',
+    onyxSelected: '#27272a',
+    onyxKey: '#1c1c20',
+    codeBlockBg: '#111113',
+    homeGlow: 'none',
+    composerBg: '#111113',
+    composerBorder: 'rgba(255, 255, 255, 0.14)',
+    composerFocusBorder: 'rgba(212, 212, 216, 0.56)',
+    scrollThumb: 'rgba(161, 161, 170, 0.24)',
+    scrollThumbHover: 'rgba(161, 161, 170, 0.42)'
   }
 };
 
@@ -1394,6 +2204,298 @@ export function resolveOpaquePopupBg(themeMode: PrismThemeMode, isDark: boolean)
     if (pal?.glass) return pal.glass;
   }
   return isDark ? '#11131a' : '#ffffff';
+}
+
+/** Layer 2 悬浮面板与侧栏覆盖层的统一实底语义色板。 */
+export interface Layer2SurfacePalette {
+  isDark: boolean;
+  sidebarBg: string;
+  panelBg: string;
+  surfaceRaised: string;
+  surfaceSelected: string;
+  surfaceWell: string;
+  border: string;
+  borderStrong: string;
+  scrim: string;
+  shadow: string;
+  text: string;
+  muted: string;
+  accent: string;
+  accentFg: string;
+  accentSoft: string;
+  ok: string;
+  warn: string;
+  danger: string;
+}
+
+type Layer2AccentPalette = Pick<Layer2SurfacePalette, 'accent' | 'accentFg' | 'accentSoft'>;
+
+// 强调色分别适配深浅实底，避免沿用装饰色时降低文字对比度。
+const LAYER2_DARK_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
+  prism: { accent: '#2dd4bf', accentFg: '#04131c', accentSoft: 'rgba(45, 212, 191, 0.15)' },
+  iris: { accent: '#a78bfa', accentFg: '#0d061f', accentSoft: 'rgba(167, 139, 250, 0.16)' },
+  amber: { accent: '#fbbf24', accentFg: '#1c1404', accentSoft: 'rgba(251, 191, 36, 0.16)' },
+  cobalt: { accent: '#60a5fa', accentFg: '#041326', accentSoft: 'rgba(96, 165, 250, 0.16)' },
+  model: { accent: '#2dd4bf', accentFg: '#04131c', accentSoft: 'rgba(45, 212, 191, 0.15)' }
+};
+
+// 中灰抬升底色较亮的暗色主题（北欧、摩卡、玫瑰月夜、东京夜色、原子暗夜），提亮紫/蓝强调色与状态色确保 >= 4.5:1。
+const LAYER2_MID_DARK_THEMES = new Set<Exclude<PrismThemeMode, 'host'>>([
+  'nord',
+  'mocha',
+  'rose-pine',
+  'tokyo',
+  'one-dark'
+]);
+
+const LAYER2_NORD_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
+  ...LAYER2_DARK_ACCENTS,
+  iris: { accent: '#b8a0ff', accentFg: '#0d061f', accentSoft: 'rgba(184, 160, 255, 0.16)' },
+  cobalt: { accent: '#7bb8ff', accentFg: '#041326', accentSoft: 'rgba(123, 184, 255, 0.16)' }
+};
+
+const LAYER2_LIGHT_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
+  prism: { accent: '#0f766e', accentFg: '#ffffff', accentSoft: 'rgba(15, 118, 110, 0.11)' },
+  iris: { accent: '#6d28d9', accentFg: '#ffffff', accentSoft: 'rgba(109, 40, 217, 0.11)' },
+  amber: { accent: '#9a4a06', accentFg: '#ffffff', accentSoft: 'rgba(154, 74, 6, 0.12)' },
+  cobalt: { accent: '#1d4ed8', accentFg: '#ffffff', accentSoft: 'rgba(29, 78, 216, 0.11)' },
+  model: { accent: '#0f766e', accentFg: '#ffffff', accentSoft: 'rgba(15, 118, 110, 0.11)' }
+};
+
+type Layer2ThemeDetails = Layer2AccentPalette & Pick<Layer2SurfacePalette, 'border' | 'borderStrong' | 'scrim' | 'shadow' | 'muted'>;
+
+// 仅补充悬浮层的描边、柔和阴影与可读前景，实底颜色始终复用宿主主题。
+const LAYER2_THEME_DETAILS: Record<Exclude<PrismThemeMode, 'host'>, Layer2ThemeDetails> = {
+  obsidian: {
+    ...LAYER2_DARK_ACCENTS.prism,
+    border: 'rgba(148, 163, 184, 0.16)',
+    borderStrong: 'rgba(148, 163, 184, 0.24)',
+    scrim: 'rgba(4, 6, 10, 0.58)',
+    shadow: '0 24px 64px rgba(2, 4, 10, 0.46), 0 8px 24px rgba(2, 4, 10, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04)',
+    muted: '#96a0b5'
+  },
+  pine: {
+    ...LAYER2_DARK_ACCENTS.prism,
+    accentFg: '#041714',
+    border: 'rgba(94, 234, 212, 0.14)',
+    borderStrong: 'rgba(94, 234, 212, 0.22)',
+    scrim: 'rgba(4, 11, 10, 0.58)',
+    shadow: '0 24px 64px rgba(2, 12, 9, 0.46), 0 8px 24px rgba(2, 12, 9, 0.28), inset 0 1px 0 rgba(94, 234, 212, 0.04)',
+    muted: '#8ba89f'
+  },
+  aurora: {
+    accent: '#38bdf8',
+    accentFg: '#04131c',
+    accentSoft: 'rgba(56, 189, 248, 0.15)',
+    border: 'rgba(125, 211, 252, 0.16)',
+    borderStrong: 'rgba(125, 211, 252, 0.24)',
+    scrim: 'rgba(5, 8, 20, 0.58)',
+    shadow: '0 24px 64px rgba(3, 7, 24, 0.48), 0 8px 24px rgba(5, 12, 36, 0.32), inset 0 1px 0 rgba(125, 211, 252, 0.05)',
+    muted: '#96a8cf'
+  },
+  nord: {
+    accent: '#88c0d0',
+    accentFg: '#0d1820',
+    accentSoft: 'rgba(136, 192, 208, 0.16)',
+    border: 'rgba(216, 222, 233, 0.16)',
+    borderStrong: 'rgba(216, 222, 233, 0.24)',
+    scrim: 'rgba(20, 24, 31, 0.54)',
+    shadow: '0 24px 64px rgba(14, 19, 28, 0.42), 0 8px 24px rgba(14, 19, 28, 0.26), inset 0 1px 0 rgba(216, 222, 233, 0.05)',
+    muted: '#b8c3d6'
+  },
+  crystal: {
+    ...LAYER2_LIGHT_ACCENTS.prism,
+    border: 'rgba(15, 23, 42, 0.12)',
+    borderStrong: 'rgba(15, 23, 42, 0.20)',
+    scrim: 'rgba(15, 23, 42, 0.24)',
+    shadow: '0 24px 64px rgba(30, 58, 95, 0.14), 0 8px 24px rgba(30, 58, 95, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+    muted: '#475569'
+  },
+  paper: {
+    accent: '#1d6f68',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(29, 111, 104, 0.11)',
+    border: 'rgba(65, 53, 36, 0.12)',
+    borderStrong: 'rgba(65, 53, 36, 0.20)',
+    scrim: 'rgba(35, 32, 28, 0.22)',
+    shadow: '0 24px 64px rgba(65, 53, 36, 0.14), 0 8px 24px rgba(65, 53, 36, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+    muted: '#5c5449'
+  },
+  latte: {
+    accent: '#1d5ce0',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(29, 92, 224, 0.11)',
+    border: 'rgba(76, 79, 105, 0.13)',
+    borderStrong: 'rgba(76, 79, 105, 0.21)',
+    scrim: 'rgba(76, 79, 105, 0.24)',
+    shadow: '0 24px 64px rgba(76, 79, 105, 0.14), 0 8px 24px rgba(76, 79, 105, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+    muted: '#545770'
+  },
+  dawn: {
+    accent: '#9d465f',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(157, 70, 95, 0.12)',
+    border: 'rgba(87, 82, 121, 0.13)',
+    borderStrong: 'rgba(87, 82, 121, 0.21)',
+    scrim: 'rgba(70, 65, 100, 0.22)',
+    shadow: '0 24px 64px rgba(87, 62, 78, 0.14), 0 8px 24px rgba(87, 62, 78, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+    muted: '#575279'
+  },
+  sage: {
+    accent: '#246f49',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(36, 111, 73, 0.11)',
+    border: 'rgba(39, 55, 45, 0.12)',
+    borderStrong: 'rgba(39, 55, 45, 0.20)',
+    scrim: 'rgba(39, 55, 45, 0.22)',
+    shadow: '0 24px 64px rgba(39, 65, 45, 0.14), 0 8px 24px rgba(39, 65, 45, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+    muted: '#43574b'
+  },
+  'github-light': {
+    accent: '#0969da',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(9, 105, 218, 0.10)',
+    border: 'rgba(31, 35, 40, 0.14)',
+    borderStrong: 'rgba(31, 35, 40, 0.24)',
+    scrim: 'rgba(31, 35, 40, 0.24)',
+    shadow: '0 12px 32px rgba(31, 35, 40, 0.12), 0 2px 6px rgba(31, 35, 40, 0.06)',
+    muted: '#59636e'
+  },
+  snow: {
+    accent: '#43658c',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(67, 101, 140, 0.11)',
+    border: 'rgba(46, 52, 64, 0.14)',
+    borderStrong: 'rgba(46, 52, 64, 0.24)',
+    scrim: 'rgba(46, 52, 64, 0.24)',
+    shadow: '0 12px 32px rgba(46, 52, 64, 0.12), 0 2px 6px rgba(46, 52, 64, 0.06)',
+    muted: '#4c566a'
+  },
+  'solarized-light': {
+    accent: '#16689e',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(22, 104, 158, 0.11)',
+    border: 'rgba(47, 69, 76, 0.15)',
+    borderStrong: 'rgba(47, 69, 76, 0.25)',
+    scrim: 'rgba(47, 69, 76, 0.22)',
+    shadow: '0 12px 32px rgba(47, 69, 76, 0.12), 0 2px 6px rgba(47, 69, 76, 0.06)',
+    muted: '#52676f'
+  },
+  'stone-light': {
+    accent: '#b34a27',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(179, 74, 39, 0.10)',
+    border: 'rgba(38, 36, 33, 0.13)',
+    borderStrong: 'rgba(38, 36, 33, 0.23)',
+    scrim: 'rgba(38, 36, 33, 0.22)',
+    shadow: '0 12px 32px rgba(38, 36, 33, 0.11), 0 2px 6px rgba(38, 36, 33, 0.05)',
+    muted: '#5f5a53'
+  },
+  'mono-light': {
+    accent: '#18181b',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(24, 24, 27, 0.08)',
+    border: 'rgba(24, 24, 27, 0.13)',
+    borderStrong: 'rgba(24, 24, 27, 0.24)',
+    scrim: 'rgba(9, 9, 11, 0.24)',
+    shadow: '0 12px 32px rgba(9, 9, 11, 0.10), 0 2px 6px rgba(9, 9, 11, 0.05)',
+    muted: '#52525b'
+  },
+  mocha: {
+    accent: '#cba6f7',
+    accentFg: '#11111b',
+    accentSoft: 'rgba(203, 166, 247, 0.16)',
+    border: 'rgba(205, 214, 244, 0.15)',
+    borderStrong: 'rgba(205, 214, 244, 0.24)',
+    scrim: 'rgba(11, 11, 18, 0.56)',
+    shadow: '0 20px 52px rgba(10, 10, 18, 0.44), 0 6px 18px rgba(10, 10, 18, 0.26)',
+    muted: '#a6adc8'
+  },
+  'rose-pine': {
+    accent: '#ebbcba',
+    accentFg: '#191724',
+    accentSoft: 'rgba(235, 188, 186, 0.15)',
+    border: 'rgba(224, 222, 244, 0.15)',
+    borderStrong: 'rgba(224, 222, 244, 0.24)',
+    scrim: 'rgba(13, 11, 20, 0.56)',
+    shadow: '0 20px 52px rgba(10, 9, 18, 0.44), 0 6px 18px rgba(10, 9, 18, 0.26)',
+    muted: '#9e9ab8'
+  },
+  tokyo: {
+    accent: '#7aa2f7',
+    accentFg: '#0d1324',
+    accentSoft: 'rgba(122, 162, 247, 0.16)',
+    border: 'rgba(192, 202, 245, 0.15)',
+    borderStrong: 'rgba(192, 202, 245, 0.24)',
+    scrim: 'rgba(10, 11, 18, 0.58)',
+    shadow: '0 20px 52px rgba(9, 10, 18, 0.46), 0 6px 18px rgba(9, 10, 18, 0.28)',
+    muted: '#9aa5ce'
+  },
+  'one-dark': {
+    accent: '#61afef',
+    accentFg: '#0c1926',
+    accentSoft: 'rgba(97, 175, 239, 0.15)',
+    border: 'rgba(220, 225, 234, 0.14)',
+    borderStrong: 'rgba(220, 225, 234, 0.24)',
+    scrim: 'rgba(18, 21, 26, 0.56)',
+    shadow: '0 14px 36px rgba(14, 17, 22, 0.42), 0 2px 8px rgba(14, 17, 22, 0.24)',
+    muted: '#9da5b4'
+  },
+  'github-dark': {
+    accent: '#58a6ff',
+    accentFg: '#071526',
+    accentSoft: 'rgba(88, 166, 255, 0.15)',
+    border: 'rgba(240, 246, 252, 0.14)',
+    borderStrong: 'rgba(240, 246, 252, 0.24)',
+    scrim: 'rgba(4, 7, 11, 0.58)',
+    shadow: '0 14px 36px rgba(1, 4, 9, 0.48), 0 2px 8px rgba(1, 4, 9, 0.28)',
+    muted: '#8d96a0'
+  },
+  'mono-dark': {
+    accent: '#d4d4d8',
+    accentFg: '#09090b',
+    accentSoft: 'rgba(255, 255, 255, 0.10)',
+    border: 'rgba(255, 255, 255, 0.13)',
+    borderStrong: 'rgba(255, 255, 255, 0.24)',
+    scrim: 'rgba(0, 0, 0, 0.60)',
+    shadow: '0 14px 36px rgba(0, 0, 0, 0.50), 0 2px 8px rgba(0, 0, 0, 0.28)',
+    muted: '#a1a1aa'
+  }
+};
+
+/** 解析统一实底色板；明确主题决定明暗，宿主及未知主题按当前明暗回退。 */
+export function resolveLayer2SurfacePalette(
+  themeMode: PrismThemeMode,
+  isDark: boolean,
+  accentPreset?: PrismAccentPreset
+): Layer2SurfacePalette {
+  const theme = themeMode !== 'host' && Object.hasOwn(HOST_THEMES, themeMode)
+    ? themeMode
+    : isDark ? 'obsidian' : 'crystal';
+  const t = HOST_THEMES[theme];
+  const effectiveDark = t.isDark;
+  const midDark = LAYER2_MID_DARK_THEMES.has(theme);
+  const accentPresets = midDark ? LAYER2_NORD_ACCENTS : effectiveDark ? LAYER2_DARK_ACCENTS : LAYER2_LIGHT_ACCENTS;
+  const accent = accentPreset && Object.hasOwn(accentPresets, accentPreset) ? accentPresets[accentPreset] : {};
+  const status = midDark
+    ? { ok: '#4ade80', warn: '#fcd34d', danger: '#fda4af' }
+    : effectiveDark
+      ? { ok: '#34d399', warn: '#fbbf24', danger: '#fb7185' }
+      : { ok: '#047857', warn: '#9a4a06', danger: '#be123c' };
+  return {
+    isDark: effectiveDark,
+    sidebarBg: t.sidebar,
+    // 宿主及未知主题保留弹框专用回退色，避免被曜石主题的实底色替换。
+    panelBg: resolveOpaquePopupBg(themeMode === theme ? theme : 'host', effectiveDark),
+    // 浅色控件使用略深的壳层实底，与洁白面板保持清晰层次。
+    surfaceRaised: effectiveDark ? t.onyxRaised : t.shell,
+    surfaceSelected: t.onyxSelected,
+    surfaceWell: t.onyxWell,
+    text: t.foreground,
+    ...LAYER2_THEME_DETAILS[theme],
+    ...accent,
+    ...status
+  };
 }
 
 export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostTheme: boolean): () => void {
@@ -1511,12 +2613,12 @@ export function buildFullHostThemeCss(
     .surface-composer-card {
       background-color: ${t.composerBg} !important;
       border-color: ${t.composerBorder} !important;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, ${t.isDark ? '0.32' : '0.07'}), inset 0 1px 0 rgba(255, 255, 255, ${t.isDark ? '0.05' : '0.65'}) !important;
+      box-shadow: ${t.flat ? 'none' : `0 10px 28px rgba(0, 0, 0, ${t.isDark ? '0.32' : '0.07'}), inset 0 1px 0 rgba(255, 255, 255, ${t.isDark ? '0.05' : '0.65'})`} !important;
       transition: border-color 180ms ease, box-shadow 200ms ease !important;
     }
     .surface-composer-card:focus-within {
       border-color: ${t.composerFocusBorder} !important;
-      box-shadow: 0 0 0 1px rgba(${accent.rgb}, 0.28), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? '0.16' : '0.10'}) !important;
+      box-shadow: ${t.flat ? `0 0 0 1px ${t.composerFocusBorder}` : `0 0 0 1px rgba(${accent.rgb}, 0.28), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? '0.16' : '0.10'})`} !important;
     }
 
     pre {
@@ -1587,6 +2689,10 @@ export interface PrismFxOptions {
   motionLevel: PrismMotionLevel;
   enabled: boolean;
   auroraEnabled?: boolean;
+  auroraPlacement?: PrismAuroraPlacement;
+  auroraBreathing?: boolean;
+  auroraColorPreset?: PrismAuroraColorPreset;
+  auroraCustomColors?: readonly string[];
 }
 
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
@@ -1625,14 +2731,15 @@ export class PrismInteractiveFx {
   private trail: TrailPoint[] = [];
   private dust: FxDustParticle[] = [];
   private readonly composerAurora: ComposerAuroraOverlay;
+  private readonly conversationAurora: ConversationBottomAuroraOverlay;
 
   private readonly disposers: Array<() => void> = [];
-  private readonly accent: AccentPalette;
-  private readonly isDark: boolean;
+  private accent: AccentPalette;
+  private isDark: boolean;
   private readonly fullMotion: boolean;
   private readonly reducedMotion: boolean;
 
-  constructor(private readonly opts: PrismFxOptions) {
+  constructor(private opts: PrismFxOptions) {
     this.accent = resolveAccentPalette(opts.accentPreset);
     this.isDark =
       opts.themeMode === 'host'
@@ -1640,11 +2747,25 @@ export class PrismInteractiveFx {
         : !isLightPrismTheme(opts.themeMode);
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.fullMotion = opts.motionLevel === 'full' && !this.reducedMotion;
+    const auroraMaster = opts.auroraEnabled ?? opts.enabled;
+    const placement: PrismAuroraPlacement = opts.auroraPlacement ?? 'composer';
     this.composerAurora = new ComposerAuroraOverlay({
       themeMode: opts.themeMode,
       accentPreset: opts.accentPreset,
+      auroraBreathing: opts.auroraBreathing,
+      auroraColorPreset: opts.auroraColorPreset,
+      auroraCustomColors: opts.auroraCustomColors,
       motionLevel: opts.motionLevel,
-      enabled: opts.auroraEnabled ?? opts.enabled
+      enabled: auroraMaster && (placement === 'composer' || placement === 'both')
+    });
+    this.conversationAurora = new ConversationBottomAuroraOverlay({
+      themeMode: opts.themeMode,
+      accentPreset: opts.accentPreset,
+      auroraBreathing: opts.auroraBreathing,
+      auroraColorPreset: opts.auroraColorPreset,
+      auroraCustomColors: opts.auroraCustomColors,
+      motionLevel: opts.motionLevel,
+      enabled: auroraMaster && (placement === 'conversation_bottom' || placement === 'both')
     });
 
     if (!opts.enabled || opts.motionLevel === 'off' || this.reducedMotion) {
@@ -1814,10 +2935,27 @@ export class PrismInteractiveFx {
     bind(window, 'blur', onBlur as EventListener);
   }
 
+  updateTheme(opts: {
+    themeMode?: PrismThemeMode;
+    accentPreset?: PrismAccentPreset;
+    auroraBreathing?: boolean;
+    auroraColorPreset?: PrismAuroraColorPreset;
+    auroraCustomColors?: readonly string[];
+  }): void {
+    if (this.destroyed) return;
+    this.opts = { ...this.opts, ...opts };
+    this.accent = resolveAccentPalette(this.opts.accentPreset);
+    this.isDark = this.opts.themeMode === 'host' ? !document.body.classList.contains('theme-light') : !isLightPrismTheme(this.opts.themeMode);
+    // 后续动画帧直接读取新配色与呼吸开关，不清空粒子、不重绑监听器，也不重建 Canvas。
+    this.composerAurora.updateTheme(opts);
+    this.conversationAurora.updateTheme(opts);
+  }
+
   /** 分栏展开/收起或窗口缩放期间瞬时退让全屏 FX 合成层，彻底避免 Chromium 瓦片重建白闪 */
   public pauseForLayoutShift(durationMs = 460): void {
     if (this.destroyed) return;
     this.composerAurora.pauseForLayoutShift(durationMs);
+    this.conversationAurora.pauseForLayoutShift(durationMs);
     if (!this.canvas) return;
     const now = performance.now();
     this.layoutPauseUntilMs = Math.max(this.layoutPauseUntilMs, now + durationMs);
@@ -1931,11 +3069,13 @@ export class PrismInteractiveFx {
   public setHorizonState(state: HorizonGlowState, options?: { immediate?: boolean }): void {
     if (this.destroyed) return;
     this.composerAurora.setState(state, options);
+    this.conversationAurora.setState(state, options);
   }
 
   public setStreamingTps(tps: number | null | undefined): void {
     if (this.destroyed) return;
     this.composerAurora.setStreamingTps(tps);
+    this.conversationAurora.setStreamingTps(tps);
   }
 
   private resize(): void {
@@ -2236,6 +3376,7 @@ export class PrismInteractiveFx {
   public destroy(): void {
     this.destroyed = true;
     this.composerAurora.destroy();
+    this.conversationAurora.destroy();
     this.stopLoop();
     if (this.rectRefreshTimer !== null) {
       window.clearTimeout(this.rectRefreshTimer);

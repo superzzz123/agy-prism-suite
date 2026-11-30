@@ -1,0 +1,113 @@
+// 自动命名与桌面宠物共享的模型/思考档位轻量解析（不含 16KB 命名规则 Prompt，避免污染 cdp-client 与后端助手）
+
+import type { AutoTitleEffort } from './types.js';
+
+export interface AutoTitleModelPreset {
+  id: string;
+  label: string;
+  desc: string;
+  supportedEfforts: AutoTitleEffort[];
+}
+
+export const AUTO_TITLE_EFFORT_SPECS: Array<{ id: AutoTitleEffort; label: string; shortLabel: string }> = [
+  { id: 'low', label: 'Low（极速低耗）', shortLabel: 'Low' },
+  { id: 'medium', label: 'Medium（均衡）', shortLabel: 'Med' },
+  { id: 'high', label: 'High（深度语义）', shortLabel: 'High' },
+  { id: 'xhigh', label: 'XHigh（极限推导）', shortLabel: 'XHigh' }
+];
+
+export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
+  {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash',
+    desc: '极速低开销（推荐默认）',
+    supportedEfforts: ['low', 'medium', 'high']
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    desc: '轻快新一代模型',
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh']
+  },
+  {
+    id: 'gemini-4-argon',
+    label: 'Gemini 4 Argon',
+    desc: '准确度与速度均衡',
+    supportedEfforts: ['low', 'medium', 'high']
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon',
+    desc: '复杂多轮语境理解更稳',
+    supportedEfforts: ['low', 'medium', 'high']
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    desc: '旗舰级标题提炼质量',
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh']
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    label: 'Claude Sonnet 5.5',
+    desc: '中文与技术文案细腻准确',
+    supportedEfforts: ['low', 'medium', 'high']
+  },
+  {
+    id: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5',
+    desc: '顶级语义总结能力',
+    supportedEfforts: ['low', 'medium', 'high']
+  },
+  {
+    id: 'gpt-oss-120b',
+    label: 'GPT-OSS 120B',
+    desc: '开源大参数模型（固定 Medium）',
+    supportedEfforts: ['medium']
+  }
+];
+
+const EFFORT_ORDER: readonly AutoTitleEffort[] = ['low', 'medium', 'high', 'xhigh'];
+
+/** 将用户配置的模型（模型族名或完整 ID）与思考等级解析为本机 agy CLI 精确参数 */
+export function resolveCliModelAndEffort(
+  configuredModel: string,
+  configuredEffort: AutoTitleEffort
+): { cliModel: string; effectiveEffort: AutoTitleEffort; displayLabel: string; preset?: AutoTitleModelPreset } {
+  const raw = (configuredModel || 'gemini-3.8-flash').trim();
+  const suffixMatch = /^(.*?)-(low|medium|high|xhigh)$/i.exec(raw);
+  const baseFamily = (suffixMatch ? suffixMatch[1] : raw).toLowerCase();
+  const preset = AUTO_TITLE_MODEL_PRESETS.find((p) => p.id === baseFamily);
+
+  let effectiveEffort: AutoTitleEffort = configuredEffort;
+  if (preset && !preset.supportedEfforts.includes(configuredEffort)) {
+    const wantIdx = EFFORT_ORDER.indexOf(configuredEffort);
+    let best = preset.supportedEfforts[0];
+    let bestDist = 99;
+    for (const cand of preset.supportedEfforts) {
+      const d = Math.abs(EFFORT_ORDER.indexOf(cand) - wantIdx);
+      if (d < bestDist) {
+        bestDist = d;
+        best = cand;
+      }
+    }
+    effectiveEffort = best;
+  }
+
+  if (preset) {
+    const cliModel = `${preset.id}-${effectiveEffort}`;
+    const effTag = effectiveEffort === 'xhigh' ? 'XHigh' : effectiveEffort[0].toUpperCase() + effectiveEffort.slice(1);
+    return {
+      cliModel,
+      effectiveEffort,
+      displayLabel: `${preset.label} (${effTag})`,
+      preset
+    };
+  }
+
+  return {
+    cliModel: raw,
+    effectiveEffort,
+    displayLabel: `${raw} (${effectiveEffort})`
+  };
+}

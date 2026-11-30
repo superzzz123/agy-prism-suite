@@ -236,13 +236,16 @@ test('本轮 12 项视觉与交互修复门禁：品牌棱镜默认态、跨平�
   const { normalizeLocalFilePath } = await importTs('src/core/file-actions.ts');
   const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
 
-  // 1. 品牌同款多面三棱镜排第 1 位设为默认，原 12 节竖柱改名光阶
-  assert.equal(CONTEXT_VIZ_SPECS.length, 8);
+  // 1. 品牌同款多面三棱镜排第 1 位设为默认，原 12 节竖柱改名光阶，并包含新增四芒星晶样式
+  assert.equal(CONTEXT_VIZ_SPECS.length, 9);
   assert.equal(CONTEXT_VIZ_SPECS[0].id, 'prism');
   assert.equal(CONTEXT_VIZ_SPECS[0].short, '棱镜');
   const barsSpec = CONTEXT_VIZ_SPECS.find((s) => s.id === 'bars');
   assert.ok(barsSpec, '原 12 节分格柱应改名为 bars');
   assert.equal(barsSpec.short, '光阶');
+  const starSpec = CONTEXT_VIZ_SPECS.find((s) => s.id === 'star');
+  assert.ok(starSpec, '应包含新增四芒星上下文余量可视化样式');
+  assert.equal(starSpec.short, '四芒星');
 
   // 2. 跨平台本地路径清洗（macOS file:// + 行号、Windows 盘符路径）
   const macParsed = normalizeLocalFilePath('file:///Users/demo/project/src/app.ts#L120-L145');
@@ -533,12 +536,12 @@ test('8 种宠物阵容（最多 6 只）、自适应舞台布局、36 种互动
   const { buildLocalFallbackReply } = await importTs('src/core/mascot-assistant.ts');
 
   // 1. 物种数量与最多 6 只上限校验
-  assert.equal(ALL_MASCOT_SPECIES.length, 8);
+  assert.equal(ALL_MASCOT_SPECIES.length, 9);
   assert.equal(MAX_MASCOT_ROSTER, 6);
   assert.equal(MAX_MASCOT_STAGE_ROSTER, 6);
   assert.ok(MASCOT_SOCIAL_SCRIPTS.length >= 36, `宠物互动剧本应不少于 36 种，当前为 ${MASCOT_SOCIAL_SCRIPTS.length}`);
   assert.equal(new Set(MASCOT_SOCIAL_SCRIPTS).size, MASCOT_SOCIAL_SCRIPTS.length, '互动剧本 ID 不应重复');
-  for (const sp of ['nebula-cat', 'cyber-shiba', 'aurora-dragon', 'star-bunny']) {
+  for (const sp of ['nebula-cat', 'cyber-shiba', 'aurora-dragon', 'star-bunny', 'quad-star']) {
     assert.ok(ALL_MASCOT_SPECIES.includes(sp), `应包含新增宠物物种 ${sp}`);
   }
 
@@ -640,7 +643,7 @@ test('8 种宠物阵容（最多 6 只）、自适应舞台布局、36 种互动
   }
   const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
   assert.match(settingsViewSrc, /选择出战宠物（最多 6 只）/, '设置页应明确展示最多选择 6 只宠物');
-  for (const label of ['星云小猫', '赛博柴犬', '极光幼龙', '星糖月兔']) {
+  for (const label of ['星云小猫', '赛博柴犬', '极光幼龙', '星糖月兔', '四芒星灵']) {
     assert.ok(settingsViewSrc.includes(label), `设置页应展示新增宠物：${label}`);
   }
 });
@@ -1131,11 +1134,12 @@ test('长按模型选择：移除上方蓄能胶囊，仅保留模型框整框�
   assert.ok(dist.includes('hold-fill-track'), '构建产物应包含整框填充容器 .hold-fill-track');
 });
 
-test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 套深浅主题全链路门禁', async () => {
+test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 21 套深浅扁平主题全链路门禁', async () => {
   const { PRISM_THEME_SPECS, isLightPrismTheme, isDarkPrismTheme } = await importTs('src/shared/themes.ts');
   const { saveSettings, loadSettings } = await importTs('src/shared/settings.ts');
-  const { buildFullHostThemeCss } = await importTs('src/cdp-layer/prism-fx.ts');
+  const { buildFullHostThemeCss, resolveLayer2SurfacePalette } = await importTs('src/cdp-layer/prism-fx.ts');
   const { UNIFIED_POPOVER_HEIGHT, buildStandalonePopoverCss } = await importTs('src/cdp-layer/popover-views.ts');
+  const { tPlugin } = await importTs('src/i18n/app-registry.ts');
 
   // 1. 弹出框高度抬升至 >= 560 且主体弹性排布、防兄弟压扁重叠、无固定截断高度
   assert.ok(UNIFIED_POPOVER_HEIGHT >= 560, `弹窗高度应 >= 560，当前 ${UNIFIED_POPOVER_HEIGHT}`);
@@ -1147,6 +1151,8 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.match(popCssPaper, /#f4efe3/, '暖纸书卷主题应渗透到独立弹窗配色');
   assert.ok(!popCssPaper.includes('max-height: 116px'), '速度性能表不应再硬编码 116px 截断');
   assert.ok(!popCssPaper.includes('max-height: 132px'), '请求明细表不应再硬编码 132px 截断');
+  const popCssFlat = buildStandalonePopoverCss(false, 'context', 'github-light');
+  assert.match(popCssFlat, /height:\s*0;/, '扁平主题独立弹窗应移除顶部彩光描边');
   const popSrcAll = readFileSync(join(ROOT, 'src/cdp-layer/popover-views.ts'), 'utf8');
   assert.match(popSrcAll, /cv-card cv-card-grow cv-trend-card/, '上下文趋势卡片应弹性铺满消除底部留白');
   const taskSvcSrc = readFileSync(join(ROOT, 'src/core/task-progress.ts'), 'utf8');
@@ -1172,12 +1178,25 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.ok(!appSrc.includes('renderMonitorShell'), 'app.ts 不应再保留侧边栏渲染壳');
   assert.ok(!pluginManifest.includes('Prism Monitor'), 'plugin.json 推荐提示词不应再提及 Prism Monitor 侧边栏');
 
-  // 4. 10 套深浅主题（5 套精选浅色 + 4 套暗色 + 1 套跟随系统）全链路校验
-  assert.equal(PRISM_THEME_SPECS.length, 10);
-  const lightIds = ['crystal', 'paper', 'latte', 'dawn', 'sage'];
-  const darkIds = ['obsidian', 'pine', 'aurora', 'nord'];
+  // 4. 21 套深浅与极简扁平主题（10 套浅色 + 10 套暗色 + 1 套跟随系统，明暗严格相等）全链路校验
+  assert.equal(PRISM_THEME_SPECS.length, 21);
+  const lightSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'light');
+  const darkSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'dark');
+  const autoSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'auto');
+  assert.equal(lightSpecs.length, 10, '浅色主题应为 10 套');
+  assert.equal(darkSpecs.length, 10, '暗色主题应为 10 套');
+  assert.equal(lightSpecs.length, darkSpecs.length, '明暗主题数量必须保持严格一致');
+  assert.equal(autoSpecs.length, 1, '自适应跟随系统主题应为 1 套');
+
+  const lightIds = ['crystal', 'paper', 'latte', 'dawn', 'sage', 'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light'];
+  const darkIds = ['obsidian', 'pine', 'aurora', 'nord', 'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark'];
+  const flatIds = ['github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light', 'one-dark', 'github-dark', 'mono-dark'];
+  assert.deepEqual(lightSpecs.map((t) => t.id), lightIds);
+  assert.deepEqual(darkSpecs.map((t) => t.id), darkIds);
+
   for (const id of lightIds) {
     assert.equal(isLightPrismTheme(id), true, `${id} 应归类为浅色主题`);
+    assert.equal(isDarkPrismTheme(id), false, `${id} 不应归类为暗色主题`);
     const hostCss = buildFullHostThemeCss(id, 'prism', true);
     assert.match(hostCss, /color-scheme:\s*light/, `${id} 全客户端换肤应声明 light color-scheme`);
     assert.ok(!hostCss.includes('backdrop-filter'), `${id} 全客户端换肤禁止 backdrop-filter`);
@@ -1185,14 +1204,58 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   }
   for (const id of darkIds) {
     assert.equal(isDarkPrismTheme(id), true, `${id} 应归类为暗色主题`);
+    assert.equal(isLightPrismTheme(id), false, `${id} 不应归类为浅色主题`);
     const hostCss = buildFullHostThemeCss(id, 'prism', true);
     assert.match(hostCss, /color-scheme:\s*dark/, `${id} 全客户端换肤应声明 dark color-scheme`);
+    assert.ok(!hostCss.includes('backdrop-filter'), `${id} 全客户端换肤禁止 backdrop-filter`);
+    assert.ok(!hostCss.includes(':has('), `${id} 全客户端换肤禁止 :has()`);
+  }
+  for (const id of flatIds) {
+    const hostCss = buildFullHostThemeCss(id, 'prism', true);
+    assert.match(hostCss, /--home-glow:\s*none\s*!important/, `${id} 扁平主题应关闭顶部光晕`);
+    assert.match(hostCss, /\.surface-composer-card\s*\{[\s\S]*box-shadow:\s*none\s*!important/, `${id} 扁平主题输入框应使用无弥散投影样式`);
+  }
+
+  // 全部 21 套主题的三语词条与 WCAG >= 4.5:1 对比度全矩阵门禁
+  const relLum = (hex) => {
+    const raw = hex.replace('#', '');
+    const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+    const [r, g, b] = [0, 2, 4]
+      .map((i) => parseInt(full.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrastRatio = (a, b) => {
+    const [l1, l2] = [relLum(a), relLum(b)].sort((x, y) => y - x);
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  for (const spec of PRISM_THEME_SPECS) {
+    const key = `settings.theme.${spec.id}`;
+    assert.equal(tPlugin('zh-CN', key), spec.name, `${key} 简体名称应与单一事实源一致`);
+    assert.equal(tPlugin('zh-TW', key), spec.nameTw, `${key} 繁体名称应与单一事实源一致`);
+    assert.equal(tPlugin('en', key), spec.nameEn, `${key} 英文名称应与单一事实源一致`);
+    for (const accent of [undefined, 'prism', 'iris', 'amber', 'cobalt', 'model']) {
+      const pal = resolveLayer2SurfacePalette(spec.id, spec.scheme !== 'light', accent);
+      for (const bgKey of ['panelBg', 'surfaceRaised', 'sidebarBg']) {
+        assert.ok(contrastRatio(pal.text, pal[bgKey]) >= 4.5, `${spec.id}/${accent} text vs ${bgKey}`);
+        assert.ok(contrastRatio(pal.muted, pal[bgKey]) >= 4.5, `${spec.id}/${accent} muted vs ${bgKey}`);
+        assert.ok(contrastRatio(pal.accent, pal[bgKey]) >= 4.5, `${spec.id}/${accent} accent vs ${bgKey}`);
+        assert.ok(contrastRatio(pal.ok, pal[bgKey]) >= 4.5, `${spec.id}/${accent} ok vs ${bgKey}`);
+        assert.ok(contrastRatio(pal.warn, pal[bgKey]) >= 4.5, `${spec.id}/${accent} warn vs ${bgKey}`);
+        assert.ok(contrastRatio(pal.danger, pal[bgKey]) >= 4.5, `${spec.id}/${accent} danger vs ${bgKey}`);
+      }
+      assert.ok(contrastRatio(pal.accentFg, pal.accent) >= 4.5, `${spec.id}/${accent} accentFg vs accent`);
+    }
   }
 
   // 持久化校验新主题
-  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-theme10-'));
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-theme21-'));
   try {
-    for (const id of ['paper', 'latte', 'dawn', 'sage', 'nord']) {
+    for (const id of [
+      'paper', 'latte', 'dawn', 'sage', 'nord',
+      'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light',
+      'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark'
+    ]) {
       const saved = saveSettings(dir, { appearance: { theme: id } });
       assert.equal(saved.appearance.theme, id);
       assert.equal(loadSettings(dir).appearance.theme, id);
@@ -1201,18 +1264,24 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
     rmSync(dir, { recursive: true, force: true });
   }
 
-  // CSS 浅色泛化检查
+  // CSS 全主题与扁平精简声明检查
   const css = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
-  assert.match(css, /html\[data-prism-theme="paper"\]/);
-  assert.match(css, /html\[data-prism-theme="latte"\]/);
-  assert.match(css, /html\[data-prism-theme="dawn"\]/);
-  assert.match(css, /html\[data-prism-theme="sage"\]/);
-  assert.match(css, /html\[data-prism-theme="nord"\]/);
+  for (const spec of PRISM_THEME_SPECS) {
+    assert.match(css, new RegExp(`html\\[data-prism-theme="${spec.id}"\\]`), `styles.css 缺少主题 ${spec.id}`);
+  }
+  for (const id of flatIds) {
+    const block = css.match(new RegExp(`html\\[data-prism-theme="${id}"\\]\\s*\\{([^}]+)\\}`))?.[1];
+    assert.ok(block, `未解析到 ${id} 样式块`);
+    assert.match(block, /--p-glow:\s*none;/, `${id} 扁平主题应设置 --p-glow: none`);
+    assert.match(block, /--p-top-shine:\s*none;/, `${id} 扁平主题应设置 --p-top-shine: none`);
+  }
   assert.match(css, /html\[data-prism-scheme="light"\]/);
 
   // 5. 新版净室全局总览：单行控制带（无重复重扫按钮）+ 双池平铺配额 + 等高 5 格 KPI（失败温和后置）+ 五通道趋势拆分（分指标榜首高亮）+ 53 周光学青热力图 + 融合明细/速度卡
   const appSrc2 = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
-  assert.match(appSrc2, /renderUsageOverviewSection\(\{[\s\S]*quota:\s*data\.quota/, '全局总览应统一交由模块化 renderUsageOverviewSection 渲染');
+  // 额度关闭后先清空缓存，再复用模块化总览；不再直接透传 data.quota。
+  assert.match(appSrc2, /const quota = quotaEnabled \? data\.quota : \{[^;]*groups: \[\], models: \[\]/, '停用额度监控时不能继续展示缓存数据');
+  assert.match(appSrc2, /renderUsageOverviewSection\(\{\s*quota,/, '全局总览应交由模块化视图渲染经过开关处理的额度');
   assert.doesNotMatch(appSrc2, /reload-analytics-btn/, '应移除全局总览重复的重扫刷新按钮绑定');
   const udSrc = readFileSync(join(ROOT, 'src/app-ui/usage-overview.ts'), 'utf8');
   assert.match(udSrc, /export function renderOverviewQuotaCard\(/, '应导出双池平铺配额模块');
@@ -1284,7 +1353,8 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 10 
   assert.doesNotMatch(appSrc2, /\{\s*id:\s*'hooks'/, '运行诊断不应再作为顶层独立页签出现');
   assert.match(appSrc2, /req === 'hooks'[\s\S]*activeTab = 'settings'[\s\S]*settingsSection = 'diagnostics'/, '外部传入 hooks 页签时应平滑定位至偏好设置下的运行诊断分组');
   const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
-  assert.match(settingsViewSrc, /id:\s*'diagnostics'/, '偏好设置子菜单应包含运行诊断分组');
+  assert.doesNotMatch(settingsViewSrc, /\{\s*id:\s*'diagnostics'\s*,\s*label:\s*'运行诊断'/, '设置页左侧菜单不应再增加独立的运行诊断菜单项');
+  assert.match(settingsViewSrc, /data-settings-sec="diagnostics"/, '概览页运行状态卡片应保留进入运行诊断的入口');
   assert.match(settingsViewSrc, /安全与合规自检[\s\S]*桌面增强连接[\s\S]*自动化执行日志/, '运行诊断完整内容应下放至偏好设置下');
 
   const { SqliteAnalyticsService } = await importTs('src/core/sqlite-analytics.ts');
@@ -1807,7 +1877,7 @@ test('长按防误判时长、模型选择弹框 100% 实底不透明与 Codex �
   const { buildFullHostThemeCss, resolveOpaquePopupBg } = await importTs('src/cdp-layer/prism-fx.ts');
   const { PRISM_THEME_IDS } = await importTs('src/shared/themes.ts');
 
-  // 1. 全部 10 套主题的实底弹框色均应为 100% 不透明 Hex，且宿主 --glass 禁止半透明 rgba
+  // 1. 全部 21 套主题的实底弹框色均应为 100% 不透明 Hex，且宿主 --glass 禁止半透明 rgba
   for (const id of PRISM_THEME_IDS) {
     const bgDark = resolveOpaquePopupBg(id, true);
     const bgLight = resolveOpaquePopupBg(id, false);
@@ -2817,11 +2887,19 @@ test('长按提速 20%、炫酷棱镜聚能特效与弹出元素选择器后防�
   assert.ok(renderGeminiStarDepthSvg().includes(GEMINI_FOUR_POINT_STAR_PATH), '应导出 3D 夹层厚晶壁 SVG');
   const mlabSrc = readFileSync(join(ROOT, 'src/app-ui/model-lab.ts'), 'utf8');
   const stylesCss = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  const distApp = readFileSync(join(ROOT, 'dist/app.html'), 'utf8');
   assert.match(mlabSrc, /export const GEMINI_FOUR_POINT_STAR_PATH/, 'Model Lab 应定义标准 Gemini 四芒星 SVG 路径');
   assert.match(mlabSrc, /renderGeminiStarSvg\('mlab-gemini-star'\)/, '元素选择器顶栏星位应渲染 Gemini 四芒星 SVG');
   assert.match(mlabSrc, /class="mlab-star-glint"/, '元素选择器顶栏星位应包含着陆后闪烁十字星芒');
   assert.match(mlabSrc, /class="mlab-star-landing-ring"/, '元素选择器顶栏星位应内置着陆涟漪环');
   assert.match(stylesCss, /\.mlab-gemini-star\s*\{/, '全屏工作台样式应同步适配 Gemini 四芒星尺寸与发光');
+  assert.match(stylesCss, /@keyframes mlabGeminiStarLand[\s\S]*@keyframes mlabGeminiStarTwinkle[\s\S]*@keyframes mlabGeminiGlintPulse[\s\S]*@keyframes mlabGeminiLandingRing/, '全屏工作台应与弹框保持完全一致的四芒星持续闪烁与涟漪关键帧');
+  assert.match(stylesCss, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.mlab-sparkle:not\(\.is-awaiting-landing\) \.mlab-gemini-star[\s\S]*mlabGeminiStarTwinkle 1\.9s ease-in-out infinite/, '全屏工作台四芒星应默认持续一致闪烁并遵守 prefers-reduced-motion');
+  assert.match(stylesCss, /@keyframes mlabCellSheen[\s\S]*@keyframes mlabCurrentPulse/, '全屏周期表应包含核心元素错峰扫光与当前生效模型呼吸光环');
+  assert.match(stylesCss, /\.ps-quota-prism-beam[\s\S]*psQuotaBeamSlide/, '默认模型顶部状态卡应包含光学棱镜折射光带与动态流光');
+  assert.match(mlabSrc, /class="mlab-spotlight"[\s\S]*class="mlab-recess-heat-chip"[\s\S]*class="mlab-recess-legend"/, 'Model Lab 应包含随动聚光晕、凹槽思考档位芯片与图例胶囊');
+  assert.match(mlabSrc, /class="mlab-cell-z"[\s\S]*class="mlab-cell-sym"[\s\S]*class="mlab-cell-bar"/, '周期表元素格应包含原子序数、符号与配额能量条');
+  assert.match(mlabSrc, /is-current-model[\s\S]*is-in-slot/, 'Model Lab 应联动标记当前生效模型格与已投入配方槽格');
   assert.match(clientSrc, /\.hold-gemini-star\s*\{/, '长按蓄能层应包含随光锋推进旋转的 Gemini 四芒星');
   assert.match(clientSrc, /\.gfly-stage\s*\{[\s\S]*width:\s*140px;[\s\S]*perspective:\s*760px;/, '爆炸后应绽放 140px 真 3D 透视紫水晶四芒星舞台');
   assert.match(clientSrc, /\.gfly-star-3d\s*\{[\s\S]*transform-style:\s*preserve-3d;/, '四芒星应采用真 3D preserve-3d 多层厚晶立体结构');
@@ -2833,6 +2911,7 @@ test('长按提速 20%、炫酷棱镜聚能特效与弹出元素选择器后防�
   assert.match(clientSrc, /@keyframes mlabGeminiStarLand[\s\S]*@keyframes mlabGeminiStarTwinkle[\s\S]*@keyframes mlabGeminiGlintPulse[\s\S]*@keyframes mlabGeminiLandingRing/, '着陆后应具备弹性定格、持续星芒闪烁与涟漪扩散');
   assert.ok(distClient.includes('agy-prism-l2-gemini-fly-host'), '构建产物应包含 Gemini 四芒星弧线飞落浮层');
   assert.ok(distClient.includes('hold-gemini-star'), '构建产物应包含蓄能随行 Gemini 四芒星');
+  assert.ok(distApp.includes('mlabGeminiStarTwinkle'), '全屏工作台构建产物 dist/app.html 应包含 Gemini 四芒星持续闪烁关键帧');
 
   // 7. 回归门禁：严禁把 Base UI Tooltip 悬停触发的 data-popup-open/data-open 误判成模型菜单已展开而阻断长按
   const isMenuOpenFn = clientSrc.match(/function isNativeModelMenuOpen[\s\S]*?\n\}/)?.[0] || '';
@@ -3193,6 +3272,257 @@ test('模型按钮悬停长按提示：无缝融合原生「选择模型 ⌘/」
   assert.ok(distClient.includes('data-agy-prism-hold-hint'), '构建产物应包含悬停长按提示融合逻辑');
 });
 
+test('新增四芒星宠物（quad-star）与上下文余量四芒星模式（star）全链路门禁', async () => {
+  const { ALL_MASCOT_SPECIES, loadSettings, saveSettings } = await importTs('src/shared/settings.ts');
+  const { buildLocalFallbackReply } = await importTs('src/core/mascot-assistant.ts');
+  const { renderSettingsIcon } = await importTs('src/app-ui/settings-controls.ts');
+  const { CONTEXT_VIZ_SPECS, buildContextVisualsCss } = await importTs('src/app-ui/context-visuals.ts');
+  const { renderPopoverBodyHtml, buildStandalonePopoverCss } = await importTs('src/cdp-layer/popover-views.ts');
+
+  // 1. 四芒星宠物物种登记、持久化与人设校验
+  assert.ok(ALL_MASCOT_SPECIES.includes('quad-star'), 'ALL_MASCOT_SPECIES 应包含 quad-star');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-prism-quad-star-'));
+  try {
+    const saved = saveSettings(dir, {
+      layer2Cdp: {
+        mascot: true,
+        mascotRoster: ['quad-star', 'prism-sprite']
+      }
+    });
+    assert.deepEqual(saved.layer2Cdp.mascotRoster, ['quad-star', 'prism-sprite']);
+    assert.equal(saved.layer2Cdp.mascotSpecies, 'quad-star');
+    assert.equal(saved.layer2Cdp.mascotDuo, true);
+    const reloaded = loadSettings(dir);
+    assert.equal(reloaded.layer2Cdp.mascotSpecies, 'quad-star');
+    assert.deepEqual(reloaded.layer2Cdp.mascotRoster, ['quad-star', 'prism-sprite']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const starReply = buildLocalFallbackReply({
+    kind: 'cheer',
+    species: 'quad-star',
+    duo: false,
+    roster: ['quad-star'],
+    session: null,
+    taskProgress: null,
+    quota: null,
+    todayUsage: null
+  });
+  assert.match(starReply.reply, /四芒星灵/);
+
+  const starIconSvg = renderSettingsIcon('four-point-star', 14);
+  assert.match(starIconSvg, /^<svg\b[^>]*viewBox="0 0 24 24"/);
+  assert.match(starIconSvg, /Q14\.3 9\.7 21\.8 12/);
+
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  assert.match(mascotSrc, /a\.species === 'quad-star'/);
+  assert.match(mascotSrc, /private drawQuadStar\(/);
+
+  // 2. 上下文余量四芒星光学可视化、弹窗 9 形态切换栏与底栏迷你四芒星联动校验
+  const starSpec = CONTEXT_VIZ_SPECS.find((s) => s.id === 'star');
+  assert.ok(starSpec);
+  assert.equal(starSpec.label, '四芒星晶');
+  assert.equal(starSpec.short, '四芒星');
+  assert.match(buildContextVisualsCss(true), /canvas\.cviz-star-canvas/);
+
+  const popCss = buildStandalonePopoverCss(true, 'context', 'obsidian');
+  assert.match(popCss, /grid-template-columns:\s*repeat\(9,\s*minmax\(0,\s*1fr\)\)/);
+
+  const popHtml = renderPopoverBodyHtml({
+    kind: 'context',
+    isDark: true,
+    vizStyle: 'star',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChartMode: 'tps',
+    heatmapMetric: 'tokens',
+    usageFilterScope: 'all',
+    usageDetailView: 'turns',
+    modelLabel: 'Gemini 4 Neon',
+    session: null,
+    quota: null,
+    todayUsage: null,
+    richUsage: null,
+    usageRange: '30d',
+    taskProgress: null,
+    contextXray: null,
+    compactNotice: null
+  });
+  assert.match(popHtml, /class="cv-viz-btn is-active" data-viz="star"/);
+  assert.ok(popHtml.includes('>四芒星</button>'));
+
+  // 3. Canvas 2D 运行时冒烟：验证 FourPointStarCanvas 深浅主题/多水位与 quad-star 宠物绘制无报错无 NaN
+  const { ContextVisualController } = await importTs('src/app-ui/context-visuals.ts');
+  const { PrismMascotStage } = await importTs('src/cdp-layer/prism-mascot.ts');
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  let drawOps = 0;
+  const make2dCtx = () => ({
+    setTransform() {},
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    closePath() {},
+    moveTo(x, y) {
+      assert.ok(Number.isFinite(x) && Number.isFinite(y));
+      drawOps++;
+    },
+    lineTo(x, y) {
+      assert.ok(Number.isFinite(x) && Number.isFinite(y));
+    },
+    quadraticCurveTo(cx, cy, x, y) {
+      assert.ok(Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(x) && Number.isFinite(y));
+      drawOps++;
+    },
+    arc() {},
+    ellipse() {},
+    roundRect() {},
+    rect() {},
+    fillRect() {},
+    clip() {},
+    fill() {
+      drawOps++;
+    },
+    stroke() {
+      drawOps++;
+    },
+    setLineDash() {},
+    measureText(t) {
+      return { width: String(t).length * 7 };
+    },
+    fillText() {},
+    createLinearGradient() {
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      return { addColorStop() {} };
+    }
+  });
+  try {
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      style: {},
+      getContext: () => make2dCtx(),
+      addEventListener() {},
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 122, height: 122 })
+    };
+    const mockContainer = {
+      innerHTML: '',
+      querySelector: (sel) => (sel === 'canvas' ? mockCanvas : null)
+    };
+    globalThis.window = {
+      devicePixelRatio: 2,
+      innerWidth: 1280,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false }),
+      localStorage: { getItem: () => null, setItem() {} },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    globalThis.document = {
+      hidden: false,
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+      body: { appendChild() {} },
+      createElement: () => ({
+        id: '',
+        className: '',
+        dataset: {},
+        style: {},
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        appendChild() {},
+        remove() {},
+        attachShadow: () => ({
+          innerHTML: '',
+          querySelector: (sel) =>
+            sel === 'canvas'
+              ? mockCanvas
+              : {
+                  innerHTML: '',
+                  style: {},
+                  appendChild() {},
+                  querySelector: () => null,
+                  addEventListener() {},
+                  removeEventListener() {}
+                }
+        })
+      })
+    };
+
+    const ctrl = new ContextVisualController(mockContainer, 'star');
+    for (const [pct, dark] of [[0, true], [42, true], [72, false], [92, true]]) {
+      ctrl.update({
+        pct,
+        usedTokens: pct * 1000,
+        maxTokens: 100000,
+        cacheHitRate: 60,
+        categories: [],
+        isDark: dark,
+        animated: false
+      });
+    }
+    assert.ok(mockContainer.innerHTML.includes('cviz-star-canvas'), '控制器应挂载四芒星 canvas');
+    assert.ok(drawOps > 40, `四芒星渲染应执行完整路径绘制，当前 drawOps=${drawOps}`);
+    ctrl.destroy();
+
+    // 验证四芒星宠物在舞台中独立渲染
+    const stage = new PrismMascotStage({
+      species: 'quad-star',
+      roster: ['quad-star'],
+      duo: false,
+      isDark: true,
+      reducedMotion: true,
+      onAsk: async () => ({ ok: true, reply: '', modelUsed: 'mock', durationMs: 1 })
+    });
+    const beforePetOps = drawOps;
+    stage.drawQuadStar(make2dCtx(), { phase: 1.2, dir: 1 }, false, false, true);
+    stage.drawQuadStar(make2dCtx(), { phase: 2.4, dir: -1 }, true, true, false);
+    assert.ok(drawOps > beforePetOps + 15, '四芒星宠物绘制应执行完整轮廓与星芒路径');
+    stage.destroy();
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+
+  // 4. 底栏胶囊四芒星联动与构建产物校验
+  const stylesCss = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /canvas\.cviz-star-canvas/);
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.ok(clientSrc.includes('ctx-star-group'));
+  assert.ok(clientSrc.includes('agy-ctx-star-clip'));
+
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+  const distAppHtml = readFileSync(join(ROOT, 'dist/app.html'), 'utf8');
+  assert.ok(distClient.includes('quad-star'), 'dist/cdp-client.js 应包含四芒星宠物');
+  assert.ok(distClient.includes('cviz-star-canvas'), 'dist/cdp-client.js 应包含四芒星上下文可视化');
+  assert.ok(distClient.includes('ctx-star-group'), 'dist/cdp-client.js 应包含底栏四芒星联动');
+  assert.ok(distAppHtml.includes('quad-star'), 'dist/app.html 应包含 quad-star 物种 ID');
+  assert.ok(distAppHtml.includes('four-point-star'), 'dist/app.html 应包含四芒星 SVG 图标');
+  assert.ok(
+    distAppHtml.includes('四芒星灵') || distAppHtml.includes('\\u56DB\\u8292\\u661F\\u7075'),
+    'dist/app.html 设置页应包含四芒星灵宠物选项'
+  );
+});
+
 test('执行态判定与 Composer Aurora 生命周期契约：工具思考间隙不闪烁、暂停/跨轮不残留、仅主输入框生效', async () => {
   const { TaskProgressService, isRunningTaskPhase } = await importTs('src/core/task-progress.ts');
   const {
@@ -3382,6 +3712,43 @@ test('执行态判定与 Composer Aurora 生命周期契约：工具思考间隙
     assert.equal(crossConvStale.isRunning, false, '切会话后迟到的旧会话 running 遥测必须被丢弃');
     assert.equal(crossConvStale.auroraState, 'idle');
 
+    // 4.5 思考流式步 (status=8) 与等待活跃子代理协同：
+    // 主会话 transcript 尚未落盘思考步，但 SQLite steps 尾部处于 status=8 -> 应精准识别为 thinking 且 thinkingActive=true
+    const snapStreamThinking = svc.getTaskProgress(cidMultiTurn, {
+      runState: 'RUN_STATE_IDLE',
+      tailStep: { idx: 5, status: 8, stepType: 15, payloadLen: 980 },
+      nowMs: t0 + 180_000
+    });
+    assert.equal(snapStreamThinking?.phase, 'thinking', 'SQLite 尾部流式思考步(status=8)应即时识别为 thinking');
+    assert.equal(snapStreamThinking?.thinkingActive, true);
+
+    // 主会话派发子代理后自身转 IDLE 且主输入框 fiberIsRunning=false，但有 2 个运行中子代理 -> 必须保持 running(waiting_subagent) 且不触发完成边沿
+    const snapWaitingSubagent = svc.getTaskProgress(cidMultiTurn, {
+      runState: 'RUN_STATE_IDLE',
+      activeSubagentCount: 2,
+      activeSubagentThinkingCount: 1,
+      nowMs: t0 + 180_000
+    });
+    assert.equal(snapWaitingSubagent?.phase, 'waiting_subagent');
+    assert.equal(snapWaitingSubagent?.activeSubagentCount, 2);
+    assert.equal(snapWaitingSubagent?.thinkingActive, true);
+
+    const subagentHolding = resolveEffectiveExecutionState({
+      isNewChat: false,
+      currentConversationId: cidMultiTurn,
+      payloadConversationId: cidMultiTurn,
+      host: { hasPrimaryComposer: true, hasCancelButton: false, fiberIsRunning: false, conversationId: cidMultiTurn },
+      serverRunState: 'RUN_STATE_IDLE',
+      taskProgress: snapWaitingSubagent,
+      activeSubagentCount: 2,
+      previousRunning: true
+    });
+    assert.equal(subagentHolding.isRunning, true, '存在运行中子代理时不得误判为已结束');
+    assert.equal(subagentHolding.phase, 'waiting_subagent');
+    assert.equal(subagentHolding.source, 'subagent_active');
+    assert.equal(subagentHolding.didJustComplete, false, '子代理仍在运行时不得触发完成庆祝或假未读');
+    assert.equal(subagentHolding.auroraState, 'working');
+
     // 5. DOM 探测：识别主输入框 input-cancel-button，严格忽略子代理标签页内的取消按钮
     const makeBtn = (testid, visible, inSubagent) => ({
       getBoundingClientRect: () => (visible ? { width: 28, height: 28, left: 0, top: 0, right: 28, bottom: 28 } : { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }),
@@ -3433,4 +3800,109 @@ test('执行态判定与 Composer Aurora 生命周期契约：工具思考间隙
   } finally {
     rmSync(brainDir, { recursive: true, force: true });
   }
+});
+
+test('用量弹框本会话拆解：左右双栏避免上下文解剖台分类清单被纵向压缩，窄容器自动单列保底', async () => {
+  const { renderPopoverBodyHtml, buildStandalonePopoverCss } = await importTs('src/cdp-layer/popover-views.ts');
+  const css = buildStandalonePopoverCss(false, 'usage', 'crystal');
+
+  assert.match(css, /\.cv-panel\s*\{[\s\S]*container:\s*cv-panel \/ inline-size;/, '弹窗容器应建立 inline-size 容器查询上下文');
+  assert.match(
+    css,
+    /\.cv-session-stack\s*\{[\s\S]*min-height:\s*184px;[\s\S]*display:\s*grid;[\s\S]*grid-template-columns:\s*minmax\(212px,\s*228px\)\s+minmax\(0,\s*1fr\);[\s\S]*grid-template-rows:\s*minmax\(0,\s*1fr\);/,
+    '本会话拆解应采用左右双栏定行网格并设置最小高度，避免上下堆叠挤压分类清单'
+  );
+  assert.match(
+    css,
+    /\.cv-cat-list\s*\{[\s\S]*flex:\s*1 1 0;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;[\s\S]*scrollbar-gutter:\s*stable;/,
+    '分类清单应占满右栏剩余高度并启用稳定滚动条槽'
+  );
+  assert.match(
+    css,
+    /@container cv-panel \(inline-size < 470px\)\s*\{[\s\S]*\.cv-session-stack > \.cv-card-grow\s*\{[\s\S]*min-height:\s*180px;/,
+    '窄容器回退单列时应为分类清单保底最小可视高度'
+  );
+
+  const nowMs = Date.now();
+  const categories = Array.from({ length: 8 }, (_, idx) => ({
+    key: `cat-${idx}`,
+    label: idx === 0 ? 'System Prompt' : `Context Segment ${idx + 1}`,
+    tokens: (idx + 1) * 3500,
+    percent: Number((((idx + 1) / 36) * 100).toFixed(1)),
+    children: idx === 1 ? [{ label: 'AGENTS.md', tokens: 2400 }, { label: 'SKILL.md', tokens: 1800 }] : []
+  }));
+  const html = renderPopoverBodyHtml({
+    kind: 'usage',
+    isDark: false,
+    themeMode: 'crystal',
+    session: {
+      conversationId: 'session-breakdown-layout',
+      title: '双栏拆解布局测试',
+      modelName: 'Gemini 4 Neon',
+      generationCount: 33,
+      contextUsedTokens: 224200,
+      contextMaxTokens: 512000,
+      contextUsagePercent: 43.8,
+      totalInputTokens: 292200,
+      totalCacheReadTokens: 4720000,
+      totalOutputTokens: 54500,
+      totalThinkingTokens: 29500,
+      cacheHitRate: 94.2,
+      estimatedCostUsd: 1.5,
+      compactionCount: 0,
+      recentTurns: [],
+      allTurns: [
+        {
+          idx: 1,
+          timestampMs: nowMs - 120_000,
+          modelName: 'Gemini 4 Neon',
+          inputTokens: 100000,
+          cacheReadTokens: 2000000,
+          outputTokens: 25000,
+          thinkingTokens: 12000,
+          usedTokens: 150000,
+          deltaTokens: 150000,
+          cacheHitRate: 95.2,
+          costUsd: 0.7,
+          tps: 105,
+          status: 'ok'
+        },
+        {
+          idx: 2,
+          timestampMs: nowMs,
+          modelName: 'Gemini 4 Neon',
+          inputTokens: 192200,
+          cacheReadTokens: 2720000,
+          outputTokens: 29500,
+          thinkingTokens: 17500,
+          usedTokens: 224200,
+          deltaTokens: 74200,
+          cacheHitRate: 93.4,
+          costUsd: 0.8,
+          tps: 112,
+          status: 'ok'
+        }
+      ],
+      categories
+    },
+    quotaGroups: [],
+    quotaState: 'ok',
+    modelLabel: 'Gemini 4 Neon',
+    vizStyle: 'prism',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChart: 'line',
+    heatmapMetric: 'tokens',
+    usageFilter: 'all',
+    usageView: 'session',
+    compactNotice: ''
+  });
+
+  assert.match(html, /class="cv-card cv-session-summary"/, '左栏 Token 构成卡应挂载 cv-session-summary 样式');
+  assert.match(html, /class="cv-donut-head"/, '左栏顶部应并排展示环形图与缓存命中省费卡');
+  assert.match(html, /✦ 缓存命中 94\.2%/, '应保留缓存命中率展示');
+  assert.match(html, /上下文解剖台 · 分类清单/, '右栏应渲染上下文解剖台分类清单');
+  assert.match(html, /8 类 · 224\.2K/, '应显示完整分类数量与总量');
+  assert.equal((html.match(/class="cv-cat-item"/g) ?? []).length, 8, '应完整渲染全部 8 个分类条目');
+  assert.match(html, /class="cv-cat-lbl">System Prompt<\/span>/, '分类名称应使用防挤压截断容器');
 });

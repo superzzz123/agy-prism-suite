@@ -1,34 +1,157 @@
 // Layer 2 独立可选 Sidecar 守护进程
 // 安全边界：默认关闭不连接；开启自动重启开关后仅对未带调试端口的桌面主进程执行温和重启并带防死循环熔断；强制顶层主 Frame + docGen 防护
 
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/auto-title-service.js';
+import { buildContextXrayReport } from '../core/context-xray.js';
 import { detectInstalledApps, executeLocalFileAction } from '../core/file-actions.js';
+import { buildSmartHandoff, exportSessionMarkdown } from '../core/handoff-export.js';
 import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
-import { fetchConversationRunState } from '../core/ls-client.js';
+import { discoverLsEndpoints, fetchConversationRunState } from '../core/ls-client.js';
 import {
   disposeMascotWarmSession,
   runMascotQuickQuery,
   warmupMascotSession,
   type MascotAskKind
 } from '../core/mascot-assistant.js';
+import { dispatchNotification, isNotificationEventEnabled } from '../core/notifier.js';
+import { detectPlatformRuntime, discoverDevToolsPort, formatCdpGuidance, resolveCdpHostCandidates, rewriteCdpWebSocketUrl } from '../core/platform-env.js';
 import { QuotaService } from '../core/quota-service.js';
+import {
+  acknowledgeRadarSession,
+  aggregateSessionSubagentActivity,
+  evaluateAndDispatchRadarAlerts,
+  scanRadarSnapshot
+} from '../core/radar-service.js';
 import { SessionSearchService } from '../core/session-search.js';
-import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
+import { SqliteAnalyticsService, type SummaryRow } from '../core/sqlite-analytics.js';
+import { buildSubagentAttribution, collectActiveSubagentCandidates } from '../core/subagent-graph.js';
 import { TaskProgressService } from '../core/task-progress.js';
+import { summarizeThoughtText } from '../core/thought-summary.js';
+import { buildFileQuickLook } from '../core/file-preview-service.js';
+import { appendAntigravityIgnoreEntry } from '../core/ignore-generator.js';
+import { listWalSnapshots } from '../core/wal-undo.js';
+import { listWorkspaceTree } from '../core/workspace-tree.js';
+import { controlSnippets, controlTaxonomy, validateInput } from '../core/control-actions.js';
+import { assignSessionTaxonomy, buildOfficialSyncAnnotations, loadTaxonomyStore, saveTaxonomyStore } from '../core/session-taxonomy.js';
+import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
+import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type {
-  AutoTitleEffort,
-  ConversationRunState,
-  Layer2StatusInfo,
-  MascotSpecies,
-  PluginSettings
-} from '../shared/types.js';
+import type { AutoTitleEffort, ConversationRunState, FileQuickLookMode, Layer2StatusInfo, MascotSpecies, PluginSettings, QuoteChipItem, RadarSessionState, SessionListItem, SessionMetaOverride, SessionTaxonomyStore } from '../shared/types.js';
 import { formatManualLaunchCommand, resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
+
+interface RecentEmptySessionRecord {
+  conversationId: string;
+  projectId: string;
+  projectKey: string;
+  folderId: string | null;
+  createdAtMs: number;
+}
+
+const RECENT_EMPTY_SESSION_TTL_MS = 15_000;
+const recentEmptyCreatedByDir = new Map<string, RecentEmptySessionRecord[]>();
+
+function isSummaryEmptyConversation(row: SummaryRow): boolean {
+  if (row.parentConversationId?.trim()) return false;
+  if (row.killed || row.notFullyIdle || row.runStatus === 'CASCADE_RUN_STATUS_RUNNING') return false;
+  if (row.stepCount > 0) return false;
+  if (typeof row.lastUserInputStepIndex === 'number' && row.lastUserInputStepIndex >= 0) return false;
+  if (row.title.trim() || row.preview?.trim()) return false;
+  return true;
+}
+
+function matchesProjectScope(
+  row: SummaryRow,
+  folderProjectKey: string,
+  resolvedProjectId: string,
+  rawProjectKey: string,
+  targetFolderProjectKey: string
+): boolean {
+  const keys = [resolvedProjectId, rawProjectKey, targetFolderProjectKey]
+    .map((v) => v.trim())
+    .filter((v) => v && v !== '__unassigned__');
+  if (keys.length === 0) {
+    return !row.projectId?.trim() && (!folderProjectKey || folderProjectKey === '__unassigned__');
+  }
+  const rowPid = row.projectId?.trim() ?? '';
+  if (resolvedProjectId && rowPid) return rowPid === resolvedProjectId;
+  const lowerKeys = new Set(keys.map((k) => k.toLocaleLowerCase()));
+  if (rowPid && lowerKeys.has(rowPid.toLocaleLowerCase())) return true;
+  if (folderProjectKey && lowerKeys.has(folderProjectKey.trim().toLocaleLowerCase())) return true;
+  if (row.projectLabel && lowerKeys.has(row.projectLabel.trim().toLocaleLowerCase())) return true;
+  if (row.workspacePaths?.some((p) => keys.some((k) => /[\\/]/.test(k) && resolve(p) === resolve(k)))) return true;
+  return false;
+}
+
+function findReusableEmptyConversation(
+  storageDir: string,
+  summariesMap: Map<string, SummaryRow>,
+  store: SessionTaxonomyStore,
+  scope: { resolvedProjectId: string; rawProjectKey: string; folderId: string | null; targetFolderProjectKey: string }
+): string | null {
+  const folderById = new Map(store.folders.map((folder) => [folder.id, folder]));
+  const candidates: Array<{ conversationId: string; lastModifiedMs: number }> = [];
+  for (const row of summariesMap.values()) {
+    const meta = store.sessions[row.conversationId];
+    if (!isSummaryEmptyConversation(row)) continue;
+    const rowFolderId = meta?.folderId ?? null;
+    if (rowFolderId !== scope.folderId) continue;
+    const folderProjectKey = rowFolderId ? (folderById.get(rowFolderId)?.projectKey ?? '') : '';
+    if (!matchesProjectScope(row, folderProjectKey, scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey)) continue;
+    candidates.push({ conversationId: row.conversationId, lastModifiedMs: row.lastModifiedMs });
+  }
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+    return candidates[0].conversationId;
+  }
+
+  // 兜底处理刚创建但尚未落盘到 conversation_summaries.db 的极短窗口（连点防重）
+  const now = Date.now();
+  const list = recentEmptyCreatedByDir.get(storageDir);
+  if (!list || list.length === 0) return null;
+  const fresh: RecentEmptySessionRecord[] = [];
+  let matched: RecentEmptySessionRecord | null = null;
+  const scopeKeys = new Set(
+    [scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey]
+      .map((v) => v.trim().toLocaleLowerCase())
+      .filter((v) => v && v !== '__unassigned__')
+  );
+  for (const item of list) {
+    const summary = summariesMap.get(item.conversationId);
+    const meta = store.sessions[item.conversationId];
+    if (summary && !isSummaryEmptyConversation(summary)) continue;
+    if (!summary && now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
+    fresh.push(item);
+    const currentFolderId = meta ? (meta.folderId ?? null) : item.folderId;
+    if (currentFolderId !== scope.folderId) continue;
+    const itemKeys = [item.projectId, item.projectKey]
+      .map((v) => v.trim().toLocaleLowerCase())
+      .filter((v) => v && v !== '__unassigned__');
+    const sameProject =
+      scopeKeys.size === 0
+        ? itemKeys.length === 0
+        : itemKeys.some((k) => scopeKeys.has(k));
+    if (sameProject && (!matched || item.createdAtMs > matched.createdAtMs)) {
+      matched = item;
+    }
+  }
+  if (fresh.length > 0) recentEmptyCreatedByDir.set(storageDir, fresh);
+  else recentEmptyCreatedByDir.delete(storageDir);
+  return matched?.conversationId ?? null;
+}
+
+function recordRecentEmptyConversation(storageDir: string, entry: RecentEmptySessionRecord): void {
+  const prev = (recentEmptyCreatedByDir.get(storageDir) ?? []).filter((item) => item.conversationId !== entry.conversationId);
+  prev.push(entry);
+  if (prev.length > 16) prev.splice(0, prev.length - 16);
+  recentEmptyCreatedByDir.set(storageDir, prev);
+}
 
 interface CdpTarget {
   id: string;
@@ -41,7 +164,7 @@ interface CdpTarget {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataDir = resolveDataDir();
 const quotaService = new QuotaService(dataDir);
-const analyticsService = new SqliteAnalyticsService();
+const analyticsService = new SqliteAnalyticsService(undefined, { cacheDir: dataDir });
 const taskProgressService = new TaskProgressService();
 const searchService = new SessionSearchService();
 
@@ -55,16 +178,28 @@ const activeSessions = new Map<
     lastIsNewChat: boolean;
     lastDbStamp: string;
     lastTranscriptStamp: string;
+    lastSubagentStamp: string;
     lastRunState: ConversationRunState | null;
     telemetrySeq: number;
     pushTelemetry: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
     send: (method: string, params?: Record<string, unknown>) => number;
+    refreshInjectSource: (settings: PluginSettings) => void;
     cleanup: () => void;
   }
 >();
+const connectingTargets = new Set<string>();
 let lastSettingsFingerprint = '';
+let lastHotAppearanceFingerprint = '';
+let lastHotAuroraFingerprint = '';
+let lastHotLocalizationFingerprint = '';
+let stopSettingsWatcher: (() => void) | null = null;
+let exiting = false;
 let pollInFlight = false;
+let radarAlertInFlight = false;
+let lastLowQuotaNotifyMs = 0;
 let quickRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let mascotQueriesInFlight = 0;
+let mascotPrewarmAllowed = false;
 
 function resolveClientBundlePath(): string {
   const adjacent = resolve(__dirname, 'cdp-client.js');
@@ -81,13 +216,63 @@ function readFileSig(filePath: string): string {
   }
 }
 
+/** 并发补查疑似活跃子代理的官方 GetConversation runState；空闲或离线时零请求直接跳过。@author wangrong */
+async function enrichActiveSubagentRunStates(
+  summaries: ReadonlyMap<string, SummaryRow>,
+  runStateByCid: Map<string, ConversationRunState>,
+  options?: { rootConversationIds?: readonly string[]; maxCandidates?: number }
+): Promise<void> {
+  if (discoverLsEndpoints().length === 0) return;
+  const candidates = collectActiveSubagentCandidates(summaries, {
+    ...(options?.rootConversationIds ? { rootConversationIds: options.rootConversationIds } : {}),
+    maxCandidates: options?.maxCandidates ?? 12
+  }).filter((cid) => !runStateByCid.has(cid));
+  if (candidates.length === 0) return;
+  const results = await Promise.all(
+    candidates.map(async (cid) => ({ cid, runState: await fetchConversationRunState(cid, 600).catch(() => null) }))
+  );
+  for (const { cid, runState } of results) {
+    if (runState) runStateByCid.set(cid, runState);
+  }
+}
+
+/** 计算指定主会话的轻量活跃子代理监控指纹，用于秒级感知子代理启停与思考流式推进。@author wangrong */
+function computeSubagentWatchStamp(
+  rootCid: string,
+  summaries: ReadonlyMap<string, SummaryRow>
+): string {
+  if (!rootCid) return '';
+  const summary = summaries.get(rootCid);
+  const candidates = collectActiveSubagentCandidates(summaries, {
+    rootConversationIds: [rootCid],
+    maxCandidates: 8
+  });
+  const notIdleFlag = summary?.notFullyIdle ? '1' : '0';
+  if (candidates.length === 0) return `n:${notIdleFlag}`;
+  const parts = candidates.map((subCid) => {
+    const sub = summaries.get(subCid);
+    const dbStamp = analyticsService.getConversationDbStamp(subCid);
+    return `${subCid.slice(0, 8)}:${sub?.runStatus ?? ''}:${sub?.notFullyIdle ? 1 : 0}:${dbStamp}`;
+  });
+  return `n:${notIdleFlag}|${parts.join(';')}`;
+}
+
 const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
 const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
 
-function computeSettingsFingerprint(settings: PluginSettings): string {
-  const activeCustomPack = settings.localization.enabled
-    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-    : null;
+function frontendGuardrails(settings: PluginSettings) {
+  const { loopWarningEnabled, sensitiveFileGate, dangerousCommandGate, largeReadHint, preventWholeFileRewrite,
+    wholeFileRewriteLineLimit, ignoreFileReadGate, retryStormWarningEnabled, retryStormThreshold,
+    readonlyCommandAllowlistEnabled, compactAnchorRulesEnabled } = settings.guardrails;
+  return { loopWarningEnabled, sensitiveFileGate, dangerousCommandGate, largeReadHint, preventWholeFileRewrite,
+    wholeFileRewriteLineLimit, ignoreFileReadGate, retryStormWarningEnabled, retryStormThreshold,
+    readonlyCommandAllowlistEnabled, compactAnchorRulesEnabled };
+}
+
+export function computeSettingsFingerprint(settings: PluginSettings): string {
+  const { theme, accentPreset, ...structuralAppearance } = settings.appearance;
+  // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
+  const { auroraBreathing, auroraColorPreset, auroraCustomColors, ...structuralL2 } = settings.layer2Cdp;
   let clientBundleSig = '';
   try {
     const st = statSync(resolveClientBundlePath());
@@ -96,18 +281,59 @@ function computeSettingsFingerprint(settings: PluginSettings): string {
     clientBundleSig = '';
   }
   return JSON.stringify({
-    appearance: settings.appearance,
-    l2: settings.layer2Cdp,
-    localization: settings.localization,
+    appearance: structuralAppearance,
+    l2: structuralL2,
     defaultModel: settings.defaultModel,
-    clientBundleSig,
-    customPackTag: activeCustomPack
-      ? `${activeCustomPack.code}:${Object.keys(activeCustomPack.exact).length}:${activeCustomPack.patterns.length}`
-      : ''
+    // 后端护栏与输出压缩不影响页面，避免修改它们触发闪屏重注。
+    performance: {
+      domTurboEnabled: settings.performance.domTurboEnabled,
+      antiScrollJumpEnabled: settings.performance.antiScrollJumpEnabled,
+      lowSpecNoBlurMode: settings.performance.lowSpecNoBlurMode
+    },
+    workspaceUx: settings.workspaceUx,
+    walUndoEnabled: settings.walUndo.enabled,
+    clientBundleSig
   });
 }
 
-function buildInjectSource(settings: PluginSettings, docGen: string): string {
+export function computeHotAppearanceFingerprint(settings: PluginSettings): string {
+  return JSON.stringify({ theme: settings.appearance.theme, accentPreset: settings.appearance.accentPreset });
+}
+
+export function computeHotAuroraFingerprint(settings: PluginSettings): string {
+  return JSON.stringify({
+    auroraBreathing: settings.layer2Cdp.auroraBreathing,
+    auroraColorPreset: settings.layer2Cdp.auroraColorPreset,
+    auroraCustomColors: settings.layer2Cdp.auroraCustomColors
+  });
+}
+
+export function computeHotLocalizationFingerprint(settings: PluginSettings): string {
+  const activeCustomPack = settings.localization.enabled
+    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+    : null;
+  const customPackTag = activeCustomPack
+    ? `${activeCustomPack.code}:${createHash('sha1').update(JSON.stringify(activeCustomPack)).digest('hex').slice(0, 12)}`
+    : '';
+  return JSON.stringify({
+    localization: settings.localization,
+    customPackTag
+  });
+}
+
+let clientBundleCache: { path: string; signature: string; source: string } | null = null;
+let installedAppsCache: { expiresAt: number; apps: Array<{ id: string; label: string; kind: string }> } | null = null;
+
+export function buildInjectSource(settings: PluginSettings, docGen: string): string {
+  const clientBundlePath = resolveClientBundlePath();
+  const stat = statSync(clientBundlePath);
+  const signature = `${stat.mtimeMs}:${stat.size}`;
+  if (clientBundleCache?.path !== clientBundlePath || clientBundleCache.signature !== signature) {
+    clientBundleCache = { path: clientBundlePath, signature, source: readFileSync(clientBundlePath, 'utf8') };
+  }
+  if (!installedAppsCache || installedAppsCache.expiresAt <= Date.now()) {
+    installedAppsCache = { expiresAt: Date.now() + 5 * 60_000, apps: detectInstalledApps().map(({ id, label, kind }) => ({ id, label, kind })) };
+  }
   const customLocalePack = settings.localization.enabled
     ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
     : null;
@@ -121,14 +347,23 @@ function buildInjectSource(settings: PluginSettings, docGen: string): string {
     flags: settings.layer2Cdp,
     localization: settings.localization,
     defaultModel: settings.defaultModel,
-    installedApps: detectInstalledApps().map((a) => ({ id: a.id, label: a.label, kind: a.kind })),
+    performance: settings.performance,
+    workspaceUx: settings.workspaceUx,
+    guardrails: frontendGuardrails(settings),
+    contextBudget: {
+      enabled: settings.guardrails.contextBudgetWarnEnabled,
+      softK: settings.guardrails.contextBudgetSoftK,
+      hardK: settings.guardrails.contextBudgetHardK
+    },
+    walUndoEnabled: settings.walUndo.enabled,
+    installedApps: installedAppsCache.apps,
     customLocalePack
   });
-  const bundleCode = readFileSync(resolveClientBundlePath(), 'utf8');
-  return `window.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\n${bundleCode}`;
+  const bundleCode = clientBundleCache.source;
+  return `window.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\nwindow.__AGY_PRISM_L2_CFG__ = window.__AGY_PRISM_L2_CONFIG__;\n${bundleCode}`;
 }
 
-function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled: boolean): void {
+function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled: boolean, locale?: string): void {
   try {
     mkdirSync(dataDir, { recursive: true });
     const filePath = join(dataDir, 'layer2-status.json');
@@ -136,7 +371,7 @@ function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled:
       enabled,
       state,
       message,
-      launchCommand: formatManualLaunchCommand(),
+      launchCommand: formatManualLaunchCommand(undefined, undefined, process.env, locale),
       updatedAtMs: Date.now()
     };
     const tmp = `${filePath}.${process.pid}.tmp`;
@@ -147,58 +382,78 @@ function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled:
   }
 }
 
-function resolveDevToolsPortFile(): string {
-  const fromEnv = process.env.AGY_BROWSER_ACTIVE_PORT_FILE?.trim();
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  if (process.platform === 'darwin') {
-    return join(homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
-  }
-  if (process.platform === 'win32') {
-    return join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'Antigravity', 'DevToolsActivePort');
-  }
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'Antigravity', 'DevToolsActivePort');
-}
-
 function readDebugPort(): number | null {
-  const p = resolveDevToolsPortFile();
-  if (!existsSync(p)) return null;
+  return discoverDevToolsPort().port;
+}
+
+function isAntigravityHostTarget(target: Partial<CdpTarget> & { parentId?: unknown }, allowedHubPorts?: ReadonlySet<number>): boolean {
+  if (target.type !== 'page' || typeof target.url !== 'string' || !target.url.trim()) return false;
+  if (typeof target.parentId === 'string' && target.parentId.trim()) return false;
+  const rawUrl = target.url.trim();
+  if (/^(devtools|plugin|vscode-webview|data|about|blob|chrome-extension|chrome|javascript):/i.test(rawUrl)) return false;
+  if (/^(file|vscode-file|app|antigravity):/i.test(rawUrl)) return true;
   try {
-    const firstLine = readFileSync(p, 'utf8').split(/\r?\n/)[0]?.trim() || '';
-    const port = Number.parseInt(firstLine, 10);
-    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (h !== 'localhost' && h !== '127.0.0.1' && h !== '[::1]' && h !== 'antigravity.local') return false;
+    if (h === 'antigravity.local') return true;
+    const urlPort = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+    // 本机可发现 Hub 时严格限制端口，业务网页即使伪造标题或路由也不能获得注入。
+    if (allowedHubPorts && allowedHubPorts.size > 0) {
+      if (!allowedHubPorts.has(urlPort)) return false;
+      return !/^\/devtools(?:\/|$)/i.test(u.pathname);
+    }
+    // 远端或 WSL 无本机守护文件时，只按标题与宿主路由的强特征降级识别。
+    const title = typeof target.title === 'string' ? target.title.trim() : '';
+    const hasAntigravityTitle = /^(?:.+\s[-—|·]\s)?Antigravity$/i.test(title);
+    const isUuidPath = /^\/c\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\/|$)/i.test(u.pathname);
+    const hasProjectUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u.searchParams.get('project') || '');
+    const isHostRoute = isUuidPath || hasProjectUuid || /^\/(?:$|new\/?$|settings(?:\/.*)?$|automations(?:\/.*)?$|customizations(?:\/.*)?$|workbench(?:\/.*)?$)/i.test(u.pathname);
+    return (hasAntigravityTitle && (u.protocol === 'https:' || isHostRoute)) || (u.protocol === 'https:' && (isUuidPath || hasProjectUuid));
   } catch {
-    return null;
+    return false;
   }
 }
 
-async function listHubTargets(port: number): Promise<CdpTarget[]> {
-  try {
-    const resp = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2500) });
-    if (!resp.ok) return [];
-    const items = (await resp.json()) as CdpTarget[];
-    return items.filter(
-      (t) =>
-        t.type === 'page' &&
-        Boolean(t.webSocketDebuggerUrl) &&
-        !t.url.startsWith('devtools://') &&
-        !t.url.startsWith('plugin://') &&
-        !t.url.startsWith('vscode-webview://') &&
-        !t.url.startsWith('data:')
-    );
-  } catch {
-    return [];
+async function listHubTargets(port: number, options?: { hubPorts?: ReadonlySet<number> }): Promise<CdpTarget[]> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return [];
+  for (const host of resolveCdpHostCandidates()) {
+    try {
+      const authority = host.includes(':') ? `[${host}]` : host;
+      // 安全主机不能通过 HTTP 重定向跳转到公网；每个候选独立超时后继续回环/网关兜底。
+      const resp = await fetch(`http://${authority}:${port}/json/list`, { signal: AbortSignal.timeout(2500), redirect: 'error' });
+      if (!resp.ok) continue;
+      const items: unknown = await resp.json();
+      if (!Array.isArray(items)) continue;
+      const targets: CdpTarget[] = [];
+      for (const t of items) {
+        if (!t || typeof t.id !== 'string' || typeof t.webSocketDebuggerUrl !== 'string'
+          || !isAntigravityHostTarget(t, options?.hubPorts)) continue;
+        const wsUrl = rewriteCdpWebSocketUrl(t.webSocketDebuggerUrl, host, port);
+        if (wsUrl) targets.push({ ...t, webSocketDebuggerUrl: wsUrl });
+      }
+      if (targets.length > 0) return targets;
+    } catch {
+      // 单个宿主不可达或响应畸形时继续检查其余安全候选。
+    }
   }
+  return [];
 }
 
 function attachTarget(target: CdpTarget, settings: PluginSettings): void {
-  if (!target.webSocketDebuggerUrl || activeSessions.has(target.id)) return;
+  if (!target.webSocketDebuggerUrl || activeSessions.has(target.id) || connectingTargets.has(target.id)) return;
+  connectingTargets.add(target.id);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   const docGen = randomBytes(12).toString('hex');
   let msgId = 1;
   let mainFrameId = '';
   let mainContextId: number | null = null;
+  const defaultContextByFrame = new Map<string, number>();
+  let frameTreeReqId = -1;
   let addScriptReqId = -1;
   let scriptIdentifier = '';
+  let pendingScriptSettings: PluginSettings | null = null;
 
   const send = (method: string, params: Record<string, unknown> = {}): number => {
     if (ws.readyState !== WebSocket.OPEN) return -1;
@@ -207,13 +462,28 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     return id;
   };
 
+  const refreshInjectSource = (nextSettings: PluginSettings) => {
+    if (activeSessions.get(target.id)?.ws !== ws) return;
+    pendingScriptSettings = nextSettings;
+    // 初次注册或上轮替换尚未回执时合并请求，拿到旧 id 后再移除，避免残留注入脚本。
+    if (addScriptReqId > 0) return;
+    const source = buildInjectSource(nextSettings, docGen);
+    if (scriptIdentifier) send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier });
+    scriptIdentifier = '';
+    pendingScriptSettings = null;
+    addScriptReqId = send('Page.addScriptToEvaluateOnNewDocument', { source });
+  };
+
   const pushTelemetryToPage = async (forceRefresh = false, conversationId?: string, isNewChat = false) => {
+    const requestContextId = mainContextId;
     const entry = activeSessions.get(target.id);
     const reqSeq = entry ? ++entry.telemetrySeq : 0;
     const reqCid = isNewChat ? '' : (conversationId?.trim() || '');
     const strict = isNewChat || Boolean(reqCid);
+    const latestSettings = loadSettings(dataDir);
+    const uiLocale = resolvePluginUiLocale(latestSettings.localization);
     const [quota, session, prefetchedRunState] = await Promise.all([
-      quotaService.getQuota({ forceRefresh, lowThresholdPercent: settings.quota.lowThresholdPercent }),
+      quotaService.getQuota({ forceRefresh, lowThresholdPercent: latestSettings.quota.lowThresholdPercent, locale: uiLocale }),
       Promise.resolve(
         isNewChat ? null : analyticsService.getActiveSessionMetrics(reqCid || undefined, { strict })
       ),
@@ -226,6 +496,33 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
           ? prefetchedRunState
           : await fetchConversationRunState(targetCid, 1200)
         : null;
+    const summaries = !isNewChat && targetCid ? analyticsService.readSummariesMap() : new Map<string, SummaryRow>();
+    const targetSummary = targetCid ? summaries.get(targetCid) : undefined;
+    const targetSource = session?.source === 'cli' ? 'cli' : 'desktop';
+    const tailStep =
+      !isNewChat && targetCid && typeof analyticsService.readConversationTailStep === 'function'
+        ? analyticsService.readConversationTailStep(targetCid, targetSource)
+        : null;
+    const runStateByCid = new Map<string, ConversationRunState>();
+    if (targetCid && runState) runStateByCid.set(targetCid, runState);
+    if (!isNewChat && targetCid) {
+      await enrichActiveSubagentRunStates(summaries, runStateByCid, {
+        rootConversationIds: [targetCid],
+        maxCandidates: 8
+      });
+    }
+    const subagentAgg =
+      !isNewChat && targetCid
+        ? aggregateSessionSubagentActivity({
+            rootConversationId: targetCid,
+            source: targetSource,
+            analytics: analyticsService,
+            summaries,
+            runStateByCid,
+            taskService: taskProgressService,
+            locale: uiLocale
+          })
+        : null;
     const currentEntry = activeSessions.get(target.id);
     if (currentEntry) {
       // 丢弃切会话或新请求之后迟到的过期响应，避免旧会话运行态串台覆盖新会话
@@ -235,9 +532,29 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       currentEntry.lastRunState = runState;
       if (targetCid) {
         currentEntry.lastTranscriptStamp = taskProgressService.getTranscriptStamp(targetCid);
+        currentEntry.lastSubagentStamp = computeSubagentWatchStamp(targetCid, summaries);
       }
     }
-    const taskProgress = !isNewChat && targetCid ? taskProgressService.getTaskProgress(targetCid, { runState }) : null;
+    const taskProgress =
+      !isNewChat && targetCid
+        ? taskProgressService.getTaskProgress(targetCid, {
+            runState,
+            tailStep,
+            activeSubagentCount: subagentAgg?.runningCount ?? 0,
+            activeSubagentThinkingCount: subagentAgg?.thinkingCount ?? 0,
+            summaryNotFullyIdle: targetSummary?.notFullyIdle,
+            summaryKilled: targetSummary?.killed,
+            locale: uiLocale
+          })
+        : null;
+    const contextXray =
+      !isNewChat && session && (latestSettings.telemetry.contextXrayEnabled || latestSettings.telemetry.cacheTtlEnabled)
+        ? buildContextXrayReport(session, { ttlOverridesSec: latestSettings.telemetry.cacheTtlOverridesSec, locale: uiLocale })
+        : null;
+    const subagentAttribution =
+      !isNewChat && session && (latestSettings.telemetry.subagentAggregation || latestSettings.telemetry.modelConsistencyCheck)
+        ? buildSubagentAttribution(session, analyticsService, { runStateByCid })
+        : null;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -246,15 +563,32 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       conversationId: targetCid || null,
       runState,
       session,
-      taskProgress
+      taskProgress,
+      contextXray,
+      subagentAttribution,
+      // 共享计算结果不代表两个功能同时开启，页面必须分别控制展示。
+      telemetryFlags: {
+        cacheTtlEnabled: latestSettings.telemetry.cacheTtlEnabled,
+        contextXrayEnabled: latestSettings.telemetry.contextXrayEnabled,
+        subagentAggregation: latestSettings.telemetry.subagentAggregation,
+        modelConsistencyCheck: latestSettings.telemetry.modelConsistencyCheck,
+        contextBudgetWarnEnabled: latestSettings.guardrails.contextBudgetWarnEnabled,
+        contextBudgetSoftK: latestSettings.guardrails.contextBudgetSoftK,
+        contextBudgetHardK: latestSettings.guardrails.contextBudgetHardK
+      }
     });
+    const current = activeSessions.get(target.id);
+    if (current?.docGen !== docGen) return;
+    if (requestContextId !== null && current.mainContextId !== null && current.mainContextId !== requestContextId) return;
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2PushTelemetry && window.__agyPrismLayer2PushTelemetry(${payload})`,
+      ...(requestContextId !== null ? { contextId: requestContextId } : {}),
       silent: true
     });
   };
 
   const cleanup = () => {
+    pendingScriptSettings = null;
     try {
       if (scriptIdentifier) {
         send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier });
@@ -276,7 +610,15 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     activeSessions.delete(target.id);
   };
 
+  const removeIfCurrent = () => {
+    connectingTargets.delete(target.id);
+    if (activeSessions.get(target.id)?.ws === ws) {
+      activeSessions.delete(target.id);
+    }
+  };
+
   ws.addEventListener('open', () => {
+    connectingTargets.delete(target.id);
     activeSessions.set(target.id, {
       ws,
       docGen,
@@ -285,27 +627,37 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       lastIsNewChat: false,
       lastDbStamp: '',
       lastTranscriptStamp: '',
+      lastSubagentStamp: '',
       lastRunState: null,
       telemetrySeq: 0,
       pushTelemetry: pushTelemetryToPage,
       send,
+      refreshInjectSource,
       cleanup
     });
     send('Page.enable');
+    frameTreeReqId = send('Page.getFrameTree');
     send('Runtime.enable');
-    send('Page.getFrameTree');
     send('Runtime.addBinding', { name: '__agyPrismLayer2Bridge' });
-    const script = buildInjectSource(settings, docGen);
+    const latestSettings = loadSettings(dataDir);
+    if (!latestSettings.layer2Cdp.enabled || exiting) { cleanup(); return; }
+    const script = buildInjectSource(latestSettings, docGen);
     addScriptReqId = send('Page.addScriptToEvaluateOnNewDocument', { source: script });
     send('Runtime.evaluate', { expression: script, silent: true });
     resetRelaunchGuard(dataDir);
-    writeStatus('connected', `已连接 ${activeSessions.size} 个 Antigravity 窗口`, true);
-    if (settings.layer2Cdp.mascot) {
+    const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+    writeStatus(
+      'connected',
+      pickLocaleText(uiLocale, '已连接 {n} 个 Antigravity 窗口', 'Connected to {n} Antigravity window(s)', undefined, { n: activeSessions.size }),
+      true,
+      uiLocale
+    );
+    if (latestSettings.layer2Cdp.mascot && latestSettings.layer2Cdp.mascotPrewarm) {
       // 窗口连接后后台零 Token 预热常驻流式 agy Worker，消除首次快聊 ~5s 冷启动
       try {
         warmupMascotSession({
-          model: settings.layer2Cdp.mascotModel,
-          effort: settings.layer2Cdp.mascotEffort
+          model: latestSettings.layer2Cdp.mascotModel,
+          effort: latestSettings.layer2Cdp.mascotEffort
         });
       } catch {
         // 预热失败静默忽略，提问时自动兜底
@@ -321,214 +673,879 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
         params?: Record<string, unknown>;
         result?: { frameTree?: { frame?: { id?: string } }; identifier?: string };
       };
-      if (msg.id && msg.id === addScriptReqId && msg.result?.identifier) {
-        scriptIdentifier = msg.result.identifier;
+      if (msg.id && msg.id === addScriptReqId) {
+        addScriptReqId = -1;
+        scriptIdentifier = msg.result?.identifier ?? '';
+        if (activeSessions.get(target.id)?.ws !== ws) {
+          if (scriptIdentifier) send('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier });
+          scriptIdentifier = '';
+        } else if (pendingScriptSettings) refreshInjectSource(pendingScriptSettings);
       }
-      if (msg.result?.frameTree?.frame?.id) {
-        mainFrameId = msg.result.frameTree.frame.id;
+      if ((msg.id && msg.id === frameTreeReqId) || msg.result?.frameTree?.frame?.id) {
+        const fid = msg.result?.frameTree?.frame?.id;
+        if (fid) {
+          mainFrameId = fid;
+          const resolvedCtx = defaultContextByFrame.get(fid);
+          if (resolvedCtx !== undefined) {
+            mainContextId = resolvedCtx;
+            const entry = activeSessions.get(target.id);
+            if (entry && entry.ws === ws) entry.mainContextId = resolvedCtx;
+          }
+        }
       }
       if (msg.method === 'Runtime.executionContextCreated') {
         const ctx = msg.params?.context as { id?: number; auxData?: { isDefault?: boolean; frameId?: string } } | undefined;
-        if (ctx?.id && ctx.auxData?.isDefault && (!mainFrameId || ctx.auxData.frameId === mainFrameId)) {
-          mainContextId = ctx.id;
+        if (ctx?.id && ctx.auxData?.isDefault && ctx.auxData.frameId) {
+          defaultContextByFrame.set(ctx.auxData.frameId, ctx.id);
+          if (mainFrameId && ctx.auxData.frameId === mainFrameId) {
+            mainContextId = ctx.id;
+            const entry = activeSessions.get(target.id);
+            if (entry && entry.ws === ws) entry.mainContextId = ctx.id;
+          }
+        }
+      }
+      if (msg.method === 'Runtime.executionContextsCleared' || msg.method === 'Runtime.executionContextDestroyed') {
+        const destroyedId = msg.params?.executionContextId;
+        if (msg.method === 'Runtime.executionContextsCleared' || destroyedId === mainContextId) {
+          mainContextId = null;
           const entry = activeSessions.get(target.id);
-          if (entry) entry.mainContextId = ctx.id;
+          if (entry) entry.mainContextId = null;
+        }
+        for (const [frame, id] of defaultContextByFrame) {
+          if (msg.method === 'Runtime.executionContextsCleared' || id === destroyedId) defaultContextByFrame.delete(frame);
         }
       }
       if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agyPrismLayer2Bridge') {
         const ctxId = Number(msg.params.executionContextId);
-        if (mainContextId !== null && ctxId !== mainContextId) return;
-        const body = JSON.parse(String(msg.params.payload || '{}')) as {
-          docGen?: string;
-          type?: string;
-          forceRefresh?: boolean;
-          conversationId?: string;
-          isNewChat?: boolean;
-          title?: string;
-          pinned?: boolean;
-          starred?: boolean;
-          archived?: boolean;
-          action?: string;
-          filePath?: string;
-          reveal?: boolean;
-          requestId?: string;
-          kind?: MascotAskKind;
-          species?: MascotSpecies;
-          duo?: boolean;
-          roster?: MascotSpecies[];
-          question?: string;
-          model?: string;
-          effort?: AutoTitleEffort;
-        };
-        if (body.docGen !== docGen) return;
-        const notifyToast = (message: string) => {
-          send('Runtime.evaluate', {
-            expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({ type: 'toast', message })})`,
-            silent: true
-          });
-        };
-        if (body.type === 'pull_metrics') {
-          const entry = activeSessions.get(target.id);
-          if (entry) {
-            const cid = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
-            const changedConv = entry.lastConversationId !== cid || entry.lastIsNewChat !== Boolean(body.isNewChat);
-            entry.lastConversationId = cid;
-            entry.lastIsNewChat = Boolean(body.isNewChat);
-            entry.lastDbStamp = cid && !entry.lastIsNewChat ? analyticsService.getConversationDbStamp(cid) : '';
-            entry.lastTranscriptStamp = cid && !entry.lastIsNewChat ? taskProgressService.getTranscriptStamp(cid) : '';
-            if (changedConv) entry.lastRunState = null;
+        if (!Number.isInteger(ctxId)) return;
+        if (mainContextId === null && mainFrameId) {
+          const resolved = defaultContextByFrame.get(mainFrameId);
+          if (resolved !== undefined) {
+            mainContextId = resolved;
+            const entry = activeSessions.get(target.id);
+            if (entry && entry.ws === ws) entry.mainContextId = resolved;
           }
-          void pushTelemetryToPage(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
-        } else if (body.type === 'mascot_warmup') {
-          try {
-            const latestSettings = loadSettings(dataDir);
-            if (latestSettings.layer2Cdp.mascot) {
-              const requestedModel =
-                typeof body.model === 'string' && body.model.trim()
-                  ? body.model.trim()
-                  : latestSettings.layer2Cdp.mascotModel;
-              const requestedEffort =
-                body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
-                  ? body.effort
-                  : latestSettings.layer2Cdp.mascotEffort;
-              warmupMascotSession({ model: requestedModel, effort: requestedEffort });
-            }
-          } catch {
-            // 预热异常静默忽略
-          }
-        } else if (body.type === 'mascot_ask') {
-          void (async () => {
-            try {
-              const latestSettings = loadSettings(dataDir);
-              const isBlank = Boolean(body.isNewChat);
-              const strict = isBlank || Boolean(body.conversationId);
-              // 取配额上下文加 250ms 快速防阻塞保护，绝不拖慢流式请求起跑
-              const quotaPromise = Promise.race([
-                quotaService
-                  .getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent })
-                  .catch(() => null),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 250))
-              ]);
-              const [quota, session, todayUsage] = await Promise.all([
-                quotaPromise,
-                Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
-                Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
-              ]);
-              const targetCid = isBlank ? '' : (session?.conversationId || (typeof body.conversationId === 'string' ? body.conversationId.trim() : ''));
-              const runState = targetCid ? await fetchConversationRunState(targetCid, 600) : null;
-              const taskProgress = targetCid ? taskProgressService.getTaskProgress(targetCid, { runState }) : null;
-              const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
-              const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
-              const requestedEffort =
-                body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
-                  ? body.effort
-                  : latestSettings.layer2Cdp.mascotEffort;
-              const res = await runMascotQuickQuery({
-                kind: body.kind || 'cheer',
-                species: body.species || roster[0] || latestSettings.layer2Cdp.mascotSpecies || 'prism-sprite',
-                duo: Boolean(body.duo || roster.length >= 2),
-                roster,
-                question: body.question,
-                model: requestedModel,
-                effort: requestedEffort,
-                session,
-                taskProgress,
-                quota,
-                todayUsage,
-                // 零节流直推：模型每吐出一块真实 text_delta，立即实时推给前端对话框
-                onStreamChunk: (chunk) => {
-                  send('Runtime.evaluate', {
-                    expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
-                      type: 'mascot_stream',
-                      requestId: body.requestId,
-                      reply: chunk.reply,
-                      partnerReply: chunk.partnerReply,
-                      modelUsed: chunk.modelUsed
-                    })})`,
-                    silent: true
-                  });
-                }
-              });
-              send('Runtime.evaluate', {
-                expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
-                  type: 'mascot_reply',
-                  requestId: body.requestId,
-                  reply: res.reply,
-                  partnerReply: res.partnerReply,
-                  modelUsed: res.modelUsed
-                })})`,
-                silent: true
-              });
-            } catch {
-              send('Runtime.evaluate', {
-                expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
-                  type: 'mascot_reply',
-                  requestId: body.requestId,
-                  reply: '宠物助理临时开小差了，已自动解锁，请再试一次 ✦',
-                  modelUsed: 'error'
-                })})`,
-                silent: true
-              });
-            }
-          })();
-        } else if (body.type === 'session_action' && body.conversationId) {
-          void searchService
-            .updateSessionAnnotations(body.conversationId, {
-              title: typeof body.title === 'string' ? body.title : undefined,
-              pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
-              starred: typeof body.starred === 'boolean' ? body.starred : undefined,
-              archived: typeof body.archived === 'boolean' ? body.archived : undefined
-            })
-            .then((res) => {
-              if (!res.ok) notifyToast(`会话操作失败：${res.error || '未知错误'}`);
-            });
-        } else if (body.type === 'auto_title_action' && body.conversationId) {
-          if (body.action === 'toggle_lock') {
-            const prev = loadThreadState(dataDir, body.conversationId);
-            const nextLocked = !prev?.locked;
-            saveThreadState(dataDir, {
-              conversationId: body.conversationId,
-              locked: nextLocked,
-              lastSeenTitle: prev?.lastSeenTitle || '',
-              lastFingerprint: '',
-              lastUserTurns: prev?.lastUserTurns || 0,
-              updatedAtMs: Date.now()
-            });
-            notifyToast(nextLocked ? '已锁定自动标题（AI 不会再覆盖）' : '已解锁自动标题');
-          } else if (body.action === 'apply') {
-            void runAutoTitleWorker({
-              dataDir,
-              conversationId: body.conversationId,
-              forceApply: true
-            }).then((res) => {
-              notifyToast(res.ok && res.title ? `AI 已更新标题：${res.title}` : `AI 起名未生效：${res.status}`);
-            });
-          }
-        } else if (body.type === 'open_local_file' && body.filePath) {
-          const fileAction =
-            body.action === 'reveal' || body.action === 'open_with' || body.action === 'copy_file'
-              ? body.action
-              : body.reveal
-                ? 'reveal'
-                : 'default';
-          void executeLocalFileAction({
-            filePath: body.filePath,
-            action: fileAction,
-            appId: typeof (body as Record<string, unknown>).appId === 'string' ? String((body as Record<string, unknown>).appId) : undefined,
-            line: typeof (body as Record<string, unknown>).line === 'number' ? Number((body as Record<string, unknown>).line) : undefined,
-            col: typeof (body as Record<string, unknown>).col === 'number' ? Number((body as Record<string, unknown>).col) : undefined
-          }).then((res) => {
-            notifyToast(res.message);
-          });
         }
+        if (mainContextId !== null && ctxId !== mainContextId) return;
+        const body: unknown = JSON.parse(String(msg.params.payload || '{}'));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+        if ((body as Record<string, unknown>).docGen !== docGen) return;
+        // 首次注入早于 Page.getFrameTree 回包时，由已验证 docGen 的调用方补齐主上下文 ID，避免丢失首包。
+        if (mainContextId === null) {
+          mainContextId = ctxId;
+          const entry = activeSessions.get(target.id);
+          if (entry && entry.ws === ws) entry.mainContextId = ctxId;
+        }
+        void dispatchLayer2BridgeMessage(body as Record<string, unknown>, {
+          docGen, mainContextId: ctxId, dataDir, send,
+          getCurrentDocument: () => activeSessions.get(target.id),
+          pushTelemetry: pushTelemetryToPage,
+          onMetricsRequest: (cid, isNewChat) => {
+            const entry = activeSessions.get(target.id);
+            if (!entry) return;
+            const trimmedCid = cid.trim();
+            const changedConv = entry.lastConversationId !== trimmedCid || entry.lastIsNewChat !== isNewChat;
+            entry.lastConversationId = trimmedCid;
+            entry.lastIsNewChat = isNewChat;
+            entry.lastDbStamp = trimmedCid && !isNewChat ? analyticsService.getConversationDbStamp(trimmedCid) : '';
+            entry.lastTranscriptStamp = trimmedCid && !isNewChat ? taskProgressService.getTranscriptStamp(trimmedCid) : '';
+            if (changedConv) {
+              entry.lastRunState = null;
+              entry.lastSubagentStamp = '';
+            }
+          }
+        }).catch(() => {});
       }
     } catch {
       // 忽略单条解析异常
     }
   });
 
-  ws.addEventListener('close', () => activeSessions.delete(target.id));
-  ws.addEventListener('error', () => activeSessions.delete(target.id));
+  ws.addEventListener('close', removeIfCurrent);
+  ws.addEventListener('error', removeIfCurrent);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type BridgeSession = Omit<SessionListItem, 'folderId'> & {
+  folderId?: string | null;
+  projectKey?: string;
+  updatedAtMs?: number;
+  state?: RadarSessionState;
+  headline?: string;
+  activeSubagentCount?: number;
+  thinkingActive?: boolean;
+};
+
+/** 分类仅覆盖业务字段，元数据操作时间不能覆盖真实会话时间。 */
+function applyTaxonomyOverride(item: BridgeSession, override: SessionMetaOverride): void {
+  if (override.folderId !== undefined) item.folderId = override.folderId;
+  if (override.tags !== undefined) item.tags = [...override.tags];
+  if (override.sortOrder !== undefined) item.sortOrder = override.sortOrder;
+  if ('projectKey' in override && typeof override.projectKey === 'string' && !item.projectKey) item.projectKey = override.projectKey;
+}
+
+/** 官方身份优先，目录名只作展示兜底；重复摘要中的官方名不能被纯目录名覆盖。 */
+function collectBridgeProjectLabels(
+  summaries: ReturnType<SqliteAnalyticsService['readSummariesMap']>, sessions: BridgeSession[], taxonomy: SessionTaxonomyStore
+): Record<string, string> {
+  const projectLabels: Record<string, string> = {};
+  const labelRanks = new Map<string, number>();
+  for (const row of summaries.values()) {
+    const pid = (row.projectId || '').trim();
+    if (!pid) continue;
+    const path = row.workspacePaths?.find((value) => value.trim())?.trim() || '';
+    const dirName = path ? basename(path) : '';
+    const label = (row.projectLabel || '').trim();
+    const rank = label ? (label !== dirName ? 2 : 1) : 0;
+    if ((label || dirName) && (!Object.hasOwn(projectLabels, pid) || rank > (labelRanks.get(pid) ?? -1))) {
+      projectLabels[pid] = label || dirName;
+      labelRanks.set(pid, rank);
+    }
+  }
+  const folderProjectKeyById = new Map(taxonomy.folders.map((folder) => [folder.id, folder.projectKey]));
+  for (const item of sessions) {
+    const rawPid = (typeof item.projectId === 'string' ? item.projectId.trim() : '') || (summaries.get(item.conversationId)?.projectId?.trim() || '');
+    const folderProjectKey = (item.folderId ? folderProjectKeyById.get(item.folderId) : '') || '';
+    const rawWs = typeof item.workspace === 'string' ? item.workspace.trim() : '';
+    const canonical = (UUID_RE.test(rawPid) ? rawPid : '') || (UUID_RE.test(folderProjectKey) ? folderProjectKey : '') || rawPid || folderProjectKey || rawWs;
+    item.projectId = canonical;
+    item.projectKey = canonical;
+    if (projectLabels[canonical] && (!rawWs || UUID_RE.test(rawWs))) item.workspace = projectLabels[canonical];
+    if (canonical && !projectLabels[canonical]) {
+      if (item.workspace && !UUID_RE.test(item.workspace)) projectLabels[canonical] = item.workspace;
+      else if (!UUID_RE.test(canonical)) projectLabels[canonical] = canonical;
+    }
+  }
+  for (const folder of taxonomy.folders) {
+    if (folder.projectKey && !UUID_RE.test(folder.projectKey) && !Object.hasOwn(projectLabels, folder.projectKey)) {
+      projectLabels[folder.projectKey] = folder.projectKey;
+    }
+  }
+  return projectLabels;
+}
+
+/** 同名项目只允许由目标目录消歧；旧目录仍保留原键，入参及嵌套规则均不原地修改。 */
+function normalizeTaxonomyProjectArgs(body: Record<string, unknown>, taxonomy: SessionTaxonomyStore, projectLabels: Record<string, string>) {
+  const args = { ...body };
+  if (!['create_folder', 'assign', 'upsert_rule', 'reorder_folders'].includes(String(body.action))) return args;
+  const uniqueIds = new Map<string, string | null>();
+  for (const [pid, label] of Object.entries(projectLabels)) {
+    if (UUID_RE.test(pid) && label) uniqueIds.set(label, uniqueIds.has(label) ? null : pid);
+  }
+  const rule = body.action === 'upsert_rule' && body.rule && typeof body.rule === 'object' && !Array.isArray(body.rule)
+    ? { ...body.rule as Record<string, unknown> } : undefined;
+  const input = rule ?? args;
+  const projectKey = input.projectKey ?? args.projectKey;
+  if (typeof projectKey !== 'string' || UUID_RE.test(projectKey)) return args;
+  const firstOrderedFolderId = Array.isArray(body.orderedFolderIds) && typeof body.orderedFolderIds[0] === 'string'
+    ? body.orderedFolderIds[0] : undefined;
+  const targetId = body.action === 'create_folder' ? body.parentId
+    : body.action === 'reorder_folders' ? (body.parentId || firstOrderedFolderId)
+      : body.action === 'assign' ? body.folderId : input.targetFolderId ?? body.targetFolderId;
+  const target = taxonomy.folders.find((folder) => folder.id === targetId);
+  const canonical = target
+    ? (UUID_RE.test(target.projectKey) && projectLabels[target.projectKey] === projectKey ? target.projectKey : '')
+    : uniqueIds.get(projectKey);
+  if (canonical) {
+    input.projectKey = canonical;
+    if (rule) args.rule = rule;
+    if (typeof args.projectKey === 'string') args.projectKey = canonical;
+  }
+  return args;
+}
+
+export interface Layer2BridgeDispatchContext {
+  docGen: string;
+  mainContextId: number;
+  getCurrentDocument: () => { docGen: string; mainContextId: number | null } | undefined;
+  send: (method: string, params?: Record<string, unknown>) => number;
+  dataDir?: string;
+  searchService?: Pick<SessionSearchService, 'listSessions' | 'updateSessionAnnotations' | 'createConversation'>;
+  analyticsService?: SqliteAnalyticsService;
+  pushTelemetry?: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
+  onMetricsRequest?: (conversationId: string, isNewChat: boolean) => void;
+}
+
+function bridgeWorkspaceRoots(ctx: Layer2BridgeDispatchContext, conversationId?: string): string[] {
+  const analytics = ctx.analyticsService ?? analyticsService;
+  const raw = [
+    analytics.resolveSessionWorkspaceDir(conversationId),
+    ...analytics.listRecentWorkspaces(12).map((item) => item.path),
+    process.cwd()
+  ].filter((p): p is string => Boolean(p));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of raw) {
+    const norm = resolve(p);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function resolveBridgeFile(body: Record<string, unknown>, ctx: Layer2BridgeDispatchContext): { rootDir: string; relPath: string } {
+  validateInput(body, { rootDir: 'string', relPath: 'string', filePath: 'string' });
+  const explicit = typeof body.rootDir === 'string' ? body.rootDir.trim() : '';
+  if (typeof body.filePath === 'string' && body.filePath.trim() && body.relPath === undefined) {
+    if (!isAbsolute(body.filePath)) throw new Error('filePath 必须为绝对路径');
+    const file = resolve(body.filePath);
+    if (explicit) {
+      return { rootDir: explicit, relPath: relative(explicit, file).replace(/\\/g, '/') || basename(file) };
+    }
+    const roots = bridgeWorkspaceRoots(ctx);
+    const matched = roots.filter((root) => {
+      const rel = relative(root, file);
+      return rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel);
+    }).sort((a, b) => b.length - a.length)[0];
+    const rootDir = matched || dirname(file);
+    return { rootDir, relPath: relative(rootDir, file).replace(/\\/g, '/') || basename(file) };
+  }
+  const rootDir = explicit || bridgeWorkspaceRoots(ctx)[0] || process.cwd();
+  return { rootDir, relPath: typeof body.relPath === 'string' ? body.relPath : '' };
+}
+
+const execGitAsync = promisify(execFile);
+async function snippetPlaceholderContext(workspaceDir: string) {
+  const readGit = async (args: string[]): Promise<string> => {
+    try {
+      const { stdout } = await execGitAsync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+        cwd: workspaceDir, timeout: 1500, maxBuffer: 64 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+      });
+      return redactSecrets(stdout).trim().split(/\r?\n/).slice(0, 10).join('\n').slice(0, 2000);
+    } catch { return ''; }
+  };
+  const [branch, git_status] = await Promise.all([readGit(['branch', '--show-current']), readGit(['status', '--short'])]);
+  const now = new Date();
+  const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  return { branch, git_status, date };
+}
+
+/** 仅顶层当前文档可操作；异步执行结束后再次验证代次与上下文，阻止旧文档回包。 */
+export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>, ctx: Layer2BridgeDispatchContext): Promise<void> {
+  const current = () => {
+    const state = ctx.getCurrentDocument();
+    return body.docGen === ctx.docGen && Number.isInteger(ctx.mainContextId)
+      && state?.docGen === ctx.docGen && (state.mainContextId === null || state.mainContextId === ctx.mainContextId);
+  };
+  if (!current()) return;
+  const storageDir = ctx.dataDir ?? dataDir;
+  const sessionsService = ctx.searchService ?? searchService;
+  const analytics = ctx.analyticsService ?? analyticsService;
+  let taxonomyProjectLabels: Record<string, string> = {};
+  const reply = (message: Record<string, unknown>) => {
+    if (!current()) return;
+    const payload = { ...message, docGen: ctx.docGen, ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}) };
+    ctx.send('Runtime.evaluate', { expression: 'window.__agyPrismLayer2RunAction?.(' + JSON.stringify(payload) + ')', contextId: ctx.mainContextId, silent: true });
+  };
+  const toast = (message: string) => reply({ type: 'toast', message });
+  try {
+    switch (body.type) {
+      case 'file_quicklook': {
+        validateInput(body, { startLine: 'number', endLine: 'number', mode: 'string', includeDiff: 'boolean' });
+        if (body.mode !== undefined && !['source', 'rendered', 'table', 'image', 'diff', 'locked'].includes(String(body.mode))) throw new Error('快览 mode 无效');
+        const { rootDir, relPath } = resolveBridgeFile(body, ctx);
+        const payload = await buildFileQuickLook(rootDir, relPath, { startLine: body.startLine as number | undefined,
+          endLine: body.endLine as number | undefined, mode: body.mode as FileQuickLookMode | undefined, includeDiff: body.includeDiff as boolean | undefined });
+        reply({ type: 'file_quicklook_result', payload }); return;
+      }
+      case 'session_taxonomy': {
+        const summaries = analytics.readSummariesMap();
+        const taxonomy = loadTaxonomyStore(storageDir);
+        taxonomyProjectLabels = collectBridgeProjectLabels(summaries, [], taxonomy);
+        const normalizedArgs = normalizeTaxonomyProjectArgs(body, taxonomy, taxonomyProjectLabels);
+        const data = await controlTaxonomy(storageDir, normalizedArgs, sessionsService);
+        const store = data.store as SessionTaxonomyStore;
+        const sessions: BridgeSession[] = data.action === 'get'
+          ? (await sessionsService.listSessions({ includeArchived: true, pageSize: 100 }).catch(() => [])).map((item) => ({ ...item })) : [];
+        for (const item of sessions) {
+          if (Object.hasOwn(store.sessions, item.conversationId)) applyTaxonomyOverride(item, store.sessions[item.conversationId]);
+          else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
+          const realUpdatedAtMs = item.lastModifiedMs || summaries.get(item.conversationId)?.lastModifiedMs || 0;
+          if (realUpdatedAtMs > 0) item.updatedAtMs = realUpdatedAtMs;
+        }
+        taxonomyProjectLabels = collectBridgeProjectLabels(summaries, sessions, store);
+        if (data.action === 'get') data.sessions = sessions;
+        data.projectLabels = taxonomyProjectLabels;
+        reply({ type: 'session_taxonomy_result', data }); return;
+      }
+      case 'list_switcher_sessions': {
+        validateInput(body, {
+          includeArchived: 'boolean',
+          rootDir: 'string',
+          relDir: 'string',
+          filter: 'string',
+          maxFiles: 'number',
+          skipFiles: 'boolean',
+          activeConversationId: 'string'
+        });
+        const official = await sessionsService.listSessions({ includeArchived: body.includeArchived === true, pageSize: 100 }).catch(() => []);
+        const taxonomy = loadTaxonomyStore(storageDir);
+        const latestSettings = loadSettings(storageDir);
+        const activeCid = typeof body.activeConversationId === 'string' ? body.activeConversationId.trim() : '';
+        const summaries = analytics.readSummariesMap();
+        const runStateByCid = new Map<string, ConversationRunState>();
+        const extraConversationIds: string[] = [];
+        for (const item of official) {
+          if (item.runState) runStateByCid.set(item.conversationId, item.runState);
+          if (item.runState === 'RUN_STATE_RUNNING') extraConversationIds.push(item.conversationId);
+        }
+        // 为活跃/疑似运行中的子代理并发补查官方 GetConversation runState，杜绝主会话等子代理时误判为未读
+        await enrichActiveSubagentRunStates(summaries, runStateByCid, { maxCandidates: 12 });
+        const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+        const radar = scanRadarSnapshot(analytics, {
+          dataDir: storageDir,
+          stalledThresholdSec: latestSettings.notifications.stalledThresholdSec,
+          limit: 100,
+          locale: uiLocale,
+          ...(runStateByCid.size ? { runStateByCid } : {}),
+          ...(extraConversationIds.length ? { extraConversationIds } : {})
+        });
+        const radarByCid = new Map(radar.items.map((entry) => [entry.conversationId, entry]));
+        if (activeCid && isSafeConversationId(activeCid)) {
+          const activeRadarItem = radarByCid.get(activeCid);
+          // 仅当当前正在查看的会话处于完成未读态时自动标记为已读，绝不误改 running/waiting_input 等活跃状态。
+          if (activeRadarItem && activeRadarItem.state === 'unread_done') {
+            acknowledgeRadarSession(
+              storageDir,
+              activeCid,
+              Math.max(Date.now(), activeRadarItem.updatedAtMs),
+              summaries.get(activeCid)?.stepCount
+            );
+            activeRadarItem.state = 'idle';
+            radar.counts.unreadDone = Math.max(0, radar.counts.unreadDone - 1);
+          }
+        }
+        const byId = new Map<string, BridgeSession>(official.map((item) => [item.conversationId, { ...item }]));
+        // 官方暂不可用时用本地摘要与雷达保留导航入口，不把空列表当异常。
+        if (!official.length) {
+          for (const item of summaries.values()) byId.set(item.conversationId, {
+            conversationId: item.conversationId, title: item.title, lastModifiedMs: item.lastModifiedMs,
+            stepCount: item.stepCount, preview: '', workspace: item.projectLabel || item.projectId || '',
+            isSubagent: Boolean(item.parentConversationId), pinned: false, starred: false, archived: false
+          });
+          for (const item of radar.items) if (!byId.has(item.conversationId)) byId.set(item.conversationId, {
+            conversationId: item.conversationId, title: item.title, preview: item.headline,
+            lastModifiedMs: item.updatedAtMs, stepCount: 0, workspace: item.workspaceLabel || '', isSubagent: item.isSubagent,
+            pinned: false, starred: false, archived: false
+          });
+        }
+        for (const [cid, item] of byId) {
+          const radarItem = radarByCid.get(cid);
+          const officialMs = item.lastModifiedMs || summaries.get(cid)?.lastModifiedMs || 0;
+          const isLiveRadarState = Boolean(
+            radarItem &&
+              (radarItem.state === 'running' ||
+                radarItem.state === 'waiting_input' ||
+                radarItem.state === 'waiting_approval' ||
+                radarItem.state === 'stalled')
+          );
+          // 非活跃老会话严格采用官方/摘要真实对话时间，仅在缺失官方时间或实时活跃态出现更新进度时采纳雷达时间。
+          const realUpdatedAtMs =
+            radarItem && (officialMs <= 0 || (isLiveRadarState && radarItem.updatedAtMs > officialMs))
+              ? radarItem.updatedAtMs
+              : officialMs;
+          if (radarItem) Object.assign(item, {
+            state: radarItem.state,
+            headline: radarItem.headline,
+            updatedAtMs: realUpdatedAtMs,
+            contextUsagePercent: radarItem.contextUsagePercent,
+            ...(radarItem.activeSubagentCount ? { activeSubagentCount: radarItem.activeSubagentCount } : {}),
+            ...(radarItem.thinkingActive ? { thinkingActive: true } : {})
+          });
+          else {
+            if (item.runState === 'RUN_STATE_RUNNING') item.state = 'running';
+            if (realUpdatedAtMs > 0) item.updatedAtMs = realUpdatedAtMs;
+          }
+          if (Object.hasOwn(taxonomy.sessions, cid)) applyTaxonomyOverride(item, taxonomy.sessions[cid]);
+          else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
+        }
+        const allSessions = [...byId.values()];
+        const projectLabels = collectBridgeProjectLabels(summaries, allSessions, taxonomy);
+        const rootDir = typeof body.rootDir === 'string' && body.rootDir.trim() ? body.rootDir.trim() : bridgeWorkspaceRoots(ctx)[0];
+        const resolvedRootDir = resolve(rootDir);
+        // 同目录可关联多个项目，先取当前列表内的会话，再按时间选择最近项目，避免误选旧摘要。
+        const rootSummary = [...summaries.values()]
+          .filter((item) => item.workspacePaths?.some((path) => resolve(path) === resolvedRootDir))
+          .sort((a, b) => Number(byId.has(b.conversationId)) - Number(byId.has(a.conversationId)) || b.lastModifiedMs - a.lastModifiedMs)[0];
+        const projectKeys = [...new Set(allSessions.map((item) => String(item.projectKey || '')).filter(Boolean))];
+        const latestActive = allSessions.filter((item) => !item.isSubagent && !item.archived && item.projectKey)
+          .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0];
+        const activeProject = (rootSummary && (byId.get(rootSummary.conversationId)?.projectKey || rootSummary.projectId?.trim() || rootSummary.projectLabel))
+          || (projectKeys.length === 1 ? projectKeys[0] : latestActive?.projectKey) || rootDir;
+        // 纯会话刷新跳过同步磁盘遍历；显式浏览子目录或筛选文件时仍保留文件响应。
+        const hasRelDir = typeof body.relDir === 'string' && body.relDir.trim().length > 0;
+        const hasFilter = typeof body.filter === 'string' && body.filter.trim().length > 0;
+        const skipFiles = body.skipFiles === true && !hasRelDir && !hasFilter;
+        const fileTree = skipFiles
+          ? null
+          : listWorkspaceTree(rootDir, body.relDir as string || '', {
+              filter: body.filter as string | undefined,
+              maxEntries: body.maxFiles as number | undefined
+            });
+        reply({ type: 'switcher_sessions_result', data: { ok: true, sessions: allSessions.filter((item) => !item.isSubagent && (body.includeArchived === true || !item.archived)),
+          taxonomy, activeProject, projectLabels, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
+          radarCounts: radar.counts, generatedAtMs: Date.now() } }); return;
+      }
+      case 'ack_radar_session': {
+        validateInput(body, { conversationId: 'string', updatedAtMs: 'number' }, ['conversationId']);
+        const cid = (body.conversationId as string).trim();
+        if (!isSafeConversationId(cid)) throw new Error('conversationId 无效');
+        const ackTs = typeof body.updatedAtMs === 'number' && Number.isFinite(body.updatedAtMs) && body.updatedAtMs > 0
+          ? body.updatedAtMs
+          : Date.now();
+        const stepCount = analytics.readSummariesMap().get(cid)?.stepCount;
+        acknowledgeRadarSession(storageDir, cid, ackTs, stepCount);
+        reply({ type: 'ack_radar_session_result', ok: true, conversationId: cid });
+        return;
+      }
+      case 'add_antigravity_ignore': {
+        validateInput(body, { entry: 'string' });
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const { rootDir, relPath } = resolveBridgeFile(body, ctx);
+        const entry = typeof body.entry === 'string' ? body.entry : relPath;
+        const result = appendAntigravityIgnoreEntry(rootDir, entry);
+        toast(result.ok ? pickLocaleText(uiLocale, '已添加到 .antigravityignore', 'Added to .antigravityignore') : pickLocaleText(uiLocale, '添加忽略规则失败', 'Failed to add ignore rule'));
+        reply({ type: 'add_antigravity_ignore_result', result }); return;
+      }
+      case 'get_wal_history': {
+        // 默认关闭仅停止新快照采集；已有快照仍可查询，入口由前端开关控制。
+        validateInput(body, { filePath: 'string', conversationId: 'string', limit: 'number' });
+        const filePath = typeof body.filePath === 'string' ? body.filePath : '';
+        const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '');
+        const filterPath = norm(filePath);
+        const limit = typeof body.limit === 'number' ? Math.min(200, Math.max(1, Math.floor(body.limit))) : 40;
+        // 先按文件筛选再限量，避免该文件较早的快照被其他文件挤出窗口。
+        const items = listWalSnapshots(storageDir, body.conversationId as string | undefined, filePath ? 200 : limit)
+          .filter((item) => !filterPath || (isAbsolute(filePath) ? resolve(item.filePath) === resolve(filePath)
+            : norm(item.filePath) === filterPath || norm(item.filePath).endsWith('/' + filterPath))).slice(0, limit);
+        reply({ type: 'wal_history_result', ok: true, filePath, items }); return;
+      }
+      case 'quote_session_summary': {
+        validateInput(body, { conversationId: 'string', title: 'string', maxChars: 'number' }, ['conversationId']);
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const cid = body.conversationId as string;
+        if (!isSafeConversationId(cid)) throw new Error('conversationId 无效');
+        const workspaceDir = analytics.resolveSessionWorkspaceDir(cid) || analytics.listRecentWorkspaces(1)[0]?.path || process.cwd();
+        const handoff = await buildSmartHandoff(cid, { title: body.title as string | undefined, workspaceDir, locale: uiLocale });
+        if (!handoff.ok) { reply({ type: 'quote_session_summary_result', ok: false, error: handoff.error || pickLocaleText(uiLocale, '未找到会话摘要', 'Session summary not found') }); return; }
+        const maxChars = Math.min(1200, Math.max(200, typeof body.maxChars === 'number' ? Math.floor(body.maxChars) : 1200));
+        const content = redactSecrets(handoff.prompt).slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '');
+        const chip: QuoteChipItem = { id: randomUUID(), kind: 'session_summary', label: redactSecrets(String(body.title || pickLocaleText(uiLocale, '会话摘要', 'Session Summary'))).slice(0, 80),
+          conversationId: cid, content, estTokens: Math.ceil(content.length / 3), createdAtMs: Date.now() };
+        reply({ type: 'quote_session_summary_result', ok: true, chip }); return;
+      }
+      case 'snippets_crud': {
+        validateInput(body, { workspaceDir: 'string' });
+        const result = controlSnippets(storageDir, body);
+        const workspace = typeof body.workspaceDir === 'string' && body.workspaceDir.trim() ? body.workspaceDir : bridgeWorkspaceRoots(ctx)[0];
+        const placeholderContext = await snippetPlaceholderContext(workspace);
+        reply({ type: 'snippets_crud_result', ...result, placeholderContext }); return;
+      }
+      case 'session_action': {
+        validateInput(body, { conversationId: 'string', title: 'string', pinned: 'boolean', starred: 'boolean', archived: 'boolean', tags: 'strings', conversationGroupId: 'string' }, ['conversationId']);
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const res = await sessionsService.updateSessionAnnotations(body.conversationId as string, {
+          title: body.title as string | undefined, pinned: body.pinned as boolean | undefined, starred: body.starred as boolean | undefined,
+          archived: body.archived as boolean | undefined, tags: body.tags as string[] | undefined, conversationGroupId: body.conversationGroupId as string | undefined
+        });
+        if (!res.ok) toast(pickLocaleText(uiLocale, '会话操作失败：{err}', 'Session action failed: {err}', undefined, { err: res.error || pickLocaleText(uiLocale, '未知错误', 'Unknown error') }));
+        if (body.requestId !== undefined) reply({ type: 'session_action_result', ok: res.ok, ...(res.error ? { error: res.error } : {}) });
+        return;
+      }
+      case 'create_conversation': {
+        validateInput(body, { projectId: 'string', projectKey: 'string', folderId: 'nullableString', title: 'string', initialPrompt: 'string', workspaceUri: 'string' });
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const rawProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+        const rawProjectKey = typeof body.projectKey === 'string' ? body.projectKey.trim() : '';
+        const rawFolderId = typeof body.folderId === 'string' ? body.folderId.trim() : '';
+        const cleanTitle = typeof body.title === 'string' ? body.title.trim() : '';
+        const cleanPrompt = typeof body.initialPrompt === 'string' ? body.initialPrompt.trim() : '';
+        const store = loadTaxonomyStore(storageDir);
+        const targetFolder = rawFolderId ? store.folders.find((item) => item.id === rawFolderId) : undefined;
+        const summariesMap = analytics.readSummariesMap();
+        const summaries = [...summariesMap.values()];
+        const lookupOfficialProjectId = (candidate: string): string => {
+          const clean = candidate.trim();
+          if (!clean || clean === '__unassigned__') return '';
+          const byId = summaries.find((item) => item.projectId?.trim() === clean);
+          if (byId?.projectId) return byId.projectId.trim();
+          const byPath = /[\\/]/.test(clean)
+            ? summaries
+                .filter((item) => item.projectId?.trim() && item.workspacePaths?.some((p) => resolve(p) === resolve(clean)))
+                .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]
+            : undefined;
+          if (byPath?.projectId) return byPath.projectId.trim();
+          const byLabel = summaries
+            .filter((item) => item.projectId?.trim() && item.projectLabel?.trim().toLocaleLowerCase() === clean.toLocaleLowerCase())
+            .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0];
+          if (byLabel?.projectId) return byLabel.projectId.trim();
+          return !/[\\/]/.test(clean) ? clean : '';
+        };
+        const resolvedProjectId =
+          lookupOfficialProjectId(rawProjectId) ||
+          lookupOfficialProjectId(rawProjectKey) ||
+          (targetFolder ? lookupOfficialProjectId(targetFolder.projectKey) : '');
+        // 无初始内容与自定义标题时，若同作用域内已有未产生对话内容的空白会话，直接复用切换而不重复新建。
+        if (!cleanPrompt && !cleanTitle) {
+          const reusableCid = findReusableEmptyConversation(storageDir, summariesMap, store, {
+            resolvedProjectId,
+            rawProjectKey,
+            folderId: targetFolder?.id ?? null,
+            targetFolderProjectKey: targetFolder?.projectKey ?? ''
+          });
+          if (reusableCid) {
+            reply({
+              type: 'create_conversation_result',
+              ok: true,
+              reused: true,
+              conversationId: reusableCid,
+              ...(targetFolder ? { folderId: targetFolder.id, store } : {})
+            });
+            return;
+          }
+        }
+        const result = await sessionsService.createConversation({
+          ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+          title: body.title as string | undefined,
+          initialPrompt: body.initialPrompt as string | undefined,
+          workspaceUri: body.workspaceUri as string | undefined
+        });
+        if (!result.ok) {
+          toast(pickLocaleText(uiLocale, '创建会话失败：{err}', 'Failed to create session: {err}', undefined, { err: result.error || pickLocaleText(uiLocale, '未知错误', 'Unknown error') }));
+          reply({ type: 'create_conversation_result', ...result });
+          return;
+        }
+        let updatedStore: SessionTaxonomyStore | undefined;
+        let syncWarning: string | undefined;
+        let assignedFolderId: string | undefined;
+        if (targetFolder && result.conversationId && isSafeConversationId(result.conversationId)) {
+          const assigned = assignSessionTaxonomy(store, result.conversationId, {
+            folderId: targetFolder.id,
+            projectKey: targetFolder.projectKey
+          });
+          saveTaxonomyStore(storageDir, assigned.store);
+          updatedStore = assigned.store;
+          assignedFolderId = targetFolder.id;
+          try {
+            const sync = await sessionsService.updateSessionAnnotations(
+              result.conversationId,
+              buildOfficialSyncAnnotations(result.conversationId, assigned.store)
+            );
+            if (!sync.ok) syncWarning = redactSecrets(sync.error || pickLocaleText(uiLocale, '官方分组同步失败', 'Official group sync failed'));
+          } catch (err) {
+            syncWarning = redactSecrets(err instanceof Error ? err.message : String(err));
+          }
+        }
+        if (current() && !cleanPrompt && !cleanTitle && result.conversationId && isSafeConversationId(result.conversationId)) {
+          recordRecentEmptyConversation(storageDir, {
+            conversationId: result.conversationId,
+            projectId: resolvedProjectId,
+            projectKey: targetFolder?.projectKey || rawProjectKey,
+            folderId: assignedFolderId ?? null,
+            createdAtMs: Date.now()
+          });
+        }
+        reply({
+          type: 'create_conversation_result',
+          ...result,
+          ...(assignedFolderId ? { folderId: assignedFolderId } : {}),
+          ...(updatedStore ? { store: updatedStore } : {}),
+          ...(syncWarning ? { syncWarning } : {})
+        });
+        return;
+      }
+      default: await dispatchLegacyBridgeMessage(body as LegacyBridgeBody, ctx);
+    }
+  } catch (err) {
+    const error = redactSecrets(err instanceof Error ? err.message : String(err));
+    const failed = { ok: false, error };
+    switch (body.type) {
+      case 'file_quicklook': reply({ type: 'file_quicklook_result', payload: failed }); break;
+      case 'session_taxonomy': reply({ type: 'session_taxonomy_result', data: { ...failed, projectLabels: taxonomyProjectLabels } }); break;
+      case 'list_switcher_sessions': reply({ type: 'switcher_sessions_result', data: failed }); break;
+      case 'ack_radar_session': reply({ type: 'ack_radar_session_result', ...failed }); break;
+      case 'add_antigravity_ignore': toast(error); reply({ type: 'add_antigravity_ignore_result', result: failed }); break;
+      case 'get_wal_history': reply({ type: 'wal_history_result', ...failed, filePath: body.filePath ?? '', items: [] }); break;
+      case 'quote_session_summary': reply({ type: 'quote_session_summary_result', ...failed }); break;
+      case 'snippets_crud': reply({ type: 'snippets_crud_result', ...failed, action: body.action ?? 'list', items: [],
+        placeholderContext: { branch: '', git_status: '', date: '' } }); break;
+      case 'session_action': toast(error); if (body.requestId !== undefined) reply({ type: 'session_action_result', ...failed }); break;
+      case 'create_conversation': toast(error); reply({ type: 'create_conversation_result', ...failed }); break;
+      default: toast(error);
+    }
+  }
+}
+
+interface LegacyBridgeBody {
+  docGen?: string;
+  type?: string;
+  text?: string;
+  forceRefresh?: boolean;
+  conversationId?: string;
+  isNewChat?: boolean;
+  title?: string;
+  pinned?: boolean;
+  starred?: boolean;
+  archived?: boolean;
+  action?: string;
+  filePath?: string;
+  reveal?: boolean;
+  requestId?: string;
+  kind?: MascotAskKind;
+  species?: MascotSpecies;
+  duo?: boolean;
+  roster?: MascotSpecies[];
+  question?: string;
+  model?: string;
+  effort?: AutoTitleEffort;
+}
+
+async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2BridgeDispatchContext): Promise<void> {
+  const storageDir = ctx.dataDir ?? dataDir;
+  const docGen = ctx.docGen;
+  const ctxId = ctx.mainContextId;
+  const send = (method: string, params?: Record<string, unknown>): number => {
+    const current = ctx.getCurrentDocument();
+    if (current?.docGen !== docGen || current.mainContextId !== ctxId) return -1;
+    return ctx.send(method, { ...params, contextId: ctxId });
+  };
+  const notifyToast = (message: string) => {
+    send('Runtime.evaluate', { expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({ type: 'toast', docGen, requestId: body.requestId, message })})`, silent: true });
+  };
+  if (body.type === 'pull_metrics') {
+    ctx.onMetricsRequest?.(body.conversationId || '', Boolean(body.isNewChat));
+    await ctx.pushTelemetry?.(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
+  } else if (body.type === 'summarize_thought' && typeof body.text === 'string') {
+    const requestDocGen = docGen;
+    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    void summarizeThoughtText(body.text, { dataDir: storageDir, mode: 'auto', locale: uiLocale })
+      .then((summary) => {
+        if (ctx.getCurrentDocument()?.docGen !== requestDocGen) return;
+        if (ctx.getCurrentDocument()?.mainContextId !== ctxId) return;
+        send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({ type: 'thought_summary', docGen: requestDocGen, requestId: body.requestId, summary })})`,
+          contextId: ctxId, silent: true
+        });
+      })
+      .catch(() => {
+        if (ctx.getCurrentDocument()?.docGen !== requestDocGen) return;
+        send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+            type: 'thought_summary',
+            docGen: requestDocGen,
+            requestId: body.requestId,
+            summary: { ok: false, mode: 'offline', cached: false, redacted: false, headline: '', bullets: [], conclusion: '', sourceChars: 0, durationMs: 0, error: pickLocaleText(uiLocale, '摘要服务异常，请重试', 'Summary service error, please retry') }
+          })})`,
+          contextId: ctxId, silent: true
+        });
+      });
+  } else if (body.type === 'mascot_warmup') {
+    try {
+      const latestSettings = loadSettings(storageDir);
+      if (latestSettings.layer2Cdp.mascot && latestSettings.layer2Cdp.mascotPrewarm) {
+        const requestedModel =
+          typeof body.model === 'string' && body.model.trim()
+            ? body.model.trim()
+            : latestSettings.layer2Cdp.mascotModel;
+        const requestedEffort =
+          body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
+            ? body.effort
+            : latestSettings.layer2Cdp.mascotEffort;
+        warmupMascotSession({ model: requestedModel, effort: requestedEffort });
+      } else {
+        disposeMascotWarmSession();
+      }
+    } catch {
+      // 预热异常静默忽略
+    }
+  } else if (body.type === 'mascot_ask') {
+    void (async () => {
+      mascotQueriesInFlight++;
+      const latestSettings = loadSettings(storageDir);
+      const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+      try {
+        if (!latestSettings.layer2Cdp.mascot || !latestSettings.layer2Cdp.mascotQuickChat) {
+          send('Runtime.evaluate', {
+            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+              type: 'mascot_reply', requestId: body.requestId,
+              reply: pickLocaleText(uiLocale, '宠物快聊已在设置中关闭', 'Pet Quick Chat is disabled in Preferences'), modelUsed: 'disabled'
+            })})`, silent: true
+          });
+          return;
+        }
+        const isBlank = Boolean(body.isNewChat);
+        const strict = isBlank || Boolean(body.conversationId);
+        // 取配额上下文加 250ms 快速防阻塞保护，绝不拖慢流式请求起跑
+        const quotaPromise = Promise.race([
+          quotaService
+            .getQuota({ forceRefresh: false, lowThresholdPercent: latestSettings.quota.lowThresholdPercent, locale: uiLocale })
+            .catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 250))
+        ]);
+        const [quota, session, todayUsage] = await Promise.all([
+          quotaPromise,
+          Promise.resolve(isBlank ? null : analyticsService.getActiveSessionMetrics(body.conversationId, { strict })),
+          Promise.resolve(analyticsService.getRichUsageDashboard('today', 20))
+        ]);
+        const targetCid = isBlank ? '' : (session?.conversationId || (typeof body.conversationId === 'string' ? body.conversationId.trim() : ''));
+        const runState = targetCid ? await fetchConversationRunState(targetCid, 600) : null;
+        const taskProgress = targetCid ? taskProgressService.getTaskProgress(targetCid, { runState, locale: uiLocale }) : null;
+        const roster = Array.isArray(body.roster) && body.roster.length > 0 ? body.roster : latestSettings.layer2Cdp.mascotRoster;
+        const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : latestSettings.layer2Cdp.mascotModel;
+        const requestedEffort =
+          body.effort === 'low' || body.effort === 'medium' || body.effort === 'high' || body.effort === 'xhigh'
+            ? body.effort
+            : latestSettings.layer2Cdp.mascotEffort;
+        const res = await runMascotQuickQuery({
+          kind: body.kind || 'cheer',
+          species: body.species || roster[0] || latestSettings.layer2Cdp.mascotSpecies || 'prism-sprite',
+          duo: Boolean(body.duo || roster.length >= 2),
+          roster,
+          question: body.question,
+          model: requestedModel,
+          effort: requestedEffort,
+          session,
+          taskProgress,
+          quota,
+          todayUsage,
+          locale: uiLocale,
+          // 零节流直推：模型每吐出一块真实 text_delta，立即实时推给前端对话框
+          onStreamChunk: (chunk) => {
+            send('Runtime.evaluate', {
+              expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+                type: 'mascot_stream',
+                requestId: body.requestId,
+                reply: chunk.reply,
+                partnerReply: chunk.partnerReply,
+                modelUsed: chunk.modelUsed
+              })})`,
+              silent: true
+            });
+          }
+        });
+        send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+            type: 'mascot_reply',
+            requestId: body.requestId,
+            reply: res.reply,
+            partnerReply: res.partnerReply,
+            modelUsed: res.modelUsed
+          })})`,
+          silent: true
+        });
+      } catch {
+        send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+            type: 'mascot_reply',
+            requestId: body.requestId,
+            reply: pickLocaleText(uiLocale, '宠物助理临时开小差了，已自动解锁，请再试一次 ✦', 'Pet assistant had a hiccup. Unlocked—please retry ✦'),
+            modelUsed: 'error'
+          })})`,
+          silent: true
+        });
+      } finally {
+        mascotQueriesInFlight--;
+        const currentSettings = loadSettings(storageDir);
+        // 关闭预热仍允许主动快聊，但所有在途提问结束后不留下后台常驻进程。
+        if (mascotQueriesInFlight === 0 && !(currentSettings.layer2Cdp.mascot && currentSettings.layer2Cdp.mascotPrewarm)) {
+          disposeMascotWarmSession();
+        }
+      }
+    })();
+  } else if (body.type === 'auto_title_action' && body.conversationId && isSafeConversationId(body.conversationId)) {
+    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    if (body.action === 'toggle_lock') {
+      const prev = loadThreadState(storageDir, body.conversationId);
+      const nextLocked = !prev?.locked;
+      saveThreadState(storageDir, {
+        conversationId: body.conversationId,
+        locked: nextLocked,
+        lastSeenTitle: prev?.lastSeenTitle || '',
+        lastFingerprint: '',
+        lastUserTurns: prev?.lastUserTurns || 0,
+        updatedAtMs: Date.now()
+      });
+      notifyToast(
+        nextLocked
+          ? pickLocaleText(uiLocale, '已锁定自动标题（AI 不会再覆盖）', 'Auto-title locked (AI will not overwrite)')
+          : pickLocaleText(uiLocale, '已解锁自动标题', 'Auto-title unlocked')
+      );
+    } else if (body.action === 'apply') {
+      void runAutoTitleWorker({
+        dataDir: storageDir,
+        conversationId: body.conversationId,
+        forceApply: true
+      })
+        .then((res) => {
+          notifyToast(
+            res.ok && res.title
+              ? pickLocaleText(uiLocale, 'AI 已更新标题：{title}', 'AI updated title: {title}', undefined, { title: res.title })
+              : pickLocaleText(uiLocale, 'AI 起名未生效：{status}', 'AI naming skipped: {status}', undefined, { status: res.status })
+          );
+        })
+        .catch((err) => notifyToast(pickLocaleText(uiLocale, 'AI 起名异常：{err}', 'AI naming error: {err}', undefined, { err: err instanceof Error ? err.message : String(err) })));
+    }
+  } else if (body.type === 'copy_handoff' && body.conversationId && isSafeConversationId(body.conversationId)) {
+    const requestDocGen = docGen;
+    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    void buildSmartHandoff(body.conversationId, { title: body.title, locale: uiLocale })
+      .then((res) => {
+        if (ctx.getCurrentDocument()?.docGen !== requestDocGen) return;
+        send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+            type: 'copy_clipboard_text',
+            text: res.ok ? res.prompt : '',
+            message: res.ok
+              ? pickLocaleText(uiLocale, 'Smart Handoff 交接包已复制（{bytes} B），可新建对话粘贴接力', 'Smart Handoff copied ({bytes} B). Paste into a new chat to continue.', undefined, { bytes: res.stats.bytes })
+              : pickLocaleText(uiLocale, '生成交接包失败：{err}', 'Failed to build handoff: {err}', undefined, { err: res.error || pickLocaleText(uiLocale, '未找到轨迹', 'Transcript not found') })
+          })})`,
+          contextId: ctxId,
+          silent: true
+        });
+      })
+      .catch(() => notifyToast(pickLocaleText(uiLocale, '生成 Smart Handoff 交接包失败', 'Failed to build Smart Handoff')));
+  } else if (body.type === 'export_markdown' && body.conversationId && isSafeConversationId(body.conversationId)) {
+    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const rawTurn = (body as Record<string, unknown>).upToTurn;
+    const upToTurn = typeof rawTurn === 'number' && Number.isFinite(rawTurn) && rawTurn > 0 ? Math.floor(rawTurn) : undefined;
+    const res = exportSessionMarkdown(body.conversationId, { title: body.title, upToTurn, locale: uiLocale });
+    send('Runtime.evaluate', {
+      expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
+        type: 'copy_clipboard_text',
+        text: res.ok ? res.markdown : '',
+        message: res.ok
+          ? (upToTurn
+              ? pickLocaleText(uiLocale, '已复制前 {n} 轮脱敏 Markdown 到剪贴板', 'Copied first {n} turns as redacted Markdown', undefined, { n: res.turnCount })
+              : pickLocaleText(uiLocale, '已复制 {n} 轮脱敏会话 Markdown 到剪贴板', 'Copied {n}-turn redacted Markdown to clipboard', undefined, { n: res.turnCount }))
+          : pickLocaleText(uiLocale, '导出 Markdown 失败：{err}', 'Markdown export failed: {err}', undefined, { err: res.error || pickLocaleText(uiLocale, '未找到轨迹', 'Transcript not found') })
+      })})`,
+      contextId: ctxId,
+      silent: true
+    });
+  } else if (body.type === 'open_local_file' && body.filePath) {
+    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const fileAction =
+      body.action === 'reveal' || body.action === 'open_with' || body.action === 'copy_file'
+        ? body.action
+        : body.reveal
+          ? 'reveal'
+          : 'default';
+    void executeLocalFileAction({
+      filePath: body.filePath,
+      action: fileAction,
+      appId: typeof (body as Record<string, unknown>).appId === 'string' ? String((body as Record<string, unknown>).appId) : undefined,
+      line: typeof (body as Record<string, unknown>).line === 'number' ? Number((body as Record<string, unknown>).line) : undefined,
+      col: typeof (body as Record<string, unknown>).col === 'number' ? Number((body as Record<string, unknown>).col) : undefined,
+      locale: uiLocale
+    })
+      .then((res) => {
+        notifyToast(res.message);
+      })
+      .catch((err) => notifyToast(pickLocaleText(uiLocale, '打开文件失败：{err}', 'Failed to open file: {err}', undefined, { err: err instanceof Error ? err.message : String(err) })));
+  }
 }
 
 function detachAll(): void {
@@ -548,6 +1565,13 @@ function scheduleQuickRetry(delayMs = 1500): void {
 
 async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort: number | null): Promise<void> {
   if (activeSessions.size > 0) return;
+  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const runtime = detectPlatformRuntime({ locale: uiLocale });
+  // 无头远端和 WSL 不拥有本地桌面进程，必须在进入重启逻辑前返回，且只做纯内存文案构造避免 3s 热路径重复磁盘扫描。
+  if (runtime.runtimeKind === 'remote-ssh' || runtime.isWsl2) {
+    writeStatus('waiting_cdp_port', formatCdpGuidance(runtime, uiLocale), true, uiLocale);
+    return;
+  }
   const allowAutoRelaunch =
     settings.layer2Cdp.autoRelaunchCdp &&
     (process.platform === 'darwin' || process.platform === 'win32') &&
@@ -555,43 +1579,181 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
 
   if (!allowAutoRelaunch) {
     const msg = discoveredPort
-      ? `已发现端口 ${discoveredPort}，等待 Antigravity 主窗口就绪（若非调试模式启动，可在偏好设置开启自动温和重启）`
-      : '未检测到调试端口（可在偏好设置开启「自动温和重启」，或在「偏好设置 → 运行诊断」中手动一键重启）';
-    writeStatus('waiting_cdp_port', msg, true);
+      ? pickLocaleText(
+          uiLocale,
+          '已发现端口 {port}，等待 Antigravity 主窗口就绪（若非调试模式启动，可在偏好设置开启自动温和重启）',
+          'Found port {port}; waiting for Antigravity main window (enable auto gentle relaunch in Preferences if launched without debug port).',
+          undefined,
+          { port: discoveredPort }
+        )
+      : pickLocaleText(
+          uiLocale,
+          '未检测到调试端口（可在偏好设置开启「自动温和重启」，或在「偏好设置 → 运行诊断」中手动一键重启）',
+          'No debug port detected (enable Auto Gentle Relaunch in Preferences, or relaunch manually under Preferences → Diagnostics).'
+        );
+    writeStatus('waiting_cdp_port', msg, true, uiLocale);
     return;
   }
 
   const res = await triggerHostRelaunchForCdp({
     dataDir,
     reason: 'auto',
-    requireAncestorMatch: true
+    requireAncestorMatch: true,
+    locale: uiLocale
   });
 
   if (res.outcome === 'already_cdp') {
     writeStatus(
       'waiting_cdp_port',
-      discoveredPort ? `已发现端口 ${discoveredPort}，等待 Antigravity 主窗口就绪…` : res.message,
-      true
+      discoveredPort
+        ? pickLocaleText(uiLocale, '已发现端口 {port}，等待 Antigravity 主窗口就绪…', 'Found port {port}; waiting for Antigravity main window…', undefined, { port: discoveredPort })
+        : res.message,
+      true,
+      uiLocale
     );
     scheduleQuickRetry(1500);
     return;
   }
 
   if (res.outcome === 'triggered' || res.outcome === 'cooldown' || res.outcome === 'lock_busy') {
-    writeStatus('relaunching', res.message, true);
+    writeStatus('relaunching', res.message, true, uiLocale);
     return;
   }
 
   if (res.outcome === 'loop_breaker') {
-    writeStatus('error', res.message, true);
+    writeStatus('error', res.message, true, uiLocale);
     return;
   }
 
-  writeStatus('waiting_cdp_port', res.message, true);
+  writeStatus('waiting_cdp_port', res.message, true, uiLocale);
+}
+
+function syncSettings(): { settings: PluginSettings; structuralChanged: boolean } {
+  const settings = loadSettings(dataDir);
+  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const allowPrewarm = settings.layer2Cdp.enabled && settings.layer2Cdp.mascot && settings.layer2Cdp.mascotPrewarm;
+  // 仅配置关闭时清理，纯主题切换保留已预热的 Worker 和当前文档。
+  if (mascotPrewarmAllowed && !allowPrewarm) disposeMascotWarmSession();
+  mascotPrewarmAllowed = allowPrewarm;
+  const fp = computeSettingsFingerprint(settings);
+  const hotFp = computeHotAppearanceFingerprint(settings);
+  const hotAuroraFp = computeHotAuroraFingerprint(settings);
+  const hotLocaleFp = computeHotLocalizationFingerprint(settings);
+  const structuralChanged = !!lastSettingsFingerprint && lastSettingsFingerprint !== fp;
+  const hotThemeChanged = !!lastHotAppearanceFingerprint && lastHotAppearanceFingerprint !== hotFp;
+  const hotAuroraChanged = !!lastHotAuroraFingerprint && lastHotAuroraFingerprint !== hotAuroraFp;
+  const hotLocaleChanged = !!lastHotLocalizationFingerprint && lastHotLocalizationFingerprint !== hotLocaleFp;
+  if (!settings.layer2Cdp.enabled) {
+    if (activeSessions.size > 0) detachAll();
+    // 无文件名的平台事件也可能来自状态文件，配置未变时不回写，避免监听器自激循环。
+    if (!lastSettingsFingerprint || structuralChanged) {
+      writeStatus(
+        'disabled',
+        pickLocaleText(uiLocale, '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。', 'Desktop visual & UX enhancements are currently disabled. Enable anytime in Preferences.'),
+        false,
+        uiLocale
+      );
+    }
+  } else if (structuralChanged) {
+    if (activeSessions.size > 0) detachAll();
+  } else if (hotThemeChanged || hotAuroraChanged || hotLocaleChanged) {
+    const hotCustomLocalePack =
+      hotLocaleChanged && settings.localization.enabled
+        ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+        : null;
+    if (hotLocaleChanged && activeSessions.size > 0) {
+      writeStatus(
+        'connected',
+        pickLocaleText(uiLocale, '已连接 {n} 个 Antigravity 窗口', 'Connected to {n} Antigravity window(s)', undefined, { n: activeSessions.size }),
+        true,
+        uiLocale
+      );
+    }
+    for (const [targetId, session] of activeSessions.entries()) {
+      const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+      if (hotThemeChanged) {
+        session.send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({ type: 'theme_updated', docGen: session.docGen, themeMode: settings.appearance.theme, accentPreset: settings.appearance.accentPreset })})`,
+          ...ctxArg,
+          silent: true
+        });
+      }
+      if (hotAuroraChanged) {
+        session.send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+            type: 'aurora_updated',
+            docGen: session.docGen,
+            auroraBreathing: settings.layer2Cdp.auroraBreathing,
+            auroraColorPreset: settings.layer2Cdp.auroraColorPreset,
+            auroraCustomColors: settings.layer2Cdp.auroraCustomColors
+          })})`,
+          ...ctxArg,
+          silent: true
+        });
+      }
+      if (hotLocaleChanged) {
+        session.send('Runtime.evaluate', {
+          expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+            type: 'localization_updated',
+            docGen: session.docGen,
+            localization: settings.localization,
+            customLocalePack: hotCustomLocalePack
+          })})`,
+          ...ctxArg,
+          silent: true
+        });
+        void session.pushTelemetry(false, session.lastConversationId || undefined, session.lastIsNewChat).catch(() => {});
+      }
+      // 活页先收到轻量化动作；大脚本只异步登记给后续文档，不重新执行当前页。
+      queueMicrotask(() => {
+        if (
+          exiting ||
+          lastSettingsFingerprint !== fp ||
+          lastHotAppearanceFingerprint !== hotFp ||
+          lastHotAuroraFingerprint !== hotAuroraFp ||
+          lastHotLocalizationFingerprint !== hotLocaleFp ||
+          activeSessions.get(targetId) !== session
+        ) return;
+        try { session.refreshInjectSource(settings); }
+        catch { /* 下次配置变化或重连时重试，不能影响已完成的活页热更新。 */ }
+      });
+    }
+  }
+  lastSettingsFingerprint = fp;
+  lastHotAppearanceFingerprint = hotFp;
+  lastHotAuroraFingerprint = hotAuroraFp;
+  lastHotLocalizationFingerprint = hotLocaleFp;
+  return { settings, structuralChanged };
+}
+
+function watchSettingsChanges(onChange: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let watcher: ReturnType<typeof watch> | null = null;
+  let closed = false;
+  const stop = () => {
+    closed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    watcher?.close(); watcher = null;
+  };
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    // 监听目录才能覆盖 settings.json 的原子替换；文件监听会留在旧 inode 上。
+    watcher = watch(dataDir, (_event, filename) => {
+      if (closed || (filename != null && String(filename) !== 'settings.json')) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!closed) onChange();
+      }, 40);
+    });
+    watcher.on('error', stop);
+  } catch { stop(); /* 不支持目录监听时保留六秒轮询兜底。 */ }
+  return stop;
 }
 
 async function pollLoop(): Promise<void> {
-  if (pollInFlight) return;
+  if (pollInFlight || exiting) return;
   pollInFlight = true;
   try {
     // 若自身 dist/cdp-sidecar.mjs 已被重新构建，则干净卸载并优雅退出，交由宿主 restart_policy=always 拉起新版
@@ -603,19 +1765,9 @@ async function pollLoop(): Promise<void> {
       }
     }
 
-    const settings = loadSettings(dataDir);
-    if (!settings.layer2Cdp.enabled) {
-      if (activeSessions.size > 0) detachAll();
-      writeStatus('disabled', '桌面视觉与交互增强当前处于关闭状态，可在偏好设置中随时开启。', false);
-      return;
-    }
-
-    const fp = computeSettingsFingerprint(settings);
-    if (lastSettingsFingerprint && lastSettingsFingerprint !== fp && activeSessions.size > 0) {
-      detachAll();
-      await new Promise((resolve) => setTimeout(resolve, 120));
-    }
-    lastSettingsFingerprint = fp;
+    const { settings, structuralChanged } = syncSettings();
+    if (!settings.layer2Cdp.enabled) return;
+    if (structuralChanged) await new Promise((resolve) => setTimeout(resolve, 120));
 
     const port = readDebugPort();
     if (!port) {
@@ -623,18 +1775,47 @@ async function pollLoop(): Promise<void> {
       return;
     }
 
-    const targets = await listHubTargets(port);
+    const targets = await listHubTargets(port, { hubPorts: discoverActiveHubPorts() });
+    // 发现窗口的网络等待期间可能已换设置，不能用旧快照回注或重新打开已禁用的增强层。
+    if (exiting) return;
+    const latest = syncSettings();
+    if (!latest.settings.layer2Cdp.enabled) return;
     if (targets.length === 0) {
-      await handleMissingCdpTargets(settings, port);
+      await handleMissingCdpTargets(latest.settings, port);
       return;
     }
-
     for (const t of targets) {
-      attachTarget(t, settings);
+      attachTarget(t, latest.settings);
     }
   } finally {
     pollInFlight = false;
   }
+}
+
+/** 只读探测存活 Hub 的端口；跨机无法访问守护文件时允许调用方按宿主特征降级。 */
+function discoverActiveHubPorts(): Set<number> {
+  const ports = new Set<number>();
+  const addPort = (value: unknown) => {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535) ports.add(value);
+  };
+  const appDataDir = process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
+  const daemonDir = join(appDataDir, 'daemon');
+  try {
+    if (existsSync(daemonDir)) for (const name of readdirSync(daemonDir)) {
+      if (!/^hub_.*\.json$/.test(name)) continue;
+      try {
+        const hub = JSON.parse(readFileSync(join(daemonDir, name), 'utf8')) as { pid?: number; httpsPort?: number; httpPort?: number };
+        if (!Number.isInteger(hub.pid) || !hub.pid || hub.pid <= 0) continue;
+        try { process.kill(hub.pid, 0); }
+        catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EPERM') continue; }
+        addPort(hub.httpsPort);
+        addPort(hub.httpPort);
+      } catch { /* 忽略损坏或读取期间已消失的守护文件。 */ }
+    }
+  } catch { /* 本机不存在可读守护目录时静默降级。 */ }
+  const addressPort = process.env.ANTIGRAVITY_LS_ADDRESS?.trim().match(/^(?:https?:\/\/)?(?:\[[^\]]+\]|[^/?#:]+):(\d+)(?:[/?#]|$)/i)?.[1];
+  if (addressPort) addPort(Number(addressPort));
+  return ports;
 }
 
 /** 轻量消费由侧边栏 MCP 工具写入的 host-action.json（如远程触发安全 /compact） */
@@ -645,10 +1826,13 @@ function consumeHostActionQueue(): void {
   try {
     const raw = readFileSync(actionPath, 'utf8');
     unlinkSync(actionPath);
-    const parsed = JSON.parse(raw) as { type?: string; ts?: number; conversationId?: string };
-    if (!parsed?.type) return;
-    if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > 20_000) return;
-    const expr = `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify(parsed)})`;
+    const parsed = JSON.parse(raw) as { id?: string; type?: string; action?: string; ts?: number; tsMs?: number; conversationId?: string };
+    const actionType = parsed?.type || parsed?.action;
+    const actionTs = typeof parsed?.ts === 'number' ? parsed.ts : parsed?.tsMs;
+    if (!actionType) return;
+    if (typeof actionTs === 'number' && Date.now() - actionTs > 20_000) return;
+    const payload = { id: parsed.id, type: actionType, conversationId: parsed.conversationId ?? '', ts: actionTs ?? Date.now() };
+    const expr = `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify(payload)})`;
     for (const s of activeSessions.values()) {
       s.send('Runtime.evaluate', { expression: expr, silent: true });
     }
@@ -657,34 +1841,82 @@ function consumeHostActionQueue(): void {
   }
 }
 
-function gracefulExit(): void {
-  disposeMascotWarmSession();
-  detachAll();
-  setTimeout(() => process.exit(0), 140);
+const bgIntervals: ReturnType<typeof setInterval>[] = [];
+
+function recordSidecarLifecycleEvent(event: 'start' | 'exit' | 'error', detail = ''): void {
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const filePath = join(dataDir, 'sidecar-health.json');
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - 24 * 60 * 60_000;
+    let events: Array<{ tsMs: number; event: 'start' | 'exit' | 'error'; pid: number; detail?: string }> = [];
+    if (existsSync(filePath) && !lstatSync(filePath).isSymbolicLink()) {
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { events?: unknown[] };
+        if (Array.isArray(parsed.events)) {
+          events = parsed.events
+            .filter((item): item is { tsMs: number; event: 'start' | 'exit' | 'error'; pid: number; detail?: string } =>
+              Boolean(item && typeof item === 'object' && typeof (item as { tsMs?: unknown }).tsMs === 'number' && (item as { tsMs: number }).tsMs >= cutoffMs)
+            );
+        }
+      } catch {
+        // 忽略损坏的历史健康文件
+      }
+    }
+    const safeDetail = detail ? redactSecrets(detail).replace(/\s+/g, ' ').trim().slice(0, 160) : undefined;
+    events.push({ tsMs: nowMs, event, pid: process.pid, ...(safeDetail ? { detail: safeDetail } : {}) });
+    if (events.length > 30) events = events.slice(-30);
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ updatedAtMs: nowMs, events }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, filePath);
+  } catch {
+    // 健康埋点绝不影响主流程
+  }
 }
 
-process.on('SIGTERM', gracefulExit);
-process.on('SIGINT', gracefulExit);
+function gracefulExit(reason = 'signal'): void {
+  if (exiting) return;
+  exiting = true;
+  recordSidecarLifecycleEvent('exit', reason);
+  for (const timer of bgIntervals.splice(0, bgIntervals.length)) clearInterval(timer);
+  stopSettingsWatcher?.(); stopSettingsWatcher = null;
+  if (quickRetryTimer) clearTimeout(quickRetryTimer);
+  quickRetryTimer = null;
+  disposeMascotWarmSession();
+  detachAll();
+  setTimeout(() => process.exit(0), 140).unref?.();
+}
+
+
 
 let watchTickCount = 0;
 let watchInFlight = false;
 
-/** 轻量检测当前已打开会话 .db/.db-wal、transcript.jsonl 与服务端 runState 变更，秒级主动推送前端实时刷新 */
+/** 轻量检测当前已打开会话 .db/.db-wal、transcript.jsonl、子代理状态与服务端 runState 变更，秒级主动推送前端实时刷新 */
 async function watchActiveConversationChanges(): Promise<void> {
   if (activeSessions.size === 0 || watchInFlight) return;
   watchInFlight = true;
   watchTickCount++;
   try {
+    const summaries = analyticsService.readSummariesMap();
     for (const session of activeSessions.values()) {
       if (!session.lastConversationId || session.lastIsNewChat) continue;
       const cid = session.lastConversationId;
       const nextDbStamp = analyticsService.getConversationDbStamp(cid);
       const nextTranscriptStamp = taskProgressService.getTranscriptStamp(cid);
+      const nextSubagentStamp = computeSubagentWatchStamp(cid, summaries);
       const dbChanged = Boolean(nextDbStamp && nextDbStamp !== session.lastDbStamp);
       const transcriptChanged = Boolean(nextTranscriptStamp && nextTranscriptStamp !== session.lastTranscriptStamp);
+      const subagentChanged = Boolean(session.lastSubagentStamp && nextSubagentStamp !== session.lastSubagentStamp);
+      const hasTrackedSubagent = nextSubagentStamp.startsWith('n:1') || nextSubagentStamp.includes('|');
 
       let runStateChanged = false;
-      if (!dbChanged && !transcriptChanged && (session.lastRunState === 'RUN_STATE_RUNNING' || watchTickCount % 3 === 0)) {
+      if (
+        !dbChanged &&
+        !transcriptChanged &&
+        !subagentChanged &&
+        (session.lastRunState === 'RUN_STATE_RUNNING' || hasTrackedSubagent || watchTickCount % 3 === 0)
+      ) {
         const nextRunState = await fetchConversationRunState(cid, 800);
         if (nextRunState !== null && nextRunState !== session.lastRunState) {
           session.lastRunState = nextRunState;
@@ -692,23 +1924,119 @@ async function watchActiveConversationChanges(): Promise<void> {
         }
       }
 
-      if (!dbChanged && !transcriptChanged && !runStateChanged) continue;
+      if (!dbChanged && !transcriptChanged && !subagentChanged && !runStateChanged) {
+        if (!session.lastSubagentStamp && nextSubagentStamp) session.lastSubagentStamp = nextSubagentStamp;
+        continue;
+      }
       if (nextDbStamp) session.lastDbStamp = nextDbStamp;
       if (nextTranscriptStamp) session.lastTranscriptStamp = nextTranscriptStamp;
-      void session.pushTelemetry(false, cid, false);
+      if (nextSubagentStamp) session.lastSubagentStamp = nextSubagentStamp;
+      void session.pushTelemetry(false, cid, false).catch(() => {});
     }
   } finally {
     watchInFlight = false;
   }
 }
 
-void pollLoop();
-setInterval(() => {
+/**
+ * 后台跨会话雷达告警与低额度异步通知守护（每 30 秒低频巡检，仅在用户开启对应通知通道时生效）
+ */
+async function pollRadarAndQuotaAlerts(): Promise<void> {
+  if (radarAlertInFlight) return;
+  radarAlertInFlight = true;
+  try {
+    const settings = loadSettings(dataDir);
+    const notif = settings.notifications;
+    if (!notif.radarEnabled) return;
+    if (!notif.soundEnabled && !notif.osNotifyEnabled && !(notif.webhookEnabled && notif.webhookUrl)) {
+      return;
+    }
+    const summaries = analyticsService.readSummariesMap();
+    const runStateByCid = new Map<string, ConversationRunState>();
+    await enrichActiveSubagentRunStates(summaries, runStateByCid, { maxCandidates: 12 });
+    const uiLocale = resolvePluginUiLocale(settings.localization);
+    const snapshot = scanRadarSnapshot(analyticsService, {
+      dataDir,
+      stalledThresholdSec: notif.stalledThresholdSec,
+      limit: 16,
+      locale: uiLocale,
+      ...(runStateByCid.size ? { runStateByCid } : {})
+    });
+    await evaluateAndDispatchRadarAlerts(dataDir, notif, snapshot, uiLocale);
+
+    const nowMs = Date.now();
+    if (isNotificationEventEnabled(notif, 'lowQuota') && nowMs - lastLowQuotaNotifyMs >= 30 * 60_000) {
+      const quota = await quotaService.getQuota({
+        forceRefresh: false,
+        lowThresholdPercent: settings.quota.lowThresholdPercent,
+        locale: uiLocale
+      });
+      const lowGroups = quota.groups.filter(
+        (g) =>
+          g.state === 'low' ||
+          g.state === 'exhausted' ||
+          g.buckets.some(
+            (b) =>
+              b.state === 'low' ||
+              b.state === 'exhausted' ||
+              (Number.isFinite(b.remainingPercent) && b.remainingPercent <= settings.quota.lowThresholdPercent)
+          )
+      );
+      if (lowGroups.length > 0) {
+        const summary = lowGroups
+          .map((g) => `${g.displayName}: ${g.buckets.map((b) => `${b.window} ${Math.round(b.remainingPercent)}%`).join('/')}`)
+          .join(pickLocaleText(uiLocale, '；', '; '));
+        const res = await dispatchNotification(dataDir, notif, {
+          kind: 'lowQuota',
+          title: pickLocaleText(uiLocale, '模型额度低于预警阈值', 'Model quota below warning threshold'),
+          body: summary,
+          locale: uiLocale
+        });
+        if (res.sound.ok || res.osNotify.ok || res.webhook.ok) {
+          lastLowQuotaNotifyMs = nowMs;
+        }
+      }
+    }
+  } catch {
+    // 后台告警异常绝不影响主守护循环
+  } finally {
+    radarAlertInFlight = false;
+  }
+}
+
+export { isAntigravityHostTarget, listHubTargets };
+
+if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
+  recordSidecarLifecycleEvent('start', 'sidecar_boot');
+  process.on('SIGTERM', () => gracefulExit('SIGTERM'));
+  process.on('SIGINT', () => gracefulExit('SIGINT'));
+  process.on('uncaughtException', (err) => {
+    recordSidecarLifecycleEvent('error', `uncaughtException: ${err instanceof Error ? err.message : String(err)}`);
+    gracefulExit('uncaughtException');
+  });
+  process.on('unhandledRejection', (reason) => {
+    recordSidecarLifecycleEvent('error', `unhandledRejection: ${reason instanceof Error ? reason.message : String(reason)}`);
+  });
+  stopSettingsWatcher = watchSettingsChanges(() => {
+    try {
+      const { settings, structuralChanged } = syncSettings();
+      if (settings.layer2Cdp.enabled && (structuralChanged || activeSessions.size === 0)) scheduleQuickRetry(120);
+    } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
+  });
   void pollLoop();
-}, 6000);
-setInterval(() => {
-  consumeHostActionQueue();
-}, 800);
-setInterval(() => {
-  void watchActiveConversationChanges();
-}, 1200);
+  bgIntervals.push(
+    setInterval(() => {
+      void pollLoop();
+    }, 6000),
+    setInterval(() => {
+      consumeHostActionQueue();
+    }, 800),
+    setInterval(() => {
+      void watchActiveConversationChanges();
+    }, 1200),
+    setInterval(() => {
+      void pollRadarAndQuotaAlerts();
+    }, 30_000)
+  );
+
+}

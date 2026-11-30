@@ -86,11 +86,11 @@ export const SETTINGS_HOME_DEFAULT: SettingsHomeFixture = {
   navItems: [
     { id: 'home', label: '概览', icon: 'sliders-horizontal' },
     { id: 'appearance', label: '外观与语言', icon: 'palette', dividerBefore: true },
-    { id: 'desktop', label: '桌面增强', icon: 'monitor', dot: 'ok' },
+    { id: 'desktop', label: '桌面增强', icon: 'monitor' },
     { id: 'autotitle', label: '自动命名', icon: 'tag' },
     { id: 'fast', label: '代码加速', icon: 'zap' },
     { id: 'core', label: '监控与数据', icon: 'activity' },
-    { id: 'diagnostics', label: '运行诊断', icon: 'shield-check', badge: '5/5', dividerBefore: true },
+    { id: 'backup', label: '备份与导入', icon: 'download' },
   ],
   modules: [
     {
@@ -107,7 +107,7 @@ export const SETTINGS_HOME_DEFAULT: SettingsHomeFixture = {
       id: 'autotitle',
       icon: 'tag',
       title: '自动命名',
-      summary: 'gemini-3.8-flash · low · 默认规则',
+      summary: 'gemini-3.8-flash · low · 预置：极简直述',
       enabled: true,
       showSwitch: true,
     },

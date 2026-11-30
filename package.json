@@ -1,10 +1,18 @@
 {
   "name": "agy-prism-suite",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Compliant all-in-one Antigravity plugin suite: optical prism MCP App, quota & usage dashboard, session search, hooks, and modular tools.",
   "license": "MIT",
+  "homepage": "https://github.com/superzzz123/agy-prism-suite",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/superzzz123/agy-prism-suite.git"
+  },
+  "bugs": {
+    "url": "https://github.com/superzzz123/agy-prism-suite/issues"
+  },
   "engines": {
     "node": ">=22.13.0"
   },
@@ -19,7 +27,11 @@
     "cdp:remove": "node scripts/remove-cdp.mjs",
     "sync:agy-fast": "node dist/sync-agy-fast.mjs",
     "sync:agy-fast:check": "node dist/sync-agy-fast.mjs --check",
-    "fast:benchmark": "node vendor/agy-fast/dist/benchmark.mjs"
+    "fast:benchmark": "node vendor/agy-fast/dist/benchmark.mjs",
+    "changelog:check": "node scripts/changelog.mjs --check",
+    "changelog:draft": "node scripts/changelog.mjs --draft",
+    "release:pack": "node scripts/release.mjs --pack-only",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",

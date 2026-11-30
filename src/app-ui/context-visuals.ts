@@ -1,7 +1,8 @@
-// 上下文占比 7 种光学可视化渲染引擎（净室自研，零外部依赖）
-// 1. 全部 7 种样式共享唯一权威水位调色盘 resolveContextTone(pct)（<60% 青蓝 / 60-79% 琥珀 / ≥80% 珊瑚玫红）
-// 2. 全部 7 种样式均支持无交互时持续自动播放的细腻光学动效（Canvas 持续微澜/流沙 + SVG/CSS 流光/波扫/脉动）
+// 上下文占比 9 种光学可视化渲染引擎（净室自研，零外部依赖）
+// 1. 全部 9 种样式共享唯一权威水位调色盘 resolveContextTone(pct)（<60% 青蓝 / 60-79% 琥珀 / ≥80% 珊瑚玫红）
+// 2. 全部 9 种样式均支持无交互时持续自动播放的细腻光学动效（Canvas 持续微澜/流沙 + SVG/CSS 流光/波扫/脉动）
 
+import { normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import type { ContextCategoryItem } from '../shared/types.js';
 import { ContextVialCanvas, resolveContextTone, type ContextTone } from './flask-vial.js';
 
@@ -13,7 +14,8 @@ export type ContextVizStyle =
   | 'gauge'
   | 'bars'
   | 'rings'
-  | 'hourglass';
+  | 'hourglass'
+  | 'star';
 
 export interface ContextVizSpec {
   id: ContextVizStyle;
@@ -30,8 +32,36 @@ export const CONTEXT_VIZ_SPECS: readonly ContextVizSpec[] = [
   { id: 'gauge', label: '精密仪表', short: '仪表', desc: '240° 刻度仪表弧与脉冲游标流光' },
   { id: 'bars', label: '光谱阶梯', short: '光阶', desc: '12 节同色系持续充能阶梯能量柱' },
   { id: 'rings', label: '同心双环', short: '双环', desc: '外环上下文占比与扫描光环 + 内环缓存命中' },
-  { id: 'hourglass', label: '折光沙漏', short: '沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' }
+  { id: 'hourglass', label: '折光沙漏', short: '沙漏', desc: '上腔剩余空间与下腔持续下落微光流沙' },
+  { id: 'star', label: '四芒星晶', short: '四芒星', desc: '3D 刻面光学四芒星晶体，内部液面随上下文余量实时充能并折射星芒' }
 ] as const;
+
+const CONTEXT_VIZ_I18N: Record<
+  ContextVizStyle,
+  readonly [string, string, string, string, string, string]
+> = {
+  // [labelTw, shortTw, descTw, labelEn, shortEn, descEn]
+  prism: ['品牌三稜鏡', '稜鏡', '與外掛圖示一致的多面折射晶體，內部液面即時呼吸並折射光譜', 'Brand Prism', 'Prism', 'Faceted crystal prism with live liquid level and spectrum refraction'],
+  vial: ['光學試管', '試管', '硼矽圓底玻璃試管與即時液面微瀾', 'Optical Vial', 'Vial', 'Borosilicate glass vial with live liquid ripples'],
+  orb: ['流體水球', '水球', '球形玻璃罩內雙層流體波與焦散光暈', 'Fluid Orb', 'Orb', 'Glass sphere with dual fluid waves and caustic glow'],
+  grid: ['晶格矩陣', '晶格', '10×10 光學微晶格波掃矩陣，每格代表 1%', 'Lattice Grid', 'Grid', '10×10 optical lattice matrix, 1% per cell'],
+  gauge: ['精密儀表', '儀表', '240° 刻度儀表弧與脈衝游標流光', 'Precision Gauge', 'Gauge', '240° dial arc with animated pulse cursor'],
+  bars: ['光譜階梯', '光階', '12 節同色系持續充能階梯能量柱', 'Spectrum Bars', 'Bars', '12-step monochrome charging energy bars'],
+  rings: ['同心雙環', '雙環', '外環上下文占比與掃描光環 + 內環快取命中', 'Dual Rings', 'Rings', 'Outer context ring with scanner + inner cache hit ring'],
+  hourglass: ['折光沙漏', '沙漏', '上腔剩餘空間與下腔持續下落微光流沙', 'Refraction Hourglass', 'Hourglass', 'Remaining space above with glowing falling sand below'],
+  star: ['四芒星晶', '四芒星', '3D 刻面光學四芒星晶體，內部液面隨上下文餘量即時充能並折射星芒', 'Four-Point Star', 'Star', '3D faceted star crystal refracting live context capacity']
+};
+
+export function getContextVizLocalized(
+  spec: ContextVizSpec,
+  locale?: string | null
+): { label: string; short: string; desc: string } {
+  const norm = normalizePluginLocale(locale);
+  const row = CONTEXT_VIZ_I18N[spec.id];
+  if (norm === 'en') return { label: row[3], short: row[4], desc: row[5] };
+  if (norm === 'zh-TW') return { label: row[0], short: row[1], desc: row[2] };
+  return { label: spec.label, short: spec.short, desc: spec.desc };
+}
 
 export interface ContextVizData {
   pct: number;
@@ -41,6 +71,7 @@ export interface ContextVizData {
   categories: ContextCategoryItem[];
   isDark: boolean;
   animated: boolean;
+  locale?: string;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -93,86 +124,105 @@ interface OrbBubble {
   alpha: number;
 }
 
-class LiquidOrbCanvas {
-  private readonly ctx: CanvasRenderingContext2D;
-  private rafId: number | null = null;
-  private currentPct = 0;
-  private targetPct = 0;
-  private initialized = false;
-  private phase = 0;
-  private energy = 0.4;
-  private tilt = 0;
-  private tiltVel = 0;
-  private targetTilt = 0;
-  private hovering = false;
-  private bubbles: OrbBubble[] = [];
-  private isDark: boolean;
-  private animated = true;
-  private destroyed = false;
+/** 交互式 2D Canvas 水位可视化基类：统一事件、rAF 调度、断开自清理、减少动效与 DPR 同步。@author wangrong */
+abstract class BaseInteractiveCanvas {
+  protected readonly ctx: CanvasRenderingContext2D;
+  protected rafId: number | null = null;
+  protected currentPct = 0;
+  protected targetPct = 0;
+  protected initialized = false;
+  protected phase = 0;
+  protected isDark: boolean;
+  protected animated = true;
+  protected destroyed = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement, isDark: boolean) {
+  constructor(
+    protected readonly canvas: HTMLCanvasElement,
+    isDark: boolean,
+    opts?: { cursorPointer?: boolean; trackEnter?: boolean }
+  ) {
     const c = canvas.getContext('2d');
     if (!c) throw new Error('2D canvas unavailable');
     this.ctx = c;
     this.isDark = isDark;
-    canvas.style.cursor = 'pointer';
-    canvas.addEventListener('mousemove', this.onMove);
-    canvas.addEventListener('mouseleave', this.onLeave);
-    canvas.addEventListener('click', this.onClick);
-    document.addEventListener('visibilitychange', this.onVisibility);
-    this.render();
+    if (opts?.cursorPointer) canvas.style.cursor = 'pointer';
+    if (opts?.trackEnter) canvas.addEventListener('mouseenter', this.boundEnter);
+    canvas.addEventListener('mousemove', this.boundMove);
+    canvas.addEventListener('mouseleave', this.boundLeave);
+    canvas.addEventListener('click', this.boundClick);
+    document.addEventListener('visibilitychange', this.boundVisibility);
   }
 
-  private readonly onVisibility = () => {
+  private readonly boundVisibility = () => {
     if (!document.hidden && this.animated && !this.destroyed) this.wake();
   };
+  private readonly boundEnter = () => { this.onPointerEnter(); };
+  private readonly boundMove = (ev: MouseEvent) => { this.onPointerMove(ev); };
+  private readonly boundLeave = () => { this.onPointerLeave(); };
+  private readonly boundClick = () => { this.onPointerClick(); };
 
-  private readonly onMove = (ev: MouseEvent) => {
-    if (!this.animated) return;
-    this.hovering = true;
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const norm = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
-    this.targetTilt = clamp(norm, -1, 1) * 0.24;
-    this.energy = Math.min(1.2, this.energy + 0.04);
-    this.wake();
-  };
+  protected onPointerEnter(): void { /* 子类按需覆写 */ }
+  protected abstract onPointerMove(ev: MouseEvent): void;
+  protected abstract onPointerLeave(): void;
+  protected abstract onPointerClick(): void;
+  protected onUpdate(_prevPct: number, _nextPct: number, _wasInitialized: boolean): void { /* 子类按需覆写 */ }
+  protected onAnimationDisabled(): void { /* 子类按需清理粒子 */ }
+  protected isIdleFrame(): boolean { return false; }
+  protected abstract step(dt: number): void;
+  protected abstract render(): void;
 
-  private readonly onLeave = () => {
-    this.hovering = false;
-    this.targetTilt = 0;
-    this.wake();
-  };
+  protected prepareCanvas(w: number, h: number): CanvasRenderingContext2D {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return ctx;
+  }
 
-  private readonly onClick = () => {
-    if (!this.animated) return;
-    this.energy = Math.min(1.4, this.energy + 0.8);
-    this.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.4;
-    this.spawnBubbles(5);
-    this.wake();
-  };
+  protected stepSparksAndRings(sparks: PrismSpark[], rings: PrismPulseRing[], dt: number, damping: number): void {
+    const damp = Math.exp(-dt * damping);
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sp = sparks[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vx *= damp;
+      sp.vy *= damp;
+      sp.life -= dt * 1.35;
+      if (sp.life <= 0) sparks.splice(i, 1);
+    }
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const rg = rings[i];
+      rg.r += (rg.maxR - rg.r) * Math.min(1, dt * 5.2);
+      rg.life -= dt * 1.65;
+      if (rg.life <= 0) rings.splice(i, 1);
+    }
+  }
 
   update(pct: number, isDark: boolean, animated: boolean): void {
     this.isDark = isDark;
+    const prev = this.currentPct;
     const next = clamp(pct, 0, 100);
     this.targetPct = next;
-    this.animated = animated;
-    if (!this.initialized) {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    this.animated = animated && !reduced;
+    const wasInit = this.initialized;
+    if (!wasInit) {
       this.initialized = true;
       this.currentPct = next;
-      this.energy = animated ? 0.62 : 0;
-    } else {
-      this.energy = Math.min(1.2, this.energy + 0.25);
     }
-    if (!animated) {
+    this.onUpdate(prev, next, wasInit);
+    if (!this.animated) {
       this.currentPct = next;
-      this.bubbles = [];
+      this.onAnimationDisabled();
       this.stop();
       this.render();
       return;
-    }
-    if (this.bubbles.length < 7 && next > 4) {
-      this.spawnBubbles(7);
     }
     this.render();
     this.wake();
@@ -181,10 +231,99 @@ class LiquidOrbCanvas {
   destroy(): void {
     this.destroyed = true;
     this.stop();
-    this.canvas.removeEventListener('mousemove', this.onMove);
-    this.canvas.removeEventListener('mouseleave', this.onLeave);
-    this.canvas.removeEventListener('click', this.onClick);
-    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.canvas.removeEventListener('mouseenter', this.boundEnter);
+    this.canvas.removeEventListener('mousemove', this.boundMove);
+    this.canvas.removeEventListener('mouseleave', this.boundLeave);
+    this.canvas.removeEventListener('click', this.boundClick);
+    document.removeEventListener('visibilitychange', this.boundVisibility);
+  }
+
+  protected stop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  protected wake(): void {
+    if (this.destroyed || !this.animated || this.rafId !== null) return;
+    let last = performance.now();
+    const tick = (now: number) => {
+      if (this.destroyed || !this.animated || document.hidden) {
+        this.rafId = null;
+        return;
+      }
+      // 宿主 DOM 若意外卸载 canvas 而未调 destroy，自动断开避免 rAF 与 visibilitychange 永久泄漏
+      if (!this.canvas.isConnected) {
+        this.destroy();
+        return;
+      }
+      const elapsedMs = now - last;
+      if (this.isIdleFrame() && elapsedMs < 32) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.004, elapsedMs / 1000));
+      last = now;
+      this.step(dt);
+      this.render();
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+}
+
+class LiquidOrbCanvas extends BaseInteractiveCanvas {
+  private energy = 0.4;
+  private tilt = 0;
+  private tiltVel = 0;
+  private targetTilt = 0;
+  private hovering = false;
+  private bubbles: OrbBubble[] = [];
+
+  constructor(canvas: HTMLCanvasElement, isDark: boolean) {
+    super(canvas, isDark, { cursorPointer: true });
+    this.render();
+  }
+
+  protected onPointerMove(ev: MouseEvent): void {
+    if (!this.animated) return;
+    this.hovering = true;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const norm = ((ev.clientX - rect.left) / rect.width - 0.5) * 2;
+    this.targetTilt = clamp(norm, -1, 1) * 0.24;
+    this.energy = Math.min(1.2, this.energy + 0.04);
+    this.wake();
+  }
+
+  protected onPointerLeave(): void {
+    this.hovering = false;
+    this.targetTilt = 0;
+    this.wake();
+  }
+
+  protected onPointerClick(): void {
+    if (!this.animated) return;
+    this.energy = Math.min(1.4, this.energy + 0.8);
+    this.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.4;
+    this.spawnBubbles(5);
+    this.wake();
+  }
+
+  protected override onUpdate(_prev: number, next: number, wasInit: boolean): void {
+    if (!wasInit) {
+      this.energy = this.animated ? 0.62 : 0;
+    } else {
+      this.energy = Math.min(1.2, this.energy + 0.25);
+    }
+    if (this.animated && this.bubbles.length < 7 && next > 4) {
+      this.spawnBubbles(7);
+    }
+  }
+
+  protected override onAnimationDisabled(): void {
+    this.bubbles = [];
   }
 
   private spawnBubbles(count: number): void {
@@ -201,31 +340,7 @@ class LiquidOrbCanvas {
     }
   }
 
-  private stop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-  }
-
-  private wake(): void {
-    if (this.destroyed || !this.animated || this.rafId !== null) return;
-    let last = performance.now();
-    const tick = (now: number) => {
-      if (this.destroyed || !this.animated || document.hidden) {
-        this.rafId = null;
-        return;
-      }
-      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
-      last = now;
-      this.step(dt);
-      this.render();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
-  }
-
-  private step(dt: number): void {
+  protected step(dt: number): void {
     this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
     this.phase += dt * (2.6 + this.energy * 2.2);
     // 无交互时保持明显且优雅的波浪与轻柔重力摇曳
@@ -254,17 +369,10 @@ class LiquidOrbCanvas {
     }
   }
 
-  private render(): void {
+  protected render(): void {
     const w = 128;
     const h = 128;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
-      this.canvas.width = Math.round(w * dpr);
-      this.canvas.height = Math.round(h * dpr);
-    }
-    const ctx = this.ctx;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    const ctx = this.prepareCanvas(w, h);
 
     const cx = w / 2;
     const cy = h / 2;
@@ -445,55 +553,38 @@ interface SandSpark {
   r: number;
 }
 
-class RefractionHourglassCanvas {
-  private readonly ctx: CanvasRenderingContext2D;
-  private rafId: number | null = null;
-  private currentPct = 0;
-  private targetPct = 0;
-  private initialized = false;
-  private phase = 0;
+class RefractionHourglassCanvas extends BaseInteractiveCanvas {
   private grains: SandGrain[] = [];
   private sparks: SandSpark[] = [];
-  private isDark: boolean;
-  private animated = true;
-  private destroyed = false;
   private hovering = false;
   private pointerNormX = 0;
   private pulseRing = 0;
 
-  constructor(private readonly canvas: HTMLCanvasElement, isDark: boolean) {
-    const c = canvas.getContext('2d');
-    if (!c) throw new Error('2D canvas unavailable');
-    this.ctx = c;
-    this.isDark = isDark;
-    canvas.addEventListener('mouseenter', this.onEnter);
-    canvas.addEventListener('mousemove', this.onMove);
-    canvas.addEventListener('mouseleave', this.onLeave);
-    canvas.addEventListener('click', this.onClick);
-    document.addEventListener('visibilitychange', this.onVisibility);
+  constructor(canvas: HTMLCanvasElement, isDark: boolean) {
+    super(canvas, isDark, { trackEnter: true });
     this.render();
   }
 
-  private readonly onEnter = () => {
+  protected override onPointerEnter(): void {
     this.hovering = true;
     this.wake();
-  };
+  }
 
-  private readonly onMove = (ev: MouseEvent) => {
+  protected onPointerMove(ev: MouseEvent): void {
     const r = this.canvas.getBoundingClientRect();
     if (r.width > 0) {
       this.pointerNormX = clamp(((ev.clientX - r.left) / r.width - 0.5) * 2, -1, 1);
     }
     this.hovering = true;
     this.wake();
-  };
+  }
 
-  private readonly onLeave = () => {
+  protected onPointerLeave(): void {
     this.hovering = false;
     this.pointerNormX = 0;
-  };
+  }
 
-  private readonly onClick = () => {
+  protected onPointerClick(): void {
     if (!this.animated) return;
     this.pulseRing = 1;
     for (let i = 0; i < 8; i++) {
@@ -507,68 +598,14 @@ class RefractionHourglassCanvas {
       });
     }
     this.wake();
-  };
-
-  private readonly onVisibility = () => {
-    if (!document.hidden && this.animated && !this.destroyed) this.wake();
-  };
-
-  update(pct: number, isDark: boolean, animated: boolean): void {
-    this.isDark = isDark;
-    const next = clamp(pct, 0, 100);
-    this.targetPct = next;
-    this.animated = animated;
-    if (!this.initialized) {
-      this.initialized = true;
-      this.currentPct = next;
-    }
-    if (!animated) {
-      this.currentPct = next;
-      this.grains = [];
-      this.sparks = [];
-      this.stop();
-      this.render();
-      return;
-    }
-    this.render();
-    this.wake();
   }
 
-  destroy(): void {
-    this.destroyed = true;
-    this.stop();
-    this.canvas.removeEventListener('mouseenter', this.onEnter);
-    this.canvas.removeEventListener('mousemove', this.onMove);
-    this.canvas.removeEventListener('mouseleave', this.onLeave);
-    this.canvas.removeEventListener('click', this.onClick);
-    document.removeEventListener('visibilitychange', this.onVisibility);
+  protected override onAnimationDisabled(): void {
+    this.grains = [];
+    this.sparks = [];
   }
 
-  private stop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-  }
-
-  private wake(): void {
-    if (this.destroyed || !this.animated || this.rafId !== null) return;
-    let last = performance.now();
-    const tick = (now: number) => {
-      if (this.destroyed || !this.animated || document.hidden) {
-        this.rafId = null;
-        return;
-      }
-      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
-      last = now;
-      this.step(dt);
-      this.render();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
-  }
-
-  private step(dt: number): void {
+  protected step(dt: number): void {
     const speedBoost = this.hovering ? 1.85 : 1;
     this.phase += dt * 3.0 * speedBoost;
     if (this.pulseRing > 0) this.pulseRing = Math.max(0, this.pulseRing - dt * 1.8);
@@ -616,17 +653,10 @@ class RefractionHourglassCanvas {
     }
   }
 
-  private render(): void {
+  protected render(): void {
     const w = 124;
     const h = 128;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
-      this.canvas.width = Math.round(w * dpr);
-      this.canvas.height = Math.round(h * dpr);
-    }
-    const ctx = this.ctx;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    const ctx = this.prepareCanvas(w, h);
 
     const cx = w / 2;
     const topY = 13;
@@ -830,7 +860,7 @@ function renderGridHtml(data: ContextVizData): string {
     }
   }
   while (cellTips.length < filledCount) {
-    cellTips.push(`已占用 ${Math.round(pct)}%`);
+    cellTips.push(pickLocaleText(data.locale, `已占用 ${Math.round(pct)}%`, `Used ${Math.round(pct)}%`));
   }
 
   const emptyBg = data.isDark ? 'rgba(255,255,255,0.075)' : 'rgba(15,23,42,0.075)';
@@ -841,7 +871,7 @@ function renderGridHtml(data: ContextVizData): string {
     const col = i % 10;
     const gradT = filledCount > 1 ? i / (filledCount - 1) : 0.5;
     const colRgb = active ? sampleToneGradient(tone, gradT) : emptyBg;
-    const title = active ? cellTips[i] : `空闲格 #${i + 1}`;
+    const title = active ? cellTips[i] : pickLocaleText(data.locale, `空闲格 #${i + 1}`, `Free cell #${i + 1}`);
     const delaySec = ((row + col) * 0.14).toFixed(2);
     const animStyle =
       active && data.animated
@@ -859,12 +889,18 @@ function renderGridHtml(data: ContextVizData): string {
     return `<span class="${cls}" style="background:${colRgb};${animStyle}" title="${esc(title)}"></span>`;
   }).join('');
 
+  const gridTitle = pickLocaleText(
+    data.locale,
+    '10×10 光学晶格 · 每格代表 1% 上下文',
+    '10×10 optical lattice · 1% context per cell'
+  );
+  const gridCellsUnit = pickLocaleText(data.locale, `${filledCount}/100 格`, `${filledCount}/100 cells`);
   return `
-    <div class="cviz-grid-box" title="10×10 光学晶格 · 每格代表 1% 上下文">
+    <div class="cviz-grid-box" title="${esc(gridTitle)}">
       <div class="cviz-grid-10">${cells}</div>
       <div class="cviz-mini-foot">
         <span style="color:${tone.accent};font-weight:700;">${Math.round(pct)}%</span>
-        <span>${filledCount}/100 格</span>
+        <span>${gridCellsUnit}</span>
       </div>
     </div>
   `;
@@ -885,7 +921,7 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
 
 function renderGaugeHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
-  const tone = resolveContextTone(pct);
+  const tone = resolveContextTone(pct, data.locale);
   const cx = 64;
   const cy = 68;
   const r = 48;
@@ -975,13 +1011,7 @@ interface PrismPulseRing {
   life: number;
 }
 
-class BrandPrismCanvas {
-  private readonly ctx: CanvasRenderingContext2D;
-  private rafId: number | null = null;
-  private currentPct = 0;
-  private targetPct = 0;
-  private initialized = false;
-  private phase = 0;
+class BrandPrismCanvas extends BaseInteractiveCanvas {
   private energy = 0.45;
   private hoverBoost = 0;
   private targetHover = 0;
@@ -990,21 +1020,10 @@ class BrandPrismCanvas {
   private sparks: PrismSpark[] = [];
   private rings: PrismPulseRing[] = [];
   private bubbles: PrismBubble[] = [];
-  private isDark: boolean;
-  private animated = true;
-  private destroyed = false;
 
-  constructor(private readonly canvas: HTMLCanvasElement, isDark: boolean) {
-    const c = canvas.getContext('2d');
-    if (!c) throw new Error('2D canvas unavailable');
-    this.ctx = c;
-    this.isDark = isDark;
+  constructor(canvas: HTMLCanvasElement, isDark: boolean) {
+    super(canvas, isDark, { cursorPointer: true });
     this.seedBubbles();
-    canvas.style.cursor = 'pointer';
-    canvas.addEventListener('mousemove', this.onMove);
-    canvas.addEventListener('mouseleave', this.onLeave);
-    canvas.addEventListener('click', this.onClick);
-    document.addEventListener('visibilitychange', this.onVisibility);
     this.render();
   }
 
@@ -1019,11 +1038,7 @@ class BrandPrismCanvas {
     }));
   }
 
-  private readonly onVisibility = () => {
-    if (!document.hidden && this.animated && !this.destroyed) this.wake();
-  };
-
-  private readonly onMove = (ev: MouseEvent) => {
+  protected onPointerMove(ev: MouseEvent): void {
     if (!this.animated) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -1032,15 +1047,15 @@ class BrandPrismCanvas {
     this.targetHover = 1;
     this.energy = Math.min(1.35, this.energy + 0.045);
     this.wake();
-  };
+  }
 
-  private readonly onLeave = () => {
+  protected onPointerLeave(): void {
     this.targetHover = 0;
     this.pointerNormX = 0;
     this.pointerNormY = 0;
-  };
+  }
 
-  private readonly onClick = () => {
+  protected onPointerClick(): void {
     if (!this.animated) return;
     this.energy = Math.min(1.8, this.energy + 1.05);
     const cols = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#60a5fa'];
@@ -1065,96 +1080,38 @@ class BrandPrismCanvas {
     );
     if (this.rings.length > 6) this.rings.splice(0, this.rings.length - 6);
     this.wake();
-  };
+  }
 
-  update(pct: number, isDark: boolean, animated: boolean): void {
-    this.isDark = isDark;
-    const next = clamp(pct, 0, 100);
-    this.targetPct = next;
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
-    this.animated = animated && !reduced;
-    if (!this.initialized) {
-      this.initialized = true;
-      this.currentPct = next;
-    } else if (Math.abs(next - this.currentPct) > 0.5) {
+  protected override onUpdate(prev: number, next: number, wasInit: boolean): void {
+    if (wasInit && Math.abs(next - prev) > 0.5) {
       this.energy = Math.min(1.35, this.energy + 0.32);
     }
-    if (!this.animated) {
-      this.currentPct = next;
-      this.stop();
-      this.render();
-      return;
+  }
+
+  protected override isIdleFrame(): boolean {
+    return this.targetHover === 0 && this.hoverBoost < 0.02 && this.sparks.length === 0
+      && this.rings.length === 0 && Math.abs(this.targetPct - this.currentPct) < 0.1;
+  }
+
+  protected step(dt: number): void {
+    this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
+    this.phase += dt * (2.1 + this.energy * 1.45);
+    this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.15));
+    this.hoverBoost += (this.targetHover - this.hoverBoost) * Math.min(1, dt * 8);
+
+    // 更新内部上升微气泡
+    const frac = clamp(this.currentPct / 100, 0, 1);
+    const fillY = 119 - frac * 98;
+    for (const b of this.bubbles) {
+      b.y -= b.vy * (1 + this.hoverBoost * 0.45 + this.energy * 0.3) * dt;
+      b.wobble += dt * 3.1;
+      if (b.y < fillY + 3 || b.y > 119) {
+        b.y = 114 + Math.random() * 5;
+        b.x = 50 + Math.random() * 44;
+      }
     }
-    this.render();
-    this.wake();
-  }
 
-  destroy(): void {
-    this.destroyed = true;
-    this.stop();
-    this.canvas.removeEventListener('mousemove', this.onMove);
-    this.canvas.removeEventListener('mouseleave', this.onLeave);
-    this.canvas.removeEventListener('click', this.onClick);
-    document.removeEventListener('visibilitychange', this.onVisibility);
-  }
-
-  private stop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-  }
-
-  private wake(): void {
-    if (this.destroyed || !this.animated || this.rafId !== null) return;
-    let last = performance.now();
-    const tick = (now: number) => {
-      if (this.destroyed || !this.animated || document.hidden) {
-        this.rafId = null;
-        return;
-      }
-      const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
-      last = now;
-      this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
-      this.phase += dt * (2.1 + this.energy * 1.45);
-      this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.15));
-      this.hoverBoost += (this.targetHover - this.hoverBoost) * Math.min(1, dt * 8);
-
-      // 更新内部上升微气泡
-      const frac = clamp(this.currentPct / 100, 0, 1);
-      const fillY = 119 - frac * 98;
-      for (const b of this.bubbles) {
-        b.y -= b.vy * (1 + this.hoverBoost * 0.45 + this.energy * 0.3) * dt;
-        b.wobble += dt * 3.1;
-        if (b.y < fillY + 3 || b.y > 119) {
-          b.y = 114 + Math.random() * 5;
-          b.x = 50 + Math.random() * 44;
-        }
-      }
-
-      // 更新折射星尘
-      for (let i = this.sparks.length - 1; i >= 0; i--) {
-        const sp = this.sparks[i];
-        sp.x += sp.vx * dt;
-        sp.y += sp.vy * dt;
-        sp.vx *= Math.exp(-dt * 1.4);
-        sp.vy *= Math.exp(-dt * 1.4);
-        sp.life -= dt * 1.35;
-        if (sp.life <= 0) this.sparks.splice(i, 1);
-      }
-
-      // 更新脉冲扩散环
-      for (let i = this.rings.length - 1; i >= 0; i--) {
-        const rg = this.rings[i];
-        rg.r += (rg.maxR - rg.r) * Math.min(1, dt * 5.2);
-        rg.life -= dt * 1.65;
-        if (rg.life <= 0) this.rings.splice(i, 1);
-      }
-
-      this.render();
-      this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+    this.stepSparksAndRings(this.sparks, this.rings, dt, 1.4);
   }
 
   private drawDiamondStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, outerR: number, innerR: number): void {
@@ -1170,17 +1127,10 @@ class BrandPrismCanvas {
     ctx.closePath();
   }
 
-  private render(): void {
+  protected render(): void {
     const w = 144;
     const h = 144;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
-      this.canvas.width = Math.round(w * dpr);
-      this.canvas.height = Math.round(h * dpr);
-    }
-    const ctx = this.ctx;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    const ctx = this.prepareCanvas(w, h);
 
     const tone = resolveContextTone(this.currentPct);
     const frac = clamp(this.currentPct / 100, 0, 1);
@@ -1709,6 +1659,516 @@ class BrandPrismCanvas {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 方案 9：2D Canvas 四芒星光学晶体（立体刻面 + 内部物理液面 + 星轨流光 + 点击星爆）
+// ---------------------------------------------------------------------------
+class FourPointStarCanvas extends BaseInteractiveCanvas {
+  private energy = 0.42;
+  private hoverBoost = 0;
+  private targetHover = 0;
+  private pointerNormX = 0;
+  private pointerNormY = 0;
+  private sparks: PrismSpark[] = [];
+  private rings: PrismPulseRing[] = [];
+  private bubbles: PrismBubble[] = [];
+
+  constructor(canvas: HTMLCanvasElement, isDark: boolean) {
+    super(canvas, isDark, { cursorPointer: true });
+    this.seedBubbles();
+    this.render();
+  }
+
+  private seedBubbles(): void {
+    this.bubbles = Array.from({ length: 12 }, (_, idx) => ({
+      x: 56 + ((idx * 13) % 32),
+      y: 78 + ((idx * 11) % 44),
+      r: 0.95 + (idx % 3) * 0.55,
+      vy: 8.5 + (idx % 4) * 4.2,
+      wobble: idx * 0.85,
+      alpha: 0.34 + (idx % 4) * 0.14
+    }));
+  }
+
+  protected onPointerMove(ev: MouseEvent): void {
+    if (!this.animated) return;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNormX = clamp(((ev.clientX - rect.left) / rect.width - 0.5) * 2, -1, 1);
+    this.pointerNormY = clamp(((ev.clientY - rect.top) / rect.height - 0.5) * 2, -1, 1);
+    this.targetHover = 1;
+    this.energy = Math.min(1.35, this.energy + 0.045);
+    this.wake();
+  }
+
+  protected onPointerLeave(): void {
+    this.targetHover = 0;
+    this.pointerNormX = 0;
+    this.pointerNormY = 0;
+  }
+
+  protected onPointerClick(): void {
+    if (!this.animated) return;
+    this.energy = Math.min(1.8, this.energy + 1.05);
+    const tone = resolveContextTone(this.currentPct);
+    const cols = [tone.light, tone.mid, '#60a5fa', '#a78bfa', '#38bdf8', '#fde047'];
+    for (let i = 0; i < 16 && this.sparks.length < 36; i++) {
+      const ang = (Math.PI * 2 * i) / 16 + (Math.random() - 0.5) * 0.22;
+      const spd = 28 + Math.random() * 52;
+      this.sparks.push({
+        x: 72,
+        y: 72,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        color: cols[i % cols.length],
+        r: 1.5 + Math.random() * 1.6,
+        life: 1,
+        diamond: i % 2 === 0
+      });
+    }
+    this.rings.push(
+      { x: 72, y: 72, r: 10, maxR: 62, color: tone.light, life: 1 },
+      { x: 72, y: 72, r: 6, maxR: 46, color: '#818cf8', life: 0.9 }
+    );
+    if (this.rings.length > 6) this.rings.splice(0, this.rings.length - 6);
+    this.wake();
+  }
+
+  protected override onUpdate(prev: number, next: number, wasInit: boolean): void {
+    if (wasInit && Math.abs(next - prev) > 0.5) {
+      this.energy = Math.min(1.35, this.energy + 0.32);
+    }
+  }
+
+  protected override isIdleFrame(): boolean {
+    return this.targetHover === 0 && this.hoverBoost < 0.02 && this.sparks.length === 0
+      && this.rings.length === 0 && Math.abs(this.targetPct - this.currentPct) < 0.1;
+  }
+
+  protected step(dt: number): void {
+    this.currentPct += (this.targetPct - this.currentPct) * Math.min(1, dt * 6.5);
+    this.phase += dt * (2.05 + this.energy * 1.4);
+    this.energy = Math.max(0.32, this.energy * Math.exp(-dt * 1.15));
+    this.hoverBoost += (this.targetHover - this.hoverBoost) * Math.min(1, dt * 8);
+
+    const frac = clamp(this.currentPct / 100, 0, 1);
+    const fillY = 127 - frac * 110;
+    for (const b of this.bubbles) {
+      b.y -= b.vy * (1 + this.hoverBoost * 0.45 + this.energy * 0.3) * dt;
+      b.wobble += dt * 3.0;
+      if (b.y < fillY + 3 || b.y > 127) {
+        b.y = 118 + Math.random() * 8;
+        b.x = 58 + Math.random() * 28;
+      }
+    }
+
+    this.stepSparksAndRings(this.sparks, this.rings, dt, 1.45);
+  }
+
+  private drawMiniSpark(ctx: CanvasRenderingContext2D, cx: number, cy: number, outerR: number, innerR: number): void {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - outerR);
+    ctx.quadraticCurveTo(cx + innerR, cy - innerR, cx + outerR, cy);
+    ctx.quadraticCurveTo(cx + innerR, cy + innerR, cx, cy + outerR);
+    ctx.quadraticCurveTo(cx - innerR, cy + innerR, cx - outerR, cy);
+    ctx.quadraticCurveTo(cx - innerR, cy - innerR, cx, cy - outerR);
+    ctx.closePath();
+  }
+
+  protected render(): void {
+    const w = 144;
+    const h = 144;
+    const ctx = this.prepareCanvas(w, h);
+
+    const tone = resolveContextTone(this.currentPct);
+    const frac = clamp(this.currentPct / 100, 0, 1);
+    const isCritical = this.currentPct >= 80;
+    const isHigh = this.currentPct >= 60;
+    const pulse = 0.5 + 0.5 * Math.sin(this.phase * 1.15);
+    const hoverShiftX = this.pointerNormX * 2.2;
+    const hoverShiftY = this.pointerNormY * 2.2;
+
+    const cx = 72 + hoverShiftX * 0.45;
+    const cy = 72 + Math.sin(this.phase * 0.72) * 1.4 + hoverShiftY * 0.45;
+    const outerR = 56 + pulse * 1.0 + this.hoverBoost * 1.6;
+    const ctrl = 13.5 + this.hoverBoost * 0.6;
+    const topY = cy - outerR;
+    const botY = cy + outerR;
+    const leftX = cx - outerR;
+    const rightX = cx + outerR;
+
+    const drawStarPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(cx, topY);
+      ctx.quadraticCurveTo(cx + ctrl, cy - ctrl, rightX, cy);
+      ctx.quadraticCurveTo(cx + ctrl, cy + ctrl, cx, botY);
+      ctx.quadraticCurveTo(cx - ctrl, cy + ctrl, leftX, cy);
+      ctx.quadraticCurveTo(cx - ctrl, cy - ctrl, cx, topY);
+      ctx.closePath();
+    };
+
+    // 1. 柔和能量背景星辉光场 + 底部悬浮焦散阴影
+    ctx.save();
+    const auraR = 56 + pulse * 5 + this.hoverBoost * 7;
+    const auraGrad = ctx.createRadialGradient(cx, cy, 5, cx, cy, auraR);
+    const auraRgb = hexToRgb(tone.mid);
+    const auraAlpha = this.isDark
+      ? (isCritical ? 0.30 : 0.22) + this.hoverBoost * 0.10 + pulse * 0.05
+      : (isCritical ? 0.22 : 0.15) + this.hoverBoost * 0.08 + pulse * 0.04;
+    auraGrad.addColorStop(0, `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${auraAlpha.toFixed(3)})`);
+    auraGrad.addColorStop(0.55, `rgba(129,140,248,${(auraAlpha * 0.48).toFixed(3)})`);
+    auraGrad.addColorStop(1, 'rgba(56,189,248,0)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const baseShadow = ctx.createRadialGradient(cx, 134, 3, cx, 134, 34);
+    baseShadow.addColorStop(0, `rgba(${auraRgb[0]},${auraRgb[1]},${auraRgb[2]},${this.isDark ? 0.32 : 0.22})`);
+    baseShadow.addColorStop(1, 'rgba(15,23,42,0)');
+    ctx.fillStyle = baseShadow;
+    ctx.beginPath();
+    ctx.ellipse(cx, 134, 32, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. 3D 立体倾斜星轨（前半弧与后半弧分绘，营造失重纵深）
+    const orbitTilt = -0.34 + Math.sin(this.phase * 0.4) * 0.035 + this.pointerNormY * 0.04;
+    const drawOrbitHalf = (front: boolean) => {
+      ctx.save();
+      ctx.translate(cx, cy + 4);
+      ctx.rotate(orbitTilt);
+      ctx.beginPath();
+      if (front) ctx.ellipse(0, 0, 56, 17.5, 0, 0, Math.PI);
+      else ctx.ellipse(0, 0, 56, 17.5, 0, Math.PI, Math.PI * 2);
+      ctx.strokeStyle = this.isDark
+        ? `rgba(148,187,255,${front ? 0.40 : 0.18})`
+        : `rgba(71,85,105,${front ? 0.30 : 0.14})`;
+      ctx.lineWidth = front ? 1.45 : 1.05;
+      ctx.setLineDash([4, 4]);
+      ctx.lineDashOffset = -this.phase * 6.2;
+      ctx.stroke();
+
+      const sats = [
+        { ang: this.phase * 0.85, rx: 56, ry: 17.5, col: tone.light, r: 2.2 },
+        { ang: this.phase * 0.85 + Math.PI, rx: 56, ry: 17.5, col: '#a78bfa', r: 1.9 }
+      ];
+      for (const sat of sats) {
+        const sSin = Math.sin(sat.ang);
+        if ((sSin >= 0) !== front) continue;
+        const sx = Math.cos(sat.ang) * sat.rx;
+        const sy = sSin * sat.ry;
+        ctx.globalAlpha = front ? 0.94 : 0.45;
+        ctx.fillStyle = sat.col;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sat.r + this.hoverBoost * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    drawOrbitHalf(false);
+
+    // 3. 四芒星玻璃晶壳底面 + 裁切内部物理流体 + 微气泡 + 立体四象限刻面 + 扫光
+    ctx.save();
+    drawStarPath();
+    const glassBg = ctx.createLinearGradient(leftX, topY, rightX, botY);
+    if (this.isDark) {
+      glassBg.addColorStop(0, 'rgba(186, 230, 253, 0.20)');
+      glassBg.addColorStop(0.5, 'rgba(129, 140, 248, 0.14)');
+      glassBg.addColorStop(1, 'rgba(15, 23, 42, 0.64)');
+    } else {
+      glassBg.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+      glassBg.addColorStop(0.5, 'rgba(224, 242, 254, 0.72)');
+      glassBg.addColorStop(1, 'rgba(226, 232, 240, 0.82)');
+    }
+    ctx.fillStyle = glassBg;
+    ctx.fill();
+    ctx.clip();
+
+    // 3a. 双层物理液面填充（随百分比从南尖平滑升至北尖）
+    const fillY = botY - frac * (botY - topY);
+    const waveScale = Math.sin(Math.min(1, frac * 2.4) * Math.PI * 0.5);
+    const amp = this.animated ? (1.8 + this.energy * 2.1) * waveScale : 0.65 * waveScale;
+
+    if (frac > 0.004) {
+      // 后层景深波
+      ctx.beginPath();
+      ctx.moveTo(leftX - 4, botY + 8);
+      for (let x = leftX - 4; x <= rightX + 4; x += 4) {
+        const y = fillY - 1.2 + Math.sin(x * 0.08 + this.phase * 0.88 + 1.4) * amp * 0.85;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(rightX + 4, botY + 8);
+      ctx.closePath();
+      ctx.fillStyle = tone.light;
+      ctx.globalAlpha = 0.42;
+      ctx.fill();
+
+      // 主液面主体
+      ctx.globalAlpha = 0.92;
+      const liqGrad = ctx.createLinearGradient(cx, fillY - 6, cx, botY);
+      liqGrad.addColorStop(0, tone.light);
+      liqGrad.addColorStop(0.45, tone.mid);
+      liqGrad.addColorStop(1, tone.deep);
+      ctx.beginPath();
+      ctx.moveTo(leftX - 4, botY + 8);
+      const crestPts: Array<[number, number]> = [];
+      for (let x = leftX - 4; x <= rightX + 4; x += 4) {
+        const y =
+          fillY +
+          Math.sin(x * 0.09 + this.phase + this.pointerNormX * 1.6) * amp +
+          Math.cos(x * 0.048 - this.phase * 0.6) * amp * 0.28;
+        ctx.lineTo(x, y);
+        crestPts.push([x, y]);
+      }
+      ctx.lineTo(rightX + 4, botY + 8);
+      ctx.closePath();
+      ctx.fillStyle = liqGrad;
+      ctx.fill();
+
+      // 液下焦散折射光带
+      ctx.save();
+      ctx.globalAlpha = this.isDark ? 0.22 : 0.26;
+      const caustX = cx + Math.sin(this.phase * 0.85) * 12;
+      const caustGrad = ctx.createLinearGradient(caustX - 14, fillY, caustX + 14, botY);
+      caustGrad.addColorStop(0, 'rgba(255,255,255,0.68)');
+      caustGrad.addColorStop(0.55, 'rgba(255,255,255,0.12)');
+      caustGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = caustGrad;
+      ctx.beginPath();
+      ctx.moveTo(caustX - 8, fillY);
+      ctx.lineTo(caustX + 8, fillY);
+      ctx.lineTo(caustX + 18, botY);
+      ctx.lineTo(caustX - 16, botY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // 液面高光半月弯月线
+      if (crestPts.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(crestPts[0][0], crestPts[0][1]);
+        for (let i = 1; i < crestPts.length; i++) {
+          ctx.lineTo(crestPts[i][0], crestPts[i][1]);
+        }
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1.45;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 内部上升微气泡
+      for (const b of this.bubbles) {
+        if (b.y < fillY + 4) continue;
+        const bx = b.x + Math.sin(b.wobble) * 2.0;
+        const depthFade = clamp((b.y - fillY) / 14, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = b.alpha * depthFade;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(bx, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 3b. 四象限 3D 光学刻面明暗叠层（珠宝级棱面折射感）
+    ctx.globalAlpha = 1;
+    const ridgeX = cx + this.pointerNormX * 3.0;
+    const ridgeY = cy + this.pointerNormY * 3.0;
+
+    // 左上高光刻面
+    const qTL = ctx.createLinearGradient(leftX, topY, ridgeX, ridgeY);
+    qTL.addColorStop(0, 'rgba(255,255,255,0.34)');
+    qTL.addColorStop(1, 'rgba(125,211,252,0.06)');
+    ctx.fillStyle = qTL;
+    ctx.beginPath();
+    ctx.moveTo(cx, topY);
+    ctx.quadraticCurveTo(cx - ctrl, cy - ctrl, leftX, cy);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 右上星紫刻面
+    const qTR = ctx.createLinearGradient(ridgeX, topY, rightX, cy);
+    qTR.addColorStop(0, 'rgba(196,181,253,0.18)');
+    qTR.addColorStop(1, this.isDark ? 'rgba(30,27,75,0.22)' : 'rgba(99,102,241,0.08)');
+    ctx.fillStyle = qTR;
+    ctx.beginPath();
+    ctx.moveTo(cx, topY);
+    ctx.quadraticCurveTo(cx + ctrl, cy - ctrl, rightX, cy);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 左下碧青刻面
+    const qBL = ctx.createLinearGradient(leftX, cy, ridgeX, botY);
+    qBL.addColorStop(0, 'rgba(56,189,248,0.14)');
+    qBL.addColorStop(1, 'rgba(52,211,153,0.16)');
+    ctx.fillStyle = qBL;
+    ctx.beginPath();
+    ctx.moveTo(leftX, cy);
+    ctx.quadraticCurveTo(cx - ctrl, cy + ctrl, cx, botY);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 右下深幽刻面
+    const qBR = ctx.createLinearGradient(ridgeX, ridgeY, rightX, botY);
+    qBR.addColorStop(0, 'rgba(129,140,248,0.08)');
+    qBR.addColorStop(1, this.isDark ? 'rgba(15,23,42,0.34)' : 'rgba(51,65,85,0.12)');
+    ctx.fillStyle = qBR;
+    ctx.beginPath();
+    ctx.moveTo(rightX, cy);
+    ctx.quadraticCurveTo(cx + ctrl, cy + ctrl, cx, botY);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3c. 动态斜向玻璃镜面扫光
+    const sheenCycle = ((this.phase * 0.22) % 2.4) - 0.6;
+    const sheenPos = this.hoverBoost > 0.2 ? 0.5 + this.pointerNormX * 0.36 : sheenCycle;
+    if (sheenPos > -0.35 && sheenPos < 1.35) {
+      const sx = 18 + sheenPos * 108;
+      const sheenGrad = ctx.createLinearGradient(sx - 18, 14, sx + 18, 128);
+      sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
+      sheenGrad.addColorStop(0.5, `rgba(255,255,255,${this.isDark ? 0.28 : 0.46})`);
+      sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(14, 12, 116, 120);
+    }
+    ctx.restore();
+
+    // 4. 外晶边渐变星廓 + 警戒呼吸边 + 内部十字晶脊 + 四尖微芒
+    ctx.save();
+    if (isCritical || isHigh) {
+      drawStarPath();
+      ctx.strokeStyle = isCritical
+        ? `rgba(244,63,94,${(0.32 + pulse * 0.34).toFixed(3)})`
+        : `rgba(245,158,11,${(0.22 + pulse * 0.22).toFixed(3)})`;
+      ctx.lineWidth = isCritical ? 4.4 : 3.2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
+    drawStarPath();
+    const borderGrad = ctx.createLinearGradient(leftX, topY, rightX, botY);
+    if (this.isDark) {
+      borderGrad.addColorStop(0, 'rgba(224,242,254,0.92)');
+      borderGrad.addColorStop(0.5, 'rgba(167,139,250,0.74)');
+      borderGrad.addColorStop(1, 'rgba(94,234,212,0.78)');
+    } else {
+      borderGrad.addColorStop(0, 'rgba(30,41,59,0.58)');
+      borderGrad.addColorStop(0.5, 'rgba(79,70,229,0.54)');
+      borderGrad.addColorStop(1, 'rgba(13,148,136,0.58)');
+    }
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 1.95;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // 内部十字立体星脊高光线
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.62)' : 'rgba(255,255,255,0.86)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(cx, topY + 2.5);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.lineTo(cx, botY - 2.5);
+    ctx.moveTo(leftX + 2.5, cy);
+    ctx.lineTo(ridgeX, ridgeY);
+    ctx.lineTo(rightX - 2.5, cy);
+    ctx.stroke();
+
+    // 北尖璀璨主星芒 + 其余三尖柔光微点
+    const tipSparkR = 6.0 + pulse * 1.4 + this.hoverBoost * 1.6;
+    const tipGlow = ctx.createRadialGradient(cx, topY, 0.4, cx, topY, tipSparkR * 1.45);
+    tipGlow.addColorStop(0, '#ffffff');
+    tipGlow.addColorStop(0.45, 'rgba(125,211,252,0.65)');
+    tipGlow.addColorStop(1, 'rgba(125,211,252,0)');
+    ctx.fillStyle = tipGlow;
+    ctx.beginPath();
+    ctx.arc(cx, topY, tipSparkR * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    this.drawMiniSpark(ctx, cx, topY, tipSparkR, tipSparkR * 0.26);
+    ctx.fill();
+
+    for (const [tx, ty] of [[rightX, cy], [leftX, cy], [cx, botY]] as const) {
+      ctx.fillStyle = this.isDark ? 'rgba(224,242,254,0.85)' : 'rgba(99,102,241,0.55)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 1.55 + pulse * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 5. 3D 倾斜星轨前半弧
+    drawOrbitHalf(true);
+
+    // 6. 居中毛玻璃高对比度百分比胶囊
+    ctx.save();
+    const pctText = `${Math.round(this.currentPct)}%`;
+    ctx.font = '800 15px -apple-system, BlinkMacSystemFont, "Inter", sans-serif';
+    const tw = ctx.measureText(pctText).width;
+    const pw = Math.max(46, tw + 16);
+    const ph = 23;
+    const px = 72 - pw / 2;
+    const py = 72 - ph / 2;
+
+    // 使用轻量偏移外底替代高耗 2D Canvas 软件 shadowBlur=8 模糊通道
+    ctx.fillStyle = this.isDark ? 'rgba(2, 6, 23, 0.36)' : 'rgba(15, 23, 42, 0.10)';
+    ctx.beginPath();
+    ctx.roundRect(px, py + 2, pw, ph, 11.5);
+    ctx.fill();
+    ctx.fillStyle = this.isDark ? 'rgba(12, 16, 28, 0.84)' : 'rgba(255, 255, 255, 0.93)';
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 11.5);
+    ctx.fill();
+    ctx.strokeStyle = isCritical
+      ? 'rgba(244, 63, 94, 0.65)'
+      : isHigh
+        ? 'rgba(245, 158, 11, 0.55)'
+        : this.isDark
+          ? 'rgba(125, 211, 252, 0.44)'
+          : 'rgba(15, 23, 42, 0.16)';
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    ctx.fillStyle = this.isDark ? '#f8fafc' : '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pctText, 72, py + ph / 2 + 0.5);
+    ctx.restore();
+
+    // 7. 点击扩散脉冲环与四芒星尘
+    for (const rg of this.rings) {
+      ctx.save();
+      ctx.globalAlpha = clamp(rg.life * 0.72, 0, 1);
+      ctx.strokeStyle = rg.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const sp of this.sparks) {
+      ctx.save();
+      ctx.globalAlpha = clamp(sp.life, 0, 1);
+      ctx.fillStyle = sp.color;
+      if (sp.diamond) {
+        this.drawMiniSpark(ctx, sp.x, sp.y, sp.r * 2.1, sp.r * 0.55);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
 function renderBarsHtml(data: ContextVizData): string {
   const pct = clamp(data.pct, 0, 100);
   const segCount = 12;
@@ -1737,8 +2197,13 @@ function renderBarsHtml(data: ContextVizData): string {
     return `<div class="${cls}" style="${style}"></div>`;
   }).join('');
 
+  const barsTitle = pickLocaleText(
+    data.locale,
+    '12 节同色系光谱阶梯持续充能柱',
+    '12-step monochrome charging energy bars'
+  );
   return `
-    <div class="cviz-prism-wrap" title="12 节同色系光谱阶梯持续充能柱">
+    <div class="cviz-prism-wrap" title="${esc(barsTitle)}">
       <div class="cviz-prism-col">${bars}</div>
       <div class="cviz-prism-scale">
         <span>100%</span>
@@ -1814,18 +2279,19 @@ function renderRingsHtml(data: ContextVizData): string {
           : ''
       }
       <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="${txtCol}" font-size="17" font-weight="700">${Math.round(pct)}%</text>
-      <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="${tone.accent}" font-size="9" font-weight="600">缓存 ${Math.round(hit)}%</text>
-      <text x="${cx}" y="${cy + 25}" text-anchor="middle" fill="${mutCol}" font-size="8">外占 / 内缓</text>
+      <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="${tone.accent}" font-size="9" font-weight="600">${pickLocaleText(data.locale, `缓存 ${Math.round(hit)}%`, `Cache ${Math.round(hit)}%`)}</text>
+      <text x="${cx}" y="${cy + 25}" text-anchor="middle" fill="${mutCol}" font-size="8">${pickLocaleText(data.locale, '外占 / 内缓', 'Ctx / Cache')}</text>
     </svg>
   `;
 }
 
 // ---------------------------------------------------------------------------
-// 统一控制器：挂载、更新与销毁 7 种样式
+// 统一控制器：挂载、更新与销毁 9 种样式
 // ---------------------------------------------------------------------------
 export class ContextVisualController {
   private style: ContextVizStyle;
   private brandPrism: BrandPrismCanvas | null = null;
+  private fourStar: FourPointStarCanvas | null = null;
   private vial: ContextVialCanvas | null = null;
   private orb: LiquidOrbCanvas | null = null;
   private hourglass: RefractionHourglassCanvas | null = null;
@@ -1850,26 +2316,35 @@ export class ContextVisualController {
 
   update(data: ContextVizData): void {
     this.lastData = data;
+    const setCanvasTitle = (title: string) => {
+      const cv = this.container.querySelector('canvas');
+      if (cv && typeof cv.setAttribute === 'function') cv.setAttribute('title', title);
+    };
     if (this.style === 'prism') {
+      const prismTitle = pickLocaleText(data.locale, '移动鼠标偏折棱镜光谱，点击迸发折射星尘', 'Move pointer to bend prism spectrum; click for stardust burst');
       if (!this.brandPrism) {
-        this.container.innerHTML = `<canvas class="cviz-prism-canvas" title="移动鼠标偏折棱镜光谱，点击迸发折射星尘"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-prism-canvas" title="${esc(prismTitle)}"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.brandPrism = new BrandPrismCanvas(canvas, data.isDark);
         }
+      } else {
+        setCanvasTitle(prismTitle);
       }
       this.brandPrism?.update(data.pct, data.isDark, data.animated);
       return;
     }
 
     if (this.style === 'vial') {
+      const vialTitle = pickLocaleText(data.locale, '移动鼠标轻晃试管，点击激起气泡', 'Move pointer to tilt vial; click for bubbles');
       if (!this.vial) {
-        this.container.innerHTML = `<canvas class="cviz-vial-canvas" title="移动鼠标轻晃试管，点击激起气泡"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-vial-canvas" title="${esc(vialTitle)}"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.vial = new ContextVialCanvas(canvas, { isDark: data.isDark });
         }
       } else {
+        setCanvasTitle(vialTitle);
         this.vial.setTheme(data.isDark);
       }
       this.vial?.setPercent(data.pct, data.animated);
@@ -1877,26 +2352,47 @@ export class ContextVisualController {
     }
 
     if (this.style === 'orb') {
+      const orbTitle = pickLocaleText(data.locale, '移动鼠标晃动水晶球，点击激起流体波', 'Move pointer to swirl crystal orb; click for waves');
       if (!this.orb) {
-        this.container.innerHTML = `<canvas class="cviz-orb-canvas" title="移动鼠标晃动水晶球，点击激起流体波"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-orb-canvas" title="${esc(orbTitle)}"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.orb = new LiquidOrbCanvas(canvas, data.isDark);
         }
+      } else {
+        setCanvasTitle(orbTitle);
       }
       this.orb?.update(data.pct, data.isDark, data.animated);
       return;
     }
 
     if (this.style === 'hourglass') {
+      const hgTitle = pickLocaleText(data.locale, '移动鼠标加速并偏折流沙，点击激发流沙星爆', 'Move pointer to tilt sandflow; click for starburst');
       if (!this.hourglass) {
-        this.container.innerHTML = `<canvas class="cviz-hg-canvas" style="cursor:pointer;" title="移动鼠标加速并偏折流沙，点击激发流沙星爆"></canvas>`;
+        this.container.innerHTML = `<canvas class="cviz-hg-canvas" style="cursor:pointer;" title="${esc(hgTitle)}"></canvas>`;
         const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
         if (canvas) {
           this.hourglass = new RefractionHourglassCanvas(canvas, data.isDark);
         }
+      } else {
+        setCanvasTitle(hgTitle);
       }
       this.hourglass?.update(data.pct, data.isDark, data.animated);
+      return;
+    }
+
+    if (this.style === 'star') {
+      const starTitle = pickLocaleText(data.locale, '移动鼠标偏折四芒星折射面，点击迸发星芒光环', 'Move pointer to tilt star facets; click for aura burst');
+      if (!this.fourStar) {
+        this.container.innerHTML = `<canvas class="cviz-star-canvas" title="${esc(starTitle)}"></canvas>`;
+        const canvas = this.container.querySelector('canvas') as HTMLCanvasElement | null;
+        if (canvas) {
+          this.fourStar = new FourPointStarCanvas(canvas, data.isDark);
+        }
+      } else {
+        setCanvasTitle(starTitle);
+      }
+      this.fourStar?.update(data.pct, data.isDark, data.animated);
       return;
     }
 
@@ -1922,6 +2418,10 @@ export class ContextVisualController {
     if (this.brandPrism) {
       this.brandPrism.destroy();
       this.brandPrism = null;
+    }
+    if (this.fourStar) {
+      this.fourStar.destroy();
+      this.fourStar = null;
     }
     if (this.vial) {
       this.vial.destroy();
@@ -1951,6 +2451,7 @@ export function buildContextVisualsCss(isDark: boolean): string {
       flex-shrink: 0;
     }
     canvas.cviz-prism-canvas { width: 122px; height: 122px; display: block; }
+    canvas.cviz-star-canvas { width: 122px; height: 122px; display: block; }
     canvas.cviz-vial-canvas { width: 62px; height: 114px; display: block; }
     canvas.cviz-orb-canvas { width: 112px; height: 112px; display: block; }
     canvas.cviz-hg-canvas { width: 108px; height: 114px; display: block; }

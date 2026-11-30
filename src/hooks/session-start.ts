@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAgyFastUpstreamState } from '../core/agy-fast-sync.js';
 import { appendHookAudit } from '../shared/audit.js';
+import { isPrismInternalWorkerEnv } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -191,7 +192,7 @@ function tryUpstreamSessionStart(
 }
 
 function main(): void {
-  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1') {
+  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1' || isPrismInternalWorkerEnv()) {
     process.stdout.write('{}\n');
     return;
   }

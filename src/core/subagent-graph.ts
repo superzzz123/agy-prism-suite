@@ -1,0 +1,464 @@
+// Subagent / Swarm 递归用量归因与真实模型一致性核验引擎
+// 严格只读本地 conversation_summaries.db、会话 SQLite 与 transcript.jsonl，自动防循环引用与重复计费
+
+import { lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { isSafeConversationId, readFileTailUtf8 } from '../shared/security-utils.js';
+import type {
+  ConversationRunState,
+  ModelConsistencyReport,
+  ModelConsistencySwitch,
+  SessionMetrics,
+  SessionTurnPoint,
+  SubagentAttributionSummary,
+  SubagentNodeInfo
+} from '../shared/types.js';
+import type { SqliteAnalyticsService, SummaryRow } from './sqlite-analytics.js';
+import { isRunningTaskPhase, TaskProgressService } from './task-progress.js';
+
+export interface SubagentGraphOptions {
+  brainRoot?: string;
+  cliBrainRoot?: string;
+  maxDepth?: number;
+  maxNodes?: number;
+  /** 官方 ConversationService 返回的运行态映射（包含已补查的子代理 runState） */
+  runStateByCid?: ReadonlyMap<string, ConversationRunState>;
+  nowMs?: number;
+}
+
+/**
+ * 核验会话各轮实际记录的模型一致性：区分正常单模型、官方 Orchestrator（Planner/Execution 分工）与非预期切换
+ */
+export function evaluateModelConsistency(session: SessionMetrics): ModelConsistencyReport {
+  const turns: SessionTurnPoint[] = session.allTurns ?? session.recentTurns ?? [];
+  const validModels: string[] = [];
+  const switches: ModelConsistencySwitch[] = [];
+
+  let prevModel = '';
+  for (const t of turns) {
+    const m = (t.modelName || '').trim();
+    if (!m || m === 'Unknown') continue;
+    validModels.push(m);
+    if (prevModel && prevModel !== m) {
+      switches.push({
+        turnIdx: t.idx,
+        fromModel: prevModel,
+        toModel: m,
+        role:
+          session.plannerModelName && m === session.plannerModelName
+            ? 'planner'
+            : session.executionModelName && m === session.executionModelName
+              ? 'execution'
+              : 'turn',
+        timestampMs: t.timestampMs
+      });
+    }
+    prevModel = m;
+  }
+
+  const distinctModels = Array.from(new Set(validModels));
+  const primaryModel = session.modelName || distinctModels[distinctModels.length - 1] || 'Unknown';
+  const plannerModel = session.plannerModelName || '';
+  const executionModel = session.executionModelName || '';
+
+  if (distinctModels.length === 0) {
+    return {
+      status: 'unknown',
+      primaryModel,
+      plannerModel,
+      executionModel,
+      distinctModels: [],
+      switchCount: 0,
+      switches: [],
+      summary: '暂无足够的模型响应记录，待发起对话后自动核验'
+    };
+  }
+
+  if (distinctModels.length === 1) {
+    return {
+      status: 'consistent',
+      primaryModel,
+      plannerModel,
+      executionModel,
+      distinctModels,
+      switchCount: 0,
+      switches: [],
+      summary: `全会话 ${validModels.length} 轮均一致执行 ${distinctModels[0]}，未检测到路由漂移`
+    };
+  }
+
+  const isPureOrchestratorSplit =
+    Boolean(plannerModel && executionModel && plannerModel !== executionModel) &&
+    distinctModels.every((m) => m === plannerModel || m === executionModel);
+
+  if (isPureOrchestratorSplit) {
+    return {
+      status: 'orchestrated_split',
+      primaryModel,
+      plannerModel,
+      executionModel,
+      distinctModels,
+      switchCount: switches.length,
+      switches: switches.slice(-10),
+      summary: `检测到 Orchestrator 双模型分工：规划 ${plannerModel} / 执行 ${executionModel}（共切换 ${switches.length} 次）`
+    };
+  }
+
+  return {
+    status: 'unexpected_switch',
+    primaryModel,
+    plannerModel,
+    executionModel,
+    distinctModels,
+    switchCount: switches.length,
+    switches: switches.slice(-10),
+    summary: `检测到 ${distinctModels.length} 个不同实际模型（${distinctModels.join(' / ')}），共发生 ${switches.length} 次切换`
+  };
+}
+
+const subagentRefCache = new Map<string, { stamp: string; refs: Array<{ conversationId: string; role: string }> }>();
+
+/**
+ * 仅从主会话 transcript.jsonl 的 invoke_subagent 调用与紧随结果提取派生的子代理会话 ID 与角色名称，
+ * 避免盲扫 sender= 或正文任意 UUID 造成父会话/无关会话倒挂计费。
+ */
+export function extractSubagentRefsFromTranscript(
+  conversationId: string,
+  brainRoot: string
+): Array<{ conversationId: string; role: string }> {
+  if (!isSafeConversationId(conversationId)) return [];
+  const transcriptPath = join(brainRoot, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+  // 先校验文件元数据指纹再读盘，缓存命中时跳过 8MB 同步尾部读取
+  try {
+    const st = lstatSync(transcriptPath);
+    if (!st.isFile() || st.isSymbolicLink()) return [];
+    const fastStamp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
+    const fastHit = subagentRefCache.get(transcriptPath);
+    if (fastHit && fastHit.stamp === fastStamp) return fastHit.refs;
+  } catch {
+    return [];
+  }
+  const tail = readFileTailUtf8(transcriptPath, 8_000_000);
+  if (!tail) return [];
+  const stamp = `${Math.trunc(tail.mtimeMs)}:${tail.size}`;
+  const hit = subagentRefCache.get(transcriptPath);
+  if (hit && hit.stamp === stamp) return hit.refs;
+
+  const selfLower = conversationId.toLowerCase();
+  const roleById = new Map<string, string>();
+  const lines = tail.content.split('\n');
+  const pendingRoles: string[] = [];
+
+  for (const line of lines) {
+    if (!line.includes('invoke_subagent') && !line.includes('conversationId')) continue;
+    try {
+      const rec = JSON.parse(line) as {
+        type?: string;
+        tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+        content?: string;
+      };
+      if (Array.isArray(rec.tool_calls)) {
+        for (const c of rec.tool_calls) {
+          if (c.name === 'invoke_subagent') {
+            const role = typeof c.args?.Role === 'string' && c.args.Role.trim()
+              ? c.args.Role.trim().slice(0, 48)
+              : 'Subagent';
+            pendingRoles.push(role);
+          }
+        }
+        continue;
+      }
+      // 仅在存在待匹配 invoke_subagent 且本行为工具结果/回执时提取 conversationId
+      if (pendingRoles.length === 0) continue;
+      const type = String(rec.type ?? '');
+      if (type && !type.includes('RESULT') && !type.includes('TOOL') && !line.includes('Created the following subagent')) {
+        continue;
+      }
+      const text = typeof rec.content === 'string' ? rec.content : line;
+      const cidRx = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
+      let m: RegExpExecArray | null;
+      while ((m = cidRx.exec(text)) !== null) {
+        const id = m[1].toLowerCase();
+        if (id === selfLower) continue;
+        const role = pendingRoles.shift() || roleById.get(id) || 'Subagent';
+        roleById.set(id, role);
+      }
+    } catch {
+      // 忽略单行异常
+    }
+  }
+  const refs = Array.from(roleById.entries()).map(([id, role]) => ({ conversationId: id, role }));
+  if (subagentRefCache.size > 48) {
+    const oldest = subagentRefCache.keys().next().value;
+    if (oldest) subagentRefCache.delete(oldest);
+  }
+  subagentRefCache.set(transcriptPath, { stamp, refs });
+  return refs;
+}
+
+/**
+ * 筛选当前可能处于活跃状态的子代理候选 ID，供 Sidecar 按需并发补拉官方 GetConversation runState。
+ * 空闲时返回空数组，保证零额外 RPC 开销。@author wangrong
+ */
+export function collectActiveSubagentCandidates(
+  summaries: ReadonlyMap<string, SummaryRow>,
+  options?: {
+    rootConversationIds?: readonly string[];
+    brainRoot?: string;
+    maxCandidates?: number;
+    recentWindowMs?: number;
+    nowMs?: number;
+  }
+): string[] {
+  const maxCandidates = Math.max(1, Math.min(24, options?.maxCandidates ?? 12));
+  const nowMs = options?.nowMs ?? Date.now();
+  const recentWindowMs = options?.recentWindowMs ?? 30 * 60_000;
+  const brainRoot = options?.brainRoot || join(homedir(), '.gemini', 'antigravity', 'brain');
+  const rootSet = options?.rootConversationIds?.length
+    ? new Set(options.rootConversationIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
+    : null;
+
+  const byLower = new Map<string, SummaryRow>();
+  const childrenByParent = new Map<string, SummaryRow[]>();
+  for (const row of summaries.values()) {
+    byLower.set(row.conversationId.toLowerCase(), row);
+    if (!row.parentConversationId) continue;
+    const pKey = row.parentConversationId.toLowerCase();
+    const list = childrenByParent.get(pKey) ?? [];
+    list.push(row);
+    childrenByParent.set(pKey, list);
+  }
+
+  const belongsToRoots = (row: SummaryRow): boolean => {
+    if (!rootSet) return true;
+    let cur: SummaryRow | undefined = row;
+    let depth = 0;
+    while (cur?.parentConversationId && depth < 8) {
+      const pLower = cur.parentConversationId.toLowerCase();
+      if (rootSet.has(pLower)) return true;
+      cur = byLower.get(pLower);
+      depth++;
+    }
+    return false;
+  };
+
+  const scored: Array<{ cid: string; score: number; mtimeMs: number }> = [];
+  const seen = new Set<string>();
+  const pushCandidate = (cid: string, score: number, mtimeMs: number) => {
+    const lower = cid.toLowerCase();
+    if (!cid || seen.has(lower) || !isSafeConversationId(cid)) return;
+    seen.add(lower);
+    scored.push({ cid, score, mtimeMs });
+  };
+
+  for (const row of summaries.values()) {
+    if (!row.parentConversationId || row.killed) continue;
+    if (!belongsToRoots(row)) continue;
+    const parent = byLower.get(row.parentConversationId.toLowerCase());
+    if (row.runStatus === 'CASCADE_RUN_STATUS_RUNNING') {
+      pushCandidate(row.conversationId, 3, row.lastModifiedMs || nowMs);
+    } else if (row.notFullyIdle) {
+      pushCandidate(row.conversationId, 2, row.lastModifiedMs || nowMs);
+    } else if (parent?.notFullyIdle && nowMs - (row.lastModifiedMs || 0) <= recentWindowMs) {
+      pushCandidate(row.conversationId, 1, row.lastModifiedMs || 0);
+    }
+  }
+
+  // 对标记为 not_fully_idle 的父会话（或显式指定根会话），从 transcript 补充尚未写入 summaries.db 的新派发子代理
+  const parentProbes = rootSet
+    ? [...rootSet].map((lower) => byLower.get(lower)).filter((r): r is SummaryRow => Boolean(r))
+    : [...summaries.values()].filter((r) => !r.parentConversationId && r.notFullyIdle && !r.killed);
+  for (const parent of parentProbes) {
+    if (!parent.notFullyIdle && !rootSet) continue;
+    const knownKids = childrenByParent.get(parent.conversationId.toLowerCase()) ?? [];
+    const hasRunningKid = knownKids.some((k) => !k.killed && (k.runStatus === 'CASCADE_RUN_STATUS_RUNNING' || k.notFullyIdle));
+    if (hasRunningKid && !rootSet) continue;
+    const refs = extractSubagentRefsFromTranscript(parent.conversationId, brainRoot);
+    for (const ref of refs.slice(-6)) {
+      const existing = byLower.get(ref.conversationId.toLowerCase());
+      if (existing?.killed) continue;
+      if (!existing || existing.runStatus === 'CASCADE_RUN_STATUS_RUNNING' || existing.notFullyIdle || nowMs - existing.lastModifiedMs <= recentWindowMs) {
+        pushCandidate(existing?.conversationId ?? ref.conversationId, existing ? 2 : 3, existing?.lastModifiedMs || nowMs);
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || b.mtimeMs - a.mtimeMs);
+  return scored.slice(0, maxCandidates).map((x) => x.cid);
+}
+
+/**
+ * 递归归因主会话及其全部派生的子代理 / Swarm 会话用量、成本、活跃状态与模型一致性
+ */
+export function buildSubagentAttribution(
+  parentSession: SessionMetrics,
+  analytics: SqliteAnalyticsService,
+  options?: SubagentGraphOptions
+): SubagentAttributionSummary {
+  const home = homedir();
+  const desktopBrain = options?.brainRoot || join(home, '.gemini', 'antigravity', 'brain');
+  const cliBrain = options?.cliBrainRoot || join(home, '.gemini', 'antigravity-cli', 'brain');
+  const brainRoot = parentSession.source === 'cli' ? cliBrain : desktopBrain;
+  const maxDepth = options?.maxDepth ?? 4;
+  const maxNodes = options?.maxNodes ?? 24;
+
+  const summaries = analytics.readSummariesMap();
+  const summariesLower = new Map<string, ReturnType<typeof summaries.get>>();
+  const childrenByParent = new Map<string, string[]>();
+  for (const row of summaries.values()) {
+    summariesLower.set(row.conversationId.toLowerCase(), row);
+    if (!row.parentConversationId) continue;
+    const pKey = row.parentConversationId.toLowerCase();
+    const list = childrenByParent.get(pKey) ?? [];
+    list.push(row.conversationId);
+    childrenByParent.set(pKey, list);
+  }
+
+  // 构建祖先链集合，杜绝子代理视图倒挂把父/祖会话误计为子代理
+  const ancestorIds = new Set<string>([parentSession.conversationId.toLowerCase()]);
+  let curAncestor = summariesLower.get(parentSession.conversationId.toLowerCase())?.parentConversationId;
+  let guardSteps = 0;
+  while (curAncestor && guardSteps < 32) {
+    const lower = curAncestor.toLowerCase();
+    if (ancestorIds.has(lower)) break;
+    ancestorIds.add(lower);
+    curAncestor = summariesLower.get(lower)?.parentConversationId;
+    guardSteps++;
+  }
+
+  const taskService = new TaskProgressService(brainRoot);
+  const visited = new Set<string>(ancestorIds);
+  const nodes: SubagentNodeInfo[] = [];
+
+  const queue: Array<{ cid: string; parentId: string; depth: number; roleHint: string }> = [];
+
+  const enqueueChildren = (pid: string, depth: number) => {
+    if (depth > maxDepth) return;
+    const pidLower = pid.toLowerCase();
+    const fromDb = childrenByParent.get(pidLower) ?? [];
+    const fromTranscript = extractSubagentRefsFromTranscript(pid, brainRoot);
+    const roleHints = new Map<string, string>(fromTranscript.map((x) => [x.conversationId.toLowerCase(), x.role]));
+    const candidateIds: string[] = [];
+    const seenLocal = new Set<string>();
+    for (const rawId of [...fromDb, ...fromTranscript.map((x) => x.conversationId)]) {
+      const lower = rawId.toLowerCase();
+      if (seenLocal.has(lower)) continue;
+      // 若 DB 明确记录了该会话隶属于其他父会话，跳过避免误抓兄弟/无关会话
+      const row = summariesLower.get(lower);
+      if (row?.parentConversationId && row.parentConversationId.toLowerCase() !== pidLower) continue;
+      seenLocal.add(lower);
+      candidateIds.push(row?.conversationId ?? rawId);
+    }
+
+    for (const childId of candidateIds) {
+      const lower = childId.toLowerCase();
+      if (visited.has(lower) || visited.size >= maxNodes + ancestorIds.size) continue;
+      visited.add(lower);
+      queue.push({
+        cid: childId,
+        parentId: pid,
+        depth,
+        roleHint: roleHints.get(lower) || summariesLower.get(lower)?.title || 'Subagent'
+      });
+    }
+  };
+
+  enqueueChildren(parentSession.conversationId, 1);
+
+  const childSource = parentSession.source === 'cli' ? 'cli' : 'desktop';
+  const nowMs = options?.nowMs ?? Date.now();
+  const runStateLower = new Map<string, ConversationRunState>();
+  if (options?.runStateByCid) {
+    for (const [k, v] of options.runStateByCid) {
+      runStateLower.set(k.toLowerCase(), v);
+    }
+  }
+
+  while (queue.length > 0 && nodes.length < maxNodes) {
+    const item = queue.shift()!;
+    const childMetrics = analytics.getActiveSessionMetrics(item.cid, { strict: true, preloadedSummaries: summaries });
+    const summary = summariesLower.get(item.cid.toLowerCase());
+    const childRunState: ConversationRunState | null =
+      runStateLower.get(item.cid.toLowerCase()) ??
+      (summary?.runStatus === 'CASCADE_RUN_STATUS_RUNNING'
+        ? 'RUN_STATE_RUNNING'
+        : summary?.runStatus === 'CASCADE_RUN_STATUS_IDLE'
+          ? 'RUN_STATE_IDLE'
+          : null);
+    const childTailStep =
+      typeof analytics.readConversationTailStep === 'function'
+        ? analytics.readConversationTailStep(item.cid, childSource)
+        : null;
+    const tp = taskService.getTaskProgress(item.cid, {
+      runState: childRunState,
+      tailStep: childTailStep,
+      summaryNotFullyIdle: summary?.notFullyIdle,
+      summaryKilled: summary?.killed,
+      nowMs
+    });
+
+    const inputTokens = childMetrics?.totalInputTokens ?? 0;
+    const cacheReadTokens = childMetrics?.totalCacheReadTokens ?? 0;
+    const outputTokens = childMetrics?.totalOutputTokens ?? 0;
+    const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+
+    nodes.push({
+      conversationId: item.cid,
+      title: childMetrics?.title || summary?.title || item.roleHint || item.cid.slice(0, 8),
+      role: item.roleHint || 'Subagent',
+      depth: item.depth,
+      parentConversationId: item.parentId,
+      modelName: childMetrics?.modelName || 'Unknown',
+      inputTokens,
+      cacheReadTokens,
+      outputTokens,
+      totalTokens,
+      cacheHitRate: childMetrics?.cacheHitRate ?? 0,
+      estimatedCostUsd: childMetrics?.estimatedCostUsd ?? 0,
+      generationCount: childMetrics?.generationCount ?? 0,
+      phase: tp?.phase ?? (childRunState === 'RUN_STATE_RUNNING' ? 'thinking' : 'idle'),
+      lastModifiedMs: childMetrics?.lastModifiedMs || summary?.lastModifiedMs || 0
+    });
+
+    enqueueChildren(item.cid, item.depth + 1);
+  }
+
+  // 自底向上传播活跃子代理状态：若下级孙子代理正在运行，父级子代理也不应归为 completed/idle
+  const nodeByLower = new Map<string, SubagentNodeInfo>(nodes.map((n) => [n.conversationId.toLowerCase(), n]));
+  for (const node of [...nodes].sort((a, b) => b.depth - a.depth)) {
+    if (!isRunningTaskPhase(node.phase)) continue;
+    const parentNode = nodeByLower.get(node.parentConversationId.toLowerCase());
+    if (parentNode && !isRunningTaskPhase(parentNode.phase)) {
+      parentNode.phase = 'waiting_subagent';
+    }
+  }
+
+  nodes.sort((a, b) => b.totalTokens - a.totalTokens || b.lastModifiedMs - a.lastModifiedMs);
+
+  const parentTokens =
+    parentSession.totalInputTokens + parentSession.totalCacheReadTokens + parentSession.totalOutputTokens;
+  const subagentTotalTokens = nodes.reduce((acc, n) => acc + n.totalTokens, 0);
+  const subagentCostUsd = Number(nodes.reduce((acc, n) => acc + n.estimatedCostUsd, 0).toFixed(4));
+  const combinedTotalTokens = parentTokens + subagentTotalTokens;
+  const combinedCostUsd = Number((parentSession.estimatedCostUsd + subagentCostUsd).toFixed(4));
+  const subagentSharePercent =
+    combinedTotalTokens > 0 ? Number(((subagentTotalTokens / combinedTotalTokens) * 100).toFixed(1)) : 0;
+  const activeSubagentCount = nodes.filter((n) => isRunningTaskPhase(n.phase)).length;
+
+  return {
+    parentConversationId: parentSession.conversationId,
+    parentTitle: parentSession.title || parentSession.conversationId.slice(0, 12),
+    parentTokens,
+    parentCostUsd: parentSession.estimatedCostUsd,
+    subagentTotalTokens,
+    subagentCostUsd,
+    combinedTotalTokens,
+    combinedCostUsd,
+    subagentSharePercent,
+    subagentCount: nodes.length,
+    activeSubagentCount,
+    nodes,
+    modelConsistency: evaluateModelConsistency(parentSession)
+  };
+}

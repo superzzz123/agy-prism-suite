@@ -1,10 +1,12 @@
 {
   "name": "agy-prism-suite",
   "displayName": "Agy Prism Suite",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Optical prism Antigravity suite: 5h/7d quota monitor, context water vial, token & cost analytics, cross-session search, and modular workflow tools.",
   "logo": "assets/logo.svg",
   "author": "wangrong",
+  "homepage": "https://github.com/superzzz123/agy-prism-suite",
+  "repository": "https://github.com/superzzz123/agy-prism-suite",
   "suggestedPrompts": [
     "打开 Prism Suite 全屏看板查看 53 周用量与模型配额",
     "打开 Prism Suite 看板搜索最近的历史对话"

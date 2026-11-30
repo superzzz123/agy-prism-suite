@@ -1,30 +1,271 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import type { SearchHit, SessionListItem } from '../shared/types.js';
-import { callConversationServiceRpc } from './ls-client.js';
+import { existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isSafeConversationId, readFileTailUtf8, redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
+import type { GroupedSessionEntry, GroupedSessionsResult, SearchHit, SessionLifecycleBucket, SessionListItem } from '../shared/types.js';
+import { callConversationServiceRpc, normalizeConversationRunState } from './ls-client.js';
 
-interface OfficialConversation {
+declare module '../shared/types.js' {
+  interface SessionListItem {
+    projectId?: string;
+  }
+  interface GroupedSessionsResult {
+    projectLabels?: Record<string, string>;
+  }
+}
+
+interface SqliteDbLike {
+  exec(sql: string): void;
+  prepare(sql: string): { all(...args: unknown[]): Array<Record<string, unknown>> };
+  close(): void;
+}
+type SqliteCtor = new (path: string, opts?: { readOnly?: boolean }) => SqliteDbLike;
+
+let SqliteDatabaseClass: SqliteCtor | null = null;
+try {
+  const base = typeof import.meta.url === 'string' && import.meta.url.startsWith('file:')
+    ? import.meta.url
+    : join(process.cwd(), 'package.json');
+  const req = createRequire(base);
+  const mod = req('node:sqlite') as { DatabaseSync?: SqliteCtor };
+  if (typeof mod.DatabaseSync === 'function') SqliteDatabaseClass = mod.DatabaseSync;
+} catch {
+  SqliteDatabaseClass = null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isTempDir(dirPath: string): boolean {
+  const norm = dirPath.replace(/\\/g, '/').toLowerCase();
+  const sysTmp = tmpdir().replace(/\\/g, '/').toLowerCase();
+  return (
+    norm === '/tmp' ||
+    norm.startsWith('/tmp/') ||
+    norm === '/private/tmp' ||
+    norm.startsWith('/private/tmp/') ||
+    (sysTmp.length > 1 && (norm === sysTmp || norm.startsWith(`${sysTmp}/`))) ||
+    norm.includes('/scratchpad/')
+  );
+}
+
+interface LocalProjectDirectoryData {
+  byProjectId: Map<string, { label: string; ftsLabel: string; path: string; lastMs: number }>;
+  byCid: Map<string, { projectId: string; label: string; path: string }>;
+  recentWorkspaces: Array<{ name: string; path: string }>;
+}
+
+const projectDirCache = new Map<string, { stamp: string; data: LocalProjectDirectoryData }>();
+
+function readSqliteStamp(dbPath: string): string | null {
+  try {
+    const st = statSync(dbPath, { bigint: true });
+    let walPart = '0';
+    try {
+      const wst = statSync(`${dbPath}-wal`, { bigint: true });
+      walPart = `${wst.size}:${wst.mtimeNs}`;
+    } catch {
+      // 无 WAL 文件
+    }
+    return `${st.ino}:${st.size}:${st.mtimeNs}|${walPart}`;
+  } catch {
+    return null;
+  }
+}
+
+function createDirExistsChecker(): (dirPath: string) => boolean {
+  const cache = new Map<string, boolean>();
+  return (dirPath: string): boolean => {
+    const hit = cache.get(dirPath);
+    if (hit !== undefined) return hit;
+    let ok = false;
+    try {
+      ok = existsSync(dirPath) && statSync(dirPath).isDirectory();
+    } catch {
+      ok = false;
+    }
+    cache.set(dirPath, ok);
+    return ok;
+  };
+}
+
+/**
+ * 从本地只读 conversation_summaries.db 解析 projectId -> 人类可读项目名与真实本地目录路径，
+ * 避免前端项目筛选框与列表显示原始 UUID。数据库不存在或不可读时返回空映射，零副作用。
+ */
+function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectoryData {
+  const empty = (): LocalProjectDirectoryData => ({
+    byProjectId: new Map(),
+    byCid: new Map(),
+    recentWorkspaces: []
+  });
+  if (!SqliteDatabaseClass) return empty();
+  const dbPath = join(appDataDir, 'conversation_summaries.db');
+  const stamp = readSqliteStamp(dbPath);
+  if (!stamp) {
+    projectDirCache.delete(dbPath);
+    return empty();
+  }
+  const cached = projectDirCache.get(dbPath);
+  if (cached && cached.stamp === stamp) {
+    return cached.data;
+  }
+
+  const byProjectId = new Map<string, { label: string; ftsLabel: string; path: string; lastMs: number }>();
+  const byCid = new Map<string, { projectId: string; label: string; path: string }>();
+  const recentMap = new Map<string, { name: string; path: string; lastMs: number }>();
+  const isExistingDir = createDirExistsChecker();
+
+  let db: SqliteDbLike | null = null;
+  try {
+    db = new SqliteDatabaseClass(dbPath, { readOnly: true });
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800;');
+    const ftsLabelByCid = new Map<string, string>();
+    try {
+      const ftsRows = db
+        .prepare("SELECT DISTINCT conversation_id, project, workspace FROM conversations_fts WHERE project != '' OR workspace != ''")
+        .all();
+      for (const r of ftsRows) {
+        const cid = String(r.conversation_id ?? '');
+        const proj = String(r.project ?? '').trim();
+        const ws = String(r.workspace ?? '').trim();
+        if (cid && (proj || ws)) ftsLabelByCid.set(cid, proj || ws);
+      }
+    } catch {
+      // 忽略旧版无 FTS 表
+    }
+
+    const home = homedir();
+    const rows = db
+      .prepare('SELECT conversation_id, project_id, workspace_uris, last_modified_time FROM conversation_summaries')
+      .all();
+    for (const r of rows) {
+      const cid = String(r.conversation_id ?? '');
+      const pid = String(r.project_id ?? '').trim();
+      const rawUris = String(r.workspace_uris ?? '').trim();
+      const lastMs = Date.parse(String(r.last_modified_time ?? '')) || 0;
+      let fsPath = '';
+      if (rawUris) {
+        try {
+          const parsed = JSON.parse(rawUris) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const u of parsed) {
+              if (typeof u !== 'string') continue;
+              const decoded = u.startsWith('file://') ? fileURLToPath(u) : u.trim();
+              if (decoded && decoded !== home && decoded !== '/' && !isTempDir(decoded)) {
+                fsPath = decoded;
+                break;
+              }
+            }
+          }
+        } catch {
+          // 忽略异常 URI
+        }
+      }
+      const ftsLabel = ftsLabelByCid.get(cid) || '';
+      const dirName = fsPath ? basename(fsPath) : '';
+      const label = ftsLabel && dirName && ftsLabel !== dirName ? `${ftsLabel} · ${dirName}` : ftsLabel || dirName;
+      if (cid) {
+        byCid.set(cid, { projectId: pid, label, path: fsPath });
+      }
+      if (pid) {
+        const existing = byProjectId.get(pid);
+        // 官方 FTS 名优先于目录兜底名，不能让遍历顺序或较新的无索引行覆盖它。
+        const preferLabel = !existing?.label || (!existing.ftsLabel && Boolean(ftsLabel));
+        byProjectId.set(pid, {
+          label: preferLabel ? label : existing.label,
+          ftsLabel: existing?.ftsLabel || ftsLabel,
+          path: existing?.path || fsPath,
+          lastMs: Math.max(existing?.lastMs || 0, lastMs)
+        });
+      }
+      if (fsPath && isExistingDir(fsPath)) {
+        const prev = recentMap.get(fsPath);
+        if (!prev || lastMs > prev.lastMs) {
+          recentMap.set(fsPath, { name: label || dirName || fsPath, path: fsPath, lastMs });
+        }
+      }
+    }
+  } catch {
+    // 忽略只读数据库异常
+  } finally {
+    db?.close();
+  }
+  const recentWorkspaces = [...recentMap.values()]
+    .sort((a, b) => b.lastMs - a.lastMs)
+    .slice(0, 12)
+    .map(({ name, path }) => ({ name, path }));
+  const data: LocalProjectDirectoryData = { byProjectId, byCid, recentWorkspaces };
+  if (projectDirCache.size >= 4) {
+    const oldest = projectDirCache.keys().next().value;
+    if (oldest) projectDirCache.delete(oldest);
+  }
+  projectDirCache.set(dbPath, { stamp, data });
+  return data;
+}
+
+/** 只读加载官方项目显示名，供内部调用与隔离数据库测试复用。 */
+export function loadLocalProjectLabels(appDataDir?: string): Record<string, string> {
+  const localProj = loadLocalProjectDirectoryMap(appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity'));
+  return Object.fromEntries([...localProj.byProjectId].filter(([, info]) => info.label).map(([pid, info]) => [pid, info.label]));
+}
+
+/** 项目身份与展示字段分离；同一目录可承载多个官方项目 UUID。 */
+function enrichSessionsWithLocalProjects(sessions: SessionListItem[], appDataDir: string) {
+  const localProj = loadLocalProjectDirectoryMap(appDataDir);
+  const projectLabels: Record<string, string> = {};
+  const projectPaths: Record<string, string> = {};
+  const isExistingDir = createDirExistsChecker();
+  const enriched = sessions.map((s) => {
+    const rawWs = (s.workspace || '').trim();
+    const cidInfo = localProj.byCid.get(s.conversationId);
+    const canonicalProjectId = (s.projectId || '').trim() || rawWs || cidInfo?.projectId || '';
+    const pidInfo = canonicalProjectId ? localProj.byProjectId.get(canonicalProjectId) : undefined;
+    const mappedLabel = pidInfo?.label || cidInfo?.label || '';
+    const mappedPath = pidInfo?.path || cidInfo?.path || '';
+    const displayWs = !rawWs || UUID_RE.test(rawWs)
+      ? mappedLabel || (mappedPath ? basename(mappedPath) || mappedPath : '') || rawWs : rawWs;
+    const projectId = canonicalProjectId || displayWs;
+    if (projectId) projectLabels[projectId] = displayWs || mappedLabel || projectId;
+    if (mappedPath && isExistingDir(mappedPath)) {
+      if (displayWs) projectPaths[displayWs] = mappedPath;
+      if (projectId) projectPaths[projectId] = mappedPath;
+    }
+    return { ...s, workspace: displayWs, ...(projectId ? { projectId } : {}) };
+  });
+  for (const [pid, info] of localProj.byProjectId) {
+    if (info.label && !Object.hasOwn(projectLabels, pid)) projectLabels[pid] = info.label;
+  }
+  return { enriched, projectLabels, projectPaths, recentWorkspaces: localProj.recentWorkspaces };
+}
+
+export interface OfficialConversation {
   id?: string;
   metadata?: {
     createTime?: string;
     projectId?: string;
     parentConversationId?: string;
+    tags?: string[];
   };
   annotations?: {
     title?: string;
     pinned?: boolean;
     starred?: boolean;
     archived?: boolean;
+    tags?: string[];
+    conversationGroupId?: string;
   };
   state?: {
     summary?: string;
+    runState?: string;
     updateTime?: string;
   };
 }
 
 interface ListConversationsResp {
   conversations?: OfficialConversation[];
+  nextPageToken?: string;
 }
 
 interface UpdateConversationResp {
@@ -32,12 +273,7 @@ interface UpdateConversationResp {
 }
 
 function stripSystemTags(text: string): string {
-  return text
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, ' ')
-    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, ' ')
-    .replace(/<\/?USER_REQUEST>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripSystemNoise(text).replace(/\s+/g, ' ').trim();
 }
 
 function extractSnippet(text: string, queryLower: string): string | null {
@@ -50,6 +286,89 @@ function extractSnippet(text: string, queryLower: string): string | null {
   return `${prefix}${text.slice(start, end)}${suffix}`;
 }
 
+/** 官方标签先清洗再去重，截断后相同的标签只保留一次。 */
+export function sanitizeTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const tags = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const tag = item.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 64);
+    if (tag) tags.add(tag);
+    if (tags.size >= 50) break;
+  }
+  return [...tags];
+}
+
+export function cleanGroupId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128) : '';
+}
+
+function toSessionListItem(c: OfficialConversation): SessionListItem {
+  const updateMs = Date.parse(c.state?.updateTime || c.metadata?.createTime || '');
+  const rawProjectId = typeof c.metadata?.projectId === 'string' ? c.metadata.projectId.trim() : '';
+  const runState = normalizeConversationRunState(c.state?.runState);
+  return {
+    conversationId: c.id || '',
+    title: c.annotations?.title || c.state?.summary || (c.id ? `${c.id.slice(0, 8)}...` : '未命名对话'),
+    preview: c.state?.summary || '',
+    lastModifiedMs: Number.isFinite(updateMs) ? updateMs : 0,
+    stepCount: 0,
+    workspace: rawProjectId,
+    ...(rawProjectId ? { projectId: rawProjectId } : {}),
+    ...(runState ? { runState } : {}),
+    pinned: Boolean(c.annotations?.pinned),
+    starred: Boolean(c.annotations?.starred),
+    archived: Boolean(c.annotations?.archived),
+    isSubagent: Boolean(c.metadata?.parentConversationId),
+    ...(Array.isArray(c.annotations?.tags) || Array.isArray(c.metadata?.tags) ? {
+      tags: sanitizeTags([...(Array.isArray(c.annotations?.tags) ? c.annotations.tags : []),
+        ...(Array.isArray(c.metadata?.tags) ? c.metadata.tags : [])])
+    } : {}),
+    ...(typeof c.annotations?.conversationGroupId === 'string'
+      ? { conversationGroupId: cleanGroupId(c.annotations.conversationGroupId) } : {})
+  };
+}
+
+/** 按生命周期分组，不修改调用者的数组或会话对象。 */
+export function groupSessionsByLifecycle(
+  sessions: SessionListItem[],
+  options?: { dormantDays?: number; nowMs?: number }
+): GroupedSessionsResult {
+  const dormantDays = Number.isFinite(options?.dormantDays) ? Math.min(365, Math.max(1, Math.floor(options!.dormantDays!))) : 14;
+  const nowMs = Number.isFinite(options?.nowMs) ? options!.nowMs! : Date.now();
+  const dayMs = 86_400_000;
+  const items: GroupedSessionEntry[] = sessions.filter((s) => s.isSubagent !== true).map((s) => {
+    const idleMs = s.lastModifiedMs > 0 ? Math.max(0, nowMs - s.lastModifiedMs) : 0;
+    // 已归档优先；置顶、星标和没有可靠更新时间的会话均不自动进入休眠。
+    const lifecycle: SessionLifecycleBucket = s.archived === true ? 'archived'
+      : !s.pinned && !s.starred && idleMs > dormantDays * dayMs ? 'dormant' : 'active';
+    const canonicalProjectId = (s.projectId || '').trim() || (s.workspace || '').trim();
+    return { ...s, ...(canonicalProjectId ? { projectId: canonicalProjectId } : {}), lifecycle, idleDays: Math.floor(idleMs / dayMs) };
+  });
+  const order: Record<SessionLifecycleBucket, number> = { active: 0, dormant: 1, archived: 2 };
+  items.sort((a, b) => order[a.lifecycle] - order[b.lifecycle]
+    || (a.lifecycle === 'active' ? Number(b.pinned) - Number(a.pinned) : 0)
+    || b.lastModifiedMs - a.lastModifiedMs);
+  const counts = { active: 0, dormant: 0, archived: 0, total: items.length };
+  type ProjectBucket = GroupedSessionsResult['byProject'][number] & { projectId?: string };
+  const projects = new Map<string, ProjectBucket>();
+  const projectLabels: Record<string, string> = {};
+  for (const item of items) {
+    counts[item.lifecycle]++;
+    if (item.projectId) projectLabels[item.projectId] = item.workspace || item.projectId;
+    const groupKey = item.projectId || item.workspace || '未绑定工作区';
+    const workspace = item.workspace || '未绑定工作区';
+    // 路径等旧式项目键保留原有五字段结构，只有独立身份才额外透传 projectId。
+    const project = projects.get(groupKey) ?? { workspace, active: 0, dormant: 0, archived: 0, total: 0,
+      ...(item.projectId && item.projectId !== workspace ? { projectId: item.projectId } : {}) };
+    project[item.lifecycle]++;
+    project.total++;
+    projects.set(groupKey, project);
+  }
+  return { generatedAtMs: nowMs, dormantDays, counts, byProject: [...projects.values()].sort((a, b) => b.total - a.total), items, projectLabels };
+}
+
+/** 官方会话列表、检索与标注操作。@author wangrong */
 export class SessionSearchService {
   private readonly appDataDir: string;
 
@@ -67,21 +386,69 @@ export class SessionSearchService {
       return [];
     }
 
-    return res.data.conversations.map((c) => {
-      const updateMs = Date.parse(c.state?.updateTime || c.metadata?.createTime || '');
+    return enrichSessionsWithLocalProjects(res.data.conversations.map(toSessionListItem), this.appDataDir).enriched;
+  }
+
+  async listGroupedSessions(options?: { includeArchived?: boolean; dormantDays?: number }): Promise<GroupedSessionsResult> {
+    const sessions = new Map<string, SessionListItem>();
+    const seenTokens = new Set<string>();
+    const maxPages = 50;
+    let pageToken = '';
+    let pageCount = 0;
+    do {
+      // 限制最大页数，防止异常服务端持续返回新游标造成死循环或内存膨胀。
+      if (++pageCount > maxPages) throw new Error('会话分页超出最大上限，请刷新后重试');
+      // 完整读取分页，避免“全部休眠”只归档首页；失败时不返回看似完整的局部统计。
+      const res = await callConversationServiceRpc<ListConversationsResp>('ListConversations', {
+        pageSize: 100,
+        includeArchived: Boolean(options?.includeArchived),
+        ...(pageToken ? { pageToken } : {})
+      });
+      if (!res.ok || !res.data) throw new Error(res.error || '读取会话列表失败');
+      for (const conversation of res.data.conversations ?? []) {
+        const session = toSessionListItem(conversation);
+        if (session.conversationId && (options?.includeArchived || !session.archived)) {
+          sessions.set(session.conversationId, session);
+        }
+      }
+      pageToken = res.data.nextPageToken || '';
+      if (pageToken && seenTokens.has(pageToken)) throw new Error('会话分页游标重复，请刷新后重试');
+      seenTokens.add(pageToken);
+    } while (pageToken);
+    const { enriched, projectLabels, projectPaths, recentWorkspaces } = enrichSessionsWithLocalProjects([...sessions.values()], this.appDataDir);
+    const grouped = groupSessionsByLifecycle(enriched, { dormantDays: options?.dormantDays });
+    grouped.projectLabels = { ...projectLabels, ...(grouped.projectLabels ?? {}) };
+    if (Object.keys(projectPaths).length > 0) {
+      grouped.projectPaths = projectPaths;
+    }
+    if (recentWorkspaces.length > 0) {
+      grouped.recentWorkspaces = recentWorkspaces;
+    }
+    return grouped;
+  }
+
+  async batchArchiveSessions(conversationIds: string[], archived = true): Promise<{
+    ok: boolean; requested: number; succeeded: number; failed: number; errors: Array<{ conversationId: string; error: string }>;
+  }> {
+    const ids = [...new Set(conversationIds.map((id) => id.trim()))];
+    const errors: Array<{ conversationId: string; error: string }> = [];
+    // 超限整批拒绝，绝不静默丢弃第 31 条以后的请求。
+    if (ids.length > 30) {
       return {
-        conversationId: c.id || '',
-        title: c.annotations?.title || c.state?.summary || (c.id ? `${c.id.slice(0, 8)}...` : '未命名对话'),
-        preview: c.state?.summary || '',
-        lastModifiedMs: Number.isFinite(updateMs) ? updateMs : 0,
-        stepCount: 0,
-        workspace: c.metadata?.projectId || '',
-        pinned: Boolean(c.annotations?.pinned),
-        starred: Boolean(c.annotations?.starred),
-        archived: Boolean(c.annotations?.archived),
-        isSubagent: Boolean(c.metadata?.parentConversationId)
+        ok: false, requested: ids.length, succeeded: 0, failed: ids.length,
+        errors: ids.map((conversationId) => ({ conversationId, error: '单次最多归档或恢复 30 个会话' }))
       };
-    });
+    }
+    for (const conversationId of ids) {
+      try {
+        const result = await this.updateSessionAnnotations(conversationId, { archived });
+        if (!result.ok) errors.push({ conversationId, error: result.error || '更新会话失败' });
+      } catch (err) {
+        // 单条失败继续处理其余项，并将具体错误留给调用方展示。
+        errors.push({ conversationId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return { ok: errors.length === 0, requested: ids.length, succeeded: ids.length - errors.length, failed: errors.length, errors };
   }
 
   async searchSessions(
@@ -99,28 +466,32 @@ export class SessionSearchService {
     }
 
     const qLower = trimmed.toLowerCase();
-    const limit = Math.min(80, Math.max(5, options?.limit ?? 40));
+    const qRegex = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const rawLimit = typeof options?.limit === 'number' && Number.isFinite(options.limit) ? Math.floor(options.limit) : 40;
+    const limit = Math.min(80, Math.max(5, rawLimit));
     const hits: SearchHit[] = [];
 
     for (const sess of sessions) {
       if (hits.length >= limit) break;
 
       // 1. 先检查标题命中
-      if (sess.title.toLowerCase().includes(qLower)) {
+      if (qRegex.test(sess.title)) {
         hits.push({
           conversationId: sess.conversationId,
           title: sess.title,
           lastModifiedMs: sess.lastModifiedMs,
           role: 'title',
           turnIndex: 0,
-          snippet: sess.title,
+          snippet: redactSecrets(sess.title),
           pinned: sess.pinned,
           starred: sess.starred,
           archived: sess.archived
         });
       }
 
-      // 2. 只读扫描 transcript.jsonl 正文
+      if (!isSafeConversationId(sess.conversationId)) continue;
+
+      // 2. 只读按尾部字节上限扫描 transcript.jsonl 正文（防大文件 OOM，返回片段强制脱敏）
       const transcriptPath = join(
         this.appDataDir,
         'brain',
@@ -129,17 +500,24 @@ export class SessionSearchService {
         'logs',
         'transcript.jsonl'
       );
-      if (!existsSync(transcriptPath)) continue;
+      const tail = readFileTailUtf8(transcriptPath, 4_000_000);
+      if (!tail || !tail.content) continue;
 
       try {
-        const raw = readFileSync(transcriptPath, 'utf8');
-        if (!raw.toLowerCase().includes(qLower)) continue;
+        const raw = tail.content;
+        // 单次忽略大小写正则预检，避免为 4MB 文本分配整份 .toLowerCase() 副本
+        if (!qRegex.test(raw)) continue;
 
         const lines = raw.split('\n');
         let turnIndex = 0;
         let sessionHitCount = 0;
         for (const line of lines) {
-          if (!line.trim() || !line.toLowerCase().includes(qLower)) continue;
+          if (!line.trim()) continue;
+          const maybeUserTurn = line.includes('USER_INPUT');
+          if (!qRegex.test(line)) {
+            if (maybeUserTurn) turnIndex++;
+            continue;
+          }
           try {
             const rec = JSON.parse(line) as Record<string, unknown>;
             const type = String(rec.type ?? '');
@@ -159,7 +537,7 @@ export class SessionSearchService {
               content = stripSystemTags(line.slice(0, 1200));
             }
 
-            const snippet = extractSnippet(content, qLower);
+            const snippet = extractSnippet(redactSecrets(content), qLower);
             if (snippet && role) {
               hits.push({
                 conversationId: sess.conversationId,
@@ -187,6 +565,44 @@ export class SessionSearchService {
     return { sessions, hits };
   }
 
+  async createConversation(options?: {
+    projectId?: string; title?: string; initialPrompt?: string; workspaceUri?: string;
+  }): Promise<{ ok: boolean; conversationId?: string; conversation?: OfficialConversation; error?: string }> {
+    const payload: Record<string, unknown> = {};
+    const cleanText = (value: string | undefined, allowNewlines = false) =>
+      typeof value === 'string'
+        ? (allowNewlines ? value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '') : value.replace(/[\x00-\x1f\x7f]/g, '')).trim()
+        : '';
+    const projectId = cleanText(options?.projectId);
+    // 严格遵循 ConversationService/CreateConversation 协议：只发送受支持字段，空 prompt 创建空闲空会话。
+    if (projectId && projectId !== '__unassigned__' && !/[\\/]/.test(projectId)) payload.projectId = projectId;
+    const title = cleanText(options?.title);
+    if (title) payload.title = title;
+    const initialPrompt = cleanText(options?.initialPrompt, true);
+    if (initialPrompt) payload.prompt = [{ text: initialPrompt }];
+
+    const res = await callConversationServiceRpc<{
+      conversation?: OfficialConversation;
+      conversationId?: string;
+      id?: string;
+    }>('CreateConversation', payload, 5000, this.appDataDir);
+    if (!res.ok || !res.data) {
+      return {
+        ok: false,
+        error: redactSecrets((res.error || (res.status ? `HTTP ${res.status}` : '未发现可用的本机会话服务')).slice(0, 200))
+      };
+    }
+    const conversationId = res.data.conversation?.id || res.data.conversationId || res.data.id;
+    if (typeof conversationId !== 'string' || !conversationId.trim()) {
+      return { ok: false, error: '创建响应缺少 conversationId' };
+    }
+    return {
+      ok: true,
+      conversationId,
+      ...(res.data.conversation ? { conversation: res.data.conversation } : {})
+    };
+  }
+
   async updateSessionAnnotations(
     conversationId: string,
     annotations: {
@@ -194,6 +610,8 @@ export class SessionSearchService {
       pinned?: boolean;
       starred?: boolean;
       archived?: boolean;
+      tags?: string[];
+      conversationGroupId?: string;
     }
   ): Promise<{ ok: boolean; error?: string; conversation?: OfficialConversation }> {
     const cleanId = conversationId.trim();
@@ -206,6 +624,9 @@ export class SessionSearchService {
     if (typeof annotations.pinned === 'boolean') payload.pinned = annotations.pinned;
     if (typeof annotations.starred === 'boolean') payload.starred = annotations.starred;
     if (typeof annotations.archived === 'boolean') payload.archived = annotations.archived;
+    if (Array.isArray(annotations.tags)) payload.tags = sanitizeTags(annotations.tags);
+    // 官方用空字符串清空分组，不能用真值判断丢弃它。
+    if (typeof annotations.conversationGroupId === 'string') payload.conversationGroupId = cleanGroupId(annotations.conversationGroupId);
 
     if (Object.keys(payload).length === 0) {
       return { ok: false, error: '未提供需要更新的字段' };

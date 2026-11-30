@@ -6,25 +6,64 @@ import {
 import type {
   AgyFastBenchmarkResult,
   AutoTitleEffort,
+  AutoTitleRuleMode,
+  AutoTitleRulePresetId,
+  BurnAuditReport,
+  ConfigBackupImportDetail,
+  ConfigBackupMode,
+  ConfigBackupSummary,
   DetailedUsageBundle,
+  LocalBackupFileEntry,
   LocalizationOverviewInfo,
   MascotSpecies,
   OverviewPayload,
   PluginSettings,
+  PluginUpdateApplyResult,
+  PluginUpdateChannel,
+  PluginUpdateCheckResult,
   PrismAccentPreset,
+  PrismAuroraColorPreset,
+  PrismAuroraPlacement,
   PrismMotionLevel,
   PrismThemeMode,
+  PromptSnippetItem,
   RichUsageDashboardData,
+  SessionTaxonomyStore,
+  StorageAuditScanResult,
+  StorageCleanResult,
   UsageAnalyticsSummary,
-  UsageTimeRange
+  UsageTimeRange,
+  WebhookProvider
 } from '../shared/types.js';
-import { DEFAULT_AUTO_TITLE_PROMPT } from '../shared/auto-title-presets.js';
-import { PRISM_THEME_IDS, getPrismThemeSpec, isLightPrismTheme } from '../shared/themes.js';
-import { registerLocalePack, tPlugin } from '../i18n/registry.js';
+import {
+  DEFAULT_AURORA_CUSTOM_COLORS,
+  MAX_AURORA_CUSTOM_COLORS,
+  MIN_AURORA_CUSTOM_COLORS,
+  buildAuroraPreviewGradient,
+  normalizeAuroraCustomColors,
+  normalizeHexColor,
+  resolveAuroraHexColors
+} from '../shared/aurora-presets.js';
+import {
+  DEFAULT_AUTO_TITLE_RULE_PRESET_ID,
+  getAutoTitleRuleLocalized,
+  getAutoTitleRulePreset,
+  isAutoTitleRulePresetId
+} from '../shared/auto-title-presets.js';
+import { getScenePreset, getScenePresetTitle } from '../shared/presets.js';
+import {
+  PRISM_THEME_IDS,
+  getPrismThemeCatalogSpec as getPrismThemeSpec,
+  isLightPrismTheme
+} from '../shared/theme-catalog.js';
+import { FEATURED_BY_SYMBOL } from '../shared/elements-catalog.js';
+import { registerLocalePack, tPlugin } from '../i18n/app-registry.js';
+import { normalizePluginLocale, pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import type { LocalePack } from '../i18n/types.js';
 import { ModelLabWidget } from './model-lab.js';
 import {
   renderSettingsView,
+  renderSettingsSearchResults,
   type FastActionOutputState,
   type SettingsSectionId
 } from './settings-view.js';
@@ -36,6 +75,8 @@ import {
 import {
   bindUsageChartInteractions,
   fmtQuotaResetText,
+  renderUsageActivityTablePartial,
+  renderOverviewQuotaCard,
   renderUsageOverviewSection,
   type UsageActivityTab,
   type UsageChartMetric,
@@ -47,13 +88,13 @@ import {
 
 type DashboardTabId = 'overview' | 'quota' | 'settings';
 
-const app = new App({ name: 'Agy Prism Suite', version: '0.1.0' }, {});
+const app = new App({ name: 'Agy Prism Suite', version: '0.3.0' }, {});
 
 let overview: OverviewPayload | null = null;
 let analyticsData:
   | (UsageAnalyticsSummary & {
-      detailedUsage?: DetailedUsageBundle;
-      richUsage?: RichUsageDashboardData;
+      detailedUsage?: DetailedUsageBundle | null;
+      richUsage?: RichUsageDashboardData | null;
     })
   | null = null;
 let usageRange: UsageTimeRange = '30d';
@@ -69,31 +110,175 @@ const usageUiState: UsageDashboardUiState = {
   logQuery: ''
 };
 let settingsSection: SettingsSectionId = 'home';
+let settingsSearchQuery = '';
 let titlePromptDraft: string | null = null;
+let webhookUrlDraft: string | null = null;
+let mascotModelDraft: string | null = null;
+let autoTitleModelDraft: string | null = null;
+let settingsBackupTip = '';
+let lastExportedBackup: {
+  mode: ConfigBackupMode;
+  fileName: string;
+  savedPath?: string;
+  json: string;
+  summary: ConfigBackupSummary;
+  strippedFields: string[];
+} | null = null;
+let localBackups: LocalBackupFileEntry[] | null = null;
+let localBackupsLoading = false;
+let localBackupsAutoFetched = false;
+let importRestoreSecrets = true;
+let importPasteDraft = '';
+let openDesktopDrawerId: string | null = null;
+let cliHudTip = '';
+let autoTitleTip = '';
+let notifTestTip = '';
 let fastActionOutput: FastActionOutputState | null = null;
 let fastActionReqSeq = 0;
+let pluginUpdateCheck: PluginUpdateCheckResult | null = null;
+let pluginUpdateApply: PluginUpdateApplyResult | null = null;
+let pluginUpdateChecking = false;
+let pluginUpdateApplying = false;
+let pluginUpdateTip = '';
+let pluginUpdateReqSeq = 0;
+let i18nActionReqSeq = 0;
+let titleTestReqSeq = 0;
 let defaultModelTip = '';
+let readonlyCustomPrefixesDraft: string | null = null;
+let readonlyCustomPrefixesTip = '';
+let readonlyPrefixesReqSeq = 0;
+let compactAnchorRulesDraft: string | null = null;
+let compactAnchorRulesTip = '';
+let anchorRulesReqSeq = 0;
+let snippetsList: PromptSnippetItem[] | null = null;
+let snippetsLoading = false;
+let snippetsTip = '';
+let snippetEditingId: string | null = null;
+let snippetsReqSeq = 0;
+let taxonomyStore: SessionTaxonomyStore | null = null;
+let taxonomyProjectLabels: Record<string, string> = {};
+let taxonomyLoading = false;
+let taxonomyFoldersTip = '';
+let taxonomyRulesTip = '';
+let folderEditingId: string | null = null;
+let taxonomyReqSeq = 0;
+let storageScan: StorageAuditScanResult | null = null;
+let storageScanning = false;
+let storageCleaning = false;
+let storageSelectedIds: string[] = [];
+let storageConfirmOpen = false;
+let storageTip = '';
+let storageReqSeq = 0;
+let settingsReqSeq = 0;
+let appearanceRequestSeq = 0;
+let pendingAppearanceUpdates = 0;
+let appearancePersistQueue: Promise<unknown> = Promise.resolve();
+let confirmedAppearance: Pick<PluginSettings['appearance'], 'theme' | 'accentPreset'> | null = null;
+let toolInputReceived = false;
+let conflictDoctorLoading = false;
+let resetSnippetForm = false;
+let resetFolderForm = false;
+let resetRuleForm = false;
+let pendingFolderFocus: { folderId: string; dir: 'up' | 'down' } | null = null;
+let isGlobalComposing = false;
+let deferredBackgroundRender = false;
 
 let activeTab: DashboardTabId = 'overview';
 let lastHostTheme: 'light' | 'dark' | null = null;
 
 let loadingOverview = false;
 let loadingAnalytics = false;
+let analyticsRequestSeq = 0;
+let burnAuditData: BurnAuditReport | null = null;
+let burnAuditLoading = false;
+let burnAuditExpanded = false;
+let burnAuditReqSeq = 0;
+let moduleGateVersion = 0;
+let lastModuleGateKey = '';
 let refreshTimer: number | null = null;
 let countdownTimer: number | null = null;
 let resetProbeTimer: number | null = null;
+let lastProbedResetMs = 0;
+let auroraColorSaveTimer: number | null = null;
 let inFlightCalls = 0;
 
 let activeModelLab: ModelLabWidget | null = null;
 
 const root = document.getElementById('app') as HTMLElement;
 
+function isEditingFormControl(): boolean {
+  if (isGlobalComposing) return true;
+  const el = document.activeElement;
+  if (!el || !root.contains(el)) return false;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) {
+    const t = (el.type || 'text').toLowerCase();
+    return t !== 'checkbox' && t !== 'radio' && t !== 'button' && t !== 'submit' && t !== 'reset';
+  }
+  return false;
+}
+
+function flushDeferredRenderIfIdle(): void {
+  if (!deferredBackgroundRender || isEditingFormControl()) return;
+  deferredBackgroundRender = false;
+  render();
+}
+
+// 全局输入法组合态与表单焦点守卫：后台轮询更新数据时绝不打断用户正在输入的文本框与中文 IME
+root.addEventListener('compositionstart', () => {
+  isGlobalComposing = true;
+});
+root.addEventListener('compositionend', (event) => {
+  isGlobalComposing = false;
+  const search = document.getElementById('settings-search-input') as HTMLInputElement | null;
+  if (search && (event.target === search || document.activeElement === search)) {
+    settingsSearchQuery = search.value;
+    syncSettingsSearchDom();
+  }
+  if (deferredBackgroundRender) {
+    window.setTimeout(flushDeferredRenderIfIdle, 0);
+  }
+});
+
+// 只注册一次：输入控件及可编辑区域保留原生斜杠，避免重绑后重复抢焦点。
+document.addEventListener('keydown', (event) => {
+  const target = event.target as HTMLElement | null;
+  if (activeTab !== 'settings' || event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey
+    || isGlobalComposing || event.isComposing || target?.isContentEditable
+    || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName?.toUpperCase() ?? '')) return;
+  event.preventDefault();
+  document.getElementById('settings-search-input')?.focus();
+});
+root.addEventListener('focusout', () => {
+  if (deferredBackgroundRender) {
+    window.setTimeout(flushDeferredRenderIfIdle, 0);
+  }
+});
+
 function esc(str: string): string {
   return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function triggerBlobDownload(filename: string, content: string, mime: string): void {
+  try {
+    if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    /* 部分宿主沙箱 webview 会阻止 blob 下载，本机自动存档与复制 JSON 仍可正常完成备份。 */
+  }
 }
 
 function syncFastActionPanel(): void {
@@ -109,7 +294,7 @@ function syncFastActionPanel(): void {
 
   if (panelEl) {
     panelEl.hidden = !state;
-    panelEl.innerHTML = renderFastActionPanelContent(state, esc, fmtTime);
+    panelEl.innerHTML = renderFastActionPanelContent(state, esc, fmtTime, resolveUiLocale(overview));
   }
   if (checkBtn) checkBtn.disabled = running;
   if (syncBtn) syncBtn.disabled = running;
@@ -118,10 +303,10 @@ function syncFastActionPanel(): void {
     benchBtn.classList.toggle('is-active', benchOpen);
     benchBtn.textContent =
       running && state?.action === 'benchmark'
-        ? `正在分析近 ${recent} 会话...`
+        ? uiText('set.fast.benchRunning', { count: recent }, `正在分析近 ${recent} 会话...`)
         : benchOpen
-          ? '关闭提速基准'
-          : '运行提速基准（近 10 会话）';
+          ? uiText('set.fast.benchClose', undefined, '关闭提速基准')
+          : uiText('set.fast.benchRun', undefined, '运行提速基准（近 10 会话）');
     benchBtn.setAttribute('aria-expanded', benchOpen ? 'true' : 'false');
   }
 }
@@ -140,11 +325,11 @@ function closeFastActionPanel(restoreFocus: boolean): void {
 }
 
 function resolveUiLocale(data?: OverviewPayload | null): string {
-  const loc = data?.settings?.localization;
-  if (loc && loc.enabled && loc.translatePluginUi) {
-    return loc.locale || 'zh-CN';
-  }
-  return 'zh-CN';
+  return resolvePluginUiLocale(data?.settings?.localization);
+}
+
+function appText(zhCn: string, en: string): string {
+  return pickLocaleText(resolveUiLocale(overview), zhCn, en);
 }
 
 function uiText(key: string, params?: Record<string, string | number>, fallback?: string): string {
@@ -152,13 +337,6 @@ function uiText(key: string, params?: Record<string, string | number>, fallback?
     registerLocalePack(overview.activeCustomLocalePack);
   }
   return tPlugin(resolveUiLocale(overview), key, params, fallback);
-}
-
-function fmtNum(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
 }
 
 function fmtTime(ms: number): string {
@@ -196,15 +374,119 @@ function applyAppearanceAttributes(settings: PluginSettings): void {
   rootEl.setAttribute('data-prism-theme', settings.appearance.theme);
   rootEl.setAttribute('data-prism-accent', settings.appearance.accentPreset || 'prism');
   rootEl.setAttribute('data-prism-motion', settings.appearance.motionLevel || 'full');
+  const uiLocale = resolvePluginUiLocale(settings.localization);
+  rootEl.lang = uiLocale;
+  rootEl.setAttribute('data-prism-locale', normalizePluginLocale(uiLocale));
   const isLight = resolveEffectiveLight(settings.appearance.theme);
   rootEl.setAttribute('data-prism-scheme', isLight ? 'light' : 'dark');
   rootEl.setAttribute('data-theme', isLight ? 'light' : 'dark');
+}
+
+/** 只更新现有节点，保留 ModelLab 实例、焦点和用户尚未提交的表单。 */
+function syncAppearanceDom(): void {
+  if (!overview) return;
+  const appearance = overview.settings.appearance;
+  applyAppearanceAttributes(overview.settings);
+  for (const btn of document.querySelectorAll<HTMLElement>('.theme-pick-btn')) {
+    const active = btn.dataset.theme === appearance.theme;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    const dot = btn.querySelector('.ps-theme-active-dot');
+    if (!active) dot?.remove();
+    else if (!dot) {
+      const marker = document.createElement('span');
+      marker.classList.add('ps-theme-active-dot');
+      marker.setAttribute('aria-hidden', 'true');
+      (btn.querySelector('.ps-theme-foot') ?? btn).appendChild(marker);
+    }
+  }
+  for (const btn of document.querySelectorAll<HTMLElement>('.accent-pick-btn')) {
+    const active = btn.dataset.accent === appearance.accentPreset;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  const quick = document.getElementById('quick-theme-btn');
+  const label = quick?.querySelector('span') ?? quick;
+  if (label) label.textContent = themeLabel(appearance.theme);
+  activeModelLab?.setAnimated(appearance.vialAnimation && appearance.motionLevel !== 'off');
+}
+
+function preserveOptimisticAppearance(settings: PluginSettings, requestVersion: number): PluginSettings {
+  if (!overview || (pendingAppearanceUpdates === 0 && appearanceRequestSeq === requestVersion)) return settings;
+  return { ...settings, appearance: { ...settings.appearance,
+    theme: overview.settings.appearance.theme, accentPreset: overview.settings.appearance.accentPreset } };
+}
+
+function updateAppearancePatch(patch: Partial<Pick<PluginSettings['appearance'], 'theme' | 'accentPreset'>>): Promise<PluginSettings | null> {
+  if (!overview) return Promise.resolve(null);
+  if (pendingAppearanceUpdates === 0) confirmedAppearance = {
+    theme: overview.settings.appearance.theme, accentPreset: overview.settings.appearance.accentPreset
+  };
+  const seq = ++appearanceRequestSeq;
+  const next = { ...overview.settings.appearance, ...patch };
+  overview = { ...overview, settings: { ...overview.settings, appearance: next } };
+  pendingAppearanceUpdates++;
+  syncAppearanceDom();
+  // 串行持久化最新两项外观选择，避免快速连点的服务端写入倒序；旧回执不覆盖新外观。
+  const pending = appearancePersistQueue.then(async () => {
+    const res = await callAppTool<{ settings?: PluginSettings; ok?: boolean }>('app_settings', {
+      action: 'update', patch: { appearance: { theme: next.theme, accentPreset: next.accentPreset } }
+    });
+    if (res?.settings && res.ok !== false) {
+      confirmedAppearance = { theme: res.settings.appearance.theme, accentPreset: res.settings.appearance.accentPreset };
+    }
+    pendingAppearanceUpdates--;
+    if (seq === appearanceRequestSeq && overview && confirmedAppearance) {
+      // 最新保存失败时回滚到最近确认值；只恢复这两项，不撤销同时修改的其他设置。
+      overview = { ...overview, settings: { ...overview.settings,
+        appearance: { ...overview.settings.appearance, ...confirmedAppearance } } };
+      syncAppearanceDom();
+    }
+    return res?.settings ?? null;
+  });
+  appearancePersistQueue = pending;
+  return pending;
+}
+
+function hydrateOverviewAnalytics(payload: OverviewPayload): void {
+  const richUsage = payload.richUsage;
+  if (payload.settings.modules.usageDashboard === false || !richUsage || richUsage.range !== usageRange) return;
+  const counts = richUsage as RichUsageDashboardData & { desktopSessions?: number; cliSessions?: number };
+  analyticsData = { ...richUsage, richUsage, detailedUsage: payload.detailedUsage,
+    desktopSessions: counts.desktopSessions ?? 0, cliSessions: counts.cliSessions ?? 0,
+    avgTtftMs: richUsage.avgTtftMs ?? null, heatmap: richUsage.heatmap53w ?? richUsage.heatmap };
+  analyticsRequestSeq++;
+  loadingAnalytics = false;
+}
+
+async function refreshConflictDoctor(forceRefresh = true): Promise<void> {
+  if (!overview || conflictDoctorLoading) return;
+  conflictDoctorLoading = true;
+  if (forceRefresh && activeTab === 'settings' && settingsSection === 'diagnostics') renderWhenIdle();
+  try {
+    const res = await callAppTool<{ ok: boolean; report?: OverviewPayload['conflictDoctor'] }>(
+      'app_conflict_doctor',
+      forceRefresh ? { forceRefresh: true } : {}
+    );
+    if (res?.ok && res.report && overview) {
+      overview = { ...overview, conflictDoctor: res.report };
+    }
+  } finally {
+    conflictDoctorLoading = false;
+    if (activeTab === 'settings' && settingsSection === 'diagnostics') renderWhenIdle();
+  }
+}
+
+async function ensureConflictDoctorLoaded(): Promise<void> {
+  if (!overview || overview.conflictDoctor || conflictDoctorLoading || activeTab !== 'settings' || settingsSection !== 'diagnostics') return;
+  await refreshConflictDoctor(false);
 }
 
 async function callAppTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T | null> {
   inFlightCalls++;
   try {
     const res = await app.callServerTool({ name, arguments: args });
+    if (res?.isError) return null;
     const data = res?.structuredContent as T | undefined;
     return data ?? null;
   } catch {
@@ -216,12 +498,14 @@ async function callAppTool<T>(name: string, args: Record<string, unknown> = {}):
 
 function scheduleAutoRefresh(): void {
   if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+  refreshTimer = null;
+  if (!overview || overview.settings.modules.quotaMonitor === false) return;
   const fgSec = overview?.settings.quota.foregroundIntervalSec ?? 60;
   const bgSec = overview?.settings.quota.backgroundIntervalSec ?? 180;
   const intervalMs = (document.hidden ? bgSec : fgSec) * 1000;
   refreshTimer = window.setTimeout(async () => {
-    if (inFlightCalls === 0) {
-      await refreshOverview(false);
+    if (overview?.settings.modules.quotaMonitor !== false && inFlightCalls === 0) {
+      await refreshOverview(false, undefined, { background: true });
     }
     scheduleAutoRefresh();
   }, intervalMs);
@@ -229,65 +513,151 @@ function scheduleAutoRefresh(): void {
 
 function startCountdownTicker(): void {
   if (countdownTimer !== null) window.clearInterval(countdownTimer);
+  countdownTimer = null;
+  if (!overview || overview.settings.modules.quotaMonitor === false) {
+    if (resetProbeTimer !== null) window.clearTimeout(resetProbeTimer);
+    resetProbeTimer = null;
+    lastProbedResetMs = 0;
+    return;
+  }
   countdownTimer = window.setInterval(() => {
+    // 窗口隐藏或不在总览页签时跳过 DOM 倒计时扫描，避免空转
+    if (document.hidden || activeTab !== 'overview') return;
     const nodes = document.querySelectorAll<HTMLElement>('[data-reset-ms]');
-    let shouldProbe = false;
+    let expiredMs = 0;
     const now = Date.now();
     for (const el of nodes) {
       const ms = Number(el.dataset.resetMs || '0');
       if (ms > 0) {
-        el.textContent = fmtQuotaResetText(ms);
-        if (ms <= now) shouldProbe = true;
+        const nextText = fmtQuotaResetText(ms, resolveUiLocale(overview));
+        if (el.textContent !== nextText) el.textContent = nextText;
+        if (ms <= now && ms !== lastProbedResetMs && ms > expiredMs) expiredMs = ms;
       }
     }
-    if (shouldProbe && resetProbeTimer === null) {
+    if (expiredMs > 0 && resetProbeTimer === null) {
+      const targetMs = expiredMs;
       resetProbeTimer = window.setTimeout(async () => {
         resetProbeTimer = null;
-        await refreshOverview(true);
+        lastProbedResetMs = targetMs;
+        if (overview?.settings.modules.quotaMonitor !== false) {
+          await refreshOverview(true, undefined, { background: true });
+        }
       }, 3000);
     }
   }, 1000);
 }
 
-async function refreshOverview(forceRefresh = false, conversationId?: string): Promise<void> {
-  if (loadingOverview) return;
+/** 所有设置入口共用停用清理，迟到回执不能恢复旧数据或重启轮询。 */
+function syncModuleGates(): void {
+  if (!overview) return;
+  const { quotaMonitor, usageDashboard } = overview.settings.modules;
+  const key = `${quotaMonitor !== false}:${usageDashboard !== false}`;
+  if (key === lastModuleGateKey) return;
+  lastModuleGateKey = key;
+  moduleGateVersion++;
+  analyticsRequestSeq++;
+  loadingAnalytics = false;
+  if (usageDashboard === false) {
+    analyticsData = null;
+    overview = { ...overview, richUsage: null, detailedUsage: null };
+  }
+  scheduleAutoRefresh();
+  startCountdownTicker();
+}
+
+async function refreshOverview(
+  forceRefresh = false,
+  conversationId?: string,
+  opts?: { background?: boolean }
+): Promise<void> {
+  if (loadingOverview || (opts?.background && overview?.settings.modules.quotaMonitor === false)) return;
+  const gateVersion = moduleGateVersion;
+  const appearanceVersion = appearanceRequestSeq;
+  const isBg = Boolean(opts?.background);
   loadingOverview = true;
-  render();
+  // 后台静默刷新仅在数据返回后更新，避免发起请求前多做一次整页 innerHTML 重建销毁 Canvas
+  if (!isBg) {
+    render();
+  }
   try {
     const data = await callAppTool<OverviewPayload>('app_get_overview', {
       mode: 'dashboard',
       forceRefresh,
-      conversationId
+      conversationId,
+      activeTab: activeTab === 'settings' && settingsSection === 'diagnostics' ? 'diagnostics' : activeTab
     });
-    if (data) {
-      overview = data;
+    if (data?.settings && gateVersion === moduleGateVersion) {
+      overview = { ...data, settings: preserveOptimisticAppearance(data.settings, appearanceVersion) };
+      syncModuleGates();
+      hydrateOverviewAnalytics(overview);
       if (data.activeCustomLocalePack) {
         registerLocalePack(data.activeCustomLocalePack);
       }
-      applyAppearanceAttributes(data.settings);
-      if (activeTab === 'overview' && !analyticsData) {
+      applyAppearanceAttributes(overview.settings);
+      if (activeTab === 'overview' && !data.richUsage) {
         void ensureAnalyticsLoaded(false);
       }
     }
   } finally {
     loadingOverview = false;
-    render();
+    if (isBg && isEditingFormControl()) {
+      deferredBackgroundRender = true;
+    } else {
+      deferredBackgroundRender = false;
+      render();
+    }
+  }
+}
+
+async function ensureBurnAuditLoaded(force = false, rangeOverride?: UsageTimeRange): Promise<void> {
+  if (!overview || overview.settings.modules.usageDashboard === false) return;
+  const targetRange = rangeOverride ?? usageRange;
+  if (!force && burnAuditData && burnAuditData.range === targetRange) return;
+  if (burnAuditLoading && !force && !rangeOverride) return;
+  burnAuditLoading = true;
+  const seq = ++burnAuditReqSeq;
+  if (!isEditingFormControl() && activeTab === 'overview') render();
+  try {
+    const res = await callAppTool<{ ok: boolean; report?: BurnAuditReport }>('app_burn_audit', {
+      range: targetRange,
+      forceRefresh: force
+    });
+    if (seq === burnAuditReqSeq && res?.ok && res.report) {
+      burnAuditData = res.report;
+    }
+  } finally {
+    if (seq === burnAuditReqSeq) {
+      burnAuditLoading = false;
+      if (isEditingFormControl()) {
+        deferredBackgroundRender = true;
+      } else if (activeTab === 'overview') {
+        render();
+      }
+    }
   }
 }
 
 async function ensureAnalyticsLoaded(force = false, rangeOverride?: UsageTimeRange): Promise<void> {
+  if (!overview || overview.settings.modules.usageDashboard === false) return;
+  const rangeChanged = Boolean(rangeOverride && rangeOverride !== usageRange);
   if (rangeOverride) usageRange = rangeOverride;
-  if (loadingAnalytics || (analyticsData && !force && analyticsData.richUsage?.range === usageRange)) return;
+  if ((loadingAnalytics && !rangeChanged) || (analyticsData && !force && analyticsData.richUsage?.range === usageRange)) {
+    void ensureBurnAuditLoaded(force, usageRange);
+    return;
+  }
   loadingAnalytics = true;
-  render();
+  const requestSeq = ++analyticsRequestSeq;
+  if (!isEditingFormControl()) render();
+  void ensureBurnAuditLoaded(force, usageRange);
   try {
     const res = await callAppTool<
-      UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle; richUsage?: RichUsageDashboardData }
+      UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle | null; richUsage?: RichUsageDashboardData | null }
     >('app_get_analytics', {
       maxSessions: 220,
       range: usageRange
     });
-    if (res) {
+    // 门控版本已覆盖停用、重开和迟到响应，不把旧载荷缺省字段误判为关闭。
+    if (res && requestSeq === analyticsRequestSeq) {
       analyticsData = res;
       if (overview) {
         overview = {
@@ -298,12 +668,25 @@ async function ensureAnalyticsLoaded(force = false, rangeOverride?: UsageTimeRan
       }
     }
   } finally {
-    loadingAnalytics = false;
-    render();
+    if (requestSeq === analyticsRequestSeq) {
+      loadingAnalytics = false;
+      if (isEditingFormControl()) {
+        deferredBackgroundRender = true;
+      } else {
+        render();
+      }
+    }
   }
 }
 
-async function updateSettingPatch(patch: Record<string, unknown>): Promise<void> {
+async function updateSettingPatch(patch: Record<string, unknown>): Promise<PluginSettings | null> {
+  const appearance = patch.appearance;
+  if (Object.keys(patch).length === 1 && appearance && typeof appearance === 'object'
+    && Object.keys(appearance).length > 0 && Object.keys(appearance).every((key) => key === 'theme' || key === 'accentPreset')) {
+    return updateAppearancePatch(appearance);
+  }
+  const seq = ++settingsReqSeq;
+  const appearanceVersion = appearanceRequestSeq;
   const res = await callAppTool<{
     settings: PluginSettings;
     dataDir: string;
@@ -313,85 +696,659 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<void>
     action: 'update',
     patch
   });
-  if (res && overview) {
+  if (seq !== settingsReqSeq) return res?.settings ?? null;
+  if (res?.settings && overview) {
     if (res.activeCustomLocalePack) {
       registerLocalePack(res.activeCustomLocalePack);
     }
     overview = {
       ...overview,
-      settings: res.settings,
+      settings: preserveOptimisticAppearance(res.settings, appearanceVersion),
       localizationInfo: res.localizationInfo ?? overview.localizationInfo,
       activeCustomLocalePack:
         res.activeCustomLocalePack !== undefined ? res.activeCustomLocalePack : overview.activeCustomLocalePack
     };
-    applyAppearanceAttributes(res.settings);
+    syncModuleGates();
+    applyAppearanceAttributes(overview.settings);
     activeModelLab?.setAnimated(res.settings.appearance.vialAnimation && res.settings.appearance.motionLevel !== 'off');
-    render();
+    renderWhenIdle();
+    if (activeTab === 'overview' && res.settings.modules.usageDashboard !== false) void ensureAnalyticsLoaded(false);
+    return res.settings;
   }
+  return null;
+}
+
+// 新增异步面板沿用全局 IME 守卫，完成请求只更新状态，不抢走输入焦点。
+function renderWhenIdle(): void {
+  if (isEditingFormControl()) deferredBackgroundRender = true;
+  else render();
+}
+
+function stageText(key: string, fallback: string, params?: Record<string, string | number>): string {
+  return uiText(`stage.${key}`, params, fallback);
+}
+
+function stageError(result: { error?: string } | null): string {
+  return result?.error || stageText('failed', '操作失败，请稍后重试。');
+}
+
+async function controlSnippets(action: 'list' | 'upsert' | 'delete' | 'reset', args: Record<string, unknown> = {}): Promise<void> {
+  // 后端片段存储是读改写，前端串行写入，避免两个按钮竞争覆盖整份列表。
+  if (snippetsLoading) return;
+  const seq = ++snippetsReqSeq;
+  snippetsLoading = true;
+  renderWhenIdle();
+  const res = await callAppTool<{ ok: boolean; items?: PromptSnippetItem[]; error?: string }>('app_snippets_control', { action, ...args });
+  if (seq !== snippetsReqSeq) return;
+  if (res?.ok && Array.isArray(res.items)) {
+    snippetsList = res.items;
+    if (action !== 'list') { snippetEditingId = null; resetSnippetForm = true; }
+    snippetsTip = stageText(action === 'list' ? 'loaded' : 'saved', action === 'list' ? '已加载。' : '已保存。');
+  } else snippetsTip = stageError(res);
+  snippetsLoading = false;
+  renderWhenIdle();
+}
+
+type TaxonomyUiAction =
+  | 'get'
+  | 'create_folder'
+  | 'rename_folder'
+  | 'delete_folder'
+  | 'reorder_folders'
+  | 'upsert_rule'
+  | 'delete_rule';
+
+async function controlTaxonomy(
+  action: TaxonomyUiAction,
+  args: Record<string, unknown> = {},
+  target: 'rules' | 'folders' = action.includes('folder') ? 'folders' : 'rules',
+  successTip?: string
+): Promise<void> {
+  if (taxonomyLoading) return;
+  const seq = ++taxonomyReqSeq;
+  taxonomyLoading = true;
+  renderWhenIdle();
+  const res = await callAppTool<{
+    ok: boolean;
+    store?: SessionTaxonomyStore;
+    projectLabels?: Record<string, string>;
+    error?: string;
+    syncWarning?: string;
+  }>('app_session_taxonomy', { action, ...args });
+  if (seq !== taxonomyReqSeq) return;
+  if (res?.ok && res.store && Array.isArray(res.store.autoRules) && Array.isArray(res.store.folders) && Array.isArray(res.store.tags)) {
+    taxonomyStore = res.store;
+    if (res.projectLabels && typeof res.projectLabels === 'object') taxonomyProjectLabels = res.projectLabels;
+    if (action === 'upsert_rule' && !(args.rule as { id?: string })?.id) resetRuleForm = true;
+    if (action === 'create_folder') resetFolderForm = true;
+    if (action === 'rename_folder' || action === 'delete_folder') folderEditingId = null;
+    const tip = res.syncWarning || successTip || stageText(action === 'get' ? 'loaded' : 'saved', action === 'get' ? '已加载。' : '已保存。');
+    if (target === 'folders') taxonomyFoldersTip = tip;
+    else taxonomyRulesTip = tip;
+  } else {
+    const errTip = stageError(res);
+    if (target === 'folders') taxonomyFoldersTip = errTip;
+    else taxonomyRulesTip = errTip;
+  }
+  taxonomyLoading = false;
+  renderWhenIdle();
+}
+
+function sortedSiblingFolderIds(projectKey: string, parentId: string | null): string[] {
+  const folders = taxonomyStore?.folders ?? [];
+  return folders
+    .filter((item) => item.projectKey === projectKey && (item.parentId ?? null) === (parentId || null))
+    .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
+    .map((item) => item.id);
+}
+
+function submitSiblingFolderReorder(
+  projectKey: string,
+  parentId: string | null,
+  movedFolderId: string,
+  orderedFolderIds: string[],
+  focusDir?: 'up' | 'down'
+): void {
+  const folderName = taxonomyStore?.folders.find((item) => item.id === movedFolderId)?.name || movedFolderId;
+  const nextIndex = orderedFolderIds.indexOf(movedFolderId);
+  const movedTip = nextIndex >= 0
+    ? uiText('set.folders.moved', { name: folderName, pos: nextIndex + 1 }, `已将「${folderName}」移至第 ${nextIndex + 1} 位`)
+    : undefined;
+  if (focusDir) pendingFolderFocus = { folderId: movedFolderId, dir: focusDir };
+  void controlTaxonomy('reorder_folders', { projectKey, parentId: parentId || null, orderedFolderIds }, 'folders', movedTip);
+}
+
+async function scanStorage(preserveTip = false): Promise<void> {
+  if (storageCleaning) return;
+  const seq = ++storageReqSeq;
+  storageScanning = true;
+  storageScan = null;
+  storageSelectedIds = [];
+  storageConfirmOpen = false;
+  if (!preserveTip) storageTip = '';
+  renderWhenIdle();
+  const res = await callAppTool<StorageAuditScanResult>('app_storage_audit', { action: 'scan' });
+  if (seq !== storageReqSeq) return;
+  storageScan = res;
+  if (!res?.ok) storageTip = [storageTip, stageError(res)].filter(Boolean).join(' ');
+  storageScanning = false;
+  renderWhenIdle();
+}
+
+function selectedSafeStorageIds(): string[] {
+  return storageScan?.ok ? storageScan.items.filter((item) => item.safeToClean && storageSelectedIds.includes(item.id)).map((item) => item.id) : [];
+}
+
+async function cleanStorage(): Promise<void> {
+  const itemIds = selectedSafeStorageIds();
+  // 双重守卫：既需要当前扫描中的安全 ID，也必须先经过显式二次确认。
+  if (!storageConfirmOpen || !itemIds.length || storageCleaning || storageScanning) return;
+  const seq = ++storageReqSeq;
+  storageCleaning = true;
+  storageConfirmOpen = false;
+  renderWhenIdle();
+  const res = await callAppTool<StorageCleanResult>('app_storage_audit', { action: 'clean', itemIds });
+  if (seq !== storageReqSeq) return;
+  storageCleaning = false;
+  const receipt = res && Number.isFinite(res.freedBytes) ? stageText('storageCleaned', '释放 {bytes} B，跳过 {skipped} 项。审计日志：{path}', {
+    bytes: res.freedBytes, skipped: res.skipped?.length ?? 0, path: res.auditLogPath || stageText('noAuditLog', '未生成')
+  }) : '';
+  storageTip = [receipt, res?.ok ? '' : stageError(res)].filter(Boolean).join(' ');
+  // 即使返回失败也重新扫描：审计日志写入失败时磁盘可能已经部分清理。
+  await scanStorage(true);
+}
+
+function nonemptyLines(value: string): string[] {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function syncAnchorCounter(value: string): void {
+  const lines = nonemptyLines(value).length;
+  const tooLong = lines > 5 || value.length > 400;
+  const counter = document.getElementById('guard-anchor-counter');
+  if (counter) {
+    counter.textContent = uiText('set.guard.counter', { lines, chars: value.length }, '{lines}/5 条 · {chars}/400 字符');
+    counter.classList.toggle('is-danger', tooLong);
+    counter.classList.toggle('is-muted', !tooLong);
+  }
+  const save = document.getElementById('guard-anchor-rules-save') as HTMLButtonElement | null;
+  if (save) save.disabled = tooLong;
+}
+
+async function saveAnchorRules(clear = false): Promise<void> {
+  const draftAtStart = compactAnchorRulesDraft;
+  const value = clear ? '' : compactAnchorRulesDraft ?? overview?.settings.guardrails.compactAnchorRules?.join('\n') ?? '';
+  if (nonemptyLines(value).length > 5 || value.length > 400) return;
+  const seq = ++anchorRulesReqSeq;
+  const saved = await updateSettingPatch({ guardrails: { compactAnchorRules: nonemptyLines(value) } });
+  if (seq !== anchorRulesReqSeq) return;
+  compactAnchorRulesTip = saved ? stageText('saved', '已保存。') : stageError(null);
+  // 保存期间用户继续输入时保留新草稿，不用旧回执覆盖。
+  if (saved && compactAnchorRulesDraft === draftAtStart) {
+    compactAnchorRulesDraft = saved.guardrails.compactAnchorRules.join('\n');
+    const input = document.getElementById('guard-anchor-rules-input') as HTMLTextAreaElement | null;
+    if (input) input.value = compactAnchorRulesDraft;
+  }
+  syncAnchorCounter(compactAnchorRulesDraft ?? value);
+  renderWhenIdle();
+}
+
+function bindStageEvents(): void {
+  const on = (id: string, action: () => void) => document.getElementById(id)?.addEventListener('click', action);
+  const value = (id: string) => (document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null)?.value ?? '';
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.ux-shortcut-btn[data-ux-shortcut]')) {
+    button.addEventListener('click', () => { void updateSettingPatch({ workspaceUx: { quickSwitcherShortcut: button.dataset.uxShortcut } }); });
+  }
+  const bindNumber = (selector: string, attr: string, inputId: string | null, group: string, key: string, min: number, max: number) => {
+    const save = (raw: string) => {
+      const number = Number(raw);
+      if (!raw.trim() || !Number.isFinite(number)) { renderWhenIdle(); return; }
+      const clamped = Math.max(min, Math.min(max, Math.round(number)));
+      if (inputId) {
+        const input = document.getElementById(inputId) as HTMLInputElement | null;
+        if (input) input.value = String(clamped);
+      }
+      void updateSettingPatch({ [group]: { [key]: clamped } });
+    };
+    for (const button of document.querySelectorAll<HTMLButtonElement>(selector)) button.addEventListener('click', () => save(button.getAttribute(attr) || ''));
+    if (inputId) document.getElementById(inputId)?.addEventListener('change', () => save(value(inputId)));
+  };
+  bindNumber('.guard-rewrite-limit-btn[data-line-limit]', 'data-line-limit', 'guard-rewrite-limit-input', 'guardrails', 'wholeFileRewriteLineLimit', 100, 2000);
+  bindNumber('.guard-retry-threshold-btn[data-retry-threshold]', 'data-retry-threshold', null, 'guardrails', 'retryStormThreshold', 2, 8);
+  bindNumber('.guard-ctx-soft-btn[data-ctx-soft]', 'data-ctx-soft', null, 'guardrails', 'contextBudgetSoftK', 60, 500);
+  bindNumber('.guard-ctx-hard-btn[data-ctx-hard]', 'data-ctx-hard', null, 'guardrails', 'contextBudgetHardK', 80, 800);
+  for (const input of document.querySelectorAll<HTMLInputElement>('.guard-ro-preset-chk[data-preset]')) input.addEventListener('change', () => {
+    const presets = [...document.querySelectorAll<HTMLInputElement>('.guard-ro-preset-chk[data-preset]')].filter((entry) => entry.checked).map((entry) => entry.dataset.preset);
+    void updateSettingPatch({ guardrails: { readonlyCommandPresets: presets } });
+  });
+  document.getElementById('guard-ro-prefixes-input')?.addEventListener('input', () => { readonlyCustomPrefixesDraft = value('guard-ro-prefixes-input'); });
+  on('guard-ro-prefixes-save', () => { void (async () => {
+    const draft = value('guard-ro-prefixes-input');
+    const lines = nonemptyLines(draft);
+    const seq = ++readonlyPrefixesReqSeq;
+    const saved = await updateSettingPatch({ guardrails: { readonlyCommandCustomPrefixes: lines } });
+    if (seq !== readonlyPrefixesReqSeq) return;
+    const count = saved?.guardrails.readonlyCommandCustomPrefixes.length ?? 0;
+    const filtered = Math.max(0, lines.length - count);
+    readonlyCustomPrefixesTip = saved ? (filtered ? stageText('prefixesFiltered', '已生效 {count} 条，过滤或合并 {filtered} 条。', { count, filtered })
+      : stageText('prefixesSaved', '已生效 {count} 条安全前缀。', { count })) : stageError(null);
+    if (saved && readonlyCustomPrefixesDraft === draft) readonlyCustomPrefixesDraft = saved.guardrails.readonlyCommandCustomPrefixes.join('\n');
+    renderWhenIdle();
+  })(); });
+  document.getElementById('guard-anchor-rules-input')?.addEventListener('input', () => {
+    compactAnchorRulesDraft = value('guard-anchor-rules-input');
+    syncAnchorCounter(compactAnchorRulesDraft);
+  });
+  on('guard-anchor-rules-save', () => { void saveAnchorRules(); });
+  on('guard-anchor-rules-clear', () => { void saveAnchorRules(true); });
+
+  const snippetsDrawer = document.getElementById('settings-snippets-drawer') as HTMLDetailsElement | null;
+  snippetsDrawer?.addEventListener('toggle', () => { if (snippetsDrawer.open && snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list'); });
+  on('snippets-refresh-btn', () => { void controlSnippets('list'); });
+  on('snippets-reset-btn', () => { void controlSnippets('reset'); });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.snippet-edit-btn')) button.addEventListener('click', () => {
+    if (snippetsLoading) return;
+    snippetEditingId = button.dataset.snippetId ?? null;
+    resetSnippetForm = true;
+    render();
+  });
+  on('snippet-cancel-edit-btn', () => { if (!snippetsLoading) { snippetEditingId = null; resetSnippetForm = true; render(); } });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.snippet-delete-btn')) button.addEventListener('click', () => {
+    if (button.dataset.snippetId) void controlSnippets('delete', { id: button.dataset.snippetId });
+  });
+  on('snippet-save-btn', () => {
+    const trigger = value('snippet-trigger').trim();
+    const title = value('snippet-title').trim();
+    const content = value('snippet-content').trim();
+    const scope = value('snippet-scope') === 'project' ? 'project' : 'global';
+    const editing = snippetsList?.find((item) => item.id === snippetEditingId);
+    const projectKey = editing?.projectKey || overview?.recentWorkspaces?.[0]?.path;
+    if (!trigger.replace(/^;;/, '').trim() || !title || !content || (scope === 'project' && !projectKey)) {
+      snippetsTip = stageText(scope === 'project' && !projectKey ? 'projectRequired' : 'required', scope === 'project' && !projectKey ? '请先打开一个工作区。' : '请填写所有必填字段。');
+      const out = document.getElementById('snippets-action-out');
+      if (out) out.textContent = snippetsTip;
+      return;
+    }
+    void controlSnippets('upsert', { snippet: { ...(snippetEditingId ? { id: snippetEditingId } : {}), trigger, title, content, scope,
+      ...(scope === 'project' ? { projectKey } : {}), ...(editing?.tags ? { tags: editing.tags } : {}) } });
+  });
+  const foldersDrawer = document.getElementById('settings-folders-drawer') as HTMLDetailsElement | null;
+  foldersDrawer?.addEventListener('toggle', () => {
+    if (foldersDrawer.open && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
+  });
+  on('folders-refresh-btn', () => { void controlTaxonomy('get', {}, 'folders'); });
+  const folderParentSelect = document.getElementById('folder-create-parent') as HTMLSelectElement | null;
+  const folderProjectEl = document.getElementById('folder-create-project') as (HTMLSelectElement | HTMLInputElement) | null;
+  folderParentSelect?.addEventListener('change', () => {
+    const selectedOption = folderParentSelect.selectedOptions?.[0];
+    const parentProject = selectedOption?.dataset.projectKey;
+    if (parentProject && folderProjectEl) folderProjectEl.value = parentProject;
+  });
+  on('folder-add-btn', () => {
+    const name = value('folder-create-name').trim();
+    const parentId = value('folder-create-parent').trim() || null;
+    const parentFolder = parentId ? taxonomyStore?.folders.find((item) => item.id === parentId) : undefined;
+    const projectKey = parentFolder?.projectKey || value('folder-create-project').trim() || overview?.recentWorkspaces?.[0]?.path || '';
+    if (!name || !projectKey) {
+      taxonomyFoldersTip = stageText('required', '请填写所有必填字段。');
+      const out = document.getElementById('folders-action-out');
+      if (out) out.textContent = taxonomyFoldersTip;
+      return;
+    }
+    void controlTaxonomy('create_folder', { name, projectKey, parentId }, 'folders');
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-move-up-btn, .folder-move-down-btn')) {
+    button.addEventListener('click', () => {
+      const folderId = button.dataset.folderId || '';
+      const projectKey = button.dataset.projectKey || '';
+      const parentId = button.dataset.parentId || null;
+      const dir: 'up' | 'down' = button.classList.contains('folder-move-up-btn') ? 'up' : 'down';
+      const siblings = sortedSiblingFolderIds(projectKey, parentId);
+      const index = siblings.indexOf(folderId);
+      const targetIndex = dir === 'up' ? index - 1 : index + 1;
+      if (index < 0 || targetIndex < 0 || targetIndex >= siblings.length) return;
+      const nextOrder = [...siblings];
+      [nextOrder[index], nextOrder[targetIndex]] = [nextOrder[targetIndex], nextOrder[index]];
+      submitSiblingFolderReorder(projectKey, parentId, folderId, nextOrder, dir);
+    });
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-rename-btn')) {
+    button.addEventListener('click', () => {
+      folderEditingId = button.dataset.folderId || null;
+      render();
+      const input = document.getElementById('folder-rename-input') as HTMLInputElement | null;
+      input?.focus();
+      input?.select();
+    });
+  }
+  const commitFolderRename = (folderId: string) => {
+    const nextName = value('folder-rename-input').trim();
+    if (!nextName) {
+      taxonomyFoldersTip = stageText('required', '请填写所有必填字段。');
+      const out = document.getElementById('folders-action-out');
+      if (out) out.textContent = taxonomyFoldersTip;
+      return;
+    }
+    void controlTaxonomy('rename_folder', { folderId, name: nextName }, 'folders');
+  };
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-rename-save-btn')) {
+    button.addEventListener('click', () => {
+      const folderId = button.dataset.folderId || '';
+      if (folderId) commitFolderRename(folderId);
+    });
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-rename-cancel-btn')) {
+    button.addEventListener('click', () => { folderEditingId = null; render(); });
+  }
+  const folderRenameInput = document.getElementById('folder-rename-input') as HTMLInputElement | null;
+  folderRenameInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const folderId = folderRenameInput.dataset.folderId || '';
+      if (folderId) commitFolderRename(folderId);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      folderEditingId = null;
+      render();
+    }
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-delete-btn')) {
+    button.addEventListener('click', () => {
+      if (button.dataset.folderId) void controlTaxonomy('delete_folder', { folderId: button.dataset.folderId }, 'folders');
+    });
+  }
+  // 仅允许专用拖拽手柄发起同级分区排序；原地无变化投放不显示指示线也不发请求。
+  let draggedFolder: { folderId: string; projectKey: string; parentId: string } | null = null;
+  let activeDropRow: HTMLElement | null = null;
+  const clearFolderDragVisuals = () => {
+    activeDropRow?.removeAttribute('data-drop-pos');
+    activeDropRow = null;
+    for (const node of document.querySelectorAll<HTMLElement>('.ps-folder-node[data-dragging="true"]')) {
+      node.removeAttribute('data-dragging');
+    }
+    document.documentElement.classList.remove('is-folder-dragging');
+  };
+  const computeDraggedFolderOrder = (
+    sourceId: string,
+    targetId: string,
+    projectKey: string,
+    parentId: string,
+    pos: 'before' | 'after'
+  ): string[] | null => {
+    const siblings = sortedSiblingFolderIds(projectKey, parentId || null);
+    if (!siblings.includes(sourceId) || !siblings.includes(targetId) || sourceId === targetId) return null;
+    const without = siblings.filter((id) => id !== sourceId);
+    const insertAt = without.indexOf(targetId) + (pos === 'after' ? 1 : 0);
+    without.splice(insertAt, 0, sourceId);
+    return without.every((id, index) => id === siblings[index]) ? null : without;
+  };
+  for (const handle of document.querySelectorAll<HTMLElement>('.ps-folder-drag-handle[draggable="true"]')) {
+    handle.addEventListener('dragstart', (event) => {
+      const folderId = handle.dataset.folderId || '';
+      const projectKey = handle.dataset.projectKey || '';
+      const parentId = handle.dataset.parentId || '';
+      if (!folderId || !projectKey) { event.preventDefault(); return; }
+      draggedFolder = { folderId, projectKey, parentId };
+      handle.closest<HTMLElement>('.ps-folder-node')?.setAttribute('data-dragging', 'true');
+      document.documentElement.classList.add('is-folder-dragging');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', folderId);
+      }
+    });
+    handle.addEventListener('dragend', () => {
+      draggedFolder = null;
+      clearFolderDragVisuals();
+    });
+  }
+  for (const row of document.querySelectorAll<HTMLElement>('.ps-folder-row')) {
+    row.addEventListener('dragover', (event) => {
+      if (!draggedFolder) return;
+      const targetId = row.dataset.folderId || '';
+      const projectKey = row.dataset.projectKey || '';
+      const parentId = row.dataset.parentId || '';
+      if (draggedFolder.projectKey !== projectKey || draggedFolder.parentId !== parentId || draggedFolder.folderId === targetId) {
+        if (activeDropRow === row) { row.removeAttribute('data-drop-pos'); activeDropRow = null; }
+        return;
+      }
+      const rect = row.getBoundingClientRect();
+      const pos: 'before' | 'after' = event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+      const nextOrder = computeDraggedFolderOrder(draggedFolder.folderId, targetId, projectKey, parentId, pos);
+      if (!nextOrder) {
+        if (activeDropRow === row) { row.removeAttribute('data-drop-pos'); activeDropRow = null; }
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      if (activeDropRow && activeDropRow !== row) activeDropRow.removeAttribute('data-drop-pos');
+      row.dataset.dropPos = pos;
+      activeDropRow = row;
+    });
+    row.addEventListener('dragleave', (event) => {
+      if (activeDropRow !== row) return;
+      const related = event.relatedTarget as Node | null;
+      if (related && row.contains(related)) return;
+      row.removeAttribute('data-drop-pos');
+      activeDropRow = null;
+    });
+    row.addEventListener('drop', (event) => {
+      if (!draggedFolder) return;
+      const targetId = row.dataset.folderId || '';
+      const projectKey = row.dataset.projectKey || '';
+      const parentId = row.dataset.parentId || '';
+      const pos: 'before' | 'after' = row.dataset.dropPos === 'after' ? 'after' : 'before';
+      const source = draggedFolder;
+      draggedFolder = null;
+      clearFolderDragVisuals();
+      if (source.projectKey !== projectKey || source.parentId !== parentId || source.folderId === targetId) return;
+      const nextOrder = computeDraggedFolderOrder(source.folderId, targetId, projectKey, parentId, pos);
+      if (!nextOrder) return;
+      event.preventDefault();
+      submitSiblingFolderReorder(projectKey, parentId || null, source.folderId, nextOrder);
+    });
+  }
+  const rulesDrawer = document.getElementById('settings-autorules-drawer') as HTMLDetailsElement | null;
+  rulesDrawer?.addEventListener('toggle', () => { if (rulesDrawer.open && taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip) void controlTaxonomy('get'); });
+  on('autorules-refresh-btn', () => { void controlTaxonomy('get'); });
+  on('autorule-add-btn', () => {
+    const name = value('autorule-name').trim();
+    const pattern = value('autorule-pattern').trim();
+    if (!name || !pattern) {
+      taxonomyRulesTip = stageText('required', '请填写所有必填字段。');
+      const out = document.getElementById('autorules-action-out');
+      if (out) out.textContent = taxonomyRulesTip;
+      return;
+    }
+    const targetFolderId = value('autorule-folder');
+    const folder = taxonomyStore?.folders.find((item) => item.id === targetFolderId);
+    const addTags = [...document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')].filter((tag) => tag.checked).map((tag) => tag.dataset.tagId!);
+    void controlTaxonomy('upsert_rule', { rule: { name, enabled: true, matchType: value('autorule-match-type') === 'regex' ? 'regex' : 'keyword', pattern,
+      ...(folder ? { targetFolderId, projectKey: folder.projectKey } : {}), addTags } });
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.autorule-toggle-btn')) button.addEventListener('click', () => {
+    const rule = taxonomyStore?.autoRules.find((item) => item.id === button.dataset.ruleId);
+    if (rule) void controlTaxonomy('upsert_rule', { rule: { ...rule, enabled: !rule.enabled } });
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.autorule-delete-btn')) button.addEventListener('click', () => {
+    if (button.dataset.ruleId) void controlTaxonomy('delete_rule', { ruleId: button.dataset.ruleId });
+  });
+
+  // 桌面增强统一抽屉组：支持全部展开/收起，并与每个抽屉的手动开合实时同步 aria-expanded。
+  const desktopAccordion = document.getElementById('desktop-settings-accordion');
+  const toggleAllBtn = document.getElementById('desktop-drawers-toggle-all') as HTMLButtonElement | null;
+  if (desktopAccordion && toggleAllBtn) {
+    const getDrawers = () => [...desktopAccordion.querySelectorAll<HTMLDetailsElement>('details.ps-drawer')];
+    const syncToggleAllState = () => {
+      const drawers = getDrawers();
+      const allOpen = drawers.length > 0 && drawers.every((item) => Boolean(item.open));
+      toggleAllBtn.setAttribute('aria-expanded', String(allOpen));
+    };
+    const applyToggleAll = () => {
+      const expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
+      for (const drawer of getDrawers()) drawer.open = expand;
+      if (expand) {
+        if (snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list');
+        if (taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
+      }
+      syncToggleAllState();
+    };
+    const supportsInvokerCommands =
+      typeof HTMLButtonElement !== 'undefined' && Object.hasOwn(HTMLButtonElement.prototype, 'commandForElement');
+    if (supportsInvokerCommands) {
+      desktopAccordion.addEventListener('command', (event) => {
+        if ((event as Event & { command?: string }).command !== '--toggle-all') return;
+        applyToggleAll();
+      });
+    } else {
+      toggleAllBtn.addEventListener('click', applyToggleAll);
+    }
+    for (const drawer of getDrawers()) drawer.addEventListener('toggle', syncToggleAllState);
+    syncToggleAllState();
+  }
+
+  on('storage-scan-btn', () => { void scanStorage(); });
+  on('storage-select-safe-btn', () => {
+    if (storageCleaning || storageScanning) return;
+    storageSelectedIds = storageScan?.ok ? storageScan.items.filter((item) => item.safeToClean).map((item) => item.id) : [];
+    storageConfirmOpen = false;
+    render();
+  });
+  on('storage-clear-sel-btn', () => { if (!storageCleaning) { storageSelectedIds = []; storageConfirmOpen = false; render(); } });
+  for (const input of document.querySelectorAll<HTMLInputElement>('.storage-item-chk[data-storage-id]')) input.addEventListener('change', () => {
+    if (input.disabled || storageCleaning || storageScanning) return;
+    const selected = new Set(storageSelectedIds);
+    const id = input.dataset.storageId!;
+    if (input.checked && storageScan?.ok && storageScan.items.some((item) => item.id === id && item.safeToClean)) selected.add(id);
+    else selected.delete(id);
+    storageSelectedIds = [...selected];
+    storageConfirmOpen = false;
+    render();
+  });
+  on('storage-request-clean-btn', () => { if (!storageCleaning && !storageScanning && selectedSafeStorageIds().length) { storageConfirmOpen = true; render(); } });
+  on('storage-cancel-clean-btn', () => { storageConfirmOpen = false; render(); });
+  on('storage-confirm-clean-btn', () => { void cleanStorage(); });
 }
 
 function effortDisplayName(effort: string): string {
-  if (effort === 'low') return '低 · 极速';
-  if (effort === 'high') return '高 · 深度';
-  if (effort === 'xhigh') return '超高 · 极限';
-  return '中 · 均衡';
+  if (effort === 'low') return appText('低 · 极速', 'Low · Fast');
+  if (effort === 'high') return appText('高 · 深度', 'High · Deep');
+  if (effort === 'xhigh') return appText('超高 · 极限', 'Max · Ultra');
+  return appText('中 · 均衡', 'Med · Balanced');
 }
 
-/** 全局总览主页（对齐 ADG design/surfaces/overview.tsx：单行控制带 + 双池平铺配额 + 五格 KPI + 趋势拆分 + 热力图 + 融合明细/速度卡） */
+/** 沿用现有卡片样式，停用模块只保留状态和恢复入口。 */
+function renderDisabledModuleCard(module: 'usageDashboard' | 'quotaMonitor'): string {
+  const usage = module === 'usageDashboard';
+  const title = usage
+    ? appText('用量统计已关闭', 'Usage Analytics Disabled')
+    : appText('额度监控已关闭', 'Quota Monitor Disabled');
+  const buttonId = usage ? 'enable-usage-dashboard' : 'enable-quota-monitor';
+  const enableBtn = appText('一键开启', 'Enable Now');
+  return `<section class="card" aria-label="${title}"><div class="card-head">
+    <div class="card-title">${title}</div>
+    <button type="button" class="btn is-sm" id="${buttonId}">${enableBtn}</button>
+  </div></section>`;
+}
+
+/** 全局总览主页：额度和用量分别门控，保留仍启用模块的展示。 */
 function renderOverviewTab(data: OverviewPayload): string {
+  const locale = resolveUiLocale(data);
+  const quotaEnabled = data.settings.modules.quotaMonitor !== false;
+  const quotaCard = quotaEnabled ? renderOverviewQuotaCard(data.quota, esc, locale) : renderDisabledModuleCard('quotaMonitor');
+  if (data.settings.modules.usageDashboard === false) {
+    return `<div class="ov-shell">${quotaCard}${renderDisabledModuleCard('usageDashboard')}</div>`;
+  }
   const rich: RichUsageDashboardData | null = analyticsData?.richUsage ?? data.richUsage ?? null;
   const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
   usageUiState.range = usageRange;
 
-  return renderUsageOverviewSection({
-    quota: data.quota,
+  // 清空停用前的额度缓存，复用现有总览布局中的空卡位置放置开启入口。
+  const quota = quotaEnabled ? data.quota : { ...data.quota, groups: [], models: [], nextResetAtMs: null, errorMessage: appText('额度监控已关闭', 'Quota Monitor Disabled') };
+  const html = renderUsageOverviewSection({
+    quota,
     rich,
     bundle,
     analytics: analyticsData,
+    burnAudit: burnAuditData,
+    burnAuditLoading,
+    burnAuditExpanded,
     activeSessionFallbackTps: data.activeSession?.streamingTps ?? null,
     activeSessionFallbackTtft: data.activeSession?.avgTtftMs ?? null,
     loadingAnalytics,
     state: usageUiState,
+    locale,
     esc
   });
+  return quotaEnabled ? html : html.replace(renderOverviewQuotaCard(quota, esc, locale), quotaCard);
 }
 
-/** 默认模型元素实验台（去掉冗余用量表，专注配置全局新建对话默认模型与思考强度） */
+/** 默认模型元素实验台（与全局总览、偏好设置统一 ADG 全宽铺满卡片语言） */
 function renderQuotaTab(data: OverviewPayload): string {
   const dm = data.settings.defaultModel;
   const hasModel = Boolean(dm.modelLabel);
+  const symTone = hasModel
+    ? (dm.elementSymbol && FEATURED_BY_SYMBOL.get(dm.elementSymbol)?.tone) || 'mint'
+    : 'neutral';
+  const effortId = dm.effort === 'low' || dm.effort === 'high' || dm.effort === 'xhigh' ? dm.effort : 'medium';
+  const isActive = dm.enabled && hasModel;
+  const cardTitle = appText('新建对话默认模型与思考强度', 'Default Model & Reasoning Effort for New Chats');
+  const cardDesc = appText(
+    '开启后，在 Antigravity 新建空白对话时将自动切换为你选定的默认模型与思考档位；长按主界面模型下拉也可随时为当前对话临时切换。',
+    'When enabled, new blank conversations in Antigravity automatically switch to your chosen default model and reasoning effort. Press and hold the host model selector anytime to override for the current chat.'
+  );
+  const statusLabel = isActive
+    ? appText('已启用', 'Enabled')
+    : appText('未启用', 'Disabled');
+  const toggleTitle = appText(
+    '新建空白对话时自动应用默认模型与思考强度',
+    'Automatically apply default model and reasoning effort on new blank chats'
+  );
+  const unsetModelText = appText(
+    '尚未指定默认模型（请在下方的元素周期表中点选并反应保存）',
+    'No default model selected yet (pick an element below and synthesize to save)'
+  );
+  const effortLabel = appText('默认思考强度', 'Default Effort');
+  const clearBtnLabel = appText('清除默认配置', 'Clear Default');
 
   return `
-    <div class="card" style="margin-bottom:12px;">
-      <div class="card-head" style="margin-bottom:8px;">
-        <div>
-          <div class="card-title">新建对话默认模型与思考强度</div>
-          <div class="card-meta">开启后，在 Antigravity 新建空白对话时将自动切换为你选定的默认模型与思考档位；长按主界面模型下拉也可随时为当前对话临时切换。</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
-          <span class="badge ${dm.enabled && hasModel ? 'available' : 'unknown'}">${dm.enabled && hasModel ? '已启用' : '未启用'}</span>
-          <label class="switch" title="新建空白对话时自动应用默认模型与思考强度">
-            <input type="checkbox" id="default-model-enabled-toggle" ${dm.enabled ? 'checked' : ''} />
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:11px;background:var(--p-surface-2);border:1px solid var(--p-border);">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="mlab-cur-sym" style="width:28px;height:28px;font-size:12px;">${esc(dm.elementSymbol || '—')}</span>
-          <div>
-            <div style="font-size:13px;font-weight:700;">${hasModel ? esc(dm.modelLabel) : '尚未指定默认模型（请在下方的元素周期表中点选并反应保存）'}</div>
-            <div class="card-meta mono">默认思考强度：${esc(effortDisplayName(dm.effort))}</div>
+    <div class="ov-shell ps-quota-shell">
+      ${data.settings.modules.quotaMonitor === false ? renderDisabledModuleCard('quotaMonitor') : ''}
+      <section class="ps-card ps-quota-default-card" data-enabled="${isActive ? 'true' : 'false'}" data-heat="${effortId}" data-tone="${symTone}" aria-label="${esc(cardTitle)}">
+        <div class="ps-quota-prism-beam" aria-hidden="true"></div>
+        <div class="ps-quota-card-head">
+          <div class="ps-quota-card-copy">
+            <h2 class="ps-quota-card-title">${esc(cardTitle)}</h2>
+            <p class="ps-quota-card-desc">${esc(cardDesc)}</p>
+          </div>
+          <div class="ps-quota-card-controls">
+            <span class="badge ps-quota-status-badge ${isActive ? 'available' : 'unknown'}"><span class="ps-quota-live-dot" aria-hidden="true"></span>${esc(statusLabel)}</span>
+            <label class="switch" title="${esc(toggleTitle)}">
+              <input type="checkbox" id="default-model-enabled-toggle" ${dm.enabled ? 'checked' : ''} />
+              <span class="slider"></span>
+            </label>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          ${defaultModelTip ? `<span class="card-meta" style="color:var(--p-accent);font-weight:600;">${esc(defaultModelTip)}</span>` : ''}
-          ${hasModel ? '<button type="button" id="clear-default-model-btn" class="btn is-sm">清除默认配置</button>' : ''}
+        <div class="ps-quota-summary-bar" data-tone="${symTone}">
+          <div class="ps-quota-summary-main">
+            <span class="mlab-cur-sym ps-quota-sym tone-${symTone}">${esc(dm.elementSymbol || '—')}</span>
+            <div class="ps-quota-summary-text">
+              <div class="ps-quota-model-name">${hasModel ? esc(dm.modelLabel) : esc(unsetModelText)}</div>
+              <div class="ps-quota-effort mono">
+                <span class="ps-quota-effort-label">${esc(effortLabel)}</span>
+                <span class="ps-quota-effort-pill" data-heat="${effortId}">${esc(effortDisplayName(dm.effort))}</span>
+              </div>
+            </div>
+          </div>
+          <div class="ps-quota-summary-actions">
+            ${defaultModelTip ? `<span class="ps-quota-tip">${esc(defaultModelTip)}</span>` : ''}
+            ${hasModel ? `<button type="button" id="clear-default-model-btn" class="ps-btn ps-btn-secondary">${esc(clearBtnLabel)}</button>` : ''}
+          </div>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <div id="model-lab-mount"></div>
+      <div id="model-lab-mount" class="ps-quota-lab-mount"></div>
+    </div>
   `;
 }
 
@@ -401,6 +1358,39 @@ function teardownDynamicWidgets(): void {
 }
 
 function render(): void {
+  if (isGlobalComposing) { deferredBackgroundRender = true; return; }
+  // 整页重建前记录当前滚动位置，切换开关或异步刷新后恢复视口不跳变
+  const savedWinScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
+  const savedMainScrollTop = (document.querySelector?.('.ps-main') as HTMLElement | null)?.scrollTop ?? 0;
+  const savedSidebarScrollTop = (document.querySelector?.('.ps-sidebar') as HTMLElement | null)?.scrollTop ?? 0;
+  const formDrafts = ['snippet-trigger', 'snippet-title', 'snippet-scope', 'snippet-content',
+    'folder-create-project', 'folder-create-parent', 'folder-create-name',
+    'autorule-name', 'autorule-match-type', 'autorule-pattern', 'autorule-folder', 'settings-import-paste-input']
+    .filter((id) => id.startsWith('snippet-') ? !resetSnippetForm : id.startsWith('folder-create-') ? !resetFolderForm : id.startsWith('autorule-') ? !resetRuleForm : true)
+    .map((id) => ({ id, value: (document.getElementById(id) as HTMLInputElement | null)?.value }));
+  const ruleTags = resetRuleForm ? [] : [...document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')]
+    .filter((tag) => tag.checked).map((tag) => tag.dataset.tagId);
+  resetSnippetForm = resetFolderForm = resetRuleForm = false;
+  // 原生 details 重建时保留用户对各分组抽屉的展开状态；异步返回或切换开关不应把正在使用的抽屉折回。
+  const drawerIds = [
+    'settings-desktop-window-drawer',
+    'settings-desktop-mascot-drawer',
+    'settings-desktop-model-drawer',
+    'settings-ux-files-drawer',
+    'settings-ux-space-drawer',
+    'settings-ux-input-drawer',
+    'settings-snippets-drawer',
+    'settings-folders-drawer',
+    'settings-autorules-drawer'
+  ];
+  const drawerState = drawerIds.map((id) => ({
+    id, open: (document.getElementById(id) as HTMLDetailsElement | null)?.open
+  }));
+  // 重建后保留设置搜索框的焦点及光标，避免保存开关时打断输入。
+  const focusedInput = document.activeElement instanceof HTMLInputElement
+    && document.activeElement.id === 'settings-search-input'
+    ? { id: document.activeElement.id, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
+    : null;
   teardownDynamicWidgets();
 
   if (!overview) {
@@ -408,8 +1398,12 @@ function render(): void {
     return;
   }
 
+  syncModuleGates();
+  const isQuotaTab = activeTab === 'quota';
   root.classList.toggle('is-compact', overview.settings.appearance.compactDensity);
   root.classList.toggle('is-settings-shell', activeTab === 'settings');
+  root.classList.toggle('is-quota-shell', isQuotaTab);
+  document.documentElement?.classList?.toggle('ps-lock-viewport', isQuotaTab);
 
   const tabs: Array<{ id: DashboardTabId; label: string }> = [
     { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
@@ -424,8 +1418,32 @@ function render(): void {
     bodyHtml = renderSettingsView({
       data: overview,
       sectionFilter: settingsSection,
+      settingsSearchQuery,
       titlePromptDraft,
       fastActionOutput,
+      settingsBackupTip,
+      lastExportedBackup,
+      localBackups,
+      localBackupsLoading,
+      importRestoreSecrets,
+      importPasteDraft,
+      openDesktopDrawerId,
+      cliHudTip,
+      autoTitleTip,
+      notifTestTip,
+      webhookUrlDraft,
+      mascotModelDraft,
+      autoTitleModelDraft,
+      readonlyCustomPrefixesDraft, readonlyCustomPrefixesTip, compactAnchorRulesDraft, compactAnchorRulesTip,
+      snippetsList, snippetsLoading, snippetsTip, snippetEditingId,
+      taxonomyStore, taxonomyProjectLabels, taxonomyLoading, taxonomyFoldersTip, taxonomyRulesTip, folderEditingId,
+      storageScan, storageScanning, storageCleaning, storageSelectedIds, storageConfirmOpen, storageTip,
+      conflictDoctorLoading,
+      pluginUpdateCheck,
+      pluginUpdateApply,
+      pluginUpdateChecking,
+      pluginUpdateApplying,
+      pluginUpdateTip,
       esc,
       fmtTime,
       uiText
@@ -440,23 +1458,80 @@ function render(): void {
       themeLabelText: themeLabel(overview.settings.appearance.theme),
       refreshLabelText: loadingOverview || loadingAnalytics ? uiText('topbar.refreshing') : uiText('topbar.refresh'),
       loadingOverview: loadingOverview || loadingAnalytics,
+      navAriaLabel: uiText('topbar.nav', undefined, '主导航'),
+      syncedAtLabel: uiText('topbar.updated', undefined, '更新于'),
       esc
     })}
     <div id="tab-content" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
   `;
 
+  for (const { id, open } of drawerState) {
+    const drawer = document.getElementById(id) as HTMLDetailsElement | null;
+    if (drawer && open !== undefined && id !== openDesktopDrawerId) drawer.open = open;
+  }
+  if (openDesktopDrawerId) {
+    const targetDrawer = document.getElementById(openDesktopDrawerId) as HTMLDetailsElement | null;
+    if (targetDrawer) targetDrawer.open = true;
+    openDesktopDrawerId = null;
+  }
+  for (const { id, value } of formDrafts) {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    if (input && value !== undefined) input.value = value;
+  }
+  for (const tag of document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')) tag.checked = ruleTags.includes(tag.dataset.tagId);
   bindEvents(overview);
   mountCanvasWidgets(overview);
+  void ensureConflictDoctorLoaded();
+  if (focusedInput) {
+    const input = document.getElementById(focusedInput.id) as HTMLInputElement | null;
+    input?.focus();
+    input?.setSelectionRange(focusedInput.start, focusedInput.end);
+  }
+  if (pendingFolderFocus && !taxonomyLoading) {
+    // 排序后保持焦点在当前按钮；若到达首尾边界致原按钮禁用，自动转交同分区反向排序按钮。
+    const { folderId, dir } = pendingFolderFocus;
+    pendingFolderFocus = null;
+    const primarySel = dir === 'up' ? `.folder-move-up-btn[data-folder-id]` : `.folder-move-down-btn[data-folder-id]`;
+    const fallbackSel = dir === 'up' ? `.folder-move-down-btn[data-folder-id]` : `.folder-move-up-btn[data-folder-id]`;
+    const matchById = (sel: string) => [...document.querySelectorAll<HTMLButtonElement>(sel)].find((btn) => btn.dataset.folderId === folderId) ?? null;
+    const primary = matchById(primarySel);
+    const targetBtn = primary && !primary.disabled ? primary : matchById(fallbackSel);
+    if (targetBtn && !targetBtn.disabled) {
+      targetBtn.closest<HTMLElement>('.ps-folder-row')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      targetBtn.focus({ preventScroll: true });
+    }
+  }
+  if (savedMainScrollTop > 0) {
+    const nextMain = document.querySelector?.('.ps-main') as HTMLElement | null;
+    if (nextMain) nextMain.scrollTop = savedMainScrollTop;
+  }
+  if (savedSidebarScrollTop > 0) {
+    const nextSidebar = document.querySelector?.('.ps-sidebar') as HTMLElement | null;
+    if (nextSidebar) nextSidebar.scrollTop = savedSidebarScrollTop;
+  }
+  if (isQuotaTab) {
+    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+  } else if (savedWinScrollY > 0 && typeof window.scrollTo === 'function') {
+    window.scrollTo(0, savedWinScrollY);
+  }
 }
 
 function mountCanvasWidgets(data: OverviewPayload): void {
   const mlabMount = document.getElementById('model-lab-mount');
   if (mlabMount) {
+    const locale = resolveUiLocale(data);
     activeModelLab = new ModelLabWidget(mlabMount, {
-      actionLabel: '设为默认',
-      modeHint: '选择元素与思考强度，反应完成后将保存为全局新建对话默认模型',
+      locale,
+      actionLabel: appText('设为默认', 'Set Default'),
+      modeHint: appText(
+        '选择元素与思考强度，反应完成后将保存为全局新建对话默认模型',
+        'Select an element and reasoning effort; once synthesized, it will be saved as the global default for new chats'
+      ),
       onModelPicked: (modelLabel, heat, symbol) => {
-        defaultModelTip = `已设为默认：${modelLabel} (${effortDisplayName(heat)})`;
+        defaultModelTip = appText(
+          `已设为默认：${modelLabel} (${effortDisplayName(heat)})`,
+          `Default set: ${modelLabel} (${effortDisplayName(heat)})`
+        );
         void updateSettingPatch({
           defaultModel: {
             enabled: true,
@@ -465,7 +1540,13 @@ function mountCanvasWidgets(data: OverviewPayload): void {
             elementSymbol: symbol
           }
         });
-        return { ok: true, appliedLabel: `${modelLabel}（已设为新建默认）` };
+        return {
+          ok: true,
+          appliedLabel: appText(
+            `${modelLabel}（已设为新建默认）`,
+            `${modelLabel} (set as new chat default)`
+          )
+        };
       }
     });
     activeModelLab.setAnimated(data.settings.appearance.vialAnimation && data.settings.appearance.motionLevel !== 'off');
@@ -480,8 +1561,74 @@ function mountCanvasWidgets(data: OverviewPayload): void {
   }
 }
 
+function clearSettingsSearch(): void {
+  settingsSearchQuery = '';
+  const input = document.getElementById('settings-search-input') as HTMLInputElement | null;
+  if (input) input.value = '';
+  syncSettingsSearchDom();
+  input?.focus();
+}
+
+function bindSettingToggles(container: ParentNode): void {
+  for (const input of container.querySelectorAll<HTMLInputElement>('input[data-toggle-key]')) {
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      const parts = (input.dataset.toggleKey || '').split('.').filter(Boolean);
+      if (parts.length === 2) {
+        void updateSettingPatch({ [parts[0]]: { [parts[1]]: input.checked } });
+      } else if (parts.length === 3) {
+        void updateSettingPatch({ [parts[0]]: { [parts[1]]: { [parts[2]]: input.checked } } });
+      }
+    });
+  }
+}
+
+function bindSettingsJumps(container: ParentNode): void {
+  for (const btn of container.querySelectorAll<HTMLButtonElement>('.settings-nav-pill, .settings-sec-jump-btn, .settings-search-jump-btn')) {
+    btn.addEventListener('click', () => {
+      const sec = btn.dataset.settingsSec as SettingsSectionId | undefined;
+      const targetDrawer = btn.dataset.targetDrawer || null;
+      if (sec) {
+        const shouldRefreshDoctor = sec === 'diagnostics' && Boolean(overview?.conflictDoctor);
+        settingsSearchQuery = '';
+        settingsSection = sec;
+        openDesktopDrawerId = targetDrawer === 'settings-update-section' ? null : targetDrawer;
+        render();
+        if (targetDrawer === 'settings-update-section') {
+          document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        if (targetDrawer === 'settings-snippets-drawer' && snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list');
+        if (targetDrawer === 'settings-folders-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
+        if (targetDrawer === 'settings-autorules-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip) void controlTaxonomy('get');
+        if (shouldRefreshDoctor) void refreshConflictDoctor(true);
+      }
+    });
+  }
+  for (const btn of container.querySelectorAll<HTMLButtonElement>('.ps-search-clear-btn')) btn.addEventListener('click', clearSettingsSearch);
+}
+
+/** 输入仅替换结果区；搜索框节点、光标及原分组表单草稿始终保留。 */
+function syncSettingsSearchDom(): void {
+  const results = document.getElementById('settings-search-results');
+  if (!overview || !results) return;
+  const hasQuery = Boolean(settingsSearchQuery.trim());
+  results.innerHTML = hasQuery ? renderSettingsSearchResults({ data: overview, sectionFilter: settingsSection,
+    settingsSearchQuery, titlePromptDraft, esc, fmtTime, uiText }) : '';
+  results.hidden = !hasQuery;
+  const content = document.getElementById('settings-section-content');
+  if (content) content.hidden = hasQuery;
+  for (const id of ['settings-search-clear', 'settings-search-count', 'settings-search-kbd']) {
+    const node = document.getElementById(id);
+    if (node) node.hidden = id === 'settings-search-kbd' ? hasQuery : !hasQuery;
+  }
+  const count = document.getElementById('settings-search-count');
+  if (count) count.textContent = hasQuery ? String(results.querySelectorAll('.ps-search-item').length) : '';
+  bindSettingToggles(results);
+  bindSettingsJumps(results);
+}
+
 function bindEvents(data: OverviewPayload): void {
-  // 页签切换
+  // 顶栏跨 Tab 公共交互：页签切换、全局刷新与快捷主题切换
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.tab-btn, .jump-tab-btn')) {
     btn.addEventListener('click', () => {
       const rawNext = btn.dataset.tab || btn.dataset.jumpTab;
@@ -499,7 +1646,6 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
-  // 顶栏刷新与循环切换主题
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
     void refreshOverview(true);
     if (activeTab === 'overview') {
@@ -509,234 +1655,693 @@ function bindEvents(data: OverviewPayload): void {
 
   document.getElementById('quick-theme-btn')?.addEventListener('click', () => {
     const order = PRISM_THEME_IDS;
-    const cur = data.settings.appearance.theme;
+    const cur = overview?.settings.appearance.theme ?? data.settings.appearance.theme;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     void updateSettingPatch({ appearance: { theme: next } });
   });
 
-  // 用量统计大盘交互：时间范围、图表指标/形态/拆分维度/系列点选、模型速度原地排序、53 周热力图、3 格来源筛选与搜索
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.usage-range-btn')) {
-    btn.addEventListener('click', () => {
-      const r = btn.dataset.range as UsageTimeRange | undefined;
-      if (r && r !== usageRange) {
-        usageUiState.selectedSeries = null;
-        void ensureAnalyticsLoaded(true, r);
-      }
+  const bindEnableQuotaMonitor = () => {
+    document.getElementById('enable-quota-monitor')?.addEventListener('click', () => {
+      void updateSettingPatch({ modules: { quotaMonitor: true } }).then((settings) => {
+        if (settings?.modules.quotaMonitor) void refreshOverview(true);
+      });
     });
-  }
+  };
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.ud-chart-metric-btn')) {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.chartMetric as UsageChartMetric | undefined;
-      if (m && m !== usageUiState.chartMetric) {
-        usageUiState.chartMetric = m;
-        render();
-      }
+  if (activeTab === 'overview') {
+    document.getElementById('enable-usage-dashboard')?.addEventListener('click', () => {
+      void updateSettingPatch({ modules: { usageDashboard: true } });
     });
-  }
+    bindEnableQuotaMonitor();
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.ud-chart-type-btn')) {
-    btn.addEventListener('click', () => {
-      const t = btn.dataset.chartType as UsageChartType | undefined;
-      if (t && t !== usageUiState.chartType) {
-        usageUiState.chartType = t;
-        render();
-      }
-    });
-  }
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-series-pick]')) {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.seriesPick || '';
-      if (!key) return;
-      usageUiState.selectedSeries = usageUiState.selectedSeries === key ? null : key;
+    document.getElementById('burn-audit-toggle-btn')?.addEventListener('click', () => {
+      burnAuditExpanded = !burnAuditExpanded;
       render();
     });
-  }
+    document.getElementById('burn-audit-refresh-btn')?.addEventListener('click', () => {
+      void ensureBurnAuditLoaded(true, usageRange);
+    });
 
-  document.querySelector('.ud-clear-series-btn')?.addEventListener('click', () => {
-    usageUiState.selectedSeries = null;
-    render();
-  });
-
-  // 模型速度表列头原地 DOM 排序（保持按钮焦点与语义 aria-sort，遵循 sortable-table 规范）
-  const speedTable = document.getElementById('ud-speed-table') as HTMLTableElement | null;
-  if (speedTable && speedTable.tBodies[0]) {
-    const tbody = speedTable.tBodies[0];
-    const statusEl = document.getElementById('ud-speed-sort-status');
-    for (const sortBtn of speedTable.querySelectorAll<HTMLButtonElement>('.ud-sort-btn')) {
-      sortBtn.addEventListener('click', () => {
-        const key = sortBtn.dataset.speedSort as UsageSpeedSortKey | undefined;
-        const th = sortBtn.closest('th');
-        if (!key || !th) return;
-        const nextDir: 'asc' | 'desc' =
-          usageUiState.speedSortKey === key ? (usageUiState.speedSortDir === 'desc' ? 'asc' : 'desc') : key === 'ttft' ? 'asc' : 'desc';
-        usageUiState.speedSortKey = key;
-        usageUiState.speedSortDir = nextDir;
-
-        for (const h of speedTable.tHead?.rows[0]?.cells ?? []) {
-          h.removeAttribute('aria-sort');
-        }
-        th.setAttribute('aria-sort', nextDir === 'asc' ? 'ascending' : 'descending');
-
-        const colIdx = th.cellIndex;
-        const factor = nextDir === 'asc' ? 1 : -1;
-        const rows = [...tbody.rows].sort((rA, rB) => {
-          const aNum = Number(rA.cells[colIdx]?.dataset.value ?? '0');
-          const bNum = Number(rB.cells[colIdx]?.dataset.value ?? '0');
-          return (aNum - bNum) * factor;
-        });
-        for (const r of rows) {
-          tbody.appendChild(r);
-        }
-        if (statusEl) {
-          statusEl.textContent = `已按${sortBtn.textContent?.trim() || key}${nextDir === 'asc' ? '升序' : '降序'}排列，共 ${rows.length} 项`;
+    // 用量统计大盘交互：时间范围、图表指标/形态/拆分维度/系列点选、模型速度原地排序、53 周热力图、3 格来源筛选与搜索
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.usage-range-btn')) {
+      btn.addEventListener('click', () => {
+        const r = btn.dataset.range as UsageTimeRange | undefined;
+        if (r && r !== usageRange) {
+          usageUiState.selectedSeries = null;
+          void ensureAnalyticsLoaded(true, r);
         }
       });
     }
-  }
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.heat-metric-btn')) {
-    btn.addEventListener('click', () => {
-      const m = btn.dataset.metric as UsageHeatMetric | undefined;
-      if (m && m !== usageUiState.heatMetric) {
-        usageUiState.heatMetric = m;
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.ud-chart-metric-btn')) {
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.chartMetric as UsageChartMetric | undefined;
+        if (m && m !== usageUiState.chartMetric) {
+          usageUiState.chartMetric = m;
+          render();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.ud-chart-type-btn')) {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.chartType as UsageChartType | undefined;
+        if (t && t !== usageUiState.chartType) {
+          usageUiState.chartType = t;
+          render();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-series-pick]')) {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.seriesPick || '';
+        if (!key) return;
+        usageUiState.selectedSeries = usageUiState.selectedSeries === key ? null : key;
         render();
-      }
+      });
+    }
+
+    document.querySelector('.ud-clear-series-btn')?.addEventListener('click', () => {
+      usageUiState.selectedSeries = null;
+      render();
     });
+
+    const bindSpeedTableSort = () => {
+      const speedTable = document.getElementById('ud-speed-table') as HTMLTableElement | null;
+      if (!speedTable || !speedTable.tBodies[0]) return;
+      const tbody = speedTable.tBodies[0];
+      const statusEl = document.getElementById('ud-speed-sort-status');
+      for (const sortBtn of speedTable.querySelectorAll<HTMLButtonElement>('.ud-sort-btn')) {
+        sortBtn.addEventListener('click', () => {
+          const key = sortBtn.dataset.speedSort as UsageSpeedSortKey | undefined;
+          const th = sortBtn.closest('th');
+          if (!key || !th) return;
+          const nextDir: 'asc' | 'desc' =
+            usageUiState.speedSortKey === key ? (usageUiState.speedSortDir === 'desc' ? 'asc' : 'desc') : key === 'ttft' ? 'asc' : 'desc';
+          usageUiState.speedSortKey = key;
+          usageUiState.speedSortDir = nextDir;
+
+          for (const h of speedTable.tHead?.rows[0]?.cells ?? []) {
+            h.removeAttribute('aria-sort');
+          }
+          th.setAttribute('aria-sort', nextDir === 'asc' ? 'ascending' : 'descending');
+
+          const colIdx = th.cellIndex;
+          const factor = nextDir === 'asc' ? 1 : -1;
+          const rows = [...tbody.rows].sort((rA, rB) => {
+            const aNum = Number(rA.cells[colIdx]?.dataset.value ?? '0');
+            const bNum = Number(rB.cells[colIdx]?.dataset.value ?? '0');
+            return (aNum - bNum) * factor;
+          });
+          for (const r of rows) {
+            tbody.appendChild(r);
+          }
+          if (statusEl) {
+            const colLabel = sortBtn.textContent?.trim() || key;
+            statusEl.textContent = appText(
+              `已按${colLabel}${nextDir === 'asc' ? '升序' : '降序'}排列，共 ${rows.length} 项`,
+              `Sorted by ${colLabel} (${nextDir === 'asc' ? 'ascending' : 'descending'}), ${rows.length} items`
+            );
+          }
+        });
+      }
+    };
+    bindSpeedTableSort();
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.heat-metric-btn')) {
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.metric as UsageHeatMetric | undefined;
+        if (m && m !== usageUiState.heatMetric) {
+          usageUiState.heatMetric = m;
+          render();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.ov-activity-tab-btn')) {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.activityTab as UsageActivityTab | undefined;
+        if (next && next !== usageUiState.activityTab) {
+          usageUiState.activityTab = next;
+          render();
+        }
+      });
+    }
+
+    const logFilterInput = document.getElementById('overview-log-filter') as HTMLInputElement | null;
+    const applyOverviewLogFilterPartial = () => {
+      if (!logFilterInput || !overview) return;
+      usageUiState.logQuery = logFilterInput.value;
+      const rich = analyticsData?.richUsage ?? overview.richUsage ?? null;
+      const bundle = analyticsData?.detailedUsage ?? overview.detailedUsage ?? null;
+      const partial = renderUsageActivityTablePartial({
+        rich,
+        bundle,
+        analytics: analyticsData,
+        state: usageUiState,
+        locale: resolveUiLocale(overview),
+        esc
+      });
+      const bodyEl = document.getElementById('ov-activity-body');
+      if (bodyEl) {
+        bodyEl.innerHTML = partial.bodyHtml;
+        bindSpeedTableSort();
+      }
+      const reqTabBtn = document.querySelector<HTMLButtonElement>('.ov-activity-tab-btn[data-activity-tab="requests"]');
+      if (reqTabBtn) reqTabBtn.textContent = partial.reqTabLabel;
+    };
+    logFilterInput?.addEventListener('input', () => {
+      if (isGlobalComposing) return;
+      applyOverviewLogFilterPartial();
+    });
+    logFilterInput?.addEventListener('compositionend', () => {
+      applyOverviewLogFilterPartial();
+    });
+
+    bindUsageChartInteractions(root, esc, resolveUiLocale(data));
+    return;
   }
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.ov-activity-tab-btn')) {
-    btn.addEventListener('click', () => {
-      const next = btn.dataset.activityTab as UsageActivityTab | undefined;
-      if (next && next !== usageUiState.activityTab) {
-        usageUiState.activityTab = next;
-        render();
-      }
+  if (activeTab === 'quota') {
+    bindEnableQuotaMonitor();
+    // 默认模型实验台：开关与清除
+    const defModelToggle = document.getElementById('default-model-enabled-toggle') as HTMLInputElement | null;
+    defModelToggle?.addEventListener('change', () => {
+      void updateSettingPatch({ defaultModel: { enabled: defModelToggle.checked } });
     });
+    document.getElementById('clear-default-model-btn')?.addEventListener('click', () => {
+      defaultModelTip = appText('已清除新建对话默认模型', 'Default model for new chats cleared');
+      void updateSettingPatch({
+        defaultModel: { enabled: false, modelLabel: '', effort: 'medium', elementSymbol: '' }
+      });
+    });
+    return;
   }
 
-  const logFilterInput = document.getElementById('overview-log-filter') as HTMLInputElement | null;
-  logFilterInput?.addEventListener('input', () => {
-    usageUiState.logQuery = logFilterInput.value;
+  // 以下全部属于偏好设置页（不按 settingsSection 跳过绑定，确保跨区或局部测试兼容）
+  bindStageEvents();
+  const search = document.getElementById('settings-search-input') as HTMLInputElement | null;
+  search?.addEventListener('input', () => {
+    settingsSearchQuery = search.value;
+    if (!isGlobalComposing) syncSettingsSearchDom();
+  });
+  search?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !isGlobalComposing && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      clearSettingsSearch();
+    }
+  });
+  document.getElementById('settings-search-clear')?.addEventListener('click', clearSettingsSearch);
+
+  document.getElementById('settings-open-default-model-btn')?.addEventListener('click', () => {
+    activeTab = 'quota';
     render();
-    const again = document.getElementById('overview-log-filter') as HTMLInputElement | null;
-    if (again) {
-      again.focus();
-      again.setSelectionRange(usageUiState.logQuery.length, usageUiState.logQuery.length);
+  });
+
+  // 设置页：4 档一键场景预设 & 脱敏配置导出导入 & 分组筛选
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.settings-preset-btn')) {
+    btn.addEventListener('click', async () => {
+      const preset = btn.dataset.preset;
+      if (!preset) return;
+      const mapped = preset === 'full' ? 'prism' : preset;
+      const res = await callAppTool<{ ok: boolean; title?: string; settings?: PluginSettings }>('app_settings_backup', {
+        action: 'apply_preset',
+        presetId: mapped
+      });
+      if (res?.ok && res.settings && overview) {
+        overview = { ...overview, settings: res.settings };
+        syncModuleGates();
+        const presetSpec = getScenePreset(mapped);
+        const presetName = presetSpec ? getScenePresetTitle(presetSpec, resolveUiLocale(overview)) : (res.title || mapped);
+        settingsBackupTip = appText(`已应用：${presetName}`, `Applied: ${presetName}`);
+        applyAppearanceAttributes(res.settings);
+        render();
+      } else {
+        settingsBackupTip = appText('预设应用失败，请重试。', 'Failed to apply preset. Please try again.');
+        render();
+      }
+    });
+  }
+
+  const loadLocalBackupsList = async () => {
+    if (localBackupsLoading) return;
+    localBackupsLoading = true;
+    render();
+    const res = await callAppTool<{ ok: boolean; backups?: LocalBackupFileEntry[] }>('app_settings_backup', {
+      action: 'list_backups'
+    });
+    localBackupsLoading = false;
+    if (res?.ok && Array.isArray(res.backups)) localBackups = res.backups;
+    render();
+  };
+
+  const runConfigExport = async (mode: ConfigBackupMode) => {
+    const res = await callAppTool<{
+      ok: boolean;
+      mode?: ConfigBackupMode;
+      fileName?: string;
+      savedPath?: string;
+      json?: string;
+      strippedFields?: string[];
+      summary?: ConfigBackupSummary;
+    }>('app_settings_backup', {
+      action: 'export',
+      mode,
+      saveToFile: true
+    });
+    if (res?.ok && res.json) {
+      const fileName = res.fileName || `agy-prism-backup-${mode}-${new Date().toISOString().slice(0, 10)}.json`;
+      triggerBlobDownload(fileName, res.json, 'application/json;charset=utf-8');
+      const summary = res.summary ?? {
+        settingsSections: 15,
+        snippetsCount: 0,
+        snippetsIsDefault: true,
+        foldersCount: 0,
+        tagsCount: 0,
+        autoRulesCount: 0,
+        sessionsCount: 0,
+        customLocalesCount: 0,
+        includesSecrets: mode === 'full'
+      };
+      lastExportedBackup = {
+        mode,
+        fileName,
+        savedPath: res.savedPath,
+        json: res.json,
+        summary,
+        strippedFields: res.strippedFields ?? []
+      };
+      if (mode === 'full') {
+        settingsBackupTip = appText(
+          `已导出全部配置（设置 ${summary.settingsSections} 节 · 片段 ${summary.snippetsCount} 条 · 分区 ${summary.foldersCount} / 标签 ${summary.tagsCount} / 规则 ${summary.autoRulesCount} · 自定义语言包 ${summary.customLocalesCount} 个）。`,
+          `Exported full backup (${summary.settingsSections} sections · ${summary.snippetsCount} snippets · ${summary.foldersCount} folders / ${summary.tagsCount} tags / ${summary.autoRulesCount} rules · ${summary.customLocalesCount} custom locales).`
+        );
+      } else {
+        settingsBackupTip =
+          res.strippedFields && res.strippedFields.length > 0
+            ? appText(
+                `已导出脱敏配置，移除 ${res.strippedFields.length} 项敏感信息。`,
+                `Exported sanitized backup (${res.strippedFields.length} sensitive fields stripped).`
+              )
+            : appText('已导出脱敏配置。', 'Exported sanitized backup.');
+      }
+      if (localBackups !== null) {
+        const listRes = await callAppTool<{ ok: boolean; backups?: LocalBackupFileEntry[] }>('app_settings_backup', {
+          action: 'list_backups'
+        });
+        if (listRes?.ok && Array.isArray(listRes.backups)) localBackups = listRes.backups;
+      }
+      render();
+    } else {
+      settingsBackupTip = appText('导出配置失败。', 'Failed to export backup.');
+      const out = document.getElementById('settings-backup-out');
+      if (out) out.textContent = settingsBackupTip;
+    }
+  };
+
+  const runConfigImport = async (payload: { rawJson?: string; backupFileName?: string }) => {
+    const res = await callAppTool<{
+      ok: boolean;
+      settings?: PluginSettings;
+      backupType?: 'full' | 'sanitized' | 'legacy';
+      imported?: ConfigBackupImportDetail;
+      error?: string;
+    }>('app_settings_backup', {
+      action: 'import',
+      ...payload,
+      restoreSecrets: importRestoreSecrets
+    });
+    if (res?.ok && res.settings && overview) {
+      overview = { ...overview, settings: res.settings };
+      snippetsList = null;
+      taxonomyStore = null;
+      taxonomyProjectLabels = {};
+      folderEditingId = null;
+      importPasteDraft = '';
+      syncModuleGates();
+      const detail = res.imported;
+      const parts: string[] = [];
+      if (detail?.settings) parts.push(appText('主配置', 'settings'));
+      if (detail?.snippetsRestored) parts.push(appText(`片段 ${detail.snippetsCount} 条`, `${detail.snippetsCount} snippets`));
+      if (detail?.taxonomyRestored) {
+        parts.push(appText(
+          `分区 ${detail.foldersCount} / 标签 ${detail.tagsCount} / 规则 ${detail.autoRulesCount}`,
+          `${detail.foldersCount} folders / ${detail.tagsCount} tags / ${detail.autoRulesCount} rules`
+        ));
+      }
+      if (detail && detail.customLocalesCount > 0) {
+        parts.push(appText(`自定义语言包 ${detail.customLocalesCount} 个`, `${detail.customLocalesCount} custom locales`));
+      }
+      const secretHint = detail?.restoredSecrets
+        ? appText('已同步恢复 Webhook 配置', 'Webhook URL restored')
+        : appText('保留本机 Webhook 地址', 'local Webhook URL kept');
+      settingsBackupTip = parts.length > 0
+        ? appText(`已导入恢复（${parts.join(' · ')}，${secretHint}）。`, `Imported (${parts.join(' · ')}; ${secretHint}).`)
+        : appText(`已导入配置，${secretHint}。`, `Backup imported (${secretHint}).`);
+      applyAppearanceAttributes(res.settings);
+      render();
+      void refreshOverview();
+    } else {
+      const errText = res?.error || appText('格式错误', 'Invalid format');
+      settingsBackupTip = appText(`导入失败：${errText}`, `Import failed: ${errText}`);
+      const out = document.getElementById('settings-backup-out');
+      if (out) out.textContent = settingsBackupTip;
+    }
+  };
+
+  document.getElementById('settings-export-full-btn')?.addEventListener('click', () => {
+    void runConfigExport('full');
+  });
+
+  document.getElementById('settings-export-btn')?.addEventListener('click', () => {
+    void runConfigExport('sanitized');
+  });
+
+  const runRevealBackup = async (backupFileName?: string) => {
+    const res = await callAppTool<{ ok: boolean; message?: string; error?: string }>('app_settings_backup', {
+      action: 'reveal_backup',
+      ...(backupFileName ? { backupFileName } : {})
+    });
+    settingsBackupTip = res?.ok
+      ? (res.message || appText('已在文件管理器中打开目录。', 'Opened folder in file manager.'))
+      : appText(
+          `打开目录失败：${res?.error || res?.message || '未知错误'}`,
+          `Failed to open folder: ${res?.error || res?.message || 'Unknown error'}`
+        );
+    const out = document.getElementById('settings-backup-out');
+    if (out) out.textContent = settingsBackupTip;
+  };
+
+  const fallbackCopyTextInDom = (text: string): boolean => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+      ta.remove();
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  document.getElementById('settings-backup-copy-btn')?.addEventListener('click', async () => {
+    if (!lastExportedBackup?.json) return;
+    // 优先经 MCP 后端写入系统原生剪贴板，规避沙箱 webview/iframe 对 navigator.clipboard 的拦截
+    const nativeRes = await callAppTool<{ ok: boolean; message?: string; error?: string }>('app_settings_backup', {
+      action: 'copy_backup',
+      rawJson: lastExportedBackup.json,
+      backupFileName: lastExportedBackup.fileName
+    });
+    if (nativeRes?.ok) {
+      settingsBackupTip = appText(
+        '已将导出的配置 JSON 复制到系统剪贴板。',
+        'Copied exported backup JSON to system clipboard.'
+      );
+    } else {
+      let browserCopied = false;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(lastExportedBackup.json);
+          browserCopied = true;
+        }
+      } catch {
+        browserCopied = false;
+      }
+      if (!browserCopied) browserCopied = fallbackCopyTextInDom(lastExportedBackup.json);
+      settingsBackupTip = browserCopied
+        ? appText('已将导出的配置 JSON 复制到剪贴板。', 'Copied exported backup JSON to clipboard.')
+        : appText(
+            `复制失败：${nativeRes?.error || nativeRes?.message || '请点击「打开所在目录」直接获取备份文件。'}`,
+            `Copy failed: ${nativeRes?.error || nativeRes?.message || 'Click "Open Folder" to access the backup file directly.'}`
+          );
+    }
+    const out = document.getElementById('settings-backup-out');
+    if (out) out.textContent = settingsBackupTip;
+  });
+
+  document.getElementById('settings-backup-reveal-btn')?.addEventListener('click', () => {
+    void runRevealBackup(lastExportedBackup?.fileName);
+  });
+
+  document.getElementById('settings-import-btn')?.addEventListener('click', () => {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.json,application/json';
+    picker.addEventListener('change', async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      if (file.size > 2 * 1024 * 1024) {
+        settingsBackupTip = appText('配置文件不能超过 2 MB。', 'Backup file cannot exceed 2 MB.');
+        const out = document.getElementById('settings-backup-out');
+        if (out) out.textContent = settingsBackupTip;
+        return;
+      }
+      try {
+        const text = await file.text();
+        await runConfigImport({ rawJson: text });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        settingsBackupTip = appText(`导入异常：${msg}`, `Import error: ${msg}`);
+        const out = document.getElementById('settings-backup-out');
+        if (out) out.textContent = settingsBackupTip;
+      }
+    });
+    picker.click();
+  });
+
+  const restoreSecretsChk = document.getElementById('settings-import-restore-secrets') as HTMLInputElement | null;
+  restoreSecretsChk?.addEventListener('change', () => {
+    importRestoreSecrets = restoreSecretsChk.checked;
+  });
+
+  const pasteInput = document.getElementById('settings-import-paste-input') as HTMLTextAreaElement | null;
+  pasteInput?.addEventListener('input', () => {
+    importPasteDraft = pasteInput.value;
+  });
+
+  document.getElementById('settings-import-paste-btn')?.addEventListener('click', () => {
+    const text = (pasteInput?.value ?? importPasteDraft).trim();
+    if (!text) {
+      settingsBackupTip = appText('请先粘贴要导入的配置 JSON 内容。', 'Paste the backup JSON content first.');
+      const out = document.getElementById('settings-backup-out');
+      if (out) out.textContent = settingsBackupTip;
+      return;
+    }
+    void runConfigImport({ rawJson: text });
+  });
+
+  document.getElementById('settings-backup-open-dir-btn')?.addEventListener('click', () => {
+    void runRevealBackup();
+  });
+
+  document.getElementById('settings-backup-list-refresh-btn')?.addEventListener('click', () => {
+    void loadLocalBackupsList();
+  });
+
+  if (activeTab === 'settings' && settingsSection === 'backup' && localBackups === null && !localBackupsLoading && !localBackupsAutoFetched) {
+    localBackupsAutoFetched = true;
+    void Promise.resolve().then(() => loadLocalBackupsList());
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.backup-reveal-btn')) {
+    btn.addEventListener('click', () => {
+      const fileName = btn.dataset.backupFile;
+      if (fileName) void runRevealBackup(fileName);
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.backup-restore-btn')) {
+    btn.addEventListener('click', () => {
+      const fileName = btn.dataset.backupFile;
+      if (fileName) void runConfigImport({ backupFileName: fileName });
+    });
+  }
+
+  // 单属性分段/选项按钮通用直绑 helper（直绑到按钮以兼容非冒泡事件，并尊重 disabled 状态）
+  const bindButtonPatch = (
+    selector: string,
+    buildPatch: (btn: HTMLButtonElement) => Record<string, unknown> | null
+  ) => {
+    for (const btn of document.querySelectorAll<HTMLButtonElement>(selector)) {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const patch = buildPatch(btn);
+        if (patch) void updateSettingPatch(patch);
+      });
+    }
+  };
+
+  // 共享预设 + 自定义模型选择绑定（复用于桌宠模型与自动命名模型）
+  const bindModelSelectCluster = (opts: {
+    idPrefix: string;
+    setDraft: (val: string | null) => void;
+    buildPatch: (model: string) => Record<string, unknown>;
+  }) => {
+    const selectEl = document.getElementById(`${opts.idPrefix}-select`) as HTMLSelectElement | null;
+    const customInput = document.getElementById(`${opts.idPrefix}-custom`) as HTMLInputElement | null;
+    const customSave = document.getElementById(`${opts.idPrefix}-save`) as HTMLButtonElement | null;
+    selectEl?.addEventListener('change', () => {
+      const v = selectEl.value;
+      if (v === '__custom__') {
+        opts.setDraft(customInput?.value ?? '');
+        if (customInput) {
+          customInput.style.display = '';
+          customInput.focus();
+        }
+        if (customSave) customSave.style.display = '';
+      } else {
+        opts.setDraft(null);
+        if (customInput) customInput.style.display = 'none';
+        if (customSave) customSave.style.display = 'none';
+        void updateSettingPatch(opts.buildPatch(v));
+      }
+    });
+    customInput?.addEventListener('input', () => {
+      opts.setDraft(customInput.value);
+    });
+    const commitCustomModel = () => {
+      const v = customInput?.value.trim() || '';
+      if (v) {
+        opts.setDraft(null);
+        void updateSettingPatch(opts.buildPatch(v));
+      }
+    };
+    customSave?.addEventListener('click', commitCustomModel);
+    customInput?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        commitCustomModel();
+      }
+    });
+    return { selectEl, customInput };
+  };
+
+  const singlePatchBindings: ReadonlyArray<[string, (btn: HTMLButtonElement) => Record<string, unknown> | null]> = [
+    ['.cli-hud-style-btn', (btn) => (btn.dataset.cliStyle ? { cliHud: { style: btn.dataset.cliStyle } } : null)],
+    ['.i18n-locale-btn', (btn) => (btn.dataset.locale ? { localization: { locale: btn.dataset.locale } } : null)],
+    ['.theme-pick-btn', (btn) => (btn.dataset.theme ? { appearance: { theme: btn.dataset.theme as PrismThemeMode } } : null)],
+    ['.accent-pick-btn', (btn) => (btn.dataset.accent ? { appearance: { accentPreset: btn.dataset.accent as PrismAccentPreset } } : null)],
+    ['.motion-pick-btn', (btn) => (btn.dataset.motion ? { appearance: { motionLevel: btn.dataset.motion as PrismMotionLevel } } : null)],
+    ['.aurora-placement-btn', (btn) => (btn.dataset.auroraPlacement ? { layer2Cdp: { auroraPlacement: btn.dataset.auroraPlacement as PrismAuroraPlacement } } : null)],
+    ['.mascot-effort-btn', (btn) => (btn.dataset.mascotEffort ? { layer2Cdp: { mascotEffort: btn.dataset.mascotEffort as AutoTitleEffort } } : null)],
+    ['.quota-threshold-btn', (btn) => {
+      const th = Number(btn.dataset.threshold || '20');
+      return Number.isFinite(th) ? { quota: { lowThresholdPercent: th } } : null;
+    }],
+    ['.fast-opt-btn', (btn) => (btn.dataset.fastOpt && btn.dataset.val ? { fastSuite: { [btn.dataset.fastOpt]: btn.dataset.val } } : null)],
+    ['.auto-title-effort-btn', (btn) => (btn.dataset.effort ? { autoTitle: { effort: btn.dataset.effort as AutoTitleEffort } } : null)],
+    ['.radar-stall-btn', (btn) => {
+      const sec = Number(btn.dataset.stallSec || '90');
+      return Number.isFinite(sec) ? { notifications: { stalledThresholdSec: sec } } : null;
+    }]
+  ];
+  for (const [selector, builder] of singlePatchBindings) {
+    bindButtonPatch(selector, builder);
+  }
+
+  for (const input of document.querySelectorAll<HTMLInputElement>('.cli-hud-field-chk')) {
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      const key = input.dataset.cliHudKey;
+      if (key) void updateSettingPatch({ cliHud: { [key]: input.checked } });
+    });
+  }
+  document.getElementById('cli-hud-wire-btn')?.addEventListener('click', async () => {
+    cliHudTip = appText('正在备份并接入 CLI…', 'Backing up and wiring CLI...');
+    const out = document.getElementById('cli-hud-out');
+    if (out) out.textContent = cliHudTip;
+    const res = await callAppTool<{ ok: boolean; message?: string }>('app_cli_hud_control', { action: 'wire' });
+    cliHudTip = res?.message || (res?.ok
+      ? appText('已接入 CLI 状态栏', 'CLI status bar wired')
+      : appText('接入失败', 'Failed to wire CLI'));
+    if (res?.ok) {
+      await refreshOverview(false);
+    } else {
+      const latest = document.getElementById('cli-hud-out');
+      if (latest) latest.textContent = cliHudTip;
+    }
+  });
+  document.getElementById('cli-hud-unwire-btn')?.addEventListener('click', async () => {
+    const res = await callAppTool<{ ok: boolean; message?: string }>('app_cli_hud_control', { action: 'unwire' });
+    cliHudTip = res?.message || (res?.ok
+      ? appText('已无损移除', 'Cleanly removed')
+      : appText('移除失败', 'Failed to remove'));
+    if (res?.ok) {
+      await refreshOverview(false);
+    } else {
+      const latest = document.getElementById('cli-hud-out');
+      if (latest) latest.textContent = cliHudTip;
     }
   });
 
-  bindUsageChartInteractions(root, esc);
+  bindSettingsJumps(document);
 
-  // 默认模型实验台：开关与清除
-  const defModelToggle = document.getElementById('default-model-enabled-toggle') as HTMLInputElement | null;
-  defModelToggle?.addEventListener('change', () => {
-    void updateSettingPatch({ defaultModel: { enabled: defModelToggle.checked } });
-  });
-  document.getElementById('clear-default-model-btn')?.addEventListener('click', () => {
-    defaultModelTip = '已清除新建对话默认模型';
-    void updateSettingPatch({
-      defaultModel: { enabled: false, modelLabel: '', effort: 'medium', elementSymbol: '' }
-    });
-  });
-
-  // 设置页：一键场景预设 & 分组筛选
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.settings-preset-btn')) {
-    btn.addEventListener('click', () => {
-      const preset = btn.dataset.preset;
-      if (preset === 'full') {
-        void updateSettingPatch({
-          appearance: { motionLevel: 'full', vialAnimation: true, compactDensity: false },
-          layer2Cdp: { mascot: true, taskProgress: true, theme: true }
-        });
-      } else if (preset === 'focus') {
-        void updateSettingPatch({
-          appearance: { motionLevel: 'subtle', vialAnimation: true, compactDensity: true },
-          layer2Cdp: { mascot: false, taskProgress: true }
-        });
-      } else if (preset === 'eco') {
-        void updateSettingPatch({
-          appearance: { motionLevel: 'off', vialAnimation: false },
-          layer2Cdp: { mascot: false }
-        });
-      }
-    });
-  }
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.settings-nav-pill, .settings-sec-jump-btn')) {
-    btn.addEventListener('click', () => {
-      const sec = btn.dataset.settingsSec as SettingsSectionId | undefined;
-      if (sec) {
-        settingsSection = sec;
-        render();
-      }
-    });
-  }
-
-  // 多语言切换 / 导出模板 / 重扫
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.i18n-locale-btn')) {
-    btn.addEventListener('click', () => {
-      const locale = btn.dataset.locale;
-      if (locale) void updateSettingPatch({ localization: { locale } });
-    });
-  }
-
-  const i18nOutEl = document.getElementById('i18n-action-out');
+  // 多语言导出模板 / 重扫（带 reqSeq 防并发乱序与 DOM 重查）
+  const setI18nOutText = (text: string) => {
+    const el = document.getElementById('i18n-action-out');
+    if (el) el.textContent = text;
+  };
   document.getElementById('i18n-export-template-btn')?.addEventListener('click', async () => {
-    if (i18nOutEl) i18nOutEl.textContent = '正在导出自定义语言包模板...';
-    const res = await callAppTool<{ ok: boolean; filePath?: string; localizationInfo?: LocalizationOverviewInfo; error?: string }>(
-      'app_locale_control',
-      { action: 'export_template' }
-    );
-    if (res?.ok) {
-      if (res.localizationInfo && overview) overview = { ...overview, localizationInfo: res.localizationInfo };
-      if (i18nOutEl) i18nOutEl.textContent = `模板已导出：${res.filePath}（复制重命名为如 ja.json 并编辑后点击重扫即可）`;
-    } else if (i18nOutEl) {
-      i18nOutEl.textContent = `导出失败：${res?.error || '未知错误'}`;
+    const reqId = ++i18nActionReqSeq;
+    setI18nOutText(appText('正在导出模板…', 'Exporting template...'));
+    try {
+      const res = await callAppTool<{ ok: boolean; filePath?: string; localizationInfo?: LocalizationOverviewInfo; error?: string }>(
+        'app_locale_control',
+        { action: 'export_template' }
+      );
+      if (reqId !== i18nActionReqSeq) return;
+      if (res?.ok) {
+        if (res.localizationInfo && overview) overview = { ...overview, localizationInfo: res.localizationInfo };
+        setI18nOutText(appText(`模板已导出：${res.filePath}`, `Template exported: ${res.filePath}`));
+      } else {
+        const errText = res?.error || appText('未知错误', 'Unknown error');
+        setI18nOutText(appText(`导出失败：${errText}`, `Export failed: ${errText}`));
+      }
+    } catch (err) {
+      if (reqId !== i18nActionReqSeq) return;
+      const errText = err instanceof Error ? err.message : String(err);
+      setI18nOutText(appText(`导出失败：${errText}`, `Export failed: ${errText}`));
     }
   });
 
   document.getElementById('i18n-rescan-btn')?.addEventListener('click', async () => {
-    if (i18nOutEl) i18nOutEl.textContent = '正在扫描扩展语言目录...';
-    const res = await callAppTool<{ ok: boolean; localizationInfo?: LocalizationOverviewInfo; activeCustomLocalePack?: LocalePack | null }>(
-      'app_locale_control',
-      { action: 'list' }
-    );
-    if (res?.ok && res.localizationInfo && overview) {
-      if (res.activeCustomLocalePack) registerLocalePack(res.activeCustomLocalePack);
-      overview = {
-        ...overview,
-        localizationInfo: res.localizationInfo,
-        activeCustomLocalePack: res.activeCustomLocalePack ?? null
-      };
-      render();
-      const nextOut = document.getElementById('i18n-action-out');
-      if (nextOut) {
-        nextOut.textContent = `扫描完成：共识别 ${res.localizationInfo.available.length} 套可用语言，预留 ${res.localizationInfo.reservedFuture.length} 个扩展槽。`;
+    const reqId = ++i18nActionReqSeq;
+    setI18nOutText(appText('正在扫描语言包…', 'Scanning locale packs...'));
+    try {
+      const res = await callAppTool<{ ok: boolean; localizationInfo?: LocalizationOverviewInfo; activeCustomLocalePack?: LocalePack | null; error?: string }>(
+        'app_locale_control',
+        { action: 'list' }
+      );
+      if (reqId !== i18nActionReqSeq) return;
+      if (res?.ok && res.localizationInfo && overview) {
+        if (res.activeCustomLocalePack) registerLocalePack(res.activeCustomLocalePack);
+        overview = {
+          ...overview,
+          localizationInfo: res.localizationInfo,
+          activeCustomLocalePack: res.activeCustomLocalePack ?? null
+        };
+        render();
+        const total = res.localizationInfo.available.length;
+        setI18nOutText(appText(`已找到 ${total} 套语言包。`, `Found ${total} locale packs.`));
+      } else {
+        const errText = res?.error || appText('未知错误', 'Unknown error');
+        setI18nOutText(appText(`扫描失败：${errText}`, `Scan failed: ${errText}`));
       }
+    } catch (err) {
+      if (reqId !== i18nActionReqSeq) return;
+      const errText = err instanceof Error ? err.message : String(err);
+      setI18nOutText(appText(`扫描失败：${errText}`, `Scan failed: ${errText}`));
     }
   });
 
-  // 主题、强调色、动效强度、宠物物种、低额度阈值
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.theme-pick-btn')) {
-    btn.addEventListener('click', () => {
-      const theme = btn.dataset.theme as PrismThemeMode | undefined;
-      if (theme) void updateSettingPatch({ appearance: { theme } });
-    });
-  }
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.accent-pick-btn')) {
-    btn.addEventListener('click', () => {
-      const accentPreset = btn.dataset.accent as PrismAccentPreset | undefined;
-      if (accentPreset) void updateSettingPatch({ appearance: { accentPreset } });
-    });
-  }
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.motion-pick-btn')) {
-    btn.addEventListener('click', () => {
-      const motionLevel = btn.dataset.motion as PrismMotionLevel | undefined;
-      if (motionLevel) void updateSettingPatch({ appearance: { motionLevel } });
-    });
-  }
+  // 宠物阵容多选
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.mascot-pick-btn')) {
     btn.addEventListener('click', () => {
       const sp = btn.dataset.species as MascotSpecies | undefined;
@@ -757,13 +2362,19 @@ function bindEvents(data: OverviewPayload): void {
       let nextRoster: MascotSpecies[];
       if (existingIdx >= 0) {
         if (currentRoster.length <= 1) {
-          showHint('至少保留 1 只出战宠物；若想隐藏全部宠物请关闭上方总开关。');
+          showHint(appText(
+            '至少保留 1 只出战宠物；若想隐藏全部宠物请关闭上方总开关。',
+            'Keep at least 1 active pet; turn off the master toggle above to hide all pets.'
+          ));
           return;
         }
         nextRoster = currentRoster.filter((item) => item !== sp);
       } else {
         if (currentRoster.length >= 6) {
-          showHint('最多同时选择 6 只宠物，请先点击取消一只已选宠物。');
+          showHint(appText(
+            '最多同时选择 6 只宠物，请先点击取消一只已选宠物。',
+            'You can select up to 6 pets at once. Deselect one first.'
+          ));
           return;
         }
         nextRoster = [...currentRoster, sp];
@@ -783,59 +2394,137 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
-  const mascotModelSelect = document.getElementById('mascot-model-select') as HTMLSelectElement | null;
-  const mascotCustomModelInput = document.getElementById('mascot-model-custom') as HTMLInputElement | null;
-  const mascotCustomModelSave = document.getElementById('mascot-model-save') as HTMLButtonElement | null;
-  mascotModelSelect?.addEventListener('change', () => {
-    const v = mascotModelSelect.value;
-    if (v === '__custom__') {
-      if (mascotCustomModelInput) {
-        mascotCustomModelInput.style.display = '';
-        mascotCustomModelInput.focus();
-      }
-      if (mascotCustomModelSave) mascotCustomModelSave.style.display = '';
-    } else {
-      if (mascotCustomModelInput) mascotCustomModelInput.style.display = 'none';
-      if (mascotCustomModelSave) mascotCustomModelSave.style.display = 'none';
-      void updateSettingPatch({ layer2Cdp: { mascotModel: v } });
-    }
+  bindModelSelectCluster({
+    idPrefix: 'mascot-model',
+    setDraft: (val) => { mascotModelDraft = val; },
+    buildPatch: (model) => ({ layer2Cdp: { mascotModel: model } })
   });
-  const commitMascotCustomModel = () => {
-    const v = mascotCustomModelInput?.value.trim() || '';
-    if (v) void updateSettingPatch({ layer2Cdp: { mascotModel: v } });
+  for (const input of document.querySelectorAll<HTMLInputElement>('input[data-aurora-breathing-toggle]')) {
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      void updateSettingPatch({ layer2Cdp: { auroraBreathing: input.checked } });
+    });
+  }
+  const clearAuroraColorSaveTimer = () => {
+    if (auroraColorSaveTimer !== null) {
+      window.clearTimeout(auroraColorSaveTimer);
+      auroraColorSaveTimer = null;
+    }
   };
-  mascotCustomModelSave?.addEventListener('click', commitMascotCustomModel);
-  mascotCustomModelInput?.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      commitMascotCustomModel();
-    }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.aurora-preset-btn')) {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const preset = btn.dataset.auroraPreset as PrismAuroraColorPreset | undefined;
+      if (!preset) return;
+      // 取消未落盘的自定义取色器防抖回调，防止刚切回预设后被延迟回调覆盖回 custom
+      clearAuroraColorSaveTimer();
+      void updateSettingPatch({ layer2Cdp: { auroraColorPreset: preset } });
+    });
+  }
+  const AURORA_ADD_CANDIDATES = ['#34d399', '#38bdf8', '#c084fc', '#fb7185', '#fbbf24', '#22d3ee', '#a78bfa'];
+  let auroraCustomDraftColors = normalizeAuroraCustomColors(overview?.settings.layer2Cdp.auroraCustomColors);
+  const syncAuroraCustomPreviewDom = (colors: string[]) => {
+    const gradient = buildAuroraPreviewGradient(colors);
+    const previewBar = document.getElementById('aurora-palette-preview-bar');
+    if (previewBar) previewBar.style.background = gradient;
+    const customChipBar = document.querySelector<HTMLElement>('.aurora-preset-btn[data-aurora-preset="custom"] .ps-aurora-chip-bar');
+    if (customChipBar) customChipBar.style.background = gradient;
+  };
+  const commitAuroraCustomColors = (colors: string[]) => {
+    clearAuroraColorSaveTimer();
+    const normalized = normalizeAuroraCustomColors(colors);
+    auroraCustomDraftColors = [...normalized];
+    syncAuroraCustomPreviewDom(normalized);
+    void updateSettingPatch({ layer2Cdp: { auroraColorPreset: 'custom', auroraCustomColors: normalized } });
+  };
+  for (const input of document.querySelectorAll<HTMLInputElement>('.aurora-custom-color-input')) {
+    const idx = Number.parseInt(input.dataset.auroraStopIndex || '-1', 10);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    input.addEventListener('input', () => {
+      if (input.disabled) return;
+      const hex = normalizeHexColor(input.value);
+      if (!hex || idx >= auroraCustomDraftColors.length) return;
+      auroraCustomDraftColors[idx] = hex;
+      const swatch = document.querySelector<HTMLElement>(`[data-aurora-swatch-index="${idx}"]`);
+      if (swatch) swatch.style.background = hex;
+      const hexInput = document.querySelector<HTMLInputElement>(`.aurora-custom-hex-input[data-aurora-stop-index="${idx}"]`);
+      if (hexInput && hexInput.value !== hex) hexInput.value = hex;
+      syncAuroraCustomPreviewDom(auroraCustomDraftColors);
+      clearAuroraColorSaveTimer();
+      const snapshot = [...auroraCustomDraftColors];
+      auroraColorSaveTimer = window.setTimeout(() => {
+        auroraColorSaveTimer = null;
+        void updateSettingPatch({ layer2Cdp: { auroraColorPreset: 'custom', auroraCustomColors: snapshot } });
+      }, 140);
+    });
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      const hex = normalizeHexColor(input.value);
+      if (!hex || idx >= auroraCustomDraftColors.length) return;
+      const next = [...auroraCustomDraftColors];
+      next[idx] = hex;
+      commitAuroraCustomColors(next);
+    });
+  }
+  for (const input of document.querySelectorAll<HTMLInputElement>('.aurora-custom-hex-input')) {
+    const idx = Number.parseInt(input.dataset.auroraStopIndex || '-1', 10);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    const applyHexInput = () => {
+      if (input.disabled) return;
+      const hex = normalizeHexColor(input.value);
+      if (!hex || idx >= auroraCustomDraftColors.length) {
+        input.value = auroraCustomDraftColors[idx] ?? DEFAULT_AURORA_CUSTOM_COLORS[0];
+        return;
+      }
+      input.value = hex;
+      const colorInput = document.querySelector<HTMLInputElement>(`.aurora-custom-color-input[data-aurora-stop-index="${idx}"]`);
+      if (colorInput) colorInput.value = hex;
+      const swatch = document.querySelector<HTMLElement>(`[data-aurora-swatch-index="${idx}"]`);
+      if (swatch) swatch.style.background = hex;
+      const next = [...auroraCustomDraftColors];
+      next[idx] = hex;
+      commitAuroraCustomColors(next);
+    };
+    input.addEventListener('change', applyHexInput);
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        applyHexInput();
+      }
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.aurora-custom-remove-btn')) {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const idx = Number.parseInt(btn.dataset.auroraStopIndex || '-1', 10);
+      if (!Number.isInteger(idx) || idx < 0 || auroraCustomDraftColors.length <= MIN_AURORA_CUSTOM_COLORS) return;
+      const next = auroraCustomDraftColors.filter((_, i) => i !== idx);
+      commitAuroraCustomColors(next);
+    });
+  }
+  const auroraAddBtn = document.getElementById('aurora-custom-add-btn') as HTMLButtonElement | null;
+  auroraAddBtn?.addEventListener('click', () => {
+    if (auroraAddBtn.disabled || auroraCustomDraftColors.length >= MAX_AURORA_CUSTOM_COLORS) return;
+    const pick = AURORA_ADD_CANDIDATES.find((c) => !auroraCustomDraftColors.includes(c)) ?? '#f472b6';
+    commitAuroraCustomColors([...auroraCustomDraftColors, pick]);
   });
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.mascot-effort-btn')) {
-    btn.addEventListener('click', () => {
-      const eff = btn.dataset.mascotEffort as AutoTitleEffort | undefined;
-      if (eff) void updateSettingPatch({ layer2Cdp: { mascotEffort: eff } });
+  const auroraAccentBtn = document.getElementById('aurora-custom-from-accent-btn') as HTMLButtonElement | null;
+  auroraAccentBtn?.addEventListener('click', () => {
+    if (auroraAccentBtn.disabled) return;
+    const accentColors = resolveAuroraHexColors({
+      accentPreset: overview?.settings.appearance.accentPreset,
+      colorPreset: 'follow'
     });
-  }
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.quota-threshold-btn')) {
-    btn.addEventListener('click', () => {
-      const th = Number(btn.dataset.threshold || '20');
-      if (Number.isFinite(th)) void updateSettingPatch({ quota: { lowThresholdPercent: th } });
-    });
-  }
+    commitAuroraCustomColors(accentColors);
+  });
+  const auroraResetBtn = document.getElementById('aurora-custom-reset-btn') as HTMLButtonElement | null;
+  auroraResetBtn?.addEventListener('click', () => {
+    if (auroraResetBtn.disabled) return;
+    commitAuroraCustomColors([...DEFAULT_AURORA_CUSTOM_COLORS]);
+  });
 
   // 通用开/关切换
-  for (const input of document.querySelectorAll<HTMLInputElement>('input[data-toggle-key]')) {
-    input.addEventListener('change', () => {
-      const key = input.dataset.toggleKey || '';
-      const parts = key.split('.').filter(Boolean);
-      if (parts.length === 2) {
-        void updateSettingPatch({ [parts[0]]: { [parts[1]]: input.checked } });
-      } else if (parts.length === 3) {
-        void updateSettingPatch({ [parts[0]]: { [parts[1]]: { [parts[2]]: input.checked } } });
-      }
-    });
-  }
+  bindSettingToggles(document);
 
   // 设置首页「监控与数据」模块总开关（联动三项核心只读模块）
   for (const input of document.querySelectorAll<HTMLInputElement>('input[data-module-core-toggle]')) {
@@ -850,191 +2539,191 @@ function bindEvents(data: OverviewPayload): void {
     });
   }
 
-  // 运行诊断：手动温和重启宿主以开启调试端口
+  // 运行诊断：手动温和重启宿主以开启调试端口 / 强制刷新插件冲突检测
   document.getElementById('l2-relaunch-btn')?.addEventListener('click', async () => {
     const out = document.getElementById('l2-relaunch-out');
-    if (out) out.textContent = '正在检查宿主进程并触发温和重启…';
+    if (out) out.textContent = appText('正在检查宿主进程并触发温和重启…', 'Checking host process and triggering gentle relaunch...');
     const res = await callAppTool<{ ok: boolean; message?: string }>('app_relaunch_host_cdp', {});
-    if (out) out.textContent = res?.message || (res?.ok ? '已触发重启' : '触发重启失败');
+    if (out) {
+      out.textContent = res?.message || (res?.ok
+        ? appText('已触发重启', 'Relaunch triggered')
+        : appText('触发重启失败', 'Failed to trigger relaunch'));
+    }
+  });
+  document.getElementById('conflict-doctor-refresh-btn')?.addEventListener('click', () => {
+    void refreshConflictDoctor(true);
   });
 
-  // agy-fast 选项与操作
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.fast-opt-btn')) {
-    btn.addEventListener('click', () => {
-      const field = btn.dataset.fastOpt;
-      const val = btn.dataset.val;
-      if (field && val) void updateSettingPatch({ fastSuite: { [field]: val } });
-    });
-  }
-
-  const runFastBenchmark = async (recent = 10) => {
-    const safeRecent = Math.max(1, Math.min(50, Math.round(recent)));
+  // agy-fast 异步面板动作统一编排（基准分析、上游检查、上游同步共享 reqSeq 与异常兜底）
+  const runFastActionTask = async <T extends { ok?: boolean; error?: string }>(opts: {
+    action: FastActionOutputState['action'];
+    title: string;
+    loadingText: string;
+    triggerId: string;
+    recent?: number;
+    params: Record<string, unknown>;
+    errorLabel: [string, string];
+    buildDone: (res: T | null) => { state: Partial<FastActionOutputState>; refreshAfter?: boolean };
+  }) => {
     const reqId = ++fastActionReqSeq;
-    fastActionOutput = {
-      action: 'benchmark',
-      title: `提速基准可视化报告（近 ${safeRecent} 会话）`,
-      text: `正在离线分析最近 ${safeRecent} 个会话的提速基准...`,
-      running: true,
-      recent: safeRecent,
-      status: 'info',
-      benchmark: null,
-      triggerId: 'fast-benchmark-btn'
+    const base = {
+      action: opts.action,
+      title: opts.title,
+      triggerId: opts.triggerId,
+      ...(opts.recent !== undefined ? { recent: opts.recent, benchmark: null } : {})
     };
+    fastActionOutput = { ...base, text: opts.loadingText, running: true, status: 'info' };
     syncFastActionPanel();
     try {
-      const res = await callAppTool<AgyFastBenchmarkResult>('app_agy_fast_control', {
-        action: 'benchmark',
-        recent: safeRecent
-      });
+      const res = await callAppTool<T>('app_agy_fast_control', opts.params);
       if (reqId !== fastActionReqSeq) return;
-      if (res?.ok) {
-        const parsedReport = res.report ?? parseLegacyBenchmarkMarkdown(res.output || '');
-        fastActionOutput = {
-          action: 'benchmark',
-          title: `提速基准可视化报告（近 ${res.recent ?? safeRecent} 会话）`,
-          text: res.output || '本地暂无可分析的 Antigravity 会话日志',
-          running: false,
-          recent: res.recent ?? safeRecent,
-          status: 'ok',
-          benchmark: parsedReport,
-          warning:
-            res.warning ||
-            (!res.report && parsedReport ? '当前后台 MCP 进程仍为旧版，重载窗口后将补齐「启用 vs 未启用」分组对比。' : undefined),
-          generatedAtMs: res.generatedAtMs || Date.now(),
-          triggerId: 'fast-benchmark-btn'
-        };
-      } else {
-        fastActionOutput = {
-          action: 'benchmark',
-          title: `提速基准可视化报告（近 ${safeRecent} 会话）`,
-          text: `基准失败：${res?.error || '未知错误'}`,
-          running: false,
-          recent: safeRecent,
-          status: 'error',
-          benchmark: null,
-          triggerId: 'fast-benchmark-btn'
-        };
-      }
+      const done = opts.buildDone(res);
+      fastActionOutput = { ...base, running: false, status: 'ok', text: '', ...done.state };
       syncFastActionPanel();
+      if (done.refreshAfter) await refreshOverview(false);
     } catch (err) {
       if (reqId !== fastActionReqSeq) return;
+      const errText = err instanceof Error ? err.message : String(err);
       fastActionOutput = {
-        action: 'benchmark',
-        title: `提速基准可视化报告（近 ${safeRecent} 会话）`,
-        text: `基准失败：${err instanceof Error ? err.message : String(err)}`,
+        ...base,
+        text: appText(`${opts.errorLabel[0]}：${errText}`, `${opts.errorLabel[1]}: ${errText}`),
         running: false,
-        recent: safeRecent,
-        status: 'error',
-        benchmark: null,
-        triggerId: 'fast-benchmark-btn'
+        status: 'error'
       };
       syncFastActionPanel();
     }
   };
 
-  document.getElementById('fast-check-update-btn')?.addEventListener('click', async () => {
-    const reqId = ++fastActionReqSeq;
-    fastActionOutput = {
+  const runFastBenchmark = async (recent = 10) => {
+    const safeRecent = Math.max(1, Math.min(50, Math.round(recent)));
+    const benchTitle = (n: number) => appText(
+      `提速基准可视化报告（近 ${n} 会话）`,
+      `Acceleration Benchmark Report (last ${n} chats)`
+    );
+    await runFastActionTask<AgyFastBenchmarkResult>({
+      action: 'benchmark',
+      title: benchTitle(safeRecent),
+      loadingText: appText(
+        `正在离线分析最近 ${safeRecent} 个会话的提速基准...`,
+        `Analyzing acceleration benchmark for the last ${safeRecent} chats offline...`
+      ),
+      triggerId: 'fast-benchmark-btn',
+      recent: safeRecent,
+      params: { action: 'benchmark', recent: safeRecent },
+      errorLabel: ['基准失败', 'Benchmark failed'],
+      buildDone: (res) => {
+        if (res?.ok) {
+          const parsedReport = res.report ?? parseLegacyBenchmarkMarkdown(res.output || '');
+          const resolvedRecent = res.recent ?? safeRecent;
+          return {
+            state: {
+              title: benchTitle(resolvedRecent),
+              text: res.output || appText('本地暂无可分析的 Antigravity 会话日志', 'No local Antigravity conversation logs found to analyze'),
+              recent: resolvedRecent,
+              status: 'ok',
+              benchmark: parsedReport,
+              warning:
+                res.warning ||
+                (!res.report && parsedReport
+                  ? appText(
+                      '当前后台 MCP 进程仍为旧版，重载窗口后将补齐「启用 vs 未启用」分组对比。',
+                      'Background MCP process is an older build; reload the window to enable Enabled vs Disabled comparison.'
+                    )
+                  : undefined),
+              generatedAtMs: res.generatedAtMs || Date.now()
+            }
+          };
+        }
+        const errText = res?.error || appText('未知错误', 'Unknown error');
+        return {
+          state: {
+            text: appText(`基准失败：${errText}`, `Benchmark failed: ${errText}`),
+            status: 'error',
+            benchmark: null
+          }
+        };
+      }
+    });
+  };
+
+  document.getElementById('fast-check-update-btn')?.addEventListener('click', () => {
+    void runFastActionTask<{
+      ok: boolean;
+      currentVersion?: string;
+      latestVersion?: string;
+      latestCommit?: string;
+      hasUpdate?: boolean;
+      error?: string;
+    }>({
       action: 'check_update',
-      title: '上游版本检查',
-      text: '正在检测上游最新版本...',
-      running: true,
-      status: 'info',
-      triggerId: 'fast-check-update-btn'
-    };
-    syncFastActionPanel();
-    try {
-      const res = await callAppTool<{
-        ok: boolean;
-        currentVersion?: string;
-        latestVersion?: string;
-        latestCommit?: string;
-        hasUpdate?: boolean;
-        error?: string;
-      }>('app_agy_fast_control', { action: 'check_update' });
-      if (reqId !== fastActionReqSeq) return;
-      fastActionOutput = {
-        action: 'check_update',
-        title: '上游版本检查',
-        text: res?.ok
-          ? `当前版本：${res.currentVersion} | 上游最新：${res.latestVersion} (${(res.latestCommit || '').slice(0, 7)}) | ${res.hasUpdate ? '发现新版本，可点击「一键同步上游」更新' : '已是最新版本'}`
-          : `检查失败：${res?.error || '网络不可用'}`,
-        running: false,
-        status: res?.ok ? 'ok' : 'error',
-        generatedAtMs: Date.now(),
-        triggerId: 'fast-check-update-btn'
-      };
-      syncFastActionPanel();
-    } catch (err) {
-      if (reqId !== fastActionReqSeq) return;
-      fastActionOutput = {
-        action: 'check_update',
-        title: '上游版本检查',
-        text: `检查失败：${err instanceof Error ? err.message : String(err)}`,
-        running: false,
-        status: 'error',
-        triggerId: 'fast-check-update-btn'
-      };
-      syncFastActionPanel();
-    }
+      title: appText('上游版本检查', 'Upstream Version Check'),
+      loadingText: appText('正在检测上游最新版本...', 'Checking latest upstream version...'),
+      triggerId: 'fast-check-update-btn',
+      params: { action: 'check_update' },
+      errorLabel: ['检查失败', 'Check failed'],
+      buildDone: (res) => {
+        const commitShort = (res?.latestCommit || '').slice(0, 7);
+        const statusSuffix = res?.hasUpdate
+          ? appText('发现新版本，可点击「一键同步上游」更新', 'Update available — click "Sync Upstream" to update')
+          : appText('已是最新版本', 'Already up to date');
+        return {
+          state: {
+            text: res?.ok
+              ? appText(
+                  `当前版本：${res.currentVersion} | 上游最新：${res.latestVersion} (${commitShort}) | ${statusSuffix}`,
+                  `Current: ${res.currentVersion} | Latest: ${res.latestVersion} (${commitShort}) | ${statusSuffix}`
+                )
+              : appText(
+                  `检查失败：${res?.error || '网络不可用'}`,
+                  `Check failed: ${res?.error || 'Network unavailable'}`
+                ),
+            status: res?.ok ? 'ok' : 'error',
+            generatedAtMs: Date.now()
+          }
+        };
+      }
+    });
   });
 
-  document.getElementById('fast-sync-upstream-btn')?.addEventListener('click', async () => {
-    const reqId = ++fastActionReqSeq;
-    fastActionOutput = {
+  document.getElementById('fast-sync-upstream-btn')?.addEventListener('click', () => {
+    void runFastActionTask<{
+      ok: boolean;
+      previousVersion?: string;
+      newVersion?: string;
+      commit?: string;
+      toolsVerified?: string[];
+      error?: string;
+    }>({
       action: 'sync_upstream',
-      title: '上游版本同步',
-      text: '正在拉取上游并验证工具连通性...',
-      running: true,
-      status: 'info',
-      triggerId: 'fast-sync-upstream-btn'
-    };
-    syncFastActionPanel();
-    try {
-      const res = await callAppTool<{
-        ok: boolean;
-        previousVersion?: string;
-        newVersion?: string;
-        commit?: string;
-        toolsVerified?: string[];
-        error?: string;
-      }>('app_agy_fast_control', { action: 'sync_upstream' });
-      if (reqId !== fastActionReqSeq) return;
-      if (res?.ok) {
-        fastActionOutput = {
-          action: 'sync_upstream',
-          title: '上游版本同步',
-          text: `同步成功：${res.previousVersion} → ${res.newVersion} (${(res.commit || '').slice(0, 7)})`,
-          running: false,
-          status: 'ok',
-          generatedAtMs: Date.now(),
-          triggerId: 'fast-sync-upstream-btn'
+      title: appText('上游版本同步', 'Upstream Sync'),
+      loadingText: appText('正在拉取上游并验证工具连通性...', 'Pulling upstream and verifying tool connectivity...'),
+      triggerId: 'fast-sync-upstream-btn',
+      params: { action: 'sync_upstream' },
+      errorLabel: ['同步失败', 'Sync failed'],
+      buildDone: (res) => {
+        if (res?.ok) {
+          const commitShort = (res.commit || '').slice(0, 7);
+          return {
+            state: {
+              text: appText(
+                `同步成功：${res.previousVersion} → ${res.newVersion} (${commitShort})`,
+                `Synced: ${res.previousVersion} → ${res.newVersion} (${commitShort})`
+              ),
+              status: 'ok',
+              generatedAtMs: Date.now()
+            },
+            refreshAfter: true
+          };
+        }
+        const errText = res?.error || appText('未知错误', 'Unknown error');
+        return {
+          state: {
+            text: appText(`同步失败：${errText}`, `Sync failed: ${errText}`),
+            status: 'error'
+          }
         };
-        syncFastActionPanel();
-        await refreshOverview(false);
-      } else {
-        fastActionOutput = {
-          action: 'sync_upstream',
-          title: '上游版本同步',
-          text: `同步失败：${res?.error || '未知错误'}`,
-          running: false,
-          status: 'error',
-          triggerId: 'fast-sync-upstream-btn'
-        };
-        syncFastActionPanel();
       }
-    } catch (err) {
-      if (reqId !== fastActionReqSeq) return;
-      fastActionOutput = {
-        action: 'sync_upstream',
-        title: '上游版本同步',
-        text: `同步失败：${err instanceof Error ? err.message : String(err)}`,
-        running: false,
-        status: 'error',
-        triggerId: 'fast-sync-upstream-btn'
-      };
-      syncFastActionPanel();
-    }
+    });
   });
 
   document.getElementById('fast-benchmark-btn')?.addEventListener('click', () => {
@@ -1078,93 +2767,179 @@ function bindEvents(data: OverviewPayload): void {
     title?: string;
     reason?: string;
     modelUsed?: string;
-    ruleMode?: 'default' | 'custom';
+    ruleMode?: 'default' | 'preset' | 'custom';
+    rulePreset?: AutoTitleRulePresetId;
+    ruleLabel?: string;
     durationMs?: number;
     error?: string;
   };
 
   const formatTitleRes = (res: TitleCtrlRes | null, action: 'preview' | 'apply'): string => {
-    if (!res) return '调用失败（无返回）';
+    if (!res) return appText('调用失败（无返回）', 'Request failed (empty response)');
+    const loc = resolveUiLocale(overview);
+    const localizedPreset = getAutoTitleRuleLocalized(getAutoTitleRulePreset(res.rulePreset), loc);
+    const ruleTag =
+      res.ruleLabel ||
+      (res.ruleMode === 'custom'
+        ? appText('自定义规则', 'Custom Rule')
+        : appText(`预置 · ${localizedPreset.label}`, `Preset · ${localizedPreset.label}`));
     const meta = res.modelUsed
-      ? ` [${res.modelUsed} · ${res.ruleMode === 'custom' ? '自定义规则' : '默认规则'}${res.durationMs ? ` · ${(res.durationMs / 1000).toFixed(1)}s` : ''}]`
+      ? ` [${res.modelUsed} · ${ruleTag}${res.durationMs ? ` · ${(res.durationMs / 1000).toFixed(1)}s` : ''}]`
       : '';
     if (res.ok && res.title) {
-      const prefix = action === 'apply' ? (res.status === 'applied' ? '已更新标题' : `结果(${res.status})`) : `候选预览(${res.status})`;
-      return `${prefix}：${res.title}${res.reason ? `（${res.reason}）` : ''}${meta}`;
+      const prefix =
+        action === 'apply'
+          ? res.status === 'applied'
+            ? appText('已更新标题', 'Title updated')
+            : appText(`结果(${res.status})`, `Result (${res.status})`)
+          : appText(`候选预览(${res.status})`, `Candidate preview (${res.status})`);
+      return appText(
+        `${prefix}：${res.title}${res.reason ? `（${res.reason}）` : ''}${meta}`,
+        `${prefix}: ${res.title}${res.reason ? ` (${res.reason})` : ''}${meta}`
+      );
     }
-    return `未成功（${res.error || res.status || '失败'}）${res.title ? ` · 原始候选：${res.title}` : ''}${meta}`;
+    const errText = res.error || res.status || appText('失败', 'Failed');
+    return appText(
+      `未成功（${errText}）${res.title ? ` · 原始候选：${res.title}` : ''}${meta}`,
+      `Failed (${errText})${res.title ? ` · Raw candidate: ${res.title}` : ''}${meta}`
+    );
   };
 
-  const modelSelect = document.getElementById('auto-title-model-select') as HTMLSelectElement | null;
-  const customModelInput = document.getElementById('auto-title-model-custom') as HTMLInputElement | null;
-  const customModelSave = document.getElementById('auto-title-model-save') as HTMLButtonElement | null;
-  modelSelect?.addEventListener('change', () => {
-    const v = modelSelect.value;
-    if (v === '__custom__') {
-      if (customModelInput) {
-        customModelInput.style.display = '';
-        customModelInput.focus();
-      }
-      if (customModelSave) customModelSave.style.display = '';
-    } else {
-      if (customModelInput) customModelInput.style.display = 'none';
-      if (customModelSave) customModelSave.style.display = 'none';
-      void updateSettingPatch({ autoTitle: { model: v } });
-    }
-  });
-  customModelSave?.addEventListener('click', () => {
-    const v = customModelInput?.value.trim() || '';
-    if (v) void updateSettingPatch({ autoTitle: { model: v } });
+  const { selectEl: modelSelect, customInput: customModelInput } = bindModelSelectCluster({
+    idPrefix: 'auto-title-model',
+    setDraft: (val) => { autoTitleModelDraft = val; },
+    buildPatch: (model) => ({ autoTitle: { model } })
   });
 
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.auto-title-effort-btn')) {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.auto-title-rule-mode-btn')) {
     btn.addEventListener('click', () => {
-      const eff = btn.dataset.effort as AutoTitleEffort | undefined;
-      if (eff) void updateSettingPatch({ autoTitle: { effort: eff } });
+      const mode = btn.dataset.ruleMode as AutoTitleRuleMode | undefined;
+      if (mode !== 'preset' && mode !== 'custom') return;
+      if (mode === data.settings.autoTitle.ruleMode) return;
+      const presetLabel = getAutoTitleRuleLocalized(getAutoTitleRulePreset(data.settings.autoTitle.rulePreset), resolveUiLocale(overview)).label;
+      autoTitleTip =
+        mode === 'preset'
+          ? appText(`已切换为预置规则「${presetLabel}」（即刻生效）`, `Switched to preset rule "${presetLabel}" (active immediately)`)
+          : appText('已切换为自定义规则，编辑后点击「保存规则」即可生效。', 'Switched to custom rule. Edit and click "Save Rule" to apply.');
+      void updateSettingPatch({ autoTitle: { ruleMode: mode } });
     });
   }
 
+  for (const card of document.querySelectorAll<HTMLButtonElement>('.auto-title-rule-preset-card')) {
+    card.addEventListener('click', () => {
+      const presetId = card.dataset.rulePreset;
+      if (!isAutoTitleRulePresetId(presetId)) return;
+      const presetLabel = getAutoTitleRuleLocalized(getAutoTitleRulePreset(presetId), resolveUiLocale(overview)).label;
+      autoTitleTip = appText(
+        `已选择预置规则「${presetLabel}」（即刻生效）`,
+        `Selected preset rule "${presetLabel}" (active immediately)`
+      );
+      void updateSettingPatch({ autoTitle: { ruleMode: 'preset', rulePreset: presetId } });
+    });
+  }
+
+  document.getElementById('auto-title-preset-reset')?.addEventListener('click', () => {
+    const defLabel = getAutoTitleRuleLocalized(getAutoTitleRulePreset(DEFAULT_AUTO_TITLE_RULE_PRESET_ID), resolveUiLocale(overview)).label;
+    autoTitleTip = appText(
+      `已恢复推荐默认规则「${defLabel}」。`,
+      `Restored recommended default rule "${defLabel}".`
+    );
+    void updateSettingPatch({ autoTitle: { ruleMode: 'preset', rulePreset: DEFAULT_AUTO_TITLE_RULE_PRESET_ID } });
+  });
+
+  document.getElementById('auto-title-prompt-fork-preset')?.addEventListener('click', async () => {
+    const preset = getAutoTitleRulePreset(data.settings.autoTitle.rulePreset);
+    const presetLoc = getAutoTitleRuleLocalized(preset, resolveUiLocale(overview));
+    const presetLabel = presetLoc.label;
+    titlePromptDraft = presetLoc.prompt;
+    autoTitleTip = appText(
+      `已载入「${presetLabel}」作为自定义模板，修改后点击「保存规则」即可生效。`,
+      `Loaded "${presetLabel}" as a custom template. Edit and click "Save Rule" to apply.`
+    );
+    await updateSettingPatch({ autoTitle: { ruleMode: 'custom' } });
+  });
+
   const promptTextarea = document.getElementById('auto-title-prompt-input') as HTMLTextAreaElement | null;
+  const templateSelect = document.getElementById('auto-title-template-select') as HTMLSelectElement | null;
   const settingsTitleOut = document.getElementById('auto-title-settings-out');
   promptTextarea?.addEventListener('input', () => {
     titlePromptDraft = promptTextarea.value;
   });
   document.getElementById('auto-title-prompt-save')?.addEventListener('click', async () => {
     const text = (promptTextarea?.value ?? '').trim();
+    const presetLabel = getAutoTitleRuleLocalized(getAutoTitleRulePreset(data.settings.autoTitle.rulePreset), resolveUiLocale(overview)).label;
     titlePromptDraft = null;
-    await updateSettingPatch({ autoTitle: { customPrompt: text } });
-    const out = document.getElementById('auto-title-settings-out');
-    if (out) out.textContent = text ? '已保存自定义命名规则（即刻生效）' : '已保存为空，当前恢复默认命名规则';
+    if (text) {
+      autoTitleTip = appText('已保存自定义命名规则（即刻生效）', 'Saved custom naming rule (active immediately)');
+      await updateSettingPatch({ autoTitle: { ruleMode: 'custom', customPrompt: text } });
+    } else {
+      autoTitleTip = appText(
+        `已保存为空，当前回退至预置规则「${presetLabel}」`,
+        `Saved empty; reverted to preset rule "${presetLabel}"`
+      );
+      await updateSettingPatch({ autoTitle: { ruleMode: 'preset', customPrompt: '' } });
+    }
   });
-  document.getElementById('auto-title-prompt-load-default')?.addEventListener('click', () => {
-    const tpl = data.autoTitleDefaultPrompt || DEFAULT_AUTO_TITLE_PROMPT;
-    titlePromptDraft = tpl;
-    if (promptTextarea) promptTextarea.value = tpl;
-    if (settingsTitleOut) settingsTitleOut.textContent = '已载入默认规则模板，可按需修改后点击「保存规则」。';
+  document.getElementById('auto-title-prompt-load-template')?.addEventListener('click', () => {
+    const targetPreset = getAutoTitleRulePreset(templateSelect?.value || data.settings.autoTitle.rulePreset);
+    const presetLoc = getAutoTitleRuleLocalized(targetPreset, resolveUiLocale(overview));
+    const presetLabel = presetLoc.label;
+    titlePromptDraft = presetLoc.prompt;
+    autoTitleTip = appText(
+      `已载入预置模板「${presetLabel}」，可按需修改后点击「保存规则」。`,
+      `Loaded preset template "${presetLabel}". Edit as needed and click "Save Rule".`
+    );
+    if (promptTextarea) promptTextarea.value = presetLoc.prompt;
+    if (settingsTitleOut) settingsTitleOut.textContent = autoTitleTip;
   });
   document.getElementById('auto-title-prompt-clear')?.addEventListener('click', async () => {
+    const presetLabel = getAutoTitleRuleLocalized(getAutoTitleRulePreset(data.settings.autoTitle.rulePreset), resolveUiLocale(overview)).label;
     titlePromptDraft = null;
+    autoTitleTip = appText(
+      `已清空自定义规则并切回预置「${presetLabel}」。`,
+      `Cleared custom rule and reverted to preset "${presetLabel}".`
+    );
     if (promptTextarea) promptTextarea.value = '';
-    await updateSettingPatch({ autoTitle: { customPrompt: '' } });
-    const out = document.getElementById('auto-title-settings-out');
-    if (out) out.textContent = '已恢复默认命名规则。';
+    await updateSettingPatch({ autoTitle: { ruleMode: 'preset', customPrompt: '' } });
   });
 
   const runSettingsTitleTest = async (action: 'preview' | 'apply', cid: string) => {
-    const out = document.getElementById('auto-title-settings-out');
+    const reqId = ++titleTestReqSeq;
     const draftModel =
       modelSelect?.value === '__custom__' ? customModelInput?.value.trim() || data.settings.autoTitle.model : modelSelect?.value || data.settings.autoTitle.model;
+    const activeMode = data.settings.autoTitle.ruleMode;
+    const activePreset = data.settings.autoTitle.rulePreset;
     const draftPrompt = promptTextarea ? promptTextarea.value : data.settings.autoTitle.customPrompt;
-    if (out) out.textContent = action === 'apply' ? `正在用 ${draftModel} 更新标题...` : `正在用 ${draftModel} 预览候选标题...`;
-    const res = await callAppTool<TitleCtrlRes>('app_title_control', {
-      action,
-      conversationId: cid,
-      model: draftModel,
-      effort: data.settings.autoTitle.effort,
-      customPrompt: draftPrompt
-    });
-    if (out) out.textContent = formatTitleRes(res, action);
-    if (action === 'apply' && res?.ok) await refreshOverview(false, cid);
+    autoTitleTip = action === 'apply'
+      ? appText(`正在用 ${draftModel} 更新标题...`, `Updating title with ${draftModel}...`)
+      : appText(`正在用 ${draftModel} 预览候选标题...`, `Previewing candidate title with ${draftModel}...`);
+    const curOut = document.getElementById('auto-title-settings-out');
+    if (curOut) curOut.textContent = autoTitleTip;
+    try {
+      const res = await callAppTool<TitleCtrlRes>('app_title_control', {
+        action,
+        conversationId: cid,
+        model: draftModel,
+        effort: data.settings.autoTitle.effort,
+        ruleMode: activeMode,
+        rulePreset: activePreset,
+        customPrompt: draftPrompt
+      });
+      if (reqId !== titleTestReqSeq) return;
+      autoTitleTip = formatTitleRes(res, action);
+      if (action === 'apply' && res?.ok) {
+        await refreshOverview(false, cid);
+      } else {
+        const latest = document.getElementById('auto-title-settings-out');
+        if (latest) latest.textContent = autoTitleTip;
+      }
+    } catch (err) {
+      if (reqId !== titleTestReqSeq) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      autoTitleTip = appText(`未成功（${errMsg}）`, `Failed (${errMsg})`);
+      const latest = document.getElementById('auto-title-settings-out');
+      if (latest) latest.textContent = autoTitleTip;
+    }
   };
 
   document.getElementById('auto-title-settings-preview')?.addEventListener('click', (e) => {
@@ -1175,18 +2950,302 @@ function bindEvents(data: OverviewPayload): void {
     const cid = (e.currentTarget as HTMLButtonElement).dataset.cid || '';
     if (cid) void runSettingsTitleTest('apply', cid);
   });
+
+  // 一次保存五类事件，关闭通知总开关时保留各事件的选择。
+  for (const input of document.querySelectorAll<HTMLInputElement>('.notif-event-chk')) {
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      const events = Object.fromEntries([...document.querySelectorAll<HTMLInputElement>('.notif-event-chk')]
+        .map((item) => [item.dataset.notifEvent, item.checked]));
+      void updateSettingPatch({ notifications: { events } });
+    });
+  }
+
+  // 设置页：Webhook 配置
+  const webhookProviderEl = document.getElementById('notif-webhook-provider') as HTMLSelectElement | null;
+  const webhookUrlEl = document.getElementById('notif-webhook-url') as HTMLInputElement | null;
+  webhookProviderEl?.addEventListener('change', () => {
+    const provider = webhookProviderEl.value as WebhookProvider;
+    void updateSettingPatch({ notifications: { webhookProvider: provider } });
+  });
+  webhookUrlEl?.addEventListener('input', () => {
+    webhookUrlDraft = webhookUrlEl.value;
+  });
+  document.getElementById('notif-webhook-save')?.addEventListener('click', async () => {
+    const url = webhookUrlEl?.value.trim() || '';
+    const provider = (webhookProviderEl?.value || 'generic') as WebhookProvider;
+    const saved = await updateSettingPatch({ notifications: { webhookProvider: provider, webhookUrl: url } });
+    if (!saved) {
+      notifTestTip = appText('保存失败：无法写入设置。', 'Save failed: unable to write settings.');
+    } else if (url && saved.notifications.webhookUrl !== url) {
+      notifTestTip = appText(
+        '地址未保存：请使用公网 HTTPS 或本机地址，不含凭据。',
+        'URL not saved: use a public HTTPS or localhost URL without credentials.'
+      );
+    } else {
+      webhookUrlDraft = null;
+      notifTestTip = url
+        ? appText('Webhook 地址已保存。', 'Webhook URL saved.')
+        : appText('已清空 Webhook 地址。', 'Webhook URL cleared.');
+    }
+    const out = document.getElementById('notif-test-out');
+    if (out) out.textContent = notifTestTip;
+  });
+  document.getElementById('notif-test-btn')?.addEventListener('click', async () => {
+    notifTestTip = appText('正在测试通知…', 'Testing notifications...');
+    const curOut = document.getElementById('notif-test-out');
+    if (curOut) curOut.textContent = notifTestTip;
+    const res = await callAppTool<{
+      ok: boolean;
+      result?: { sound: { ok: boolean; attempted: boolean }; osNotify: { ok: boolean; attempted: boolean }; webhook: { ok: boolean; attempted: boolean; detail: string } };
+    }>('app_test_notification', { forceSound: true });
+    const r = res?.result;
+    const okLbl = appText('成功', 'OK');
+    const failLbl = appText('失败', 'Failed');
+    const offLbl = appText('未开启', 'Off');
+    const uncfgLbl = appText('未配置', 'Not configured');
+    notifTestTip = r
+      ? appText(
+          `音效:${r.sound.attempted ? (r.sound.ok ? okLbl : failLbl) : offLbl} · 系统通知:${r.osNotify.attempted ? (r.osNotify.ok ? okLbl : failLbl) : offLbl} · Webhook:${r.webhook.attempted ? r.webhook.detail : uncfgLbl}`,
+          `Sound: ${r.sound.attempted ? (r.sound.ok ? okLbl : failLbl) : offLbl} · OS Notify: ${r.osNotify.attempted ? (r.osNotify.ok ? okLbl : failLbl) : offLbl} · Webhook: ${r.webhook.attempted ? r.webhook.detail : uncfgLbl}`
+        )
+      : appText('测试通知调用失败', 'Notification test request failed');
+    const out = document.getElementById('notif-test-out');
+    if (out) out.textContent = notifTestTip;
+  });
+
+  // 设置页：插件自更新检查、一键更新、渠道切换与 GitHub 外链打开
+  const openOfficialRepoUrl = async (url: string) => {
+    if (!url) return;
+    // 优先通过 MCP App 官方能力打开，若宿主未支持则回退到受白名单约束的系统浏览器打开
+    let opened = false;
+    try {
+      const openLinkFn = (app as unknown as { openLink?: (params: { url: string }) => Promise<{ isError?: boolean }> }).openLink;
+      if (typeof openLinkFn === 'function') {
+        const linkRes = await openLinkFn.call(app, { url });
+        if (!linkRes?.isError) opened = true;
+      }
+    } catch {
+      opened = false;
+    }
+    if (!opened) {
+      try {
+        const res = await callAppTool<{ ok: boolean; message?: string }>('app_plugin_update', {
+          action: 'open_url',
+          url
+        });
+        opened = Boolean(res?.ok);
+        pluginUpdateTip = res?.ok
+          ? appText(`已在浏览器打开：${url}`, `Opened in browser: ${url}`)
+          : appText(`打开失败：${res?.message || url}`, `Failed to open: ${res?.message || url}`);
+      } catch (err) {
+        pluginUpdateTip = appText(
+          `打开失败：${err instanceof Error ? err.message : String(err)}`,
+          `Failed to open: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    } else {
+      pluginUpdateTip = appText(`已打开：${url}`, `Opened: ${url}`);
+    }
+    renderWhenIdle();
+  };
+
+  const makePluginUpdateCheckError = (channel: PluginUpdateChannel, error: string): PluginUpdateCheckResult => ({
+    ok: false,
+    checkedAtMs: Date.now(),
+    channel,
+    repoUrl: overview?.pluginUpdateState?.repoUrl || 'https://github.com/superzzz123/agy-prism-suite',
+    currentVersion: overview?.pluginVersion || '0.3.0',
+    currentCommit: '',
+    latestVersion: overview?.pluginVersion || '0.3.0',
+    latestTag: '',
+    latestCommit: '',
+    hasUpdate: false,
+    aheadCount: 0,
+    installMode: 'unknown',
+    gitDirty: false,
+    canOneClickUpdate: false,
+    notesSource: 'none',
+    entries: [],
+    summaryMarkdown: '',
+    releaseUrl: '',
+    error
+  });
+
+  const makePluginUpdateApplyError = (message: string, error: string): PluginUpdateApplyResult => ({
+    ok: false,
+    appliedAtMs: Date.now(),
+    strategy: 'noop',
+    previousVersion: overview?.pluginVersion || '0.3.0',
+    newVersion: overview?.pluginVersion || '0.3.0',
+    previousCommit: '',
+    newCommit: '',
+    installMode: 'unknown',
+    needsRestart: false,
+    refreshedServers: [],
+    message,
+    steps: [],
+    error
+  });
+
+  const runPluginUpdateCheck = async (scrollIntoView = false) => {
+    if (pluginUpdateChecking || pluginUpdateApplying) return;
+    const reqId = ++pluginUpdateReqSeq;
+    pluginUpdateChecking = true;
+    pluginUpdateApply = null;
+    pluginUpdateTip = '';
+    // 诊断页同样包含更新卡片，不误跳首页；若当前处于搜索过滤态则清空搜索词以露出更新卡片
+    if (settingsSearchQuery.trim()) settingsSearchQuery = '';
+    if (settingsSection !== 'home' && settingsSection !== 'diagnostics') settingsSection = 'home';
+    render();
+    if (scrollIntoView) {
+      document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    const channel: PluginUpdateChannel = overview?.settings.updates?.channel === 'main' ? 'main' : 'release';
+    try {
+      const res = await callAppTool<PluginUpdateCheckResult>('app_plugin_update', {
+        action: 'check_update',
+        channel
+      });
+      if (reqId !== pluginUpdateReqSeq) return;
+      pluginUpdateChecking = false;
+      pluginUpdateCheck = res || makePluginUpdateCheckError(channel, appText('检查更新无返回结果', 'No response from update checker'));
+      renderWhenIdle();
+    } catch (err) {
+      if (reqId !== pluginUpdateReqSeq) return;
+      pluginUpdateChecking = false;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      pluginUpdateCheck = makePluginUpdateCheckError(channel, errMsg);
+      renderWhenIdle();
+    }
+  };
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.plugin-open-url-btn')) {
+    btn.addEventListener('click', () => {
+      const url = btn.dataset.url || '';
+      if (url) void openOfficialRepoUrl(url);
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.plugin-copy-url-btn')) {
+    btn.addEventListener('click', async () => {
+      const url = btn.dataset.url || '';
+      if (!url) return;
+      try {
+        const res = await callAppTool<{ ok: boolean; message?: string }>('app_plugin_update', {
+          action: 'copy_url',
+          url
+        });
+        if (res?.ok) {
+          pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(url);
+          pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
+        } else {
+          pluginUpdateTip = res?.message || appText('复制失败，请手动复制地址。', 'Copy failed.');
+        }
+      } catch {
+        if (navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(url);
+            pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
+          } catch {
+            pluginUpdateTip = appText('复制失败，请手动复制地址。', 'Copy failed.');
+          }
+        }
+      }
+      renderWhenIdle();
+    });
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.plugin-update-channel-btn')) {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled || pluginUpdateChecking || pluginUpdateApplying) return;
+      const nextChannel: PluginUpdateChannel = btn.dataset.updateChannel === 'main' ? 'main' : 'release';
+      const reqId = ++pluginUpdateReqSeq;
+      pluginUpdateCheck = null;
+      pluginUpdateApply = null;
+      pluginUpdateTip = '';
+      try {
+        const res = await callAppTool<{ ok: boolean; settings?: PluginSettings; error?: string }>('app_plugin_update', {
+          action: 'set_channel',
+          channel: nextChannel
+        });
+        if (reqId !== pluginUpdateReqSeq) return;
+        if (res?.ok && res.settings && overview) {
+          overview.settings = preserveOptimisticAppearance(res.settings, 0);
+          if (overview.pluginUpdateState) overview.pluginUpdateState.channel = nextChannel;
+        } else if (!res?.ok) {
+          const errMsg = res?.error || appText('切换更新渠道失败', 'Failed to switch update channel');
+          pluginUpdateTip = errMsg;
+        }
+      } catch (err) {
+        if (reqId !== pluginUpdateReqSeq) return;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        pluginUpdateTip = appText(`切换更新渠道失败：${errMsg}`, `Failed to switch update channel: ${errMsg}`);
+      }
+      renderWhenIdle();
+    });
+  }
+
+  document.getElementById('plugin-check-update-btn')?.addEventListener('click', () => {
+    void runPluginUpdateCheck(false);
+  });
+
+  document.getElementById('sidebar-check-update-btn')?.addEventListener('click', () => {
+    void runPluginUpdateCheck(true);
+  });
+
+  document.getElementById('plugin-apply-update-btn')?.addEventListener('click', async () => {
+    if (pluginUpdateApplying || pluginUpdateChecking) return;
+    const reqId = ++pluginUpdateReqSeq;
+    pluginUpdateApplying = true;
+    pluginUpdateApply = null;
+    pluginUpdateTip = '';
+    render();
+    try {
+      const channel: PluginUpdateChannel = overview?.settings.updates?.channel === 'main' ? 'main' : 'release';
+      const res = await callAppTool<PluginUpdateApplyResult>('app_plugin_update', {
+        action: 'apply_update',
+        channel
+      });
+      if (reqId !== pluginUpdateReqSeq) return;
+      pluginUpdateApplying = false;
+      const noResp = appText('更新未返回结果', 'No response from updater');
+      pluginUpdateApply = res || makePluginUpdateApplyError(noResp, noResp);
+      if (pluginUpdateApply.ok) {
+        pluginUpdateCheck = null;
+        await refreshOverview(true);
+      } else {
+        renderWhenIdle();
+      }
+    } catch (err) {
+      if (reqId !== pluginUpdateReqSeq) return;
+      pluginUpdateApplying = false;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      pluginUpdateApply = makePluginUpdateApplyError(appText(`更新失败：${errMsg}`, `Update failed: ${errMsg}`), errMsg);
+      renderWhenIdle();
+    }
+  });
 }
 
 app.ontoolinput = () => {
+  toolInputReceived = true;
   if (!overview) {
     root.innerHTML = '<div class="card"><div class="empty-hint">正在读取额度与全局用量数据...</div></div>';
   }
 };
 
 app.ontoolresult = (result) => {
+  toolInputReceived = true;
   const payload = result?.structuredContent as OverviewPayload | undefined;
   if (!payload || !payload.quota) return;
-  overview = payload;
+  if (payload.activeCustomLocalePack) {
+    registerLocalePack(payload.activeCustomLocalePack);
+  }
+  overview = { ...payload, settings: preserveOptimisticAppearance(payload.settings, 0) };
+  syncModuleGates();
+  hydrateOverviewAnalytics(overview);
   const req = payload.activeTab;
   if (req === 'hooks' || req === 'diagnostics') {
     activeTab = 'settings';
@@ -1196,11 +3255,12 @@ app.ontoolresult = (result) => {
   } else {
     activeTab = 'overview';
   }
-  applyAppearanceAttributes(payload.settings);
+  applyAppearanceAttributes(overview.settings);
   scheduleAutoRefresh();
   startCountdownTicker();
   render();
-  if (activeTab === 'overview') void ensureAnalyticsLoaded(false);
+  if (activeTab === 'overview' && !payload.richUsage) void ensureAnalyticsLoaded(false);
+  if (activeTab === 'overview') void ensureBurnAuditLoaded(false);
 };
 
 app.onhostcontextchanged = (ctx) => {
@@ -1220,6 +3280,10 @@ window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change'
   }
 });
 
+document.addEventListener?.('visibilitychange', () => {
+  if (overview) scheduleAutoRefresh();
+});
+
 async function bootstrap(): Promise<void> {
   try {
     await app.connect();
@@ -1230,8 +3294,12 @@ async function bootstrap(): Promise<void> {
     }
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
     window.setTimeout(() => {
+      if (!overview && !toolInputReceived) void refreshOverview(false);
+    }, 100);
+    // 收到 tool input 表示宿主首屏请求已在途，仅保留异常丢回执的较长兜底。
+    window.setTimeout(() => {
       if (!overview) void refreshOverview(false);
-    }, 600);
+    }, 4000);
   } catch {
     root.innerHTML = '<div class="card"><div class="empty-hint">界面连接未就绪，请在 Antigravity 主导航中重新打开 Prism Suite。</div></div>';
   }

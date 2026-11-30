@@ -9,7 +9,8 @@ import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:c
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveCliModelAndEffort } from '../shared/auto-title-presets.js';
+import { isEnglishLocale, pickLocaleText } from '../i18n/locale-utils.js';
+import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import type {
   AutoTitleEffort,
   MascotSpecies,
@@ -39,6 +40,8 @@ export interface MascotAskInput {
   taskProgress: TaskProgressSnapshot | null;
   quota: QuotaSnapshot | null;
   todayUsage: RichUsageDashboardData | null;
+  /** 插件界面生效语言 */
+  locale?: string;
   /** 实时流式输出增量回调（每当 agy stream-json 吐出有效文本增量时触发） */
   onStreamChunk?: (chunk: MascotStreamChunk) => void;
 }
@@ -53,42 +56,66 @@ export interface MascotAskResult {
   durationMs: number;
 }
 
-const SPECIES_PERSONA: Record<MascotSpecies, { name: string; style: string }> = {
-  'prism-sprite': { name: '棱镜光灵', style: '灵动清澈、喜欢用光学与光谱比喻、简短温柔' },
-  'quantum-fox': { name: '量子星狐', style: '机灵元气、干劲十足、带一点俏皮鼓励感' },
-  'astro-owl': { name: '星云猫头鹰', style: '沉稳靠谱、条理清晰、像贴心架构师伙伴' },
-  'crystal-slime': { name: '琉璃水滴灵', style: '软萌治愈、轻松幽默、擅长缓解写代码焦虑' },
-  'nebula-cat': { name: '星云小猫', style: '慵懒优雅、傲娇又贴心、偶尔带一点小猫式轻快语调' },
-  'cyber-shiba': { name: '赛博柴犬', style: '热情忠诚、活力满满、像随时给你加油打气的阿柴战友' },
-  'aurora-dragon': { name: '极光幼龙', style: '飒爽敏锐、爱守护代码堡垒、带一点奇幻极光气质' },
-  'star-bunny': { name: '星糖月兔', style: '软糯温柔、细腻体贴、总记得提醒节奏与护眼' }
+const SPECIES_PERSONA: Record<MascotSpecies, { name: string; style: string; enName: string; enStyle: string }> = {
+  'prism-sprite': { name: '棱镜光灵', style: '灵动清澈、喜欢用光学与光谱比喻、简短温柔', enName: 'Prism Sprite', enStyle: 'bright, gentle, fond of light & spectrum metaphors, concise' },
+  'quantum-fox': { name: '量子星狐', style: '机灵元气、干劲十足、带一点俏皮鼓励感', enName: 'Quantum Fox', enStyle: 'clever, energetic, playful and encouraging' },
+  'astro-owl': { name: '星云猫头鹰', style: '沉稳靠谱、条理清晰、像贴心架构师伙伴', enName: 'Astro Owl', enStyle: 'calm, dependable, structured like a thoughtful architect buddy' },
+  'crystal-slime': { name: '琉璃水滴灵', style: '软萌治愈、轻松幽默、擅长缓解写代码焦虑', enName: 'Crystal Slime', enStyle: 'cozy, soothing, lighthearted, great at easing coding stress' },
+  'nebula-cat': { name: '星云小猫', style: '慵懒优雅、傲娇又贴心、偶尔带一点小猫式轻快语调', enName: 'Nebula Cat', enStyle: 'graceful, slightly sassy yet caring, with a playful feline tone' },
+  'cyber-shiba': { name: '赛博柴犬', style: '热情忠诚、活力满满、像随时给你加油打气的阿柴战友', enName: 'Cyber Shiba', enStyle: 'loyal, upbeat, enthusiastic cheerleader teammate' },
+  'aurora-dragon': { name: '极光幼龙', style: '飒爽敏锐、爱守护代码堡垒、带一点奇幻极光气质', enName: 'Aurora Dragon', enStyle: 'sharp, spirited, guardian of the codebase with aurora flair' },
+  'star-bunny': { name: '星糖月兔', style: '软糯温柔、细腻体贴、总记得提醒节奏与护眼', enName: 'Star Bunny', enStyle: 'warm, attentive, always reminds you to pace yourself and rest your eyes' },
+  'quad-star': { name: '四芒星灵', style: '璀璨灵动、思维敏锐、喜欢用星芒与灵感闪现比喻、简短俏皮', enName: 'Quad Star', enStyle: 'sparkling, quick-witted, fond of starlight & inspiration metaphors' }
 };
 
+let cachedAgyBin: { ts: number; bin: string | null } | null = null;
+const AGY_BIN_CACHE_TTL_MS = 30_000;
+const MAX_ONESHOT_OUTPUT_CHARS = 512 * 1024;
+
 function findAgyBinary(): string | null {
-  const candidates = [
-    process.env.AGY_BIN?.trim(),
-    ...(process.platform === 'win32' && process.env.LOCALAPPDATA
-      ? [join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')]
-      : []),
-    join(homedir(), '.local', 'bin', 'agy'),
-    '/opt/homebrew/bin/agy',
-    '/usr/local/bin/agy',
-    '/Applications/Antigravity.app/Contents/Resources/app/bin/agy'
-  ].filter((p): p is string => Boolean(p));
+  const now = Date.now();
+  if (cachedAgyBin && now - cachedAgyBin.ts < AGY_BIN_CACHE_TTL_MS && (!cachedAgyBin.bin || existsSync(cachedAgyBin.bin))) {
+    return cachedAgyBin.bin;
+  }
+  const home = homedir();
+  const localAppData = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local');
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          process.env.AGY_BIN?.trim(),
+          join(localAppData, 'agy', 'bin', 'agy.exe'),
+          join(home, '.local', 'bin', 'agy.exe'),
+          join(home, '.local', 'bin', 'agy.cmd'),
+          join(localAppData, 'Programs', 'Antigravity', 'resources', 'app', 'bin', 'agy.cmd')
+        ].filter((p): p is string => Boolean(p))
+      : [
+          process.env.AGY_BIN?.trim(),
+          join(home, '.local', 'bin', 'agy'),
+          '/opt/homebrew/bin/agy',
+          '/usr/local/bin/agy',
+          '/Applications/Antigravity.app/Contents/Resources/app/bin/agy'
+        ].filter((p): p is string => Boolean(p));
 
   for (const p of candidates) {
-    if (existsSync(p)) return p;
+    if (existsSync(p)) {
+      cachedAgyBin = { ts: now, bin: p };
+      return p;
+    }
   }
   try {
-    const locator = process.platform === 'win32' ? 'where' : 'which';
-    const out = execFileSync(locator, ['agy'], { encoding: 'utf8', timeout: 2500, windowsHide: true })
+    const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
+    const out = execFileSync(cmd, ['agy'], { encoding: 'utf8', timeout: 2500, windowsHide: true })
       .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean);
-    if (out && existsSync(out)) return out;
+      .map((l) => l.trim())
+      .find((l) => Boolean(l) && existsSync(l));
+    if (out) {
+      cachedAgyBin = { ts: now, bin: out };
+      return out;
+    }
   } catch {
     // 忽略
   }
+  cachedAgyBin = { ts: now, bin: null };
   return null;
 }
 
@@ -200,21 +227,37 @@ function buildCompactContext(input: MascotAskInput): string {
 
 /** 本地无网络/CLI 兜底快报，保证宠物永远秒回不冷场 */
 export function buildLocalFallbackReply(input: MascotAskInput): { reply: string; partnerReply?: string } {
+  const loc = input.locale;
   const persona = SPECIES_PERSONA[input.species] || SPECIES_PERSONA['prism-sprite'];
+  const pName = pickLocaleText(loc, persona.name, persona.enName);
   if (input.kind === 'session_summary') {
     if (!input.session) {
       return {
-        reply: `全新空白对话已就绪！上下文 0%，思路轻盈，随时可以开干 ✦`,
-        partnerReply: input.duo ? '我已经准备好陪跑啦~' : undefined
+        reply: pickLocaleText(loc, '全新空白对话已就绪！上下文 0%，思路轻盈，随时可以开干 ✦', 'Fresh blank session ready! 0% context — crisp mind, ready to go ✦'),
+        partnerReply: input.duo ? pickLocaleText(loc, '我已经准备好陪跑啦~', "I'm ready to pair up~") : undefined
       };
     }
     const s = input.session;
     const tp = input.taskProgress;
-    const stepTxt = tp && tp.totalSteps > 0 ? `，任务已完成 ${tp.completedSteps}/${tp.totalSteps} 步` : '';
-    const warn = s.contextUsagePercent >= 78 ? '，上下文偏高建议点一下压缩' : '，水位很健康';
+    const stepTxt = tp && tp.totalSteps > 0
+      ? pickLocaleText(loc, '，任务已完成 {done}/{total} 步', ', {done}/{total} steps done', undefined, { done: tp.completedSteps, total: tp.totalSteps })
+      : '';
+    const warn = s.contextUsagePercent >= 78
+      ? pickLocaleText(loc, '，上下文偏高建议点一下压缩', ' — context is high, consider compacting soon')
+      : pickLocaleText(loc, '，水位很健康', ' — healthy headroom');
     return {
-      reply: `当前用 ${s.modelName} 聊了 ${s.generationCount} 轮${stepTxt}；上下文 ${s.contextUsagePercent}%（缓存命中 ${s.cacheHitRate}%）${warn}。`,
-      partnerReply: input.duo ? (s.contextUsagePercent >= 78 ? '压缩一下立刻轻装上阵！' : '节奏超稳，继续冲！') : undefined
+      reply: pickLocaleText(
+        loc,
+        '当前用 {model} 聊了 {turns} 轮{steps}；上下文 {pct}%（缓存命中 {hit}%）{warn}。',
+        'Using {model} for {turns} turn(s){steps}; context {pct}% (cache hit {hit}%){warn}.',
+        undefined,
+        { model: s.modelName, turns: s.generationCount, steps: stepTxt, pct: s.contextUsagePercent, hit: s.cacheHitRate, warn }
+      ),
+      partnerReply: input.duo
+        ? s.contextUsagePercent >= 78
+          ? pickLocaleText(loc, '压缩一下立刻轻装上阵！', 'Compact once to travel light!')
+          : pickLocaleText(loc, '节奏超稳，继续冲！', 'Steady pace, keep shipping!')
+        : undefined
     };
   }
 
@@ -222,8 +265,8 @@ export function buildLocalFallbackReply(input: MascotAskInput): { reply: string;
     const t = input.todayUsage;
     if (!t || t.totalRequests === 0) {
       return {
-        reply: '今天还没有模型调用记录呢，发第一条消息后我来帮你实时统计！',
-        partnerReply: input.duo ? '今日首胜等你开启~' : undefined
+        reply: pickLocaleText(loc, '今天还没有模型调用记录呢，发第一条消息后我来帮你实时统计！', 'No model requests yet today — send your first message and I will track live stats!'),
+        partnerReply: input.duo ? pickLocaleText(loc, '今日首胜等你开启~', 'Waiting for your first win today~') : undefined
       };
     }
     const qMin = (input.quota?.groups ?? []).reduce((mn, g) => {
@@ -231,27 +274,82 @@ export function buildLocalFallbackReply(input: MascotAskInput): { reply: string;
       return typeof p === 'number' && p < mn ? p : mn;
     }, 100);
     return {
-      reply: `今日已调用 ${t.totalRequests} 次，消耗 ${fmtTok(t.totalTokens)} Token，缓存命中 ${t.overallCacheHitRate}% 帮你省下 $${t.estimatedCacheSavedUsd.toFixed(2)}，最低额度池剩 ${Math.round(qMin)}%。`,
-      partnerReply: input.duo ? (t.overallCacheHitRate >= 75 ? '这缓存命中率太漂亮了！' : '记得喝口水休息下眼~') : undefined
+      reply: pickLocaleText(
+        loc,
+        '今日已调用 {req} 次，消耗 {tok} Token，缓存命中 {hit}% 帮你省下 ${saved}，最低额度池剩 {q}%。',
+        '{req} requests today using {tok} tokens; {hit}% cache hit saved ${saved}; lowest quota pool at {q}%.',
+        undefined,
+        { req: t.totalRequests, tok: fmtTok(t.totalTokens), hit: t.overallCacheHitRate, saved: t.estimatedCacheSavedUsd.toFixed(2), q: Math.round(qMin) }
+      ),
+      partnerReply: input.duo
+        ? t.overallCacheHitRate >= 75
+          ? pickLocaleText(loc, '这缓存命中率太漂亮了！', 'That cache hit rate is awesome!')
+          : pickLocaleText(loc, '记得喝口水休息下眼~', 'Remember to hydrate & rest your eyes~')
+        : undefined
     };
   }
 
   if (input.kind === 'custom' && input.question) {
+    const snap = input.session
+      ? pickLocaleText(loc, '当前上下文 {pct}%，缓存 {hit}%', 'context {pct}%, cache hit {hit}%', undefined, { pct: input.session.contextUsagePercent, hit: input.session.cacheHitRate })
+      : pickLocaleText(loc, '当前为空白新对话', 'blank new session');
     return {
-      reply: `${persona.name}收到你的消息啦！暂未连通轻量模型，先附上速览：${input.session ? `当前上下文 ${input.session.contextUsagePercent}%，缓存 ${input.session.cacheHitRate}%` : '当前为空白新对话'}。`,
-      partnerReply: input.duo ? '有需要随时再点我汇总~' : undefined
+      reply: pickLocaleText(loc, '{name}收到你的消息啦！暂未连通轻量模型，先附上速览：{snap}。', '{name} got your message! Lightweight model offline, quick snapshot: {snap}.', undefined, { name: pName, snap }),
+      partnerReply: input.duo ? pickLocaleText(loc, '有需要随时再点我汇总~', 'Tap me anytime for another brief~') : undefined
     };
   }
 
+  const tail = input.session
+    ? pickLocaleText(loc, '这轮节奏很稳，上下文才 {pct}%。', 'Steady rhythm — context is only at {pct}%.', undefined, { pct: input.session.contextUsagePercent })
+    : pickLocaleText(loc, '新对话清爽开局，一起高效推进吧 ✦', "Fresh session — let's build something great ✦");
   return {
-    reply: `${persona.name}一直在输入框上方陪着你！${input.session ? `这轮节奏很稳，上下文才 ${input.session.contextUsagePercent}%。` : '新对话清爽开局，一起高效推进吧 ✦'}`,
-    partnerReply: input.duo ? '双倍元气加持中！' : undefined
+    reply: pickLocaleText(loc, '{name}一直在输入框上方陪着你！{tail}', '{name} is right here above your composer! {tail}', undefined, { name: pName, tail }),
+    partnerReply: input.duo ? pickLocaleText(loc, '双倍元气加持中！', 'Double energy boost active!') : undefined
   };
 }
 
 function buildPromptText(input: MascotAskInput, isWarmMultiTurn = false): string {
   const persona = SPECIES_PERSONA[input.species] || SPECIES_PERSONA['prism-sprite'];
   const ctx = buildCompactContext(input);
+  const enMode = isEnglishLocale(input.locale);
+
+  if (enMode) {
+    let taskLine = '';
+    if (input.kind === 'session_summary') {
+      taskLine = 'Summarize current session progress, context health, and one actionable tip in 2 concise English sentences (under 45 words).';
+    } else if (input.kind === 'today_brief') {
+      taskLine = "Report today's usage, cache savings, and remaining quota in 2 concise English sentences plus a quick pacing/eye-care tip (under 45 words).";
+    } else if (input.kind === 'cheer') {
+      taskLine = 'Send 1 playful, warm sentence in English cheering on the developer based on current work state (under 25 words).';
+    } else {
+      taskLine = `The developer says: "${(input.question || '').trim().slice(0, 220)}". Reply concisely and naturally in English in character using the live stats above (under 55 words).`;
+    }
+
+    const squadCount = Math.max(input.roster?.length ?? 0, input.duo ? 2 : 1);
+    const partnerNames = (input.roster ?? [])
+      .slice(1)
+      .map((sp) => SPECIES_PERSONA[sp]?.enName)
+      .filter(Boolean);
+    const duoRule =
+      squadCount >= 2
+        ? `There are ${squadCount} pets on stage${partnerNames.length ? ` (buddies: ${partnerNames.join(', ')})` : ''}. Put your reply directly on line 1 (no prefix), then add a second line starting strictly with "Partner: " with a short 1-sentence buddy riff (under 14 words).`
+        : 'Output 1 plain English paragraph with no prefix labels.';
+
+    return [
+      `You are Antigravity desktop pet "${persona.enName}". Persona: ${persona.enStyle}.`,
+      'Reply in plain natural English only. Never output JSON, Markdown code blocks, or extra formatting.',
+      isWarmMultiTurn ? 'Ignore older Q&A stats and answer strictly from the latest [LIVE READ-ONLY STATS] below.' : '',
+      duoRule,
+      '',
+      '[LIVE READ-ONLY STATS]',
+      ctx,
+      '',
+      '[TASK]',
+      taskLine
+    ]
+      .filter((line, idx) => line !== '' || idx === 4 || idx === 7)
+      .join('\n');
+  }
 
   let taskLine = '';
   if (input.kind === 'session_summary') {
@@ -413,9 +511,9 @@ export function parseJsonReply(rawStdout: string): { reply?: string; partnerRepl
   return parseReplyTextBlock(trimmed);
 }
 
-const PARTNER_LINE_SEP_RE = /(?:\r?\n)+\s*(?:\*{0,2})伙伴(?:\*{0,2})\s*[：:]\s*/;
-const PARTIAL_PARTNER_TAIL_RE = /(?:\r?\n)+\s*(?:\*{1,2}|\*{0,2}伙(?:伴(?:\*{0,2})?)?)$/;
-const LEAD_PREFIX_RE = /^\s*(?:\*{0,2})(?:主宠|回复)(?:\*{0,2})\s*[：:]\s*/;
+const PARTNER_LINE_SEP_RE = /(?:\r?\n)+\s*(?:\*{0,2})(?:伙伴|Partner|Buddy)(?:\*{0,2})\s*[：:]\s*/i;
+const PARTIAL_PARTNER_TAIL_RE = /(?:\r?\n)+\s*(?:\*{1,2}|\*{0,2}(?:伙(?:伴(?:\*{0,2})?)?|Partn?e?r?(?:\*{0,2})?))$/i;
+const LEAD_PREFIX_RE = /^\s*(?:\*{0,2})(?:主宠|回复|Pet|Reply)(?:\*{0,2})\s*[：:]\s*/i;
 const PARTIAL_FENCE_ONLY_RE = /^\s*`{1,3}(?:json|text|markdown)?\s*$/i;
 
 /**
@@ -492,13 +590,13 @@ function extractCliErrorReason(stdout: string, stderr: string, code: number | nu
   return 'unparsed structured reply';
 }
 
-function summarizeShortErrorTag(reason: string): string {
+function summarizeShortErrorTag(reason: string, locale?: string): string {
   const lower = reason.toLowerCase();
-  if (lower.includes('invalid model')) return '模型参数不兼容';
-  if (lower.includes('auth') || lower.includes('login') || lower.includes('unauthorized')) return '未登录或凭据失效';
-  if (lower.includes('quota') || lower.includes('exhausted') || lower.includes('rate')) return '额度不足或限流';
-  if (lower.includes('timeout')) return '响应超时';
-  return '本地兜底';
+  if (lower.includes('invalid model')) return pickLocaleText(locale, '模型参数不兼容', 'incompatible model');
+  if (lower.includes('auth') || lower.includes('login') || lower.includes('unauthorized')) return pickLocaleText(locale, '未登录或凭据失效', 'not signed in');
+  if (lower.includes('quota') || lower.includes('exhausted') || lower.includes('rate')) return pickLocaleText(locale, '额度不足或限流', 'quota / rate limit');
+  if (lower.includes('timeout')) return pickLocaleText(locale, '响应超时', 'timeout');
+  return pickLocaleText(locale, '本地兜底', 'local fallback');
 }
 
 const WARM_SESSION_IDLE_TTL_MS = 10 * 60_000;
@@ -708,7 +806,7 @@ class MascotWarmSession {
             ok: true,
             reply: fb.reply,
             partnerReply: fb.partnerReply,
-            modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(errMsg)})`,
+            modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(errMsg, turn.input.locale)})`,
             usedFallback: true,
             errorReason: errMsg,
             durationMs: Date.now() - turn.startMs
@@ -739,7 +837,7 @@ class MascotWarmSession {
           ok: true,
           reply: fb.reply,
           partnerReply: fb.partnerReply,
-          modelUsed: `${turn.cliModel} (本地兜底)`,
+          modelUsed: `${turn.cliModel} (${pickLocaleText(turn.input.locale, '本地兜底', 'local fallback')})`,
           usedFallback: true,
           errorReason: 'empty stream reply',
           durationMs: Date.now() - turn.startMs
@@ -778,7 +876,7 @@ class MascotWarmSession {
             ok: true,
             reply: partial.reply,
             partnerReply: input.duo && partial.partnerReply ? partial.partnerReply : undefined,
-            modelUsed: `${this.cliModel} (已截断)`,
+            modelUsed: `${this.cliModel} (${pickLocaleText(input.locale, '已截断', 'truncated')})`,
             usedFallback: false,
             durationMs: Date.now() - startMs
           });
@@ -789,7 +887,7 @@ class MascotWarmSession {
           ok: true,
           reply: fb.reply,
           partnerReply: fb.partnerReply,
-          modelUsed: `${this.cliModel} (超时转本地快报)`,
+          modelUsed: `${this.cliModel} (${pickLocaleText(input.locale, '超时转本地快报', 'timeout fallback')})`,
           usedFallback: true,
           errorReason: `agy CLI timeout (${timeoutSec}s)`,
           durationMs: Date.now() - startMs
@@ -856,7 +954,7 @@ class MascotWarmSession {
           ok: true,
           reply: fb.reply,
           partnerReply: fb.partnerReply,
-          modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(reason)})`,
+          modelUsed: `${turn.cliModel} (${summarizeShortErrorTag(reason, turn.input.locale)})`,
           usedFallback: true,
           errorReason: reason,
           durationMs: Date.now() - turn.startMs
@@ -971,11 +1069,16 @@ function runOneShotStreamQuery(
     let lastEmittedPartner = '';
     let finalResultObj: Record<string, unknown> | null = null;
     let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
 
     const finish = (res: MascotAskResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
       try {
         rmSync(scratchCwd, { recursive: true, force: true });
       } catch {
@@ -1025,12 +1128,16 @@ function runOneShotStreamQuery(
       } catch {
         // 忽略
       }
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* 忽略已退出进程 */ }
+      }, 1500);
+      killTimer.unref?.();
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
         reply: fb.reply,
         partnerReply: fb.partnerReply,
-        modelUsed: `${cliModel} (超时转本地快报)`,
+        modelUsed: `${cliModel} (${pickLocaleText(input.locale, '超时转本地快报', 'timeout fallback')})`,
         usedFallback: true,
         errorReason: `agy CLI timeout (${printTimeoutSec}s)`,
         durationMs: Date.now() - startMs
@@ -1039,7 +1146,9 @@ function runOneShotStreamQuery(
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      stdout += chunk;
+      if (stdout.length < MAX_ONESHOT_OUTPUT_CHARS) {
+        stdout += chunk.slice(0, MAX_ONESHOT_OUTPUT_CHARS - stdout.length);
+      }
       lineBuf += chunk;
       let nl = lineBuf.indexOf('\n');
       while (nl !== -1) {
@@ -1051,7 +1160,9 @@ function runOneShotStreamQuery(
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
+      if (stderr.length < 32 * 1024) {
+        stderr += chunk.slice(0, 32 * 1024 - stderr.length);
+      }
     });
     child.on('error', (err) => {
       const fb = buildLocalFallbackReply(input);
@@ -1077,7 +1188,7 @@ function runOneShotStreamQuery(
           ok: true,
           reply: fb.reply,
           partnerReply: fb.partnerReply,
-          modelUsed: `${cliModel} (${summarizeShortErrorTag(errMsg)})`,
+          modelUsed: `${cliModel} (${summarizeShortErrorTag(errMsg, input.locale)})`,
           usedFallback: true,
           errorReason: errMsg,
           durationMs: Date.now() - startMs
@@ -1119,7 +1230,7 @@ function runOneShotStreamQuery(
       }
 
       const reason = extractCliErrorReason(stdout, stderr, code);
-      const shortTag = summarizeShortErrorTag(reason);
+      const shortTag = summarizeShortErrorTag(reason, input.locale);
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
@@ -1153,7 +1264,7 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
       ok: true,
       reply: fb.reply,
       partnerReply: fb.partnerReply,
-      modelUsed: 'local-fallback (未找到 agy CLI)',
+      modelUsed: `local-fallback (${pickLocaleText(input.locale, '未找到 agy CLI', 'agy CLI not found')})`,
       usedFallback: true,
       errorReason: 'agy CLI not found',
       durationMs: Date.now() - startMs

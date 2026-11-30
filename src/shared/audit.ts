@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 export interface HookAuditEntry {
   tsMs: number;
-  hook: 'session-start' | 'compact-rehydrate' | 'auto-title';
+  hook: 'session-start' | 'compact-rehydrate' | 'auto-title' | 'radar-notify' | 'pre-tool-guard';
   conversationId: string;
   status: 'applied' | 'skipped' | 'locked' | 'error';
   summary: string;

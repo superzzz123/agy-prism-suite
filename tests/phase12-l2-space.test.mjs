@@ -1,0 +1,3009 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { build } from 'esbuild';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+let importId = 0;
+async function importTs(path) {
+  const result = await build({ entryPoints: [join(ROOT, path)], bundle: true, write: false, format: 'esm', platform: 'node', target: 'node22' });
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#${++importId}`);
+}
+const preview = await importTs('src/cdp-layer/quick-preview.ts');
+const sidebar = await importTs('src/cdp-layer/sidebar-switcher.ts');
+const { PRISM_THEME_IDS } = await importTs('src/shared/themes.ts');
+const { resolveLayer2SurfacePalette } = await importTs('src/cdp-layer/prism-fx.ts');
+const { escapeHtml, highlightCodeLine, renderSafeMarkdownHtml, renderJsonTreeHtml, estimatePreviewTokens, buildLineSelectionQuote, computeLineSelectionRange } = preview;
+const { parseQuickSwitcherQuery, filterAndRankSessions, buildProjectFolderTree, buildSidebarProjectGroups, resolveProjectDisplayName, matchQuickSwitcherShortcut, resolveFiveStateBadge, resolveDragDropAction } = sidebar;
+const { classifySessionTimeBucket, formatSessionTimeDisplay, resolveSessionStatusVisual, resolveSessionTimeColor } = sidebar;
+
+const statusCases = [
+  ['running', 'running', '运行中', false, true, false, 'ok'],
+  ['waiting_input', 'waiting', '待输入', false, false, false, 'warn'],
+  ['waiting_approval', 'waiting', '待批准', false, false, false, 'warn'],
+  ['unread_done', 'unread', '未读', false, false, true, 'accent'],
+  ['idle', 'read', '已读', true, false, false, 'muted'],
+  ['error', 'error', '异常', false, false, false, 'danger'],
+  ['stalled', 'error', '停滞', false, false, false, 'danger'],
+];
+
+function sessionClock(t) {
+  const clock = { now: new Date(2026, 10, 28, 15).getTime(), recent: new Date(2026, 10, 28, 14, 55).getTime(),
+    today: new Date(2026, 10, 28, 9, 7).getTime(), week: new Date(2026, 10, 25, 12).getTime(), older: new Date(2026, 10, 20, 12).getTime() };
+  t.mock.method(Date, 'now', () => clock.now);
+  return clock;
+}
+
+const folder = (id, parentId = null, extra = {}) => ({ id, parentId, projectKey: 'prism', name: id, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1, ...extra });
+const session = (id, extra = {}) => ({ conversationId: id, title: id, workspace: 'prism', state: 'idle', updatedAtMs: 10, ...extra });
+const taxonomy = (extra = {}) => ({ version: 1, updatedAtMs: 1, folders: [], tags: [], sessions: {}, orderMap: {}, autoRules: [], ...extra });
+const payload = (extra = {}) => ({ ok: true, rootDir: '/project', relPath: 'src/main.ts', fileName: 'main.ts', extension: '.ts', language: 'ts',
+  mode: 'source', availableModes: ['source', 'diff'], sizeBytes: 128, mtimeMs: 10, startLine: 42, endLine: 44, totalLines: 44,
+  truncated: false, redacted: false, content: 'const a = 1;\nconst b = 2;\nconst a = b;', symbols: [{ name: 'a', kind: 'const', line: 42 }], ...extra });
+
+test('查询：全前缀、引号词组、中文、别名与大小写去重', () => {
+  const query = parseQuickSwitcherQuery('@"Prism Space" @当前项目 @CURRENT #标星 #已标星 #starred #置顶 #pinned #"紧急 修复" /"研发/联调" /未分组 /ungrouped !等待 !waiting !运行中 "中文 Bug" bug BUG');
+  assert.deepEqual(query.projects, ['prism space', 'current']);
+  assert.deepEqual(query.tags, ['starred', 'pinned', '紧急 修复']);
+  assert.deepEqual(query.folders, ['研发/联调', 'ungrouped']);
+  assert.deepEqual(query.states, ['waiting', 'running']);
+  assert.deepEqual(query.keywords, ['中文 bug', 'bug']);
+  assert.deepEqual(parseQuickSwitcherQuery('   ').keywords, []);
+  assert.deepEqual(parseQuickSwitcherQuery("@'中文 项目' #测试 #测试 !报错 !停滞 !未读 !空闲").states, ['error', 'stalled', 'unread_done', 'idle']);
+  assert.deepEqual(parseQuickSwitcherQuery('"未闭合 词组').keywords, ['未闭合 词组']);
+  assert.deepEqual(parseQuickSwitcherQuery('"a\\"b"').keywords, ['a"b']);
+});
+
+test('过滤：分类覆盖优先、清空原标签与分区，组合过滤兼容标签名称及标识', () => {
+  const store = taxonomy({ folders: [folder('开发'), folder('联调', '开发')], tags: [{ id: 'urgent', name: '紧急', createdAtMs: 1 }],
+    sessions: { a: { conversationId: 'a', folderId: '联调', tags: ['urgent'], sortOrder: 3, updatedAtMs: 30 }, b: { conversationId: 'b', folderId: null, tags: [], updatedAtMs: 20 } } });
+  const items = [session('a', { title: '修复中文搜索', folderId: '开发', tags: ['old'], state: 'running', pinned: true, starred: true }),
+    session('b', { folderId: '开发', tags: ['old'], state: 'waiting_input' }), session('other', { workspace: 'other', tags: ['urgent'], state: 'running' })];
+  const before = JSON.stringify([items, store]);
+  const result = filterAndRankSessions(items, store, '@当前项目 #紧急 #标星 #置顶 /开发/联调 !运行中 中文', 'prism');
+  assert.equal(result.length, 1); assert.equal(result[0].conversationId, 'a');
+  assert.equal(result[0].folderPath, '开发/联调'); assert.equal(result[0].updatedAtMs, 10);
+  assert.deepEqual(result[0].tags, ['urgent']); assert.equal(result[0].sortOrder, 3);
+  assert.deepEqual(filterAndRankSessions(items, store, '/未分组 !waiting', 'prism').map((item) => item.conversationId), ['b']);
+  assert.equal(filterAndRankSessions(items, store, '#old').length, 0);
+  assert.equal(filterAndRankSessions(items, store, '@current').length, 0);
+  assert.equal(filterAndRankSessions(items, store, parseQuickSwitcherQuery('@other #urgent')).length, 1);
+  assert.equal(JSON.stringify([items, store]), before);
+});
+
+for (const [alias, states] of Object.entries({ 运行中: ['running'], 等待: ['waiting_approval', 'waiting_input'], 报错: ['error'], 停滞: ['stalled'], 未读: ['unread_done'], 空闲: ['idle'], unread: ['unread_done'] })) {
+  test(`过滤：状态别名 ${alias}`, () => {
+    const items = ['running', 'waiting_approval', 'waiting_input', 'error', 'stalled', 'unread_done', 'idle'].map((state) => session(state, { state }));
+    assert.deepEqual(new Set(filterAndRankSessions(items, null, `!${alias}`).map((item) => item.state)), new Set(states));
+  });
+}
+
+test('排序：状态优先，随后标题匹配、置顶、标星、当前项目与更新时间', () => {
+  const items = [session('summary', { preview: 'bug', pinned: true }), session('partial', { title: 'a bug', pinned: true }),
+    session('exact', { title: 'bug' }), session('error', { preview: 'bug', state: 'error' })];
+  assert.deepEqual(filterAndRankSessions(items, null, 'bug').map((item) => item.conversationId), ['error', 'exact', 'partial', 'summary']);
+  const ranked = [session('old', { workspace: 'x', updatedAtMs: 1 }), session('recent', { workspace: 'x', updatedAtMs: 20 }),
+    session('current'), session('star', { workspace: 'x', starred: true }), session('pin', { workspace: 'x', pinned: true }),
+    session('running', { state: 'running' }), session('unread', { state: 'unread_done' })];
+  assert.deepEqual(filterAndRankSessions(ranked, null, '', 'prism').map((item) => item.conversationId), ['running', 'unread', 'pin', 'star', 'current', 'recent', 'old']);
+});
+
+test('目录树：多级目录、计数、槽位手工排序、目录 sortOrder 与未分组', () => {
+  const folders = [folder('z', null, { sortOrder: 2 }), folder('root', null, { sortOrder: 1 }), folder('sub', 'root'), folder('leaf', 'sub')];
+  const items = [session('a', { folderId: 'leaf', sortOrder: 0 }), session('b', { folderId: 'leaf', sortOrder: 1 }),
+    session('c', { folderId: 'leaf', sortOrder: -1, updatedAtMs: 20 }), session('orphan', { folderId: 'missing' }), session('plain'), session('foreign', { workspace: 'x', folderId: 'leaf' })];
+  const result = buildProjectFolderTree(folders, items, { projectKey: 'prism', taxonomy: taxonomy({ orderMap: { leaf: ['b', 'a'], ungrouped: ['plain', 'orphan'] } }) });
+  assert.deepEqual(result.roots.map((node) => node.id), ['root', 'z']);
+  assert.deepEqual(result.roots[0].children[0].children[0].sessions.map((item) => item.conversationId), ['c', 'b', 'a']);
+  assert.equal(result.roots[0].totalSessionCount, 3); assert.equal(result.totalSessionCount, 5);
+  assert.deepEqual(result.ungrouped.map((item) => item.conversationId), ['plain', 'orphan']);
+  assert.equal(result.roots[1].totalSessionCount, 0);
+});
+
+test('目录树：环内节点全部降级为根，保留后代，跨项目父节点与未知分区不串组', () => {
+  const folders = [folder('a', 'b'), folder('b', 'c'), folder('c', 'a'), folder('child', 'a'), folder('self', 'self'), folder('missing', 'absent'), folder('foreign', 'child', { projectKey: 'x' })];
+  const items = [session('leaf', { folderId: 'child' }), session('x', { folderId: 'foreign' })];
+  const result = buildProjectFolderTree(folders, items);
+  assert.deepEqual(new Set(result.cycleFolderIds), new Set(['a', 'b', 'c', 'self']));
+  assert.equal(result.roots.find((node) => node.id === 'a').totalSessionCount, 1);
+  assert.equal(result.roots.find((node) => node.id === 'a').children[0].id, 'child');
+  assert.equal(result.roots.find((node) => node.id === 'foreign').parentId, null);
+  assert.deepEqual(result.ungrouped.map((item) => item.conversationId), ['x']);
+});
+
+test('目录树：超长链采用迭代遍历，无递归栈依赖', () => {
+  const folders = Array.from({ length: 1800 }, (_, index) => folder(`f${index}`, index ? `f${index - 1}` : null));
+  const result = buildProjectFolderTree(folders, [session('deep', { folderId: 'f1799' })]);
+  let node = result.roots[0]; let depth = 1;
+  while (node.children.length) { node = node.children[0]; depth++; }
+  assert.equal(depth, 1800); assert.equal(result.roots[0].totalSessionCount, 1); assert.equal(node.sessions[0].conversationId, 'deep');
+});
+
+for (const isMac of [true, false]) {
+  for (const shortcut of ['mod+shift+k', 'mod+k', 'alt+space']) {
+    test(`快捷键：${isMac ? 'macOS' : 'Win/Linux'} ${shortcut} 与全部 IME 保护`, () => {
+      const event = shortcut === 'alt+space' ? { key: ' ', altKey: true } : { key: 'K', [isMac ? 'metaKey' : 'ctrlKey']: true, shiftKey: shortcut.includes('shift') };
+      assert.equal(matchQuickSwitcherShortcut(event, shortcut, isMac), true);
+      for (const block of [{ isComposing: true }, { keyCode: 229 }, { key: 'Process' }, { repeat: true }]) assert.equal(matchQuickSwitcherShortcut({ ...event, ...block }, shortcut, isMac), false);
+      assert.equal(matchQuickSwitcherShortcut({ ...event, [isMac ? 'ctrlKey' : 'metaKey']: true }, shortcut, isMac), false);
+      assert.equal(matchQuickSwitcherShortcut({ ...event, shiftKey: !event.shiftKey }, shortcut, isMac), false);
+    });
+  }
+}
+
+test('五态微标：保留七种原始语义，等待与故障归为同色组，无强制动画', () => {
+  const badges = ['running', 'waiting_approval', 'waiting_input', 'stalled', 'error', 'unread_done', 'idle'].map(resolveFiveStateBadge);
+  assert.equal(new Set(badges.map((badge) => badge.color)).size, 5);
+  assert.equal(badges[1].color, badges[2].color); assert.equal(badges[3].color, badges[4].color);
+  assert.equal(badges[0].pulse, true); assert.equal(resolveFiveStateBadge().state, 'idle');
+  for (const badge of badges) assert.ok(badge.label);
+});
+
+for (const [language, code, token] of [
+  ['ts', 'export const count: Number = 42;', 'keyword'], ['tsx', 'const el = <div>hello</div>', 'keyword'], ['js', 'function foo() { return 1; }', 'function'], ['jsx', 'render(<View />)', 'function'],
+  ['java', '@Override public String run() { return "ok"; }', 'type'], ['go', 'func main() { return 1 }', 'keyword'], ['rust', 'fn main() { let n = 2; }', 'keyword'],
+  ['c', 'int main() { return 3; }', 'number'], ['cpp', 'class Demo {}; // note', 'comment'], ['py', 'def run(): # 说明', 'comment'], ['json', '{"key": 12}', 'key'],
+  ['css', '.panel { color: #ffffff; width: 12px; }', 'number'], ['html', '<div title="x">hi</div>', 'type'], ['xml', '<node />', 'type'],
+  ['sh', 'echo "hello" # 注释', 'string'], ['bash', '# 注释', 'comment'], ['sql', 'SELECT id FROM users -- 注释', 'keyword'], ['yaml', 'name: "空间" # 注释', 'key'],
+  ['md', '`code`', 'string'], ['diff', '+added', 'add'], ['diff', '-removed', 'del'], ['diff', '@@ -1 +2 @@', 'meta'],
+]) {
+  test(`着色：${language} ${token}，原文不会变成可执行标签`, () => {
+    assert.ok(highlightCodeLine(code, language).includes(`class="tok-${token}"`));
+    const dangerous = '</span><script>alert(1)</script><img src=x onerror=alert(1)>';
+    const html = highlightCodeLine(dangerous, language);
+    assert.doesNotMatch(html, /<(?:script|img)\b/i);
+    assert.match(html, /&lt;/);
+    assert.ok(!/<\w+[^>]+\son(?:click|error)=/i.test(html));
+  });
+}
+
+test('Markdown：标题、嵌套与任务列表、围栏、行内样式、引用、分割线和 GFM 表格', () => {
+  const html = renderSafeMarkdownHtml('# 标题\n\n## 次级\n\n- 外层\n  - 内层\n- [x] 已完成\n- [ ] 待办\n\n1. 顺序\n2. 第二\n\n> 引用\n> **粗体** *斜体* ~~删除~~ `内联`\n\n---\n\n```ts\nconst n = 42;\n```\n\n| 名称 | 值 |\n| :--- | ---: |\n| **中文** | 12 |');
+  for (const tag of ['h1', 'h2', 'ul', 'ol', 'li', 'blockquote', 'strong', 'em', 'del', 'code', 'pre', 'hr', 'table', 'thead', 'tbody', 'th', 'td']) assert.ok(html.includes(`<${tag}`), tag);
+  assert.match(html, /type="checkbox" disabled checked/); assert.match(html, /tok-keyword/);
+  assert.match(html, /<li>外层<ul><li>内层<\/li><\/ul><\/li>/);
+  for (let level = 1; level <= 6; level++) assert.match(renderSafeMarkdownHtml('#'.repeat(level) + ' h'), new RegExp(`<h${level}>h</h${level}>`));
+});
+
+for (const url of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'java script:alert(1)', 'java\tscript:alert(1)', 'java\nscript:alert(1)', 'vbscript:evil', 'data:text/html,<svg/onload=evil>',
+  'javascript&#58;alert(1)', '&#106;avascript:alert(1)', 'java&#x09;script:alert(1)', 'javascript&colon;alert(1)', '%6a%61vascript:alert(1)', 'javascript%3aalert(1)', '//evil.test', '\\evil.test', '&amp;#106;avascript:alert(1)']) {
+  test(`Markdown：拒绝协议及编码绕过 ${JSON.stringify(url)}`, () => {
+    const html = renderSafeMarkdownHtml(`[测试](${url})`);
+    assert.doesNotMatch(html, /<a\b/i);
+    assert.doesNotMatch(html, /<(script|svg|iframe|object)\b/i);
+  });
+}
+
+test('Markdown：只生成安全链接，原始 HTML 和事件属性均为文本', () => {
+  for (const url of ['https://example.test/a', 'http://example.test', 'mailto:a@example.test', '#标题', './a.md', '../a.md', '/docs/a', 'docs/a.md']) {
+    assert.ok(renderSafeMarkdownHtml(`[链接](${url})`).includes(`href="${url}"`));
+  }
+  const attacks = '<script>alert(1)</script> <iframe src="x"></iframe> <svg onload="bad"></svg> <object data="x"></object> <img src=x onerror="bad"> <b onclick="bad">点</b>';
+  const html = renderSafeMarkdownHtml(attacks + '\n\n```html\n' + attacks + '\n```');
+  assert.doesNotMatch(html, /<(script|iframe|svg|object|img|b)\b/i);
+  assert.doesNotMatch(html, /<[a-z][^>]*\son\w+\s*=/i);
+  assert.match(html, /&lt;script&gt;/);
+  assert.equal(escapeHtml('&<>"\''), '&amp;&lt;&gt;&quot;&#39;');
+});
+
+test('JSON：折叠树、数组、空对象、原文转义、非法输入和深度防御', () => {
+  const value = { '<img onerror=evil>': ['<script>bad</script>', 12, true, null, {}] };
+  const tree = renderJsonTreeHtml(JSON.stringify(value));
+  assert.equal(tree.ok, true); assert.match(tree.html, /<details open><summary>/); assert.match(tree.html, /&lt;img/);
+  assert.doesNotMatch(tree.html, /<(img|script)\b/); assert.deepEqual(JSON.parse(tree.formatted), value);
+  assert.equal(renderJsonTreeHtml('null').ok, true); assert.equal(renderJsonTreeHtml('{invalid').ok, false);
+  assert.equal(renderJsonTreeHtml('['.repeat(1000) + '0' + ']'.repeat(1000)).ok, false);
+  assert.equal(renderJsonTreeHtml(JSON.stringify(Array(20_001).fill(0))).ok, false);
+});
+
+test('行选区：单行、正反向 Shift、锚点、越界与非有限值', () => {
+  assert.deepEqual(computeLineSelectionRange(null, 42, false, 1, 100), { anchorLine: 42, startLine: 42, endLine: 42 });
+  assert.deepEqual(computeLineSelectionRange(42, 78, true, 1, 100), { anchorLine: 42, startLine: 42, endLine: 78 });
+  assert.deepEqual(computeLineSelectionRange(78, 42, true, 1, 100), { anchorLine: 78, startLine: 42, endLine: 78 });
+  assert.deepEqual(computeLineSelectionRange(78, 42, false, 1, 100), { anchorLine: 42, startLine: 42, endLine: 42 });
+  assert.deepEqual(computeLineSelectionRange(-100, 200, true, 42, 44), { anchorLine: 42, startLine: 42, endLine: 44 });
+  assert.deepEqual(computeLineSelectionRange(null, NaN, true, 42, 44), { anchorLine: 42, startLine: 42, endLine: 42 });
+});
+
+test('行引用：来源、正反向选区、baseLine 偏移、clamp 与中英文 Token', () => {
+  const lines = ['第一行', 'const b = 1;', '末行'];
+  const forward = buildLineSelectionQuote('src/demo.ts', lines, 42, 44, { baseLine: 42, nowMs: 123 });
+  const reverse = buildLineSelectionQuote('src/demo.ts', lines, 99, -10, { baseLine: 42, nowMs: 123 });
+  assert.deepEqual(reverse, forward); assert.equal(forward.kind, 'file_lines'); assert.equal(forward.label, 'demo.ts#L42-L44');
+  assert.equal(forward.sourcePath, 'src/demo.ts'); assert.equal(forward.createdAtMs, 123);
+  assert.equal(forward.content, '来源：src/demo.ts#L42-L44\n' + lines.join('\n'));
+  assert.equal(forward.estTokens, estimatePreviewTokens(forward.content));
+  assert.equal(buildLineSelectionQuote('C:\\src\\demo.ts', lines, 2, 2).label, 'demo.ts#L2');
+  assert.equal(buildLineSelectionQuote('empty', [], 4, -1).startLine, 1);
+  assert.equal(estimatePreviewTokens(''), 1); assert.equal(estimatePreviewTokens('abcd'), 1);
+  assert.equal(estimatePreviewTokens('中文abcd'), 3); assert.ok(estimatePreviewTokens('中文') > estimatePreviewTokens('ab'));
+});
+
+test('拖拽：单选、多选、去重、任意分区、清空分类与添加标签', () => {
+  const drag = { kind: 'sessions', conversationIds: ['a', 'b', 'a'], sourceFolderId: 'old', projectKey: 'prism' };
+  const original = JSON.stringify(drag);
+  assert.deepEqual(resolveDragDropAction(drag, { kind: 'folder', folderId: 'deep', projectKey: 'prism' }), { type: 'move_sessions', conversationIds: ['a', 'b'], folderId: 'deep', projectKey: 'prism' });
+  assert.equal(resolveDragDropAction(drag, { kind: 'folder', folderId: null }).folderId, null);
+  assert.deepEqual(resolveDragDropAction({ kind: 'sessions', conversationIds: ['a'] }, { kind: 'tag', tagId: 'urgent' }), { type: 'add_tag', conversationIds: ['a'], tagId: 'urgent' });
+  assert.equal(resolveDragDropAction(drag, { kind: 'folder', projectKey: 'other' }), null);
+  assert.equal(resolveDragDropAction({ ...drag, projectKey: undefined, projectKeys: ['prism', 'other'] }, { kind: 'folder', projectKey: 'prism' }), null);
+  assert.equal(resolveDragDropAction({ kind: 'sessions', conversationIds: [] }, { kind: 'folder' }), null);
+  assert.equal(JSON.stringify(drag), original);
+});
+
+test('拖拽：同分区前后排序保留多选相对顺序，拒绝跨组和无效目标', () => {
+  const drag = { kind: 'sessions', conversationIds: ['c', 'b'], sourceFolderId: 'f' };
+  const target = { kind: 'reorder', folderId: 'f', conversationId: 'd', position: 'after' };
+  const options = { currentOrderedIds: ['a', 'b', 'c', 'd'] };
+  assert.deepEqual(resolveDragDropAction(drag, target, options).orderedIds, ['a', 'd', 'b', 'c']);
+  assert.deepEqual(resolveDragDropAction(drag, { ...target, conversationId: 'a', position: 'before' }, options).orderedIds, ['b', 'c', 'a', 'd']);
+  for (const invalid of [{ ...target, folderId: 'other' }, { ...target, conversationId: 'b' }, { ...target, conversationId: 'absent' }]) assert.equal(resolveDragDropAction(drag, invalid, options), null);
+  assert.equal(resolveDragDropAction(drag, { ...target, position: 'before' }, options), null);
+  assert.equal(resolveDragDropAction({ ...drag, sourceFolderIds: ['f', null] }, target, options), null);
+  assert.deepEqual(options.currentOrderedIds, ['a', 'b', 'c', 'd']);
+});
+
+test('拖拽：底部三格的动作和文件路径芯片，不携带文件正文', () => {
+  for (const action of ['quote_summary', 'pin_or_archive', 'export_md']) {
+    const result = resolveDragDropAction({ kind: 'sessions', conversationIds: ['a', 'b'], allPinned: true }, { kind: 'dock', action });
+    assert.equal(result.type, action); assert.deepEqual(result.conversationIds, ['a', 'b']);
+    if (action === 'pin_or_archive') assert.equal(result.archive, true);
+  }
+  const result = resolveDragDropAction({ kind: 'file', relPath: '.\\src\\中文.ts' }, { kind: 'input' }, { nowMs: 123 });
+  assert.equal(result.type, 'add_quote_chip'); assert.equal(result.chip.kind, 'file_path');
+  assert.equal(result.chip.content, '@src/中文.ts'); assert.equal(result.chip.label, '@src/中文.ts'); assert.equal(result.chip.createdAtMs, 123);
+  for (const path of ['../secret', '/absolute', 'C:\\absolute', 'a/../../b', 'a\nb', 'a//b', '']) assert.equal(resolveDragDropAction({ kind: 'file', relPath: path }, { kind: 'input' }), null);
+  assert.equal(resolveDragDropAction({ kind: 'file', relPath: 'a' }, { kind: 'dock', action: 'export_md' }), null);
+});
+
+test('主题：二十一主题 × 深浅 × 五档强调色完整对齐语义色板，底色实心且覆盖拒绝注入', () => {
+  assert.equal(PRISM_THEME_IDS.length, 21);
+  const accents = [undefined, 'prism', 'iris', 'amber', 'cobalt', 'model'];
+  const solids = ['sidebarBg', 'panelBg', 'cardBg', 'surfaceRaised', 'surfaceSelected', 'surfaceWell', 'text', 'muted', 'accent', 'accentFg', 'ok', 'warn', 'danger'];
+  for (const mode of PRISM_THEME_IDS) for (const dark of [true, false]) for (const accent of accents) {
+    const expected = resolveLayer2SurfacePalette(mode, dark, accent);
+    const theme = preview.resolveSpaceTheme(mode, dark, undefined, accent);
+    assert.deepEqual(theme, { ...expected, cardBg: expected.surfaceRaised }, `${mode}/${dark}/${accent}`);
+    for (const key of solids) assert.match(theme[key], /^#(?:[\da-f]{3}|[\da-f]{6})$/i, `${mode}:${key}`);
+  }
+  const aurora = preview.resolveSpaceTheme('aurora', false);
+  assert.equal(aurora.sidebarBg, '#0c1224'); assert.equal(aurora.panelBg, '#111930'); assert.equal(aurora.isDark, true);
+  const base = preview.resolveSpaceTheme('crystal', false);
+  for (const invalid of ['transparent', '#1234', '#12345600', '#123456ff', 'red', 'rgba(1,2,3,.5)', '#123;display:none', '</style><script>bad</script>', '#fff\n', null, 123]) {
+    const overrides = Object.fromEntries(['panelBg', 'cardBg', 'border', 'text', 'muted', 'accent'].map((key) => [key, invalid]));
+    assert.deepEqual(preview.resolveSpaceTheme('crystal', false, overrides), base);
+  }
+  const injected = { sidebarBg: '</style>', shadow: 'url(x)', isDark: true, panelBg: '#123456', cardBg: '#aBc', accent: '#ABCDEF' };
+  assert.deepEqual(preview.resolveSpaceTheme('crystal', false, injected), { ...base, panelBg: '#123456', cardBg: '#aBc', surfaceRaised: '#aBc', accent: '#ABCDEF' });
+  for (const mode of ['unknown', 'toString', '__proto__']) for (const dark of [true, false]) {
+    const pal = resolveLayer2SurfacePalette(mode, dark);
+    assert.deepEqual(preview.resolveSpaceTheme(mode, dark), { ...pal, cardBg: pal.surfaceRaised });
+  }
+});
+
+test('架构与合规：零外部运行时依赖、Shadow 隔离、无宿主危险样式、清理与减弱动画', () => {
+  const paths = ['src/cdp-layer/quick-preview.ts', 'src/cdp-layer/sidebar-switcher.ts'];
+  const blocked = [['app', 'asar'].join('.'), ['cloudcode', 'pa'].join('-'), ['state', 'vscdb'].join('.'), ['SendUser', 'CascadeMessage'].join(''), ['code', 'sign'].join(''), ['GPL', '3.0'].join('-')];
+  for (const path of paths) {
+    const source = readFileSync(join(ROOT, path), 'utf8');
+    for (const word of blocked) assert.equal(source.includes(word), false, `${path}: ${word}`);
+    assert.doesNotMatch(source, /(?:parentElement|parentNode|row|document\.body)\.style\s*[.=]/);
+    assert.doesNotMatch(source, /backdrop-filter|setInterval\s*\(|requestAnimationFrame\s*\(/);
+    assert.doesNotMatch(source, /#0b0d12|#252a36|<meter\b|\.quote-action/);
+    assert.match(source, /attachShadow\(\{ mode: 'open' \}\)/); assert.match(source, /position:fixed/);
+    assert.match(source, /prefers-reduced-motion/); assert.match(source, /motion === 'off'/);
+    assert.match(source, /120ms cubic-bezier\(0\.2, 0, 0, 1\)/);
+    assert.match(source, /dispose\(\): void/); assert.match(source, /destroy\(\): void \{ this\.dispose\(\); \}/);
+    assert.match(source, /removeEventListener/); assert.match(source, /clearTimeout/);
+    assert.match(source, /isComposing.*keyCode === 229.*key === 'Process'/);
+    for (const match of source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) { assert.ok(match[1].startsWith('.')); assert.ok(match[1].endsWith('.js')); }
+    for (const match of source.matchAll(/export (?:class|interface) \w+/g)) assert.match(source.slice(Math.max(0, match.index - 140), match.index), /\/\*\*[^]*@author wangrong[^]*\*\//);
+  }
+  const sidebarSource = readFileSync(join(ROOT, paths[1]), 'utf8');
+  assert.match(sidebarSource, /observer\?\.disconnect\(\)/); assert.doesNotMatch(sidebarSource, /HOVER_CARD_HOST_ID|HoverIntentController/);
+  assert.match(sidebarSource, /entry\.badge\.remove\(\)/); assert.match(sidebarSource, /onOpenUngroupedContextMenu/); assert.match(sidebarSource, /onNewSession/);
+});
+
+// 仅模拟本模块依赖的 DOM 能力；业务事件通过真实注册的处理器驱动，不替换控制器方法。
+function domHarness(t) {
+  const names = ['document', 'window', 'navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver', 'ResizeObserver', 'setTimeout', 'clearTimeout'];
+  const originals = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const targets = [];
+  const observers = [];
+  const resizeObservers = [];
+  const storage = new Map();
+  const timers = new Map();
+  const cleanup = [];
+  let timerId = 0;
+  let now = 0;
+  let doc;
+  class Target {
+    listeners = new Map();
+    constructor() { targets.push(this); }
+    addEventListener(type, fn, options = false) {
+      const set = this.listeners.get(type) ?? new Map(); set.set(fn, typeof options === 'boolean' ? { capture: options } : { ...options }); this.listeners.set(type, set);
+    }
+    removeEventListener(type, fn, options = false) {
+      const capture = typeof options === 'boolean' ? options : !!options.capture;
+      if (!!this.listeners.get(type)?.get(fn)?.capture === capture) this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(event) { for (const fn of [...(this.listeners.get(event.type)?.keys() ?? [])]) fn.call(this, event); return !event.defaultPrevented; }
+  }
+  class Node extends Target {
+    nodeType = 0; parentNode = null; childNodes = [];
+    get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null; }
+    get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null; }
+    get children() { return this.childNodes.filter((node) => node instanceof Element); }
+    get isConnected() { return this === doc?.body || !!this.parentNode?.isConnected || !!this.host?.isConnected; }
+    get textContent() { return this.childNodes.map((child) => child.textContent).join(''); }
+    set textContent(value) { for (const child of this.childNodes) child.parentNode = null; this.childNodes = []; if (value) this.appendChild(new Text(String(value))); }
+    appendChild(node) {
+      if (node.nodeType === 11 && !node.host) { for (const child of [...node.childNodes]) this.appendChild(child); return node; }
+      node.remove(); this.childNodes.push(node); node.parentNode = this; return node;
+    }
+    prepend(node) { this.appendChild(node); this.childNodes.splice(this.childNodes.indexOf(node), 1); this.childNodes.unshift(node); }
+    insertBefore(node, reference) {
+      if (!reference) return this.appendChild(node);
+      assert.equal(reference.parentNode, this); node.remove();
+      this.childNodes.splice(this.childNodes.indexOf(reference), 0, node); node.parentNode = this; return node;
+    }
+    remove() { if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1); this.parentNode = null; }
+    replaceWith(node) {
+      if (!this.parentNode) return;
+      const parent = this.parentNode; const index = parent.childNodes.indexOf(this);
+      const next = node.nodeType === 11 ? [...node.childNodes] : [node];
+      for (const child of next) { child.remove(); child.parentNode = parent; }
+      parent.childNodes.splice(index, 1, ...next); this.parentNode = null;
+    }
+    contains(node) { for (let item = node; item; item = item.parentNode) if (item === this) return true; return false; }
+    normalize() {
+      for (const child of [...this.childNodes]) child.normalize();
+      for (let index = this.childNodes.length - 1; index > 0; index--) {
+        const child = this.childNodes[index]; const previous = this.childNodes[index - 1];
+        if (child instanceof Text && previous instanceof Text) { previous.data += child.data; child.remove(); }
+      }
+    }
+    querySelectorAll(selector) {
+      const results = [];
+      const visit = (node) => { for (const child of node.children) { if (child.matches(selector)) results.push(child); visit(child); } };
+      visit(this); return results;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  }
+  class Text extends Node {
+    nodeType = 3;
+    constructor(data) { super(); this.data = data; }
+    get textContent() { return this.data; }
+    set textContent(data) { this.data = data; }
+  }
+  const decode = (value) => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[entity]);
+  class Element extends Node {
+    nodeType = 1; attrs = new Map(); style = {}; shadowRoot = null; value = ''; inert = false; scrollTop = 0;
+    constructor(tag) {
+      super(); this.tagName = tag.toUpperCase();
+      const key = (name) => 'data-' + name.replace(/[A-Z]/g, (char) => '-' + char.toLowerCase());
+      this.dataset = new Proxy({}, { get: (_, name) => this.getAttribute(key(name)) ?? undefined, set: (_, name, value) => { this.setAttribute(key(name), String(value)); return true; }, has: (_, name) => this.hasAttribute(key(name)) });
+      this.classList = { contains: (value) => this.className.split(/\s+/).includes(value), add: (...values) => { this.className = [...new Set([...this.className.split(/\s+/).filter(Boolean), ...values])].join(' '); },
+        remove: (...values) => { this.className = this.className.split(/\s+/).filter((value) => !values.includes(value)).join(' '); },
+        toggle: (value, force) => { const next = force ?? !this.classList.contains(value); next ? this.classList.add(value) : this.classList.remove(value); return next; } };
+    }
+    get id() { return this.getAttribute('id') ?? ''; } set id(value) { this.setAttribute('id', value); }
+    get className() { return this.getAttribute('class') ?? ''; } set className(value) { this.setAttribute('class', value); }
+    get open() { return this.hasAttribute('open'); } set open(value) { value ? this.setAttribute('open', '') : this.removeAttribute('open'); }
+    get hidden() { return this.hasAttribute('hidden'); } set hidden(value) { value ? this.setAttribute('hidden', '') : this.removeAttribute('hidden'); }
+    get disabled() { return this.hasAttribute('disabled'); }
+    setAttribute(name, value) { this.attrs.set(name, String(value)); if (name === 'value') this.value = String(value); }
+    getAttribute(name) { return this.attrs.get(name) ?? null; }
+    hasAttribute(name) { return this.attrs.has(name); }
+    removeAttribute(name) { this.attrs.delete(name); }
+    matches(selector) {
+      return selector.split(',').some((part) => {
+        const text = part.trim();
+        const tag = text.match(/^[\w-]+/); if (tag && this.tagName !== tag[0].toUpperCase()) return false;
+        for (const match of text.replace(/\[[^\]]*\]/g, '').matchAll(/([.#])([\w-]+)/g)) if (match[1] === '.' ? !this.classList.contains(match[2]) : this.id !== match[2]) return false;
+        for (const match of text.matchAll(/\[([\w-]+)(?:(\*=|\^=|=)["']?([^"'\]]*)["']?)?\]/g)) {
+          const value = this.getAttribute(match[1]); if (value === null) return false;
+          if (match[2] === '=' && value !== match[3]) return false;
+          if (match[2] === '*=' && !value.includes(match[3])) return false;
+          if (match[2] === '^=' && !value.startsWith(match[3])) return false;
+        }
+        return true;
+      });
+    }
+    closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
+    attachShadow() { const root = new Root(); root.host = this; this.shadowRoot = root; return root; }
+    focus() { let top = this; while (top.parentNode) top = top.parentNode; if (top.host) { top.activeElement = this; doc.activeElement = top.host; } else doc.activeElement = this; }
+    select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+    scrollIntoView(options) { this.scrolled = options; }
+    getBoundingClientRect() { return this.rect ?? { left: 20, right: 240, top: 100, bottom: 130, width: 220, height: 30 }; }
+    get innerHTML() { return this.childNodes.map(serialize).join(''); }
+    set innerHTML(html) { parseInto(this, html); }
+  }
+  class Root extends Node {
+    nodeType = 11; activeElement = null;
+    get innerHTML() { return this.childNodes.map(serialize).join(''); }
+    set innerHTML(html) { parseInto(this, html); }
+  }
+  function serialize(node) {
+    if (node instanceof Text) return escapeHtml(node.data);
+    return `<${node.tagName.toLowerCase()}${[...node.attrs].map(([name, value]) => ` ${name}="${escapeHtml(value)}"`).join('')}>${node.innerHTML}</${node.tagName.toLowerCase()}>`;
+  }
+  function parseInto(root, html) {
+    root.textContent = '';
+    const stack = [root];
+    for (const part of html.match(/<[^>]*>|[^<]+/g) ?? []) {
+      if (part.startsWith('</')) { if (stack.length > 1) stack.pop(); }
+      else if (part.startsWith('<')) {
+        const tag = part.match(/^<([\w-]+)/)?.[1]; if (!tag) continue;
+        const element = new Element(tag);
+        for (const match of part.slice(tag.length + 1).matchAll(/([\w-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) element.setAttribute(match[1], decode(match[2] ?? match[3] ?? match[4] ?? ''));
+        stack.at(-1).appendChild(element);
+        if (!['input', 'img', 'hr', 'br', 'meta', 'link'].includes(tag) && !part.endsWith('/>')) stack.push(element);
+      } else stack.at(-1).appendChild(new Text(decode(part)));
+    }
+  }
+  doc = new Target(); doc.body = new Element('body'); doc.documentElement = new Element('html'); doc.documentElement.appendChild(doc.body); doc.activeElement = null;
+  doc.createElement = (tag) => new Element(tag); doc.createTextNode = (value) => new Text(value); doc.createDocumentFragment = () => new Root();
+  doc.querySelectorAll = (selector) => doc.body.querySelectorAll(selector); doc.querySelector = (selector) => doc.body.querySelector(selector);
+  doc.createTreeWalker = (root) => {
+    const nodes = [];
+    const visit = (node) => { for (const child of node.childNodes) child instanceof Text ? nodes.push(child) : visit(child); };
+    visit(root); let index = -1;
+    return { currentNode: null, nextNode() { this.currentNode = nodes[++index] ?? null; return this.currentNode; } };
+  };
+  const win = new Target(); win.innerWidth = 1200; win.innerHeight = 900; win.matchMedia = () => ({ matches: false });
+  win.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) };
+  class Observer {
+    active = false;
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(target, options) { this.active = true; this.target = target; this.options = options; }
+    disconnect() { this.active = false; }
+  }
+  class ResizeObserver {
+    active = false; targets = new Set();
+    constructor(callback) { this.callback = callback; resizeObservers.push(this); }
+    observe(target) { this.active = true; this.targets.add(target); }
+    disconnect() { this.active = false; this.targets.clear(); }
+  }
+  const globals = { document: doc, window: win, navigator: { platform: 'MacIntel' }, Node, Element, HTMLElement: Element, MutationObserver: Observer, ResizeObserver,
+    setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, at: now + delay }); return id; }, clearTimeout: (id) => timers.delete(id) };
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  t.after(() => { try { for (const dispose of cleanup) dispose(); } finally { for (const [name, descriptor] of originals) descriptor ? Object.defineProperty(globalThis, name, descriptor) : delete globalThis[name]; } });
+  const tick = (milliseconds) => {
+    const end = now + milliseconds;
+    while (true) {
+      const next = [...timers].filter(([, item]) => item.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      now = next[1].at; timers.delete(next[0]); next[1].callback();
+    }
+    now = end;
+  };
+  const emit = (listenerTarget, type, properties = {}) => {
+    const event = new Event(type, { cancelable: true });
+    const target = properties.target ?? listenerTarget;
+    const path = properties.path ?? [target, listenerTarget];
+    for (const [name, value] of Object.entries({ key: '', keyCode: 0, button: 0, ...properties, target, composedPath: () => path })) Object.defineProperty(event, name, { value, configurable: true });
+    listenerTarget.dispatchEvent(event); return event;
+  };
+  return { doc, win, timers, observers, resizeObservers, storage, tick, emit, cleanup, root: (id) => doc.querySelector(`#${id}`)?.shadowRoot,
+    listenerCount: () => targets.reduce((count, target) => count + [...target.listeners.values()].reduce((sum, set) => sum + set.size, 0), 0) };
+}
+
+const flush = () => new Promise(setImmediate);
+const request = (body) => ({ rootDir: body.rootDir, relPath: body.relPath, payload: body });
+
+test('QuickLook：同文件异步逆序、跨 Tab、编号回执、关闭与卸载后拒绝迟到结果', async (t) => {
+  const h = domHarness(t); const pending = [];
+  const controller = new preview.QuickLookPreviewController({ onRequestPreview: (req) => new Promise((resolve) => pending.push({ req, resolve })) });
+  h.cleanup.push(() => controller.dispose());
+  const req = { rootDir: '/project', relPath: 'src/main.ts' };
+  controller.openFile(req); controller.openFile(req);
+  assert.equal(pending.length, 2); assert.notEqual(pending[0].req.requestId, pending[1].req.requestId);
+  pending[1].resolve(payload({ content: 'new response' })); await flush();
+  pending[0].resolve(payload({ content: 'old response' })); await flush();
+  let root = h.root(preview.QUICK_PREVIEW_HOST_ID);
+  assert.match(root.querySelector('.content').textContent, /new response/);
+  controller.renderPayload({ ...payload({ content: 'obsolete push' }), requestId: pending[0].req.requestId });
+  assert.doesNotMatch(root.querySelector('.content').textContent, /obsolete/);
+  controller.openFile({ rootDir: '/project', relPath: 'other.ts' });
+  controller.openFile(request(payload({ relPath: 'active.ts', content: 'keep active' })));
+  const activeContent = root.querySelector('.content').innerHTML;
+  pending[2].resolve(payload({ relPath: 'other.ts', content: 'background' })); await flush();
+  assert.equal(root.querySelector('.content').innerHTML, activeContent);
+  controller.openFile({ rootDir: '/project', relPath: 'late.ts' }); controller.close();
+  pending[3].resolve(payload({ relPath: 'late.ts' })); await flush();
+  assert.equal(controller.isOpen(), false); assert.equal(h.listenerCount(), 0);
+  controller.openFile({ rootDir: '/project', relPath: 'late.ts' });
+  pending[4].resolve(payload({ relPath: 'late.ts', content: 'reopened' })); await flush();
+  root = h.root(preview.QUICK_PREVIEW_HOST_ID); assert.match(root.querySelector('.content').textContent, /reopened/);
+  controller.dispose(); controller.destroy(); controller.openFile(request(payload()));
+  assert.equal(controller.isOpen(), false); assert.equal(controller.getActiveTabKey(), null); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('QuickLook：行号高亮、外部当前行、大纲跳转、移动缩放、页签上限与主题更新', (t) => {
+  const h = domHarness(t); const external = [];
+  const controller = new preview.QuickLookPreviewController({ themeMode: 'crystal', onOpenExternal: (req) => { external.push(req); } });
+  h.cleanup.push(() => controller.dispose()); controller.openFile(request(payload()));
+  const host = h.doc.querySelector(`#${preview.QUICK_PREVIEW_HOST_ID}`); const root = host.shadowRoot;
+  assert.equal(root.querySelector('footer'), null);
+  assert.equal(root.querySelector('.quote-float-bar'), null);
+  h.emit(root, 'click', { target: root.querySelector('[data-line="44"]') });
+  h.emit(root, 'click', { target: root.querySelector('[data-line="42"]'), shiftKey: true });
+  assert.equal(root.querySelectorAll('.selected').length, 3);
+  assert.equal(root.querySelector('[data-quote]'), null);
+  h.emit(root, 'click', { target: root.querySelector('[data-external]') }); assert.equal(external[0].line, 42);
+  const select = root.querySelector('[data-outline]'); select.value = '43'; h.emit(root, 'change', { target: select });
+  assert.equal(root.querySelector('[data-code-line="43"]').scrolled.block, 'center'); assert.equal(h.timers.size, 1);
+  h.tick(150); assert.equal(h.timers.size, 0);
+  h.emit(root, 'pointerdown', { target: root.querySelector('header'), button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+  h.emit(h.win, 'pointermove', { pointerId: 1, clientX: -2000, clientY: -2000 });
+  assert.equal(host.style.left, '8px'); assert.equal(host.style.top, '8px'); h.emit(h.win, 'pointerup');
+  h.emit(root, 'pointerdown', { target: root.querySelector('.resize'), button: 0, pointerId: 2, clientX: 0, clientY: 0 });
+  h.emit(h.win, 'pointermove', { pointerId: 2, clientX: 5000, clientY: 5000 });
+  assert.equal(host.style.width, '1184px'); assert.equal(host.style.height, '884px');
+  h.win.innerWidth = 360; h.win.innerHeight = 640; h.emit(h.win, 'resize');
+  assert.equal(host.style.width, '344px'); assert.equal(host.style.height, '624px');
+  for (let index = 0; index < 10; index++) controller.openFile(request(payload({ relPath: `file-${index}.ts` })));
+  assert.equal(root.querySelectorAll('[data-tab]').length, 8);
+  h.emit(root, 'click', { target: root.querySelector('[data-close-tab="7"]') }); assert.equal(root.querySelectorAll('[data-tab]').length, 7);
+  controller.updateOptions({ themeMode: 'obsidian', motionLevel: 'off' });
+  assert.ok(root.querySelector('style').textContent.includes(`--panel:${resolveLayer2SurfacePalette('obsidian', true).panelBg};`)); assert.match(root.querySelector('style').textContent, /animation:none!important/);
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('QuickLook：页内查找跨着色片段、结果导航、IME 忽略及两级 Esc', (t) => {
+  const h = domHarness(t); const controller = new preview.QuickLookPreviewController(); h.cleanup.push(() => controller.dispose());
+  controller.openFile(request(payload())); const host = h.doc.querySelector(`#${preview.QUICK_PREVIEW_HOST_ID}`); const root = host.shadowRoot;
+  const key = (values) => h.emit(h.doc, 'keydown', { target: host, path: [host], ...values });
+  key({ key: 'f', ctrlKey: true }); assert.equal(root.querySelector('.find').hidden, false);
+  const input = root.querySelector('[data-find]'); input.value = 'const a'; h.emit(root, 'input', { target: input });
+  assert.equal(root.querySelector('[data-count]').textContent, '1 / 2'); assert.ok(root.querySelectorAll('mark').length > 2);
+  key({ key: 'Enter' }); assert.equal(root.querySelector('[data-count]').textContent, '2 / 2');
+  key({ key: 'Enter', shiftKey: true }); assert.equal(root.querySelector('[data-count]').textContent, '1 / 2');
+  for (const guard of [{ isComposing: true }, { keyCode: 229 }, { key: 'Process' }]) key({ key: 'Escape', ...guard });
+  assert.equal(controller.isOpen(), true); assert.equal(root.querySelector('.find').hidden, false);
+  key({ key: 'Escape' }); assert.equal(controller.isOpen(), true); assert.equal(root.querySelector('.find').hidden, true); assert.equal(root.querySelectorAll('mark').length, 0);
+  key({ key: 'f', metaKey: true }); assert.equal(root.querySelector('[data-count]').textContent, '1 / 2');
+  key({ key: 'Escape' });
+  key({ key: 'Escape' }); assert.equal(controller.isOpen(), false); assert.equal(h.listenerCount(), 0);
+});
+
+test('QuickLook：JSON、CSV、Markdown、白名单图片及 Diff，所有错误均有锁定空态', (t) => {
+  const h = domHarness(t); const controller = new preview.QuickLookPreviewController(); h.cleanup.push(() => controller.dispose());
+  const open = (changes) => { controller.openFile(request(payload(changes))); return h.root(preview.QUICK_PREVIEW_HOST_ID).querySelector('.content'); };
+  assert.ok(open({ relPath: 'a.json', language: 'json', mode: 'rendered', content: '{"a":[1,2]}', availableModes: ['source', 'rendered'] }).querySelector('details'));
+  const csv = open({ relPath: 'a.csv', mode: 'table', content: 'name,note\n中文,"a,b"\nother,"line1\nline2"', availableModes: ['source', 'table'] });
+  assert.equal(csv.querySelectorAll('td')[1].textContent, 'a,b'); assert.equal(csv.querySelectorAll('td')[3].textContent, 'line1\nline2');
+  const markdown = open({ relPath: 'a.md', mode: 'rendered', content: '# 标题\n<script>bad</script>', availableModes: ['source', 'rendered'] });
+  assert.ok(markdown.querySelector('h1')); assert.equal(markdown.querySelector('script'), null);
+  const svg = open({ relPath: 'a.svg', mode: 'image', content: '', imageDataUrl: 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E', availableModes: ['source', 'image'] });
+  assert.ok(svg.querySelector('img')); assert.equal(svg.querySelector('svg'), null);
+  svg.querySelector('img').onerror(); assert.ok(svg.querySelector('.locked'));
+  assert.ok(open({ relPath: 'external.png', mode: 'image', imageDataUrl: 'https://external.test/a.png' }).querySelector('.locked'));
+  const diff = open({ relPath: 'a.diff', mode: 'diff', gitDiff: { available: true, changed: true, addedLines: 1, removedLines: 1, unifiedDiff: '@@ -1 +1 @@\n-old\n+new' } });
+  assert.ok(diff.querySelector('.diff-add')); assert.ok(diff.querySelector('.diff-del')); assert.ok(diff.querySelector('.diff-meta'));
+  const commitDiff = open({ relPath: 'commit.java', mode: 'diff', gitDiff: { available: true, changed: true, addedLines: 16, removedLines: 0, unifiedDiff: '@@ -1 +1 @@\n+line', source: 'commit', commitHash: 'bda8a4a45' } });
+  assert.match(commitDiff.querySelector('.diff-meta').textContent, /最近提交 bda8a4a45 · \+16 \/ -0 行变更/);
+  const emptyDiff = open({ relPath: 'clean.java', mode: 'diff', gitDiff: { available: true, changed: false, addedLines: 0, removedLines: 0, unifiedDiff: '' } });
+  assert.ok(emptyDiff.querySelector('.locked')); assert.match(emptyDiff.textContent, /暂无 Git 变更/);
+  // 对齐 file-preview-service.ts 后端契约：二进制图片、已脱敏可读文件、分页截断大文件均应正常渲染，不被误锁，且不再渲染底部 footer。
+  const png = open({ relPath: 'logo.png', mode: 'image', binary: true, content: '', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=', availableModes: ['image'] });
+  assert.ok(png.querySelector('img')); assert.equal(png.querySelector('.locked'), null);
+  const redactedView = open({ relPath: 'safe.ts', redacted: true, content: 'const token = "[REDACTED]";' });
+  assert.equal(redactedView.querySelector('.locked'), null);
+  assert.match(redactedView.textContent, /\[REDACTED\]/);
+  assert.equal(h.root(preview.QUICK_PREVIEW_HOST_ID).querySelector('footer'), null);
+  const pagedView = open({ relPath: 'big.ts', truncated: true, startLine: 1, endLine: 250, totalLines: 800, content: 'const line = 1;' });
+  assert.equal(pagedView.querySelector('.locked'), null);
+  assert.equal(h.root(preview.QUICK_PREVIEW_HOST_ID).querySelector('footer'), null);
+  // 真正禁止预览的状态（ok:false、blocked、非图片 binary、locked、超 2MB）必须展示锁定空态且不泄露正文。
+  for (const state of [{ ok: false }, { blocked: true }, { binary: true, mode: 'source' }, { mode: 'locked' }]) {
+    const body = open({ relPath: JSON.stringify(state), content: 'DO_NOT_SHOW', ...state }); assert.ok(body.querySelector('.locked')); assert.doesNotMatch(body.textContent, /DO_NOT_SHOW/);
+  }
+  // 支持不先 openFile 直接 renderPayload 独立开窗渲染。
+  controller.close();
+  controller.renderPayload(payload({ relPath: 'direct.ts', content: 'export const direct = true;' }));
+  assert.equal(controller.isOpen(), true);
+  assert.match(h.root(preview.QUICK_PREVIEW_HOST_ID).querySelector('.content').textContent, /direct = true/);
+  controller.dispose(); assert.equal(h.listenerCount(), 0);
+});
+
+function sidebarRow(h, id, link = true) {
+  const row = h.doc.createElement('div'); row.setAttribute('data-testid', 'conversation-row-sidebar');
+  row.style.cssText = 'color:red;';
+  if (link) row.innerHTML = `<a href="/c/${id}"><span data-testid="conversation-title">会话 ${id}</span></a>`;
+  else { row.setAttribute('data-conversation-id', id); row.setAttribute('aria-label', `会话 ${id}`); }
+  h.doc.body.appendChild(row); return row;
+}
+
+test('Sidebar：真实快捷键、实时筛选、IME 延后刷新、方向键/Enter/交接与关闭清理', async (t) => {
+  const h = domHarness(t); const switched = []; const handoffs = [];
+  const controller = new sidebar.SidebarSwitcherController({ isMac: true, sidebarBadgesEnabled: false,
+    onSwitchSession: (id) => { switched.push(id); }, onCopyHandoff: (item) => { handoffs.push(item.conversationId); },
+    initialData: { activeProject: 'prism', sessions: [session('a', { title: '中文一', state: 'running' }), session('b', { title: '中文二', starred: true })] } });
+  h.cleanup.push(() => controller.dispose());
+  for (const guard of [{ isComposing: true }, { keyCode: 229 }, { key: 'Process' }]) h.emit(h.doc, 'keydown', { key: 'k', metaKey: true, shiftKey: true, ...guard });
+  assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+  h.emit(h.doc, 'keydown', { key: 'k', metaKey: true, shiftKey: true });
+  let root = h.root(sidebar.QUICK_SWITCHER_HOST_ID); const host = root.host;
+  assert.equal(root.querySelectorAll('[data-filter]').length, 4); assert.equal(root.querySelectorAll('[data-index]').length, 2);
+  const input = root.querySelector('[data-search]');
+  h.emit(root, 'compositionstart', { target: input }); input.value = '中文二'; h.emit(root, 'input', { target: input, isComposing: true });
+  controller.setData({ sessions: [session('a', { title: '中文一', state: 'running' }), session('b', { title: '中文二', starred: true })] });
+  assert.equal(root.querySelectorAll('[data-index]').length, 2);
+  h.emit(root, 'compositionend', { target: input }); assert.equal(root.querySelectorAll('[data-index]').length, 1);
+  input.value = ''; h.emit(root, 'input', { target: input });
+  const key = (values) => h.emit(h.doc, 'keydown', { target: host, path: [input, root, host], ...values });
+  key({ key: 'ArrowDown' }); assert.equal(root.querySelector('[aria-selected="true"]').dataset.session, 'b');
+  key({ key: 'Enter', metaKey: true }); assert.deepEqual(handoffs, ['b']); assert.ok(h.root(sidebar.QUICK_SWITCHER_HOST_ID));
+  key({ key: 'Enter' }); assert.deepEqual(switched, ['b']); assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+  controller.openSwitcher(); root = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
+  h.emit(root, 'click', { target: root.querySelector('[data-filter="#标星"]') });
+  assert.equal(root.querySelector('[data-filter="#标星"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(root.querySelectorAll('[data-index]').length, 1); assert.equal(root.querySelector('[data-session]').dataset.session, 'b');
+  h.emit(h.doc, 'pointerdown', { target: h.doc.body }); assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+  controller.dispose(); controller.destroy(); controller.openSwitcher(); await flush();
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.equal(h.doc.body.querySelectorAll('[id]').length, 0);
+});
+
+test('Sidebar：宿主链接/属性识别、微标复用、虚拟行回收、悬停无悬浮简介与完整卸载', async (t) => {
+  const h = domHarness(t); const row = sidebarRow(h, 'a'); const plain = sidebarRow(h, 'b', false);
+  const store = taxonomy({ folders: [folder('工作')], tags: [{ id: 'tag', name: '中文标签', createdAtMs: 1 }] });
+  const controller = new sidebar.SidebarSwitcherController({ initialData: { taxonomy: store, sessions: [session('a', { folderId: '工作', tags: ['tag', '二', '三'], state: 'running', preview: '<img src=x>' }), session('b', { state: 'error' })] } });
+  h.cleanup.push(() => controller.dispose());
+  const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+  assert.equal(badge.getAttribute(sidebar.SIDEBAR_BADGE_ATTR), '1'); assert.equal(badge.children.length, 5);
+  assert.equal(row.style.cssText, 'color:red;'); assert.equal(plain.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`).children.length, 2);
+  controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
+  h.emit(h.doc, 'pointerover', { target: row, relatedTarget: null });
+  h.tick(1000);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.root('agy-prism-l2-sidebar-hover-card'), undefined);
+  row.querySelector('a').setAttribute('href', '/c/b'); controller.syncSidebarBadges();
+  assert.match(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`).getAttribute('aria-label'), /异常/);
+  plain.remove(); h.observers[0].callback([{ target: h.doc.body }]); await flush();
+  assert.equal(plain.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  h.observers[0].callback([{ target: h.doc.body }]); controller.dispose(); await flush();
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.ok(h.observers.every((observer) => !observer.active));
+  assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); assert.equal(row.style.cssText, 'color:red;');
+});
+
+test('Sidebar：关停微标断开观察器，主题和功能开关即时生效', (t) => {
+  const h = domHarness(t); const row = sidebarRow(h, 'a');
+  const controller = new sidebar.SidebarSwitcherController({ edgeDockEnabled: true, sidebarTreeEnabled: false, themeMode: 'crystal', initialData: { sessions: [session('a', { state: 'running' })] } }); h.cleanup.push(() => controller.dispose());
+  assert.ok(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`));
+  controller.openSwitcher(); controller.toggleEdgeDock(true);
+  controller.updateOptions({ sidebarBadgesEnabled: false, quickSwitcherEnabled: false, themeMode: 'obsidian', motionLevel: 'off' });
+  assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); assert.ok(h.observers.every((observer) => !observer.active));
+  assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+  const root = h.root(sidebar.EDGE_DOCK_HOST_ID); assert.ok(root.querySelector('style').textContent.includes(`--panel:${resolveLayer2SurfacePalette('obsidian', true).panelBg};`)); assert.match(root.querySelector('style').textContent, /animation:none!important/);
+  controller.updateOptions({ edgeDockEnabled: false }); assert.equal(h.root(sidebar.EDGE_DOCK_HOST_ID), undefined);
+  controller.updateOptions({ sidebarBadgesEnabled: true }); assert.ok(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`));
+  controller.dispose(); assert.equal(h.listenerCount(), 0);
+});
+
+test('Sidebar：抽屉分区折叠、标签名称筛选、内联建子分区、文件与优先雷达', async (t) => {
+  const h = domHarness(t); const created = []; const opened = []; const files = [];
+  const store = taxonomy({ folders: [folder('root'), folder('sub', 'root')], tags: [{ id: 'tag-id', name: '中文', createdAtMs: 1 }] });
+  const controller = new sidebar.SidebarSwitcherController({ edgeDockEnabled: true, sidebarBadgesEnabled: false,
+    onCreateFolder: (item) => { created.push(item); }, onOpenFile: (item) => { opened.push(item); }, onRequestFiles: (item) => { files.push(item); },
+    initialData: { rootDir: '/project', activeProject: 'prism', taxonomy: store, sessions: [session('a', { folderId: 'sub', tags: ['中文'], state: 'running' }), session('b', { folderId: 'root' })],
+      files: [{ name: 'main.ts', relPath: 'src/main.ts', kind: 'file', size: 10, mtimeMs: 0, extension: '.ts', sensitive: false }] } });
+  h.cleanup.push(() => controller.dispose()); controller.toggleEdgeDock(true);
+  const root = h.root(sidebar.EDGE_DOCK_HOST_ID); assert.equal(root.querySelector('.drawer').inert, false);
+  let folderNode = root.querySelector('[data-folder-node="root"]'); folderNode.open = false; h.emit(root, 'toggle', { target: folderNode });
+  controller.setData({}); assert.equal(root.querySelector('[data-folder-node="root"]').open, false);
+  h.emit(root, 'click', { target: root.querySelector('[data-tag-filter="tag-id"]') });
+  assert.equal(root.querySelectorAll('[data-session]').length, 1); assert.equal(root.querySelector('[data-session]').dataset.session, 'a');
+  h.emit(root, 'click', { target: root.querySelector('[data-new-parent="sub"]') });
+  const form = root.querySelector('.new-folder'); const input = form.querySelector('input'); input.value = '新子分区';
+  h.emit(root, 'compositionstart', { target: input });
+  controller.setData({}); assert.equal(root.querySelector('.new-folder'), form); assert.equal(input.value, '新子分区');
+  h.emit(root, 'submit', { target: form }); assert.equal(created.length, 0);
+  h.emit(root, 'compositionend', { target: input }); h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(created, [{ name: '新子分区', projectKey: 'prism', parentId: 'sub' }]); assert.equal(root.querySelector('.new-folder'), null);
+  h.emit(root, 'click', { target: root.querySelector('[data-edge-tab="files"]') });
+  const dir = root.querySelector('[data-file-dir="src"]'); dir.open = true; h.emit(root, 'toggle', { target: dir });
+  assert.deepEqual(files, [{ rootDir: '/project', relDir: 'src' }]);
+  h.emit(root, 'click', { target: root.querySelector('[data-file="src/main.ts"]') }); assert.deepEqual(opened, [{ rootDir: '/project', relPath: 'src/main.ts' }]);
+  h.emit(root, 'click', { target: root.querySelector('[data-edge-tab="radar"]') });
+  assert.equal(root.querySelectorAll('[data-session]').length, 1); assert.equal(root.querySelector('[data-session]').dataset.session, 'a');
+  controller.toggleEdgeDock(false); assert.equal(root.querySelector('.drawer').inert, true);
+  controller.dispose(); assert.equal(h.listenerCount(), 0);
+});
+
+test('Sidebar：多选拖拽、排序/分类/标签/三格投放、120ms 收起和宿主输入框文件引用', (t) => {
+  const h = domHarness(t); const drops = []; const quotes = [];
+  const store = taxonomy({ folders: [folder('one'), folder('two', 'one')], tags: [{ id: 'tag', name: '标签', createdAtMs: 1 }] });
+  const controller = new sidebar.SidebarSwitcherController({ edgeDockEnabled: true, sidebarBadgesEnabled: false, onDropAction: (action) => { drops.push(action); }, onAddQuoteChip: (chip) => quotes.push(chip),
+    initialData: { activeProject: 'prism', rootDir: '/project', taxonomy: store, sessions: ['a', 'b', 'c'].map((id) => session(id, { folderId: 'one' })),
+      files: [{ name: 'a.ts', relPath: 'a.ts', kind: 'file', size: 1, mtimeMs: 1, extension: '.ts', sensitive: false }] } });
+  h.cleanup.push(() => controller.dispose()); controller.toggleEdgeDock(true);
+  const root = h.root(sidebar.EDGE_DOCK_HOST_ID);
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') });
+  h.emit(root, 'click', { target: root.querySelector('[data-session="b"]'), metaKey: true });
+  assert.equal(root.querySelectorAll('[aria-selected="true"]').filter((node) => node.hasAttribute('data-session')).length, 2);
+  const transfer = { effectAllowed: '', dropEffect: '', data: {}, setData(type, value) { this.data[type] = value; }, setDragImage(node) { this.image = node; } };
+  const start = (target) => h.emit(root, 'dragstart', { target, dataTransfer: transfer });
+  const drop = (element, host = root.host) => {
+    const event = { target: host, path: [element, element.parentNode, host], dataTransfer: transfer, clientY: 1000 };
+    assert.equal(h.emit(h.doc, 'dragover', event).defaultPrevented, true); h.emit(h.doc, 'drop', event);
+  };
+  start(root.querySelector('[data-session="a"]'));
+  let zone = h.root(sidebar.DROPZONE_HOST_ID); assert.equal(zone.querySelectorAll('[data-dock-action]').length, 3); assert.match(transfer.image.textContent, /移动 2 条对话/);
+  assert.equal(transfer.image.closest('.card'), null);
+  drop(zone.querySelector('[data-dock-action="quote_summary"]'), zone.host);
+  assert.equal(drops[0].type, 'quote_summary'); assert.deepEqual(drops[0].conversationIds, ['a', 'b']); assert.equal(quotes.length, 0);
+  h.tick(119); h.emit(h.doc, 'dragend'); assert.ok(h.root(sidebar.DROPZONE_HOST_ID)); h.tick(1); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), undefined);
+  start(root.querySelector('[data-session="a"]')); drop(root.querySelector('[data-session="c"]'));
+  assert.deepEqual(drops.at(-1).orderedIds, ['c', 'a', 'b']);
+  start(root.querySelector('[data-session="a"]')); drop(root.querySelector('[data-folder="two"]'));
+  assert.equal(drops.at(-1).type, 'move_sessions'); assert.equal(drops.at(-1).folderId, 'two');
+  start(root.querySelector('[data-session="a"]')); drop(root.querySelector('[data-tag="tag"]'));
+  assert.equal(drops.at(-1).type, 'add_tag');
+  for (const action of ['pin_or_archive', 'export_md']) {
+    start(root.querySelector('[data-session="a"]')); zone = h.root(sidebar.DROPZONE_HOST_ID); drop(zone.querySelector(`[data-dock-action="${action}"]`), zone.host); assert.equal(drops.at(-1).type, action);
+  }
+  controller.updateOptions({ onDropAction: undefined, motionLevel: 'off' });
+  h.emit(root, 'click', { target: root.querySelector('[data-edge-tab="files"]') }); start(root.querySelector('[data-file="a.ts"]'));
+  const input = h.doc.createElement('textarea'); input.style.cssText = 'color:blue;'; h.doc.body.appendChild(input);
+  assert.equal(h.emit(h.doc, 'dragover', { target: input, path: [input], dataTransfer: transfer }).defaultPrevented, true);
+  h.emit(h.doc, 'drop', { target: input, path: [input], dataTransfer: transfer });
+  assert.equal(quotes[0].kind, 'file_path'); assert.equal(quotes[0].content, '@a.ts'); assert.equal(input.style.cssText, 'color:blue;'); assert.equal(input.hasAttribute('data-drop-active'), false);
+  // 宿主输入框卡片外框 (.surface-composer-card) 同样可接收文件拖放并零样式污染。
+  const composerCard = h.doc.createElement('div'); composerCard.className = 'surface-composer-card'; composerCard.style.cssText = 'color:green;'; h.doc.body.appendChild(composerCard);
+  start(root.querySelector('[data-file="a.ts"]'));
+  assert.equal(h.emit(h.doc, 'dragover', { target: composerCard, path: [composerCard], dataTransfer: transfer }).defaultPrevented, true);
+  h.emit(h.doc, 'drop', { target: composerCard, path: [composerCard], dataTransfer: transfer });
+  assert.equal(quotes.length, 2); assert.equal(composerCard.style.cssText, 'color:green;');
+  assert.equal(h.root(sidebar.DROPZONE_HOST_ID), undefined);
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('两控制器共存：QuickLook 获得焦点时 Esc 先关闭查找，悬停与拖拽计时器可销毁', (t) => {
+  const h = domHarness(t);
+  const switcher = new sidebar.SidebarSwitcherController({ edgeDockEnabled: true, sidebarBadgesEnabled: false });
+  const quick = new preview.QuickLookPreviewController(); h.cleanup.push(() => switcher.dispose(), () => quick.dispose());
+  switcher.openSwitcher(); quick.openFile(request(payload()));
+  const host = h.root(preview.QUICK_PREVIEW_HOST_ID).host;
+  h.emit(h.doc, 'keydown', { key: 'f', ctrlKey: true, target: host, path: [host] });
+  h.emit(h.doc, 'keydown', { key: 'Escape', target: host, path: [host] });
+  assert.ok(h.root(sidebar.QUICK_SWITCHER_HOST_ID)); assert.equal(quick.isOpen(), true);
+  assert.equal(host.shadowRoot.querySelector('.find').hidden, true);
+  const switcherHost = h.root(sidebar.QUICK_SWITCHER_HOST_ID).host;
+  assert.ok(Number(switcherHost.style.cssText.match(/z-index:(\d+)/)[1]) > Number(host.style.cssText.match(/z-index:(\d+)/)[1]));
+  h.emit(h.doc, 'keydown', { key: 'Escape', target: switcherHost, path: [switcherHost] });
+  assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined); assert.equal(quick.isOpen(), true);
+  switcher.dispose(); quick.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('项目友好名：映射、工作区、项目键与未归属回退均去掉空白', () => {
+  assert.equal(resolveProjectDisplayName('uuid', { uuid: ' home-repo ' }, 'workspace'), 'home-repo');
+  assert.equal(resolveProjectDisplayName('uuid', { uuid: ' ' }, ' workspace '), 'workspace');
+  assert.equal(resolveProjectDisplayName(' uuid ', undefined, ' '), 'uuid');
+  assert.equal(resolveProjectDisplayName(' ', { ' ': '' }, ''), '未归属项目');
+});
+
+test('项目友好名：UUID、projectId 与历史 workspace 目录兼容 @home-repo 和普通搜索', () => {
+  const labels = { 'uuid-home': 'home-repo', 'uuid-other': 'other-repo' };
+  const store = taxonomy({ folders: [folder('root', null, { projectKey: 'uuid-home', name: '开发' }), folder('legacy', 'root', { projectKey: 'home-repo', name: '即可' })] });
+  const items = [session('modern', { projectId: 'uuid-home', workspace: 'home-repo', folderId: 'legacy' }),
+    session('legacy', { workspace: 'home-repo', folderId: 'legacy' }), session('foreign', { projectKey: 'uuid-other', workspace: 'other-repo', folderId: 'legacy' })];
+  const before = JSON.stringify([items, store, labels]);
+  for (const query of ['@home-repo', '@HOME-REPO', 'home-repo', '@home-repo /开发/即可']) {
+    const results = filterAndRankSessions(items, store, query, '', labels);
+    assert.deepEqual(new Set(results.map((item) => item.conversationId)), new Set(['modern', 'legacy']));
+    assert.equal(results.find((item) => item.conversationId === 'modern').projectKey, 'uuid-home');
+    assert.ok(results.every((item) => item.projectLabel === 'home-repo' && item.folderPath === '开发/即可'));
+  }
+  for (const active of ['uuid-home', 'home-repo', 'HOME-REPO']) for (const query of ['@当前项目', '@current']) {
+    assert.equal(filterAndRankSessions(items, store, query, active, labels).length, 2);
+  }
+  assert.equal(filterAndRankSessions(items, store, '@uuid-other', '', labels)[0].folderId, null);
+  assert.equal(filterAndRankSessions([session('fallback', { projectId: 'uuid-home', workspace: 'home-repo', folderId: 'legacy' })], store, '@home-repo').length, 1);
+  assert.equal(filterAndRankSessions([session('label', { projectKey: 'uuid', projectLabel: 'friendly', workspace: undefined })], null, 'friendly').length, 1);
+  assert.equal(JSON.stringify([items, store, labels]), before);
+});
+
+test('项目分组：活跃置顶、递归计数、空目录、未归属与历史友好名归并去重', () => {
+  const labels = { 'uuid-home': 'home-repo', 'uuid-z': 'Z', 'uuid-a': 'A' };
+  const folders = [folder('root', null, { projectKey: 'uuid-home' }), folder('legacy', 'root', { projectKey: 'home-repo' }), folder('empty', null, { projectKey: 'home-repo' })];
+  const items = [session('h1', { projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'legacy' }), session('h2', { workspace: 'home-repo' }),
+    session('z', { projectId: 'uuid-z', workspace: 'Z' }), session('a', { projectId: 'uuid-a', workspace: 'A' }), session('none', { workspace: undefined })];
+  const before = JSON.stringify([folders, items]);
+  const groups = buildSidebarProjectGroups(folders, items, { activeProject: 'Z', projectLabels: labels });
+  assert.deepEqual(groups.map((group) => group.projectKey), ['uuid-z', 'uuid-home', 'uuid-a', '']);
+  assert.equal(groups[0].isActive, true); assert.ok(groups.slice(1).every((group) => !group.isActive));
+  const home = groups[1]; assert.equal(home.label, 'home-repo'); assert.equal(home.totalSessionCount, 2);
+  const root = home.tree.roots.find((node) => node.id === 'root'); assert.equal(root.totalSessionCount, 1);
+  assert.equal(root.children[0].id, 'legacy'); assert.equal(root.children[0].sessions[0].projectKey, 'uuid-home');
+  assert.equal(home.tree.roots.find((node) => node.id === 'empty').totalSessionCount, 0);
+  assert.equal(home.tree.ungrouped.length, 1); assert.equal(groups.at(-1).label, '未归属项目');
+  assert.equal(JSON.stringify([folders, items]), before);
+  assert.equal(buildSidebarProjectGroups(folders, items).filter((group) => group.label === 'home-repo').length, 1);
+});
+
+test('项目分组过滤：保留命中叶子的祖先及命中空目录，剪掉无关分支并重新计数', () => {
+  const folders = [folder('root'), folder('nested', 'root'), folder('empty', 'root', { name: '待办空目录' }), folder('unrelated')];
+  const items = [session('one', { title: '修复 needle', folderId: 'nested' }), session('two', { folderId: 'nested' }), session('plain'), session('foreign', { workspace: 'other' })];
+  const options = { taxonomy: taxonomy({ orderMap: { nested: ['two', 'one'] } }), activeProject: 'prism' };
+  const all = buildSidebarProjectGroups(folders, items, options)[0];
+  assert.equal(all.totalSessionCount, 3); assert.equal(all.tree.roots.length, 2);
+  const match = buildSidebarProjectGroups(folders, items, { ...options, filterQuery: 'needle' });
+  assert.equal(match.length, 1); assert.equal(match[0].totalSessionCount, 1); assert.equal(match[0].tree.roots.length, 1);
+  assert.equal(match[0].tree.roots[0].totalSessionCount, 1); assert.equal(match[0].tree.roots[0].children.length, 1);
+  assert.equal(match[0].tree.roots[0].children[0].sessions[0].conversationId, 'one');
+  const empty = buildSidebarProjectGroups(folders, items, { ...options, filterQuery: '待办' })[0];
+  assert.equal(empty.totalSessionCount, 0); assert.equal(empty.tree.roots[0].children[0].id, 'empty');
+  const byFolder = buildSidebarProjectGroups(folders, items, { ...options, filterQuery: '/nested' })[0];
+  assert.equal(byFolder.totalSessionCount, 2); assert.deepEqual(byFolder.tree.roots[0].children[0].sessions.map((item) => item.conversationId), ['two', 'one']);
+  assert.deepEqual(buildSidebarProjectGroups(folders, items, { ...options, filterQuery: 'missing' }), []);
+});
+
+test('项目别名拖放：UUID 与友好名双向兼容，不误放同名真实项目或混合项目', () => {
+  const options = { projectLabels: { 'uuid-home': 'home-repo', 'uuid-other': 'other-repo' }, currentOrderedIds: ['a', 'b', 'c'] };
+  for (const [source, target] of [['uuid-home', 'home-repo'], ['home-repo', 'uuid-home']]) {
+    const drag = { kind: 'sessions', conversationIds: ['a'], sourceFolderId: 'f', projectKey: source, projectKeys: [source, target] };
+    assert.equal(resolveDragDropAction(drag, { kind: 'folder', folderId: 'child', projectKey: target }, options).type, 'move_sessions');
+    assert.deepEqual(resolveDragDropAction(drag, { kind: 'reorder', folderId: 'f', projectKey: target, conversationId: 'c', position: 'after' }, options).orderedIds, ['b', 'c', 'a']);
+    assert.equal(resolveDragDropAction({ ...drag, projectKeys: [source, 'uuid-other'] }, { kind: 'folder', projectKey: target }, options), null);
+  }
+  const labels = { a: 'same-name', b: 'same-name' };
+  assert.equal(resolveDragDropAction({ kind: 'sessions', conversationIds: ['x'], projectKey: 'a' }, { kind: 'folder', projectKey: 'b' }, { projectLabels: labels }), null);
+  assert.equal(buildSidebarProjectGroups([], [session('x', { projectKey: 'a' }), session('y', { projectKey: 'b' })], { projectLabels: labels }).length, 2);
+});
+
+function nativeSidebar(h, fallback = false) {
+  const anchor = h.doc.createElement('div'); anchor.setAttribute(fallback ? 'data-sidebar-scroll-container' : 'data-testid', fallback ? 'true' : 'conversation-list-sidebar');
+  anchor.rect = { left: 14.5, top: 82.25, right: 294.75, bottom: 692.75, width: 280.25, height: 610.5 };
+  anchor.style = Object.freeze({ cssText: 'position:relative;overflow:auto;height:610.5px;' });
+  anchor.innerHTML = '<div class="virtual-list"><div data-testid="conversation-row-sidebar" data-cascade-id="a"><a draggable="false"><span data-testid="conversation-title">宿主会话</span></a></div></div>';
+  const virtual = anchor.children[0]; virtual.style = Object.freeze({ cssText: 'position:absolute;transform:translateY(100px);' });
+  h.doc.body.appendChild(anchor); return anchor;
+}
+
+function treeFixture(h, options = {}) {
+  const anchor = nativeSidebar(h);
+  const data = { activeProject: 'uuid-home', activeConversationId: 'b', projectLabels: { 'uuid-home': 'home-repo', other: '其他项目' },
+    taxonomy: taxonomy({ folders: [folder('root', null, { projectKey: 'uuid-home', name: '开发', color: '#23a' }),
+      folder('sub', 'root', { projectKey: 'home-repo', name: '即可', color: 'red;position:fixed' }), folder('empty', null, { projectKey: 'uuid-home', name: '待办空目录' }), folder('foreign', null, { projectKey: 'other' })],
+      tags: [{ id: 'urgent', name: '紧急', createdAtMs: 1 }], orderMap: { sub: ['a', 'b', 'c'] } }),
+    sessions: ['a', 'b', 'c'].map((id) => session(id, { title: `会话 ${id}`, projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub', tags: ['urgent', '二', '三'], pinned: id === 'a', starred: id === 'a' }))
+      .concat([session('plain', { projectKey: 'uuid-home', workspace: 'home-repo' }), session('foreign', { projectKey: 'other', workspace: '其他项目' })]) };
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, initialData: data, ...options });
+  h.cleanup.push(() => controller.dispose());
+  return { anchor, data, controller, root: h.root(sidebar.SIDEBAR_TREE_HOST_ID) };
+}
+
+test('侧栏树几何：真实虚拟容器像素对齐、ResizeObserver 与窗口同步，宿主零改写', async (t) => {
+  const h = domHarness(t); const anchor = nativeSidebar(h);
+  const nativeHtml = anchor.innerHTML; const children = [...anchor.childNodes]; const nativeStyle = anchor.style.cssText;
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'tree' }); h.cleanup.push(() => controller.dispose());
+  const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host;
+  assert.equal(host.parentNode, h.doc.body); assert.ok(host.shadowRoot); assert.match(host.style.cssText, /position:fixed;z-index:2147483580;/);
+  assert.deepEqual([host.style.left, host.style.top, host.style.width, host.style.height], ['14.5px', '82.25px', '280.25px', '610.5px']);
+  assert.equal(h.resizeObservers.length, 1); assert.ok(h.resizeObservers[0].targets.has(anchor));
+  anchor.rect = { ...anchor.rect, left: 30, width: 300, height: 500 }; h.resizeObservers[0].callback();
+  assert.deepEqual([host.style.left, host.style.width, host.style.height], ['30px', '300px', '500px']);
+  anchor.rect.top = 120; h.emit(h.win, 'resize'); assert.equal(host.style.top, '120px');
+  anchor.rect.left = 40; h.observers[0].callback([{ target: anchor }]); await flush(); assert.equal(host.style.left, '40px');
+  for (const rect of [{ width: 119, height: 500 }, { width: 300, height: 79 }]) {
+    Object.assign(anchor.rect, rect); h.resizeObservers[0].callback(); assert.equal(host.style.display, 'none');
+  }
+  Object.assign(anchor.rect, { width: 120, height: 80 }); h.resizeObservers[0].callback(); assert.equal(host.style.display, 'block');
+  anchor.remove(); h.observers[0].callback([{ target: h.doc.body }]); await flush();
+  assert.equal(host.style.display, 'none'); assert.equal(h.resizeObservers[0].active, false);
+  const replacement = nativeSidebar(h, true); h.observers[0].callback([{ target: h.doc.body }]); await flush();
+  assert.equal(host.style.display, 'block'); assert.ok(h.resizeObservers.at(-1).targets.has(replacement));
+  assert.equal(anchor.innerHTML, nativeHtml); assert.deepEqual(anchor.childNodes, children); assert.equal(anchor.style.cssText, nativeStyle);
+  assert.equal(anchor.children[0].style.cssText, 'position:absolute;transform:translateY(100px);');
+  assert.equal(anchor.querySelector('a').getAttribute('draggable'), 'false');
+});
+
+test('侧栏树视图：无分区原生、有分区首次引导、显式切换持久化与 29px 透传', (t) => {
+  const h = domHarness(t); nativeSidebar(h);
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false }); h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID); const host = root.host;
+  assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(host.style.height, '29px'); assert.equal(host.style.pointerEvents, 'none');
+  assert.equal(root.querySelector('[data-view-mode="native"]').getAttribute('aria-selected'), 'true');
+  const css = root.querySelector('style').textContent;
+  assert.match(css, /\.tree-toolbar\{[^}]*height:29px[^}]*pointer-events:auto/);
+  assert.match(css, /\[data-mode=native\] \.tree-panel\{display:none\}/); assert.match(css, /overflow-y:auto;overscroll-behavior:contain/);
+  assert.equal(h.emit(root, 'wheel').defaultPrevented, false);
+  controller.setData({ taxonomy: taxonomy({ folders: [folder('f')] }), sessions: [session('a')] });
+  assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.pointerEvents, 'auto'); assert.equal(h.storage.size, 0);
+  h.emit(root, 'click', { target: root.querySelector('[data-view-mode="native"]') });
+  assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(h.storage.get(sidebar.SIDEBAR_VIEW_MODE_STORAGE_KEY), 'native');
+  assert.equal(root.querySelector('[role="tablist"]').textContent, '列表分区'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); assert.equal(host.style.height, '29px');
+  controller.setData({ taxonomy: taxonomy({ folders: [folder('f'), folder('g')] }) }); assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(root.querySelector('[role="tablist"]').textContent, '列表分区'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); controller.dispose();
+  const restored = new sidebar.SidebarSwitcherController({ defaultSidebarViewMode: 'tree', initialData: { taxonomy: taxonomy({ folders: [folder('f')] }) } });
+  h.cleanup.push(() => restored.dispose()); assert.equal(restored.getSidebarViewMode(), 'native');
+  restored.setSidebarViewMode('tree'); assert.equal(h.storage.get(sidebar.SIDEBAR_VIEW_MODE_STORAGE_KEY), 'tree');
+});
+
+test('侧栏树视图：默认配置优先于引导，存储拒绝读写仍能切换，无 ResizeObserver 可恢复锚点', async (t) => {
+  const h = domHarness(t); delete globalThis.ResizeObserver;
+  h.win.localStorage = { getItem() { throw new Error('Storage blocked'); }, setItem() { throw new Error('Storage blocked'); } };
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'native', initialData: { taxonomy: taxonomy({ folders: [folder('f')] }) } });
+  h.cleanup.push(() => controller.dispose()); const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host;
+  assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(host.style.display, 'none');
+  nativeSidebar(h); h.observers[0].callback([{ target: h.doc.body }]); await flush(); assert.equal(host.style.display, 'block');
+  controller.setSidebarViewMode('tree'); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.height, '610.5px');
+  controller.setData({}); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(h.resizeObservers.length, 0);
+});
+
+test('侧栏树结构：友好项目名、多级目录、颜色安全、当前会话和两枚标签，记忆手动折叠', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  let group = root.querySelector('[data-project-group="uuid-home"]'); assert.equal(group.open, true);
+  assert.equal(group.querySelector('.project-name').textContent, 'home-repo'); assert.equal(group.querySelector('.count').textContent, '4');
+  assert.equal(root.querySelector('[data-project-group="other"]').open, false);
+  const parent = root.querySelector('[data-folder-node="root"]'); assert.equal(parent.querySelector('.count').textContent, '3');
+  assert.equal(parent.querySelector('[data-folder-node="sub"]').parentNode, parent);
+  assert.equal(parent.querySelector('.folder-icons').getAttribute('style'), 'color:#23a');
+  assert.equal(root.querySelector('[data-folder-node="sub"]').querySelector('.folder-icons').getAttribute('style'), 'color:var(--accent)');
+  const current = root.querySelector('[data-session="b"]'); assert.equal(current.getAttribute('aria-current'), 'true');
+  assert.equal(current.querySelectorAll('.tag').length, 2); assert.equal(current.getAttribute('draggable'), 'true');
+  assert.equal(root.querySelector('[data-session="a"]').querySelector('.session-mark').textContent, '⌃☆');
+  assert.equal(group.querySelector('[data-ungrouped]').open, true);
+  group.open = false; h.emit(root, 'toggle', { target: group }); parent.open = false; h.emit(root, 'toggle', { target: parent });
+  controller.setData({}); group = root.querySelector('[data-project-group="uuid-home"]'); assert.equal(group.open, false);
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false);
+  controller.updateOptions({ dragDropEnabled: false }); assert.equal(root.querySelector('[data-session="a"]').getAttribute('draggable'), 'false');
+  const css = root.querySelector('style').textContent; assert.match(css, /summary:hover>\.tree-actions,summary:focus-within>\.tree-actions\{opacity:1;pointer-events:auto\}/);
+  for (const themeMode of PRISM_THEME_IDS) {
+    controller.updateOptions({ themeMode, isDark: true });
+    assert.ok(root.querySelector('style').textContent.includes(`--panel:${preview.resolveSpaceTheme(themeMode, true).panelBg};`));
+  }
+});
+
+test('侧栏树过滤：IME 不销毁输入、实时目录过滤、清空恢复折叠及滚动位置', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  const group = root.querySelector('[data-project-group="uuid-home"]'); group.open = false; h.emit(root, 'toggle', { target: group });
+  const input = root.querySelector('[data-tree-search]'); const body = root.querySelector('.tree-scroll'); body.scrollTop = 123;
+  input.focus(); h.emit(root, 'compositionstart', { target: input }); input.value = '待办';
+  h.emit(root, 'input', { target: input, isComposing: true }); controller.setData({});
+  assert.equal(root.querySelectorAll('[data-session]').length, 5); assert.equal(root.querySelector('[data-tree-search]'), input);
+  h.emit(root, 'compositionend', { target: input });
+  assert.equal(root.querySelectorAll('[data-session]').length, 0); assert.equal(root.querySelector('[data-project-group]').open, true);
+  assert.ok(root.querySelector('[data-folder-node="empty"]')); assert.equal(root.querySelector('[data-folder-node="root"]'), null);
+  assert.equal(body.scrollTop, 123); assert.equal(root.activeElement, input);
+  input.value = '会话 b'; h.emit(root, 'input', { target: input }); assert.equal(root.querySelectorAll('[data-session]').length, 1);
+  assert.equal(root.querySelector('[data-session]').dataset.session, 'b');
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="clear-filter"]') });
+  assert.equal(input.value, ''); assert.equal(root.querySelectorAll('[data-session]').length, 5); assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, false);
+});
+
+test('原生行微标：data-cascade-id 识别、链接优先、分区末级胶囊、回收和分类关闭清理', (t) => {
+  const h = domHarness(t); const { anchor, controller, data } = treeFixture(h, { sidebarBadgesEnabled: true, defaultSidebarViewMode: 'native' });
+  const row = anchor.querySelector('[data-testid="conversation-row-sidebar"]'); const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+  const capsule = badge.querySelector('[data-sidebar-folder]'); assert.equal(capsule.textContent, '即可');
+  assert.match(capsule.style.cssText, /max-width:54px;overflow:hidden;text-overflow:ellipsis/); assert.match(badge.getAttribute('aria-label'), /开发\/即可/);
+  assert.equal(badge.children.length, 5); controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
+  row.querySelector('a').setAttribute('href', '/c/plain'); controller.syncSidebarBadges(); assert.equal(row.querySelector('[data-sidebar-folder]'), null);
+  row.querySelector('a').removeAttribute('href'); row.setAttribute('data-cascade-id', 'b'); row.setAttribute('data-conversation-id', 'plain');
+  controller.syncSidebarBadges(); assert.ok(row.querySelector('[data-sidebar-folder]'));
+  row.removeAttribute('data-cascade-id'); controller.syncSidebarBadges(); assert.equal(row.querySelector('[data-sidebar-folder]'), null);
+  row.setAttribute('data-cascade-id', 'a'); controller.setData({ taxonomy: data.taxonomy }); assert.ok(row.querySelector('[data-sidebar-folder]'));
+  controller.updateOptions({ taxonomyEnabled: false }); assert.equal(row.querySelector('[data-sidebar-folder]'), null); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+  controller.dispose(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); assert.equal(row.querySelector('a').getAttribute('draggable'), 'false');
+});
+
+test('侧栏树管理：项目与子目录创建、内联重命名及二次删除、刷新回调与 IME 保护', async (t) => {
+  const h = domHarness(t); const created = []; const renamed = []; const deleted = []; let refreshed = 0;
+  const { controller, root } = treeFixture(h, { onCreateFolder: (item) => { created.push(item); }, onRenameFolder: (item) => { renamed.push(item); },
+    onDeleteFolder: (item) => { deleted.push(item); }, onRequestRefresh: () => { refreshed++; } });
+  const click = (selector) => h.emit(root, 'click', { target: root.querySelector(selector) });
+  click('[data-tree-action="create"][data-folder-id="sub"]');
+  let form = root.querySelector('.tree-editor'); let input = form.querySelector('input'); input.value = '新子分区';
+  assert.equal(form.parentNode.dataset.folderNode, 'sub');
+  h.emit(root, 'compositionstart', { target: input }); controller.setData({}); h.emit(root, 'submit', { target: form });
+  assert.equal(created.length, 0); assert.equal(root.querySelector('.tree-editor'), form); assert.equal(input.value, '新子分区');
+  h.emit(root, 'compositionend', { target: input }); h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(created[0], { name: '新子分区', parentId: 'sub', projectKey: 'home-repo' });
+  click('[data-tree-action="create"][data-project="other"]'); form = root.querySelector('.tree-editor');
+  assert.equal(form.parentNode.dataset.projectGroup, 'other'); form.querySelector('input').value = '项目顶级'; h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(created[1], { name: '项目顶级', parentId: null, projectKey: 'other' });
+  click('[data-tree-action="rename"][data-folder-id="sub"]'); form = root.querySelector('.tree-editor'); input = form.querySelector('input'); assert.equal(input.value, '即可');
+  input.value = '  新名字  '; controller.setData({}); assert.equal(root.querySelector('.tree-editor'), form);
+  h.emit(root, 'submit', { target: form }); h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(renamed, [{ folderId: 'sub', name: '新名字', projectKey: 'home-repo' }]);
+  click('[data-tree-action="delete"][data-folder-id="sub"]'); form = root.querySelector('.tree-editor');
+  assert.equal(deleted.length, 0); assert.match(form.textContent, /仅将会话移回未分组，不删除对话/);
+  click('[data-tree-action="cancel-editor"]'); assert.equal(root.querySelector('.tree-editor'), null); assert.equal(deleted.length, 0);
+  click('[data-tree-action="delete"][data-folder-id="sub"]'); form = root.querySelector('.tree-editor'); h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(deleted, [{ folderId: 'sub', projectKey: 'home-repo' }]); assert.equal(refreshed, 4);
+  controller.setSidebarViewMode('native'); click('[data-view-mode="tree"]'); click('[data-tree-action="create"]'); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.ok(root.querySelector('.new-folder'));
+  // Esc 关闭内联编辑表单，且从原生切回分区树触发一次刷新。
+  assert.equal(refreshed, 5);
+  h.emit(h.doc, 'keydown', { key: 'Escape', target: root.host, path: [root.querySelector('.tree-editor'), root, root.host] });
+  assert.equal(root.querySelector('.tree-editor'), null);
+});
+
+test('侧栏树管理失败：保留输入可重试，缺少可选回调时动作禁用', async (t) => {
+  const h = domHarness(t); let refreshes = 0;
+  const { root } = treeFixture(h, { onRenameFolder: () => Promise.reject(new Error('Rename failed')), onRequestRefresh: () => { refreshes++; } });
+  assert.equal(root.querySelector('[data-tree-action="create"]').disabled, true); assert.equal(root.querySelector('[data-tree-action="delete"]').disabled, true);
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="rename"][data-folder-id="sub"]') });
+  const form = root.querySelector('.tree-editor'); form.querySelector('input').value = '保留输入'; h.emit(root, 'submit', { target: form }); await flush();
+  assert.equal(root.querySelector('.tree-editor'), form); assert.equal(form.querySelector('input').value, '保留输入'); assert.equal(form.dataset.pending, 'false');
+  assert.match(root.querySelector('.status').textContent, /操作未完成/); assert.equal(refreshes, 0);
+});
+
+test('侧栏树选择：单击立即切换，Meta/Ctrl 切换与 Shift 区间仅多选，取消不切换', (t) => {
+  const h = domHarness(t); const switched = []; const { root } = treeFixture(h, { onSwitchSession: (id) => { switched.push(id); } });
+  const click = (id, modifiers = {}) => h.emit(root, 'click', { target: root.querySelector(`[data-session="${id}"]`), ...modifiers });
+  const selected = () => root.querySelectorAll('[data-session]').filter((item) => item.getAttribute('aria-selected') === 'true').map((item) => item.dataset.session);
+  const original = root.querySelector('[data-session="a"]'); click('a'); assert.deepEqual(switched, ['a']); assert.deepEqual(selected(), ['a']); assert.equal(root.querySelector('[data-session="a"]'), original);
+  assert.equal(root.querySelector('.tree-selection').hidden, true); click('b', { metaKey: true }); assert.deepEqual(selected(), ['a', 'b']);
+  assert.equal(root.querySelector('.tree-selection').hidden, false); assert.match(root.querySelector('.tree-selection').textContent, /已选 2 条/);
+  click('a', { ctrlKey: true }); assert.deepEqual(selected(), ['b']);
+  click('c', { shiftKey: true }); assert.deepEqual(selected(), ['a', 'b', 'c']); assert.deepEqual(switched, ['a']);
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="clear-selection"]') }); assert.deepEqual(selected(), []); assert.equal(root.querySelector('.tree-selection').hidden, true);
+  click('b'); assert.deepEqual(switched, ['a', 'b']);
+});
+
+test('侧栏树悬停与右键：悬停不弹出悬浮简介，右键正常回调且 Shift 右键放行', (t) => {
+  const h = domHarness(t); const menus = []; const { root } = treeFixture(h, { onOpenSessionContextMenu: (item) => { menus.push(item); } });
+  const item = root.querySelector('[data-session="a"]'); const path = [item.querySelector('.title'), item, root, root.host];
+  h.emit(h.doc, 'pointerover', { target: root.host, path, relatedTarget: null }); h.tick(1000);
+  assert.equal(h.timers.size, 0); assert.equal(h.root('agy-prism-l2-sidebar-hover-card'), undefined);
+  const event = h.emit(root, 'contextmenu', { target: item.querySelector('.title'), clientX: 88, clientY: 123 });
+  assert.equal(event.defaultPrevented, true); assert.deepEqual(menus, [{ conversationId: 'a', title: '会话 a', clientX: 88, clientY: 123 }]);
+  assert.equal(h.emit(root, 'contextmenu', { target: item, shiftKey: true }).defaultPrevented, false); assert.equal(menus.length, 1);
+});
+
+test('侧栏树拖拽：直接多选拖入深层与未分组、同目录排序、标签及三格投放并延时收起', async (t) => {
+  const h = domHarness(t); const drops = []; let refreshes = 0;
+  const { root } = treeFixture(h, { onDropAction: (action) => { drops.push(action); }, onRequestRefresh: () => { refreshes++; } });
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]'), metaKey: true });
+  h.emit(root, 'click', { target: root.querySelector('[data-session="b"]'), ctrlKey: true });
+  const transfer = { data: {}, setData(type, value) { this.data[type] = value; }, setDragImage(node) { this.image = node; } };
+  const start = () => h.emit(root, 'dragstart', { target: root.querySelector('[data-session="a"]'), dataTransfer: transfer });
+  const drop = (element, host = root.host) => {
+    const args = { target: host, path: [element, element.parentNode, host], dataTransfer: transfer, clientY: 999 };
+    assert.equal(h.emit(h.doc, 'dragover', args).defaultPrevented, true); assert.equal(element.dataset.dropActive, 'true');
+    h.emit(h.doc, 'drop', args); assert.equal(element.hasAttribute('data-drop-active'), false);
+  };
+  start(); assert.deepEqual(JSON.parse(transfer.data['application/x-agy-prism-sidebar']).conversationIds, ['a', 'b']);
+  assert.match(transfer.image.textContent, /移动 2 条对话/); drop(root.querySelector('[data-session="c"]'));
+  assert.deepEqual(drops.at(-1).orderedIds, ['c', 'a', 'b']);
+  start(); drop(root.querySelector('[data-drop-kind="folder"][data-folder="sub"]')); assert.equal(drops.at(-1).folderId, 'sub'); assert.equal(drops.at(-1).projectKey, 'home-repo');
+  start(); drop(root.querySelector('[data-drop-kind="folder"][data-folder=""][data-project="uuid-home"]')); assert.equal(drops.at(-1).folderId, null);
+  start(); drop(root.querySelector('[data-drop-kind="tag"]')); assert.equal(drops.at(-1).type, 'add_tag'); assert.equal(drops.at(-1).tagId, 'urgent');
+  for (const action of ['quote_summary', 'pin_or_archive', 'export_md']) {
+    start(); const zone = h.root(sidebar.DROPZONE_HOST_ID); assert.equal(zone.querySelectorAll('[data-dock-action]').length, 3);
+    drop(zone.querySelector(`[data-dock-action="${action}"]`), zone.host); assert.equal(drops.at(-1).type, action);
+    assert.equal(zone.querySelector('.dropzone').dataset.closing, 'true'); h.tick(119); h.emit(h.doc, 'dragend'); assert.ok(h.root(sidebar.DROPZONE_HOST_ID));
+    h.tick(1); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), undefined);
+  }
+  start(); const foreign = root.querySelector('[data-drop-kind="folder"][data-folder="foreign"]');
+  assert.equal(h.emit(h.doc, 'dragover', { target: root.host, path: [foreign, root.host], dataTransfer: transfer }).defaultPrevented, false);
+  h.emit(h.doc, 'dragend'); h.tick(120); await flush(); assert.equal(refreshes, 7);
+});
+
+test('侧栏树卸载：独立开关、分类开关、迟到观察回调及 dispose 清空全部计时器和 Shadow Host', async (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h, { edgeDockEnabled: true });
+  assert.ok(h.observers.some((observer) => observer.active)); assert.ok(h.resizeObservers.some((observer) => observer.active));
+  controller.updateOptions({ sidebarTreeEnabled: false }); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined); assert.ok(h.resizeObservers.every((observer) => !observer.active));
+  assert.ok(h.observers.every((observer) => !observer.active));
+  controller.updateOptions({ sidebarTreeEnabled: true }); assert.ok(h.root(sidebar.SIDEBAR_TREE_HOST_ID));
+  controller.updateOptions({ taxonomyEnabled: false }); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined); assert.ok(h.resizeObservers.every((observer) => !observer.active));
+  controller.updateOptions({ taxonomyEnabled: true }); const tree = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  controller.openSwitcher(); controller.toggleEdgeDock(true);
+  const item = tree.querySelector('[data-session="a"]');
+  const transfer = { setData() {}, setDragImage() {} }; h.emit(tree, 'dragstart', { target: item, dataTransfer: transfer });
+  h.emit(h.doc, 'dragend'); assert.equal(h.timers.size, 1);
+  h.observers.at(-1).callback([{ target: h.doc.body }]); controller.dispose(); controller.destroy();
+  for (const observer of h.resizeObservers) observer.callback(); await flush(); h.tick(1000);
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.ok(h.observers.every((observer) => !observer.active)); assert.ok(h.resizeObservers.every((observer) => !observer.active));
+  assert.equal(h.doc.body.querySelectorAll('[id^="agy-prism-"]').length, 0);
+  assert.equal(root.host.isConnected, false); controller.setSidebarViewMode('tree'); controller.syncSidebarTreeGeometry(); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+});
+
+test('项目改名：显示名映射与历史 workspace 不同时仍归并目录、搜索当前项目与递归路径', () => {
+  const projectLabels = { uuid: '新的友好名' };
+  const folders = [folder('root', null, { projectKey: 'uuid' }), folder('old', 'root', { projectKey: 'home-repo' }), folder('empty', 'root', { projectKey: 'home-repo' })];
+  const items = [session('modern', { projectKey: 'uuid', workspace: 'home-repo', folderId: 'old' }), session('legacy', { workspace: 'home-repo', folderId: 'old' })];
+  const store = taxonomy({ folders });
+  for (const query of ['@新的友好名', '@home-repo', '新的友好名', 'home-repo', '@current /root/old']) {
+    assert.equal(filterAndRankSessions(items, store, query, 'home-repo', projectLabels).length, 2);
+  }
+  const groups = buildSidebarProjectGroups(folders, items, { projectLabels, activeProject: 'home-repo' });
+  assert.equal(groups.length, 1); assert.equal(groups[0].projectKey, 'uuid'); assert.equal(groups[0].label, '新的友好名');
+  assert.equal(groups[0].isActive, true); assert.equal(groups[0].tree.roots[0].totalSessionCount, 2);
+  assert.equal(groups[0].tree.roots[0].children.length, 2);
+  const filtered = buildSidebarProjectGroups(folders, items, { projectLabels, activeProject: 'home-repo', filterQuery: '@current empty' });
+  assert.equal(filtered.length, 1); assert.equal(filtered[0].tree.roots[0].children[0].id, 'empty');
+  assert.equal(resolveProjectDisplayName('toString', {}), 'toString');
+  assert.equal(filterAndRankSessions([session('named', { workspace: 'toString' })], null, '@toString').length, 1);
+});
+
+test('目录裁剪回归：含非命中会话的兄弟目录和根目录均被移除', () => {
+  const folders = [folder('root'), folder('hit', 'root'), folder('unrelated', 'root'), folder('other-root')];
+  const items = [session('hit', { folderId: 'hit', title: 'needle' }), session('miss', { folderId: 'unrelated', title: 'other' }), session('miss-root', { folderId: 'other-root', title: 'other' })];
+  const tree = buildSidebarProjectGroups(folders, items, { filterQuery: 'needle' })[0].tree;
+  assert.equal(tree.totalSessionCount, 1); assert.deepEqual(tree.roots.map((item) => item.id), ['root']);
+  assert.deepEqual(tree.roots[0].children.map((item) => item.id), ['hit']); assert.equal(tree.roots[0].totalSessionCount, 1);
+});
+
+test('侧栏树折叠：浏览器初次 toggle 不污染偏好，切换活跃项目和过滤后只尊重手动操作', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  const notifyInitialToggles = () => { for (const details of root.querySelectorAll('details[open]')) h.emit(root, 'toggle', { target: details }); };
+  notifyInitialToggles(); controller.setData({ activeProject: 'other' });
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, false); assert.equal(root.querySelector('[data-project-group="other"]').open, true);
+  const home = root.querySelector('[data-project-group="uuid-home"]'); home.open = true; h.emit(root, 'toggle', { target: home });
+  const input = root.querySelector('[data-tree-search]'); input.value = '@home-repo'; h.emit(root, 'input', { target: input }); notifyInitialToggles();
+  input.value = ''; h.emit(root, 'input', { target: input }); notifyInitialToggles(); controller.setData({ activeProject: 'other' });
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, true); assert.equal(root.querySelector('[data-project-group="other"]').open, true);
+});
+
+test('侧栏树新建会话快捷按钮：项目、分区与未分组行内按钮精确传递归属参数', (t) => {
+  const h = domHarness(t); const created = [];
+  const { root } = treeFixture(h, { onNewSession: (item) => created.push(item) });
+  const projBtn = root.querySelector('[data-project-group="uuid-home"]').querySelector('summary').querySelector('[data-tree-action="new-session"]');
+  const folderBtn = root.querySelector('[data-folder-node="sub"]').querySelector('summary').querySelector('[data-tree-action="new-session"]');
+  const ungroupedBtn = root.querySelector('[data-ungrouped="uuid-home"]').querySelector('summary').querySelector('[data-tree-action="new-session"]');
+  assert.ok(projBtn && folderBtn && ungroupedBtn);
+  h.emit(root, 'click', { target: projBtn });
+  h.emit(root, 'click', { target: folderBtn });
+  h.emit(root, 'click', { target: ungroupedBtn });
+  assert.deepEqual(created, [
+    { projectKey: 'uuid-home', folderId: null },
+    { projectKey: 'home-repo', folderId: 'sub', folderName: '即可' },
+    { projectKey: 'uuid-home', folderId: null }
+  ]);
+});
+
+test('侧栏树拖拽回归：同步分类回执保留拖拽源，松手后补绘，改名工作区别名可投放', async (t) => {
+  const h = domHarness(t); const drops = []; const fixture = treeFixture(h); const { controller, data, root } = fixture;
+  controller.setData({ projectLabels: { 'uuid-home': '新显示名', other: '其他项目' } });
+  controller.updateOptions({ onDropAction: (action) => {
+    drops.push(action);
+    controller.setData({ taxonomy: { ...data.taxonomy, sessions: { a: { conversationId: 'a', folderId: null, updatedAtMs: 99 } } } });
+  } });
+  const item = root.querySelector('[data-session="a"]'); const transfer = { setData() {}, setDragImage() {} };
+  h.emit(root, 'dragstart', { target: item, dataTransfer: transfer }); controller.setData({}); assert.equal(root.querySelector('[data-session="a"]'), item);
+  const target = root.querySelector('[data-drop-kind="folder"][data-folder=""][data-project="uuid-home"]');
+  // 历史抽屉仍可能把 workspace 名作为投放键，解析层必须接受同项目旧别名。
+  target.dataset.project = 'home-repo';
+  const args = { target: root.host, path: [target, root.host], dataTransfer: transfer };
+  assert.equal(h.emit(h.doc, 'dragover', args).defaultPrevented, true); h.emit(h.doc, 'drop', args); await flush();
+  assert.equal(drops[0].folderId, null); assert.equal(drops[0].projectKey, 'uuid-home');
+  assert.equal(root.querySelector('[data-session="a"]').closest('[data-ungrouped]').dataset.ungrouped, 'uuid-home');
+});
+
+test('侧栏树历史目录投放：输出目录原始项目键，真实分类服务接受并更新归属', async (t) => {
+  const { assignSessionTaxonomy } = await importTs('src/core/session-taxonomy.ts');
+  const h = domHarness(t); const drops = []; const { controller, data, root } = treeFixture(h);
+  let store = data.taxonomy;
+  controller.updateOptions({ onDropAction: (action) => {
+    drops.push(action); store = assignSessionTaxonomy(store, action.conversationIds[0], { folderId: action.folderId, projectKey: action.projectKey }).store;
+    controller.setData({ taxonomy: store });
+  } });
+  const transfer = { setData() {}, setDragImage() {} };
+  h.emit(root, 'dragstart', { target: root.querySelector('[data-session="plain"]'), dataTransfer: transfer });
+  const target = root.querySelector('[data-drop-kind="folder"][data-folder="sub"]');
+  const args = { target: root.host, path: [target, root.host], dataTransfer: transfer };
+  assert.equal(h.emit(h.doc, 'dragover', args).defaultPrevented, true); h.emit(h.doc, 'drop', args); await flush();
+  assert.equal(drops[0].projectKey, 'home-repo'); assert.equal(store.sessions.plain.folderId, 'sub');
+  assert.equal(root.querySelector('[data-session="plain"]').closest('[data-folder-node]').dataset.folderNode, 'sub');
+});
+
+// 通过渲染后的样式声明验证视觉契约；交互一律走注册的事件处理器。
+function cssRule(root, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = root.querySelector('style').textContent.replace(/\/\*[\s\S]*?\*\//g, '').match(new RegExp('(?:^|})\\s*' + escaped + '\\{([^}]*)\\}'));
+  assert.ok(match, `缺少样式规则：${selector}`); return match[1];
+}
+
+function cssDeclarations(root, selector) {
+  return Object.fromEntries(cssRule(root, selector).split(';').filter(Boolean).map((declaration) => {
+    const colon = declaration.indexOf(':'); return [declaration.slice(0, colon), declaration.slice(colon + 1)];
+  }));
+}
+
+function treeKey(h, root, key, target = root.activeElement, extra = {}) {
+  return h.emit(h.doc, 'keydown', { key, target: root.host, path: [target, root, root.host], ...extra });
+}
+
+test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题与对称纯图标按钮', (t) => {
+  const h = domHarness(t); const { root } = treeFixture(h);
+  assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
+  assert.deepEqual(cssDeclarations(root, '.tree-toolbar'), {
+    position: 'relative', height: '29px', 'min-height': '29px', padding: '1px 12px 6px 64px', display: 'flex',
+    'align-items': 'center', 'justify-content': 'space-between', gap: '4px',
+    background: 'linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px)', 'pointer-events': 'auto',
+  });
+  assert.deepEqual(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar'), {
+    background: 'transparent', 'pointer-events': 'none',
+  });
+  assert.equal(cssRule(root, '.sidebar-tree[data-mode=native]'), 'background:transparent');
+  for (const selector of ['.tree-tools', '.tree-panel']) assert.equal(cssRule(root, `.sidebar-tree[data-mode=native] ${selector}`), 'display:none');
+  assert.equal(root.querySelector('.tree-title'), null, '顶栏左侧 0..60px 透明透出宿主原生「项目」标题，不再重复自绘标题');
+  assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-hint\b/);
+  const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
+  assert.equal(segment.display, 'inline-grid'); assert.equal(segment['grid-template-columns'], 'repeat(2,minmax(0,1fr))');
+  assert.equal(segment.flex, 'none'); assert.equal(segment.height, '22px');
+  assert.match(segment.border, /^1px solid /); assert.equal(segment['border-radius'], '7px'); assert.equal(segment['pointer-events'], 'auto');
+  assert.deepEqual(cssDeclarations(root, '.tree-tools'), { display: 'flex', 'align-items': 'center', gap: '4px', flex: 'none' });
+  assert.deepEqual(cssDeclarations(root, '.tree-tools button'), {
+    display: 'flex', 'align-items': 'center', 'justify-content': 'center', width: '22px', height: '22px', padding: '0', border: '0',
+    'border-radius': '5px', background: 'transparent', color: 'var(--muted)',
+  });
+  assert.equal(cssRule(root, '.tree-tools button:hover'), 'background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)');
+  const buttons = root.querySelector('.tree-tools').children;
+  assert.equal(buttons.length, 2);
+  for (const [index, action, label] of [[0, 'toggle-filter', '展开搜索'], [1, 'create', '新建分区']]) {
+    const button = buttons[index]; const icon = button.querySelector('svg');
+    assert.equal(button.tagName, 'BUTTON'); assert.equal(button.dataset.treeAction, action);
+    assert.equal(button.getAttribute('aria-label'), label); assert.equal(button.getAttribute('title'), label);
+    assert.equal(button.textContent, ''); assert.deepEqual(button.childNodes, [icon]);
+    assert.equal(icon.getAttribute('width'), '14'); assert.equal(icon.getAttribute('height'), '14'); assert.equal(icon.getAttribute('aria-hidden'), 'true');
+  }
+  assert.equal(buttons[0].getAttribute('aria-expanded'), 'false'); assert.equal(buttons[0].getAttribute('aria-controls'), 'tree-filter');
+  assert.equal(buttons[1].getAttribute('data-new-parent'), '');
+});
+
+test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区保持双 Tab 恒定并完整清理', (t) => {
+  const h = domHarness(t); const anchor = nativeSidebar(h); const nativeHtml = anchor.innerHTML; const nativeStyle = anchor.style.cssText;
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'native',
+    initialData: { activeProject: 'prism', sessions: [session('a')], taxonomy: taxonomy() } });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID); const host = root.host;
+  const initialTabHtml = root.querySelector('[role="tablist"]').innerHTML.replace(/ aria-selected="(?:true|false)"/g, '');
+  for (const width of [256, 456]) {
+    anchor.rect = { ...anchor.rect, width, right: anchor.rect.left + width }; h.resizeObservers[0].callback();
+    for (const mode of ['native', 'tree', 'native']) {
+      h.emit(root, 'click', { target: root.querySelector(`[data-view-mode="${mode}"]`) });
+      for (const count of [0, 1, 12, 1, 0]) {
+        controller.setData({ taxonomy: taxonomy({ folders: Array.from({ length: count }, (_, index) => folder(`分区${index}`)) }) });
+        const tablist = root.querySelector('[role="tablist"]'); const tabs = tablist.querySelectorAll('[role="tab"]');
+        assert.equal(controller.getSidebarViewMode(), mode); assert.equal(root.querySelector('.sidebar-tree').dataset.mode, mode);
+        assert.equal(tablist.getAttribute('aria-label'), '对话列表视图'); assert.deepEqual(tablist.childNodes, tabs);
+        assert.deepEqual(tabs.map((tab) => tab.textContent), ['列表', '分区']);
+        assert.equal(tabs[0].textContent.length, tabs[1].textContent.length, '双切换标签字数必须一致');
+        assert.ok(tabs.every((tab) => tab.querySelector('svg.view-tab-ico')), '每个切换标签应配语义线性图标');
+        assert.equal(root.querySelectorAll('.tree-hint').length, 0);
+        // 选中态是唯一允许变化的属性，文本与子节点不随模式和分区数量变化。
+        assert.equal(tablist.innerHTML.replace(/ aria-selected="(?:true|false)"/g, ''), initialTabHtml);
+        for (const tab of tabs) assert.equal(tab.getAttribute('aria-selected'), String(tab.dataset.viewMode === mode));
+        assert.equal(root.querySelectorAll('[data-folder-node]').length, count);
+        assert.deepEqual([host.style.left, host.style.top, host.style.width], ['14.5px', '82.25px', `${width}px`]);
+        assert.equal(host.style.height, mode === 'native' ? '29px' : '610.5px'); assert.equal(host.style.pointerEvents, mode === 'native' ? 'none' : 'auto');
+      }
+    }
+  }
+  assert.equal(anchor.innerHTML, nativeHtml); assert.equal(anchor.style.cssText, nativeStyle);
+  controller.setSidebarViewMode('tree');
+  assert.ok(h.listenerCount() > 0);
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+  assert.ok(h.observers.every((observer) => !observer.active)); assert.ok(h.resizeObservers.every((observer) => !observer.active));
+  h.tick(1000); h.emit(h.win, 'resize'); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('左侧切换胶囊零漂移回归：解析 CSS 验证 256–456px 全宽区间与宿主三按钮避让', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  const toolbar = cssDeclarations(root, '.tree-toolbar'); const native = cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar');
+  const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]'); const tools = cssDeclarations(root, '.tree-tools');
+  const toolButton = cssDeclarations(root, '.tree-tools button');
+  const tabButton = { ...cssDeclarations(root, 'button,select'), ...cssDeclarations(root, '.tree-toolbar button'), ...cssDeclarations(root, '.tree-toolbar [role=tab]') };
+  // 模拟 DOM 没有字体布局，胶囊宽度使用任务给定的 88px 基准，其余盒模型尺寸从渲染 CSS 解析。
+  const capsuleWidth = 88;
+  const capsuleHeight = Math.max(parseFloat(segment.height), parseFloat(tabButton.height) + 2 * parseFloat(segment.padding));
+  const toolsWidth = parseFloat(toolButton.width) * root.querySelector('.tree-tools').children.length + parseFloat(tools.gap);
+  const geometry = (mode, sidebarWidth) => {
+    const style = { ...toolbar, ...(mode === 'native' ? native : {}) };
+    const [top, right, bottom, left] = style.padding.split(' ').map((value) => parseFloat(value));
+    const height = Math.max(parseFloat(style.height), parseFloat(style['min-height']));
+    assert.equal(style['justify-content'], 'space-between'); assert.equal(style['align-items'], 'center');
+    assert.ok(sidebarWidth - left - right >= capsuleWidth + (mode === 'tree' ? toolsWidth + parseFloat(style.gap) : 0));
+    return { x: left, y: top + (height - top - bottom - capsuleHeight) / 2, w: capsuleWidth, h: capsuleHeight };
+  };
+  // 空隙随侧栏宽度线性增长；端点与每半像素采样共同验证最窄边界和小数尺寸，且中轴精准落在 12px 对齐原生行。
+  for (let width = 256; width <= 456; width += 0.5) {
+    const nativeRect = geometry('native', width); const treeRect = geometry('tree', width);
+    assert.deepEqual(nativeRect, { x: 64, y: 1, w: 88, h: 22 });
+    assert.equal(nativeRect.y + nativeRect.h / 2, 12, '切换分段控件垂直中轴必须精准对齐宿主原生 12px 标题中轴');
+    assert.deepEqual(Object.fromEntries(Object.keys(nativeRect).map((key) => [key, treeRect[key] - nativeRect[key]])), { x: 0, y: 0, w: 0, h: 0 });
+    const capsuleRight = nativeRect.x + nativeRect.w;
+    const displayOptionsLeft = width - 58;
+    const toolsLeft = width - parseFloat(toolbar.padding.split(' ')[1]) - toolsWidth;
+    assert.ok(nativeRect.x > 55.64, '胶囊必须避开宿主“项目”的右沿');
+    assert.equal(capsuleRight, 152); assert.ok(capsuleRight < displayOptionsLeft, '胶囊必须位于宿主右侧两按钮之前');
+    assert.ok(toolsLeft - capsuleRight >= 40, '分区树双图标与胶囊之间至少保留 40px 净空隙');
+    if (width === 256) assert.deepEqual([displayOptionsLeft, toolsLeft, toolsLeft - capsuleRight], [198, 196, 44]);
+    if (width === 456) assert.deepEqual([displayOptionsLeft, toolsLeft, toolsLeft - capsuleRight], [398, 396, 244]);
+  }
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰侧栏：实底融合、原生三按钮避让、统一 SVG 动作图标、计数与操作绝对对齐、文件夹图标和相对时间', (t) => {
+  const h = domHarness(t); const { controller, root, data, anchor } = treeFixture(h, { themeMode: 'aurora' });
+  const nativeHtml = anchor.innerHTML;
+  assert.match(root.querySelector('style').textContent, /--sidebar-bg:#0c1224;/);
+  assert.match(cssRule(root, '.sidebar-tree'), /background:transparent/);
+  assert.match(cssRule(root, '.tree-toolbar'), /background:linear-gradient\(to right,transparent 0,transparent 60px,var\(--sidebar-bg\) 60px\)/);
+  assert.match(cssRule(root, '.tree-panel'), /background:var\(--sidebar-bg\)/);
+  assert.doesNotMatch(cssRule(root, '.sidebar-tree'), /border-radius/);
+  assert.doesNotMatch(cssRule(root, '.tree-toolbar'), /border-bottom:/);
+  controller.setSidebarViewMode('native');
+  assert.equal(root.host.style.height, '29px'); assert.equal(root.host.style.pointerEvents, 'none');
+  assert.match(cssRule(root, '.sidebar-tree[data-mode=native]'), /background:transparent/);
+  const native = cssRule(root, '.sidebar-tree[data-mode=native] .tree-toolbar');
+  assert.equal(native, 'background:transparent;pointer-events:none');
+  assert.equal(cssRule(root, '.sidebar-tree[data-mode=native] .tree-tools'), 'display:none');
+  const segment = cssRule(root, '.tree-toolbar [role=tablist]');
+  for (const property of ['display:inline-grid', 'grid-template-columns:repeat(2,minmax(0,1fr))', 'height:22px', 'padding:1px', 'border-radius:7px', 'pointer-events:auto']) assert.ok(segment.includes(property), property);
+  assert.match(cssRule(root, '.tree-toolbar [aria-selected=true]'), /background:var\(--raised\).*color:var\(--accent\).*font-weight:500/);
+  controller.setSidebarViewMode('tree');
+  assert.equal(root.querySelector('[data-tree-action="toggle-filter"]').querySelector('svg').getAttribute('width'), '14');
+  assert.equal(root.querySelector('[data-tree-action="create"]').querySelector('svg').getAttribute('width'), '14');
+  assert.match(cssRule(root, '.tree-tools button'), /border:0;border-radius:5px;background:transparent;color:var\(--muted\)/);
+  assert.match(cssRule(root, '.tree-scroll summary'), /position:relative;padding:3px 34px 3px 4px/);
+  const count = cssRule(root, '.count');
+  for (const property of ['position:absolute', 'right:8px', 'top:50%', 'transform:translateY(-50%)', 'min-width:20px', 'text-align:right', 'font-size:11px', 'opacity:0.72']) assert.ok(count.includes(property));
+  const actions = cssRule(root, '.tree-actions');
+  for (const property of ['position:absolute', 'right:4px', 'top:50%', 'transform:translateY(-50%)', 'pointer-events:none', 'background:var(--sidebar-bg)']) assert.ok(actions.includes(property));
+  const actionBtn = cssDeclarations(root, '.tree-actions button');
+  assert.equal(actionBtn.display, 'inline-flex'); assert.equal(actionBtn['align-items'], 'center'); assert.equal(actionBtn['justify-content'], 'center');
+  assert.equal(actionBtn.width, '20px'); assert.equal(actionBtn.height, '20px');
+  // 所有行内操作按钮必须统一使用 13x13 同规格线性 SVG，禁止混用 ＋ / ✎ / × 裸字符导致高低大小不齐。
+  const actionButtons = root.querySelectorAll('.tree-actions').flatMap((bar) => bar.children);
+  assert.ok(actionButtons.length >= 6);
+  for (const button of actionButtons) {
+    const svg = button.querySelector('svg');
+    assert.ok(svg, `动作按钮 ${button.dataset.treeAction} 缺少 SVG 图标`);
+    assert.equal(button.textContent, '', `动作按钮 ${button.dataset.treeAction} 不应混入裸文本符号`);
+    assert.deepEqual(button.childNodes, [svg]);
+    assert.equal(svg.getAttribute('width'), '13'); assert.equal(svg.getAttribute('height'), '13');
+    assert.equal(svg.getAttribute('viewBox'), '0 0 24 24'); assert.equal(svg.getAttribute('stroke-width'), '1.65');
+  }
+  assert.match(root.querySelector('style').textContent, /summary\[data-has-actions=true\]:hover>\.count,summary\[data-has-actions=true\]:focus-within>\.count\{opacity:0\}/);
+  for (const node of root.querySelectorAll('[data-folder-node]')) {
+    const summary = node.querySelector('summary'); assert.equal(summary.dataset.hasActions, 'true');
+    assert.equal(summary.querySelector('.tree-chevron').getAttribute('width'), '12');
+    for (const icon of summary.querySelector('.folder-icons').querySelectorAll('svg')) assert.equal(icon.getAttribute('width'), '14');
+  }
+  assert.match(cssRule(root, '.folder'), /border-left:1px solid color-mix\(in srgb,var\(--border\) 60%,transparent\)/);
+  assert.equal(cssRule(root, '.tree-session[data-current=true]'), 'background:color-mix(in srgb,var(--accent) 18%,var(--selected));border-color:color-mix(in srgb,var(--accent) 32%,transparent);box-shadow:none');
+  const now = new Date(2026, 10, 28, 15).getTime(); t.mock.method(Date, 'now', () => now);
+  const age = { a: 0, b: 5 * 60_000, c: 7 * 3600_000, plain: 3 * 86400_000 };
+  controller.setData({ sessions: data.sessions.map((item) => ({ ...item, updatedAtMs: now - (age[item.conversationId] ?? 0) })) });
+  for (const [id, time] of Object.entries({ a: '刚刚', b: '5m', c: '08:00', plain: '3天前' })) assert.equal(root.querySelector(`[data-session="${id}"]`).querySelector('.session-time').textContent, time);
+  assert.equal(anchor.innerHTML, nativeHtml); assert.equal(h.timers.size, 0);
+});
+
+test('#125 / #149 选中态：柔和多选、清晰当前态覆盖及快捷弹窗高亮隔离', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  const css = root.querySelector('style').textContent;
+  const current = '.tree-session[data-current=true]'; const selected = '.tree-session[aria-selected=true]';
+  const hover = `${current}:hover`;
+  assert.deepEqual(cssDeclarations(root, '.tree-session'), {
+    position: 'relative', padding: '4px 6px', margin: '1px 0', 'border-radius': '6px', background: 'transparent', 'border-color': 'transparent', 'box-shadow': 'none',
+  });
+  assert.deepEqual(cssDeclarations(root, '.tree-session:hover'), { background: 'color-mix(in srgb,var(--raised) 55%,transparent)', color: 'var(--text)' });
+  assert.deepEqual(cssDeclarations(root, current), { background: 'color-mix(in srgb,var(--accent) 15%,var(--panel))', 'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'none' });
+  assert.equal(cssRule(root, `${current} .title`), 'font-weight:600');
+  assert.deepEqual(cssDeclarations(root, selected), { background: 'color-mix(in srgb,var(--selected) 42%,transparent)', 'border-color': 'transparent', 'box-shadow': 'none' });
+  assert.deepEqual(cssDeclarations(root, hover), { background: 'color-mix(in srgb,var(--accent) 19%,var(--panel))', color: 'var(--text)' });
+  assert.deepEqual(cssDeclarations(root, `${selected}:hover`), { background: 'color-mix(in srgb,var(--selected) 56%,transparent)', color: 'var(--text)' });
+  // 同等优先级依靠后声明覆盖；多选保持柔和，当前标识不会被多选覆盖。
+  assert.ok(css.indexOf('.tree-session{') > css.indexOf('.session-row{'));
+  assert.ok(css.indexOf('.tree-session:hover{') > css.indexOf('button:hover{'));
+  assert.ok(css.indexOf(`${current}{`) > css.indexOf('.tree-session:hover{'));
+  assert.ok(css.indexOf(`${selected}{`) > css.indexOf('.session-row[aria-selected=true]{'));
+  assert.ok(css.indexOf(`${selected}{`) < css.indexOf(`${current}{`));
+  assert.ok(css.indexOf(`${hover}{`) > css.indexOf(`${selected}{`));
+  for (const selector of ['.tree-session', '.tree-session:hover', current, selected, hover]) assert.doesNotMatch(cssRule(root, selector), /inset 2\.5px/);
+  const row = (id) => root.querySelector(`[data-session="${id}"]`);
+  assert.equal(row('b').dataset.current, 'true'); assert.equal(row('b').getAttribute('aria-selected'), 'false');
+  h.emit(root, 'click', { target: row('a') });
+  assert.equal(row('a').getAttribute('aria-selected'), 'true'); assert.equal(row('a').dataset.current, 'false');
+  h.emit(root, 'click', { target: row('b'), metaKey: true });
+  assert.deepEqual(root.querySelectorAll('.tree-session').filter((item) => item.getAttribute('aria-selected') === 'true').map((item) => item.dataset.session), ['a', 'b']);
+  assert.equal(row('b').dataset.current, 'true');
+  for (const id of ['a', 'b']) assert.ok(row(id).classList.contains('session-row'));
+  controller.openSwitcher(); const switcher = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
+  assert.equal(switcher.querySelector('.tree-session'), null);
+  assert.deepEqual(cssDeclarations(switcher, '.session-row[aria-selected=true]'), {
+    background: 'var(--selected)', 'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'inset 2.5px 0 0 var(--accent)',
+  });
+});
+
+test('#125 树形缩进：逐级二十像素、十像素中轴导引线与内联表单零溢出', (t) => {
+  const h = domHarness(t); const { root } = treeFixture(h, { onCreateFolder: () => {} });
+  assert.deepEqual(cssDeclarations(root, '.folder'), {
+    margin: '5px 0 5px 6px', 'border-left': '1px solid color-mix(in srgb,var(--border) 60%,transparent)', 'padding-left': '6px',
+  });
+  const branchSelector = '.tree-scroll .folder,.tree-scroll .ungrouped';
+  const rowSelector = '.tree-scroll .folder>.tree-session,.tree-scroll .ungrouped>.tree-session';
+  const lineSelector = '.tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before';
+  const editorSelector = '.tree-scroll .project-group>.tree-editor,.tree-scroll .folder>.tree-editor';
+  const branch = cssDeclarations(root, branchSelector); const row = cssDeclarations(root, rowSelector);
+  const line = cssDeclarations(root, lineSelector); const editor = cssDeclarations(root, editorSelector);
+  assert.deepEqual(branch, { margin: '1px 0 1px 10px', 'padding-left': '10px', 'border-left': '1px solid color-mix(in srgb,var(--border) 78%,transparent)' });
+  assert.deepEqual(cssDeclarations(root, '.tree-scroll .folder:hover,.tree-scroll .ungrouped:hover'), {
+    'border-left-color': 'color-mix(in srgb,var(--border-strong) 88%,transparent)',
+  });
+  assert.deepEqual(row, { position: 'relative', 'margin-left': '20px', width: 'calc(100% - 20px)', padding: '4px 6px 4px 8px' });
+  assert.deepEqual(line, {
+    content: "''", position: 'absolute', left: '-10px', top: '-1px', bottom: '-1px', width: '1px',
+    background: 'color-mix(in srgb,var(--border) 72%,transparent)', 'pointer-events': 'none',
+  });
+  assert.deepEqual(cssDeclarations(root, '.tree-scroll .folder:hover>.tree-session::before,.tree-scroll .ungrouped:hover>.tree-session::before'), {
+    background: 'color-mix(in srgb,var(--border-strong) 82%,transparent)',
+  });
+  assert.deepEqual(cssDeclarations(root, '.tree-editor'), {
+    padding: '4px', display: 'flex', gap: '3px', 'flex-wrap': 'wrap', background: 'var(--raised)', 'border-radius': '6px', 'max-width': '100%', 'min-width': '0',
+  });
+  assert.deepEqual(cssDeclarations(root, '.tree-editor input'), { padding: '3px 5px', flex: '1', 'min-width': '60px', width: '0' });
+  assert.deepEqual(editor, { margin: '2px 0 2px 10px', width: 'calc(100% - 10px)' });
+  assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
+  const summaryLeft = parseFloat(cssDeclarations(root, '.tree-scroll summary').padding.split(' ')[3]);
+  const branchLeft = parseFloat(branch.margin.split(' ')[3]); const rowLeft = parseFloat(row['margin-left']);
+  const editorLeft = parseFloat(editor.margin.split(' ')[3]);
+  assert.equal(summaryLeft, 4); assert.equal(branchLeft + parseFloat(branch['padding-left']), 20);
+  // 从实际声明和渲染图标尺寸推导共线关系，避免只比较写死的十像素常量。
+  for (const chevron of root.querySelectorAll('.tree-chevron')) {
+    const axis = summaryLeft + Number(chevron.getAttribute('width')) / 2;
+    assert.equal(axis, 10); assert.equal(branchLeft, axis); assert.equal(rowLeft + parseFloat(line.left), axis); assert.equal(editorLeft, axis);
+  }
+  // 分别扣减会话和表单左缩进，窄侧栏与多层容器均保持总占宽不超过父级。
+  for (const width of [120, 224, 280.25, 456]) {
+    for (const [style, margin] of [[row, rowLeft], [editor, editorLeft]]) {
+      const deduction = Number(style.width.match(/^calc\(100% - (\d+)px\)$/)[1]);
+      assert.equal(width - deduction + margin, width);
+    }
+  }
+  assert.equal(root.querySelector('[data-folder-node="sub"]').parentNode, root.querySelector('[data-folder-node="root"]'));
+  assert.equal(root.querySelector('[data-session="a"]').parentNode, root.querySelector('[data-folder-node="sub"]'));
+  assert.equal(root.querySelector('[data-session="plain"]').parentNode, root.querySelector('[data-ungrouped="uuid-home"]'));
+  for (const selector of ['[data-project-group="uuid-home"]', '[data-folder-node="root"]', '[data-folder-node="sub"]']) {
+    const container = root.querySelector(selector);
+    h.emit(root, 'click', { target: container.querySelector('[data-tree-action="create"]') });
+    const form = root.querySelector('.tree-editor');
+    assert.equal(form.parentNode, container); assert.equal(container.querySelector('summary').nextSibling, form);
+    h.emit(root, 'click', { target: form.querySelector('[data-tree-action="cancel-editor"]') });
+  }
+});
+
+test('旗舰搜索：默认折叠、放大镜与斜杠聚焦、空清除钮隐藏、非空锁定展开和两级 Esc', (t) => {
+  const h = domHarness(t); const { root } = treeFixture(h);
+  const filter = root.querySelector('.tree-filter'); const input = root.querySelector('[data-tree-search]');
+  const toggle = root.querySelector('[data-tree-action="toggle-filter"]'); const clear = root.querySelector('[data-tree-action="clear-filter"]');
+  assert.equal(filter.hidden, true); assert.equal(clear.hidden, true); assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  h.emit(root, 'click', { target: toggle.querySelector('svg') });
+  assert.equal(filter.hidden, false); assert.equal(root.activeElement, input); assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  h.emit(root, 'click', { target: toggle }); assert.equal(filter.hidden, true);
+  const summary = root.querySelector('summary'); summary.focus();
+  assert.equal(treeKey(h, root, '/').defaultPrevented, true); assert.equal(root.activeElement, input);
+  input.value = '会话 b'; h.emit(root, 'input', { target: input });
+  assert.equal(clear.hidden, false); assert.equal(root.querySelectorAll('[data-session]').length, 1);
+  h.emit(root, 'click', { target: toggle }); assert.equal(filter.hidden, false); assert.equal(root.activeElement, input);
+  assert.equal(treeKey(h, root, 'Escape', input, { isComposing: true }).defaultPrevented, false); assert.equal(input.value, '会话 b');
+  assert.equal(treeKey(h, root, 'Escape', input).defaultPrevented, true);
+  assert.equal(input.value, ''); assert.equal(clear.hidden, true); assert.equal(filter.hidden, false); assert.equal(root.querySelectorAll('[data-session]').length, 5);
+  treeKey(h, root, 'Escape', input); assert.equal(filter.hidden, true); assert.equal(root.activeElement, toggle);
+  assert.equal(h.emit(h.doc, 'keydown', { key: '/', target: h.doc.body }).defaultPrevented, false); assert.equal(filter.hidden, true);
+  assert.match(cssRule(root, '.tree-filter'), /height:28px.*background:var\(--raised\);border:1px solid var\(--border\)/);
+  assert.equal(filter.querySelector('svg').getAttribute('width'), '13');
+});
+
+test('分区禁用双击误触：双击分区名不新建也不重命名，新建由按钮/右键纳管，重命名按钮仍可用', async (t) => {
+  const h = domHarness(t); const created = []; const renamed = [];
+  const { controller, root } = treeFixture(h, {
+    onNewSession: (value) => { created.push(value); },
+    onRenameFolder: (value) => { renamed.push(value); },
+  });
+  const folderNode = root.querySelector('[data-folder-node="sub"]'); const name = folderNode.querySelector('.folder-name');
+  assert.equal(h.emit(root, 'click', { target: name, detail: 1 }).defaultPrevented, true);
+  assert.equal(folderNode.open, false); assert.equal(folderNode.dataset.renderedOpen, 'false'); assert.ok(controller.closedFolders.has('sub'));
+  // 双击分区与未分组名称均不再触发新建会话或打开重命名编辑器
+  assert.equal(h.emit(root, 'dblclick', { target: name, detail: 2 }).defaultPrevented, false);
+  const ungroupedName = root.querySelector('[data-ungrouped="uuid-home"]').querySelector('.folder-name');
+  assert.equal(h.emit(root, 'dblclick', { target: ungroupedName, detail: 2 }).defaultPrevented, false);
+  await flush();
+  assert.equal(created.length, 0);
+  assert.equal(root.querySelector('.tree-editor'), null);
+  // 通过悬停新建图标按钮可正常新建会话
+  const newBtn = folderNode.querySelector('button[data-tree-action="new-session"]');
+  h.emit(root, 'click', { target: newBtn }); await flush();
+  assert.deepEqual(created, [{ projectKey: 'home-repo', folderId: 'sub', folderName: '即可' }]);
+  // 通过悬停重命名按钮仍可正常编辑并保存分区名称
+  const renameBtn = folderNode.querySelector('button[data-tree-action="rename"]');
+  h.emit(root, 'click', { target: renameBtn });
+  const editor = root.querySelector('.tree-editor'); const input = editor.querySelector('input');
+  assert.equal(editor.parentNode, folderNode); assert.equal(editor.dataset.editor, 'rename');
+  assert.equal(input.value, '即可');
+  input.value = '按钮新名称'; h.emit(root, 'submit', { target: editor }); await flush();
+  assert.deepEqual(renamed, [{ folderId: 'sub', name: '按钮新名称', projectKey: 'home-repo' }]);
+  assert.equal(root.querySelector('.tree-editor'), null);
+});
+
+test('Wave 2B 分区单击：文字、箭头、图标和空白同步翻转，按钮与非左键不翻转，原生 toggle 兼容键盘', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h, { onRenameFolder() {} });
+  for (const selector of ['[data-folder-node="sub"]', '[data-project-group="uuid-home"]', '[data-ungrouped="uuid-home"]']) {
+    const details = root.querySelector(selector); const summary = details.querySelector('summary');
+    for (const target of [summary.querySelector('.folder-name,.project-name'), summary.querySelector('svg'), summary, summary.querySelector('.count')]) {
+      const before = details.open;
+      assert.equal(h.emit(root, 'click', { target }).defaultPrevented, true);
+      assert.equal(details.open, !before); assert.equal(details.dataset.renderedOpen, String(!before));
+      if (details.dataset.folderNode) assert.equal(controller.closedFolders.has(details.dataset.folderNode), before);
+      if ('projectGroup' in details.dataset) assert.equal(controller.projectOpen.get(details.dataset.projectGroup), !before);
+      if ('ungrouped' in details.dataset) assert.equal(controller.ungroupedClosed.has(details.dataset.ungrouped), before);
+      h.emit(root, 'toggle', { target: details }); assert.equal(details.open, !before);
+    }
+    const open = details.open;
+    h.emit(root, 'click', { target: summary, button: 2 });
+    h.emit(root, 'click', { target: summary.querySelector('.tree-actions').querySelector('button') });
+    for (const tag of ['input', 'textarea']) {
+      const field = h.doc.createElement(tag); summary.appendChild(field);
+      assert.equal(h.emit(root, 'click', { target: field }).defaultPrevented, false); field.remove();
+    }
+    assert.equal(details.open, open);
+    details.open = !open; h.emit(root, 'toggle', { target: details });
+    assert.equal(details.dataset.renderedOpen, String(!open));
+  }
+  assert.equal(cssDeclarations(root, '.tree-scroll summary')['user-select'], 'none');
+  assert.equal(cssDeclarations(root, '.tree-scroll summary')['-webkit-user-select'], 'none');
+});
+
+test('Wave 2B 分区绘制：相同 HTML 保留节点、焦点和滚动，重建宿主后仍能绘制', (t) => {
+  const h = domHarness(t); const { controller, root, data } = treeFixture(h);
+  const body = root.querySelector('.tree-scroll'); const node = root.querySelector('[data-folder-node="sub"]');
+  const summary = node.querySelector('summary'); summary.focus(); body.scrollTop = 91;
+  controller.setData(structuredClone(data)); controller.setData({});
+  assert.equal(root.querySelector('[data-folder-node="sub"]'), node); assert.equal(root.activeElement, summary); assert.equal(body.scrollTop, 91);
+  controller.updateOptions({ sidebarTreeEnabled: false }); controller.updateOptions({ sidebarTreeEnabled: true });
+  const replacement = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.notEqual(replacement, root); assert.ok(replacement.querySelector('[data-folder-node="sub"]'));
+});
+
+test('Wave 2B 指针保护：按下期间合并快照，松手后的 click 先落账再补绘，取消和卸载无残留', (t) => {
+  const h = domHarness(t); const { controller, root, data } = treeFixture(h);
+  const details = root.querySelector('[data-folder-node="sub"]'); const name = details.querySelector('.folder-name');
+  h.emit(root, 'pointerdown', { target: name });
+  controller.setData({ sessions: data.sessions.map((entry) => ({ ...entry, title: '更新后 ' + entry.title })) });
+  controller.setData({}); assert.equal(controller.treeRenderPending, true);
+  assert.equal(root.querySelector('[data-folder-node="sub"]'), details);
+  h.emit(h.doc, 'pointerup', { target: name });
+  assert.equal(controller.treePointerActive, false); assert.equal(name.isConnected, true);
+  h.emit(root, 'click', { target: name }); assert.equal(details.open, false); assert.ok(controller.closedFolders.has('sub'));
+  h.tick(0);
+  const updated = root.querySelector('[data-folder-node="sub"]');
+  assert.notEqual(updated, details); assert.equal(updated.open, false); assert.match(updated.textContent, /更新后 会话/);
+  assert.equal(controller.treeRenderPending, false); assert.equal(h.timers.size, 0);
+  for (const type of ['pointercancel', 'blur']) {
+    h.emit(root, 'pointerdown', { target: updated.querySelector('summary') }); controller.setData({});
+    h.emit(type === 'blur' ? h.win : h.doc, type);
+    assert.equal(controller.treePointerActive, false); assert.equal(controller.treeRenderPending, false);
+  }
+  h.emit(root, 'pointerdown', { target: updated }); controller.setData({}); h.emit(h.doc, 'pointerup');
+  controller.dispose(); h.tick(0); assert.equal(h.timers.size, 0); assert.equal(h.listenerCount(), 0);
+});
+
+test('Wave 2B 筛选：手动折叠和展开在刷新后不弹回，退出筛选恢复原偏好', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  let folder = root.querySelector('[data-folder-node="sub"]');
+  h.emit(root, 'click', { target: folder.querySelector('summary') });
+  const input = root.querySelector('[data-tree-search]'); input.value = '@当前项目'; h.emit(root, 'input', { target: input });
+  for (const selector of ['[data-project-group="uuid-home"]', '[data-folder-node="sub"]', '[data-ungrouped="uuid-home"]']) {
+    const details = root.querySelector(selector); assert.equal(details.open, true);
+    h.emit(root, 'click', { target: details.querySelector('summary') });
+  }
+  controller.setData({});
+  for (const selector of ['[data-project-group="uuid-home"]', '[data-folder-node="sub"]', '[data-ungrouped="uuid-home"]']) {
+    const details = root.querySelector(selector); assert.equal(details.open, false);
+    h.emit(root, 'click', { target: details.querySelector('summary') });
+  }
+  controller.setData({}); assert.equal(root.querySelector('[data-folder-node="sub"]').open, true);
+  input.value = ''; h.emit(root, 'input', { target: input });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, true);
+  assert.equal(root.querySelector('[data-ungrouped="uuid-home"]').open, true);
+});
+
+test('Wave 2B 项目别名：官方 labels 补齐后迁移项目与未分组折叠态，筛选快照同样归一化', (t) => {
+  const h = domHarness(t); nativeSidebar(h);
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'tree', initialData: {
+    activeProject: 'home-repo', sessions: [session('a', { workspace: 'home-repo' })],
+  } }); h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  for (const selector of ['[data-project-group="home-repo"]', '[data-ungrouped="home-repo"]']) h.emit(root, 'click', { target: root.querySelector(selector).querySelector('summary') });
+  const input = root.querySelector('[data-tree-search]'); input.value = '@当前项目'; h.emit(root, 'input', { target: input });
+  h.emit(root, 'click', { target: root.querySelector('[data-project-group]').querySelector('summary') });
+  controller.setData({ projectLabels: { 'uuid-home': 'home-repo' } });
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, false);
+  assert.equal(controller.projectOpen.has('home-repo'), false);
+  input.value = ''; h.emit(root, 'input', { target: input });
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, false);
+  assert.equal(root.querySelector('[data-ungrouped="uuid-home"]').open, false);
+  assert.equal(controller.ungroupedClosed.has('home-repo'), false);
+});
+
+test('旗舰键盘树：上下仅遍历可见行、左右展开回父级、Enter 切换、F2 编辑及表单保护', (t) => {
+  const h = domHarness(t); const switched = [];
+  const { controller, root } = treeFixture(h, { onSwitchSession: (id) => { switched.push(id); }, onRenameFolder() {} });
+  let parent = root.querySelector('[data-folder-node="root"]'); let summary = parent.querySelector('summary'); summary.focus();
+  treeKey(h, root, 'ArrowLeft'); assert.equal(parent.open, false); assert.equal(parent.dataset.renderedOpen, 'false');
+  controller.setData({}); parent = root.querySelector('[data-folder-node="root"]'); assert.equal(parent.open, false);
+  summary = parent.querySelector('summary'); summary.focus(); treeKey(h, root, 'ArrowRight'); assert.equal(parent.open, true); assert.equal(parent.dataset.renderedOpen, 'true');
+  treeKey(h, root, 'ArrowRight'); let sub = root.querySelector('[data-folder-node="sub"]'); assert.equal(root.activeElement, sub.querySelector('summary'));
+  treeKey(h, root, 'ArrowDown'); assert.equal(root.activeElement.dataset.session, 'a');
+  treeKey(h, root, 'ArrowDown'); assert.equal(root.activeElement.dataset.session, 'b');
+  treeKey(h, root, 'ArrowUp'); assert.equal(root.activeElement.dataset.session, 'a'); assert.equal(root.activeElement.scrolled.block, 'nearest');
+  treeKey(h, root, 'Enter'); assert.deepEqual(switched, ['a']);
+  treeKey(h, root, 'ArrowLeft'); assert.equal(root.activeElement, sub.querySelector('summary'));
+  treeKey(h, root, 'ArrowLeft'); assert.equal(sub.open, false);
+  treeKey(h, root, 'ArrowDown'); assert.equal(root.activeElement.parentNode.dataset.folderNode, 'empty');
+  treeKey(h, root, 'ArrowUp'); assert.equal(root.activeElement, sub.querySelector('summary'));
+  treeKey(h, root, 'ArrowLeft'); assert.equal(root.activeElement, summary);
+  treeKey(h, root, 'ArrowRight'); assert.equal(root.activeElement, sub.querySelector('summary'));
+  treeKey(h, root, 'F2'); let editor = root.querySelector('.tree-editor'); const input = editor.querySelector('input');
+  assert.equal(editor.dataset.folderId, 'sub'); assert.equal(sub.open, true); assert.equal(input.value, '即可'); assert.equal(input.selectionEnd, 2);
+  for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter', 'F2', '/']) assert.equal(treeKey(h, root, key, input).defaultPrevented, false, key);
+  assert.equal(root.activeElement, input); treeKey(h, root, 'Escape', input); assert.equal(root.querySelector('.tree-editor'), null);
+  sub = root.querySelector('[data-folder-node="sub"]'); sub.querySelector('summary').focus(); treeKey(h, root, '/'); assert.equal(root.activeElement, root.querySelector('[data-tree-search]'));
+  controller.setSidebarViewMode('native'); assert.equal(treeKey(h, root, 'ArrowDown', root.querySelector('[data-view-mode="native"]')).defaultPrevented, false);
+});
+
+function springFixture(h, options = {}) {
+  const fixture = treeFixture(h, { motionLevel: 'off', ...options }); const { root } = fixture;
+  const transfer = { setData() {}, setDragImage() {} };
+  const close = (id) => { const node = root.querySelector(`[data-folder-node="${id}"]`); node.open = false; h.emit(root, 'toggle', { target: node }); return node; };
+  const start = () => h.emit(root, 'dragstart', { target: root.querySelector('[data-session="plain"]'), dataTransfer: transfer });
+  const over = (node, detailsOnly = false) => {
+    const summary = node.querySelector('summary');
+    return h.emit(h.doc, 'dragover', { target: root.host, path: detailsOnly ? [node, root, root.host] : [summary.querySelector('svg'), summary, node, root, root.host], dataTransfer: transfer });
+  };
+  return { ...fixture, transfer, close, start, over };
+}
+
+test('旗舰拖拽：持续悬停 450ms 才展开，重复事件不延期、同步偏好、换目标重新计时', (t) => {
+  const h = domHarness(t); const { controller, root, close, start, over } = springFixture(h);
+  let target = close('empty'); start(); assert.equal(over(target).defaultPrevented, true);
+  h.tick(300); over(target); h.tick(149); assert.equal(target.open, false); assert.equal(h.timers.size, 1);
+  h.tick(1); assert.equal(target.open, true); assert.equal(target.dataset.renderedOpen, 'true'); assert.equal(h.timers.size, 0);
+  h.emit(h.doc, 'dragend'); controller.setData({}); assert.equal(root.querySelector('[data-folder-node="empty"]').open, true);
+  target = close('empty'); const other = close('root'); start(); over(target); h.tick(200);
+  assert.equal(over(other, true).defaultPrevented, true); assert.equal(h.timers.size, 1);
+  h.tick(250); assert.equal(target.open, false); assert.equal(other.open, false);
+  h.tick(199); assert.equal(other.open, false); h.tick(1); assert.equal(other.open, true); assert.equal(h.timers.size, 0);
+  h.emit(h.doc, 'dragend'); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰拖拽：同目录图标间移动保留计时，移出影子树和无效目标立即撤销', (t) => {
+  const h = domHarness(t); const { root, close, start, over } = springFixture(h);
+  const target = close('empty'); start(); over(target); h.tick(100);
+  h.emit(root, 'dragleave', { target: target.querySelector('summary'), relatedTarget: target.querySelector('.folder-icons') }); assert.equal(h.timers.size, 1);
+  h.emit(root, 'dragleave', { target: target, relatedTarget: root.querySelector('[data-session="plain"]') }); assert.equal(h.timers.size, 0);
+  h.tick(500); assert.equal(target.open, false);
+  over(target); assert.equal(h.timers.size, 1);
+  assert.equal(over(close('foreign')).defaultPrevented, false); assert.equal(h.timers.size, 0);
+  over(target); h.emit(h.doc, 'dragover', { target: h.doc.body, path: [h.doc.body] }); assert.equal(h.timers.size, 0);
+  over(target); h.emit(h.doc, 'dragleave', { target: root.host, path: [target, root, root.host], relatedTarget: null }); assert.equal(h.timers.size, 0);
+  h.emit(h.doc, 'dragend'); h.tick(1000); assert.equal(target.open, false);
+});
+
+for (const ending of ['dragend', 'drop', 'blur', 'escape', 'disable', 'dispose']) {
+  test(`旗舰拖拽清理：${ending} 撤销待展开定时器，之后不再打开目录`, async (t) => {
+    const h = domHarness(t); const { controller, root, close, start, over } = springFixture(h);
+    const target = close('empty'); start(); over(target); h.tick(449); assert.equal(h.timers.size, 1);
+    if (ending === 'blur') h.emit(h.win, 'blur');
+    else if (ending === 'escape') treeKey(h, root, 'Escape', target.querySelector('summary'));
+    else if (ending === 'disable') controller.updateOptions({ dragDropEnabled: false });
+    else if (ending === 'dispose') controller.dispose();
+    else h.emit(h.doc, ending, { target: h.doc.body, path: [h.doc.body] });
+    assert.equal(h.timers.size, 0); h.tick(1000); await flush(); assert.equal(target.open, false);
+    controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+  });
+}
+
+test('旗舰微标：已读空心环与时间胶囊、时间前插入、主题热更新和行复用', (t) => {
+  const h = domHarness(t); const row = sidebarRow(h, 'a');
+  const timeBox = h.doc.createElement('span'); const time = h.doc.createElement('time'); time.textContent = '7h'; timeBox.appendChild(time); row.appendChild(timeBox);
+  const store = taxonomy({ folders: [folder('f', null, { name: '工作分区' })] });
+  const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, themeMode: 'aurora', initialData: { taxonomy: store, sessions: [session('a')] } });
+  h.cleanup.push(() => controller.dispose()); const badgeNode = () => row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+  assert.equal(badgeNode().querySelector('[data-sidebar-status]').textContent, '已读');
+  assert.equal(badgeNode().querySelector('.status-dot').dataset.hollow, 'true');
+  assert.equal(badgeNode().querySelector('[data-sidebar-time-bucket]').textContent, '较久');
+  controller.setData({ sessions: [session('a', { folderId: 'f' })] });
+  let badge = badgeNode(); assert.equal(badge.querySelector('[data-sidebar-status]').dataset.state, 'idle'); assert.equal(badge.nextSibling, time); assert.equal(badge.parentNode, timeBox);
+  assert.match(badge.style.cssText, /margin-inline-end:6px/); assert.doesNotMatch(badge.style.cssText, /margin-inline-start/);
+  let capsule = badge.querySelector('[data-sidebar-folder]'); const theme = preview.resolveSpaceTheme('aurora', true);
+  for (const property of [`background:color-mix(in srgb,${theme.accent} 12%,transparent)`, `border:1px solid color-mix(in srgb,${theme.accent} 24%,transparent)`, 'max-width:54px', 'padding:1px 5px', 'line-height:13px']) assert.ok(capsule.style.cssText.includes(property));
+  controller.updateOptions({ accentPreset: 'iris' }); capsule = badgeNode().querySelector('[data-sidebar-folder]'); assert.ok(capsule.style.cssText.includes(resolveLayer2SurfacePalette('aurora', true, 'iris').accent));
+  time.remove(); controller.syncSidebarBadges(); badge = badgeNode(); assert.equal(badge.parentNode, row); assert.equal(badge.nextSibling, null); assert.match(badge.style.cssText, /margin-inline-start:6px/);
+  const replacement = h.doc.createElement('span'); replacement.setAttribute('data-testid', 'relative-time'); timeBox.appendChild(replacement); controller.syncSidebarBadges(); assert.equal(badgeNode().nextSibling, replacement);
+  for (const state of ['running', 'waiting_approval', 'waiting_input', 'stalled', 'error', 'unread_done']) {
+    controller.setData({ sessions: [session('a', { state })] }); const dot = badgeNode().querySelector('.status-dot'); assert.equal(dot.dataset.state, state);
+    const pal = resolveLayer2SurfacePalette('aurora', true, 'iris'); const color = state === 'running' ? pal.ok : state.startsWith('waiting') ? pal.warn : ['stalled', 'error'].includes(state) ? pal.danger : pal.accent;
+    assert.ok(dot.style.cssText.includes(`background:${color};`));
+  }
+  controller.setData({ sessions: [session('a', { tags: ['标签'] })] }); assert.equal(badgeNode().querySelector('.status-dot').dataset.hollow, 'true'); assert.equal(badgeNode().children.length, 3);
+  controller.setData({ sessions: [session('a')] }); assert.equal(badgeNode().children.length, 2);
+  controller.setData({ sessions: [] }); assert.equal(badgeNode(), null); assert.equal(row.style.cssText, 'color:red;'); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰切换面板：全屏遮罩点击关闭、Esc 键帽、主按钮以及水位条三段边界', (t) => {
+  const h = domHarness(t); const switched = [];
+  const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, sidebarTreeEnabled: false, isMac: true, themeMode: 'aurora', onSwitchSession: (id) => { switched.push(id); }, initialData: { sessions: [session('a')] } });
+  h.cleanup.push(() => controller.dispose()); h.emit(h.doc, 'keydown', { key: 'k', metaKey: true, shiftKey: true });
+  const root = h.root(sidebar.QUICK_SWITCHER_HOST_ID); assert.match(root.host.style.cssText, /inset:0;/);
+  assert.match(cssRule(root, '.switcher-backdrop'), /inset:0.*place-items:center;background:var\(--scrim\)/);
+  assert.match(cssRule(root, '.card'), /background:var\(--panel\);border:1px solid var\(--border-strong\).*box-shadow:var\(--shadow\)/);
+  assert.match(cssRule(root, '.switcher'), /width:min\(680px,92vw\);height:min\(480px,76vh\)/);
+  assert.match(cssRule(root, '.switcher:before'), /height:1px;background:linear-gradient/);
+  assert.equal(root.querySelector('.search-field').querySelector('svg').getAttribute('width'), '15');
+  assert.equal(root.querySelector('.kbd-close').querySelector('kbd').textContent, 'Esc');
+  assert.deepEqual(root.querySelector('.switcher-footer').querySelectorAll('kbd').map((item) => item.textContent), ['↑', '↓', '↵', '⌘↵', 'Esc']);
+  assert.match(cssRule(root, '.actions [data-action=switch]'), /background:var\(--accent\);color:var\(--accent-fg\);font-weight:600/);
+  assert.match(cssRule(root, '.filters button'), /border-radius:999px;background:var\(--raised\)/);
+  assert.match(cssRule(root, '.filters button[aria-pressed=true]'), /background:var\(--accent-soft\);border-color:var\(--accent\);color:var\(--accent\)/);
+  assert.match(cssRule(root, '.session-row[aria-selected=true]'), /background:var\(--selected\).*box-shadow:inset 2.5px 0 0 var\(--accent\)/);
+  for (const [percent, expected, value] of [[-1, 'ok', 0], [64.99, 'ok', 64.99], [65, 'warn', 65], [85, 'warn', 85], [85.01, 'danger', 85.01], [91, 'danger', 91], [120, 'danger', 100], [NaN, 'ok', 0], [Infinity, 'ok', 0], [undefined, 'ok', 0]]) {
+    controller.setData({ sessions: [session('a', { contextUsagePercent: percent })] });
+    const bar = root.querySelector('.token-meter'); assert.equal(bar.dataset.level, expected); assert.equal(bar.getAttribute('role'), 'progressbar');
+    assert.equal(bar.getAttribute('aria-valuemin'), '0'); assert.equal(bar.getAttribute('aria-valuemax'), '100'); assert.equal(bar.getAttribute('aria-valuenow'), String(value));
+    assert.equal(bar.querySelector('.token-meter-fill').getAttribute('style'), `width:${value}%`); assert.equal(root.querySelector('meter'), null);
+  }
+  assert.match(cssRule(root, '.token-meter'), /height:6px;border-radius:999px/);
+  assert.equal(cssRule(root, '.token-meter[data-level=ok] .token-meter-fill'), 'background:linear-gradient(90deg,#2dd4bf,#38bdf8)');
+  assert.equal(cssRule(root, '.token-meter[data-level=warn] .token-meter-fill'), 'background:#f59e0b');
+  assert.equal(cssRule(root, '.token-meter[data-level=danger] .token-meter-fill'), 'background:#f43f5e');
+  h.emit(root, 'click', { target: root.querySelector('.switcher') }); assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), root);
+  h.emit(root, 'click', { target: root.querySelector('.switcher-backdrop') }); assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+  controller.openSwitcher(); const next = h.root(sidebar.QUICK_SWITCHER_HOST_ID); h.emit(next, 'click', { target: next.querySelector('[data-action="switch"]') }); assert.deepEqual(switched, ['a']);
+  controller.openSwitcher(); const last = h.root(sidebar.QUICK_SWITCHER_HOST_ID); h.emit(last, 'click', { target: last.querySelector('.kbd-close').querySelector('kbd') }); assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
+});
+
+test('旗舰 QuickLook：换行按页签保留，已移除底部状态栏与引用浮条，保留大纲与棋盘格', async (t) => {
+  const h = domHarness(t); const toasts = [];
+  const controller = new preview.QuickLookPreviewController({ themeMode: 'aurora', onShowToast: (text) => toasts.push(text) });
+  h.cleanup.push(() => controller.dispose()); controller.openFile(request(payload())); const root = h.root(preview.QUICK_PREVIEW_HOST_ID);
+  const click = (selector, extra = {}) => h.emit(root, 'click', { target: root.querySelector(selector), ...extra });
+  assert.equal(root.querySelector('[data-wrap]').getAttribute('aria-pressed'), 'false');
+  assert.equal(root.querySelector('footer'), null);
+  assert.equal(root.querySelector('.quote-float-bar'), null);
+  click('[data-wrap]'); assert.equal(root.querySelector('[data-wrap]').getAttribute('aria-pressed'), 'true'); assert.equal(root.querySelector('.content').dataset.wrap, 'true');
+  assert.match(root.querySelector('style').textContent, /\.content\[data-wrap=true\] \.source,\.content\[data-wrap=true\] \.line\{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0\}/);
+  click('[data-line="42"]'); click('[data-line="44"]', { shiftKey: true });
+  const source = root.querySelector('.source');
+  assert.equal(source.children.length, 3); assert.ok(source.children.every((line) => line.classList.contains('line')));
+  assert.equal(root.querySelector('.quote-float-bar'), null); assert.equal(root.querySelector('[data-quote]'), null); assert.equal(root.querySelector('.quote-action'), null);
+  controller.openFile(request(payload({ relPath: 'second.ts' }))); assert.equal(root.querySelector('[data-wrap]').getAttribute('aria-pressed'), 'false');
+  click('[data-tab="0"]'); assert.equal(root.querySelector('[data-wrap]').getAttribute('aria-pressed'), 'true'); click('[data-wrap]'); assert.equal(root.querySelector('.content').dataset.wrap, 'false');
+  assert.match(cssRule(root, '.modes'), /background:var\(--well\);border:1px solid var\(--border\);padding:2px;border-radius:8px/);
+  assert.match(cssRule(root, '.modes [aria-pressed=true]'), /background:var\(--raised\)/);
+  assert.match(cssRule(root, '.outline-wrap select'), /appearance:none.*background:var\(--raised\)/); assert.equal(root.querySelector('.outline-wrap').querySelector('svg').getAttribute('width'), '12');
+  assert.match(cssRule(root, '.gutter'), /border-right:1px solid color-mix\(in srgb,var\(--border\) 60%,transparent\)/);
+  assert.match(cssRule(root, 'header'), /background:var\(--panel\);background:color-mix\(in srgb,var\(--raised\) 55%,var\(--panel\)\)/);
+  controller.openFile(request(payload({ relPath: 'image.png', mode: 'image', availableModes: ['image'], content: '', imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=' })));
+  assert.ok(root.querySelector('.image-wrap').querySelector('img')); assert.match(cssRule(root, '.image-wrap'), /background-image:conic-gradient\(var\(--raised\).*background-size:16px 16px/);
+  assert.equal(toasts.length, 0); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰 QuickLook 外部打开失败：通过 toast 提示，关闭后迟到失败不弹提示', async (t) => {
+  const h = domHarness(t); const toasts = [];
+  let rejectOpen;
+  const controller = new preview.QuickLookPreviewController({
+    onOpenExternal: () => new Promise((_, reject) => { rejectOpen = reject; }),
+    onShowToast: (text) => toasts.push(text),
+  });
+  h.cleanup.push(() => controller.dispose()); controller.openFile(request(payload())); const root = h.root(preview.QUICK_PREVIEW_HOST_ID);
+  h.emit(root, 'click', { target: root.querySelector('[data-external]') });
+  rejectOpen(new Error('failed')); await flush();
+  assert.equal(toasts.at(-1), '外部编辑器打开失败');
+  h.emit(root, 'click', { target: root.querySelector('[data-external]') });
+  controller.close();
+  rejectOpen(new Error('late')); await flush();
+  assert.equal(toasts.length, 1); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰切换器与投放：91% 玫瑰红、无悬停简介与三格副提示', (t) => {
+  const h = domHarness(t); const { controller, root, data } = treeFixture(h, { themeMode: 'aurora', onSessionAction() {}, onCopyHandoff() {} });
+  controller.setData({ sessions: data.sessions.map((item) => ({ ...item, contextUsagePercent: 91 })) });
+  controller.openSwitcher();
+  const quick = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
+  assert.equal(quick.querySelector('.token-meter').dataset.level, 'danger'); assert.equal(quick.querySelector('meter'), null);
+  controller.closeSwitcher();
+  const item = root.querySelector('[data-session="a"]');
+  const transfer = { setData() {}, setDragImage() {} }; h.emit(root, 'dragstart', { target: item, dataTransfer: transfer });
+  const zone = h.root(sidebar.DROPZONE_HOST_ID); const targets = zone.querySelectorAll('[data-dock-action]'); assert.equal(targets.length, 3);
+  assert.deepEqual(targets.map((target) => target.querySelector('small').textContent), ['写入引用托盘', '按住 ⌥ 归档', '导出纯文本 MD']);
+  for (const target of targets) assert.equal(target.querySelector('svg').getAttribute('width'), '16');
+  assert.match(zone.querySelector('style').textContent, /--panel:#111930;/); h.emit(h.doc, 'dragend'); h.tick(120); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰热更新与层级：全部已挂载浮层响应主题明暗与强调色，保留节点并尊重关闭动效', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h, { edgeDockEnabled: true });
+  const quick = new preview.QuickLookPreviewController(); h.cleanup.push(() => quick.dispose()); quick.openFile(request(payload()));
+  controller.openSwitcher(); controller.toggleEdgeDock(true);
+  const item = root.querySelector('[data-session="a"]');
+  const ids = [sidebar.SIDEBAR_TREE_HOST_ID, sidebar.EDGE_DOCK_HOST_ID, sidebar.QUICK_SWITCHER_HOST_ID];
+  const mounted = ids.map((id) => h.root(id)); assert.ok(mounted.every(Boolean)); const quickRoot = h.root(preview.QUICK_PREVIEW_HOST_ID);
+  h.emit(quickRoot, 'click', { target: quickRoot.querySelector('[data-line="42"]') });
+  h.emit(quickRoot, 'click', { target: quickRoot.querySelector('[data-wrap]') });
+  h.emit(h.doc, 'keydown', { key: 'f', ctrlKey: true, target: quickRoot.host, path: [quickRoot.host] });
+  const find = quickRoot.querySelector('[data-find]'); find.value = 'const'; h.emit(quickRoot, 'input', { target: find });
+  const code = quickRoot.querySelector('.source'); const selected = quickRoot.querySelector('.selected'); const marks = quickRoot.querySelectorAll('mark');
+  let dark = true;
+  for (const [themeMode, accentPreset, nextDark] of [['aurora', 'cobalt', false], ['crystal', 'iris', true], ['host', 'amber', false], ['host', 'amber', true]]) {
+    dark = nextDark; const options = { themeMode, accentPreset, isDark: () => dark, motionLevel: 'off' };
+    controller.updateOptions(options); quick.updateOptions(options); const pal = resolveLayer2SurfacePalette(themeMode, dark, accentPreset);
+    for (const current of [...mounted, quickRoot]) {
+      const css = current.querySelector('style').textContent;
+      for (const [token, value] of [['panel', pal.panelBg], ['raised', pal.surfaceRaised], ['well', pal.surfaceWell], ['selected', pal.surfaceSelected], ['accent', pal.accent], ['accent-fg', pal.accentFg], ['shadow', pal.shadow]]) assert.ok(css.includes(`--${token}:${value};`), token);
+      assert.match(css, /animation:none!important;transition:none!important/); assert.match(css, /@media\(prefers-reduced-motion:reduce\)/);
+    }
+    ids.forEach((id, index) => assert.equal(h.root(id), mounted[index])); assert.equal(h.timers.size, 0);
+    assert.equal(quickRoot.querySelector('.source'), code); assert.equal(quickRoot.querySelector('.selected'), selected);
+    assert.deepEqual(quickRoot.querySelectorAll('mark'), marks); assert.equal(quickRoot.activeElement, find);
+    assert.equal(quickRoot.querySelector('.content').dataset.wrap, 'true');
+  }
+  dark = false; controller.updateOptions({ accentPreset: 'cobalt' }); quick.updateOptions({ accentPreset: 'cobalt' });
+  const live = resolveLayer2SurfacePalette('host', false, 'cobalt');
+  for (const current of [...mounted, quickRoot]) assert.ok(current.querySelector('style').textContent.includes(`--panel:${live.panelBg};`));
+  const z = (view) => Number(view.host.style.cssText.match(/z-index:(\d+)/)[1]);
+  assert.deepEqual(mounted.map(z), [2147483580, 2147483605, 2147483630]); assert.equal(z(quickRoot), 2147483620);
+  const transfer = { setData() {}, setDragImage() {} }; h.emit(root, 'dragstart', { target: item, dataTransfer: transfer });
+  const zone = h.root(sidebar.DROPZONE_HOST_ID); assert.equal(z(zone), 2147483640);
+  controller.updateOptions({ themeMode: 'aurora', accentPreset: 'prism' }); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), zone);
+  assert.match(zone.querySelector('style').textContent, /--panel:#111930;.*--accent:#2dd4bf;/);
+  h.emit(h.doc, 'dragend'); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), undefined); assert.equal(h.timers.size, 0);
+  controller.dispose(); quick.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('旗舰减少动效：保留拖拽悬停功能，投放坞无退出等待，空闲不保留计时器', (t) => {
+  const h = domHarness(t); h.win.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+  const { root, close, start, over } = springFixture(h, { motionLevel: 'full' });
+  const target = close('empty'); start(); over(target); h.tick(450); assert.equal(target.open, true);
+  h.emit(h.doc, 'dragend'); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), undefined); assert.equal(h.timers.size, 0);
+  assert.match(root.querySelector('style').textContent, /@media\(prefers-reduced-motion:reduce\)\{\*,\*::before,\*::after\{animation:none!important;transition:none!important/);
+  h.tick(10_000); assert.equal(h.timers.size, 0);
+});
+
+test('#132 时间：两小时闭区间、分钟截断与轻度未来时间', () => {
+  const now = new Date(2026, 10, 28, 15).getTime();
+  for (const [age, text] of [[-60_000, '刚刚'], [0, '刚刚'], [59_999, '刚刚'], [60_000, '1m'], [59 * 60_000, '59m'], [60 * 60_000, '1h'], [120 * 60_000, '2h']]) {
+    assert.equal(classifySessionTimeBucket(now - age, now), 'recent');
+    assert.deepEqual(formatSessionTimeDisplay(now - age, now), { bucket: 'recent', shortLabel: '近期', groupLabel: '近期', text });
+  }
+  assert.deepEqual(formatSessionTimeDisplay(now - 120 * 60_000 - 1, now), { bucket: 'today', shortLabel: '今天', groupLabel: '今天', text: '12:59' });
+});
+
+test('#132 时间：本地零点、昨日与二至六天、七天外及跨年短日期', () => {
+  const now = new Date(2026, 10, 28, 15).getTime(); const midnight = new Date(2026, 10, 28).getTime();
+  assert.deepEqual(formatSessionTimeDisplay(midnight, now), { bucket: 'today', shortLabel: '今天', groupLabel: '今天', text: '00:00' });
+  assert.deepEqual(formatSessionTimeDisplay(midnight - 1, now), { bucket: 'week', shortLabel: '本周', groupLabel: '本周', text: '昨天' });
+  assert.equal(classifySessionTimeBucket(midnight - 60 * 60_000, midnight + 60 * 60_000), 'recent');
+  for (let days = 1; days <= 6; days++) {
+    const time = new Date(2026, 10, 28 - days).getTime();
+    assert.deepEqual(formatSessionTimeDisplay(time, now), { bucket: 'week', shortLabel: '本周', groupLabel: '本周', text: days === 1 ? '昨天' : `${days}天前` });
+  }
+  assert.equal(classifySessionTimeBucket(new Date(2026, 10, 22).getTime() - 1, now), 'older');
+  assert.deepEqual(formatSessionTimeDisplay(new Date(2026, 10, 21).getTime(), now), { bucket: 'older', shortLabel: '较久', groupLabel: '较久远', text: '11/21' });
+  assert.equal(formatSessionTimeDisplay(new Date(2026, 0, 2).getTime(), now).text, '01/02');
+  assert.equal(formatSessionTimeDisplay(new Date(2025, 0, 2).getTime(), now).text, '25/01/02');
+  assert.equal(formatSessionTimeDisplay(new Date(2005, 0, 2).getTime(), now).text, '05/01/02');
+  for (const timestamp of [undefined, NaN, Infinity, -Infinity, 0, -1, 8.64e15 + 1]) {
+    assert.equal(classifySessionTimeBucket(timestamp, now), 'older');
+    assert.deepEqual(formatSessionTimeDisplay(timestamp, now), { bucket: 'older', shortLabel: '较久', groupLabel: '较久远', text: '—' });
+  }
+});
+
+test('#132 时间：夏令时切换仍按本地自然日划界', () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    for (const [month, day] of [[2, 9], [10, 2]]) {
+      const now = new Date(2026, month, day, 0, 15).getTime();
+      const sixDays = new Date(2026, month, day - 6).getTime();
+      assert.equal(classifySessionTimeBucket(sixDays, now), 'week');
+      assert.equal(formatSessionTimeDisplay(sixDays, now).text, '6天前');
+      assert.equal(classifySessionTimeBucket(sixDays - 1, now), 'older');
+      assert.equal(formatSessionTimeDisplay(new Date(2026, month, day - 1, 0).getTime(), now).text, '昨天');
+    }
+  } finally { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
+});
+
+test('#132 状态：七种状态在深浅色板中的几何、动效、标题和可读文字', () => {
+  const light = Object.freeze(resolveLayer2SurfacePalette('crystal', false));
+  const dark = Object.freeze(resolveLayer2SurfacePalette('aurora', true));
+  for (const [state, kind, shortLabel, hollow, pulse, boldTitle, color] of statusCases) {
+    const visuals = [light, dark].map((pal) => {
+      const visual = resolveSessionStatusVisual(state, pal);
+      assert.deepEqual([visual.state, visual.kind, visual.shortLabel, visual.hollow, visual.pulse, visual.boldTitle], [state, kind, shortLabel, hollow, pulse, boldTitle]);
+      assert.equal(visual.dotColor, pal[color]); assert.ok(visual.label); assert.ok(visual.pillText);
+      assert.ok(visual.pillBg.includes(pal[color])); assert.ok(visual.pillBorder.includes(pal[color]));
+      if (hollow) assert.equal(visual.haloColor, 'transparent'); else assert.ok(visual.haloColor.includes(pal[color]));
+      return visual;
+    });
+    assert.notEqual(visuals[0].pillBg, visuals[1].pillBg); assert.notEqual(visuals[0].pillText, visuals[1].pillText);
+    if (kind === 'waiting') assert.equal(visuals[0].pillText, '#92400e');
+  }
+  assert.deepEqual(resolveSessionStatusVisual(), resolveSessionStatusVisual('idle', resolveLayer2SurfacePalette('host', true)));
+  for (const [state] of statusCases) {
+    const obsidian = resolveLayer2SurfacePalette('obsidian', true, 'iris');
+    assert.equal(resolveSessionStatusVisual(state, obsidian).dotColor, obsidian[statusCases.find((item) => item[0] === state)[6]]);
+  }
+  for (const pal of [light, dark]) {
+    assert.equal(resolveSessionTimeColor('recent', pal), pal.accent);
+    assert.equal(resolveSessionTimeColor('today', pal), pal.isDark ? '#7dd3fc' : '#2563eb');
+    assert.equal(resolveSessionTimeColor('week', pal), pal.muted);
+    assert.equal(resolveSessionTimeColor('older', pal), `color-mix(in srgb, ${pal.muted} 72%, transparent)`);
+  }
+});
+
+test('#132 旧契约：resolveFiveStateBadge 的完整返回值保持不变', () => {
+  const expected = { running: ['#2dd4bf', '运行中', true], waiting_input: ['#f59e0b', '等待输入', false], waiting_approval: ['#f59e0b', '等待批准', false],
+    unread_done: ['#60a5fa', '未读完成', false], idle: ['#94a3b8', '空闲', false], error: ['#f87171', '报错', false], stalled: ['#f87171', '停滞', false] };
+  for (const [state, [color, label, pulse]] of Object.entries(expected)) assert.deepEqual(resolveFiveStateBadge(state), { state, color, label, pulse });
+  assert.deepEqual(resolveFiveStateBadge(), { state: 'idle', color: '#94a3b8', label: '空闲', pulse: false });
+});
+
+test('#132 查询：is 状态与时间中英文别名、大小写、去重和原前缀兼容', () => {
+  const states = { running: 'running', waiting: 'waiting', waiting_input: 'waiting_input', waiting_approval: 'waiting_approval', unread: 'unread_done', read: 'idle', error: 'error', stalled: 'stalled',
+    运行中: 'running', 等待: 'waiting', 待输入: 'waiting_input', 待批准: 'waiting_approval', 未读: 'unread_done', 已读: 'idle', 异常: 'error', 停滞: 'stalled' };
+  for (const [token, value] of Object.entries(states)) {
+    const result = parseQuickSwitcherQuery(`IS:${token.toUpperCase()} is:${token}`);
+    assert.deepEqual(result.states, [value]); assert.deepEqual(result.times, []); assert.deepEqual(result.keywords, []);
+  }
+  for (const [token, value] of Object.entries({ recent: 'recent', 近期: 'recent', today: 'today', 今天: 'today', week: 'week', 本周: 'week', older: 'older', 较久: 'older', 较久远: 'older' })) {
+    const result = parseQuickSwitcherQuery(`IS:${token.toUpperCase()} is:${token}`);
+    assert.deepEqual(result.times, [value]); assert.deepEqual(result.states, []); assert.deepEqual(result.keywords, []);
+  }
+  assert.deepEqual(parseQuickSwitcherQuery('!已读 !read !待输入 !待批准 !异常').states, ['idle', 'waiting_input', 'waiting_approval', 'error']);
+  const raw = '@当前项目 #标星 /未分组 !运行中 is:today "中文 词组"';
+  assert.deepEqual(parseQuickSwitcherQuery(raw), { raw, projects: ['current'], tags: ['starred'], folders: ['ungrouped'], states: ['running'], keywords: ['中文 词组'], times: ['today'] });
+  assert.deepEqual(parseQuickSwitcherQuery('is:unknown is:').keywords, ['is:unknown', 'is:']);
+});
+
+test('#132 过滤：时间档并集与状态关键词交集、第六参数定时、空目录裁剪', (t) => {
+  const clock = sessionClock(t);
+  const items = ['recent', 'today', 'week', 'older'].flatMap((bucket) => ['unread_done', 'idle'].map((state) =>
+    Object.freeze(session(`${bucket}-${state}`, { state, title: `中文 ${bucket}`, updatedAtMs: clock[bucket], folderId: 'full', tags: ['tag'] }))));
+  const store = taxonomy({ folders: [folder('full'), folder('empty', null, { name: '中文' })] });
+  const before = JSON.stringify([items, store]);
+  for (const bucket of ['recent', 'today', 'week', 'older']) {
+    const query = `@current #tag /full is:unread is:${bucket} 中文`;
+    assert.deepEqual(filterAndRankSessions(Object.freeze(items), store, query, 'prism', undefined, clock.now).map((item) => item.conversationId), [`${bucket}-unread_done`]);
+    assert.deepEqual(filterAndRankSessions(items, store, `is:read is:${bucket}`, '', undefined, clock.now).map((item) => item.conversationId), [`${bucket}-idle`]);
+    const groups = buildSidebarProjectGroups(store.folders, items, { taxonomy: store, filterQuery: `is:${bucket}` });
+    assert.deepEqual(groups[0].tree.roots.map((node) => node.id), ['full']); assert.equal(groups[0].totalSessionCount, 2);
+    assert.deepEqual(buildSidebarProjectGroups([folder('empty')], [], { filterQuery: `is:${bucket}` }), []);
+  }
+  assert.deepEqual(filterAndRankSessions(items, store, 'is:read is:recent is:older', '', undefined, clock.now).map((item) => item.conversationId), ['recent-idle', 'older-idle']);
+  assert.equal(filterAndRankSessions(items, store, 'is:unread is:recent absent', '', undefined, clock.now).length, 0);
+  const waiting = [session('input', { state: 'waiting_input' }), session('approval', { state: 'waiting_approval' }), session('read')];
+  assert.deepEqual(new Set(filterAndRankSessions(waiting, null, 'is:waiting').map((item) => item.conversationId)), new Set(['input', 'approval']));
+  assert.equal(JSON.stringify([items, store]), before);
+});
+
+test('#132 行视觉：树、切换器与 Edge 共用七态、四档时间，窄栏约束与主题热更新', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t);
+  const { controller, root, anchor } = treeFixture(h, { edgeDockEnabled: true, themeMode: 'crystal' });
+  const buckets = ['recent', 'today', 'week', 'older'];
+  const items = statusCases.map(([state], index) => session(state, { state, title: '很长的会话标题'.repeat(20), projectKey: 'uuid-home', folderId: 'sub',
+    updatedAtMs: clock[buckets[index % 4]], tags: ['很长的标签'.repeat(10), '第二个标签'] }));
+  controller.setData({ activeConversationId: '', sessions: items }); controller.openSwitcher(); controller.toggleEdgeDock(true);
+  const views = [root, h.root(sidebar.QUICK_SWITCHER_HOST_ID), h.root(sidebar.EDGE_DOCK_HOST_ID)];
+  for (const view of views) {
+    for (const [index, [state, kind, label, hollow, pulse]] of statusCases.entries()) {
+      const row = view.querySelector(`[data-session="${state}"]`); const dot = row.querySelector('.status-dot');
+      assert.equal(row.dataset.state, state); assert.equal(row.dataset.statusKind, kind); assert.equal(dot.classList.contains('dot'), true);
+      assert.equal(dot.dataset.hollow, String(hollow)); assert.equal(dot.dataset.pulse, String(pulse));
+      assert.equal(row.querySelector('.status-pill').textContent, label);
+      assert.equal(row.querySelector('.session-time').dataset.timeBucket, buckets[index % 4]);
+      assert.equal(row.querySelector('.session-time').textContent, formatSessionTimeDisplay(items[index].updatedAtMs, clock.now).text);
+    }
+    assert.match(cssRule(view, '.status-dot'), /width:7px;height:7px;border-radius:50%;flex:none/);
+    assert.equal(cssRule(view, '.status-dot[data-hollow=true]'), 'background:transparent!important;border:1.5px solid var(--status-color);box-shadow:none');
+    assert.equal(cssRule(view, '.status-dot[data-pulse=true]'), 'animation:status-pulse 2s ease-in-out infinite');
+    assert.equal(cssRule(view, '.tree-session[data-status-kind=unread] .title,.session-row[data-status-kind=unread] .title'), 'font-weight:600');
+    assert.match(view.querySelector('style').textContent, /@keyframes status-pulse\{0%,100%\{box-shadow:0 0 0 0 var\(--status-halo\)\}50%\{box-shadow:0 0 0 3px var\(--status-halo\)\}\}/);
+    assert.deepEqual(cssDeclarations(view, '.status-pill'), { flex: 'none', 'font-size': '10px', 'line-height': '14px', padding: '0 4px', 'border-radius': '999px',
+      border: '1px solid var(--pill-border)', background: 'var(--pill-bg)', color: 'var(--pill-text)', 'white-space': 'nowrap' });
+  }
+  anchor.rect = { ...anchor.rect, width: 256 }; controller.syncSidebarTreeGeometry(); assert.equal(root.host.style.width, '256px');
+  assert.deepEqual(cssDeclarations(root, '.tree-session .row-title'), { gap: '4px', 'min-width': '0', overflow: 'hidden' });
+  assert.deepEqual(cssDeclarations(root, '.title'), { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis', flex: '1', 'min-width': '0' });
+  const rowNodes = views.map((view) => view.querySelector('[data-session="unread_done"]'));
+  rowNodes[0].focus();
+  for (const [themeMode, isDark, accentPreset] of [['aurora', true, 'iris'], ['crystal', false, 'cobalt'], ['obsidian', true, 'prism']]) {
+    controller.updateOptions({ themeMode, isDark, accentPreset, motionLevel: 'off' });
+    const pal = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
+    views.forEach((view, index) => {
+      assert.equal(view.querySelector('[data-session="unread_done"]'), rowNodes[index]);
+      for (const [state] of statusCases) {
+        const visual = resolveSessionStatusVisual(state, pal); const css = cssDeclarations(view, `.session-row[data-state=${state}]`);
+        assert.deepEqual(css, { '--status-color': visual.dotColor, '--status-halo': visual.haloColor, '--pill-text': visual.pillText, '--pill-bg': visual.pillBg, '--pill-border': visual.pillBorder });
+      }
+      for (const bucket of buckets) assert.equal(cssDeclarations(view, `.session-time[data-time-bucket=${bucket}]`).color, resolveSessionTimeColor(bucket, pal));
+      assert.match(view.querySelector('style').textContent, /\*,\*::before,\*::after\{animation:none!important;transition:none!important/);
+    });
+    assert.equal(root.activeElement, rowNodes[0]);
+  }
+  assert.equal(h.timers.size, 0);
+});
+
+test('#132 眉标：每个直属列表按原顺序分段、共轴导引线、键盘跳过和拖拽排序', async (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const drops = [];
+  const { controller, root, data } = treeFixture(h, { onDropAction: (action) => { drops.push(action); }, motionLevel: 'off' });
+  const buckets = ['recent', 'older', 'recent', 'today', 'week']; const ids = ['a', 'b', 'c', 'd', 'e'];
+  const items = ids.map((id, index) => session(id, { projectKey: 'uuid-home', folderId: 'sub', updatedAtMs: clock[buckets[index]] }));
+  items.push(session('parent', { projectKey: 'uuid-home', folderId: 'root', updatedAtMs: clock.week }), session('plain', { projectKey: 'uuid-home', updatedAtMs: clock.older }));
+  controller.setData({ sessions: items, taxonomy: { ...data.taxonomy, orderMap: { sub: ids } } });
+  const sub = root.querySelector('[data-folder-node="sub"]'); const dividers = sub.querySelectorAll('.tree-time-divider');
+  assert.deepEqual(dividers.map((node) => node.dataset.timeBucket), buckets);
+  assert.deepEqual(dividers.map((node) => node.querySelector('.divider-label').textContent), ['近期', '较久远', '近期', '今天', '本周']);
+  assert.deepEqual(sub.children.filter((node) => node.hasAttribute('data-session')).map((node) => node.dataset.session), ids);
+  for (const divider of root.querySelectorAll('.tree-time-divider')) {
+    assert.equal(divider.getAttribute('role'), 'presentation'); assert.equal(divider.getAttribute('aria-hidden'), 'true');
+    for (const attr of ['tabindex', 'data-session', 'data-drop-kind', 'draggable']) assert.equal(divider.hasAttribute(attr), false);
+    assert.equal(divider.children.length, 3); assert.equal(divider.querySelector('button'), null);
+    assert.equal(divider.nextSibling.dataset.session !== undefined, true);
+  }
+  assert.equal(root.querySelector('[data-folder-node="root"]').querySelector('.tree-time-divider').dataset.timeBucket, 'week');
+  assert.equal(root.querySelector('[data-ungrouped]').querySelector('.tree-time-divider').dataset.timeBucket, 'older');
+  assert.equal(root.querySelector('[data-folder-node="empty"]').querySelector('.tree-time-divider'), null);
+  const divider = cssDeclarations(root, '.tree-time-divider'); const line = cssDeclarations(root, '.tree-time-divider::before');
+  assert.equal(divider.height, '18px'); assert.equal(divider['margin-left'], '20px'); assert.equal(divider.width, 'calc(100% - 20px)');
+  assert.equal(divider['pointer-events'], 'none'); assert.equal(divider['user-select'], 'none');
+  const rowLine = cssDeclarations(root, '.tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before');
+  assert.deepEqual(line, rowLine); assert.equal(parseFloat(divider['margin-left']) + parseFloat(line.left), 10);
+  assert.equal(cssRule(root, '.tree-scroll .folder:hover>.tree-time-divider::before,.tree-scroll .ungrouped:hover>.tree-time-divider::before'),
+    cssRule(root, '.tree-scroll .folder:hover>.tree-session::before,.tree-scroll .ungrouped:hover>.tree-session::before'));
+  sub.querySelector('summary').focus();
+  for (const id of ids) { treeKey(h, root, 'ArrowDown'); assert.equal(root.activeElement.dataset.session, id); }
+  for (const id of [...ids].reverse().slice(1)) { treeKey(h, root, 'ArrowUp'); assert.equal(root.activeElement.dataset.session, id); }
+  treeKey(h, root, 'ArrowUp'); assert.equal(root.activeElement, sub.querySelector('summary'));
+  const transfer = { setData() {}, setDragImage() {} }; const row = root.querySelector('[data-session="b"]');
+  h.emit(root, 'dragstart', { target: row, dataTransfer: transfer });
+  const target = root.querySelector('[data-session="d"]'); const args = { target: root.host, path: [target, sub, root, root.host], clientY: 999, dataTransfer: transfer };
+  assert.equal(h.emit(h.doc, 'dragover', args).defaultPrevented, true); h.emit(h.doc, 'drop', args); await flush();
+  assert.deepEqual(drops[0].orderedIds, ['a', 'c', 'd', 'b', 'e']); assert.deepEqual(drops[0].conversationIds, ['b']);
+  assert.equal(sub.querySelector('[data-session="b"]'), row); assert.equal(h.timers.size, 0);
+});
+
+test('#132 树快筛：双行显隐、状态时间切换、文本交集、清空、两级 Esc 与卸载归零', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const { controller, root, data } = treeFixture(h);
+  const settings = { a: ['running', 'recent'], b: ['unread_done', 'recent'], c: ['waiting_input', 'today'], plain: ['idle', 'older'], foreign: ['waiting_approval', 'week'] };
+  controller.setData({ activeConversationId: '', sessions: data.sessions.map((item) => ({ ...item, state: settings[item.conversationId][0], updatedAtMs: clock[settings[item.conversationId][1]] })) });
+  const filters = root.querySelector('.tree-quick-filters'); const input = root.querySelector('[data-tree-search]');
+  const toggle = root.querySelector('[data-tree-action="toggle-filter"]'); const clear = root.querySelector('[data-tree-action="clear-filter"]');
+  const ids = () => root.querySelectorAll('[data-session]').map((row) => row.dataset.session).sort();
+  const click = (selector) => h.emit(root, 'click', { target: root.querySelector(selector) });
+  assert.equal(root.querySelector('#tree-filter').nextSibling, filters); assert.equal(filters.hidden, true); assert.equal(filters.children.length, 2);
+  assert.deepEqual(filters.querySelectorAll('[data-tree-status-filter]').map((chip) => [chip.dataset.treeStatusFilter, chip.textContent]), [['running', '运行中'], ['waiting', '待输入'], ['unread_done', '未读'], ['idle', '已读']]);
+  assert.deepEqual(filters.querySelectorAll('[data-tree-time-filter]').map((chip) => [chip.dataset.treeTimeFilter, chip.textContent]), [['recent', '近期'], ['today', '今天'], ['week', '本周'], ['older', '较久远']]);
+  h.emit(root, 'click', { target: toggle }); assert.equal(filters.hidden, false);
+  for (const [value, expected] of [['running', ['a']], ['waiting', ['c', 'foreign']], ['unread_done', ['b']], ['idle', ['plain']]]) {
+    const selector = `[data-tree-status-filter="${value}"]`; click(selector); assert.deepEqual(ids(), expected);
+    assert.equal(root.querySelector(selector).getAttribute('aria-pressed'), 'true'); assert.equal(clear.hidden, false);
+    assert.equal(root.querySelector('[data-folder-node="empty"]'), null);
+    h.emit(root, 'click', { target: toggle }); assert.equal(filters.hidden, false);
+    click(selector); assert.equal(root.querySelector(selector).getAttribute('aria-pressed'), 'false'); assert.equal(ids().length, 5);
+  }
+  for (const [value, expected] of [['recent', ['a', 'b']], ['today', ['c']], ['week', ['foreign']], ['older', ['plain']]]) {
+    click(`[data-tree-time-filter="${value}"]`); assert.deepEqual(ids(), expected);
+    assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 1);
+  }
+  h.emit(root, 'click', { target: clear }); assert.equal(clear.hidden, true); assert.equal(filters.hidden, false); assert.equal(ids().length, 5);
+  click('[data-tree-status-filter="unread_done"]'); click('[data-tree-time-filter="recent"]');
+  input.value = '"会话 b'; h.emit(root, 'input', { target: input }); assert.deepEqual(ids(), ['b']);
+  assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 2);
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }]) assert.equal(treeKey(h, root, 'Escape', input, extra).defaultPrevented, false);
+  treeKey(h, root, 'Escape', input); assert.equal(input.value, ''); assert.equal(clear.hidden, true); assert.equal(filters.hidden, false);
+  assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 0); assert.equal(ids().length, 5);
+  treeKey(h, root, 'Escape', input); assert.equal(filters.hidden, true); assert.equal(root.querySelector('.tree-filter').hidden, true); assert.equal(root.activeElement, toggle);
+  h.emit(root, 'click', { target: toggle }); click('[data-tree-status-filter="idle"]'); click('[data-tree-time-filter="older"]');
+  input.value = 'plain'; h.emit(root, 'input', { target: input }); h.emit(root, 'click', { target: clear });
+  assert.equal(input.value, ''); assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 0); assert.equal(filters.hidden, false);
+  click('[data-tree-status-filter="running"]'); click('[data-tree-time-filter="recent"]');
+  controller.dispose(); controller.dispose();
+  for (const key of ['treeQuery', 'treeStatusFilter', 'treeTimeFilter', 'query', 'tagFilter']) assert.equal(controller[key], '');
+  assert.equal(controller.treeFilterOpen, false); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); h.tick(1000); assert.equal(h.timers.size, 0);
+});
+
+test('#132 原生微标：全部状态与四档时间同源、已读无分区仍显示、最多两标签和主题更新', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const buckets = ['recent', 'today', 'week', 'older'];
+  const originals = new Map(); const rows = new Map(statusCases.map(([state]) => {
+    const row = sidebarRow(h, state); row.style = Object.freeze({ cssText: 'color:red;' });
+    const time = h.doc.createElement('time'); time.textContent = '宿主时间'; row.appendChild(time);
+    originals.set(state, { html: row.innerHTML, time, link: row.querySelector('a') }); return [state, row];
+  }));
+  const missing = sidebarRow(h, 'unknown'); const store = taxonomy({ folders: [folder('f', null, { name: '末级分区' })] });
+  const items = statusCases.map(([state], index) => session(state, { state, updatedAtMs: clock[buckets[index % 4]],
+    ...(state === 'idle' ? {} : { folderId: 'f', tags: ['一', '二', '三'] }) }));
+  const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, initialData: { sessions: items, taxonomy: store } });
+  h.cleanup.push(() => controller.dispose());
+  for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
+    controller.updateOptions({ themeMode, isDark, accentPreset }); const pal = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
+    for (const [index, [state, kind, label, hollow, pulse]] of statusCases.entries()) {
+      const row = rows.get(state); const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+      const status = badge.querySelector('[data-sidebar-status]'); const dot = status.querySelector('.status-dot');
+      const visual = resolveSessionStatusVisual(state, pal); const bucket = buckets[index % 4];
+      assert.equal(status.dataset.state, state); assert.equal(status.dataset.kind, kind); assert.equal(status.textContent, label);
+      assert.equal(dot.dataset.state, state); assert.equal(dot.dataset.hollow, String(hollow)); assert.equal(dot.dataset.pulse, String(pulse));
+      assert.ok(dot.style.cssText.includes('width:7px;height:7px;')); assert.ok(status.style.cssText.includes(`color:${visual.pillText};`));
+      assert.ok(status.style.cssText.includes(`background:${visual.pillBg};`)); assert.ok(status.style.cssText.includes(`border:1px solid ${visual.pillBorder};`));
+      if (hollow) assert.ok(dot.style.cssText.includes(`background:transparent;border:1.5px solid ${pal.muted};box-shadow:none;`));
+      else assert.ok(dot.style.cssText.includes(`background:${visual.dotColor};`));
+      assert.ok(dot.style.cssText.includes(`animation:${pulse ? 'agy-prism-sidebar-status-pulse 2s ease-in-out infinite' : 'none'};`));
+      const time = badge.querySelector('[data-sidebar-time-bucket]'); assert.equal(time.dataset.sidebarTimeBucket, bucket);
+      assert.equal(time.textContent, { recent: '近期', today: '今天', week: '本周', older: '较久' }[bucket]);
+      assert.ok(time.style.cssText.includes(`color:${resolveSessionTimeColor(bucket, pal)};`));
+      assert.equal(badge.nextSibling, originals.get(state).time); assert.equal(row.querySelector('a'), originals.get(state).link);
+      assert.equal(row.style.cssText, 'color:red;'); assert.equal(badge.children.length, state === 'idle' ? 2 : 5);
+      if (state !== 'idle') assert.deepEqual(badge.children.slice(2).map((node) => node.textContent), ['末级分区', '一', '二']);
+      controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
+    }
+  }
+  assert.equal(missing.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
+  const css = h.doc.querySelector('[data-agy-prism-sidebar-status-style]').textContent;
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)/); assert.match(css, /animation:none!important/);
+  controller.updateOptions({ motionLevel: 'off' }); assert.match(rows.get('running').querySelector('.status-dot').style.cssText, /animation:none;/);
+  h.win.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+  controller.updateOptions({ motionLevel: 'full' }); assert.match(rows.get('running').querySelector('.status-dot').style.cssText, /animation:none;/);
+  const recycled = rows.get('idle'); recycled.querySelector('a').setAttribute('href', '/c/unknown'); controller.syncSidebarBadges();
+  assert.equal(recycled.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); recycled.querySelector('a').setAttribute('href', '/c/idle');
+  controller.dispose();
+  for (const [state, row] of rows) assert.equal(row.innerHTML, originals.get(state).html);
+  assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('#132 原生微标：相同快照复用，跨时间档或状态变更立即刷新，未匹配时无空节点', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const row = sidebarRow(h, 'a'); const nativeHtml = row.innerHTML;
+  const updatedAtMs = clock.now - 120 * 60_000;
+  const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, initialData: { sessions: [session('a', { state: 'running', updatedAtMs })] } });
+  h.cleanup.push(() => controller.dispose());
+  const badge = () => row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`); let previous = badge();
+  controller.setData({}); assert.equal(badge(), previous); assert.equal(badge().querySelector('[data-sidebar-time-bucket]').textContent, '近期');
+  for (const [now, bucket, label] of [[clock.now + 1, 'today', '今天'], [new Date(2026, 10, 29, 15).getTime(), 'week', '本周'], [new Date(2026, 11, 5, 15).getTime(), 'older', '较久']]) {
+    clock.now = now; controller.syncSidebarBadges(); assert.notEqual(badge(), previous);
+    assert.equal(badge().querySelector('[data-sidebar-time-bucket]').dataset.sidebarTimeBucket, bucket);
+    assert.equal(badge().querySelector('[data-sidebar-time-bucket]').textContent, label); previous = badge();
+    controller.setData({}); assert.equal(badge(), previous);
+  }
+  controller.setData({ sessions: [session('a', { state: 'idle', updatedAtMs })] }); assert.notEqual(badge(), previous);
+  assert.equal(badge().querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(badge().querySelector('.status-dot').dataset.hollow, 'true');
+  controller.setData({ sessions: [] }); assert.equal(badge(), null); assert.equal(row.innerHTML, nativeHtml);
+  assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
+  controller.setData({ sessions: [session('a')] }); assert.ok(badge()); controller.updateOptions({ sidebarBadgesEnabled: false });
+  assert.equal(row.innerHTML, nativeHtml); assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
+});
+
+for (const canSwitch of [false, true]) {
+  test(`#132 点击未读：不可变乐观回执同步所有视图，onSwitchSession ${canSwitch ? '存在时关闭' : '缺省时保留弹窗'}`, (t) => {
+    const h = domHarness(t); const clock = sessionClock(t); const receipts = []; const switches = [];
+    const { controller, root, anchor, data } = treeFixture(h, { sidebarBadgesEnabled: true, edgeDockEnabled: true,
+      onAcknowledgeSession: (id, updatedAtMs) => { receipts.push([id, updatedAtMs]); }, onSwitchSession: canSwitch ? (id) => { switches.push(id); } : undefined });
+    const items = Object.freeze(data.sessions.map((item) => Object.freeze({ ...item, state: item.conversationId === 'a' ? 'unread_done' : item.state, updatedAtMs: clock.recent })));
+    const snapshot = JSON.stringify(items);
+    controller.setData({ sessions: items, taxonomy: { ...data.taxonomy, sessions: { a: { conversationId: 'a', updatedAtMs: clock.now + 60_000 } } } });
+    controller.openSwitcher(); controller.toggleEdgeDock(true);
+    const row = root.querySelector('[data-session="a"]'); row.focus();
+    assert.equal(row.dataset.state, 'unread_done'); assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '未读');
+    h.emit(root, 'click', { target: row.querySelector('.title') });
+    assert.deepEqual(receipts, [['a', clock.recent]]); assert.deepEqual(switches, canSwitch ? ['a'] : []);
+    assert.equal(JSON.stringify(items), snapshot); assert.equal(items[0].state, 'unread_done'); assert.notEqual(controller.data.sessions, items);
+    assert.notEqual(controller.data.sessions[0], items[0]); assert.equal(controller.data.sessions[1], items[1]);
+    assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle'); assert.equal(root.querySelector('[data-session="a"]').dataset.statusKind, 'read');
+    assert.equal(root.activeElement, root.querySelector('[data-session="a"]'));
+    assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(anchor.querySelector('.status-dot').dataset.hollow, 'true');
+    assert.equal(h.root(sidebar.EDGE_DOCK_HOST_ID).querySelector('[data-session="a"]').querySelector('.status-pill').textContent, '已读');
+    const switcher = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
+    if (canSwitch) assert.equal(switcher, undefined); else assert.equal(switcher.querySelector('[data-session="a"]').dataset.state, 'idle');
+    h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') }); controller.setData({ activeConversationId: 'a' });
+    assert.equal(receipts.length, 1); assert.equal(h.timers.size, 0);
+  });
+}
+
+test('#132 活跃会话：setData 自动确认新快照，缺少时间戳不伪造时间，回调失败不阻断本地已读', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const receipts = [];
+  const { controller, root, anchor, data } = treeFixture(h, { sidebarBadgesEnabled: true, edgeDockEnabled: true,
+    onAcknowledgeSession: (id, updatedAtMs) => { receipts.push([id, updatedAtMs]); if (id === 'b') throw new Error('Receipt failed'); } });
+  const items = Object.freeze(data.sessions.map((item) => Object.freeze({ ...item, state: ['a', 'b'].includes(item.conversationId) ? 'unread_done' : 'idle', updatedAtMs: item.conversationId === 'b' ? undefined : clock.recent })));
+  controller.setData({ activeConversationId: '', sessions: items }); assert.deepEqual(receipts, []);
+  controller.openSwitcher(); controller.setData({ activeConversationId: 'a' });
+  assert.deepEqual(receipts, [['a', clock.recent]]); assert.equal(controller.data.sessions[0].state, 'idle'); assert.equal(items[0].state, 'unread_done');
+  assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle');
+  assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID).querySelector('[data-session="a"]').dataset.state, 'idle');
+  assert.equal(h.root(sidebar.EDGE_DOCK_HOST_ID).querySelector('[data-session="a"]').dataset.state, 'idle');
+  controller.setData({}); assert.equal(receipts.length, 1);
+  controller.setData({ activeConversationId: 'b' }); assert.deepEqual(receipts.at(-1), ['b', undefined]);
+  assert.equal(root.querySelector('[data-session="b"]').querySelector('.status-pill').textContent, '已读'); assert.equal(items[1].state, 'unread_done');
+  controller.setData({ activeConversationId: 'missing' }); assert.equal(receipts.length, 2);
+  controller.setData({ activeConversationId: 'a', sessions: Object.freeze([Object.freeze(session('a', { state: 'unread_done', updatedAtMs: clock.now }))]) });
+  assert.deepEqual(receipts.at(-1), ['a', clock.now]); assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle');
+  controller.dispose(); controller.setData({ activeConversationId: 'b', sessions: items }); assert.equal(receipts.length, 3);
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
+});
+
+test('#149 真实回复时间：移入老会话不刷新时间，忽略分类时间及残留会话 sortOrder', (t) => {
+  const clock = sessionClock(t);
+  const items = Object.freeze([
+    Object.freeze(session('old', { updatedAtMs: clock.older, sortOrder: -100 })),
+    Object.freeze(session('middle', { updatedAtMs: clock.week, lastModifiedMs: clock.today, folderId: 'f', sortOrder: -10 })),
+    Object.freeze(session('new', { updatedAtMs: clock.recent, lastModifiedMs: clock.week, folderId: 'f', sortOrder: 999 })),
+    Object.freeze(session('missing-time', { updatedAtMs: undefined, folderId: 'f', sortOrder: -999 })),
+  ]);
+  const store = taxonomy({ folders: [folder('f')], sessions: {
+    old: { conversationId: 'old', folderId: 'f', sortOrder: -999, updatedAtMs: clock.now + 99_000 },
+    'missing-time': { conversationId: 'missing-time', updatedAtMs: clock.now },
+  } });
+  const before = JSON.stringify([items, store]);
+  const result = buildProjectFolderTree(store.folders, items, { taxonomy: store }).roots[0].sessions;
+  assert.deepEqual(result.map((item) => [item.conversationId, item.updatedAtMs]), [
+    ['new', clock.recent], ['middle', clock.today], ['old', clock.older], ['missing-time', 0],
+  ]);
+  assert.deepEqual(filterAndRankSessions(items, store, 'is:recent').map((item) => item.conversationId), ['new']);
+  assert.deepEqual(filterAndRankSessions(items, store, 'is:older').map((item) => item.conversationId), ['old', 'missing-time']);
+  assert.equal(result.find((item) => item.conversationId === 'old').folderId, 'f');
+  assert.equal(JSON.stringify([items, store]), before);
+});
+
+test('#149 槽位保序：手工相对顺序与新中老会话时间槽位独立，输入置换结果确定', () => {
+  const base = [session('manual-new', { updatedAtMs: 100 }), session('manual-middle', { updatedAtMs: 60 }), session('manual-old', { updatedAtMs: 20 }),
+    session('incoming-new', { updatedAtMs: 120, sortOrder: 999 }), session('incoming-middle', { updatedAtMs: 80, sortOrder: -999 }), session('incoming-old', { updatedAtMs: 10, sortOrder: -9999 })];
+  const manualOrders = [['manual-old', 'manual-new', 'manual-middle'], ['manual-middle', 'manual-old', 'manual-new'], ['manual-new', 'manual-middle', 'manual-old']];
+  for (const key of ['f', 'ungrouped', '']) {
+    const folders = key === 'f' ? [folder('f')] : [];
+    for (const order of manualOrders) {
+      const store = taxonomy({ folders, orderMap: { [key]: ['missing', ...order, order[0]] } });
+      for (let offset = 0; offset < base.length; offset++) {
+        const items = [...base.slice(offset), ...base.slice(0, offset)].reverse().map((item) => ({ ...item, folderId: key === 'f' ? 'f' : null }));
+        const before = JSON.stringify([items, store]);
+        const tree = buildProjectFolderTree(folders, items, { taxonomy: store });
+        const result = key === 'f' ? tree.roots[0].sessions : tree.ungrouped;
+        assert.deepEqual(result.map((item) => item.conversationId), ['incoming-new', order[0], 'incoming-middle', order[1], order[2], 'incoming-old']);
+        assert.deepEqual(result.filter((item) => item.conversationId.startsWith('manual-')).map((item) => item.conversationId), order);
+        assert.equal(new Set(result.map((item) => item.conversationId)).size, base.length);
+        assert.equal(JSON.stringify([items, store]), before);
+      }
+    }
+  }
+  // 无显式手工列表时同时间按标识稳定排序，不能用历史 sortOrder 打破时间主序。
+  assert.deepEqual(buildProjectFolderTree([], [session('b', { sortOrder: -1 }), session('a', { sortOrder: 99 })]).ungrouped.map((item) => item.conversationId), ['a', 'b']);
+});
+
+test('#149 当前树会话：双主题柔底淡边、独立短指示条与键盘细环，单击多选共存', (t) => {
+  const h = domHarness(t); const { controller, root } = treeFixture(h);
+  const current = '.tree-session[data-current=true]'; const selected = '.tree-session[aria-selected=true]';
+  h.emit(root, 'click', { target: root.querySelector('[data-session="b"]') });
+  const row = root.querySelector('[data-session="b"]'); row.focus();
+  for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
+    controller.updateOptions({ themeMode, isDark, accentPreset });
+    assert.equal(root.querySelector('[data-session="b"]'), row); assert.equal(root.activeElement, row);
+    assert.equal(row.dataset.current, 'true'); assert.equal(row.getAttribute('aria-selected'), 'true');
+    assert.equal(cssDeclarations(root, '.tree-session').position, 'relative');
+    assert.deepEqual(cssDeclarations(root, current), { background: `color-mix(in srgb,var(--accent) ${isDark ? '18%,var(--selected)' : '15%,var(--panel)'})`,
+      'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'none' });
+    assert.deepEqual(cssDeclarations(root, `${current}::after`), { content: "''", position: 'absolute', left: '0', top: '5px', bottom: '5px', width: '3px',
+      'border-radius': '999px', background: 'var(--accent)', 'pointer-events': 'none' });
+    assert.equal(cssRule(root, `${current} .title`), 'font-weight:600');
+    assert.deepEqual(cssDeclarations(root, `${current}:hover`), { background: `color-mix(in srgb,var(--accent) ${isDark ? '22%,var(--selected)' : '19%,var(--panel)'})`, color: 'var(--text)' });
+    assert.equal(cssRule(root, '.tree-session:focus'), 'outline:none');
+    assert.deepEqual(cssDeclarations(root, '.tree-session:focus-visible'), { outline: '1.5px solid color-mix(in srgb,var(--accent) 70%,transparent)', 'outline-offset': '-1px' });
+    const css = root.querySelector('style').textContent;
+    assert.ok(css.indexOf('.session-row[aria-selected=true]{') < css.indexOf(`${selected}{`));
+    assert.ok(css.indexOf(`${selected}{`) < css.indexOf(`${current}{`));
+    assert.ok(css.indexOf(`${selected}:hover{`) < css.indexOf(`${current}:hover{`));
+    assert.equal(cssDeclarations(root, selected)['border-color'], 'transparent'); assert.equal(cssDeclarations(root, selected)['box-shadow'], 'none');
+    assert.equal(cssDeclarations(root, '.tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before').left, '-10px');
+  }
+});
+
+test('#149 原生当前态：虚拟行转移、无微标仍高亮、主题热更新与关闭卸载不污染宿主', (t) => {
+  const h = domHarness(t); const first = sidebarRow(h, 'a'); const second = sidebarRow(h, 'b', false);
+  const original = [first.innerHTML, second.innerHTML];
+  for (const row of [first, second]) row.style = Object.freeze({ cssText: 'color:red;' });
+  const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, initialData: { sessions: [session('a'), session('b')], activeConversationId: 'a' } });
+  h.cleanup.push(() => controller.dispose());
+  const attr = sidebar.SIDEBAR_ACTIVE_ATTR; assert.equal(attr, 'data-agy-prism-sidebar-active');
+  const active = () => h.doc.querySelectorAll(`[${attr}="1"]`);
+  const style = () => h.doc.querySelector('[data-agy-prism-sidebar-status-style]');
+  assert.deepEqual(active(), [first]); const sheet = style();
+  for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
+    controller.updateOptions({ themeMode, isDark, accentPreset }); const theme = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
+    assert.equal(style(), sheet); assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
+    const css = sheet.textContent.split('}')[0];
+    assert.equal(css, `[${attr}="1"]{background:color-mix(in srgb,${theme.accent} ${isDark ? 16 : 12}%,transparent)!important;box-shadow:inset 3px 0 0 ${theme.accent}!important;border-radius:6px!important`);
+    assert.doesNotMatch(sheet.textContent, /position:|transform:|z-index:|backdrop-filter/);
+  }
+  controller.setData({ activeConversationId: 'b' }); assert.deepEqual(active(), [second]); assert.equal(first.hasAttribute(attr), false);
+  controller.setData({ activeConversationId: 'a', sessions: [] }); assert.deepEqual(active(), [first]); assert.equal(style(), sheet);
+  assert.equal(first.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  first.querySelector('a').setAttribute('href', '/c/unknown'); controller.syncSidebarBadges(); assert.deepEqual(active(), []); assert.equal(style(), null);
+  first.querySelector('a').setAttribute('href', '/c/a'); controller.syncSidebarBadges(); assert.deepEqual(active(), [first]); assert.ok(style());
+  first.remove(); controller.syncSidebarBadges(); assert.equal(first.hasAttribute(attr), false); assert.equal(style(), null);
+  h.doc.body.appendChild(first); controller.syncSidebarBadges(); assert.equal(first.getAttribute(attr), '1');
+  first.querySelector('a').removeAttribute('href'); first.removeAttribute('data-cascade-id'); controller.syncSidebarBadges();
+  assert.equal(first.hasAttribute(attr), false); assert.equal(style(), null);
+  first.querySelector('a').setAttribute('href', '/c/a');
+  controller.setData({ sessions: [session('a'), session('b')] }); controller.updateOptions({ sidebarBadgesEnabled: false });
+  assert.deepEqual(active(), []); assert.equal(style(), null); assert.equal(controller.activeRows.size, 0);
+  controller.updateOptions({ sidebarBadgesEnabled: true }); assert.deepEqual(active(), [first]);
+  controller.dispose(); controller.dispose(); controller.syncSidebarBadges();
+  assert.deepEqual(active(), []); assert.equal(style(), null); assert.equal(controller.activeRows.size, 0);
+  assert.deepEqual([first.innerHTML, second.innerHTML], original); assert.ok([first, second].every((row) => row.style.cssText === 'color:red;'));
+  assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('侧栏会话已移除悬浮简介：原生行与树行悬停均零计时器、零悬浮浮层', (t) => {
+  const h = domHarness(t); const native = sidebarRow(h, 'a');
+  const { controller, root } = treeFixture(h, { sidebarBadgesEnabled: true });
+  assert.equal('HOVER_CARD_HOST_ID' in sidebar, false);
+  h.emit(h.doc, 'pointerover', { target: native });
+  h.emit(h.doc, 'pointerover', { target: root.host, path: [root.querySelector('[data-session="a"]'), root, root.host] });
+  h.tick(1500);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.root('agy-prism-l2-sidebar-hover-card'), undefined);
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('#149 快速切换器右侧预览：七态药丸、精准时间与主题响应完整保留', (t) => {
+  const h = domHarness(t); const clock = sessionClock(t); const { controller, data } = treeFixture(h, { onSessionAction() {}, onCopyHandoff() {} });
+  for (const [state, , label, hollow, pulse] of statusCases) {
+    controller.setData({ sessions: data.sessions.map((item) => ({ ...item, state, updatedAtMs: clock.today })) });
+    controller.openSwitcher(); const quick = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
+    const status = quick.querySelector('.preview-status');
+    assert.equal(status.dataset.state, state); assert.equal(status.querySelector('.status-pill').textContent, label);
+    assert.doesNotMatch(status.textContent, /空闲/); assert.match(status.textContent, /开发\/即可/);
+    assert.equal(status.querySelector('.session-time').textContent, '09:07');
+    assert.equal(status.querySelector('.session-time').getAttribute('title'), new Date(clock.today).toLocaleString());
+    const dot = status.querySelector('.dot.status-dot'); assert.equal(dot.dataset.hollow, String(hollow)); assert.equal(dot.dataset.pulse, String(pulse));
+    assert.match(cssRule(quick, '.status-dot'), /width:7px;height:7px/);
+    for (const [themeMode, isDark] of [['crystal', false], ['aurora', true]]) {
+      controller.updateOptions({ themeMode, isDark }); const visual = resolveSessionStatusVisual(state, resolveLayer2SurfacePalette(themeMode, isDark));
+      assert.equal(cssDeclarations(quick, `.preview-status[data-state=${state}]`)['--pill-text'], visual.pillText);
+    }
+    controller.closeSwitcher();
+  }
+});
+
+test('#149 树右键：会话、分区（含展开区）、未分组与项目准确回调，Shift 和输入框放行，留白拦截裸菜单', (t) => {
+  const h = domHarness(t); const sessions = []; const folders = []; const ungrouped = []; const projects = [];
+  const { root, controller } = treeFixture(h, {
+    onOpenSessionContextMenu: (item) => sessions.push(item),
+    onOpenFolderContextMenu: (item) => folders.push(item),
+    onOpenUngroupedContextMenu: (item) => ungrouped.push(item),
+    onOpenProjectContextMenu: (item) => projects.push(item)
+  });
+  const targets = [
+    root.querySelector('[data-session="a"]').querySelector('.title'),
+    root.querySelector('[data-folder-node="sub"]').querySelector('.folder-name'),
+    root.querySelector('[data-folder-node="sub"]'),
+    root.querySelector('[data-ungrouped]').querySelector('summary'),
+    root.querySelector('[data-project-group="uuid-home"]').querySelector('.project-name')
+  ];
+  for (const target of targets) {
+    const event = h.emit(root, 'contextmenu', { target, clientX: 98, clientY: 123 });
+    assert.equal(event.defaultPrevented, true); assert.equal(event.cancelBubble, true);
+    assert.equal(h.emit(root, 'contextmenu', { target, shiftKey: true }).defaultPrevented, false);
+  }
+  assert.deepEqual(sessions, [{ conversationId: 'a', title: '会话 a', clientX: 98, clientY: 123 }]);
+  assert.deepEqual(folders, [
+    { folderId: 'sub', folderName: '即可', projectKey: 'uuid-home', clientX: 98, clientY: 123 },
+    { folderId: 'sub', folderName: '即可', projectKey: 'uuid-home', clientX: 98, clientY: 123 }
+  ]);
+  assert.deepEqual(ungrouped, [{ projectKey: 'uuid-home', projectLabel: 'home-repo', clientX: 98, clientY: 123 }]);
+  assert.deepEqual(projects, [{ projectKey: 'uuid-home', projectLabel: 'home-repo', clientX: 98, clientY: 123 }]);
+  for (const target of [root.querySelector('.tree-panel'), root.querySelector('.tree-scroll')]) {
+    const event = h.emit(root, 'contextmenu', { target }); assert.equal(event.defaultPrevented, true); assert.equal(event.cancelBubble, true);
+    assert.equal(h.emit(root, 'contextmenu', { target, shiftKey: true }).defaultPrevented, false);
+  }
+  assert.equal(h.emit(root, 'contextmenu', { target: root.querySelector('[data-tree-search]') }).defaultPrevented, false);
+  const textarea = h.doc.createElement('textarea'); root.querySelector('.tree-panel').appendChild(textarea);
+  assert.equal(h.emit(root, 'contextmenu', { target: textarea }).defaultPrevented, false);
+  controller.updateOptions({ onOpenFolderContextMenu: undefined, onOpenUngroupedContextMenu: undefined, onOpenProjectContextMenu: undefined });
+  for (const target of [root.querySelector('[data-folder-node="sub"]').querySelector('summary'), root.querySelector('[data-ungrouped]').querySelector('summary'), root.querySelector('[data-project-group]').querySelector('summary')]) assert.equal(h.emit(root, 'contextmenu', { target }).defaultPrevented, true);
+  assert.equal(folders.length, 2); assert.equal(ungrouped.length, 1); assert.equal(projects.length, 1);
+});
+
+test('#149 公开树操作：项目别名展开折叠隔离，内联创建、重命名与删除确认复用', async (t) => {
+  const h = domHarness(t); const created = []; const renamed = []; const deleted = [];
+  const { controller, root } = treeFixture(h, { onCreateFolder: (item) => created.push(item), onRenameFolder: (item) => renamed.push(item), onDeleteFolder: (item) => deleted.push(item) });
+  const details = (key) => root.querySelector(`[data-project-group="${key}"]`);
+  const openStates = (key) => [details(key), ...details(key).querySelectorAll('details')].map((node) => node.open);
+  controller.setAllFoldersOpen('other', true); controller.setAllFoldersOpen('home-repo', false);
+  assert.ok(openStates('uuid-home').every((open) => !open)); assert.ok(openStates('other').every(Boolean));
+  controller.setData({}); assert.ok(openStates('uuid-home').every((open) => !open));
+  controller.setAllFoldersOpen('uuid-home', true); assert.ok(openStates('uuid-home').every(Boolean));
+  controller.setAllFoldersOpen('other', false); assert.ok(openStates('other').every((open) => !open));
+  controller.setSidebarViewMode('native'); controller.openCreateFolderEditor('home-repo');
+  assert.equal(controller.getSidebarViewMode(), 'tree'); let form = root.querySelector('.tree-editor');
+  assert.equal(form.parentNode, details('uuid-home')); assert.equal(form.dataset.project, 'uuid-home'); assert.equal(form.dataset.parent, '');
+  form.querySelector('input').value = '顶级'; h.emit(root, 'submit', { target: form }); await flush();
+  assert.deepEqual(created[0], { name: '顶级', projectKey: 'uuid-home', parentId: null });
+  controller.setAllFoldersOpen('home-repo', false); controller.openCreateFolderEditor('uuid-home', 'sub');
+  form = root.querySelector('.tree-editor'); assert.equal(form.parentNode.dataset.folderNode, 'sub');
+  assert.equal(details('uuid-home').open, true); assert.equal(root.querySelector('[data-folder-node="root"]').open, true);
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, true); form.querySelector('input').value = '子级';
+  h.emit(root, 'submit', { target: form }); await flush(); assert.deepEqual(created[1], { name: '子级', projectKey: 'home-repo', parentId: 'sub' });
+  controller.openRenameFolderEditor('sub'); form = root.querySelector('.tree-editor'); const input = form.querySelector('input');
+  assert.equal(input.value, '即可'); assert.equal(root.activeElement, input); assert.equal(input.selectionEnd, input.value.length);
+  controller.openRenameFolderEditor('missing'); controller.openDeleteFolderConfirm('missing'); assert.equal(root.querySelector('.tree-editor'), form);
+  input.value = '新名'; h.emit(root, 'submit', { target: form }); await flush(); assert.deepEqual(renamed, [{ folderId: 'sub', name: '新名', projectKey: 'home-repo' }]);
+  controller.openDeleteFolderConfirm('sub'); form = root.querySelector('.tree-editor'); assert.equal(deleted.length, 0);
+  assert.match(form.textContent, /仅将会话移回未分组，不删除对话/);
+  h.emit(root, 'click', { target: form.querySelector('[data-tree-action="cancel-editor"]') }); assert.equal(deleted.length, 0);
+  controller.openDeleteFolderConfirm('sub'); h.emit(root, 'submit', { target: root.querySelector('.tree-editor') }); await flush();
+  assert.deepEqual(deleted, [{ folderId: 'sub', projectKey: 'home-repo' }]);
+  controller.setAllFoldersOpen('uuid-home', false); controller.setData({}); assert.ok(openStates('uuid-home').every((open) => !open));
+  controller.dispose(); controller.openCreateFolderEditor('uuid-home'); controller.openRenameFolderEditor('sub'); controller.openDeleteFolderConfirm('sub'); controller.setAllFoldersOpen('uuid-home', true);
+  assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined); assert.equal(controller.projectOpen.size, 0); assert.equal(h.listenerCount(), 0);
+});
+
+test('#149 观察器：仅观察最近独立侧栏，锚点更换及断开时重新绑定，禁用后不复活', async (t) => {
+  const h = domHarness(t); const container = h.doc.createElement('aside'); h.doc.body.appendChild(container);
+  const anchor = nativeSidebar(h); container.appendChild(anchor);
+  const controller = new sidebar.SidebarSwitcherController({ initialData: { sessions: [session('a')] } }); h.cleanup.push(() => controller.dispose());
+  const observer = h.observers[0]; assert.equal(observer.target, container); assert.notEqual(observer.target, h.doc.body);
+  assert.equal(observer.options.subtree, true); assert.equal(observer.options.childList, true); assert.equal(observer.options.characterData, undefined);
+  const calls = t.mock.method(anchor, 'getBoundingClientRect');
+  observer.callback([{ type: 'childList', target: anchor }]); await flush(); assert.equal(calls.mock.callCount(), 1);
+  container.remove(); controller.syncSidebarTreeGeometry(); assert.equal(observer.target, h.doc.body);
+  const replacement = nativeSidebar(h, true); controller.syncSidebarBadges(); assert.equal(observer.target, replacement);
+  const wrapper = h.doc.createElement('div'); wrapper.dataset.testid = 'sidebar'; h.doc.body.appendChild(wrapper); wrapper.appendChild(replacement);
+  controller.syncSidebarTreeGeometry(); assert.equal(observer.target, wrapper);
+  controller.updateOptions({ sidebarTreeEnabled: false }); assert.equal(observer.target, wrapper);
+  wrapper.remove(); const third = nativeSidebar(h); controller.syncSidebarBadges(); assert.equal(observer.target, third);
+  controller.updateOptions({ sidebarBadgesEnabled: false }); assert.equal(observer.active, false);
+  controller.dispose(); observer.callback([{ target: h.doc.body }]); await flush();
+  assert.equal(observer.active, false); assert.equal(controller.observedSidebar, null); assert.equal(h.listenerCount(), 0);
+});
+
+test('#149 观察器等待侧栏：聊天流式子节点零同步，侧栏出现后从 body 收窄', async (t) => {
+  const h = domHarness(t); const chat = h.doc.createElement('main'); chat.dataset.testid = 'conversation-view'; h.doc.body.appendChild(chat);
+  const viewport = h.doc.createElement('div'); viewport.dataset.testid = 'autoscroll-viewport'; h.doc.body.appendChild(viewport);
+  const token = h.doc.createElement('span'); chat.appendChild(token);
+  const controller = new sidebar.SidebarSwitcherController(); h.cleanup.push(() => controller.dispose()); const observer = h.observers[0];
+  assert.equal(observer.target, h.doc.body);
+  const queries = t.mock.method(h.doc, 'querySelector'); const lists = t.mock.method(h.doc, 'querySelectorAll');
+  for (const target of [chat, viewport, token]) observer.callback([{ type: 'childList', target, addedNodes: [h.doc.createElement('span')] }]);
+  await flush(); assert.equal(queries.mock.callCount(), 0); assert.equal(lists.mock.callCount(), 0);
+  const anchor = nativeSidebar(h); observer.callback([{ type: 'childList', target: h.doc.body, addedNodes: [anchor] }]); await flush();
+  assert.equal(observer.target, anchor); assert.ok(queries.mock.callCount() > 0);
+  assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID).host.style.display, 'block');
+});
+
+test('#149 scroll：右侧滚动零查询零测量，页面及侧栏祖先才同步', (t) => {
+  const h = domHarness(t); const { controller, anchor } = treeFixture(h);
+  const ancestor = h.doc.createElement('aside'); h.doc.body.appendChild(ancestor); ancestor.appendChild(anchor); controller.syncSidebarTreeGeometry();
+  const chat = h.doc.createElement('div'); chat.dataset.testid = 'autoscroll-viewport'; h.doc.body.appendChild(chat);
+  const queries = t.mock.method(h.doc, 'querySelector'); const lists = t.mock.method(h.doc, 'querySelectorAll');
+  const measure = t.mock.method(anchor, 'getBoundingClientRect');
+  for (let index = 0; index < 40; index++) { h.emit(h.doc, 'scroll', { target: chat }); h.emit(h.doc, 'wheel', { target: chat }); }
+  assert.equal(queries.mock.callCount(), 0); assert.equal(lists.mock.callCount(), 0); assert.equal(measure.mock.callCount(), 0);
+  for (const target of [h.doc, h.doc.documentElement, h.doc.body, ancestor, anchor]) {
+    const before = measure.mock.callCount(); h.emit(h.doc, 'scroll', { target }); assert.equal(measure.mock.callCount(), before + 1);
+  }
+  controller.updateOptions({ sidebarTreeEnabled: false }); const before = measure.mock.callCount(); const queried = queries.mock.callCount();
+  h.emit(h.doc, 'scroll', { target: h.doc }); assert.equal(measure.mock.callCount(), before); assert.equal(queries.mock.callCount(), queried);
+  controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
+});
+
+test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依次显示时间、所属分区与标签', (t) => {
+  assert.equal(sidebar.resolveSidebarWidthTier(190), 'xs');
+  assert.equal(sidebar.resolveSidebarWidthTier(219), 'xs');
+  assert.equal(sidebar.resolveSidebarWidthTier(220), 'sm');
+  assert.equal(sidebar.resolveSidebarWidthTier(299), 'sm');
+  assert.equal(sidebar.resolveSidebarWidthTier(300), 'md');
+  assert.equal(sidebar.resolveSidebarWidthTier(379), 'md');
+  assert.equal(sidebar.resolveSidebarWidthTier(380), 'lg');
+  assert.equal(sidebar.resolveSidebarWidthTier(429), 'lg');
+  assert.equal(sidebar.resolveSidebarWidthTier(430), 'xl');
+
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const row = sidebarRow(h, 'a');
+  anchor.appendChild(row);
+  const store = taxonomy({ folders: [folder('f', null, { name: '工作分区' })] });
+  const controller = new sidebar.SidebarSwitcherController({
+    themeMode: 'aurora',
+    initialData: { taxonomy: store, sessions: [session('a', { folderId: 'f', tags: ['紧急'] })] }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  const badge = () => row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+  const badgeCss = () => h.doc.body.querySelector('[data-agy-prism-sidebar-status-style]')?.textContent || '';
+  const treeCss = root.querySelector('style').textContent;
+
+  // 原生微标随 ResizeObserver 实时切换宽度档位
+  for (const [width, tier] of [[200, 'xs'], [260, 'sm'], [340, 'md'], [400, 'lg'], [456, 'xl']]) {
+    anchor.rect = { ...anchor.rect, width, right: anchor.rect.left + width };
+    h.resizeObservers[0].callback();
+    assert.equal(badge().dataset.widthTier, tier);
+    assert.equal(root.querySelector('.sidebar-tree').dataset.widthTier, tier);
+  }
+
+  // 验证 CSS 显隐优先级：xs 隐藏文字/时间/分区/标签；sm 保留状态隐藏时间/分区/标签；md 保留状态+时间隐藏分区/标签；lg 保留状态+时间+分区隐藏标签
+  const css = badgeCss();
+  assert.match(css, /\[data-width-tier="xs"\] \[data-sidebar-status-text\]/);
+  assert.match(css, /\[data-width-tier="sm"\] \[data-sidebar-time-bucket\]/);
+  assert.match(css, /\[data-width-tier="sm"\] \[data-sidebar-folder\]/);
+  assert.match(css, /\[data-width-tier="md"\] \[data-sidebar-folder\]/);
+  assert.doesNotMatch(css, /\[data-width-tier="md"\] \[data-sidebar-time-bucket\]/);
+  assert.match(css, /\[data-width-tier="lg"\] \[data-sidebar-tag\]/);
+  assert.doesNotMatch(css, /\[data-width-tier="lg"\] \[data-sidebar-folder\]/);
+
+  // 分区树使用命名 CSS Container Queries + data-width-tier 双保险
+  assert.match(treeCss, /container:sidebar-tree \/ inline-size/);
+  assert.match(treeCss, /@container sidebar-tree \(max-width: 219px\)/);
+  assert.match(treeCss, /@container sidebar-tree \(min-width: 220px\) and \(max-width: 299px\)/);
+  assert.match(treeCss, /@container sidebar-tree \(min-width: 300px\) and \(max-width: 379px\)/);
+  assert.ok(badge().querySelector('[data-sidebar-status-text]'));
+  assert.ok(badge().querySelector('[data-sidebar-tag]'));
+});
+
+test('顶栏「项目」零差异：不再重复渲染假标题，左侧 0..60px 透出宿主原生标题并支持 host 底色对齐', (t) => {
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const prevComputed = h.win.getComputedStyle;
+  h.win.getComputedStyle = (node) => ({ backgroundColor: node === anchor ? 'rgb(244, 245, 247)' : 'rgba(0, 0, 0, 0)' });
+  t.after(() => { h.win.getComputedStyle = prevComputed; });
+  const controller = new sidebar.SidebarSwitcherController({
+    themeMode: 'host',
+    defaultSidebarViewMode: 'tree',
+    initialData: { activeProject: 'prism', sessions: [session('a')], taxonomy: taxonomy() }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.equal(root.querySelector('.tree-title'), null, '不应在 Shadow DOM 中重复绘制「项目」标题');
+  assert.equal(cssDeclarations(root, '.sidebar-tree').background, 'transparent');
+  assert.equal(
+    cssDeclarations(root, '.tree-toolbar').background,
+    'linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px)'
+  );
+  assert.equal(cssDeclarations(root, '.tree-panel').background, 'var(--sidebar-bg)');
+  assert.equal(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar').background, 'transparent');
+  const section = root.querySelector('.sidebar-tree');
+  const appliedVars = {};
+  section.style = {
+    setProperty: (k, v) => { appliedVars[k] = v; },
+    removeProperty: (k) => { delete appliedVars[k]; }
+  };
+  controller.syncSidebarTreeGeometry();
+  assert.equal(appliedVars['--sidebar-bg'], 'rgb(244, 245, 247)');
+});
+
+test('新版圆润文件夹图标与「定位到当前会话」双模式（分区树/原生列表）定位及自动展开', (t) => {
+  const h = domHarness(t);
+  const { controller, root, anchor } = treeFixture(h);
+  // 1. 验证圆润双色调文件夹图标与定位按钮
+  const folderClosed = root.querySelector('.folder-closed');
+  const folderOpen = root.querySelector('.folder-open');
+  assert.ok(folderClosed?.innerHTML.includes('fill-opacity="0.16"'));
+  assert.ok(folderOpen?.innerHTML.includes('fill-opacity="0.18"'));
+  assert.ok(!folderOpen?.innerHTML.includes('M3 10h19l-3 10H4L2 10Z'));
+  const locateBtn = root.querySelector('button[data-tree-action="locate-current"]');
+  assert.ok(locateBtn);
+  assert.equal(locateBtn.getAttribute('aria-label'), '定位到当前会话');
+
+  // 2. 分区树模式：折叠当前会话 'b' 所在的父/子分区并设置不匹配筛选词，点击定位应自动清筛选、逐级展开、居中滚动并脉冲高亮
+  controller.closedFolders.add('sub');
+  controller.closedFolders.add('root');
+  controller.treeQuery = '无匹配筛选词';
+  controller.renderSidebarTree();
+  assert.equal(root.querySelectorAll('[data-session]').length, 0);
+
+  let scrolledArgs = null;
+  const origRender = controller.renderSidebarTree.bind(controller);
+  t.mock.method(controller, 'renderSidebarTree', () => {
+    origRender();
+    const row = root.querySelectorAll('[data-session]').find((el) => el.dataset.session === 'b');
+    if (row) row.scrollIntoView = (opts) => { scrolledArgs = opts; };
+  });
+  h.emit(root, 'click', { target: locateBtn });
+  assert.equal(controller.treeQuery, '');
+  assert.equal(controller.closedFolders.has('sub'), false);
+  assert.equal(controller.closedFolders.has('root'), false);
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, true);
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, true);
+  assert.deepEqual(scrolledArgs, { block: 'center', behavior: 'smooth' });
+  const locatedTreeRow = root.querySelectorAll('[data-session]').find((el) => el.dataset.session === 'b');
+  assert.equal(locatedTreeRow.dataset.locatePulse, 'true');
+  h.tick(1350);
+  assert.equal(locatedTreeRow.dataset.locatePulse, undefined);
+
+  // 3. 原生列表模式：点击定位按钮应居中滚动到对应原生会话行并施加脉冲属性，dispose 后清理干净
+  controller.setSidebarViewMode('native');
+  const nativeRow = sidebarRow(h, 'b');
+  let nativeScrolled = null;
+  nativeRow.scrollIntoView = (opts) => { nativeScrolled = opts; };
+  anchor.appendChild(nativeRow);
+  h.emit(root, 'click', { target: locateBtn });
+  assert.deepEqual(nativeScrolled, { block: 'center', behavior: 'smooth' });
+  assert.equal(nativeRow.getAttribute(sidebar.SIDEBAR_LOCATE_PULSE_ATTR), '1');
+  controller.dispose();
+  assert.equal(nativeRow.getAttribute(sidebar.SIDEBAR_LOCATE_PULSE_ATTR), null);
+});
+
+test('侧栏分区手动排序：纯函数同级校验、上下移按钮与边界禁用、Alt+方向键及拖拽排序防误拖嵌套', async (t) => {
+  // 1. 纯函数 resolveDragDropAction 仅允许同项目同父分区重排，拒绝跨父级、未分组与原地无变化
+  assert.deepEqual(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'c', parentId: null, projectKey: 'p1' },
+      { kind: 'folder', folderId: 'a', parentId: null, projectKey: 'p1', position: 'before' },
+      { currentOrderedIds: ['a', 'b', 'c'] }
+    ),
+    { type: 'reorder_folders', conversationIds: [], projectKey: 'p1', parentId: null, folderId: 'c', orderedIds: ['c', 'a', 'b'] }
+  );
+  // 紧邻原地 no-op 返回 null
+  assert.equal(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'a', parentId: null, projectKey: 'p1' },
+      { kind: 'folder', folderId: 'b', parentId: null, projectKey: 'p1', position: 'before' },
+      { currentOrderedIds: ['a', 'b', 'c'] }
+    ),
+    null
+  );
+  // 跨父级、跨项目、未分组一律拒绝
+  assert.equal(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'sub', parentId: 'a', projectKey: 'p1' },
+      { kind: 'folder', folderId: 'b', parentId: null, projectKey: 'p1', position: 'after' },
+      { currentOrderedIds: ['sub', 'sub2'] }
+    ),
+    null
+  );
+  assert.equal(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'a', parentId: null, projectKey: 'p1' },
+      { kind: 'folder', folderId: '', parentId: null, projectKey: 'p1', position: 'before' },
+      { currentOrderedIds: ['a', 'b'] }
+    ),
+    null
+  );
+
+  // 2. 侧栏分区树：上移/下移按钮（首尾边界禁用）、Alt+ArrowDown 快捷键、拖拽同级重排（不弹 dropzone、不触发弹簧展开）与右键上下文透传 siblingIds
+  const h = domHarness(t);
+  const reordered = [];
+  const dropped = [];
+  const ctxMenus = [];
+  const { controller, root } = treeFixture(h, {
+    onReorderFolders: (payload) => { reordered.push(payload); },
+    onDropAction: (action) => { dropped.push(action); },
+    onOpenFolderContextMenu: (payload) => { ctxMenus.push(payload); }
+  });
+  // root 与 empty 同属 uuid-home 根级（sortOrder 均为 0，按名称「开发」「待办空目录」排列）
+  const homeGroup = root.querySelector('[data-project-group="uuid-home"]');
+  const orderedRoots = [...homeGroup.children]
+    .filter((el) => el.dataset?.folderNode)
+    .map((el) => el.dataset.folderNode);
+  assert.equal(orderedRoots.length, 2);
+  const [firstId, secondId] = orderedRoots;
+  const firstDetails = root.querySelector(`[data-folder-node="${firstId}"]`);
+  const secondDetails = root.querySelector(`[data-folder-node="${secondId}"]`);
+  const firstUp = firstDetails.querySelector('button[data-tree-action="move-folder-up"]');
+  const firstDown = firstDetails.querySelector('button[data-tree-action="move-folder-down"]');
+  const secondUp = secondDetails.querySelector('button[data-tree-action="move-folder-up"]');
+  const secondDown = secondDetails.querySelector('button[data-tree-action="move-folder-down"]');
+  assert.equal(firstUp.hasAttribute('disabled'), true);
+  assert.equal(firstDown.hasAttribute('disabled'), false);
+  assert.equal(secondUp.hasAttribute('disabled'), false);
+  assert.equal(secondDown.hasAttribute('disabled'), true);
+
+  // 点击下移触发 onReorderFolders
+  h.emit(root, 'click', { target: firstDown });
+  assert.deepEqual(reordered.at(-1), { projectKey: 'uuid-home', parentId: null, orderedFolderIds: [secondId, firstId] });
+
+  // 聚焦第二项按 Alt+ArrowUp 触发上移
+  const secondSummary = secondDetails.querySelector('summary');
+  secondSummary.focus();
+  const keyEv = treeKey(h, root, 'ArrowUp', secondSummary, { altKey: true });
+  assert.equal(keyEv.defaultPrevented, true);
+  assert.deepEqual(reordered.at(-1), { projectKey: 'uuid-home', parentId: null, orderedFolderIds: [secondId, firstId] });
+
+  // 右键多兄弟根分区时应透传 parentId 与 siblingIds
+  h.emit(root, 'contextmenu', { target: secondSummary, clientX: 50, clientY: 60 });
+  assert.deepEqual(ctxMenus.at(-1).siblingIds, [firstId, secondId]);
+  assert.equal(ctxMenus.at(-1).parentId, null);
+
+  // 拖拽 secondId 到 firstId 上半区：不弹底部投放坞、标记 data-drop-position="before"、drop 产出 reorder_folders
+  const firstSummary = firstDetails.querySelector('summary');
+  firstSummary.rect = { left: 0, top: 100, right: 200, bottom: 126, width: 200, height: 26 };
+  const dt = { effectAllowed: '', dropEffect: '', data: {}, setData(k, v) { this.data[k] = v; } };
+  h.emit(root, 'dragstart', { target: secondSummary, dataTransfer: dt });
+  assert.equal(h.doc.querySelector(`#${sidebar.DROPZONE_HOST_ID}`), null, '拖拽分区不应弹出底部会话投放坞');
+  const overEv = h.emit(h.doc, 'dragover', { target: firstSummary, path: [firstSummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.equal(overEv.defaultPrevented, true);
+  assert.equal(firstSummary.dataset.dropPosition, 'before');
+  // 悬停折叠目录不应触发 450ms 自动展开
+  firstDetails.open = false;
+  h.tick(500);
+  assert.equal(firstDetails.open, false);
+  h.emit(h.doc, 'drop', { target: firstSummary, path: [firstSummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.deepEqual(dropped.at(-1), {
+    type: 'reorder_folders',
+    conversationIds: [],
+    projectKey: 'uuid-home',
+    parentId: null,
+    folderId: secondId,
+    orderedIds: [secondId, firstId]
+  });
+  assert.equal(firstSummary.dataset.dropPosition, undefined);
+});
+
+test('侧栏分区树首屏加载态：未收到会话快照前显示加载提示而非误报空匹配，收到空数组后正常显示空态', (t) => {
+  const h = domHarness(t);
+  nativeSidebar(h);
+  const controller = new sidebar.SidebarSwitcherController({
+    defaultSidebarViewMode: 'tree',
+    sidebarBadgesEnabled: false
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.match(root.querySelector('.tree-scroll').innerHTML, /正在加载分区…/);
+  assert.doesNotMatch(root.querySelector('.tree-scroll').innerHTML, /没有匹配的项目或会话/);
+
+  controller.setData({ sessions: [] });
+  assert.match(root.querySelector('.tree-scroll').innerHTML, /没有匹配的项目或会话/);
+});
+
+test('项目行快速状态筛选：纯函数计数、单选与多选并集匹配、不可变目录裁剪', () => {
+  const { matchesProjectStatusFilter, countProjectSessionsByStatus, filterProjectTreeByStatus } = sidebar;
+  assert.equal(matchesProjectStatusFilter('unread_done', 'unread_done'), true);
+  assert.equal(matchesProjectStatusFilter('running', 'running'), true);
+  assert.equal(matchesProjectStatusFilter('waiting_input', 'waiting'), true);
+  assert.equal(matchesProjectStatusFilter('waiting_approval', 'waiting'), true);
+  assert.equal(matchesProjectStatusFilter('error', 'issue'), true);
+  assert.equal(matchesProjectStatusFilter('stalled', 'issue'), true);
+  assert.equal(matchesProjectStatusFilter('idle', 'idle'), true);
+  assert.equal(matchesProjectStatusFilter('idle', 'attention'), false);
+  // 多选并集（OR）：同时选未读 + 运行中
+  assert.equal(matchesProjectStatusFilter('unread_done', ['unread_done', 'running']), true);
+  assert.equal(matchesProjectStatusFilter('running', ['unread_done', 'running']), true);
+  assert.equal(matchesProjectStatusFilter('idle', ['unread_done', 'running']), false);
+  for (const activeState of ['unread_done', 'running', 'waiting_input', 'waiting_approval', 'error', 'stalled']) {
+    assert.equal(matchesProjectStatusFilter(activeState, 'attention'), true);
+  }
+  const store = taxonomy({ folders: [folder('root'), folder('child', 'root'), folder('empty')] });
+  const items = [
+    session('u1', { state: 'unread_done', folderId: 'child' }),
+    session('r1', { state: 'running', folderId: 'child' }),
+    session('wi', { state: 'waiting_input', folderId: 'root' }),
+    session('wa', { state: 'waiting_approval' }),
+    session('er', { state: 'error', folderId: 'child' }),
+    session('st', { state: 'stalled' }),
+    session('id', { state: 'idle' }),
+  ];
+  const tree = buildProjectFolderTree(store.folders, items, { taxonomy: store });
+  const before = JSON.stringify(tree);
+  assert.deepEqual(countProjectSessionsByStatus(tree), {
+    total: 7, unread_done: 1, running: 1, waiting: 2, waiting_input: 1, waiting_approval: 1,
+    issue: 2, error: 1, stalled: 1, idle: 1, attention: 6,
+  });
+  const unreadTree = filterProjectTreeByStatus(tree, 'unread_done');
+  assert.equal(unreadTree.totalSessionCount, 1);
+  assert.deepEqual(unreadTree.roots.map((n) => n.id), ['root']);
+  assert.equal(unreadTree.roots[0].totalSessionCount, 1);
+  assert.deepEqual(unreadTree.roots[0].children.map((n) => n.id), ['child']);
+  assert.equal(unreadTree.ungrouped.length, 0);
+  const multiTree = filterProjectTreeByStatus(tree, ['unread_done', 'running', 'waiting']);
+  assert.equal(multiTree.totalSessionCount, 4);
+  assert.equal(filterProjectTreeByStatus(tree, 'waiting').totalSessionCount, 2);
+  assert.equal(filterProjectTreeByStatus(tree, 'issue').totalSessionCount, 2);
+  assert.equal(filterProjectTreeByStatus(tree, 'attention').totalSessionCount, 6);
+  assert.equal(filterProjectTreeByStatus(tree, 'idle').totalSessionCount, 1);
+  assert.equal(JSON.stringify(tree), before, '项目状态筛选不能原地修改原目录树');
+});
+
+test('项目行快速状态筛选：未读/运行中置顶多选叠加、柔和浅底勾选样式、一键清空与自动展开恢复', (t) => {
+  const h = domHarness(t);
+  const { controller, root, data } = treeFixture(h, { onNewSession: () => {}, onCreateFolder: () => {} });
+  controller.setData({
+    activeConversationId: '',
+    sessions: [
+      session('u1', { title: '未读一', state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
+      session('u2', { title: '未读二', state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo' }),
+      session('r1', { title: '运行一', state: 'running', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
+      session('w1', { title: '待批准', state: 'waiting_approval', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
+      session('i1', { title: '已读一', state: 'idle', projectKey: 'uuid-home', workspace: 'home-repo' }),
+      session('o1', { title: '他项未读', state: 'unread_done', projectKey: 'other', workspace: '其他项目' }),
+      session('o2', { title: '他项已读', state: 'idle', projectKey: 'other', workspace: '其他项目' }),
+    ],
+    taxonomy: data.taxonomy
+  });
+
+  const homeGroup = () => root.querySelector('[data-project-group="uuid-home"]');
+  const otherGroup = () => root.querySelector('[data-project-group="other"]');
+  const homeFilters = () => homeGroup().querySelector('.project-status-filters');
+
+  // 1. 排布顺序：未读第 1、运行中第 2、更多状态第 3，未选中为素净透明底+圆点，预留右侧 52px 防遮挡
+  const chips = homeFilters().querySelectorAll('button');
+  assert.equal(chips.length, 3);
+  assert.equal(chips[0].dataset.projectStatusBtn, 'unread_done');
+  assert.equal(chips[0].querySelector('.psf-label').textContent, '未读');
+  assert.equal(chips[0].querySelector('.psf-num').textContent, '2');
+  assert.ok(chips[0].querySelector('.psf-dot'));
+  assert.equal(chips[0].querySelector('.psf-check-badge'), null);
+  assert.equal(chips[1].dataset.projectStatusBtn, 'running');
+  assert.equal(chips[1].querySelector('.psf-label').textContent, '运行中');
+  assert.equal(chips[1].querySelector('.psf-num').textContent, '1');
+  assert.equal(chips[2].dataset.projectStatusMore, 'uuid-home');
+  assert.equal(chips[2].dataset.alertKind, 'waiting');
+  assert.equal(chips[2].querySelector('.psf-num').textContent, '1');
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary')['padding-right'], '52px');
+  assert.match(root.querySelector('style').textContent, /@container sidebar-tree \(max-width: 245px\)/);
+
+  // 2. 点击「未读」勾选：仅筛 uuid-home，不影响 other；左侧圆点切换为 11px 实心小勾框，胶囊采用柔和浅底实边（不突兀）
+  h.emit(root, 'click', { target: chips[0] });
+  assert.deepEqual(controller.getProjectStatusFilters('home-repo'), ['unread_done']);
+  assert.equal(homeFilters().dataset.hasActive, 'true');
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
+  assert.ok(homeGroup().querySelector('[data-project-status-btn="unread_done"]').querySelector('.psf-check-badge'));
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').querySelector('.psf-check-badge'), null);
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').querySelector('.psf-num').textContent, '1');
+  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['u1', 'u2']);
+  assert.equal(homeGroup().querySelector('.count').textContent, '2');
+  assert.match(homeGroup().querySelector('.count').getAttribute('title'), /已筛选（未读）：2 \/ 共 5 条/);
+  assert.equal(otherGroup().querySelector('.count').textContent, '2');
+  // 样式克制高辨识契约：未选中透明素底，选中柔和 color-mix 浅底 + 语义边框 + 实心小勾框
+  assert.equal(cssDeclarations(root, '.psf-chip').background, 'transparent');
+  assert.match(cssDeclarations(root, '.psf-chip[aria-pressed=true]').background, /^color-mix\(in srgb,var\(--status-color,var\(--accent\)\)/);
+  assert.equal(cssDeclarations(root, '.psf-chip[aria-pressed=true]').color, 'var(--pill-text,var(--accent))');
+  assert.equal(cssDeclarations(root, '.psf-check-badge').width, '11px');
+
+  // 3. 再点「运行中」多选叠加：同时显示未读 + 运行中（u1, u2, r1），两个胶囊都亮起勾选框并出现一键清空 × 按钮
+  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['unread_done', 'running']);
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['r1', 'u1', 'u2']);
+  assert.equal(homeGroup().querySelector('.count').textContent, '3');
+  assert.ok(homeGroup().querySelector('.psf-clear-btn'));
+
+  // 4. 取消勾选「未读」：仅剩「运行中」生效，空「未分组」自动隐藏；再点「运行中」恢复全部 5 条
+  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="unread_done"]') });
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['running']);
+  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session), ['r1']);
+  assert.equal(homeGroup().querySelector('[data-ungrouped]'), null);
+  assert.equal(homeGroup().querySelector('.psf-clear-btn'), null);
+  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
+
+  // 5. 多选叠加后点一键清空 × 直接归零
+  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="unread_done"]') });
+  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
+  h.emit(root, 'click', { target: homeGroup().querySelector('.psf-clear-btn') });
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
+
+  // 6. 在原本折叠的项目 other 上点击「未读」：自动展开展示未读，点开最后一条未读后保留项目行并展示空态，点「显示全部」恢复折叠态
+  assert.equal(otherGroup().open, false);
+  h.emit(root, 'click', { target: otherGroup().querySelector('[data-project-status-btn="unread_done"]') });
+  assert.equal(otherGroup().open, true);
+  assert.deepEqual(otherGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session), ['o1']);
+  h.emit(root, 'click', { target: otherGroup().querySelector('[data-session="o1"]') });
+  assert.ok(otherGroup());
+  assert.equal(otherGroup().querySelectorAll('[data-session]').length, 0);
+  const emptyBox = otherGroup().querySelector('.project-filter-empty');
+  assert.ok(emptyBox);
+  assert.match(emptyBox.textContent, /暂无「未读」会话/);
+  h.emit(root, 'click', { target: emptyBox.querySelector('[data-project-status-clear]') });
+  assert.deepEqual(controller.getProjectStatusFilters('other'), []);
+  assert.equal(otherGroup().open, false);
+});
+
+test('项目行其他状态多选菜单：连续勾选保活、需关注快捷组、智能预警、键盘/Esc 与定位联动', (t) => {
+  const h = domHarness(t);
+  const { controller, root, data } = treeFixture(h);
+  controller.setData({
+    activeConversationId: 'id1',
+    sessions: [
+      session('u1', { state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
+      session('wi', { state: 'waiting_input', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
+      session('wa', { state: 'waiting_approval', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
+      session('er', { state: 'error', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
+      session('st', { state: 'stalled', projectKey: 'uuid-home', workspace: 'home-repo' }),
+      session('id1', { state: 'idle', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
+    ],
+    taxonomy: data.taxonomy
+  });
+
+  const homeGroup = () => root.querySelector('[data-project-group="uuid-home"]');
+  const moreBtn = () => homeGroup().querySelector('[data-project-status-more="uuid-home"]');
+
+  // 存在 error/stalled 时，更多状态按钮优先以 error 红色预警并显示 waiting+issue 总数 4
+  assert.equal(moreBtn().dataset.alertKind, 'error');
+  assert.equal(moreBtn().querySelector('.psf-num').textContent, '4');
+
+  // 打开浮动下拉菜单（位于 Shadow DOM 根内，不被 .tree-scroll 裁剪），带多选说明标头与复选框项
+  h.emit(root, 'click', { target: moreBtn() });
+  const menu = () => root.querySelector('.project-status-menu');
+  assert.ok(menu());
+  assert.match(menu().querySelector('.psf-menu-header').textContent, /多选状态（可叠加）/);
+  assert.equal(moreBtn().getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(
+    menu().querySelectorAll('.psf-menu-item').map((el) => [el.dataset.projectStatusPreset || el.dataset.projectStatusToggle, el.querySelector('.psf-menu-count').textContent]),
+    [['attention', '5'], ['waiting', '2'], ['issue', '2'], ['idle', '1']]
+  );
+
+  // 后台 setData 推送新快照时，不关闭已打开的菜单并原地刷新计数
+  controller.setData({});
+  assert.ok(menu());
+
+  // 连续多选勾选「待输入 / 待批准」+「异常 / 停滞」：点击后保持菜单打开以便连续勾选，行内按钮汇总为 +2 并显示 4 条结果
+  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="waiting"]') });
+  assert.ok(menu(), '多选勾选单个其他状态时应保持菜单打开方便继续勾选');
+  assert.equal(moreBtn().dataset.otherActive, 'true');
+  assert.match(moreBtn().textContent, /待处理/);
+  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="issue"]') });
+  assert.ok(menu());
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['waiting', 'issue']);
+  assert.match(moreBtn().textContent, /\+2/);
+  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['er', 'st', 'wa', 'wi']);
+
+  // 菜单内点击右上角「清空筛选」立即清空并关闭菜单
+  h.emit(root, 'click', { target: menu().querySelector('.psf-menu-clear-link') });
+  assert.equal(menu(), null);
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+
+  // 重新打开菜单，键盘导航按 Enter 触发「仅看需关注（非已读）」：同步勾上 4 个活跃态，隐藏已读 id1
+  h.emit(root, 'click', { target: moreBtn() });
+  treeKey(h, root, 'ArrowDown', moreBtn());
+  assert.equal(root.activeElement.dataset.projectStatusPreset, 'attention');
+  treeKey(h, root, 'Enter', root.activeElement);
+  assert.ok(menu());
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['unread_done', 'running', 'waiting', 'issue']);
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
+  assert.equal(homeGroup().querySelector('[data-session="id1"]'), null);
+
+  // 按 Escape 关闭菜单并归还焦点至触发按钮
+  treeKey(h, root, 'Escape', menu());
+  assert.equal(menu(), null);
+  assert.equal(root.activeElement, moreBtn());
+
+  // 「定位到当前会话」遇到被项目行筛选隐藏的活跃会话 id1 时，自动清除该项目筛选并定位高亮
+  assert.equal(controller.locateCurrentSession(), true);
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+  assert.ok(homeGroup().querySelector('[data-session="id1"]'));
+
+  // 打开菜单选择「异常 / 停滞」后点行内独立清空按钮 × 直接取消
+  h.emit(root, 'click', { target: moreBtn() });
+  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="issue"]') });
+  h.emit(root, 'click', { target: homeGroup().querySelector('.psf-clear-btn') });
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+  assert.equal(menu(), null);
+
+  // 点击外部关闭、滚动关闭
+  h.emit(root, 'click', { target: moreBtn() });
+  assert.ok(menu());
+  h.emit(h.doc, 'pointerdown', { target: h.doc.body, path: [h.doc.body] });
+  assert.equal(menu(), null);
+  h.emit(root, 'click', { target: moreBtn() });
+  assert.ok(menu());
+  h.emit(root.querySelector('.tree-scroll'), 'scroll');
+  assert.equal(menu(), null);
+
+  // 双层叠加折叠快照：先项目快筛 -> 再全局搜索 -> 先清项目快筛 -> 再清全局搜索，原始折叠态不丢失
+  const sub = root.querySelector('[data-folder-node="sub"]');
+  h.emit(root, 'click', { target: sub.querySelector('summary') });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+  controller.setProjectStatusFilter('uuid-home', ['waiting', 'issue']);
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, true);
+  const searchInput = root.querySelector('[data-tree-search]');
+  searchInput.value = 'wi'; h.emit(root, 'input', { target: searchInput });
+  controller.setProjectStatusFilter('uuid-home', '');
+  searchInput.value = ''; h.emit(root, 'input', { target: searchInput });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+
+  // 卸载归零
+  controller.setProjectStatusFilter('uuid-home', ['unread_done', 'running']);
+  controller.dispose();
+  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
+  assert.equal(h.listenerCount(), 0);
+  assert.equal(h.timers.size, 0);
+});

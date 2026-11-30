@@ -109,9 +109,19 @@ export function startStdioMcpServer(handlers: McpServerHandlers): void {
         case 'tools/call': {
           const params = req.params ?? {};
           const name = typeof params.name === 'string' ? params.name : '';
-          const args = params.arguments && typeof params.arguments === 'object'
-            ? (params.arguments as Record<string, unknown>)
-            : {};
+          if (params.arguments !== undefined && (typeof params.arguments !== 'object' || params.arguments === null || Array.isArray(params.arguments))) {
+            sendMessage({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [{ type: 'text', text: 'Invalid arguments: expected JSON object' }],
+                structuredContent: { ok: false, error: 'Invalid arguments: expected JSON object' },
+                isError: true
+              }
+            });
+            return;
+          }
+          const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
           const toolResult = await handlers.callTool(name, args);
           sendMessage({ jsonrpc: '2.0', id, result: toolResult });
           return;

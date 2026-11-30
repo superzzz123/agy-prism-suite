@@ -20,9 +20,20 @@ export type SettingsIconName =
   | 'dog'
   | 'feather'
   | 'rabbit'
+  | 'four-point-star'
   | 'search'
   | 'bar-chart-2'
-  | 'trending-up';
+  | 'trending-up'
+  | 'message-square'
+  | 'download'
+  | 'upload'
+  | 'folder'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'grip-vertical'
+  | 'github'
+  | 'external-link'
+  | 'arrow-up-circle';
 
 const ICON_PATHS: Record<SettingsIconName, string> = {
   'sliders-horizontal':
@@ -46,9 +57,20 @@ const ICON_PATHS: Record<SettingsIconName, string> = {
   dog: '<path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/><path d="M16 14v.5"/><path d="M8 14v.5"/><path d="M4.42 11.247A13.152 13.152 0 0 0 4 14.556C4 18.728 7.582 21 12 21s8-2.272 8-6.444a11.702 11.702 0 0 0-.493-3.309"/><path d="M8 5a5 5 0 0 1 8 0"/><path d="M17.5 3.5c2 1 3.5 4.5 2.5 7.5"/><path d="M6.5 3.5C4.5 4.5 3 8 4 11"/>',
   feather: '<path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/>',
   rabbit: '<path d="M13 16a3 3 0 0 1 2.24 5"/><path d="M18 12h.01"/><path d="M18 21h-8a4 4 0 0 1-4-4 7 7 0 0 1 7-7h.2L9.6 6.4a1 1 0 1 1 2.8-2.8L15.8 7h.2c3.3 0 6 2.7 6 6v1a2 2 0 0 1-2 2h-1a3 3 0 0 0-3 3"/><path d="M20 8.54V4a2 2 0 1 0-4 0v3"/>',
+  'four-point-star': '<path d="M12 2.2Q14.3 9.7 21.8 12Q14.3 14.3 12 21.8Q9.7 14.3 2.2 12Q9.7 9.7 12 2.2Z"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   'bar-chart-2': '<line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/>',
-  'trending-up': '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>'
+  'trending-up': '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+  'message-square': '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  'arrow-up': '<path d="m18 15-6-6-6 6"/>',
+  'arrow-down': '<path d="m6 9 6 6 6-6"/>',
+  'grip-vertical': '<circle cx="9" cy="6" r="1" fill="currentColor"/><circle cx="15" cy="6" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="18" r="1" fill="currentColor"/><circle cx="15" cy="18" r="1" fill="currentColor"/>',
+  github: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>',
+  'external-link': '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  'arrow-up-circle': '<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>'
 };
 
 export function renderSettingsIcon(name: SettingsIconName, size = 15, extraClass = ''): string {
@@ -64,11 +86,23 @@ export function renderWorkbenchHeader(opts: {
   refreshLabelText: string;
   loadingOverview: boolean;
   esc: (s: string) => string;
+  navAriaLabel?: string;
+  syncedAtLabel?: string;
 }): string {
-  const { tabs, activeTab, syncedAt, themeLabelText, refreshLabelText, loadingOverview, esc } = opts;
+  const {
+    tabs,
+    activeTab,
+    syncedAt,
+    themeLabelText,
+    refreshLabelText,
+    loadingOverview,
+    esc,
+    navAriaLabel = '主导航',
+    syncedAtLabel = '更新于'
+  } = opts;
   return `
     <header class="ps-header">
-      <nav class="ps-tabs" aria-label="主导航">
+      <nav class="ps-tabs" aria-label="${esc(navAriaLabel)}">
         ${tabs
           .map(
             (t) =>
@@ -78,7 +112,7 @@ export function renderWorkbenchHeader(opts: {
       </nav>
       <div class="ps-header-actions">
         <span class="ps-synced-at">
-          <span>更新于</span>
+          <span>${esc(syncedAtLabel)}</span>
           <span class="ps-mono ps-tabular">${esc(syncedAt)}</span>
         </span>
         <button type="button" id="quick-theme-btn" class="ps-btn ps-btn-secondary">
@@ -141,15 +175,35 @@ export function renderPsSegmented(
             .filter(Boolean)
             .join(' ');
           const titleAttr = opt.title ? ` title="${esc(opt.title)}"` : '';
-          return `<button type="button" class="${cls}" ${opt.dataAttr} aria-pressed="${active ? 'true' : 'false'}"${titleAttr}>${esc(opt.label)}</button>`;
+          const disAttr = opt.disabled ? ' disabled' : '';
+          return `<button type="button" class="${cls}" ${opt.dataAttr} aria-pressed="${active ? 'true' : 'false'}"${titleAttr}${disAttr}>${esc(opt.label)}</button>`;
         })
         .join('')}
     </div>
   `;
 }
 
-export function renderPsStatusDot(tone: 'ok' | 'warning' | 'danger' | 'muted'): string {
-  return `<span class="ps-status-dot is-${tone}" aria-hidden="true"></span>`;
+export function renderPsSelect(opts: {
+  id?: string;
+  optionsHtml: string;
+  extraClass?: string;
+  attrs?: string;
+  disabled?: boolean;
+}): string {
+  const idAttr = opts.id ? ` id="${opts.id}"` : '';
+  const cls = `ps-select${opts.extraClass ? ` ${opts.extraClass}` : ''}`;
+  const extra = opts.attrs ? ` ${opts.attrs}` : '';
+  const dis = opts.disabled ? ' disabled' : '';
+  return `<span class="ps-select-wrap"><select${idAttr} class="${cls}"${extra}${dis}>${opts.optionsHtml}</select>${renderSettingsIcon('chevron-down', 13, 'ps-select-chev')}</span>`;
+}
+
+export function renderPsStatusDot(
+  tone: 'ok' | 'warning' | 'danger' | 'muted',
+  title?: string,
+  esc?: (s: string) => string
+): string {
+  const titleAttr = title ? ` title="${esc ? esc(title) : title}"` : '';
+  return `<span class="ps-status-dot is-${tone}"${titleAttr} aria-hidden="true"></span>`;
 }
 
 export function renderPsStatusBadge(

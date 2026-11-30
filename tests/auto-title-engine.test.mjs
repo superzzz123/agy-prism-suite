@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 
-test('净室自动命名引擎：开关持久化、模型/思考等级与自定义提示词 MCP 配置闭环', async () => {
+test('净室自动命名引擎：开关持久化、预置规则切换、模型/思考等级与自定义提示词 MCP 配置闭环', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-prism-at-'));
   const proc = spawn('node', [join(rootDir, 'dist', 'mcp-server.mjs'), `--data-dir=${dataDir}`], {
     stdio: ['pipe', 'pipe', 'pipe']
@@ -45,16 +45,30 @@ test('净室自动命名引擎：开关持久化、模型/思考等级与自定�
   try {
     await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'at-test', version: '1' } });
 
-    // 1. 默认配置校验
+    // 1. 默认配置校验（新默认规则应为极简直述 concise）
     const initGet = await call('tools/call', { name: 'app_settings', arguments: { action: 'get' } });
     const s0 = initGet.result?.structuredContent?.settings;
     assert.equal(s0.autoTitle.enabled, true);
     assert.equal(s0.modules.autoTitle, true);
     assert.equal(s0.autoTitle.model, 'gemini-3.8-flash');
     assert.equal(s0.autoTitle.effort, 'low');
+    assert.equal(s0.autoTitle.ruleMode, 'preset');
+    assert.equal(s0.autoTitle.rulePreset, 'concise');
     assert.equal(s0.autoTitle.customPrompt, '');
 
-    // 2. 更新模型、思考等级与自定义提示词
+    // 2. 切换预置规则并验证持久化
+    const updPreset = await call('tools/call', {
+      name: 'app_settings',
+      arguments: {
+        action: 'update',
+        patch: { autoTitle: { rulePreset: 'topic-first' } }
+      }
+    });
+    const sPreset = updPreset.result?.structuredContent?.settings;
+    assert.equal(sPreset.autoTitle.ruleMode, 'preset');
+    assert.equal(sPreset.autoTitle.rulePreset, 'topic-first');
+
+    // 3. 兼容旧调用：仅更新 customPrompt 非空时自动切到 custom 模式
     const customRule = '统一使用 [模块名] 核心目标 格式，不使用 emoji，不超过 24 字。';
     const upd1 = await call('tools/call', {
       name: 'app_settings',
@@ -73,11 +87,25 @@ test('净室自动命名引擎：开关持久化、模型/思考等级与自定�
     const s1 = upd1.result?.structuredContent?.settings;
     assert.equal(s1.autoTitle.model, 'claude-sonnet-5-5');
     assert.equal(s1.autoTitle.effort, 'high');
+    assert.equal(s1.autoTitle.ruleMode, 'custom');
     assert.equal(s1.autoTitle.customPrompt, customRule);
     assert.equal(s1.autoTitle.respectManualRename, false);
     assert.equal(s1.autoTitle.avoidSiblingDuplicate, true, '未改动的子开关应保留');
 
-    // 3. 关闭 autoTitle.enabled 应同步关闭 modules.autoTitle，且 Stop Hook 立即短路返回 {}
+    // 4. 切回预置规则时应保留已填写的 customPrompt 方便后续切换回来
+    const updBackPreset = await call('tools/call', {
+      name: 'app_settings',
+      arguments: {
+        action: 'update',
+        patch: { autoTitle: { ruleMode: 'preset', rulePreset: 'tag-lite' } }
+      }
+    });
+    const sBack = updBackPreset.result?.structuredContent?.settings;
+    assert.equal(sBack.autoTitle.ruleMode, 'preset');
+    assert.equal(sBack.autoTitle.rulePreset, 'tag-lite');
+    assert.equal(sBack.autoTitle.customPrompt, customRule);
+
+    // 5. 关闭 autoTitle.enabled 应同步关闭 modules.autoTitle，且 Stop Hook 立即短路返回 {}
     const updOff = await call('tools/call', {
       name: 'app_settings',
       arguments: { action: 'update', patch: { autoTitle: { enabled: false } } }
@@ -98,18 +126,21 @@ test('净室自动命名引擎：开关持久化、模型/思考等级与自定�
     });
     assert.deepEqual(JSON.parse(hookOut), {});
 
-    // 4. 清空 customPrompt 恢复默认规则，并确认 overview 返回默认规则模板与统计对象
+    // 6. 清空 customPrompt 恢复推荐默认预置，并确认 overview 返回极简直述默认模板与统计对象
     await call('tools/call', {
       name: 'app_settings',
-      arguments: { action: 'update', patch: { autoTitle: { enabled: true, customPrompt: '' } } }
+      arguments: { action: 'update', patch: { autoTitle: { enabled: true, rulePreset: 'concise', customPrompt: '' } } }
     });
     const ov = await call('tools/call', {
       name: 'app_get_overview',
       arguments: { mode: 'dashboard' }
     });
     const payload = ov.result?.structuredContent;
+    assert.equal(payload.settings.autoTitle.ruleMode, 'preset');
+    assert.equal(payload.settings.autoTitle.rulePreset, 'concise');
     assert.equal(payload.settings.autoTitle.customPrompt, '');
-    assert.ok(String(payload.autoTitleDefaultPrompt || '').includes('｜'));
+    assert.ok(String(payload.autoTitleDefaultPrompt || '').includes('极简直述'));
+    assert.ok(String(payload.autoTitleDefaultPrompt || '').includes('禁止使用任何 emoji'));
     assert.equal(typeof payload.autoTitleUsage?.totalCalls, 'number');
   } finally {
     proc.stdin.end();
@@ -118,8 +149,7 @@ test('净室自动命名引擎：开关持久化、模型/思考等级与自定�
   }
 });
 
-test('净室自动命名引擎：模型思考对齐、默认规则 vs 自定义规则 Prompt 与双模式校验', async () => {
-  // 通过构建产物验证规则与解析函数导出行为（直接测试构建后的源码逻辑通过 esbuild 模块校验）
+test('净室自动命名引擎：模型思考对齐、多套预置 vs 自定义规则 Prompt 与分风格校验', async () => {
   const out = execFileSync(
     'node',
     [
@@ -142,7 +172,15 @@ test('净室自动命名引擎：模型思考对齐、默认规则 vs 自定义�
       assert.equal(m.resolveCliModelAndEffort('gpt-oss-120b', 'high').cliModel, 'gpt-oss-120b-medium');
       assert.equal(m.resolveCliModelAndEffort('custom-future-model', 'high').cliModel, 'custom-future-model');
 
-      // 2. 自定义提示词 vs 默认规则切换
+      // 2. 预置规则清单完整性与示例样式检查
+      assert.equal(m.DEFAULT_AUTO_TITLE_RULE_PRESET_ID, 'concise');
+      assert.ok(m.AUTO_TITLE_RULE_PRESETS.length >= 5);
+      for (const preset of m.AUTO_TITLE_RULE_PRESETS) {
+        assert.ok(preset.label && preset.summary && preset.formatHint && preset.prompt);
+        assert.ok(preset.examples.length >= 3, preset.id + ' 应提供至少 3 条参考示例');
+      }
+
+      // 3. 预置规则 vs 自定义提示词切换
       const defP = m.buildAutoTitlePrompt({
         customPrompt: '   ',
         currentTitle: '',
@@ -150,8 +188,23 @@ test('净室自动命名引擎：模型思考对齐、默认规则 vs 自定义�
         firstUserGoal: '开发新功能',
         recentTurns: [{ role: 'user', text: '开发新功能' }]
       });
-      assert.equal(defP.ruleMode, 'default');
-      assert.ok(defP.prompt.includes('【默认命名规则】'));
+      assert.equal(defP.ruleMode, 'preset');
+      assert.equal(defP.rulePreset, 'concise');
+      assert.ok(defP.prompt.includes('【预置命名规则：极简直述】'));
+
+      const tagP = m.buildAutoTitlePrompt({
+        ruleMode: 'preset',
+        rulePreset: 'tag-lite',
+        customPrompt: '已保存的旧自定义草稿不应生效',
+        currentTitle: '',
+        siblingTitles: [],
+        firstUserGoal: '排查登录超时',
+        recentTurns: [{ role: 'user', text: '排查登录超时' }]
+      });
+      assert.equal(tagP.ruleMode, 'preset');
+      assert.equal(tagP.rulePreset, 'tag-lite');
+      assert.ok(tagP.prompt.includes('【预置命名规则：轻量标签】'));
+      assert.ok(!tagP.prompt.includes('已保存的旧自定义草稿不应生效'));
 
       const cusP = m.buildAutoTitlePrompt({
         customPrompt: '所有标题必须以 [WR] 开头且不含 emoji',
@@ -162,11 +215,35 @@ test('净室自动命名引擎：模型思考对齐、默认规则 vs 自定义�
       });
       assert.equal(cusP.ruleMode, 'custom');
       assert.ok(cusP.prompt.includes('所有标题必须以 [WR] 开头且不含 emoji'));
-      assert.ok(!cusP.prompt.includes('【默认命名规则】'));
+      assert.ok(!cusP.prompt.includes('【预置命名规则：'));
 
-      // 3. 双模式标题校验：默认规则严格校验 emoji + ｜，自定义规则放宽结构限制但守住安全底线
-      assert.equal(m.validateTitleCandidate('🧩 自动命名｜自定义规则', false), '🧩 自动命名｜自定义规则');
-      assert.equal(m.validateTitleCandidate('[WR] 自动命名优化', false), null);
+      // 4. 分风格候选标题校验：默认极简直述去花哨、轻量标签规范括号、旧版严格校验、自定义守住安全底线
+      assert.equal(m.validateTitleCandidate('优化自动命名规则与预置设置', false), '优化自动命名规则与预置设置');
+      assert.equal(
+        m.validateTitleCandidate('🧩 自动命名｜规则优化', { ruleMode: 'preset', rulePreset: 'concise' }),
+        '自动命名 规则优化',
+        '极简直述应自动剥离偶发 emoji 与竖线分隔符'
+      );
+      assert.equal(
+        m.validateTitleCandidate('[优化] 自动命名预置规则与设置页', { ruleMode: 'preset', rulePreset: 'tag-lite' }),
+        '[优化] 自动命名预置规则与设置页'
+      );
+      assert.equal(
+        m.validateTitleCandidate('【排查】结算接口 502', { ruleMode: 'preset', rulePreset: 'tag-lite' }),
+        '[排查] 结算接口 502'
+      );
+      assert.equal(
+        m.validateTitleCandidate('普通无标签标题', { ruleMode: 'preset', rulePreset: 'tag-lite' }),
+        null
+      );
+      assert.equal(
+        m.validateTitleCandidate('🧩 自动命名｜自定义规则', { ruleMode: 'preset', rulePreset: 'legacy-emoji' }),
+        '🧩 自动命名｜自定义规则'
+      );
+      assert.equal(
+        m.validateTitleCandidate('没有表情与竖线', { ruleMode: 'preset', rulePreset: 'legacy-emoji' }),
+        null
+      );
       assert.equal(m.validateTitleCandidate('[WR] 自动命名优化', true), '[WR] 自动命名优化');
       assert.equal(m.validateTitleCandidate('[WR] sk-secret123456', true), null);
       assert.equal(m.validateTitleCandidate('https://evil.test/a', true), null);
@@ -176,4 +253,92 @@ test('净室自动命名引擎：模型思考对齐、默认规则 vs 自定义�
     { cwd: rootDir, encoding: 'utf8', timeout: 15_000 }
   );
   assert.ok(out.includes('AUTO_TITLE_UNIT_OK'));
+});
+
+test('自动命名设置页：展示预置规则候选、切换预置更新示例样式并支持切换自定义规则', async () => {
+  const out = execFileSync(
+    'node',
+    [
+      '--input-type=module',
+      '-e',
+      `
+      import assert from 'node:assert/strict';
+      import { build } from 'esbuild';
+      const [viewBundle, settingsBundle] = await Promise.all([
+        build({
+          entryPoints: [${JSON.stringify(join(rootDir, 'src/app-ui/settings-view.ts'))}],
+          bundle: true, write: false, platform: 'node', format: 'esm'
+        }),
+        build({
+          entryPoints: [${JSON.stringify(join(rootDir, 'src/shared/settings.ts'))}],
+          bundle: true, write: false, platform: 'node', format: 'esm'
+        })
+      ]);
+      const viewMod = await import('data:text/javascript;base64,' + Buffer.from(viewBundle.outputFiles[0].text).toString('base64'));
+      const setMod = await import('data:text/javascript;base64,' + Buffer.from(settingsBundle.outputFiles[0].text).toString('base64'));
+
+      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const baseData = {
+        pluginVersion: '0.3.0',
+        dataDir: '/tmp/test',
+        settings: setMod.mergeSettings({}),
+        quota: { available: false, windows: [], models: [], refreshedAtMs: Date.now() },
+        activeSession: { conversationId: 'conv-1', title: '测试会话', turnCount: 2, updatedAtMs: Date.now() },
+        complianceChecks: []
+      };
+
+      // 1. 默认预置模式：渲染全部预置卡片与「极简直述」示例样式参考
+      const htmlConcise = viewMod.renderSettingsAutotitleSection({
+        data: baseData,
+        sectionFilter: 'autotitle',
+        titlePromptDraft: null,
+        esc,
+        fmtTime: () => '12:00'
+      });
+      assert.ok(htmlConcise.includes('预置 · 极简直述'));
+      assert.ok(htmlConcise.includes('示例样式参考 · 极简直述'));
+      assert.ok(htmlConcise.includes('优化自动命名规则与预置设置'));
+      assert.ok(htmlConcise.includes('data-rule-preset="topic-first"'));
+      assert.ok(htmlConcise.includes('data-rule-preset="tag-lite"'));
+      assert.ok(htmlConcise.includes('id="auto-title-prompt-fork-preset"'));
+
+      // 2. 切换为「轻量标签」预置后，示例样式参考同步切换
+      const dataTag = {
+        ...baseData,
+        settings: setMod.mergeSettings({ autoTitle: { ruleMode: 'preset', rulePreset: 'tag-lite' } })
+      };
+      const htmlTag = viewMod.renderSettingsAutotitleSection({
+        data: dataTag,
+        sectionFilter: 'autotitle',
+        titlePromptDraft: null,
+        esc,
+        fmtTime: () => '12:00'
+      });
+      assert.ok(htmlTag.includes('预置 · 轻量标签'));
+      assert.ok(htmlTag.includes('示例样式参考 · 轻量标签'));
+      assert.ok(htmlTag.includes('[优化] 自动命名预置规则与设置页'));
+      assert.ok(htmlTag.includes('id="auto-title-preset-reset"'));
+
+      // 3. 切换为自定义模式后，显示自定义规则编辑框、模板载入与保存按钮
+      const dataCustom = {
+        ...baseData,
+        settings: setMod.mergeSettings({ autoTitle: { ruleMode: 'custom', customPrompt: '只用 10 字以内中文概括' } })
+      };
+      const htmlCustom = viewMod.renderSettingsAutotitleSection({
+        data: dataCustom,
+        sectionFilter: 'autotitle',
+        titlePromptDraft: null,
+        esc,
+        fmtTime: () => '12:00'
+      });
+      assert.ok(htmlCustom.includes('id="auto-title-prompt-input"'));
+      assert.ok(htmlCustom.includes('id="auto-title-template-select"'));
+      assert.ok(htmlCustom.includes('id="auto-title-prompt-save"'));
+      assert.ok(htmlCustom.includes('只用 10 字以内中文概括'));
+      console.log('AUTO_TITLE_UI_OK');
+      `
+    ],
+    { cwd: rootDir, encoding: 'utf8', timeout: 15_000 }
+  );
+  assert.ok(out.includes('AUTO_TITLE_UI_OK'));
 });

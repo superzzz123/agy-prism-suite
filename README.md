@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
     <img src="https://img.shields.io/badge/Compliance-Zero%20Binary%20Patch-10b981.svg?style=flat-square" alt="Zero Binary Patch" />
-    <img src="https://img.shields.io/badge/Themes-10%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="10 Light & Dark Themes" />
+    <img src="https://img.shields.io/badge/Themes-21%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="21 Light & Dark Themes" />
     <img src="https://img.shields.io/badge/i18n-简%20%7C%20繁%20%7C%20EN%20%2B%20Custom-8b5cf6.svg?style=flat-square" alt="i18n" />
   </p>
 
@@ -35,9 +35,9 @@
 
 ## 🌐 简介 / Overview
 
-**中文简介**：**Agy Prism Suite** 是一款面向 **Google Antigravity** 的全能个人效率插件套件，采用**双层严格解耦架构（Layer 1 官方核心层 + Layer 2 可选桌面增强层）**。它在严格遵守 Google Antigravity 官方插件规范与合规边界的前提下，将 **5h / 7d 共享配额监控、53 周用量统计大盘、TPS / TTFT 速度诊断、8 种光学上下文可视化、118 格 Model Lab 元素表选择器、原生模型下拉内嵌 Codex 星云思考等级滑块、跨会话全文检索、三合一官方 Hooks、5 合 1 编码提速套件、10 套深浅视觉主题、8 种实时粒子特效互动萌宠、全局多语言汉化与跨平台双区右键菜单**整合于一体，开箱即用且零外部运行时依赖。
+**中文简介**：**Agy Prism Suite** 是一款面向 **Google Antigravity** 的全能个人效率插件套件，采用**双层严格解耦架构（Layer 1 官方核心层 + Layer 2 可选桌面增强层）**。它在严格遵守 Google Antigravity 官方插件规范与合规边界的前提下，将 **5h / 7d 共享配额监控、53 周用量统计大盘、TPS / TTFT 速度诊断、8 种光学上下文可视化、118 格 Model Lab 元素表选择器、原生模型下拉内嵌 Codex 星云思考等级滑块、跨会话全文检索、三合一官方 Hooks、5 合 1 编码提速套件、21 套深浅与极简扁平视觉主题（10 浅 + 10 暗 + 跟随系统）、8 种实时粒子特效互动萌宠、全局多语言汉化与跨平台双区右键菜单**整合于一体，开箱即用且零外部运行时依赖。
 
-> **English Summary**: **Agy Prism Suite** is a dual-layer all-in-one productivity plugin suite built independently from scratch for **Google Antigravity**. Operating strictly within Google's official plugin rules (zero binary/ASAR patching, zero credential access, zero private cloud calls, and zero outbound request tampering), it unifies 5h/7d quota & 53-week usage analytics, live TPS/TTFT speed diagnostics, 8 optical context visualizers, a 118-element **Model Lab** picker, an inline **Codex Nebula thinking-effort slider**, 3-in-1 official Hooks, a managed 5-in-1 `agy-fast` acceleration bridge, 10 light/dark themes, 8 interactive animated desktop mascots, extensible i18n, and cross-platform context menus. See [README_EN.md](./README_EN.md) for the full English documentation.
+> **English Summary**: **Agy Prism Suite** is a dual-layer all-in-one productivity plugin suite built independently from scratch for **Google Antigravity**. Operating strictly within Google's official plugin rules (zero binary/ASAR patching, zero credential access, zero private cloud calls, and zero outbound request tampering), it unifies 5h/7d quota & 53-week usage analytics, live TPS/TTFT speed diagnostics, 8 optical context visualizers, a 118-element **Model Lab** picker, an inline **Codex Nebula thinking-effort slider**, 3-in-1 official Hooks, a managed 5-in-1 `agy-fast` acceleration bridge, 21 light/dark & minimalist flat themes (10 light + 10 dark + Follow System), 8 interactive animated desktop mascots, extensible i18n, and cross-platform context menus. See [README_EN.md](./README_EN.md) for the full English documentation.
 
 <a id="demo-video"></a>
 
@@ -105,7 +105,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | 118 格 Model Lab 元素表选择器（含星云思考滑块与烧瓶） | 原生模型菜单内嵌 · 四档 Codex 星云思考等级选择器（深/浅双主题） |
 | :---: | :---: |
 | <img src="./docs/screenshots/model-lab-selector.png" alt="118 格 Model Lab 元素周期表与思考滑块" width="100%" /> | <img src="./docs/screenshots/effort-selector-showcase.png" alt="原生模型菜单内嵌四档 Codex 星云思考等级选择器" width="100%" /> |
-| **8 种桌面互动萌宠 · 烟花/抛光球/光速冲浪/缓存暴击特效** | **8 种实时光学上下文可视化 & 10 套深浅视觉主题** |
+| **8 种桌面互动萌宠 · 烟花/抛光球/光速冲浪/缓存暴击特效** | **8 种实时光学上下文可视化 & 21 套深浅与极简扁平主题** |
 | <img src="./docs/screenshots/mascot-fx-showcase.png" alt="8 种桌面互动萌宠实时 Canvas 粒子特效与联动菜单" width="100%" /> | <img src="./docs/screenshots/visualizers-and-themes.png" alt="8 种实时光学上下文可视化样式与 10 套光学视觉主题" width="100%" /> |
 
 <details>
@@ -196,16 +196,16 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 - **趣味互动 & 低成本官方 Flash 问答**：支持顺毛抚摸撒娇、输入框打字节律共鸣、**36 种原创互动剧本**（含 13+ 种专属动态舞台道具：贴贴充电、能量球接力、烫手火球、老鹰捉小鸡、康加舞火车、编花篮圆舞曲、光绳拔河、多米诺撞击、全家福闪光合影、流星雨许愿、杂技大风车、躲猫猫、代码评审 LGTM、极速站会、围剿野生 Bug、霓虹蹦迪灯球、彩虹拱桥、星海钓鱼锦鲤、聚光灯独舞、星夜篝火、量子传送门、放风筝、追红激光点、弹簧床连跳、叠罗汉、抢椅子、纸飞机、太极操等）；右键宠物可投喂星糖/咖啡、左右停靠避让、随时暂停/恢复动效，或通过官方 `agy` CLI 沙盒调用低成本 Flash 小模型总结当前会话进度、播报今日用量额度或打开小聊窗自由提问。
 - **物理防遮挡**：画布点击穿透，遇到 `Queued Messages` 卡片自动抬升，绝不挡住底层按钮。
 
-#### 4. 10 套全客户端光学视觉主题、光标特效 & 原生双区右键菜单
-- **10 套光学主题**：5 套精选低饱和护眼浅色 + 4 套深邃暗色 + 1 套跟随系统，搭配 5 种强调色（光学青 / 鸢尾紫 / 琥珀金 / 钴海蓝 / 随模型）、3 档动效强度（灵动全效 / 克制轻量 / 静态省电）、鼠标光尘拖尾、点击涟漪与地平线状态光晕。
+#### 4. 21 套全客户端深浅与扁平主题、光标特效 & 原生双区右键菜单
+- **21 套视觉主题（10 浅 + 10 暗 + 1 跟随系统）**：明暗严格对称，涵盖光学、经典高口碑配色（GitHub Primer、Catppuccin、Rosé Pine、Nord、Tokyo Night、One Dark、Solarized、Flexoki、Everforest）以及多套零光晕、配色精简的扁平极简主题（含纯黑白灰单色风与暖石素雅风）；搭配 5 种强调色（光学青 / 鸢尾紫 / 琥珀金 / 钴海蓝 / 随模型）、3 档动效强度（灵动全效 / 克制轻量 / 静态省电）、鼠标光尘拖尾、点击涟漪与地平线状态光晕。
 - **跨平台文件右键菜单**：自动探测本机已安装 IDE / 编辑器与终端（macOS / Windows / Linux 覆盖 VS Code、Cursor、Windsurf、Trae、Zed、JetBrains 全家桶、Sublime、iTerm、Warp、Ghostty 等），全程使用 `execFile` 参数数组调用杜绝命令注入，Windows 自动拦截高危可执行后缀。
 - **对话与代码区右键菜单 + 防遮挡 Toast**：支持 `/btw` 侧边追问、代码块一键审查/优化/折叠、快速填入 `/plan` `/learn` `/grill-me`、原生会话置顶/星标/AI 起名/标题锁/归档，以及顶部居中避让顶栏与输入框的同组升级 Toast 通知。
 - **无感连接与防死循环温和重启**：开启「自动温和重启」时仅对未带 `--remote-debugging-port` 的桌面主进程执行温和重启，内置同 PID 冷却、最小间隔与 3 分钟滑窗熔断保护；随时执行 `npm run cdp:remove` 即可一键无痕卸载。
 
 <details>
-<summary>🎨 展开查看全部 10 套光学主题与 8 种桌面萌宠明细</summary>
+<summary>🎨 展开查看全部 21 套视觉主题与 8 种桌面萌宠明细</summary>
 
-#### 10 套光学视觉主题（5 浅色 + 4 暗色 + 1 自适应）
+#### 21 套深浅视觉主题（10 浅色 + 10 暗色 + 1 自适应）
 | 主题 ID | 中文名 | English Name | 色系风格 |
 | :--- | :--- | :--- | :--- |
 | `crystal` | 冰川琉璃 | Glacier Quartz | 浅色 · 通透冷白冰蓝 |
@@ -213,10 +213,21 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | `latte` | 拿铁柔雾 | Catppuccin Latte | 浅色 · 柔和奶油粉彩蓝紫 |
 | `dawn` | 玫瑰晨曦 | Rosé Pine Dawn | 浅色 · 低饱和柔粉暮紫 |
 | `sage` | 青岚竹韵 | Everforest Sage | 浅色 · 清雅淡青森系护眼 |
+| `github-light` | 简白原典 | GitHub Light | 浅色 · 扁平 · GitHub Primer 净白经典蓝 |
+| `snow` | 北欧雪原 | Nord Snow | 浅色 · 扁平 · Nord 冰灰低眩光 |
+| `solarized-light` | 日光暖沙 | Solarized Light | 浅色 · 扁平 · Solarized 科学护眼暖沙 |
+| `stone-light` | 暖石素雅 | Warm Stone | 浅色 · 扁平 · 温润暖石白与克制暖陶 |
+| `mono-light` | 素白极简 | Minimal White | 浅色 · 扁平 · 纯净黑白灰单色极简 |
 | `obsidian` | 星蚀曜石 | Eclipse Obsidian | 暗色 · 冷石墨旗舰暗色（默认） |
 | `pine` | 松烟墨韵 | Smoky Pine | 暗色 · 低蓝光暖炭护眼 |
 | `aurora` | 极光幻境 | Aurora Borealis | 暗色 · 深蓝夜幕流动光带 |
 | `nord` | 北欧极夜 | Nord Polar Night | 暗色 · 经典冰霜雾蓝低疲劳 |
+| `mocha` | 摩卡夜幕 | Catppuccin Mocha | 暗色 · 人气温润紫灰炭底 |
+| `rose-pine` | 玫瑰月夜 | Rosé Pine | 暗色 · 深暮紫炭与低饱和玫瑰金 |
+| `tokyo` | 东京夜色 | Tokyo Night | 暗色 · 经典深蓝靛沉稳配色 |
+| `one-dark` | 原子暗夜 | One Dark | 暗色 · 扁平 · One Dark 中灰耐看经典 |
+| `github-dark` | 简黑原典 | GitHub Dark | 暗色 · 扁平 · GitHub Primer 深墨蓝 |
+| `mono-dark` | 纯墨极简 | Minimal Ink | 暗色 · 扁平 · 纯净黑白灰单色极简 |
 | `host` | 跟随系统 | Follow System | 自适应当前主界面明暗 |
 
 #### 8 种桌面互动萌宠（支持 1~6 只自由组合阵容）
@@ -302,7 +313,7 @@ agy-prism-suite/
 │   ├── mcp/                       # MCP 协议服务端、agy-fast 开关代理桥接与工具定义
 │   ├── cdp-layer/                 # Layer 2 解耦 Sidecar、Shadow DOM 客户端、三大弹框、Codex 思考条、特效、8 萌宠、双区右键、温和重启器
 │   ├── cli/                       # 上游 agy-fast 原子同步 CLI
-│   └── shared/                    # 公共类型、设置校验、10 套主题定义、118 元素目录、审计账本
+│   └── shared/                    # 公共类型、设置校验、21 套主题定义、118 元素目录、审计账本
 └── tests/                         # Node 原生测试套件（合规红线门禁、端到端 MCP、多语言、自动命名与全链路回归）
 ```
 
@@ -386,7 +397,7 @@ npm run validate          # 执行官方 agy plugin validate --strict .
 1. 打开 Antigravity 的 **Customizations / Plugins** 页面，确认 **`Agy Prism Suite`** 已启用。
 2. **首次安装重要提示**：左侧栏 **`Prism Suite`**（含「偏好设置」入口）属于 MCP App 全局入口，需由运行中的 MCP 服务握手注册后才会显示。若首次安装完成后当前窗口左侧栏未立即出现 **`Prism Suite`**，**重启一次 Antigravity 即可显示**（也可在 **Customizations → Installed** 将本插件开关切一次关→开，或在 **MCP Servers** 中对 `agy-prism-suite_prism` 点一次 **Restart**）。
 3. 如曾安装同类旧插件（如 `oil-agy-title`、`agy-powertools`、`agy-fast`、`obsidian-prism`），建议按需停用以避免功能重叠触发。
-4. 在左侧栏打开 **`Prism Suite`** 即可使用 Layer 1 全部功能；如需启用三大独立遥测弹框、原生菜单内嵌思考滑块、10 套换肤、8 萌宠伴侣或全局汉化，请在工作台 **「偏好设置 → 桌面增强与宠物」** 中按需开启。
+4. 在左侧栏打开 **`Prism Suite`** 即可使用 Layer 1 全部功能；如需启用三大独立遥测弹框、原生菜单内嵌思考滑块、21 套换肤、8 萌宠伴侣或全局汉化，请在工作台 **「偏好设置 → 桌面增强与宠物」** 中按需开启。
 
 ---
 
@@ -433,6 +444,10 @@ npm run validate          # 执行官方 agy plugin validate --strict .
 | `npm run sync:agy-fast:check` | 只读检查上游 `INK-Q/agy-fast` 是否有新版本 |
 | `npm run sync:agy-fast` | 拉取、冒烟校验并原子同步上游至 `vendor/agy-fast/` 与 `rules/AGENTS.md` |
 | `npm run fast:benchmark -- analyze --local --recent 10` | 离线分析本地近期 10 个会话的编码加速收益 |
+| `npm run changelog:check` | 校验根目录 `CHANGELOG.md` 结构及待发布（`[Unreleased]`）更新条目 |
+| `npm run changelog:draft` | 按近期 Git 提交自动生成分类更新说明草稿（可加 `--write` 追加至 `[Unreleased]`） |
+| `npm run release:pack` | 仅打包当前版本的纯运行时归档（`.tar.gz` / `.zip` / `SHA256SUMS.txt` / `RELEASE_NOTES.md`）至 `release/` |
+| `npm run release -- <版本号>` | 一键同步版本号、归档 `CHANGELOG.md`、执行构建/测试并打包发布（加 `--tag` 自动打标签，推标签即触发 GitHub Actions 自动发 Release） |
 
 ### 分层调试技巧
 
@@ -470,7 +485,7 @@ npm run validate          # 执行官方 agy plugin validate --strict .
 
 1. **Fork 本仓库**，基于 `main` 创建清晰命名的特性或修复分支（如 `feat/locale-ja`、`fix/win-context-menu`）。
 2. **了解分层约定**：动手前建议先阅读 [DESIGN.md](./DESIGN.md) 与 `tests/compliance-gate.test.mjs`，坚守 Layer 1 / Layer 2 解耦边界。
-3. **编写代码与配套测试**：保持零外部运行时依赖；新增配置项须在 `src/shared/settings.ts` 中提供默认值与向后兼容校验。
+3. **编写代码与配套测试**：保持零外部运行时依赖；新增配置项须在 `src/shared/settings.ts` 中提供默认值与向后兼容校验；面向用户的变更同步在根目录 [`CHANGELOG.md`](./CHANGELOG.md) 的 `## [Unreleased]` 区块登记 1–3 条更新说明，便于「一键检查更新」展示（发版流程详见 [`docs/RELEASE_GUIDE.md`](./docs/RELEASE_GUIDE.md)）。
 4. **提交 PR 前必须通过完整门禁**：
    ```bash
    npm run typecheck && npm run build && npm test && npm run validate

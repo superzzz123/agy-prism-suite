@@ -572,7 +572,7 @@ export async function runAgyFastBenchmark(
   }
   try {
     const { stdout, stderr } = await execFileAsync(
-      'node',
+      process.execPath,
       [benchPath, 'analyze', '--local', '--recent', String(safeRecent), '--split-usage', '--json'],
       {
         timeout: 25_000,

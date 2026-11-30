@@ -4,7 +4,7 @@
 // 2. WeakMap 永久记忆原始英文文本与属性，支持 简/繁/英/外挂语言 无损直切，关闭即 100% 瞬间还原
 // 3. 严格跳过代码块、编辑器、终端、用户对话正文与插件自身 Shadow DOM，杜绝任何误伤
 
-import { MAX_HOST_TEXT_LENGTH, translateHostText } from '../i18n/registry.js';
+import { MAX_HOST_TEXT_LENGTH, translateHostText } from '../i18n/host-registry.js';
 import type { LocalePack } from '../i18n/types.js';
 
 const TRANSLATABLE_ATTRS = [
@@ -56,14 +56,10 @@ const SKIP_TEXT_ANCESTOR_SELECTOR = [
   '[data-agy-prism-inline-monitor]',
   '[data-agy-prism-model-menu-effort]',
   '[data-agy-prism-hold-hint]',
-  '#agy-prism-l2-popover-host',
-  '#agy-prism-l2-mlab-host',
-  '#agy-prism-l2-hold-host',
+  '[data-agy-prism-sidebar-badge]',
+  '[data-agy-prism-fold-btn]',
   '#agy-prism-l2-hold-hint-host',
-  '#agy-prism-l2-ctxmenu-host',
-  '#agy-prism-l2-ctx-menu',
-  '#agy-prism-l2-mascot-host',
-  '#agy-prism-l2-fx-canvas'
+  '[id^="agy-prism-l2-"]'
 ].join(',');
 
 /** 绝不翻译属性（aria-label/title/placeholder）的祖先选择器（允许输入控件与设置选项翻译属性） */
@@ -88,14 +84,10 @@ const SKIP_ATTR_ANCESTOR_SELECTOR = [
   '[data-agy-prism-inline-monitor]',
   '[data-agy-prism-model-menu-effort]',
   '[data-agy-prism-hold-hint]',
-  '#agy-prism-l2-popover-host',
-  '#agy-prism-l2-mlab-host',
-  '#agy-prism-l2-hold-host',
+  '[data-agy-prism-sidebar-badge]',
+  '[data-agy-prism-fold-btn]',
   '#agy-prism-l2-hold-hint-host',
-  '#agy-prism-l2-ctxmenu-host',
-  '#agy-prism-l2-ctx-menu',
-  '#agy-prism-l2-mascot-host',
-  '#agy-prism-l2-fx-canvas'
+  '[id^="agy-prism-l2-"]'
 ].join(',');
 
 export interface DomI18nStats {
@@ -125,6 +117,24 @@ function isNodeConnected(node: Node): boolean {
   return node.isConnected !== false;
 }
 
+/** 快速判断节点是否属于插件自有 Layer 2 宿主或微标，避免无意义的 DOM 观察唤醒与 Shadow DOM 穿透 */
+function isPluginOwnedNode(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== ELEMENT_NODE) return false;
+  const el = node as Element;
+  const id = typeof el.getAttribute === 'function' ? (el.getAttribute('id') ?? '') : ((el as { id?: string }).id ?? '');
+  if (id.startsWith('agy-prism-l2-')) return true;
+  if (typeof el.hasAttribute === 'function' && (
+    el.hasAttribute('data-agy-prism-sidebar-badge') ||
+    el.hasAttribute('data-agy-prism-inline-monitor') ||
+    el.hasAttribute('data-agy-prism-model-menu-effort') ||
+    el.hasAttribute('data-agy-prism-hold-hint') ||
+    el.hasAttribute('data-agy-prism-fold-btn')
+  )) {
+    return true;
+  }
+  return false;
+}
+
 export class HostDomTranslator {
   private activePack: LocalePack | null = null;
   private observer: MutationObserver | null = null;
@@ -133,7 +143,8 @@ export class HostDomTranslator {
   private clickRescanTimer: ReturnType<typeof setTimeout> | null = null;
   private clickListenerAttached = false;
   private pendingRoots = new Set<Node>();
-  private scanStack: Node[] = [];
+  // 携带祖先已检标记与纯文本跳过标记，避免深层遍历时每个节点重复调用 closest() 向上爬树
+  private scanStack: Array<{ node: Node; ancSafe: boolean; skipText: boolean }> = [];
   private mutating = false;
 
   private origTexts = new WeakMap<Text, string>();
@@ -190,7 +201,7 @@ export class HostDomTranslator {
     this.withMutationGuard(() => {
       this.retranslateTrackedNodes();
       if (document.body) {
-        this.scanStack.push(document.body);
+        this.scanStack.push({ node: document.body, ancSafe: false, skipText: false });
         this.drainScanStack(INITIAL_SYNC_BUDGET, Number.POSITIVE_INFINITY);
       }
       if (this.scanStack.length === 0) {
@@ -261,11 +272,12 @@ export class HostDomTranslator {
       this.observer = new MutationObserver((records) => {
         if (this.mutating || !this.activePack) return;
         for (const rec of records) {
+          if (isPluginOwnedNode(rec.target)) continue;
           if (rec.type === 'childList') {
             let sawTextChange = false;
             for (const added of rec.addedNodes) {
               if (added.nodeType === ELEMENT_NODE) {
-                this.pendingRoots.add(added);
+                if (!isPluginOwnedNode(added)) this.pendingRoots.add(added);
               } else if (added.nodeType === TEXT_NODE) {
                 sawTextChange = true;
                 this.pendingRoots.add(added);
@@ -285,6 +297,7 @@ export class HostDomTranslator {
           } else if (rec.type === 'characterData') {
             if (rec.target) {
               const parent = rec.target.parentElement;
+              if (isPluginOwnedNode(parent)) continue;
               if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
                 this.pendingRoots.add(parent);
               } else {
@@ -362,7 +375,7 @@ export class HostDomTranslator {
     }
 
     for (let i = filtered.length - 1; i >= 0; i--) {
-      this.scanStack.push(filtered[i]);
+      this.scanStack.push({ node: filtered[i], ancSafe: false, skipText: false });
     }
   }
 
@@ -403,32 +416,40 @@ export class HostDomTranslator {
         break;
       }
 
-      const node = this.scanStack.pop()!;
+      const entry = this.scanStack.pop()!;
+      const { node, ancSafe, skipText } = entry;
       if (!isNodeConnected(node)) continue;
 
       if (node.nodeType === TEXT_NODE) {
+        if (skipText) continue;
         const textNode = node as Text;
         const parent = textNode.parentElement;
-        if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
+        if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent, ancSafe))) {
           if (!visitedMultiParents.has(parent)) {
             visitedMultiParents.add(parent);
-            this.processMultiTextElement(parent);
+            this.processMultiTextElement(parent, ancSafe);
           }
         } else {
-          this.processTextNode(textNode);
+          this.processTextNode(textNode, ancSafe);
         }
         processed++;
       } else if (node.nodeType === ELEMENT_NODE) {
         const el = node as Element;
-        if (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) {
+        if (!ancSafe && (isPluginOwnedNode(el) || (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)))) {
           continue;
         }
-        this.processElementAttributes(el);
+        this.processElementAttributes(el, true);
         processed++;
 
-        if (this.isPureMultiTextElement(el)) {
+        const childSkipText = skipText || (
+          ancSafe
+            ? (typeof el.matches === 'function' && el.matches(SKIP_TEXT_ANCESTOR_SELECTOR))
+            : Boolean(typeof el.closest === 'function' && el.closest(SKIP_TEXT_ANCESTOR_SELECTOR))
+        );
+
+        if (!childSkipText && this.isPureMultiTextElement(el, true)) {
           visitedMultiParents.add(el);
-          this.processMultiTextElement(el);
+          this.processMultiTextElement(el, true);
           continue;
         }
 
@@ -437,12 +458,12 @@ export class HostDomTranslator {
           const child = children[i];
           if (child.nodeType === ELEMENT_NODE) {
             const childEl = child as Element;
-            if (typeof childEl.matches === 'function' && childEl.matches(SKIP_ATTR_ANCESTOR_SELECTOR)) {
+            if (isPluginOwnedNode(childEl) || (typeof childEl.matches === 'function' && childEl.matches(SKIP_ATTR_ANCESTOR_SELECTOR))) {
               continue;
             }
-            this.scanStack.push(childEl);
-          } else if (child.nodeType === TEXT_NODE) {
-            this.scanStack.push(child);
+            this.scanStack.push({ node: childEl, ancSafe: true, skipText: childSkipText });
+          } else if (child.nodeType === TEXT_NODE && !childSkipText) {
+            this.scanStack.push({ node: child, ancSafe: true, skipText: false });
           }
         }
 
@@ -451,8 +472,14 @@ export class HostDomTranslator {
         if (sr && sr.childNodes) {
           for (let i = sr.childNodes.length - 1; i >= 0; i--) {
             const child = sr.childNodes[i];
-            if (child.nodeType === ELEMENT_NODE || child.nodeType === TEXT_NODE) {
-              this.scanStack.push(child);
+            if (child.nodeType === ELEMENT_NODE) {
+              const childEl = child as Element;
+              if (isPluginOwnedNode(childEl) || (typeof childEl.matches === 'function' && childEl.matches(SKIP_ATTR_ANCESTOR_SELECTOR))) {
+                continue;
+              }
+              this.scanStack.push({ node: childEl, ancSafe: true, skipText: childSkipText });
+            } else if (child.nodeType === TEXT_NODE && !childSkipText) {
+              this.scanStack.push({ node: child, ancSafe: true, skipText: false });
             }
           }
         }
@@ -460,8 +487,8 @@ export class HostDomTranslator {
         const children = node.childNodes;
         for (let i = children.length - 1; i >= 0; i--) {
           const child = children[i];
-          if (child.nodeType === ELEMENT_NODE || child.nodeType === TEXT_NODE) {
-            this.scanStack.push(child);
+          if (child.nodeType === ELEMENT_NODE || (child.nodeType === TEXT_NODE && !skipText)) {
+            this.scanStack.push({ node: child, ancSafe: false, skipText });
           }
         }
       }
@@ -494,13 +521,13 @@ export class HostDomTranslator {
     }
   }
 
-  private isPureMultiTextElement(el: Element): boolean {
+  private isPureMultiTextElement(el: Element, textSafe = false): boolean {
     const count = el.childNodes?.length ?? 0;
     if (count < 2 || count > MAX_MULTI_TEXT_CHILDREN) return false;
     for (let i = 0; i < count; i++) {
       if (el.childNodes[i].nodeType !== TEXT_NODE) return false;
     }
-    if (typeof el.closest === 'function' && el.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) {
+    if (!textSafe && typeof el.closest === 'function' && el.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) {
       return false;
     }
     return true;
@@ -511,10 +538,10 @@ export class HostDomTranslator {
    * - 绝不增删任何 Text 节点，100% 保持 React Fiber 引用稳定
    * - 将整句译文写入首个 Text 节点，其余兄弟 Text 节点临时置空，卸载或切换语言时按 origTexts 逐个无损还原
    */
-  private processMultiTextElement(el: Element): void {
+  private processMultiTextElement(el: Element, textSafe = false): void {
     const pack = this.activePack;
     if (!pack) return;
-    if (!this.isPureMultiTextElement(el)) return;
+    if (!this.isPureMultiTextElement(el, textSafe)) return;
 
     const textNodes: Text[] = [];
     const origParts: string[] = [];
@@ -565,15 +592,15 @@ export class HostDomTranslator {
       }
     }
     for (const tn of textNodes) {
-      this.processTextNode(tn);
+      this.processTextNode(tn, textSafe);
     }
   }
 
-  private processTextNode(node: Text): void {
+  private processTextNode(node: Text, textSafe = false): void {
     const pack = this.activePack;
     if (!pack) return;
     const parent = node.parentElement;
-    if (!parent || (typeof parent.closest === 'function' && parent.closest(SKIP_TEXT_ANCESTOR_SELECTOR))) return;
+    if (!parent || (!textSafe && typeof parent.closest === 'function' && parent.closest(SKIP_TEXT_ANCESTOR_SELECTOR))) return;
 
     const current = node.nodeValue ?? '';
     const trimmed = current.trim();
@@ -602,10 +629,10 @@ export class HostDomTranslator {
     }
   }
 
-  private processElementAttributes(el: Element): void {
+  private processElementAttributes(el: Element, ancestorChecked = false): void {
     const pack = this.activePack;
     if (!pack) return;
-    if (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
+    if (!ancestorChecked && (isPluginOwnedNode(el) || (typeof el.closest === 'function' && el.closest(SKIP_ATTR_ANCESTOR_SELECTOR)))) return;
 
     let anyActive = false;
     let origMap = this.origAttrs.get(el);
@@ -662,29 +689,29 @@ export class HostDomTranslator {
   private restoreAll(): void {
     this.withMutationGuard(() => {
       for (const node of this.touchedTexts) {
-        if (!node.isConnected) continue;
-        const orig = this.origTexts.get(node);
-        const last = this.lastAppliedTexts.get(node);
-        if (orig !== undefined && last !== undefined && node.nodeValue === last) {
-          node.nodeValue = orig;
+        if (node.isConnected) {
+          const orig = this.origTexts.get(node);
+          const last = this.lastAppliedTexts.get(node);
+          if (orig !== undefined && last !== undefined && node.nodeValue === last) {
+            node.nodeValue = orig;
+          }
         }
         this.lastAppliedTexts.delete(node);
       }
       this.touchedTexts.clear();
 
       for (const el of this.touchedElements) {
-        if (!el.isConnected) continue;
         const origMap = this.origAttrs.get(el);
         const lastMap = this.lastAppliedAttrs.get(el);
-        if (origMap && lastMap) {
+        if (el.isConnected && origMap && lastMap) {
           for (const [attr, lastVal] of lastMap.entries()) {
             const origVal = origMap.get(attr);
             if (origVal !== undefined && el.getAttribute(attr) === lastVal) {
               el.setAttribute(attr, origVal);
             }
           }
-          lastMap.clear();
         }
+        lastMap?.clear();
       }
       this.touchedElements.clear();
 

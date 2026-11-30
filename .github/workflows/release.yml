@@ -1,0 +1,85 @@
+name: Release Agy Prism Suite
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号标签（例如 v0.4.0，留空则取 package.json 版本）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install devDependencies
+        run: npm ci
+
+      - name: Verify version consistency
+        id: meta
+        env:
+          RAW_TAG: ${{ inputs.tag }}
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          PLUGIN_VER=$(node -p "require('./plugin.json').version")
+          if [ "$PKG_VER" != "$PLUGIN_VER" ]; then
+            echo "::error::package.json ($PKG_VER) 与 plugin.json ($PLUGIN_VER) 版本不一致"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            TAG_NAME="${RAW_TAG:-v${PKG_VER}}"
+          fi
+          if ! [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::非法标签格式 ($TAG_NAME)，必须符合 vX.Y.Z"
+            exit 1
+          fi
+          TAG_VER="${TAG_NAME#v}"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "::error::发布标签 ($TAG_NAME) 与 package.json ($PKG_VER) 版本不一致"
+            exit 1
+          fi
+          echo "version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & verify compliance and tests
+        run: |
+          npm run typecheck
+          npm run build
+          npm run changelog:check
+          npm run test:compliance
+          npm test
+
+      - name: Pack runtime archives & release notes
+        run: node scripts/release.mjs --pack-only --skip-build --version "${{ steps.meta.outputs.version }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Agy Prism Suite ${{ steps.meta.outputs.tag }}
+          body_path: release/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          files: |
+            release/agy-prism-suite-${{ steps.meta.outputs.tag }}-runtime.tar.gz
+            release/agy-prism-suite-${{ steps.meta.outputs.tag }}-runtime.zip
+            release/SHA256SUMS.txt

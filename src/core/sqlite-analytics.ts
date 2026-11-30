@@ -1,7 +1,9 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   ContextCategoryItem,
   DetailedUsageBundle,
@@ -18,6 +20,7 @@ import type {
   UsageTimeRange,
   UsageTrendBucket
 } from '../shared/types.js';
+import { isSafeConversationId } from '../shared/security-utils.js';
 import {
   decodeDurationMs,
   decodeFields,
@@ -96,12 +99,80 @@ interface ParsedConversationDb {
   lastTimestampMs: number;
 }
 
-interface SummaryRow {
+// 持久化白名单：只保留模型名、时间和数值，不写标题、正文或 X-Ray 标签。
+type HistoricalGeneration = [string, number | null, number, number, number, number, number,
+  number | null, number | null, number | null, number, number, number];
+interface HistoricalCacheEntry {
+  stamp: string;
+  summary: { lastTimestampMs: number; generations: HistoricalGeneration[] };
+}
+interface ConversationDbFile {
+  conversationId: string;
+  filePath: string;
+  source: 'desktop' | 'cli';
+  mtimeMs: number;
+}
+
+function readDbFingerprint(filePath: string): { stamp: string; mtimeMs: number } | null {
+  try {
+    const main = statSync(filePath, { throwIfNoEntry: false });
+    if (!main?.isFile()) return null;
+    const wal = statSync(`${filePath}-wal`, { throwIfNoEntry: false });
+    return {
+      stamp: `${main.mtimeMs}:${main.size}|${wal ? `${wal.mtimeMs}:${wal.size}` : 'none'}`,
+      mtimeMs: Math.max(main.mtimeMs, wal?.mtimeMs ?? 0)
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isSafeCacheDirectory(path: string): boolean {
+  // 创建前也检查已有祖先，防止 cacheDir 中间某级软链将缓存导向其他目录。
+  let current = resolve(path);
+  try {
+    for (;;) {
+      const info = lstatSync(current, { throwIfNoEntry: false });
+      if (info && !info.isDirectory()) return false;
+      const parent = dirname(current);
+      if (parent === current) return true;
+      current = parent;
+    }
+  } catch {
+    return false;
+  }
+}
+
+export interface SummaryRow {
   conversationId: string;
   title: string;
+  preview?: string;
   lastModifiedMs: number;
   stepCount: number;
+  /** 最近一条用户输入步骤索引；-1 表示尚未产生任何对话输入。 */
+  lastUserInputStepIndex?: number;
   parentConversationId: string;
+  projectId?: string;
+  workspacePaths?: string[];
+  projectLabel?: string;
+  /** 官方 conversation_summaries.status（如 CASCADE_RUN_STATUS_RUNNING / CASCADE_RUN_STATUS_IDLE） */
+  runStatus?: string;
+  /** 官方 not_fully_idle 标记（存在运行中子代理或待审批挂起） */
+  notFullyIdle?: boolean;
+  /** 官方 killed 标记（会话被终止/取消） */
+  killed?: boolean;
+}
+
+/** 单会话末条有意义步骤的轻量只读快照，用于辅助区分思考流式输出/运行/审批/异常。@author wangrong */
+export interface ConversationTailStepInfo {
+  /** 末条步骤序号，用于识别已超前于 transcript / summaries 的实时步骤 */
+  idx?: number;
+  status: number;
+  stepType: number;
+  /** 末条步骤负载字节长度，用于感知流式思考/生成持续推进 */
+  payloadLen?: number;
+  hasErrorDetails: boolean;
+  hasPermissions: boolean;
 }
 
 // 静态离线参考单价（美元 / 百万 Token），纯本地计算不外联
@@ -130,17 +201,21 @@ function inferModelProvider(modelName: string): string {
   return '本地会话';
 }
 
+const DEFAULT_PRICING_TIER = { inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 };
+const modelPricingCache = new Map<string, { inputPerM: number; cacheReadPerM: number; outputPerM: number }>();
+
 function estimateCostUsd(
   modelName: string,
   inputTokens: number,
   cacheReadTokens: number,
   outputTokens: number
 ): number {
-  const tier = STATIC_MODEL_PRICING.find((p) => p.match.test(modelName)) ?? {
-    inputPerM: 1.25,
-    cacheReadPerM: 0.125,
-    outputPerM: 10.0
-  };
+  let tier = modelPricingCache.get(modelName);
+  if (!tier) {
+    tier = STATIC_MODEL_PRICING.find((p) => p.match.test(modelName)) ?? DEFAULT_PRICING_TIER;
+    if (modelPricingCache.size >= 128) modelPricingCache.clear();
+    modelPricingCache.set(modelName, tier);
+  }
   return (
     (inputTokens * tier.inputPerM +
       cacheReadTokens * tier.cacheReadPerM +
@@ -182,7 +257,7 @@ function decodeStepIndices(rawList: Array<number | Uint8Array> | undefined): num
   return out;
 }
 
-function decodeGenerationBlob(raw: Uint8Array): DecodedGeneration {
+function decodeGenerationBlob(raw: Uint8Array, lightweight = false): DecodedGeneration {
   const gen = decodeFields(raw);
   const stepIndices = decodeStepIndices(gen.get(2));
   const chat = nestedFields(gen, 1);
@@ -191,7 +266,6 @@ function decodeGenerationBlob(raw: Uint8Array): DecodedGeneration {
   const usage = nestedFields(chat, 4);
   const start = nestedFields(chat, 9);
   const ctx = nestedFields(start, 10);
-  const breakdown = nestedFields(ctx, 3);
 
   const modelEnum = firstNumber(chat, 3, 0);
   const execModelEnum = firstNumber(planExecute, 1, 0);
@@ -201,7 +275,7 @@ function decodeGenerationBlob(raw: Uint8Array): DecodedGeneration {
 
   const maxTokens = firstNumber(ctx, 4, 0);
   const usedTokens = firstNumber(ctx, 1, 0);
-  const rawGroups = breakdown.get(1) ?? [];
+  const rawGroups = lightweight ? [] : nestedFields(ctx, 3).get(1) ?? [];
   const categories = rawGroups
     .filter((v): v is Uint8Array => v instanceof Uint8Array)
     .map((groupBytes, idx) => {
@@ -250,45 +324,249 @@ function decodeGenerationBlob(raw: Uint8Array): DecodedGeneration {
 
 export class SqliteAnalyticsService {
   private readonly dbCache = new Map<string, ParsedConversationDb>();
+  private readonly historicalCache = new Map<string, ParsedConversationDb>();
+  private readonly fileListCache = new Map<string, { atMs: number; directoryStamp: string; files: ConversationDbFile[] }>();
+  private summariesCache: { stamp: string; rows: Map<string, SummaryRow> } | null = null;
+  private readonly tailStepCache = new Map<string, { stamp: string; info: ConversationTailStepInfo | null }>();
+  private readonly richCache = new Map<string, { signature: string; atMs: number; data: RichUsageDashboardData }>();
+  private readonly cacheDir?: string;
+  private indexDirty = false;
   private readonly desktopDir: string;
   private readonly cliDir: string;
 
-  constructor(appDataDir?: string) {
+  constructor(appDataDir?: string, options?: { cacheDir?: string }) {
     const home = homedir();
     this.desktopDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(home, '.gemini', 'antigravity');
     this.cliDir = join(home, '.gemini', 'antigravity-cli');
+    this.cacheDir = options?.cacheDir;
+    this.loadHistoricalCache();
+  }
+
+  private loadHistoricalCache(): void {
+    if (!this.cacheDir || !isSafeCacheDirectory(this.cacheDir)) return;
+    let fd: number | undefined;
+    try {
+      if (!lstatSync(this.cacheDir).isDirectory()) return;
+      const path = join(this.cacheDir, 'analytics-index-v1.json');
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > 32 * 1024 * 1024) return;
+      const entries: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+      if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return;
+      for (const [filePath, raw] of Object.entries(entries).slice(-1500)) {
+        const entry = raw as HistoricalCacheEntry;
+        if (!entry || typeof entry.stamp !== 'string' || !entry.summary
+          || !Number.isFinite(entry.summary.lastTimestampMs) || !Array.isArray(entry.summary.generations)) continue;
+        const rows = entry.summary.generations;
+        if (!rows.every((r) => Array.isArray(r) && r.length === 13 && typeof r[0] === 'string' && r[0].length <= 256
+          && r.slice(1).every((n, i) => (n === null && [0, 6, 7, 8].includes(i))
+            || (typeof n === 'number' && Number.isFinite(n) && n >= 0)) && (r[10] === 0 || r[10] === 1))) continue;
+        this.historicalCache.set(filePath, {
+          stamp: entry.stamp, lastTimestampMs: entry.summary.lastTimestampMs,
+          compactionCount: 0, latestCompletedCompaction: null, compactingInProgress: false, stepCount: 0,
+          generations: rows.map((r) => ({
+            modelName: r[0], timestampMs: r[1], inputTokens: r[2], cacheReadTokens: r[3], outputTokens: r[4],
+            thinkingTokens: r[5], responseTokens: r[6], ttftMs: r[7], streamingMs: r[8], durationMs: r[9],
+            status: r[10] ? 'error' : 'ok', context: r[12] > 0 ? { usedTokens: r[11], maxTokens: r[12], categories: [] } : null,
+            stepIndices: [], role: ''
+          }))
+        });
+      }
+    } catch {
+      // 索引缺失、损坏或符号链接一律降级为只读 SQLite 扫描。
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
+  private flushHistoricalCache(): void {
+    if (!this.cacheDir || !this.indexDirty || !isSafeCacheDirectory(this.cacheDir)) return;
+    let tempPath: string | undefined;
+    try {
+      mkdirSync(this.cacheDir, { recursive: true, mode: 0o700 });
+      if (!lstatSync(this.cacheDir).isDirectory()) return;
+      const path = join(this.cacheDir, 'analytics-index-v1.json');
+      const previous = lstatSync(path, { throwIfNoEntry: false });
+      if (previous && !previous.isFile()) return;
+      const entries: Record<string, HistoricalCacheEntry> = Object.create(null);
+      for (const [filePath, parsed] of this.historicalCache) {
+        entries[filePath] = { stamp: parsed.stamp, summary: {
+          lastTimestampMs: parsed.lastTimestampMs,
+          generations: parsed.generations.map((g) => [g.modelName, g.timestampMs, g.inputTokens, g.cacheReadTokens,
+            g.outputTokens, g.thinkingTokens, g.responseTokens, g.ttftMs, g.streamingMs, g.durationMs,
+            g.status === 'error' ? 1 : 0, g.context?.usedTokens ?? 0, g.context?.maxTokens ?? 0])
+        } };
+      }
+      tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(tempPath, JSON.stringify(entries), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+      renameSync(tempPath, path);
+      this.indexDirty = false;
+    } catch {
+      // 缓存只是加速层，权限或并发写失败不影响查询；每轮扫描最多原子写入一次。
+    } finally {
+      if (tempPath) { try { unlinkSync(tempPath); } catch { /* 原子重命名后临时文件已不存在。 */ } }
+    }
+  }
+
+  private readHistoricalDb(filePath: string): ParsedConversationDb | null {
+    const fingerprint = readDbFingerprint(filePath);
+    if (!fingerprint) return null;
+    const cached = this.historicalCache.get(filePath);
+    if (cached?.stamp === fingerprint.stamp) {
+      this.historicalCache.delete(filePath);
+      this.historicalCache.set(filePath, cached);
+      return cached;
+    }
+    const parsed = this.readConversationDb(filePath, true);
+    if (parsed && readDbFingerprint(filePath)?.stamp === parsed.stamp) {
+      this.historicalCache.delete(filePath);
+      this.historicalCache.set(filePath, parsed);
+      if (this.historicalCache.size > 1500) this.historicalCache.delete(this.historicalCache.keys().next().value!);
+      this.indexDirty = true;
+    }
+    return parsed;
   }
 
   isSqliteAvailable(): boolean {
     return DatabaseSyncClass !== null;
   }
 
+  private static parseWorkspaceUris(raw: unknown): string[] {
+    if (typeof raw !== 'string' || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: string[] = [];
+      for (const item of parsed) {
+        if (typeof item !== 'string' || !item.trim()) continue;
+        if (item.startsWith('file://')) {
+          try {
+            out.push(fileURLToPath(item));
+          } catch {
+            // 忽略非法 file URI
+          }
+        } else {
+          out.push(item.trim());
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private static isTempWorkspacePath(dirPath: string): boolean {
+    const norm = dirPath.replace(/\\/g, '/').toLowerCase();
+    const sysTmp = tmpdir().replace(/\\/g, '/').toLowerCase();
+    return (
+      norm === '/tmp' ||
+      norm.startsWith('/tmp/') ||
+      norm === '/private/tmp' ||
+      norm.startsWith('/private/tmp/') ||
+      norm.includes('/var/folders/') ||
+      norm.includes('/appdata/local/temp/') ||
+      (sysTmp.length > 1 && (norm === sysTmp || norm.startsWith(`${sysTmp}/`))) ||
+      norm.includes('/scratchpad/') ||
+      /(?:^|\/)(?:oil-agy-title|agy-prism-|prism-thought|prism-mascot|arc-agy)/.test(norm)
+    );
+  }
+
   readSummariesMap(): Map<string, SummaryRow> {
     const map = new Map<string, SummaryRow>();
     if (!DatabaseSyncClass) return map;
     const dbPath = join(this.desktopDir, 'conversation_summaries.db');
-    if (!existsSync(dbPath)) return map;
+    const fingerprint = readDbFingerprint(dbPath);
+    if (!fingerprint) {
+      this.summariesCache = null;
+      return map;
+    }
+    if (this.summariesCache?.stamp === fingerprint.stamp) return this.summariesCache.rows;
 
     let db: SqliteDatabase | null = null;
     try {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
       db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
-      const rows = db
-        .prepare(
-          'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id FROM conversation_summaries'
-        )
-        .all();
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = db
+          .prepare(
+            'SELECT conversation_id, title, preview, last_modified_time, step_count, last_user_input_step_index, parent_conversation_id, project_id, workspace_uris, status, not_fully_idle, killed FROM conversation_summaries'
+          )
+          .all();
+      } catch {
+        try {
+          rows = db
+            .prepare(
+              'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id, project_id, workspace_uris, status, not_fully_idle, killed FROM conversation_summaries'
+            )
+            .all();
+        } catch {
+          try {
+            rows = db
+              .prepare(
+                'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id, project_id, workspace_uris FROM conversation_summaries'
+              )
+              .all();
+          } catch {
+            rows = db
+              .prepare(
+                'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id FROM conversation_summaries'
+              )
+              .all();
+          }
+        }
+      }
+
+      // 尝试从官方 FTS 索引补齐人类可读项目名（如 "Master分支主要项目" / "杂项"），失败则静默降级
+      const ftsProjectByCid = new Map<string, string>();
+      try {
+        const ftsRows = db
+          .prepare("SELECT DISTINCT conversation_id, project, workspace FROM conversations_fts WHERE project != '' OR workspace != ''")
+          .all();
+        for (const r of ftsRows) {
+          const cid = String(r.conversation_id ?? '');
+          const proj = String(r.project ?? '').trim();
+          const ws = String(r.workspace ?? '').trim();
+          if (cid && (proj || ws)) {
+            ftsProjectByCid.set(cid, proj || ws);
+          }
+        }
+      } catch {
+        // 旧版数据库可能不含 conversations_fts
+      }
+
       for (const r of rows) {
         const cid = String(r.conversation_id ?? '');
         if (!cid) continue;
         const t = Date.parse(String(r.last_modified_time ?? ''));
+        const workspacePaths = SqliteAnalyticsService.parseWorkspaceUris(r.workspace_uris);
+        const ftsLabel = ftsProjectByCid.get(cid) || '';
+        const wsName = workspacePaths[0] ? basename(workspacePaths[0]) : '';
+        const runStatus = typeof r.status === 'string' && r.status.trim() ? r.status.trim() : undefined;
+        const preview = typeof r.preview === 'string' && r.preview.trim() ? r.preview.trim() : undefined;
+        const lastUserIdx =
+          r.last_user_input_step_index !== undefined && r.last_user_input_step_index !== null
+            ? Number(r.last_user_input_step_index)
+            : undefined;
         map.set(cid, {
           conversationId: cid,
           title: String(r.title ?? ''),
+          ...(preview ? { preview } : {}),
           lastModifiedMs: Number.isFinite(t) ? t : 0,
           stepCount: Number(r.step_count ?? 0),
-          parentConversationId: String(r.parent_conversation_id ?? '')
+          ...(lastUserIdx !== undefined && Number.isFinite(lastUserIdx) ? { lastUserInputStepIndex: lastUserIdx } : {}),
+          parentConversationId: String(r.parent_conversation_id ?? ''),
+          projectId: String(r.project_id ?? ''),
+          workspacePaths,
+          projectLabel: ftsLabel || wsName || '',
+          ...(runStatus ? { runStatus } : {}),
+          ...(r.not_fully_idle !== undefined ? { notFullyIdle: Number(r.not_fully_idle) === 1 } : {}),
+          ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {})
         });
+      }
+      if (readDbFingerprint(dbPath)?.stamp === fingerprint.stamp) {
+        this.summariesCache = { stamp: fingerprint.stamp, rows: map };
       }
     } catch {
       // 数据库被锁或不存在时返回空映射
@@ -298,29 +576,145 @@ export class SqliteAnalyticsService {
     return map;
   }
 
-  private readConversationDb(filePath: string): ParsedConversationDb | null {
-    if (!DatabaseSyncClass || !existsSync(filePath)) return null;
-
-    let stamp = '';
-    let fallbackMtime = 0;
-    try {
-      const mainSt = statSync(filePath);
-      fallbackMtime = mainSt.mtimeMs;
-      let walPart = '';
-      try {
-        const walSt = statSync(`${filePath}-wal`);
-        walPart = `${walSt.mtimeMs}:${walSt.size}`;
-        if (walSt.mtimeMs > fallbackMtime) fallbackMtime = walSt.mtimeMs;
-      } catch {
-        walPart = 'none';
-      }
-      stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walPart}`;
-    } catch {
+  /**
+   * 仅读取单会话 SQLite 尾部最多 4 条 steps 的状态与错误/审批位，带文件指纹缓存，用于雷达精准排错。
+   */
+  readConversationTailStep(conversationId: string, source: 'desktop' | 'cli' = 'desktop'): ConversationTailStepInfo | null {
+    if (!DatabaseSyncClass || !isSafeConversationId(conversationId)) return null;
+    const baseDir = source === 'cli' ? this.cliDir : this.desktopDir;
+    const dbPath = join(baseDir, 'conversations', `${conversationId}.db`);
+    const fingerprint = readDbFingerprint(dbPath);
+    if (!fingerprint) {
+      this.tailStepCache.delete(dbPath);
       return null;
     }
+    const cached = this.tailStepCache.get(dbPath);
+    if (cached && cached.stamp === fingerprint.stamp) return cached.info;
+
+    let db: SqliteDatabase | null = null;
+    let info: ConversationTailStepInfo | null = null;
+    try {
+      db = new DatabaseSyncClass(dbPath, { readOnly: true });
+      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=400;');
+      const cols = db.prepare('PRAGMA table_info(steps)').all();
+      const names = new Set(cols.map((c) => String(c.name ?? '')));
+      if (names.has('status')) {
+        const hasStepType = names.has('step_type');
+        const hasErr = names.has('error_details');
+        const hasPerm = names.has('permissions');
+        const hasPayload = names.has('step_payload');
+        const select = [
+          'idx',
+          hasStepType ? 'step_type' : '0 AS step_type',
+          'status',
+          hasErr ? 'length(error_details) AS err_len' : '0 AS err_len',
+          hasPerm ? 'length(permissions) AS perm_len' : '0 AS perm_len',
+          hasPayload ? 'length(step_payload) AS payload_len' : '0 AS payload_len'
+        ].join(', ');
+        const rows = db.prepare(`SELECT ${select} FROM steps ORDER BY idx DESC LIMIT 4`).all();
+        // 最新步骤若明确为流式思考/生成(status=8)或工具运行中(status=2)优先采用；否则跳过纯系统消息(step_type=101)避免遮蔽真实末步
+        const latest = rows[0];
+        const latestStatus = Number(latest?.status ?? 0);
+        const picked =
+          latest && (latestStatus === 8 || latestStatus === 2)
+            ? latest
+            : rows.find((r) => Number(r.step_type ?? 0) !== 101) ?? latest;
+        if (picked) {
+          info = {
+            idx: Number(picked.idx ?? 0),
+            status: Number(picked.status ?? 0),
+            stepType: Number(picked.step_type ?? 0),
+            payloadLen: Number(picked.payload_len ?? 0),
+            hasErrorDetails: Number(picked.err_len ?? 0) > 0,
+            hasPermissions: Number(picked.perm_len ?? 0) > 0
+          };
+        }
+      }
+      if (readDbFingerprint(dbPath)?.stamp === fingerprint.stamp) {
+        if (this.tailStepCache.size > 300) {
+          const firstKey = this.tailStepCache.keys().next().value;
+          if (firstKey) this.tailStepCache.delete(firstKey);
+        }
+        this.tailStepCache.set(dbPath, { stamp: fingerprint.stamp, info });
+      }
+    } catch {
+      return cached?.info ?? null;
+    } finally {
+      db?.close();
+    }
+    return info;
+  }
+
+  /**
+   * 列出本地近期真实存在的项目工作区目录（过滤临时目录与不存在路径），供工作区浏览器与 Git 漂移一键切换
+   */
+  listRecentWorkspaces(limit = 10): Array<{ name: string; path: string }> {
+    const summaries = this.readSummariesMap();
+    const byPath = new Map<string, { name: string; path: string; lastModifiedMs: number }>();
+    const home = homedir();
+    // 先按路径去重并记录最新修改时间，再仅对唯一候选路径做目录存在性检查，避免数百同项目会话重复 syscall
+    for (const row of summaries.values()) {
+      const paths = row.workspacePaths ?? [];
+      for (const p of paths) {
+        if (!p || p === home || p === '/' || SqliteAnalyticsService.isTempWorkspacePath(p)) continue;
+        const prev = byPath.get(p);
+        if (!prev || row.lastModifiedMs > prev.lastModifiedMs) {
+          const base = basename(p) || p;
+          const label = row.projectLabel && row.projectLabel !== base ? `${row.projectLabel} (${base})` : base;
+          byPath.set(p, { name: label, path: p, lastModifiedMs: row.lastModifiedMs });
+        }
+      }
+    }
+    const maxItems = Math.max(1, limit);
+    const out: Array<{ name: string; path: string }> = [];
+    for (const candidate of [...byPath.values()].sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)) {
+      if (out.length >= maxItems) break;
+      try {
+        if (!statSync(candidate.path).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      out.push({ name: candidate.name, path: candidate.path });
+    }
+    return out;
+  }
+
+  /**
+   * 解析指定（或当前活跃）会话绑定的真实存在本地工作区目录
+   */
+  resolveSessionWorkspaceDir(conversationId?: string): string | null {
+    const summaries = this.readSummariesMap();
+    const home = homedir();
+    const tryPaths = (paths?: string[]): string | null => {
+      if (!paths) return null;
+      for (const p of paths) {
+        if (!p || p === home || p === '/' || SqliteAnalyticsService.isTempWorkspacePath(p)) continue;
+        try {
+          if (existsSync(p) && statSync(p).isDirectory()) return p;
+        } catch {
+          // 忽略不可访问路径
+        }
+      }
+      return null;
+    };
+    if (conversationId) {
+      const hit = tryPaths(summaries.get(conversationId)?.workspacePaths);
+      if (hit) return hit;
+    }
+    const recent = this.listRecentWorkspaces(1);
+    return recent[0]?.path ?? null;
+  }
+
+  private readConversationDb(filePath: string, lightweight = false): ParsedConversationDb | null {
+    if (!DatabaseSyncClass) return null;
+    const fingerprint = readDbFingerprint(filePath);
+    if (!fingerprint) return null;
+    const { stamp, mtimeMs: fallbackMtime } = fingerprint;
 
     const cached = this.dbCache.get(filePath);
     if (cached && cached.stamp === stamp) {
+      this.dbCache.delete(filePath);
+      this.dbCache.set(filePath, cached);
       return cached;
     }
 
@@ -334,7 +728,7 @@ export class SqliteAnalyticsService {
         for (const row of db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all()) {
           if (row.data instanceof Uint8Array) {
             try {
-              generations.push(decodeGenerationBlob(row.data));
+              generations.push(decodeGenerationBlob(row.data, lightweight));
             } catch {
               // 跳过半写入记录
             }
@@ -356,11 +750,16 @@ export class SqliteAnalyticsService {
         const hasMetadata = colNames.has('metadata');
         const hasStatus = colNames.has('status');
         const hasStepPayload = colNames.has('step_payload');
+        // 历史聚合只需要请求关联步骤的时间与状态，不读取无关步骤的大块元数据。
+        const referencedSteps = new Set(generations.flatMap((g) => g.stepIndices));
+        const metadataColumn = lightweight
+          ? `CASE WHEN idx IN (${[...referencedSteps].join(',') || 'NULL'}) THEN metadata ELSE NULL END AS metadata`
+          : 'metadata';
         const selectCols = [
           'idx',
           hasStepType ? 'step_type' : '0 AS step_type',
           hasStatus ? 'status' : '0 AS status',
-          hasMetadata ? 'metadata' : 'NULL AS metadata'
+          hasMetadata ? metadataColumn : 'NULL AS metadata'
         ].join(', ');
         const rows = db.prepare(`SELECT ${selectCols} FROM steps`).all();
         stepCount = rows.length;
@@ -380,7 +779,7 @@ export class SqliteAnalyticsService {
               // 忽略单步元数据解析失败
             }
           }
-          if (hasStepType && Number(r.step_type) === 23) {
+          if (!lightweight && hasStepType && Number(r.step_type) === 23) {
             // status: 1=PENDING, 2=RUNNING, 3=DONE, 4=ERROR, 5=CANCELED
             if (status === 3 || status === 0) {
               compactionCount++;
@@ -466,10 +865,11 @@ export class SqliteAnalyticsService {
         lastTimestampMs: fallbackMtime
       };
 
-      this.dbCache.set(filePath, parsed);
-      if (this.dbCache.size > 500) {
-        const firstKey = this.dbCache.keys().next().value;
-        if (firstKey) this.dbCache.delete(firstKey);
+      // 轻量统计绝不能覆盖单会话的完整 X-Ray 解析缓存。
+      if (!lightweight) {
+        this.dbCache.delete(filePath);
+        this.dbCache.set(filePath, parsed);
+        if (this.dbCache.size > 1200) this.dbCache.delete(this.dbCache.keys().next().value!);
       }
       return parsed;
     } catch {
@@ -554,18 +954,19 @@ export class SqliteAnalyticsService {
       prevUsed = curUsed;
     }
 
-    // 对偶发缺失 timestampMs 的轮次做相邻插值/兜底，确保当前会话时段热力图连续完整
+    // 对偶发缺失 timestampMs 的轮次做相邻插值/兜底（反向预处理 nextValidTs，O(n) 消除最坏 O(n^2) 扫描）
     const endFallback = summary?.lastModifiedMs || parsed.lastTimestampMs || Date.now();
+    const nextValidTs: Array<number | null> = new Array(allTurns.length).fill(null);
+    let seenNextTs: number | null = null;
+    for (let i = allTurns.length - 1; i >= 0; i--) {
+      nextValidTs[i] = seenNextTs;
+      const ts = allTurns[i].timestampMs;
+      if (ts && ts > 0) seenNextTs = ts;
+    }
     for (let i = 0; i < allTurns.length; i++) {
       if (allTurns[i].timestampMs && allTurns[i].timestampMs! > 0) continue;
       const prevTs = i > 0 ? allTurns[i - 1].timestampMs : null;
-      let nextTs: number | null = null;
-      for (let j = i + 1; j < allTurns.length; j++) {
-        if (allTurns[j].timestampMs && allTurns[j].timestampMs! > 0) {
-          nextTs = allTurns[j].timestampMs;
-          break;
-        }
-      }
+      const nextTs = nextValidTs[i];
       if (prevTs && nextTs) {
         allTurns[i].timestampMs = Math.round((prevTs + nextTs) / 2);
       } else if (prevTs) {
@@ -720,48 +1121,50 @@ export class SqliteAnalyticsService {
     };
   }
 
-  private listDbFiles(dir: string, source: 'desktop' | 'cli'): Array<{
-    conversationId: string;
-    filePath: string;
-    source: 'desktop' | 'cli';
-    mtimeMs: number;
-  }> {
+  private listDbFiles(dir: string, source: 'desktop' | 'cli', force = false): ConversationDbFile[] {
     const convDir = join(dir, 'conversations');
-    if (!existsSync(convDir)) return [];
     try {
-      return readdirSync(convDir)
-        .filter((f) => f.endsWith('.db'))
-        .map((f) => {
-          const filePath = join(convDir, f);
-          let mtimeMs = 0;
-          try {
-            mtimeMs = statSync(filePath).mtimeMs;
-            try {
-              const walMtime = statSync(`${filePath}-wal`).mtimeMs;
-              if (walMtime > mtimeMs) mtimeMs = walMtime;
-            } catch {
-              // 无 WAL
-            }
-          } catch {
-            mtimeMs = 0;
-          }
-          return {
-            conversationId: basename(f, '.db'),
-            filePath,
-            source,
-            mtimeMs
-          };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const directory = statSync(convDir, { throwIfNoEntry: false });
+      if (!directory?.isDirectory()) return [];
+      const directoryStamp = `${directory.mtimeMs}:${directory.ctimeMs}`;
+      const cached = this.fileListCache.get(convDir);
+      if (!force && cached?.directoryStamp === directoryStamp && Date.now() - cached.atMs < 3000) return cached.files;
+      const files = readdirSync(convDir).filter((f) => f.endsWith('.db')).map((f) => {
+        const filePath = join(convDir, f);
+        return { conversationId: basename(f, '.db'), filePath, source, mtimeMs: readDbFingerprint(filePath)?.mtimeMs ?? 0 };
+      }).sort((a, b) => b.mtimeMs - a.mtimeMs);
+      this.fileListCache.set(convDir, { atMs: Date.now(), directoryStamp, files });
+      return files;
     } catch {
       return [];
     }
   }
 
+  /** 只读列出近期桌面端与 CLI 会话文件及修改时间（供子代理归因与五态任务雷达复用） */
+  listRecentSessionFiles(limit = 40): Array<{
+    conversationId: string;
+    filePath: string;
+    source: 'desktop' | 'cli';
+    mtimeMs: number;
+  }> {
+    const merged = [
+      ...this.listDbFiles(this.desktopDir, 'desktop'),
+      ...this.listDbFiles(this.cliDir, 'cli')
+    ].sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const seen = new Set<string>();
+    const deduped = merged.filter((item) => {
+      if (seen.has(item.conversationId)) return false;
+      seen.add(item.conversationId);
+      return true;
+    });
+    const safeLimit = Number.isFinite(limit) ? Math.floor(limit) : 40;
+    return deduped.slice(0, Math.max(1, Math.min(200, safeLimit)));
+  }
+
   /** 轻量获取单个会话 .db 与 .db-wal 的合并修改指纹（仅 2 次 statSync，供 Sidecar 秒级变更推送） */
   getConversationDbStamp(conversationId?: string): string {
     const id = conversationId?.trim();
-    if (!id) return '';
+    if (!id || !isSafeConversationId(id)) return '';
     const candidates = [
       join(this.desktopDir, 'conversations', `${id}.db`),
       join(this.cliDir, 'conversations', `${id}.db`)
@@ -787,9 +1190,9 @@ export class SqliteAnalyticsService {
 
   getActiveSessionMetrics(
     preferredConversationId?: string,
-    options?: { strict?: boolean }
+    options?: { strict?: boolean; preloadedSummaries?: ReturnType<SqliteAnalyticsService['readSummariesMap']> }
   ): SessionMetrics | null {
-    const summaries = this.readSummariesMap();
+    const summaries = options?.preloadedSummaries ?? this.readSummariesMap();
 
     // 统计每个父会话的子智能体数量
     const subagentCounts = new Map<string, number>();
@@ -808,6 +1211,9 @@ export class SqliteAnalyticsService {
           : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || '';
 
     if (targetId) {
+      if (!isSafeConversationId(targetId)) {
+        return null;
+      }
       const desktopFile = join(this.desktopDir, 'conversations', `${targetId}.db`);
       if (existsSync(desktopFile)) {
         const parsed = this.readConversationDb(desktopFile);
@@ -870,7 +1276,7 @@ export class SqliteAnalyticsService {
     let totalCostUsd = 0;
 
     for (const file of allFiles) {
-      const parsed = this.readConversationDb(file.filePath);
+      const parsed = this.readHistoricalDb(file.filePath);
       if (!parsed) continue;
       scannedSessions++;
       for (const g of parsed.generations) {
@@ -879,6 +1285,7 @@ export class SqliteAnalyticsService {
       }
     }
 
+    this.flushHistoricalCache();
     return {
       totalTokens,
       scannedSessions,
@@ -921,7 +1328,7 @@ export class SqliteAnalyticsService {
     const allReqs: RequestLogRow[] = [];
 
     for (const file of allFiles) {
-      const parsed = this.readConversationDb(file.filePath);
+      const parsed = this.readHistoricalDb(file.filePath);
       if (!parsed) continue;
       scannedSessions++;
 
@@ -1019,6 +1426,7 @@ export class SqliteAnalyticsService {
     allReqs.sort((a, b) => b.timestampMs - a.timestampMs);
     const totalPrompt = totalInput + totalCache;
 
+    this.flushHistoricalCache();
     return {
       generatedAtMs: Date.now(),
       scannedSessions,
@@ -1088,7 +1496,7 @@ export class SqliteAnalyticsService {
     const recentSessions: UsageAnalyticsSummary['recentSessions'] = [];
 
     for (const file of allFiles) {
-      const parsed = this.readConversationDb(file.filePath);
+      const parsed = this.readHistoricalDb(file.filePath);
       if (!parsed) continue;
 
       if (file.source === 'desktop') desktopSessions++;
@@ -1203,6 +1611,7 @@ export class SqliteAnalyticsService {
       .sort((a, b) => b.inputTokens + b.cacheReadTokens + b.outputTokens - (a.inputTokens + a.cacheReadTokens + a.outputTokens));
 
     const totalPrompt = totalInput + totalCache;
+    this.flushHistoricalCache();
     return {
       generatedAtMs: Date.now(),
       scannedSessions: desktopSessions + cliSessions,
@@ -1230,6 +1639,18 @@ export class SqliteAnalyticsService {
       ...this.listDbFiles(this.desktopDir, 'desktop'),
       ...this.listDbFiles(this.cliDir, 'cli')
     ].sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    // 文件列表短缓存不代替内容指纹：已有库及 WAL 的修改即时使聚合结果失效。
+    const signature = `${this.summariesCache?.stamp ?? ''}|${allFiles.map((file) => {
+      const fingerprint = readDbFingerprint(file.filePath);
+      file.mtimeMs = fingerprint?.mtimeMs ?? file.mtimeMs;
+      return `${file.filePath}:${fingerprint?.stamp ?? 'missing'}`;
+    }).join('|')}`;
+    const cacheKey = `${range}:${maxRequests}`;
+    const cached = this.richCache.get(cacheKey);
+    const dayKey = new Date().toDateString();
+    if (cached && cached.signature === signature && Date.now() - cached.atMs < 10_000
+      && new Date(cached.atMs).toDateString() === dayKey) return cached.data;
 
     const now = new Date();
     const nowMs = now.getTime();
@@ -1393,6 +1814,8 @@ export class SqliteAnalyticsService {
     const activeDayTokens = new Map<string, number>();
 
     let scannedSessions = 0;
+    let desktopSessions = 0;
+    let cliSessions = 0;
     let activeSessionsInRange = 0;
     let desktopRequests = 0;
     let desktopTokens = 0;
@@ -1478,9 +1901,11 @@ export class SqliteAnalyticsService {
     const recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }> = [];
 
     for (const f of allFiles) {
-      const parsed = this.readConversationDb(f.filePath);
+      const parsed = this.readHistoricalDb(f.filePath);
       if (!parsed || parsed.generations.length === 0) continue;
       scannedSessions++;
+      if (f.source === 'desktop') desktopSessions++;
+      else cliSessions++;
 
       const summary = summaries.get(f.conversationId);
       const title = summary?.title || `${f.conversationId.slice(0, 8)}...`;
@@ -1895,10 +2320,12 @@ export class SqliteAnalyticsService {
 
     const spanDenom = range === 'today' ? 1 : range === '7d' ? 7 : range === '30d' ? Math.max(1, Math.min(30, activeDaysCount || 1)) : Math.max(1, activeDaysCount);
 
-    return {
+    const result: RichUsageDashboardData & { desktopSessions: number; cliSessions: number } = {
       range,
       generatedAtMs: nowMs,
       scannedSessions,
+      desktopSessions,
+      cliSessions,
       activeSessionsInRange,
       desktopRequests,
       desktopTokens,
@@ -1945,5 +2372,10 @@ export class SqliteAnalyticsService {
       recentSessions: recentSessions.slice(0, 12),
       recentRequests: recentRequests.slice(0, maxRequests)
     };
+    this.flushHistoricalCache();
+    this.richCache.delete(cacheKey);
+    this.richCache.set(cacheKey, { signature, atMs: nowMs, data: result });
+    if (this.richCache.size > 8) this.richCache.delete(this.richCache.keys().next().value!);
+    return result;
   }
 }

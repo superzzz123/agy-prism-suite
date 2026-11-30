@@ -6,7 +6,7 @@ import { SettingsSidebar } from '../modules/settings-sidebar';
 
 export function SettingsAppearanceSurface() {
   return (
-    <div class="flex h-[820px] w-[1160px] flex-col overflow-hidden bg-canvas font-ui text-text">
+    <div class="flex h-[960px] w-[1160px] flex-col overflow-hidden bg-canvas font-ui text-text">
       <SettingsHeader
         syncedAt={SETTINGS_HOME_DEFAULT.syncedAt}
         activeThemeLabel={SETTINGS_HOME_DEFAULT.activeThemeLabel}
@@ -31,9 +31,9 @@ export default () => (
   <Frame
     name="default"
     width={1160}
-    height={820}
+    height={960}
     locale="zh-CN"
-    note="外观与语言二级页：10 套主题色板、强调色与动效细节、界面语言与扩展包入口"
+    note="外观与语言二级页：21 套主题色板（10 浅 + 10 暗 + 跟随系统）、强调色与动效细节、界面语言与扩展包入口"
   >
     <SettingsAppearanceSurface />
   </Frame>

@@ -6,15 +6,21 @@
 import {
   CONTEXT_VIZ_SPECS,
   buildContextVisualsCss,
+  getContextVizLocalized,
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
+import { cdpT, getCdpLocale } from '../i18n/cdp-i18n.js';
+import { evaluateContextThreshold, type ContextBudgetOptions } from '../shared/context-budget.js';
 import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
+  CacheTtlStatus,
+  ContextXrayReport,
   PrismThemeMode,
   QuotaBucketItem,
   QuotaGroupItem,
   SessionMetrics,
   SessionTurnPoint,
+  SubagentAttributionSummary,
   TaskProgressSnapshot
 } from '../shared/types.js';
 
@@ -32,6 +38,17 @@ export interface PopoverRenderState {
   themeMode?: PrismThemeMode;
   session: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
+  contextXray?: ContextXrayReport | null;
+  subagentAttribution?: SubagentAttributionSummary | null;
+  /** 缺省开启以兼容旧调用方；共享遥测结果按独立开关展示。 */
+  cacheTtlEnabled?: boolean;
+  contextXrayEnabled?: boolean;
+  subagentAggregation?: boolean;
+  modelConsistencyCheck?: boolean;
+  contextBudgetWarnEnabled?: boolean;
+  contextBudgetSoftK?: number;
+  contextBudgetHardK?: number;
+  effortSliderEnabled?: boolean;
   quotaGroups: QuotaGroupItem[];
   quotaState: string;
   modelLabel: string;
@@ -43,19 +60,21 @@ export interface PopoverRenderState {
   usageFilter: UsageFilterScope;
   usageView: UsageDetailView;
   compactNotice: string;
+  /** 可选渲染基准时间戳（毫秒），默认取 Date.now()，便于统一倒计时相位与确定性测试。 */
+  nowMs?: number;
 }
 
 function renderPopSwitchBar(active: PopKind): string {
   const tabs: Array<{ id: PopKind; label: string }> = [
-    { id: 'context', label: '上下文' },
-    { id: 'speed', label: '速度' },
-    { id: 'usage', label: '用量' },
-    { id: 'task', label: '任务' }
+    { id: 'context', label: cdpT('上下文', 'Context') },
+    { id: 'speed', label: cdpT('速度', 'Speed') },
+    { id: 'usage', label: cdpT('用量', 'Usage') },
+    { id: 'task', label: cdpT('任务', 'Tasks') }
   ];
   return `<div class="cv-pop-switch">${tabs
     .map(
       (t) =>
-        `<button type="button" class="cv-pop-sw-btn${t.id === active ? ' is-active' : ''}" data-pop-switch="${t.id}">${t.label}</button>`
+        `<button type="button" class="cv-pop-sw-btn${t.id === active ? ' is-active' : ''}" data-pop-switch="${t.id}">${esc(t.label)}</button>`
     )
     .join('')}</div>`;
 }
@@ -89,14 +108,191 @@ export function fmtDurationZh(ms: number | null): string {
   if (!ms || ms <= 0) return '—';
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const sec = ms / 1000;
-  if (sec < 10) return `≈${sec.toFixed(1)} 秒`;
-  return `≈${Math.round(sec)} 秒`;
+  if (sec < 10) return cdpT(`≈${sec.toFixed(1)} 秒`, `~${sec.toFixed(1)}s`);
+  return cdpT(`≈${Math.round(sec)} 秒`, `~${Math.round(sec)}s`);
 }
 
 export function fmtSecShort(ms: number | null): string {
   if (!ms || ms <= 0) return '—';
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export const CACHE_WINDOW_TTL_SEC = 300;
+
+export interface LiveCacheWindowState {
+  remainingSec: number;
+  nextTickDelayMs: number | null;
+  text: string;
+  title: string;
+}
+
+export interface LiveCacheTtlState {
+  state: CacheTtlStatus['state'];
+  remainingSec: number | null;
+  nextTickDelayMs: number | null;
+  cls: 'is-ok' | 'is-warn' | '';
+  text: string;
+  title: string;
+}
+
+function computeLiveCountdown(
+  lastRequestAtMs: number,
+  ttlSec: number,
+  nowMs: number
+): { remainingSec: number; nextTickDelayMs: number | null } {
+  const windowMs = Math.max(0, Math.round(ttlSec * 1000));
+  if (windowMs <= 0) return { remainingSec: 0, nextTickDelayMs: null };
+  if (nowMs < lastRequestAtMs) {
+    const remainingSec = Math.floor(windowMs / 1000);
+    const waitMs = Math.min(1000, lastRequestAtMs - nowMs);
+    return { remainingSec, nextTickDelayMs: Math.max(40, waitMs + 20) };
+  }
+  const remMs = windowMs - (nowMs - lastRequestAtMs);
+  if (remMs <= 0) return { remainingSec: 0, nextTickDelayMs: null };
+  const remainingSec = Math.floor(remMs / 1000);
+  if (remainingSec <= 0) return { remainingSec: 0, nextTickDelayMs: null };
+  // 精确对齐到下一个整数秒跌落点（remMs 刚小于 remainingSec * 1000），避免固定间隔漂移导致停顿或连跳。
+  const msUntilDrop = remMs - remainingSec * 1000;
+  return { remainingSec, nextTickDelayMs: Math.max(40, Math.min(1020, msUntilDrop + 20)) };
+}
+
+/** 计算提示缓存 5 分钟估算热窗的实时倒计时与下次跳秒延迟。 */
+export function computeCacheWindowCountdown(
+  lastRequestAtMs: number | null | undefined,
+  nowMs = Date.now()
+): LiveCacheWindowState | null {
+  if (!lastRequestAtMs || lastRequestAtMs <= 0) return null;
+  const live = computeLiveCountdown(lastRequestAtMs, CACHE_WINDOW_TTL_SEC, nowMs);
+  if (live.remainingSec <= 0) {
+    return { remainingSec: 0, nextTickDelayMs: null, text: '', title: '' };
+  }
+  const m = Math.floor(live.remainingSec / 60);
+  const sec = live.remainingSec % 60;
+  const remTxt = `${m}:${String(sec).padStart(2, '0')}`;
+  return {
+    remainingSec: live.remainingSec,
+    nextTickDelayMs: live.nextTickDelayMs,
+    text: cdpT(`热窗 ${remTxt}`, `Warm ${remTxt}`),
+    title: cdpT(`提示缓存 5 分钟估算热窗（剩余 ${remTxt}）`, `Estimated 5-min prompt cache warm window (${remTxt} left)`)
+  };
+}
+
+/** 计算分模型缓存保鲜估算的实时倒计时、色阶状态与下次跳秒延迟，优先以 lastRequestAtMs 动态推算以与热窗同拍。 */
+export function computeCacheTtlCountdown(
+  ttl: CacheTtlStatus | null | undefined,
+  nowMs = Date.now()
+): LiveCacheTtlState | null {
+  if (!ttl) return null;
+  const ttlSec = ttl.ttlSec;
+  let remainingSec: number | null = ttl.remainingSec;
+  let state: CacheTtlStatus['state'] = ttl.state;
+  let nextTickDelayMs: number | null = null;
+
+  if (ttl.lastRequestAtMs && ttl.lastRequestAtMs > 0 && ttlSec > 0) {
+    const live = computeLiveCountdown(ttl.lastRequestAtMs, ttlSec, nowMs);
+    remainingSec = live.remainingSec;
+    nextTickDelayMs = live.nextTickDelayMs;
+    const expiringThreshold = Math.min(35, Math.round(ttlSec * 0.25));
+    state = remainingSec <= 0 ? 'expired' : remainingSec <= expiringThreshold ? 'expiring' : 'warm';
+  }
+
+  if (state === 'warm' && remainingSec !== null && remainingSec > 0) {
+    return {
+      state,
+      remainingSec,
+      nextTickDelayMs,
+      cls: 'is-ok',
+      text: cdpT(`保鲜 ${remainingSec}s`, `Fresh ${remainingSec}s`),
+      title: cdpT(`模型族 ${ttl.modelFamily} 缓存保鲜估算（TTL ${ttlSec}s）`, `Estimated cache freshness for ${ttl.modelFamily} (TTL ${ttlSec}s)`)
+    };
+  }
+  if (state === 'expiring' && remainingSec !== null && remainingSec > 0) {
+    return {
+      state,
+      remainingSec,
+      nextTickDelayMs,
+      cls: 'is-warn',
+      text: cdpT(`快过期 ${remainingSec}s`, `Expiring ${remainingSec}s`),
+      title: cdpT(`缓存即将过期（${ttl.modelFamily} TTL ${ttlSec}s）`, `Cache expiring soon (${ttl.modelFamily} TTL ${ttlSec}s)`)
+    };
+  }
+  return { state, remainingSec, nextTickDelayMs: null, cls: '', text: '', title: '' };
+}
+
+/** 原地刷新已打开弹框内的秒级倒计时与运行计时节点，返回距下一次跳秒的建议等待毫秒数（无活跃计时则返回 null）。 */
+export function updatePopoverLiveCounters(
+  root: Pick<ParentNode, 'querySelector'>,
+  nowMs = Date.now()
+): number | null {
+  let nextDelayMs: number | null = null;
+  const pushDelay = (delay: number | null) => {
+    if (delay === null) return;
+    nextDelayMs = nextDelayMs === null ? delay : Math.min(nextDelayMs, delay);
+  };
+
+  const winEl = root.querySelector<HTMLElement>('[data-cache-win-at]');
+  if (winEl) {
+    const lastReqMs = Number(winEl.dataset?.cacheWinAt ?? winEl.getAttribute?.('data-cache-win-at') ?? '0');
+    const win = computeCacheWindowCountdown(lastReqMs, nowMs);
+    if (!win || !win.text) {
+      winEl.remove();
+    } else {
+      if (winEl.textContent !== win.text) winEl.textContent = win.text;
+      if (winEl.title !== win.title) winEl.title = win.title;
+      pushDelay(win.nextTickDelayMs);
+    }
+  }
+
+  const ttlEl = root.querySelector<HTMLElement>('[data-cache-ttl-at]');
+  if (ttlEl) {
+    const lastReqMs = Number(ttlEl.dataset?.cacheTtlAt ?? ttlEl.getAttribute?.('data-cache-ttl-at') ?? '0');
+    const ttlSec = Number(ttlEl.dataset?.cacheTtlSec ?? ttlEl.getAttribute?.('data-cache-ttl-sec') ?? '0');
+    const modelFamily = ttlEl.dataset?.cacheTtlFamily ?? ttlEl.getAttribute?.('data-cache-ttl-family') ?? 'default';
+    const ttl = computeCacheTtlCountdown(
+      {
+        modelName: '',
+        modelFamily,
+        ttlSec,
+        ttlSource: 'default',
+        lastRequestAtMs: lastReqMs > 0 ? lastReqMs : null,
+        elapsedSec: null,
+        remainingSec: null,
+        state: 'unknown',
+        shortGapDrops: 0
+      },
+      nowMs
+    );
+    if (!ttl || !ttl.text) {
+      ttlEl.remove();
+    } else {
+      const nextClass = `cv-pill ${ttl.cls}`;
+      if (ttlEl.className !== nextClass) ttlEl.className = nextClass;
+      if (ttlEl.textContent !== ttl.text) ttlEl.textContent = ttl.text;
+      if (ttlEl.title !== ttl.title) ttlEl.title = ttl.title;
+      pushDelay(ttl.nextTickDelayMs);
+    }
+  }
+
+  const taskEl = root.querySelector<HTMLElement>('[data-task-elapsed-start]');
+  if (taskEl) {
+    const startMs = Number(taskEl.dataset?.taskElapsedStart ?? taskEl.getAttribute?.('data-task-elapsed-start') ?? '0');
+    if (startMs > 0) {
+      if (nowMs < startMs) {
+        if (taskEl.textContent !== '0:00') taskEl.textContent = '0:00';
+        pushDelay(Math.max(40, Math.min(1020, startMs - nowMs + 20)));
+      } else {
+        const elapsedMs = nowMs - startMs;
+        const sec = Math.floor(elapsedMs / 1000);
+        const nextText = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+        if (taskEl.textContent !== nextText) taskEl.textContent = nextText;
+        const msUntilNext = (sec + 1) * 1000 - elapsedMs;
+        pushDelay(Math.max(40, Math.min(1020, msUntilNext + 20)));
+      }
+    }
+  }
+
+  return nextDelayMs;
 }
 
 function fmtClock(tsMs: number | null): string {
@@ -119,10 +315,10 @@ function fmtClock(tsMs: number | null): string {
 function fmtAgo(tsMs: number | undefined): string {
   if (!tsMs) return '';
   const diff = Math.max(0, Date.now() - tsMs);
-  if (diff < 15_000) return '刚刚';
-  if (diff < 60_000) return `${Math.floor(diff / 1000)}秒前`;
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}分前`;
-  return `${Math.floor(diff / 3_600_000)}时前`;
+  if (diff < 15_000) return cdpT('刚刚', 'Just now');
+  if (diff < 60_000) return cdpT(`${Math.floor(diff / 1000)}秒前`, `${Math.floor(diff / 1000)}s ago`);
+  if (diff < 3_600_000) return cdpT(`${Math.floor(diff / 60_000)}分前`, `${Math.floor(diff / 60_000)}m ago`);
+  return cdpT(`${Math.floor(diff / 3_600_000)}时前`, `${Math.floor(diff / 3_600_000)}h ago`);
 }
 
 function shortModel(name: string): string {
@@ -131,15 +327,15 @@ function shortModel(name: string): string {
 }
 
 function fmtSpanLabel(ms: number): string {
-  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))}秒`;
+  if (ms < 60_000) return cdpT(`${Math.max(1, Math.round(ms / 1000))}秒`, `${Math.max(1, Math.round(ms / 1000))}s`);
   const mins = Math.round(ms / 60_000);
-  if (mins < 60) return `${mins}分钟`;
+  if (mins < 60) return cdpT(`${mins}分钟`, `${mins}m`);
   const h = Math.floor(mins / 60);
   const remM = mins % 60;
-  if (h < 24) return remM > 0 ? `${h}小时${remM}分` : `${h}小时`;
+  if (h < 24) return remM > 0 ? cdpT(`${h}小时${remM}分`, `${h}h ${remM}m`) : cdpT(`${h}小时`, `${h}h`);
   const days = Math.floor(h / 24);
   const remH = h % 24;
-  return remH > 0 ? `${days}天${remH}小时` : `${days}天`;
+  return remH > 0 ? cdpT(`${days}天${remH}小时`, `${days}d ${remH}h`) : cdpT(`${days}天`, `${days}d`);
 }
 
 function fmtShortTimeRange(startMs: number, endMs: number): string {
@@ -159,10 +355,15 @@ function fmtShortTimeRange(startMs: number, endMs: number): string {
 // ---------------------------------------------------------------------------
 // 图表 1：每轮上下文变化趋势（交互式全宽面积折线图 + 压缩节点标注 + 鼠标追踪气泡）
 // ---------------------------------------------------------------------------
-function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, isDark: boolean): string {
+function buildContextTrendSvg(
+  s: SessionMetrics | null,
+  trendMode: TrendMode,
+  isDark: boolean,
+  budgetOpts?: ContextBudgetOptions
+): string {
   const baseTurns = s?.recentTurns ?? [];
   if (baseTurns.length === 0) {
-    return `<div class="cv-empty">等待本会话产生轮次记录后自动绘制上下文变化曲线</div>`;
+    return `<div class="cv-empty">${esc(cdpT('等待本会话产生轮次记录后自动绘制上下文变化曲线', 'Waiting for turn records to plot context trend'))}</div>`;
   }
   // 刚完成原生压缩、尚未发起下一轮对话时，在趋势图末尾追加压缩检查点以便实时展现绿色释放拐点（不污染用量明细表）
   const lastBase = baseTurns[baseTurns.length - 1];
@@ -262,20 +463,27 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
         <div class="cv-speed-tip" style="display:none;"></div>
       </div>
       <div class="cv-chart-foot">
-        <span>近 ${turns.length} 轮单轮净增量 · 绿点表示压缩释放</span>
-        <span>最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）</span>
+        <span>${esc(cdpT(`近 ${turns.length} 轮单轮净增量 · 绿点表示压缩释放`, `Last ${turns.length} turns net delta · Green dots = compaction`))}</span>
+        <span>${esc(cdpT(`最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）`, `Latest #${lastTurn.idx}: ${fmtNum(lastTurn.usedTokens)} (${lastDeltaTxt})`))}</span>
       </div>
     `;
   }
 
-  // 默认「每轮总量」：全宽渐变面积折线图（压缩骤降处保持锐利拐点不穿底，附 80% 警戒虚线与悬停明细气泡）
+  // 默认「每轮总量」：全宽渐变面积折线图（压缩骤降处保持锐利拐点不穿底，附双轨警戒虚线与悬停明细气泡）
   const usedVals = turns.map((t) => t.usedTokens);
   const peakUsed = Math.max(1000, ...usedVals);
-  const warnThreshold = maxCtx > 0 ? maxCtx * 0.8 : 0;
+  const budgetSample = evaluateContextThreshold(peakUsed, maxCtx, budgetOpts);
+  const warnThreshold = budgetSample.effectiveCritTokens > 0 ? budgetSample.effectiveCritTokens : (maxCtx > 0 ? maxCtx * 0.8 : 0);
+  const warnByBudget = budgetOpts?.enabled !== false && maxCtx > 0 && budgetSample.hardBudgetTokens < maxCtx * 0.8;
+  const warnLabel = warnByBudget ? `${Math.round(warnThreshold / 1000)}K` : '80%';
   const yCeiling =
     maxCtx > 0 && peakUsed >= maxCtx * 0.55
       ? Math.max(maxCtx, peakUsed * 1.04)
-      : Math.max(peakUsed * 1.18, maxCtx > 0 ? Math.min(maxCtx, peakUsed * 1.32) : peakUsed * 1.18);
+      : Math.max(
+          peakUsed * 1.18,
+          warnThreshold > 0 && peakUsed >= warnThreshold * 0.6 ? warnThreshold * 1.15 : 0,
+          maxCtx > 0 ? Math.min(maxCtx, peakUsed * 1.32) : peakUsed * 1.18
+        );
 
   const coords = turns.map((t, i) => {
     const x = turns.length === 1 ? padL + plotW * 0.5 : padL + (i / (turns.length - 1)) * plotW;
@@ -306,11 +514,12 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
       const isLast = idx === coords.length - 1;
       const isCompacted = t.deltaTokens <= -12_000;
       const pct = maxCtx > 0 ? Number(((t.usedTokens / maxCtx) * 100).toFixed(1)) : 0;
+      const ptEval = evaluateContextThreshold(t.usedTokens, maxCtx, budgetOpts);
       const col = isCompacted
         ? '#10b981'
-        : pct >= 80
+        : ptEval.level === 'critical'
           ? '#f43f5e'
-          : pct >= 60
+          : ptEval.level === 'warn'
             ? '#f59e0b'
             : '#38bdf8';
       const attrs = `data-pt-idx="${t.idx}" data-pt-used="${esc(fmtNum(t.usedTokens))}" data-pt-pct="${pct}" data-pt-delta="${esc(`${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}`)}" data-pt-drop="${isCompacted ? '1' : '0'}" data-pt-clock="${esc(fmtClock(t.timestampMs))}" data-pt-tps="${t.tps ? `${t.tps} tok/s` : ''}" data-pt-x="${x.toFixed(1)}" data-pt-y="${y.toFixed(1)}"`;
@@ -344,7 +553,7 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
         <line x1="${padL}" y1="${baseLineY}" x2="${w - padR}" y2="${baseLineY}" stroke="${gridCol}" stroke-width="1" />
         ${
           showWarnLine
-            ? `<line x1="${padL}" y1="${warnY.toFixed(1)}" x2="${w - padR}" y2="${warnY.toFixed(1)}" stroke="rgba(244,63,94,0.45)" stroke-width="1" stroke-dasharray="3 3" /><text x="${padL - 5}" y="${(warnY + 3).toFixed(1)}" text-anchor="end" fill="${isDark ? '#fda4af' : '#e11d48'}" font-size="8">80%</text>`
+            ? `<line x1="${padL}" y1="${warnY.toFixed(1)}" x2="${w - padR}" y2="${warnY.toFixed(1)}" stroke="rgba(244,63,94,0.45)" stroke-width="1" stroke-dasharray="3 3" /><text x="${padL - 5}" y="${(warnY + 3).toFixed(1)}" text-anchor="end" fill="${isDark ? '#fda4af' : '#e11d48'}" font-size="8">${esc(warnLabel)}</text>`
             : ''
         }
         <line class="cv-crosshair" x1="0" y1="${padT}" x2="0" y2="${baseLineY}" stroke="${isDark ? 'rgba(148,187,255,0.45)' : 'rgba(59,130,246,0.42)'}" stroke-width="1" stroke-dasharray="2 2" style="display:none;" />
@@ -360,8 +569,8 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
       <div class="cv-speed-tip" style="display:none;"></div>
     </div>
     <div class="cv-chart-foot">
-      <span>悬停曲线查看各轮走势 · 峰值 ${fmtNum(peakUsed)}</span>
-      <span>最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）</span>
+      <span>${esc(cdpT(`悬停曲线查看各轮走势 · 峰值 ${fmtNum(peakUsed)}`, `Hover curve for per-turn details · Peak ${fmtNum(peakUsed)}`))}</span>
+      <span>${esc(cdpT(`最新 #${lastTurn.idx}：${fmtNum(lastTurn.usedTokens)}（本轮 ${lastDeltaTxt}）`, `Latest #${lastTurn.idx}: ${fmtNum(lastTurn.usedTokens)} (${lastDeltaTxt})`))}</span>
     </div>
   `;
 }
@@ -372,7 +581,7 @@ function buildContextTrendSvg(s: SessionMetrics | null, trendMode: TrendMode, is
 function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDark: boolean): string {
   const pts = (s?.recentTurns ?? []).filter((t): t is SessionTurnPoint & { tps: number } => t.tps !== null && t.tps > 0);
   if (pts.length === 0) {
-    return `<div class="cv-empty">等待流式生成完成后显示各轮吞吐趋势</div>`;
+    return `<div class="cv-empty">${esc(cdpT('等待流式生成完成后显示各轮吞吐趋势', 'Throughput trend will appear after streaming completes'))}</div>`;
   }
 
   const w = 510;
@@ -425,8 +634,8 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
         <div class="cv-speed-tip" style="display:none;"></div>
       </div>
       <div class="cv-chart-foot">
-        <span>悬停柱体查看各轮速率 · 均值 ${avgTps} tok/s</span>
-        <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
+        <span>${esc(cdpT(`悬停柱体查看各轮速率 · 均值 ${avgTps} tok/s`, `Hover bars for turn speed · Avg ${avgTps} tok/s`))}</span>
+        <span>${esc(cdpT(`谷值 ${minTps} / 峰值 ${maxTps} tok/s`, `Min ${minTps} / Peak ${maxTps} tok/s`))}</span>
       </div>
     `;
   }
@@ -502,8 +711,8 @@ function buildSpeedChartSvg(s: SessionMetrics | null, mode: SpeedChartMode, isDa
       <div class="cv-speed-tip" style="display:none;"></div>
     </div>
     <div class="cv-chart-foot">
-      <span>移动鼠标悬浮追踪各轮速率 · 均值 ${avgTps} tok/s</span>
-      <span>谷值 ${minTps} / 峰值 ${maxTps} tok/s</span>
+      <span>${esc(cdpT(`移动鼠标悬浮追踪各轮速率 · 均值 ${avgTps} tok/s`, `Hover to inspect turn speed · Avg ${avgTps} tok/s`))}</span>
+      <span>${esc(cdpT(`谷值 ${minTps} / 峰值 ${maxTps} tok/s`, `Min ${minTps} / Peak ${maxTps} tok/s`))}</span>
     </div>
   `;
 }
@@ -546,8 +755,8 @@ function buildSessionHeatmapHtml(
   const dated = turns.filter((t) => typeof t.timestampMs === 'number' && t.timestampMs > 0);
   if (dated.length === 0) {
     return {
-      html: `<div class="cv-empty">当前会话尚无带时间戳的请求记录</div>`,
-      rangeLabel: '当前会话',
+      html: `<div class="cv-empty">${esc(cdpT('当前会话尚无带时间戳的请求记录', 'No timestamped requests in this chat yet'))}</div>`,
+      rangeLabel: cdpT('当前会话', 'Current chat'),
       spanText: '',
       unitText: ''
     };
@@ -578,7 +787,7 @@ function buildSessionHeatmapHtml(
     {
       colStepMs: 10_000,
       rows: 5,
-      unitText: '2秒/格',
+      unitText: cdpT('2秒/格', '2s/cell'),
       rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+4s' }, { row: 4, text: '+8s' }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtHMS
@@ -586,7 +795,7 @@ function buildSessionHeatmapHtml(
     {
       colStepMs: 30_000,
       rows: 5,
-      unitText: '6秒/格',
+      unitText: cdpT('6秒/格', '6s/cell'),
       rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+12s' }, { row: 4, text: '+24s' }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtHMS
@@ -594,7 +803,7 @@ function buildSessionHeatmapHtml(
     {
       colStepMs: 60_000,
       rows: 4,
-      unitText: '15秒/格',
+      unitText: cdpT('15秒/格', '15s/cell'),
       rowLabels: [{ row: 0, text: ':00' }, { row: 2, text: ':30' }, { row: 3, text: ':45' }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtHMS
@@ -602,81 +811,81 @@ function buildSessionHeatmapHtml(
     {
       colStepMs: 2 * 60_000,
       rows: 4,
-      unitText: '30秒/格',
-      rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: '+1分' }, { row: 3, text: '+90s' }],
+      unitText: cdpT('30秒/格', '30s/cell'),
+      rowLabels: [{ row: 0, text: '+0s' }, { row: 2, text: cdpT('+1分', '+1m') }, { row: 3, text: '+90s' }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtHMS
     },
     {
       colStepMs: 5 * 60_000,
       rows: 5,
-      unitText: '1分钟/格',
-      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+2分' }, { row: 4, text: '+4分' }],
+      unitText: cdpT('1分钟/格', '1m/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0分', '+0m') }, { row: 2, text: cdpT('+2分', '+2m') }, { row: 4, text: cdpT('+4分', '+4m') }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 10 * 60_000,
       rows: 5,
-      unitText: '2分钟/格',
-      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+4分' }, { row: 4, text: '+8分' }],
+      unitText: cdpT('2分钟/格', '2m/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0分', '+0m') }, { row: 2, text: cdpT('+4分', '+4m') }, { row: 4, text: cdpT('+8分', '+8m') }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 15 * 60_000,
       rows: 5,
-      unitText: '3分钟/格',
-      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+6分' }, { row: 4, text: '+12分' }],
+      unitText: cdpT('3分钟/格', '3m/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0分', '+0m') }, { row: 2, text: cdpT('+6分', '+6m') }, { row: 4, text: cdpT('+12分', '+12m') }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 30 * 60_000,
       rows: 6,
-      unitText: '5分钟/格',
-      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+10分' }, { row: 4, text: '+20分' }],
+      unitText: cdpT('5分钟/格', '5m/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0分', '+0m') }, { row: 2, text: cdpT('+10分', '+10m') }, { row: 4, text: cdpT('+20分', '+20m') }],
       formatColAxis: fmtHM,
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 60 * 60_000,
       rows: 6,
-      unitText: '10分钟/格',
+      unitText: cdpT('10分钟/格', '10m/cell'),
       rowLabels: [{ row: 0, text: ':00' }, { row: 2, text: ':20' }, { row: 4, text: ':40' }],
       formatColAxis: (ms) => {
         const d = new Date(ms);
-        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+        return cdpT(`${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`, `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}h`);
       },
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 2 * 60 * 60_000,
       rows: 4,
-      unitText: '30分钟/格',
-      rowLabels: [{ row: 0, text: '+0分' }, { row: 2, text: '+1时' }, { row: 3, text: '+90分' }],
+      unitText: cdpT('30分钟/格', '30m/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0分', '+0m') }, { row: 2, text: cdpT('+1时', '+1h') }, { row: 3, text: cdpT('+90分', '+90m') }],
       formatColAxis: (ms) => {
         const d = new Date(ms);
-        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+        return cdpT(`${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`, `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}h`);
       },
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 6 * 60 * 60_000,
       rows: 6,
-      unitText: '1小时/格',
-      rowLabels: [{ row: 0, text: '+0时' }, { row: 2, text: '+2时' }, { row: 4, text: '+4时' }],
+      unitText: cdpT('1小时/格', '1h/cell'),
+      rowLabels: [{ row: 0, text: cdpT('+0时', '+0h') }, { row: 2, text: cdpT('+2时', '+2h') }, { row: 4, text: cdpT('+4时', '+4h') }],
       formatColAxis: (ms) => {
         const d = new Date(ms);
-        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`;
+        return cdpT(`${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}时`, `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}h`);
       },
       formatSlotRange: fmtDateHM
     },
     {
       colStepMs: 86_400_000,
       rows: 6,
-      unitText: '4小时/格',
-      rowLabels: [{ row: 0, text: '00时' }, { row: 2, text: '08时' }, { row: 4, text: '16时' }],
+      unitText: cdpT('4小时/格', '4h/cell'),
+      rowLabels: [{ row: 0, text: cdpT('00时', '00h') }, { row: 2, text: cdpT('08时', '08h') }, { row: 4, text: cdpT('16时', '16h') }],
       formatColAxis: (ms) => {
         const d = new Date(ms);
         return `${d.getMonth() + 1}/${d.getDate()}`;
@@ -798,8 +1007,11 @@ function buildSessionHeatmapHtml(
       const y = topAxisH + r * stepY;
       const tip =
         sl.requests > 0
-          ? `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} 次请求 · Token ${fmtNum(sl.tokens)} · 估 ${fmtCost(sl.costUsd, true)}`
-          : `${formatSlotRange(sl.startMs, sl.endMs)} · 无请求`;
+          ? cdpT(
+              `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} 次请求 · Token ${fmtNum(sl.tokens)} · 估 ${fmtCost(sl.costUsd, true)}`,
+              `${formatSlotRange(sl.startMs, sl.endMs)} · ${sl.requests} reqs · Tokens ${fmtNum(sl.tokens)} · Est ${fmtCost(sl.costUsd, true)}`
+            )
+          : cdpT(`${formatSlotRange(sl.startMs, sl.endMs)} · 无请求`, `${formatSlotRange(sl.startMs, sl.endMs)} · No requests`);
       const isEmpty = lvl === 0;
       const inset = isEmpty ? 0.4 : 0;
       const rx = (x + inset).toFixed(1);
@@ -831,8 +1043,8 @@ function buildSessionHeatmapHtml(
       </svg>
     </div>
     <div class="cv-hm-legend">
-      <span class="cv-lbl">活跃 ${activeSlots.length} 个时段 · 持续 ${spanText}（${unitText}）</span>
-      <span class="cv-hm-scale"><span>少</span>${legendSquares}<span>多</span></span>
+      <span class="cv-lbl">${esc(cdpT(`活跃 ${activeSlots.length} 个时段 · 持续 ${spanText}（${unitText}）`, `${activeSlots.length} active slots · Span ${spanText} (${unitText})`))}</span>
+      <span class="cv-hm-scale"><span>${esc(cdpT('少', 'Less'))}</span>${legendSquares}<span>${esc(cdpT('多', 'More'))}</span></span>
     </div>
   `;
   return { html, rangeLabel, spanText, unitText };
@@ -842,6 +1054,7 @@ function buildSessionHeatmapHtml(
 // 三个独立专属弹框正文渲染
 // ---------------------------------------------------------------------------
 function renderContextPopHtml(st: PopoverRenderState): string {
+  const nowMs = st.nowMs ?? Date.now();
   const s = st.session;
   const used = s?.contextUsedTokens ?? 0;
   const max = s?.contextMaxTokens ?? 0;
@@ -855,19 +1068,32 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
   const cats = s?.categories ?? [];
   const catSum = cats.reduce((acc, c) => acc + c.tokens, 0) || used || 1;
-  const showCompact = max > 0 && pct >= 80;
+  const budgetOpts: ContextBudgetOptions = {
+    enabled: st.contextBudgetWarnEnabled !== false,
+    softK: st.contextBudgetSoftK,
+    hardK: st.contextBudgetHardK
+  };
+  const ctxEval = evaluateContextThreshold(used, max, budgetOpts, {
+    cacheHitRate: s?.cacheHitRate,
+    totalCacheReadTokens: cacheTok
+  });
+  const showCompact = max > 0 && ctxEval.showCompact;
 
   const posDeltas = turns.filter((t) => t.deltaTokens > 0).map((t) => t.deltaTokens);
   const avgStepGrow = posDeltas.length > 0 ? posDeltas.reduce((a, b) => a + b, 0) / posDeltas.length : 0;
-  const safeCap = max * 0.8;
+  const safeCap = ctxEval.effectiveCritTokens > 0 ? ctxEval.effectiveCritTokens : max * 0.8;
+  const isBudgetDriven = budgetOpts.enabled !== false && max > 0 && ctxEval.hardBudgetTokens < max * 0.8;
+  const capTag = isBudgetDriven ? `${Math.round(safeCap / 1000)}K` : '80%';
   const etaTxt =
     max <= 0
       ? ''
       : used >= safeCap
-        ? '已超 80% 警戒线'
+        ? isBudgetDriven
+          ? cdpT(`已超 ${capTag} 缓读红线`, `Over ${capTag} cache-burn line`)
+          : cdpT('已超 80% 警戒线', 'Over 80% threshold')
         : avgStepGrow > 500
-          ? `距 80% 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`
-          : `距 80% 尚余 ${fmtNum(safeCap - used)}`;
+          ? cdpT(`距 ${capTag} 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`, `~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} turns to ${capTag}`)
+          : cdpT(`距 ${capTag} 尚余 ${fmtNum(safeCap - used)}`, `${fmtNum(safeCap - used)} left to ${capTag}`);
 
   const uncachedPromptEq = freshTok + cacheTok;
   const cacheSavePct = uncachedPromptEq > 0 ? Math.round(((cacheTok * 0.9) / uncachedPromptEq) * 100) : 0;
@@ -878,14 +1104,24 @@ function renderContextPopHtml(st: PopoverRenderState): string {
 
   const statusMeta =
     !s || max <= 0
-      ? { cls: '', txt: '读取中' }
+      ? { cls: '', txt: cdpT('读取中', 'Loading') }
       : s.compactingInProgress
-        ? { cls: 'is-warn', txt: '压缩中…' }
-        : pct >= 80
-          ? { cls: 'is-danger', txt: '临界警戒' }
-          : pct >= 60
-            ? { cls: 'is-warn', txt: '水位偏高' }
-            : { cls: 'is-ok', txt: '充裕' };
+        ? { cls: 'is-warn', txt: cdpT('压缩中…', 'Compacting...') }
+        : ctxEval.level === 'critical'
+          ? {
+              cls: 'is-danger',
+              txt: ctxEval.triggerSource === 'token_budget'
+                ? cdpT(`超 ${Math.round(ctxEval.hardBudgetTokens / 1000)}K 红线`, `>${Math.round(ctxEval.hardBudgetTokens / 1000)}K Budget`)
+                : cdpT('临界警戒', 'Critical')
+            }
+          : ctxEval.level === 'warn'
+            ? {
+                cls: 'is-warn',
+                txt: ctxEval.triggerSource === 'token_budget'
+                  ? cdpT(`偏高 · >${Math.round(ctxEval.softBudgetTokens / 1000)}K`, `High · >${Math.round(ctxEval.softBudgetTokens / 1000)}K`)
+                  : cdpT('水位偏高', 'Elevated')
+              }
+            : { cls: 'is-ok', txt: cdpT('充裕', 'Healthy') };
 
   const mainSegsHtml =
     cats.length > 0 && max > 0
@@ -895,7 +1131,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
             return `<span class="cv-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)} (${c.percent}%)"></span>`;
           })
           .join('')
-      : `<span class="cv-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${pct >= 80 ? '#f43f5e' : pct >= 60 ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
+      : `<span class="cv-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${ctxEval.level === 'critical' ? '#f43f5e' : ctxEval.level === 'warn' ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
 
   const cacheBase = Math.max(1, freshTok + cacheTok + outTok);
   const subSegsHtml =
@@ -909,14 +1145,14 @@ function renderContextPopHtml(st: PopoverRenderState): string {
             .join('')
         : `<span class="cv-seg-bar" style="width:100%;background:rgba(148,163,184,0.26)"></span>`
       : [
-          { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
-          { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
-          { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+          { lbl: cdpT('新增输入', 'New Input'), val: freshTok, col: '#38bdf8' },
+          { lbl: cdpT('缓存读取', 'Cache Read'), val: cacheTok, col: '#10b981' },
+          { lbl: cdpT('模型输出', 'Output'), val: outTok, col: '#a78bfa' }
         ]
           .filter((x) => x.val > 0)
           .map(
             (x) =>
-              `<span class="cv-seg-bar" style="width:${((x.val / cacheBase) * 100).toFixed(2)}%;background:${x.col}" title="${x.lbl}: ${fmtNum(x.val)}"></span>`
+              `<span class="cv-seg-bar" style="width:${((x.val / cacheBase) * 100).toFixed(2)}%;background:${x.col}" title="${esc(x.lbl)}: ${fmtNum(x.val)}"></span>`
           )
           .join('') || `<span class="cv-seg-bar" style="width:100%;background:rgba(148,163,184,0.26)"></span>`;
 
@@ -930,28 +1166,24 @@ function renderContextPopHtml(st: PopoverRenderState): string {
                 `<span class="cv-legend-item"><span class="cv-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>${esc(c.label)} ${fmtNum(c.tokens)}</span>`
             )
             .join('')
-        : '<span class="cv-legend-item">等待会话产生上下文分类明细</span>'
+        : `<span class="cv-legend-item">${esc(cdpT('等待会话产生上下文分类明细', 'Waiting for context category breakdown'))}</span>`
       : `
-        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>新增 ${fmtNum(freshTok)}</span>
-        <span class="cv-legend-item"><span class="cv-dot" style="background:#10b981"></span>缓读 ${fmtNum(cacheTok)}</span>
-        <span class="cv-legend-item"><span class="cv-dot" style="background:#a78bfa"></span>输出 ${fmtNum(outTok)}</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>${esc(cdpT('新增', 'New'))} ${fmtNum(freshTok)}</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#10b981"></span>${esc(cdpT('缓读', 'Cache'))} ${fmtNum(cacheTok)}</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#a78bfa"></span>${esc(cdpT('输出', 'Out'))} ${fmtNum(outTok)}</span>
       `;
 
-  const vizButtons = CONTEXT_VIZ_SPECS.map(
-    (spec) =>
-      `<button type="button" class="cv-viz-btn${spec.id === st.vizStyle ? ' is-active' : ''}" data-viz="${spec.id}" title="${esc(spec.label)}：${esc(spec.desc)}">${spec.short}</button>`
-  ).join('');
+  const curLoc = getCdpLocale();
+  const vizButtons = CONTEXT_VIZ_SPECS.map((spec) => {
+    const locSpec = getContextVizLocalized(spec, curLoc);
+    return `<button type="button" class="cv-viz-btn${spec.id === st.vizStyle ? ' is-active' : ''}" data-viz="${spec.id}" title="${esc(locSpec.label)}: ${esc(locSpec.desc)}">${esc(locSpec.short)}</button>`;
+  }).join('');
 
   const cacheWinPill = (() => {
-    if (!s?.lastRequestAtMs) return '';
-    const remainSec = Math.max(0, Math.floor((300_000 - (Date.now() - s.lastRequestAtMs)) / 1000));
-    if (remainSec > 0) {
-      const m = Math.floor(remainSec / 60);
-      const sec = remainSec % 60;
-      const remTxt = `${m}:${String(sec).padStart(2, '0')}`;
-      return `<span class="cv-pill is-ok" title="提示缓存 5 分钟估算热窗（剩余 ${remTxt}）">热窗 ${remTxt}</span>`;
-    }
-    return '';
+    if (st.cacheTtlEnabled === false || !s?.lastRequestAtMs) return '';
+    const win = computeCacheWindowCountdown(s.lastRequestAtMs, nowMs);
+    if (!win || !win.text) return '';
+    return `<span class="cv-pill is-ok" data-cache-win-at="${s.lastRequestAtMs}" title="${esc(win.title)}">${esc(win.text)}</span>`;
   })();
 
   return `
@@ -959,15 +1191,37 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       <div class="cv-top-pills">
         ${renderPopSwitchBar('context')}
         <span class="cv-model-badge" title="${esc(st.modelLabel)}">${esc(st.modelLabel)}</span>
-        <span class="cv-pill ${statusMeta.cls}">${statusMeta.txt}</span>
+        <span class="cv-pill ${statusMeta.cls}">${esc(statusMeta.txt)}</span>
         ${cacheWinPill}
-        ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn" title="本会话累计已触发 ${s.compactionCount} 次上下文压缩">压缩 ${s.compactionCount}</span>` : ''}
-        ${s?.contextEstimatedAfterCompaction ? `<span class="cv-pill is-ok" title="已依据静态基础上下文与压缩摘要长度实时更新（释放约 ${fmtNum(s.lastCompactionFreedTokens ?? 0)}），下轮对话自动校准">实时估算</span>` : ''}
+        ${(() => {
+          const xr = st.contextXray;
+          if (!xr) return '';
+          const parts: string[] = [];
+          const ttl = xr.cacheTtl;
+          if (st.cacheTtlEnabled !== false) {
+            const liveTtl = computeCacheTtlCountdown(ttl, nowMs);
+            if (liveTtl && liveTtl.text) {
+              const ttlDataAttrs =
+                ttl.lastRequestAtMs && ttl.lastRequestAtMs > 0 && ttl.ttlSec > 0
+                  ? ` data-cache-ttl-at="${ttl.lastRequestAtMs}" data-cache-ttl-sec="${ttl.ttlSec}" data-cache-ttl-family="${esc(ttl.modelFamily)}"`
+                  : '';
+              parts.push(
+                `<span class="cv-pill ${liveTtl.cls}"${ttlDataAttrs} title="${esc(liveTtl.title)}">${esc(liveTtl.text)}</span>`
+              );
+            }
+          }
+          if (st.contextXrayEnabled !== false && (xr.pollutionTier === 'heavy' || xr.pollutionTier === 'polluted')) {
+            parts.push(`<span class="cv-pill is-danger" title="${esc(xr.pollutionReason)}">${esc(xr.pollutionTier === 'polluted' ? cdpT('重度污染', 'Polluted') : cdpT('压缩偏高', 'Heavy Compaction'))}</span>`);
+          }
+          return parts.join('');
+        })()}
+        ${s && s.compactionCount > 0 ? `<span class="cv-pill is-warn" title="${esc(cdpT(`本会话累计已触发 ${s.compactionCount} 次上下文压缩`, `${s.compactionCount} context compactions in this chat`))}">${esc(cdpT(`压缩 ${s.compactionCount}`, `Compact ${s.compactionCount}`))}</span>` : ''}
+        ${s?.contextEstimatedAfterCompaction ? `<span class="cv-pill is-ok" title="${esc(cdpT(`已依据静态基础上下文与压缩摘要长度实时更新（释放约 ${fmtNum(s.lastCompactionFreedTokens ?? 0)}），下轮对话自动校准`, `Live estimate from static base + summary (~${fmtNum(s.lastCompactionFreedTokens ?? 0)} freed); calibrates next turn`))}">${esc(cdpT('实时估算', 'Live Est.'))}</span>` : ''}
       </div>
       <div class="cv-top-acts">
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新数据">↻</button>
-        <button type="button" class="cv-icon-btn" data-act="open-lab" title="打开 Model Lab 元素周期表">✦</button>
-        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新数据', 'Refresh'))}">↻</button>
+        ${st.effortSliderEnabled !== false ? `<button type="button" class="cv-icon-btn" data-act="open-lab" title="${esc(cdpT('打开 Model Lab 元素周期表', 'Open Model Lab'))}">✦</button>` : ''}
+        <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
 
@@ -984,69 +1238,72 @@ function renderContextPopHtml(st: PopoverRenderState): string {
             </div>
             ${
               showCompact
-                ? `<button type="button" class="cv-compact-btn" data-act="compact" title="上下文已超过 80%，安全发送 /compact 压缩（若输入框已有草稿不会覆盖）">⚡ 压缩</button>`
-                : `<span class="cv-eta-hint">${esc(s?.contextEstimatedAfterCompaction && (s.lastCompactionFreedTokens ?? 0) > 0 ? `已释放 ~${fmtNum(s.lastCompactionFreedTokens ?? 0)} · 下轮校准` : etaTxt)}</span>`
+                ? `<div style="display:flex;gap:5px;align-items:center;">
+                     <button type="button" class="cv-compact-btn" data-act="compact" title="${esc(cdpT(`上下文已达 ${capTag} 红线，安全发送 /compact 压缩（若输入框已有草稿不会覆盖）`, `Context reached ${capTag} threshold; safely run /compact (will not overwrite drafts)`))}">⚡ ${esc(cdpT('压缩', 'Compact'))}</button>
+                     <button type="button" class="cv-compact-btn" data-act="handoff" title="${esc(cdpT('一键生成脱敏 Smart Handoff 交接包并复制到剪贴板，可新建对话无缝接力', 'Copy redacted Smart Handoff package to continue in a new chat'))}">📋 ${esc(cdpT('交接', 'Handoff'))}</button>
+                   </div>`
+                : `<span class="cv-eta-hint">${esc(s?.contextEstimatedAfterCompaction && (s.lastCompactionFreedTokens ?? 0) > 0 ? cdpT(`已释放 ~${fmtNum(s.lastCompactionFreedTokens ?? 0)} · 下轮校准`, `~${fmtNum(s.lastCompactionFreedTokens ?? 0)} freed · calibrates next turn`) : etaTxt)}</span>`
             }
           </div>
           <div class="cv-rem-line">
-            <span>${max > 0 ? `已占 ${pct}% · 剩余 ${fmtNum(rem)}` : '当前会话上下文尚未就绪'}</span>
+            <span>${max > 0 ? esc(cdpT(`已占 ${pct}% · 剩余 ${fmtNum(rem)}`, `${pct}% used · ${fmtNum(rem)} left`)) : esc(cdpT('当前会话上下文尚未就绪', 'Context metrics not ready yet'))}</span>
             ${showCompact ? `<span class="cv-eta-warn">${esc(etaTxt)}</span>` : ''}
           </div>
           ${st.compactNotice ? `<div class="cv-notice">${esc(st.compactNotice)}</div>` : ''}
 
           <div class="cv-track-head">
-            <span class="cv-lbl">双轨结构</span>
+            <span class="cv-lbl">${esc(cdpT('双轨结构', 'Dual Track'))}</span>
             <div class="cv-seg">
-              <button type="button" class="${st.subTrack === 'comp' ? 'is-active' : ''}" data-subtrack="comp">已用构成</button>
-              <button type="button" class="${st.subTrack === 'cache' ? 'is-active' : ''}" data-subtrack="cache">缓存结构</button>
+              <button type="button" class="${st.subTrack === 'comp' ? 'is-active' : ''}" data-subtrack="comp">${esc(cdpT('已用构成', 'Breakdown'))}</button>
+              <button type="button" class="${st.subTrack === 'cache' ? 'is-active' : ''}" data-subtrack="cache">${esc(cdpT('缓存结构', 'Cache Split'))}</button>
             </div>
           </div>
-          <div class="cv-main-track" title="主轨：当前占用占模型窗口上限比例（60% 偏高 / 80% 警戒）">
+          <div class="cv-main-track" title="${esc(cdpT('主轨：当前占用占模型窗口上限比例（60% 偏高 / 80% 警戒）', 'Main track: usage vs model window (60% elevated / 80% critical)'))}">
             <div class="cv-zone-warn"></div>
             <div class="cv-zone-crit"></div>
             ${mainSegsHtml}
           </div>
-          <div class="cv-sub-track" title="副轨：内部构成放大至 100%">
+          <div class="cv-sub-track" title="${esc(cdpT('副轨：内部构成放大至 100%', 'Sub track: internal composition scaled to 100%'))}">
             ${subSegsHtml}
           </div>
           <div class="cv-legend">${legendHtml}</div>
         </div>
       </div>
-      <div class="cv-viz-bar" role="group" aria-label="切换上下文占比样式">${vizButtons}</div>
+      <div class="cv-viz-bar" role="group" aria-label="${esc(cdpT('切换上下文占比样式', 'Switch context visualization style'))}">${vizButtons}</div>
     </div>
 
     <div class="cv-kpi-4">
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">缓存命中</div>
-        <div class="cv-kpi-val is-save">${s ? `${s.cacheHitRate}%` : '--'}</div>
-        <div class="cv-kpi-sub">缓读 ${fmtNum(cacheTok)}</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('缓存命中', 'Cache Hit'))}</div>
+        <div class="cv-kpi-val ${ctxEval.isLongLoopCacheAmplified ? 'is-warn' : 'is-save'}">${s ? `${s.cacheHitRate}%` : '--'}</div>
+        <div class="cv-kpi-sub" title="${esc(ctxEval.isLongLoopCacheAmplified ? cdpT('高上下文下反复重读缓存会显著加速额度消耗，建议尽快压缩或切新对话', 'High-context cache re-reads amplify quota burn; compact or start a fresh chat soon') : '')}">${ctxEval.isLongLoopCacheAmplified ? esc(cdpT(`缓读 ${fmtNum(cacheTok)} · 放大区`, `Read ${fmtNum(cacheTok)} · High burn`)) : `${esc(cdpT('缓读', 'Read'))} ${fmtNum(cacheTok)}`}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">本会话总计</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('本会话总计', 'Chat Total'))}</div>
         <div class="cv-kpi-val">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</div>
-        <div class="cv-kpi-sub">输出 ${fmtNum(outTok)}</div>
+        <div class="cv-kpi-sub">${esc(cdpT('输出', 'Out'))} ${fmtNum(outTok)}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">流式 / 首字</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('流式 / 首字', 'TPS / TTFT'))}</div>
         <div class="cv-kpi-val is-speed">${s?.streamingTps ? `${s.streamingTps}` : '--'}</div>
         <div class="cv-kpi-sub">${s?.avgTtftMs ? `TTFT ${fmtSecShort(s.avgTtftMs)}` : 'tok/s'}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">参考估算</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('参考估算', 'Est. Cost'))}</div>
         <div class="cv-kpi-val">${s ? fmtCost(s.estimatedCostUsd) : '--'}</div>
-        <div class="cv-kpi-sub">${estSavedUsd > 0.005 ? `缓存省 ${fmtCost(estSavedUsd)}` : '本地测算'}</div>
+        <div class="cv-kpi-sub">${estSavedUsd > 0.005 ? esc(cdpT(`缓存省 ${fmtCost(estSavedUsd)}`, `Saved ${fmtCost(estSavedUsd)}`)) : esc(cdpT('本地测算', 'Local est.'))}</div>
       </div>
     </div>
 
     <div class="cv-card cv-card-grow cv-trend-card">
       <div class="cv-sec-title">
-        <span title="展示每轮发送给模型的上下文体积变化：总量=累计上下文体积，单轮增量=每轮净增减（绿色表示压缩释放）">每轮上下文变化</span>
+        <span title="${esc(cdpT('展示每轮发送给模型的上下文体积变化：总量=累计上下文体积，单轮增量=每轮净增减（绿色表示压缩释放）', 'Per-turn context trajectory: Total = cumulative tokens, Delta = net per-turn change (green = compaction)'))}">${esc(cdpT('每轮上下文变化', 'Context Trend per Turn'))}</span>
         <div class="cv-seg">
-          <button type="button" class="${st.trendMode === 'total' ? 'is-active' : ''}" data-trend="total">每轮总量</button>
-          <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">单轮增量</button>
+          <button type="button" class="${st.trendMode === 'total' ? 'is-active' : ''}" data-trend="total">${esc(cdpT('每轮总量', 'Total'))}</button>
+          <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">${esc(cdpT('单轮增量', 'Delta'))}</button>
         </div>
       </div>
-      ${buildContextTrendSvg(s, st.trendMode, st.isDark)}
+      ${buildContextTrendSvg(s, st.trendMode, st.isDark, budgetOpts)}
     </div>
 
     ${
@@ -1054,24 +1311,24 @@ function renderContextPopHtml(st: PopoverRenderState): string {
         ? `
       <div class="cv-card">
         <div class="cv-sec-title" style="margin-bottom:4px;">
-          <span>最新第 ${latestTurn.idx} 轮调用明细</span>
+          <span>${esc(cdpT(`最新第 ${latestTurn.idx} 轮调用明细`, `Latest Turn #${latestTurn.idx} Details`))}</span>
           <span>${fmtClock(latestTurn.timestampMs)} · ${esc(shortModel(latestTurn.modelName !== 'Unknown' ? latestTurn.modelName : st.modelLabel))}</span>
         </div>
         <div class="cv-latest-grid">
           <div class="cv-latest-cell">
-            <div class="cv-latest-k">上下文增量</div>
+            <div class="cv-latest-k">${esc(cdpT('上下文增量', 'Context Delta'))}</div>
             <div class="cv-latest-v ${latestTurn.deltaTokens < 0 ? 'is-down' : 'is-up'}">${latestTurn.deltaTokens >= 0 ? '+' : ''}${fmtNum(latestTurn.deltaTokens)}</div>
           </div>
           <div class="cv-latest-cell">
-            <div class="cv-latest-k">新增 / 缓读</div>
+            <div class="cv-latest-k">${esc(cdpT('新增 / 缓读', 'New / Cache'))}</div>
             <div class="cv-latest-v">${fmtNum(latestTurn.inputTokens)} / ${fmtNum(latestTurn.cacheReadTokens)}</div>
           </div>
           <div class="cv-latest-cell">
-            <div class="cv-latest-k">本轮产出</div>
-            <div class="cv-latest-v">${fmtNum(latestTurn.outputTokens)}${latestTurn.thinkingTokens > 0 ? ` (思${fmtNum(latestTurn.thinkingTokens)})` : ''}</div>
+            <div class="cv-latest-k">${esc(cdpT('本轮产出', 'Turn Output'))}</div>
+            <div class="cv-latest-v">${fmtNum(latestTurn.outputTokens)}${latestTurn.thinkingTokens > 0 ? esc(cdpT(` (思${fmtNum(latestTurn.thinkingTokens)})`, ` (think ${fmtNum(latestTurn.thinkingTokens)})`)) : ''}</div>
           </div>
           <div class="cv-latest-cell">
-            <div class="cv-latest-k">速率 / 耗时</div>
+            <div class="cv-latest-k">${esc(cdpT('速率 / 耗时', 'Speed / Time'))}</div>
             <div class="cv-latest-v">${latestTurn.tps ? `${latestTurn.tps} t/s` : '—'} · ${fmtSecShort(latestTurn.durationMs ?? latestTurn.streamingMs)}</div>
           </div>
         </div>
@@ -1099,12 +1356,12 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
 
   const speedTone =
     avgTps === null
-      ? { cls: '', txt: '待生成' }
+      ? { cls: '', txt: cdpT('待生成', 'Idle') }
       : avgTps >= 95
-        ? { cls: 'is-ok', txt: '极速流畅' }
+        ? { cls: 'is-ok', txt: cdpT('极速流畅', 'Blazing') }
         : avgTps >= 50
-          ? { cls: 'is-warn', txt: '高效稳健' }
-          : { cls: 'is-danger', txt: '深度思考 / 偏慢' };
+          ? { cls: 'is-warn', txt: cdpT('高效稳健', 'Steady') }
+          : { cls: 'is-danger', txt: cdpT('深度思考 / 偏慢', 'Deep Think / Slow') };
 
   const recentRows = [...turns].reverse().slice(0, 6);
 
@@ -1113,56 +1370,56 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
       <div class="cv-top-pills">
         ${renderPopSwitchBar('speed')}
         <span class="cv-model-badge">${esc(st.modelLabel)}</span>
-        <span class="cv-pill ${speedTone.cls}">⚡ ${speedTone.txt}</span>
+        <span class="cv-pill ${speedTone.cls}">⚡ ${esc(speedTone.txt)}</span>
       </div>
       <div class="cv-top-acts">
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新速度数据">↻</button>
-        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新速度数据', 'Refresh speed data'))}">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
 
     <div class="cv-kpi-2" style="margin-bottom:7px;">
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">会话平均流式速率</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('会话平均流式速率', 'Avg Streaming Speed'))}</div>
         <div class="cv-kpi-val is-speed">${avgTps !== null ? `${avgTps} tok/s` : '-- tok/s'}</div>
-        <div class="cv-kpi-sub">基于 ${s?.generationCount ?? 0} 轮流式输出</div>
+        <div class="cv-kpi-sub">${esc(cdpT(`基于 ${s?.generationCount ?? 0} 轮流式输出`, `Across ${s?.generationCount ?? 0} turns`))}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">单轮峰值速率</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('单轮峰值速率', 'Peak Turn Speed'))}</div>
         <div class="cv-kpi-val">${peakTps !== null ? `${peakTps} tok/s` : '-- tok/s'}</div>
-        <div class="cv-kpi-sub">最高纯流式吞吐</div>
+        <div class="cv-kpi-sub">${esc(cdpT('最高纯流式吞吐', 'Highest streaming throughput'))}</div>
       </div>
     </div>
 
     <div class="cv-kpi-4">
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">平均首字</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('平均首字', 'Avg TTFT'))}</div>
         <div class="cv-kpi-val">${fmtSecShort(ttftMs)}</div>
-        <div class="cv-kpi-sub">TTFT 响应</div>
+        <div class="cv-kpi-sub">${esc(cdpT('TTFT 响应', 'Time to first token'))}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">平均总耗时</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('平均总耗时', 'Avg Duration'))}</div>
         <div class="cv-kpi-val">${fmtSecShort(avgDurMs)}</div>
-        <div class="cv-kpi-sub">端到端单轮</div>
+        <div class="cv-kpi-sub">${esc(cdpT('端到端单轮', 'End-to-end turn'))}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">深度思考</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('深度思考', 'Thinking'))}</div>
         <div class="cv-kpi-val">${thinkTok > 0 ? fmtNum(thinkTok) : '--'}</div>
-        <div class="cv-kpi-sub">占输出 ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
+        <div class="cv-kpi-sub">${esc(cdpT('占输出', 'Share'))} ${outTok > 0 ? `${thinkPct}%` : '--'}</div>
       </div>
       <div class="cv-kpi">
-        <div class="cv-kpi-lbl">有效轮次</div>
+        <div class="cv-kpi-lbl">${esc(cdpT('有效轮次', 'Valid Turns'))}</div>
         <div class="cv-kpi-val">${turns.filter((t) => t.tps).length}/${s?.generationCount ?? 0}</div>
-        <div class="cv-kpi-sub">步数 ${s?.stepCount ?? 0}</div>
+        <div class="cv-kpi-sub">${esc(cdpT('步数', 'Steps'))} ${s?.stepCount ?? 0}</div>
       </div>
     </div>
 
     <div class="cv-card">
       <div class="cv-sec-title">
-        <span>各轮吞吐速率走势</span>
+        <span>${esc(cdpT('各轮吞吐速率走势', 'Throughput Trend'))}</span>
         <div class="cv-seg">
-          <button type="button" class="${st.speedChart === 'line' ? 'is-active' : ''}" data-speedchart="line">趋势图</button>
-          <button type="button" class="${st.speedChart === 'bar' ? 'is-active' : ''}" data-speedchart="bar">柱状图</button>
+          <button type="button" class="${st.speedChart === 'line' ? 'is-active' : ''}" data-speedchart="line">${esc(cdpT('趋势图', 'Line'))}</button>
+          <button type="button" class="${st.speedChart === 'bar' ? 'is-active' : ''}" data-speedchart="bar">${esc(cdpT('柱状图', 'Bar'))}</button>
         </div>
       </div>
       ${buildSpeedChartSvg(s, st.speedChart, st.isDark)}
@@ -1171,15 +1428,15 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
         <span class="cv-seg-bar" style="width:${outTok > 0 ? thinkPct : 0}%;background:#f59e0b"></span>
       </div>
       <div class="cv-legend">
-        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>正文响应 ${fmtNum(respTok)} (${outTok > 0 ? respPct : 0}%)</span>
-        <span class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考 ${fmtNum(thinkTok)} (${outTok > 0 ? thinkPct : 0}%)</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#38bdf8"></span>${esc(cdpT('正文响应', 'Answer'))} ${fmtNum(respTok)} (${outTok > 0 ? respPct : 0}%)</span>
+        <span class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>${esc(cdpT('深度思考', 'Thinking'))} ${fmtNum(thinkTok)} (${outTok > 0 ? thinkPct : 0}%)</span>
       </div>
     </div>
 
     <div class="cv-card cv-card-grow">
       <div class="cv-sec-title">
-        <span>逐轮性能明细</span>
-        <span>最新 ${recentRows.length} 轮</span>
+        <span>${esc(cdpT('逐轮性能明细', 'Per-Turn Performance'))}</span>
+        <span>${esc(cdpT(`最新 ${recentRows.length} 轮`, `Last ${recentRows.length} turns`))}</span>
       </div>
       ${
         recentRows.length > 0
@@ -1187,13 +1444,13 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
               <table class="cv-tbl">
                 <thead>
                   <tr>
-                    <th>时间</th>
-                    <th>轮次</th>
-                    <th>模型</th>
-                    <th class="r">首字</th>
-                    <th class="r">耗时</th>
-                    <th class="r">速率</th>
-                    <th class="r">产出 / 增量</th>
+                    <th>${esc(cdpT('时间', 'Time'))}</th>
+                    <th>${esc(cdpT('轮次', 'Turn'))}</th>
+                    <th>${esc(cdpT('模型', 'Model'))}</th>
+                    <th class="r">${esc(cdpT('首字', 'TTFT'))}</th>
+                    <th class="r">${esc(cdpT('耗时', 'Dur'))}</th>
+                    <th class="r">${esc(cdpT('速率', 'TPS'))}</th>
+                    <th class="r">${esc(cdpT('产出 / 增量', 'Out / Delta'))}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1216,7 +1473,7 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
                 </tbody>
               </table>
             </div>`
-          : '<div class="cv-empty">尚无逐轮性能明细记录。</div>'
+          : `<div class="cv-empty">${esc(cdpT('尚无逐轮性能明细记录。', 'No per-turn performance records yet.'))}</div>`
       }
     </div>
   `;
@@ -1239,9 +1496,9 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
       : 0;
 
   const donutParts = [
-    { lbl: '新增输入', val: freshTok, col: '#38bdf8' },
-    { lbl: '缓存读取', val: cacheTok, col: '#10b981' },
-    { lbl: '模型输出', val: outTok, col: '#a78bfa' }
+    { lbl: cdpT('新增输入', 'New Input'), val: freshTok, col: '#38bdf8' },
+    { lbl: cdpT('缓存读取', 'Cache Read'), val: cacheTok, col: '#10b981' },
+    { lbl: cdpT('模型输出', 'Output'), val: outTok, col: '#a78bfa' }
   ];
   const donutTotal = Math.max(1, freshTok + cacheTok + outTok);
   const dr = 30;
@@ -1260,48 +1517,52 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
 
   return `
     <div class="cv-session-stack">
-      <div class="cv-card" style="margin-bottom:0;">
+      <div class="cv-card cv-session-summary">
         <div class="cv-sec-title">
-          <span>当前会话 Token 构成</span>
-          <span>估 ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
+          <span>${esc(cdpT('当前会话 Token 构成', 'Session Token Breakdown'))}</span>
+          <span>${esc(cdpT('估', 'Est.'))} ${s ? fmtCost(s.estimatedCostUsd) : '$0.00'}</span>
         </div>
-        <div class="cv-donut-wide">
+        <div class="cv-donut-head">
           <svg class="cv-donut-svg" viewBox="0 0 76 76" aria-hidden="true">
             <circle cx="38" cy="38" r="${dr}" fill="none" stroke="${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}" stroke-width="8.5" />
             ${donutRings}
             <text x="38" y="36" text-anchor="middle" fill="${isDark ? '#f1f5f9' : '#0f172a'}" font-size="11" font-weight="700">${sessionTotal > 0 ? fmtNum(sessionTotal) : '--'}</text>
-            <text x="38" y="47" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="7.5">本会话</text>
+            <text x="38" y="47" text-anchor="middle" fill="${isDark ? '#989fae' : '#64748b'}" font-size="7.5">${esc(cdpT('本会话', 'Session'))}</text>
           </svg>
-          <div class="cv-donut-metrics">
-            ${donutParts
-              .map(
-                (p) => `
-              <div class="cv-donut-cell">
-                <div class="cv-legend-item"><span class="cv-dot" style="background:${p.col}"></span>${p.lbl}</div>
-                <div class="cv-donut-cell-v"><strong>${fmtNum(p.val)}</strong> <span class="cv-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></div>
-              </div>`
-              )
-              .join('')}
+          ${
+            cacheTok > 0
+              ? `<div class="cv-save-strip" title="${esc(cdpT(`提示词缓存命中率 ${s?.cacheHitRate ?? 0}%，省约 ${cacheSavePct}% 输入费${estSavedUsd > 0.005 ? `（≈ ${fmtCost(estSavedUsd)}）` : ''}`, `Prompt cache hit ${s?.cacheHitRate ?? 0}%, saving ~${cacheSavePct}% input cost${estSavedUsd > 0.005 ? ` (~${fmtCost(estSavedUsd)})` : ''}`))}">
+                  <span class="cv-save-strip-main">✦ ${esc(cdpT(`缓存命中 ${s?.cacheHitRate ?? 0}%`, `Cache Hit ${s?.cacheHitRate ?? 0}%`))}</span>
+                  <span class="cv-save-strip-sub">${esc(cdpT(`省约 ${cacheSavePct}% 输入费`, `Saves ~${cacheSavePct}% input`))}</span>
+                  ${estSavedUsd > 0.005 ? `<span class="cv-save-strip-sub">${esc(cdpT(`约省 ${fmtCost(estSavedUsd)}`, `~${fmtCost(estSavedUsd)} saved`))}</span>` : ''}
+                </div>`
+              : `<div class="cv-save-strip is-muted">
+                  <span class="cv-save-strip-main">${esc(cdpT('本会话尚未命中缓存', 'No cache hits yet'))}</span>
+                  <span class="cv-save-strip-sub">${esc(cdpT(`累计 ${sessionTotal > 0 ? fmtNum(sessionTotal) : '0'} token`, `Total ${sessionTotal > 0 ? fmtNum(sessionTotal) : '0'} tokens`))}</span>
+                </div>`
+          }
+        </div>
+        <div class="cv-donut-metrics">
+          ${donutParts
+            .map(
+              (p) => `
             <div class="cv-donut-cell">
-              <div class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>深度思考</div>
-              <div class="cv-donut-cell-v"><strong>${fmtNum(thinkTok)}</strong></div>
-            </div>
+              <div class="cv-legend-item"><span class="cv-dot" style="background:${p.col}"></span>${esc(p.lbl)}</div>
+              <div class="cv-donut-cell-v"><strong>${fmtNum(p.val)}</strong> <span class="cv-lbl">(${sessionTotal > 0 ? Math.round((p.val / donutTotal) * 100) : 0}%)</span></div>
+            </div>`
+            )
+            .join('')}
+          <div class="cv-donut-cell">
+            <div class="cv-legend-item"><span class="cv-dot" style="background:#f59e0b"></span>${esc(cdpT('深度思考', 'Thinking'))}</div>
+            <div class="cv-donut-cell-v"><strong>${fmtNum(thinkTok)}</strong></div>
           </div>
         </div>
-        ${
-          cacheTok > 0
-            ? `<div class="cv-save-strip">
-                <span>✦ 提示词缓存命中率 ${s?.cacheHitRate ?? 0}%</span>
-                <span>省约 ${cacheSavePct}% 输入费${estSavedUsd > 0.005 ? `（≈ ${fmtCost(estSavedUsd)}）` : ''}</span>
-              </div>`
-            : ''
-        }
       </div>
 
-      <div class="cv-card cv-card-grow" style="margin-bottom:0;">
+      <div class="cv-card cv-card-grow">
         <div class="cv-sec-title">
-          <span>上下文解剖台 · 分类清单</span>
-          <span>${cats.length > 0 ? `${cats.length} 类 · ${fmtNum(used)}` : '暂无明细'}</span>
+          <span>${esc(cdpT('上下文解剖台 · 分类清单', 'Context X-Ray · Categories'))}</span>
+          <span>${cats.length > 0 ? esc(cdpT(`${cats.length} 类 · ${fmtNum(used)}`, `${cats.length} groups · ${fmtNum(used)}`)) : esc(cdpT('暂无明细', 'No data'))}</span>
         </div>
         ${
           cats.length > 0
@@ -1310,11 +1571,11 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
                   (c, idx) => `
                 <div class="cv-cat-item">
                   <div class="cv-cat-head">
-                    <span class="cv-legend-item" style="color:${isDark ? '#e2e8f0' : '#1e293b'};">
+                    <span class="cv-legend-item cv-cat-name" style="color:${isDark ? '#e2e8f0' : '#1e293b'};" title="${esc(c.label)}">
                       <span class="cv-dot" style="background:${CAT_COLORS[idx % CAT_COLORS.length]}"></span>
-                      <span>${esc(c.label)}</span>
+                      <span class="cv-cat-lbl">${esc(c.label)}</span>
                     </span>
-                    <span><strong>${fmtNum(c.tokens)}</strong> <span class="cv-lbl">(${c.percent}%)</span></span>
+                    <span class="cv-cat-val"><strong>${fmtNum(c.tokens)}</strong> <span class="cv-lbl">(${c.percent}%)</span></span>
                   </div>
                   <div class="cv-bar-track">
                     <div class="cv-bar-fill" style="width:${Math.min(100, c.percent)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}"></div>
@@ -1330,7 +1591,7 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
                 </div>`
                 )
                 .join('')}</div>`
-            : '<div class="cv-empty">当前会话尚未记录上下文分类拆解。</div>'
+            : `<div class="cv-empty">${esc(cdpT('当前会话尚未记录上下文分类拆解。', 'No context category breakdown recorded yet.'))}</div>`
         }
       </div>
     </div>
@@ -1339,7 +1600,7 @@ function renderSessionBreakdownHtml(s: SessionMetrics | null, isDark: boolean): 
 
 function fmtResetInfo(resetAtMs: number | null, resetTime: string | null): string {
   const ts = resetAtMs ?? (resetTime ? Date.parse(resetTime) : Number.NaN);
-  if (!Number.isFinite(ts) || ts <= 0) return '重置时间待同步';
+  if (!Number.isFinite(ts) || ts <= 0) return cdpT('重置时间待同步', 'Reset time syncing');
   const now = Date.now();
   const diff = ts - now;
   const d = new Date(ts);
@@ -1353,15 +1614,15 @@ function fmtResetInfo(resetAtMs: number | null, resetTime: string | null): strin
     ? `${pad(d.getHours())}:${pad(d.getMinutes())}`
     : `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-  if (diff <= 60_000) return `即将重置 · ${clockStr}`;
+  if (diff <= 60_000) return cdpT(`即将重置 · ${clockStr}`, `Resetting soon · ${clockStr}`);
   const totalMin = Math.floor(diff / 60_000);
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);
   const mins = totalMin % 60;
   let rel = '';
-  if (days > 0) rel = hours > 0 ? `${days}天${hours}时后` : `${days}天后`;
-  else if (hours > 0) rel = mins > 0 ? `${hours}时${mins}分后` : `${hours}小时后`;
-  else rel = `${mins}分后`;
+  if (days > 0) rel = hours > 0 ? cdpT(`${days}天${hours}时后`, `in ${days}d ${hours}h`) : cdpT(`${days}天后`, `in ${days}d`);
+  else if (hours > 0) rel = mins > 0 ? cdpT(`${hours}时${mins}分后`, `in ${hours}h ${mins}m`) : cdpT(`${hours}小时后`, `in ${hours}h`);
+  else rel = cdpT(`${mins}分后`, `in ${mins}m`);
   return `${rel} · ${clockStr}`;
 }
 
@@ -1411,15 +1672,19 @@ function renderQuotaWindowStripHtml(
 
   const renderTile = (title: string, badge: string, b: QuotaBucketItem | null): string => {
     if (!b) {
-      const fallback = quotaState === 'no_permission' ? '无权限读取' : quotaState === 'error' ? '暂未连接' : '同步中…';
+      const fallback = quotaState === 'no_permission'
+        ? cdpT('无权限读取', 'No access')
+        : quotaState === 'error'
+          ? cdpT('暂未连接', 'Disconnected')
+          : cdpT('同步中…', 'Syncing...');
       return `
         <div class="cv-qcard">
           <div class="cv-qcard-top">
-            <span class="cv-qcard-lbl">${title} <span class="cv-qbadge">${badge}</span></span>
+            <span class="cv-qcard-lbl">${esc(title)} <span class="cv-qbadge">${badge}</span></span>
             <span class="cv-qcard-pct mut">--%</span>
           </div>
           <div class="cv-qtrack"><div class="cv-qfill" style="width:0%"></div></div>
-          <div class="cv-qcard-reset">${fallback}</div>
+          <div class="cv-qcard-reset">${esc(fallback)}</div>
         </div>
       `;
     }
@@ -1429,26 +1694,26 @@ function renderQuotaWindowStripHtml(
     const resetTxt = fmtResetInfo(b.resetAtMs, b.resetTime);
     const paceTip =
       b.pacePercentPerHour !== null && b.pacePercentPerHour > 0
-        ? `当前消耗速率约 ${b.pacePercentPerHour.toFixed(1)}%/h`
-        : `${b.displayName || title} 剩余 ${pct}%`;
+        ? cdpT(`当前消耗速率约 ${b.pacePercentPerHour.toFixed(1)}%/h`, `Current burn rate ~${b.pacePercentPerHour.toFixed(1)}%/h`)
+        : cdpT(`${b.displayName || title} 剩余 ${pct}%`, `${b.displayName || title}: ${pct}% left`);
     return `
       <div class="cv-qcard" title="${esc(paceTip)}">
         <div class="cv-qcard-top">
-          <span class="cv-qcard-lbl">${title} <span class="cv-qbadge">${badge}</span></span>
+          <span class="cv-qcard-lbl">${esc(title)} <span class="cv-qbadge">${badge}</span></span>
           <span class="cv-qcard-pct ${pctCls}">${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%</span>
         </div>
         <div class="cv-qtrack">
           <div class="cv-qfill" style="width:${pct.toFixed(1)}%;background:${toneCol};"></div>
         </div>
-        <div class="cv-qcard-reset">重置 ${esc(resetTxt)}</div>
+        <div class="cv-qcard-reset">${esc(cdpT('重置', 'Reset'))} ${esc(resetTxt)}</div>
       </div>
     `;
   };
 
   return `
     <div class="cv-quota-2">
-      ${renderTile('5 小时额度', '5h', bucket5h)}
-      ${renderTile('7 天额度', '7d', bucket7d)}
+      ${renderTile(cdpT('5 小时额度', '5-Hour Quota'), '5h', bucket5h)}
+      ${renderTile(cdpT('7 天额度', '7-Day Quota'), '7d', bucket7d)}
     </div>
   `;
 }
@@ -1504,14 +1769,17 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
             const dur = r.durationMs ?? r.streamingMs;
             const durCls = !dur ? 'mut' : dur >= 30_000 ? 'slow' : dur >= 10_000 ? 'mid' : 'fast';
             const totalInput = r.inputTokens + r.cacheReadTokens;
-            const inTip = `第 #${r.idx} 轮 · 新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`;
+            const inTip = cdpT(
+              `第 #${r.idx} 轮 · 新增输入 ${fmtNum(r.inputTokens)} + 缓存读取 ${fmtNum(r.cacheReadTokens)}`,
+              `Turn #${r.idx} · New ${fmtNum(r.inputTokens)} + Cache ${fmtNum(r.cacheReadTokens)}`
+            );
             const outTip =
               r.thinkingTokens > 0
-                ? `总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）`
-                : `总输出 ${fmtNum(r.outputTokens)}`;
+                ? cdpT(`总输出 ${fmtNum(r.outputTokens)}（含深度思考 ${fmtNum(r.thinkingTokens)}）`, `Total out ${fmtNum(r.outputTokens)} (incl. thinking ${fmtNum(r.thinkingTokens)})`)
+                : cdpT(`总输出 ${fmtNum(r.outputTokens)}`, `Total out ${fmtNum(r.outputTokens)}`);
             const ok = (r.status ?? 'ok') === 'ok';
             return `<tr>
-              <td class="mut" title="第 #${r.idx} 轮">${fmtClock(r.timestampMs)}</td>
+              <td class="mut" title="${esc(cdpT(`第 #${r.idx} 轮`, `Turn #${r.idx}`))}">${fmtClock(r.timestampMs)}</td>
               <td class="cv-mod-cell" title="${esc(r.modelName)}">${esc(shortModel(r.modelName))}</td>
               <td class="r" title="${esc(inTip)}">${fmtNum(totalInput)}</td>
               <td class="r" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
@@ -1520,27 +1788,27 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
               <td class="r">${fmtDurationZh(r.ttftMs)}</td>
               <td class="r ${durCls}">${fmtDurationZh(dur)}</td>
               <td class="r">${r.tps ? `${r.tps} tok/s` : '—'}</td>
-              <td class="r"><span class="cv-st ${ok ? 'is-ok' : 'is-err'}">● ${ok ? '成功' : '异常'}</span></td>
+              <td class="r"><span class="cv-st ${ok ? 'is-ok' : 'is-err'}">● ${esc(ok ? cdpT('成功', 'OK') : cdpT('异常', 'Err'))}</span></td>
             </tr>`;
           })
           .join('')
-      : `<tr><td colspan="10" class="cv-empty">当前筛选条件下暂无请求明细记录</td></tr>`;
+      : `<tr><td colspan="10" class="cv-empty">${esc(cdpT('当前筛选条件下暂无请求明细记录', 'No requests match the current filter'))}</td></tr>`;
 
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
         ${renderPopSwitchBar('usage')}
-        <span class="cv-pill">命中 ${totalHit}%</span>
-        <span class="cv-pill is-ok">估 ${fmtCost(totalCost)}</span>
+        <span class="cv-pill">${esc(cdpT(`命中 ${totalHit}%`, `Hit ${totalHit}%`))}</span>
+        <span class="cv-pill is-ok">${esc(cdpT('估', 'Est.'))} ${fmtCost(totalCost)}</span>
       </div>
       <div class="cv-top-acts">
         <div class="cv-seg">
           <button type="button" class="${st.heatmapMetric === 'tokens' ? 'is-active' : ''}" data-hm="tokens">Token</button>
-          <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">请求</button>
-          <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">费用</button>
+          <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">${esc(cdpT('请求', 'Reqs'))}</button>
+          <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">${esc(cdpT('费用', 'Cost'))}</button>
         </div>
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新额度与用量">↻</button>
-        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新额度与用量', 'Refresh quota & usage'))}">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
 
@@ -1551,36 +1819,39 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
     </div>
 
     <div class="cv-summary-line">
-      <span>${totalReqs} 个请求 · 新增输入 ${fmtNum(totalIn)} · 输出 ${fmtNum(totalOut)}${totalThink > 0 ? `（思考 ${fmtNum(totalThink)}）` : ''} · 缓存读取 ${fmtNum(totalCache)}${s && s.compactionCount > 0 ? ` · 压缩 ${s.compactionCount} 次` : ''}</span>
+      <span>${esc(cdpT(
+        `${totalReqs} 个请求 · 新增输入 ${fmtNum(totalIn)} · 输出 ${fmtNum(totalOut)}${totalThink > 0 ? `（思考 ${fmtNum(totalThink)}）` : ''} · 缓存读取 ${fmtNum(totalCache)}${s && s.compactionCount > 0 ? ` · 压缩 ${s.compactionCount} 次` : ''}${st.subagentAggregation !== false && st.subagentAttribution && st.subagentAttribution.subagentCount > 0 ? ` · 子代理 ${st.subagentAttribution.subagentCount} 个 (${st.subagentAttribution.subagentSharePercent}%)` : ''}${st.modelConsistencyCheck !== false && st.subagentAttribution?.modelConsistency.status === 'unexpected_switch' ? ' · ⚠ 模型曾切换' : ''}`,
+        `${totalReqs} reqs · New ${fmtNum(totalIn)} · Out ${fmtNum(totalOut)}${totalThink > 0 ? ` (think ${fmtNum(totalThink)})` : ''} · Cache ${fmtNum(totalCache)}${s && s.compactionCount > 0 ? ` · ${s.compactionCount} compactions` : ''}${st.subagentAggregation !== false && st.subagentAttribution && st.subagentAttribution.subagentCount > 0 ? ` · ${st.subagentAttribution.subagentCount} subagents (${st.subagentAttribution.subagentSharePercent}%)` : ''}${st.modelConsistencyCheck !== false && st.subagentAttribution?.modelConsistency.status === 'unexpected_switch' ? ' · ⚠ Model switched' : ''}`
+      ))}</span>
     </div>
 
     <div class="cv-filter-3">
       <button type="button" class="cv-fcard${st.usageFilter === 'all' ? ' is-active' : ''}" data-ufilter="all">
-        <div class="cv-fcard-k">全部请求</div>
-        <div class="cv-fcard-v"><strong>${totalReqs}</strong> <span>请求</span></div>
-        <div class="cv-fcard-s">${fmtNum(totalTok)} token · 估 ${fmtCost(totalCost)}</div>
+        <div class="cv-fcard-k">${esc(cdpT('全部请求', 'All Requests'))}</div>
+        <div class="cv-fcard-v"><strong>${totalReqs}</strong> <span>${esc(cdpT('请求', 'reqs'))}</span></div>
+        <div class="cv-fcard-s">${fmtNum(totalTok)} token · ${esc(cdpT('估', 'Est.'))} ${fmtCost(totalCost)}</div>
       </button>
       <button type="button" class="cv-fcard${st.usageFilter === 'high_cache' ? ' is-active' : ''}" data-ufilter="high_cache">
-        <div class="cv-fcard-k">高缓存命中 (≥80%)</div>
-        <div class="cv-fcard-v"><strong>${highReqs}</strong> <span>请求</span></div>
-        <div class="cv-fcard-s">${fmtNum(highTok)} token · 估 ${fmtCost(highCost)}</div>
+        <div class="cv-fcard-k">${esc(cdpT('高缓存命中 (≥80%)', 'High Cache (≥80%)'))}</div>
+        <div class="cv-fcard-v"><strong>${highReqs}</strong> <span>${esc(cdpT('请求', 'reqs'))}</span></div>
+        <div class="cv-fcard-s">${fmtNum(highTok)} token · ${esc(cdpT('估', 'Est.'))} ${fmtCost(highCost)}</div>
       </button>
       <button type="button" class="cv-fcard${st.usageFilter === 'low_cache' ? ' is-active' : ''}" data-ufilter="low_cache">
-        <div class="cv-fcard-k">低命中 / 冷启动 (&lt;80%)</div>
-        <div class="cv-fcard-v"><strong>${lowReqs}</strong> <span>请求</span></div>
-        <div class="cv-fcard-s">${fmtNum(lowTok)} token · 估 ${fmtCost(lowCost)}</div>
+        <div class="cv-fcard-k">${esc(cdpT('低命中 / 冷启动 (<80%)', 'Low Cache / Cold (<80%)'))}</div>
+        <div class="cv-fcard-v"><strong>${lowReqs}</strong> <span>${esc(cdpT('请求', 'reqs'))}</span></div>
+        <div class="cv-fcard-s">${fmtNum(lowTok)} token · ${esc(cdpT('估', 'Est.'))} ${fmtCost(lowCost)}</div>
       </button>
     </div>
 
     <div class="cv-view-bar">
-      <span class="cv-lbl">${
+      <span class="cv-lbl">${esc(
         st.usageView === 'requests'
-          ? `当前会话 ${filteredRows.length} 条请求记录（悬停输入/输出可看缓存与思考明细）`
-          : '当前会话 Token 构成与上下文分类解剖台'
-      }</span>
+          ? cdpT(`当前会话 ${filteredRows.length} 条请求记录（悬停输入/输出可看缓存与思考明细）`, `${filteredRows.length} requests in chat (hover In/Out for cache & thinking details)`)
+          : cdpT('当前会话 Token 构成与上下文分类解剖台', 'Session token composition & context X-ray')
+      )}</span>
       <div class="cv-seg">
-        <button type="button" class="${st.usageView === 'requests' ? 'is-active' : ''}" data-uview="requests">请求明细</button>
-        <button type="button" class="${st.usageView === 'session' ? 'is-active' : ''}" data-uview="session">本会话拆解</button>
+        <button type="button" class="${st.usageView === 'requests' ? 'is-active' : ''}" data-uview="requests">${esc(cdpT('请求明细', 'Requests'))}</button>
+        <button type="button" class="${st.usageView === 'session' ? 'is-active' : ''}" data-uview="session">${esc(cdpT('本会话拆解', 'Breakdown'))}</button>
       </div>
     </div>
 
@@ -1591,16 +1862,16 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
         <table class="cv-req-tbl">
           <thead>
             <tr>
-              <th>时间</th>
-              <th>实际模型</th>
-              <th class="r">输入</th>
-              <th class="r">输出</th>
-              <th class="r">缓存命中率</th>
-              <th class="r">费用</th>
-              <th class="r">首字耗时</th>
-              <th class="r">耗时</th>
-              <th class="r">速度</th>
-              <th class="r">状态</th>
+              <th>${esc(cdpT('时间', 'Time'))}</th>
+              <th>${esc(cdpT('实际模型', 'Model'))}</th>
+              <th class="r">${esc(cdpT('输入', 'In'))}</th>
+              <th class="r">${esc(cdpT('输出', 'Out'))}</th>
+              <th class="r">${esc(cdpT('缓存命中率', 'Cache Hit'))}</th>
+              <th class="r">${esc(cdpT('费用', 'Cost'))}</th>
+              <th class="r">${esc(cdpT('首字耗时', 'TTFT'))}</th>
+              <th class="r">${esc(cdpT('耗时', 'Dur'))}</th>
+              <th class="r">${esc(cdpT('速度', 'TPS'))}</th>
+              <th class="r">${esc(cdpT('状态', 'Status'))}</th>
             </tr>
           </thead>
           <tbody>${tableRowsHtml}</tbody>
@@ -1638,41 +1909,41 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
 
   const phasePill =
     !tp || tp.phase === 'idle'
-      ? { cls: '', txt: '空闲待命' }
+      ? { cls: '', txt: cdpT('空闲待命', 'Idle') }
       : tp.phase === 'paused'
-        ? { cls: 'is-warn', txt: '已暂停' }
+        ? { cls: 'is-warn', txt: cdpT('已暂停', 'Paused') }
         : tp.phase === 'completed'
-          ? { cls: 'is-ok', txt: '本轮已完成' }
+          ? { cls: 'is-ok', txt: cdpT('本轮已完成', 'Done') }
           : tp.phase === 'error'
-            ? { cls: 'is-danger', txt: '执行异常' }
-            : { cls: 'is-warn', txt: '持续运行中' };
+            ? { cls: 'is-danger', txt: cdpT('执行异常', 'Error') }
+            : { cls: 'is-warn', txt: cdpT('持续运行中', 'Running') };
 
-  const liveElapsedMs = tp ? (isRunning ? Math.max(tp.elapsedMs, Date.now() - tp.startedAtMs) : tp.elapsedMs) : 0;
+  const liveElapsedMs = tp ? (isRunning ? Math.max(tp.elapsedMs, (st.nowMs ?? Date.now()) - tp.startedAtMs) : tp.elapsedMs) : 0;
   const stepDurs = (tp?.recentTimeline ?? [])
     .map((s) => s.durationMs)
     .filter((d): d is number => typeof d === 'number' && d > 0);
   const avgStepMs = stepDurs.length > 0 ? Math.round(stepDurs.reduce((a, b) => a + b, 0) / stepDurs.length) : null;
   const phaseSubText =
     !tp || tp.phase === 'idle'
-      ? '等待指令触发'
+      ? cdpT('等待指令触发', 'Waiting for prompt')
       : tp.phase === 'paused'
-        ? '执行已暂停，可随时继续'
+        ? cdpT('执行已暂停，可随时继续', 'Paused — resume anytime')
         : tp.phase === 'completed'
-          ? '全部步骤已收敛'
+          ? cdpT('全部步骤已收敛', 'All steps completed')
           : tp.phase === 'error'
-            ? '请检查异常回执'
-            : '持续同步最新进度';
+            ? cdpT('请检查异常回执', 'Check error details')
+            : cdpT('持续同步最新进度', 'Syncing live progress');
 
   return `
     <div class="cv-top-strip">
       <div class="cv-top-pills">
         ${renderPopSwitchBar('task')}
-        <span class="cv-pill ${phasePill.cls}">${phasePill.txt}</span>
-        ${tp && tp.totalSteps > 0 ? `<span class="cv-pill">${tp.completedSteps}/${tp.totalSteps} 步</span>` : ''}
+        <span class="cv-pill ${phasePill.cls}">${esc(phasePill.txt)}</span>
+        ${tp && tp.totalSteps > 0 ? `<span class="cv-pill">${esc(cdpT(`${tp.completedSteps}/${tp.totalSteps} 步`, `${tp.completedSteps}/${tp.totalSteps} steps`))}</span>` : ''}
       </div>
       <div class="cv-top-acts">
-        <button type="button" class="cv-icon-btn" data-act="refresh" title="刷新任务进度">↻</button>
-        <button type="button" class="cv-icon-btn" data-act="close" title="收起">×</button>
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新任务进度', 'Refresh task progress'))}">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
 
@@ -1689,42 +1960,42 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
         </div>
         <div style="min-width:0;flex:1;">
           <div class="cv-task-title">${esc(tp.headline)}</div>
-          <div class="cv-task-sub">${esc(tp.subline || `工具调用 ${tp.toolCallCount} 次 · 状态自动同步`)}</div>
+          <div class="cv-task-sub">${esc(tp.subline || cdpT(`工具调用 ${tp.toolCallCount} 次 · 状态自动同步`, `${tp.toolCallCount} tool calls · Auto-synced`))}</div>
           <div class="cv-task-meta">
-            <span>来源 <strong>${tp.source === 'steps' ? '步骤清单' : tp.source === 'checklist' ? '任务文件' : '执行轨迹'}</strong></span>
+            <span>${esc(cdpT('来源', 'Source'))} <strong>${esc(tp.source === 'steps' ? cdpT('步骤清单', 'Steps') : tp.source === 'checklist' ? cdpT('任务文件', 'Checklist') : cdpT('执行轨迹', 'Trace'))}</strong></span>
             <span>·</span>
-            <span>${phaseSubText}</span>
+            <span>${esc(phaseSubText)}</span>
           </div>
         </div>
       </div>
 
       <div class="cv-kpi-4">
         <div class="cv-kpi">
-          <div class="cv-kpi-lbl">步骤进度</div>
+          <div class="cv-kpi-lbl">${esc(cdpT('步骤进度', 'Progress'))}</div>
           <div class="cv-kpi-val is-save">${tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps}` : `${pct}%`}</div>
-          <div class="cv-kpi-sub">${tp.totalSteps > 0 ? `完成率 ${pct}%` : phasePill.txt}</div>
+          <div class="cv-kpi-sub">${tp.totalSteps > 0 ? esc(cdpT(`完成率 ${pct}%`, `${pct}% complete`)) : esc(phasePill.txt)}</div>
         </div>
         <div class="cv-kpi">
-          <div class="cv-kpi-lbl">工具调用</div>
+          <div class="cv-kpi-lbl">${esc(cdpT('工具调用', 'Tool Calls'))}</div>
           <div class="cv-kpi-val">${tp.toolCallCount}</div>
-          <div class="cv-kpi-sub">本轮累计操作</div>
+          <div class="cv-kpi-sub">${esc(cdpT('本轮累计操作', 'Total in turn'))}</div>
         </div>
         <div class="cv-kpi">
-          <div class="cv-kpi-lbl">累计用时</div>
+          <div class="cv-kpi-lbl">${esc(cdpT('累计用时', 'Elapsed'))}</div>
           <div class="cv-kpi-val is-speed"><span data-task-elapsed-start="${isRunning ? tp.startedAtMs : 0}">${fmtMmSs(liveElapsedMs)}</span></div>
-          <div class="cv-kpi-sub">${avgStepMs ? `步均 ${fmtSecShort(avgStepMs)}` : '实时计时'}</div>
+          <div class="cv-kpi-sub">${avgStepMs ? esc(cdpT(`步均 ${fmtSecShort(avgStepMs)}`, `Avg ${fmtSecShort(avgStepMs)}`)) : esc(cdpT('实时计时', 'Live timer'))}</div>
         </div>
         <div class="cv-kpi">
-          <div class="cv-kpi-lbl">状态健康</div>
-          <div class="cv-kpi-val" style="${tp.errorCount > 0 ? `color:${st.isDark ? '#fb7185' : '#e11d48'};` : ''}">${tp.errorCount > 0 ? `重试 ${tp.errorCount}` : '零异常'}</div>
-          <div class="cv-kpi-sub">${tp.errorCount > 0 ? '已自动恢复/重试' : '执行链路平稳'}</div>
+          <div class="cv-kpi-lbl">${esc(cdpT('状态健康', 'Health'))}</div>
+          <div class="cv-kpi-val" style="${tp.errorCount > 0 ? `color:${st.isDark ? '#fb7185' : '#e11d48'};` : ''}">${esc(tp.errorCount > 0 ? cdpT(`重试 ${tp.errorCount}`, `${tp.errorCount} retries`) : cdpT('零异常', 'Healthy'))}</div>
+          <div class="cv-kpi-sub">${esc(tp.errorCount > 0 ? cdpT('已自动恢复/重试', 'Auto-recovered') : cdpT('执行链路平稳', 'Running smoothly'))}</div>
         </div>
       </div>
 
       ${
         tp.items.length > 0
           ? `<div class="cv-card">
-              <div class="cv-sec-title"><span>任务步骤清单</span><span>${tp.completedSteps} / ${tp.totalSteps} 已完成</span></div>
+              <div class="cv-sec-title"><span>${esc(cdpT('任务步骤清单', 'Task Checklist'))}</span><span>${esc(cdpT(`${tp.completedSteps} / ${tp.totalSteps} 已完成`, `${tp.completedSteps} / ${tp.totalSteps} done`))}</span></div>
               <div class="cv-task-list">
                 ${tp.items
                   .map((it, idx) => {
@@ -1737,8 +2008,8 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
                             ? 'is-err'
                             : '';
                     const ico = it.status === 'done' ? '✓' : it.status === 'in_progress' ? '◌' : it.status === 'failed' ? '!' : '○';
-                    const stTxt = it.status === 'done' ? '已完成' : it.status === 'in_progress' ? '进行中' : it.status === 'failed' ? '失败' : '待执行';
-                    return `<div class="cv-task-row ${cls}"><span class="cv-task-ico">${ico}</span><span class="cv-task-row-t" title="${esc(it.title)}">${idx + 1}. ${esc(it.title)}</span><span class="cv-task-st">${stTxt}</span></div>`;
+                    const stTxt = it.status === 'done' ? cdpT('已完成', 'Done') : it.status === 'in_progress' ? cdpT('进行中', 'Active') : it.status === 'failed' ? cdpT('失败', 'Failed') : cdpT('待执行', 'Pending');
+                    return `<div class="cv-task-row ${cls}"><span class="cv-task-ico">${ico}</span><span class="cv-task-row-t" title="${esc(it.title)}">${idx + 1}. ${esc(it.title)}</span><span class="cv-task-st">${esc(stTxt)}</span></div>`;
                   })
                   .join('')}
               </div>
@@ -1747,7 +2018,7 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
       }
 
       <div class="cv-card cv-card-grow">
-        <div class="cv-sec-title"><span>最近步骤活动轨迹</span><span>最近 ${tp.recentTimeline.length} 步</span></div>
+        <div class="cv-sec-title"><span>${esc(cdpT('最近步骤活动轨迹', 'Recent Activity Trace'))}</span><span>${esc(cdpT(`最近 ${tp.recentTimeline.length} 步`, `Last ${tp.recentTimeline.length} steps`))}</span></div>
         ${
           tp.recentTimeline.length > 0
             ? `<div class="cv-timeline">
@@ -1757,17 +2028,17 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
                   <div class="cv-tl-row ${step.status === 'running' ? 'is-running' : ''}">
                     <span class="cv-tl-dot"></span>
                     <span class="cv-tl-lbl" title="${esc(step.detail)}">${esc(step.label)}</span>
-                    <span class="cv-tl-dur">${step.status === 'running' ? '执行中' : fmtSecShort(step.durationMs)}</span>
+                    <span class="cv-tl-dur">${step.status === 'running' ? esc(cdpT('执行中', 'Running')) : fmtSecShort(step.durationMs)}</span>
                   </div>
                 `
                   )
                   .join('')}
               </div>`
-            : '<div class="cv-empty">当前轮次暂无工具执行记录</div>'
+            : `<div class="cv-empty">${esc(cdpT('当前轮次暂无工具执行记录', 'No tool calls recorded in this turn yet'))}</div>`
         }
       </div>
     `
-        : '<div class="cv-card"><div class="cv-empty">等待当前对话任务数据同步...</div></div>'
+        : `<div class="cv-card"><div class="cv-empty">${esc(cdpT('等待当前对话任务数据同步...', 'Waiting for task data sync...'))}</div></div>`
     }
   `;
 }
@@ -1787,14 +2058,16 @@ export function getPopoverWidth(_kind: PopKind): number {
 }
 
 // ---------------------------------------------------------------------------
-// Shadow DOM 隔离样式（融合 10 套主题色盘、极简精致、零外层上下滚动条）
+// Shadow DOM 隔离样式（融合 21 套主题色盘、含扁平精简风格、零外层上下滚动条）
 // ---------------------------------------------------------------------------
 export function buildStandalonePopoverCss(
   isDark: boolean,
   kind: PopKind,
   themeMode: PrismThemeMode = 'host'
 ): string {
-  const themePop = themeMode !== 'host' ? getPrismThemeSpec(themeMode).popover : undefined;
+  const themeSpec = themeMode !== 'host' ? getPrismThemeSpec(themeMode) : undefined;
+  const themePop = themeSpec?.popover;
+  const isFlat = Boolean(themeSpec?.flat);
   const panelBg = themePop?.panelBg ?? (isDark ? 'rgba(17, 19, 26, 0.98)' : 'rgba(255, 255, 255, 0.985)');
   const cardBg = themePop?.cardBg ?? (isDark ? 'rgba(255, 255, 255, 0.033)' : '#f8fafc');
   const subCardBg = themePop?.subCardBg ?? (isDark ? 'rgba(255, 255, 255, 0.032)' : '#ffffff');
@@ -1810,6 +2083,11 @@ export function buildStandalonePopoverCss(
     (isDark
       ? 'linear-gradient(90deg, transparent 8%, rgba(147, 197, 253, 0.42) 50%, transparent 92%)'
       : 'linear-gradient(90deg, transparent 8%, rgba(99, 102, 241, 0.42) 50%, transparent 92%)');
+  const panelShadow = isFlat
+    ? isDark
+      ? '0 12px 30px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.26)'
+      : '0 10px 26px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.04)'
+    : `inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}), 0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.18'}), 0 3px 12px rgba(15, 23, 42, ${isDark ? '0.32' : '0.05'})`;
   const theadBg = themePop?.theadBg ?? (isDark ? '#181b24' : '#f8fafc');
   const panelW = getPopoverWidth(kind);
 
@@ -1820,15 +2098,13 @@ export function buildStandalonePopoverCss(
       pointer-events: auto;
       width: ${panelW}px;
       max-width: calc(100vw - 24px);
+      container: cv-panel / inline-size;
       display: flex;
       flex-direction: column;
       background: ${panelBg};
       border: 1px solid ${border};
-      border-radius: 13px;
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, ${isDark ? '0.09' : '0.96'}),
-        0 20px 52px -12px rgba(15, 23, 42, ${isDark ? '0.72' : '0.18'}),
-        0 3px 12px rgba(15, 23, 42, ${isDark ? '0.32' : '0.05'});
+      border-radius: ${isFlat ? '10px' : '13px'};
+      box-shadow: ${panelShadow};
       color: ${text};
       font: 10.5px/1.38 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       overflow: hidden;
@@ -1836,7 +2112,7 @@ export function buildStandalonePopoverCss(
     .cv-panel::before {
       content: "";
       position: absolute;
-      left: 24px; right: 24px; top: 0; height: 1px;
+      left: 24px; right: 24px; top: 0; height: ${rim === 'none' ? '0' : '1px'};
       background: ${rim};
       pointer-events: none;
       z-index: 3;
@@ -2060,10 +2336,10 @@ export function buildStandalonePopoverCss(
       margin-bottom: 6px;
     }
 
-    /* 8 种可视化样式切换条（含默认品牌三棱镜） */
+    /* 9 种可视化样式切换条（含默认品牌三棱镜与四芒星晶） */
     .cv-viz-bar {
       display: grid;
-      grid-template-columns: repeat(8, minmax(0, 1fr));
+      grid-template-columns: repeat(9, minmax(0, 1fr));
       gap: 3px;
       margin-top: 8px;
       padding-top: 7px;
@@ -2431,26 +2707,49 @@ export function buildStandalonePopoverCss(
     .cv-st.is-ok { color: ${isDark ? '#34d399' : '#059669'}; }
     .cv-st.is-err { color: ${isDark ? '#fb7185' : '#e11d48'}; }
 
-    /* 本会话拆解上下结构（弹性占满剩余高度，零外层滚动条） */
-    .cv-session-stack { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 7px; }
-    .cv-session-stack > .cv-card:not(.cv-card-grow) { flex-shrink: 0; }
-    .cv-donut-wide { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 10px; align-items: center; }
-    .cv-donut-svg { width: 68px; height: 68px; display: block; }
+    /* 本会话拆解左右双栏结构（左：Token 构成；右：上下文解剖台清单，防纵向挤压并支持窄屏回退） */
+    .cv-session-stack {
+      flex: 1 1 0;
+      min-height: 184px;
+      display: grid;
+      grid-template-columns: minmax(212px, 228px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      gap: 7px;
+    }
+    .cv-session-stack > .cv-card {
+      min-height: 0;
+      min-width: 0;
+      margin-bottom: 0;
+    }
+    .cv-card.cv-session-summary {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 7px 9px;
+    }
+    .cv-donut-head {
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr);
+      gap: 8px;
+      align-items: center;
+    }
+    .cv-donut-svg { width: 56px; height: 56px; display: block; }
     .cv-donut-metrics {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 5px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4.5px;
+      margin-top: 6px;
     }
     .cv-donut-cell {
       background: ${subCardBg};
       border: 1px solid ${borderSub};
       border-radius: 7px;
-      padding: 5px 7px;
+      padding: 4px 6px;
       min-width: 0;
     }
     .cv-donut-cell-v {
-      margin-top: 2px;
-      font-size: 11px;
+      margin-top: 1.5px;
+      font-size: 10.5px;
       color: ${text};
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -2458,29 +2757,55 @@ export function buildStandalonePopoverCss(
       text-overflow: ellipsis;
     }
     .cv-cat-list {
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
       overflow-y: auto;
+      scrollbar-gutter: stable;
       overscroll-behavior: contain;
       padding-right: 2px;
     }
     .cv-cat-list::-webkit-scrollbar { width: 4px; }
     .cv-cat-list::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
     .cv-save-strip {
-      display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      margin-top: 7px; padding: 5px 7px; border-radius: 6.5px;
+      display: flex; flex-direction: column; justify-content: center; gap: 1.5px;
+      min-width: 0; padding: 5px 7px; border-radius: 7px;
       background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(16, 185, 129, 0.24);
-      font-size: 9px; color: ${isDark ? '#6ee7b7' : '#047857'}; font-variant-numeric: tabular-nums;
+      font-size: 8.5px; line-height: 1.3; color: ${isDark ? '#6ee7b7' : '#047857'}; font-variant-numeric: tabular-nums;
+    }
+    .cv-save-strip.is-muted {
+      background: ${subCardBg}; border-color: ${borderSub}; color: ${muted};
+    }
+    .cv-save-strip-main {
+      font-size: 9px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .cv-save-strip-sub {
+      opacity: 0.92;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .cv-cat-item { margin-bottom: 6.5px; }
     .cv-cat-item:last-child { margin-bottom: 0; }
     .cv-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+    .cv-cat-name { min-width: 0; overflow: hidden; }
+    .cv-cat-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-cat-val { flex-shrink: 0; white-space: nowrap; }
     .cv-bar-track { height: 4px; border-radius: 99px; background: ${trackBg}; overflow: hidden; margin-top: 2.5px; }
     .cv-bar-fill { height: 100%; border-radius: 99px; }
     .cv-chips { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3.5px; }
     .cv-chip {
       font-size: 8.5px; line-height: 1.25; padding: 1px 5px; border-radius: 4px;
       background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)'}; color: ${muted};
+    }
+    @container cv-panel (inline-size < 470px) {
+      .cv-session-stack {
+        flex: 1 0 auto;
+        min-height: auto;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(180px, 1fr);
+      }
+      .cv-session-stack > .cv-card-grow {
+        min-height: 180px;
+      }
     }
 
     /* 顶部四弹框无缝切换微胶囊 */

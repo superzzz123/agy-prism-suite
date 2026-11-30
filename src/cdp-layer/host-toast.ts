@@ -4,6 +4,7 @@
 
 import type { PrismAccentPreset, PrismMotionLevel } from '../shared/types.js';
 import { resolveAccentPalette } from './prism-fx.js';
+import { cdpT } from '../i18n/cdp-i18n.js';
 
 export const TOAST_HOST_ID = 'agy-prism-l2-toast';
 const MAX_VISIBLE_TOASTS = 3;
@@ -66,13 +67,22 @@ function escHtml(text: string): string {
 /** 识别通知语义色调，用于匹配视觉状态点与描边 */
 export function classifyToastTone(message: string): HostToastTone {
   const text = message.trim();
-  if (/(未生效|失败|未定位|无法|错误|异常|未替换)/.test(text)) {
+  if (
+    /(未生效|失败|失敗|未定位|无法|無法|错误|錯誤|异常|異常|未替换|未替換)/.test(text) ||
+    /\b(?:failed|error|unable|cannot|not found|not applied|invalid|timed? ?out|blocked|denied|rejected|missing|skipped)\b/i.test(text)
+  ) {
     return 'warning';
   }
-  if (/(正在.*(?:生成|压缩|处理)|请稍候|…$|\.\.\.$)/.test(text)) {
+  if (
+    /(正在.*(?:生成|压缩|壓縮|处理|處理|加载|載入|扫描|掃描|导出|匯出|发送|發送)|请稍候|請稍候|…$|\.\.\.$)/.test(text) ||
+    /\b(?:generating|compacting|loading|processing|please wait|exporting|scanning|sending|working)\b/i.test(text)
+  ) {
     return 'loading';
   }
-  if (/(已更新标题|已锁定|已解锁|已应用|已置顶|已取消置顶|已添加星标|已归档|已复制|已提交|已打开|已显示|已发送|已触发)/.test(text)) {
+  if (
+    /(已更新标题|已更新標題|已锁定|已鎖定|已解锁|已解鎖|已应用|已套用|已置顶|已置頂|已取消置顶|已取消置頂|已添加星标|已新增星標|已归档|已歸檔|已复制|已複製|已提交|已打开|已開啟|已显示|已顯示|已发送|已發送|已触发|已觸發|已保存|已儲存|已创建|已建立|已删除|已刪除|已重命名|已加入)/.test(text) ||
+    /\b(?:updated|locked|unlocked|applied|pinned|unpinned|starred|unstarred|archived|copied|submitted|opened|revealed|sent|triggered|saved|created|deleted|renamed|added|inserted|cleared|restored|done|ready)\b/i.test(text)
+  ) {
     return 'success';
   }
   return 'info';
@@ -81,13 +91,25 @@ export function classifyToastTone(message: string): HostToastTone {
 /** 为同一异步流程的状态流转分配复用组键，避免「进行中」与「已完成」重复叠卡 */
 export function resolveToastGroupKey(message: string): string | null {
   const text = message.trim();
-  if (/^(正在使用 AI 生成标题|AI 已更新标题|AI 起名未生效)/.test(text)) {
+  if (
+    /^(正在使用 AI 生成标题|AI 已更新标题|AI 起名未生效|正在使用 AI 產生標題|AI 已更新標題|AI 命名未生效)/.test(text) ||
+    /^(?:Generating title with AI|AI updated title|AI title not applied)/i.test(text)
+  ) {
     return 'auto-title';
   }
-  if (/^(已切换自动标题锁|已锁定自动标题|已解锁自动标题)/.test(text)) {
+  if (
+    /^(已切换自动标题锁|已锁定自动标题|已解锁自动标题|已切換自動標題鎖|已鎖定自動標題|已解鎖自動標題)/.test(text) ||
+    /^(?:Toggled auto-title lock|Auto-title locked|Auto-title unlocked)/i.test(text)
+  ) {
     return 'auto-title-lock';
   }
-  if (text.includes('压缩') || /^(未定位到主对话输入框|输入框已有草稿)/.test(text)) {
+  if (
+    text.includes('压缩') ||
+    text.includes('壓縮') ||
+    /^(未定位到主对话输入框|输入框已有草稿|未定位到主對話輸入框|輸入框已有草稿)/.test(text) ||
+    /\b(?:compact|compacting)\b/i.test(text) ||
+    /^(?:Main chat input not found|Composer already has a draft)/i.test(text)
+  ) {
     return 'composer-action';
   }
   return null;
@@ -447,7 +469,7 @@ export class HostToastManager {
 
     const srHeading = document.createElement('p');
     srHeading.className = 'sr-only';
-    srHeading.textContent = 'Prism 通知播报';
+    srHeading.textContent = cdpT('Prism 通知播报', 'Prism Notifications');
 
     const liveEl = document.createElement('div');
     liveEl.className = 'sr-only';
@@ -457,7 +479,7 @@ export class HostToastManager {
     const stackEl = document.createElement('div');
     stackEl.className = 'toast-stack';
     stackEl.setAttribute('role', 'region');
-    stackEl.setAttribute('aria-label', 'Prism 通知');
+    stackEl.setAttribute('aria-label', cdpT('Prism 通知', 'Prism notifications'));
     if (this.opts.motionLevel === 'off') {
       stackEl.setAttribute('data-motion', 'off');
     }
@@ -683,7 +705,7 @@ export class HostToastManager {
     item.innerHTML = `
       <span class="toast-icon">${this.renderIconMarkup(tone)}</span>
       <span class="toast-msg">${escHtml(cleaned)}</span>
-      <button type="button" class="toast-close" aria-label="关闭通知" title="关闭">×</button>
+      <button type="button" class="toast-close" aria-label="${escHtml(cdpT('关闭通知', 'Dismiss notification'))}" title="${escHtml(cdpT('关闭', 'Close'))}">×</button>
     `;
 
     const entry: ToastEntry = {

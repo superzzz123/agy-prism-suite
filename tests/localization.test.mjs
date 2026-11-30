@@ -448,3 +448,610 @@ test('HostDomTranslator 分片续扫大子树不漏翻、React 多文本节点�
     else globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
+
+test('HostDomTranslator 跳过侧栏分区树等插件 Shadow DOM 与微标，不误翻且不触发多余刷新', async () => {
+  const { HostDomTranslator } = await importTsModule('src/cdp-layer/dom-i18n.ts');
+  const { getLocalePack } = await importTsModule('src/i18n/registry.ts');
+  const zhCN = getLocalePack('zh-CN');
+
+  function makeEl(tag, attrs = {}) {
+    const attrMap = new Map(Object.entries(attrs));
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      isConnected: true,
+      parentElement: null,
+      childNodes: [],
+      shadowRoot: null,
+      matches(sel) {
+        if (sel.includes('[id^="agy-prism-l2-"]') && (attrMap.get('id') || '').startsWith('agy-prism-l2-')) return true;
+        if (sel.includes('#agy-prism-l2-hold-hint-host') && attrMap.get('id') === 'agy-prism-l2-hold-hint-host') return true;
+        if (sel.includes('[data-agy-prism-sidebar-badge]') && attrMap.has('data-agy-prism-sidebar-badge')) return true;
+        if (sel.includes('[data-agy-prism-fold-btn]') && attrMap.has('data-agy-prism-fold-btn')) return true;
+        return false;
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      hasAttribute(k) { return attrMap.has(k); },
+      getAttribute(k) { return attrMap.get(k) ?? null; },
+      setAttribute(k, v) { attrMap.set(k, String(v)); },
+      removeAttribute(k) { attrMap.delete(k); }
+    };
+    return el;
+  }
+
+  function makeText(val) {
+    return { nodeType: 3, nodeValue: val, isConnected: true, parentElement: null };
+  }
+
+  function append(parent, child) {
+    child.parentElement = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+
+  const prevDoc = globalThis.document;
+  const prevMO = globalThis.MutationObserver;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  let observerCb = null;
+  let flushTimers = 0;
+  const origSetTimeout = globalThis.setTimeout;
+
+  try {
+    const body = makeEl('body');
+    const hostTitle = makeText('Application');
+    append(append(body, makeEl('h2')), hostTitle);
+
+    // 侧栏分区树 Shadow Host（open shadowRoot）内包含与宿主词典重名的英文项目名/按钮
+    const sidebarTreeHost = append(body, makeEl('div', { id: 'agy-prism-l2-sidebar-tree' }));
+    const shadowTreeTitle = makeText('Application');
+    const shadowBtn = makeEl('button', { title: 'Settings' });
+    append(shadowBtn, shadowTreeTitle);
+    sidebarTreeHost.shadowRoot = { childNodes: [shadowBtn] };
+
+    // 原生侧栏中插入的插件微标、长代码块折叠按钮与模型长按提示宿主
+    const badge = append(body, makeEl('span', { 'data-agy-prism-sidebar-badge': '1', title: 'Settings' }));
+    const badgeText = makeText('Settings');
+    append(badge, badgeText);
+    const foldBtn = append(body, makeEl('button', { 'data-agy-prism-fold-btn': '1', title: 'Settings' }));
+    const foldText = makeText('Settings');
+    append(foldBtn, foldText);
+    const holdHintHost = append(body, makeEl('div', { id: 'agy-prism-l2-hold-hint-host', title: 'Settings' }));
+    const holdHintText = makeText('Settings');
+    append(holdHintHost, holdHintText);
+
+    globalThis.document = { body, hidden: false, addEventListener() {}, removeEventListener() {} };
+    globalThis.MutationObserver = class MockMutationObserver {
+      constructor(cb) { observerCb = cb; }
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    globalThis.requestAnimationFrame = (fn) => origSetTimeout(fn, 5);
+    globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+    const translator = new HostDomTranslator();
+    translator.apply(zhCN);
+
+    assert.equal(hostTitle.nodeValue, '应用程序', '宿主普通标题应正常翻译');
+    assert.equal(shadowTreeTitle.nodeValue, 'Application', '绝不能穿透扫描或误翻侧栏分区树 Shadow DOM');
+    assert.equal(shadowBtn.getAttribute('title'), 'Settings', '插件 Shadow DOM 内部属性不得被改写');
+    assert.equal(badgeText.nodeValue, 'Settings', '插件侧栏微标文本不得被改写');
+    assert.equal(badge.getAttribute('title'), 'Settings', '插件侧栏微标属性不得被改写');
+    assert.equal(foldText.nodeValue, 'Settings', '插件代码折叠按钮文本不得被改写');
+    assert.equal(holdHintText.nodeValue, 'Settings', '插件模型长按提示宿主文本不得被改写');
+
+    // 验证插件节点自身变更不会触发无意义的 flush 调度
+    globalThis.setTimeout = (...args) => { flushTimers++; return origSetTimeout(...args); };
+    observerCb?.([
+      { type: 'childList', target: body, addedNodes: [sidebarTreeHost, badge], removedNodes: [] },
+      { type: 'attributes', target: sidebarTreeHost, addedNodes: [], removedNodes: [] }
+    ]);
+    assert.equal(flushTimers, 0, '插件自有节点变更不应唤醒 DOM 翻译器刷新定时器');
+
+    translator.destroy();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevMO === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = prevMO;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面板与英文搜索回归', async () => {
+  const { renderSettingsView, searchSettingsItems } = await importTsModule('src/app-ui/settings-view.ts');
+  const { renderUsageOverviewSection } = await importTsModule('src/app-ui/usage-overview.ts');
+  const { renderFastActionPanelContent } = await importTsModule('src/app-ui/fast-benchmark-view.ts');
+  const { tPlugin } = await importTsModule('src/i18n/app-registry.ts');
+  const { DEFAULT_SETTINGS } = await importTsModule('src/shared/settings.ts');
+  const { diagnosePlatformRuntime } = await importTsModule('src/core/platform-env.ts');
+
+  const esc = (s) =>
+    String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  const uiTextEn = (key, params = {}, fallback = '') => tPlugin('en', key, params) || fallback || key;
+  const uiTextTw = (key, params = {}, fallback = '') => tPlugin('zh-TW', key, params) || fallback || key;
+
+  const platformEnvEn = diagnosePlatformRuntime({
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    homeDir: '/Users/tester',
+    procVersion: 'Darwin',
+    resolvConf: '',
+    wslConfig: '',
+    nodeVersion: '22.13.0',
+    sqliteAvailable: true,
+    existsSync: () => true,
+    readFileSync: () => '9222\n/devtools/browser/id\n',
+    readdirSync: () => [],
+    locale: 'en'
+  });
+
+  const baseDataEn = {
+    pluginVersion: '0.3.0',
+    settings: {
+      ...DEFAULT_SETTINGS,
+      localization: {
+        enabled: true,
+        locale: 'en',
+        translateHost: true,
+        translatePluginUi: true
+      }
+    },
+    quota: {
+      fetchedAtMs: Date.now(),
+      source: 'daemon_file',
+      lsVersion: '1.0.0',
+      endpointHost: '127.0.0.1',
+      state: 'healthy',
+      account: { name: 'Tester', emailMasked: 't***@example.com', tier: 'pro', planName: 'Pro' },
+      groups: [
+        {
+          groupId: 'gemini',
+          displayName: 'Gemini',
+          description: 'Gemini quota pool',
+          state: 'healthy',
+          primaryBucket: {
+            bucketKey: 'gemini-5h',
+            label: '5h Window',
+            shortLabel: '5h',
+            windowType: '5h',
+            remainingFraction: 0.85,
+            remainingPercent: 85,
+            resetTime: null,
+            resetAtMs: Date.now() + 3600_000,
+            state: 'healthy'
+          },
+          buckets: [
+            {
+              bucketKey: 'gemini-5h',
+              label: '5h Window',
+              shortLabel: '5h',
+              windowType: '5h',
+              remainingFraction: 0.85,
+              remainingPercent: 85,
+              resetTime: null,
+              resetAtMs: Date.now() + 3600_000,
+              state: 'healthy'
+            }
+          ]
+        }
+      ],
+      models: [],
+      nextResetAtMs: Date.now() + 3600_000
+    },
+    layer2Status: {
+      state: 'connected',
+      port: 9222,
+      attachedTabs: 1,
+      updatedAtMs: Date.now(),
+      message: 'Connected to Antigravity'
+    },
+    complianceChecks: [
+      { id: 'c1', label: 'Read-only LS', status: 'pass', detail: 'Verified' }
+    ],
+    hookAudits: [],
+    conflictDoctor: {
+      generatedAtMs: Date.now(),
+      installedPluginsCount: 2,
+      skillFootprint: { globalCount: 5, workspaceCount: 2, totalCount: 7, totalChars: 12000 },
+      cliHudState: { installed: true, scriptExists: true, settingsPath: '~/.gemini/settings.json', statusLineCommand: 'node cli-statusline.mjs' },
+      conflicts: [],
+      platformEnv: platformEnvEn
+    },
+    localizationInfo: {
+      localesDir: '/Users/tester/.gemini/antigravity/prism-suite/locales',
+      available: [
+        { code: 'zh-CN', label: '简体中文', source: 'builtin' },
+        { code: 'zh-TW', label: '繁體中文', source: 'builtin' },
+        { code: 'en', label: 'English', source: 'builtin' }
+      ],
+      reservedFuture: [{ code: 'ja', label: '日本語' }, { code: 'ko', label: '한국어' }]
+    },
+    pluginUpdateState: {
+      currentVersion: '0.3.0',
+      currentCommit: 'abcdef1234567',
+      channel: 'release',
+      installMode: 'git-link',
+      repoUrl: 'https://github.com/superzzz123/agy-prism-suite'
+    }
+  };
+
+  // 允许在英文界面中出现的语言自称（如语言切换按钮与未来语言占位符）
+  const stripAllowedAutonyms = (html) =>
+    html
+      .replace(/简体中文|繁體中文|日本語|한국어/g, '')
+      .replace(/<style[\s\S]*?<\/style>/g, '');
+
+  const pages = ['home', 'appearance', 'desktop', 'autotitle', 'fast', 'core', 'backup', 'diagnostics'];
+  for (const page of pages) {
+    const html = renderSettingsView({
+      data: baseDataEn,
+      sectionFilter: page,
+      titlePromptDraft: null,
+      esc,
+      fmtTime: () => '14:20',
+      uiText: uiTextEn
+    });
+    const cleaned = stripAllowedAutonyms(html);
+    const leaked = cleaned.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.deepEqual(leaked, [], `设置页 [${page}] 在英文模式下不应残留中文: ${leaked.slice(0, 8).join(', ')}`);
+  }
+
+  // 桌面增强 5 个展开抽屉也须全英文
+  for (const drawerId of ['mascot', 'aurora', 'taxonomy', 'snippets', 'sidebar']) {
+    const html = renderSettingsView({
+      data: baseDataEn,
+      sectionFilter: 'desktop',
+      openDesktopDrawerId: drawerId,
+      titlePromptDraft: null,
+      esc,
+      fmtTime: () => '14:20',
+      uiText: uiTextEn
+    });
+    const cleaned = stripAllowedAutonyms(html);
+    const leaked = cleaned.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.deepEqual(leaked, [], `桌面增强抽屉 [${drawerId}] 在英文模式下不应残留中文: ${leaked.slice(0, 8).join(', ')}`);
+  }
+
+  // 英文搜索关键词命中率与返回标题校验
+  for (const kw of ['theme', 'follow system', 'pet', 'backup', 'conflict', 'aurora', 'update', 'export']) {
+    const hits = searchSettingsItems(baseDataEn, kw, { uiText: uiTextEn });
+    assert.ok(hits.length > 0, `英文搜索关键词 "${kw}" 应至少命中 1 条设置项`);
+    for (const item of hits) {
+      assert.equal(/[\u4e00-\u9fff]/.test(item.title), false, `英文搜索结果标题不应含中文: ${item.title}`);
+    }
+  }
+
+  // 总览页与 Fast 基准面板在英文模式下无残余汉字
+  const overviewHtml = renderUsageOverviewSection({
+    quota: baseDataEn.quota,
+    rich: null,
+    bundle: null,
+    analytics: null,
+    activeSessionFallbackTps: null,
+    activeSessionFallbackTtft: null,
+    loadingAnalytics: false,
+    state: {
+      range: '7d',
+      chartMetric: 'tokens',
+      chartType: 'bar',
+      selectedSeries: null,
+      speedSortKey: 'tps',
+      speedSortDir: 'desc',
+      heatMetric: 'tokens',
+      activityTab: 'requests',
+      logQuery: ''
+    },
+    esc,
+    locale: 'en'
+  });
+  assert.deepEqual(overviewHtml.match(/[\u4e00-\u9fff]+/g) || [], [], '总览视图在英文模式下不应残留中文');
+  assert.match(overviewHtml, /7 Days|Today|Quota|Heatmap/i);
+
+  const fastPanelHtml = renderFastActionPanelContent(
+    {
+      action: 'benchmark',
+      title: 'Benchmark complete',
+      text: 'OK',
+      running: false,
+      triggerId: 'fast-bench-btn',
+      status: 'ok',
+      generatedAtMs: Date.now()
+    },
+    esc,
+    () => '14:20',
+    'en'
+  );
+  assert.deepEqual(fastPanelHtml.match(/[\u4e00-\u9fff]+/g) || [], [], 'Fast 操作面板在英文模式下不应残留中文');
+
+  // 繁体中文模式校验
+  const dataTw = {
+    ...baseDataEn,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      localization: { enabled: true, locale: 'zh-TW', translateHost: true, translatePluginUi: true }
+    }
+  };
+  const twAppearance = renderSettingsView({
+    data: dataTw,
+    sectionFilter: 'appearance',
+    titlePromptDraft: null,
+    esc,
+    fmtTime: () => '14:20',
+    uiText: uiTextTw
+  });
+  assert.match(twAppearance, /外觀與語言/);
+  assert.match(twAppearance, /暗色主題/);
+});
+
+test('CDP Layer 2 共享运行时 setCdpLocale 三语热切换（侧栏/弹框/长按提示/宠物/引用托盘）与跳过规则回归', async (t) => {
+  // 通过单一内存 bundle 复现真实 injected-client.js 的模块共享状态
+  const bundled = await esbuild({
+    stdin: {
+      contents: `
+        export * as cdpI18n from './src/i18n/cdp-i18n.ts';
+        export * as sidebar from './src/cdp-layer/sidebar-switcher.ts';
+        export * as popover from './src/cdp-layer/popover-views.ts';
+        export * as holdHint from './src/cdp-layer/model-hold-hint.ts';
+        export * as mascot from './src/cdp-layer/prism-mascot.ts';
+        export * as quoteTray from './src/cdp-layer/quote-tray.ts';
+        export { HostDomTranslator } from './src/cdp-layer/dom-i18n.ts';
+        export { getLocalePack } from './src/i18n/registry.ts';
+      `,
+      resolveDir: ROOT,
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22'
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text, 'utf8').toString('base64')}`);
+  t.after(() => mod.cdpI18n.setCdpLocale('zh-CN', null));
+
+  const now = new Date('2026-11-30T15:00:00+08:00').getTime();
+  const basePopState = {
+    isDark: true,
+    themeMode: 'aurora',
+    session: {
+      conversationId: 'conv-1',
+      title: 'English localization regression',
+      source: 'desktop',
+      lastModifiedMs: now - 30_000,
+      stepCount: 8,
+      compactionCount: 0,
+      modelName: 'Gemini 4 Argon',
+      plannerModelName: 'Gemini 4 Argon',
+      executionModelName: 'Gemini 4 Argon',
+      contextUsedTokens: 28000,
+      contextMaxTokens: 200000,
+      contextUsagePercent: 14,
+      categories: [
+        { key: 'system', label: 'System', tokens: 8000, percent: 4 },
+        { key: 'conversation', label: 'Conversation', tokens: 20000, percent: 10 }
+      ],
+      recentTurns: [],
+      allTurns: [],
+      totalInputTokens: 24000,
+      totalCacheReadTokens: 18000,
+      totalOutputTokens: 3200,
+      totalThinkingTokens: 600,
+      cacheHitRate: 0.75,
+      avgTtftMs: 510,
+      streamingTps: 62.5,
+      peakTps: 78.2,
+      generationCount: 4,
+      subagentCount: 1,
+      estimatedCostUsd: 0.12,
+      lastRequestAtMs: now - 30_000
+    },
+    taskProgress: {
+      conversationId: 'conv-1',
+      source: 'steps',
+      phase: 'running_tool',
+      headline: 'Editing files',
+      subline: 'Updating i18n keys',
+      totalSteps: 4,
+      completedSteps: 2,
+      percent: 50,
+      toolCallCount: 6,
+      errorCount: 0,
+      startedAtMs: now - 12_000,
+      updatedAtMs: now,
+      elapsedMs: 12_000,
+      items: [
+        { title: 'Audit strings', status: 'done' },
+        { title: 'Update components', status: 'in_progress' }
+      ],
+      recentTimeline: [
+        { id: 't1', toolName: 'edit_file', label: 'Edit file', detail: 'settings-view.ts', status: 'running', durationMs: 120, timestampMs: now }
+      ]
+    },
+    quotaGroups: [
+      {
+        groupId: 'gemini',
+        displayName: 'Gemini',
+        description: 'Gemini quota pool',
+        state: 'healthy',
+        primaryBucket: {
+          bucketKey: 'gemini-5h',
+          label: '5h Window',
+          shortLabel: '5h',
+          windowType: '5h',
+          remainingFraction: 0.82,
+          remainingPercent: 82,
+          resetTime: null,
+          resetAtMs: now + 3600_000,
+          state: 'healthy'
+        },
+        buckets: [
+          {
+            bucketKey: 'gemini-5h',
+            label: '5h Window',
+            shortLabel: '5h',
+            windowType: '5h',
+            remainingFraction: 0.82,
+            remainingPercent: 82,
+            resetTime: null,
+            resetAtMs: now + 3600_000,
+            state: 'healthy'
+          }
+        ]
+      }
+    ],
+    quotaState: 'healthy',
+    modelLabel: 'Gemini 4 Argon',
+    vizStyle: 'flask',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChart: 'line',
+    heatmapMetric: 'tokens',
+    usageFilter: 'all',
+    usageView: 'requests',
+    compactNotice: '',
+    nowMs: now
+  };
+
+  // 1. 切换到英文
+  mod.cdpI18n.setCdpLocale('en', null);
+  assert.equal(mod.sidebar.resolveFiveStateBadge('running').label, 'Running');
+  assert.equal(mod.sidebar.resolveFiveStateBadge('unread_done').label, 'Unread Done');
+  assert.equal(mod.sidebar.resolveSessionStatusVisual('unread_done').shortLabel, 'Unread');
+  assert.equal(mod.sidebar.resolveSessionStatusVisual('idle').shortLabel, 'Read');
+  const twoDaysEn = mod.sidebar.formatSessionTimeDisplay(now - 2 * 86400_000, now);
+  assert.equal(twoDaysEn.text, '2d ago');
+  assert.equal(twoDaysEn.bucket, 'week');
+
+  for (const kind of ['context', 'speed', 'usage', 'task']) {
+    const html = mod.popover.renderPopoverBodyHtml({ ...basePopState, kind });
+    const leaked = html.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.deepEqual(leaked, [], `CDP 弹框 [${kind}] 在英文模式下不应残留中文: ${leaked.slice(0, 8).join(', ')}`);
+  }
+
+  assert.equal(mod.holdHint.resolveHoldHintText('Select model', 'en'), 'Hold for Element Lab');
+  const milestoneEn = mod.mascot.deriveProgressMilestone(null, {
+    phase: 'running_tool',
+    headline: 'Editing app.ts',
+    toolName: 'edit_file',
+    totalSteps: 4,
+    completedSteps: 2,
+    percent: 50
+  });
+  assert.ok(milestoneEn);
+  assert.equal(/[\u4e00-\u9fff]/.test(milestoneEn.label), false, `宠物里程碑在英文模式不应含中文: ${milestoneEn.label}`);
+
+  const store = new mod.quoteTray.QuoteTrayStore();
+  const chip = store.addChip({ kind: 'code', content: 'const x = 1;', sourcePath: 'src/a.ts' });
+  assert.ok(chip);
+  assert.equal(/[\u4e00-\u9fff]/.test(chip.label), false, `引用托盘标签在英文模式不应含中文: ${chip.label}`);
+
+  // 2. 切换到繁体中文与切回简体中文
+  mod.cdpI18n.setCdpLocale('zh-TW', null);
+  assert.equal(mod.sidebar.resolveFiveStateBadge('running').label, '執行中');
+  assert.equal(mod.sidebar.resolveSessionStatusVisual('unread_done').shortLabel, '未讀');
+  assert.equal(mod.sidebar.formatSessionTimeDisplay(now - 2 * 86400_000, now).text, '2天前');
+
+  mod.cdpI18n.setCdpLocale('zh-CN', null);
+  assert.equal(mod.sidebar.resolveFiveStateBadge('running').label, '运行中');
+  assert.equal(mod.sidebar.resolveSessionStatusVisual('unread_done').shortLabel, '未读');
+  assert.equal(mod.sidebar.formatSessionTimeDisplay(now - 2 * 86400_000, now).text, '2天前');
+});
+
+test('Core 后端模块英文输出与默认中文兼容回归', async () => {
+  const { diagnosePlatformRuntime } = await importTsModule('src/core/platform-env.ts');
+  const { evaluatePollutionTier, computeCacheTtlStatus } = await importTsModule('src/core/context-xray.ts');
+  const { buildLocalFallbackReply } = await importTsModule('src/core/mascot-assistant.ts');
+  const { buildWebhookRequest } = await importTsModule('src/core/notifier.ts');
+  const { formatManualLaunchCommand } = await importTsModule('src/cdp-layer/host-relauncher.ts');
+
+  const baseProbe = {
+    platform: 'linux',
+    arch: 'x64',
+    env: { WSL_DISTRO_NAME: 'Ubuntu' },
+    homeDir: '/home/tester',
+    procVersion: 'Microsoft WSL2',
+    resolvConf: 'nameserver 172.24.0.1',
+    wslConfig: '',
+    nodeVersion: '22.13.0',
+    sqliteAvailable: false,
+    existsSync: () => false,
+    readFileSync: () => '',
+    readdirSync: () => []
+  };
+
+  // 1. 跨平台诊断
+  const diagEn = diagnosePlatformRuntime({ ...baseProbe, locale: 'en' });
+  assert.deepEqual(JSON.stringify(diagEn).match(/[\u4e00-\u9fff]+/g) || [], [], 'diagnosePlatformRuntime(en) 不应含中文');
+  const diagZh = diagnosePlatformRuntime(baseProbe);
+  assert.match(diagZh.cdpProbe.guidance, /Windows|开启/);
+
+  // 2. Context X-Ray
+  const pollEn = evaluatePollutionTier(6, 2, 'en');
+  assert.equal(/[\u4e00-\u9fff]/.test(`${pollEn.label} ${pollEn.hint}`), false);
+  const ttlEn = computeCacheTtlStatus({
+    modelName: 'Claude 4 Sonnet',
+    lastActivityAtMs: Date.now() - 40_000,
+    nowMs: Date.now(),
+    latestCacheHitRatio: 0.1,
+    prevModelName: 'Gemini 4 Argon',
+    locale: 'en'
+  });
+  assert.equal(/[\u4e00-\u9fff]/.test(ttlEn.reason || ''), false);
+
+  // 3. 宠物离线兜底回复
+  const mascotEn = buildLocalFallbackReply({
+    species: 'prism-sprite',
+    partnerSpecies: 'quantum-fox',
+    question: 'What is our status?',
+    locale: 'en'
+  });
+  assert.equal(/[\u4e00-\u9fff]/.test(`${mascotEn.reply} ${mascotEn.partnerReply || ''}`), false);
+  const mascotZh = buildLocalFallbackReply({
+    species: 'prism-sprite',
+    question: '现在进度如何？'
+  });
+  assert.match(mascotZh.reply, /[\u4e00-\u9fff]/);
+
+  // 4. 多通道 Webhook 通知
+  const whEn = buildWebhookRequest('feishu', 'https://open.feishu.cn/open-apis/bot/v2/hook/test', {
+    kind: 'done',
+    title: 'Build completed',
+    body: 'All tests passed',
+    modelName: 'Gemini 4',
+    durationText: '12s',
+    deepLink: 'antigravity://conv/1',
+    locale: 'en'
+  });
+  assert.equal(/[\u4e00-\u9fff]/.test(whEn.body), false);
+  assert.match(whEn.body, /Model:/);
+  assert.match(whEn.body, /Duration:/);
+  assert.match(whEn.body, /Deep Link:/);
+
+  // 5. 手动启动引导文案
+  const cmdEn = formatManualLaunchCommand('linux', undefined, { WSL_DISTRO_NAME: 'Ubuntu' }, 'en');
+  assert.equal(/[\u4e00-\u9fff]/.test(cmdEn), false);
+});

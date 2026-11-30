@@ -3,6 +3,7 @@ node_modules/
 *.log
 .tmp/
 output/design/
+release/
 design/.adg/
 
 /design/.adg/

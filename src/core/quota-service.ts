@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { pickLocaleText } from '../i18n/locale-utils.js';
 import type {
   ModelQuotaItem,
   QuotaBucketItem,
@@ -108,6 +110,87 @@ function saveSamples(dataDir: string, samples: QuotaSampleRecord[]): void {
   }
 }
 
+/** 补齐旧版 CLI 缓存缺省字段；按白名单重建，避免恢复账户信息、地址或未知字段。 */
+function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20): QuotaSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Partial<QuotaSnapshot>;
+  const validState = value.state === 'available' || value.state === 'low' || value.state === 'exhausted';
+  if (!validState || !Number.isFinite(value.fetchedAtMs) || value.fetchedAtMs! <= 0
+    || !Array.isArray(value.groups) || value.groups.length === 0) return null;
+  const finite = (n: unknown): number | null => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+  const text = (s: unknown, fallback = ''): string => typeof s === 'string' ? s.slice(0, 256) : fallback;
+  const groups: QuotaGroupItem[] = [];
+  for (const [idx, group] of value.groups.entries()) {
+    if (!group || !Array.isArray(group.buckets) || group.buckets.length === 0) return null;
+    const buckets: QuotaBucketItem[] = [];
+    for (const [bIdx, bucket] of group.buckets.entries()) {
+      if (!bucket || finite(bucket.remainingPercent) === null || bucket.remainingPercent > 100) return null;
+      const resetAtMs = finite(bucket.resetAtMs);
+      const fraction = bucket.remainingPercent / 100;
+      buckets.push({
+        bucketId: text(bucket.bucketId, `group-${idx}-bucket-${bIdx}`),
+        displayName: text(bucket.displayName, text(bucket.window, 'unknown')), description: '',
+        window: text(bucket.window, 'unknown'), remainingPercent: bucket.remainingPercent, remainingFraction: fraction,
+        resetAtMs, resetTime: resetAtMs !== null && resetAtMs <= 8.64e15 ? new Date(resetAtMs).toISOString() : null,
+        pacePercentPerHour: finite(bucket.pacePercentPerHour), etaExhaustedMs: finite(bucket.etaExhaustedMs),
+        state: classifyFraction(fraction, lowThresholdPct)
+      });
+    }
+    const primaryBucket = [...buckets].sort((a, b) => a.remainingPercent - b.remainingPercent
+      || quotaWindowSortRank(a.window) - quotaWindowSortRank(b.window))[0];
+    groups.push({ groupId: text(group.groupId, `group-${idx}`), displayName: text(group.displayName),
+      description: '', buckets, primaryBucket, state: primaryBucket.state });
+  }
+  const models: ModelQuotaItem[] = (Array.isArray(value.models) ? value.models : []).filter((m) => m && typeof m === 'object').map((model) => {
+    const remainingPercent = finite(model.remainingPercent);
+    const fraction = remainingPercent === null ? null : Math.min(1, remainingPercent / 100);
+    const resetAtMs = finite(model.resetAtMs);
+    return { modelId: text(model.modelId), label: text(model.label), tagTitle: text(model.tagTitle),
+      remainingPercent: fraction === null ? null : fraction * 100, remainingFraction: fraction, resetAtMs,
+      resetTime: resetAtMs !== null && resetAtMs <= 8.64e15 ? new Date(resetAtMs).toISOString() : null,
+      state: classifyFraction(fraction, lowThresholdPct) };
+  });
+  return {
+    fetchedAtMs: value.fetchedAtMs!, state: value.state as QuotaState,
+    source: value.source === 'env' || value.source === 'daemon_file' ? value.source : 'unavailable',
+    lsVersion: text(value.lsVersion, 'unknown'), endpointHost: '',
+    account: { name: '', emailMasked: '', tier: '', planName: '' },
+    groups, models, nextResetAtMs: finite(value.nextResetAtMs)
+      ?? groups.flatMap((g) => g.buckets).map((b) => b.resetAtMs).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null
+  };
+}
+
+function loadLatestQuotaCache(dataDir: string, lowThresholdPct: number): QuotaSnapshot | null {
+  try {
+    const filePath = join(dataDir, 'quota-latest.json');
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.size > 1024 * 1024) return null;
+    return normalizeQuotaCache(JSON.parse(readFileSync(filePath, 'utf8')), lowThresholdPct);
+  } catch {
+    return null;
+  }
+}
+
+/** 原子写入完整脱敏快照，保留 CLI 已有字段，同时支持下次启动的 SWR 首屏。 */
+function saveLatestQuotaCache(dataDir: string, snap: QuotaSnapshot): void {
+  let tmpPath: string | undefined;
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    const filePath = join(dataDir, 'quota-latest.json');
+    if (!lstatSync(dataDir).isDirectory() || lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    const compact = normalizeQuotaCache({ ...snap, state: 'available' });
+    if (!compact) return;
+    compact.state = snap.state;
+    tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(compact), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameSync(tmpPath, filePath);
+  } catch {
+    // 缓存落盘失败不影响主流程
+  } finally {
+    if (tmpPath) { try { unlinkSync(tmpPath); } catch { /* 重命名后临时文件已不存在。 */ } }
+  }
+}
+
 function computePaceAndEta(
   samples: QuotaSampleRecord[],
   bucketId: string,
@@ -138,26 +221,42 @@ function computePaceAndEta(
 export class QuotaService {
   private lastSnapshot: QuotaSnapshot | null = null;
   private inFlight: Promise<QuotaSnapshot> | null = null;
+  private diskSnapshotReusable = false;
+  private cachedSamples: QuotaSampleRecord[] | null = null;
 
   constructor(private readonly dataDir: string) {}
 
-  async getQuota(options?: { forceRefresh?: boolean; lowThresholdPercent?: number }): Promise<QuotaSnapshot> {
+  async getQuota(options?: { forceRefresh?: boolean; lowThresholdPercent?: number; locale?: string }): Promise<QuotaSnapshot> {
     const force = Boolean(options?.forceRefresh);
     const lowThreshold = options?.lowThresholdPercent ?? 20;
     const nowMs = Date.now();
 
+    if (!force && this.lastSnapshot === null) {
+      const cached = loadLatestQuotaCache(this.dataDir, lowThreshold);
+      if (cached) {
+        this.lastSnapshot = cached;
+        this.diskSnapshotReusable = true;
+        void this.refresh(lowThreshold, true, options?.locale).catch(() => {});
+        return cached;
+      }
+    }
+    // 后台刷新期间并发首屏复用盘快照；强刷始终等待真实 RPC。
+    if (!force && this.diskSnapshotReusable && this.lastSnapshot && this.inFlight) return this.lastSnapshot;
     if (!force && this.lastSnapshot && nowMs - this.lastSnapshot.fetchedAtMs < CACHE_TTL_MS) {
       return this.lastSnapshot;
     }
 
-    if (this.inFlight) {
-      return this.inFlight;
-    }
+    return this.refresh(lowThreshold, false, options?.locale);
+  }
 
-    this.inFlight = this.fetchFresh(lowThreshold)
+  private refresh(lowThreshold: number, background = false, locale?: string): Promise<QuotaSnapshot> {
+    if (this.inFlight) return this.inFlight;
+
+    this.inFlight = this.fetchFresh(lowThreshold, background, locale)
       .then((snap) => {
         if (snap.state !== 'error' && snap.state !== 'unknown') {
           this.lastSnapshot = snap;
+          saveLatestQuotaCache(this.dataDir, snap);
         } else if (this.lastSnapshot && Date.now() - this.lastSnapshot.fetchedAtMs > STALE_THRESHOLD_MS) {
           this.lastSnapshot = { ...this.lastSnapshot, state: 'stale', errorMessage: snap.errorMessage };
           return this.lastSnapshot;
@@ -166,16 +265,17 @@ export class QuotaService {
       })
       .finally(() => {
         this.inFlight = null;
+        this.diskSnapshotReusable = false;
       });
 
     return this.inFlight;
   }
 
-  private async fetchFresh(lowThresholdPct: number): Promise<QuotaSnapshot> {
+  private async fetchFresh(lowThresholdPct: number, background = false, locale?: string): Promise<QuotaSnapshot> {
     const nowMs = Date.now();
     const [statusRes, summaryRes] = await Promise.all([
-      callLanguageServerRpc<RawUserStatusResponse>('GetUserStatus', {}),
-      callLanguageServerRpc<RawQuotaSummaryResponse>('RetrieveUserQuotaSummary', {})
+      callLanguageServerRpc<RawUserStatusResponse>('GetUserStatus', {}, { background }),
+      callLanguageServerRpc<RawQuotaSummaryResponse>('RetrieveUserQuotaSummary', {}, { background })
     ]);
 
     const endpoint = summaryRes.endpoint || statusRes.endpoint;
@@ -189,7 +289,7 @@ export class QuotaService {
         lsVersion: endpoint?.lsVersion || 'unknown',
         endpointHost: endpoint?.endpointHost || '',
         state: authFailed ? 'no_permission' : 'error',
-        errorMessage: summaryRes.error || statusRes.error || '无法连接本机 Language Server',
+        errorMessage: summaryRes.error || statusRes.error || pickLocaleText(locale, '无法连接本机 Language Server', 'Unable to connect to local Language Server'),
         account: { name: '', emailMasked: '', tier: '', planName: '' },
         groups: [],
         models: [],
@@ -217,9 +317,10 @@ export class QuotaService {
       };
     });
 
-    // 读取并更新采样历史用于 pace 计算
+    // 读取并更新采样历史用于 pace 计算（常驻进程复用内存缓存避免每轮同步读盘）
     const samplesPath = join(this.dataDir, 'quota-samples.json');
-    const samples = loadSamples(samplesPath);
+    if (this.cachedSamples === null) this.cachedSamples = loadSamples(samplesPath);
+    const samples = this.cachedSamples;
     let samplesDirty = false;
 
     const rawGroups = summaryRes.data?.response?.groups ?? [];
@@ -249,11 +350,18 @@ export class QuotaService {
           nowMs
         );
 
-        // 仅在余量变化或间隔满 5 分钟时记录一次轻量采样
+        // 仅在余量变化或间隔满 5 分钟时记录一次轻量采样（倒序扫描避免数组拷贝反转）
         if (resetTime) {
-          const prev = [...samples].reverse().find((s) => s.bucketId === bucketId && s.resetTime === resetTime);
+          let prev: QuotaSampleRecord | undefined;
+          for (let i = samples.length - 1; i >= 0; i--) {
+            if (samples[i].bucketId === bucketId && samples[i].resetTime === resetTime) {
+              prev = samples[i];
+              break;
+            }
+          }
           if (!prev || Math.abs(prev.remainingPercent - pct) >= 0.1 || nowMs - prev.tsMs >= 300_000) {
             samples.push({ bucketId, resetTime, tsMs: nowMs, remainingPercent: pct });
+            if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES);
             samplesDirty = true;
           }
         }

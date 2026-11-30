@@ -41,9 +41,16 @@ export function SettingsSidebar({
           );
         })}
       </nav>
-      <div class="flex items-center justify-between border-t border-border px-3 pt-3 font-mono text-caption text-text-muted">
-        <span>Agy Prism Suite</span>
-        <span>{version}</span>
+      <div class="flex flex-col gap-2 border-t border-border px-2.5 pt-2.5 font-mono text-caption text-text-muted">
+        <div class="flex items-center justify-between">
+          <span>Agy Prism Suite</span>
+          <span>{version}</span>
+        </div>
+        <div class="flex items-center justify-between gap-1.5 font-sans">
+          <span class="flex flex-1 items-center justify-center gap-1 rounded-control border border-border bg-surface-subtle py-1 text-text-secondary">
+            GitHub 仓库
+          </span>
+        </div>
       </div>
     </aside>
   );

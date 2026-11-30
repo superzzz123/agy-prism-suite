@@ -4,7 +4,8 @@ import { ActionButton, SegmentedControl, StatusBadge, Switch } from '../componen
 import { LOCALE_OPTIONS, MOTION_OPTIONS } from '../fixtures/settings-home';
 import {
   ACCENT_OPTIONS,
-  DARK_AND_AUTO_THEMES,
+  AUTO_THEME,
+  DARK_THEMES,
   LIGHT_THEMES,
   RESERVED_LOCALES,
   type ThemeCardFixture,
@@ -76,10 +77,13 @@ export function SettingsAppearanceModule({
       />
 
       <div class="flex flex-col gap-2">
-        <SectionLabel title="界面主题" meta="10 套 · 即时生效" />
+        <SectionLabel title="界面主题" meta="21 套 · 10 浅 10 暗 · 即时生效" />
         <PanelCard class="flex flex-col gap-3 p-3.5">
           <div class="flex flex-col gap-1.5">
-            <span class="text-caption text-text-muted">浅色主题</span>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-caption text-text-muted">浅色主题</span>
+              <span class="text-caption text-text-muted">{LIGHT_THEMES.length} 套</span>
+            </div>
             <div class="grid grid-cols-5 gap-2">
               {LIGHT_THEMES.map((t) => (
                 <ThemeCard theme={t} active={t.id === activeTheme} />
@@ -87,11 +91,44 @@ export function SettingsAppearanceModule({
             </div>
           </div>
           <div class="flex flex-col gap-1.5">
-            <span class="text-caption text-text-muted">暗色与自适应</span>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-caption text-text-muted">暗色主题</span>
+              <span class="text-caption text-text-muted">{DARK_THEMES.length} 套</span>
+            </div>
             <div class="grid grid-cols-5 gap-2">
-              {DARK_AND_AUTO_THEMES.map((t) => (
+              {DARK_THEMES.map((t) => (
                 <ThemeCard theme={t} active={t.id === activeTheme} />
               ))}
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <div
+              class={`flex items-center justify-between gap-2.5 rounded-control border px-2.5 py-2 ${
+                activeTheme === AUTO_THEME.id
+                  ? 'border-accent-border bg-accent-surface'
+                  : 'border-border bg-surface-subtle'
+              }`}
+            >
+              <div
+                data-brand="theme-swatch"
+                class="relative flex h-[24px] w-[52px] shrink-0 overflow-hidden rounded-[6px] border border-border"
+              >
+                <div class={`flex h-full w-1/2 items-end justify-between p-1.5 ${AUTO_THEME.canvasBg}`}>
+                  <span class={`h-[6px] w-[14px] rounded-pill ${AUTO_THEME.accentBg}`} />
+                </div>
+                <div class={`flex h-full w-1/2 items-end justify-end p-1.5 ${AUTO_THEME.splitRightCanvasBg}`}>
+                  <span class={`h-[6px] w-[14px] rounded-pill ${AUTO_THEME.splitRightAccentBg}`} />
+                </div>
+              </div>
+              <div class="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <div class="flex min-w-0 items-baseline gap-2">
+                  <span class={`truncate text-meta ${activeTheme === AUTO_THEME.id ? 'font-semibold text-accent-text' : 'text-text'}`}>
+                    {AUTO_THEME.name}
+                  </span>
+                  <span class="truncate text-caption text-text-muted">自适应当前主界面</span>
+                </div>
+                {activeTheme === AUTO_THEME.id ? <span class="h-[6px] w-[6px] shrink-0 rounded-pill bg-accent" /> : null}
+              </div>
             </div>
           </div>
         </PanelCard>

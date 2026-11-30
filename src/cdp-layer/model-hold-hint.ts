@@ -34,17 +34,17 @@ export function isModelTooltipText(rawText: string): boolean {
 
 /** 结合原生气泡语言与插件语言配置生成紧凑的长按提示文案 */
 export function resolveHoldHintText(nativeTooltipText: string, locale: string): string {
+  const lc = (locale || '').toLowerCase();
+  if (lc.startsWith('en')) {
+    return 'Hold for Element Lab';
+  }
   const text = nativeTooltipText.trim();
   if (/選擇模型/.test(text)) return '長按元素選擇器';
   if (/选择模型/.test(text)) return '长按元素选择器';
   if (/^select\s+model/i.test(text)) return 'Hold for Element Lab';
 
-  const lc = (locale || '').toLowerCase();
   if (lc.startsWith('zh-tw') || lc.startsWith('zh-hk') || lc.startsWith('zh-hant')) {
     return '長按打開元素選擇器';
-  }
-  if (lc.startsWith('en')) {
-    return 'Hold for Element Lab';
   }
   return '长按打开元素选择器';
 }

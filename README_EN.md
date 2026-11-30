@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
     <img src="https://img.shields.io/badge/Compliance-Zero%20Binary%20Patch-10b981.svg?style=flat-square" alt="Zero Binary Patch" />
-    <img src="https://img.shields.io/badge/Themes-10%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="10 Light & Dark Themes" />
+    <img src="https://img.shields.io/badge/Themes-21%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="21 Light & Dark Themes" />
     <img src="https://img.shields.io/badge/i18n-EN%20%7C%20简%20%7C%20繁%20%2B%20Custom-8b5cf6.svg?style=flat-square" alt="i18n" />
   </p>
 
@@ -35,9 +35,9 @@
 
 ## 🌐 Overview
 
-**Agy Prism Suite** is an independently built, dual-layer all-in-one productivity plugin suite for **Google Antigravity**. Operating strictly within Google Antigravity's official plugin boundaries, it unifies **5h/7d quota monitoring, 53-week read-only SQLite usage analytics, live TPS/TTFT speed diagnostics, 8 optical context visualizers, a 118-element Model Lab picker, an inline Codex Nebula thinking-effort slider inside the native model menu, cross-session search, 3-in-1 official Hooks, a managed 5-in-1 coding acceleration bridge, 10 light/dark optical themes, 8 interactive animated desktop mascots, extensible i18n, and cross-platform context menus** — all with **zero external runtime dependencies**.
+**Agy Prism Suite** is an independently built, dual-layer all-in-one productivity plugin suite for **Google Antigravity**. Operating strictly within Google Antigravity's official plugin boundaries, it unifies **5h/7d quota monitoring, 53-week read-only SQLite usage analytics, live TPS/TTFT speed diagnostics, 8 optical context visualizers, a 118-element Model Lab picker, an inline Codex Nebula thinking-effort slider inside the native model menu, cross-session search, 3-in-1 official Hooks, a managed 5-in-1 coding acceleration bridge, 21 light/dark & minimalist flat themes (10 light + 10 dark + Follow System), 8 interactive animated desktop mascots, extensible i18n, and cross-platform context menus** — all with **zero external runtime dependencies**.
 
-> **中文简介**：**Agy Prism Suite** 是严格遵守 Google Antigravity 官方规则的双层解耦全能插件套件，涵盖 5h/7d 配额与 53 周用量统计、TPS/TTFT 速度诊断、8 种光学上下文可视化、118 格元素表选择器、原生内嵌四档星云思考等级滑块、三合一官方 Hooks、5 合 1 提速、10 套深浅主题、8 种粒子特效互动萌宠与多语言汉化。完整中文文档见 [README.md](./README.md)。
+> **中文简介**：**Agy Prism Suite** 是严格遵守 Google Antigravity 官方规则的双层解耦全能插件套件，涵盖 5h/7d 配额与 53 周用量统计、TPS/TTFT 速度诊断、8 种光学上下文可视化、118 格元素表选择器、原生内嵌四档星云思考等级滑块、三合一官方 Hooks、5 合 1 提速、21 套深浅与极简扁平主题（10 浅 + 10 暗 + 跟随系统）、8 种粒子特效互动萌宠与多语言汉化。完整中文文档见 [README.md](./README.md)。
 
 <a id="demo-video"></a>
 
@@ -105,7 +105,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | 118-Element Model Lab Picker (with Nebula Effort Slider & Flask) | Inline Native Menu · 4-Tier Codex Nebula Effort Slider (Dark & Light) |
 | :---: | :---: |
 | <img src="./docs/screenshots/model-lab-selector.png" alt="118-Element Model Lab Periodic Table & Effort Slider" width="100%" /> | <img src="./docs/screenshots/effort-selector-showcase.png" alt="Inline 4-Tier Codex Nebula Effort Slider in Dark and Light Themes" width="100%" /> |
-| **8 Interactive Desktop Mascots · Fireworks / Orb Toss / Turbo Stream FX** | **8 Optical Context Visualizers & 10 Light/Dark Prism Themes** |
+| **8 Interactive Desktop Mascots · Fireworks / Orb Toss / Turbo Stream FX** | **8 Optical Context Visualizers & 21 Light/Dark & Flat Themes** |
 | <img src="./docs/screenshots/mascot-fx-showcase.png" alt="8 Interactive Desktop Mascots with Real-Time Canvas Particle FX" width="100%" /> | <img src="./docs/screenshots/visualizers-and-themes.png" alt="8 Optical Context Visualizers and 10 Built-in Prism Themes" width="100%" /> |
 
 <details>
@@ -177,8 +177,8 @@ Opt-in via **Settings → Desktop & Mascots** and powered by an isolated Sidecar
   - *Prism Sprite*, *Quantum Fox*, *Astro Owl*, *Crystal Slime*, *Nebula Cat*, *Cyber Shiba*, *Aurora Dragon*, and *Star Bunny* — full dark & light theme support with width-adaptive docking.
   - **Progress-Synced Performances**: Tool-specific particles (`</>` code, search, terminal, subagent), 50% halfway petal jump, 80% lightning sprint, 100% **multi-color prism fireworks celebration**, ≥75 tok/s turbo stream surfing, ≥85% emerald cache-hit boost, post-compaction mint cleansing bubbles, error comfort hugs, and awake-guard during active runs.
   - **Social Scripts, Petting & Low-Cost Flash Q&A**: 36 interactive solo & multi-pet scripts with live stage props (boop, full-squad orb relay, hot potato, chase train, conga line, orbit dance, glowing tug-of-war, domino hop, group photo flash, meteor wish, acrobatics, hide-and-peek, code review LGTM, 3s standup, bug hunt, disco party, rainbow bridge, fishing koi, spotlight solo, campfire story, quantum portals, kite flying, laser chase, trampoline, pyramid cheer, musical chairs, paper plane, tai chi, etc.), petting/typing resonance, right-click menu to feed, dock left/right, pause animations (`prefers-reduced-motion` aware), or invoke sandboxed `agy` Flash quick Q&A for session summaries and daily usage briefs. Click-through canvas automatically lifts above `Queued Messages`.
-- **10 Full-Client Light & Dark Optical Themes, Cursor FX & Cross-Platform Context Menus**:
-  - 5 light themes (*Glacier Quartz*, *Flexoki Paper*, *Catppuccin Latte*, *Rosé Pine Dawn*, *Everforest Sage*), 4 dark themes (*Eclipse Obsidian*, *Smoky Pine*, *Aurora Borealis*, *Nord Polar Night*), and *Follow System*, plus 5 accent presets, 3 motion levels, starlight cursor trails, click ripples, and horizon glow.
+- **21 Full-Client Light, Dark & Minimalist Flat Themes, Cursor FX & Cross-Platform Context Menus**:
+  - Balanced **10 light + 10 dark + Follow System** palette: 10 light themes (*Glacier Quartz*, *Flexoki Paper*, *Catppuccin Latte*, *Rosé Pine Dawn*, *Everforest Sage*, *GitHub Light*, *Nord Snow*, *Solarized Light*, *Warm Stone*, *Minimal White*), 10 dark themes (*Eclipse Obsidian*, *Smoky Pine*, *Aurora Borealis*, *Nord Polar Night*, *Catppuccin Mocha*, *Rosé Pine*, *Tokyo Night*, *One Dark*, *GitHub Dark*, *Minimal Ink*), and *Follow System* — including glow-free flat minimalist themes, plus 5 accent presets, 3 motion levels, starlight cursor trails, click ripples, and horizon glow.
   - **Cross-Platform File & Chat Context Menus**: Auto-detects installed editors/terminals across macOS, Windows, and Linux via safe `execFile` argument arrays (zero shell injection, Windows dangerous-extension guard); chat menu adds `/btw` side follow-ups, code review/folding, slash command quick-fills, and conversation actions.
 
 ---
@@ -301,7 +301,7 @@ npm run validate          # Run official `agy plugin validate --strict .`
 1. Open **Customizations / Plugins** in Antigravity and confirm **`Agy Prism Suite`** is enabled.
 2. **First-Install Note**: The left-sidebar **`Prism Suite`** entry (which hosts **Settings / Preferences**) is registered dynamically by the `agy-prism-suite_prism` MCP App server. If **`Prism Suite`** does not appear in the sidebar right after your first install, **restart Antigravity once** (or toggle the plugin Off → On in **Customizations → Installed**, or click **Restart** on `agy-prism-suite_prism` in **MCP Servers**).
 3. If you previously installed overlapping plugins (`oil-agy-title`, `agy-powertools`, `agy-fast`, `obsidian-prism`), disable overlapping ones as needed.
-4. Open **`Prism Suite`** from the left sidebar to use all Layer 1 features immediately. To enable the optional Layer 2 telemetry popovers, inline Codex effort slider, 10 themes, 8 mascots, or host localization, toggle them on in **Settings → Desktop & Mascots**.
+4. Open **`Prism Suite`** from the left sidebar to use all Layer 1 features immediately. To enable the optional Layer 2 telemetry popovers, inline Codex effort slider, 21 themes, 8 mascots, or host localization, toggle them on in **Settings → Desktop & Mascots**.
 
 ---
 
@@ -348,6 +348,10 @@ npm run validate          # Run official `agy plugin validate --strict .`
 | `npm run sync:agy-fast:check` | Read-only check for newer upstream `INK-Q/agy-fast` releases |
 | `npm run sync:agy-fast` | Fetch, smoke-test, and atomically sync upstream into `vendor/agy-fast/` & `rules/AGENTS.md` |
 | `npm run fast:benchmark -- analyze --local --recent 10` | Offline acceleration benchmark on your recent 10 sessions |
+| `npm run changelog:check` | Validate `CHANGELOG.md` structure and `[Unreleased]` update entries |
+| `npm run changelog:draft` | Generate categorized release-note drafts from recent Git commits |
+| `npm run release:pack` | Pack runtime-only archives (`.tar.gz`, `.zip`, `SHA256SUMS.txt`, `RELEASE_NOTES.md`) into `release/` |
+| `npm run release -- <version>` | Bump version across manifests, archive `CHANGELOG.md`, build, test, and pack release artifacts (pushing a `v*.*.*` tag triggers GitHub Actions Release) |
 
 ### Debugging Tips
 

@@ -4,6 +4,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
+import { isSafeConversationId, readFileTailUtf8 } from '../shared/security-utils.js';
 import type {
   ConversationRunState,
   TaskProgressItem,
@@ -11,9 +13,30 @@ import type {
   TaskTimelineStep
 } from '../shared/types.js';
 
+export interface TaskProgressTailStepHint {
+  idx?: number;
+  status: number;
+  stepType: number;
+  payloadLen?: number;
+  hasErrorDetails?: boolean;
+  hasPermissions?: boolean;
+}
+
 export interface TaskProgressQueryOptions {
   runState?: ConversationRunState | null;
   nowMs?: number;
+  /** 单会话 SQLite steps 尾部快照：用于感知尚未落盘 transcript 的流式思考(status=8)与工具运行(status=2) */
+  tailStep?: TaskProgressTailStepHint | null;
+  /** 子树中真实仍在运行的子代理数量（非历史派发累计次数） */
+  activeSubagentCount?: number;
+  /** 子树中正处于深度思考/流式生成的子代理数量 */
+  activeSubagentThinkingCount?: number;
+  /** 官方摘要 not_fully_idle 标记 */
+  summaryNotFullyIdle?: boolean;
+  /** 官方摘要 killed 标记 */
+  summaryKilled?: boolean;
+  /** 插件界面生效语言 */
+  locale?: string;
 }
 
 interface ParsedTranscriptCacheEntry {
@@ -58,6 +81,16 @@ export function isRunningTaskPhase(phase?: TaskProgressSnapshot['phase'] | null)
   return phase === 'thinking' || phase === 'running_tool' || phase === 'waiting_subagent';
 }
 
+/** 判断 SQLite 末步是否处于模型流式思考/生成阶段（step_type=15 PLANNER_RESPONSE 且 status=8） */
+export function isTailStepStreamingThinking(tailStep?: TaskProgressTailStepHint | null): boolean {
+  return Boolean(tailStep && tailStep.status === 8 && (tailStep.stepType === 15 || tailStep.stepType === 0));
+}
+
+/** 判断 SQLite 末步是否处于工具执行阶段（status=2 RUNNING） */
+export function isTailStepRunningTool(tailStep?: TaskProgressTailStepHint | null): boolean {
+  return Boolean(tailStep && tailStep.status === 2);
+}
+
 function isUserTurnEvent(ev: RawTranscriptLine | undefined | null): boolean {
   if (!ev) return false;
   return ev.source === 'USER' || ev.source === 'USER_EXPLICIT' || ev.type === 'USER_INPUT';
@@ -71,6 +104,11 @@ function isFinalAssistantReply(ev: RawTranscriptLine | undefined | null): boolea
   const status = String(ev.status || '').toUpperCase();
   if (status && status !== 'DONE') return false;
   return typeof ev.content === 'string' && ev.content.trim().length > 0;
+}
+
+function isTrailingSystemAnchor(ev: RawTranscriptLine | undefined | null): boolean {
+  if (!ev) return false;
+  return ev.type === 'CHECKPOINT' || ev.type === 'SYSTEM_MESSAGE';
 }
 
 interface RawToolCall {
@@ -88,40 +126,41 @@ interface RawTranscriptLine {
   tool_calls?: RawToolCall[];
 }
 
-const TOOL_LABEL_MAP: Record<string, string> = {
-  read_file: '读取文件',
-  write_file: '写入文件',
-  edit_file: '编辑文件',
-  run_command: '执行命令',
-  search_web: '检索网页',
-  invoke_subagent: '派发子代理',
-  manage_subagents: '管理子代理',
-  manage_task: '检查后台任务',
-  update_steps: '更新任务清单',
-  update_focus: '更新进度焦点',
-  mcp_agy_prism_suite_fast_batch_search: '并发检索代码',
-  'mcp_agy-prism-suite_fast_batch_search': '并发检索代码',
-  'mcp_agy-prism-suite_fast_apply_edits': '批量原子编辑',
-  'mcp_agy-prism-suite_fast_quick_outline': '提取代码大纲',
-  'mcp_agy-prism-suite_fast_read_slices': '读取代码切片',
-  'mcp_agy-prism-suite_fast_run_checks': '并发构建校验'
+const TOOL_LABEL_MAP: Record<string, [string, string]> = {
+  read_file: ['读取文件', 'Read file'],
+  write_file: ['写入文件', 'Write file'],
+  edit_file: ['编辑文件', 'Edit file'],
+  run_command: ['执行命令', 'Run command'],
+  search_web: ['检索网页', 'Web search'],
+  invoke_subagent: ['派发子代理', 'Spawn subagent'],
+  manage_subagents: ['管理子代理', 'Manage subagents'],
+  manage_task: ['检查后台任务', 'Check background task'],
+  update_steps: ['更新任务清单', 'Update steps'],
+  update_focus: ['更新进度焦点', 'Update focus'],
+  mcp_agy_prism_suite_fast_batch_search: ['并发检索代码', 'Batch code search'],
+  'mcp_agy-prism-suite_fast_batch_search': ['并发检索代码', 'Batch code search'],
+  'mcp_agy-prism-suite_fast_apply_edits': ['批量原子编辑', 'Batch atomic edits'],
+  'mcp_agy-prism-suite_fast_quick_outline': ['提取代码大纲', 'Quick outline'],
+  'mcp_agy-prism-suite_fast_read_slices': ['读取代码切片', 'Read code slices'],
+  'mcp_agy-prism-suite_fast_run_checks': ['并发构建校验', 'Run parallel checks']
 };
 
-function classifyErrorReason(text: string): string {
+function classifyErrorReason(text: string, locale?: string): string {
   const s = text.toLowerCase();
-  if (s.includes('429') || s.includes('rate limit') || s.includes('quota')) return '触发速率或配额限制';
-  if (s.includes('503') || s.includes('unavailable') || s.includes('overloaded')) return '上游服务繁忙';
-  if (s.includes('timeout') || s.includes('timed out') || s.includes('deadline')) return '请求超时';
-  if (s.includes('eof') || s.includes('econnreset') || s.includes('socket hang up')) return '网络连接中断';
-  if (s.includes('403') || s.includes('permission') || s.includes('forbidden')) return '权限或访问受限';
-  if (s.includes('dns') || s.includes('enotfound') || s.includes('proxy')) return '代理或域名解析异常';
-  return '执行出现异常';
+  if (s.includes('429') || s.includes('rate limit') || s.includes('quota')) return pickLocaleText(locale, '触发速率或配额限制', 'Rate limit or quota reached');
+  if (s.includes('503') || s.includes('unavailable') || s.includes('overloaded')) return pickLocaleText(locale, '上游服务繁忙', 'Upstream service busy');
+  if (s.includes('timeout') || s.includes('timed out') || s.includes('deadline')) return pickLocaleText(locale, '请求超时', 'Request timed out');
+  if (s.includes('eof') || s.includes('econnreset') || s.includes('socket hang up')) return pickLocaleText(locale, '网络连接中断', 'Network connection dropped');
+  if (s.includes('403') || s.includes('permission') || s.includes('forbidden')) return pickLocaleText(locale, '权限或访问受限', 'Permission or access restricted');
+  if (s.includes('dns') || s.includes('enotfound') || s.includes('proxy')) return pickLocaleText(locale, '代理或域名解析异常', 'Proxy or DNS resolution error');
+  return pickLocaleText(locale, '执行出现异常', 'Execution error');
 }
 
-function summarizeToolCall(call: RawToolCall): { label: string; detail: string } {
+function summarizeToolCall(call: RawToolCall, locale?: string): { label: string; detail: string } {
   const rawName = String(call.name || 'tool');
   const args = call.args && typeof call.args === 'object' ? call.args : {};
-  const prettyName = TOOL_LABEL_MAP[rawName] || rawName.replace(/^mcp_[^_]+_/, '');
+  const mapped = TOOL_LABEL_MAP[rawName];
+  const prettyName = mapped ? pickLocaleText(locale, mapped[0], mapped[1]) : rawName.replace(/^mcp_[^_]+_/, '');
 
   if (typeof args.toolSummary === 'string' && args.toolSummary.trim()) {
     const summary = args.toolSummary.trim();
@@ -137,15 +176,15 @@ function summarizeToolCall(call: RawToolCall): { label: string; detail: string }
   if (typeof args.CommandLine === 'string' && args.CommandLine.trim()) {
     const first = args.CommandLine.trim().split('\n')[0];
     return {
-      label: `命令 · ${first.length > 56 ? `${first.slice(0, 56)}…` : first}`,
+      label: `${pickLocaleText(locale, '命令', 'Cmd')} · ${first.length > 56 ? `${first.slice(0, 56)}…` : first}`,
       detail: args.CommandLine.trim().slice(0, 160)
     };
   }
   if (typeof args.Role === 'string' && args.Role.trim()) {
-    return { label: `子代理 · ${args.Role.trim().slice(0, 42)}`, detail: args.Role.trim() };
+    return { label: `${pickLocaleText(locale, '子代理', 'Subagent')} · ${args.Role.trim().slice(0, 42)}`, detail: args.Role.trim() };
   }
   if (typeof args.query === 'string' && args.query.trim()) {
-    return { label: `搜索 · ${args.query.trim().slice(0, 46)}`, detail: args.query.trim() };
+    return { label: `${pickLocaleText(locale, '搜索', 'Search')} · ${args.query.trim().slice(0, 46)}`, detail: args.query.trim() };
   }
   return { label: prettyName, detail: rawName };
 }
@@ -197,19 +236,9 @@ function unwrapJsonString(val: unknown): string {
 }
 
 function readTailLines(filePath: string, maxBytes = 1_400_000): string[] {
-  try {
-    const st = statSync(filePath);
-    if (st.size <= 0) return [];
-    const content = readFileSync(filePath, 'utf8');
-    const slice = content.length > maxBytes ? content.slice(-maxBytes) : content;
-    const lines = slice.split('\n');
-    if (content.length > maxBytes && lines.length > 1) {
-      lines.shift();
-    }
-    return lines.filter((l) => l.trim().length > 0);
-  } catch {
-    return [];
-  }
+  const tail = readFileTailUtf8(filePath, maxBytes);
+  if (!tail || !tail.content) return [];
+  return tail.content.split('\n').filter((l) => l.trim().length > 0);
 }
 
 export class TaskProgressService {
@@ -222,7 +251,7 @@ export class TaskProgressService {
 
   getTranscriptStamp(conversationId?: string | null): string {
     const cid = (conversationId || '').trim();
-    if (!cid) return '';
+    if (!cid || !isSafeConversationId(cid)) return '';
     const convDir = join(this.brainRoot, cid);
     if (!existsSync(convDir)) return '';
     const transcriptPath = join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
@@ -239,42 +268,49 @@ export class TaskProgressService {
     return `${statStamp(transcriptPath)}|${statStamp(taskMdPath)}|${statStamp(planMdPath)}`;
   }
 
-  private parseConversationFiles(cid: string, nowMs: number): ParsedTranscriptCacheEntry | null {
+  private parseConversationFiles(cid: string, nowMs: number, locale?: string): ParsedTranscriptCacheEntry | null {
     const convDir = join(this.brainRoot, cid);
     if (!existsSync(convDir)) return null;
 
     const transcriptPath = join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
     const taskMdPath = join(convDir, 'task.md');
+    const normLoc = normalizePluginLocale(locale);
+    const cacheKey = `${cid}:${normLoc}`;
     const stamp = this.getTranscriptStamp(cid);
-    const hit = this.cache.get(cid);
+    const hit = this.cache.get(cacheKey);
     if (hit && hit.stamp === stamp) {
       return hit;
     }
 
     const lines = existsSync(transcriptPath) ? readTailLines(transcriptPath) : [];
-    const parsedLines: RawTranscriptLine[] = [];
-    for (const line of lines) {
+    // 倒序解析直至命中最新一轮用户消息即停，避免长会话每次变动都 JSON.parse 整段 1.4MB 历史
+    const turnEventsRev: RawTranscriptLine[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
       try {
-        parsedLines.push(JSON.parse(line) as RawTranscriptLine);
+        const parsed = JSON.parse(lines[i]) as RawTranscriptLine;
+        turnEventsRev.push(parsed);
+        if (isUserTurnEvent(parsed)) break;
       } catch {
         // 忽略截断行
       }
     }
-
-    // 定位最新一轮用户消息起始下标（兼容真实 transcript 的 USER_EXPLICIT / USER_INPUT 与单测的 USER）
-    let turnStartIdx = 0;
-    for (let i = parsedLines.length - 1; i >= 0; i--) {
-      if (isUserTurnEvent(parsedLines[i])) {
-        turnStartIdx = i;
+    const turnEvents = turnEventsRev.reverse();
+    const firstTs = turnEvents.find((e) => e.created_at)?.created_at;
+    const rawLastEvent = turnEvents[turnEvents.length - 1] ?? null;
+    // 跳过末尾纯系统检查点/系统提示，防止已完成的会话因尾部 CHECKPOINT 误判为暂停
+    let lastEvent: RawTranscriptLine | null = rawLastEvent;
+    for (let i = turnEvents.length - 1; i >= 0; i--) {
+      if (!isTrailingSystemAnchor(turnEvents[i])) {
+        lastEvent = turnEvents[i];
         break;
       }
     }
-
-    const turnEvents = parsedLines.slice(turnStartIdx);
-    const firstTs = turnEvents.find((e) => e.created_at)?.created_at;
-    const lastEvent = turnEvents[turnEvents.length - 1] ?? null;
     const startedAtMs = firstTs ? Date.parse(firstTs) : nowMs;
-    const updatedAtMs = lastEvent?.created_at ? Date.parse(lastEvent.created_at) : startedAtMs;
+    const updatedAtMs = lastEvent?.created_at
+      ? Date.parse(lastEvent.created_at)
+      : rawLastEvent?.created_at
+        ? Date.parse(rawLastEvent.created_at)
+        : startedAtMs;
 
     let latestSteps: TaskProgressItem[] = [];
     let latestFocus = '';
@@ -291,7 +327,7 @@ export class TaskProgressService {
 
       if (ev.type === 'ERROR_MESSAGE' || ev.status === 'ERROR') {
         errorCount++;
-        lastErrorReason = classifyErrorReason(String(ev.content || ''));
+        lastErrorReason = classifyErrorReason(String(ev.content || ''), locale);
       }
 
       if (Array.isArray(ev.tool_calls)) {
@@ -337,7 +373,7 @@ export class TaskProgressService {
           }
 
           toolCallCount++;
-          const { label, detail } = summarizeToolCall(call);
+          const { label, detail } = summarizeToolCall(call, locale);
           const durationMs = nextTs && nextTs >= evTs ? nextTs - evTs : null;
           timeline.push({
             id: `${ev.step_index ?? i}-${toolCallCount}`,
@@ -388,7 +424,11 @@ export class TaskProgressService {
       lastEventIsUser: isUserTurnEvent(lastEvent),
       lastEventIsFinalReply: isFinalAssistantReply(lastEvent)
     };
-    this.cache.set(cid, entry);
+    if (this.cache.size >= 128 && !this.cache.has(cacheKey)) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest) this.cache.delete(oldest);
+    }
+    this.cache.set(cacheKey, entry);
     return entry;
   }
 
@@ -397,21 +437,47 @@ export class TaskProgressService {
     options?: TaskProgressQueryOptions
   ): TaskProgressSnapshot | null {
     const cid = (conversationId || '').trim();
-    if (!cid) return null;
+    if (!cid || !isSafeConversationId(cid)) return null;
 
+    const loc = options?.locale;
     const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
     const runState = options?.runState ?? null;
-    const parsed = this.parseConversationFiles(cid, nowMs);
+    const tailStep = options?.tailStep ?? null;
+    const tailThinking = isTailStepStreamingThinking(tailStep);
+    const tailToolRunning = isTailStepRunningTool(tailStep);
+    const tailActive = tailThinking || tailToolRunning;
+    const hasExplicitSubagentCount = typeof options?.activeSubagentCount === 'number';
+    const realActiveSubagents = Math.max(0, Math.floor(options?.activeSubagentCount ?? 0));
+    const subagentThinkingCount = Math.max(0, Math.floor(options?.activeSubagentThinkingCount ?? 0));
+    const isCanceledOrKilled = runState === 'RUN_STATE_CANCELLING' || Boolean(options?.summaryKilled);
+    const parsed = this.parseConversationFiles(cid, nowMs, loc);
 
     if (!parsed) {
-      if (runState === 'RUN_STATE_RUNNING') {
+      const hasSubagentWork = !isCanceledOrKilled && realActiveSubagents > 0;
+      const selfActive = runState === 'RUN_STATE_RUNNING' || (!isCanceledOrKilled && runState !== 'RUN_STATE_IDLE' && tailActive);
+      if (selfActive || hasSubagentWork) {
+        const phase: TaskProgressSnapshot['phase'] = !selfActive && hasSubagentWork
+          ? 'waiting_subagent'
+          : tailToolRunning
+            ? 'running_tool'
+            : 'thinking';
+        const headline = phase === 'waiting_subagent'
+          ? subagentThinkingCount > 0
+            ? pickLocaleText(loc, '子代理思考中（{n} 个运行中）', 'Subagents thinking ({n} active)', undefined, { n: realActiveSubagents })
+            : pickLocaleText(loc, '等待子代理运行（{n} 个进行中）', 'Waiting for subagents ({n} active)', undefined, { n: realActiveSubagents })
+          : phase === 'running_tool'
+            ? pickLocaleText(loc, '正在执行工具调用', 'Running tool call')
+            : pickLocaleText(loc, '模型思考与推演中', 'Model thinking & reasoning');
+        const thinkingActive = phase === 'thinking' || subagentThinkingCount > 0;
         return {
           conversationId: cid,
           source: 'transcript',
-          phase: 'thinking',
+          phase,
           runState,
-          headline: '模型思考与推演中',
-          subline: '',
+          headline,
+          subline: selfActive && hasSubagentWork
+            ? pickLocaleText(loc, '含 {n} 个运行中子代理', 'Includes {n} active subagent(s)', undefined, { n: realActiveSubagents })
+            : '',
           totalSteps: 0,
           completedSteps: 0,
           percent: null,
@@ -421,7 +487,9 @@ export class TaskProgressService {
           updatedAtMs: nowMs,
           elapsedMs: 0,
           items: [],
-          recentTimeline: []
+          recentTimeline: [],
+          ...(realActiveSubagents > 0 ? { activeSubagentCount: realActiveSubagents } : {}),
+          ...(thinkingActive ? { thinkingActive: true } : {})
         };
       }
       return null;
@@ -456,54 +524,98 @@ export class TaskProgressService {
     const isLastCanceled = lastStatus === 'CANCELED' || lastStatus === 'CANCELLED' || lastStatus === 'PAUSED';
     const isLastError =
       lastEvent?.type === 'ERROR_MESSAGE' || lastStatus === 'ERROR' || lastStatus === 'FAILED';
+    // SQLite 尾部步骤若比 transcript 末步更新且处于流式思考(8)或执行(2)，说明新一轮思考/工具已启动但尚未写入 transcript
+    const tailAheadOfTranscript = Boolean(
+      tailActive &&
+      typeof tailStep?.idx === 'number' &&
+      typeof lastEvent?.step_index === 'number' &&
+      tailStep.idx > lastEvent.step_index
+    );
 
     // 运行态判定优先级：
-    // 1. 存在官方 ConversationService.GetConversation 的权威 runState 时严格以服务端状态为准
-    //    （彻底杜绝工具与思考间隙误判“已完成”，也杜绝已暂停/取消任务因遗留 in_progress 误判“运行中”）；
-    // 2. 离线/无 runState 回退时使用带超时上限的安全启发式，且终态回复/错误/取消绝不误判为运行中。
-    let isLikelyRunning = false;
+    // 1. 存在官方 ConversationService.GetConversation 的权威 runState 时优先以服务端状态为准；
+    // 2. 若 SQLite steps 尾部明确处于流式思考(status=8)或工具运行(status=2)且未被取消，补齐思考期盲区；
+    // 3. 若存在运行中的派生子代理（realActiveSubagents > 0），即便主会话自身暂为 IDLE 仍视为等待子代理运行中；
+    // 4. 离线/无 runState 回退时使用带超时上限的安全启发式，且终态回复/错误/取消绝不误判为运行中。
+    let selfLikelyRunning = false;
     if (runState === 'RUN_STATE_RUNNING') {
-      isLikelyRunning = true;
-    } else if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') {
-      isLikelyRunning = false;
+      selfLikelyRunning = true;
+    } else if (isCanceledOrKilled) {
+      selfLikelyRunning = false;
+    } else if (tailActive && (runState !== 'RUN_STATE_IDLE' || tailAheadOfTranscript)) {
+      selfLikelyRunning = true;
+    } else if (runState === 'RUN_STATE_IDLE') {
+      selfLikelyRunning = false;
     } else if (!lastEventIsFinalReply && !TERMINAL_NON_RUNNING_STATUSES.has(lastStatus)) {
-      isLikelyRunning =
+      selfLikelyRunning =
         (ACTIVE_TRANSCRIPT_STATUSES.has(lastStatus) && ageSinceLastMs < 120_000) ||
         ((lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC') && ageSinceLastMs < 45_000) ||
         (hasInProgressStep && ageSinceLastMs < 180_000);
     } else if (!lastEventIsFinalReply && lastStatus === 'DONE') {
-      isLikelyRunning =
+      selfLikelyRunning =
         ((lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC') && ageSinceLastMs < 45_000) ||
         (hasInProgressStep && ageSinceLastMs < 180_000);
     }
 
+    const hasRunningSubagents = !isCanceledOrKilled && realActiveSubagents > 0;
+    const isLikelyRunning = selfLikelyRunning || hasRunningSubagents;
+
     let phase: TaskProgressSnapshot['phase'] = 'idle';
-    let headline = '等待新任务';
+    let headline = pickLocaleText(loc, '等待新任务', 'Waiting for new task');
     let subline = '';
+    let thinkingActive = false;
 
     if (isLikelyRunning) {
-      if (latestFocus) {
-        phase = lastEventHasToolCalls ? 'running_tool' : 'thinking';
-        headline = latestFocus;
-      } else if (activeSubagents > 0 && timeline.some((t) => t.toolName === 'invoke_subagent')) {
+      if (!selfLikelyRunning && hasRunningSubagents) {
         phase = 'waiting_subagent';
-        headline = `并行协作中（${activeSubagents} 个子任务）`;
+        thinkingActive = subagentThinkingCount > 0;
+        headline = subagentThinkingCount > 0
+          ? pickLocaleText(loc, '子代理思考中（{n} 个运行中）', 'Subagents thinking ({n} active)', undefined, { n: realActiveSubagents })
+          : pickLocaleText(loc, '等待子代理运行（{n} 个进行中）', 'Waiting for subagents ({n} active)', undefined, { n: realActiveSubagents });
+      } else if (tailThinking) {
+        phase = 'thinking';
+        thinkingActive = true;
+        headline = latestFocus || pickLocaleText(loc, '模型思考与推演中', 'Model thinking & reasoning');
+      } else if (tailToolRunning) {
+        phase = 'running_tool';
+        headline = latestFocus || (timeline.length > 0
+          ? pickLocaleText(loc, '正在执行：{label}', 'Running: {label}', undefined, { label: timeline[timeline.length - 1].label })
+          : pickLocaleText(loc, '正在执行工具调用', 'Running tool call'));
+      } else if (latestFocus) {
+        phase = lastEventHasToolCalls ? 'running_tool' : 'thinking';
+        thinkingActive = phase === 'thinking';
+        headline = latestFocus;
+      } else if (
+        hasExplicitSubagentCount
+          ? realActiveSubagents > 0
+          : activeSubagents > 0 && timeline.some((t) => t.toolName === 'invoke_subagent')
+      ) {
+        const subCount = hasExplicitSubagentCount ? realActiveSubagents : activeSubagents;
+        phase = 'waiting_subagent';
+        thinkingActive = subagentThinkingCount > 0;
+        headline = pickLocaleText(loc, '并行协作中（{n} 个子任务）', 'Parallel execution ({n} subtasks)', undefined, { n: subCount });
       } else if (lastEventHasToolCalls && timeline.length > 0) {
         phase = 'running_tool';
-        headline = `正在执行：${timeline[timeline.length - 1].label}`;
+        headline = pickLocaleText(loc, '正在执行：{label}', 'Running: {label}', undefined, { label: timeline[timeline.length - 1].label });
       } else {
         phase = 'thinking';
-        headline = '模型思考与推演中';
+        thinkingActive = true;
+        headline = pickLocaleText(loc, '模型思考与推演中', 'Model thinking & reasoning');
       }
+
       if (errorCount > 0 && lastErrorReason) {
-        subline = `本轮曾重试 ${errorCount} 次 · ${lastErrorReason}`;
+        subline = pickLocaleText(loc, '本轮曾重试 {n} 次 · {reason}', 'Retried {n}x this turn · {reason}', undefined, { n: errorCount, reason: lastErrorReason });
+      } else if (selfLikelyRunning && hasRunningSubagents) {
+        subline = totalSteps > 0
+          ? pickLocaleText(loc, '清单进度 {done}/{total} · 含 {n} 个运行中子代理', 'Checklist {done}/{total} · {n} active subagent(s)', undefined, { done: completedSteps, total: totalSteps, n: realActiveSubagents })
+          : pickLocaleText(loc, '含 {n} 个运行中子代理', 'Includes {n} active subagent(s)', undefined, { n: realActiveSubagents });
       } else if (totalSteps > 0) {
-        subline = `清单进度 ${completedSteps}/${totalSteps}`;
+        subline = pickLocaleText(loc, '清单进度 {done}/{total}', 'Checklist {done}/{total}', undefined, { done: completedSteps, total: totalSteps });
       }
-    } else if (hasFailedStep || (errorCount > 0 && isLastError)) {
+    } else if (!lastEventIsFinalReply && ((errorCount > 0 && isLastError) || (hasFailedStep && !isLastCanceled && runState !== 'RUN_STATE_CANCELLING'))) {
       phase = 'error';
-      headline = '执行遇到异常';
-      subline = lastErrorReason || '请查看对话输出排查详情';
+      headline = pickLocaleText(loc, '执行遇到异常', 'Execution error');
+      subline = lastErrorReason || pickLocaleText(loc, '请查看对话输出排查详情', 'Check conversation output for details');
     } else if (
       runState === 'RUN_STATE_CANCELLING' ||
       isLastCanceled ||
@@ -512,28 +624,32 @@ export class TaskProgressService {
           (!lastEventIsFinalReply && (lastEventIsUser || lastEventHasToolCalls || lastEvent?.type === 'GENERIC'))))
     ) {
       phase = 'paused';
-      headline = totalSteps > 0 ? `任务已暂停（${completedSteps}/${totalSteps}）` : '任务已暂停';
+      headline = totalSteps > 0
+        ? pickLocaleText(loc, '任务已暂停（{done}/{total}）', 'Task paused ({done}/{total})', undefined, { done: completedSteps, total: totalSteps })
+        : pickLocaleText(loc, '任务已暂停', 'Task paused');
       subline =
         runState === 'RUN_STATE_CANCELLING'
-          ? '正在停止执行'
+          ? pickLocaleText(loc, '正在停止执行', 'Stopping execution')
           : toolCallCount > 0
-            ? `已执行 ${toolCallCount} 次工具操作 · 等待继续`
-            : '执行已暂停 · 等待继续';
+            ? pickLocaleText(loc, '已执行 {n} 次工具操作 · 等待继续', '{n} tool calls executed · waiting to resume', undefined, { n: toolCallCount })
+            : pickLocaleText(loc, '执行已暂停 · 等待继续', 'Execution paused · waiting to resume');
     } else if (totalSteps > 0 || toolCallCount > 0 || turnEventCount > 1 || lastEventIsFinalReply) {
       phase = 'completed';
       headline =
         totalSteps > 0
           ? completedSteps >= totalSteps
-            ? `已完成 ${completedSteps}/${totalSteps} 项任务`
-            : `任务进度 ${completedSteps}/${totalSteps}`
-          : '本轮响应已完成';
-      subline = toolCallCount > 0 ? `共执行 ${toolCallCount} 次工具操作` : '';
+            ? pickLocaleText(loc, '已完成 {done}/{total} 项任务', 'Completed {done}/{total} steps', undefined, { done: completedSteps, total: totalSteps })
+            : pickLocaleText(loc, '任务进度 {done}/{total}', 'Task progress {done}/{total}', undefined, { done: completedSteps, total: totalSteps })
+          : pickLocaleText(loc, '本轮响应已完成', 'Turn completed');
+      subline = toolCallCount > 0
+        ? pickLocaleText(loc, '共执行 {n} 次工具操作', '{n} tool calls executed', undefined, { n: toolCallCount })
+        : '';
     }
 
     const elapsedMs = Math.max(0, (isLikelyRunning ? nowMs : updatedAtMs) - startedAtMs);
     const recentTimeline = timeline.slice(-12).reverse().map((item, idx) => ({
       ...item,
-      status: isLikelyRunning && lastEventHasToolCalls && idx === 0 ? ('running' as const) : ('done' as const)
+      status: selfLikelyRunning && (tailToolRunning || lastEventHasToolCalls) && idx === 0 ? ('running' as const) : ('done' as const)
     }));
 
     return {
@@ -552,7 +668,9 @@ export class TaskProgressService {
       updatedAtMs,
       elapsedMs,
       items: latestSteps.slice(0, 14),
-      recentTimeline
+      recentTimeline,
+      ...(realActiveSubagents > 0 ? { activeSubagentCount: realActiveSubagents } : {}),
+      ...(thinkingActive ? { thinkingActive: true } : {})
     };
   }
 }

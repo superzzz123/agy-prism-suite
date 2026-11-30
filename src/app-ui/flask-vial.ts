@@ -1,5 +1,8 @@
 // 净室 2D 动态浅水物理引擎：锥形烧瓶（SVG + 粒子）与光学上下文水瓶（2D Canvas）
 
+import { pickLocaleText } from '../i18n/locale-utils.js';
+import { isDarkPrismTheme, isLightPrismTheme } from '../shared/theme-catalog.js';
+
 export interface FlaskRenderState {
   level: number;        // 0..1 液面高度
   color: string;        // 液体主色
@@ -280,7 +283,7 @@ export interface ContextTone {
 /**
  * 全部 7 种上下文占比可视化及底栏圆环的唯一权威调色盘（60% 偏高 / 80% 临界严格对齐）
  */
-export function resolveContextTone(pct: number): ContextTone {
+export function resolveContextTone(pct: number, locale?: string | null): ContextTone {
   if (pct >= 80) {
     return {
       light: '#fda4af',
@@ -290,7 +293,7 @@ export function resolveContextTone(pct: number): ContextTone {
       backWave: 'rgba(251, 113, 133, 0.36)',
       glow: 'rgba(244, 63, 94, 0.36)',
       accent: '#fb7185',
-      statusText: '临界'
+      statusText: pickLocaleText(locale, '临界', '臨界', 'Critical')
     };
   }
   if (pct >= 60) {
@@ -302,7 +305,7 @@ export function resolveContextTone(pct: number): ContextTone {
       backWave: 'rgba(251, 191, 36, 0.34)',
       glow: 'rgba(245, 158, 11, 0.34)',
       accent: '#fbbf24',
-      statusText: '偏高'
+      statusText: pickLocaleText(locale, '偏高', '偏高', 'Elevated')
     };
   }
   return {
@@ -313,7 +316,7 @@ export function resolveContextTone(pct: number): ContextTone {
     backWave: 'rgba(56, 189, 248, 0.32)',
     glow: 'rgba(20, 184, 166, 0.34)',
     accent: '#2dd4bf',
-    statusText: '充裕'
+    statusText: pickLocaleText(locale, '充裕', '充裕', 'Healthy')
   };
 }
 
@@ -396,10 +399,10 @@ export class ContextVialCanvas {
     if (scheme === 'light') return false;
     if (scheme === 'dark') return true;
     const prismTheme = html.getAttribute('data-prism-theme');
-    if (prismTheme === 'crystal' || prismTheme === 'paper' || prismTheme === 'latte' || prismTheme === 'dawn' || prismTheme === 'sage') {
+    if (isLightPrismTheme(prismTheme)) {
       return false;
     }
-    if (prismTheme === 'obsidian' || prismTheme === 'pine' || prismTheme === 'aurora' || prismTheme === 'nord') {
+    if (isDarkPrismTheme(prismTheme)) {
       return true;
     }
     const attr = html.getAttribute('data-theme');

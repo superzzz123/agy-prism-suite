@@ -4,10 +4,12 @@
 // 2. Windows 阻止通过默认应用直接执行高危脚本/可执行后缀（.exe/.bat/.cmd/.ps1/.vbs/.lnk/.msi/.reg/.jar）；
 // 3. Windows 资源管理器定位启用 windowsVerbatimArguments，确保含空格/逗号路径精准选中目标文件。
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, posix, resolve } from 'node:path';
+import { pickLocaleText } from '../i18n/locale-utils.js';
+import { mapCrossPlatformPath, type PlatformProbeEnv } from './platform-env.js';
 
 export interface InstalledAppEntry {
   id: string;
@@ -20,10 +22,24 @@ export interface InstalledAppEntry {
 const WINDOWS_DANGEROUS_EXTS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.ps1', '.psm1', '.vbs', '.vbe',
   '.js', '.jse', '.wsf', '.wsh', '.msi', '.msp', '.lnk', '.scr',
-  '.pif', '.reg', '.hta', '.cpl', '.jar', '.appref-ms'
+  '.pif', '.reg', '.hta', '.cpl', '.jar', '.appref-ms',
+  '.url', '.chm', '.scf', '.iso', '.img'
 ]);
 
 const BATCH_UNSAFE_RE = /[&|<>^%!`"\r\n]/;
+
+function toPositiveInt(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined;
+}
+
+function hasWindowsDangerousExt(targetPath: string): string | null {
+  // 剥离 NTFS 尾点与空白，并拒绝盘符以外的 ADS 冒号流
+  const stripped = targetPath.replace(/[. ]+$/, '');
+  const withoutDrive = stripped.replace(/^[A-Za-z]:/, '');
+  if (withoutDrive.includes(':')) return ':ads';
+  const ext = extname(stripped).toLowerCase();
+  return WINDOWS_DANGEROUS_EXTS.has(ext) ? ext : null;
+}
 
 let cachedApps: { ts: number; items: InstalledAppEntry[] } | null = null;
 
@@ -155,7 +171,8 @@ export function detectInstalledApps(force = false): InstalledAppEntry[] {
 }
 
 /** 清洗从 data-uri / file:// / 路径文本解析出的本机路径与行号 */
-export function normalizeLocalFilePath(rawPath: string): { path: string; line?: number; col?: number } {
+export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv): { path: string; line?: number; col?: number } {
+  if (rawPath.includes('\0')) return { path: rawPath };
   let s = rawPath.trim();
   let line: number | undefined;
   let col: number | undefined;
@@ -182,10 +199,14 @@ export function normalizeLocalFilePath(rawPath: string): { path: string; line?: 
     // Windows 盘符路径 file:///C:/foo -> C:\foo
     if (/^\/[A-Za-z]:\//.test(s)) {
       s = s.slice(1).replace(/\//g, '\\');
-    } else if (process.platform === 'win32' && s.startsWith('//')) {
+    } else if ((probe?.platform ?? process.platform) === 'win32' && s.startsWith('//')) {
       s = `\\\\${s.slice(2).replace(/\//g, '\\')}`;
     }
   }
+
+  // 先保留既有锚点与 file URI 解析，再映射 WSL/SSH 路径；不把其他发行版 URI 误当成本地相对路径。
+  s = mapCrossPlatformPath(s, probe);
+  if (s.includes('\0') || s.startsWith('vscode-remote://')) return { path: s, line, col };
 
   // Windows 绝对盘符/UNC 路径直接保留，POSIX 绝对路径用 posix.normalize 保留跨平台形态，其余路径走本机 resolve
   const normalized =
@@ -199,6 +220,12 @@ export function normalizeLocalFilePath(rawPath: string): { path: string; line?: 
 
 function spawnDetached(bin: string, args: string[], opts?: { windowsVerbatimArguments?: boolean; cwd?: string }): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (res: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(res);
+    };
     try {
       const child = spawn(bin, args, {
         detached: true,
@@ -207,11 +234,13 @@ function spawnDetached(bin: string, args: string[], opts?: { windowsVerbatimArgu
         windowsVerbatimArguments: opts?.windowsVerbatimArguments,
         windowsHide: true
       });
-      child.on('error', (err) => resolvePromise({ ok: false, error: err.message }));
-      child.unref();
-      resolvePromise({ ok: true });
+      child.once('error', (err) => finish({ ok: false, error: err.message }));
+      child.once('spawn', () => {
+        child.unref();
+        finish({ ok: true });
+      });
     } catch (err) {
-      resolvePromise({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }
   });
 }
@@ -222,17 +251,19 @@ export interface FileActionRequest {
   appId?: string;
   line?: number;
   col?: number;
+  locale?: string;
 }
 
 /** 执行跨平台本地文件动作：默认打开 / 在 Finder 或资源管理器中显示 / 指定编辑器或终端打开 / 复制文件对象 */
 export async function executeLocalFileAction(req: FileActionRequest): Promise<{ ok: boolean; message: string }> {
+  const loc = req.locale;
   const parsed = normalizeLocalFilePath(req.filePath);
   const targetPath = parsed.path;
-  const line = req.line ?? parsed.line;
-  const col = req.col ?? parsed.col;
+  const line = toPositiveInt(req.line) ?? toPositiveInt(parsed.line);
+  const col = toPositiveInt(req.col) ?? toPositiveInt(parsed.col);
 
   if (!existsSync(targetPath)) {
-    return { ok: false, message: `路径不存在：${targetPath}` };
+    return { ok: false, message: pickLocaleText(loc, '路径不存在：{path}', 'Path does not exist: {path}', undefined, { path: targetPath }) };
   }
 
   let isDir = false;
@@ -252,8 +283,8 @@ export async function executeLocalFileAction(req: FileActionRequest): Promise<{ 
           ['-e', 'set the clipboard to POSIX file (system attribute "AGY_COPY_FILE_PATH")'],
           { env: { ...process.env, AGY_COPY_FILE_PATH: targetPath }, timeout: 5000 },
           (err) => {
-            if (err) resolvePromise({ ok: false, message: `复制文件失败：${err.message}` });
-            else resolvePromise({ ok: true, message: '已复制文件到剪贴板' });
+            if (err) resolvePromise({ ok: false, message: pickLocaleText(loc, '复制文件失败：{err}', 'Failed to copy file: {err}', undefined, { err: err.message }) });
+            else resolvePromise({ ok: true, message: pickLocaleText(loc, '已复制文件到剪贴板', 'File copied to clipboard') });
           }
         );
       });
@@ -265,103 +296,222 @@ export async function executeLocalFileAction(req: FileActionRequest): Promise<{ 
           ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -LiteralPath $env:AGY_COPY_FILE_PATH'],
           { env: { ...process.env, AGY_COPY_FILE_PATH: targetPath }, windowsHide: true, timeout: 6000 },
           (err) => {
-            if (err) resolvePromise({ ok: false, message: `复制文件失败：${err.message}` });
-            else resolvePromise({ ok: true, message: '已复制文件到剪贴板' });
+            if (err) resolvePromise({ ok: false, message: pickLocaleText(loc, '复制文件失败：{err}', 'Failed to copy file: {err}', undefined, { err: err.message }) });
+            else resolvePromise({ ok: true, message: pickLocaleText(loc, '已复制文件到剪贴板', 'File copied to clipboard') });
           }
         );
       });
     }
-    return { ok: false, message: '当前平台暂不支持复制文件对象，请使用复制路径' };
+    return { ok: false, message: pickLocaleText(loc, '当前平台暂不支持复制文件对象，请使用复制路径', 'Copying file objects is not supported on this platform; copy the path instead.') };
   }
 
   // 2. 在 Finder / 文件资源管理器中定位并选中
   if (req.action === 'reveal') {
     if (process.platform === 'darwin') {
       const r = await spawnDetached('open', ['-R', targetPath]);
-      return r.ok ? { ok: true, message: '已在 Finder 中显示' } : { ok: false, message: r.error || '打开 Finder 失败' };
+      return r.ok
+        ? { ok: true, message: pickLocaleText(loc, '已在 Finder 中显示', 'Revealed in Finder') }
+        : { ok: false, message: r.error || pickLocaleText(loc, '打开 Finder 失败', 'Failed to open Finder') };
     }
     if (process.platform === 'win32') {
       const isDriveRoot = /^[A-Za-z]:\\?$/.test(targetPath);
       const args = isDriveRoot ? [targetPath] : [`/select,"${targetPath.replace(/"/g, '')}"`];
       const r = await spawnDetached('explorer.exe', args, { windowsVerbatimArguments: !isDriveRoot });
-      return r.ok ? { ok: true, message: '已在资源管理器中显示' } : { ok: false, message: r.error || '打开资源管理器失败' };
+      return r.ok
+        ? { ok: true, message: pickLocaleText(loc, '已在资源管理器中显示', 'Revealed in Explorer') }
+        : { ok: false, message: r.error || pickLocaleText(loc, '打开资源管理器失败', 'Failed to open Explorer') };
     }
     const r = await spawnDetached('xdg-open', [folderDir]);
-    return r.ok ? { ok: true, message: '已打开所在文件夹' } : { ok: false, message: r.error || '打开文件夹失败' };
+    return r.ok
+      ? { ok: true, message: pickLocaleText(loc, '已打开所在文件夹', 'Opened containing folder') }
+      : { ok: false, message: r.error || pickLocaleText(loc, '打开文件夹失败', 'Failed to open folder') };
   }
 
-  // 3. 用默认应用打开（Windows 拦截高危可执行文件防误运行）
+  // 3. 用默认应用打开（Windows 拦截高危可执行文件防误运行，且正确处理目录打开）
   if (req.action === 'default') {
-    if (process.platform === 'win32' && !isDir) {
-      const ext = extname(targetPath).toLowerCase();
-      if (WINDOWS_DANGEROUS_EXTS.has(ext)) {
-        return { ok: false, message: `安全拦截：禁止以默认方式直接运行 ${ext} 文件，请改用编辑器打开` };
+    if (process.platform === 'win32') {
+      if (!isDir) {
+        const danger = hasWindowsDangerousExt(targetPath);
+        if (danger) {
+          return {
+            ok: false,
+            message: pickLocaleText(
+              loc,
+              '安全拦截：禁止以默认方式直接运行 {ext} 文件，请改用编辑器打开',
+              'Security block: refusing to run {ext} file directly; open with an editor instead.',
+              undefined,
+              { ext: danger }
+            )
+          };
+        }
       }
       const r = await spawnDetached('explorer.exe', [targetPath]);
-      return r.ok ? { ok: true, message: '已用默认应用打开' } : { ok: false, message: r.error || '默认应用打开失败' };
+      return r.ok
+        ? { ok: true, message: pickLocaleText(loc, '已用默认应用打开', 'Opened with default app') }
+        : { ok: false, message: r.error || pickLocaleText(loc, '默认应用打开失败', 'Failed to open with default app') };
     }
     if (process.platform === 'darwin') {
       const r = await spawnDetached('open', [targetPath]);
-      return r.ok ? { ok: true, message: '已用默认应用打开' } : { ok: false, message: r.error || '默认应用打开失败' };
+      return r.ok
+        ? { ok: true, message: pickLocaleText(loc, '已用默认应用打开', 'Opened with default app') }
+        : { ok: false, message: r.error || pickLocaleText(loc, '默认应用打开失败', 'Failed to open with default app') };
     }
     const r = await spawnDetached('xdg-open', [targetPath]);
-    return r.ok ? { ok: true, message: '已用默认应用打开' } : { ok: false, message: r.error || '默认应用打开失败' };
+    return r.ok
+      ? { ok: true, message: pickLocaleText(loc, '已用默认应用打开', 'Opened with default app') }
+      : { ok: false, message: r.error || pickLocaleText(loc, '默认应用打开失败', 'Failed to open with default app') };
   }
 
   // 4. 指定编辑器或终端打开（支持行号跳转）
   if (req.action === 'open_with' && req.appId) {
     const apps = detectInstalledApps();
     const app = apps.find((a) => a.id === req.appId);
-    if (!app) return { ok: false, message: `未找到应用：${req.appId}` };
+    if (!app) return { ok: false, message: pickLocaleText(loc, '未找到应用：{id}', 'App not found: {id}', undefined, { id: req.appId }) };
+
+    const openedWithApp = pickLocaleText(loc, '已用 {app} 打开', 'Opened with {app}', undefined, { app: app.label });
+    const openFailed = pickLocaleText(loc, '打开失败', 'Failed to open');
 
     if (app.kind === 'terminal') {
+      const openedDir = pickLocaleText(loc, '已在 {app} 中打开目录', 'Opened directory in {app}', undefined, { app: app.label });
+      const termFailed = pickLocaleText(loc, '打开终端失败', 'Failed to open terminal');
       if (process.platform === 'darwin') {
         const r = await spawnDetached('open', ['-a', app.execPath, folderDir]);
-        return r.ok ? { ok: true, message: `已在 ${app.label} 中打开目录` } : { ok: false, message: r.error || '打开终端失败' };
+        return r.ok ? { ok: true, message: openedDir } : { ok: false, message: r.error || termFailed };
       }
       if (process.platform === 'win32') {
         const args = app.id === 'wt' ? ['-d', folderDir] : [`--cd=${folderDir}`];
         const r = await spawnDetached(app.execPath, args);
-        return r.ok ? { ok: true, message: `已在 ${app.label} 中打开目录` } : { ok: false, message: r.error || '打开终端失败' };
+        return r.ok ? { ok: true, message: openedDir } : { ok: false, message: r.error || termFailed };
       }
-      return { ok: false, message: '暂不支持在此平台拉起该终端' };
+      return { ok: false, message: pickLocaleText(loc, '暂不支持在此平台拉起该终端', 'Launching this terminal is not supported on this platform') };
     }
 
     // 编辑器：优先走 CLI 以支持精准跳转到 #L<行>
     const lineTarget = line && !isDir ? `${targetPath}:${line}${col ? `:${col}` : ''}` : targetPath;
     if (app.cliPath) {
       if (process.platform === 'win32' && app.cliPath.toLowerCase().endsWith('.cmd')) {
-        if (BATCH_UNSAFE_RE.test(targetPath)) {
-          return { ok: false, message: '路径含特殊字符，无法通过批处理启动器打开' };
+        if (
+          BATCH_UNSAFE_RE.test(targetPath) ||
+          BATCH_UNSAFE_RE.test(app.cliPath) ||
+          targetPath.endsWith('\\') ||
+          app.cliPath.endsWith('\\')
+        ) {
+          return { ok: false, message: pickLocaleText(loc, '路径含特殊字符，无法通过批处理启动器打开', 'Path contains unsafe characters for batch launcher') };
         }
-        const args = line && !isDir ? ['/d', '/s', '/c', `"${app.cliPath}" -g "${lineTarget}"`] : ['/d', '/s', '/c', `"${app.cliPath}" "${targetPath}"`];
+        // cmd.exe /s /c 会剥离首尾一对引号，因此在最外层额外包裹一层双引号保护含空格的 cliPath 与目标路径
+        const inner = line && !isDir ? `"${app.cliPath}" -g "${lineTarget}"` : `"${app.cliPath}" "${targetPath}"`;
+        const args = ['/d', '/s', '/c', `"${inner}"`];
         const r = await spawnDetached('cmd.exe', args, { windowsVerbatimArguments: true });
-        return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+        return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
       }
 
       if (['vscode', 'vscode-insiders', 'cursor', 'windsurf', 'trae'].includes(app.id)) {
         const args = line && !isDir ? ['-g', lineTarget] : [targetPath];
         const r = await spawnDetached(app.cliPath, args);
-        return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+        return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
       }
       if (app.id === 'zed' || app.id === 'sublime') {
         const r = await spawnDetached(app.cliPath, [lineTarget]);
-        return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+        return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
       }
       if (['idea', 'webstorm', 'pycharm', 'goland'].includes(app.id)) {
         const args = line && !isDir ? ['--line', String(line), targetPath] : [targetPath];
         const r = await spawnDetached(app.cliPath, args);
-        return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+        return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
       }
     }
 
     if (process.platform === 'darwin') {
       const r = await spawnDetached('open', ['-a', app.execPath, targetPath]);
-      return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+      return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
     }
     const r = await spawnDetached(app.execPath, [targetPath]);
-    return r.ok ? { ok: true, message: `已用 ${app.label} 打开` } : { ok: false, message: r.error || '打开失败' };
+    return r.ok ? { ok: true, message: openedWithApp } : { ok: false, message: r.error || openFailed };
   }
 
-  return { ok: false, message: '不支持的文件操作' };
+  return { ok: false, message: pickLocaleText(loc, '不支持的文件操作', 'Unsupported file action') };
+}
+
+/** 跨平台写入纯文本到系统剪贴板（用于受限 webview/iframe 内 navigator.clipboard 被拦截时的原生复制） */
+export function copyTextToSystemClipboard(text: string, locale?: string): { ok: boolean; message: string } {
+  if (typeof text !== 'string' || !text) {
+    return { ok: false, message: pickLocaleText(locale, '复制内容不能为空', 'Clipboard content cannot be empty') };
+  }
+  if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+    return { ok: false, message: pickLocaleText(locale, '复制内容超过 2 MB 上限', 'Clipboard content exceeds the 2 MB limit') };
+  }
+  const copiedMsg = pickLocaleText(locale, '已复制到系统剪贴板', 'Copied to system clipboard');
+  if (process.platform === 'darwin') {
+    const res = spawnSync('pbcopy', [], { input: text, encoding: 'utf8', timeout: 5000 });
+    return !res.error && res.status === 0
+      ? { ok: true, message: copiedMsg }
+      : { ok: false, message: res.error?.message || pickLocaleText(locale, '调用 pbcopy 失败', 'Failed to invoke pbcopy') };
+  }
+  if (process.platform === 'win32') {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); Set-Clipboard -Value ([Console]::In.ReadToEnd())'
+      ],
+      { input: text, encoding: 'utf8', windowsHide: true, timeout: 6000 }
+    );
+    return !res.error && res.status === 0
+      ? { ok: true, message: copiedMsg }
+      : { ok: false, message: res.error?.message || pickLocaleText(locale, '调用 Set-Clipboard 失败', 'Failed to invoke Set-Clipboard') };
+  }
+  for (const [cmd, args] of [
+    ['wl-copy', []],
+    ['xclip', ['-selection', 'clipboard']],
+    ['xsel', ['--clipboard', '--input']]
+  ] as const) {
+    const res = spawnSync(cmd, args, { input: text, encoding: 'utf8', timeout: 5000 });
+    if (!res.error && res.status === 0) {
+      return { ok: true, message: copiedMsg };
+    }
+  }
+  return { ok: false, message: pickLocaleText(locale, '当前系统未检测到可用的剪贴板工具（wl-copy / xclip / xsel）', 'No clipboard utility found (wl-copy / xclip / xsel)') };
+}
+
+/** 校验待打开的外部项目链接仅指向白名单 GitHub 仓库路径，防止任意协议或开放跳转 */
+export function isAllowedRepoExternalUrl(rawUrl: string, repoBaseUrl = 'https://github.com/superzzz123/agy-prism-suite'): boolean {
+  try {
+    const target = new URL(rawUrl.trim());
+    const base = new URL(repoBaseUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, ''));
+    if (target.protocol !== 'https:' || base.protocol !== 'https:') return false;
+    if (target.hostname.toLowerCase() !== base.hostname.toLowerCase()) return false;
+    if (target.username || target.password) return false;
+    const basePath = base.pathname.replace(/\/+$/, '').toLowerCase();
+    const targetPath = target.pathname.replace(/\/+$/, '').toLowerCase();
+    return targetPath === basePath || targetPath.startsWith(`${basePath}/`);
+  } catch {
+    return false;
+  }
+}
+
+/** 跨平台调用系统默认浏览器打开经过白名单校验的 HTTPS 链接（严禁 shell 拼接） */
+export async function openExternalUrl(
+  rawUrl: string,
+  repoBaseUrl = 'https://github.com/superzzz123/agy-prism-suite',
+  locale?: string
+): Promise<{ ok: boolean; message: string; url?: string }> {
+  const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!isAllowedRepoExternalUrl(cleaned, repoBaseUrl)) {
+    return { ok: false, message: pickLocaleText(locale, '安全拦截：仅允许打开当前项目官方 GitHub 仓库链接', 'Security block: only official GitHub repository links are allowed') };
+  }
+  const okMsg = pickLocaleText(locale, '已在浏览器中打开链接', 'Opened link in browser');
+  const failMsg = pickLocaleText(locale, '打开浏览器失败', 'Failed to open browser');
+  if (process.platform === 'darwin') {
+    const r = await spawnDetached('open', [cleaned]);
+    return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
+  }
+  if (process.platform === 'win32') {
+    // 使用 rundll32 url.dll 直接拉起默认浏览器，避免 cmd.exe /c start 带来的元字符注入风险
+    const r = await spawnDetached('rundll32.exe', ['url.dll,FileProtocolHandler', cleaned]);
+    return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
+  }
+  const r = await spawnDetached('xdg-open', [cleaned]);
+  return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
 }

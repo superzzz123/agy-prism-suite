@@ -52,24 +52,38 @@ export const LIGHT_THEMES: readonly ThemeCardFixture[] = [
   { id: 'latte', name: '拿铁柔雾', scheme: 'light', canvasBg: 'bg-[#eff1f5]', surfaceBg: 'bg-[#dce0e8]', accentBg: 'bg-[#1e66f5]' },
   { id: 'dawn', name: '玫瑰晨曦', scheme: 'light', canvasBg: 'bg-[#faf4ed]', surfaceBg: 'bg-[#f2e9e1]', accentBg: 'bg-[#b4637a]' },
   { id: 'sage', name: '青岚竹韵', scheme: 'light', canvasBg: 'bg-[#f2f6ee]', surfaceBg: 'bg-[#e2ecdc]', accentBg: 'bg-[#2d8659]' },
+  { id: 'github-light', name: '简白原典', scheme: 'light', canvasBg: 'bg-[#f6f8fa]', surfaceBg: 'bg-[#ffffff]', accentBg: 'bg-[#0969da]' },
+  { id: 'snow', name: '北欧雪原', scheme: 'light', canvasBg: 'bg-[#e5e9f0]', surfaceBg: 'bg-[#f8fafc]', accentBg: 'bg-[#43658c]' },
+  { id: 'solarized-light', name: '日光暖沙', scheme: 'light', canvasBg: 'bg-[#fdf6e3]', surfaceBg: 'bg-[#eee8d5]', accentBg: 'bg-[#16689e]' },
+  { id: 'stone-light', name: '暖石素雅', scheme: 'light', canvasBg: 'bg-[#f5f4f0]', surfaceBg: 'bg-[#ffffff]', accentBg: 'bg-[#b34a27]' },
+  { id: 'mono-light', name: '素白极简', scheme: 'light', canvasBg: 'bg-[#fafafa]', surfaceBg: 'bg-[#ffffff]', accentBg: 'bg-[#18181b]' },
 ];
 
-export const DARK_AND_AUTO_THEMES: readonly ThemeCardFixture[] = [
+export const DARK_THEMES: readonly ThemeCardFixture[] = [
   { id: 'obsidian', name: '星蚀曜石', scheme: 'dark', canvasBg: 'bg-[#0b0d12]', surfaceBg: 'bg-[#1a1e28]', accentBg: 'bg-[#2dd4bf]' },
   { id: 'pine', name: '松烟墨韵', scheme: 'dark', canvasBg: 'bg-[#11100e]', surfaceBg: 'bg-[#26211a]', accentBg: 'bg-[#f59e0b]' },
   { id: 'aurora', name: '极光幻境', scheme: 'dark', canvasBg: 'bg-[#070b16]', surfaceBg: 'bg-[#151e34]', accentBg: 'bg-[#38bdf8]' },
   { id: 'nord', name: '北欧极夜', scheme: 'dark', canvasBg: 'bg-[#242933]', surfaceBg: 'bg-[#3b4252]', accentBg: 'bg-[#88c0d0]' },
-  {
-    id: 'host',
-    name: '跟随系统',
-    scheme: 'auto',
-    canvasBg: 'bg-[#0b0d12]',
-    surfaceBg: 'bg-[#1a1e28]',
-    accentBg: 'bg-[#2dd4bf]',
-    splitRightCanvasBg: 'bg-[#f4f7fc]',
-    splitRightAccentBg: 'bg-[#0d9488]',
-  },
+  { id: 'mocha', name: '摩卡夜幕', scheme: 'dark', canvasBg: 'bg-[#181825]', surfaceBg: 'bg-[#1e1e2e]', accentBg: 'bg-[#cba6f7]' },
+  { id: 'rose-pine', name: '玫瑰月夜', scheme: 'dark', canvasBg: 'bg-[#191724]', surfaceBg: 'bg-[#1f1d2e]', accentBg: 'bg-[#ebbcba]' },
+  { id: 'tokyo', name: '东京夜色', scheme: 'dark', canvasBg: 'bg-[#16161e]', surfaceBg: 'bg-[#1a1b26]', accentBg: 'bg-[#7aa2f7]' },
+  { id: 'one-dark', name: '原子暗夜', scheme: 'dark', canvasBg: 'bg-[#21252b]', surfaceBg: 'bg-[#282c34]', accentBg: 'bg-[#61afef]' },
+  { id: 'github-dark', name: '简黑原典', scheme: 'dark', canvasBg: 'bg-[#0d1117]', surfaceBg: 'bg-[#161b22]', accentBg: 'bg-[#58a6ff]' },
+  { id: 'mono-dark', name: '纯墨极简', scheme: 'dark', canvasBg: 'bg-[#09090b]', surfaceBg: 'bg-[#18181b]', accentBg: 'bg-[#d4d4d8]' },
 ];
+
+export const AUTO_THEME: ThemeCardFixture = {
+  id: 'host',
+  name: '跟随系统',
+  scheme: 'auto',
+  canvasBg: 'bg-[#0b0d12]',
+  surfaceBg: 'bg-[#1a1e28]',
+  accentBg: 'bg-[#2dd4bf]',
+  splitRightCanvasBg: 'bg-[#f4f7fc]',
+  splitRightAccentBg: 'bg-[#0d9488]',
+};
+
+export const DARK_AND_AUTO_THEMES: readonly ThemeCardFixture[] = [...DARK_THEMES, AUTO_THEME];
 
 export const ACCENT_OPTIONS: readonly AccentOptionFixture[] = [
   { id: 'prism', label: '光学青', dotCls: 'bg-[#2dd4bf]' },
@@ -83,7 +97,7 @@ export const RESERVED_LOCALES = ['ja', 'ko', 'de', 'fr', 'es'] as const;
 
 export const DESKTOP_SUBFEATURES: readonly ToggleGridItemFixture[] = [
   { id: 'autoRelaunchCdp', label: '自动温和重启', meta: '无调试端口时自动桥接并防循环', checked: true },
-  { id: 'theme', label: '全客户端换肤', meta: '同步 10 套主题与光学边框特效', checked: true },
+  { id: 'theme', label: '全客户端换肤', meta: '同步 21 套主题与光学边框特效', checked: true },
   { id: 'vial', label: '对话统计胶囊', meta: '上下文、流式速度与分析弹框', checked: true },
   { id: 'taskProgress', label: '实时任务进度', meta: '步骤清单、阶段与计时胶囊', checked: true },
   { id: 'effortSlider', label: '元素周期表切换', meta: '长按模型按钮呼出', checked: true },
@@ -101,6 +115,7 @@ export const MASCOT_ROSTER: readonly MascotFixture[] = [
   { id: 'cyber-shiba', name: '赛博柴犬', icon: 'dog', dotCls: 'bg-[#f59e0b]' },
   { id: 'aurora-dragon', name: '极光幼龙', icon: 'feather', dotCls: 'bg-[#10b981]' },
   { id: 'star-bunny', name: '星糖月兔', icon: 'rabbit', dotCls: 'bg-[#ec4899]' },
+  { id: 'quad-star', name: '四芒星灵', icon: 'four-point-star', dotCls: 'bg-[#60a5fa]' },
 ];
 
 export const EFFORT_OPTIONS = [

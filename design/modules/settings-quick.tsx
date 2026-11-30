@@ -26,7 +26,7 @@ export function SettingsQuickControls({ data }: { data: SettingsHomeFixture }) {
           action={
             <div class="flex items-center gap-2">
               <span class="inline-block h-[10px] w-[10px] rounded-pill bg-accent" />
-              <ChevronHint label="10 套主题" />
+              <ChevronHint label="21 套主题" />
             </div>
           }
         />

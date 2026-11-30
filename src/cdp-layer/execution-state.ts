@@ -20,6 +20,8 @@ export interface ExecutionStateResolutionInput {
   host: HostComposerRunProbe;
   serverRunState?: ConversationRunState | null;
   taskProgress?: TaskProgressSnapshot | null;
+  /** 当前会话子树中仍在运行/思考的子代理数量（与主输入框解耦，防子代理运行期被误判为已完成） */
+  activeSubagentCount?: number;
   previousRunning: boolean;
   pendingEndTransition?: boolean;
 }
@@ -31,7 +33,9 @@ export interface EffectiveExecutionState {
   didJustComplete: boolean;
   didJustError: boolean;
   didJustPause: boolean;
-  source: 'host_cancel_button' | 'host_fiber' | 'server_run_state' | 'task_progress' | 'idle';
+  /** 当前是否存在运行中子代理（即便主输入框自身处于等待回调空闲态） */
+  hasActiveSubagents?: boolean;
+  source: 'host_cancel_button' | 'host_fiber' | 'server_run_state' | 'subagent_active' | 'task_progress' | 'idle';
 }
 
 const SIDE_OR_FLOATING_ANCESTOR_SELECTOR =
@@ -179,6 +183,11 @@ export function resolveEffectiveExecutionState(
 
   const tp = payloadMismatch ? null : (input.taskProgress ?? null);
   const serverRunState = payloadMismatch ? null : (input.serverRunState ?? tp?.runState ?? null);
+  const activeSubagentCount = payloadMismatch
+    ? 0
+    : Math.max(0, input.activeSubagentCount ?? tp?.activeSubagentCount ?? 0);
+  const hasActiveSubagents =
+    activeSubagentCount > 0 && serverRunState !== 'RUN_STATE_CANCELLING';
 
   let isRunning = false;
   let source: EffectiveExecutionState['source'] = 'idle';
@@ -197,9 +206,20 @@ export function resolveEffectiveExecutionState(
     source = 'task_progress';
   }
 
+  // 主会话自身派发子代理后常进入 IDLE 等待回调（主输入框无取消按钮且 fiberIsRunning=false），
+  // 若后端已确认子树中存在活跃运行/思考中的子代理，会话整体仍处于运行态，不得误判为完成或未读。
+  if (!isRunning && hasActiveSubagents && tp?.phase !== 'paused') {
+    isRunning = true;
+    source = 'subagent_active';
+  }
+
   let phase: EffectiveTaskPhase = 'idle';
   if (isRunning) {
-    phase = tp && isRunningTaskPhase(tp.phase) ? tp.phase : 'thinking';
+    if (source === 'subagent_active') {
+      phase = 'waiting_subagent';
+    } else {
+      phase = tp && isRunningTaskPhase(tp.phase) ? tp.phase : 'thinking';
+    }
   } else if (tp) {
     if (tp.phase === 'error') {
       phase = 'error';
@@ -238,6 +258,7 @@ export function resolveEffectiveExecutionState(
     didJustComplete,
     didJustError,
     didJustPause,
+    ...(hasActiveSubagents ? { hasActiveSubagents: true } : {}),
     source
   };
 }
