@@ -1049,6 +1049,7 @@ export function renderSettingsModuleGrid(
   const uxEnabled = WORKSPACE_UX_ITEMS.filter(([key]) => s.workspaceUx?.[key]).length;
   const perfEnabled = PERFORMANCE_ITEMS.filter(([key]) => s.performance?.[key]).length;
   const guardEnabled = Object.values(s.guardrails).filter((value) => value === true).length;
+  const guardTotal = Object.values(s.guardrails).filter((value) => typeof value === 'boolean').length;
   const fastToolCount = Object.values(fs.tools).filter(Boolean).length;
   const coreEnabled = s.modules.quotaMonitor || s.modules.usageDashboard || s.modules.compactRehydrate;
   const resolvedAt = resolveCliModelAndEffort(at.model, at.effort);
@@ -1108,7 +1109,8 @@ export function renderSettingsModuleGrid(
         core: [s.modules.quotaMonitor, s.modules.usageDashboard, s.modules.compactRehydrate].filter(Boolean).length,
         perf: perfEnabled,
         perfTotal: PERFORMANCE_ITEMS.length,
-        guard: guardEnabled
+        guard: guardEnabled,
+        guardTotal
       }),
       enabled: coreEnabled,
       rightControlHtml: renderPsSwitch({

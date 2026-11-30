@@ -6,14 +6,25 @@
 
 ## [Unreleased]
 
+<!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
+
+## [0.4.0] - 2026-11-30
+
 ### 新增
 - 设置页新增「一键检查更新与一键更新」功能：支持正式版（GitHub Release，默认）与开发版（`main` 分支）双通道切换，检查时直接展示本次更新内容，并按 Git 软链 / 复制安装 / 运行时包形态自动选择安全快进或同盘原子替换。
 - 设置左侧栏底部与设置首页新增 GitHub 开源仓库直达链接（含主页、Releases 更新历史、Issues 反馈与一键复制链接）。
-- 新增本地打包发布脚本（`npm run release` / `npm run release:pack`）、Changelog 校验与草稿生成工具（`npm run changelog:check` / `npm run changelog:draft`）以及 GitHub Actions 推 Tag 自动发版工作流（`.github/workflows/release.yml`）。
+- 新增 3D 紫水晶四芒星萌宠（`quad-star`，萌宠阵容扩充至 9 种）与四芒星光学上下文可视化模式（`star`，光学可视化样式扩充至 9 种）。
+- 新增「烧额体检诊断大盘（Burn Audit）」与「双轨上下文红线」：支持 4× 核验、高水位分桶、Swarm/子代理空载基线扫描、真假报错归因、200K 绝对红线 + 80% 比例红线与 0-Token 长循环缓存重读预警。
+- 新增存储空间审计与安全垃圾清理面板、本地打包发布脚本（`npm run release` / `npm run release:pack`）、Changelog 校验与草稿生成工具（`npm run changelog:check` / `npm run changelog:draft`）以及 GitHub Actions 推 Tag 自动发版工作流（`.github/workflows/release.yml`）。
+- 全面更新中英文 README 并重新生成 20 张 2× Retina 全脱敏功能全景截图，覆盖总览大盘、烧额体检、四大遥测弹框、9 宠与极光流光、9 种可视化与 21 套主题、空间/输入效率套件、8 大设置中心及 CLI StatusLine HUD。
 
 ### 优化
-- `src/mcp/server.ts` 运行时版本改为动态读取 `plugin.json`，并在构建阶段自动写入 `dist/build-meta.json`，确保无 `.git` 目录的运行时包安装也能精准比对版本与提交。
-- 补齐 `plugin.json` 与 `package.json` 的官方 `homepage`、`repository` 元信息。
+- 同步托管上游 `INK-Q/agy-fast` 至 `v0.3.3`，升级提速基准大盘为多维结构化可视化视图。
+- 优化用量弹框本会话拆解为左右双栏结构（窄容器自动单列保底），避免上下文解剖台分类清单被纵向压缩。
+- `src/mcp/server.ts` 运行时版本改为动态读取 `plugin.json`，并在构建阶段自动写入 `dist/build-meta.json`，确保无 `.git` 目录的运行时包安装也能精准比对版本与提交；补齐 `plugin.json` 与 `package.json` 的 `homepage`、`repository` 元信息。
+
+### 修复
+- 合入并补齐 Windows 后台子进程控制台静默修复（全链路 `windowsHide: true` 与 `LOCALAPPDATA` 路径探测），避免自动命名、MCP 代理、上游同步与自更新子进程在 Windows 上弹出控制台黑窗。
 
 ## [0.3.0] - 2026-11-30
 

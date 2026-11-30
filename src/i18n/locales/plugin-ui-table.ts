@@ -364,7 +364,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["modFastEager","急加载","Eager"],
     ["modFastLazy","懒加载","Lazy"],
     ["modFastAria","启用代码加速","Enable code acceleration"],
-    ["modCoreSummary","核心 {core}/3 · 性能 {perf}/{perfTotal} · 护栏 {guard}/9","Core {core}/3 · Perf {perf}/{perfTotal} · Guards {guard}/9"],
+    ["modCoreSummary","核心 {core}/3 · 性能 {perf}/{perfTotal} · 护栏 {guard}/{guardTotal}","Core {core}/3 · Perf {perf}/{perfTotal} · Guards {guard}/{guardTotal}"],
     ["modCoreAria","启用监控与数据模块","Enable monitoring & data"],
   ]],
   ["set.app.", [
