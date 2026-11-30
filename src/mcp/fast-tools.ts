@@ -111,7 +111,8 @@ async function runSingleQuery(
           cwd: searchBase,
           timeout: 10_000,
           maxBuffer: 1_500_000,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+          windowsHide: true
         }
       );
       return stdout.trim() || '(无输出)';
@@ -144,7 +145,7 @@ async function runSingleQuery(
       q.pattern,
       searchBase
     ];
-    const { stdout } = await execFileAsync('rg', rgArgs, { timeout: 10_000, maxBuffer: 1_500_000 });
+    const { stdout } = await execFileAsync('rg', rgArgs, { timeout: 10_000, maxBuffer: 1_500_000, windowsHide: true });
     const lines = stdout
       .split('\n')
       .filter(Boolean)
@@ -299,6 +300,7 @@ function runShellCommand(command: string, cwd: string, timeoutMs: number): Promi
       cwd,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
     });
     const chunks: Buffer[] = [];

@@ -46,14 +46,16 @@ function safeGitSummary(cwd: string): string {
       encoding: 'utf8',
       timeout: 700,
       env,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true
     }).trim();
     const statusLines = execFileSync('git', [...baseArgs, 'status', '--short'], {
       cwd,
       encoding: 'utf8',
       timeout: 700,
       env,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true
     })
       .split('\n')
       .filter((l) => l.trim().length > 0);
@@ -62,7 +64,8 @@ function safeGitSummary(cwd: string): string {
       encoding: 'utf8',
       timeout: 700,
       env,
-      stdio: ['ignore', 'pipe', 'ignore']
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true
     })
       .split('\n')
       .filter((l) => l.trim().length > 0);
@@ -161,6 +164,7 @@ function tryUpstreamSessionStart(
     encoding: 'utf8',
     timeout: 3200,
     maxBuffer: 256 * 1024,
+    windowsHide: true,
     env: {
       ...process.env,
       PLUGIN_ROOT: vendorDir,

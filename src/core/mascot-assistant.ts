@@ -67,6 +67,9 @@ const SPECIES_PERSONA: Record<MascotSpecies, { name: string; style: string }> = 
 function findAgyBinary(): string | null {
   const candidates = [
     process.env.AGY_BIN?.trim(),
+    ...(process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? [join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')]
+      : []),
     join(homedir(), '.local', 'bin', 'agy'),
     '/opt/homebrew/bin/agy',
     '/usr/local/bin/agy',
@@ -77,7 +80,11 @@ function findAgyBinary(): string | null {
     if (existsSync(p)) return p;
   }
   try {
-    const out = execFileSync('which', ['agy'], { encoding: 'utf8', timeout: 2500 }).trim();
+    const locator = process.platform === 'win32' ? 'where' : 'which';
+    const out = execFileSync(locator, ['agy'], { encoding: 'utf8', timeout: 2500, windowsHide: true })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
     if (out && existsSync(out)) return out;
   } catch {
     // 忽略
@@ -564,7 +571,8 @@ class MascotWarmSession {
       {
         cwd: this.scratchCwd,
         env: buildMascotChildEnv(),
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
       }
     );
 
@@ -950,7 +958,8 @@ function runOneShotStreamQuery(
       {
         cwd: scratchCwd,
         env: buildMascotChildEnv(),
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
       }
     );
 

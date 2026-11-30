@@ -349,7 +349,8 @@ async function resolveRemoteTarget(repoUrl, channel, explicitRef) {
   const { stdout } = await execFileAsync("git", ["ls-remote", "--tags", "--heads", repoUrl], {
     timeout: 2e4,
     maxBuffer: 2e6,
-    env: gitEnv
+    env: gitEnv,
+    windowsHide: true
   });
   const heads = /* @__PURE__ */ new Map();
   const tags = /* @__PURE__ */ new Map();
@@ -440,6 +441,7 @@ async function smokeTestUpstreamMcp(mcpServerPath) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [mcpServerPath], {
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
       env: { ...process.env, AGY_FAST_AUTO_UPDATE: "off" }
     });
     let stdoutBuf = "";
@@ -609,12 +611,13 @@ async function syncAgyFastUpstream(pluginRoot2, options) {
       await execFileAsync(
         "git",
         ["clone", "--depth", "1", "--branch", remote.ref, "--single-branch", repoUrl, sourceDir],
-        { timeout: 45e3, maxBuffer: 4e6, env: gitEnv }
+        { timeout: 45e3, maxBuffer: 4e6, env: gitEnv, windowsHide: true }
       );
       try {
         const { stdout } = await execFileAsync("git", ["-C", sourceDir, "rev-parse", "HEAD"], {
           timeout: 5e3,
-          env: gitEnv
+          env: gitEnv,
+          windowsHide: true
         });
         if (stdout.trim()) resolvedCommit = stdout.trim();
       } catch {

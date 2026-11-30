@@ -1030,9 +1030,16 @@ function buildAutoTitlePrompt(params) {
   return { prompt, ruleMode: isCustom ? "custom" : "default" };
 }
 function findAgyBinary() {
-  for (const cand of ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", "agy"]) {
+  const candidates = [
+    process.env.AGY_BIN?.trim(),
+    ...process.platform === "win32" && process.env.LOCALAPPDATA ? [join4(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")] : [],
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+    "agy"
+  ].filter((c) => Boolean(c));
+  for (const cand of candidates) {
     try {
-      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore" });
+      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore", windowsHide: true });
       return cand;
     } catch {
     }
@@ -1086,7 +1093,8 @@ function invokeAgyNamingModel(promptText, cliModel, effort) {
       {
         cwd: scratchCwd,
         env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
       }
     );
     let stdout = "";
@@ -1458,7 +1466,7 @@ function readStdinSafe() {
   }
 }
 function isDesktopPath(payload) {
-  const paths = [payload.transcriptPath || "", payload.artifactDirectoryPath || ""].join(" ");
+  const paths = [payload.transcriptPath || "", payload.artifactDirectoryPath || ""].join(" ").replace(/\\/g, "/");
   if (paths.includes("antigravity-cli") || paths.includes("antigravity-ide")) return false;
   if (paths.includes("/.gemini/antigravity/")) return true;
   if (payload.conversationId) {
@@ -1507,6 +1515,7 @@ function dispatchStopHook() {
   const child = spawn2(process.execPath, args, {
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
     env: { ...process.env, PRISM_TITLE_WORKER: "1" }
   });
   child.unref();

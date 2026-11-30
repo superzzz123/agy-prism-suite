@@ -642,6 +642,7 @@ function runCliMode(dataDir, upstreamPath, cliArgs) {
   }
   const res = spawnSync(process.execPath, [upstreamPath, ...cliArgs], {
     stdio: "inherit",
+    windowsHide: true,
     env: {
       ...process.env,
       AGY_FAST_AUTO_UPDATE: "off",
@@ -654,6 +655,7 @@ function runMcpProxyMode(dataDir, upstreamPath) {
   const initSettings = loadSettings(dataDir);
   const child = spawn(process.execPath, [upstreamPath], {
     stdio: ["pipe", "pipe", "inherit"],
+    windowsHide: true,
     env: {
       ...process.env,
       AGY_FAST_AUTO_UPDATE: "off",

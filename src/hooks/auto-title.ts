@@ -26,7 +26,7 @@ function readStdinSafe(): string {
 }
 
 function isDesktopPath(payload: StopHookPayload): boolean {
-  const paths = [payload.transcriptPath || '', payload.artifactDirectoryPath || ''].join(' ');
+  const paths = [payload.transcriptPath || '', payload.artifactDirectoryPath || ''].join(' ').replace(/\\/g, '/');
   if (paths.includes('antigravity-cli') || paths.includes('antigravity-ide')) return false;
   if (paths.includes('/.gemini/antigravity/')) return true;
   if (payload.conversationId) {
@@ -87,6 +87,7 @@ function dispatchStopHook(): void {
   const child = spawn(process.execPath, args, {
     detached: true,
     stdio: 'ignore',
+    windowsHide: true,
     env: { ...process.env, PRISM_TITLE_WORKER: '1' }
   });
   child.unref();

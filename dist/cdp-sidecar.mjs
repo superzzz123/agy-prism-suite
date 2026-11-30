@@ -1071,9 +1071,16 @@ function buildAutoTitlePrompt(params) {
   return { prompt, ruleMode: isCustom ? "custom" : "default" };
 }
 function findAgyBinary() {
-  for (const cand of ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", "agy"]) {
+  const candidates = [
+    process.env.AGY_BIN?.trim(),
+    ...process.platform === "win32" && process.env.LOCALAPPDATA ? [join4(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")] : [],
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+    "agy"
+  ].filter((c) => Boolean(c));
+  for (const cand of candidates) {
     try {
-      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore" });
+      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore", windowsHide: true });
       return cand;
     } catch {
     }
@@ -1127,7 +1134,8 @@ function invokeAgyNamingModel(promptText, cliModel, effort) {
       {
         cwd: scratchCwd,
         env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
       }
     );
     let stdout = "";
@@ -3940,6 +3948,7 @@ var SPECIES_PERSONA = {
 function findAgyBinary2() {
   const candidates = [
     process.env.AGY_BIN?.trim(),
+    ...process.platform === "win32" && process.env.LOCALAPPDATA ? [join7(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")] : [],
     join7(homedir5(), ".local", "bin", "agy"),
     "/opt/homebrew/bin/agy",
     "/usr/local/bin/agy",
@@ -3949,7 +3958,8 @@ function findAgyBinary2() {
     if (existsSync7(p)) return p;
   }
   try {
-    const out = execFileSync2("which", ["agy"], { encoding: "utf8", timeout: 2500 }).trim();
+    const locator = process.platform === "win32" ? "where" : "which";
+    const out = execFileSync2(locator, ["agy"], { encoding: "utf8", timeout: 2500, windowsHide: true }).split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     if (out && existsSync7(out)) return out;
   } catch {
   }
@@ -4315,7 +4325,8 @@ var MascotWarmSession = class {
       {
         cwd: this.scratchCwd,
         env: buildMascotChildEnv(),
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
       }
     );
     this.initTimer = setTimeout(() => {
@@ -4641,7 +4652,8 @@ function runOneShotStreamQuery(agyBin, cliModel, effectiveEffort, input, startMs
       {
         cwd: scratchCwd,
         env: buildMascotChildEnv(),
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
       }
     );
     let stdout = "";

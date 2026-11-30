@@ -3575,9 +3575,16 @@ function buildAutoTitlePrompt(params) {
   return { prompt, ruleMode: isCustom ? "custom" : "default" };
 }
 function findAgyBinary() {
-  for (const cand of ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", "agy"]) {
+  const candidates = [
+    process.env.AGY_BIN?.trim(),
+    ...process.platform === "win32" && process.env.LOCALAPPDATA ? [join8(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")] : [],
+    "/opt/homebrew/bin/agy",
+    "/usr/local/bin/agy",
+    "agy"
+  ].filter((c) => Boolean(c));
+  for (const cand of candidates) {
     try {
-      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore" });
+      execFileSync(cand, ["--version"], { timeout: 2500, stdio: "ignore", windowsHide: true });
       return cand;
     } catch {
     }
@@ -3631,7 +3638,8 @@ function invokeAgyNamingModel(promptText, cliModel, effort) {
       {
         cwd: scratchCwd,
         env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"]
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true
       }
     );
     let stdout = "";
@@ -4080,7 +4088,8 @@ async function resolveRemoteTarget(repoUrl, channel, explicitRef) {
   const { stdout } = await execFileAsync("git", ["ls-remote", "--tags", "--heads", repoUrl], {
     timeout: 2e4,
     maxBuffer: 2e6,
-    env: gitEnv
+    env: gitEnv,
+    windowsHide: true
   });
   const heads = /* @__PURE__ */ new Map();
   const tags = /* @__PURE__ */ new Map();
@@ -4171,6 +4180,7 @@ async function smokeTestUpstreamMcp(mcpServerPath) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn2(process.execPath, [mcpServerPath], {
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
       env: { ...process.env, AGY_FAST_AUTO_UPDATE: "off" }
     });
     let stdoutBuf = "";
@@ -4360,12 +4370,13 @@ async function syncAgyFastUpstream(pluginRoot2, options) {
       await execFileAsync(
         "git",
         ["clone", "--depth", "1", "--branch", remote.ref, "--single-branch", repoUrl, sourceDir],
-        { timeout: 45e3, maxBuffer: 4e6, env: gitEnv }
+        { timeout: 45e3, maxBuffer: 4e6, env: gitEnv, windowsHide: true }
       );
       try {
         const { stdout } = await execFileAsync("git", ["-C", sourceDir, "rev-parse", "HEAD"], {
           timeout: 5e3,
-          env: gitEnv
+          env: gitEnv,
+          windowsHide: true
         });
         if (stdout.trim()) resolvedCommit = stdout.trim();
       } catch {
@@ -4453,7 +4464,8 @@ async function runAgyFastBenchmark(pluginRoot2, recent = 10) {
       {
         timeout: 25e3,
         maxBuffer: 2e6,
-        env: { ...process.env, NO_COLOR: "1" }
+        env: { ...process.env, NO_COLOR: "1" },
+        windowsHide: true
       }
     );
     const cleanedStdout = stdout.replace(/\x1b\[[0-9;]*m/g, "").trim();
@@ -7626,7 +7638,8 @@ async function runSingleQuery(cwd, q) {
           cwd: searchBase,
           timeout: 1e4,
           maxBuffer: 15e5,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+          windowsHide: true
         }
       );
       return stdout.trim() || "(\u65E0\u8F93\u51FA)";
@@ -7655,7 +7668,7 @@ async function runSingleQuery(cwd, q) {
       q.pattern,
       searchBase
     ];
-    const { stdout } = await execFileAsync3("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5 });
+    const { stdout } = await execFileAsync3("rg", rgArgs, { timeout: 1e4, maxBuffer: 15e5, windowsHide: true });
     const lines = stdout.split("\n").filter(Boolean).slice(0, limit).map((l) => l.replace(`${cwd}/`, ""));
     return lines.length > 0 ? lines.join("\n") : "(\u65E0\u5339\u914D)";
   } catch (err) {
@@ -7779,6 +7792,7 @@ function runShellCommand(command, cwd, timeoutMs) {
       cwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
     });
     const chunks = [];

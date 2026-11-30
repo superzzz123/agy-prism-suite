@@ -328,9 +328,19 @@ export function buildAutoTitlePrompt(params: {
 }
 
 function findAgyBinary(): string | null {
-  for (const cand of ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']) {
+  const candidates = [
+    process.env.AGY_BIN?.trim(),
+    ...(process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? [join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')]
+      : []),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+    'agy'
+  ].filter((c): c is string => Boolean(c));
+
+  for (const cand of candidates) {
     try {
-      execFileSync(cand, ['--version'], { timeout: 2500, stdio: 'ignore' });
+      execFileSync(cand, ['--version'], { timeout: 2500, stdio: 'ignore', windowsHide: true });
       return cand;
     } catch {
       // 继续探测下一个候选
@@ -390,7 +400,8 @@ function invokeAgyNamingModel(
       {
         cwd: scratchCwd,
         env: childEnv,
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
       }
     );
 

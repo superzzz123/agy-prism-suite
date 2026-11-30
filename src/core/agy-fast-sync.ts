@@ -147,7 +147,8 @@ async function resolveRemoteTarget(
   const { stdout } = await execFileAsync('git', ['ls-remote', '--tags', '--heads', repoUrl], {
     timeout: 20_000,
     maxBuffer: 2_000_000,
-    env: gitEnv
+    env: gitEnv,
+    windowsHide: true
   });
 
   const heads = new Map<string, string>();
@@ -253,6 +254,7 @@ async function smokeTestUpstreamMcp(mcpServerPath: string): Promise<string[]> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [mcpServerPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
       env: { ...process.env, AGY_FAST_AUTO_UPDATE: 'off' }
     });
     let stdoutBuf = '';
@@ -467,12 +469,13 @@ export async function syncAgyFastUpstream(
       await execFileAsync(
         'git',
         ['clone', '--depth', '1', '--branch', remote.ref, '--single-branch', repoUrl, sourceDir],
-        { timeout: 45_000, maxBuffer: 4_000_000, env: gitEnv }
+        { timeout: 45_000, maxBuffer: 4_000_000, env: gitEnv, windowsHide: true }
       );
       try {
         const { stdout } = await execFileAsync('git', ['-C', sourceDir, 'rev-parse', 'HEAD'], {
           timeout: 5000,
-          env: gitEnv
+          env: gitEnv,
+          windowsHide: true
         });
         if (stdout.trim()) resolvedCommit = stdout.trim();
       } catch {
@@ -574,7 +577,8 @@ export async function runAgyFastBenchmark(
       {
         timeout: 25_000,
         maxBuffer: 2_000_000,
-        env: { ...process.env, NO_COLOR: '1' }
+        env: { ...process.env, NO_COLOR: '1' },
+        windowsHide: true
       }
     );
     const cleanedStdout = stdout.replace(/\x1b\[[0-9;]*m/g, '').trim();
