@@ -29,15 +29,18 @@ export class ImeCompositionGuard {
     else task();
   }
   attach(target: EventTarget): () => void {
-    const begin = () => this.beginComposition();
-    const end = () => this.endComposition();
-    target.addEventListener('compositionstart', begin, true);
-    target.addEventListener('compositionend', end, true);
-    target.addEventListener('blur', end, true);
+    let detached = false;
+    const listenerOpts = { capture: true };
+    const begin = () => { if (!detached) this.beginComposition(); };
+    const end = () => { if (!detached) this.endComposition(); };
+    target.addEventListener('compositionstart', begin, listenerOpts);
+    target.addEventListener('compositionend', end, listenerOpts);
+    target.addEventListener('blur', end, listenerOpts);
     return () => {
-      target.removeEventListener('compositionstart', begin, true);
-      target.removeEventListener('compositionend', end, true);
-      target.removeEventListener('blur', end, true);
+      detached = true;
+      target.removeEventListener('compositionstart', begin, listenerOpts);
+      target.removeEventListener('compositionend', end, listenerOpts);
+      target.removeEventListener('blur', end, listenerOpts);
       this.reset();
     };
   }
