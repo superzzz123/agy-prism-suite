@@ -12,6 +12,7 @@ export const SIDEBAR_ACTIVE_ATTR = 'data-agy-prism-sidebar-active';
 export const SIDEBAR_LOCATE_PULSE_ATTR = 'data-agy-prism-locate-pulse';
 export const SIDEBAR_TREE_HOST_ID = 'agy-prism-l2-sidebar-tree';
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
+const SIDEBAR_CONTAINER_SELECTOR = 'aside, [data-testid="sidebar"], [role="navigation"]';
 
 /** 原生虚拟列表与独立分区树的显示模式。@author wangrong */
 export type SidebarViewMode = 'native' | 'tree';
@@ -722,7 +723,22 @@ function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostI
   const dropzoneCss = `.dropzone{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px;max-width:96vw;transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms cubic-bezier(0.2, 0, 0, 1)}.dropzone button{display:flex;align-items:center;gap:8px;padding:14px;white-space:nowrap;border-radius:8px;background:var(--raised)}.dropzone button span{text-align:left}.dropzone small{display:block;font-size:10px;color:var(--muted)}.dropzone>.muted{grid-column:1/-1}.dropzone[data-closing=true]{opacity:0;transform:translateY(14px)}.ghost{position:absolute;left:0;top:0;border:1px solid var(--accent);background:var(--panel);border-radius:8px;padding:6px 12px;pointer-events:none;transform:translateY(-150%)}
     @media(max-width:480px){.dropzone{gap:3px;padding:6px}.dropzone button{font-size:10px;padding:10px 6px}}`;
   // 顶栏共用左锚点和边框厚度，原生模式只隐藏底色与附属控件，避免切换时改变胶囊几何。
-  const treeCss = `.sidebar-tree{height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;container:sidebar-tree / inline-size}.tree-toolbar{position:relative;height:29px;min-height:29px;padding:1px 12px 6px 64px;display:flex;align-items:center;justify-content:space-between;gap:4px;background:linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px);pointer-events:auto}
+  const treeCss = `:host{
+      --sidebar-bg:var(--sidebar, ${theme.sidebarBg});
+      --text:var(--foreground, ${theme.text});
+      --muted:var(--secondary-foreground, ${theme.muted});
+      --accent:var(--primary, ${theme.accent});
+      --accent-fg:var(--primary-foreground, ${theme.accentFg});
+      --accent-soft:color-mix(in srgb,var(--accent) 14%,transparent);
+      --panel:var(--sidebar-bg);
+      --raised:color-mix(in srgb,var(--sidebar-bg) 94%,var(--text));
+      --selected:color-mix(in srgb,var(--sidebar-bg) 88%,var(--text));
+      --well:var(--sidebar-bg);
+      --border:color-mix(in srgb,var(--text) 12%,transparent);
+      --border-strong:color-mix(in srgb,var(--text) 22%,transparent);
+      color-scheme:inherit;
+    }
+    .sidebar-tree{height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;container:sidebar-tree / inline-size}.tree-toolbar{position:relative;height:29px;min-height:29px;padding:1px 12px 6px 64px;display:flex;align-items:center;justify-content:space-between;gap:4px;background:linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px);pointer-events:auto}
     .tree-mode-group{display:inline-flex;align-items:center;gap:4px;flex:none;pointer-events:auto}
     .tree-toolbar button{padding:0 6px;line-height:1;font-size:11px;border:0;background:transparent}.tree-toolbar [role=tablist]{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:2px;flex:none;height:22px;background:color-mix(in srgb,var(--well) 86%,var(--text) ${theme.isDark ? '6%' : '4%'});border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '82%' : '76%'},transparent);padding:1px;border-radius:7px;pointer-events:auto}.tree-toolbar [role=tab]{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:46px;padding:0 6px;border:1px solid transparent;border-radius:5px;font-size:11px;font-weight:500;line-height:1;color:var(--muted);white-space:nowrap;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1),box-shadow 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab] .view-tab-ico{opacity:.78;transition:opacity 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab]:hover{color:var(--text);background:color-mix(in srgb,var(--text) ${theme.isDark ? '7%' : '5%'},transparent)}.tree-toolbar [role=tab]:hover .view-tab-ico{opacity:1}.tree-toolbar [aria-selected=true]{background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'};border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '44%' : '36%'},transparent);color:var(--accent);font-weight:500;box-shadow:${theme.isDark ? '0 1px 2px rgba(0,0,0,.38)' : '0 1px 2px rgba(15,23,42,.10)'}}.tree-toolbar [aria-selected=true] .view-tab-ico{opacity:1}
     .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '72%' : '68%'},transparent);border-radius:6px;background:color-mix(in srgb,var(--well) 84%,var(--text) ${theme.isDark ? '5%' : '3%'});color:var(--muted);pointer-events:auto;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar .tree-locate-btn:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'}}
@@ -954,7 +970,7 @@ export class SidebarSwitcherController {
   private mount(id: string, positioning: string, html: string): HTMLElement {
     const existing = this.hosts.get(id); if (existing) return existing;
     const host = document.createElement('div'); host.id = id;
-    const layer = id === QUICK_SWITCHER_HOST_ID ? 2147483630 : id === DROPZONE_HOST_ID ? 2147483640 : id === SIDEBAR_TREE_HOST_ID ? 2147483580 : 2147483605;
+    const layer = id === QUICK_SWITCHER_HOST_ID ? 2147483630 : id === DROPZONE_HOST_ID ? 2147483640 : id === SIDEBAR_TREE_HOST_ID ? 1 : 2147483605;
     host.style.cssText = `position:fixed;z-index:${layer};${positioning}`;
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style></style>${html}`;
@@ -981,7 +997,8 @@ export class SidebarSwitcherController {
       // 同一影子树内部移动时，相关目标会在文档层被重定向；在根上直接接收移出事件。
       this.listen(root, 'dragleave', (event) => this.onDragLeave(event as DragEvent), false, id);
     }
-    document.body.appendChild(host); this.applyStyle(host);
+    if (id !== SIDEBAR_TREE_HOST_ID) document.body.appendChild(host);
+    this.applyStyle(host);
     return host;
   }
 
@@ -1279,33 +1296,16 @@ export class SidebarSwitcherController {
     this.observeSidebar(anchor);
     this.ensureSidebarResizeObserver(anchor);
     const rect = anchor?.getBoundingClientRect();
-    if (!rect || rect.width < 120 || rect.height < 80) { host.style.display = 'none'; return; }
-    // 只写插件宿主的几何尺寸，绝不干预 React 虚拟列表的定位、尺寸和子节点；复用同一次 rect 同步宽度档位。
+    const container = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement;
+    if (!container || !rect || rect.width < 120 || rect.height < 80) { host.style.display = 'none'; return; }
+    // Keep the overlay in the sidebar stack and inherit its live theme without touching the virtual list.
+    if (host.parentElement !== container) container.appendChild(host);
     host.style.display = 'block'; host.style.left = `${rect.left}px`; host.style.top = `${rect.top}px`; host.style.width = `${rect.width}px`;
     host.style.height = this.sidebarViewMode === 'native' ? '29px' : `${rect.height}px`;
     host.style.pointerEvents = this.sidebarViewMode === 'native' ? 'none' : 'auto';
     const section = host.shadowRoot!.querySelector<HTMLElement>('.sidebar-tree')!;
     section.dataset.mode = this.sidebarViewMode;
-    this.syncHostSidebarBg(section, anchor);
     this.applySidebarWidthTier(rect.width);
-  }
-
-  /** 跟随宿主主题时同步真实侧栏底色，确保顶部 60px 透明区与右侧实底区无缝融合。 */
-  private syncHostSidebarBg(section: HTMLElement, anchor: HTMLElement | null): void {
-    if (!section.style || typeof section.style.setProperty !== 'function') return;
-    if ((this.options.themeMode ?? 'host') !== 'host' || !anchor || typeof window.getComputedStyle !== 'function') {
-      section.style.removeProperty?.('--sidebar-bg');
-      return;
-    }
-    let cur: HTMLElement | null = anchor;
-    for (let depth = 0; cur && depth < 6; depth++, cur = cur.parentElement) {
-      const bg = window.getComputedStyle(cur).backgroundColor?.trim() ?? '';
-      if (/^rgb\(\s*\d+,\s*\d+,\s*\d+\s*\)$|^rgba\(\s*\d+,\s*\d+,\s*\d+,\s*1(?:\.0+)?\s*\)$/i.test(bg)) {
-        section.style.setProperty('--sidebar-bg', bg);
-        return;
-      }
-    }
-    section.style.removeProperty?.('--sidebar-bg');
   }
 
   /** 读取指定项目的已选快速状态筛选列表（按固定规范顺序返回，支持项目别名归一化）。 */
@@ -2223,7 +2223,7 @@ export class SidebarSwitcherController {
   // 优先独立侧栏子树，锚点缺失时才临时观察页面；重挂载或模式切换时自动换回新容器。
   private observeSidebar(anchor = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]')): void {
     if (this.disposed || !this.observer || (this.options.sidebarBadgesEnabled === false && !this.treeEnabled())) return;
-    const container = anchor?.closest<HTMLElement>('aside, [data-testid="sidebar"]') ?? anchor;
+    const container = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor;
     const target = container && container !== document.body && container !== document.documentElement ? container : document.body;
     if (this.observedSidebar === target && target.isConnected) return;
     this.observer.disconnect(); this.observedSidebar = target;
@@ -2574,8 +2574,9 @@ export class SidebarSwitcherController {
       if (this.options.quickSwitcherEnabled !== false) { ev.preventDefault(); ev.stopPropagation(); this.toggleSwitcher(); } return;
     }
     if (ev.composedPath().some((node) => node instanceof HTMLElement && node.id === QUICK_PREVIEW_HOST_ID)) return;
+    const tree = this.hosts.get(SIDEBAR_TREE_HOST_ID);
     if (ev.key === 'Escape') {
-      const treeEditor = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot?.querySelector('.tree-editor');
+      const treeEditor = tree && ev.composedPath().includes(tree) && tree.shadowRoot?.querySelector('.tree-editor');
       if (this.drag) { ev.preventDefault(); this.finishDrag(); }
       else if (this.hosts.has(QUICK_SWITCHER_HOST_ID)) { ev.preventDefault(); ev.stopPropagation(); this.closeSwitcher(); }
       else if (treeEditor) { ev.preventDefault(); ev.stopPropagation(); treeEditor.remove(); this.renderSidebarTree(); }
@@ -2588,7 +2589,6 @@ export class SidebarSwitcherController {
       else if (this.edgeOpen) { ev.preventDefault(); this.toggleEdgeDock(false); }
       return;
     }
-    const tree = this.hosts.get(SIDEBAR_TREE_HOST_ID);
     if (tree && ev.composedPath().includes(tree)) { this.onTreeKey(ev, tree.shadowRoot!); return; }
     const switcher = this.hosts.get(QUICK_SWITCHER_HOST_ID);
     if (switcher && ev.composedPath().includes(switcher)) {

@@ -879,10 +879,12 @@ function treeFixture(h, options = {}) {
 
 test('侧栏树几何：真实虚拟容器像素对齐、ResizeObserver 与窗口同步，宿主零改写', async (t) => {
   const h = domHarness(t); const anchor = nativeSidebar(h);
+  const navigation = h.doc.createElement('div'); navigation.setAttribute('role', 'navigation');
+  h.doc.body.appendChild(navigation); navigation.appendChild(anchor);
   const nativeHtml = anchor.innerHTML; const children = [...anchor.childNodes]; const nativeStyle = anchor.style.cssText;
   const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'tree' }); h.cleanup.push(() => controller.dispose());
   const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host;
-  assert.equal(host.parentNode, h.doc.body); assert.ok(host.shadowRoot); assert.match(host.style.cssText, /position:fixed;z-index:2147483580;/);
+  assert.equal(host.parentNode, navigation); assert.ok(host.shadowRoot);
   assert.deepEqual([host.style.left, host.style.top, host.style.width, host.style.height], ['14.5px', '82.25px', '280.25px', '610.5px']);
   assert.equal(h.resizeObservers.length, 1); assert.ok(h.resizeObservers[0].targets.has(anchor));
   anchor.rect = { ...anchor.rect, left: 30, width: 300, height: 500 }; h.resizeObservers[0].callback();
@@ -896,7 +898,8 @@ test('侧栏树几何：真实虚拟容器像素对齐、ResizeObserver 与窗�
   anchor.remove(); h.observers[0].callback([{ target: h.doc.body }]); await flush();
   assert.equal(host.style.display, 'none'); assert.equal(h.resizeObservers[0].active, false);
   const replacement = nativeSidebar(h, true); h.observers[0].callback([{ target: h.doc.body }]); await flush();
-  assert.equal(host.style.display, 'block'); assert.ok(h.resizeObservers.at(-1).targets.has(replacement));
+  assert.equal(host.style.display, 'block'); assert.equal(host.parentNode, replacement.parentNode);
+  assert.ok(h.resizeObservers.at(-1).targets.has(replacement));
   assert.equal(anchor.innerHTML, nativeHtml); assert.deepEqual(anchor.childNodes, children); assert.equal(anchor.style.cssText, nativeStyle);
   assert.equal(anchor.children[0].style.cssText, 'position:absolute;transform:translateY(100px);');
   assert.equal(anchor.querySelector('a').getAttribute('draggable'), 'false');
@@ -928,9 +931,10 @@ test('侧栏树视图：默认配置优先于引导，存储拒绝读写仍能�
   const h = domHarness(t); delete globalThis.ResizeObserver;
   h.win.localStorage = { getItem() { throw new Error('Storage blocked'); }, setItem() { throw new Error('Storage blocked'); } };
   const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'native', initialData: { taxonomy: taxonomy({ folders: [folder('f')] }) } });
-  h.cleanup.push(() => controller.dispose()); const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host;
-  assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(host.style.display, 'none');
-  nativeSidebar(h); h.observers[0].callback([{ target: h.doc.body }]); await flush(); assert.equal(host.style.display, 'block');
+  h.cleanup.push(() => controller.dispose());
+  assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+  nativeSidebar(h); h.observers[0].callback([{ target: h.doc.body }]); await flush();
+  const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host; assert.equal(host.style.display, 'block');
   controller.setSidebarViewMode('tree'); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.height, '610.5px');
   controller.setData({}); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(h.resizeObservers.length, 0);
 });
@@ -1018,6 +1022,8 @@ test('侧栏树管理：项目与子目录创建、内联重命名及二次删�
   controller.setSidebarViewMode('native'); click('[data-view-mode="tree"]'); click('[data-tree-action="create"]'); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.ok(root.querySelector('.new-folder'));
   // Esc 关闭内联编辑表单，且从原生切回分区树触发一次刷新。
   assert.equal(refreshed, 5);
+  assert.equal(h.emit(h.doc, 'keydown', { key: 'Escape', target: h.doc.body, path: [h.doc.body] }).defaultPrevented, false);
+  assert.ok(root.querySelector('.tree-editor'));
   h.emit(h.doc, 'keydown', { key: 'Escape', target: root.host, path: [root.querySelector('.tree-editor'), root, root.host] });
   assert.equal(root.querySelector('.tree-editor'), null);
 });
@@ -1849,7 +1855,8 @@ test('旗舰热更新与层级：全部已挂载浮层响应主题明暗与强�
   const live = resolveLayer2SurfacePalette('host', false, 'cobalt');
   for (const current of [...mounted, quickRoot]) assert.ok(current.querySelector('style').textContent.includes(`--panel:${live.panelBg};`));
   const z = (view) => Number(view.host.style.cssText.match(/z-index:(\d+)/)[1]);
-  assert.deepEqual(mounted.map(z), [2147483580, 2147483605, 2147483630]); assert.equal(z(quickRoot), 2147483620);
+  assert.ok(z(mounted[0]) < z(mounted[1])); assert.deepEqual(mounted.slice(1).map(z), [2147483605, 2147483630]);
+  assert.equal(z(quickRoot), 2147483620);
   const transfer = { setData() {}, setDragImage() {} }; h.emit(root, 'dragstart', { target: item, dataTransfer: transfer });
   const zone = h.root(sidebar.DROPZONE_HOST_ID); assert.equal(z(zone), 2147483640);
   controller.updateOptions({ themeMode: 'aurora', accentPreset: 'prism' }); assert.equal(h.root(sidebar.DROPZONE_HOST_ID), zone);
@@ -2544,12 +2551,9 @@ test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依�
   assert.ok(badge().querySelector('[data-sidebar-tag]'));
 });
 
-test('顶栏「项目」零差异：不再重复渲染假标题，左侧 0..60px 透出宿主原生标题并支持 host 底色对齐', (t) => {
+test('顶栏「项目」左侧透出宿主标题，顶栏与列表使用同一侧栏底色', (t) => {
   const h = domHarness(t);
-  const anchor = nativeSidebar(h);
-  const prevComputed = h.win.getComputedStyle;
-  h.win.getComputedStyle = (node) => ({ backgroundColor: node === anchor ? 'rgb(244, 245, 247)' : 'rgba(0, 0, 0, 0)' });
-  t.after(() => { h.win.getComputedStyle = prevComputed; });
+  nativeSidebar(h);
   const controller = new sidebar.SidebarSwitcherController({
     themeMode: 'host',
     defaultSidebarViewMode: 'tree',
@@ -2565,14 +2569,6 @@ test('顶栏「项目」零差异：不再重复渲染假标题，左侧 0..60px
   );
   assert.equal(cssDeclarations(root, '.tree-panel').background, 'var(--sidebar-bg)');
   assert.equal(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar').background, 'transparent');
-  const section = root.querySelector('.sidebar-tree');
-  const appliedVars = {};
-  section.style = {
-    setProperty: (k, v) => { appliedVars[k] = v; },
-    removeProperty: (k) => { delete appliedVars[k]; }
-  };
-  controller.syncSidebarTreeGeometry();
-  assert.equal(appliedVars['--sidebar-bg'], 'rgb(244, 245, 247)');
 });
 
 test('新版圆润文件夹图标与「定位到当前会话」双模式（分区树/原生列表）定位及自动展开', (t) => {
