@@ -66,7 +66,7 @@ jobs:
           npm run build
           npm run changelog:check
           npm run test:compliance
-          npm test
+          node --test --test-concurrency=2 tests/*.test.mjs
 
       - name: Pack runtime archives & release notes
         run: node scripts/release.mjs --pack-only --skip-build --version "${{ steps.meta.outputs.version }}"

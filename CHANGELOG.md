@@ -10,21 +10,24 @@
 
 ## [0.4.0] - 2026-11-30
 
+> **首个正式 GitHub Release**：完整集齐 Phase 1–12 双层光学工作台、安全护栏、空间/输入效率套件、CLI 光学 HUD 与内置双通道自更新体系，通过全部 4 项合规红线静态门禁与 949 项自动化回归测试。
+
 ### 新增
-- 设置页新增「一键检查更新与一键更新」功能：支持正式版（GitHub Release，默认）与开发版（`main` 分支）双通道切换，检查时直接展示本次更新内容，并按 Git 软链 / 复制安装 / 运行时包形态自动选择安全快进或同盘原子替换。
-- 设置左侧栏底部与设置首页新增 GitHub 开源仓库直达链接（含主页、Releases 更新历史、Issues 反馈与一键复制链接）。
-- 新增 3D 紫水晶四芒星萌宠（`quad-star`，萌宠阵容扩充至 9 种）与四芒星光学上下文可视化模式（`star`，光学可视化样式扩充至 9 种）。
-- 新增「烧额体检诊断大盘（Burn Audit）」与「双轨上下文红线」：支持 4× 核验、高水位分桶、Swarm/子代理空载基线扫描、真假报错归因、200K 绝对红线 + 80% 比例红线与 0-Token 长循环缓存重读预警。
-- 新增存储空间审计与安全垃圾清理面板、本地打包发布脚本（`npm run release` / `npm run release:pack`）、Changelog 校验与草稿生成工具（`npm run changelog:check` / `npm run changelog:draft`）以及 GitHub Actions 推 Tag 自动发版工作流（`.github/workflows/release.yml`）。
-- 全面更新中英文 README 并重新生成 20 张 2× Retina 全脱敏功能全景截图，覆盖总览大盘、烧额体检、四大遥测弹框、9 宠与极光流光、9 种可视化与 21 套主题、空间/输入效率套件、8 大设置中心及 CLI StatusLine HUD。
+- **内置一键检查更新与开源直达**：设置首页与侧栏新增「一键检查更新与一键更新」，支持 **正式版（GitHub Release，默认）** 与 **开发版（`main` 分支）** 双通道切换及更新内容实时预览，按 Git 软链 / 复制安装 / 运行时包自动选择安全快进或 SHA-256 校验原子替换；侧栏与首页新增 GitHub 主页、Releases、Issues 与一键复制入口。
+- **3D 紫水晶四芒星萌宠与上下文可视化**：新增 `quad-star` 3D 四芒星萌宠（萌宠阵容扩充至 9 种，最多 6 宠同台 + 36 种剧本 + 零 Token 常驻预热真流式快聊）与 `star` 四芒星光学上下文可视化模式（可视化样式扩充至 9 种）。
+- **烧额体检诊断大盘（Burn Audit）与双轨上下文红线**：新增 4×/ACP 风险核验、5 档水位消耗分桶、Swarm/子代理空载基线扫描、真假报错归因、Top 5 高耗会话分析与省额建议；上下文弹框升级 200K 绝对红线 + 80% 比例红线与 0-Token 长循环缓存重读预警。
+- **Phase 12 空间与输入效率全套增强**：落地 `⌘⇧K` 对话快捷切换与多级分区标签树（五态脉冲灯）、文件快览浮窗（语法高亮 / Markdown / JSON / Git Diff / 行号直达外部 IDE）、草稿保险箱（密钥自动脱敏）、提示词发送队列、划词引用托盘与 `;;` 常用片段联想库。
+- **安全治理、WAL 撤回、配置备份、磁盘清理与 CLI HUD**：接入官方 `PreToolUse` 确定性安全闸门、只读命令白名单、压缩红线锚点与被动行级 WAL 撤回；新增全量/脱敏配置备份与本机历史存档恢复、多插件冲突与 Skills 基线诊断、白名单保护的 6 类磁盘安全清理面板，以及 `<20ms` Antigravity CLI 原生光学 StatusLine HUD。
+- **自动化发布体系与 20 张全景文档截图**：新增本地打包发版脚本（`npm run release` / `npm run release:pack`）、Changelog 校验与草稿工具（`npm run changelog:check` / `npm run changelog:draft`）及 GitHub Actions 推 Tag 自动发布工作流；全面升级中英文 README 并重新生成 20 张 2× Retina 全脱敏高清截图。
 
 ### 优化
-- 同步托管上游 `INK-Q/agy-fast` 至 `v0.3.3`，升级提速基准大盘为多维结构化可视化视图。
+- 同步托管上游 `INK-Q/agy-fast` 至 `v0.3.3`，升级提速基准大盘为多维结构化可视化视图（缓存环、耗时拆解、工具分布、健康诊断与前后对比表）。
 - 优化用量弹框本会话拆解为左右双栏结构（窄容器自动单列保底），避免上下文解剖台分类清单被纵向压缩。
-- `src/mcp/server.ts` 运行时版本改为动态读取 `plugin.json`，并在构建阶段自动写入 `dist/build-meta.json`，确保无 `.git` 目录的运行时包安装也能精准比对版本与提交；补齐 `plugin.json` 与 `package.json` 的 `homepage`、`repository` 元信息。
+- `src/mcp/server.ts` 运行时版本改为动态读取 `plugin.json`，并在构建阶段写入 `dist/build-meta.json`，确保无 `.git` 目录的纯运行时归档包也能精准比对版本与提交；补齐 `plugin.json` 与 `package.json` 的 `homepage`、`repository` 元信息。
 
 ### 修复
-- 合入并补齐 Windows 后台子进程控制台静默修复（全链路 `windowsHide: true` 与 `LOCALAPPDATA` 路径探测），避免自动命名、MCP 代理、上游同步与自更新子进程在 Windows 上弹出控制台黑窗。
+- 合入并补齐 Windows 后台子进程控制台静默修复（全链路 `windowsHide: true` 与 `LOCALAPPDATA` 路径探测），彻底避免自动命名、MCP 代理、上游同步、任务查杀与自更新子进程在 Windows 上弹出控制台黑窗。
+- 修复设置首页「监控与数据」卡片安全护栏总数硬编码为 `/9` 导致全开时显示 `10/9` 的统计异常，改为动态读取真实布尔护栏项总数。
 
 ## [0.3.0] - 2026-11-30
 
