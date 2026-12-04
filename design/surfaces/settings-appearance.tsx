@@ -30,6 +30,8 @@ export function SettingsAppearanceSurface() {
 export default () => (
   <Frame
     name="default"
+    fixture="settings-appearance"
+    capture={{ page: true, viewport: '1160x960' }}
     width={1160}
     height={960}
     locale="zh-CN"

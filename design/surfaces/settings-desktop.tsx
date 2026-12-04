@@ -30,6 +30,8 @@ export function SettingsDesktopSurface() {
 export default () => (
   <Frame
     name="default"
+    fixture="settings-desktop"
+    capture={{ page: true, viewport: '1160x780' }}
     width={1160}
     height={780}
     locale="zh-CN"

@@ -61,6 +61,8 @@ export function OverviewSurface({
 export default () => (
   <Frame
     name="default"
+    fixture="overview"
+    capture={{ page: true, viewport: '1160x1320' }}
     width={1160}
     height={1320}
     locale="zh-CN"

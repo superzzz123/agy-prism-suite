@@ -129,52 +129,5 @@
         { "source": "design/surfaces/settings-diagnostics.tsx" }
       ]
     }
-  ],
-  "captureExemptions": [
-    {
-      "source": "design/surfaces/overview.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-home.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-home.tsx",
-      "frame": "layer2-off",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-appearance.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-desktop.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-autotitle.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-fast.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-core.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    },
-    {
-      "source": "design/surfaces/settings-diagnostics.tsx",
-      "frame": "default",
-      "reason": "MCP App renders inside Antigravity ext-apps host without a standalone adg compare adapter yet; verified via Playwright harness on dist/app.html."
-    }
   ]
 }

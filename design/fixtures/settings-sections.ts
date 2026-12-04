@@ -115,7 +115,7 @@ export const MASCOT_ROSTER: readonly MascotFixture[] = [
   { id: 'cyber-shiba', name: '赛博柴犬', icon: 'dog', dotCls: 'bg-[#f59e0b]' },
   { id: 'aurora-dragon', name: '极光幼龙', icon: 'feather', dotCls: 'bg-[#10b981]' },
   { id: 'star-bunny', name: '星糖月兔', icon: 'rabbit', dotCls: 'bg-[#ec4899]' },
-  { id: 'quad-star', name: '四芒星灵', icon: 'four-point-star', dotCls: 'bg-[#60a5fa]' },
+  { id: 'quad-star', name: '四芒星灵', icon: 'sparkle', dotCls: 'bg-[#60a5fa]' },
 ];
 
 export const EFFORT_OPTIONS = [
