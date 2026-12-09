@@ -6,13 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
 import { scanStorageWaste, cleanStorageItems } from '../core/cache-cleaner.js';
-import { controlSnippets, controlTaxonomy, validateInput } from '../core/control-actions.js';
+import { controlTaxonomy, validateInput } from '../core/control-actions.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { dispatchNotification } from '../core/notifier.js';
-import { readCliStatusLineState, unwireCliStatusLine, wireCliStatusLine } from '../core/cli-wiring.js';
-import { runBurnAudit } from '../core/burn-audit.js';
 import { runConflictDoctor } from '../core/conflict-doctor.js';
 import { getScenePreset } from '../shared/presets.js';
 import {
@@ -57,8 +55,9 @@ import {
   resolveDataDir,
   saveSettings
 } from '../shared/settings.js';
+import type { UsageTimeRange } from '../shared/types.js';
 import { formatManualLaunchCommand, triggerHostRelaunchForCdp } from '../cdp-layer/host-relauncher.js';
-import type { AutoTitleEffort, AutoTitleRuleMode, AutoTitleRulePresetId, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, PluginSettings, PluginUpdateChannel, PluginUpdateCheckResult, QuotaSnapshot, UsageTimeRange } from '../shared/types.js';
+import type { AutoTitleEffort, AutoTitleRuleMode, AutoTitleRulePresetId, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, PluginSettings, PluginUpdateChannel, PluginUpdateCheckResult, QuotaSnapshot } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
   handleApplyEdits,
@@ -370,23 +369,9 @@ const TOOLS: McpToolDefinition[] = [
     _meta: { ui: { visibility: ['app'] } }
   },
   {
-    name: 'app_cli_hud_control',
-    title: 'Antigravity CLI StatusLine Control',
-    description: '内部视图工具：查询 agy CLI statusLine 接入状态、带备份一键接入或无损移除。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['status', 'wire', 'unwire'] }
-      },
-      required: ['action'],
-      additionalProperties: false
-    },
-    _meta: { ui: { visibility: ['app'] } }
-  },
-  {
     name: 'app_settings_backup',
     title: 'Settings Backup & Scene Presets',
-    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置、提示词片段、分区标签规则与自定义语言包）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复或一键应用 Observe/Eco/Focus/Prism 场景预设。',
+    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置、分区标签规则与自定义语言包）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复或一键应用 Observe/Eco/Focus/Prism 场景预设。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -406,7 +391,7 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_conflict_doctor',
     title: 'Plugin Conflict & Skills Footprint Doctor',
-    description: '内部视图工具：只读扫描潜在插件冲突、已安装 Skills 基线上下文开销与 CLI 状态栏健康状态。',
+    description: '内部视图工具：只读扫描潜在插件冲突与已安装 Skills 基线上下文开销。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -461,20 +446,6 @@ const TOOLS: McpToolDefinition[] = [
     _meta: { ui: { visibility: ['app'] } }
   },
   {
-    name: 'app_snippets_control', title: 'Prompt Snippets', description: '原子管理提示词片段。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {type: 'string', enum: ['list', 'upsert', 'delete', 'reset']},
-        snippet: {type: 'object'},
-        id: {type: 'string'}
-      },
-      required: ['action'],
-      additionalProperties: false
-    },
-    _meta: { ui: { visibility: ['app'] } }
-  },
-  {
     name: 'app_plugin_update',
     title: 'Plugin Self-Update & Repo Links',
     description: '内部视图工具：读取本机插件版本与安装形态、手动检查 GitHub 远端更新与更新内容、执行一键安全更新、切换更新渠道或安全打开官方 GitHub 仓库链接。',
@@ -486,21 +457,6 @@ const TOOLS: McpToolDefinition[] = [
         url: { type: 'string' }
       },
       required: ['action'],
-      additionalProperties: false
-    },
-    _meta: { ui: { visibility: ['app'] } }
-  },
-  {
-    name: 'app_burn_audit',
-    title: 'Burn & Cache-Loop Audit',
-    description: '内部视图工具：扫描近期会话与本机日志，输出 4x 自定义 Agent 核验、上下文水位分桶、Swarm/档位占比与真假报错体检报告。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        range: { type: 'string', enum: ['today', '7d', '30d', 'all'] },
-        forceRefresh: { type: 'boolean' },
-        workspaceDir: { type: 'string' }
-      },
       additionalProperties: false
     },
     _meta: { ui: { visibility: ['app'] } }
@@ -590,7 +546,6 @@ function getQuotaForSettings(settings: PluginSettings, forceRefresh = false): Pr
 type OverviewOptions = { forceRefresh?: boolean; conversationId?: string; activeTab?: string; includeDiagnostics?: boolean };
 const overviewInFlight = new Map<string, Promise<OverviewPayload>>();
 const conflictDoctorCache = new Map<string, { atMs: number; report: ReturnType<typeof runConflictDoctor> }>();
-const burnAuditCache = new Map<string, { atMs: number; report: ReturnType<typeof runBurnAudit> }>();
 let appHtmlCache: { path: string; stamp: string; html: string } | null = null;
 
 function getConflictDoctor(workspaceDir: string, force = false, locale?: string): ReturnType<typeof runConflictDoctor> {
@@ -601,29 +556,6 @@ function getConflictDoctor(workspaceDir: string, force = false, locale?: string)
   conflictDoctorCache.delete(cacheKey);
   conflictDoctorCache.set(cacheKey, { atMs: Date.now(), report });
   if (conflictDoctorCache.size > 8) conflictDoctorCache.delete(conflictDoctorCache.keys().next().value!);
-  return report;
-}
-
-function getBurnAudit(
-  range: UsageTimeRange,
-  workspaceDir: string,
-  force = false,
-  locale?: string
-): ReturnType<typeof runBurnAudit> {
-  const cacheKey = `${range}::${workspaceDir}::${locale || 'zh-CN'}`;
-  const cached = burnAuditCache.get(cacheKey);
-  if (!force && cached && Date.now() - cached.atMs < 60_000) return cached.report;
-  const summaries = analyticsService.readSummariesMap();
-  const report = runBurnAudit({
-    range,
-    workspaceDir,
-    dataDir,
-    locale,
-    titleByCid: summaries
-  });
-  burnAuditCache.delete(cacheKey);
-  burnAuditCache.set(cacheKey, { atMs: Date.now(), report });
-  if (burnAuditCache.size > 8) burnAuditCache.delete(burnAuditCache.keys().next().value!);
   return report;
 }
 
@@ -738,9 +670,6 @@ async function handleStageTools(name: string, args: Record<string, unknown>) {
         result = { ...taxonomyRes, projectLabels };
         break;
       }
-      case 'app_snippets_control':
-        validateInput(args, { action: 'string' }, ['action']);
-        result = controlSnippets(dataDir, args); break;
       default: throw new Error('未知内部工具');
     }
     const failed = 'ok' in result && result.ok === false;
@@ -960,36 +889,6 @@ startStdioMcpServer({
           }
         };
       }
-      case 'app_locale_control': {
-        const action = typeof args.action === 'string' ? args.action : 'list';
-        if (action !== 'list' && action !== 'export_template') {
-          const error = `Unknown locale action: ${action}`;
-          return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
-        }
-        if (action === 'export_template') {
-          const res = exportCustomLocaleTemplate(dataDir);
-          return {
-            content: [{ type: 'text', text: res.ok ? res.filePath : (res.error || 'export_failed') }],
-            structuredContent: {
-              ...res,
-              localizationInfo: buildLocalizationOverviewInfo(dataDir)
-            },
-            isError: !res.ok
-          };
-        }
-        const info = buildLocalizationOverviewInfo(dataDir);
-        const settings = loadSettings(dataDir);
-        return {
-          content: [{ type: 'text', text: `${info.available.length} locales` }],
-          structuredContent: {
-            ok: true,
-            localizationInfo: info,
-            activeCustomLocalePack: settings.localization.enabled
-              ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-              : null
-          }
-        };
-      }
       case 'app_agy_fast_control': {
         const action = String(args.action || 'status');
         const settings = loadSettings(dataDir);
@@ -1040,6 +939,36 @@ startStdioMcpServer({
           };
         }
         return { content: [{ type: 'text', text: `Unknown action: ${action}` }], structuredContent: { ok: false, error: `Unknown action: ${action}` }, isError: true };
+      }
+      case 'app_locale_control': {
+        const action = typeof args.action === 'string' ? args.action : 'list';
+        if (action !== 'list' && action !== 'export_template') {
+          const error = `Unknown locale action: ${action}`;
+          return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
+        }
+        if (action === 'export_template') {
+          const res = exportCustomLocaleTemplate(dataDir);
+          return {
+            content: [{ type: 'text', text: res.ok ? res.filePath : (res.error || 'export_failed') }],
+            structuredContent: {
+              ...res,
+              localizationInfo: buildLocalizationOverviewInfo(dataDir)
+            },
+            isError: !res.ok
+          };
+        }
+        const info = buildLocalizationOverviewInfo(dataDir);
+        const settings = loadSettings(dataDir);
+        return {
+          content: [{ type: 'text', text: `${info.available.length} locales` }],
+          structuredContent: {
+            ok: true,
+            localizationInfo: info,
+            activeCustomLocalePack: settings.localization.enabled
+              ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
+              : null
+          }
+        };
       }
       case 'app_title_control': {
         const action = typeof args.action === 'string' ? args.action : '';
@@ -1120,24 +1049,6 @@ startStdioMcpServer({
           content: [{ type: 'text', text: 'test_dispatched' }],
           structuredContent: { ok: true, result: res }
         };
-      }
-      case 'app_cli_hud_control': {
-        const action = typeof args.action === 'string' ? args.action : 'status';
-        const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
-        if (!['status', 'wire', 'unwire'].includes(action)) {
-          const error = `Unknown CLI HUD action: ${action}`;
-          return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
-        }
-        if (action === 'wire') {
-          const res = wireCliStatusLine(pluginRoot, dataDir, { locale: uiLocale });
-          return { content: [{ type: 'text', text: res.message }], structuredContent: res, isError: !res.ok };
-        }
-        if (action === 'unwire') {
-          const res = unwireCliStatusLine(pluginRoot, { locale: uiLocale });
-          return { content: [{ type: 'text', text: res.message }], structuredContent: res, isError: !res.ok };
-        }
-        const state = readCliStatusLineState(pluginRoot);
-        return { content: [{ type: 'text', text: state.wiredToPrism ? 'wired' : 'not_wired' }], structuredContent: { ok: true, state } };
       }
       case 'app_settings_backup': {
         const action = typeof args.action === 'string' ? args.action : 'export';
@@ -1303,23 +1214,6 @@ startStdioMcpServer({
           structuredContent: { ok: true, report }
         };
       }
-      case 'app_burn_audit': {
-        const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
-        const rawRange = typeof args.range === 'string' ? args.range : '30d';
-        const range: UsageTimeRange =
-          rawRange === 'today' || rawRange === '7d' || rawRange === '30d' || rawRange === 'all' ? rawRange : '30d';
-        const workspaceDir = typeof args.workspaceDir === 'string' && args.workspaceDir.trim() ? args.workspaceDir.trim() : undefined;
-        const report = getBurnAudit(range, workspaceDir || resolvePreferredWorkspaceDir(), args.forceRefresh === true, uiLocale);
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `range=${report.range}, over200k=${report.over200kTokenSharePercent}%, compactions=${report.compactionCount}, customAgentRisk=${report.customAgentRisk.status}`
-            }
-          ],
-          structuredContent: { ok: true, report }
-        };
-      }
       case 'prism_batch_search':
       case 'prism_quick_outline':
       case 'prism_read_slices':
@@ -1340,11 +1234,11 @@ startStdioMcpServer({
             isError: true
           };
         }
-        if (name === 'prism_batch_search') return handleBatchSearch(args, { outputCompressionEnabled: settings.performance.outputCompressionEnabled });
+        if (name === 'prism_batch_search') return handleBatchSearch(args);
         if (name === 'prism_quick_outline') return handleQuickOutline(args);
         if (name === 'prism_read_slices') return handleReadSlices(args);
         if (name === 'prism_apply_edits') return handleApplyEdits(args);
-        return handleRunChecks(args, { outputCompressionEnabled: settings.performance.outputCompressionEnabled });
+        return handleRunChecks(args);
       }
       default: {
         return {

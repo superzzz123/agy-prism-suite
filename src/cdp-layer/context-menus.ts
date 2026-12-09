@@ -64,11 +64,8 @@ export interface ContextMenuCallbacks {
   onExportMarkdownUpTo?: (payload: { upToTurn: number }) => void;
   thoughtSummaryEnabled?: () => boolean;
   /** 能力缺省开启，保留旧调用方行为；每次组装菜单时读取。 */
-  walHistoryEnabled?: () => boolean;
   quickLookEnabled?: () => boolean;
   taxonomyEnabled?: () => boolean;
-  promptQueueEnabled?: () => boolean;
-  snippetsEnabled?: () => boolean;
   codeFoldEnabled?: () => boolean;
   getSessionTaxonomyContext?: (conversationId: string) => ContextMenuSessionTaxonomyContext | null;
   onMoveToFolder?: (payload: { conversationId: string; folderId: string | null; projectKey?: string }) => void;
@@ -79,12 +76,9 @@ export interface ContextMenuCallbacks {
   onQuoteSessionSummary?: (payload: { conversationId: string; title: string }) => void;
   onExportSessionMarkdown?: (payload: { conversationId: string; title: string }) => void;
   onQuickLookFile?: (payload: { filePath: string; line?: number; mode?: 'source' | 'diff' }) => void;
-  onViewWalHistory?: (payload: { filePath: string }) => void;
   onAddAntigravityIgnore?: (payload: { filePath: string }) => void;
   onQuoteFilePathOnly?: (payload: { filePath: string; fileName: string; line?: number }) => void;
   onAddQuoteChip?: (payload: { kind: 'selection' | 'file_path'; label: string; content: string; sourcePath?: string }) => void;
-  onEnqueuePrompt?: (text: string) => void;
-  onSaveSnippet?: (payload: { title: string; trigger: string; content: string }) => void;
   onNewConversationWithPrompt?: (prompt: string) => void;
   onQuickLookCodeBlock?: (payload: { code: string; language: string; title: string }) => void;
   onOpenUrlInInternalBrowser?: (payload: { url: string; target?: HTMLElement | null }) => void;
@@ -757,7 +751,7 @@ function isBlockedContextTarget(target: HTMLElement): boolean {
   if (
     target.closest(
       '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, #agy-prism-l2-thought-summary, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort], '
-      + '#agy-prism-l2-quick-preview, #agy-prism-l2-quick-switcher, #agy-prism-l2-edge-dock, #agy-prism-l2-drag-dropzone, #agy-prism-l2-quote-tray, #agy-prism-l2-selection-pill, #agy-prism-l2-quote-preview, #agy-prism-l2-draft-queue, #agy-prism-l2-composer-dock, #agy-prism-l2-snippets, #agy-prism-l2-scroll-jump, #agy-prism-l2-wal-history'
+      + '#agy-prism-l2-quick-preview, #agy-prism-l2-quick-switcher, #agy-prism-l2-edge-dock, #agy-prism-l2-drag-dropzone, #agy-prism-l2-selection-pill, #agy-prism-l2-quote-preview, #agy-prism-l2-composer-dock, #agy-prism-l2-scroll-jump'
       + `, #${SIDEBAR_TREE_HOST_ID}`
     )
   ) {
@@ -1368,9 +1362,6 @@ export class PrismContextMenuController {
         { icon: 'preview' as const, label: cdpT('快速预览', 'Quick Look'), run: () => this.cb.onQuickLookFile?.({ filePath: ft.rawUri, line: ft.line, mode: 'source' }) },
         { icon: 'diff' as const, label: cdpT('查看 Git Diff', 'View Git Diff'), run: () => this.cb.onQuickLookFile?.({ filePath: ft.rawUri, line: ft.line, mode: 'diff' }) }
       ] : []),
-      ...(this.cb.walHistoryEnabled?.() !== false ? [
-        { icon: 'history' as const, label: cdpT('查看修改历史（WAL 撤回）', 'Edit History (WAL Undo)'), run: () => this.cb.onViewWalHistory?.({ filePath: ft.filePath }) }
-      ] : []),
       { icon: 'ignore', label: cdpT('加入 .antigravityignore', 'Add to .antigravityignore'), run: () => this.cb.onAddAntigravityIgnore?.({ filePath: ft.filePath }) },
       { divider: true },
       { icon: 'link', label: cdpT('仅引用路径（@path，省 Token）', 'Quote Path Only (@path)'), run: () => {
@@ -1553,13 +1544,6 @@ export class PrismContextMenuController {
           run: () => this.cb.onFillComposer(cdpT(`请用简明中文解释下面这段内容：\n> ${sel.slice(0, 320)}\n`, `Briefly explain the following excerpt:\n> ${sel.slice(0, 320)}\n`), 'append')
         },
         { divider: true },
-        ...(this.cb.promptQueueEnabled?.() !== false ? [{ icon: 'queue' as const, label: cdpT('加入 Prompt 队列', 'Add to Prompt Queue'), run: () => this.cb.onEnqueuePrompt?.(sel) }] : []),
-        ...(this.cb.snippetsEnabled?.() !== false ? [{ icon: 'snippet' as const, label: cdpT('存为 ;; 常用片段', 'Save as ;; Snippet'), run: () => {
-          const trigger = `quick-${Date.now().toString(36)}`;
-          this.openInlineInputDialog({ title: cdpT('存为常用片段', 'Save as Snippet'), placeholder: cdpT('触发词，例如 quick-review', 'Trigger, e.g. quick-review'), initialValue: trigger,
-            confirmLabel: cdpT('保存', 'Save'), x: clientX, y: clientY, fallbackValue: trigger,
-            onConfirm: (value) => this.cb.onSaveSnippet?.({ trigger: value.replace(/^;;/, '').trim(), title: sel.slice(0, 40), content: sel }) });
-        } }] : []),
         { icon: 'plus', label: cdpT('以此问题新开会话', 'Start New Chat with Selection'), run: () => this.cb.onNewConversationWithPrompt?.(sel) },
         { divider: true },
         { icon: 'terminal', label: cdpT('快捷斜杠命令', 'Slash Commands'), submenu: [

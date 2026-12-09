@@ -473,7 +473,7 @@ const serverMocks = {
     export function scanCustomLocalePacks() { return []; }`
 };
 const serverBundle = await build({ stdin: { contents: `${read('src/mcp/server.ts')}\nexport const testApi = { buildOverview };`,
-  loader: 'ts', resolveDir: join(ROOT, 'src/mcp') }, bundle: true, write: false, platform: 'node', format: 'cjs', target: 'node22',
+  loader: 'ts', resolveDir: join(ROOT, 'src/mcp') }, bundle: true, write: false, platform: 'node', format: 'cjs', target: 'node22', external: ['node:sqlite'],
   define: { 'import.meta.url': JSON.stringify(pathToFileURL(join(ROOT, 'src/mcp/server.ts')).href) },
   plugins: [{ name: 'mock-services', setup(b) {
     b.onResolve({ filter: /(?:protocol|quota-service|sqlite-analytics|task-progress|conflict-doctor|agy-fast-sync|locale-loader)\.js$/ }, (args) => {

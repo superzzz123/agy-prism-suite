@@ -2503,6 +2503,8 @@ export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostThem
   const bodyEl = document.body;
   const origHadDark = bodyEl.classList.contains('theme-dark');
   const origHadLight = bodyEl.classList.contains('theme-light');
+  const origHadBodyDark = bodyEl.classList.contains('dark');
+  const origHadHtmlDark = htmlEl.classList.contains('dark');
   const origHtmlTheme = htmlEl.getAttribute('data-agy-prism-host-theme');
   const origColorScheme = htmlEl.style.colorScheme;
 
@@ -2515,6 +2517,8 @@ export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostThem
   if (pal) {
     htmlEl.setAttribute('data-agy-prism-host-theme', themeMode);
     htmlEl.style.colorScheme = pal.isDark ? 'dark' : 'light';
+    htmlEl.classList.toggle('dark', pal.isDark);
+    bodyEl.classList.toggle('dark', pal.isDark);
     bodyEl.classList.toggle('theme-dark', pal.isDark);
     bodyEl.classList.toggle('theme-light', !pal.isDark);
   }
@@ -2523,6 +2527,8 @@ export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostThem
     if (origHtmlTheme !== null) htmlEl.setAttribute('data-agy-prism-host-theme', origHtmlTheme);
     else htmlEl.removeAttribute('data-agy-prism-host-theme');
     htmlEl.style.colorScheme = origColorScheme;
+    htmlEl.classList.toggle('dark', origHadHtmlDark);
+    bodyEl.classList.toggle('dark', origHadBodyDark);
     bodyEl.classList.toggle('theme-dark', origHadDark);
     bodyEl.classList.toggle('theme-light', origHadLight);
   };
@@ -2624,6 +2630,17 @@ export function buildFullHostThemeCss(
     pre {
       background-color: ${t.codeBlockBg} !important;
       border-color: ${t.cardBorder} !important;
+    }
+
+    body[data-agy-theme] .agy-sidebar-raised,
+    .agy-sidebar-raised {
+      background-color: transparent !important;
+      box-shadow: none !important;
+    }
+    body[data-agy-theme] .agy-sidebar-raised:hover,
+    .agy-sidebar-raised:hover {
+      background-color: ${t.sidebarMuted} !important;
+      box-shadow: none !important;
     }
 
     ::selection {

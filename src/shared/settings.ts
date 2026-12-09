@@ -3,15 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_AUTO_TITLE_RULE_PRESET_ID, isAutoTitleRulePresetId } from './auto-title-preset-ids.js';
-import {
-  DEFAULT_CONTEXT_BUDGET_HARD_K,
-  DEFAULT_CONTEXT_BUDGET_SOFT_K,
-  normalizeContextBudgetK
-} from './context-budget.js';
-import { isAllowedWebhookUrl, normalizeReadonlyCommandCustomPrefixes, redactSecrets } from './security-utils.js';
+import { isAllowedWebhookUrl, redactSecrets } from './security-utils.js';
 import { isPrismThemeMode } from './theme-ids.js';
-
-export { normalizeReadonlyCommandCustomPrefixes };
 import {
   DEFAULT_AURORA_CUSTOM_COLORS,
   normalizeAuroraColorPreset,
@@ -21,9 +14,7 @@ import type {
   AutoTitleEffort,
   AutoTitleRuleMode,
   AutoTitleRulePresetId,
-  CliHudStyle,
   FastEditsFormatMode,
-  FastToolLoadingMode,
   FastUpstreamChannel,
   MascotSpecies,
   PluginSettings,
@@ -33,7 +24,6 @@ import type {
   PrismMotionLevel,
   PrismThemeMode,
   QuickSwitcherShortcut,
-  ReadonlyCommandPresetId,
   WebhookProvider
 } from './types.js';
 
@@ -125,30 +115,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
       lowQuota: false
     }
   },
-  guardrails: {
-    loopWarningEnabled: true,
-    sensitiveFileGate: false,
-    dangerousCommandGate: false,
-    largeReadHint: false,
-    preventWholeFileRewrite: false,
-    wholeFileRewriteLineLimit: 300,
-    ignoreFileReadGate: false,
-    retryStormWarningEnabled: true,
-    retryStormThreshold: 3,
-    readonlyCommandAllowlistEnabled: false,
-    readonlyCommandPresets: ['git_read', 'fs_read'],
-    readonlyCommandCustomPrefixes: [],
-    compactAnchorRulesEnabled: false,
-    compactAnchorRules: [],
-    contextBudgetWarnEnabled: true,
-    contextBudgetSoftK: DEFAULT_CONTEXT_BUDGET_SOFT_K,
-    contextBudgetHardK: DEFAULT_CONTEXT_BUDGET_HARD_K
-  },
   performance: {
     domTurboEnabled: true,
     antiScrollJumpEnabled: true,
-    lowSpecNoBlurMode: false,
-    outputCompressionEnabled: true
+    lowSpecNoBlurMode: false
   },
   workspaceUx: {
     quickLookEnabled: true,
@@ -160,24 +130,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     edgeDockEnabled: false,
     taxonomyEnabled: true,
     sidebarTreeEnabled: true,
-    dragDropEnabled: true,
-    draftVaultEnabled: true,
-    promptQueueEnabled: true,
-    promptQueueAutoSend: false,
-    quoteTrayEnabled: true,
-    snippetsEnabled: true
-  },
-  walUndo: {
-    enabled: false,
-    maxFileSizeMb: 5,
-    maxTotalSizeMb: 100
-  },
-  cliHud: {
-    style: 'prism',
-    showQuota: true,
-    showCacheTtl: true,
-    showContext: true,
-    showTps: false
+    dragDropEnabled: true
   },
   updates: {
     channel: 'release',
@@ -253,7 +206,6 @@ const ACCENT_PRESETS: readonly PrismAccentPreset[] = ['prism', 'iris', 'amber', 
 const AURORA_PLACEMENTS: readonly PrismAuroraPlacement[] = ['composer', 'conversation_bottom', 'both'];
 const EDITS_FORMATS: readonly FastEditsFormatMode[] = ['array', 'string', 'auto'];
 const AUTO_TITLE_EFFORTS: readonly AutoTitleEffort[] = ['low', 'medium', 'high', 'xhigh'];
-const CLI_HUD_STYLES: readonly CliHudStyle[] = ['prism', 'minimal', 'ascii'];
 const QUICK_SWITCHER_SHORTCUTS: readonly QuickSwitcherShortcut[] = ['mod+shift+k', 'mod+k', 'alt+space'];
 const WEBHOOK_PROVIDERS: readonly WebhookProvider[] = [
   'generic', 'feishu', 'wecom', 'dingtalk', 'telegram', 'discord', 'bark'
@@ -360,46 +312,6 @@ function normalizeTtlOverrides(raw: unknown): Record<string, number> {
   return out;
 }
 
-export const ALL_READONLY_COMMAND_PRESETS: readonly ReadonlyCommandPresetId[] = ['git_read', 'fs_read', 'test_check'];
-
-/** 保留合法且不重复的预设，显式空数组表示不启用任何预设。 */
-export function normalizeReadonlyCommandPresets(raw: unknown): ReadonlyCommandPresetId[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_SETTINGS.guardrails.readonlyCommandPresets];
-  const out: ReadonlyCommandPresetId[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'string' || !(ALL_READONLY_COMMAND_PRESETS as readonly string[]).includes(item)) continue;
-    const preset = item as ReadonlyCommandPresetId;
-    if (!out.includes(preset)) out.push(preset);
-  }
-  return out;
-}
-
-// normalizeReadonlyCommandCustomPrefixes 已统一收口至 ./security-utils.ts 并由上方 re-export，避免循环/重型依赖。
-
-/** 压缩锚点先脱敏再限长，全部规则共用字符预算。 */
-export function normalizeCompactAnchorRules(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  let totalChars = 0;
-  for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    // 换行和制表符作为词间空格保留，其余控制字符直接去除。
-    let rule = redactSecrets(item.replace(/[\x00-\x08\x0e-\x1f\x7f]/g, '').replace(/\s+/g, ' ').trim());
-    if (!rule || out.includes(rule)) continue;
-    const remaining = 400 - totalChars;
-    if (rule.length > remaining) {
-      if (remaining < 8) break;
-      // 避免截断代理对留下不完整字符，且不在截断后才执行凭据识别。
-      rule = rule.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
-    }
-    if (!rule || out.includes(rule)) continue;
-    out.push(rule);
-    totalChars += rule.length;
-    if (out.length >= 5 || totalChars >= 400) break;
-  }
-  return out;
-}
-
 export function normalizeQuickSwitcherShortcut(val: unknown): QuickSwitcherShortcut {
   return oneOf(val, QUICK_SWITCHER_SHORTCUTS, 'mod+shift+k');
 }
@@ -418,11 +330,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const telRaw = asRecord(obj.telemetry);
   const notifRaw = asRecord(obj.notifications);
   const notifEventsRaw = asRecord(notifRaw.events);
-  const guardRaw = asRecord(obj.guardrails);
   const perfRaw = asRecord(obj.performance);
   const uxRaw = asRecord(obj.workspaceUx);
-  const walRaw = asRecord(obj.walUndo);
-  const cliHudRaw = asRecord(obj.cliHud);
   const updRaw = asRecord(obj.updates);
   const l2 = asRecord(obj.layer2Cdp);
 
@@ -521,36 +430,10 @@ export function mergeSettings(raw: unknown): PluginSettings {
         lowQuota: bool(notifEventsRaw, 'lowQuota', d.notifications.events.lowQuota)
       }
     },
-    guardrails: (() => {
-      const budget = normalizeContextBudgetK(
-        typeof guardRaw.contextBudgetSoftK === 'number' ? guardRaw.contextBudgetSoftK : undefined,
-        typeof guardRaw.contextBudgetHardK === 'number' ? guardRaw.contextBudgetHardK : undefined
-      );
-      return {
-        loopWarningEnabled: bool(guardRaw, 'loopWarningEnabled', d.guardrails.loopWarningEnabled),
-        sensitiveFileGate: bool(guardRaw, 'sensitiveFileGate', d.guardrails.sensitiveFileGate),
-        dangerousCommandGate: bool(guardRaw, 'dangerousCommandGate', d.guardrails.dangerousCommandGate),
-        largeReadHint: bool(guardRaw, 'largeReadHint', d.guardrails.largeReadHint),
-        preventWholeFileRewrite: bool(guardRaw, 'preventWholeFileRewrite', d.guardrails.preventWholeFileRewrite),
-        wholeFileRewriteLineLimit: clampInt(guardRaw.wholeFileRewriteLineLimit, d.guardrails.wholeFileRewriteLineLimit, 100, 2000),
-        ignoreFileReadGate: bool(guardRaw, 'ignoreFileReadGate', d.guardrails.ignoreFileReadGate),
-        retryStormWarningEnabled: bool(guardRaw, 'retryStormWarningEnabled', d.guardrails.retryStormWarningEnabled),
-        retryStormThreshold: clampInt(guardRaw.retryStormThreshold, d.guardrails.retryStormThreshold, 2, 8),
-        readonlyCommandAllowlistEnabled: bool(guardRaw, 'readonlyCommandAllowlistEnabled', d.guardrails.readonlyCommandAllowlistEnabled),
-        readonlyCommandPresets: normalizeReadonlyCommandPresets(guardRaw.readonlyCommandPresets),
-        readonlyCommandCustomPrefixes: normalizeReadonlyCommandCustomPrefixes(guardRaw.readonlyCommandCustomPrefixes),
-        compactAnchorRulesEnabled: bool(guardRaw, 'compactAnchorRulesEnabled', d.guardrails.compactAnchorRulesEnabled),
-        compactAnchorRules: normalizeCompactAnchorRules(guardRaw.compactAnchorRules),
-        contextBudgetWarnEnabled: bool(guardRaw, 'contextBudgetWarnEnabled', d.guardrails.contextBudgetWarnEnabled),
-        contextBudgetSoftK: budget.softK,
-        contextBudgetHardK: budget.hardK
-      };
-    })(),
     performance: {
       domTurboEnabled: bool(perfRaw, 'domTurboEnabled', d.performance.domTurboEnabled),
       antiScrollJumpEnabled: bool(perfRaw, 'antiScrollJumpEnabled', d.performance.antiScrollJumpEnabled),
-      lowSpecNoBlurMode: bool(perfRaw, 'lowSpecNoBlurMode', d.performance.lowSpecNoBlurMode),
-      outputCompressionEnabled: bool(perfRaw, 'outputCompressionEnabled', d.performance.outputCompressionEnabled)
+      lowSpecNoBlurMode: bool(perfRaw, 'lowSpecNoBlurMode', d.performance.lowSpecNoBlurMode)
     },
     workspaceUx: {
       quickLookEnabled: bool(uxRaw, 'quickLookEnabled', d.workspaceUx.quickLookEnabled),
@@ -562,24 +445,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
       edgeDockEnabled: bool(uxRaw, 'edgeDockEnabled', d.workspaceUx.edgeDockEnabled),
       taxonomyEnabled: bool(uxRaw, 'taxonomyEnabled', d.workspaceUx.taxonomyEnabled),
       sidebarTreeEnabled: bool(uxRaw, 'sidebarTreeEnabled', d.workspaceUx.sidebarTreeEnabled),
-      dragDropEnabled: bool(uxRaw, 'dragDropEnabled', d.workspaceUx.dragDropEnabled),
-      draftVaultEnabled: bool(uxRaw, 'draftVaultEnabled', d.workspaceUx.draftVaultEnabled),
-      promptQueueEnabled: bool(uxRaw, 'promptQueueEnabled', d.workspaceUx.promptQueueEnabled),
-      promptQueueAutoSend: bool(uxRaw, 'promptQueueAutoSend', d.workspaceUx.promptQueueAutoSend),
-      quoteTrayEnabled: bool(uxRaw, 'quoteTrayEnabled', d.workspaceUx.quoteTrayEnabled),
-      snippetsEnabled: bool(uxRaw, 'snippetsEnabled', d.workspaceUx.snippetsEnabled)
-    },
-    walUndo: {
-      enabled: bool(walRaw, 'enabled', d.walUndo.enabled),
-      maxFileSizeMb: clampInt(walRaw.maxFileSizeMb, d.walUndo.maxFileSizeMb, 1, 20),
-      maxTotalSizeMb: clampInt(walRaw.maxTotalSizeMb, d.walUndo.maxTotalSizeMb, 20, 500)
-    },
-    cliHud: {
-      style: oneOf(cliHudRaw.style, CLI_HUD_STYLES, d.cliHud.style),
-      showQuota: bool(cliHudRaw, 'showQuota', d.cliHud.showQuota),
-      showCacheTtl: bool(cliHudRaw, 'showCacheTtl', d.cliHud.showCacheTtl),
-      showContext: bool(cliHudRaw, 'showContext', d.cliHud.showContext),
-      showTps: bool(cliHudRaw, 'showTps', d.cliHud.showTps)
+      dragDropEnabled: bool(uxRaw, 'dragDropEnabled', d.workspaceUx.dragDropEnabled)
     },
     updates: {
       channel: (updRaw.channel === 'main' ? 'main' : 'release') as PluginUpdateChannel,
@@ -743,11 +609,8 @@ export function saveSettings(
       ...patchNotif,
       events: mergeSec(current.notifications.events, patchNotif.events)
     },
-    guardrails: mergeSec(current.guardrails, patchObj.guardrails),
     performance: mergeSec(current.performance, patchObj.performance),
     workspaceUx: mergeSec(current.workspaceUx, patchObj.workspaceUx),
-    walUndo: mergeSec(current.walUndo, patchObj.walUndo),
-    cliHud: mergeSec(current.cliHud, patchObj.cliHud),
     updates: mergeSec(current.updates, patchObj.updates),
     layer2Cdp: mergedL2
   });
@@ -771,7 +634,7 @@ export const SETTINGS_BUNDLE_SCHEMA = 'agy-prism-suite-settings-v1';
 const MAX_IMPORT_BYTES = 256 * 1024;
 export const KNOWN_SETTING_SECTIONS = [
   'appearance', 'modules', 'autoTitle', 'fastSuite', 'localization', 'defaultModel',
-  'quota', 'telemetry', 'notifications', 'guardrails', 'walUndo', 'cliHud', 'updates', 'layer2Cdp',
+  'quota', 'telemetry', 'notifications', 'updates', 'layer2Cdp',
   'performance', 'workspaceUx'
 ] as const;
 
@@ -814,22 +677,6 @@ export function sanitizeSettingsForExport(current: PluginSettings): {
       cloned.autoTitle.customPrompt = safePrompt;
       strippedFields.push('autoTitle.customPrompt');
     }
-  }
-  const safeAnchorRules = cloned.guardrails.compactAnchorRules.map((rule) => redactSecrets(rule));
-  if (safeAnchorRules.some((rule, index) => rule !== cloned.guardrails.compactAnchorRules[index])) {
-    cloned.guardrails.compactAnchorRules = normalizeCompactAnchorRules(safeAnchorRules);
-    strippedFields.push('guardrails.compactAnchorRules');
-  }
-  // 导出时移除本机用户目录与脱敏后失效的前缀，避免把凭据或个人路径迁移到其他机器。
-  const safePrefixes = normalizeReadonlyCommandCustomPrefixes(
-    cloned.guardrails.readonlyCommandCustomPrefixes
-      .map((prefix) => redactSecrets(prefix))
-      .filter((prefix) => !/(?:\/(?:Users|home|root)(?:\/|$)|[A-Za-z]:[\\/]Users(?:[\\/]|$))/i.test(prefix))
-  );
-  if (safePrefixes.length !== cloned.guardrails.readonlyCommandCustomPrefixes.length
-    || safePrefixes.some((prefix, index) => prefix !== cloned.guardrails.readonlyCommandCustomPrefixes[index])) {
-    cloned.guardrails.readonlyCommandCustomPrefixes = safePrefixes;
-    strippedFields.push('guardrails.readonlyCommandCustomPrefixes');
   }
   return { settings: cloned, strippedFields };
 }

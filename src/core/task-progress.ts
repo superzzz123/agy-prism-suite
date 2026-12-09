@@ -142,7 +142,11 @@ const TOOL_LABEL_MAP: Record<string, [string, string]> = {
   'mcp_agy-prism-suite_fast_apply_edits': ['批量原子编辑', 'Batch atomic edits'],
   'mcp_agy-prism-suite_fast_quick_outline': ['提取代码大纲', 'Quick outline'],
   'mcp_agy-prism-suite_fast_read_slices': ['读取代码切片', 'Read code slices'],
-  'mcp_agy-prism-suite_fast_run_checks': ['并发构建校验', 'Run parallel checks']
+  'mcp_agy-prism-suite_fast_run_checks': ['并发构建校验', 'Run parallel checks'],
+  'mcp_agy-prism-suite_ctx_ctx_exec': ['蒸馏执行命令', 'Run distilled command'],
+  'mcp_agy-prism-suite_ctx_ctx_search': ['检索本地保险箱', 'Search context vault'],
+  'mcp_agy-prism-suite_ctx_ctx_index': ['索引大文件入库', 'Index file into vault'],
+  'mcp_agy-prism-suite_ctx_ctx_stats': ['查看保险箱统计', 'Inspect vault stats']
 };
 
 function classifyErrorReason(text: string, locale?: string): string {

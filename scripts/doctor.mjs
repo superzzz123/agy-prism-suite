@@ -122,8 +122,7 @@ export async function runDoctor(options = {}) {
     prismReady: false,
     fastReady: false,
     hasGlobalEntrypoint: false,
-    potentialConflicts: [],
-    cliStatusLineReady: false
+    potentialConflicts: []
   };
 
   log('=== Agy Prism Suite Doctor ===');
@@ -159,12 +158,9 @@ export async function runDoctor(options = {}) {
   const htmlPath = join(rootDir, 'dist', 'app.html');
   const hasServer = existsSync(serverPath);
   const hasHtml = existsSync(htmlPath);
-  const hasCliHud = existsSync(join(rootDir, 'dist', 'cli-statusline.mjs'));
   report.distOk = hasServer && hasHtml;
-  report.cliStatusLineReady = hasCliHud;
   log(`dist/mcp-server.mjs: ${hasServer ? 'OK' : 'MISSING'}`);
   log(`dist/app.html:       ${hasHtml ? 'OK' : 'MISSING'}`);
-  log(`dist/cli-statusline: ${hasCliHud ? 'OK' : 'MISSING'}`);
 
   // 3.5 检查同行插件潜在冲突（只读目录扫描）
   if (existsSync(pluginsDir)) {

@@ -136,7 +136,6 @@ export type AutoTitleRulePresetId =
   | 'ultra-short'
   | 'issue-anchor'
   | 'legacy-emoji';
-export type ReadonlyCommandPresetId = 'git_read' | 'fs_read' | 'test_check';
 export type QuickSwitcherShortcut = 'mod+shift+k' | 'mod+k' | 'alt+space';
 
 export interface LocalizationSettings {
@@ -325,35 +324,11 @@ export interface NotificationSettings {
   events: NotificationEventsSettings;
 }
 
-export interface GuardrailSettings {
-  loopWarningEnabled: boolean;
-  sensitiveFileGate: boolean;
-  dangerousCommandGate: boolean;
-  largeReadHint: boolean;
-  preventWholeFileRewrite: boolean;
-  wholeFileRewriteLineLimit: number;
-  ignoreFileReadGate: boolean;
-  retryStormWarningEnabled: boolean;
-  retryStormThreshold: number;
-  readonlyCommandAllowlistEnabled: boolean;
-  readonlyCommandPresets: ReadonlyCommandPresetId[];
-  readonlyCommandCustomPrefixes: string[];
-  compactAnchorRulesEnabled: boolean;
-  compactAnchorRules: string[];
-  /** 是否启用上下文绝对 Token 红线与 0-Token 长循环缓存重读提醒（与 60%/80% 窗口比例双轨并行）。 */
-  contextBudgetWarnEnabled: boolean;
-  /** 上下文软警戒绝对 Token 红线（单位 K，默认 150）。 */
-  contextBudgetSoftK: number;
-  /** 上下文临界绝对 Token 红线（单位 K，默认 200，提前浮现一键压缩/交接按钮）。 */
-  contextBudgetHardK: number;
-}
-
 /** 性能优化配置。 */
 export interface PerformanceSettings {
   domTurboEnabled: boolean;
   antiScrollJumpEnabled: boolean;
   lowSpecNoBlurMode: boolean;
-  outputCompressionEnabled: boolean;
 }
 
 /** 桌面交互与空间导航配置。 */
@@ -370,27 +345,6 @@ export interface WorkspaceUxSettings {
   /** 分区树覆盖视图，仍受分区与标签总开关控制。 */
   sidebarTreeEnabled: boolean;
   dragDropEnabled: boolean;
-  draftVaultEnabled: boolean;
-  promptQueueEnabled: boolean;
-  promptQueueAutoSend: boolean;
-  quoteTrayEnabled: boolean;
-  snippetsEnabled: boolean;
-}
-
-export interface WalUndoSettings {
-  enabled: boolean;
-  maxFileSizeMb: number;
-  maxTotalSizeMb: number;
-}
-
-export type CliHudStyle = 'prism' | 'minimal' | 'ascii';
-
-export interface CliHudSettings {
-  style: CliHudStyle;
-  showQuota: boolean;
-  showCacheTtl: boolean;
-  showContext: boolean;
-  showTps: boolean;
 }
 
 export type PrismScenePresetId = 'observe' | 'eco' | 'focus' | 'prism';
@@ -462,11 +416,8 @@ export interface PluginSettings {
   };
   telemetry: TelemetrySettings;
   notifications: NotificationSettings;
-  guardrails: GuardrailSettings;
   performance: PerformanceSettings;
   workspaceUx: WorkspaceUxSettings;
-  walUndo: WalUndoSettings;
-  cliHud: CliHudSettings;
   updates: PluginUpdateSettings;
   layer2Cdp: Layer2CdpSettings;
 }
@@ -1175,39 +1126,6 @@ export interface RadarSnapshot {
   items: RadarSessionItem[];
 }
 
-export interface WalSnapshotMeta {
-  id: string;
-  conversationId: string;
-  stepIdx: number;
-  toolName: string;
-  filePath: string;
-  shortPath: string;
-  capturedAtMs: number;
-  existedBefore: boolean;
-  bytes: number;
-  sha256: string;
-}
-
-export interface WalDiffResult {
-  ok: boolean;
-  snapshotId: string;
-  filePath: string;
-  changed: boolean;
-  addedLines: number;
-  removedLines: number;
-  unifiedDiff: string;
-  error?: string;
-}
-
-export interface CliStatusLineState {
-  cliSettingsPath: string;
-  cliSettingsExists: boolean;
-  wiredToPrism: boolean;
-  currentCommand: string;
-  scriptPath: string;
-  scriptReady: boolean;
-}
-
 export interface PluginConflictItem {
   pluginName: string;
   severity: 'warn' | 'info';
@@ -1269,87 +1187,6 @@ export interface PluginAgentFootprintSummary {
   plugins: PluginAgentFootprintItem[];
 }
 
-export interface BurnAuditBucketItem {
-  id: '0-50k' | '50-100k' | '100-200k' | '200-350k' | '350k+';
-  label: string;
-  steps: number;
-  stepSharePercent: number;
-  totalInputTokens: number;
-  tokenSharePercent: number;
-}
-
-export interface BurnAuditSourceItem {
-  id: 'main_chat' | 'swarm_worker' | 'subagent' | 'background_cli';
-  label: string;
-  sessions: number;
-  steps: number;
-  totalInputTokens: number;
-  sharePercent: number;
-}
-
-export interface BurnAuditEffortItem {
-  id: 'xhigh' | 'high' | 'medium' | 'low' | 'other';
-  label: string;
-  steps: number;
-  totalInputTokens: number;
-  sharePercent: number;
-}
-
-export interface BurnAuditTopSessionItem {
-  conversationId: string;
-  title: string;
-  role: 'main' | 'swarm' | 'subagent' | 'cron' | 'cli';
-  modelName: string;
-  totalInputTokens: number;
-  cacheReadTokens: number;
-  peakContextTokens: number;
-  steps: number;
-  toolCalls: number;
-  lastModifiedMs: number;
-}
-
-export interface BurnAuditRecommendation {
-  id: string;
-  severity: 'high' | 'medium' | 'info';
-  title: string;
-  detail: string;
-}
-
-/** 跨会话额度消耗与长循环缓存重读体检报告（纯本地只读）。 */
-export interface BurnAuditReport {
-  range: UsageTimeRange;
-  generatedAtMs: number;
-  scannedDesktopSessions: number;
-  scannedCliSessions: number;
-  totalSteps: number;
-  totalInputTokens: number;
-  totalNewInputTokens: number;
-  totalCacheReadTokens: number;
-  totalOutputTokens: number;
-  cacheReadRatioPercent: number;
-  compactionCount: number;
-  over200kTokenSharePercent: number;
-  step1BaselineMedianTokens: number;
-  cliStep1BaselineMedianTokens: number;
-  contextBuckets: BurnAuditBucketItem[];
-  sourceBreakdown: BurnAuditSourceItem[];
-  effortBreakdown: BurnAuditEffortItem[];
-  errorBreakdown: {
-    totalSteps: number;
-    apiNetworkErrors: number;
-    apiErrorRatePercent: number;
-    toolEditErrors: number;
-    logHttp503Count: number;
-    logHttp429Count: number;
-    sidecarRestarts: number;
-  };
-  customAgentRisk: CustomAgentRiskReport;
-  sidecarHealth: SidecarHealthSummary;
-  topSessions: BurnAuditTopSessionItem[];
-  primaryDriver: 'long_loop_cache' | 'high_effort' | 'swarm_amplified' | 'custom_agent_4x' | 'healthy';
-  recommendations: BurnAuditRecommendation[];
-}
-
 export interface ConflictDoctorReport {
   scannedAtMs: number;
   installedPluginsCount: number;
@@ -1358,9 +1195,7 @@ export interface ConflictDoctorReport {
   agentFootprint?: PluginAgentFootprintSummary;
   customAgentRisk?: CustomAgentRiskReport;
   sidecarHealth?: SidecarHealthSummary;
-  cliHudState: CliStatusLineState;
   platformEnv?: PlatformRuntimeDiagnostics;
-  preToolGuardHookEnabled?: boolean;
 }
 
 export type PlatformRuntimeKind =
@@ -1408,7 +1243,7 @@ export interface PlatformRuntimeDiagnostics {
 
 export interface HookAuditItem {
   tsMs: number;
-  hook: 'session-start' | 'compact-rehydrate' | 'auto-title' | 'radar-notify' | 'pre-tool-guard';
+  hook: 'session-start' | 'compact-rehydrate' | 'auto-title' | 'radar-notify';
   conversationId: string;
   status: 'applied' | 'skipped' | 'locked' | 'error';
   summary: string;
@@ -1517,13 +1352,6 @@ export interface StorageCleanResult {
   skipped: Array<{ id: string; reason: string }>; freedBytes: number; auditLogPath?: string; error?: string;
 }
 
-/** 只读命令白名单判定及拦截原因。 */
-export interface ReadonlyCommandDecision {
-  allow: boolean; decision: 'allow' | 'ask' | 'force_ask';
-  matchedPreset?: ReadonlyCommandPresetId; matchedPrefix?: string; reason: string;
-  blockedBy?: 'disabled' | 'metachar' | 'sensitive_path' | 'unsafe_subcommand' | 'not_in_allowlist';
-}
-
 /** 项目内的多级目录节点。 */
 export interface ProjectFolderNode {
   id: string; projectKey: string; parentId: string | null; name: string;
@@ -1573,23 +1401,18 @@ export interface FileQuickLookPayload {
   error?: string;
 }
 
-/** 可复用提示词片段。 */
-export interface PromptSnippetItem {
-  id: string; trigger: string; title: string; content: string;
-  scope: 'global' | 'project'; projectKey?: string; tags?: string[]; updatedAtMs: number;
-}
-
-/** 可随提示词携带的引用芯片。 */
+/** 可随提示词写入的引用载荷。 */
 export interface QuoteChipItem {
-  id: string; kind: 'selection' | 'file_lines' | 'file_path' | 'session_summary' | 'stack_trace';
-  label: string; sourcePath?: string; startLine?: number; endLine?: number; conversationId?: string;
-  content: string; estTokens: number; createdAtMs: number;
-}
-
-/** 按会话顺序暂存的提示词队列条目。 */
-export interface PromptQueueItem {
-  id: string; conversationId: string; text: string; quoteChips?: QuoteChipItem[];
-  status: 'queued' | 'staged' | 'sent' | 'cancelled'; createdAtMs: number; updatedAtMs: number;
+  id: string;
+  kind: 'selection' | 'file_lines' | 'file_path' | 'session_summary' | 'stack_trace';
+  label: string;
+  sourcePath?: string;
+  startLine?: number;
+  endLine?: number;
+  conversationId?: string;
+  content: string;
+  estTokens: number;
+  createdAtMs: number;
 }
 
 /** 配置备份导出模式：full 为全量备份，sanitized 为脱敏分享包。 */
@@ -1598,8 +1421,6 @@ export type ConfigBackupMode = 'full' | 'sanitized';
 /** 配置备份导出统计摘要。 */
 export interface ConfigBackupSummary {
   settingsSections: number;
-  snippetsCount: number;
-  snippetsIsDefault: boolean;
   foldersCount: number;
   tagsCount: number;
   autoRulesCount: number;
@@ -1620,8 +1441,6 @@ export interface LocalBackupFileEntry {
 /** 配置备份导入恢复明细。 */
 export interface ConfigBackupImportDetail {
   settings: boolean;
-  snippetsRestored: boolean;
-  snippetsCount: number;
   taxonomyRestored: boolean;
   foldersCount: number;
   tagsCount: number;

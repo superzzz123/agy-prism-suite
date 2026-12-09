@@ -60,27 +60,11 @@ test('合规红线静态门禁：src/、scripts/ 与 vendor/ 零高危违规与�
   assert.deepEqual(violations, [], `发现合规红线违规：\n${violations.join('\n')}`);
 });
 
-test('Phase 6/7 安全边界静态门禁：Webhook 仅单向脱敏、WAL 路径牢笼、PreToolUse 防自锁与禁通配 matcher', () => {
+test('Phase 6/7 安全边界静态门禁：Webhook 仅单向脱敏与运行时边界', () => {
   const notifierSrc = readFileSync(join(rootDir, 'src/core/notifier.ts'), 'utf8');
   assert.ok(notifierSrc.includes('isAllowedWebhookUrl'), 'notifier 必须校验 Webhook URL 白名单协议');
   assert.ok(notifierSrc.includes('redactSecrets'), 'notifier 必须强制脱敏摘要');
 
-  const walSrc = readFileSync(join(rootDir, 'src/core/wal-undo.ts'), 'utf8');
-  assert.ok(walSrc.includes('isInsideAuthorizedRoots'), 'WAL 引擎必须具备工作区根路径边界检验');
-  assert.ok(walSrc.includes('isSymbolicLink'), 'WAL 引擎必须拦截符号链接逃逸');
-
-  const hooksCfg = JSON.parse(readFileSync(join(rootDir, 'hooks.json'), 'utf8'));
-  const guardHook = hooksCfg['prism-pre-tool-guard'];
-  assert.equal(guardHook?.enabled, false, 'PreToolUse 护栏在 hooks.json 中默认必须关闭，避免零配置干扰');
-  const matchers = (guardHook?.PreToolUse ?? []).map((g) => String(g.matcher || ''));
-  assert.ok(matchers.every((m) => m && m !== '*'), 'PreToolUse 严禁使用通配 matcher "*" 拦截系统内部工具');
-
-  const guardSrc = readFileSync(join(rootDir, 'src/hooks/pre-tool-guard.ts'), 'utf8');
-  assert.ok(!guardSrc.includes("stdout.write('{}\\n')"), 'PreToolUse 必须始终返回必填 decision，禁止输出空对象触发 fail-closed 自锁');
-  assert.ok(
-    guardSrc.includes("isKnownSafeFileTool(toolName) && !isCommandTool(toolName) ? 'allow' : 'ask'"),
-    '命令工具、空名或未知工具未命中高危规则时须返回 ask 尊重宿主审批缓存'
-  );
   // 合规红线 5：全仓扫描 src/ 与 scripts/ 禁止硬编码 spawn/execFile('node', ...)
   const codeFiles = ['src', 'scripts'].flatMap((d) => walkFiles(join(rootDir, d)));
   const hardcodedNodeHits = [];
@@ -138,23 +122,19 @@ test('plugin.json 仅包含官方白名单顶层字段', () => {
 });
 
 
-test('Phase 9–12 安全边界静态门禁：存储白名单、命令审查、引用隔离与宿主布局保护', () => {
+test('Phase 9–12 安全边界静态门禁：存储白名单、路径悬停预览隔离与宿主布局保护', () => {
   const source = (path) => readFileSync(join(rootDir, path), 'utf8');
   const cleaner = source('src/core/cache-cleaner.ts');
   for (const required of ['validateTarget', 'candidates', 'isSymbolicLink', 'assertNoLinks', 'vscdb', 'keychain', 'activeConversationIds']) {
     assert.ok(cleaner.includes(required), '存储清理必须保留保护：' + required);
   }
+  assert.ok(cleaner.includes('sqlite\\d*|db'), 'cache-cleaner 必须继续硬保护 *.sqlite/*.db 文件');
 
-  const allowlist = source('src/core/readonly-cmd-allowlist.ts');
-  for (const required of ['hasShellMetaOrInjection', 'isSensitiveFilePath', 'requiresForceAsk: true']) {
-    assert.ok(allowlist.includes(required), '只读白名单必须保留检查：' + required);
-  }
+  const pathHover = source('src/cdp-layer/path-hover-preview.ts');
+  assert.doesNotMatch(pathHover, /SendUserCascadeMessage|sendUserCascadeMessage|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/,
+    '路径悬停预览只能请求本地桥接，禁止修改出站消息或接管网络');
 
-  const quote = source('src/cdp-layer/quote-tray.ts');
-  assert.doesNotMatch(quote, /SendUserCascadeMessage|sendUserCascadeMessage|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/,
-    '引用托盘只能构建本地引用，禁止修改出站消息或接管网络');
-
-  for (const path of ['src/cdp-layer/dom-turbo.ts', 'src/cdp-layer/sidebar-switcher.ts']) {
+  for (const path of ['src/cdp-layer/dom-turbo.ts', 'src/cdp-layer/path-hover-preview.ts', 'src/cdp-layer/sidebar-switcher.ts']) {
     let text;
     try { text = source(path); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const match of text.matchAll(/\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*['"]([^'"]+)['"]/g)) {

@@ -8,7 +8,6 @@ import type {
   AutoTitleEffort,
   AutoTitleRuleMode,
   AutoTitleRulePresetId,
-  BurnAuditReport,
   ConfigBackupImportDetail,
   ConfigBackupMode,
   ConfigBackupSummary,
@@ -26,7 +25,6 @@ import type {
   PrismAuroraPlacement,
   PrismMotionLevel,
   PrismThemeMode,
-  PromptSnippetItem,
   RichUsageDashboardData,
   SessionTaxonomyStore,
   StorageAuditScanResult,
@@ -130,7 +128,6 @@ let localBackupsAutoFetched = false;
 let importRestoreSecrets = true;
 let importPasteDraft = '';
 let openDesktopDrawerId: string | null = null;
-let cliHudTip = '';
 let autoTitleTip = '';
 let notifTestTip = '';
 let fastActionOutput: FastActionOutputState | null = null;
@@ -144,17 +141,6 @@ let pluginUpdateReqSeq = 0;
 let i18nActionReqSeq = 0;
 let titleTestReqSeq = 0;
 let defaultModelTip = '';
-let readonlyCustomPrefixesDraft: string | null = null;
-let readonlyCustomPrefixesTip = '';
-let readonlyPrefixesReqSeq = 0;
-let compactAnchorRulesDraft: string | null = null;
-let compactAnchorRulesTip = '';
-let anchorRulesReqSeq = 0;
-let snippetsList: PromptSnippetItem[] | null = null;
-let snippetsLoading = false;
-let snippetsTip = '';
-let snippetEditingId: string | null = null;
-let snippetsReqSeq = 0;
 let taxonomyStore: SessionTaxonomyStore | null = null;
 let taxonomyProjectLabels: Record<string, string> = {};
 let taxonomyLoading = false;
@@ -176,7 +162,6 @@ let appearancePersistQueue: Promise<unknown> = Promise.resolve();
 let confirmedAppearance: Pick<PluginSettings['appearance'], 'theme' | 'accentPreset'> | null = null;
 let toolInputReceived = false;
 let conflictDoctorLoading = false;
-let resetSnippetForm = false;
 let resetFolderForm = false;
 let resetRuleForm = false;
 let pendingFolderFocus: { folderId: string; dir: 'up' | 'down' } | null = null;
@@ -189,10 +174,6 @@ let lastHostTheme: 'light' | 'dark' | null = null;
 let loadingOverview = false;
 let loadingAnalytics = false;
 let analyticsRequestSeq = 0;
-let burnAuditData: BurnAuditReport | null = null;
-let burnAuditLoading = false;
-let burnAuditExpanded = false;
-let burnAuditReqSeq = 0;
 let moduleGateVersion = 0;
 let lastModuleGateKey = '';
 let refreshTimer: number | null = null;
@@ -609,46 +590,16 @@ async function refreshOverview(
   }
 }
 
-async function ensureBurnAuditLoaded(force = false, rangeOverride?: UsageTimeRange): Promise<void> {
-  if (!overview || overview.settings.modules.usageDashboard === false) return;
-  const targetRange = rangeOverride ?? usageRange;
-  if (!force && burnAuditData && burnAuditData.range === targetRange) return;
-  if (burnAuditLoading && !force && !rangeOverride) return;
-  burnAuditLoading = true;
-  const seq = ++burnAuditReqSeq;
-  if (!isEditingFormControl() && activeTab === 'overview') render();
-  try {
-    const res = await callAppTool<{ ok: boolean; report?: BurnAuditReport }>('app_burn_audit', {
-      range: targetRange,
-      forceRefresh: force
-    });
-    if (seq === burnAuditReqSeq && res?.ok && res.report) {
-      burnAuditData = res.report;
-    }
-  } finally {
-    if (seq === burnAuditReqSeq) {
-      burnAuditLoading = false;
-      if (isEditingFormControl()) {
-        deferredBackgroundRender = true;
-      } else if (activeTab === 'overview') {
-        render();
-      }
-    }
-  }
-}
-
 async function ensureAnalyticsLoaded(force = false, rangeOverride?: UsageTimeRange): Promise<void> {
   if (!overview || overview.settings.modules.usageDashboard === false) return;
   const rangeChanged = Boolean(rangeOverride && rangeOverride !== usageRange);
   if (rangeOverride) usageRange = rangeOverride;
   if ((loadingAnalytics && !rangeChanged) || (analyticsData && !force && analyticsData.richUsage?.range === usageRange)) {
-    void ensureBurnAuditLoaded(force, usageRange);
     return;
   }
   loadingAnalytics = true;
   const requestSeq = ++analyticsRequestSeq;
   if (!isEditingFormControl()) render();
-  void ensureBurnAuditLoaded(force, usageRange);
   try {
     const res = await callAppTool<
       UsageAnalyticsSummary & { detailedUsage?: DetailedUsageBundle | null; richUsage?: RichUsageDashboardData | null }
@@ -730,23 +681,6 @@ function stageText(key: string, fallback: string, params?: Record<string, string
 
 function stageError(result: { error?: string } | null): string {
   return result?.error || stageText('failed', '操作失败，请稍后重试。');
-}
-
-async function controlSnippets(action: 'list' | 'upsert' | 'delete' | 'reset', args: Record<string, unknown> = {}): Promise<void> {
-  // 后端片段存储是读改写，前端串行写入，避免两个按钮竞争覆盖整份列表。
-  if (snippetsLoading) return;
-  const seq = ++snippetsReqSeq;
-  snippetsLoading = true;
-  renderWhenIdle();
-  const res = await callAppTool<{ ok: boolean; items?: PromptSnippetItem[]; error?: string }>('app_snippets_control', { action, ...args });
-  if (seq !== snippetsReqSeq) return;
-  if (res?.ok && Array.isArray(res.items)) {
-    snippetsList = res.items;
-    if (action !== 'list') { snippetEditingId = null; resetSnippetForm = true; }
-    snippetsTip = stageText(action === 'list' ? 'loaded' : 'saved', action === 'list' ? '已加载。' : '已保存。');
-  } else snippetsTip = stageError(res);
-  snippetsLoading = false;
-  renderWhenIdle();
 }
 
 type TaxonomyUiAction =
@@ -858,41 +792,6 @@ async function cleanStorage(): Promise<void> {
   await scanStorage(true);
 }
 
-function nonemptyLines(value: string): string[] {
-  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-}
-
-function syncAnchorCounter(value: string): void {
-  const lines = nonemptyLines(value).length;
-  const tooLong = lines > 5 || value.length > 400;
-  const counter = document.getElementById('guard-anchor-counter');
-  if (counter) {
-    counter.textContent = uiText('set.guard.counter', { lines, chars: value.length }, '{lines}/5 条 · {chars}/400 字符');
-    counter.classList.toggle('is-danger', tooLong);
-    counter.classList.toggle('is-muted', !tooLong);
-  }
-  const save = document.getElementById('guard-anchor-rules-save') as HTMLButtonElement | null;
-  if (save) save.disabled = tooLong;
-}
-
-async function saveAnchorRules(clear = false): Promise<void> {
-  const draftAtStart = compactAnchorRulesDraft;
-  const value = clear ? '' : compactAnchorRulesDraft ?? overview?.settings.guardrails.compactAnchorRules?.join('\n') ?? '';
-  if (nonemptyLines(value).length > 5 || value.length > 400) return;
-  const seq = ++anchorRulesReqSeq;
-  const saved = await updateSettingPatch({ guardrails: { compactAnchorRules: nonemptyLines(value) } });
-  if (seq !== anchorRulesReqSeq) return;
-  compactAnchorRulesTip = saved ? stageText('saved', '已保存。') : stageError(null);
-  // 保存期间用户继续输入时保留新草稿，不用旧回执覆盖。
-  if (saved && compactAnchorRulesDraft === draftAtStart) {
-    compactAnchorRulesDraft = saved.guardrails.compactAnchorRules.join('\n');
-    const input = document.getElementById('guard-anchor-rules-input') as HTMLTextAreaElement | null;
-    if (input) input.value = compactAnchorRulesDraft;
-  }
-  syncAnchorCounter(compactAnchorRulesDraft ?? value);
-  renderWhenIdle();
-}
-
 function bindStageEvents(): void {
   const on = (id: string, action: () => void) => document.getElementById(id)?.addEventListener('click', action);
   const value = (id: string) => (document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null)?.value ?? '';
@@ -900,79 +799,6 @@ function bindStageEvents(): void {
   for (const button of document.querySelectorAll<HTMLButtonElement>('.ux-shortcut-btn[data-ux-shortcut]')) {
     button.addEventListener('click', () => { void updateSettingPatch({ workspaceUx: { quickSwitcherShortcut: button.dataset.uxShortcut } }); });
   }
-  const bindNumber = (selector: string, attr: string, inputId: string | null, group: string, key: string, min: number, max: number) => {
-    const save = (raw: string) => {
-      const number = Number(raw);
-      if (!raw.trim() || !Number.isFinite(number)) { renderWhenIdle(); return; }
-      const clamped = Math.max(min, Math.min(max, Math.round(number)));
-      if (inputId) {
-        const input = document.getElementById(inputId) as HTMLInputElement | null;
-        if (input) input.value = String(clamped);
-      }
-      void updateSettingPatch({ [group]: { [key]: clamped } });
-    };
-    for (const button of document.querySelectorAll<HTMLButtonElement>(selector)) button.addEventListener('click', () => save(button.getAttribute(attr) || ''));
-    if (inputId) document.getElementById(inputId)?.addEventListener('change', () => save(value(inputId)));
-  };
-  bindNumber('.guard-rewrite-limit-btn[data-line-limit]', 'data-line-limit', 'guard-rewrite-limit-input', 'guardrails', 'wholeFileRewriteLineLimit', 100, 2000);
-  bindNumber('.guard-retry-threshold-btn[data-retry-threshold]', 'data-retry-threshold', null, 'guardrails', 'retryStormThreshold', 2, 8);
-  bindNumber('.guard-ctx-soft-btn[data-ctx-soft]', 'data-ctx-soft', null, 'guardrails', 'contextBudgetSoftK', 60, 500);
-  bindNumber('.guard-ctx-hard-btn[data-ctx-hard]', 'data-ctx-hard', null, 'guardrails', 'contextBudgetHardK', 80, 800);
-  for (const input of document.querySelectorAll<HTMLInputElement>('.guard-ro-preset-chk[data-preset]')) input.addEventListener('change', () => {
-    const presets = [...document.querySelectorAll<HTMLInputElement>('.guard-ro-preset-chk[data-preset]')].filter((entry) => entry.checked).map((entry) => entry.dataset.preset);
-    void updateSettingPatch({ guardrails: { readonlyCommandPresets: presets } });
-  });
-  document.getElementById('guard-ro-prefixes-input')?.addEventListener('input', () => { readonlyCustomPrefixesDraft = value('guard-ro-prefixes-input'); });
-  on('guard-ro-prefixes-save', () => { void (async () => {
-    const draft = value('guard-ro-prefixes-input');
-    const lines = nonemptyLines(draft);
-    const seq = ++readonlyPrefixesReqSeq;
-    const saved = await updateSettingPatch({ guardrails: { readonlyCommandCustomPrefixes: lines } });
-    if (seq !== readonlyPrefixesReqSeq) return;
-    const count = saved?.guardrails.readonlyCommandCustomPrefixes.length ?? 0;
-    const filtered = Math.max(0, lines.length - count);
-    readonlyCustomPrefixesTip = saved ? (filtered ? stageText('prefixesFiltered', '已生效 {count} 条，过滤或合并 {filtered} 条。', { count, filtered })
-      : stageText('prefixesSaved', '已生效 {count} 条安全前缀。', { count })) : stageError(null);
-    if (saved && readonlyCustomPrefixesDraft === draft) readonlyCustomPrefixesDraft = saved.guardrails.readonlyCommandCustomPrefixes.join('\n');
-    renderWhenIdle();
-  })(); });
-  document.getElementById('guard-anchor-rules-input')?.addEventListener('input', () => {
-    compactAnchorRulesDraft = value('guard-anchor-rules-input');
-    syncAnchorCounter(compactAnchorRulesDraft);
-  });
-  on('guard-anchor-rules-save', () => { void saveAnchorRules(); });
-  on('guard-anchor-rules-clear', () => { void saveAnchorRules(true); });
-
-  const snippetsDrawer = document.getElementById('settings-snippets-drawer') as HTMLDetailsElement | null;
-  snippetsDrawer?.addEventListener('toggle', () => { if (snippetsDrawer.open && snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list'); });
-  on('snippets-refresh-btn', () => { void controlSnippets('list'); });
-  on('snippets-reset-btn', () => { void controlSnippets('reset'); });
-  for (const button of document.querySelectorAll<HTMLButtonElement>('.snippet-edit-btn')) button.addEventListener('click', () => {
-    if (snippetsLoading) return;
-    snippetEditingId = button.dataset.snippetId ?? null;
-    resetSnippetForm = true;
-    render();
-  });
-  on('snippet-cancel-edit-btn', () => { if (!snippetsLoading) { snippetEditingId = null; resetSnippetForm = true; render(); } });
-  for (const button of document.querySelectorAll<HTMLButtonElement>('.snippet-delete-btn')) button.addEventListener('click', () => {
-    if (button.dataset.snippetId) void controlSnippets('delete', { id: button.dataset.snippetId });
-  });
-  on('snippet-save-btn', () => {
-    const trigger = value('snippet-trigger').trim();
-    const title = value('snippet-title').trim();
-    const content = value('snippet-content').trim();
-    const scope = value('snippet-scope') === 'project' ? 'project' : 'global';
-    const editing = snippetsList?.find((item) => item.id === snippetEditingId);
-    const projectKey = editing?.projectKey || overview?.recentWorkspaces?.[0]?.path;
-    if (!trigger.replace(/^;;/, '').trim() || !title || !content || (scope === 'project' && !projectKey)) {
-      snippetsTip = stageText(scope === 'project' && !projectKey ? 'projectRequired' : 'required', scope === 'project' && !projectKey ? '请先打开一个工作区。' : '请填写所有必填字段。');
-      const out = document.getElementById('snippets-action-out');
-      if (out) out.textContent = snippetsTip;
-      return;
-    }
-    void controlSnippets('upsert', { snippet: { ...(snippetEditingId ? { id: snippetEditingId } : {}), trigger, title, content, scope,
-      ...(scope === 'project' ? { projectKey } : {}), ...(editing?.tags ? { tags: editing.tags } : {}) } });
-  });
   const foldersDrawer = document.getElementById('settings-folders-drawer') as HTMLDetailsElement | null;
   foldersDrawer?.addEventListener('toggle', () => {
     if (foldersDrawer.open && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
@@ -1188,7 +1014,6 @@ function bindStageEvents(): void {
       const expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
       for (const drawer of getDrawers()) drawer.open = expand;
       if (expand) {
-        if (snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list');
         if (taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
       }
       syncToggleAllState();
@@ -1270,9 +1095,6 @@ function renderOverviewTab(data: OverviewPayload): string {
     rich,
     bundle,
     analytics: analyticsData,
-    burnAudit: burnAuditData,
-    burnAuditLoading,
-    burnAuditExpanded,
     activeSessionFallbackTps: data.activeSession?.streamingTps ?? null,
     activeSessionFallbackTtft: data.activeSession?.avgTtftMs ?? null,
     loadingAnalytics,
@@ -1363,14 +1185,13 @@ function render(): void {
   const savedWinScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
   const savedMainScrollTop = (document.querySelector?.('.ps-main') as HTMLElement | null)?.scrollTop ?? 0;
   const savedSidebarScrollTop = (document.querySelector?.('.ps-sidebar') as HTMLElement | null)?.scrollTop ?? 0;
-  const formDrafts = ['snippet-trigger', 'snippet-title', 'snippet-scope', 'snippet-content',
-    'folder-create-project', 'folder-create-parent', 'folder-create-name',
+  const formDrafts = ['folder-create-project', 'folder-create-parent', 'folder-create-name',
     'autorule-name', 'autorule-match-type', 'autorule-pattern', 'autorule-folder', 'settings-import-paste-input']
-    .filter((id) => id.startsWith('snippet-') ? !resetSnippetForm : id.startsWith('folder-create-') ? !resetFolderForm : id.startsWith('autorule-') ? !resetRuleForm : true)
+    .filter((id) => id.startsWith('folder-create-') ? !resetFolderForm : id.startsWith('autorule-') ? !resetRuleForm : true)
     .map((id) => ({ id, value: (document.getElementById(id) as HTMLInputElement | null)?.value }));
   const ruleTags = resetRuleForm ? [] : [...document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')]
     .filter((tag) => tag.checked).map((tag) => tag.dataset.tagId);
-  resetSnippetForm = resetFolderForm = resetRuleForm = false;
+  resetFolderForm = resetRuleForm = false;
   // 原生 details 重建时保留用户对各分组抽屉的展开状态；异步返回或切换开关不应把正在使用的抽屉折回。
   const drawerIds = [
     'settings-desktop-window-drawer',
@@ -1378,15 +1199,13 @@ function render(): void {
     'settings-desktop-model-drawer',
     'settings-ux-files-drawer',
     'settings-ux-space-drawer',
-    'settings-ux-input-drawer',
-    'settings-snippets-drawer',
     'settings-folders-drawer',
     'settings-autorules-drawer'
   ];
   const drawerState = drawerIds.map((id) => ({
     id, open: (document.getElementById(id) as HTMLDetailsElement | null)?.open
   }));
-  // 重建后保留设置搜索框的焦点及光标，避免保存开关时打断输入。
+  // 重建后保留设置搜索框的焦点及光标，避免输入被打断。
   const focusedInput = document.activeElement instanceof HTMLInputElement
     && document.activeElement.id === 'settings-search-input'
     ? { id: document.activeElement.id, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
@@ -1428,14 +1247,11 @@ function render(): void {
       importRestoreSecrets,
       importPasteDraft,
       openDesktopDrawerId,
-      cliHudTip,
       autoTitleTip,
       notifTestTip,
       webhookUrlDraft,
       mascotModelDraft,
       autoTitleModelDraft,
-      readonlyCustomPrefixesDraft, readonlyCustomPrefixesTip, compactAnchorRulesDraft, compactAnchorRulesTip,
-      snippetsList, snippetsLoading, snippetsTip, snippetEditingId,
       taxonomyStore, taxonomyProjectLabels, taxonomyLoading, taxonomyFoldersTip, taxonomyRulesTip, folderEditingId,
       storageScan, storageScanning, storageCleaning, storageSelectedIds, storageConfirmOpen, storageTip,
       conflictDoctorLoading,
@@ -1597,7 +1413,6 @@ function bindSettingsJumps(container: ParentNode): void {
         if (targetDrawer === 'settings-update-section') {
           document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
-        if (targetDrawer === 'settings-snippets-drawer' && snippetsList === null && !snippetsLoading && !snippetsTip) void controlSnippets('list');
         if (targetDrawer === 'settings-folders-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
         if (targetDrawer === 'settings-autorules-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip) void controlTaxonomy('get');
         if (shouldRefreshDoctor) void refreshConflictDoctor(true);
@@ -1673,14 +1488,6 @@ function bindEvents(data: OverviewPayload): void {
       void updateSettingPatch({ modules: { usageDashboard: true } });
     });
     bindEnableQuotaMonitor();
-
-    document.getElementById('burn-audit-toggle-btn')?.addEventListener('click', () => {
-      burnAuditExpanded = !burnAuditExpanded;
-      render();
-    });
-    document.getElementById('burn-audit-refresh-btn')?.addEventListener('click', () => {
-      void ensureBurnAuditLoaded(true, usageRange);
-    });
 
     // 用量统计大盘交互：时间范围、图表指标/形态/拆分维度/系列点选、模型速度原地排序、53 周热力图、3 格来源筛选与搜索
     for (const btn of document.querySelectorAll<HTMLButtonElement>('.usage-range-btn')) {
@@ -1914,9 +1721,7 @@ function bindEvents(data: OverviewPayload): void {
       const fileName = res.fileName || `agy-prism-backup-${mode}-${new Date().toISOString().slice(0, 10)}.json`;
       triggerBlobDownload(fileName, res.json, 'application/json;charset=utf-8');
       const summary = res.summary ?? {
-        settingsSections: 15,
-        snippetsCount: 0,
-        snippetsIsDefault: true,
+        settingsSections: 12,
         foldersCount: 0,
         tagsCount: 0,
         autoRulesCount: 0,
@@ -1934,8 +1739,8 @@ function bindEvents(data: OverviewPayload): void {
       };
       if (mode === 'full') {
         settingsBackupTip = appText(
-          `已导出全部配置（设置 ${summary.settingsSections} 节 · 片段 ${summary.snippetsCount} 条 · 分区 ${summary.foldersCount} / 标签 ${summary.tagsCount} / 规则 ${summary.autoRulesCount} · 自定义语言包 ${summary.customLocalesCount} 个）。`,
-          `Exported full backup (${summary.settingsSections} sections · ${summary.snippetsCount} snippets · ${summary.foldersCount} folders / ${summary.tagsCount} tags / ${summary.autoRulesCount} rules · ${summary.customLocalesCount} custom locales).`
+          `已导出全部配置（设置 ${summary.settingsSections} 节 · 分区 ${summary.foldersCount} / 标签 ${summary.tagsCount} / 规则 ${summary.autoRulesCount} · 自定义语言包 ${summary.customLocalesCount} 个）。`,
+          `Exported full backup (${summary.settingsSections} sections · ${summary.foldersCount} folders / ${summary.tagsCount} tags / ${summary.autoRulesCount} rules · ${summary.customLocalesCount} custom locales).`
         );
       } else {
         settingsBackupTip =
@@ -1974,7 +1779,6 @@ function bindEvents(data: OverviewPayload): void {
     });
     if (res?.ok && res.settings && overview) {
       overview = { ...overview, settings: res.settings };
-      snippetsList = null;
       taxonomyStore = null;
       taxonomyProjectLabels = {};
       folderEditingId = null;
@@ -1983,7 +1787,6 @@ function bindEvents(data: OverviewPayload): void {
       const detail = res.imported;
       const parts: string[] = [];
       if (detail?.settings) parts.push(appText('主配置', 'settings'));
-      if (detail?.snippetsRestored) parts.push(appText(`片段 ${detail.snippetsCount} 条`, `${detail.snippetsCount} snippets`));
       if (detail?.taxonomyRestored) {
         parts.push(appText(
           `分区 ${detail.foldersCount} / 标签 ${detail.tagsCount} / 规则 ${detail.autoRulesCount}`,
@@ -2224,7 +2027,6 @@ function bindEvents(data: OverviewPayload): void {
   };
 
   const singlePatchBindings: ReadonlyArray<[string, (btn: HTMLButtonElement) => Record<string, unknown> | null]> = [
-    ['.cli-hud-style-btn', (btn) => (btn.dataset.cliStyle ? { cliHud: { style: btn.dataset.cliStyle } } : null)],
     ['.i18n-locale-btn', (btn) => (btn.dataset.locale ? { localization: { locale: btn.dataset.locale } } : null)],
     ['.theme-pick-btn', (btn) => (btn.dataset.theme ? { appearance: { theme: btn.dataset.theme as PrismThemeMode } } : null)],
     ['.accent-pick-btn', (btn) => (btn.dataset.accent ? { appearance: { accentPreset: btn.dataset.accent as PrismAccentPreset } } : null)],
@@ -2245,41 +2047,6 @@ function bindEvents(data: OverviewPayload): void {
   for (const [selector, builder] of singlePatchBindings) {
     bindButtonPatch(selector, builder);
   }
-
-  for (const input of document.querySelectorAll<HTMLInputElement>('.cli-hud-field-chk')) {
-    input.addEventListener('change', () => {
-      if (input.disabled) return;
-      const key = input.dataset.cliHudKey;
-      if (key) void updateSettingPatch({ cliHud: { [key]: input.checked } });
-    });
-  }
-  document.getElementById('cli-hud-wire-btn')?.addEventListener('click', async () => {
-    cliHudTip = appText('正在备份并接入 CLI…', 'Backing up and wiring CLI...');
-    const out = document.getElementById('cli-hud-out');
-    if (out) out.textContent = cliHudTip;
-    const res = await callAppTool<{ ok: boolean; message?: string }>('app_cli_hud_control', { action: 'wire' });
-    cliHudTip = res?.message || (res?.ok
-      ? appText('已接入 CLI 状态栏', 'CLI status bar wired')
-      : appText('接入失败', 'Failed to wire CLI'));
-    if (res?.ok) {
-      await refreshOverview(false);
-    } else {
-      const latest = document.getElementById('cli-hud-out');
-      if (latest) latest.textContent = cliHudTip;
-    }
-  });
-  document.getElementById('cli-hud-unwire-btn')?.addEventListener('click', async () => {
-    const res = await callAppTool<{ ok: boolean; message?: string }>('app_cli_hud_control', { action: 'unwire' });
-    cliHudTip = res?.message || (res?.ok
-      ? appText('已无损移除', 'Cleanly removed')
-      : appText('移除失败', 'Failed to remove'));
-    if (res?.ok) {
-      await refreshOverview(false);
-    } else {
-      const latest = document.getElementById('cli-hud-out');
-      if (latest) latest.textContent = cliHudTip;
-    }
-  });
 
   bindSettingsJumps(document);
 
@@ -3260,7 +3027,6 @@ app.ontoolresult = (result) => {
   startCountdownTicker();
   render();
   if (activeTab === 'overview' && !payload.richUsage) void ensureAnalyticsLoaded(false);
-  if (activeTab === 'overview') void ensureBurnAuditLoaded(false);
 };
 
 app.onhostcontextchanged = (ctx) => {

@@ -15,16 +15,7 @@ import {
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { compressCheckOutput, compressGitDiff } from '../core/output-compressor.js';
-import { loadSettings, resolveDataDir } from '../shared/settings.js';
 import type { McpToolDefinition, McpToolResult } from './protocol.js';
-
-export interface FastToolExecOptions { outputCompressionEnabled?: boolean; }
-
-function resolveOutputCompressionEnabled(options?: FastToolExecOptions): boolean {
-  if (typeof options?.outputCompressionEnabled === 'boolean') return options.outputCompressionEnabled;
-  return loadSettings(resolveDataDir()).performance.outputCompressionEnabled;
-}
 
 const execFileAsync = promisify(execFile);
 
@@ -182,8 +173,7 @@ async function runSingleQuery(
     path?: string;
     maxResults?: number;
     caseSensitive?: boolean;
-  },
-  outputCompressionEnabled: boolean
+  }
 ): Promise<string> {
   const limit = clampInt(q.maxResults, 30, 1, 80);
   let searchBase: string;
@@ -216,12 +206,6 @@ async function runSingleQuery(
           windowsHide: true
         }
       );
-      if (outputCompressionEnabled && (sub === 'diff' || sub === 'show') && stdout.includes('diff --git ')) {
-        const compressed = compressGitDiff(stdout, 6000);
-        if (compressed.droppedLines > 0 || compressed.truncated || stdout.length > 6000) {
-          return compressed.compressed.trim() || '(无输出)';
-        }
-      }
       return stdout.trim() || '(无输出)';
     } catch (err) {
       return `[git error] ${err instanceof Error ? err.message : String(err)}`;
@@ -299,8 +283,7 @@ async function runSingleQuery(
   }
 }
 
-export async function handleBatchSearch(args: Record<string, unknown>, options?: FastToolExecOptions): Promise<McpToolResult> {
-  const outputCompressionEnabled = resolveOutputCompressionEnabled(options);
+export async function handleBatchSearch(args: Record<string, unknown>): Promise<McpToolResult> {
   const cwd = assertSafeCwd(args.cwd);
   const queries = Array.isArray(args.queries) ? args.queries.slice(0, 16) : [];
   if (queries.length === 0) {
@@ -310,7 +293,7 @@ export async function handleBatchSearch(args: Record<string, unknown>, options?:
   const results = await Promise.all(
     queries.map(async (q, i) => {
       const item = q as { type: 'text' | 'regex' | 'glob' | 'git'; pattern: string; path?: string; maxResults?: number; caseSensitive?: boolean };
-      const body = await runSingleQuery(cwd, item, outputCompressionEnabled);
+      const body = await runSingleQuery(cwd, item);
       return `=== [${i + 1}] ${item.type}: ${item.pattern} ===\n${body}`;
     })
   );
@@ -739,8 +722,7 @@ export async function handleApplyEdits(args: Record<string, unknown>): Promise<M
   return { content: [{ type: 'text', text: fitUtf8(summaryLines.join('\n')) }], isError: errors.length > 0 };
 }
 
-export async function handleRunChecks(args: Record<string, unknown>, options?: FastToolExecOptions): Promise<McpToolResult> {
-  const outputCompressionEnabled = resolveOutputCompressionEnabled(options);
+export async function handleRunChecks(args: Record<string, unknown>): Promise<McpToolResult> {
   const cwd = assertSafeCwd(args.cwd);
   const commands = Array.isArray(args.commands) ? args.commands.slice(0, 10) : [];
   if (commands.length === 0) {
@@ -784,10 +766,7 @@ export async function handleRunChecks(args: Record<string, unknown>, options?: F
         outputs[idx] = `[PASS ${durMs}ms] ${label}`;
       } else {
         const trimmed = res.output.trim();
-        // 短输出保持兼容；长日志先保留根因，再由字节预算兜底。
-        const compressed = outputCompressionEnabled && (trimmed.length > 600 || trimmed.split('\n').length > 20)
-          ? compressCheckOutput(res.output, 2200).compressed.trim() : '';
-        outputs[idx] = `[${res.code === 0 ? 'PASS' : `FAIL(${res.code})`} ${durMs}ms] ${label}\n${fitUtf8(compressed || trimmed, 2200)}`;
+        outputs[idx] = `[${res.code === 0 ? 'PASS' : `FAIL(${res.code})`} ${durMs}ms] ${label}\n${fitUtf8(trimmed, 2200)}`;
       }
     }
   };

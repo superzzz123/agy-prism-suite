@@ -2,7 +2,6 @@
 // 安全边界：默认关闭不连接；开启自动重启开关后仅对未带调试端口的桌面主进程执行温和重启并带防死循环熔断；强制顶层主 Frame + docGen 防护
 
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -36,9 +35,8 @@ import { TaskProgressService } from '../core/task-progress.js';
 import { summarizeThoughtText } from '../core/thought-summary.js';
 import { buildFileQuickLook } from '../core/file-preview-service.js';
 import { appendAntigravityIgnoreEntry } from '../core/ignore-generator.js';
-import { listWalSnapshots } from '../core/wal-undo.js';
 import { listWorkspaceTree } from '../core/workspace-tree.js';
-import { controlSnippets, controlTaxonomy, validateInput } from '../core/control-actions.js';
+import { controlTaxonomy, validateInput } from '../core/control-actions.js';
 import { assignSessionTaxonomy, buildOfficialSyncAnnotations, loadTaxonomyStore, saveTaxonomyStore } from '../core/session-taxonomy.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
@@ -260,15 +258,6 @@ function computeSubagentWatchStamp(
 const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
 const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
 
-function frontendGuardrails(settings: PluginSettings) {
-  const { loopWarningEnabled, sensitiveFileGate, dangerousCommandGate, largeReadHint, preventWholeFileRewrite,
-    wholeFileRewriteLineLimit, ignoreFileReadGate, retryStormWarningEnabled, retryStormThreshold,
-    readonlyCommandAllowlistEnabled, compactAnchorRulesEnabled } = settings.guardrails;
-  return { loopWarningEnabled, sensitiveFileGate, dangerousCommandGate, largeReadHint, preventWholeFileRewrite,
-    wholeFileRewriteLineLimit, ignoreFileReadGate, retryStormWarningEnabled, retryStormThreshold,
-    readonlyCommandAllowlistEnabled, compactAnchorRulesEnabled };
-}
-
 export function computeSettingsFingerprint(settings: PluginSettings): string {
   const { theme, accentPreset, ...structuralAppearance } = settings.appearance;
   // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
@@ -291,7 +280,6 @@ export function computeSettingsFingerprint(settings: PluginSettings): string {
       lowSpecNoBlurMode: settings.performance.lowSpecNoBlurMode
     },
     workspaceUx: settings.workspaceUx,
-    walUndoEnabled: settings.walUndo.enabled,
     clientBundleSig
   });
 }
@@ -349,13 +337,6 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     defaultModel: settings.defaultModel,
     performance: settings.performance,
     workspaceUx: settings.workspaceUx,
-    guardrails: frontendGuardrails(settings),
-    contextBudget: {
-      enabled: settings.guardrails.contextBudgetWarnEnabled,
-      softK: settings.guardrails.contextBudgetSoftK,
-      hardK: settings.guardrails.contextBudgetHardK
-    },
-    walUndoEnabled: settings.walUndo.enabled,
     installedApps: installedAppsCache.apps,
     customLocalePack
   });
@@ -571,10 +552,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
         cacheTtlEnabled: latestSettings.telemetry.cacheTtlEnabled,
         contextXrayEnabled: latestSettings.telemetry.contextXrayEnabled,
         subagentAggregation: latestSettings.telemetry.subagentAggregation,
-        modelConsistencyCheck: latestSettings.telemetry.modelConsistencyCheck,
-        contextBudgetWarnEnabled: latestSettings.guardrails.contextBudgetWarnEnabled,
-        contextBudgetSoftK: latestSettings.guardrails.contextBudgetSoftK,
-        contextBudgetHardK: latestSettings.guardrails.contextBudgetHardK
+        modelConsistencyCheck: latestSettings.telemetry.modelConsistencyCheck
       }
     });
     const current = activeSessions.get(target.id);
@@ -906,23 +884,6 @@ function resolveBridgeFile(body: Record<string, unknown>, ctx: Layer2BridgeDispa
   return { rootDir, relPath: typeof body.relPath === 'string' ? body.relPath : '' };
 }
 
-const execGitAsync = promisify(execFile);
-async function snippetPlaceholderContext(workspaceDir: string) {
-  const readGit = async (args: string[]): Promise<string> => {
-    try {
-      const { stdout } = await execGitAsync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-        cwd: workspaceDir, timeout: 1500, maxBuffer: 64 * 1024,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
-      });
-      return redactSecrets(stdout).trim().split(/\r?\n/).slice(0, 10).join('\n').slice(0, 2000);
-    } catch { return ''; }
-  };
-  const [branch, git_status] = await Promise.all([readGit(['branch', '--show-current']), readGit(['status', '--short'])]);
-  const now = new Date();
-  const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
-  return { branch, git_status, date };
-}
-
 /** 仅顶层当前文档可操作；异步执行结束后再次验证代次与上下文，阻止旧文档回包。 */
 export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>, ctx: Layer2BridgeDispatchContext): Promise<void> {
   const current = () => {
@@ -1110,19 +1071,6 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         toast(result.ok ? pickLocaleText(uiLocale, '已添加到 .antigravityignore', 'Added to .antigravityignore') : pickLocaleText(uiLocale, '添加忽略规则失败', 'Failed to add ignore rule'));
         reply({ type: 'add_antigravity_ignore_result', result }); return;
       }
-      case 'get_wal_history': {
-        // 默认关闭仅停止新快照采集；已有快照仍可查询，入口由前端开关控制。
-        validateInput(body, { filePath: 'string', conversationId: 'string', limit: 'number' });
-        const filePath = typeof body.filePath === 'string' ? body.filePath : '';
-        const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '');
-        const filterPath = norm(filePath);
-        const limit = typeof body.limit === 'number' ? Math.min(200, Math.max(1, Math.floor(body.limit))) : 40;
-        // 先按文件筛选再限量，避免该文件较早的快照被其他文件挤出窗口。
-        const items = listWalSnapshots(storageDir, body.conversationId as string | undefined, filePath ? 200 : limit)
-          .filter((item) => !filterPath || (isAbsolute(filePath) ? resolve(item.filePath) === resolve(filePath)
-            : norm(item.filePath) === filterPath || norm(item.filePath).endsWith('/' + filterPath))).slice(0, limit);
-        reply({ type: 'wal_history_result', ok: true, filePath, items }); return;
-      }
       case 'quote_session_summary': {
         validateInput(body, { conversationId: 'string', title: 'string', maxChars: 'number' }, ['conversationId']);
         const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
@@ -1136,13 +1084,6 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         const chip: QuoteChipItem = { id: randomUUID(), kind: 'session_summary', label: redactSecrets(String(body.title || pickLocaleText(uiLocale, '会话摘要', 'Session Summary'))).slice(0, 80),
           conversationId: cid, content, estTokens: Math.ceil(content.length / 3), createdAtMs: Date.now() };
         reply({ type: 'quote_session_summary_result', ok: true, chip }); return;
-      }
-      case 'snippets_crud': {
-        validateInput(body, { workspaceDir: 'string' });
-        const result = controlSnippets(storageDir, body);
-        const workspace = typeof body.workspaceDir === 'string' && body.workspaceDir.trim() ? body.workspaceDir : bridgeWorkspaceRoots(ctx)[0];
-        const placeholderContext = await snippetPlaceholderContext(workspace);
-        reply({ type: 'snippets_crud_result', ...result, placeholderContext }); return;
       }
       case 'session_action': {
         validateInput(body, { conversationId: 'string', title: 'string', pinned: 'boolean', starred: 'boolean', archived: 'boolean', tags: 'strings', conversationGroupId: 'string' }, ['conversationId']);
@@ -1268,10 +1209,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'list_switcher_sessions': reply({ type: 'switcher_sessions_result', data: failed }); break;
       case 'ack_radar_session': reply({ type: 'ack_radar_session_result', ...failed }); break;
       case 'add_antigravity_ignore': toast(error); reply({ type: 'add_antigravity_ignore_result', result: failed }); break;
-      case 'get_wal_history': reply({ type: 'wal_history_result', ...failed, filePath: body.filePath ?? '', items: [] }); break;
       case 'quote_session_summary': reply({ type: 'quote_session_summary_result', ...failed }); break;
-      case 'snippets_crud': reply({ type: 'snippets_crud_result', ...failed, action: body.action ?? 'list', items: [],
-        placeholderContext: { branch: '', git_status: '', date: '' } }); break;
       case 'session_action': toast(error); if (body.requestId !== undefined) reply({ type: 'session_action_result', ...failed }); break;
       case 'create_conversation': toast(error); reply({ type: 'create_conversation_result', ...failed }); break;
       default: toast(error);

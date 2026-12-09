@@ -43,10 +43,8 @@ async function main() {
     { entry: 'src/mcp/server.ts', out: 'mcp-server.mjs' },
     { entry: 'src/mcp/agy-fast-bridge.ts', out: 'agy-fast-bridge.mjs' },
     { entry: 'src/cli/sync-agy-fast.ts', out: 'sync-agy-fast.mjs' },
-    { entry: 'src/cli/statusline.ts', out: 'cli-statusline.mjs' },
     { entry: 'src/hooks/session-start.ts', out: 'hook-session-start.mjs' },
     { entry: 'src/hooks/compact-rehydrate.ts', out: 'hook-compact-rehydrate.mjs' },
-    { entry: 'src/hooks/pre-tool-guard.ts', out: 'hook-pre-tool-guard.mjs' },
     { entry: 'src/hooks/auto-title.ts', out: 'hook-auto-title.mjs' },
     { entry: 'src/cdp-layer/sidecar.ts', out: 'cdp-sidecar.mjs' }
   ];

@@ -348,6 +348,7 @@ export function normalizeReadonlyCommandCustomPrefixes(raw: unknown): string[] {
  */
 export function isPrismInternalWorkerEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
+    env.PRISM_INTERNAL_WORKER === '1' ||
     env.PRISM_MASCOT_WORKER === '1' ||
     env.PRISM_TITLE_WORKER === '1' ||
     env.PRISM_SUMMARY_WORKER === '1'

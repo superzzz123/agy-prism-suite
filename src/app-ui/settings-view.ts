@@ -1,4 +1,4 @@
-// 偏好设置中心：左侧分类导览 + 精简设置首页 + 6 个二级分类设置页（对齐 ADG 批准设计）
+// 偏好设置中心：左侧分类导览 + 精简设置首页 + 7 个二级分类设置页（对齐 ADG 批准设计）
 
 import {
   AUTO_TITLE_EFFORT_SPECS,
@@ -49,7 +49,6 @@ import type {
   PrismAccentPreset,
   PrismAuroraColorPreset,
   PrismMotionLevel,
-  PromptSnippetItem,
   SessionTaxonomyStore,
   StorageAuditScanResult
 } from '../shared/types.js';
@@ -110,20 +109,11 @@ export interface SettingsRenderCtx {
   importRestoreSecrets?: boolean;
   importPasteDraft?: string;
   openDesktopDrawerId?: string | null;
-  cliHudTip?: string;
   autoTitleTip?: string;
   notifTestTip?: string;
   webhookUrlDraft?: string | null;
   mascotModelDraft?: string | null;
   autoTitleModelDraft?: string | null;
-  readonlyCustomPrefixesDraft?: string | null;
-  readonlyCustomPrefixesTip?: string;
-  compactAnchorRulesDraft?: string | null;
-  compactAnchorRulesTip?: string;
-  snippetsList?: PromptSnippetItem[] | null;
-  snippetsLoading?: boolean;
-  snippetsTip?: string;
-  snippetEditingId?: string | null;
   taxonomyStore?: SessionTaxonomyStore | null;
   taxonomyProjectLabels?: Record<string, string>;
   taxonomyLoading?: boolean;
@@ -205,12 +195,11 @@ function settingDescriptions<T extends string>(prefix: string, keys: readonly T[
 
 const WORKSPACE_UX_ITEMS = settingDescriptions('set.ux', [
   'quickLookEnabled', 'quickLookSingleClickOpen', 'pathHoverPreviewEnabled', 'quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled',
-  'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled', 'draftVaultEnabled', 'promptQueueEnabled', 'promptQueueAutoSend',
-  'quoteTrayEnabled', 'snippetsEnabled'
+  'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled'
 ] as const);
 
 const PERFORMANCE_ITEMS = settingDescriptions('set.perf', [
-  'domTurboEnabled', 'antiScrollJumpEnabled', 'lowSpecNoBlurMode', 'outputCompressionEnabled'
+  'domTurboEnabled', 'antiScrollJumpEnabled', 'lowSpecNoBlurMode'
 ] as const);
 
 function getFastToolItems(fs: OverviewPayload['settings']['fastSuite'], ctx?: SettingsExtraCtx, data?: OverviewPayload) {
@@ -242,24 +231,14 @@ const CORE_TOGGLE_ITEMS = [
   ['notifications.radarEnabled', 'radar'],
   ['notifications.soundEnabled', 'sound'],
   ['notifications.osNotifyEnabled', 'osNotify'],
-  ['notifications.webhookEnabled', 'webhook'],
-  ['guardrails.loopWarningEnabled', 'loopWarn'],
-  ['guardrails.sensitiveFileGate', 'sensitiveFile'],
-  ['guardrails.dangerousCommandGate', 'dangerCmd'],
-  ['guardrails.largeReadHint', 'largeRead'],
-  ['walUndo.enabled', 'walUndo']
+  ['notifications.webhookEnabled', 'webhook']
 ] as const;
 
 const NOTIFICATION_EVENT_ITEMS = [['done', '完成'], ['error', '报错'], ['waiting', '等待'], ['stalled', '卡死'], ['lowQuota', '低额度']] as const;
-const CLI_HUD_FIELD_ITEMS = [['showQuota', '额度'], ['showContext', '上下文'], ['showTps', '速度'], ['showCacheTtl', '缓存保鲜']] as const;
 const MASCOT_TOGGLE_ITEMS = [
   ['mascotQuickChat', 'quickChat'],
   ['mascotPrewarm', 'prewarm']
 ] as const;
-
-const GUARD_ITEMS = settingDescriptions('set.guard', [
-  'contextBudgetWarnEnabled', 'preventWholeFileRewrite', 'ignoreFileReadGate', 'retryStormWarningEnabled', 'readonlyCommandAllowlistEnabled', 'compactAnchorRulesEnabled'
-] as const);
 
 export type SettingsExtraCtx = Partial<SettingsRenderCtx>;
 
@@ -309,12 +288,7 @@ const UX_DRAWER_BY_KEY: Record<string, string> = {
   edgeDockEnabled: 'settings-ux-space-drawer',
   taxonomyEnabled: 'settings-ux-space-drawer',
   sidebarTreeEnabled: 'settings-ux-space-drawer',
-  dragDropEnabled: 'settings-ux-space-drawer',
-  draftVaultEnabled: 'settings-ux-input-drawer',
-  promptQueueEnabled: 'settings-ux-input-drawer',
-  promptQueueAutoSend: 'settings-ux-input-drawer',
-  quoteTrayEnabled: 'settings-ux-input-drawer',
-  snippetsEnabled: 'settings-ux-input-drawer'
+  dragDropEnabled: 'settings-ux-space-drawer'
 };
 
 function settingValue(data: OverviewPayload, key: string): unknown {
@@ -412,15 +386,12 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   add('desktop', 'layer2Cdp.mascotSpecies', st('set.search.mascotModel'), st('set.search.mascotModelMeta'), '宠物角色与快聊模型 pet mascot model roster', !s.layer2Cdp.enabled, '', 'settings-desktop-mascot-drawer');
   const aliases: Record<string, string> = {
     taxonomyEnabled: '分区 文件夹 树 标签 folder folders tree tags', dragDropEnabled: '文件夹 folder drag drop',
-    promptQueueEnabled: '排队 queue', promptQueueAutoSend: '排队 queue',
     sidebarTreeEnabled: '分区 文件夹 树 folder tree', pathHoverPreviewEnabled: '悬停 预览 hover preview',
-    draftVaultEnabled: '草稿 保险箱 draft vault', quickLookEnabled: '快览 预览 preview', quickSwitcherEnabled: 'shortcut',
-    quoteTrayEnabled: 'quote chips', snippetsEnabled: '片段 ;; snippet'
+    quickLookEnabled: '快览 预览 preview', quickSwitcherEnabled: 'shortcut'
   };
   for (const [key, label, meta] of WORKSPACE_UX_ITEMS) add('desktop', `workspaceUx.${key}`,
     st(`set.ux.${key}`), st(`set.ux.${key}Desc`), `${label} ${meta} ${en(`set.ux.${key}`)} ${aliases[key] ?? ''}`, false, '', UX_DRAWER_BY_KEY[key]);
   add('desktop', 'workspaceUx.quickSwitcherShortcut', st('set.ux.quickSwitcherShortcut'), '⌘⇧K / ⌘K / ⌥Space', '快捷键 唤起 shortcut hotkey', false, '', 'settings-ux-space-drawer');
-  add('desktop', 'snippets', st('set.snippets.title'), st('set.search.snippetsMeta'), ';; snippet 常用片段 提示词', false, '', 'settings-snippets-drawer');
   add('desktop', 'taxonomyFolders', st('set.folders.title'), st('set.search.foldersMeta'), '分区 列表 排序 手动排序 上移 下移 拖拽 folder folders sort reorder', false, '', 'settings-folders-drawer');
   add('desktop', 'taxonomyRules', st('set.rules.title'), st('set.search.rulesMeta'), '分区 文件夹 树 标签 folder tree tags auto rules', false, '', 'settings-autorules-drawer');
   for (const [id, labelKey, metaKey, extra] of [
@@ -435,33 +406,23 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   add('fast', 'fastSuite.toolLoading', st('set.search.fastOpts'), st('set.search.fastOptsMeta'), '工具加载模式与提速基准 lazy eager benchmark upstream sync channel');
   for (const [key, label, meta] of PERFORMANCE_ITEMS) add('core', `performance.${key}`,
     st(`set.perf.${key}`), st(`set.perf.${key}Desc`), `${label} ${meta} ${en(`set.perf.${key}`)} ${key === 'lowSpecNoBlurMode' ? '毛玻璃 模糊 低配 blur low spec' : ''}`);
-  for (const [key, label, meta] of GUARD_ITEMS) add('core', `guardrails.${key}`,
-    st(`set.guard.${key}`), st(`set.guard.${key}Desc`),
-    `${label} ${meta} ${en(`set.guard.${key}`)} ${key === 'readonlyCommandAllowlistEnabled' ? '白名单 只读 allowlist readonly' : key === 'compactAnchorRulesEnabled' ? '锚点 压缩 红线 anchor compact' : 'guardrail'}`,
-    key === 'compactAnchorRulesEnabled' && !s.modules.compactRehydrate,
-    key === 'compactAnchorRulesEnabled' ? st('set.guard.compactRequired') : '');
   for (const item of getCoreModuleItems(s, ctx, data)) add('core', item.key, item.label, item.meta, item.kw);
   add('core', 'quota.lowThresholdPercent', st('set.core.lowQuota'), st('set.search.lowQuotaMeta'), '低额度预警阈值 quota threshold alert');
   for (const [key, i18nKey] of CORE_TOGGLE_ITEMS) {
     const tKey = `set.core.t.${i18nKey}`;
-    const extraKw = key === 'walUndo.enabled'
-      ? 'wal 撤回 undo snapshot'
-      : key === 'notifications.osNotifyEnabled'
-        ? 'desktop notification os'
-        : key === 'notifications.soundEnabled'
-          ? 'audio sound beep'
-          : key === 'notifications.webhookEnabled'
-            ? 'feishu lark dingtalk wecom webhook'
-            : '';
+    const extraKw = key === 'notifications.osNotifyEnabled'
+      ? 'desktop notification os'
+      : key === 'notifications.soundEnabled'
+        ? 'audio sound beep'
+        : key === 'notifications.webhookEnabled'
+          ? 'feishu lark dingtalk wecom webhook'
+          : '';
     add('core', key, st(tKey), st(`${tKey}Desc`), `${bilingualKw(tKey, extraKw)} ${en(`${tKey}Desc`)}`);
   }
   for (const [key, label] of NOTIFICATION_EVENT_ITEMS) add('core', `notifications.events.${key}`,
     st(`set.notifications.${key}`), st('set.search.notifEventMeta'), `${label} 通知 任务 notification event`, !s.notifications.radarEnabled, st('set.search.radarRequired'));
-  for (const [key, label] of CLI_HUD_FIELD_ITEMS) add('core', `cliHud.${key}`,
-    st(`set.cliHud.${key}`), st('set.search.cliHudFieldMeta'), `${label} CLI hud statusline 缓存保鲜 速度 上下文 额度`);
   add('core', 'notifications.stalledThresholdSec', st('set.core.stallThreshold'), st('set.search.stallMeta'), '静默卡死判定阈值 notify timeout stall');
   add('core', 'notifications.webhookProvider', st('set.core.webhook'), st('set.search.webhookMeta'), 'Webhook 通道与地址 webhook feishu 通知');
-  add('core', 'cliHud.style', st('set.search.cliHudTitle'), st('set.search.cliHudMeta'), 'CLI 状态栏接入与样式 hud statusline');
   add('backup', 'configBackup.export', st('set.search.bakExport'), st('set.search.bakExportMeta'), '备份 导出 全部配置 脱敏 backup export json config');
   add('backup', 'configBackup.import', st('set.search.bakImport'), st('set.search.bakImportMeta'), '导入 恢复 迁移 存档 backup import restore json');
   for (const [id, labelKey, metaKey, extra] of [
@@ -823,7 +784,6 @@ export function renderSettingsBackupSection(ctx: SettingsRenderCtx): string {
 <span class="ps-backup-receipt-title">${esc(st(lastExport.mode === 'full' ? 'set.bak.receiptFull' : 'set.bak.receiptSanitized'))} · ${esc(lastExport.fileName)}</span>
 <span class="ps-backup-receipt-meta ps-tabular">${esc(st('set.bak.receiptSummary', {
   sec: lastExport.summary.settingsSections,
-  snip: lastExport.summary.snippetsCount,
   fold: lastExport.summary.foldersCount,
   tag: lastExport.summary.tagsCount,
   rule: lastExport.summary.autoRulesCount,
@@ -1048,8 +1008,6 @@ export function renderSettingsModuleGrid(
   const { totalCount } = countDesktopEnabled(d);
   const uxEnabled = WORKSPACE_UX_ITEMS.filter(([key]) => s.workspaceUx?.[key]).length;
   const perfEnabled = PERFORMANCE_ITEMS.filter(([key]) => s.performance?.[key]).length;
-  const guardEnabled = Object.values(s.guardrails).filter((value) => value === true).length;
-  const guardTotal = Object.values(s.guardrails).filter((value) => typeof value === 'boolean').length;
   const fastToolCount = Object.values(fs.tools).filter(Boolean).length;
   const coreEnabled = s.modules.quotaMonitor || s.modules.usageDashboard || s.modules.compactRehydrate;
   const resolvedAt = resolveCliModelAndEffort(at.model, at.effort);
@@ -1108,9 +1066,7 @@ export function renderSettingsModuleGrid(
       summary: st('set.home.modCoreSummary', {
         core: [s.modules.quotaMonitor, s.modules.usageDashboard, s.modules.compactRehydrate].filter(Boolean).length,
         perf: perfEnabled,
-        perfTotal: PERFORMANCE_ITEMS.length,
-        guard: guardEnabled,
-        guardTotal
+        perfTotal: PERFORMANCE_ITEMS.length
       }),
       enabled: coreEnabled,
       rightControlHtml: renderPsSwitch({
@@ -1368,8 +1324,7 @@ function renderWorkspaceUxDrawers(data: OverviewPayload, esc: (s: string) => str
   const t = (key: string, fallback = '', params = {}) => settingsText(ctx, `set.ux.${key}`, fallback, params);
   const groups = [
     ['files', 'settings-ux-files-drawer', 'search', '文件与快览', ['quickLookEnabled', 'quickLookSingleClickOpen', 'pathHoverPreviewEnabled']],
-    ['space', 'settings-ux-space-drawer', 'activity', '空间与分区导航', ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled']],
-    ['input', 'settings-ux-input-drawer', 'zap', '输入与提示词增强', ['draftVaultEnabled', 'promptQueueEnabled', 'promptQueueAutoSend', 'quoteTrayEnabled', 'snippetsEnabled']]
+    ['space', 'settings-ux-space-drawer', 'activity', '空间与分区导航', ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled']]
   ] as const;
   return groups.map(([id, drawerId, icon, label, keys]) => {
     const items = WORKSPACE_UX_ITEMS.filter(([key]) => (keys as readonly string[]).includes(key));
@@ -1391,45 +1346,6 @@ ${id === 'space' ? renderPsSettingRow({ label: t('quickSwitcherShortcut'), meta:
       esc
     });
   }).join('');
-}
-
-function renderSnippetsDrawer(esc: (s: string) => string, ctx?: SettingsExtraCtx): string {
-  const t = (key: string, fallback = '') => settingsText(ctx, `set.snippets.${key}`, fallback);
-  const items = ctx?.snippetsList ?? [];
-  const editing = items.find((item) => item.id === ctx?.snippetEditingId);
-  const disabled = ctx?.snippetsLoading ? ' disabled' : '';
-  const meta = ctx?.snippetsLoading
-    ? t('loading')
-    : ctx?.snippetsList
-      ? settingsText(ctx, 'set.snippets.count', '', { count: items.length })
-      : settingsText(ctx, 'set.common.clickExpand');
-  const bodyHtml = `<div class="ps-btn-row">
-${renderPsActionButton({ id: 'snippets-refresh-btn', label: t('refresh'), disabled: ctx?.snippetsLoading, esc })}
-${renderPsActionButton({ id: 'snippets-reset-btn', label: t('reset'), disabled: ctx?.snippetsLoading, esc })}</div>
-<div aria-busy="${Boolean(ctx?.snippetsLoading)}">${ctx?.snippetsLoading ? `<p class="ps-foot-hint">${esc(t('loading'))}</p>` : items.map((item) => `<div class="ps-row"><div class="ps-row-copy"><span class="ps-row-label">${esc(item.title)} <code>${esc(item.trigger)}</code></span><span class="ps-row-meta">${esc(t(item.scope, item.scope === 'global' ? '全局' : '项目'))}${item.projectKey ? ` · ${esc(item.projectKey)}` : ''}</span></div><div class="ps-btn-row">
-<button type="button" class="ps-btn ps-btn-secondary snippet-edit-btn" data-snippet-id="${esc(item.id)}">${esc(t('edit'))}</button><button type="button" class="ps-btn ps-btn-secondary snippet-delete-btn" data-snippet-id="${esc(item.id)}">${esc(t('delete'))}</button></div></div>`).join('') || `<p class="ps-foot-hint">${esc(t('empty'))}</p>`}</div>
-<div class="ps-drawer-form-grid">
-<label class="ps-stack-8" for="snippet-trigger">${esc(t('trigger'))}<input id="snippet-trigger" class="ps-input" value="${esc(editing?.trigger || '')}" placeholder=";;review" autocomplete="off"${disabled}></label>
-<label class="ps-stack-8" for="snippet-title">${esc(t('name'))}<input id="snippet-title" class="ps-input" value="${esc(editing?.title || '')}" autocomplete="off"${disabled}></label>
-<label class="ps-stack-8" for="snippet-scope">${esc(t('scope'))}${renderPsSelect({
-    id: 'snippet-scope',
-    disabled: Boolean(ctx?.snippetsLoading),
-    optionsHtml: `<option value="global"${editing?.scope !== 'project' ? ' selected' : ''}>${esc(t('global'))}</option><option value="project"${editing?.scope === 'project' ? ' selected' : ''}>${esc(t('project'))}</option>`
-  })}</label>
-<label class="ps-stack-8 ps-form-wide" for="snippet-content">${esc(t('content'))}<textarea id="snippet-content" class="ps-textarea" rows="4"${disabled}>${esc(editing?.content || '')}</textarea></label></div>
-<div class="ps-btn-row">${renderPsActionButton({ id: 'snippet-save-btn', label: t(editing ? 'update' : 'add', editing ? '更新片段' : '新增片段'), variant: 'primary', disabled: ctx?.snippetsLoading, esc })}
-${renderPsActionButton({ id: 'snippet-cancel-edit-btn', label: t('cancel'), disabled: ctx?.snippetsLoading, esc })}</div>
-<div id="snippets-action-out" class="ps-inline-feedback" role="status">${esc(ctx?.snippetsTip || '')}</div>`;
-  return renderSettingsDrawer({
-    id: 'settings-snippets-drawer',
-    icon: 'message-square',
-    title: t('title'),
-    meta,
-    open: Boolean(editing || ctx?.snippetsTip || ctx?.openDesktopDrawerId === 'settings-snippets-drawer'),
-    bodyHtml,
-    bodyClass: 'ps-stack-8 ps-drawer-body',
-    esc
-  });
 }
 
 interface SettingsFolderTreeNode {
@@ -1688,45 +1604,6 @@ ${renderPsPanelCard(`<div class="ps-grid-2-flush ps-performance-grid">${PERFORMA
       label: t(key, label), meta: t(`${key}Desc`, meta), borderTop: index > 1, borderLeft: index % 2 === 1,
       actionHtml: renderPsSwitch({ key: `performance.${key}`, label: t(key, label), checked: Boolean(performance?.[key]), esc }), esc
     })).join('')}</div>`)}</div>`;
-}
-
-function renderGuardrailSettings(data: OverviewPayload, esc: (s: string) => string, ctx?: SettingsExtraCtx): string {
-  const guard = data.settings.guardrails;
-  const t = (key: string, fallback = '', params: Record<string, string | number> = {}) => settingsText(ctx, `set.guard.${key}`, fallback, params);
-  const toggle = (key: 'contextBudgetWarnEnabled' | 'preventWholeFileRewrite' | 'ignoreFileReadGate' | 'retryStormWarningEnabled' | 'readonlyCommandAllowlistEnabled' | 'compactAnchorRulesEnabled') => {
-    const [, label, meta] = GUARD_ITEMS.find(([id]) => id === key)!;
-    // 压缩续接关闭时保留已存锚点，仅暂停此开关的交互。
-    const disabled = key === 'compactAnchorRulesEnabled' && !data.settings.modules.compactRehydrate;
-    return renderPsSettingRow({ label: t(key, label), meta: disabled ? t('compactRequired') : t(`${key}Desc`, meta), borderTop: true, disabled,
-      actionHtml: renderPsSwitch({ key: `guardrails.${key}`, label: t(key, label), checked: Boolean(guard[key]), disabled, esc }), esc });
-  };
-  const prefixes = ctx?.readonlyCustomPrefixesDraft ?? guard.readonlyCommandCustomPrefixes?.join('\n') ?? '';
-  const anchors = ctx?.compactAnchorRulesDraft ?? guard.compactAnchorRules?.join('\n') ?? '';
-  const lineCount = anchors.split(/\r?\n/).filter((line) => line.trim()).length;
-  const charCount = anchors.length;
-  const tooLong = lineCount > 5 || charCount > 400;
-  const budgetDisabled = guard.contextBudgetWarnEnabled === false;
-  return `<div class="ps-guardrail-settings">${toggle('contextBudgetWarnEnabled')}
-${renderPsSettingRow({ label: t('contextBudgetSoftK'), meta: t('contextBudgetSoftKDesc'), borderTop: true, disabled: budgetDisabled, actionHtml: renderPsSegmented([100, 150, 200, 250].map((n) => ({ id: String(n), label: `${n}K`, btnClass: 'guard-ctx-soft-btn', dataAttr: `data-ctx-soft="${n}"`, disabled: budgetDisabled })), String(guard.contextBudgetSoftK ?? 150), esc), esc })}
-${renderPsSettingRow({ label: t('contextBudgetHardK'), meta: t('contextBudgetHardKDesc'), borderTop: true, disabled: budgetDisabled, actionHtml: renderPsSegmented([150, 200, 250, 350].map((n) => ({ id: String(n), label: `${n}K`, btnClass: 'guard-ctx-hard-btn', dataAttr: `data-ctx-hard="${n}"`, disabled: budgetDisabled })), String(guard.contextBudgetHardK ?? 200), esc), esc })}
-${toggle('preventWholeFileRewrite')}
-${renderPsSettingRow({ label: t('rewriteLimit'), meta: t('rewriteLimitDesc'), borderTop: true, actionHtml: `<div class="ps-btn-row" style="flex-wrap:wrap;">
-${renderPsSegmented([150, 300, 500, 800].map((n) => ({ id: String(n), label: String(n), btnClass: 'guard-rewrite-limit-btn', dataAttr: `data-line-limit="${n}"` })), String(guard.wholeFileRewriteLineLimit), esc)}
-<input id="guard-rewrite-limit-input" class="ps-input" type="number" min="100" max="2000" value="${esc(String(guard.wholeFileRewriteLineLimit ?? 300))}" aria-label="${esc(t('rewriteLimit'))}" style="width:90px;"></div>`, esc })}
-${toggle('ignoreFileReadGate')}
-${toggle('retryStormWarningEnabled')}
-${renderPsSettingRow({ label: t('retryThreshold'), meta: t('retryThresholdDesc'), borderTop: true, actionHtml: renderPsSegmented([2, 3, 5, 8].map((n) => ({ id: String(n), label: t('times', '', { count: n }), btnClass: 'guard-retry-threshold-btn', dataAttr: `data-retry-threshold="${n}"` })), String(guard.retryStormThreshold), esc), esc })}
-${toggle('readonlyCommandAllowlistEnabled')}
-<div class="ps-stack-8" style="padding:12px;"><div class="ps-btn-row" style="flex-wrap:wrap;">${(['git_read', 'fs_read', 'test_check'] as const).map((preset, index) => `<label class="ps-check-pill"><input type="checkbox" class="guard-ro-preset-chk" data-preset="${preset}"${guard.readonlyCommandPresets?.includes(preset) ? ' checked' : ''}>${esc(t(preset, ['Git 只读', '文件系统只读', '测试与检查'][index]))}</label>`).join('')}</div>
-<label for="guard-ro-prefixes-input">${esc(t('prefixes'))}</label><span class="ps-foot-hint">${esc(t('prefixesDesc'))}</span>
-<textarea id="guard-ro-prefixes-input" class="ps-textarea" rows="3">${esc(prefixes)}</textarea>
-<div class="ps-btn-row">${renderPsActionButton({ id: 'guard-ro-prefixes-save', label: t('savePrefixes'), variant: 'primary', esc })}</div><div id="guard-ro-prefixes-out" class="ps-inline-feedback" role="status">${esc(ctx?.readonlyCustomPrefixesTip || '')}</div></div>
-${toggle('compactAnchorRulesEnabled')}
-<div class="ps-stack-8" style="padding:12px;"><label for="guard-anchor-rules-input">${esc(t('anchors'))}</label><span class="ps-foot-hint">${esc(t('anchorsDesc'))}</span>
-<textarea id="guard-anchor-rules-input" class="ps-textarea" rows="4" aria-describedby="guard-anchor-counter">${esc(anchors)}</textarea>
-<span id="guard-anchor-counter" class="ps-badge ps-tabular${tooLong ? ' is-danger' : ' is-muted'}" role="status">${esc(t('counter', '', { lines: lineCount, chars: charCount }))}</span>
-<div class="ps-btn-row">${renderPsActionButton({ id: 'guard-anchor-rules-save', label: t('saveAnchors'), variant: 'primary', disabled: tooLong, esc })}
-${renderPsActionButton({ id: 'guard-anchor-rules-clear', label: t('clearAnchors'), esc })}</div><div id="guard-anchor-rules-out" class="ps-inline-feedback" role="status">${esc(ctx?.compactAnchorRulesTip || '')}</div></div></div>`;
 }
 
 function formatStorageBytes(bytes: number): string {
@@ -2174,7 +2051,6 @@ ${renderSettingsDrawer({
     esc
   })}
 ${renderWorkspaceUxDrawers(data, esc, desktopCtx)}
-${renderSnippetsDrawer(esc, desktopCtx)}
 ${renderFoldersDrawer(data, esc, desktopCtx)}
 ${renderAutoRulesDrawer(esc, desktopCtx)}
 </section>
@@ -2694,61 +2570,6 @@ ${renderPsActionButton({ id: 'notif-test-btn', label: st('set.core.sendTest'), e
 `,
               esc
             })
-          ].join('')
-        )}
-</div>
-
-<div class="ps-stack-8">
-${renderPsSectionLabel(st('set.core.guardSection'), st(data.conflictDoctor?.cliHudState.wiredToPrism ? 'set.core.cliWired' : 'set.core.cliUnwired'), esc)}
-${
-          (s.guardrails.sensitiveFileGate ||
-            s.guardrails.dangerousCommandGate ||
-            s.guardrails.largeReadHint ||
-            s.guardrails.preventWholeFileRewrite ||
-            s.guardrails.ignoreFileReadGate ||
-            s.guardrails.readonlyCommandAllowlistEnabled ||
-            s.walUndo.enabled) &&
-          data.conflictDoctor?.preToolGuardHookEnabled === false
-            ? `<div class="ps-alert-line" title="${esc(st('set.core.hookWarnTitle'))}">${esc(st('set.core.hookWarnBefore'))} <code>prism-pre-tool-guard</code> ${esc(st('set.core.hookWarnAfter'))}</div>`
-            : ''
-        }
-${renderPsPanelCard(
-          [
-            renderCoreToggle('guardrails.loopWarningEnabled', false),
-            renderCoreToggle('guardrails.sensitiveFileGate', true),
-            renderCoreToggle('guardrails.dangerousCommandGate', true),
-            renderCoreToggle('guardrails.largeReadHint', true),
-            renderGuardrailSettings(data, esc, coreCtx),
-            renderCoreToggle('walUndo.enabled', true),
-            renderPsSettingRow({
-              label: st('set.core.cliHud'),
-              meta: st('set.core.cliHudDesc'),
-              borderTop: true,
-              actionHtml: `
-<div class="ps-btn-row" style="justify-content:flex-end;flex-wrap:wrap;">
-${renderPsSegmented(
-                    [
-                      { id: 'prism', label: st('set.core.cliPrism'), btnClass: 'cli-hud-style-btn', dataAttr: 'data-cli-style="prism"' },
-                      { id: 'minimal', label: st('set.core.cliMinimal'), btnClass: 'cli-hud-style-btn', dataAttr: 'data-cli-style="minimal"' },
-                      { id: 'ascii', label: st('set.core.cliAscii'), btnClass: 'cli-hud-style-btn', dataAttr: 'data-cli-style="ascii"' }
-                    ],
-                    s.cliHud.style,
-                    esc
-                  )}
-${renderPsActionButton({
-                    id: 'cli-hud-wire-btn',
-                    label: st(data.conflictDoctor?.cliHudState.wiredToPrism ? 'set.core.cliRewire' : 'set.core.cliWire'),
-                    variant: 'primary',
-                    esc
-                  })}
-${data.conflictDoctor?.cliHudState.wiredToPrism ? renderPsActionButton({ id: 'cli-hud-unwire-btn', label: st('set.core.cliUnwire'), esc }) : ''}
-</div>
-<div id="cli-hud-out" class="ps-foot-hint" style="margin-top:6px;text-align:right;">${esc(coreCtx?.cliHudTip || '')}</div>
-`,
-              esc
-            }),
-            renderPsSettingRow({ label: st('set.cliHud.fields'), borderTop: true,
-              actionHtml: `<div class="ps-btn-row">${CLI_HUD_FIELD_ITEMS.map(([key, label]) => `<label class="ps-check-pill"><input type="checkbox" class="cli-hud-field-chk" data-cli-hud-key="${key}"${s.cliHud[key] ? ' checked' : ''}>${esc(settingsText(coreCtx, `set.cliHud.${key}`, label, {}, data))}</label>`).join('')}</div>`, esc })
           ].join('')
         )}
 </div>

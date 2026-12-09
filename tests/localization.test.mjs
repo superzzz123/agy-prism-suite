@@ -677,7 +677,6 @@ test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面�
       generatedAtMs: Date.now(),
       installedPluginsCount: 2,
       skillFootprint: { globalCount: 5, workspaceCount: 2, totalCount: 7, totalChars: 12000 },
-      cliHudState: { installed: true, scriptExists: true, settingsPath: '~/.gemini/settings.json', statusLineCommand: 'node cli-statusline.mjs' },
       conflicts: [],
       platformEnv: platformEnvEn
     },
@@ -720,8 +719,8 @@ test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面�
     assert.deepEqual(leaked, [], `设置页 [${page}] 在英文模式下不应残留中文: ${leaked.slice(0, 8).join(', ')}`);
   }
 
-  // 桌面增强 5 个展开抽屉也须全英文
-  for (const drawerId of ['mascot', 'aurora', 'taxonomy', 'snippets', 'sidebar']) {
+  // 桌面增强 4 个展开抽屉也须全英文
+  for (const drawerId of ['mascot', 'aurora', 'taxonomy', 'sidebar']) {
     const html = renderSettingsView({
       data: baseDataEn,
       sectionFilter: 'desktop',
@@ -807,7 +806,7 @@ test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面�
   assert.match(twAppearance, /暗色主題/);
 });
 
-test('CDP Layer 2 共享运行时 setCdpLocale 三语热切换（侧栏/弹框/长按提示/宠物/引用托盘）与跳过规则回归', async (t) => {
+test('CDP Layer 2 共享运行时 setCdpLocale 三语热切换（侧栏/弹框/长按提示/宠物/路径快览）与跳过规则回归', async (t) => {
   // 通过单一内存 bundle 复现真实 injected-client.js 的模块共享状态
   const bundled = await esbuild({
     stdin: {
@@ -817,7 +816,7 @@ test('CDP Layer 2 共享运行时 setCdpLocale 三语热切换（侧栏/弹框/�
         export * as popover from './src/cdp-layer/popover-views.ts';
         export * as holdHint from './src/cdp-layer/model-hold-hint.ts';
         export * as mascot from './src/cdp-layer/prism-mascot.ts';
-        export * as quoteTray from './src/cdp-layer/quote-tray.ts';
+        export * as pathHover from './src/cdp-layer/path-hover-preview.ts';
         export { HostDomTranslator } from './src/cdp-layer/dom-i18n.ts';
         export { getLocalePack } from './src/i18n/registry.ts';
       `,
@@ -963,11 +962,7 @@ test('CDP Layer 2 共享运行时 setCdpLocale 三语热切换（侧栏/弹框/�
   });
   assert.ok(milestoneEn);
   assert.equal(/[\u4e00-\u9fff]/.test(milestoneEn.label), false, `宠物里程碑在英文模式不应含中文: ${milestoneEn.label}`);
-
-  const store = new mod.quoteTray.QuoteTrayStore();
-  const chip = store.addChip({ kind: 'code', content: 'const x = 1;', sourcePath: 'src/a.ts' });
-  assert.ok(chip);
-  assert.equal(/[\u4e00-\u9fff]/.test(chip.label), false, `引用托盘标签在英文模式不应含中文: ${chip.label}`);
+  assert.equal(typeof mod.pathHover.PathHoverPreviewController, 'function');
 
   // 2. 切换到繁体中文与切回简体中文
   mod.cdpI18n.setCdpLocale('zh-TW', null);

@@ -3,7 +3,6 @@
 
 import { normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import type {
-  BurnAuditReport,
   DetailedUsageBundle,
   HeatmapDay,
   QuotaBucketItem,
@@ -47,9 +46,6 @@ export interface UsageDashboardRenderInput {
   rich: RichUsageDashboardData | null;
   bundle: DetailedUsageBundle | null;
   analytics: UsageAnalyticsSummary | null;
-  burnAudit?: BurnAuditReport | null;
-  burnAuditLoading?: boolean;
-  burnAuditExpanded?: boolean;
   activeSessionFallbackTps: number | null;
   activeSessionFallbackTtft: number | null;
   loadingAnalytics: boolean;
@@ -1210,193 +1206,9 @@ export function renderUsageActivityTablePartial(input: {
   return { bodyHtml: tableHtml, reqTabLabel: `${pickLocaleText(locale, '请求明细', 'Requests')} · ${reqCountText}` };
 }
 
-/** 渲染紧凑高密度的「额度消耗体检」卡片（默认单行体检条，展开查看 4x 核验、水位分桶、Swarm/档位拆解与 Top 会话） */
-function renderOverviewBurnAuditCard(opts: {
-  audit: BurnAuditReport | null | undefined;
-  loading: boolean;
-  expanded: boolean;
-  esc: (s: string) => string;
-  locale?: string;
-}): string {
-  const { audit, loading, expanded, esc, locale } = opts;
-  const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
-
-  if (!audit) {
-    return `
-      <section class="ps-card ov-audit-card" aria-label="${esc(t('额度消耗体检', 'Burn & Cache-Loop Audit'))}">
-        <div class="ov-audit-head">
-          <div class="ov-audit-head-left">
-            <span class="ov-audit-title">${esc(t('额度消耗体检', 'Burn Audit'))}</span>
-            <span class="ov-audit-summary">${esc(loading ? t('正在扫描本地会话与日志…', 'Scanning local sessions & logs…') : t('点击扫描 4x 风险、长循环缓读与 Swarm 占比', 'Scan 4x risk, long-loop cache re-reads & Swarm share'))}</span>
-          </div>
-          <div class="ov-audit-actions">
-            <button type="button" id="burn-audit-refresh-btn" class="ps-btn ps-btn-secondary ps-btn-xs"${loading ? ' disabled' : ''}>${esc(loading ? t('体检中…', 'Scanning…') : t('立即体检', 'Run Audit'))}</button>
-          </div>
-        </div>
-      </section>
-    `;
-  }
-
-  const swarmRow = audit.sourceBreakdown.find((s) => s.id === 'swarm_worker');
-  const xhighRow = audit.effortBreakdown.find((e) => e.id === 'xhigh');
-  const isRisky4x = audit.customAgentRisk.status === 'warn';
-  const isHeavyLoop = audit.over200kTokenSharePercent >= 50 || (audit.compactionCount === 0 && audit.over200kTokenSharePercent >= 30);
-
-  const driverBadge = isRisky4x
-    ? { cls: 'is-danger', text: t('检出 4x/ACP 风险', '4x/ACP Risk') }
-    : isHeavyLoop
-      ? { cls: 'is-warn', text: t('长循环缓读放大', 'Cache-Loop Burn') }
-      : (swarmRow?.sharePercent ?? 0) >= 25
-        ? { cls: 'is-warn', text: t('Swarm 并发放大', 'Swarm Amplified') }
-        : (xhighRow?.sharePercent ?? 0) >= 75
-          ? { cls: 'is-info', text: t('高配档位偏多', 'XHigh Heavy') }
-          : { cls: 'is-ok', text: t('结构健康 · 零 4x', 'Healthy · No 4x') };
-
-  const step1Txt = audit.step1BaselineMedianTokens > 0
-    ? `${(audit.step1BaselineMedianTokens / 1000).toFixed(1)}K`
-    : '—';
-
-  const roleBadgeLabel = (role: string) => {
-    if (role === 'swarm') return 'Swarm';
-    if (role === 'subagent') return t('子代理', 'Sub');
-    if (role === 'cron') return 'Cron';
-    if (role === 'cli') return 'CLI';
-    return t('主对话', 'Main');
-  };
-
-  const detailBody = expanded
-    ? `
-      <div class="ov-audit-body">
-        <div class="ov-audit-meta-strip">
-          <span class="ov-audit-meta-pill ${isRisky4x ? 'is-danger' : 'is-ok'}" title="${esc(audit.customAgentRisk.summary)}">
-            ${esc(isRisky4x ? t('4x/ACP：发现风险', '4x/ACP: Risk found') : t('4x/ACP：未触发', '4x/ACP: Clean'))}
-          </span>
-          <span class="ov-audit-meta-pill">
-            ${esc(t(`真实 API 报错：${audit.errorBreakdown.apiNetworkErrors} 次 (${audit.errorBreakdown.apiErrorRatePercent}%)`, `API Errors: ${audit.errorBreakdown.apiNetworkErrors} (${audit.errorBreakdown.apiErrorRatePercent}%)`))}
-          </span>
-          <span class="ov-audit-meta-pill">
-            ${esc(t(`工具编辑失败：${audit.errorBreakdown.toolEditErrors} 次`, `Tool Edit Errors: ${audit.errorBreakdown.toolEditErrors}`))}
-          </span>
-          <span class="ov-audit-meta-pill ${audit.sidecarHealth.status === 'warn' ? 'is-warn' : ''}">
-            ${esc(t(`Sidecar 重启：${audit.sidecarHealth.restarts24h} 次 (0 Token)`, `Sidecar Restarts: ${audit.sidecarHealth.restarts24h} (0 Token)`))}
-          </span>
-          ${audit.cliStep1BaselineMedianTokens > 0 ? `<span class="ov-audit-meta-pill">${esc(t(`CLI 基底：${(audit.cliStep1BaselineMedianTokens / 1000).toFixed(1)}K`, `CLI Base: ${(audit.cliStep1BaselineMedianTokens / 1000).toFixed(1)}K`))}</span>` : ''}
-        </div>
-
-        <div class="ov-audit-grid">
-          <div class="ov-audit-col">
-            <div class="ov-audit-subhead">${esc(t('单步上下文水位消耗分桶', 'Input Burn by Context Size'))}</div>
-            ${audit.contextBuckets
-              .map((b) => {
-                const hot = b.id === '200-350k' || b.id === '350k+';
-                return `
-                  <div class="ov-audit-bar-row">
-                    <span class="ov-audit-bar-lbl ps-mono">${esc(b.label)}</span>
-                    <div class="ov-audit-bar-track">
-                      <span class="ov-audit-bar-fill${hot ? ' is-hot' : ''}" style="width:${Math.min(100, b.tokenSharePercent).toFixed(1)}%"></span>
-                    </div>
-                    <span class="ov-audit-bar-val ps-mono ps-tabular">${b.tokenSharePercent.toFixed(1)}% · ${fmtNum(b.totalInputTokens)}</span>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div class="ov-audit-col">
-            <div class="ov-audit-subhead">${esc(t('来源拆解与思考档位占比', 'Source Split & Reasoning Effort'))}</div>
-            ${audit.sourceBreakdown
-              .filter((s) => s.steps > 0 || s.id === 'main_chat' || s.id === 'swarm_worker')
-              .map(
-                (s) => `
-                  <div class="ov-audit-bar-row">
-                    <span class="ov-audit-bar-lbl">${esc(s.label)}</span>
-                    <div class="ov-audit-bar-track">
-                      <span class="ov-audit-bar-fill${s.id === 'swarm_worker' && s.sharePercent >= 25 ? ' is-warn' : ''}" style="width:${Math.min(100, s.sharePercent).toFixed(1)}%"></span>
-                    </div>
-                    <span class="ov-audit-bar-val ps-mono ps-tabular">${s.sharePercent.toFixed(1)}% · ${fmtNum(s.totalInputTokens)}</span>
-                  </div>
-                `
-              )
-              .join('')}
-            <div class="ov-audit-effort-chips">
-              ${audit.effortBreakdown
-                .map(
-                  (e) =>
-                    `<span class="ov-audit-chip${e.id === 'xhigh' && e.sharePercent >= 70 ? ' is-warn' : ''} ps-mono ps-tabular">${esc(e.label)} ${e.sharePercent.toFixed(1)}%</span>`
-                )
-                .join('')}
-            </div>
-          </div>
-        </div>
-
-        ${
-          audit.topSessions.length > 0
-            ? `
-          <div class="ov-audit-top">
-            <div class="ov-audit-subhead">${esc(t('消耗最高会话 Top 5', 'Top 5 Heaviest Sessions'))}</div>
-            <div class="ov-audit-top-list">
-              ${audit.topSessions
-                .slice(0, 5)
-                .map(
-                  (s) => `
-                    <div class="ov-audit-top-row">
-                      <span class="ov-audit-role-tag is-${esc(s.role)}">${esc(roleBadgeLabel(s.role))}</span>
-                      <span class="ov-audit-top-title" title="${esc(s.title)}">${esc(s.title)}</span>
-                      <span class="ov-audit-top-stat ps-mono ps-tabular">${fmtNum(s.totalInputTokens)} · ${esc(t('峰值', 'Peak'))} ${fmtNum(s.peakContextTokens)} · ${s.steps}${esc(t('步', 'st'))}</span>
-                    </div>
-                  `
-                )
-                .join('')}
-            </div>
-          </div>
-        `
-            : ''
-        }
-
-        <div class="ov-audit-recs">
-          ${audit.recommendations
-            .slice(0, 3)
-            .map(
-              (r) => `
-                <div class="ov-audit-rec is-${esc(r.severity)}">
-                  <strong>${esc(r.title)}</strong>
-                  <span>${esc(r.detail)}</span>
-                </div>
-              `
-            )
-            .join('')}
-        </div>
-      </div>
-    `
-    : '';
-
-  return `
-    <section class="ps-card ov-audit-card" aria-label="${esc(t('额度消耗体检', 'Burn & Cache-Loop Audit'))}">
-      <div class="ov-audit-head">
-        <div class="ov-audit-head-left">
-          <span class="ov-audit-title">${esc(t('额度消耗体检', 'Burn Audit'))}</span>
-          <span class="ov-audit-badge ${driverBadge.cls}">${esc(driverBadge.text)}</span>
-          <div class="ov-audit-kpis ps-mono ps-tabular">
-            <span class="${audit.over200kTokenSharePercent >= 50 ? 'is-hot' : ''}">${esc(t('>200K 占', '>200K'))} ${audit.over200kTokenSharePercent.toFixed(1)}%</span>
-            <span class="${audit.compactionCount === 0 && audit.over200kTokenSharePercent >= 30 ? 'is-hot' : ''}">${esc(t('压缩', 'Compact'))} ${audit.compactionCount}</span>
-            <span>${esc(t('缓读', 'Cache'))} ${audit.cacheReadRatioPercent.toFixed(1)}%</span>
-            <span>Swarm ${(swarmRow?.sharePercent ?? 0).toFixed(1)}%</span>
-            <span>${esc(t('基底', 'Base'))} ${step1Txt}</span>
-          </div>
-        </div>
-        <div class="ov-audit-actions">
-          <button type="button" id="burn-audit-toggle-btn" class="ps-btn ps-btn-secondary ps-btn-xs" aria-expanded="${expanded ? 'true' : 'false'}">${esc(expanded ? t('收起详情', 'Collapse') : t('展开归因', 'Details'))}</button>
-          <button type="button" id="burn-audit-refresh-btn" class="ps-btn ps-btn-secondary ps-btn-xs"${loading ? ' disabled' : ''}>${esc(loading ? t('体检中…', 'Scanning…') : t('刷新', 'Refresh'))}</button>
-        </div>
-      </div>
-      ${detailBody}
-    </section>
-  `;
-}
-
 /** 全局总览完整页面视图（对齐 ADG design/surfaces/overview.tsx OverviewSurface） */
 export function renderUsageOverviewSection(input: UsageDashboardRenderInput): string {
-  const { quota, rich, bundle, analytics: a, burnAudit, burnAuditLoading, burnAuditExpanded, state, esc, loadingAnalytics, locale } = input;
+  const { quota, rich, bundle, analytics: a, state, esc, loadingAnalytics, locale } = input;
   const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
 
   const totalTokens = rich?.totalTokens ?? bundle?.totalTokens ?? a?.totalTokens ?? 0;
@@ -1499,14 +1311,6 @@ export function renderUsageOverviewSection(input: UsageDashboardRenderInput): st
         esc,
         locale
       )}
-
-      ${renderOverviewBurnAuditCard({
-        audit: burnAudit,
-        loading: Boolean(burnAuditLoading),
-        expanded: Boolean(burnAuditExpanded),
-        esc,
-        locale
-      })}
 
       ${renderOverviewTrendCard({
         buckets,

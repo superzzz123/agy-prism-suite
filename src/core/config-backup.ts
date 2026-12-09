@@ -1,4 +1,4 @@
-// 插件全量配置导出、脱敏迁移与导入恢复模块（纯 Node 标准库，覆盖 settings、提示词片段、会话分区规则与自定义语言包）
+// 插件全量配置导出、脱敏迁移与导入恢复模块（纯 Node 标准库，覆盖 settings、会话分区规则与自定义语言包）
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -19,26 +19,11 @@ import type {
   ConfigBackupSummary,
   LocalBackupFileEntry,
   PluginSettings,
-  PromptSnippetItem,
   SessionTaxonomyStore
 } from '../shared/types.js';
-import {
-  DEFAULT_PROMPT_SNIPPETS,
-  loadPromptSnippetsFile,
-  sanitizePromptSnippetInput,
-  sanitizePromptSnippetList,
-  savePromptSnippetsFile
-} from './control-actions.js';
 import { saveCustomLocalePack, sanitizeCustomLocalePack, scanCustomLocalePacks } from './locale-loader.js';
 import { loadTaxonomyStore, normalizeTaxonomyStore, saveTaxonomyStore } from './session-taxonomy.js';
 
-export {
-  DEFAULT_PROMPT_SNIPPETS,
-  loadPromptSnippetsFile,
-  sanitizePromptSnippetInput,
-  sanitizePromptSnippetList,
-  savePromptSnippetsFile
-};
 export type { ConfigBackupImportDetail, ConfigBackupMode, ConfigBackupSummary, LocalBackupFileEntry };
 
 export const CONFIG_BACKUP_SCHEMA_V2 = 'agy-prism-suite-backup-v2';
@@ -47,7 +32,6 @@ const MAX_LOCAL_BACKUPS = 20;
 const MAX_CUSTOM_LOCALES = 32;
 const SAFE_BACKUP_FILENAME_RE = /^[A-Za-z0-9._-]+\.json$/;
 const AUTO_BACKUP_FILE_RE = /^agy-prism-backup-(full|sanitized)-\d{8}-\d{6}(?:-[0-9a-f]{4,8})?\.json$/;
-const USER_HOME_PATH_RE = /(?:\/(?:Users|home|root)(?:\/|$)|[A-Za-z]:[\\/]Users(?:[\\/]|$))/i;
 
 export interface ConfigBackupExportResult {
   ok: true;
@@ -76,27 +60,6 @@ export function resolveBackupsDir(dataDir: string): string {
 function formatBackupStamp(now: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-}
-
-function sanitizeSnippetsForShare(items: PromptSnippetItem[], strippedFields: string[]): PromptSnippetItem[] {
-  let contentRedacted = false;
-  let pathStripped = false;
-  const result = items.map((item) => {
-    const next = { ...item, tags: [...(item.tags ?? [])] };
-    const safeContent = redactSecrets(next.content);
-    if (safeContent !== next.content) {
-      next.content = safeContent;
-      contentRedacted = true;
-    }
-    if (next.projectKey && USER_HOME_PATH_RE.test(next.projectKey)) {
-      delete next.projectKey;
-      pathStripped = true;
-    }
-    return next;
-  });
-  if (contentRedacted) strippedFields.push('promptSnippets.content');
-  if (pathStripped) strippedFields.push('promptSnippets.projectKey');
-  return result;
 }
 
 function sanitizeTaxonomyForShare(store: SessionTaxonomyStore, strippedFields: string[]): SessionTaxonomyStore {
@@ -190,7 +153,7 @@ export function listConfigBackups(dataDir: string): LocalBackupFileEntry[] {
 }
 
 /**
- * 导出插件配置备份（覆盖全部 15 个 settings 节、;; 提示词片段、会话分区/标签/自动归类规则与自定义语言包）
+ * 导出插件配置备份（覆盖全部 settings 节、会话分区/标签/自动归类规则与自定义语言包）
  * - mode='full'：完整导出全部配置信息（含 Webhook、自定义提示词与本机前缀原值），便于个人备份与完整迁移
  * - mode='sanitized'：脱敏导出（清除 Webhook URL、含凭据仓库与本机路径前缀），便于对外分享
  */
@@ -202,24 +165,20 @@ export function exportConfigBackup(
   const now = new Date();
   const exportedAtIso = now.toISOString();
   const rawSettings = loadSettings(dataDir);
-  const rawSnippets = loadPromptSnippetsFile(dataDir);
   const rawTaxonomy = loadTaxonomyStore(dataDir);
   const customLocales = scanCustomLocalePacks(dataDir);
 
   const strippedFields: string[] = [];
   let exportedSettings: PluginSettings;
-  let exportedSnippets: PromptSnippetItem[];
   let exportedTaxonomy: SessionTaxonomyStore;
 
   if (mode === 'full') {
     exportedSettings = structuredClone(rawSettings);
-    exportedSnippets = structuredClone(rawSnippets.items);
     exportedTaxonomy = structuredClone(rawTaxonomy);
   } else {
     const sanitized = sanitizeSettingsForExport(rawSettings);
     exportedSettings = sanitized.settings;
     strippedFields.push(...sanitized.strippedFields);
-    exportedSnippets = sanitizeSnippetsForShare(rawSnippets.items, strippedFields);
     exportedTaxonomy = sanitizeTaxonomyForShare(rawTaxonomy, strippedFields);
   }
 
@@ -229,11 +188,6 @@ export function exportConfigBackup(
     exportedAtIso,
     strippedFields,
     settings: exportedSettings,
-    promptSnippets: {
-      version: 1,
-      isDefault: rawSnippets.isDefault,
-      items: exportedSnippets
-    },
     sessionTaxonomy: exportedTaxonomy,
     customLocales: customLocales.map((pack) => ({
       code: pack.code,
@@ -266,8 +220,6 @@ export function exportConfigBackup(
     ...(savedPath ? { savedPath } : {}),
     summary: {
       settingsSections: KNOWN_SETTING_SECTIONS.length,
-      snippetsCount: exportedSnippets.length,
-      snippetsIsDefault: rawSnippets.isDefault,
       foldersCount: exportedTaxonomy.folders.length,
       tagsCount: exportedTaxonomy.tags.length,
       autoRulesCount: exportedTaxonomy.autoRules.length,
@@ -363,18 +315,11 @@ export function importConfigBackup(
     const hasKnownSettingSection = KNOWN_SETTING_SECTIONS.some(
       (key) => settingsPayload[key] && typeof settingsPayload[key] === 'object' && !Array.isArray(settingsPayload[key])
     );
-    const rawSnippetsObj = parsed.promptSnippets;
-    const rawSnippetItems = Array.isArray(rawSnippetsObj)
-      ? rawSnippetsObj
-      : rawSnippetsObj && typeof rawSnippetsObj === 'object' && !Array.isArray(rawSnippetsObj)
-        ? (rawSnippetsObj as Record<string, unknown>).items
-        : undefined;
-    const hasSnippetsPayload = Array.isArray(rawSnippetItems);
     const hasTaxonomyPayload =
       Boolean(parsed.sessionTaxonomy) && typeof parsed.sessionTaxonomy === 'object' && !Array.isArray(parsed.sessionTaxonomy);
     const hasLocalesPayload = Array.isArray(parsed.customLocales);
 
-    if (!hasKnownSettingSection && !(isV2 && (hasSnippetsPayload || hasTaxonomyPayload || hasLocalesPayload))) {
+    if (!hasKnownSettingSection && !(isV2 && (hasTaxonomyPayload || hasLocalesPayload))) {
       return { ok: false, error: '未识别到有效的 Agy Prism Suite 配置节，已中止导入避免覆盖本机设置' };
     }
 
@@ -395,23 +340,6 @@ export function importConfigBackup(
         cleaned.fastSuite.upstreamRepo = current.fastSuite.upstreamRepo;
       }
       savedSettings = saveSettings(dataDir, cleaned, { replaceCacheTtlOverrides: true });
-    }
-
-    let snippetsRestored = false;
-    let snippetsCount = 0;
-    if (hasSnippetsPayload) {
-      const sanitizedItems = sanitizePromptSnippetList(rawSnippetItems);
-      const isDefaultFlag =
-        rawSnippetsObj && typeof rawSnippetsObj === 'object' && !Array.isArray(rawSnippetsObj)
-          ? (rawSnippetsObj as Record<string, unknown>).isDefault === true
-          : false;
-      // 非默认自定义列表或已存在自定义片段文件时才覆盖落盘，避免无意义创建默认副本
-      const snippetFileExists = existsSync(join(dataDir, 'prompt-snippets.json'));
-      if (!isDefaultFlag || snippetFileExists) {
-        savePromptSnippetsFile(dataDir, sanitizedItems);
-        snippetsRestored = true;
-        snippetsCount = sanitizedItems.length;
-      }
     }
 
     let taxonomyRestored = false;
@@ -451,8 +379,6 @@ export function importConfigBackup(
       backupType,
       imported: {
         settings: hasKnownSettingSection,
-        snippetsRestored,
-        snippetsCount,
         taxonomyRestored,
         foldersCount,
         tagsCount,

@@ -42,11 +42,11 @@ function createTempDir(t) {
   return dir;
 }
 
-test('全量配置备份：导出并完整还原 settings、提示词片段、分区标签归类规则与自定义语言包', (t) => {
+test('全量配置备份：导出并完整还原 settings、分区标签归类规则与自定义语言包', (t) => {
   const srcDir = createTempDir(t);
   const dstDir = createTempDir(t);
 
-  // 1) 在源目录写入完整四类配置
+  // 1) 在源目录写入完整配置
   settingsMod.saveSettings(srcDir, {
     appearance: { theme: 'tokyo', accentPreset: 'cobalt', motionLevel: 'subtle', compactDensity: true },
     autoTitle: { enabled: true, model: 'gemini-3.8-flash', customPrompt: '请输出简短中文标题' },
@@ -57,26 +57,9 @@ test('全量配置备份：导出并完整还原 settings、提示词片段、�
       webhookProvider: 'feishu',
       webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/full-backup-secret-123'
     },
-    guardrails: {
-      readonlyCommandAllowlistEnabled: true,
-      readonlyCommandCustomPrefixes: ['/Users/demo/bin/my-readonly-tool', 'git log']
-    },
     workspaceUx: { quickSwitcherShortcut: 'mod+k', edgeDockEnabled: true },
     layer2Cdp: { enabled: true, mascot: true, mascotRoster: ['prism-sprite', 'quantum-fox', 'quad-star'] }
   });
-
-  backupMod.savePromptSnippetsFile(srcDir, [
-    {
-      id: 'custom-1',
-      trigger: 'deploy',
-      title: '发布前检查',
-      content: '检查分支、单测和构建产物',
-      scope: 'project',
-      projectKey: '/Users/demo/work/app',
-      tags: ['release'],
-      updatedAtMs: 1700000000000
-    }
-  ]);
 
   let store = taxonomyMod.loadTaxonomyStore(srcDir);
   const folderRes = taxonomyMod.createFolder(store, { projectKey: '/Users/demo/work/app', name: '核心需求', color: '#3b82f6' });
@@ -117,7 +100,6 @@ test('全量配置备份：导出并完整还原 settings、提示词片段、�
   assert.deepEqual(exported.strippedFields, []);
   assert.ok(exported.savedPath && existsSync(exported.savedPath));
   assert.equal(exported.summary.settingsSections, settingsMod.KNOWN_SETTING_SECTIONS.length);
-  assert.equal(exported.summary.snippetsCount, 1);
   assert.equal(exported.summary.foldersCount, 1);
   assert.equal(exported.summary.tagsCount, 1);
   assert.equal(exported.summary.autoRulesCount, 1);
@@ -125,7 +107,6 @@ test('全量配置备份：导出并完整还原 settings、提示词片段、�
   assert.equal(exported.summary.customLocalesCount, 1);
   assert.equal(exported.summary.includesSecrets, true);
   assert.ok(exported.json.includes('full-backup-secret-123'));
-  assert.ok(exported.json.includes('/Users/demo/bin/my-readonly-tool'));
 
   // 本机备份列表可列出刚生成的存档
   const listed = backupMod.listConfigBackups(srcDir);
@@ -138,8 +119,6 @@ test('全量配置备份：导出并完整还原 settings、提示词片段、�
   assert.equal(imported.ok, true);
   assert.equal(imported.backupType, 'full');
   assert.equal(imported.imported.settings, true);
-  assert.equal(imported.imported.snippetsRestored, true);
-  assert.equal(imported.imported.snippetsCount, 1);
   assert.equal(imported.imported.taxonomyRestored, true);
   assert.equal(imported.imported.foldersCount, 1);
   assert.equal(imported.imported.tagsCount, 1);
@@ -155,12 +134,6 @@ test('全量配置备份：导出并完整还原 settings、提示词片段、�
   assert.equal(restoredSettings.notifications.webhookEnabled, true);
   assert.equal(restoredSettings.notifications.webhookUrl, 'https://open.feishu.cn/open-apis/bot/v2/hook/full-backup-secret-123');
   assert.deepEqual(restoredSettings.layer2Cdp.mascotRoster, ['prism-sprite', 'quantum-fox', 'quad-star']);
-  assert.ok(restoredSettings.guardrails.readonlyCommandCustomPrefixes.includes('/Users/demo/bin/my-readonly-tool'));
-
-  const restoredSnippets = backupMod.loadPromptSnippetsFile(dstDir);
-  assert.equal(restoredSnippets.isDefault, false);
-  assert.equal(restoredSnippets.items.length, 1);
-  assert.equal(restoredSnippets.items[0].trigger, 'deploy');
 
   const restoredTaxonomy = taxonomyMod.loadTaxonomyStore(dstDir);
   assert.equal(restoredTaxonomy.folders[0].name, '核心需求');
@@ -178,29 +151,13 @@ test('配置备份安全边界：脱敏导出、默认不覆写 Webhook、路径
   const dir = createTempDir(t);
   settingsMod.saveSettings(dir, {
     notifications: { webhookEnabled: true, webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig' },
-    guardrails: { readonlyCommandCustomPrefixes: ['/Users/alice/secret-bin'] }
+    telemetry: { webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig' }
   });
-  backupMod.savePromptSnippetsFile(dir, [
-    {
-      id: 'sec-1',
-      trigger: 's',
-      title: '含令牌',
-      content: 'Authorization: Bearer sk-1234567890abcdef123456',
-      scope: 'project',
-      projectKey: '/Users/alice/private-repo',
-      tags: [],
-      updatedAtMs: 0
-    }
-  ]);
 
   // 脱敏模式自动剔除凭据与个人路径
   const sanitized = backupMod.exportConfigBackup(dir, { mode: 'sanitized', saveToFile: true });
   assert.ok(!sanitized.json.includes('local-orig'));
-  assert.ok(!sanitized.json.includes('sk-1234567890abcdef123456'));
-  assert.ok(!sanitized.json.includes('/Users/alice/private-repo'));
   assert.ok(sanitized.strippedFields.includes('notifications.webhookUrl'));
-  assert.ok(sanitized.strippedFields.includes('promptSnippets.content'));
-  assert.ok(sanitized.strippedFields.includes('promptSnippets.projectKey'));
 
   // restoreSecrets 未开启时，外部恶意 webhookUrl 不可覆盖本机配置
   const external = JSON.parse(sanitized.json);
@@ -246,7 +203,7 @@ test('配置备份安全边界：脱敏导出、默认不覆写 Webhook、路径
   assert.equal(rawSettingsImport.settings.appearance.theme, 'paper');
 });
 
-test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 8 分组全部为统一抽屉且保留全量备份入口', () => {
+test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 7 分组全部为统一抽屉且保留全量备份入口', () => {
   const baseOverview = (enabled) => ({
     pluginVersion: '0.3.0',
     dataDir: '/tmp/prism',
@@ -264,7 +221,7 @@ test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 8 分�
     assert.match(sidebarHtml, /data-settings-sec="backup"[\s\S]*?>备份与导入</);
   }
 
-  // 2) 桌面增强二级页：顶部页头 + 抽屉工具栏 + 8 个统一 <details class="ps-card ps-drawer"> 抽屉，零旧平铺子组
+  // 2) 桌面增强二级页：顶部页头 + 抽屉工具栏 + 7 个统一 <details class="ps-card ps-drawer"> 抽屉，零旧平铺子组
   const desktopHtml = settingsViewMod.renderSettingsView({
     data: baseOverview(true),
     sectionFilter: 'desktop',
@@ -284,8 +241,6 @@ test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 8 分�
     'settings-desktop-model-drawer',
     'settings-ux-files-drawer',
     'settings-ux-space-drawer',
-    'settings-ux-input-drawer',
-    'settings-snippets-drawer',
     'settings-folders-drawer',
     'settings-autorules-drawer'
   ];
@@ -293,7 +248,7 @@ test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 8 分�
     assert.match(desktopHtml, new RegExp(`<details id="${id}" class="ps-card ps-drawer"`), id);
   }
   const summaries = [...desktopHtml.matchAll(/<summary class="ps-row ps-drawer-summary">/g)];
-  assert.equal(summaries.length, 9);
+  assert.equal(summaries.length, 7);
   // 遵循现代 Web 无障碍规范：summary 内绝不嵌套 h1-h6 标题元素
   for (const [, summaryBody] of desktopHtml.matchAll(/<summary[^>]*>([\s\S]*?)<\/summary>/g)) {
     assert.doesNotMatch(summaryBody, /<h[1-6]\b/i);
@@ -492,9 +447,7 @@ test('前端交互：桌面抽屉全部展开/收起同步、重绘保留展开�
             json: JSON.stringify({ schema: backupMod.CONFIG_BACKUP_SCHEMA_V2, backupType: 'full', settings: baseSettings }),
             strippedFields: [],
             summary: {
-              settingsSections: 15,
-              snippetsCount: 7,
-              snippetsIsDefault: true,
+              settingsSections: settingsMod.KNOWN_SETTING_SECTIONS.length,
               foldersCount: 2,
               tagsCount: 3,
               autoRulesCount: 1,
@@ -513,8 +466,6 @@ test('前端交互：桌面抽屉全部展开/收起同步、重绘保留展开�
             backupType: 'full',
             imported: {
               settings: true,
-              snippetsRestored: true,
-              snippetsCount: 7,
               taxonomyRestored: true,
               foldersCount: 2,
               tagsCount: 3,
@@ -663,9 +614,6 @@ test('MCP 端到端：dist/mcp-server.mjs 通过 app_settings_backup 完整导�
     appearance: { theme: 'aurora', accentPreset: 'iris' },
     notifications: { webhookEnabled: true, webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/mcp-e2e-secret' }
   });
-  backupMod.savePromptSnippetsFile(srcDir, [
-    { id: 'e2e-snip', trigger: 'check', title: '发布自检', content: '核对所有配置', scope: 'global', tags: [], updatedAtMs: 0 }
-  ]);
 
   const expResp = await runMcp(srcDir, 'app_settings_backup', { action: 'export', mode: 'full', saveToFile: true });
   const exp = expResp?.result?.structuredContent;
@@ -673,7 +621,6 @@ test('MCP 端到端：dist/mcp-server.mjs 通过 app_settings_backup 完整导�
   assert.equal(exp?.mode, 'full');
   assert.ok(exp?.savedPath && existsSync(exp.savedPath));
   assert.ok(exp.json.includes('mcp-e2e-secret'));
-  assert.ok(exp.json.includes('e2e-snip'));
 
   const listResp = await runMcp(srcDir, 'app_settings_backup', { action: 'list_backups' });
   assert.equal(listResp?.result?.structuredContent?.ok, true);
@@ -688,7 +635,4 @@ test('MCP 端到端：dist/mcp-server.mjs 通过 app_settings_backup 完整导�
   assert.equal(imp?.ok, true);
   assert.equal(imp?.settings?.appearance?.theme, 'aurora');
   assert.equal(imp?.settings?.notifications?.webhookUrl, 'https://open.feishu.cn/open-apis/bot/v2/hook/mcp-e2e-secret');
-  assert.equal(imp?.imported?.snippetsRestored, true);
-  assert.equal(imp?.imported?.snippetsCount, 1);
-  assert.equal(backupMod.loadPromptSnippetsFile(dstDir).items[0].trigger, 'check');
 });

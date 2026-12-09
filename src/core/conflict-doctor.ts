@@ -2,23 +2,290 @@
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
-import { readFileTailUtf8 } from '../shared/security-utils.js';
+import { readFileTailUtf8, redactSecrets } from '../shared/security-utils.js';
 import type {
   ConflictDoctorReport,
+  CustomAgentRiskReport,
   PluginAgentFootprintItem,
   PluginAgentFootprintSummary,
   PluginConflictItem,
+  SidecarHealthSummary,
   SkillFootprintSummary
 } from '../shared/types.js';
-import {
-  readSidecarHealthSummary,
-  scanCustomAgentRisk,
-  scanLanguageServerLogTail
-} from './burn-audit.js';
-import { readCliStatusLineState } from './cli-wiring.js';
 import { diagnosePlatformRuntime } from './platform-env.js';
+
+export interface LanguageServerLogAudit {
+  logScanned: boolean;
+  customAgentHits: number;
+  acpHits: number;
+  http503Count: number;
+  http429Count: number;
+  sidecarRetryHits: number;
+  lastSidecarRetryLine: string;
+}
+
+const LOG_TAIL_MAX_BYTES = 4 * 1024 * 1024;
+const RX_LOG_503 = /(?:status[=: ]+503|HTTP\/[\d.]+ 503|code[=: ]+503|\b503 Service|ServiceUnavailable)/i;
+const RX_LOG_429 = /(?:status[=: ]+429|HTTP\/[\d.]+ 429|code[=: ]+429|\b429 Too Many|RESOURCE_EXHAUSTED)/i;
+const RX_LOG_CUSTOM_AGENT = /(?:--agent\b|custom[_-]?agent)/i;
+const RX_LOG_ACP = /\bacp\b|agent.?client.?protocol/i;
+const RX_LOG_SIDECAR_RETRY = /Retrying sidecar\s+agy-prism-suite\/prism-ui/i;
+const RX_LOG_NOISE_SKIP = /(?:Clearcut dropped|csrf_interceptor|Monitor\s+sir_flash_lite|Monitor\s+agy_tool_safety)/i;
+
+const SAFE_AGENT_DIR_ENTRIES = new Set([
+  'skills',
+  'skills.json',
+  'plugins.json',
+  'mcp_config.json',
+  'rules',
+  '.skill-lock.json',
+  '.DS_Store',
+  'README.md'
+]);
+
+/** 解析当前平台 Antigravity language_server.log 默认路径。 */
+export function resolveDefaultLanguageServerLogPath(home = homedir(), platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') {
+    return join(home, 'Library', 'Logs', 'Antigravity', 'language_server.log');
+  }
+  if (platform === 'win32') {
+    const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming');
+    return join(appData, 'Antigravity', 'logs', 'language_server.log');
+  }
+  return join(home, '.config', 'Antigravity', 'logs', 'language_server.log');
+}
+
+/** 只读扫描 language_server.log 尾部（上限 4MB），精准统计自定义 Agent/ACP、真实 503/429 与 Sidecar 重试。 */
+export function scanLanguageServerLogTail(logPath?: string): LanguageServerLogAudit {
+  const target = (logPath || '').trim() || resolveDefaultLanguageServerLogPath();
+  const empty: LanguageServerLogAudit = {
+    logScanned: false,
+    customAgentHits: 0,
+    acpHits: 0,
+    http503Count: 0,
+    http429Count: 0,
+    sidecarRetryHits: 0,
+    lastSidecarRetryLine: ''
+  };
+  if (!target || !existsSync(target)) return empty;
+  const tail = readFileTailUtf8(target, LOG_TAIL_MAX_BYTES);
+  if (!tail) return empty;
+
+  let customAgentHits = 0;
+  let acpHits = 0;
+  let http503Count = 0;
+  let http429Count = 0;
+  let sidecarRetryHits = 0;
+  let lastSidecarRetryLine = '';
+
+  for (const line of tail.content.split('\n')) {
+    if (!line) continue;
+    if (RX_LOG_SIDECAR_RETRY.test(line)) {
+      sidecarRetryHits++;
+      lastSidecarRetryLine = redactSecrets(line.trim()).slice(0, 160);
+      continue;
+    }
+    if (RX_LOG_NOISE_SKIP.test(line)) continue;
+    if (RX_LOG_CUSTOM_AGENT.test(line)) customAgentHits++;
+    if (RX_LOG_ACP.test(line)) acpHits++;
+    if (RX_LOG_503.test(line)) http503Count++;
+    if (RX_LOG_429.test(line)) http429Count++;
+  }
+
+  return {
+    logScanned: true,
+    customAgentHits,
+    acpHits,
+    http503Count,
+    http429Count,
+    sidecarRetryHits,
+    lastSidecarRetryLine
+  };
+}
+
+function inspectDotAgentsDirectory(
+  dirPath: string,
+  locale?: string
+): { path: string; hasCustomAgentDefs: boolean; note: string } | null {
+  try {
+    const lst = lstatSync(dirPath);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return null;
+    const entries = readdirSync(dirPath);
+    const agentDefs: string[] = [];
+
+    for (const entry of entries) {
+      if (entry === 'agents') {
+        const sub = join(dirPath, entry);
+        try {
+          if (statSync(sub).isDirectory()) {
+            const subItems = readdirSync(sub).filter((f) => !f.startsWith('.') && /\.(?:md|json|ya?ml|toml)$/i.test(f));
+            if (subItems.length > 0) agentDefs.push(`agents/ (${subItems.length})`);
+          }
+        } catch {
+          // 忽略不可读子目录
+        }
+      } else if (/\.agent\.(?:md|json|ya?ml)$/i.test(entry) || /^agent\.(?:json|ya?ml)$/i.test(entry)) {
+        agentDefs.push(entry);
+      } else if (!SAFE_AGENT_DIR_ENTRIES.has(entry) && !entry.startsWith('.')) {
+        const full = join(dirPath, entry);
+        try {
+          if (statSync(full).isFile() && /\.(?:md|json|ya?ml)$/i.test(entry) && /agent/i.test(entry)) {
+            agentDefs.push(entry);
+          }
+        } catch {
+          // 忽略异常条目
+        }
+      }
+    }
+
+    const displayPath = dirPath.replace(homedir(), '~');
+    if (agentDefs.length > 0) {
+      return {
+        path: displayPath,
+        hasCustomAgentDefs: true,
+        note: pickLocaleText(
+          locale,
+          `发现自定义 Agent 定义：${agentDefs.slice(0, 3).join(', ')}（可能触发 4x 自定义 Agent 计费）`,
+          `Custom agent definitions found: ${agentDefs.slice(0, 3).join(', ')} (may trigger 4x custom-agent quota)`
+        )
+      };
+    }
+    return {
+      path: displayPath,
+      hasCustomAgentDefs: false,
+      note: pickLocaleText(
+        locale,
+        `仅含 ${entries.filter((e) => !e.startsWith('.')).slice(0, 4).join(', ') || '空目录'}，无自定义 Agent 定义`,
+        `Contains only ${entries.filter((e) => !e.startsWith('.')).slice(0, 4).join(', ') || 'empty dir'}; no custom agent definitions`
+      )
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 扫描工作区、祖先目录与家目录的 .agents/.agent，结合日志核验 4x 自定义 Agent / ACP 风险。 */
+export function scanCustomAgentRisk(options: {
+  workspaceDir?: string;
+  homeDir?: string;
+  logAudit?: LanguageServerLogAudit;
+  languageServerLogPath?: string;
+  locale?: string;
+}): CustomAgentRiskReport {
+  const home = options.homeDir || homedir();
+  const logAudit = options.logAudit ?? scanLanguageServerLogTail(options.languageServerLogPath);
+  const candidateRoots = new Set<string>();
+  candidateRoots.add(resolve(home));
+
+  if (options.workspaceDir && existsSync(options.workspaceDir)) {
+    let cur = resolve(options.workspaceDir);
+    for (let depth = 0; depth < 5; depth++) {
+      candidateRoots.add(cur);
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+
+  const workspaceAgentDirs: CustomAgentRiskReport['workspaceAgentDirs'] = [];
+  const seenDirs = new Set<string>();
+  for (const root of candidateRoots) {
+    for (const dotName of ['.agents', '.agent']) {
+      const candidate = join(root, dotName);
+      if (seenDirs.has(candidate) || !existsSync(candidate)) continue;
+      seenDirs.add(candidate);
+      const inspected = inspectDotAgentsDirectory(candidate, options.locale);
+      if (inspected) workspaceAgentDirs.push(inspected);
+    }
+  }
+
+  const riskyDirs = workspaceAgentDirs.filter((d) => d.hasCustomAgentDefs);
+  const hasRisk = logAudit.customAgentHits > 0 || logAudit.acpHits > 0 || riskyDirs.length > 0;
+
+  let summary: string;
+  if (hasRisk) {
+    const parts: string[] = [];
+    if (logAudit.customAgentHits > 0) parts.push(`custom_agent=${logAudit.customAgentHits}`);
+    if (logAudit.acpHits > 0) parts.push(`acp=${logAudit.acpHits}`);
+    if (riskyDirs.length > 0) parts.push(`${riskyDirs.length} .agents dir`);
+    summary = pickLocaleText(
+      options.locale,
+      `检测到潜在自定义 Agent / ACP 触发痕迹（${parts.join(' · ')}），建议核对是否误切第三方或自定义 Agent`,
+      `Potential custom agent / ACP signals detected (${parts.join(' · ')}); verify default built-in agent is selected.`
+    );
+  } else {
+    summary = pickLocaleText(
+      options.locale,
+      '未检测到自定义 Agent / ACP（4x 扣费）调用痕迹，工作区亦无自定义 Agent 定义',
+      'No custom agent / ACP (4x quota) activity detected in logs or workspace .agents folders.'
+    );
+  }
+
+  return {
+    status: hasRisk ? 'warn' : 'safe',
+    logScanned: logAudit.logScanned,
+    logCustomAgentHits: logAudit.customAgentHits,
+    logAcpHits: logAudit.acpHits,
+    workspaceAgentDirs,
+    summary
+  };
+}
+
+/** 读取 Sidecar 生命周期记录并结合日志重试计数，输出近 24h 健康状态。 */
+export function readSidecarHealthSummary(options: {
+  dataDir?: string;
+  logAudit?: LanguageServerLogAudit;
+  languageServerLogPath?: string;
+  nowMs?: number;
+}): SidecarHealthSummary {
+  const nowMs = options.nowMs ?? Date.now();
+  const cutoffMs = nowMs - 24 * 60 * 60_000;
+  const logAudit = options.logAudit ?? scanLanguageServerLogTail(options.languageServerLogPath);
+
+  let lifecycleStarts24h = 0;
+  let lastEventAtMs: number | null = null;
+  let lastErrorDetail = '';
+
+  if (options.dataDir) {
+    const filePath = join(options.dataDir, 'sidecar-health.json');
+    try {
+      if (existsSync(filePath) && !lstatSync(filePath).isSymbolicLink()) {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+          events?: Array<{ tsMs?: number; event?: string; detail?: string }>;
+        };
+        if (Array.isArray(parsed.events)) {
+          for (const ev of parsed.events) {
+            if (typeof ev.tsMs !== 'number' || ev.tsMs < cutoffMs) continue;
+            if (lastEventAtMs === null || ev.tsMs > lastEventAtMs) lastEventAtMs = ev.tsMs;
+            if (ev.event === 'start') lifecycleStarts24h++;
+            if (ev.event === 'error' && typeof ev.detail === 'string' && ev.detail.trim()) {
+              lastErrorDetail = redactSecrets(ev.detail.trim()).slice(0, 140);
+            }
+          }
+        }
+      }
+    } catch {
+      // 忽略损坏健康记录
+    }
+  }
+
+  const lifecycleRestarts = Math.max(0, lifecycleStarts24h - 1);
+  const restarts24h = Math.max(lifecycleRestarts, logAudit.sidecarRetryHits);
+  if (!lastErrorDetail && logAudit.lastSidecarRetryLine) {
+    lastErrorDetail = logAudit.lastSidecarRetryLine;
+  }
+
+  return {
+    status: restarts24h >= 5 ? 'warn' : 'healthy',
+    restarts24h,
+    lifecycleStarts24h,
+    logRetryHits: logAudit.sidecarRetryHits,
+    lastEventAtMs,
+    lastErrorDetail
+  };
+}
 
 const KNOWN_OVERLAP_PATTERNS: Array<{
   match: RegExp;
@@ -80,17 +347,6 @@ function scanSkillsDir(
     // 忽略目录异常
   }
   return out;
-}
-
-function readPreToolGuardHookEnabled(pluginRoot: string): boolean {
-  try {
-    const hooksPath = join(pluginRoot, 'hooks.json');
-    if (!existsSync(hooksPath)) return false;
-    const cfg = JSON.parse(readFileSync(hooksPath, 'utf8')) as Record<string, { enabled?: boolean }>;
-    return cfg['prism-pre-tool-guard']?.enabled === true;
-  } catch {
-    return false;
-  }
 }
 
 export interface ConflictDoctorOptions {
@@ -225,7 +481,7 @@ function readDisabledPluginIds(pluginsDir: string, explicitConfigPath?: string):
 }
 
 /**
- * 扫描已装插件潜在冲突、Skills 基线字节开销（含已启用插件内置 Skills）及 CLI StatusLine 接线状态
+ * 扫描已装插件潜在冲突与 Skills 基线字节开销（含已启用插件内置 Skills）
  */
 export function runConflictDoctor(
   pluginRoot: string,
@@ -412,8 +668,6 @@ export function runConflictDoctor(
     agentFootprint,
     customAgentRisk,
     sidecarHealth,
-    cliHudState: readCliStatusLineState(pluginRoot, { cliDir: options?.cliDir }),
-    platformEnv: diagnosePlatformRuntime({ appDataDir: options?.appDataDir, cliDir: options?.cliDir, locale: options?.locale }),
-    preToolGuardHookEnabled: readPreToolGuardHookEnabled(pluginRoot)
+    platformEnv: diagnosePlatformRuntime({ appDataDir: options?.appDataDir, cliDir: options?.cliDir, locale: options?.locale })
   };
 }

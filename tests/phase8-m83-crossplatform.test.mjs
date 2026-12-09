@@ -194,7 +194,7 @@ test('M8.3 冲突诊断与 ADG 卡片：数据目录、三形态渲染、状态�
   const report = runConflictDoctor(ROOT, { pluginsDir: join(dir, 'plugins'), globalSkillsDir: join(dir, 'skills'), appDataDir, cliDir });
   assert.deepEqual(report.platformEnv.dataDirChecks, { appDataExists: true, brainExists: true, daemonExists: true, cliDirExists: true });
   assert.equal(report.installedPluginsCount, 0);
-  assert.ok(report.cliHudState && report.skillFootprint);
+  assert.ok(report.skillFootprint);
   assert.ok(Array.isArray(report.platformEnv.cdpProbe.hostCandidates));
   const render = (pe) => renderSettingsDiagnosticsSection({
     data: { settings: DEFAULT_SETTINGS, pluginVersion: '0.3.0', complianceChecks: [], hookAudits: [], conflictDoctor: { ...report, platformEnv: pe } },
@@ -232,8 +232,8 @@ test('M8.3 冲突诊断与 ADG 卡片：数据目录、三形态渲染、状态�
 test('M8.3 Doctor 纯 ESM：六平台一致性、CLI 顺序、原有字段与离线数据健康度', async (t) => {
   const dir = tempDir(t);
   mkdirSync(join(dir, 'dist'));
-  for (const file of ['mcp-server.mjs', 'app.html', 'cli-statusline.mjs']) writeFileSync(join(dir, 'dist', file), 'fixture');
-  const oldFields = ['nodeVersion', 'sqliteOk', 'agyCliOk', 'distOk', 'installKind', 'lsConnected', 'pluginDiscovered', 'pluginDisabled', 'prismReady', 'fastReady', 'hasGlobalEntrypoint', 'potentialConflicts', 'cliStatusLineReady'];
+  for (const file of ['mcp-server.mjs', 'app.html']) writeFileSync(join(dir, 'dist', file), 'fixture');
+  const oldFields = ['nodeVersion', 'sqliteOk', 'agyCliOk', 'distOk', 'installKind', 'lsConnected', 'pluginDiscovered', 'pluginDisabled', 'prismReady', 'fastReady', 'hasGlobalEntrypoint', 'potentialConflicts'];
   for (const [kind, overrides, portFile] of runtimeFixtures) {
     const paths = kind === 'windows' ? win32 : posix;
     const appDataDir = kind === 'windows' ? 'C:\\session-data' : '/app';
@@ -251,7 +251,6 @@ test('M8.3 Doctor 纯 ESM：六平台一致性、CLI 顺序、原有字段与离
     assert.equal(report.nodeVersion, process.version);
     assert.equal(report.agyCliOk, true);
     assert.equal(report.distOk, true);
-    assert.equal(report.cliStatusLineReady, true);
     assert.equal(report.installKind, 'missing');
     assert.equal(report.lsConnected, false);
     assert.deepEqual(report.platformEnv, platform.diagnosePlatformRuntime(fixture), kind);

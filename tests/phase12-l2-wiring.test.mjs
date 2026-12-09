@@ -15,11 +15,10 @@ async function importTs(path, plugins = []) {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#${++importId}`);
 }
 const menus = await importTs('src/cdp-layer/context-menus.ts');
-const quote = await importTs('src/cdp-layer/quote-tray.ts');
+const pathHover = await importTs('src/cdp-layer/path-hover-preview.ts');
 const fx = await importTs('src/cdp-layer/prism-fx.ts');
 const execState = await importTs('src/cdp-layer/execution-state.ts');
 const { DomTurboController } = await importTs('src/cdp-layer/dom-turbo.ts');
-const { DraftQueueController } = await importTs('src/cdp-layer/draft-queue.ts');
 const themes = await importTs('src/shared/themes.ts');
 const cdpI18n = await importTs('src/i18n/cdp-i18n.ts');
 const { DEFAULT_SETTINGS } = await importTs('src/shared/settings.ts');
@@ -169,8 +168,8 @@ function menuHarness(t, options = {}, complete = false) {
     onSessionAction: callback('session'), onAutoTitleAction: callback('title'), onFileAction: callback('file'),
     onMoveToFolder: callback('move'), onCreateFolderAndMove: callback('createFolder'), onToggleTag: callback('tag'), onCreateTagAndApply: callback('createTag'),
     onCopyHandoff: callback('handoff'), onQuoteSessionSummary: callback('summary'), onExportSessionMarkdown: callback('export'),
-    onQuickLookFile: callback('preview'), onViewWalHistory: callback('wal'), onAddAntigravityIgnore: callback('ignore'), onQuoteFilePathOnly: callback('path'),
-    onAddQuoteChip: callback('chip'), onEnqueuePrompt: callback('queue'), onSaveSnippet: callback('snippet'), onNewConversationWithPrompt: callback('new'),
+    onQuickLookFile: callback('preview'), onAddAntigravityIgnore: callback('ignore'), onQuoteFilePathOnly: callback('path'),
+    onAddQuoteChip: callback('chip'), onNewConversationWithPrompt: callback('new'),
     onNewSession: callback('newSession'), onCreateFolder: callback('createFolder'),
     onQuickLookCodeBlock: callback('code'), ...options };
   const menu = Object.create(menus.PrismContextMenuController.prototype); menu.cb = cb;
@@ -279,8 +278,8 @@ test('#81 三区主菜单：每项语义图标为 14px 单色线框，子菜单�
     assert.doesNotMatch(html, /<span class="chev">›/);
   }
   for (const [entries, label, icon] of [[sidebar, '移动到分区', 'folder'], [sidebar, '标签管理', 'tag'], [sidebar, '归档对话', 'archive'],
-    [file, '快速预览', 'preview'], [file, '查看 Git Diff', 'diff'], [file, '查看修改历史（WAL 撤回）', 'history'], [code, '仅复制纯代码', 'code'],
-    [selection, '加入 Prompt 队列', 'queue'], [content, '滚动到最新消息', 'bottom']]) assert.equal(item(entries, label).icon, icon);
+    [file, '快速预览', 'preview'], [file, '查看 Git Diff', 'diff'], [file, '加入 .antigravityignore', 'ignore'], [code, '仅复制纯代码', 'code'],
+    [selection, '加入可视化引用芯片', 'quote'], [content, '滚动到最新消息', 'bottom']]) assert.equal(item(entries, label).icon, icon);
   assert.doesNotMatch(menuSource, /\p{Extended_Pictographic}/u); h.menu.closeAll();
 });
 
@@ -386,15 +385,13 @@ test('对话列表：项目多级分区、勾选切换、新建弹窗、置顶�
   item(entries, '星标收藏').run(); assert.equal(h.payload('session').starred, true);
 });
 
-test('文件菜单：快览首位、Diff、历史、忽略、轻量路径与原生打开方式完整保留', (t) => {
+test('文件菜单：快览首位、Diff、忽略、轻量路径与原生打开方式完整保留', (t) => {
   const h = menuHarness(t, { installedApps: [{ id: 'code', label: 'Code', kind: 'editor' }, { id: 'term', label: 'Terminal', kind: 'terminal' }] });
   const ft = { rawUri: 'file:///work/a.ts#L7', filePath: '/work/a.ts', fileName: 'a.ts', line: 7 };
   const entries = h.menu.buildFileMenu(ft); assert.equal(entries[0].label, '快速预览'); entries[0].run();
   assert.deepEqual(h.payload('preview'), { filePath: ft.rawUri, line: 7, mode: 'source' });
   item(entries, '查看 Git Diff').run(); assert.equal(h.payload('preview').mode, 'diff');
-  for (const [label, call] of [['查看修改历史（WAL 撤回）', 'wal'], ['加入 .antigravityignore', 'ignore']]) {
-    item(entries, label).run(); assert.deepEqual(h.payload(call), { filePath: ft.filePath });
-  }
+  item(entries, '加入 .antigravityignore').run(); assert.deepEqual(h.payload('ignore'), { filePath: ft.filePath });
   item(entries, '仅引用路径（@path，省 Token）').run(); assert.deepEqual(h.payload('path'), { filePath: ft.filePath, fileName: 'a.ts', line: 7 });
   delete h.menu.cb.onQuoteFilePathOnly; item(entries, '仅引用路径（@path，省 Token）').run(); assert.equal(h.payload('fill'), '@/work/a.ts#L7 ');
   assert.deepEqual(labels(item(entries, '打开方式').submenu), ['Code', '默认应用', '在 Finder 中显示', '在 Terminal 中打开']);
@@ -402,15 +399,14 @@ test('文件菜单：快览首位、Diff、历史、忽略、轻量路径与原�
   assert.equal(h.copied.at(-1), 'a.ts');
 });
 
-test('选区：摘要顺序、引用芯片、队列、片段无 DOM 回退与新建会话', (t) => {
+test('选区：摘要顺序、引用芯片无 DOM 回退与新建会话', (t) => {
   const h = menuHarness(t, { onSummarizeThought() {} }); const target = new ElementNode('span');
   h.select('选中文字'); let entries = h.menu.buildContentMenu(target); assert.equal(entries[0].label, '复制');
-  for (const [label, call] of [['加入可视化引用芯片', 'chip'], ['加入 Prompt 队列', 'queue'], ['以此问题新开会话', 'new']]) {
+  for (const [label, call] of [['加入可视化引用芯片', 'chip'], ['以此问题新开会话', 'new']]) {
     item(entries, label).run(); assert.ok(h.payload(call));
   }
   assert.deepEqual(h.payload('chip'), { kind: 'selection', label: '回复片段', content: '选中文字' });
-  assert.equal(h.payload('queue'), '选中文字'); assert.equal(h.payload('new'), '选中文字');
-  item(entries, '存为 ;; 常用片段').run(); assert.match(h.payload('snippet').trigger, /^quick-/); assert.equal(h.payload('snippet').content, '选中文字');
+  assert.equal(h.payload('new'), '选中文字');
   delete h.menu.cb.onAddQuoteChip; item(entries, '加入可视化引用芯片').run(); assert.match(h.payload('fill'), /选中文字/);
   assert.equal(item(entries, '快捷斜杠命令').submenu.length, 3);
   h.select('选中内容'.repeat(6)); entries = h.menu.buildContentMenu(target); assert.equal(entries[0].label, '提炼选中要点');
@@ -471,7 +467,7 @@ test('消息区：限定轮次交接和导出、纯净复制、工具折叠、�
   details.remove(); item(h.menu.buildContentMenu(message), '折叠本条工具卡片').run(); assert.equal(h.payload('toast'), '本条消息没有工具卡片');
 });
 
-const HOST_IDS = ['quick-preview', 'quick-switcher', 'edge-dock', 'drag-dropzone', 'quote-tray', 'selection-pill', 'quote-preview', 'draft-queue', 'composer-dock', 'snippets', 'scroll-jump', 'wal-history'].map((id) => `agy-prism-l2-${id}`);
+const HOST_IDS = ['quick-preview', 'quick-switcher', 'edge-dock', 'drag-dropzone', 'selection-pill', 'quote-preview', 'composer-dock', 'scroll-jump'].map((id) => `agy-prism-l2-${id}`);
 test('原生风门禁：菜单宽度/IME/子菜单契约、Shift 放行与所有新增浮层隔离', (t) => {
   assert.doesNotMatch(menuSource, /\p{Extended_Pictographic}/u);
   assert.match(menuSource, /min-width: 216px;\s*max-width: 276px;\s*width: auto;/);
@@ -487,12 +483,12 @@ test('原生风门禁：菜单宽度/IME/子菜单契约、Shift 放行与所有
   assert.ok(legacyBlock.includes("'agy-prism-l2-sidebar-hover-card'"), '热升级必须保留旧悬浮卡 ID 清理');
 });
 
-const CONTROL_NAMES = ['DomTurboController', 'QuoteTrayController', 'DraftQueueController', 'PromptSnippetController', 'QuickLookPreviewController', 'SidebarSwitcherController'];
+const CONTROL_NAMES = ['DomTurboController', 'PathHoverPreviewController', 'QuickLookPreviewController', 'SidebarSwitcherController'];
 const bridgePairs = [
   ['file_quicklook', 'file_quicklook_result'], ['session_taxonomy', 'session_taxonomy_result'], ['list_switcher_sessions', 'switcher_sessions_result'],
   ['ack_radar_session', 'ack_radar_session_result'],
-  ['add_antigravity_ignore', 'add_antigravity_ignore_result'], ['get_wal_history', 'wal_history_result'], ['quote_session_summary', 'quote_session_summary_result'],
-  ['snippets_crud', 'snippets_crud_result'], ['session_action', 'session_action_result'], ['create_conversation', 'create_conversation_result']
+  ['add_antigravity_ignore', 'add_antigravity_ignore_result'], ['quote_session_summary', 'quote_session_summary_result'],
+  ['session_action', 'session_action_result'], ['create_conversation', 'create_conversation_result']
 ];
 const previewPayload = (extra = {}) => ({ ok: true, rootDir: '/work', relPath: 'a.ts', fileName: 'a.ts', extension: '.ts', language: 'ts',
   mode: 'source', availableModes: ['source', 'diff'], sizeBytes: 10, mtimeMs: 10, startLine: 1, endLine: 1, totalLines: 1,
@@ -505,14 +501,14 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
   const env = installEnvironment(t, true); const instances = new Map(); const requests = []; const toasts = [];
   const editor = new ElementNode('textarea'); const composer = new ElementNode('div', { class: 'surface-composer-card' });
   const send = new ElementNode('button', { 'data-testid': 'send-button' }); composer.append(editor, send); env.doc.body.append(composer);
-  let chips = []; let composing = false;
-  const mock = { instances, editor, composer, toasts, menus, quote, fx, execState, themes, cdpI18n,
+  let composing = false;
+  const mock = { instances, editor, composer, toasts, menus, pathHover, fx, execState, themes, cdpI18n,
     make(name, options) {
       if (realMenus && name === 'PrismContextMenuController') {
         const instance = new menus.PrismContextMenuController(options);
         instance.options = options; instances.set(name, instance); return instance;
       }
-      const target = { name, options, disposed: false, open: false, rejectFlush: false, updates: [], rendered: [], chips, countSent: 0, conversations: [], runStates: [],
+      const target = { name, options, disposed: false, open: false, updates: [], rendered: [], runStates: [],
         conversationResets: 0, onConversationChanged() { this.conversationResets++; },
         setProjectFoldersExpanded: undefined,
         attach(callbacks) { this.callbacks = callbacks; return () => {}; },
@@ -521,15 +517,9 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
         themeRefreshes: [], refreshTheme(value) { this.themeRefreshes.push(value); },
         appliedPacks: [], apply(pack) { this.appliedPacks.push(pack); },
         setData(data) { this.data = { ...this.data, ...data }; },
-        setSnippets(items) { this.snippets = items; }, setConversation(cid) { this.conversations.push(cid); },
-        onRunStateChanged(idle) { this.runStates.push(idle); }, notifyComposerSent() { this.countSent++; },
+        setTaskRunning(running) { this.runStates.push(running); },
         // 隐藏页面也会通知长按守卫，模拟其空闲时的真实返回契约。
         onInterrupt() { return { cancelHold: false }; },
-        addChip(chip) { const next = { id: `chip-${chips.length}`, ...chip }; chips.push(next); return next; },
-        getChips() { return [...chips]; }, getSummary() { return { count: chips.length }; },
-        removeChip(id) { chips = chips.filter((chip) => chip.id !== id); },
-        flushToComposer() { if (this.rejectFlush) return { ok: false }; editor.value += chips.map((chip) => `\n${chip.content}`).join(''); chips = []; return { ok: true }; },
-        enqueue(text, quoteChips) { this.queued = { text, quoteChips }; },
         async openFile(req) { this.lastRequest = req; const payload = await options.onRequestPreview(req); if (payload) this.rendered.push(payload); },
         renderPayload(payload) { this.rendered.push(payload); }, isOpen() { return Boolean(this.open); }, isComposing() { return composing; },
         show(message) { toasts.push(message); }, dispose() { this.disposed = true; }, destroy() { this.disposed = true; }
@@ -551,8 +541,6 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
     extractCleanMessageMarkdown: '(node) => h.menus.extractCleanMessageMarkdown(node)',
     extractConversationUrlAtPoint: 'h.menus.extractConversationUrlAtPoint',
     formatUrlHostHint: 'h.menus.formatUrlHostHint', normalizeHttpUrl: 'h.menus.normalizeHttpUrl',
-    formatQuoteChipsMarkdown: '(chips) => chips.map((chip) => chip.content).join("\\n")',
-    isLexicalEditorElement: 'h.quote.isLexicalEditorElement', clearLexicalEditorSync: 'h.quote.clearLexicalEditorSync', writeLexicalEditorText: 'h.quote.writeLexicalEditorText',
     matchQuickSwitcherShortcut: '(e) => e.key === "k" && e.metaKey && e.shiftKey && !e.isComposing && e.keyCode !== 229',
     resolveBarDensity: '() => "full"',
     detectHostComposerRunState: 'h.execState.detectHostComposerRunState',
@@ -631,7 +619,6 @@ test('宿主挂载：六模块默认配置与共享默认值一致，双配置�
   for (const key of ['quickSwitcherEnabled', 'quickSwitcherShortcut', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'dragDropEnabled']) {
     assert.equal(h.options('SidebarSwitcherController')[key], DEFAULT_SETTINGS.workspaceUx[key]);
   }
-  assert.equal(h.instances.get('DraftQueueController').callbacks.onAutoSend, undefined);
   const promise = h.options('QuickLookPreviewController').onRequestPreview({ rootDir: '/work', relPath: 'a.ts' });
   const request = h.lastRequest('file_quicklook'); const run = h.win.__agyPrismLayer2RunAction;
   h.cleanup(); assert.equal(await promise, undefined); assert.equal(h.timers.size, 0);
@@ -644,18 +631,17 @@ test('细粒度开关：全关闭零挂载；独立子开关可单独挂载所�
   const disabledUx = Object.fromEntries(Object.entries(DEFAULT_SETTINGS.workspaceUx).map(([key, value]) => [key, typeof value === 'boolean' ? false : value]));
   const disabledPerf = { domTurboEnabled: false, antiScrollJumpEnabled: false, lowSpecNoBlurMode: false };
   for (const [group, key, expected] of [[null, null, null], ['performance', 'antiScrollJumpEnabled', 'DomTurboController'], ['performance', 'lowSpecNoBlurMode', 'DomTurboController'],
-    ['workspaceUx', 'draftVaultEnabled', 'DraftQueueController'], ['workspaceUx', 'promptQueueEnabled', 'DraftQueueController'],
-    ['workspaceUx', 'selectionQuotePillEnabled', null], ['workspaceUx', 'quoteTrayEnabled', 'QuoteTrayController'],
-    ['workspaceUx', 'snippetsEnabled', 'PromptSnippetController'], ['workspaceUx', 'quickLookEnabled', 'QuickLookPreviewController'],
+    ['workspaceUx', 'selectionQuotePillEnabled', null],
+    ['workspaceUx', 'quickLookEnabled', 'QuickLookPreviewController'],
     ['workspaceUx', 'quickSwitcherEnabled', 'SidebarSwitcherController'], ['workspaceUx', 'sidebarBadgesEnabled', 'SidebarSwitcherController'],
     ['workspaceUx', 'edgeDockEnabled', 'SidebarSwitcherController'], ['workspaceUx', 'taxonomyEnabled', 'SidebarSwitcherController'], ['workspaceUx', 'dragDropEnabled', 'SidebarSwitcherController']]) {
     await t.test(key || '全部关闭', async (sub) => {
       const config = { performance: { ...disabledPerf }, workspaceUx: { ...disabledUx } }; if (group) config[group][key] = true;
+      if (key === 'quickLookEnabled') config.workspaceUx.pathHoverPreviewEnabled = false;
       const h = await clientHarness(sub, config);
       if (expected) assert.ok(h.instances.has(expected), key);
       else for (const name of CONTROL_NAMES) assert.equal(h.instances.has(name), false, name);
       assert.equal([...h.timers.values()].some((timer) => timer.ms === 300), ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled'].includes(key));
-      assert.equal([...h.timers.values()].some((timer) => timer.ms === 800), key === 'snippetsEnabled');
       h.cleanup();
     });
   }
@@ -861,87 +847,7 @@ test('编辑器比较：归一化零宽字符、换行与空格，同时保留�
   assert.notEqual(normalize('原有正文'), normalize('不同正文'));
 });
 
-test('Chromium 清空：残留一个或多个换行节点时成功，即使删除返回 false 也清空引用', async (t) => {
-  const h = await contenteditableHarness(t); const draft = h.instances.get('DraftQueueController'); const tray = h.instances.get('QuoteTrayController');
-  for (const residual of ['\n', '\n\n']) for (const commandResult of [true, false]) for (const value of ['', ' \t\n']) {
-    h.editor.innerText = '待清空正文'; tray.addChip({ id: 'original', content: '原有引用' });
-    const calls = [];
-    h.doc.execCommand = (...args) => {
-      calls.push(args); h.editor.textContent = '';
-      h.editor.append(...Array.from(residual, () => new ElementNode('br')));
-      return commandResult;
-    };
-    assert.equal(draft.callbacks.setComposerValue(value, []), true, JSON.stringify({ residual, commandResult, value }));
-    assert.deepEqual(calls, [['delete', false, '']]);
-    assert.equal(h.editor.innerText, residual); assert.equal(h.editor.textContent, '');
-    assert.deepEqual(tray.getChips(), []);
-  }
-});
-
-test('Chromium 清空：编辑器已空时无需编辑命令即可清空引用', async (t) => {
-  const h = await contenteditableHarness(t); const draft = h.instances.get('DraftQueueController'); const tray = h.instances.get('QuoteTrayController');
-  // 已空分支不依赖选区或编辑命令，避免空编辑器上的原生删除被拒而误报失败。
-  delete h.doc.getSelection; delete h.doc.createRange; delete h.doc.execCommand;
-  for (const text of ['', '\n', '\n\n', ' \t\n']) {
-    h.editor.innerText = text; tray.addChip({ id: 'original', content: '原有引用' });
-    assert.equal(draft.callbacks.setComposerValue('', []), true, JSON.stringify(text));
-    assert.deepEqual(tray.getChips(), []);
-  }
-});
-
-test('Chromium 写入：空行重排、不换行空格和尾随换行不影响正文写入与引用替换', async (t) => {
-  const h = await contenteditableHarness(t); const draft = h.instances.get('DraftQueueController'); const tray = h.instances.get('QuoteTrayController');
-  const text = '第一段  空格\n\n第二段 内容'; const nextChips = [{ id: 'next', content: '新引用' }];
-  for (const readback of ['第一段\u00a0\u00a0空格\n\n\n第二段\u00a0内容\n', '\u200b第一段  空格\r\n\r\n\r\n第二段 内容\r']) {
-    h.editor.innerText = '原有正文'; tray.addChip({ id: 'original', content: '原有引用' });
-    const calls = [];
-    h.doc.execCommand = (...args) => { calls.push(args); h.editor.innerText = readback; return true; };
-    assert.equal(draft.callbacks.setComposerValue(text, nextChips), true);
-    assert.deepEqual(calls, [['insertText', false, text]]);
-    assert.equal(h.editor.innerText, readback); assert.deepEqual(tray.getChips(), nextChips);
-  }
-});
-
-test('Chromium 拒绝写入：不同正文或非空残留仍失败，原有引用完整保留', async (t) => {
-  const h = await contenteditableHarness(t); const draft = h.instances.get('DraftQueueController'); const tray = h.instances.get('QuoteTrayController');
-  tray.addChip({ id: 'original', kind: 'selection', content: '不得丢失的引用' }); const previousChips = tray.getChips();
-  for (const [value, readback, commandResult] of [
-    ['新正文', '原有正文', true], ['新正文', '原有正文', false], ['新正文', '', true],
-    ['第一段\n\n第二段', '第一段\n第二段', true], ['正文  空格', '正文 空格', true],
-    ['', '未删除的正文', true], ['', '未删除的正文', false], [' \t\n', '未删除的正文', true]
-  ]) {
-    h.editor.innerText = '原有正文'; const calls = [];
-    h.doc.execCommand = (...args) => { calls.push(args); h.editor.innerText = readback; return commandResult; };
-    assert.equal(draft.callbacks.setComposerValue(value, value.trim() ? [{ id: 'next', content: '新引用' }] : []), false);
-    assert.deepEqual(calls, [[value.trim() ? 'insertText' : 'delete', false, value.trim() ? value : '']]);
-    assert.equal(h.editor.innerText, readback); assert.deepEqual(tray.getChips(), previousChips);
-  }
-});
-
-test('前端发送：仅主编辑器非 IME Enter/发送点击 flush，成功清空才确认队列；自动发送同步写入', async (t) => {
-  const h = await clientHarness(t, { workspaceUx: { promptQueueAutoSend: true } }); const tray = h.instances.get('QuoteTrayController');
-  const draft = h.instances.get('DraftQueueController'); h.editor.value = '问题'; tray.addChip({ content: '引用内容' });
-  for (const extra of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
-    h.doc.dispatchEvent(event('keydown', h.editor, { key: 'Enter', ...extra })); assert.equal(tray.getSummary().count, 1);
-  }
-  h.doc.dispatchEvent(event('keydown', new ElementNode('textarea'), { key: 'Enter' })); assert.equal(tray.getSummary().count, 1);
-  h.doc.dispatchEvent(event('keydown', h.editor, { key: 'Enter' })); assert.equal(h.editor.value, '问题\n引用内容'); assert.equal(tray.getSummary().count, 0);
-  h.flush(); assert.equal(draft.countSent, 0);
-  tray.addChip({ content: '第二引用' }); h.doc.dispatchEvent(event('click', h.send)); assert.ok(h.editor.value.includes('第二引用'));
-  h.editor.value = ''; h.flush(); assert.equal(draft.countSent, 1);
-  tray.addChip({ content: '应保留引用' }); tray.rejectFlush = true;
-  const blocked = event('click', h.send); h.doc.dispatchEvent(blocked); assert.equal(blocked.defaultPrevented, true); assert.equal(tray.getSummary().count, 1);
-  tray.rejectFlush = false; tray.removeChip(tray.getChips()[0].id);
-  let sent;
-  h.send.onClick = () => { sent = h.editor.value; h.doc.dispatchEvent(event('click', h.send)); h.editor.value = ''; };
-  assert.equal(draft.callbacks.onAutoSend({ text: '排队问题', quoteChips: [{ id: 'q', content: '队列引用' }] }), true);
-  assert.equal(sent, '排队问题\n队列引用'); h.flush(); assert.equal(draft.countSent, 2);
-  draft.callbacks.setComposerValue('恢复草稿', [{ id: 'restore', content: '恢复引用' }]); assert.equal(tray.getSummary().count, 1);
-  draft.callbacks.setComposerValue('新草稿'); assert.equal(tray.getSummary().count, 0);
-  h.cleanup();
-});
-
-test('菜单接线：分区新建后移动、标签新建后应用、摘要芯片、片段懒加载和新会话', async (t) => {
+test('菜单接线：分区新建后移动、标签新建后应用、摘要直填和新会话', async (t) => {
   const h = await clientHarness(t); const cb = h.callbacks();
   await h.win.__agyPrismLayer2RunAction({ type: 'switcher_sessions_result', data: { ok: true, rootDir: '/work', activeProject: 'p',
     sessions: [{ conversationId: 'conv-a', title: '会话', projectKey: 'p', pinned: true }], taxonomy: taxonomyStore({
@@ -963,15 +869,11 @@ test('菜单接线：分区新建后移动、标签新建后应用、摘要芯�
   await h.respond(h.lastRequest('list_switcher_sessions'), { data: { ok: true } }); await tag;
   const quote = cb.onQuoteSessionSummary({ conversationId: 'conv-a', title: '会话' });
   await h.respond(h.lastRequest('quote_session_summary'), { ok: true, chip: { id: 'summary', content: '摘要', kind: 'session_summary' } }); await quote;
-  assert.equal(h.instances.get('QuoteTrayController').getChips()[0].content, '摘要');
-  h.editor.value = ';;'; h.doc.dispatchEvent(event('input', h.editor)); request = h.lastRequest('snippets_crud'); assert.equal(request.action, 'list');
-  const snippets = [{ id: 's', title: '片段', trigger: 'review', content: '{{branch}}' }];
-  await h.respond(request, { ok: true, action: 'list', items: snippets, placeholderContext: { branch: 'main', git_status: 'clean', date: '2026-11-28' } });
-  assert.deepEqual(h.instances.get('PromptSnippetController').snippets, snippets); assert.equal(h.options('PromptSnippetController').getPlaceholderContext().branch, 'main');
+  assert.ok(h.editor.value.includes('摘要'));
   const createConversation = cb.onNewConversationWithPrompt('新问题'); request = h.lastRequest('create_conversation'); assert.equal(request.initialPrompt, '新问题');
   await h.respond(request, { ok: true, conversationId: 'new-cid' }); await createConversation;
   cb.onQuoteFilePathOnly({ filePath: '/work/src/a.ts', fileName: 'a.ts', line: 9 });
-  assert.equal(h.instances.get('QuoteTrayController').getChips().at(-1).content, '@src/a.ts#L9');
+  assert.ok(h.editor.value.includes('@src/a.ts#L9'));
   h.cleanup();
 });
 
@@ -983,12 +885,7 @@ test('合规边界：前端拼装、无远端消息处理及保留原长按/宠�
     assert.doesNotMatch(source, /fetch\s*\(|XMLHttpRequest|WebSocket\.prototype|出站消息拦截/);
     for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) assert.ok(match[1].startsWith('.'), match[1]);
   }
-  assert.match(clientSource, /quoteTrayCtrl\.flushToComposer\(\)/);
-  assert.match(clientSource, /mascotStage\?\.updateOptions\(\{ isDark: nextDark \}\)/);
-  assert.match(clientSource, /typeof knownWidth === 'number' && knownWidth > 0/);
-  for (const original of ['fillEl.style.clipPath', 'openModelLabPopup', 'ModelHoldGuard', 'mascotStage?.syncConversationProgress', 'mascotStage?.notifyUserTyping']) assert.ok(clientSource.includes(original));
-  assert.match(clientSource, /MODEL_HOLD_VISUAL_DELAY_MS = 300/); assert.match(clientSource, /MODEL_HOLD_SUPPRESS_CLICK_MS = 480/); assert.match(clientSource, /MODEL_HOLD_TRIGGER_MS = 1024/);
-  for (const [module, name] of [['dom-turbo', 'domTurboCtrl'], ['quote-tray', 'quoteTrayCtrl'], ['draft-queue', 'draftQueueCtrl'], ['prompt-snippets', 'promptSnippetCtrl'], ['quick-preview', 'quickLookCtrl'], ['sidebar-switcher', 'sidebarSwitcherCtrl']]) {
+  for (const [module, name] of [['dom-turbo', 'domTurboCtrl'], ['path-hover-preview', 'pathHoverPreviewCtrl'], ['quick-preview', 'quickLookCtrl'], ['sidebar-switcher', 'sidebarSwitcherCtrl']]) {
     assert.ok(clientSource.includes(`from './${module}.js'`));
     assert.ok(clientSource.includes(`disposers.push(() => { ${name}?.dispose(); ${name} = null; })`));
   }
@@ -1015,7 +912,7 @@ test('侧栏：全部七种拖放动作使用正确持久化字段与轻量引�
   }
   await options.onDropAction({ type: 'export_md', conversationIds: ['a'] }); assert.equal(h.lastRequest('export_markdown').conversationId, 'a');
   await options.onDropAction({ type: 'add_quote_chip', conversationIds: [], chip: { kind: 'file_path', content: '@src/a.ts', sourcePath: 'src/a.ts' } });
-  assert.equal(h.instances.get('QuoteTrayController').getChips().at(-1).content, '@src/a.ts');
+  assert.ok(h.editor.value.includes('@src/a.ts'));
   pending = options.onRequestFiles({ rootDir: '/work', relDir: 'src' }); request = h.lastRequest('list_switcher_sessions');
   assert.equal(request.rootDir, '/work'); assert.equal(request.relDir, 'src'); await h.respond(request, { data: { ok: true, rootDir: '/work' } }); await pending;
   h.cleanup();
@@ -1038,66 +935,6 @@ test('文件交互：Alt 与单击开关、主输入区/修饰键/选区排除�
   const pending = h.callbacks().onAddAntigravityIgnore({ filePath: '/work/a.ts' });
   assert.equal(h.lastRequest('add_antigravity_ignore').filePath, '/work/a.ts');
   await h.respond(h.lastRequest('add_antigravity_ignore'), { result: { ok: true } }); await pending; h.cleanup();
-});
-
-test('WAL 浮卡：只读列出时间/工具/字节数与复制 ID，Esc/外部点击关闭、迟到回包不复活', async (t) => {
-  const h = await clientHarness(t); const cb = h.callbacks();
-  cb.onViewWalHistory({ filePath: '/work/a.ts' }); let request = h.lastRequest('get_wal_history'); assert.equal(request.filePath, '/work/a.ts');
-  let host = h.doc.getElementById('agy-prism-l2-wal-history'); assert.ok(host?.shadowRoot);
-  await h.respond(request, { ok: true, filePath: '/work/a.ts', items: [{ id: 'snap-1', capturedAtMs: 1000, toolName: 'edit_file', bytes: 200 }] });
-  assert.match(host.shadowRoot.querySelector('[data-items]').textContent, /edit_file.*200 字节/);
-  const button = host.shadowRoot.querySelector('[data-items]').querySelector('button'); button.dispatchEvent(event('click', button)); await microtasks(); assert.equal(h.copied.at(-1), 'snap-1');
-  h.doc.dispatchEvent(event('keydown', h.editor, { key: 'Escape' })); assert.equal(h.doc.getElementById('agy-prism-l2-wal-history'), null);
-  cb.onViewWalHistory({ filePath: '/work/b.ts' }); request = h.lastRequest('get_wal_history');
-  h.doc.dispatchEvent(event('pointerdown', h.editor));
-  await h.respond(request, { ok: true, filePath: '/work/b.ts', items: [] }); assert.equal(h.doc.getElementById('agy-prism-l2-wal-history'), null);
-  assert.equal(h.requests.some((req) => /restore|undo/.test(req.type)), false); h.cleanup();
-});
-
-test('会话与运行态：遥测和本地 tick 同步队列，关闭引用托盘时回退到编辑器', async (t) => {
-  const h = await clientHarness(t, { workspaceUx: { quoteTrayEnabled: false } }); const draft = h.instances.get('DraftQueueController');
-  h.callbacks().onAddQuoteChip({ kind: 'selection', content: '正文引用', label: '片段' }); await microtasks(); assert.ok(h.editor.value.includes('正文引用'));
-  h.win.__agyPrismLayer2PushTelemetry({ fetchedAtMs: 1, quotaState: 'ok', models: [], groups: [], session: null, taskProgress: { phase: 'thinking' } });
-  assert.equal(draft.runStates.at(-1), false); assert.equal(draft.conversations.at(-1), 'conversation-a');
-  h.win.location.pathname = '/c/conversation-b';
-  h.win.__agyPrismLayer2PushTelemetry({ fetchedAtMs: 2, quotaState: 'ok', models: [], groups: [], session: null, taskProgress: { phase: 'completed' } });
-  assert.equal(draft.runStates.at(-1), true); assert.equal(draft.conversations.at(-1), 'conversation-b');
-  h.flush(2000); assert.equal(draft.runStates.at(-1), true); h.cleanup();
-});
-
-test('自动发送拒绝/异步确认：保留原队列项，确认前不重试，清空后按原 ID 消费', async (t) => {
-  const h = await clientHarness(t, { workspaceUx: { promptQueueAutoSend: true } }); const draft = h.instances.get('DraftQueueController');
-  const removed = []; draft.removeItem = (id) => removed.push(id);
-  const item = { id: 'queued-original', text: '待发问题', quoteChips: [{ id: 'ref', content: '引用' }] };
-  h.send.onClick = () => {};
-  assert.equal(draft.callbacks.onAutoSend(item), false); assert.deepEqual(removed, []); assert.equal(draft.callbacks.canDispatch(), false);
-  h.flush(0); h.flush(300); assert.equal(draft.countSent, 0); assert.deepEqual(removed, []);
-  h.editor.value = ''; h.doc.dispatchEvent(event('input', h.editor, { inputType: 'insertText' })); h.flush(0);
-  assert.deepEqual(removed, ['queued-original']); assert.equal(draft.countSent, 1);
-  h.editor.value = ''; h.send.disabled = true;
-  assert.equal(draft.callbacks.onAutoSend({ id: 'blocked', text: '按钮禁用' }), false); assert.equal(h.editor.value, '');
-  h.send.disabled = false;
-  assert.equal(draft.callbacks.onAutoSend({ id: 'edited', text: '未发草稿' }), false);
-  h.editor.value = ''; h.doc.dispatchEvent(event('input', h.editor, { inputType: 'deleteContentBackward' })); h.flush(0);
-  assert.deepEqual(removed, ['queued-original']); h.cleanup();
-});
-
-test('Chromium 自动发送：空白重排继续等待清空确认，真实正文变动取消确认', async (t) => {
-  const h = await contenteditableHarness(t, { workspaceUx: { promptQueueAutoSend: true } }); const draft = h.instances.get('DraftQueueController');
-  const removed = []; draft.removeItem = (id) => removed.push(id);
-  h.doc.execCommand = (_command, _ui, value) => { h.editor.innerText = value; return true; };
-  const item = { id: 'normalized', text: '第一段 空格\n\n第二段' };
-  assert.equal(draft.callbacks.onAutoSend(item), false);
-  h.editor.innerText = '第一段\u00a0空格\n\n\n第二段\n';
-  h.doc.dispatchEvent(event('input', h.editor, { inputType: 'insertText' })); h.flush(0);
-  assert.equal(draft.callbacks.canDispatch(), false); assert.deepEqual(removed, []); assert.equal(draft.countSent, 0);
-  h.editor.textContent = ''; h.editor.append(new ElementNode('br')); h.flush(300);
-  assert.deepEqual(removed, ['normalized']); assert.equal(draft.countSent, 1); assert.equal(draft.callbacks.canDispatch(), true);
-  assert.equal(draft.callbacks.onAutoSend({ id: 'edited', text: '原有正文' }), false);
-  h.editor.innerText = '用户修改的正文'; h.doc.dispatchEvent(event('input', h.editor, { inputType: 'insertText' })); h.flush(0);
-  assert.equal(draft.callbacks.canDispatch(), true);
-  h.editor.innerText = '\n'; h.flush(300); h.flush(2000);
-  assert.deepEqual(removed, ['normalized']); assert.equal(draft.countSent, 1);
 });
 
 test('并发文件目录：不同目录回包均保留，不用局部 files 清空已有文件树', async (t) => {
@@ -1138,7 +975,7 @@ function assertThemeDispatch(h, themeMode, accentPreset, dark) {
   for (const name of CONTROL_NAMES) {
     const update = h.instances.get(name).updates.at(-1);
     assert.ok(update, name); assert.equal(update.themeMode, themeMode, name); assert.equal(update.accentPreset, accentPreset, name);
-    const functional = name === 'DomTurboController' || name === 'DraftQueueController';
+    const functional = name === 'DomTurboController';
     assert.equal(typeof update.isDark, functional ? 'function' : 'boolean', name);
     assert.equal(functional ? update.isDark() : update.isDark, dark, name);
     const getThemeMode = h.options(name).getThemeMode;
@@ -1207,13 +1044,12 @@ test('流光显示位置配置：composer / conversation_bottom / both 按需挂
   }
 });
 
-test('Wave 2B 子控制器热换肤：只写 style，保留滚动锚点、草稿编辑和引用预览，主题观察器不双刷', (t) => {
+test('Wave 2B 子控制器热换肤：只写 style，保留滚动锚点与路径悬停预览', (t) => {
   const h = installEnvironment(t, true);
   const noHeavyWork = () => assert.fail('纯外观更新不应扫描、回流或重建内容');
   const turbo = new DomTurboController({ document: h.doc, findTurnElements: () => [], findScrollContainer: () => null });
-  const draft = new DraftQueueController({ document: h.doc, storage: null });
-  const tray = new quote.QuoteTrayController();
-  h.cleanups.push(() => turbo.dispose(), () => draft.dispose(), () => tray.dispose());
+  const hover = new pathHover.PathHoverPreviewController();
+  h.cleanups.push(() => turbo.dispose(), () => hover.dispose());
   const surface = () => {
     const host = new ElementNode('div'); const shadow = host.attachShadow();
     const style = new ElementNode('style'); const panel = new ElementNode('section'); const editor = new ElementNode('textarea');
@@ -1224,29 +1060,25 @@ test('Wave 2B 子控制器热换肤：只写 style，保留滚动锚点、草稿
   turbo.guard.onScroll({ scrollTop: 1000, scrollHeight: 1200, clientHeight: 200, isUserIntent: false });
   turbo.guard.onScroll({ scrollTop: 100, scrollHeight: 1200, clientHeight: 200, isUserIntent: true });
   const lock = turbo.getScrollLockState();
-  const queue = surface(); draft.host = queue.host; draft.style = queue.style; draft.shadow = queue.shadow; draft.content = queue.panel;
-  const preview = surface(); tray.preview = preview; tray.quickLook = { result: { content: '路径预览' } };
+  const preview = surface(); hover.preview = preview; hover.quickLook = { result: { content: '路径预览' } };
   let styleWrites = 0; let css = '';
   Object.defineProperty(preview.style, 'textContent', { get: () => css, set: (value) => { styleWrites++; css = value; } });
   t.mock.method(turbo, 'sync', noHeavyWork); t.mock.method(turbo, 'positionJump', noHeavyWork);
-  t.mock.method(draft.store, 'updateOptions', noHeavyWork); t.mock.method(draft, 'syncComposer', noHeavyWork); t.mock.method(draft, 'render', noHeavyWork);
-  t.mock.method(tray, 'renderTray', noHeavyWork); t.mock.method(tray, 'requestLayout', noHeavyWork);
-  const epoch = tray.previewEpoch; const look = tray.quickLook;
+  const epoch = hover.previewEpoch; const look = hover.quickLook;
   for (const options of [{ themeMode: 'paper', accentPreset: 'amber', isDark: false }, { themeMode: 'obsidian', accentPreset: 'cobalt', isDark: true }]) {
-    turbo.updateOptions(options); draft.updateOptions(options); tray.updateOptions(options);
+    turbo.updateOptions(options); hover.updateOptions(options);
     const pal = fx.resolveLayer2SurfacePalette(options.themeMode, options.isDark, options.accentPreset);
-    for (const view of [jump, queue, preview]) {
+    for (const view of [jump, preview]) {
       assert.ok(view.style.textContent.includes(pal.panelBg)); assert.ok(view.style.textContent.includes(pal.accent));
       assert.equal(view.shadow.querySelector('textarea'), view.editor); assert.equal(view.editor.value, '尚未保存');
     }
-    const writes = styleWrites; tray.themeObserver.callback([]); assert.equal(styleWrites, writes);
-    assert.equal(tray.previewEpoch, epoch); assert.equal(tray.quickLook, look);
-    assert.equal(tray.preview.host.hidden, undefined); assert.deepEqual(turbo.getScrollLockState(), lock);
+    assert.equal(hover.previewEpoch, epoch); assert.equal(hover.quickLook, look);
+    assert.equal(hover.preview.host.hidden, undefined); assert.deepEqual(turbo.getScrollLockState(), lock);
   }
   assert.equal(styleWrites, 2);
 });
 
-test('#81 启动接线：真实 aurora 与 iris 向六控制器和菜单完整透传，缺省强调色保留主题原色', async (t) => {
+test('#81 启动接线：真实 aurora 与 iris 向四控制器和菜单完整透传，缺省强调色保留主题原色', async (t) => {
   for (const accentPreset of ['iris', undefined]) await t.test(String(accentPreset), async (sub) => {
     const h = await clientHarness(sub, { themeMode: 'aurora', accentPreset, flags: { theme: true, mascot: true, contextMenuBtw: true } });
     for (const name of CONTROL_NAMES) {
@@ -1255,7 +1087,7 @@ test('#81 启动接线：真实 aurora 与 iris 向六控制器和菜单完整�
       assert.equal(Object.hasOwn(options, 'accentPreset'), accentPreset !== undefined, name);
       assert.equal(typeof options.isDark, 'function', name); assert.equal(options.isDark(), true, name);
     }
-    for (const name of CONTROL_NAMES.slice(0, 4)) assert.equal(h.options(name).getThemeMode(), 'aurora', name);
+    for (const name of ['DomTurboController', 'PathHoverPreviewController']) assert.equal(h.options(name).getThemeMode(), 'aurora', name);
     const cb = h.callbacks(); assert.equal(cb.themeMode(), 'aurora'); assert.equal(cb.accentPreset(), accentPreset); assert.equal(cb.isDark(), true);
     const pal = fx.resolveLayer2SurfacePalette('aurora', true, accentPreset);
     assert.ok(h.doc.getElementById('agy-prism-l2-style').textContent.includes(pal.panelBg));
@@ -1353,27 +1185,6 @@ test('#81 主题动作：仅换强调色、指定主题及反复切回 host 均�
   await run({ type: 'theme_updated', themeMode: 'aurora' }); assert.equal(h.instances.get('PrismContextMenuController').themeUpdates.length, count);
 });
 
-test('#81 WAL 浮卡：真实实底色板与强调色，加载中及已加载热更新保持内容和节点身份', async (t) => {
-  const h = await clientHarness(t, { themeMode: 'aurora', accentPreset: 'iris' });
-  h.callbacks().onViewWalHistory({ filePath: '/work/a.ts' }); const request = h.lastRequest('get_wal_history');
-  const host = h.doc.getElementById('agy-prism-l2-wal-history'); const style = host.shadowRoot.querySelector('style');
-  const items = host.shadowRoot.querySelector('[data-items]');
-  const assertPalette = (theme, dark, accent) => {
-    const pal = fx.resolveLayer2SurfacePalette(theme, dark, accent); const css = style.textContent;
-    for (const declaration of [`background:${pal.panelBg}`, `border:1px solid ${pal.borderStrong}`, `color:${pal.text}`, `box-shadow:${pal.shadow}`, `background:${pal.accentSoft}`]) assert.ok(css.includes(declaration));
-    assert.doesNotMatch(cssRule(css, '.card'), /#151b26|#475569/);
-    assert.equal(h.doc.getElementById('agy-prism-l2-wal-history'), host); assert.equal(host.shadowRoot.querySelector('style'), style);
-    assert.equal(host.shadowRoot.querySelector('[data-items]'), items);
-  };
-  assertPalette('aurora', true, 'iris');
-  await h.win.__agyPrismLayer2RunAction({ type: 'theme_updated', themeMode: 'crystal', accentPreset: 'cobalt' }); assertPalette('crystal', false, 'cobalt');
-  await h.respond(request, { ok: true, filePath: '/work/a.ts', items: [{ id: 'snap', capturedAtMs: 1000, toolName: 'edit_file', bytes: 80 }] });
-  const content = items.textContent; assert.match(content, /edit_file.*80 字节/);
-  await h.win.__agyPrismLayer2RunAction({ type: 'theme_updated', themeMode: 'obsidian', accentPreset: 'amber' }); assertPalette('obsidian', true, 'amber');
-  assert.equal(items.textContent, content); assert.doesNotMatch(clientSource.slice(clientSource.indexOf('const buildWalHistoryCss'), clientSource.indexOf('const isSendButton')), /#151b26/);
-  h.cleanup();
-});
-
 test('Review 边界修复：快览携带 includeDiff、报错栈紧凑行窗、Windows 路径归一化、侧栏引用摘要走后端与 snippet 外部拦截', async (t) => {
   const h = await clientHarness(t);
   await h.win.__agyPrismLayer2RunAction({ type: 'switcher_sessions_result', data: { ok: true, rootDir: 'C:\\work', activeProject: 'p', sessions: [] } });
@@ -1391,8 +1202,8 @@ test('Review 边界修复：快览携带 includeDiff、报错栈紧凑行窗、W
   assert.ok(h.toasts.at(-1).includes('临时代码块'));
 
   // 报错栈悬停快览使用聚焦上下文行窗，避免一次灌入整文件 250 行。
-  const trayOpts = h.options('QuoteTrayController');
-  const stackPromise = trayOpts.onPathLineQuickLook({ path: 'src/a.ts', line: 20 });
+  const hoverOpts = h.options('PathHoverPreviewController');
+  const stackPromise = hoverOpts.onPathLineQuickLook({ path: 'src/a.ts', line: 20 });
   const stackReq = h.lastRequest('file_quicklook');
   assert.equal(stackReq.startLine, 17);
   assert.equal(stackReq.endLine, 28);
@@ -1401,7 +1212,7 @@ test('Review 边界修复：快览携带 includeDiff、报错栈紧凑行窗、W
 
   // Windows 反斜杠路径下「仅引用路径」应正确裁剪工作区根前缀。
   h.callbacks().onQuoteFilePathOnly({ filePath: 'C:\\work\\src\\b.ts', fileName: 'b.ts', line: 5 });
-  assert.equal(h.instances.get('QuoteTrayController').getChips().at(-1).content, '@src/b.ts#L5');
+  assert.ok(h.editor.value.includes('@src/b.ts#L5'));
 
   // 极速切换面板点「引用摘要」应通过 quote_session_summary 拉取后端完整脱敏摘要。
   const sideOpts = h.options('SidebarSwitcherController');
@@ -1409,7 +1220,7 @@ test('Review 边界修复：快览携带 includeDiff、报错栈紧凑行窗、W
   const summaryReq = h.lastRequest('quote_session_summary');
   assert.equal(summaryReq.conversationId, 'conv-z');
   await h.respond(summaryReq, { ok: true, chip: { id: 'full-1', kind: 'session_summary', conversationId: 'conv-z', label: '历史任务', content: '完整脱敏交接摘要', estTokens: 30, createdAtMs: 2 } });
-  assert.equal(h.instances.get('QuoteTrayController').getChips().at(-1).content, '完整脱敏交接摘要');
+  assert.ok(h.editor.value.includes('完整脱敏交接摘要'));
   h.cleanup();
 });
 
@@ -1655,83 +1466,6 @@ test('#68 SPA 校验：拒绝空值、路径与控制字符，无锚点仍可切
   assert.equal(h.win.location.pathname, '/c/' + encodeURIComponent('对话 ?#%'));
   delete h.win.history.pushState; switchSession('another-conversation');
   assert.equal(h.historyCalls.length, 1); assertNoExternalConversation(h);
-});
-
-test('#68 Lexical：真实辅助函数完成多行事务和同步清空，写入失败保留原引用', async (t) => {
-  const h = await contenteditableHarness(t); const draft = h.instances.get('DraftQueueController'); const tray = h.instances.get('QuoteTrayController');
-  const calls = []; let rejectClear = false; let rejectWrite = false; let legacyCalls = 0;
-  h.doc.execCommand = () => { legacyCalls++; return false; };
-  h.editor.setAttribute('data-lexical-editor', 'true');
-  const clear = () => { calls.push('clear'); if (!rejectClear) h.editor.innerText = ''; };
-  h.editor.__lexicalEditor = {
-    _commands: new Map([{ type: 'CLEAR_EDITOR_COMMAND' }, { type: 'CONTROLLED_TEXT_INSERTION_COMMAND' }].map((key) => [key, []])),
-    update(fn, options) { assert.equal(options.discrete, true); fn(); },
-    getEditorState: () => ({ _nodeMap: new Map([['root', { clear }]]) }),
-    dispatchCommand(command, payload) {
-      if (command.type === 'CLEAR_EDITOR_COMMAND') clear();
-      else { calls.push(payload); if (!rejectWrite) h.editor.innerText = payload; }
-    }
-  };
-  for (const attribute of [true, false]) {
-    if (!attribute) h.editor.removeAttribute('data-lexical-editor');
-    h.editor.innerText = '原有正文'; tray.addChip({ id: 'old', content: '原有引用' });
-    const text = '第一行\n第二行\n\n下一段'; const next = [{ id: 'next', content: '新引用' }];
-    assert.equal(draft.callbacks.setComposerValue(text, next), true);
-    assert.equal(h.editor.innerText, text); assert.deepEqual(tray.getChips(), next); assert.ok(calls.includes(text));
-    assert.equal(draft.callbacks.setComposerValue(' \t\n', []), true); assert.equal(h.editor.innerText, ''); assert.deepEqual(tray.getChips(), []);
-  }
-  assert.equal(legacyCalls, 0); assert.equal(calls.filter((value) => value === 'clear').length, 4);
-  tray.addChip({ id: 'keep', content: '不能丢失' }); const original = tray.getChips();
-  h.editor.innerText = '不能清空'; rejectClear = true;
-  for (const text of ['', '新正文']) {
-    assert.equal(draft.callbacks.setComposerValue(text, []), false); assert.equal(h.editor.innerText, '不能清空'); assert.deepEqual(tray.getChips(), original);
-  }
-  rejectClear = false; rejectWrite = true;
-  assert.equal(draft.callbacks.setComposerValue('被拒绝的新正文', [{ id: 'wrong', content: '错误引用' }]), false);
-  assert.deepEqual(tray.getChips(), original); assert.ok(legacyCalls > 0);
-});
-
-test('#68 发送按钮：中文快捷键提示、繁体和英文标题可识别，停止取消及禁用优先排除', async (t) => {
-  const h = await clientHarness(t); const tray = h.instances.get('QuoteTrayController'); h.send.removeAttribute('data-testid');
-  for (const [attr, label] of [['aria-label', '发送消息快捷键'], ['aria-label', '發送訊息'], ['aria-label', 'Send'], ['title', 'Send message'], ['title', 'Send prompt'], ['title', '发送消息快捷键']]) {
-    h.send.removeAttribute('aria-label'); h.send.removeAttribute('title'); h.send.setAttribute(attr, label);
-    h.editor.value = '正文'; tray.addChip({ content: '引用' }); h.doc.dispatchEvent(event('click', h.send));
-    assert.equal(tray.getSummary().count, 0, label); assert.equal(h.editor.value, '正文\n引用');
-  }
-  for (const label of ['停止发送', '取消发送', 'Stop Send', 'Cancel send', 'Resend', 'Sending']) {
-    h.send.setAttribute('aria-label', label); h.send.removeAttribute('title'); h.editor.value = '正文'; tray.addChip({ content: '保留' });
-    if (/stop|cancel|停止|取消/i.test(label)) h.send.setAttribute('type', 'submit'); else h.send.removeAttribute('type');
-    h.doc.dispatchEvent(event('click', h.send)); assert.equal(tray.getSummary().count, 1, label); assert.equal(h.editor.value, '正文');
-    tray.removeChip(tray.getChips()[0].id);
-  }
-  h.send.setAttribute('aria-label', '发送消息快捷键'); h.send.setAttribute('title', 'Cancel');
-  tray.addChip({ content: '保留' }); h.doc.dispatchEvent(event('click', h.send)); assert.equal(tray.getSummary().count, 1);
-  h.send.removeAttribute('title');
-  h.send.disabled = true; h.doc.dispatchEvent(event('click', h.send)); assert.equal(tray.getSummary().count, 1);
-  h.send.disabled = false; h.send.setAttribute('aria-disabled', 'true'); h.doc.dispatchEvent(event('click', h.send)); assert.equal(tray.getSummary().count, 1);
-});
-
-test('#68 片段预热：800ms 或首次主编辑器聚焦静默拉取，进行中与相同工作区防重', async (t) => {
-  for (const first of ['timer', 'focus']) await t.test(first, async (sub) => {
-    const h = await clientHarness(sub); const snippets = h.instances.get('PromptSnippetController');
-    const list = () => h.requests.filter((request) => request.type === 'snippets_crud');
-    await h.win.__agyPrismLayer2RunAction({ type: 'switcher_sessions_result', data: { ok: true, rootDir: '/work', activeProject: 'p' } });
-    h.doc.dispatchEvent(event('focusin', new ElementNode('textarea'))); assert.equal(list().length, 0);
-    assert.ok(h.doc.listeners.get('focusin').some((fn) => h.doc.listenerOptions.get(fn) === true));
-    if (first === 'timer') h.flush(800); else h.doc.dispatchEvent(event('focusin', h.editor));
-    assert.equal(list().length, 1); assert.equal(list()[0].action, 'list'); assert.equal(list()[0].workspaceDir, '/work');
-    h.flush(800); h.doc.dispatchEvent(event('focusin', h.editor)); h.editor.value = ';;'; h.doc.dispatchEvent(event('input', h.editor));
-    assert.equal(list().length, 1);
-    const items = [{ id: 's', trigger: 'git', content: '{{branch}}\n{{git_status}}' }];
-    await h.respond(list()[0], { ok: true, action: 'list', items, placeholderContext: { branch: 'feature', git_status: 'clean' } });
-    assert.deepEqual(snippets.snippets, items); assert.deepEqual(snippets.options.getPlaceholderContext(), { branch: 'feature', git_status: 'clean' });
-    h.doc.dispatchEvent(event('focusin', h.editor)); h.doc.dispatchEvent(event('input', h.editor)); h.flush(800); assert.equal(list().length, 1);
-    await h.win.__agyPrismLayer2RunAction({ type: 'switcher_sessions_result', data: { ok: true, rootDir: '/other' } });
-    h.doc.dispatchEvent(event('focusin', h.editor)); assert.equal(list().length, 2); assert.equal(list()[1].workspaceDir, '/other');
-    await h.respond(list()[1], { ok: false }); assert.deepEqual(h.toasts, []);
-    h.doc.dispatchEvent(event('focusin', h.editor)); assert.equal(list().length, 3);
-    h.cleanup(); h.doc.dispatchEvent(event('focusin', h.editor)); h.flush(800); assert.equal(list().length, 3); assert.equal(h.timers.size, 0);
-  });
 });
 
 test('#68 Review 边界回归：普通会话行不污染 projectLabels、跨项目右键归属精确、同源完整 URL 参与 Fiber 路由、空 cid 菜单守卫与限定轮次排除干扰节点', async (t) => {
@@ -2800,18 +2534,18 @@ test('#149 性能：常规刷新跳过文件，只有目录请求和抽屉打开
 });
 
 test('#149 本地两秒检查：隐藏态不读取 DOM、不更新计时，卸载清空全部定时器', async (t) => {
-  const h = await clientHarness(t); const draft = h.instances.get('DraftQueueController');
+  const h = await clientHarness(t, { flags: { mascot: true } }); const mascot = h.instances.get('PrismMascotStage');
   const tick = [...h.timers.values()].find((timer) => timer.interval && timer.ms === 2000); assert.ok(tick);
   assert.ok(![...h.timers.values()].some((timer) => timer.interval && timer.ms === 1000));
   let queries = 0; const query = h.doc.querySelector.bind(h.doc); h.doc.querySelector = (...args) => { queries++; return query(...args); };
   for (const [visibility, hidden] of [['hidden', false], ['visible', true]]) {
     h.doc.visibilityState = visibility; h.doc.hidden = hidden;
-    const count = draft.runStates.length; tick.fn(); assert.equal(draft.runStates.length, count); assert.equal(queries, 0);
+    const count = mascot.runStates.length; tick.fn(); assert.equal(mascot.runStates.length, count); assert.equal(queries, 0);
   }
   h.doc.visibilityState = 'visible'; h.doc.hidden = false;
-  let count = draft.runStates.length; tick.fn(); assert.ok(queries > 0); assert.equal(draft.runStates.length, count + 1); assert.equal(draft.runStates.at(-1), true);
+  let count = mascot.runStates.length; tick.fn(); assert.ok(queries > 0); assert.equal(mascot.runStates.length, count + 1); assert.equal(mascot.runStates.at(-1), false);
   h.composer.append(new ElementNode('button', { 'data-testid': 'stop-button' }));
-  count = draft.runStates.length; tick.fn(); assert.equal(draft.runStates.length, count + 1); assert.equal(draft.runStates.at(-1), false);
+  count = mascot.runStates.length; tick.fn(); assert.equal(mascot.runStates.length, count + 1); assert.equal(mascot.runStates.at(-1), true);
   h.cleanup(); assert.equal(h.timers.size, 0);
 });
 
@@ -3021,4 +2755,23 @@ test('侧栏分区同窗口快照秒恢复：写入精简会话与分区快照�
   });
   assert.equal(h3.options('SidebarSwitcherController').initialData, undefined);
   h3.cleanup();
+});
+
+test('syncHostBodyThemeClass 同步宿主 body/html 的 dark 类并在卸载时精确还原', async (t) => {
+  const h = await clientHarness(t, { themeMode: 'obsidian', flags: { theme: true } }, '__AGY_PRISM_L2_CONFIG__', ({ doc }) => {
+    doc.body.className = 'theme-standalone';
+    doc.documentElement.className = 'overlay-scrollbars';
+  });
+  assert.equal(h.doc.body.classList.contains('dark'), true, '暗色主题应添加 body.dark 以命中宿主暗色选择器');
+  assert.equal(h.doc.documentElement.classList.contains('dark'), true, '暗色主题应同步 html.dark');
+  assert.equal(h.doc.body.classList.contains('theme-dark'), true);
+
+  await h.win.__agyPrismLayer2RunAction({ type: 'theme_updated', themeMode: 'crystal', accentPreset: 'cobalt' });
+  assert.equal(h.doc.body.classList.contains('dark'), false, '浅色主题应移除 body.dark');
+  assert.equal(h.doc.documentElement.classList.contains('dark'), false, '浅色主题应移除 html.dark');
+  assert.equal(h.doc.body.classList.contains('theme-light'), true);
+
+  h.cleanup();
+  assert.equal(h.doc.body.classList.contains('dark'), false, '卸载时应还原宿主原始 dark 类状态');
+  assert.equal(h.doc.documentElement.classList.contains('dark'), false);
 });

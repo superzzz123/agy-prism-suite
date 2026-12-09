@@ -22,13 +22,11 @@ import {
   type HostModelChoice
 } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
-import { evaluateContextThreshold, type ContextBudgetOptions } from '../shared/context-budget.js';
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/theme-catalog.js';
 import type {
   AutoTitleEffort,
   ConversationRunState,
   FileQuickLookPayload,
-  GuardrailSettings,
   ModelQuotaItem,
   PerformanceSettings,
   PluginSettings,
@@ -36,14 +34,12 @@ import type {
   PrismAuroraColorPreset,
   PrismThemeMode,
   ProjectFolderNode,
-  PromptSnippetItem,
   QuoteChipItem,
   QuotaGroupItem,
   SessionMetrics,
   SessionTagDef,
   SessionTaxonomyStore,
   TaskProgressSnapshot,
-  WalSnapshotMeta,
   WorkspaceUxSettings
 } from '../shared/types.js';
 import type { RadarSessionState, ThoughtSummaryResult } from '../shared/types.js';
@@ -65,9 +61,7 @@ import {
   type ContextMenuSessionTaxonomyContext, type InstalledAppSummary
 } from './context-menus.js';
 import { DomTurboController } from './dom-turbo.js';
-import { DraftQueueController } from './draft-queue.js';
-import { PromptSnippetController, type SnippetPlaceholderContext } from './prompt-snippets.js';
-import { QuoteTrayController, formatQuoteChipsMarkdown, isLexicalEditorElement, clearLexicalEditorSync, writeLexicalEditorText, type QuoteChipInput } from './quote-tray.js';
+import { PathHoverPreviewController } from './path-hover-preview.js';
 import { QuickLookPreviewController, type QuickLookOpenRequest } from './quick-preview.js';
 import { SidebarSwitcherController, SIDEBAR_TREE_HOST_ID, matchQuickSwitcherShortcut, type SidebarSwitcherDataPayload, type SidebarDropAction } from './sidebar-switcher.js';
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
@@ -136,9 +130,6 @@ export interface Layer2BootConfig {
   customLocalePack?: LocalePack | null;
   performance?: Partial<PerformanceSettings>;
   workspaceUx?: Partial<WorkspaceUxSettings>;
-  guardrails?: Partial<GuardrailSettings>;
-  contextBudget?: ContextBudgetOptions;
-  walUndoEnabled?: boolean;
 }
 
 interface BridgeStatus { ok: boolean; error?: string }
@@ -151,10 +142,7 @@ interface Layer2BridgeResponses {
   switcher_sessions_result: { data: SidebarSwitcherDataPayload & BridgeStatus };
   ack_radar_session_result: BridgeStatus & { conversationId?: string };
   add_antigravity_ignore_result: { result: BridgeStatus & { message?: string } };
-  wal_history_result: BridgeStatus & { filePath: string; items: WalSnapshotMeta[] };
   quote_session_summary_result: BridgeStatus & { chip?: QuoteChipItem };
-  snippets_crud_result: BridgeStatus & { action: string; items: PromptSnippetItem[]; item?: PromptSnippetItem;
-    removed?: boolean; isDefault?: boolean; placeholderContext: SnippetPlaceholderContext };
   session_action_result: BridgeStatus;
   create_conversation_result: BridgeStatus & {
     conversationId?: string;
@@ -196,8 +184,7 @@ export interface Layer2TelemetryPayload {
   contextXray?: import('../shared/types.js').ContextXrayReport | null;
   subagentAttribution?: import('../shared/types.js').SubagentAttributionSummary | null;
   telemetryFlags?: Partial<
-    Pick<PluginSettings['telemetry'], 'cacheTtlEnabled' | 'contextXrayEnabled' | 'subagentAggregation' | 'modelConsistencyCheck'> &
-      Pick<GuardrailSettings, 'contextBudgetWarnEnabled' | 'contextBudgetSoftK' | 'contextBudgetHardK'>
+    Pick<PluginSettings['telemetry'], 'cacheTtlEnabled' | 'contextXrayEnabled' | 'subagentAggregation' | 'modelConsistencyCheck'>
   >;
 }
 
@@ -386,7 +373,7 @@ function detectHostIsDark(): boolean {
   const html = document.documentElement;
   if (body?.classList.contains('theme-dark')) return true;
   if (body?.classList.contains('theme-light')) return false;
-  if (html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
+  if (body?.classList.contains('dark') || html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
   if (html.classList.contains('light') || html.getAttribute('data-theme') === 'light') return false;
   const scheme = getComputedStyle(html).colorScheme || '';
   if (scheme === 'dark') return true;
@@ -2651,8 +2638,7 @@ function bootstrapLayer2(): void {
   const perfCfg: PerformanceSettings = {
     domTurboEnabled: CFG.performance?.domTurboEnabled ?? true,
     antiScrollJumpEnabled: CFG.performance?.antiScrollJumpEnabled ?? true,
-    lowSpecNoBlurMode: CFG.performance?.lowSpecNoBlurMode ?? false,
-    outputCompressionEnabled: CFG.performance?.outputCompressionEnabled ?? true
+    lowSpecNoBlurMode: CFG.performance?.lowSpecNoBlurMode ?? false
   };
   const uxCfg: WorkspaceUxSettings = {
     quickLookEnabled: CFG.workspaceUx?.quickLookEnabled ?? true,
@@ -2664,12 +2650,7 @@ function bootstrapLayer2(): void {
     edgeDockEnabled: CFG.workspaceUx?.edgeDockEnabled ?? false,
     taxonomyEnabled: CFG.workspaceUx?.taxonomyEnabled ?? true,
     sidebarTreeEnabled: CFG.workspaceUx?.sidebarTreeEnabled ?? true,
-    dragDropEnabled: CFG.workspaceUx?.dragDropEnabled ?? true,
-    draftVaultEnabled: CFG.workspaceUx?.draftVaultEnabled ?? true,
-    promptQueueEnabled: CFG.workspaceUx?.promptQueueEnabled ?? true,
-    promptQueueAutoSend: CFG.workspaceUx?.promptQueueAutoSend ?? false,
-    quoteTrayEnabled: CFG.workspaceUx?.quoteTrayEnabled ?? true,
-    snippetsEnabled: CFG.workspaceUx?.snippetsEnabled ?? true
+    dragDropEnabled: CFG.workspaceUx?.dragDropEnabled ?? true
   };
   // 旧引导配置可能省略默认开启项；显式全部关闭时才停止状态采样。
   const statusTelemetryEnabled = CFG.flags.vial !== false || CFG.flags.taskProgress !== false || CFG.flags.mascot !== false;
@@ -2708,9 +2689,7 @@ function bootstrapLayer2(): void {
     pendingBridgeRequests.clear();
   });
   let domTurboCtrl: DomTurboController | null = null;
-  let quoteTrayCtrl: QuoteTrayController | null = null;
-  let draftQueueCtrl: DraftQueueController | null = null;
-  let promptSnippetCtrl: PromptSnippetController | null = null;
+  let pathHoverPreviewCtrl: PathHoverPreviewController | null = null;
   let quickLookCtrl: QuickLookPreviewController | null = null;
   let sidebarSwitcherCtrl: SidebarSwitcherController | null = null;
   let ctxMenuCtrl: PrismContextMenuController | null = null;
@@ -3319,7 +3298,6 @@ function bootstrapLayer2(): void {
     if (typeof window.__agyPrismLayer2Bridge === 'function') {
       try {
         const st = detectCurrentConversationState();
-        draftQueueCtrl?.setConversation(st.conversationId || st.routeKey);
         if (st.routeKey !== lastTrackedConversationId) {
           notifyDomTurboConversationChanged(st.routeKey);
           lastTrackedConversationId = st.routeKey;
@@ -3842,9 +3820,6 @@ function bootstrapLayer2(): void {
         contextXray: telemetry?.contextXray ?? null,
         subagentAttribution: telemetry?.subagentAttribution ?? null,
         ...telemetry?.telemetryFlags,
-        contextBudgetWarnEnabled: telemetry?.telemetryFlags?.contextBudgetWarnEnabled ?? CFG.contextBudget?.enabled ?? CFG.guardrails?.contextBudgetWarnEnabled,
-        contextBudgetSoftK: telemetry?.telemetryFlags?.contextBudgetSoftK ?? CFG.contextBudget?.softK ?? CFG.guardrails?.contextBudgetSoftK,
-        contextBudgetHardK: telemetry?.telemetryFlags?.contextBudgetHardK ?? CFG.contextBudget?.hardK ?? CFG.guardrails?.contextBudgetHardK,
         effortSliderEnabled: CFG.flags.effortSlider !== false,
         quotaGroups: telemetry?.groups ?? [],
         quotaState: telemetry?.quotaState ?? 'unknown',
@@ -4449,19 +4424,12 @@ function bootstrapLayer2(): void {
     const pct = s?.contextUsagePercent ?? 0;
     const used = s?.contextUsedTokens ?? 0;
     const max = s?.contextMaxTokens ?? 0;
-    const ctxBudgetOpts: ContextBudgetOptions = {
-      enabled: telemetry?.telemetryFlags?.contextBudgetWarnEnabled ?? CFG.contextBudget?.enabled ?? CFG.guardrails?.contextBudgetWarnEnabled,
-      softK: telemetry?.telemetryFlags?.contextBudgetSoftK ?? CFG.contextBudget?.softK ?? CFG.guardrails?.contextBudgetSoftK,
-      hardK: telemetry?.telemetryFlags?.contextBudgetHardK ?? CFG.contextBudget?.hardK ?? CFG.guardrails?.contextBudgetHardK
-    };
-    const ctxThreshold = evaluateContextThreshold(used, max, ctxBudgetOpts);
-    const tonePct = ctxThreshold.effectivePctForTone;
     const tps = s?.streamingTps ?? null;
 
     const r = 6.5;
     const circ = 2 * Math.PI * r;
 
-    // 单元 1：上下文圆环 / 四芒星（随 vizStyle 自动联动，色彩响应双轨 Token 红线）
+    // 单元 1：上下文圆环 / 四芒星（随 vizStyle 自动联动，色彩响应窗口占用百分比）
     const ctxBtn = root.querySelector<HTMLElement>('.unit-ctx');
     const ctxRingGroup = root.querySelector<SVGGElement>('.ctx-ring-group');
     const ctxStarGroup = root.querySelector<SVGGElement>('.ctx-star-group');
@@ -4479,7 +4447,7 @@ function bootstrapLayer2(): void {
         ctxFg.setAttribute('stroke', isDark ? '#d4d4d8' : '#64748b');
       } else {
         const frac = Math.max(0.02, Math.min(1, pct / 100));
-        const col = resolveContextTone(tonePct).mid;
+        const col = resolveContextTone(pct).mid;
         ctxFg.setAttribute('stroke-dasharray', circ.toFixed(2));
         ctxFg.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(2));
         ctxFg.setAttribute('stroke', col);
@@ -4492,7 +4460,7 @@ function bootstrapLayer2(): void {
         ctxStarOutline.setAttribute('stroke-dasharray', '2.4 2.1');
         ctxStarOutline.setAttribute('stroke', isDark ? '#d4d4d8' : '#64748b');
       } else {
-        const tone = resolveContextTone(tonePct);
+        const tone = resolveContextTone(pct);
         const frac = Math.max(0.08, Math.min(1, pct / 100));
         const fillH = 15.2 * frac;
         const fillY = 16.6 - fillH;
@@ -4635,7 +4603,6 @@ function bootstrapLayer2(): void {
 
     // 实时监测会话切换或新建空白对话：一旦变化立刻清零并重新拉取
     const convState = detectCurrentConversationState();
-    draftQueueCtrl?.setConversation(convState.conversationId || convState.routeKey);
     if (lastTrackedConversationId && convState.routeKey !== lastTrackedConversationId) {
       notifyDomTurboConversationChanged(convState.routeKey);
       lastTrackedConversationId = convState.routeKey;
@@ -5186,8 +5153,6 @@ function bootstrapLayer2(): void {
 
   // 新模块只接入页面编辑事务与既有桌面桥接，统一沿用本次文档的生命周期。
   const getComposerEditor = () => findMainComposerAndEditor(null).editor;
-  const readComposerValue = (editor = getComposerEditor()): string => editor
-    ? (editor.matches('textarea,input') ? (editor as HTMLInputElement).value : editor.innerText || editor.textContent || '').replace(/\u200b/g, '') : '';
   const currentConversation = () => {
     const state = detectCurrentConversationState();
     return state.conversationId || (state.isNewChat ? '' : telemetry?.session?.conversationId) || '';
@@ -5203,75 +5168,9 @@ function bootstrapLayer2(): void {
     });
     return true;
   };
-  const setComposerValue = (text: string, chips: QuoteChipItem[] = []): boolean => {
-    const editor = getComposerEditor();
-    if (!editor || disposed || imeGuard.isComposing()) return false;
-    const value = uxCfg.quoteTrayEnabled && quoteTrayCtrl ? text : [text, formatQuoteChipsMarkdown(chips)].filter(Boolean).join('\n\n');
-    const clearing = !value.trim();
-    try {
-      editor.focus({ preventScroll: true });
-      if (editor.matches('textarea,input')) {
-        let proto = Object.getPrototypeOf(editor);
-        while (proto && !Object.getOwnPropertyDescriptor(proto, 'value')?.set) proto = Object.getPrototypeOf(proto);
-        const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-        if (!setter || (editor as HTMLInputElement).disabled || (editor as HTMLInputElement).readOnly) return false;
-        setter.call(editor, value);
-        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-      } else if (isLexicalEditorElement(editor)) {
-        // 富文本状态由宿主编辑事务维护，不能仅改 DOM 后就丢弃原有引用。
-        if (clearing) {
-          if (!clearLexicalEditorSync(editor)) return false;
-        } else if (!writeLexicalEditorText(editor, value)) return false;
-      } else if (!clearing || readComposerValue(editor).trim()) {
-        const selection = document.getSelection();
-        if (!selection || !document.execCommand) return false;
-        const range = document.createRange();
-        range.selectNodeContents(editor); selection.removeAllRanges(); selection.addRange(range);
-        // 同步原生编辑事务才能让紧随其后的发送按钮读取到新值。
-        if (clearing) {
-          // Chromium 删除可能返回 false，清空是否成功以最终读回的正文为准。
-          document.execCommand('delete', false, '');
-        } else if (!document.execCommand('insertText', false, value)) return false;
-      }
-      // 已空编辑器跳过删除；残留的换行占位节点不应阻止清空引用。
-      const actualValue = readComposerValue(editor);
-      if (clearing ? Boolean(actualValue.trim()) : normalizeComposerCompareText(actualValue) !== normalizeComposerCompareText(value)) return false;
-      for (const chip of quoteTrayCtrl?.getChips() ?? []) quoteTrayCtrl?.removeChip(chip.id);
-      if (uxCfg.quoteTrayEnabled) for (const chip of chips) quoteTrayCtrl?.addChip(chip);
-      return true;
-    } catch { return false; }
-  };
-  const addQuote = (chip: QuoteChipInput) => {
+  const addQuote = (chip: Pick<QuoteChipItem, 'content'> & Partial<QuoteChipItem>) => {
     if (disposed) return;
-    if (uxCfg.quoteTrayEnabled && quoteTrayCtrl) quoteTrayCtrl.addChip(chip);
-    else fillComposer(`\n${chip.content}\n`);
-  };
-  const enqueuePrompt = (text: string) => {
-    if (!uxCfg.promptQueueEnabled || !draftQueueCtrl) { showHostToast(cdpT('请先开启 Prompt 队列', 'Enable Prompt Queue first')); return; }
-    draftQueueCtrl.enqueue(text, quoteTrayCtrl?.getChips());
-  };
-  let snippetContext: SnippetPlaceholderContext = {};
-  let snippetsLoading = false;
-  let snippetsRoot: string | null = null;
-  const refreshSnippets = async (force = false) => {
-    const workspaceDir = cachedSwitcherData?.rootDir || '';
-    if (!uxCfg.snippetsEnabled || snippetsLoading || (!force && snippetsRoot === workspaceDir)) return;
-    snippetsLoading = true;
-    const result = await requestBridge<Layer2BridgeResponses['snippets_crud_result']>('snippets_crud', { action: 'list', workspaceDir }, 'snippets_crud_result');
-    snippetsLoading = false;
-    if (disposed || !result?.ok || workspaceDir !== (cachedSwitcherData?.rootDir || '')) return;
-    snippetsRoot = workspaceDir; snippetContext = result.placeholderContext;
-    promptSnippetCtrl?.setSnippets(result.items);
-    promptSnippetCtrl?.updateOptions({ projectKey: cachedSwitcherData?.activeProject || workspaceDir });
-  };
-  const saveSnippet = async (snippet: { title: string; trigger: string; content: string }) => {
-    if (!uxCfg.snippetsEnabled) { showHostToast(cdpT('请先开启常用片段', 'Enable Prompt Snippets first')); return; }
-    const result = await requestBridge<Layer2BridgeResponses['snippets_crud_result']>('snippets_crud', {
-      action: 'upsert', workspaceDir: cachedSwitcherData?.rootDir, snippet: { ...snippet, scope: 'global' }
-    }, 'snippets_crud_result');
-    if (disposed) return;
-    if (result?.ok) { promptSnippetCtrl?.setSnippets(result.items); snippetContext = result.placeholderContext; }
-    showHostToast(result?.ok ? cdpT('已保存常用片段', 'Prompt snippet saved') : result?.error || cdpT('保存片段失败，请重试', 'Failed to save snippet, please retry'));
+    fillComposer(`\n${chip.content}\n`);
   };
   const normalizeFilePath = (raw: string): string => {
     if (!raw.startsWith('file://')) return raw.replace(/#L?\d+(?:(?:C|:)\d+)?(?:-L?\d+)?$/i, '');
@@ -5374,7 +5273,6 @@ function bootstrapLayer2(): void {
     cachedSwitcherData = { ...cachedSwitcherData, ...nextData };
     persistSidebarSnapshot(cachedSwitcherData);
     sidebarSwitcherCtrl?.setData(nextData);
-    promptSnippetCtrl?.updateOptions({ projectKey: cachedSwitcherData.activeProject || cachedSwitcherData.rootDir });
   };
   const refreshSwitcher = async (files?: { rootDir: string; relDir: string }, opts?: { includeFiles?: boolean }) => {
     if (!sidebarSwitcherCtrl || disposed) return;
@@ -5634,50 +5532,6 @@ function bootstrapLayer2(): void {
       else if (action.type === 'export_md') postBridge({ type: 'export_markdown', conversationId });
     }
   };
-  let walHost: HTMLElement | null = null;
-  let walSequence = 0;
-  const buildWalHistoryCss = () => {
-    const pal = resolveLayer2SurfacePalette(activeThemeMode, resolveIsDark(activeThemeMode), activeAccentPreset);
-    return `.card{position:absolute;right:20px;top:64px;width:min(460px,90vw);max-height:70vh;overflow:auto;pointer-events:auto;padding:16px;border:1px solid ${pal.borderStrong};border-radius:10px;background:${pal.panelBg};box-shadow:${pal.shadow};color:${pal.text};font:13px/1.6 sans-serif}
-      .row{padding:8px 0;border-bottom:1px solid ${pal.border}}
-      button{font:inherit;cursor:pointer;background:${pal.surfaceRaised};color:${pal.text};border:1px solid ${pal.border};border-radius:6px;padding:3px 8px}
-      button:hover{background:${pal.accentSoft};border-color:${pal.accent}}button:focus-visible{outline:2px solid ${pal.accent};outline-offset:2px}`;
-  };
-  const closeWalHistory = () => { walSequence++; walHost?.remove(); walHost = null; };
-  disposers.push(closeWalHistory);
-  const showWalHistory = async (filePath: string) => {
-    closeWalHistory();
-    const sequence = walSequence;
-    const host = document.createElement('div'); host.id = 'agy-prism-l2-wal-history';
-    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483635;';
-    const root = host.attachShadow({ mode: 'open' });
-    root.innerHTML = `<style>${buildWalHistoryCss()}</style><section class="card" role="dialog" aria-label="${cdpT('文件修改历史', 'File edit history')}"><button data-close>${cdpT('关闭', 'Close')}</button><h3>${cdpT('文件修改历史', 'File Edit History')}</h3><div data-items>${cdpT('正在读取…', 'Loading…')}</div></section>`;
-    document.body.appendChild(host); walHost = host;
-    root.querySelector('[data-close]')?.addEventListener('click', closeWalHistory);
-    const result = await requestBridge<Layer2BridgeResponses['wal_history_result']>('get_wal_history', { filePath, limit: 40 }, 'wal_history_result');
-    if (disposed || sequence !== walSequence || walHost !== host) return;
-    const items = root.querySelector<HTMLElement>('[data-items]')!;
-    items.textContent = result?.ok
-      ? (result.items.length ? '' : cdpT('此文件暂无历史快照', 'No historical snapshots for this file'))
-      : result?.error || cdpT('读取历史超时，请重试', 'Timed out loading history, please retry');
-    for (const snapshot of result?.ok ? result.items : []) {
-      const row = document.createElement('div'); row.className = 'row';
-      const label = document.createElement('div');
-      label.textContent = cdpT('{time} · {tool} · {bytes} 字节', '{time} · {tool} · {bytes} B', {
-        time: new Date(snapshot.capturedAtMs).toLocaleString(),
-        tool: snapshot.toolName,
-        bytes: snapshot.bytes
-      });
-      const button = document.createElement('button'); button.textContent = cdpT('复制快照 ID', 'Copy Snapshot ID');
-      button.addEventListener('click', () => {
-        void window.__agyPrismLayer2RunAction?.({ type: 'copy_clipboard_text', text: snapshot.id, message: cdpT('已复制快照 ID', 'Snapshot ID copied') });
-      });
-      row.append(label, button); items.appendChild(row);
-    }
-  };
-  addListener(document, 'keydown', (event) => { if ((event as KeyboardEvent).key === 'Escape') closeWalHistory(); }, true);
-  addListener(document, 'pointerdown', (event) => { if (walHost && !event.composedPath().includes(walHost)) closeWalHistory(); }, true);
-
   if (perfCfg.domTurboEnabled || perfCfg.antiScrollJumpEnabled || perfCfg.lowSpecNoBlurMode) {
     const domTurboOptions: WithLayer2Theme<ConstructorParameters<typeof DomTurboController>[0]> = {
       ...perfCfg, document, themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
@@ -5685,12 +5539,11 @@ function bootstrapLayer2(): void {
     domTurboCtrl = new DomTurboController(domTurboOptions);
     disposers.push(() => { domTurboCtrl?.dispose(); domTurboCtrl = null; });
   }
-  if (uxCfg.quoteTrayEnabled || uxCfg.quickLookEnabled || uxCfg.dragDropEnabled) {
-    const quoteTrayOptions: WithLayer2Theme<ConstructorParameters<typeof QuoteTrayController>[0]> = {
-      quoteTrayEnabled: uxCfg.quoteTrayEnabled,
+  if (uxCfg.quickLookEnabled && uxCfg.pathHoverPreviewEnabled !== false) {
+    pathHoverPreviewCtrl = new PathHoverPreviewController({
       themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      getComposer: getComposerEditor, isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode, motionLevel: CFG.motionLevel,
-      onPathLineQuickLook: uxCfg.quickLookEnabled && uxCfg.pathHoverPreviewEnabled !== false ? async (match) => {
+      isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode, motionLevel: CFG.motionLevel,
+      onPathLineQuickLook: async (match) => {
         const filePath = normalizeFilePath(match.path);
         const startLine = Math.max(1, match.line - 3);
         const endLine = match.endLine ? Math.max(match.endLine + 2, match.line + 4) : match.line + 8;
@@ -5702,123 +5555,19 @@ function bootstrapLayer2(): void {
         const payload = result?.payload;
         const lineSuffix = match.endLine && match.endLine > match.line ? `#L${match.line}-L${match.endLine}` : `#L${match.line}`;
         return payload ? { ...payload, sourcePath: match.path, label: payload.fileName ? `${payload.fileName}${lineSuffix}` : match.raw } : { ok: false, content: '', error: cdpT('预览超时', 'Preview timed out') };
-      } : undefined,
-      onOpenQuickLook: uxCfg.quickLookEnabled ? (match) => openQuickLook(match.path, match.line) : undefined,
+      },
+      onOpenQuickLook: (match) => openQuickLook(match.path, match.line),
+      onAddQuote: (match, result) => {
+        addQuote({
+          kind: 'file_lines',
+          label: result.label || match.raw,
+          sourcePath: result.sourcePath || match.path,
+          content: result.content
+        });
+      },
       onError: showHostToast
-    };
-    quoteTrayCtrl = new QuoteTrayController(quoteTrayOptions);
-    disposers.push(() => { quoteTrayCtrl?.dispose(); quoteTrayCtrl = null; });
-  }
-  const isSendButton = (button: HTMLButtonElement): boolean => {
-    const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`;
-    return !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !/stop|cancel|停止|取消/i.test(label)
-      && (button.matches('[type="submit"], [data-testid="send-button"], [data-testid="input-send-button"], [data-testid="send-message-button"]')
-        || /发送|發送|\bsend\b/i.test(label));
-  };
-  const sendButton = () => Array.from(findMainComposerAndEditor(null).composer?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(isSendButton);
-  let pendingAutoSend: { id: string; editor: HTMLElement; conversationKey: string; text: string } | null = null;
-  const verifyAutoSend = () => {
-    const pending = pendingAutoSend;
-    if (!pending || disposed) return false;
-    const text = readComposerValue(pending.editor);
-    if (pending.conversationKey !== getConversationKey() || getComposerEditor() !== pending.editor || !pending.editor.isConnected
-      || (text.trim() && normalizeComposerCompareText(text) !== normalizeComposerCompareText(pending.text))) { pendingAutoSend = null; return false; }
-    if (!text.trim()) {
-      pendingAutoSend = null;
-      draftQueueCtrl?.removeItem(pending.id);
-      draftQueueCtrl?.notifyComposerSent();
-      return true;
-    }
-    return false;
-  };
-  const prepareComposerSend = (): boolean => {
-    if (imeGuard.isComposing()) return false;
-    if (uxCfg.quoteTrayEnabled && quoteTrayCtrl && quoteTrayCtrl.getSummary().count > 0 && !quoteTrayCtrl.flushToComposer().ok) {
-      showHostToast(cdpT('引用尚未写入输入框，请重试', 'Quotes were not inserted into composer, please retry')); return false;
-    }
-    return true;
-  };
-  // 捕获阶段先拼装引用，之后观察同一编辑器清空，才确认队列条目已被宿主接收。
-  const captureComposerSend = (event: Event) => {
-    const { editor, composer } = findMainComposerAndEditor(null);
-    const target = event.target as HTMLElement | null;
-    if (!editor || !target || event.defaultPrevented || imeGuard.isComposing()) return;
-    if (event.type === 'keydown') {
-      const key = event as KeyboardEvent;
-      if (key.key !== 'Enter' || key.repeat || key.isComposing || key.keyCode === 229 || key.shiftKey || key.ctrlKey || key.metaKey || key.altKey
-        || !(target === editor || editor.contains(target)) || promptSnippetCtrl?.isOpen()) return;
-    } else {
-      const button = target.closest<HTMLButtonElement>('button');
-      if (!button || !composer?.contains(button) || !isSendButton(button)) return;
-    }
-    if (!prepareComposerSend()) { event.preventDefault(); event.stopImmediatePropagation(); return; }
-    const sentText = readComposerValue(editor); const conversationKey = getConversationKey();
-    if (!sentText.trim()) return;
-    scheduleOwnedTimeout(() => {
-      const confirmed = verifyAutoSend();
-      if (!confirmed && !disposed && conversationKey === getConversationKey() && editor.isConnected && getComposerEditor() === editor && !readComposerValue(editor).trim()) {
-        draftQueueCtrl?.notifyComposerSent();
-      }
-    }, 0);
-  };
-  addListener(document, 'keydown', captureComposerSend, true);
-  addListener(document, 'click', captureComposerSend, true);
-  addListener(document, 'input', (event) => {
-    if (pendingAutoSend && (event.target === pendingAutoSend.editor || pendingAutoSend.editor.contains(event.target as Node))) {
-      if ((event as InputEvent).inputType?.startsWith('delete')) pendingAutoSend = null;
-      else scheduleOwnedTimeout(verifyAutoSend, 0);
-    }
-  }, true);
-  if (uxCfg.draftVaultEnabled || uxCfg.promptQueueEnabled) {
-    const draftQueueOptions: WithLayer2Theme<ConstructorParameters<typeof DraftQueueController>[0]> = {
-      draftVaultEnabled: uxCfg.draftVaultEnabled, promptQueueEnabled: uxCfg.promptQueueEnabled,
-      themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      promptQueueAutoSend: uxCfg.promptQueueAutoSend, document, isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode, motionLevel: CFG.motionLevel };
-    draftQueueCtrl = new DraftQueueController(draftQueueOptions);
-    draftQueueCtrl.attach({ getConversationId: getConversationKey,
-      getComposerEl: getComposerEditor, getComposerValue: readComposerValue, setComposerValue,
-      getQuoteChips: () => quoteTrayCtrl?.getChips() ?? [], onShowToast: showHostToast,
-      canDispatch: () => { verifyAutoSend(); return !pendingAutoSend && !imeGuard.isComposing() && !(quoteTrayCtrl?.getSummary().count); },
-      ...(uxCfg.promptQueueAutoSend ? { onAutoSend: (item: { id: string; text: string; quoteChips?: QuoteChipItem[] }) => {
-        const previousText = readComposerValue(); const previousChips = quoteTrayCtrl?.getChips() ?? [];
-        if (!setComposerValue(item.text, item.quoteChips)) return false;
-        if (!prepareComposerSend()) { setComposerValue(previousText, previousChips); return false; }
-        const button = sendButton();
-        const editor = getComposerEditor();
-        if (!button || !editor) { setComposerValue(previousText, previousChips); return false; }
-        const conversationKey = getConversationKey(); const text = readComposerValue(editor);
-        try { button.click(); }
-        catch { setComposerValue(previousText, previousChips); return false; }
-        if (!readComposerValue(editor).trim() && conversationKey === getConversationKey()) return true;
-        // 异步宿主尚未清空时让队列恢复原项；确认清空后再按原 ID 消费，避免点击被拒导致丢项。
-        pendingAutoSend = { id: item.id, editor, conversationKey, text };
-        scheduleOwnedTimeout(verifyAutoSend, 0);
-        scheduleOwnedTimeout(verifyAutoSend, 300);
-        return false;
-      } } : {})
     });
-    disposers.push(() => { draftQueueCtrl?.dispose(); draftQueueCtrl = null; });
-  }
-  if (uxCfg.snippetsEnabled) {
-    const promptSnippetOptions: WithLayer2Theme<ConstructorParameters<typeof PromptSnippetController>[0]> = {
-      enabled: uxCfg.snippetsEnabled, themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode,
-      motionLevel: CFG.motionLevel, getPlaceholderContext: () => snippetContext };
-    promptSnippetCtrl = new PromptSnippetController(promptSnippetOptions);
-    promptSnippetCtrl.attach(document);
-    addListener(document, 'input', (event) => {
-      // 当前工作区片段已加载完成时直接跳过，避免日常每次按键触发 innerText 强制回流。
-      if (snippetsLoading || snippetsRoot === (cachedSwitcherData?.rootDir || '')) return;
-      const editor = getComposerEditor();
-      if (editor && (event.target === editor || editor.contains(event.target as Node)) && readComposerValue(editor).includes(';;')) void refreshSnippets();
-    }, true);
-    addListener(document, 'focusin', (event) => {
-      if (snippetsLoading || snippetsRoot === (cachedSwitcherData?.rootDir || '')) return;
-      const editor = getComposerEditor();
-      if (editor && (event.target === editor || editor.contains(event.target as Node))) void refreshSnippets();
-    }, true);
-    scheduleOwnedTimeout(() => { void refreshSnippets(); }, 800);
-    disposers.push(() => { promptSnippetCtrl?.dispose(); promptSnippetCtrl = null; });
+    disposers.push(() => { pathHoverPreviewCtrl?.dispose(); pathHoverPreviewCtrl = null; });
   }
   const joinWorkspaceFile = (rootDir: string, relPath: string): string => {
     if (!rootDir || /^(?:\/|[A-Za-z]:[\\/])/.test(relPath)) return relPath;
@@ -6004,14 +5753,10 @@ function bootstrapLayer2(): void {
     interactiveFx.updateTheme({ themeMode: activeThemeMode, accentPreset: activeAccentPreset });
     const themeOptions = { themeMode: activeThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
     syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
-    syncControllerTheme(draftQueueCtrl, { ...themeOptions, isDark: () => nextDark });
-    syncControllerTheme(quoteTrayCtrl, { ...themeOptions, isDark: nextDark });
-    syncControllerTheme(promptSnippetCtrl, { ...themeOptions, isDark: nextDark });
+    syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
     syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
     syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
     ctxMenuCtrl?.updateTheme({ themeMode: activeThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
-    const walStyle = walHost?.shadowRoot?.querySelector('style');
-    if (walStyle) walStyle.textContent = buildWalHistoryCss();
     if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
   };
 
@@ -6035,11 +5780,8 @@ function bootstrapLayer2(): void {
       accentPreset: () => activeAccentPreset,
       installedApps: CFG.installedApps ?? [],
       // 在每次打开菜单时读取配置，兼容旧客户端未提供能力标志的情况。
-      walHistoryEnabled: () => CFG.walUndoEnabled !== false,
       quickLookEnabled: () => uxCfg.quickLookEnabled !== false,
       taxonomyEnabled: () => uxCfg.taxonomyEnabled !== false,
-      promptQueueEnabled: () => uxCfg.promptQueueEnabled !== false,
-      snippetsEnabled: () => uxCfg.snippetsEnabled !== false,
       codeFoldEnabled: () => CFG.flags.codeFold !== false,
       resolveWorkspaceRoot: () => cachedSwitcherData?.rootDir || '',
       interceptDocumentContextMenu: CFG.flags.contextMenuBtw !== false,
@@ -6089,7 +5831,6 @@ function bootstrapLayer2(): void {
       onQuoteSessionSummary: quoteSession,
       onExportSessionMarkdown: (payload) => postBridge({ type: 'export_markdown', ...payload }),
       onQuickLookFile: ({ filePath, line, mode }) => { void openQuickLook(filePath, line, mode); },
-      onViewWalHistory: ({ filePath }) => { void showWalHistory(filePath); },
       onAddAntigravityIgnore: async ({ filePath }) => {
         const result = await requestBridge<Layer2BridgeResponses['add_antigravity_ignore_result']>('add_antigravity_ignore', { filePath }, 'add_antigravity_ignore_result');
         if (!disposed && !result) showHostToast(cdpT('添加忽略规则超时，请重试', 'Timed out adding ignore rule, please retry'));
@@ -6101,8 +5842,6 @@ function bootstrapLayer2(): void {
         addQuote({ kind: 'file_path', label: fileName, sourcePath: filePath, content: `@${path}${line ? `#L${line}` : ''}` });
       },
       onAddQuoteChip: addQuote,
-      onEnqueuePrompt: enqueuePrompt,
-      onSaveSnippet: saveSnippet,
       onNewConversationWithPrompt: (initialPrompt) => createSessionInScope({
         projectKey: cachedSwitcherData?.activeProject,
         initialPrompt
@@ -6175,9 +5914,7 @@ function bootstrapLayer2(): void {
       case 'switcher_sessions_result':
       case 'ack_radar_session_result':
       case 'add_antigravity_ignore_result':
-      case 'wal_history_result':
       case 'quote_session_summary_result':
-      case 'snippets_crud_result':
       case 'session_action_result':
       case 'create_conversation_result': {
         const pending = action.requestId ? pendingBridgeRequests.get(action.requestId) : undefined;
@@ -6288,8 +6025,6 @@ function bootstrapLayer2(): void {
     if (source !== 'telemetry') {
       const runningFlipped = resolved.isRunning !== lastObservedRunning;
       const phaseChanged = resolved.phase !== lastEffectivePhase;
-      draftQueueCtrl?.setConversation(convState.conversationId || convState.routeKey);
-      draftQueueCtrl?.onRunStateChanged(!resolved.isRunning);
       mascotStage?.setTaskRunning(resolved.isRunning);
 
       if (runningFlipped) {
@@ -6328,9 +6063,7 @@ function bootstrapLayer2(): void {
       return;
     }
 
-    // 权威遥测到达：统一驱动草稿队列、Composer Aurora、监控胶囊、宠物状态机与后台完成未读提醒
-    draftQueueCtrl?.setConversation(convState.conversationId || convState.routeKey);
-    draftQueueCtrl?.onRunStateChanged(!resolved.isRunning);
+    // 权威遥测到达：统一驱动 Composer Aurora、监控胶囊、宠物状态机与后台完成未读提醒
     mascotStage?.setTaskRunning(resolved.isRunning);
     interactiveFx.setStreamingTps(telemetry?.session?.streamingTps ?? null);
 
@@ -6412,26 +6145,14 @@ function bootstrapLayer2(): void {
         return typeof p === 'number' && p < mn ? p : mn;
       }, 100);
       const ctxPct = telemetry?.session?.contextUsagePercent ?? 0;
-      const ctxUsed = telemetry?.session?.contextUsedTokens ?? 0;
-      const ctxMax = telemetry?.session?.contextMaxTokens ?? 0;
-      const mascotCtxEval = evaluateContextThreshold(ctxUsed, ctxMax, {
-        enabled: telemetry?.telemetryFlags?.contextBudgetWarnEnabled ?? CFG.contextBudget?.enabled ?? CFG.guardrails?.contextBudgetWarnEnabled,
-        softK: telemetry?.telemetryFlags?.contextBudgetSoftK ?? CFG.contextBudget?.softK ?? CFG.guardrails?.contextBudgetSoftK,
-        hardK: telemetry?.telemetryFlags?.contextBudgetHardK ?? CFG.contextBudget?.hardK ?? CFG.guardrails?.contextBudgetHardK
-      });
       let nextMood: MascotMoodState = 'idle';
       let note = '';
       if (minPoolPct <= lowTh) {
         nextMood = 'low_quota';
         note = cdpT('⚡ 额度仅剩 {pct}%', '⚡ Quota left {pct}%', { pct: Math.round(minPoolPct) });
-      } else if (mascotCtxEval.level === 'critical') {
+      } else if (ctxPct >= 80) {
         nextMood = 'high_ctx';
-        note = mascotCtxEval.triggerSource === 'token_budget'
-          ? cdpT('🧪 上下文 {used} 超 {hard}K 红线，建议压缩', '🧪 Context {used} over {hard}K — compact soon', {
-              used: fmtNum(ctxUsed),
-              hard: Math.round(mascotCtxEval.hardBudgetTokens / 1000)
-            })
-          : cdpT('🧪 上下文 {pct}% 建议压缩', '🧪 Context {pct}% — compact soon', { pct: Math.round(ctxPct) });
+        note = cdpT('🧪 上下文 {pct}% 建议压缩', '🧪 Context {pct}% — compact soon', { pct: Math.round(ctxPct) });
       }
       // 非执行态绝不保留或反复闪烁输入框极光
       interactiveFx.setHorizonState('idle');
@@ -6570,7 +6291,6 @@ function bootstrapLayer2(): void {
   const tickTimer = window.setInterval(() => {
     if (document.visibilityState === 'hidden' || document.hidden) return;
     mascotStage?.recheckAnchor();
-    verifyAutoSend();
     syncExecutionVisualState('tick');
     if (!lastObservedRunning) return;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {

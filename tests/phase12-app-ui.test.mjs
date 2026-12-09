@@ -86,10 +86,9 @@ function nodesRoot(nodes) { const root = new Element('root'); root.nodes = nodes
 const button = (id, attrs) => new Element(id, attrs);
 
 const stateNames = ['overview', 'activeTab', 'settingsSection', 'settingsSearchQuery',
-  'readonlyCustomPrefixesDraft', 'readonlyCustomPrefixesTip', 'compactAnchorRulesDraft', 'compactAnchorRulesTip', 'snippetsList', 'snippetsLoading', 'snippetsTip', 'snippetEditingId', 'snippetsReqSeq',
   'taxonomyStore', 'taxonomyProjectLabels', 'taxonomyLoading', 'taxonomyFoldersTip', 'taxonomyRulesTip', 'folderEditingId', 'taxonomyReqSeq', 'storageScan', 'storageScanning', 'storageCleaning', 'storageSelectedIds', 'storageConfirmOpen', 'storageTip', 'storageReqSeq'];
 const appSource = read('src/app-ui/app.ts');
-const appBundle = await build({ stdin: { contents: `${appSource}\nexport const testApi = { app, bindEvents, render, controlSnippets, controlTaxonomy, scanStorage, cleanStorage, saveAnchorRules, updateSettingPatch, state: () => ({${stateNames.join(',')}}), seed: (v: any) => {${stateNames.map((name) => `if ('${name}' in v) ${name} = v.${name};`).join('')}} };`, resolveDir: join(ROOT, 'src/app-ui'), loader: 'ts' },
+const appBundle = await build({ stdin: { contents: `${appSource}\nexport const testApi = { app, bindEvents, render, controlTaxonomy, scanStorage, cleanStorage, updateSettingPatch, state: () => ({${stateNames.join(',')}}), seed: (v: any) => {${stateNames.map((name) => `if ('${name}' in v) ${name} = v.${name};`).join('')}} };`, resolveDir: join(ROOT, 'src/app-ui'), loader: 'ts' },
   bundle: true, write: false, platform: 'browser', format: 'cjs', target: 'es2023', plugins: [{ name: 'mock-host', setup(b) {
     b.onResolve({ filter: /^@modelcontextprotocol\/ext-apps\/app-with-deps$/ }, () => ({ path: 'host', namespace: 'mock' }));
     b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents: 'export class App { async connect() {} getHostContext() { return {}; } callServerTool(request) { return globalThis.__call(request); } } export function applyDocumentTheme() {} export function applyHostStyleVariables() {}' }));
@@ -144,7 +143,7 @@ test('设置搜索：六分类完整索引、全部开关和高频别名、动�
       assert.ok(items.some((item) => item.section === section && item.toggleKey === key), `${section}:${key}`);
     }
   }
-  const aliases = '分区 文件夹 树 标签 队列 排队 草稿 保险箱 快览 预览 白名单 只读 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 引用 芯片 划词 片段 ;; 锚点 压缩 红线 脱敏 webhook 通知 主题 语言 汉化 自动命名 wal 撤回 默认模型 极光 粒子 思考条 链接 预热 悬停'.split(' ');
+  const aliases = '分区 文件夹 树 标签 快览 预览 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 脱敏 webhook 通知 主题 语言 汉化 自动命名 默认模型 极光 粒子 思考条 链接 预热 悬停'.split(' ');
   for (const alias of aliases) assert.ok(searchSettingsItems(data, alias).length, alias);
   assert.doesNotMatch(JSON.stringify(items), /SECRET_WEBHOOK|SECRET_PROMPT/);
   assert.equal(JSON.stringify(data), before);
@@ -196,20 +195,20 @@ test('设置搜索：搜索栏、分类标签、直接开关、禁用原因、�
   assert.match(translated, /&lt;img src=x&gt;/); assert.doesNotMatch(translated, /<img src=x>/);
   assert.match(settingsHtml('desktop'), /id="settings-search-results" hidden/);
 });
-test('空间增强：3/6/5 统一抽屉分组、实时启用计数、十四开关与快捷键分段器无遗漏', () => {
+test('空间增强：3/6 统一抽屉分组、实时启用计数、九开关与快捷键分段器无遗漏', () => {
   const data = overview({ settings: mergeSettings({ workspaceUx: { quickLookEnabled: false, quickLookSingleClickOpen: true } }) });
   const html = settingsHtml('desktop', { data });
-  const uxIds = ['settings-ux-files-drawer', 'settings-ux-space-drawer', 'settings-ux-input-drawer'];
+  const uxIds = ['settings-ux-files-drawer', 'settings-ux-space-drawer'];
   const groups = uxIds.map((id) => html.match(new RegExp(`<details id="${id}" class="ps-card ps-drawer"[^>]*>([\\s\\S]*?)<\\/details>`))?.[1] ?? '');
-  assert.equal(groups.filter(Boolean).length, 3);
-  for (const [index, label] of ['文件与快览', '空间与分区导航', '输入与提示词增强'].entries()) {
+  assert.equal(groups.filter(Boolean).length, 2);
+  for (const [index, label] of ['文件与快览', '空间与分区导航'].entries()) {
     assert.ok(groups[index].includes(label));
-    assert.equal([...groups[index].matchAll(/data-toggle-key="workspaceUx\./g)].length, [3, 6, 5][index]);
-    assert.equal(groups[index].includes('ps-ux-grid is-odd'), index === 0 || index === 2);
+    assert.equal([...groups[index].matchAll(/data-toggle-key="workspaceUx\./g)].length, [3, 6][index]);
+    assert.equal(groups[index].includes('ps-ux-grid is-odd'), index === 0);
   }
   assert.match(groups[0], /已启 2\/3/);
   const keys = [...groups.join('').matchAll(/data-toggle-key="workspaceUx\.([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(new Set(keys).size, 14);
+  assert.equal(new Set(keys).size, 9);
   assert.equal(keys.includes('selectionQuotePillEnabled'), false);
   assert.deepEqual(keys.sort(), Object.keys(data.settings.workspaceUx).filter((key) => typeof data.settings.workspaceUx[key] === 'boolean').sort());
   assert.equal((groups[1].match(/data-ux-shortcut=/g) ?? []).length, 3);
@@ -232,10 +231,10 @@ test('设置搜索交互：原地更新、IME 连续合成与提交、计数、E
   assert.equal(h.document.getElementById('settings-search-count').textContent, String(searchSettingsItems(h.api.state().overview, '分区', { uiText }).length));
   assert.equal(h.document.getElementById('settings-search-kbd').hidden, true);
   const resultWrites = results.writes;
-  fire(h.root, 'compositionstart'); h.search('队'); h.search('队列');
-  assert.equal(results.writes, resultWrites); assert.equal(h.api.state().settingsSearchQuery, '队列');
-  fire(h.input, 'keydown', { key: 'Escape', isComposing: true }); assert.equal(h.input.value, '队列');
-  fire(h.root, 'compositionend'); assert.match(results.innerHTML, /promptQueueEnabled/);
+  fire(h.root, 'compositionstart'); h.search('快'); h.search('快览');
+  assert.equal(results.writes, resultWrites); assert.equal(h.api.state().settingsSearchQuery, '快览');
+  fire(h.input, 'keydown', { key: 'Escape', isComposing: true }); assert.equal(h.input.value, '快览');
+  fire(h.root, 'compositionend'); assert.match(results.innerHTML, /quickLookEnabled/);
   assert.equal(results.writes, resultWrites + 1); assert.equal(h.root.writes, writes);
   assert.equal(h.document.activeElement, h.input);
   fire(h.input, 'keydown', { key: 'Escape' });
@@ -252,15 +251,15 @@ test('设置搜索交互：原地更新、IME 连续合成与提交、计数、E
 });
 test('设置搜索交互：结果开关经 app_settings 保存且重绘保留查询和焦点，禁用开关禁止保存', async () => {
   const h = searchHarness((name, args) => name === 'app_settings' ? { settings: mergeSettings(args.patch) } : null);
-  h.search('草稿');
-  const toggle = h.document.querySelector('input[data-toggle-key="workspaceUx.draftVaultEnabled"]');
+  h.search('悬停');
+  const toggle = h.document.querySelector('input[data-toggle-key="workspaceUx.pathHoverPreviewEnabled"]');
   assert.ok(toggle); toggle.checked = false; fire(toggle, 'change'); await tick();
-  assert.deepEqual(h.calls.filter((call) => call.name === 'app_settings').map((call) => call.args), [{ action: 'update', patch: { workspaceUx: { draftVaultEnabled: false } } }]);
+  assert.deepEqual(h.calls.filter((call) => call.name === 'app_settings').map((call) => call.args), [{ action: 'update', patch: { workspaceUx: { pathHoverPreviewEnabled: false } } }]);
   h.input.setSelectionRange(1, 2); h.api.render();
   const restored = h.document.getElementById('settings-search-input');
-  assert.notEqual(restored, h.input); assert.equal(restored.value, '草稿'); assert.equal(h.document.activeElement, restored);
+  assert.notEqual(restored, h.input); assert.equal(restored.value, '悬停'); assert.equal(h.document.activeElement, restored);
   assert.equal(restored.selectionStart, 1); assert.equal(restored.selectionEnd, 2);
-  assert.equal(h.document.querySelector('input[data-toggle-key="workspaceUx.draftVaultEnabled"]').checked, false);
+  assert.equal(h.document.querySelector('input[data-toggle-key="workspaceUx.pathHoverPreviewEnabled"]').checked, false);
   h.api.seed({ overview: overview({ settings: mergeSettings({ layer2Cdp: { enabled: false } }) }), settingsSearchQuery: '宠物' }); h.api.render();
   const disabled = h.document.querySelector('input[data-toggle-key="layer2Cdp.mascot"]');
   assert.equal(disabled.disabled, true); const before = h.calls.length;
@@ -331,21 +330,18 @@ test('设置搜索 CSS 与三语：呼吸间距、吸顶、窄屏及新增规则
 });
 
 // 设置页信息结构与所有保留设置入口。
-test('设置：15 项 workspaceUx、4 项 performance 与新增 guardrails 均可见', () => {
+test('设置：10 项 workspaceUx、3 项 performance 均可见', () => {
   const defaults = mergeSettings({});
-  assert.equal(Object.keys(defaults.workspaceUx).length, 15); assert.equal(Object.keys(defaults.performance).length, 4);
+  assert.equal(Object.keys(defaults.workspaceUx).length, 10); assert.equal(Object.keys(defaults.performance).length, 3);
   const desktop = settingsHtml('desktop'); const core = settingsHtml('core');
   for (const key of Object.keys(defaults.workspaceUx).filter((key) => key !== 'quickSwitcherShortcut')) assert.ok(desktop.includes(`data-toggle-key="workspaceUx.${key}"`), key);
-  assert.doesNotMatch(desktop, /selectionQuotePillEnabled/);
+  assert.doesNotMatch(desktop, /selectionQuotePillEnabled|draftVaultEnabled|promptQueueEnabled|quoteTrayEnabled|snippetsEnabled/);
   assert.match(desktop, /ux-shortcut-btn/);
   for (const key of Object.keys(defaults.performance)) assert.ok(core.includes(`data-toggle-key="performance.${key}"`), key);
-  assert.doesNotMatch(core, /resourceSentinelEnabled|lsMemoryWarnGb|idleCpuWarnPercent/);
+  assert.doesNotMatch(core, /resourceSentinelEnabled|lsMemoryWarnGb|idleCpuWarnPercent|outputCompressionEnabled|guardrails\./);
   const perfStart = core.indexOf('ps-performance-grid');
   const perfEnd = core.indexOf('</section>', perfStart);
-  assert.equal((core.slice(perfStart, perfEnd).match(/data-toggle-key="performance\./g) ?? []).length, 4);
-  for (const key of ['preventWholeFileRewrite', 'ignoreFileReadGate', 'retryStormWarningEnabled', 'readonlyCommandAllowlistEnabled', 'compactAnchorRulesEnabled']) assert.ok(core.includes(`data-toggle-key="guardrails.${key}"`), key);
-  for (const id of ['guard-rewrite-limit-input', 'guard-ro-prefixes-input', 'guard-ro-prefixes-save', 'guard-anchor-rules-input', 'guard-anchor-counter', 'guard-anchor-rules-save', 'guard-anchor-rules-clear']) assert.ok(core.includes(`id="${id}"`), id);
-  assert.equal((core.match(/class="guard-ro-preset-chk"/g) ?? []).length, 3); assert.match(core, /class="ps-check-pill"/); assert.match(core, /guard-retry-threshold-btn/);
+  assert.equal((core.slice(perfStart, perfEnd).match(/data-toggle-key="performance\./g) ?? []).length, 3);
 });
 test('Wave 3：桌面 15 项、宠物双开关与默认模型状态及禁用联动', () => {
   const added = ['composerAurora', 'pointerFx', 'nativeEffortBar', 'modelHoldHint', 'linkInterceptor'];
@@ -372,17 +368,14 @@ test('Wave 3：桌面 15 项、宠物双开关与默认模型状态及禁用联�
   assert.match(settingsHtml('desktop', { data: overview({ settings: mergeSettings({ defaultModel: { enabled: false, modelLabel: 'Gemini' } }) }) }), /Gemini · 已暂停/);
 });
 
-test('Wave 3：五类通知、四项 CLI 展示与压缩锚点依赖在页面和搜索中一致', () => {
+test('Wave 3：五类通知在页面和搜索中一致', () => {
   const eventKeys = ['done', 'error', 'waiting', 'stalled', 'lowQuota'];
-  const cliKeys = ['showQuota', 'showContext', 'showTps', 'showCacheTtl'];
   for (const enabled of [false, true]) {
-    const data = overview({ settings: mergeSettings({ notifications: { radarEnabled: enabled, events: { done: false, error: true, waiting: false, stalled: true, lowQuota: true } }, modules: { compactRehydrate: enabled }, guardrails: { compactAnchorRulesEnabled: true } }) });
+    const data = overview({ settings: mergeSettings({ notifications: { radarEnabled: enabled, events: { done: false, error: true, waiting: false, stalled: true, lowQuota: true } }, modules: { compactRehydrate: enabled } }) });
     const html = settingsHtml('core', { data });
     assert.match(html, /data-toggle-key="telemetry.contextXrayEnabled"/);
     const events = [...html.matchAll(/<input[^>]*class="notif-event-chk" data-notif-event="([^"]+)"[^>]*>/g)];
     assert.deepEqual(events.map((m) => m[1]), eventKeys);
-    const fields = [...html.matchAll(/<input[^>]*class="cli-hud-field-chk" data-cli-hud-key="([^"]+)"[^>]*>/g)];
-    assert.deepEqual(fields.map((m) => m[1]), cliKeys);
     const items = buildSettingsSearchIndex(data);
     for (const [input, key] of events) {
       assert.equal(input.includes('disabled'), !enabled, key);
@@ -390,31 +383,19 @@ test('Wave 3：五类通知、四项 CLI 展示与压缩锚点依赖在页面和
       const item = items.find((item) => item.id === `notifications.events.${key}`);
       assert.equal(item.disabled, !enabled); assert.equal(item.checked, data.settings.notifications.events[key]);
     }
-    for (const [input, key] of fields) {
-      assert.equal(input.includes(' checked'), data.settings.cliHud[key], key);
-      assert.equal(items.find((item) => item.id === `cliHud.${key}`).checked, data.settings.cliHud[key]);
-    }
-    const anchor = html.match(/<input[^>]*data-toggle-key="guardrails.compactAnchorRulesEnabled"[^>]*>/)?.[0];
-    assert.ok(anchor); assert.equal(anchor.includes('disabled'), !enabled); assert.ok(anchor.includes(' checked'));
-    const item = items.find((item) => item.id === 'guardrails.compactAnchorRulesEnabled');
-    assert.equal(item.disabled, !enabled);
-    if (!enabled) {
-      assert.equal(item.disabledReason, '需先开启压缩后自动续接');
-      assert.match(html, /需先开启压缩后自动续接/);
-    }
   }
   // 新胶囊和依赖提示也使用同一三语表，确认计数占位符已实填。
   for (const pack of packs) {
     const uiText = (key, params, fallback) => registry.tPlugin(pack.code, key, params, fallback);
     const html = settingsHtml('core', { uiText, data: overview({ settings: mergeSettings({ modules: { compactRehydrate: false } }) }) });
-    for (const key of [...eventKeys.map((key) => `set.notifications.${key}`), ...cliKeys.map((key) => `set.cliHud.${key}`), 'set.guard.compactRequired']) assert.ok(html.includes(esc(pack.pluginUi[key])), key);
+    for (const key of eventKeys.map((key) => `set.notifications.${key}`)) assert.ok(html.includes(esc(pack.pluginUi[key])), key);
     const storage = settingsHtml('diagnostics', { uiText, storageScan: storageScan(), storageSelectedIds: ['safe'], storageConfirmOpen: true });
     assert.ok(storage.includes(esc(registry.tPlugin(pack.code, 'set.storage.confirmHint', { count: 1 }))));
     assert.doesNotMatch(storage, /\{count\}/);
   }
 });
 
-test('Wave 3 交互：通知保存完整五态、CLI 只改选中项，禁用控件不写入', async () => {
+test('Wave 3 交互：通知保存完整五态，禁用控件不写入', async () => {
   const h = appHarness();
   const keys = ['done', 'error', 'waiting', 'stalled', 'lowQuota'];
   for (const selected of keys) {
@@ -425,21 +406,16 @@ test('Wave 3 交互：通知保存完整五态、CLI 只改选中项，禁用控
   const nodes = keys.map((key) => new Input('', { class: 'notif-event-chk', 'data-notif-event': key, checked: false }));
   h.mount(...nodes); fire(nodes[0], 'change'); await tick();
   assert.deepEqual(h.calls.at(-1).args.patch.notifications.events, Object.fromEntries(keys.map((key) => [key, false])));
-  for (const key of ['showQuota', 'showContext', 'showTps', 'showCacheTtl']) for (const checked of [false, true]) {
-    const input = new Input('', { class: 'cli-hud-field-chk', 'data-cli-hud-key': key, checked });
-    h.mount(input); fire(input, 'change'); await tick();
-    assert.deepEqual(h.calls.at(-1).args.patch, { cliHud: { [key]: checked } });
-  }
   const disabled = new Input('', { class: 'notif-event-chk', 'data-notif-event': 'done', checked: true, disabled: true });
   h.mount(disabled); const before = h.calls.length; fire(disabled, 'change'); await tick(); assert.equal(h.calls.length, before);
 });
 
-test('Wave 3 交互：新增开关及胶囊均可从搜索切换，依赖关闭时不写入', async () => {
+test('Wave 3 交互：新增开关均可从搜索切换，依赖关闭时不写入', async () => {
   const h = appHarness(() => null, true);
   h.api.seed({ overview: overview({ settings: mergeSettings({ layer2Cdp: { enabled: true }, modules: { compactRehydrate: true } }) }) }); h.api.render();
   const input = h.document.getElementById('settings-search-input');
   const keys = ['layer2Cdp.composerAurora', 'layer2Cdp.pointerFx', 'layer2Cdp.nativeEffortBar', 'layer2Cdp.modelHoldHint', 'layer2Cdp.linkInterceptor', 'layer2Cdp.mascotQuickChat', 'layer2Cdp.mascotPrewarm', 'workspaceUx.pathHoverPreviewEnabled', 'workspaceUx.sidebarTreeEnabled', 'telemetry.contextXrayEnabled',
-    ...['done', 'error', 'waiting', 'stalled', 'lowQuota'].map((key) => `notifications.events.${key}`), ...['showQuota', 'showContext', 'showTps', 'showCacheTtl'].map((key) => `cliHud.${key}`)];
+    ...['done', 'error', 'waiting', 'stalled', 'lowQuota'].map((key) => `notifications.events.${key}`)];
   for (const key of keys) {
     input.value = key; fire(input, 'input');
     const toggle = h.document.getElementById('settings-search-results').querySelector(`input[data-toggle-key="${key}"]`);
@@ -448,11 +424,11 @@ test('Wave 3 交互：新增开关及胶囊均可从搜索切换，依赖关闭�
     const value = key.split('.').reduce((patch, part) => patch[part], h.calls.at(-1).args.patch);
     assert.equal(value, toggle.checked, key);
   }
-  h.api.seed({ overview: overview({ settings: mergeSettings({ modules: { compactRehydrate: false } }) }), settingsSection: 'core', settingsSearchQuery: '' }); h.api.render();
-  const pageToggle = h.document.querySelector('input[data-toggle-key="guardrails.compactAnchorRulesEnabled"]');
+  h.api.seed({ overview: overview({ settings: mergeSettings({ layer2Cdp: { enabled: false } }) }), settingsSection: 'desktop', settingsSearchQuery: '' }); h.api.render();
+  const pageToggle = h.document.querySelector('input[data-toggle-key="layer2Cdp.mascot"]');
   const before = h.calls.length; assert.equal(pageToggle.disabled, true); fire(pageToggle, 'change');
-  const search = h.document.getElementById('settings-search-input'); search.value = 'guardrails.compactAnchorRulesEnabled'; fire(search, 'input');
-  const searchToggle = h.document.getElementById('settings-search-results').querySelector('input[data-toggle-key="guardrails.compactAnchorRulesEnabled"]');
+  const search = h.document.getElementById('settings-search-input'); search.value = 'layer2Cdp.mascot'; fire(search, 'input');
+  const searchToggle = h.document.getElementById('settings-search-results').querySelector('input[data-toggle-key="layer2Cdp.mascot"]');
   assert.equal(searchToggle.disabled, true); fire(searchToggle, 'change'); await tick(); assert.equal(h.calls.length, before);
 });
 
@@ -462,7 +438,7 @@ test('Wave 3 交互：默认模型配置按钮进入 quota Tab', () => {
   assert.equal(h.api.state().activeTab, 'quota'); assert.match(h.root.innerHTML, /id="model-lab-mount"/); assert.equal(h.calls.length, 0);
 });
 
-test('设置与顶栏：3 顶栏 Tab、7 设置导航（含独立备份与导入，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
+test('设置与顶栏：3 顶栏 Tab、7 设置导航（含代码加速与独立备份导入，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
   const h = appHarness(); h.api.render();
   const tabs = [...h.root.innerHTML.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tabs, ['overview', 'quota', 'settings']);
@@ -490,8 +466,7 @@ test('流光显示位置配置切换与插件冲突刷新检测交互', async ()
           scannedAtMs: 1700000000000,
           installedPluginsCount: 3,
           conflicts: [],
-          skillFootprint: { totalSkills: 2, totalBytes: 2048, estTokens: 512, topSkills: [] },
-          cliHudState: { wiredToPrism: false, scriptPath: '', scriptReady: false }
+          skillFootprint: { totalSkills: 2, totalBytes: 2048, estTokens: 512, topSkills: [] }
         }
       };
     }
@@ -512,9 +487,8 @@ test('流光显示位置配置切换与插件冲突刷新检测交互', async ()
       conflictDoctor: {
         scannedAtMs: 1600000000000,
         installedPluginsCount: 4,
-        conflicts: [{ pluginName: 'agy-fast', severity: 'warn', category: 'mcp_overlap', summary: 'old conflict' }],
-        skillFootprint: { totalSkills: 2, totalBytes: 2048, estTokens: 512, topSkills: [] },
-        cliHudState: { wiredToPrism: false, scriptPath: '', scriptReady: false }
+        conflicts: [{ pluginName: 'agy-powertools', severity: 'warn', category: 'cdp_overlap', summary: 'old conflict' }],
+        skillFootprint: { totalSkills: 2, totalBytes: 2048, estTokens: 512, topSkills: [] }
       }
     }),
     settingsSection: 'diagnostics'
@@ -531,25 +505,23 @@ test('流光显示位置配置切换与插件冲突刷新检测交互', async ()
   assert.match(h.root.innerHTML, /未检测到冲突插件/);
 });
 test('设置：抽屉两列表单、统一下拉、标签胶囊及空标签提示', () => {
-  const html = settingsHtml('desktop', { taxonomyStore: taxonomy(), snippetsList: [{ id: 's', trigger: 'review', title: '<script>', content: '</textarea><script>', scope: 'global' }], snippetEditingId: 's' });
-  assert.match(html, /id="settings-snippets-drawer"/); assert.match(html, /id="settings-autorules-drawer"/);
-  assert.equal((html.match(/class="ps-drawer-form-grid"/g) ?? []).length, 2);
+  const html = settingsHtml('desktop', { taxonomyStore: taxonomy() });
+  assert.match(html, /id="settings-autorules-drawer"/);
+  assert.equal((html.match(/class="ps-drawer-form-grid"/g) ?? []).length, 1);
   assert.match(html, /id="autorule-tags"[^>]*>[\s\S]*class="autorule-tag-chk" data-tag-id="t1"/);
   assert.doesNotMatch(html, /<select id="autorule-tags"|<script>|<style\b/);
-  assert.match(html, /&lt;\/textarea&gt;&lt;script&gt;/); assert.match(settingsHtml('desktop'), /在会话右键菜单创建标签/);
+  assert.match(settingsHtml('desktop'), /在会话右键菜单创建标签/);
 });
-test('视觉 P2-1：桌面增强全部 9 个分组统一为抽屉模型，标题左组与右侧摘要/箭头分离，独立操作按钮位于按钮行内', () => {
-  const desktop = settingsHtml('desktop'); const core = settingsHtml('core');
+test('视觉 P2-1：桌面增强全部 7 个分组统一为抽屉模型，标题左组与右侧摘要/箭头分离，独立操作按钮位于按钮行内', () => {
+  const desktop = settingsHtml('desktop');
   const summaries = [...desktop.matchAll(/<summary class="ps-row ps-drawer-summary">([\s\S]*?)<\/summary>/g)];
-  assert.equal(summaries.length, 9);
+  assert.equal(summaries.length, 7);
   const expectedLabels = [
     '窗口与交互增强',
     '桌面宠物伴侣',
     '默认新建对话模型',
     '文件与快览',
     '空间与分区导航',
-    '输入与提示词增强',
-    ';; 常用片段管理',
     '分区列表与排序',
     '自动归类规则管理'
   ];
@@ -558,23 +530,16 @@ test('视觉 P2-1：桌面增强全部 9 个分组统一为抽屉模型，标题
     assert.ok(summaries[index][1].includes(`<span>${label}</span></span><span class="ps-drawer-summary-end">`), label);
     assert.ok(summaries[index][1].includes('<svg class="ps-drawer-chev"'), label);
   }
-  for (const [html, id] of [[desktop, 'folders-refresh-btn'], [desktop, 'folder-add-btn'], [desktop, 'autorules-refresh-btn'], [desktop, 'autorule-add-btn'], [core, 'guard-ro-prefixes-save']]) {
+  for (const [html, id] of [[desktop, 'folders-refresh-btn'], [desktop, 'folder-add-btn'], [desktop, 'autorules-refresh-btn'], [desktop, 'autorule-add-btn']]) {
     assert.match(html, new RegExp(`<div class="ps-btn-row">\\s*<button[^>]*id="${id}"[^>]*>[^<]+</button>\\s*</div>`), id);
   }
 });
-test('视觉 P2-2：磁盘候选项标题与相对路径分层，模板精简保持多行输入原文', () => {
+test('视觉 P2-2：磁盘候选项标题与相对路径分层', () => {
   const scan = storageScan(); scan.items[0] = { ...scan.items[0], label: 'Electron GPU & Code Cache', bytes: 297.5 * 1024 ** 2, relPath: 'GPUCache/cache', reason: '可重新生成' };
   const html = settingsHtml('diagnostics', { storageScan: scan });
   assert.match(html, /<span class="ps-check-copy"><span class="ps-check-label">Electron GPU &amp; Code Cache · 297\.5 MB<\/span><span class="ps-check-detail"[^>]*>GPUCache\/cache · 可重新生成<\/span><\/span>/);
-  const content = '  第一行\n    <保留缩进>\n';
-  const snippet = settingsHtml('desktop', { snippetsList: [{ id: 'spaces', trigger: 'spaces', title: '多行正文', content, scope: 'global' }], snippetEditingId: 'spaces' });
-  assert.ok(snippet.includes(`>${esc(content)}</textarea>`));
-  const core = settingsHtml('core', { readonlyCustomPrefixesDraft: content, compactAnchorRulesDraft: content });
-  assert.equal((core.match(new RegExp(`>${esc(content)}</textarea>`, 'g')) ?? []).length, 2);
 });
-test('设置：锚点 N/5 和 X/400，任一超限禁止保存；存储初始全不选且保护项禁用', () => {
-  const anchor = settingsHtml('core', { compactAnchorRulesDraft: '一\n二' }); assert.match(anchor, /2\/5 条 · 3\/400 字符/);
-  for (const draft of ['a\n'.repeat(6), 'x'.repeat(401)]) { const html = settingsHtml('core', { compactAnchorRulesDraft: draft }); assert.match(html, /id="guard-anchor-counter"[^>]*is-danger/); assert.match(html, /id="guard-anchor-rules-save"[^>]*disabled/); }
+test('设置：存储初始全不选且保护项禁用', () => {
   const html = settingsHtml('diagnostics', { storageScan: storageScan() });
   assert.doesNotMatch(html, /class="storage-item-chk"[^>]*checked|id="storage-confirm-clean-btn"/);
   assert.match(html, /data-storage-id="protected" disabled/); assert.match(html, /id="storage-request-clean-btn"[^>]*disabled/);
@@ -583,51 +548,16 @@ test('设置：锚点 N/5 和 X/400，任一超限禁止保存；存储初始全
   assert.match(confirm, /class="ps-confirm-bar"/); assert.match(confirm, /即将清理 1 项/); assert.match(confirm, /id="storage-confirm-clean-btn"/);
 });
 
-test('app：快捷键、全部开关、数值阈值上下限与非法输入', async () => {
+test('app：快捷键与全部保留开关切换', async () => {
   let settings = mergeSettings({});
   const h = appHarness((name, args) => name === 'app_settings' ? { settings: settings = mergeSettings({ ...settings, ...Object.fromEntries(Object.entries(args.patch).map(([key, val]) => [key, { ...settings[key], ...val }])) }) } : null);
   const shortcut = button('', { class: 'ux-shortcut-btn', 'data-ux-shortcut': 'mod+k' }); h.mount(shortcut); fire(shortcut); await tick(); assert.equal(h.api.state().overview.settings.workspaceUx.quickSwitcherShortcut, 'mod+k');
-  for (const group of ['workspaceUx', 'performance', 'guardrails', 'layer2Cdp', 'telemetry', 'modules']) for (const [key, val] of Object.entries(settings[group])) if (typeof val === 'boolean') {
+  for (const group of ['workspaceUx', 'performance', 'layer2Cdp', 'telemetry', 'modules']) for (const [key, val] of Object.entries(settings[group])) if (typeof val === 'boolean') {
     const toggle = new Input('', { 'data-toggle-key': `${group}.${key}`, checked: !val }); h.mount(toggle); fire(toggle, 'change'); await tick(); assert.equal(h.calls.at(-1).args.patch[group][key], !val);
   }
-  const numbers = [['guard-rewrite-limit-input', 'guardrails', 'wholeFileRewriteLineLimit', 100, 2000]];
-  for (const [id, group, key, min, max] of numbers) for (const [value, expected] of [['-9', min], ['99999', max]]) { const input = new Input(id, { value }); h.mount(input); fire(input, 'change'); await tick(); assert.equal(h.calls.at(-1).args.patch[group][key], expected); }
-  for (const [cls, attr, group, key, raw, expected] of [['guard-rewrite-limit-btn', 'data-line-limit', 'guardrails', 'wholeFileRewriteLineLimit', '800', 800], ['guard-retry-threshold-btn', 'data-retry-threshold', 'guardrails', 'retryStormThreshold', '99', 8]]) { const btn = button('', { class: cls, [attr]: raw }); h.mount(btn); fire(btn); await tick(); assert.equal(h.calls.at(-1).args.patch[group][key], expected); }
-  const before = h.calls.length; for (const value of ['', 'NaN', 'Infinity']) { const input = new Input('guard-rewrite-limit-input', { value }); h.mount(input); fire(input, 'change'); await tick(); } assert.equal(h.calls.length, before);
 });
-test('app：只读预设全取消仍保存空数组；前缀显示后端过滤数量', async () => {
-  const h = appHarness((_name, args) => ({ settings: mergeSettings(args.patch) }));
-  const checks = ['git_read', 'fs_read', 'test_check'].map((preset) => new Input('', { class: 'guard-ro-preset-chk', 'data-preset': preset, checked: false })); h.mount(...checks); fire(checks[0], 'change'); await tick();
-  assert.deepEqual(h.calls[0].args.patch.guardrails.readonlyCommandPresets, []);
-  const input = new Textarea('guard-ro-prefixes-input', { value: 'git status\nrm -rf\n\n' }); const save = button('guard-ro-prefixes-save'); h.mount(input, save); const writes = h.root.writes; fire(input, 'input'); assert.equal(h.root.writes, writes); fire(save); await tick();
-  assert.deepEqual(h.calls.at(-1).args.patch.guardrails.readonlyCommandCustomPrefixes, ['git status', 'rm -rf']); assert.match(h.api.state().readonlyCustomPrefixesTip, /过滤或合并 1 条/);
-});
-test('app：红线锚点输入 IME 不重绘，实时计数/超限状态，保存与清空', async () => {
-  const h = appHarness((_name, args) => ({ settings: mergeSettings(args.patch) }));
-  const input = new Textarea('guard-anchor-rules-input', { value: '一\n二' }); const counter = new Element('guard-anchor-counter'); const save = button('guard-anchor-rules-save');
-  h.mount(input, counter, save); h.document.activeElement = input; fire(h.root, 'compositionstart'); const writes = h.root.writes;
-  fire(input, 'input'); assert.equal(counter.textContent, '2/5 条 · 3/400 字符'); assert.equal(h.root.writes, writes);
-  input.value = 'x'.repeat(401); fire(input, 'input'); assert.equal(save.disabled, true); assert.equal(counter.classList.contains('is-danger'), true); await h.api.saveAnchorRules(); assert.equal(h.calls.length, 0);
-  input.value = '保留测试\n禁止盲写'; fire(input, 'input'); assert.equal(save.disabled, false); assert.equal(counter.classList.contains('is-danger'), false);
-  fire(h.root, 'compositionend'); h.document.activeElement = null; fire(save); await tick(); assert.deepEqual(h.calls.at(-1).args.patch.guardrails.compactAnchorRules, ['保留测试', '禁止盲写']);
-  const clear = button('guard-anchor-rules-clear'); h.mount(clear); fire(clear); await tick(); assert.deepEqual(h.calls.at(-1).args.patch.guardrails.compactAnchorRules, []); assert.equal(h.api.state().compactAnchorRulesDraft, '');
-});
-test('app：片段抽屉按需 list，编辑、取消、upsert、delete、reset 与串行写保护', async () => {
-  const item = { id: 's1', trigger: 'review', title: '审查', content: '检查边界', scope: 'global', tags: ['code'] };
-  const h = appHarness((_name, args) => ({ ok: true, items: args.action === 'delete' ? [] : [item] }));
-  const drawer = new Element('settings-snippets-drawer'); drawer.open = true; h.mount(drawer); fire(drawer, 'toggle'); await until(() => h.api.state().snippetsList !== null); assert.equal(h.calls[0].args.action, 'list');
-  const edit = button('', { class: 'snippet-edit-btn', 'data-snippet-id': 's1' }); h.mount(edit); fire(edit); assert.equal(h.api.state().snippetEditingId, 's1'); assert.match(h.root.innerHTML, /id="snippet-trigger"[^>]*value="review"/);
-  const cancel = button('snippet-cancel-edit-btn'); h.mount(cancel); fire(cancel); assert.equal(h.api.state().snippetEditingId, null);
-  const save = button('snippet-save-btn'); const fields = [new Input('snippet-trigger', { value: ';;new' }), new Input('snippet-title', { value: '新片段' }), new Select('snippet-scope', { value: 'project' }), new Textarea('snippet-content', { value: '测试正文' })];
-  h.mount(...fields, save); fire(save); await tick(); const upsert = h.calls.find((c) => c.args.action === 'upsert'); assert.equal(upsert.args.snippet.projectKey, '/work/a'); assert.equal(upsert.args.snippet.scope, 'project');
-  const del = button('', { class: 'snippet-delete-btn', 'data-snippet-id': 's1' }); h.mount(del); fire(del); await tick(); assert.ok(h.calls.some((c) => c.args.action === 'delete' && c.args.id === 's1'));
-  const reset = button('snippets-reset-btn'); h.mount(reset); fire(reset); await tick(); assert.ok(h.calls.some((c) => c.args.action === 'reset'));
-  const refresh = button('snippets-refresh-btn'); h.mount(refresh); fire(refresh); await tick(); assert.equal(h.calls.at(-1).args.action, 'list');
-  const slow = deferred(); const serial = appHarness(() => slow.promise); const pending = serial.api.controlSnippets('upsert', { snippet: item }); await serial.api.controlSnippets('reset'); assert.equal(serial.calls.length, 1); slow.resolve({ ok: true, items: [item] }); await pending;
-});
-test('app：片段空输入阻止请求，自动归类规则标签提交/翻转/删除并显示 ReDoS 提示', async () => {
+test('app：自动归类规则标签提交/翻转/删除并显示 ReDoS 提示', async () => {
   const h = appHarness((_name, args) => args.rule?.pattern === '(a+)+$' ? { ok: false, error: 'ReDoS 拦截：嵌套量词' } : { ok: true, store: taxonomy() });
-  const save = button('snippet-save-btn'); h.mount(save); fire(save); assert.equal(h.calls.length, 0); assert.match(h.api.state().snippetsTip, /必填/);
   const drawer = new Element('settings-autorules-drawer'); drawer.open = true; h.mount(drawer); fire(drawer, 'toggle'); await until(() => h.api.state().taxonomyStore !== null);
   const add = button('autorule-add-btn'); h.mount(new Input('autorule-name', { value: '规则' }), new Input('autorule-pattern', { value: '(a+)+$' }), new Select('autorule-match-type', { value: 'regex' }), new Select('autorule-folder', { value: 'child' }), new Input('', { class: 'autorule-tag-chk', 'data-tag-id': 't2', checked: true }), add);
   fire(add); await tick(); assert.deepEqual(h.calls.at(-1).args.rule, { name: '规则', enabled: true, matchType: 'regex', pattern: '(a+)+$', targetFolderId: 'child', projectKey: '/work/a', addTags: ['t2'] }); assert.match(h.api.state().taxonomyRulesTip, /ReDoS/);
@@ -659,14 +589,18 @@ test('app：取消存储勾选即关闭确认，旧扫描失效，清理部分�
 });
 
 test('app 静态契约：保留工具接线、防竞态、交互入口与已下线视图清退', () => {
-  for (const name of ['app_storage_audit', 'app_session_taxonomy', 'app_snippets_control']) assert.ok(appSource.includes(`'${name}'`), name);
-  for (const removed of ['radar-xray-view', 'workspace-sessions-view', 'app_get_resource_sentinel', 'app_get_radar', 'app_audit_token_tax', 'app_antigravity_ignore', 'app_inspect_worktrees', 'interactionRules']) {
+  for (const name of ['app_storage_audit', 'app_session_taxonomy']) assert.ok(appSource.includes(`'${name}'`), name);
+  for (const removed of [
+    'radar-xray-view', 'workspace-sessions-view', 'context-vault-view',
+    'app_get_resource_sentinel', 'app_get_radar', 'app_audit_token_tax', 'app_antigravity_ignore', 'app_inspect_worktrees',
+    'app_burn_audit', 'app_context_vault', 'app_cli_hud_control', 'app_snippets_control', 'interactionRules'
+  ]) {
     assert.ok(!appSource.includes(removed), `app.ts 不应再引用已下线模块/工具: ${removed}`);
   }
-  for (const prefix of ['snippets', 'taxonomy', 'storage']) { assert.ok(appSource.includes(`++${prefix}ReqSeq`)); assert.ok(appSource.includes(`seq !== ${prefix}ReqSeq`)); }
+  for (const prefix of ['taxonomy', 'storage']) { assert.ok(appSource.includes(`++${prefix}ReqSeq`)); assert.ok(appSource.includes(`seq !== ${prefix}ReqSeq`)); }
   for (const name of stateNames.filter((name) => !name.endsWith('ReqSeq'))) assert.ok(appSource.includes(name));
   const views = read('src/app-ui/settings-view.ts');
-  const ids = [...views.matchAll(/(?:id: '([^']+)'|id="([^"]+)")/g)].map((m) => m[1] || m[2]).filter((id) => /^(?:(?:settings-(?:snippets|folders|autorules)-drawer)|snippets-|snippet-|folders-|folder-|autorules-|autorule-|storage-|guard-(?:rewrite-limit-input|ro-|anchor-))/.test(id));
+  const ids = [...views.matchAll(/(?:id: '([^']+)'|id="([^"]+)")/g)].map((m) => m[1] || m[2]).filter((id) => /^(?:(?:settings-(?:folders|autorules)-drawer)|folders-|folder-|autorules-|autorule-|storage-)/.test(id));
   for (const id of ids.filter((id) => !id.endsWith('-out') && !['autorule-tags'].includes(id))) assert.ok(appSource.includes(`'${id}'`), id);
 });
 test('三语：pluginUi 全键一致、零空值、占位符一致且 tPlugin 实际切换', () => {
@@ -678,7 +612,7 @@ test('三语：pluginUi 全键一致、零空值、占位符一致且 tPlugin �
   }
   for (const [code, pack] of [['zh-CN', packs[0]], ['zh-TW', packs[1]], ['en', packs[2]]]) {
     assert.equal(registry.tPlugin(code, 'tab.settings'), pack.pluginUi['tab.settings']);
-    const text = registry.tPlugin(code, 'set.guard.counter', { lines: 2, chars: 40 }); assert.match(text, /2\/5/); assert.match(text, /40\/400/); assert.doesNotMatch(text, /\{\w+\}/);
+    const text = registry.tPlugin(code, 'set.rules.count', { count: 2 }); assert.match(text, /2/); assert.doesNotMatch(text, /\{\w+\}/);
   }
   assert.notEqual(registry.tPlugin('en', 'tab.settings'), registry.tPlugin('zh-CN', 'tab.settings'));
 });

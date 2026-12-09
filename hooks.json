@@ -17,21 +17,6 @@
       }
     ]
   },
-  "prism-pre-tool-guard": {
-    "enabled": false,
-    "PreToolUse": [
-      {
-        "matcher": "run_command|read_file|view_file|edit_file|write_file|mcp_agy-prism-suite_fast_apply_edits|mcp_agy-prism-suite_prism_apply_edits|mcp_agy-prism-suite_fast_run_checks|mcp_agy-prism-suite_prism_run_checks|mcp_agy-prism-suite_fast_read_slices|mcp_agy-prism-suite_prism_read_slices",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./dist/hook-pre-tool-guard.mjs",
-            "timeout": 5
-          }
-        ]
-      }
-    ]
-  },
   "prism-auto-title": {
     "Stop": [
       {

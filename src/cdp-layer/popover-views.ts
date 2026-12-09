@@ -10,7 +10,6 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import { cdpT, getCdpLocale } from '../i18n/cdp-i18n.js';
-import { evaluateContextThreshold, type ContextBudgetOptions } from '../shared/context-budget.js';
 import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
   CacheTtlStatus,
@@ -45,9 +44,6 @@ export interface PopoverRenderState {
   contextXrayEnabled?: boolean;
   subagentAggregation?: boolean;
   modelConsistencyCheck?: boolean;
-  contextBudgetWarnEnabled?: boolean;
-  contextBudgetSoftK?: number;
-  contextBudgetHardK?: number;
   effortSliderEnabled?: boolean;
   quotaGroups: QuotaGroupItem[];
   quotaState: string;
@@ -358,8 +354,7 @@ function fmtShortTimeRange(startMs: number, endMs: number): string {
 function buildContextTrendSvg(
   s: SessionMetrics | null,
   trendMode: TrendMode,
-  isDark: boolean,
-  budgetOpts?: ContextBudgetOptions
+  isDark: boolean
 ): string {
   const baseTurns = s?.recentTurns ?? [];
   if (baseTurns.length === 0) {
@@ -469,13 +464,11 @@ function buildContextTrendSvg(
     `;
   }
 
-  // 默认「每轮总量」：全宽渐变面积折线图（压缩骤降处保持锐利拐点不穿底，附双轨警戒虚线与悬停明细气泡）
+  // 默认「每轮总量」：全宽渐变面积折线图（压缩骤降处保持锐利拐点不穿底，附 80% 警戒虚线与悬停明细气泡）
   const usedVals = turns.map((t) => t.usedTokens);
   const peakUsed = Math.max(1000, ...usedVals);
-  const budgetSample = evaluateContextThreshold(peakUsed, maxCtx, budgetOpts);
-  const warnThreshold = budgetSample.effectiveCritTokens > 0 ? budgetSample.effectiveCritTokens : (maxCtx > 0 ? maxCtx * 0.8 : 0);
-  const warnByBudget = budgetOpts?.enabled !== false && maxCtx > 0 && budgetSample.hardBudgetTokens < maxCtx * 0.8;
-  const warnLabel = warnByBudget ? `${Math.round(warnThreshold / 1000)}K` : '80%';
+  const warnThreshold = maxCtx > 0 ? maxCtx * 0.8 : 0;
+  const warnLabel = '80%';
   const yCeiling =
     maxCtx > 0 && peakUsed >= maxCtx * 0.55
       ? Math.max(maxCtx, peakUsed * 1.04)
@@ -514,12 +507,11 @@ function buildContextTrendSvg(
       const isLast = idx === coords.length - 1;
       const isCompacted = t.deltaTokens <= -12_000;
       const pct = maxCtx > 0 ? Number(((t.usedTokens / maxCtx) * 100).toFixed(1)) : 0;
-      const ptEval = evaluateContextThreshold(t.usedTokens, maxCtx, budgetOpts);
       const col = isCompacted
         ? '#10b981'
-        : ptEval.level === 'critical'
+        : pct >= 80
           ? '#f43f5e'
-          : ptEval.level === 'warn'
+          : pct >= 60
             ? '#f59e0b'
             : '#38bdf8';
       const attrs = `data-pt-idx="${t.idx}" data-pt-used="${esc(fmtNum(t.usedTokens))}" data-pt-pct="${pct}" data-pt-delta="${esc(`${t.deltaTokens >= 0 ? '+' : ''}${fmtNum(t.deltaTokens)}`)}" data-pt-drop="${isCompacted ? '1' : '0'}" data-pt-clock="${esc(fmtClock(t.timestampMs))}" data-pt-tps="${t.tps ? `${t.tps} tok/s` : ''}" data-pt-x="${x.toFixed(1)}" data-pt-y="${y.toFixed(1)}"`;
@@ -1068,29 +1060,17 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
   const cats = s?.categories ?? [];
   const catSum = cats.reduce((acc, c) => acc + c.tokens, 0) || used || 1;
-  const budgetOpts: ContextBudgetOptions = {
-    enabled: st.contextBudgetWarnEnabled !== false,
-    softK: st.contextBudgetSoftK,
-    hardK: st.contextBudgetHardK
-  };
-  const ctxEval = evaluateContextThreshold(used, max, budgetOpts, {
-    cacheHitRate: s?.cacheHitRate,
-    totalCacheReadTokens: cacheTok
-  });
-  const showCompact = max > 0 && ctxEval.showCompact;
+  const showCompact = max > 0 && pct >= 80;
 
   const posDeltas = turns.filter((t) => t.deltaTokens > 0).map((t) => t.deltaTokens);
   const avgStepGrow = posDeltas.length > 0 ? posDeltas.reduce((a, b) => a + b, 0) / posDeltas.length : 0;
-  const safeCap = ctxEval.effectiveCritTokens > 0 ? ctxEval.effectiveCritTokens : max * 0.8;
-  const isBudgetDriven = budgetOpts.enabled !== false && max > 0 && ctxEval.hardBudgetTokens < max * 0.8;
-  const capTag = isBudgetDriven ? `${Math.round(safeCap / 1000)}K` : '80%';
+  const safeCap = max * 0.8;
+  const capTag = '80%';
   const etaTxt =
     max <= 0
       ? ''
       : used >= safeCap
-        ? isBudgetDriven
-          ? cdpT(`已超 ${capTag} 缓读红线`, `Over ${capTag} cache-burn line`)
-          : cdpT('已超 80% 警戒线', 'Over 80% threshold')
+        ? cdpT('已超 80% 警戒线', 'Over 80% threshold')
         : avgStepGrow > 500
           ? cdpT(`距 ${capTag} 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`, `~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} turns to ${capTag}`)
           : cdpT(`距 ${capTag} 尚余 ${fmtNum(safeCap - used)}`, `${fmtNum(safeCap - used)} left to ${capTag}`);
@@ -1107,20 +1087,10 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       ? { cls: '', txt: cdpT('读取中', 'Loading') }
       : s.compactingInProgress
         ? { cls: 'is-warn', txt: cdpT('压缩中…', 'Compacting...') }
-        : ctxEval.level === 'critical'
-          ? {
-              cls: 'is-danger',
-              txt: ctxEval.triggerSource === 'token_budget'
-                ? cdpT(`超 ${Math.round(ctxEval.hardBudgetTokens / 1000)}K 红线`, `>${Math.round(ctxEval.hardBudgetTokens / 1000)}K Budget`)
-                : cdpT('临界警戒', 'Critical')
-            }
-          : ctxEval.level === 'warn'
-            ? {
-                cls: 'is-warn',
-                txt: ctxEval.triggerSource === 'token_budget'
-                  ? cdpT(`偏高 · >${Math.round(ctxEval.softBudgetTokens / 1000)}K`, `High · >${Math.round(ctxEval.softBudgetTokens / 1000)}K`)
-                  : cdpT('水位偏高', 'Elevated')
-              }
+        : pct >= 80
+          ? { cls: 'is-danger', txt: cdpT('临界警戒', 'Critical') }
+          : pct >= 60
+            ? { cls: 'is-warn', txt: cdpT('水位偏高', 'Elevated') }
             : { cls: 'is-ok', txt: cdpT('充裕', 'Healthy') };
 
   const mainSegsHtml =
@@ -1131,7 +1101,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
             return `<span class="cv-seg-bar" style="width:${wPct.toFixed(2)}%;background:${CAT_COLORS[idx % CAT_COLORS.length]}" title="${esc(c.label)}: ${fmtNum(c.tokens)} (${c.percent}%)"></span>`;
           })
           .join('')
-      : `<span class="cv-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${ctxEval.level === 'critical' ? '#f43f5e' : ctxEval.level === 'warn' ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
+      : `<span class="cv-seg-bar" style="width:${Math.min(100, pct).toFixed(1)}%;background:${pct >= 80 ? '#f43f5e' : pct >= 60 ? '#f59e0b' : 'linear-gradient(90deg,#14b8a6,#38bdf8)'}"></span>`;
 
   const cacheBase = Math.max(1, freshTok + cacheTok + outTok);
   const subSegsHtml =
@@ -1275,8 +1245,8 @@ function renderContextPopHtml(st: PopoverRenderState): string {
     <div class="cv-kpi-4">
       <div class="cv-kpi">
         <div class="cv-kpi-lbl">${esc(cdpT('缓存命中', 'Cache Hit'))}</div>
-        <div class="cv-kpi-val ${ctxEval.isLongLoopCacheAmplified ? 'is-warn' : 'is-save'}">${s ? `${s.cacheHitRate}%` : '--'}</div>
-        <div class="cv-kpi-sub" title="${esc(ctxEval.isLongLoopCacheAmplified ? cdpT('高上下文下反复重读缓存会显著加速额度消耗，建议尽快压缩或切新对话', 'High-context cache re-reads amplify quota burn; compact or start a fresh chat soon') : '')}">${ctxEval.isLongLoopCacheAmplified ? esc(cdpT(`缓读 ${fmtNum(cacheTok)} · 放大区`, `Read ${fmtNum(cacheTok)} · High burn`)) : `${esc(cdpT('缓读', 'Read'))} ${fmtNum(cacheTok)}`}</div>
+        <div class="cv-kpi-val is-save">${s ? `${s.cacheHitRate}%` : '--'}</div>
+        <div class="cv-kpi-sub">${esc(cdpT('缓读', 'Read'))} ${fmtNum(cacheTok)}</div>
       </div>
       <div class="cv-kpi">
         <div class="cv-kpi-lbl">${esc(cdpT('本会话总计', 'Chat Total'))}</div>
@@ -1303,7 +1273,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
           <button type="button" class="${st.trendMode === 'delta' ? 'is-active' : ''}" data-trend="delta">${esc(cdpT('单轮增量', 'Delta'))}</button>
         </div>
       </div>
-      ${buildContextTrendSvg(s, st.trendMode, st.isDark, budgetOpts)}
+      ${buildContextTrendSvg(s, st.trendMode, st.isDark)}
     </div>
 
     ${

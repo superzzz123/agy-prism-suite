@@ -20,22 +20,13 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
       appearance: { motionLevel: 'off', vialAnimation: false, compactDensity: false },
       fastSuite: { enabled: false, sessionSnapshot: false },
       telemetry: { cacheTtlEnabled: true, contextXrayEnabled: true, subagentAggregation: true, modelConsistencyCheck: true },
-      guardrails: {
-        loopWarningEnabled: true, sensitiveFileGate: false, dangerousCommandGate: false, largeReadHint: false,
-        preventWholeFileRewrite: false, ignoreFileReadGate: false, retryStormWarningEnabled: true,
-        readonlyCommandAllowlistEnabled: false, compactAnchorRulesEnabled: false
-      },
       performance: {
-        domTurboEnabled: false, antiScrollJumpEnabled: true, lowSpecNoBlurMode: true,
-        outputCompressionEnabled: false
+        domTurboEnabled: false, antiScrollJumpEnabled: true, lowSpecNoBlurMode: true
       },
       workspaceUx: {
         quickLookEnabled: false, quickSwitcherEnabled: false, sidebarBadgesEnabled: false, edgeDockEnabled: false,
-        taxonomyEnabled: true, dragDropEnabled: false, draftVaultEnabled: false,
-        promptQueueEnabled: false, promptQueueAutoSend: false,
-        quoteTrayEnabled: false, snippetsEnabled: false
+        taxonomyEnabled: true, dragDropEnabled: false
       },
-      walUndo: { enabled: false },
       layer2Cdp: { enabled: false, theme: false, vial: false, mascot: false, effortSlider: false }
     }
   },
@@ -47,49 +38,31 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
       appearance: { motionLevel: 'off', vialAnimation: false, compactDensity: true },
       fastSuite: { enabled: true, sessionSnapshot: true },
       telemetry: { cacheTtlEnabled: true, contextXrayEnabled: true, subagentAggregation: true, modelConsistencyCheck: true },
-      guardrails: {
-        loopWarningEnabled: true, sensitiveFileGate: false, dangerousCommandGate: false, largeReadHint: true,
-        preventWholeFileRewrite: true, ignoreFileReadGate: true, retryStormWarningEnabled: true,
-        readonlyCommandAllowlistEnabled: false, compactAnchorRulesEnabled: false
-      },
       performance: {
-        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: true,
-        outputCompressionEnabled: true
+        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: true
       },
       workspaceUx: {
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: false, edgeDockEnabled: false,
-        taxonomyEnabled: true, dragDropEnabled: false, draftVaultEnabled: true,
-        promptQueueEnabled: true, promptQueueAutoSend: false,
-        quoteTrayEnabled: true, snippetsEnabled: true
+        taxonomyEnabled: true, dragDropEnabled: false
       },
-      walUndo: { enabled: false },
       layer2Cdp: { enabled: true, theme: true, vial: false, mascot: false, effortSlider: true }
     }
   },
   {
     id: 'focus',
     title: '专注编码 Focus',
-    subtitle: '紧凑布局与安全护栏',
+    subtitle: '紧凑布局与高效导航',
     patch: {
       appearance: { motionLevel: 'subtle', vialAnimation: true, compactDensity: true },
       fastSuite: { enabled: true, sessionSnapshot: true },
       telemetry: { cacheTtlEnabled: true, contextXrayEnabled: true, subagentAggregation: true, modelConsistencyCheck: true },
-      guardrails: {
-        loopWarningEnabled: true, sensitiveFileGate: true, dangerousCommandGate: true, largeReadHint: false,
-        preventWholeFileRewrite: true, ignoreFileReadGate: false, retryStormWarningEnabled: true,
-        readonlyCommandAllowlistEnabled: false, compactAnchorRulesEnabled: false
-      },
       performance: {
-        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: false,
-        outputCompressionEnabled: true
+        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: false
       },
       workspaceUx: {
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: true, edgeDockEnabled: false,
-        taxonomyEnabled: true, dragDropEnabled: true, draftVaultEnabled: true,
-        promptQueueEnabled: true, promptQueueAutoSend: false,
-        quoteTrayEnabled: true, snippetsEnabled: true
+        taxonomyEnabled: true, dragDropEnabled: true
       },
-      walUndo: { enabled: false },
       layer2Cdp: { enabled: true, theme: true, vial: true, mascot: false, effortSlider: true }
     }
   },
@@ -101,22 +74,13 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
       appearance: { motionLevel: 'full', vialAnimation: true, compactDensity: false },
       fastSuite: { enabled: true, sessionSnapshot: true },
       telemetry: { cacheTtlEnabled: true, contextXrayEnabled: true, subagentAggregation: true, modelConsistencyCheck: true },
-      guardrails: {
-        loopWarningEnabled: true, sensitiveFileGate: false, dangerousCommandGate: false, largeReadHint: false,
-        preventWholeFileRewrite: false, ignoreFileReadGate: false, retryStormWarningEnabled: true,
-        readonlyCommandAllowlistEnabled: false, compactAnchorRulesEnabled: false
-      },
       performance: {
-        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: false,
-        outputCompressionEnabled: true
+        domTurboEnabled: true, antiScrollJumpEnabled: true, lowSpecNoBlurMode: false
       },
       workspaceUx: {
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: true, edgeDockEnabled: true,
-        taxonomyEnabled: true, dragDropEnabled: true, draftVaultEnabled: true,
-        promptQueueEnabled: true, promptQueueAutoSend: false,
-        quoteTrayEnabled: true, snippetsEnabled: true
+        taxonomyEnabled: true, dragDropEnabled: true
       },
-      walUndo: { enabled: false },
       layer2Cdp: { enabled: true, theme: true, vial: true, mascot: true, effortSlider: true }
     }
   }
@@ -132,7 +96,7 @@ const SCENE_PRESET_I18N: Record<
 > = {
   observe: ['观测', '觀測', 'Observe', '唯讀監控與統計', 'Observe', 'Read-only monitoring & stats'],
   eco: ['省流', '省流', 'Eco', '加速省額，關閉動效與寵物', 'Eco', 'Speed up & save quota; effects off'],
-  focus: ['专注', '專注', 'Focus', '緊湊版面與安全護欄', 'Focus', 'Compact layout & safety guardrails'],
+  focus: ['专注', '專注', 'Focus', '緊湊版面與高效導航', 'Focus', 'Compact layout & focused navigation'],
   prism: ['全效', '全效', 'Prism', '主題、動效與寵物全開', 'Prism', 'Full themes, motion & pets']
 };
 

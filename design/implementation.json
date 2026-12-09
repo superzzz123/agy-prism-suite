@@ -86,6 +86,10 @@
       "design": [{ "source": "design/modules/settings-fast.tsx", "part": "SettingsFastModule" }]
     },
     {
+      "implementation": { "file": "src/app-ui/context-vault-view.ts", "symbol": "renderContextVaultStatsCard" },
+      "design": [{ "source": "design/modules/settings-fast.tsx", "part": "SettingsFastModule" }]
+    },
+    {
       "implementation": { "file": "src/app-ui/settings-view.ts", "symbol": "renderSettingsCoreSection" },
       "design": [{ "source": "design/modules/settings-core.tsx", "part": "SettingsCoreModule" }]
     },
