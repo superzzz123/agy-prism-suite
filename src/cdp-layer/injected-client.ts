@@ -6299,16 +6299,29 @@ function bootstrapLayer2(): void {
       Boolean(!convState.isNewChat && convState.conversationId && !payloadCid) ||
       Boolean(convState.conversationId && payloadCid && convState.conversationId !== payloadCid);
 
-    if (isStaleConvPayload && telemetry) {
-      // 仅更新全局配额信息，忽略切会话后迟到的旧会话遥测
-      telemetry = {
-        ...telemetry,
-        fetchedAtMs: payload.fetchedAtMs,
-        quotaState: payload.quotaState,
-        groups: payload.groups,
-        models: payload.models
-      };
-    } else if (!isStaleConvPayload) {
+    if (isStaleConvPayload) {
+      if (telemetry) {
+        // 仅更新全局配额信息，忽略切会话后迟到的旧会话遥测
+        telemetry = {
+          ...telemetry,
+          fetchedAtMs: payload.fetchedAtMs,
+          quotaState: payload.quotaState,
+          groups: payload.groups,
+          models: payload.models
+        };
+      } else {
+        // 首包即过期会话遥测时仅保留全局配额与模型，不写入旧会话执行态
+        telemetry = {
+          ...payload,
+          conversationId: null,
+          runState: null,
+          session: null,
+          taskProgress: null,
+          contextXray: null,
+          subagentAttribution: null
+        };
+      }
+    } else {
       telemetry = payload;
     }
 

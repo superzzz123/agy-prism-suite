@@ -679,6 +679,7 @@ export class HostToastManager {
   }
 
   public show(message: string): void {
+    if (this.destroyed) return;
     const cleaned = message.trim();
     if (!cleaned) return;
     this.ensureMounted();

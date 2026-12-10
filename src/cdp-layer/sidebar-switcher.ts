@@ -596,10 +596,8 @@ export function resolveFiveStateBadge(state: RadarSessionState = 'idle'): { stat
   return { state, color, label: labels[state], pulse: state === 'running' };
 }
 
-/** 统一深浅主题的状态对比度，已读用空心圆环区分未读。@author wangrong */
-export function resolveSessionStatusVisual(state: RadarSessionState = 'idle', theme = resolveLayer2SurfacePalette('host', true)): SessionStatusVisual {
-  const kind: SessionStatusKind = state === 'running' ? 'running' : state.startsWith('waiting') ? 'waiting'
-    : state === 'unread_done' ? 'unread' : state === 'idle' ? 'read' : 'error';
+/** 统一深浅主题的状态对比度，已读用空心圆环区分未读；未知状态安全回落至 idle 防止属性注入或渲染崩溃。@author wangrong */
+export function resolveSessionStatusVisual(rawState: RadarSessionState = 'idle', theme = resolveLayer2SurfacePalette('host', true)): SessionStatusVisual {
   const shortLabels: Record<RadarSessionState, string> = {
     running: cdpT('运行中', 'Running'),
     waiting_input: cdpT('待输入', 'Input'),
@@ -609,6 +607,10 @@ export function resolveSessionStatusVisual(state: RadarSessionState = 'idle', th
     error: cdpT('异常', 'Error'),
     stalled: cdpT('停滞', 'Stalled')
   };
+  const state: RadarSessionState =
+    typeof rawState === 'string' && Object.hasOwn(shortLabels, rawState) ? (rawState as RadarSessionState) : 'idle';
+  const kind: SessionStatusKind = state === 'running' ? 'running' : state.startsWith('waiting') ? 'waiting'
+    : state === 'unread_done' ? 'unread' : state === 'idle' ? 'read' : 'error';
   const dotColor = { running: theme.ok, waiting: theme.warn, unread: theme.accent, read: theme.muted, error: theme.danger }[kind];
   // 浅底的琥珀、翠青和玫瑰文字单独加深，圆点仍使用统一语义色。
   const pillText = theme.isDark ? dotColor : { running: '#047857', waiting: '#92400e', unread: theme.accent, read: theme.muted, error: '#be123c' }[kind];
@@ -1223,10 +1225,14 @@ export class SidebarSwitcherController {
   updateOptions(opts: Partial<SidebarSwitcherOptions>): void {
     if (this.disposed) return;
     this.options = { ...this.options, ...opts };
-    if (getCdpLocale() !== this.lastLocale) { this.refreshLocale(); return; }
     if (this.options.quickSwitcherEnabled === false) this.closeSwitcher();
     if (!this.options.edgeDockEnabled) { this.edgeOpen = false; this.removeHost(EDGE_DOCK_HOST_ID); }
     if (this.options.dragDropEnabled === false) this.finishDrag(true);
+    if (getCdpLocale() !== this.lastLocale) {
+      this.configureObserver();
+      this.refreshLocale();
+      return;
+    }
     for (const host of this.hosts.values()) this.applyStyle(host);
     // 纯外观热更新保留焦点与选区，不为换色重建正在交互的影子树。
     if (Object.keys(opts).every((key) => ['themeMode', 'isDark', 'accentPreset', 'themeOverride', 'motionLevel'].includes(key))) {

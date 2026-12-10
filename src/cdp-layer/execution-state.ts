@@ -39,7 +39,7 @@ export interface EffectiveExecutionState {
 }
 
 const SIDE_OR_FLOATING_ANCESTOR_SELECTOR =
-  '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+  '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [data-floating-composer="true"], .floating-composer, .agy-floating-composer, [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
 
 const PRIMARY_COMPOSER_SELECTOR =
   '.surface-composer-card, [data-testid="agent-input-box"], .surface-composer';
@@ -192,10 +192,10 @@ export function resolveEffectiveExecutionState(
   let isRunning = false;
   let source: EffectiveExecutionState['source'] = 'idle';
 
-  if (!hostMismatch && input.host.hasCancelButton) {
+  if (!input.isNewChat && !hostMismatch && input.host.hasCancelButton) {
     isRunning = true;
     source = 'host_cancel_button';
-  } else if (!hostMismatch && input.host.fiberIsRunning !== null) {
+  } else if (!input.isNewChat && !hostMismatch && input.host.fiberIsRunning !== null) {
     isRunning = input.host.fiberIsRunning;
     source = 'host_fiber';
   } else if (serverRunState !== null) {
@@ -207,8 +207,8 @@ export function resolveEffectiveExecutionState(
   }
 
   // 主会话自身派发子代理后常进入 IDLE 等待回调（主输入框无取消按钮且 fiberIsRunning=false），
-  // 若后端已确认子树中存在活跃运行/思考中的子代理，会话整体仍处于运行态，不得误判为完成或未读。
-  if (!isRunning && hasActiveSubagents && tp?.phase !== 'paused') {
+  // 若后端已确认子树中存在活跃运行/思考中的子代理且主会话未处于暂停/异常终态，会话整体仍处于运行态。
+  if (!isRunning && hasActiveSubagents && tp?.phase !== 'paused' && tp?.phase !== 'error') {
     isRunning = true;
     source = 'subagent_active';
   }

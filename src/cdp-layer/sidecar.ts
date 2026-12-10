@@ -1414,7 +1414,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
         if (!latestSettings.layer2Cdp.mascot || !latestSettings.layer2Cdp.mascotQuickChat) {
           send('Runtime.evaluate', {
             expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
-              type: 'mascot_reply', requestId: body.requestId,
+              type: 'mascot_reply', docGen, requestId: body.requestId,
               reply: pickLocaleText(uiLocale, '宠物快聊已在设置中关闭', 'Pet Quick Chat is disabled in Preferences'), modelUsed: 'disabled'
             })})`, silent: true
           });
@@ -1461,6 +1461,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
             send('Runtime.evaluate', {
               expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
                 type: 'mascot_stream',
+                docGen,
                 requestId: body.requestId,
                 reply: chunk.reply,
                 partnerReply: chunk.partnerReply,
@@ -1473,6 +1474,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
         send('Runtime.evaluate', {
           expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
             type: 'mascot_reply',
+            docGen,
             requestId: body.requestId,
             reply: res.reply,
             partnerReply: res.partnerReply,
@@ -1484,6 +1486,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
         send('Runtime.evaluate', {
           expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
             type: 'mascot_reply',
+            docGen,
             requestId: body.requestId,
             reply: pickLocaleText(uiLocale, '宠物助理临时开小差了，已自动解锁，请再试一次 ✦', 'Pet assistant had a hiccup. Unlocked—please retry ✦'),
             modelUsed: 'error'
@@ -1541,6 +1544,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
         send('Runtime.evaluate', {
           expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
             type: 'copy_clipboard_text',
+            docGen: requestDocGen,
             text: res.ok ? res.prompt : '',
             message: res.ok
               ? pickLocaleText(uiLocale, 'Smart Handoff 交接包已复制（{bytes} B），可新建对话粘贴接力', 'Smart Handoff copied ({bytes} B). Paste into a new chat to continue.', undefined, { bytes: res.stats.bytes })
@@ -1559,6 +1563,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     send('Runtime.evaluate', {
       expression: `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify({
         type: 'copy_clipboard_text',
+        docGen,
         text: res.ok ? res.markdown : '',
         message: res.ok
           ? (upToTurn
@@ -1955,28 +1960,32 @@ function consumeHostActionQueue(): void {
   if (activeSessions.size === 0) return;
   const actionPath = join(dataDir, 'host-action.json');
   if (!existsSync(actionPath)) return;
+  const claimedPath = `${actionPath}.${process.pid}.${randomUUID().slice(0, 8)}.claiming`;
   try {
-    const raw = readFileSync(actionPath, 'utf8');
-    unlinkSync(actionPath);
+    // 先原子 rename 认领再读删，消除 readFileSync 与 unlinkSync 之间覆盖新动作的 TOCTOU 竞态
+    renameSync(actionPath, claimedPath);
+    const raw = readFileSync(claimedPath, 'utf8');
+    try { unlinkSync(claimedPath); } catch { /* 忽略清理异常 */ }
     const parsed = JSON.parse(raw) as { id?: string; type?: string; action?: string; ts?: number; tsMs?: number; conversationId?: string };
     const actionType = parsed?.type || parsed?.action;
     const actionTs = typeof parsed?.ts === 'number' ? parsed.ts : parsed?.tsMs;
     if (!actionType) return;
     if (typeof actionTs === 'number' && Date.now() - actionTs > 20_000) return;
-    const payload = { id: parsed.id, type: actionType, conversationId: parsed.conversationId ?? '', ts: actionTs ?? Date.now() };
-    const expr = `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify(payload)})`;
     const allSessions = [...activeSessions.values()];
     const targetCid = typeof parsed.conversationId === 'string' ? parsed.conversationId.trim() : '';
     const matched = targetCid
       ? allSessions.filter((s) => s.lastConversationId === targetCid && !s.lastIsNewChat)
       : [];
-    // 指定目标 conversationId 时仅定向投递匹配窗口；单窗口处于空白新对话或明确不同会话时亦禁止强投
+    // 未指定 conversationId 时仅投递给非空白新对话窗口，杜绝向新建空白页误发 /compact
+    const nonBlankSessions = allSessions.filter((s) => !s.lastIsNewChat);
     const singleFallbackAllowed =
       allSessions.length === 1 &&
       !allSessions[0].lastIsNewChat &&
       (!allSessions[0].lastConversationId || allSessions[0].lastConversationId === targetCid);
-    const targets = matched.length > 0 ? matched : (!targetCid ? allSessions : singleFallbackAllowed ? allSessions : []);
+    const targets = matched.length > 0 ? matched : (!targetCid ? nonBlankSessions : singleFallbackAllowed ? allSessions : []);
     for (const s of targets) {
+      const payload = { id: parsed.id, docGen: s.docGen, type: actionType, conversationId: targetCid, ts: actionTs ?? Date.now() };
+      const expr = `window.__agyPrismLayer2RunAction && window.__agyPrismLayer2RunAction(${JSON.stringify(payload)})`;
       const ctxArg = s.mainContextId !== null ? { contextId: s.mainContextId } : {};
       try {
         s.send('Runtime.evaluate', { expression: expr, ...ctxArg, silent: true });
@@ -1985,7 +1994,7 @@ function consumeHostActionQueue(): void {
       }
     }
   } catch {
-    // 忽略瞬时读写冲突
+    try { if (existsSync(claimedPath)) unlinkSync(claimedPath); } catch { /* 忽略 */ }
   }
 }
 

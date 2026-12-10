@@ -498,7 +498,7 @@ export class SqliteAnalyticsService {
       this.summariesCache = null;
       return map;
     }
-    if (this.summariesCache?.stamp === fingerprint.stamp) return new Map(this.summariesCache.rows);
+    if (this.summariesCache?.stamp === fingerprint.stamp) return this.summariesCache.rows;
 
     let db: SqliteDatabase | null = null;
     try {
@@ -595,13 +595,22 @@ export class SqliteAnalyticsService {
           ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {})
         });
       }
+      // 冻结缓存 Map 的写方法，既保持零拷贝同引用复用，又彻底防止调用方误改污染全局摘要缓存
+      const readonlyGuard = () => {
+        throw new TypeError('readSummariesMap 返回的摘要缓存为只读视图，禁止原地修改');
+      };
+      Object.defineProperties(map, {
+        set: { value: readonlyGuard, writable: false, configurable: false },
+        delete: { value: readonlyGuard, writable: false, configurable: false },
+        clear: { value: readonlyGuard, writable: false, configurable: false }
+      });
       if (readDbFingerprint(dbPath)?.stamp === fingerprint.stamp) {
         this.summariesCache = { stamp: fingerprint.stamp, rows: map };
       }
-      return new Map(map);
+      return map;
     } catch {
       // SQLite 瞬时持锁超时等异常时优先回退最近一份有效缓存，避免退化为空映射削弱项目隔离校验
-      if (this.summariesCache?.rows) return new Map(this.summariesCache.rows);
+      if (this.summariesCache?.rows) return this.summariesCache.rows;
       return map;
     } finally {
       db?.close();

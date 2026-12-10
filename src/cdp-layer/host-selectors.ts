@@ -301,7 +301,7 @@ export function hasNativeComposerIndicator(composerEl: ParentNode | null | undef
   if (!hit) return false;
   const rect = typeof hit.element.getBoundingClientRect === 'function' ? hit.element.getBoundingClientRect() : null;
   if (!rect) return true;
-  return rect.width > 0 || rect.height > 0;
+  return rect.width > 0 && rect.height > 0;
 }
 
 /** 探测 v2.39 Forked from 顶栏占用的额外顶部安全底边（无横幅返回 null） */
@@ -310,11 +310,12 @@ export function detectForkedBannerBottom(doc: ParentNode | null | undefined): nu
   const direct = queryHostSelector<HTMLElement>(doc, 'forkedFromBanner', false);
   if (direct) {
     const r = typeof direct.element.getBoundingClientRect === 'function' ? direct.element.getBoundingClientRect() : null;
-    if (r && (r.width === 0 || r.height === 0)) return null;
-    if (r && r.height >= 18 && r.height <= 56 && r.bottom > 24 && r.bottom <= 128) {
+    if (!r) return 76;
+    if (r.width === 0 || r.height === 0) return null;
+    if (r.height >= 18 && r.height <= 56 && r.bottom > 24 && r.bottom <= 128) {
       return r.bottom;
     }
-    return 76;
+    return null;
   }
 
   // 结构化文本兜底：识别顶部 120px 内高度 20–44px、文本以 "Forked from" 或 "分支自" 开头的轻量横幅
