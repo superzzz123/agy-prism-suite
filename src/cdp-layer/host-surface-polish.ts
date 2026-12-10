@@ -252,24 +252,42 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
     /* 7. 旋转圆锥微光停止键 */
     ${stopRingCss}
 
-    /* 8. 原生侧栏活跃行 2.5px 光条 + 径向微光晕染 + 主会话/子代理形态区分 */
-    [data-testid="conversation-row-sidebar"][aria-current="page"],
-    [data-testid="conversation-row-sidebar"][data-active="true"] {
+    /* 8. 原生侧栏悬停与活跃行 3px 光条 + 径向微光晕染 + 高对比内描边 + 主会话/子代理形态区分 */
+    [data-testid="conversation-row-sidebar"] {
       position: relative;
       border-radius: ${corners.sm};
-      background-image: radial-gradient(90% 120% at 0% 50%, rgba(${accent.rgb}, ${(0.14 * Math.max(0.3, ambient)).toFixed(3)}), transparent 76%);
+      transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease;
+    }
+    [data-testid="conversation-row-sidebar"]:hover,
+    [data-testid="conversation-row-sidebar"]:focus-within {
+      background-color: rgba(${accent.rgb}, ${opts.isDark ? '0.16' : '0.10'});
+      box-shadow: inset 2.5px 0 0 rgba(${accent.rgb}, 0.85), inset 0 0 0 1px rgba(${accent.rgb}, ${opts.isDark ? '0.38' : '0.28'});
+    }
+    [data-testid="conversation-row-sidebar"][aria-current="page"],
+    [data-testid="conversation-row-sidebar"][data-active="true"],
+    [data-testid="conversation-row-sidebar"][aria-selected="true"],
+    [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"] {
+      position: relative;
+      border-radius: ${corners.sm};
+      background-color: rgba(${accent.rgb}, ${opts.isDark ? '0.22' : '0.13'});
+      background-image: radial-gradient(92% 125% at 0% 50%, rgba(${accent.rgb}, ${(0.24 * Math.max(0.45, ambient)).toFixed(3)}), transparent 78%);
+      box-shadow: inset 0 0 0 1px rgba(${accent.rgb}, ${opts.isDark ? '0.52' : '0.38'}), ${specular};
     }
     [data-testid="conversation-row-sidebar"][aria-current="page"]::before,
-    [data-testid="conversation-row-sidebar"][data-active="true"]::before {
+    [data-testid="conversation-row-sidebar"][data-active="true"]::before,
+    [data-testid="conversation-row-sidebar"][aria-selected="true"]::before,
+    [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"]::before {
       content: "";
       position: absolute;
       left: 0;
-      top: 5px;
-      bottom: 5px;
-      width: 2.5px;
+      top: 4px;
+      bottom: 4px;
+      width: 3px;
       border-radius: 999px;
       background: ${accent.hex};
+      box-shadow: 0 0 8px rgba(${accent.rgb}, ${opts.isDark ? '0.58' : '0.34'});
       pointer-events: none;
+      z-index: 1;
     }
     [data-testid="conversation-row-sidebar"][data-subagent="true"]::after {
       content: "";

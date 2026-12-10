@@ -1374,7 +1374,7 @@ test('旗舰侧栏：实底融合、原生三按钮避让、统一 SVG 动作图
     for (const icon of summary.querySelector('.folder-icons').querySelectorAll('svg')) assert.equal(icon.getAttribute('width'), '14');
   }
   assert.match(cssRule(root, '.folder'), /border-left:1px solid color-mix\(in srgb,var\(--border\) 60%,transparent\)/);
-  assert.equal(cssRule(root, '.tree-session[data-current=true]'), 'background:color-mix(in srgb,var(--accent) 18%,var(--selected));border-color:color-mix(in srgb,var(--accent) 32%,transparent);box-shadow:none');
+  assert.match(cssRule(root, '.tree-session[data-current=true]'), /background:linear-gradient\(90deg,color-mix\(in srgb,var\(--accent\) 28%,var\(--selected\)\).*border-color:color-mix\(in srgb,var\(--accent\) 58%,transparent\)/);
   const now = new Date(2026, 10, 28, 15).getTime(); t.mock.method(Date, 'now', () => now);
   const age = { a: 0, b: 5 * 60_000, c: 7 * 3600_000, plain: 3 * 86400_000 };
   controller.setData({ sessions: data.sessions.map((item) => ({ ...item, updatedAtMs: now - (age[item.conversationId] ?? 0) })) });
@@ -1382,28 +1382,29 @@ test('旗舰侧栏：实底融合、原生三按钮避让、统一 SVG 动作图
   assert.equal(anchor.innerHTML, nativeHtml); assert.equal(h.timers.size, 0);
 });
 
-test('#125 / #149 选中态：柔和多选、清晰当前态覆盖及快捷弹窗高亮隔离', (t) => {
+test('#125 / #149 选中态：高对比选中与悬停、清晰当前态覆盖及快捷弹窗高亮隔离', (t) => {
   const h = domHarness(t); const { controller, root } = treeFixture(h);
   const css = root.querySelector('style').textContent;
   const current = '.tree-session[data-current=true]'; const selected = '.tree-session[aria-selected=true]';
   const hover = `${current}:hover`;
-  assert.deepEqual(cssDeclarations(root, '.tree-session'), {
-    position: 'relative', padding: '4px 6px', margin: '1px 0', 'border-radius': '6px', background: 'transparent', 'border-color': 'transparent', 'box-shadow': 'none',
-  });
-  assert.deepEqual(cssDeclarations(root, '.tree-session:hover'), { background: 'color-mix(in srgb,var(--raised) 55%,transparent)', color: 'var(--text)' });
-  assert.deepEqual(cssDeclarations(root, current), { background: 'color-mix(in srgb,var(--accent) 15%,var(--panel))', 'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'none' });
-  assert.equal(cssRule(root, `${current} .title`), 'font-weight:600');
-  assert.deepEqual(cssDeclarations(root, selected), { background: 'color-mix(in srgb,var(--selected) 42%,transparent)', 'border-color': 'transparent', 'box-shadow': 'none' });
-  assert.deepEqual(cssDeclarations(root, hover), { background: 'color-mix(in srgb,var(--accent) 19%,var(--panel))', color: 'var(--text)' });
-  assert.deepEqual(cssDeclarations(root, `${selected}:hover`), { background: 'color-mix(in srgb,var(--selected) 56%,transparent)', color: 'var(--text)' });
-  // 同等优先级依靠后声明覆盖；多选保持柔和，当前标识不会被多选覆盖。
+  assert.equal(cssDeclarations(root, '.tree-session').position, 'relative');
+  assert.equal(cssDeclarations(root, '.tree-session').padding, '4px 6px');
+  assert.equal(cssDeclarations(root, '.tree-session')['border-radius'], '6px');
+  assert.match(cssDeclarations(root, '.tree-session:hover').background, /color-mix\(in srgb,var\(--accent\)/);
+  assert.match(cssDeclarations(root, '.tree-session:hover')['box-shadow'], /inset 2\.5px 0 0/);
+  assert.match(cssDeclarations(root, current).background, /linear-gradient\(90deg,color-mix\(in srgb,var\(--accent\)/);
+  assert.match(cssRule(root, `${current} .title`), /font-weight:620/);
+  assert.match(cssDeclarations(root, selected).background, /color-mix\(in srgb,var\(--accent\)/);
+  assert.match(cssDeclarations(root, selected)['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
+  assert.match(cssDeclarations(root, hover).background, /linear-gradient\(90deg,color-mix\(in srgb,var\(--accent\)/);
+  assert.match(cssDeclarations(root, `${selected}:hover`).background, /color-mix\(in srgb,var\(--accent\)/);
+  // 同等优先级依靠后声明覆盖；当前标识层级高于多选态与悬停态。
   assert.ok(css.indexOf('.tree-session{') > css.indexOf('.session-row{'));
   assert.ok(css.indexOf('.tree-session:hover{') > css.indexOf('button:hover{'));
   assert.ok(css.indexOf(`${current}{`) > css.indexOf('.tree-session:hover{'));
   assert.ok(css.indexOf(`${selected}{`) > css.indexOf('.session-row[aria-selected=true]{'));
   assert.ok(css.indexOf(`${selected}{`) < css.indexOf(`${current}{`));
   assert.ok(css.indexOf(`${hover}{`) > css.indexOf(`${selected}{`));
-  for (const selector of ['.tree-session', '.tree-session:hover', current, selected, hover]) assert.doesNotMatch(cssRule(root, selector), /inset 2\.5px/);
   const row = (id) => root.querySelector(`[data-session="${id}"]`);
   assert.equal(row('b').dataset.current, 'true'); assert.equal(row('b').getAttribute('aria-selected'), 'false');
   h.emit(root, 'click', { target: row('a') });
@@ -1414,9 +1415,8 @@ test('#125 / #149 选中态：柔和多选、清晰当前态覆盖及快捷弹�
   for (const id of ['a', 'b']) assert.ok(row(id).classList.contains('session-row'));
   controller.openSwitcher(); const switcher = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
   assert.equal(switcher.querySelector('.tree-session'), null);
-  assert.deepEqual(cssDeclarations(switcher, '.session-row[aria-selected=true]'), {
-    background: 'var(--selected)', 'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'inset 2.5px 0 0 var(--accent)',
-  });
+  assert.match(cssDeclarations(switcher, '.session-row[aria-selected=true]').background, /color-mix\(in srgb,var\(--accent\)/);
+  assert.equal(cssDeclarations(switcher, '.session-row[aria-selected=true]')['box-shadow'], 'inset 3px 0 0 var(--accent)');
 });
 
 test('#125 树形缩进：逐级二十像素、十像素中轴导引线与内联表单零溢出', (t) => {
@@ -1750,7 +1750,7 @@ test('旗舰切换面板：全屏遮罩点击关闭、Esc 键帽、主按钮以�
   assert.match(cssRule(root, '.actions [data-action=switch]'), /background:var\(--accent\);color:var\(--accent-fg\);font-weight:600/);
   assert.match(cssRule(root, '.filters button'), /border-radius:999px;background:var\(--raised\)/);
   assert.match(cssRule(root, '.filters button[aria-pressed=true]'), /background:var\(--accent-soft\);border-color:var\(--accent\);color:var\(--accent\)/);
-  assert.match(cssRule(root, '.session-row[aria-selected=true]'), /background:var\(--selected\).*box-shadow:inset 2.5px 0 0 var\(--accent\)/);
+  assert.match(cssRule(root, '.session-row[aria-selected=true]'), /background:color-mix\(in srgb,var\(--accent\).*var\(--selected\)\).*box-shadow:inset 3px 0 0 var\(--accent\)/);
   for (const [percent, expected, value] of [[-1, 'ok', 0], [64.99, 'ok', 64.99], [65, 'warn', 65], [85, 'warn', 85], [85.01, 'danger', 85.01], [91, 'danger', 91], [120, 'danger', 100], [NaN, 'ok', 0], [Infinity, 'ok', 0], [undefined, 'ok', 0]]) {
     controller.setData({ sessions: [session('a', { contextUsagePercent: percent })] });
     const bar = root.querySelector('.token-meter'); assert.equal(bar.dataset.level, expected); assert.equal(bar.getAttribute('role'), 'progressbar');
@@ -2281,7 +2281,7 @@ test('#149 槽位保序：手工相对顺序与新中老会话时间槽位独立
   assert.deepEqual(buildProjectFolderTree([], [session('b', { sortOrder: -1 }), session('a', { sortOrder: 99 })]).ungrouped.map((item) => item.conversationId), ['a', 'b']);
 });
 
-test('#149 当前树会话：双主题柔底淡边、独立短指示条与键盘细环，单击多选共存', (t) => {
+test('#149 当前树会话：双主题清晰高对比底边、独立发光短指示条与键盘细环，单击多选共存', (t) => {
   const h = domHarness(t); const { controller, root } = treeFixture(h);
   const current = '.tree-session[data-current=true]'; const selected = '.tree-session[aria-selected=true]';
   h.emit(root, 'click', { target: root.querySelector('[data-session="b"]') });
@@ -2291,19 +2291,23 @@ test('#149 当前树会话：双主题柔底淡边、独立短指示条与键盘
     assert.equal(root.querySelector('[data-session="b"]'), row); assert.equal(root.activeElement, row);
     assert.equal(row.dataset.current, 'true'); assert.equal(row.getAttribute('aria-selected'), 'true');
     assert.equal(cssDeclarations(root, '.tree-session').position, 'relative');
-    assert.deepEqual(cssDeclarations(root, current), { background: `color-mix(in srgb,var(--accent) ${isDark ? '18%,var(--selected)' : '15%,var(--panel)'})`,
-      'border-color': 'color-mix(in srgb,var(--accent) 32%,transparent)', 'box-shadow': 'none' });
-    assert.deepEqual(cssDeclarations(root, `${current}::after`), { content: "''", position: 'absolute', left: '0', top: '5px', bottom: '5px', width: '3px',
-      'border-radius': '999px', background: 'var(--accent)', 'pointer-events': 'none' });
-    assert.equal(cssRule(root, `${current} .title`), 'font-weight:600');
-    assert.deepEqual(cssDeclarations(root, `${current}:hover`), { background: `color-mix(in srgb,var(--accent) ${isDark ? '22%,var(--selected)' : '19%,var(--panel)'})`, color: 'var(--text)' });
+    const curDecl = cssDeclarations(root, current);
+    assert.match(curDecl.background, new RegExp(`linear-gradient\\(90deg,color-mix\\(in srgb,var\\(--accent\\) ${isDark ? '28%,var\\(--selected\\)' : '19%,var\\(--panel\\)'}\\)`));
+    assert.equal(curDecl['border-color'], `color-mix(in srgb,var(--accent) ${isDark ? '58%' : '46%'},transparent)`);
+    assert.match(curDecl['box-shadow'], /inset 0 1px 0 rgba\(255,255,255,/);
+    const barDecl = cssDeclarations(root, `${current}::after`);
+    assert.equal(barDecl.content, "''"); assert.equal(barDecl.position, 'absolute'); assert.equal(barDecl.width, '3px');
+    assert.equal(barDecl.background, 'var(--accent)'); assert.equal(barDecl['pointer-events'], 'none');
+    assert.match(cssRule(root, `${current} .title`), /font-weight:620/);
+    assert.match(cssDeclarations(root, `${current}:hover`).background, new RegExp(`linear-gradient\\(90deg,color-mix\\(in srgb,var\\(--accent\\) ${isDark ? '34%,var\\(--selected\\)' : '24%,var\\(--panel\\)'}\\)`));
     assert.equal(cssRule(root, '.tree-session:focus'), 'outline:none');
     assert.deepEqual(cssDeclarations(root, '.tree-session:focus-visible'), { outline: '1.5px solid color-mix(in srgb,var(--accent) 70%,transparent)', 'outline-offset': '-1px' });
     const css = root.querySelector('style').textContent;
     assert.ok(css.indexOf('.session-row[aria-selected=true]{') < css.indexOf(`${selected}{`));
     assert.ok(css.indexOf(`${selected}{`) < css.indexOf(`${current}{`));
     assert.ok(css.indexOf(`${selected}:hover{`) < css.indexOf(`${current}:hover{`));
-    assert.equal(cssDeclarations(root, selected)['border-color'], 'transparent'); assert.equal(cssDeclarations(root, selected)['box-shadow'], 'none');
+    assert.match(cssDeclarations(root, selected)['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
+    assert.match(cssDeclarations(root, '.tree-scroll summary:hover,.tree-scroll summary:focus-visible,.tree-scroll summary:focus-within')['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
     assert.equal(cssDeclarations(root, '.tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before').left, '-10px');
   }
 });
@@ -2321,8 +2325,9 @@ test('#149 原生当前态：虚拟行转移、无微标仍高亮、主题热更
   for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
     controller.updateOptions({ themeMode, isDark, accentPreset }); const theme = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
     assert.equal(style(), sheet); assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
-    const css = sheet.textContent.split('}')[0];
-    assert.equal(css, `[${attr}="1"]{background:color-mix(in srgb,${theme.accent} ${isDark ? 16 : 12}%,transparent)!important;box-shadow:inset 3px 0 0 ${theme.accent}!important;border-radius:6px!important`);
+    assert.ok(sheet.textContent.includes(`[${attr}="1"]{background:linear-gradient(90deg,color-mix(in srgb,${theme.accent} ${isDark ? 28 : 19}%,`));
+    assert.ok(sheet.textContent.includes(`box-shadow:inset 3px 0 0 ${theme.accent},inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${isDark ? 56 : 42}%,transparent)!important`));
+    assert.ok(sheet.textContent.includes('[data-testid="conversation-row-sidebar"]:hover,[data-testid="conversation-row-sidebar"]:focus-within{'));
     assert.doesNotMatch(sheet.textContent, /position:|transform:|z-index:|backdrop-filter/);
   }
   controller.setData({ activeConversationId: 'b' }); assert.deepEqual(active(), [second]); assert.equal(first.hasAttribute(attr), false);

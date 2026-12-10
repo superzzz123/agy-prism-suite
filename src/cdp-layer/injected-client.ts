@@ -1004,6 +1004,32 @@ function buildHostSafeCss(
     background-color: ${menuDangerBg} !important;
     box-shadow: inset 0 0 0 1px ${menuDangerRing}, inset 2.5px 0 0 ${menuDangerBar} !important;
   }
+  /* 原生侧边栏对话行统一高对比悬停/聚焦/选中态（兜底覆盖极暗原生底色，绝不改变行几何布局） */
+  [data-testid="conversation-row-sidebar"] {
+    border-radius: 8px !important;
+    transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease !important;
+  }
+  [data-testid="conversation-row-sidebar"]:hover,
+  [data-testid="conversation-row-sidebar"]:focus-within {
+    background-color: ${isDark ? `rgba(${accentRgb}, 0.20)` : `rgba(${accentRgb}, 0.12)`} !important;
+    box-shadow: inset 2.5px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${menuHoverRing} !important;
+  }
+  [data-testid="conversation-row-sidebar"][aria-current="page"],
+  [data-testid="conversation-row-sidebar"][data-active="true"],
+  [data-testid="conversation-row-sidebar"][aria-selected="true"],
+  [data-testid="conversation-row-sidebar"][data-selected="true"],
+  [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"] {
+    background-color: ${isDark ? `rgba(${accentRgb}, 0.26)` : `rgba(${accentRgb}, 0.16)`} !important;
+    box-shadow: inset 3px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.56)` : `rgba(${accentRgb}, 0.42)`} !important;
+  }
+  [data-testid="conversation-row-sidebar"][aria-current="page"]:hover,
+  [data-testid="conversation-row-sidebar"][data-active="true"]:hover,
+  [data-testid="conversation-row-sidebar"][aria-selected="true"]:hover,
+  [data-testid="conversation-row-sidebar"][data-selected="true"]:hover,
+  [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"]:hover {
+    background-color: ${isDark ? `rgba(${accentRgb}, 0.32)` : `rgba(${accentRgb}, 0.21)`} !important;
+    box-shadow: inset 3px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.68)` : `rgba(${accentRgb}, 0.52)`} !important;
+  }
   .mlab-fly-drop {
     position: fixed; width: 26px; height: 26px; border-radius: 6px;
     background: var(--drop-color, #3cc69e); color: #0b0d12;
