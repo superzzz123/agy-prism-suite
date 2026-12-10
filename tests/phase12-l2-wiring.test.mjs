@@ -2998,3 +2998,218 @@ test('syncComposerAnchors：aux-pane-split 内的主输入框正常挂载监控�
   assert.equal(mascot.syncAnchorCalls.at(-1), mainComposer, '宠物舞台必须锚定到 aux-pane-split 内的主对话输入框，不得为 null');
   h.cleanup();
 });
+
+test('对话右键「创建分支对话（Fork）」直接复用原生菜单作为二级菜单：嵌套子菜单、平铺多项、单一直接项零误触与降级兜底', async (t) => {
+  const waitSubmenuReady = async (subEl) => {
+    const deadline = Date.now() + 400;
+    while (Date.now() < deadline && subEl.innerHTML.includes('正在读取原生分支选项')) {
+      await new Promise((r) => globalThis.setTimeout(r, 12));
+    }
+    await new Promise((r) => globalThis.setTimeout(r, 16));
+  };
+  const flushAsync = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => globalThis.setTimeout(r, 8));
+  };
+
+  // 1. 嵌套原生 Fork 子菜单：展开自动探测并静默收起原生菜单，点击子项真实触发对应原生 menuitem 且零跳转残留
+  {
+    const h = liveMenuHarness(t);
+    const nativeClicks = [];
+    let activePortals = [];
+    const closeNativePortals = () => {
+      for (const p of activePortals.splice(0)) p.remove();
+      kebabBtn.setAttribute('aria-expanded', 'false');
+    };
+    h.doc.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && activePortals.length > 0) closeNativePortals();
+    });
+
+    const kebabBtn = new ElementNode('button', { 'data-testid': 'conversation-kebab', 'aria-expanded': 'false' });
+    const row = new ElementNode(
+      'div',
+      { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-fork-1' },
+      new ElementNode('a', { href: '/c/conv-fork-1' }, '架构讨论'),
+      kebabBtn
+    );
+    h.doc.body.append(row);
+
+    kebabBtn.onClick = () => {
+      closeNativePortals();
+      kebabBtn.setAttribute('aria-expanded', 'true');
+      const portal1 = new ElementNode('div', { 'data-base-ui-portal': '' });
+      const menu1 = new ElementNode('div', { role: 'menu' });
+      const pinItem = new ElementNode('div', { role: 'menuitem' }, new ElementNode('span', {}, 'Pin conversation'));
+      const forkTrigger = new ElementNode(
+        'div',
+        { role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+        new ElementNode('svg', {}),
+        new ElementNode('span', {}, 'Fork')
+      );
+      forkTrigger.addEventListener('pointerenter', () => {
+        if (activePortals.length >= 2) return;
+        forkTrigger.setAttribute('aria-expanded', 'true');
+        const portal2 = new ElementNode('div', { 'data-base-ui-portal': '' });
+        const subMenu = new ElementNode('div', { role: 'menu' });
+        const sharedItem = new ElementNode(
+          'div',
+          { role: 'menuitem' },
+          new ElementNode('span', {}, 'Fork in Shared Workspace'),
+          new ElementNode('span', {}, 'Reuse current directory')
+        );
+        const wtItem = new ElementNode(
+          'div',
+          { role: 'menuitem' },
+          new ElementNode('span', {}, 'Fork in New Workspace')
+        );
+        const disabledItem = new ElementNode(
+          'div',
+          { role: 'menuitem', 'aria-disabled': 'true' },
+          new ElementNode('span', {}, 'Fork (Unavailable)')
+        );
+        sharedItem.onClick = () => { nativeClicks.push('shared'); closeNativePortals(); };
+        wtItem.onClick = () => { nativeClicks.push('worktree'); closeNativePortals(); };
+        disabledItem.onClick = () => { nativeClicks.push('disabled'); };
+        subMenu.append(sharedItem, wtItem, disabledItem);
+        portal2.append(subMenu);
+        h.doc.body.append(portal2);
+        activePortals.push(portal2);
+      });
+      menu1.append(pinItem, forkTrigger);
+      portal1.append(menu1);
+      h.doc.body.append(portal1);
+      activePortals.push(portal1);
+    };
+
+    h.menu.openSidebarConversationMenuAt({ conversationId: 'conv-fork-1', title: '架构讨论' }, 120, 160);
+    const root = h.menu.openMenuHost.shadowRoot;
+    assert.ok(!root.innerHTML.includes('原生菜单'), 'Fork 一级项不应再显示「原生菜单」跳转提示');
+    const forkRow = renderedRows(root.innerHTML).find(([, , content]) => content.includes('创建分支对话（Fork）'));
+    assert.ok(forkRow, '应渲染「创建分支对话（Fork）」菜单项');
+    assert.match(forkRow[1], /data-has-sub="1"/, 'Fork 菜单项应声明为二级菜单');
+    assert.match(forkRow[1], /aria-haspopup="menu"/, 'Fork 菜单项应具备 aria-haspopup 语义属性');
+
+    // 点击展开二级菜单：应静默探测原生 Fork 子菜单并展示 3 个原生选项，同时不关闭 Prism 主菜单且自动收起原生 Portal
+    const forkIdx = Number(forkRow[1].match(/data-idx="(\d+)"/)[1]);
+    const subEl = openRenderedSubmenu(h.menu, forkIdx);
+    await flushAsync();
+
+    assert.ok(h.menu.openMenuHost, '静默探测原生菜单期间不得误关 Prism 主菜单');
+    assert.equal(activePortals.length, 0, '探测完成后应自动收起隐身打开的原生菜单');
+    assert.equal(h.doc.documentElement.hasAttribute('data-agy-prism-fork-probing'), false, '探测完成后应移除隐身遮罩属性');
+    assert.equal(nativeClicks.length, 0, '仅展开二级菜单探测不得触发真实 Fork 点击');
+    const kebabClicksAfterFirstProbe = kebabBtn.clicked;
+
+    assert.match(subEl.innerHTML, /Fork in Shared Workspace/);
+    assert.match(subEl.innerHTML, /Fork in New Workspace/);
+    assert.match(subEl.innerHTML, /Fork \(Unavailable\)/);
+    assert.match(subEl.innerHTML, /Reuse current directory/, '副说明应透传到 title 提示中');
+
+    // 同一菜单会话内切去别的子菜单再切回 Fork 应命中缓存，不再重复开关原生菜单
+    openRenderedSubmenu(h.menu, 0);
+    const subElCached = openRenderedSubmenu(h.menu, forkIdx);
+    await flushAsync();
+    assert.equal(kebabBtn.clicked, kebabClicksAfterFirstProbe, '同次菜单打开周期二次展开应命中探测缓存');
+    assert.match(subElCached.innerHTML, /Fork in New Workspace/);
+
+    // 点击二级菜单第二项（Fork in New Workspace）：直接关闭 Prism 菜单并静默触发对应原生 menuitem
+    const wtBtn = subElCached.querySelector('button[data-sidx="1"]');
+    assert.ok(wtBtn, '二级菜单应存在索引 1 的 Worktree 分支按钮');
+    subElCached.dispatchEvent(event('click', wtBtn));
+    await flushAsync();
+
+    assert.equal(h.menu.openMenuHost, null, '点击二级菜单项后应关闭 Prism 右键菜单');
+    assert.deepEqual(nativeClicks, ['worktree'], '点击二级菜单项应直接复用原生菜单触发目标 Fork 项');
+    assert.equal(h.doc.documentElement.hasAttribute('data-agy-prism-fork-probing'), false, '触发完成后必须解除隐身遮罩');
+  }
+
+  // 2. 单一直接原生 Fork 按钮（无 aria-haspopup）：探测阶段严禁 click 误建分支，点击二级菜单项后才真正执行
+  {
+    const h = liveMenuHarness(t);
+    let directForkClicks = 0;
+    let portal = null;
+    const closePortal = () => { portal?.remove(); portal = null; kebabBtn.setAttribute('aria-expanded', 'false'); };
+    h.doc.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && portal) closePortal(); });
+    const kebabBtn = new ElementNode('button', { 'data-testid': 'conversation-kebab' });
+    const row = new ElementNode(
+      'div',
+      { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-fork-single' },
+      new ElementNode('a', { href: '/c/conv-fork-single' }, '单分支会话'),
+      kebabBtn
+    );
+    h.doc.body.append(row);
+    kebabBtn.onClick = () => {
+      closePortal();
+      kebabBtn.setAttribute('aria-expanded', 'true');
+      portal = new ElementNode('div', { 'data-base-ui-portal': '' });
+      const menu = new ElementNode('div', { role: 'menu' });
+      const directFork = new ElementNode('div', { role: 'menuitem' }, new ElementNode('span', {}, '在此目录分叉对话'));
+      directFork.onClick = () => { directForkClicks++; closePortal(); };
+      menu.append(directFork);
+      portal.append(menu);
+      h.doc.body.append(portal);
+    };
+
+    h.menu.openSidebarConversationMenuAt({ conversationId: 'conv-fork-single', title: '单分支会话' }, 40, 40);
+    const root = h.menu.openMenuHost.shadowRoot;
+    const forkIdx = Number(renderedRows(root.innerHTML).find(([, , c]) => c.includes('创建分支对话（Fork）'))[1].match(/data-idx="(\d+)"/)[1]);
+    const subEl = openRenderedSubmenu(h.menu, forkIdx);
+    await waitSubmenuReady(subEl);
+
+    assert.equal(directForkClicks, 0, '单一直接原生 Fork 项在探测阶段严禁调用 click() 防止悬停误建分支');
+    assert.match(subEl.innerHTML, /在此目录分叉对话/);
+    subEl.dispatchEvent(event('click', subEl.querySelector('button[data-sidx="0"]')));
+    await flushAsync();
+    assert.equal(directForkClicks, 1, '用户明确点击二级菜单项后应精准触发 1 次原生 Fork');
+  }
+
+  // 3. 原生一级菜单平铺多项中文 Fork 项与缺失原生行时的优雅降级
+  {
+    const h = liveMenuHarness(t);
+    const flatClicks = [];
+    let portal = null;
+    const closePortal = () => { portal?.remove(); portal = null; kebabBtn.setAttribute('aria-expanded', 'false'); };
+    h.doc.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && portal) closePortal(); });
+    const kebabBtn = new ElementNode('button', { 'data-testid': 'conversation-kebab' });
+    const row = new ElementNode(
+      'div',
+      { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-fork-flat' },
+      new ElementNode('a', { href: '/c/conv-fork-flat' }, '平铺分支会话'),
+      kebabBtn
+    );
+    h.doc.body.append(row);
+    kebabBtn.onClick = () => {
+      closePortal();
+      kebabBtn.setAttribute('aria-expanded', 'true');
+      portal = new ElementNode('div', { 'data-base-ui-portal': '' });
+      const menu = new ElementNode('div', { role: 'menu' });
+      const itemA = new ElementNode('div', { role: 'menuitem' }, '在共享工作区中分叉');
+      const itemB = new ElementNode('div', { role: 'menuitem' }, '在新工作区中分叉');
+      itemA.onClick = () => { flatClicks.push('A'); closePortal(); };
+      itemB.onClick = () => { flatClicks.push('B'); closePortal(); };
+      menu.append(itemA, itemB);
+      portal.append(menu);
+      h.doc.body.append(portal);
+    };
+
+    h.menu.openSidebarConversationMenuAt({ conversationId: 'conv-fork-flat', title: '平铺分支会话' }, 60, 60);
+    const root = h.menu.openMenuHost.shadowRoot;
+    const forkIdx = Number(renderedRows(root.innerHTML).find(([, , c]) => c.includes('创建分支对话（Fork）'))[1].match(/data-idx="(\d+)"/)[1]);
+    const subEl = openRenderedSubmenu(h.menu, forkIdx);
+    await flushAsync();
+    assert.match(subEl.innerHTML, /在共享工作区中分叉/);
+    assert.match(subEl.innerHTML, /在新工作区中分叉/);
+    subEl.dispatchEvent(event('click', subEl.querySelector('button[data-sidx="0"]')));
+    await flushAsync();
+    assert.deepEqual(flatClicks, ['A']);
+
+    // 缺失原生会话行时二级菜单展示清晰禁用提示，不报错也不跳转；且真实按 Escape 仍可立即关闭菜单
+    h.menu.openSidebarConversationMenuAt({ conversationId: 'conv-not-in-dom', title: '视口外会话' }, 60, 60);
+    const root2 = h.menu.openMenuHost.shadowRoot;
+    const forkIdx2 = Number(renderedRows(root2.innerHTML).find(([, , c]) => c.includes('创建分支对话（Fork）'))[1].match(/data-idx="(\d+)"/)[1]);
+    const subEl2 = openRenderedSubmenu(h.menu, forkIdx2);
+    await flushAsync();
+    assert.match(subEl2.innerHTML, /未定位到原生会话入口/);
+    h.doc.dispatchEvent(event('keydown', h.doc.body, { key: 'Escape' }));
+    assert.equal(h.menu.openMenuHost, null, '用户真实按 Escape 应正常关闭右键菜单');
+  }
+});

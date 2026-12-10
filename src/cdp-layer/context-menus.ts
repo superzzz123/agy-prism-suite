@@ -9,6 +9,13 @@ import { extractThoughtTarget, HoverIntentController } from './ux-polish.js';
 import { SIDEBAR_TREE_HOST_ID } from './sidebar-switcher.js';
 import { resolveLayer2SurfacePalette } from './prism-fx.js';
 import { copyTextFallback } from './l2-utils.js';
+import {
+  executeNativeForkOption,
+  pickNativeForkIcon,
+  probeNativeForkOptions,
+  type NativeForkOptionDescriptor,
+  type NativeForkProbeHooks
+} from './native-fork-menu.js';
 import { cdpT } from '../i18n/cdp-i18n.js';
 import type { PrismAccentPreset, PrismThemeMode } from '../shared/types.js';
 
@@ -95,6 +102,7 @@ export interface ContextMenuCallbacks {
 
 interface MenuEntry {
   label?: string;
+  title?: string;
   icon?: MenuIconName;
   checked?: boolean;
   dotColor?: string;
@@ -104,6 +112,8 @@ interface MenuEntry {
   disabled?: boolean;
   divider?: boolean;
   submenu?: MenuEntry[];
+  /** 展开二级菜单时按需异步解析真实菜单项（如直接复用宿主原生 Fork 子菜单） */
+  loadSubmenu?: () => Promise<MenuEntry[]>;
   run?: () => void;
 }
 
@@ -140,6 +150,7 @@ const MENU_ICON_PATHS = {
   terminal: 'm3 4 4 4-4 4 M9 12h4',
   preview: 'M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   diff: 'M4 2v9a2 2 0 0 0 2 2h6 M9.2 3.5h4.6 M11.5 1.2v4.6 M2 2h4 M10 11l2 2-2 2',
+  fork: 'M5 2a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3 M11 2a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3 M5 11a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3 M5 5v6 M11 5v1a3 3 0 0 1-3 3H5',
   history: 'M2 6a6 6 0 1 1 0 4 M2 2v4h4 M8 4v4l3 2',
   ignore: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0Z M4 4l8 8',
   open: 'M9 2h5v5 M14 2 7 9 M6 3H2v11h11v-4',
@@ -181,7 +192,7 @@ function sanitizeCssColor(value?: string): string {
 /** 主菜单与子菜单复用槽位渲染，勾选提示仍保留原数据契约。 */
 function renderMenuEntry(entry: MenuEntry, index: number, indexAttr: 'idx' | 'sidx'): string {
   if (entry.divider) return '<hr />';
-  const hasSub = Boolean(entry.submenu?.length);
+  const hasSub = Boolean(entry.submenu?.length || entry.loadSubmenu);
   const checked = entry.checked || entry.hint === '✓';
   const dotColor = sanitizeCssColor(entry.dotColor);
   const leftSlot = dotColor ? `<span class="dot" aria-hidden="true" style="background:${dotColor}"></span>`
@@ -191,7 +202,9 @@ function renderMenuEntry(entry: MenuEntry, index: number, indexAttr: 'idx' | 'si
       : entry.hint ? `<span class="hint">${escHtml(entry.hint)}</span>` : '';
   const depth = typeof entry.depth === 'number' && entry.depth > 0
     ? `style="--depth:${Math.min(6, Math.max(0, Math.floor(entry.depth)))}"` : '';
-  return `<button type="button" class="item ${entry.danger ? 'is-danger' : ''}" data-${indexAttr}="${index}" ${hasSub ? 'data-has-sub="1"' : ''} ${checked ? 'data-checked="1"' : ''} ${entry.disabled ? 'disabled' : ''} ${depth}>${leftSlot}<span class="lbl">${escHtml(entry.label || '')}</span>${rightSlot}</button>`;
+  const titleAttr = entry.title ? `title="${escHtml(entry.title)}"` : '';
+  const subAttrs = hasSub ? 'data-has-sub="1" aria-haspopup="menu" aria-expanded="false"' : '';
+  return `<button type="button" class="item ${entry.danger ? 'is-danger' : ''}" data-${indexAttr}="${index}" ${subAttrs} ${checked ? 'data-checked="1"' : ''} ${entry.disabled ? 'disabled' : ''} ${titleAttr} ${depth}>${leftSlot}<span class="lbl">${escHtml(entry.label || '')}</span>${rightSlot}</button>`;
 }
 
 const MESSAGE_UI_SELECTOR = 'button, svg, style, script, [role="toolbar"], .code-header, [data-agy-prism-fold-btn], [id^="agy-prism-"]';
@@ -789,6 +802,11 @@ export class PrismContextMenuController {
   private openMenuHost: HTMLElement | null = null;
   private openRenameHost: HTMLElement | null = null;
   private menuOpenedAtMs = 0;
+  private menuSessionSeq = 0;
+  private nativeForkProbeDepth = 0;
+  private syntheticProbeEvents?: WeakSet<Event>;
+  private nativeForkCache?: Map<string, { options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }>;
+  private nativeForkInFlight?: Map<string, Promise<{ options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }>>;
   private wheelAccumPx = 0;
   private renameOpenedAtMs = 0;
   private renameFocusTimer: number | null = null;
@@ -810,6 +828,7 @@ export class PrismContextMenuController {
       document,
       'pointerdown',
       (ev) => {
+        if (this.syntheticProbeEvents?.has(ev)) return;
         const openingRightClick = (ev as PointerEvent).button === 2 && Date.now() - this.menuOpenedAtMs < 150;
         if (this.openMenuHost && !openingRightClick && !eventInsideHost(ev, this.openMenuHost)) {
           this.closeMenu();
@@ -821,11 +840,13 @@ export class PrismContextMenuController {
       true
     );
     bind(document, 'keydown', (ev) => {
+      if (this.syntheticProbeEvents?.has(ev)) return;
       if ((ev as KeyboardEvent).key === 'Escape') {
         this.closeAll();
       }
     });
     bind(window, 'blur', () => {
+      if ((this.nativeForkProbeDepth || 0) > 0) return;
       if (this.openMenuHost && Date.now() - this.menuOpenedAtMs >= 180) this.closeMenu();
       if (this.openRenameHost && Date.now() - this.renameOpenedAtMs >= 180) this.closeRename();
     });
@@ -864,12 +885,115 @@ export class PrismContextMenuController {
   }
 
   closeMenu(): void {
+    this.menuSessionSeq = (this.menuSessionSeq || 0) + 1;
+    this.nativeForkCache?.clear();
+    this.nativeForkInFlight?.clear();
     this.submenuIntent?.destroy();
     this.submenuIntent = null;
     this.openMenuHost?.remove();
     this.openMenuHost = null;
     this.menuOpenedAtMs = 0;
     this.wheelAccumPx = 0;
+  }
+
+  private nativeForkProbeHooks(): NativeForkProbeHooks {
+    if (!this.syntheticProbeEvents) this.syntheticProbeEvents = new WeakSet<Event>();
+    const synthetic = this.syntheticProbeEvents;
+    return {
+      onProbeStart: () => { this.nativeForkProbeDepth = (this.nativeForkProbeDepth || 0) + 1; },
+      onProbeEnd: () => { this.nativeForkProbeDepth = Math.max(0, (this.nativeForkProbeDepth || 0) - 1); },
+      registerSyntheticEvent: (ev) => { synthetic.add(ev); }
+    };
+  }
+
+  private async loadCachedNativeForkProbe(
+    conversationId: string,
+    initialKebabBtn: HTMLButtonElement | null
+  ): Promise<{ options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }> {
+    if (!this.nativeForkCache) this.nativeForkCache = new Map();
+    if (!this.nativeForkInFlight) this.nativeForkInFlight = new Map();
+    const cached = this.nativeForkCache.get(conversationId);
+    if (cached) return cached;
+    const existing = this.nativeForkInFlight.get(conversationId);
+    if (existing) return existing;
+    const sessionSeq = this.menuSessionSeq || 0;
+    const task = probeNativeForkOptions(conversationId, initialKebabBtn, this.nativeForkProbeHooks())
+      .then((res) => {
+        if ((this.menuSessionSeq || 0) === sessionSeq && res.options.length > 0) {
+          this.nativeForkCache?.set(conversationId, res);
+        }
+        return res;
+      })
+      .finally(() => {
+        if (this.nativeForkInFlight?.get(conversationId) === task) {
+          this.nativeForkInFlight.delete(conversationId);
+        }
+      });
+    this.nativeForkInFlight.set(conversationId, task);
+    return task;
+  }
+
+  private async runNativeForkOption(
+    conversationId: string,
+    kebabBtn: HTMLButtonElement | null,
+    option: NativeForkOptionDescriptor
+  ): Promise<void> {
+    const pending = this.nativeForkInFlight?.get(conversationId);
+    if (pending) {
+      try { await pending; } catch { /* 探测异常不阻断真实触发 */ }
+    }
+    const res = await executeNativeForkOption(conversationId, kebabBtn, option, this.nativeForkProbeHooks());
+    if (res.triggered) return;
+    if (res.fallbackMenuOpen) {
+      this.toast(cdpT('已展开原生会话菜单，请直接点选对应分支项', 'Opened native menu — choose a Fork option'));
+      return;
+    }
+    this.toast(cdpT('未能定位原生分支选项，请按住 Shift+右键 或使用对话顶栏 Fork', 'Could not locate native Fork option — hold Shift+Right-Click or use the chat header'));
+  }
+
+  private async buildNativeForkSubmenuEntries(
+    conversationId: string,
+    initialKebabBtn: HTMLButtonElement | null
+  ): Promise<MenuEntry[]> {
+    const { options, kebabBtn } = await this.loadCachedNativeForkProbe(conversationId, initialKebabBtn);
+    if (options.length > 0) {
+      return options.map((opt) => ({
+        icon: pickNativeForkIcon(opt.label),
+        label: opt.label,
+        ...(opt.description ? { title: opt.description } : {}),
+        disabled: opt.disabled,
+        run: () => {
+          void this.runNativeForkOption(conversationId, kebabBtn, opt);
+        }
+      }));
+    }
+    if (kebabBtn) {
+      return [
+        {
+          icon: 'fork',
+          label: cdpT('该会话暂无可用分支项', 'No fork options available'),
+          disabled: true
+        },
+        { divider: true },
+        {
+          icon: 'more',
+          label: cdpT('打开原生会话菜单…', 'Open Native Chat Menu...'),
+          run: () => kebabBtn.click()
+        }
+      ];
+    }
+    return [
+      {
+        icon: 'fork',
+        label: cdpT('未定位到原生会话入口', 'Native chat menu unavailable'),
+        disabled: true
+      },
+      {
+        icon: 'more',
+        label: cdpT('请先定位会话或 Shift+右键', 'Locate chat or Shift+Right-Click'),
+        disabled: true
+      }
+    ];
   }
 
   closeRename(): void {
@@ -1155,29 +1279,23 @@ export class PrismContextMenuController {
 
     let activeSubEl: HTMLElement | null = null;
     let activeTriggerBtn: HTMLElement | null = null;
+    let subLoadSeq = 0;
     const intent = new HoverIntentController();
     this.submenuIntent = intent;
 
     const removeSubmenu = () => {
+      subLoadSeq += 1;
       activeSubEl?.remove();
       activeSubEl = null;
       activeTriggerBtn?.classList.remove('is-sub-open');
+      activeTriggerBtn?.setAttribute('aria-expanded', 'false');
       activeTriggerBtn = null;
     };
 
     const scheduleCloseSub = () => intent.leave(removeSubmenu);
     const cancelCloseSub = () => intent.cancel();
 
-    const openSubmenu = (triggerBtn: HTMLButtonElement, subItems: MenuEntry[]) => {
-      cancelCloseSub();
-      if (activeTriggerBtn === triggerBtn && activeSubEl) return;
-      removeSubmenu();
-      const subEl = document.createElement('div');
-      subEl.className = 'submenu';
-      subEl.style.visibility = 'hidden';
-      subEl.innerHTML = subItems.map((entry, sIdx) => renderMenuEntry(entry, sIdx, 'sidx')).join('');
-      shadow.appendChild(subEl);
-
+    const positionSubmenu = (subEl: HTMLElement, triggerBtn: HTMLButtonElement) => {
       const tr = triggerBtn.getBoundingClientRect();
       const sr = subEl.getBoundingClientRect();
       let subLeft = tr.right + 4;
@@ -1187,23 +1305,87 @@ export class PrismContextMenuController {
       const subTop = Math.max(8, Math.min(tr.top - 4, window.innerHeight - sr.height - 8));
       subEl.style.left = `${subLeft}px`;
       subEl.style.top = `${subTop}px`;
+    };
+
+    const hasSubmenu = (entry?: MenuEntry): boolean =>
+      Boolean(entry && !entry.disabled && (entry.submenu?.length || entry.loadSubmenu));
+
+    const openSubmenu = (triggerBtn: HTMLButtonElement, subItems: MenuEntry[]) => {
+      cancelCloseSub();
+      if (activeTriggerBtn === triggerBtn && activeSubEl) return;
+      removeSubmenu();
+      let currentSubItems: MenuEntry[] = [...subItems];
+      const loader = entries[Number(triggerBtn.dataset.idx)]?.loadSubmenu;
+      const subEl = document.createElement('div');
+      subEl.className = 'submenu';
+      subEl.style.visibility = 'hidden';
+      subEl.innerHTML = currentSubItems.map((item, sIdx) => renderMenuEntry(item, sIdx, 'sidx')).join('');
+      shadow.appendChild(subEl);
+
+      positionSubmenu(subEl, triggerBtn);
       subEl.style.visibility = 'visible';
 
       subEl.addEventListener('pointerenter', cancelCloseSub);
       subEl.addEventListener('pointerleave', scheduleCloseSub);
+      subEl.addEventListener('keydown', (kev) => {
+        if ((kev as KeyboardEvent).key === 'ArrowLeft') {
+          kev.preventDefault();
+          kev.stopPropagation();
+          const parent = activeTriggerBtn;
+          removeSubmenu();
+          parent?.focus?.();
+        }
+      });
       subEl.addEventListener('click', (sev) => {
         const sbtn = (sev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-sidx]');
         if (!sbtn || sbtn.disabled) return;
         const sIdx = Number(sbtn.dataset.sidx);
-        const sEntry = subItems[sIdx];
+        const sEntry = currentSubItems[sIdx];
         if (sEntry?.disabled) return;
         this.closeMenu();
         sEntry?.run?.();
       });
 
       triggerBtn.classList.add('is-sub-open');
+      triggerBtn.setAttribute('aria-expanded', 'true');
       activeSubEl = subEl;
       activeTriggerBtn = triggerBtn;
+
+      if (loader) {
+        const loadSeq = ++subLoadSeq;
+        const sessionSeq = this.menuSessionSeq || 0;
+        void loader().then((loaded) => {
+          if (
+            (this.menuSessionSeq || 0) !== sessionSeq ||
+            loadSeq !== subLoadSeq ||
+            activeSubEl !== subEl ||
+            activeTriggerBtn !== triggerBtn ||
+            !subEl.isConnected
+          ) {
+            return;
+          }
+          currentSubItems = loaded;
+          subEl.innerHTML = currentSubItems.map((item, sIdx) => renderMenuEntry(item, sIdx, 'sidx')).join('');
+          positionSubmenu(subEl, triggerBtn);
+        }).catch(() => {
+          if (
+            (this.menuSessionSeq || 0) !== sessionSeq ||
+            loadSeq !== subLoadSeq ||
+            activeSubEl !== subEl ||
+            activeTriggerBtn !== triggerBtn ||
+            !subEl.isConnected
+          ) {
+            return;
+          }
+          currentSubItems = [{
+            icon: 'fork',
+            label: cdpT('读取原生分支选项失败', 'Failed to load native fork options'),
+            disabled: true
+          }];
+          subEl.innerHTML = currentSubItems.map((item, sIdx) => renderMenuEntry(item, sIdx, 'sidx')).join('');
+          positionSubmenu(subEl, triggerBtn);
+        });
+      }
     };
 
     menuEl.addEventListener('pointerover', (pev) => {
@@ -1212,13 +1394,25 @@ export class PrismContextMenuController {
       if (pev.relatedTarget instanceof Node && btn.contains(pev.relatedTarget)) return;
       const idx = Number(btn.dataset.idx);
       const entry = entries[idx];
-      if (!entry?.disabled && entry?.submenu && entry.submenu.length > 0) {
+      if (hasSubmenu(entry) && entry?.submenu) {
         intent.enter(String(idx), () => openSubmenu(btn, entry.submenu!));
       } else {
         scheduleCloseSub();
       }
     });
     menuEl.addEventListener('pointerleave', scheduleCloseSub);
+    menuEl.addEventListener('keydown', (kev) => {
+      if ((kev as KeyboardEvent).key !== 'ArrowRight') return;
+      const btn = (kev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-idx]');
+      if (!btn || btn.disabled) return;
+      const idx = Number(btn.dataset.idx);
+      const entry = entries[idx];
+      if (!hasSubmenu(entry) || !entry?.submenu) return;
+      kev.preventDefault();
+      kev.stopPropagation();
+      intent.activate(String(idx));
+      openSubmenu(btn, entry.submenu);
+    });
 
     menuEl.addEventListener('click', (ev) => {
       const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-idx]');
@@ -1226,7 +1420,7 @@ export class PrismContextMenuController {
       const idx = Number(btn.dataset.idx);
       const entry = entries[idx];
       if (entry?.disabled) return;
-      if (entry?.submenu && entry.submenu.length > 0) {
+      if (hasSubmenu(entry) && entry?.submenu) {
         // 明确点击子菜单父项时应立即展开，并同步激活 hover 状态以便离开后正常延迟收起。
         intent.activate(String(idx));
         openSubmenu(btn, entry.submenu);
@@ -1435,17 +1629,16 @@ export class PrismContextMenuController {
           ]
         : []),
       {
-        icon: 'chat' as const,
+        icon: 'fork' as const,
         label: cdpT('创建分支对话（Fork）', 'Fork Conversation'),
-        hint: info.kebabBtn ? cdpT('原生菜单', 'Native') : undefined,
-        run: () => {
-          if (info.kebabBtn) {
-            info.kebabBtn.click();
-            this.toast(cdpT('已打开原生会话菜单，可直接选择「创建分支 / Git Worktree」', 'Opened native menu — choose Fork / Git Worktree'));
-          } else {
-            this.toast(cdpT('请按住 Shift+右键 或在对话顶栏触发原生 Fork 分支', 'Hold Shift+Right-Click or use the chat header to Fork'));
+        submenu: [
+          {
+            icon: 'fork' as const,
+            label: cdpT('正在读取原生分支选项…', 'Loading native fork options...'),
+            disabled: true
           }
-        }
+        ],
+        loadSubmenu: () => this.buildNativeForkSubmenuEntries(conversationId, info.kebabBtn)
       },
       { icon: 'handoff', label: cdpT('复制交接包（Smart Handoff）', 'Copy Smart Handoff'), run: () => this.cb.onCopyHandoff?.({ conversationId, title }) },
       { icon: 'quote', label: cdpT('引用此对话摘要到当前输入框', 'Quote Chat Summary to Composer'), run: () => this.cb.onQuoteSessionSummary?.({ conversationId, title }) },
