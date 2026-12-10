@@ -35,9 +35,44 @@ const INTRO_DURATION_MS = 850;
 const MIN_FRAME_MS = 28;
 const MASCOT_CLEARANCE_PX = 88;
 
-export type HomeStudioTab = 'overview' | 'models' | 'quotas';
+export type HomeStudioTab = 'overview' | 'models' | 'quotas' | 'recent';
 export type HomeStudioRange = Extract<UsageTimeRange, '7d' | '30d' | 'all'>;
 export type HomeStudioViewMode = 'studio' | 'minimal';
+
+/** 新建对话工作台展示的精简最近会话条目。@author wangrong */
+export interface HomeStudioRecentSession {
+  conversationId: string;
+  title: string;
+  projectLabel?: string;
+  folderName?: string;
+  state?: string;
+  updatedAtMs?: number;
+  summary?: string;
+}
+
+/** 新建对话工作台的工作区与实时上下文摘要。@author wangrong */
+export interface HomeStudioWorkspaceContext {
+  workspaceName?: string;
+  branch?: string;
+  totalSessions?: number;
+  activeModelName?: string;
+  recentSessions?: HomeStudioRecentSession[];
+}
+
+/** 判断当前路由是否应展示新建空白对话光学工作台的输入信号。@author wangrong */
+export interface BlankNewConversationSignal {
+  urlConversationId?: string | null;
+  hasTurns: boolean;
+  hasRichContent?: boolean;
+  isRunning?: boolean;
+  headerTitle?: string | null;
+  hasNativeHomeGreeting?: boolean;
+  knownSessionTitle?: string | null;
+  knownSessionTokens?: number | null;
+  knownSessionHasSummary?: boolean;
+  telemetryGenerationCount?: number | null;
+  telemetryTotalTokens?: number | null;
+}
 
 /** 新建对话 Studio 卡片所需的精简本机统计载荷。@author wangrong */
 export interface HomeStudioStatsPayload {
@@ -88,6 +123,7 @@ export interface HomeStudioOptions {
   enabled: boolean;
   onRequestStats: (range: HomeStudioRange) => Promise<HomeStudioStatsPayload | null>;
   onRefreshQuota?: () => void;
+  onSwitchSession?: (conversationId: string) => void;
 }
 
 /** 宿主空白对话区域几何锚点快照。@author wangrong */
@@ -192,6 +228,73 @@ export function formatTokenBookMetaphor(totalTokens: number, english = isCdpEngl
   return english
     ? `≈ ${formattedCopies}× the length of ${chosen.en}`
     : `约相当于 ${formattedCopies} 部${chosen.zh}的文本体量`;
+}
+
+/** 识别 Antigravity 新建空白会话默认标题（兼容中英文）。 */
+export function isUntitledConversationTitle(raw?: string | null): boolean {
+  const clean = (raw || '').trim();
+  if (!clean) return true;
+  return /^(?:untitled(?:\s+conversation|\s+chat)?|new\s+(?:conversation|chat)|未命名(?:对话|会话|對話|會話)?|新(?:对话|会话|對話|會話))$/i.test(
+    clean
+  );
+}
+
+/**
+ * 综合路由、消息节点、顶栏标题与会话快照判定当前是否处于「新建空白对话」舞台。
+ * 关键场景：Antigravity 点击新建会话常立即分配 `/c/<uuid>` 且显示 `Untitled Conversation`，
+ * 因此不能仅凭 `!urlConversationId` 排除，须结合无消息轮次与空白信号精准识别，同时防止切换老对话加载瞬间误闪。
+ */
+export function isBlankNewConversationStage(signal: BlankNewConversationSignal): boolean {
+  if (signal.isRunning || signal.hasTurns || signal.hasRichContent) return false;
+  const cid = (signal.urlConversationId || '').trim();
+  if (!cid) return true;
+  if (signal.hasNativeHomeGreeting) return true;
+  if (signal.headerTitle && isUntitledConversationTitle(signal.headerTitle)) return true;
+
+  const hasKnownHistory =
+    Boolean(signal.knownSessionTitle && !isUntitledConversationTitle(signal.knownSessionTitle)) ||
+    Boolean(signal.knownSessionHasSummary) ||
+    (typeof signal.knownSessionTokens === 'number' && signal.knownSessionTokens > 0);
+  if (hasKnownHistory) return false;
+
+  if (
+    typeof signal.telemetryGenerationCount === 'number' &&
+    signal.telemetryGenerationCount > 0
+  ) {
+    return false;
+  }
+  if (typeof signal.telemetryTotalTokens === 'number' && signal.telemetryTotalTokens > 0) {
+    return false;
+  }
+  return true;
+}
+
+/** 生成紧凑的日期与星期展示文本，为空白工作台补充时间语境。 */
+export function formatDateBadge(now = new Date(), english = isCdpEnglish()): string {
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
+  if (english) {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${days[now.getDay()]}, ${months[now.getMonth()]} ${d}`;
+  }
+  const daysZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return `${m}月${d}日 · ${daysZh[now.getDay()]}`;
+}
+
+/** 格式化最近会话的紧凑相对时间。 */
+function formatRelativeBrief(updatedAtMs?: number, nowMs = Date.now(), english = isCdpEnglish()): string {
+  if (typeof updatedAtMs !== 'number' || !Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - updatedAtMs) / 1000));
+  if (diffSec < 60) return english ? 'now' : '刚刚';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return english ? `${days}d` : `${days}天前`;
+  const dt = new Date(updatedAtMs);
+  return `${dt.getMonth() + 1}/${dt.getDate()}`;
 }
 
 /** 根据当地时间生成克制优雅的编辑部问候语。 */
@@ -345,13 +448,85 @@ export function buildHomeStudioCss(
     }
     .hs-title {
       margin: 0;
-      font-size: 19px;
+      font-size: 20px;
       line-height: 26px;
-      font-weight: 520;
+      font-weight: 540;
       letter-spacing: -0.015em;
       color: ${pal.text};
       font-family: "Newsreader", "Songti SC", "Noto Serif SC", Georgia, -apple-system, BlinkMacSystemFont, sans-serif;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hs-date-tag {
+      font-size: 11px;
+      line-height: 16px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      color: ${pal.muted};
+      background: ${pal.isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.045)'};
+      border: 1px solid ${subCardBorder};
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .hs-shell[data-narrow="1"] .hs-date-tag {
+      display: none;
+    }
+    /* 工作区语境与实时配额胶囊条 */
+    .hs-ctx-strip {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 0 2px;
+      pointer-events: auto;
+    }
+    .hs-ctx-strip:empty {
+      display: none;
+    }
+    .hs-ctx-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 23px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid ${subCardBorder};
+      background: ${pal.isDark ? 'rgba(16, 20, 30, 0.84)' : 'rgba(255, 255, 255, 0.88)'};
+      color: ${pal.text};
+      font: 500 11px/1 inherit;
+      max-width: 210px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+    }
+    .hs-ctx-pill.is-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10.5px;
+      color: ${pal.muted};
+    }
+    .hs-ctx-pill.is-btn {
+      cursor: pointer;
+    }
+    .hs-ctx-pill.is-btn:hover,
+    .hs-ctx-pill.is-btn:focus-visible {
+      border-color: rgba(${accent.rgb}, 0.48);
+      background: ${pal.isDark ? `rgba(${accent.rgb}, 0.14)` : `rgba(${accent.rgb}, 0.09)`};
+      outline: none;
+    }
+    .hs-ctx-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: ${accent.hex};
+    }
+    .hs-ctx-dot.is-ok { background: ${okColor}; }
+    .hs-ctx-dot.is-warn { background: ${warnColor}; }
+    .hs-ctx-dot.is-low { background: ${dangerColor}; }
+    .hs-ctx-label {
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -642,11 +817,29 @@ export function buildHomeStudioCss(
     }
     .hs-model-row {
       display: grid;
-      grid-template-columns: 8px minmax(0, 1.35fr) auto 40px;
+      grid-template-columns: 8px minmax(0, 1.2fr) minmax(56px, 0.7fr) auto 38px;
       align-items: center;
       gap: 8px;
       padding: 6px 2px;
       font-size: 11.5px;
+    }
+    .hs-shell[data-narrow="1"] .hs-model-row {
+      grid-template-columns: 8px minmax(0, 1.3fr) auto 38px;
+    }
+    .hs-shell[data-narrow="1"] .hs-m-bar {
+      display: none;
+    }
+    .hs-m-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: ${heatEmpty};
+      overflow: hidden;
+    }
+    .hs-m-bar-fill {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+      transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .hs-model-row + .hs-model-row {
       border-top: 1px solid ${hairFade};
@@ -740,6 +933,132 @@ export function buildHomeStudioCss(
       color: ${pal.muted};
     }
 
+    /* 概览内最近续聊带与最近会话 Tab 列表 */
+    .hs-recent-box {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 8px 10px;
+      border-radius: ${corners.sm};
+      background: ${subCardBg};
+      border: 1px solid ${subCardBorder};
+    }
+    .hs-shell[data-compact="1"] .hs-recent-box {
+      display: none;
+    }
+    .hs-recent-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 10.5px;
+      color: ${pal.muted};
+    }
+    .hs-recent-more-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: ${accent.hex};
+      font: 540 10.5px/1 inherit;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .hs-recent-more-btn:hover,
+    .hs-recent-more-btn:focus-visible {
+      background: rgba(${accent.rgb}, ${pal.isDark ? '0.16' : '0.10'});
+      outline: none;
+    }
+    .hs-recent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .hs-recent-item {
+      appearance: none;
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: ${pal.text};
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .hs-recent-item.is-compact {
+      padding: 4px 6px;
+    }
+    .hs-recent-item:hover,
+    .hs-recent-item:focus-visible {
+      background: rgba(${accent.rgb}, ${pal.isDark ? '0.16' : '0.09'});
+      border-color: rgba(${accent.rgb}, ${pal.isDark ? '0.38' : '0.28'});
+      box-shadow: inset 2.5px 0 0 ${accent.hex};
+      outline: none;
+    }
+    .hs-r-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: ${pal.muted};
+    }
+    .hs-r-dot[data-tone="active"] { background: ${accent.hex}; }
+    .hs-r-dot[data-tone="ok"] { background: ${okColor}; }
+    .hs-r-dot[data-tone="warn"] { background: ${warnColor}; }
+    .hs-r-dot[data-tone="danger"] { background: ${dangerColor}; }
+    .hs-r-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .hs-r-title {
+      font-size: 11.5px;
+      line-height: 15px;
+      font-weight: 540;
+      color: ${pal.text};
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hs-r-sub {
+      font-size: 10px;
+      line-height: 13px;
+      color: ${pal.muted};
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hs-r-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .hs-r-badge {
+      font-size: 10px;
+      line-height: 14px;
+      padding: 0 5px;
+      border-radius: 5px;
+      max-width: 82px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: ${pal.muted};
+      background: ${pal.isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.055)'};
+      border: 1px solid ${subCardBorder};
+    }
+    .hs-r-time {
+      font-size: 10px;
+      color: ${pal.muted};
+      white-space: nowrap;
+    }
+
     /* 底部尺度注脚（Book Metaphor + 本地口径） */
     .hs-foot {
       display: flex;
@@ -780,7 +1099,7 @@ export function buildHomeStudioCss(
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .hs-shell, .hs-tab, .hs-cell, .hs-bar-fill, .hs-q-fill { transition: none !important; }
+      .hs-shell, .hs-tab, .hs-cell, .hs-bar-fill, .hs-q-fill, .hs-m-bar-fill, .hs-recent-item, .hs-ctx-pill { transition: none !important; }
       .hs-refresh-btn.is-loading svg { animation: none !important; }
     }
   `;
@@ -800,6 +1119,7 @@ export class PrismHomeStudioController {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private shellEl: HTMLElement | null = null;
+  private ctxStripEl: HTMLElement | null = null;
   private bodySlotEl: HTMLElement | null = null;
   private footBookEl: HTMLElement | null = null;
   private modeBtnEl: HTMLButtonElement | null = null;
@@ -815,8 +1135,10 @@ export class PrismHomeStudioController {
   private activeRange: HomeStudioRange;
   private statsCache = new Map<HomeStudioRange, { data: HomeStudioStatsPayload; fetchedAtMs: number }>();
   private loadingStats = false;
+  private statsFailed = false;
   private lastRefreshClickMs = 0;
   private quotaGroups: QuotaGroupItem[] = [];
+  private workspaceCtx: HomeStudioWorkspaceContext = {};
 
   // Canvas 渲染与 0fps 休眠状态
   private rafId: number | null = null;
@@ -841,7 +1163,7 @@ export class PrismHomeStudioController {
         ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
         : false;
     this.viewMode = readLocalPref<HomeStudioViewMode>(HOME_STUDIO_MODE_STORAGE_KEY, ['studio', 'minimal'], 'studio');
-    this.activeTab = readLocalPref<HomeStudioTab>(HOME_STUDIO_TAB_STORAGE_KEY, ['overview', 'models', 'quotas'], 'overview');
+    this.activeTab = readLocalPref<HomeStudioTab>(HOME_STUDIO_TAB_STORAGE_KEY, ['overview', 'models', 'quotas', 'recent'], 'overview');
     this.activeRange = readLocalPref<HomeStudioRange>(HOME_STUDIO_RANGE_STORAGE_KEY, ['7d', '30d', 'all'], '30d');
     this.bindGlobalListeners();
   }
@@ -950,17 +1272,33 @@ export class PrismHomeStudioController {
     this.drawSingleOrWake();
   }
 
-  /** 更新实时模型配额分组，若当前正停在配额 Tab 则即时重绘。 */
+  /** 更新实时模型配额分组，同步刷新语境配额胶囊与配额 Tab。 */
   public updateQuotas(groups: QuotaGroupItem[]): void {
     if (this.disposed) return;
     this.quotaGroups = Array.isArray(groups) ? groups : [];
-    if (this.active && this.activeTab === 'quotas') {
-      this.renderDynamicContent();
+    if (this.active) {
+      this.renderContextStrip();
+      if (this.activeTab === 'quotas') {
+        this.renderDynamicContent();
+      }
+    }
+  }
+
+  /** 更新工作区、Git 分支与最近活跃会话列表，为空白页提供即时业务语境。 */
+  public updateWorkspaceContext(ctx: Partial<HomeStudioWorkspaceContext>): void {
+    if (this.disposed) return;
+    this.workspaceCtx = { ...this.workspaceCtx, ...ctx };
+    if (this.active) {
+      this.renderContextStrip();
+      if (this.activeTab === 'overview' || this.activeTab === 'recent') {
+        this.renderDynamicContent();
+        if (this.anchor) this.applyStageGeometry(this.anchor);
+      }
     }
   }
 
   /** 零闪屏热更新外观参数（主题/强调色/圆角/光学强度/动效档位）。 */
-  public updateAppearance(patch: Partial<Omit<HomeStudioOptions, 'onRequestStats' | 'onRefreshQuota'>>): void {
+  public updateAppearance(patch: Partial<Omit<HomeStudioOptions, 'onRequestStats' | 'onRefreshQuota' | 'onSwitchSession'>>): void {
     if (this.disposed) return;
     this.opts = { ...this.opts, ...patch };
     if (!this.opts.enabled) {
@@ -1000,6 +1338,7 @@ export class PrismHomeStudioController {
     this.canvas = null;
     this.ctx = null;
     this.shellEl = null;
+    this.ctxStripEl = null;
     this.bodySlotEl = null;
     this.footBookEl = null;
     this.modeBtnEl = null;
@@ -1064,6 +1403,7 @@ export class PrismHomeStudioController {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.shellEl = shell;
+    this.ctxStripEl = shadow.querySelector<HTMLElement>('.hs-ctx-strip');
     this.bodySlotEl = shadow.querySelector<HTMLElement>('.hs-body-slot');
     this.footBookEl = shadow.querySelector<HTMLElement>('.hs-foot-book');
     this.modeBtnEl = shadow.querySelector<HTMLButtonElement>('.hs-mode-btn');
@@ -1075,7 +1415,9 @@ export class PrismHomeStudioController {
 
   private buildStaticShellHtml(accent: AccentPalette): string {
     const greeting = resolveTimeGreeting();
+    const dateBadge = formatDateBadge();
     const isMinimal = this.viewMode === 'minimal';
+    const hideRanges = this.activeTab === 'quotas' || this.activeTab === 'recent';
     return `
       <header class="hs-greeting">
         <div class="hs-greet-left">
@@ -1087,6 +1429,7 @@ export class PrismHomeStudioController {
             </svg>
           </span>
           <h1 class="hs-title">${escHtml(greeting)}</h1>
+          <span class="hs-date-tag">${escHtml(dateBadge)}</span>
         </div>
         <div class="hs-greet-actions">
           <button type="button" class="hs-mode-btn" aria-pressed="${isMinimal ? 'true' : 'false'}" title="${escHtml(cdpT('切换工作台卡片或纯净星空留白', 'Toggle Studio panel or minimal canvas'))}">
@@ -1094,15 +1437,17 @@ export class PrismHomeStudioController {
           </button>
         </div>
       </header>
+      <div class="hs-ctx-strip" aria-label="${escHtml(cdpT('工作区与实时状态', 'Workspace & Live Status'))}"></div>
       <div class="hs-card">
         <div class="hs-head">
           <div class="hs-tabs" role="tablist" aria-label="${escHtml(cdpT('工作台视图', 'Studio Views'))}">
             <button type="button" class="hs-tab" role="tab" data-tab="overview" aria-selected="${this.activeTab === 'overview' ? 'true' : 'false'}">${escHtml(cdpT('概览', 'Overview'))}</button>
             <button type="button" class="hs-tab" role="tab" data-tab="models" aria-selected="${this.activeTab === 'models' ? 'true' : 'false'}">${escHtml(cdpT('模型', 'Models'))}</button>
             <button type="button" class="hs-tab" role="tab" data-tab="quotas" aria-selected="${this.activeTab === 'quotas' ? 'true' : 'false'}">${escHtml(cdpT('模型配额', 'Quotas'))}</button>
+            <button type="button" class="hs-tab" role="tab" data-tab="recent" aria-selected="${this.activeTab === 'recent' ? 'true' : 'false'}">${escHtml(cdpT('最近会话', 'Recent'))}</button>
           </div>
           <div class="hs-head-right">
-            <div class="hs-ranges" style="display:${this.activeTab === 'quotas' ? 'none' : 'inline-flex'}">
+            <div class="hs-ranges" style="display:${hideRanges ? 'none' : 'inline-flex'}">
               <button type="button" class="hs-range-btn${this.activeRange === '7d' ? ' is-active' : ''}" data-range="7d">${escHtml(cdpT('7天', '7D'))}</button>
               <button type="button" class="hs-range-btn${this.activeRange === '30d' ? ' is-active' : ''}" data-range="30d">${escHtml(cdpT('30天', '30D'))}</button>
               <button type="button" class="hs-range-btn${this.activeRange === 'all' ? ' is-active' : ''}" data-range="all">${escHtml(cdpT('全部', 'All'))}</button>
@@ -1118,10 +1463,26 @@ export class PrismHomeStudioController {
         <div class="hs-body-slot"></div>
         <footer class="hs-foot">
           <span class="hs-foot-book"></span>
-          <span class="hs-foot-note">${escHtml(cdpT('本机已保存会话统计', 'Local saved sessions'))}</span>
+          <span class="hs-foot-note">${escHtml(cdpT('⌘K 极速切话 · 本机统计', '⌘K Switcher · Local stats'))}</span>
         </footer>
       </div>
     `;
+  }
+
+  private switchTab(nextTab: HomeStudioTab): void {
+    if (nextTab === this.activeTab) return;
+    this.activeTab = nextTab;
+    writeLocalPref(HOME_STUDIO_TAB_STORAGE_KEY, nextTab);
+    for (const b of this.shadow?.querySelectorAll<HTMLButtonElement>('.hs-tab') ?? []) {
+      b.setAttribute('aria-selected', b.dataset.tab === nextTab ? 'true' : 'false');
+    }
+    if (this.rangesBoxEl) {
+      this.rangesBoxEl.style.display = nextTab === 'quotas' || nextTab === 'recent' ? 'none' : 'inline-flex';
+    }
+    this.renderDynamicContent();
+    if (nextTab === 'quotas') this.opts.onRefreshQuota?.();
+    else if (nextTab !== 'recent') void this.ensureStatsLoaded(false);
+    if (this.anchor) this.applyStageGeometry(this.anchor);
   }
 
   private bindShellControls(): void {
@@ -1141,19 +1502,7 @@ export class PrismHomeStudioController {
     for (const tabBtn of this.shadow.querySelectorAll<HTMLButtonElement>('.hs-tab')) {
       tabBtn.addEventListener('click', () => {
         const nextTab = tabBtn.dataset.tab as HomeStudioTab | undefined;
-        if (!nextTab || nextTab === this.activeTab) return;
-        this.activeTab = nextTab;
-        writeLocalPref(HOME_STUDIO_TAB_STORAGE_KEY, nextTab);
-        for (const b of this.shadow?.querySelectorAll<HTMLButtonElement>('.hs-tab') ?? []) {
-          b.setAttribute('aria-selected', b.dataset.tab === nextTab ? 'true' : 'false');
-        }
-        if (this.rangesBoxEl) {
-          this.rangesBoxEl.style.display = nextTab === 'quotas' ? 'none' : 'inline-flex';
-        }
-        this.renderDynamicContent();
-        if (nextTab === 'quotas') this.opts.onRefreshQuota?.();
-        else void this.ensureStatsLoaded(false);
-        if (this.anchor) this.applyStageGeometry(this.anchor);
+        if (nextTab) this.switchTab(nextTab);
       });
     }
 
@@ -1181,26 +1530,54 @@ export class PrismHomeStudioController {
         void this.ensureStatsLoaded(true);
       }
     });
+
+    // 语境胶囊与最近会话列表统一事件委托
+    this.shellEl?.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement | null;
+      const gotoTab = target?.closest?.<HTMLElement>('[data-goto-tab]')?.dataset.gotoTab as HomeStudioTab | undefined;
+      if (gotoTab) {
+        if (this.viewMode === 'minimal') {
+          this.viewMode = 'studio';
+          writeLocalPref(HOME_STUDIO_MODE_STORAGE_KEY, this.viewMode);
+          if (this.modeBtnEl) {
+            this.modeBtnEl.setAttribute('aria-pressed', 'false');
+            this.modeBtnEl.textContent = cdpT('纯净留白', 'Minimal');
+          }
+        }
+        this.switchTab(gotoTab);
+        return;
+      }
+      const sessionBtn = target?.closest?.<HTMLElement>('[data-open-session]');
+      const cid = sessionBtn?.dataset.openSession;
+      if (cid) {
+        this.opts.onSwitchSession?.(cid);
+      }
+    });
   }
 
   private async ensureStatsLoaded(force: boolean): Promise<void> {
     const targetRange = this.activeRange;
     const cached = this.statsCache.get(targetRange);
     if (!force && cached && Date.now() - cached.fetchedAtMs < 45_000) {
+      this.statsFailed = false;
       this.renderDynamicContent();
       return;
     }
     if (this.loadingStats && !force) return;
     this.loadingStats = true;
+    this.statsFailed = false;
     this.refreshBtnEl?.classList.add('is-loading');
     try {
       const res = await this.opts.onRequestStats(targetRange);
       if (this.disposed) return;
       if (res && res.ok) {
         this.statsCache.set(targetRange, { data: res, fetchedAtMs: Date.now() });
+        this.statsFailed = false;
+      } else {
+        this.statsFailed = true;
       }
     } catch {
-      // 统计拉取异常时保持降级空态，不影响主对话输入
+      this.statsFailed = true;
     } finally {
       this.loadingStats = false;
       this.refreshBtnEl?.classList.remove('is-loading');
@@ -1222,17 +1599,18 @@ export class PrismHomeStudioController {
 
     this.resizeCanvas(sw, sh);
 
-    // 计算输入框中轴与上方可用安全净空（预留桌宠与宿主积雪条高度）
+    // 计算输入框中轴与上方可用安全净空（预留桌宠与宿主积雪条高度），宽屏舒展至 668px
     const composerLocalLeft = anchor.composerLeft - anchor.stageLeft;
     const composerCenterX = composerLocalLeft + anchor.composerWidth * 0.5;
-    const maxCardW = Math.min(588, Math.max(280, Math.min(anchor.composerWidth, sw - 40)));
+    const preferredW = Math.max(anchor.composerWidth, Math.min(668, sw - 56));
+    const maxCardW = Math.min(668, Math.max(292, Math.min(preferredW, sw - 40)));
     const availH = Math.max(0, anchor.composerTop - anchor.stageTop - MASCOT_CLEARANCE_PX);
 
     const hideCardByHeight = availH < 210 || this.viewMode === 'minimal';
-    const compactMode = availH < 395;
+    const compactMode = availH < 430;
     this.shellEl.dataset.hiddenCard = hideCardByHeight ? '1' : '0';
     this.shellEl.dataset.compact = compactMode ? '1' : '0';
-    this.shellEl.dataset.narrow = maxCardW < 420 ? '1' : '0';
+    this.shellEl.dataset.narrow = maxCardW < 450 ? '1' : '0';
 
     if (availH < 84) {
       this.shellEl.style.display = 'none';
@@ -1243,10 +1621,10 @@ export class PrismHomeStudioController {
     this.shellEl.style.width = `${Math.round(maxCardW)}px`;
 
     const shellLeft = Math.round(Math.max(20, Math.min(sw - maxCardW - 20, composerCenterX - maxCardW * 0.5)));
-    const measuredH = this.shellEl.offsetHeight || (hideCardByHeight ? 32 : compactMode ? 220 : 350);
-    // 黄金视线上偏重心（参考 Obsidian Prism 编辑部构图：略偏上留出下方地平线与桌宠呼吸空间）
-    const topSpace = Math.max(18, Math.min(availH - measuredH, Math.round((availH - measuredH) * 0.44)));
-    const shellTop = Math.max(16, topSpace);
+    const measuredH = this.shellEl.offsetHeight || (hideCardByHeight ? 52 : compactMode ? 240 : 410);
+    // 黄金视线上偏重心：略偏上留出下方地平线与桌宠呼吸空间
+    const topSpace = Math.max(14, Math.min(availH - measuredH, Math.round((availH - measuredH) * 0.42)));
+    const shellTop = Math.max(12, topSpace);
     this.shellEl.style.left = `${shellLeft}px`;
     this.shellEl.style.top = `${shellTop}px`;
 
@@ -1258,14 +1636,49 @@ export class PrismHomeStudioController {
     };
   }
 
+  private renderContextStrip(): void {
+    if (!this.ctxStripEl) return;
+    const pills: string[] = [];
+    const ws = (this.workspaceCtx.workspaceName || '').trim();
+    if (ws) {
+      pills.push(
+        `<span class="hs-ctx-pill" title="${escHtml(cdpT(`当前工作区：${ws}`, `Workspace: ${ws}`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="hs-ctx-label">${escHtml(ws)}</span></span>`
+      );
+    }
+    const branch = (this.workspaceCtx.branch || '').trim();
+    if (branch) {
+      pills.push(
+        `<span class="hs-ctx-pill is-mono" title="${escHtml(cdpT(`当前分支：${branch}`, `Branch: ${branch}`))}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-6 3.5-12 7"/></svg><span class="hs-ctx-label">${escHtml(branch)}</span></span>`
+      );
+    }
+    const primaryQuota = this.quotaGroups[0];
+    if (primaryQuota) {
+      const bucket = primaryQuota.primaryBucket ?? primaryQuota.buckets[0] ?? null;
+      const pct = Math.max(0, Math.min(100, Math.round(bucket?.remainingPercent ?? 0)));
+      const tone = pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok';
+      pills.push(
+        `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="quotas" title="${escHtml(cdpT('点击查看全部模型配额详情', 'View all model quotas'))}"><span class="hs-ctx-dot ${tone}" aria-hidden="true"></span><span class="hs-ctx-label">${escHtml(shortenModelName(primaryQuota.displayName))} · ${pct}%</span></button>`
+      );
+    }
+    if (typeof this.workspaceCtx.totalSessions === 'number' && this.workspaceCtx.totalSessions > 0) {
+      pills.push(
+        `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="recent" title="${escHtml(cdpT('查看最近会话并快速续聊', 'View recent chats'))}"><span class="hs-ctx-label">${escHtml(cdpT(`本地 ${this.workspaceCtx.totalSessions} 个会话`, `${this.workspaceCtx.totalSessions} local chats`))}</span></button>`
+      );
+    }
+    this.ctxStripEl.innerHTML = pills.join('');
+  }
+
   private renderDynamicContent(): void {
+    this.renderContextStrip();
     if (!this.bodySlotEl) return;
     const stats = this.statsCache.get(this.activeRange)?.data ?? null;
 
     if (this.footBookEl) {
       this.footBookEl.textContent = stats
         ? formatTokenBookMetaphor(stats.totalTokens)
-        : cdpT('正在聚合本机光学工作台指标…', 'Gathering local workspace telemetry…');
+        : this.statsFailed
+          ? cdpT('静候新对话，随时开启一次深度思考', 'Ready for your next deep session')
+          : cdpT('正在聚合本机光学工作台指标…', 'Gathering local workspace telemetry…');
     }
 
     if (this.activeTab === 'overview') {
@@ -1273,13 +1686,57 @@ export class PrismHomeStudioController {
       this.bindHeatmapHover();
     } else if (this.activeTab === 'models') {
       this.bodySlotEl.innerHTML = this.renderModelsHtml(stats);
-    } else {
+    } else if (this.activeTab === 'quotas') {
       this.bodySlotEl.innerHTML = this.renderQuotasHtml();
+    } else {
+      this.bodySlotEl.innerHTML = this.renderRecentTabHtml();
     }
   }
 
+  private resolveRecentTone(state?: string): string {
+    if (state === 'running' || state === 'unread_done') return 'active';
+    if (state === 'waiting_input' || state === 'stalled') return 'warn';
+    if (state === 'error') return 'danger';
+    return 'ok';
+  }
+
+  private renderRecentItemsHtml(items: readonly HomeStudioRecentSession[], compact: boolean): string {
+    const nowMs = Date.now();
+    return items
+      .map((s) => {
+        const tone = this.resolveRecentTone(s.state);
+        const rel = formatRelativeBrief(s.updatedAtMs, nowMs);
+        const badge = s.folderName || s.projectLabel || '';
+        return `
+          <button type="button" class="hs-recent-item${compact ? ' is-compact' : ''}" data-open-session="${escHtml(s.conversationId)}" title="${escHtml(s.title)}">
+            <span class="hs-r-dot" data-tone="${tone}" aria-hidden="true"></span>
+            <span class="hs-r-main">
+              <span class="hs-r-title">${escHtml(s.title)}</span>
+              ${!compact && s.summary ? `<span class="hs-r-sub">${escHtml(s.summary)}</span>` : ''}
+            </span>
+            <span class="hs-r-meta">
+              ${badge ? `<span class="hs-r-badge">${escHtml(badge)}</span>` : ''}
+              ${rel ? `<span class="hs-r-time">${escHtml(rel)}</span>` : ''}
+            </span>
+          </button>`;
+      })
+      .join('');
+  }
+
   private renderOverviewHtml(stats: HomeStudioStatsPayload | null): string {
-    if (!stats) {
+    const recentList = (this.workspaceCtx.recentSessions ?? []).slice(0, 3);
+    const recentBlockHtml =
+      recentList.length > 0
+        ? `<div class="hs-recent-box">
+            <div class="hs-recent-head">
+              <span>${escHtml(cdpT('最近继续 · 一键续聊', 'Resume Recent'))}</span>
+              <button type="button" class="hs-recent-more-btn" data-goto-tab="recent">${escHtml(cdpT('查看全部 →', 'All →'))}</button>
+            </div>
+            <div class="hs-recent-list">${this.renderRecentItemsHtml(recentList, true)}</div>
+          </div>`
+        : '';
+
+    if (!stats && !this.statsFailed) {
       const skelCards = Array.from({ length: 6 })
         .map(
           () => `
@@ -1290,50 +1747,69 @@ export class PrismHomeStudioController {
           </div>`
         )
         .join('');
-      return `<div class="hs-kpis">${skelCards}</div>`;
+      return `<div class="hs-kpis">${skelCards}</div>${recentBlockHtml}`;
     }
 
-    const topModel = stats.topModels[0];
+    const safeStats: HomeStudioStatsPayload = stats ?? {
+      ok: true,
+      range: this.activeRange,
+      generatedAtMs: Date.now(),
+      activeSessions: this.workspaceCtx.totalSessions ?? 0,
+      totalRequests: 0,
+      totalTokens: 0,
+      totalInputTokens: 0,
+      totalCacheReadTokens: 0,
+      totalOutputTokens: 0,
+      overallCacheHitRate: 0,
+      estimatedTotalCostUsd: 0,
+      activeDaysCount: 0,
+      currentStreakDays: 0,
+      heatmap26w: [],
+      trend14d: [],
+      topModels: []
+    };
+
+    const topModel = safeStats.topModels[0];
     const kpis = [
       {
         label: cdpT('累计 Token', 'Total Tokens'),
-        val: formatCompactTokens(stats.totalTokens),
-        sub: `${cdpT('入', 'In')} ${formatCompactTokens(stats.totalInputTokens + stats.totalCacheReadTokens)} · ${cdpT('出', 'Out')} ${formatCompactTokens(stats.totalOutputTokens)}`,
+        val: formatCompactTokens(safeStats.totalTokens),
+        sub: `${cdpT('入', 'In')} ${formatCompactTokens(safeStats.totalInputTokens + safeStats.totalCacheReadTokens)} · ${cdpT('出', 'Out')} ${formatCompactTokens(safeStats.totalOutputTokens)}`,
         cls: 'is-accent'
       },
       {
         label: cdpT('对话 / 请求', 'Chats / Reqs'),
-        val: `${stats.activeSessions} / ${stats.totalRequests}`,
-        sub: `${cdpT('估算', 'Est.')} ${formatCompactCost(stats.estimatedTotalCostUsd)}`,
+        val: `${safeStats.activeSessions} / ${safeStats.totalRequests}`,
+        sub: `${cdpT('估算', 'Est.')} ${formatCompactCost(safeStats.estimatedTotalCostUsd)}`,
         cls: ''
       },
       {
         label: cdpT('缓存命中率', 'Cache Hit'),
-        val: `${stats.overallCacheHitRate.toFixed(1)}%`,
-        sub: `${cdpT('命中', 'Cached')} ${formatCompactTokens(stats.totalCacheReadTokens)}`,
-        cls: stats.overallCacheHitRate >= 40 ? 'is-ok' : ''
+        val: `${safeStats.overallCacheHitRate.toFixed(1)}%`,
+        sub: `${cdpT('命中', 'Cached')} ${formatCompactTokens(safeStats.totalCacheReadTokens)}`,
+        cls: safeStats.overallCacheHitRate >= 40 ? 'is-ok' : ''
       },
       {
         label: cdpT('活跃天数', 'Active Days'),
-        val: `${stats.activeDaysCount}${cdpT(' 天', 'd')}`,
-        sub: stats.currentStreakDays > 0 ? cdpT(`连续活跃 ${stats.currentStreakDays} 天`, `${stats.currentStreakDays}d streak`) : cdpT('保持节奏', 'Steady pace'),
+        val: `${safeStats.activeDaysCount}${cdpT(' 天', 'd')}`,
+        sub: safeStats.currentStreakDays > 0 ? cdpT(`连续活跃 ${safeStats.currentStreakDays} 天`, `${safeStats.currentStreakDays}d streak`) : cdpT('保持节奏', 'Steady pace'),
         cls: ''
       },
       {
         label: cdpT('主力模型', 'Top Model'),
-        val: topModel ? shortenModelName(topModel.modelName) : '—',
-        sub: topModel ? `${cdpT('占比', 'Share')} ${topModel.sharePercent.toFixed(0)}% · ${topModel.requests} req` : cdpT('暂无记录', 'No requests yet'),
+        val: topModel ? shortenModelName(topModel.modelName) : (this.workspaceCtx.activeModelName ? shortenModelName(this.workspaceCtx.activeModelName) : '—'),
+        sub: topModel ? `${cdpT('占比', 'Share')} ${topModel.sharePercent.toFixed(0)}% · ${topModel.requests} req` : cdpT('就绪待命', 'Ready'),
         cls: ''
       },
       {
         label: cdpT('统计周期', 'Window'),
         val: this.activeRange === '7d' ? cdpT('近 7 天', 'Last 7d') : this.activeRange === '30d' ? cdpT('近 30 天', 'Last 30d') : cdpT('全部历史', 'All Time'),
-        sub: stats.heatmap26w.length > 0 ? `${stats.heatmap26w[0].date.slice(5)} → ${stats.heatmap26w[stats.heatmap26w.length - 1].date.slice(5)}` : '—',
+        sub: safeStats.heatmap26w.length > 0 ? `${safeStats.heatmap26w[0].date.slice(5)} → ${safeStats.heatmap26w[safeStats.heatmap26w.length - 1].date.slice(5)}` : formatDateBadge(),
         cls: ''
       }
     ];
 
-    const cellsHtml = stats.heatmap26w
+    const cellsHtml = safeStats.heatmap26w
       .map(
         (d) =>
           `<span class="hs-cell" data-lv="${d.level}" data-date="${escHtml(d.date)}" data-tok="${escHtml(formatCompactTokens(d.tokens))}" data-req="${d.requests}"></span>`
@@ -1354,7 +1830,7 @@ export class PrismHomeStudioController {
           .join('')}
       </div>
       ${
-        stats.heatmap26w.length > 0
+        safeStats.heatmap26w.length > 0
           ? `<div class="hs-heat-box">
               <div class="hs-heat-head">
                 <span>${escHtml(cdpT('近 26 周活跃热力图', '26-Week Activity Heatmap'))}</span>
@@ -1364,7 +1840,16 @@ export class PrismHomeStudioController {
             </div>`
           : ''
       }
+      ${recentBlockHtml}
     `;
+  }
+
+  private renderRecentTabHtml(): string {
+    const items = (this.workspaceCtx.recentSessions ?? []).slice(0, 6);
+    if (items.length === 0) {
+      return `<div class="hs-empty">${escHtml(cdpT('暂无最近历史会话，直接在下方开启全新对话吧', 'No recent chats yet — start a new conversation below'))}</div>`;
+    }
+    return `<div class="hs-recent-list">${this.renderRecentItemsHtml(items, false)}</div>`;
   }
 
   private bindHeatmapHover(): void {
@@ -1415,6 +1900,7 @@ export class PrismHomeStudioController {
                   <div class="hs-model-row">
                     <span class="hs-m-dot" style="background:${color}"></span>
                     <span class="hs-m-name" title="${escHtml(m.modelName)}">${escHtml(shortenModelName(m.modelName))}</span>
+                    <span class="hs-m-bar" aria-hidden="true"><span class="hs-m-bar-fill" style="width:${Math.max(4, Math.min(100, Math.round(m.sharePercent)))}%;background:${color}"></span></span>
                     <span class="hs-m-meta">${escHtml(formatCompactTokens(m.totalTokens))} · ${m.cacheHitRate.toFixed(0)}% cache</span>
                     <span class="hs-m-pct">${m.sharePercent.toFixed(0)}%</span>
                   </div>`;
@@ -1433,7 +1919,7 @@ export class PrismHomeStudioController {
     return `
       <div class="hs-quota-grid">
         ${this.quotaGroups
-          .slice(0, 4)
+          .slice(0, 6)
           .map((g) => {
             const primary = g.primaryBucket ?? g.buckets[0] ?? null;
             const pct = Math.max(0, Math.min(100, Math.round(primary?.remainingPercent ?? 0)));
@@ -1529,7 +2015,7 @@ export class PrismHomeStudioController {
     }
   }
 
-  /** 绘制光学地平线极光 + 透视半调网格 + 静谧护字星阵 + 指针折射波纹。 */
+  /** 绘制多层棱镜星云穹顶 + 穹顶弧轨 + 透视地平经纬网 + 静态星尘 + 护字星阵 + 指针波纹。 */
   private drawOpticalCanvas(now: number, introFactor: number): boolean {
     const ctx = this.ctx;
     const w = this.canvasW;
@@ -1540,61 +2026,174 @@ export class PrismHomeStudioController {
 
     const isDark = this.opts.isDark;
     const accent = resolveAccentPalette(this.opts.accentPreset, isDark);
-    const ambient = this.ambientScale();
+    const ambient = Math.max(0.28, this.ambientScale());
     const anchor = this.anchor;
-    const horizonY = anchor ? Math.min(h, Math.max(h * 0.52, anchor.composerBottom - anchor.stageTop)) : h;
+    const horizonY = anchor ? Math.min(h, Math.max(h * 0.56, anchor.composerBottom - anchor.stageTop)) : h;
     const centerX = anchor
       ? Math.max(w * 0.25, Math.min(w * 0.75, anchor.composerLeft - anchor.stageLeft + anchor.composerWidth * 0.5))
       : w * 0.5;
 
-    // 1. 底部光学地平线极光（深色柔和极光 / 浅色高彩水彩洗色，中间厚两侧渐隐）
-    if (ambient > 0.01) {
-      const reach = Math.max(160, h * (0.34 + 0.14 * introFactor));
-      const spreadX = Math.max(260, w * 0.52);
-
+    if (this.ambientScale() > 0.01) {
+      // 1. 顶空双色棱镜星云穹顶（驱散纯黑死寂，赋予通透深空光学纵深）
       ctx.save();
-      const mainGrad = ctx.createRadialGradient(centerX, horizonY + 18, 12, centerX, horizonY + 18, Math.max(reach, spreadX));
-      const coreAlpha = (isDark ? 0.26 : 0.17) * ambient * introFactor;
-      const midAlpha = (isDark ? 0.12 : 0.09) * ambient * introFactor;
-      mainGrad.addColorStop(0, `rgba(${accent.rgb}, ${coreAlpha.toFixed(3)})`);
-      mainGrad.addColorStop(0.42, `rgba(${accent.rgb2}, ${midAlpha.toFixed(3)})`);
-      mainGrad.addColorStop(0.78, `rgba(${accent.rgb}, ${(midAlpha * 0.28).toFixed(3)})`);
-      mainGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = mainGrad;
-      ctx.fillRect(0, Math.max(0, horizonY - reach * 1.15), w, reach * 1.3);
+      const leftCloud = ctx.createRadialGradient(w * 0.18, h * 0.14, 10, w * 0.18, h * 0.14, Math.max(w * 0.52, h * 0.54));
+      leftCloud.addColorStop(0, `rgba(${accent.rgb}, ${((isDark ? 0.20 : 0.12) * ambient * introFactor).toFixed(3)})`);
+      leftCloud.addColorStop(0.48, `rgba(${accent.rgb2}, ${((isDark ? 0.085 : 0.055) * ambient * introFactor).toFixed(3)})`);
+      leftCloud.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = leftCloud;
+      ctx.fillRect(0, 0, w, h);
 
-      // 二次细棱镜地平脊线，托举输入框底部视觉焦点
-      const ridgeGrad = ctx.createLinearGradient(centerX - spreadX * 0.75, horizonY, centerX + spreadX * 0.75, horizonY);
-      ridgeGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      ridgeGrad.addColorStop(0.28, `rgba(${accent.rgb}, ${(coreAlpha * 0.48).toFixed(3)})`);
-      ridgeGrad.addColorStop(0.5, `rgba(${accent.rgb2}, ${(coreAlpha * 0.72).toFixed(3)})`);
-      ridgeGrad.addColorStop(0.72, `rgba(${accent.rgb}, ${(coreAlpha * 0.48).toFixed(3)})`);
-      ridgeGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = ridgeGrad;
-      ctx.fillRect(0, Math.max(0, horizonY - 46), w, 46);
+      const rightCloud = ctx.createRadialGradient(w * 0.84, h * 0.26, 8, w * 0.84, h * 0.26, Math.max(w * 0.46, h * 0.48));
+      rightCloud.addColorStop(0, `rgba(${accent.rgb2}, ${((isDark ? 0.17 : 0.10) * ambient * introFactor).toFixed(3)})`);
+      rightCloud.addColorStop(0.52, `rgba(${accent.rgb}, ${((isDark ? 0.06 : 0.04) * ambient * introFactor).toFixed(3)})`);
+      rightCloud.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = rightCloud;
+      ctx.fillRect(0, 0, w, h);
+
+      // 1.5 穹顶微弧轨道与对角棱镜折射微束（克制精密光学语言）
+      const rayGrad = ctx.createLinearGradient(w * 0.12, 0, w * 0.78, h * 0.65);
+      rayGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      rayGrad.addColorStop(0.45, `rgba(${accent.rgb}, ${((isDark ? 0.065 : 0.045) * ambient * introFactor).toFixed(3)})`);
+      rayGrad.addColorStop(0.62, `rgba(${accent.rgb2}, ${((isDark ? 0.055 : 0.035) * ambient * introFactor).toFixed(3)})`);
+      rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = rayGrad;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.04, 0);
+      ctx.lineTo(w * 0.28, 0);
+      ctx.lineTo(w * 0.86, h * 0.68);
+      ctx.lineTo(w * 0.62, h * 0.68);
+      ctx.closePath();
+      ctx.fill();
+
+      const arcRadius = Math.max(w * 0.68, h * 0.92);
+      ctx.strokeStyle = `rgba(${accent.rgb}, ${((isDark ? 0.14 : 0.11) * ambient * introFactor).toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(centerX, horizonY + arcRadius * 0.56, arcRadius, Math.PI * 1.18, Math.PI * 1.82);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(${accent.rgb2}, ${((isDark ? 0.095 : 0.08) * ambient * introFactor).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(centerX, horizonY + arcRadius * 0.56, arcRadius * 0.86, Math.PI * 1.22, Math.PI * 1.78);
+      ctx.stroke();
       ctx.restore();
 
-      // 2. 透视半调点阵（靠近底部清晰、向上柔和渐隐）
+      // 2. 底部光学地平线极光 + 透视经纬网格（承托底部输入框与像素桌宠）
+      const reach = Math.max(190, h * (0.38 + 0.14 * introFactor));
+      const spreadX = Math.max(300, w * 0.58);
+
+      ctx.save();
+      const mainGrad = ctx.createRadialGradient(centerX, horizonY + 14, 12, centerX, horizonY + 14, Math.max(reach, spreadX));
+      const coreAlpha = (isDark ? 0.34 : 0.21) * ambient * introFactor;
+      const midAlpha = (isDark ? 0.16 : 0.11) * ambient * introFactor;
+      mainGrad.addColorStop(0, `rgba(${accent.rgb}, ${coreAlpha.toFixed(3)})`);
+      mainGrad.addColorStop(0.42, `rgba(${accent.rgb2}, ${midAlpha.toFixed(3)})`);
+      mainGrad.addColorStop(0.78, `rgba(${accent.rgb}, ${(midAlpha * 0.32).toFixed(3)})`);
+      mainGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = mainGrad;
+      ctx.fillRect(0, Math.max(0, horizonY - reach * 1.18), w, reach * 1.32);
+
+      // 透视水平纬线 + 对称收敛经线
+      const gridTop = Math.max(0, horizonY - reach * 0.72);
+      const hLines = 5;
+      for (let i = 0; i < hLines; i++) {
+        const t = (i + 1) / hLines;
+        const y = gridTop + (horizonY - gridTop) * Math.pow(t, 1.55);
+        const lineAlpha = (isDark ? 0.13 : 0.09) * t * ambient * introFactor;
+        const g = ctx.createLinearGradient(centerX - spreadX, y, centerX + spreadX, y);
+        g.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        g.addColorStop(0.22, `rgba(${accent.rgb}, ${lineAlpha.toFixed(3)})`);
+        g.addColorStop(0.5, `rgba(${accent.rgb2}, ${(lineAlpha * 1.35).toFixed(3)})`);
+        g.addColorStop(0.78, `rgba(${accent.rgb}, ${lineAlpha.toFixed(3)})`);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.strokeStyle = g;
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.moveTo(centerX - spreadX, y);
+        ctx.lineTo(centerX + spreadX, y);
+        ctx.stroke();
+      }
+      const rayCount = 8;
+      for (let i = -rayCount; i <= rayCount; i++) {
+        const ratio = i / rayCount;
+        const xTop = centerX + ratio * spreadX * 0.56;
+        const xBot = centerX + ratio * spreadX * 1.18;
+        const edgeFade = Math.max(0, 1 - Math.abs(ratio) * 0.88);
+        const rayAlpha = (isDark ? 0.11 : 0.08) * edgeFade * ambient * introFactor;
+        if (rayAlpha < 0.01) continue;
+        const vg = ctx.createLinearGradient(xTop, gridTop, xBot, horizonY);
+        vg.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        vg.addColorStop(0.55, `rgba(${accent.rgb}, ${(rayAlpha * 0.7).toFixed(3)})`);
+        vg.addColorStop(1, `rgba(${accent.rgb2}, ${rayAlpha.toFixed(3)})`);
+        ctx.strokeStyle = vg;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(xTop, gridTop);
+        ctx.lineTo(xBot, horizonY);
+        ctx.stroke();
+      }
+
+      // 细棱镜地平脊线，托举输入框底部视觉焦点
+      const ridgeGrad = ctx.createLinearGradient(centerX - spreadX * 0.82, horizonY, centerX + spreadX * 0.82, horizonY);
+      ridgeGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      ridgeGrad.addColorStop(0.25, `rgba(${accent.rgb}, ${(coreAlpha * 0.56).toFixed(3)})`);
+      ridgeGrad.addColorStop(0.5, `rgba(${accent.rgb2}, ${(coreAlpha * 0.85).toFixed(3)})`);
+      ridgeGrad.addColorStop(0.75, `rgba(${accent.rgb}, ${(coreAlpha * 0.56).toFixed(3)})`);
+      ridgeGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = ridgeGrad;
+      ctx.fillRect(0, Math.max(0, horizonY - 42), w, 42);
+      ctx.restore();
+
+      // 2.5 透视半调点阵（靠近底部清晰、向上柔和渐隐）
       const dotSpacingX = 22;
       const dotSpacingY = 20;
       const bandTop = Math.max(0, horizonY - reach * 0.92);
-      const maxDotAlpha = (isDark ? 0.20 : 0.16) * ambient * introFactor;
+      const maxDotAlpha = (isDark ? 0.28 : 0.20) * ambient * introFactor;
       for (let gy = horizonY - 10; gy >= bandTop; gy -= dotSpacingY) {
         const yRatio = 1 - (horizonY - gy) / Math.max(1, horizonY - bandTop);
         const yWeight = yRatio * yRatio;
         if (yWeight < 0.04) continue;
         for (let gx = (centerX % dotSpacingX); gx < w; gx += dotSpacingX) {
-          const xDist = Math.abs(gx - centerX) / Math.max(1, w * 0.5);
-          const xWeight = Math.max(0, 1 - xDist * xDist * 0.95);
+          const xDist = Math.abs(gx - centerX) / Math.max(1, w * 0.52);
+          const xWeight = Math.max(0, 1 - xDist * xDist * 0.92);
           const alpha = maxDotAlpha * yWeight * xWeight;
           if (alpha < 0.012) continue;
-          const r = 0.75 + yWeight * 1.05;
+          const r = 0.85 + yWeight * 1.1;
           ctx.fillStyle = `rgba(${accent.rgb}, ${alpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(gx, gy, r, 0, Math.PI * 2);
           ctx.fill();
         }
       }
+
+      // 2.8 确定性静谧星尘与棱镜十字星芒（0fps 零动画开销）
+      ctx.save();
+      const calm = this.calmRect;
+      for (let i = 0; i < 28; i++) {
+        const sx = ((Math.sin(i * 127.1 + 31.7) * 43758.5453) % 1 + 1) % 1;
+        const sy = ((Math.sin(i * 269.5 + 18.3) * 19384.2197) % 1 + 1) % 1;
+        const px = 28 + sx * Math.max(1, w - 56);
+        const py = 24 + sy * Math.max(1, horizonY - 40);
+        if (calm && px >= calm.left && px <= calm.right && py >= calm.top && py <= calm.bottom) continue;
+        const starAlpha = (isDark ? 0.26 + (i % 4) * 0.08 : 0.16 + (i % 4) * 0.05) * ambient * introFactor;
+        const rgb = i % 3 === 0 ? accent.rgb : i % 3 === 1 ? accent.rgb2 : isDark ? '226, 236, 255' : '71, 85, 105';
+        const rad = i % 5 === 0 ? 1.8 : 1.05;
+        ctx.fillStyle = `rgba(${rgb}, ${starAlpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fill();
+        if (i % 7 === 0) {
+          ctx.strokeStyle = `rgba(${rgb}, ${(starAlpha * 0.65).toFixed(3)})`;
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(px - 5, py);
+          ctx.lineTo(px + 5, py);
+          ctx.moveTo(px, py - 5);
+          ctx.lineTo(px, py + 5);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
 
     // 3. 更新指针折射强度
@@ -1603,12 +2202,12 @@ export class PrismHomeStudioController {
     if (this.pointerStrength < 0.008) this.pointerStrength = 0;
 
     // 4. 稀疏等宽光学字符星阵（四周 6% 羽化 + 前景卡片 Calm Zone 静谧保护区）
-    if (ambient > 0.01) {
+    if (this.ambientScale() > 0.01) {
       const cellX = 40;
       const cellY = 30;
       const edgeX = Math.max(24, w * 0.06);
       const edgeY = Math.max(24, h * 0.06);
-      const baseAlpha = (isDark ? 0.11 : 0.105) * Math.max(0.35, ambient) * introFactor;
+      const baseAlpha = (isDark ? 0.165 : 0.135) * ambient * introFactor;
       const calm = this.calmRect;
       const ptrRadius = 195;
       ctx.save();
@@ -1628,7 +2227,7 @@ export class PrismHomeStudioController {
           // 静谧保护区：前景 Studio 卡片与标题周围衰减字符对比度，护字不杂乱
           let calmAtten = 1;
           if (calm && gx >= calm.left && gx <= calm.right && gy >= calm.top && gy <= calm.bottom) {
-            calmAtten = 0.28;
+            calmAtten = 0.24;
           }
 
           let ptrBoost = 0;
@@ -1642,7 +2241,7 @@ export class PrismHomeStudioController {
 
           const hash = (rowIdx * 31 + colIdx * 17) % OPTICAL_GLYPHS.length;
           const glyph = OPTICAL_GLYPHS[hash];
-          const alpha = Math.min(0.68, (baseAlpha + ptrBoost * (isDark ? 0.34 : 0.26)) * edgeFade * calmAtten);
+          const alpha = Math.min(0.72, (baseAlpha + ptrBoost * (isDark ? 0.36 : 0.28)) * edgeFade * calmAtten);
           if (alpha < 0.014) continue;
 
           ctx.fillStyle =

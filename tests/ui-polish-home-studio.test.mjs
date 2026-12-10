@@ -99,7 +99,10 @@ test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', 
     buildHomeStudioCss,
     formatCompactCost,
     formatCompactTokens,
+    formatDateBadge,
     formatTokenBookMetaphor,
+    isBlankNewConversationStage,
+    isUntitledConversationTitle,
     resolveTimeGreeting
   } = await importTs('src/cdp-layer/home-studio.ts');
   const { resolveAccentPalette, resolveLayer2SurfacePalette } = await importTs('src/cdp-layer/prism-fx.ts');
@@ -115,6 +118,44 @@ test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', 
   assert.match(formatTokenBookMetaphor(520_000, true), /Three-Body/);
   assert.ok(resolveTimeGreeting(new Date('2026-12-10T10:00:00'), false).includes('上午好'));
   assert.ok(resolveTimeGreeting(new Date('2026-12-10T21:00:00'), true).includes('Good evening'));
+  assert.match(formatDateBadge(new Date('2026-12-10T10:00:00'), false), /12月10日/);
+  assert.match(formatDateBadge(new Date('2026-12-10T10:00:00'), true), /Dec 10/);
+
+  // 空白新建对话判定：覆盖无 UUID 首页、带 /c/<uuid> 的 Untitled Conversation 以及防止老对话加载瞬间误闪
+  assert.equal(isUntitledConversationTitle('Untitled Conversation'), true);
+  assert.equal(isUntitledConversationTitle('未命名对话'), true);
+  assert.equal(isUntitledConversationTitle('Prism Suite 优化'), false);
+  assert.equal(isBlankNewConversationStage({ urlConversationId: '', hasTurns: false }), true);
+  assert.equal(
+    isBlankNewConversationStage({
+      urlConversationId: '1333cd80-b8a2-474c-96e5-c587aed689cc',
+      hasTurns: false,
+      headerTitle: 'Untitled Conversation'
+    }),
+    true,
+    '带 UUID 的新建 Untitled Conversation 空对话必须激活光学 Studio 工作台'
+  );
+  assert.equal(
+    isBlankNewConversationStage({
+      urlConversationId: '1333cd80-b8a2-474c-96e5-c587aed689cc',
+      hasTurns: false,
+      headerTitle: 'Prism Suite 排查',
+      knownSessionTitle: 'Prism Suite 排查',
+      knownSessionTokens: 12000
+    }),
+    false,
+    '切入已有历史记录的老对话在加载瞬间不应误闪空白工作台'
+  );
+  assert.equal(
+    isBlankNewConversationStage({ urlConversationId: '', hasTurns: true }),
+    false,
+    '已有对话轮次后必须立即退出空白工作台'
+  );
+  assert.equal(
+    isBlankNewConversationStage({ urlConversationId: 'abc12345678', hasTurns: false, isRunning: true }),
+    false,
+    '对话开始运行后必须立即退出空白工作台'
+  );
 
   const palDark = resolveLayer2SurfacePalette('obsidian', true, 'prism');
   const accentDark = resolveAccentPalette('prism', true);
@@ -123,12 +164,16 @@ test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', 
   assert.ok(!studioCss.includes(':has('), '新建对话工作台严禁使用 :has()');
   assert.match(studioCss, /font-variant-numeric:\s*tabular-nums;/, '动态数字应启用 tabular-nums');
   assert.match(studioCss, /prefers-reduced-motion:\s*reduce/, '应兼容减弱动态效果无障碍模式');
+  assert.match(studioCss, /\.hs-ctx-strip/, '应提供工作区与实时状态语境胶囊条样式');
+  assert.match(studioCss, /\.hs-recent-item/, '应提供最近会话快捷续聊样式');
 
   const homeSrc = readFileSync(join(ROOT, 'src/cdp-layer/home-studio.ts'), 'utf8');
   assert.match(homeSrc, /z-index:2;/, '新建对话舞台必须固定在低层级 z-index:2，绝不遮挡桌宠或弹窗');
   assert.match(homeSrc, /this\.canvas\.width = 0;\s*this\.canvas\.height = 0;/, '离场 Park 必须归零画布释放 VRAM');
   assert.match(homeSrc, /hasActiveBrowserHole/, '必须豁免宿主 Browser Hole 防止遮挡内嵌浏览器');
   assert.match(homeSrc, /@author wangrong/, '导出类与接口必须包含 @author wangrong 标识');
+  assert.match(homeSrc, /data-tab="recent"/, '新建对话工作台应提供最近会话 Tab');
+  assert.match(homeSrc, /leftCloud[\s\S]*rightCloud[\s\S]*arcRadius/, '空白背景画布应包含双色棱镜星云穹顶与光学弧轨');
 
   // 侧车桥接 home_studio_stats 单元测试
   let capturedEval = '';

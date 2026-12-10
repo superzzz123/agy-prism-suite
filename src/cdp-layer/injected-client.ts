@@ -104,7 +104,10 @@ import { AmbientWallpaperController } from './ambient-wallpaper.js';
 import {
   HOME_STUDIO_HOST_ID,
   PrismHomeStudioController,
+  isBlankNewConversationStage,
+  isUntitledConversationTitle,
   type HomeStageAnchorRect,
+  type HomeStudioRecentSession,
   type HomeStudioStatsPayload
 } from './home-studio.js';
 import { PrismDomBus } from './dom-bus.js';
@@ -3046,7 +3049,7 @@ function bootstrapLayer2(): void {
   });
   disposers.push(() => wallpaperCtrl.dispose());
 
-  // 1.16 新建对话空白页光学地平线与 Smoked Obsidian Studio 工作台（仅空对话页激活，离场即 Park 并回收显存）
+  // 1.16 新建对话空白页光学地平线与 Smoked Obsidian Studio 工作台（覆盖无 UUID 首页与带 UUID 的 Untitled Conversation 空会话，离场即 Park 并回收显存）
   const homeStudioCtrl = new PrismHomeStudioController({
     themeMode: CFG.themeMode,
     isDark: isDarkInit,
@@ -3066,9 +3069,113 @@ function bootstrapLayer2(): void {
     },
     onRefreshQuota: () => {
       pullTelemetry(true);
+    },
+    onSwitchSession: (conversationId) => {
+      switchSession(conversationId);
     }
   });
   disposers.push(() => homeStudioCtrl.dispose());
+
+  /** 从主窗口顶部标题栏提取面包屑中的工作区名、会话标题与顶栏底边高度。 */
+  const extractConversationHeaderInfo = (): { workspaceName: string; headerTitle: string; headerBottom: number } => {
+    const candidates = document.querySelectorAll<HTMLElement>(
+      'header, [role="banner"], [data-testid*="header"], [data-testid*="topbar"], [data-testid*="titlebar"], [data-testid*="breadcrumb"], [data-testid="conversation-title"]'
+    );
+    let workspaceName = '';
+    let headerTitle = '';
+    let headerBottom = 42;
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (el.closest('[data-testid="conversation-list-sidebar"], aside, [data-base-ui-portal], [role="dialog"]')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 180 || r.height < 20 || r.height > 72 || r.top > 24) continue;
+      if (r.bottom > headerBottom && r.bottom <= 84) headerBottom = Math.ceil(r.bottom);
+      const raw = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 180) continue;
+      const slashIdx = raw.indexOf('/');
+      if (slashIdx > 0 && slashIdx < raw.length - 1) {
+        const left = raw.slice(0, slashIdx).trim();
+        const right = raw.slice(slashIdx + 1).trim();
+        if (left && right) {
+          workspaceName = left;
+          headerTitle = right;
+          break;
+        }
+      } else if (!headerTitle && isUntitledConversationTitle(raw)) {
+        headerTitle = raw;
+      }
+    }
+    if (!headerTitle && typeof document.title === 'string' && document.title.trim()) {
+      const parts = document.title.split(/\s*[—–\-|/]\s*/).map((s) => s.trim()).filter(Boolean);
+      const hit = parts.find((p) => isUntitledConversationTitle(p));
+      if (hit) headerTitle = hit;
+    }
+    return { workspaceName, headerTitle, headerBottom };
+  };
+
+  /** 汇总当前工作区、Git 分支、主力模型与最近活跃会话喂给新建会话光学工作台。 */
+  const syncHomeStudioWorkspaceContext = () => {
+    const headerInfo = extractConversationHeaderInfo();
+    const sessions = cachedSwitcherData?.sessions ?? [];
+    const activeProjectKey = cachedSwitcherData?.activeProject || '';
+    const labels = cachedSwitcherData?.projectLabels ?? {};
+    const folderNameById = new Map<string, string>();
+    for (const f of cachedSwitcherData?.taxonomy?.folders ?? []) {
+      folderNameById.set(f.id, f.name);
+    }
+    const resolveProjectLabel = (key?: string, ws?: string): string => {
+      if (key && labels[key]) return labels[key];
+      const raw = (ws || key || '').trim();
+      if (!raw || raw === '__unassigned__') return '';
+      const segs = raw.replace(/[\\/]+$/, '').split(/[\\/]/);
+      return segs[segs.length - 1] || raw;
+    };
+    const workspaceName =
+      headerInfo.workspaceName ||
+      resolveProjectLabel(activeProjectKey, cachedSwitcherData?.rootDir) ||
+      '';
+    const currentUrlCid = location.pathname.match(/\/c\/([a-zA-Z0-9_-]{8,})/)?.[1] || '';
+    const branchSession =
+      (currentUrlCid ? sessions.find((s) => s.conversationId === currentUrlCid) : undefined) ||
+      sessions.find((s) => s.worktreeBranch && (!activeProjectKey || s.projectKey === activeProjectKey));
+    const branch = branchSession?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId || '';
+    const trigger = document.querySelector<HTMLElement>(buildHostSelector('modelSelectorTrigger'));
+    const activeModelName =
+      extractHostModelContext(trigger)?.selectedModel?.label ||
+      telemetry?.models?.[0]?.label ||
+      '';
+
+    const recentSessions: HomeStudioRecentSession[] = sessions
+      .filter((s) => s.conversationId !== currentUrlCid && !isUntitledConversationTitle(s.title))
+      .slice()
+      .sort((a, b) => {
+        const aSame = activeProjectKey && a.projectKey === activeProjectKey ? 1 : 0;
+        const bSame = activeProjectKey && b.projectKey === activeProjectKey ? 1 : 0;
+        if (aSame !== bSame) return bSame - aSame;
+        return (b.updatedAtMs ?? b.lastModifiedMs ?? 0) - (a.updatedAtMs ?? a.lastModifiedMs ?? 0);
+      })
+      .slice(0, 6)
+      .map((s) => {
+        const folderId = cachedSwitcherData?.taxonomy?.sessions?.[s.conversationId]?.folderId ?? s.folderId ?? null;
+        return {
+          conversationId: s.conversationId,
+          title: s.title,
+          projectLabel: resolveProjectLabel(s.projectKey, s.workspace),
+          folderName: folderId ? folderNameById.get(folderId) || '' : '',
+          state: s.state,
+          updatedAtMs: s.updatedAtMs ?? s.lastModifiedMs,
+          summary: (s.headline || s.summary || s.preview || '').replace(/\s+/g, ' ').trim().slice(0, 96)
+        };
+      });
+
+    homeStudioCtrl.updateWorkspaceContext({
+      workspaceName,
+      branch,
+      totalSessions: sessions.length,
+      activeModelName,
+      recentSessions
+    });
+  };
 
   const measureHomeStageAnchor = (primaryComposer: HTMLElement | null): HomeStageAnchorRect | null => {
     if (!primaryComposer || !primaryComposer.isConnected) return null;
@@ -3099,10 +3206,12 @@ function bootstrapLayer2(): void {
         }
       }
     }
-    // 顶部保留窗口栏净距，避免压近原生标题控制按钮
-    if (stageTop < 32) {
-      const delta = 32 - stageTop;
-      stageTop = 32;
+    // 顶部避开窗口栏与面包屑标题栏（如 home-repo / Untitled Conversation）
+    const headerInfo = extractConversationHeaderInfo();
+    const minTop = Math.max(42, Math.min(72, headerInfo.headerBottom));
+    if (stageTop < minTop) {
+      const delta = minTop - stageTop;
+      stageTop = minTop;
       stageHeight = Math.max(0, stageHeight - delta);
     }
     // 若宿主渲染了可见的原生 home-greeting，自动避让到其下方以免欢迎标题重叠
@@ -3128,13 +3237,61 @@ function bootstrapLayer2(): void {
     };
   };
 
+  /** 判断当前页面是否处于任意形态的空白新建会话（无 UUID 首页或带 `/c/<uuid>` 的 Untitled Conversation 空会话）。 */
+  const isCurrentBlankHomeStage = (runningOverride?: boolean): boolean => {
+    const urlCid = location.pathname.match(/\/c\/([a-zA-Z0-9_-]{8,})/)?.[1] || '';
+    const hasTurns = Boolean(
+      document.querySelector('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]')
+    );
+    const hasRichContent = Boolean(
+      document.querySelector(
+        '[data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="step-plan-chip"], [data-testid="changed-files-card"]'
+      )
+    );
+    const hostRun = detectHostComposerRunState();
+    const isRunning = Boolean(
+      runningOverride ||
+        hostRun.hasCancelButton ||
+        hostRun.fiberIsRunning === true ||
+        (urlCid && telemetry?.conversationId === urlCid && telemetry?.runState === 'RUN_STATE_RUNNING')
+    );
+    const headerInfo = extractConversationHeaderInfo();
+    const known = urlCid ? cachedSwitcherData?.sessions?.find((s) => s.conversationId === urlCid) : undefined;
+    const sameTelemetry = Boolean(
+      urlCid &&
+        (telemetry?.session?.conversationId === urlCid || telemetry?.conversationId === urlCid)
+    );
+    return isBlankNewConversationStage({
+      urlConversationId: urlCid,
+      hasTurns,
+      hasRichContent,
+      isRunning,
+      headerTitle: headerInfo.headerTitle,
+      hasNativeHomeGreeting: Boolean(document.querySelector('[data-testid="home-greeting"]')),
+      knownSessionTitle: known?.title ?? null,
+      knownSessionTokens: known?.totalTokens ?? null,
+      knownSessionHasSummary: Boolean(known?.summary?.trim() || known?.preview?.trim()),
+      telemetryGenerationCount: sameTelemetry
+        ? Math.max(telemetry?.session?.generationCount ?? 0, telemetry?.session?.stepCount ?? 0)
+        : null,
+      telemetryTotalTokens: sameTelemetry && telemetry?.session
+        ? telemetry.session.totalInputTokens +
+          telemetry.session.totalCacheReadTokens +
+          telemetry.session.totalOutputTokens
+        : null
+    });
+  };
+
   const syncHomeStudioStage = (primaryComposer: HTMLElement | null) => {
-    const convState = detectCurrentConversationState();
-    if (!convState.isNewChat || !primaryComposer) {
+    const composer = primaryComposer && primaryComposer.isConnected
+      ? primaryComposer
+      : findMainComposerAndEditor(null).composer;
+    if (!composer || !isCurrentBlankHomeStage()) {
       homeStudioCtrl.sync(false, null);
       return;
     }
-    homeStudioCtrl.sync(true, measureHomeStageAnchor(primaryComposer));
+    syncHomeStudioWorkspaceContext();
+    homeStudioCtrl.sync(true, measureHomeStageAnchor(composer));
   };
 
   // 1.18 统一 DOM 观察总线、临界自动压缩守卫与草稿/分支微胶囊
@@ -5802,6 +5959,8 @@ function bootstrapLayer2(): void {
     cachedSwitcherData = { ...cachedSwitcherData, ...nextData };
     persistSidebarSnapshot(cachedSwitcherData);
     sidebarSwitcherCtrl?.setData(nextData);
+    syncHomeStudioWorkspaceContext();
+    syncHomeStudioStage(null);
   };
   const refreshSwitcher = async (files?: { rootDir: string; relDir: string }, opts?: { includeFiles?: boolean }) => {
     if (!sidebarSwitcherCtrl || disposed) return;
@@ -6182,6 +6341,9 @@ function bootstrapLayer2(): void {
         else syncActiveConversationId(result.conversationId);
         switchSession(result.conversationId);
         void refreshSwitcher();
+        window.setTimeout(() => {
+          if (!disposed) syncHomeStudioStage(null);
+        }, 180);
         if (result.relocated) {
           showHostToast(payload.folderName
             ? cdpT('已将当前空白会话移至「{name}」', 'Moved current blank session to "{name}"', { name: payload.folderName })
@@ -6925,8 +7087,10 @@ function bootstrapLayer2(): void {
       generationCount: telemetry?.session?.generationCount ?? 0,
       isNewChat: !telemetry?.session && convState.isNewChat
     });
-    if (!convState.isNewChat || resolved.isRunning) {
+    if (resolved.isRunning || !isCurrentBlankHomeStage(resolved.isRunning)) {
       homeStudioCtrl.sync(false, null);
+    } else {
+      syncHomeStudioStage(null);
     }
     lastObservedRunning = resolved.isRunning;
     lastEffectivePhase = resolved.phase;
@@ -7018,6 +7182,7 @@ function bootstrapLayer2(): void {
     if (telemetry?.groups) {
       homeStudioCtrl.updateQuotas(telemetry.groups);
     }
+    syncHomeStudioStage(null);
   };
   disposers.push(() => {
     delete window.__agyPrismLayer2PushTelemetry;
