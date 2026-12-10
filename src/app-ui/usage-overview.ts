@@ -264,10 +264,18 @@ function niceCeiling(maxVal: number, metric: UsageChartMetric): number {
 function resolveAccountPlanLabel(quota: QuotaSnapshot): string {
   const tier = (quota.account?.tier || '').trim();
   const plan = (quota.account?.planName || '').trim();
+  let base = tier;
   if (plan && !tier.toLowerCase().includes(plan.toLowerCase())) {
-    return tier ? `${tier} · ${plan}` : plan;
+    base = tier ? `${tier} · ${plan}` : plan;
   }
-  return tier;
+  const ultra = quota.account?.ultraMultiplier;
+  if (ultra && !base.toLowerCase().includes(ultra.toLowerCase())) {
+    base = base ? `${base} (${ultra})` : `Ultra ${ultra}`;
+  }
+  if (quota.account?.byokActive) {
+    base = base ? `${base} · BYOK` : 'BYOK';
+  }
+  return base;
 }
 
 function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, locale?: string): string {
@@ -287,14 +295,31 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
   const usedPct = Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent)));
   const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
   let elapsedPct: number | null = null;
-  if (windowDurationMs > 0 && b.resetAtMs && b.resetAtMs > Date.now()) {
+  if (b.window === 'weekly' && typeof b.weeklyPaceExpectedPercent === 'number' && Number.isFinite(b.weeklyPaceExpectedPercent)) {
+    elapsedPct = Math.max(0, Math.min(100, Math.round(100 - b.weeklyPaceExpectedPercent)));
+  } else if (windowDurationMs > 0 && b.resetAtMs && b.resetAtMs > Date.now()) {
     const leftMs = b.resetAtMs - Date.now();
     elapsedPct = Math.max(0, Math.min(100, Math.round(((windowDurationMs - leftMs) / windowDurationMs) * 100)));
   }
 
   let paceVerdict = '';
   let paceCls = 'is-ok';
-  if (elapsedPct !== null) {
+  const weeklyDelta =
+    b.window === 'weekly' && typeof b.weeklyPaceDeltaPercent === 'number' && Number.isFinite(b.weeklyPaceDeltaPercent)
+      ? b.weeklyPaceDeltaPercent
+      : null;
+  if (weeklyDelta !== null) {
+    if (weeklyDelta < -12) {
+      paceVerdict = t('消耗快于时间', 'Faster than pace');
+      paceCls = 'is-warning';
+    } else if (weeklyDelta > 12) {
+      paceVerdict = t('余量宽裕', 'Plenty left');
+      paceCls = 'is-ok';
+    } else {
+      paceVerdict = t('节奏平稳', 'On pace');
+      paceCls = 'is-ok';
+    }
+  } else if (elapsedPct !== null) {
     if (usedPct > elapsedPct + 12) {
       paceVerdict = t('消耗快于时间', 'Faster than pace');
       paceCls = 'is-warning';
@@ -310,9 +335,16 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
     paceCls = 'is-ok';
   }
 
+  const paceDeltaHint =
+    weeklyDelta !== null
+      ? t(
+          ` · 相对 7 天匀速 ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}%`,
+          ` · ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}% vs 7-day pace`
+        )
+      : '';
   const paceTitle = t(
-    `色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}`,
-    `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}`
+    `色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}${paceDeltaHint}`,
+    `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}${paceDeltaHint}`
   );
 
   return `

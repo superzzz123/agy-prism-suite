@@ -10,6 +10,15 @@ import { cdpT, isCdpEnglish } from '../i18n/cdp-i18n.js';
 
 export const MODEL_MENU_EFFORT_ATTR = 'data-agy-prism-model-menu-effort';
 
+function escAttr(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export interface EffortHostModelOption {
   label?: string;
   modelId?: string;
@@ -813,13 +822,13 @@ export class ModelMenuEffortIntegrator {
     shadow.innerHTML = `
       <style>${buildCompactCodexBarCss(isDark)}</style>
       <div class="cm-wrap" data-heat="${initialGroup.currentHeat}" data-fx-paused="${!this.opts.isAnimated() ? 'true' : 'false'}">
-        <div class="cm-left" title="${initialGroup.familyLabel}">
+        <div class="cm-left" title="${escAttr(initialGroup.familyLabel)}">
           <span class="cm-bolt" aria-hidden="true">
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
             </svg>
           </span>
-          <span class="cm-label">${cdpT('思考', 'Effort')}</span>
+          <span class="cm-label">${escAttr(cdpT('思考', 'Effort'))}</span>
         </div>
         <div class="cm-slider" data-heat="${initialGroup.currentHeat}" style="--slider-ratio:${initRatio.toFixed(4)};">
           <div class="cm-aura" aria-hidden="true"></div>

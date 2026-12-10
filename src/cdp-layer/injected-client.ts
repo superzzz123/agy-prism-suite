@@ -27,6 +27,7 @@ import {
   type HostModelChoice
 } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
+import { normalizeWorkspacePathKey, resolveCanonicalAliasFromMap } from '../shared/path-key.js';
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/theme-catalog.js';
 import type {
   AutoTitleEffort,
@@ -67,7 +68,7 @@ import {
 } from './context-menus.js';
 import { DomTurboController } from './dom-turbo.js';
 import { PathHoverPreviewController } from './path-hover-preview.js';
-import { QuickLookPreviewController, type QuickLookOpenRequest } from './quick-preview.js';
+import { QuickLookPreviewController, escapeHtml, type QuickLookOpenRequest } from './quick-preview.js';
 import { SidebarSwitcherController, SIDEBAR_TREE_HOST_ID, matchQuickSwitcherShortcut, type SidebarSwitcherDataPayload, type SidebarDropAction } from './sidebar-switcher.js';
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
@@ -3276,7 +3277,15 @@ function bootstrapLayer2(): void {
 
   const resetSessionTelemetryImmediately = () => {
     if (telemetry) {
-      telemetry = { ...telemetry, conversationId: null, runState: null, session: null, taskProgress: null };
+      telemetry = {
+        ...telemetry,
+        conversationId: null,
+        runState: null,
+        session: null,
+        taskProgress: null,
+        contextXray: null,
+        subagentAttribution: null
+      };
     }
     lastObservedRunning = false;
     lastEffectivePhase = 'idle';
@@ -3308,7 +3317,8 @@ function bootstrapLayer2(): void {
         if (st.routeKey !== lastTrackedConversationId) {
           notifyDomTurboConversationChanged(st.routeKey);
           lastTrackedConversationId = st.routeKey;
-          sidebarSwitcherCtrl?.setData({ activeConversationId: st.conversationId || '' });
+          if (st.isNewChat) syncActiveConversationId(undefined);
+          else if (st.conversationId) syncActiveConversationId(st.conversationId);
           resetSessionTelemetryImmediately();
         }
         window.__agyPrismLayer2Bridge(
@@ -4611,17 +4621,20 @@ function bootstrapLayer2(): void {
     if (lastTrackedConversationId && convState.routeKey !== lastTrackedConversationId) {
       notifyDomTurboConversationChanged(convState.routeKey);
       lastTrackedConversationId = convState.routeKey;
-      sidebarSwitcherCtrl?.setData({ activeConversationId: convState.conversationId || '' });
+      if (convState.isNewChat) syncActiveConversationId(undefined);
+      else if (convState.conversationId) syncActiveConversationId(convState.conversationId);
       resetSessionTelemetryImmediately();
       pullTelemetry(false);
     } else if (!lastTrackedConversationId) {
       notifyDomTurboConversationChanged(convState.routeKey);
       lastTrackedConversationId = convState.routeKey;
-      sidebarSwitcherCtrl?.setData({ activeConversationId: convState.conversationId || '' });
+      if (convState.isNewChat) syncActiveConversationId(undefined);
+      else if (convState.conversationId) syncActiveConversationId(convState.conversationId);
     }
 
     for (const trigger of triggers) {
-      if (trigger.closest('[data-testid="subagent-tab-conversation"]')) continue;
+      // 跳过子代理标签页、/btw 侧栏追问面板与辅助分栏，避免监控条误挂或抢占 primaryComposer
+      if (trigger.closest('[data-testid="subagent-tab-conversation"], [data-testid="side-question-panel"], [data-testid="aux-pane-split"]')) continue;
       const trRect = trigger.getBoundingClientRect();
       if (trRect.width === 0 && trRect.height === 0) continue;
 
@@ -4646,7 +4659,7 @@ function bootstrapLayer2(): void {
         shadow.innerHTML = `
           <style>${buildInlineBarShadowCss(isDark)}</style>
           <span class="bar" data-density="full">
-            <button type="button" class="unit unit-ctx" aria-label="${cdpT('当前会话上下文占用', 'Current session context usage')}" aria-expanded="false">
+            <button type="button" class="unit unit-ctx" aria-label="${escapeHtml(cdpT('当前会话上下文占用', 'Current session context usage'))}" aria-expanded="false">
               <svg class="ring-svg" viewBox="0 0 18 18" aria-hidden="true">
                 <defs>
                   <clipPath id="agy-ctx-star-clip">
@@ -4665,7 +4678,7 @@ function bootstrapLayer2(): void {
               </svg>
               <span class="val-strong ctx-val">--%</span>
             </button>
-            <button type="button" class="unit unit-speed" aria-label="${cdpT('模型输出速度', 'Model output speed')}" aria-expanded="false">
+            <button type="button" class="unit unit-speed" aria-label="${escapeHtml(cdpT('模型输出速度', 'Model output speed'))}" aria-expanded="false">
               <span class="ico" aria-hidden="true">
                 <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none">
                   <path d="M9.6 1.2L3.5 9.1h4.1L6.4 14.8l6.1-7.9H8.4l1.2-5.7z" fill="#f97316"/>
@@ -4674,7 +4687,7 @@ function bootstrapLayer2(): void {
               </span>
               <span class="val-soft speed-val">-- tok/s</span>
             </button>
-            <button type="button" class="unit unit-tokens" aria-label="${cdpT('用量热力图与明细', 'Usage heatmap & details')}" aria-expanded="false">
+            <button type="button" class="unit unit-tokens" aria-label="${escapeHtml(cdpT('用量热力图与明细', 'Usage heatmap & details'))}" aria-expanded="false">
               <span class="ico ico-purple" aria-hidden="true">
                 <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                   <path d="M3.2 13V9.2M8 13V3.8M12.8 13V6.8"/>
@@ -4682,9 +4695,9 @@ function bootstrapLayer2(): void {
               </span>
               <span class="val-soft tokens-val">--</span>
             </button>
-            <button type="button" class="unit unit-task" aria-label="${cdpT('实时任务进度', 'Live task progress')}" aria-expanded="false">
+            <button type="button" class="unit unit-task" aria-label="${escapeHtml(cdpT('实时任务进度', 'Live task progress'))}" aria-expanded="false">
               <span class="task-dot" aria-hidden="true"></span>
-              <span class="val-soft task-val">${cdpT('待命', 'Idle')}</span>
+              <span class="val-soft task-val">${escapeHtml(cdpT('待命', 'Idle'))}</span>
             </button>
           </span>
         `;
@@ -4766,7 +4779,7 @@ function bootstrapLayer2(): void {
     const routeKey = hasConversationUuid ? path : `blank:${path}`;
     if (appliedBlankChatRoute === routeKey) return;
     const trigger = findLiveModelTrigger(
-      primaryComposer?.querySelector<HTMLElement>('[data-testid="model-selector-trigger"]') || null
+      primaryComposer?.querySelector<HTMLElement>(buildHostSelector('modelSelectorTrigger') || '[data-testid="model-selector-trigger"]') || null
     );
     if (!trigger) return;
     const effort: HeatLevel =
@@ -5224,7 +5237,7 @@ function bootstrapLayer2(): void {
   const ackedRadarMap = new Map<string, number>();
   disposers.push(() => ackedRadarMap.clear());
   let lastSidebarRefresh = 0;
-  const readSidebarSnapshot = (): SidebarSwitcherDataPayload | undefined => {
+  function readSidebarSnapshot(): SidebarSwitcherDataPayload | undefined {
     try {
       const raw = window.sessionStorage?.getItem?.(SIDEBAR_SNAPSHOT_STORAGE_KEY);
       if (!raw) return undefined;
@@ -5232,17 +5245,21 @@ function bootstrapLayer2(): void {
       if (!parsed || typeof parsed.savedAtMs !== 'number' || Date.now() - parsed.savedAtMs > SIDEBAR_SNAPSHOT_TTL_MS) return undefined;
       const snapshot = parsed.data;
       if (!snapshot || !Array.isArray(snapshot.sessions)) return undefined;
-      const activeConversationId = currentConversation() || snapshot.activeConversationId;
+      const convState = detectCurrentConversationState();
+      // 空白新对话页恢复快照时必须丢弃旧会话高亮，避免误高亮旧会话并误发 ack_radar_session 消除未读提示。
+      const activeConversationId = convState.isNewChat
+        ? undefined
+        : (convState.conversationId || telemetry?.session?.conversationId || snapshot.activeConversationId || undefined);
       return {
         ...snapshot,
         projectLabels: { ...extractHostProjectLabelsFromSidebar(), ...snapshot.projectLabels },
-        ...(activeConversationId ? { activeConversationId } : {})
+        activeConversationId
       };
     } catch {
       return undefined;
     }
-  };
-  const persistSidebarSnapshot = (data: SidebarSwitcherDataPayload) => {
+  }
+  function persistSidebarSnapshot(data: SidebarSwitcherDataPayload) {
     try {
       const storage = window.sessionStorage;
       if (!storage || typeof storage.setItem !== 'function') return;
@@ -5280,7 +5297,15 @@ function bootstrapLayer2(): void {
       };
       storage.setItem(SIDEBAR_SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAtMs: Date.now(), data: snapshot }));
     } catch { /* 存储受限或超限时静默降级，不影响主流程。 */ }
-  };
+  }
+  function syncActiveConversationId(nextId: string | undefined) {
+    const cleanId = nextId?.trim() || '';
+    if (cachedSwitcherData) {
+      cachedSwitcherData = { ...cachedSwitcherData, activeConversationId: cleanId };
+      persistSidebarSnapshot(cachedSwitcherData);
+    }
+    sidebarSwitcherCtrl?.setData({ activeConversationId: cleanId });
+  }
   const applySwitcherData = (data: SidebarSwitcherDataPayload) => {
     const convState = detectCurrentConversationState();
     const detectedConversationId =
@@ -5288,16 +5313,36 @@ function bootstrapLayer2(): void {
     // 空白新对话页（isNewChat）不得沿用缓存旧会话 ID，且显式写入 activeConversationId 以清除侧栏旧高亮；
     // 仅在已有消息的非 /c/ 路由页面保留缓存高亮，避免 taxonomy_updated 等局部推送抹掉当前会话。
     const activeConversationId = convState.isNewChat
-      ? data.activeConversationId
-      : detectedConversationId || data.activeConversationId || cachedSwitcherData?.activeConversationId;
+      ? (data.activeConversationId || undefined)
+      : (detectedConversationId || data.activeConversationId || cachedSwitcherData?.activeConversationId || undefined);
+    // 服务端下发的 projectAliases 为全量权威映射：收到新映射时整体替换而非浅合并，避免撤回的共享目录别名永久滞留。
+    const nextProjectAliases = data.projectAliases !== undefined ? { ...data.projectAliases } : cachedSwitcherData?.projectAliases;
+    const rawNextLabels: Record<string, string> = {
+      ...cachedSwitcherData?.projectLabels,
+      ...extractHostProjectLabelsFromSidebar(),
+      ...data.projectLabels
+    };
+    // 若历史路径已归并进最新 projectAliases，按精确键与归一化路径键一并清理，防止尾斜杠/大小写变体残留诱发误判。
+    if (nextProjectAliases) {
+      const normalizedAliasPaths = new Set(
+        Object.keys(nextProjectAliases)
+          .map((k) => normalizeWorkspacePathKey(k))
+          .filter(Boolean)
+      );
+      for (const aliasKey of Object.keys(nextProjectAliases)) {
+        if (Object.hasOwn(rawNextLabels, aliasKey)) delete rawNextLabels[aliasKey];
+      }
+      if (normalizedAliasPaths.size > 0) {
+        for (const labelKey of Object.keys(rawNextLabels)) {
+          const norm = normalizeWorkspacePathKey(labelKey);
+          if (norm && normalizedAliasPaths.has(norm)) delete rawNextLabels[labelKey];
+        }
+      }
+    }
     const nextData: SidebarSwitcherDataPayload = {
       ...data,
-      projectLabels: {
-        ...cachedSwitcherData?.projectLabels, ...extractHostProjectLabelsFromSidebar(), ...data.projectLabels
-      },
-      ...(data.projectAliases || cachedSwitcherData?.projectAliases
-        ? { projectAliases: { ...cachedSwitcherData?.projectAliases, ...data.projectAliases } }
-        : {}),
+      projectLabels: rawNextLabels,
+      ...(nextProjectAliases !== undefined ? { projectAliases: nextProjectAliases } : {}),
       activeConversationId
     };
     cachedSwitcherData = { ...cachedSwitcherData, ...nextData };
@@ -5375,28 +5420,7 @@ function bootstrapLayer2(): void {
     const store = data?.taxonomy;
     const meta = store?.sessions[conversationId];
     const aliases = data?.projectAliases;
-    const normalizeAliasPath = (raw: string): string => {
-      const trimmed = raw.trim();
-      if (!trimmed) return '';
-      const isWin = /^[A-Za-z]:[\\/]|^\\\\/.test(trimmed);
-      const unified =
-        trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)
-          ? trimmed.replace(/\\/g, '/')
-          : trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
-      return isWin ? unified.toLowerCase() : unified;
-    };
-    const resolveCanonicalKey = (rawKey?: string): string => {
-      const k = (rawKey || '').trim();
-      if (!k || !aliases) return k;
-      if (Object.hasOwn(aliases, k)) return aliases[k];
-      const norm = normalizeAliasPath(k);
-      if (!norm) return k;
-      if (Object.hasOwn(aliases, norm)) return aliases[norm];
-      for (const [aliasKey, targetKey] of Object.entries(aliases)) {
-        if (normalizeAliasPath(aliasKey) === norm) return targetKey;
-      }
-      return k;
-    };
+    const resolveCanonicalKey = (rawKey?: string): string => resolveCanonicalAliasFromMap(rawKey || '', aliases);
     const projectKey = resolveCanonicalKey(session?.projectKey || session?.projectId || session?.workspace || data?.activeProject);
     // 同项目同级分区按手动 sortOrder 稳定排列（未设置或相等时保持原顺序），使右键「移动到分区」与手动排序一致。
     const rawFolders = store?.folders ?? [];
@@ -5491,7 +5515,7 @@ function bootstrapLayer2(): void {
       || conversationId === '.' || conversationId === '..') return;
     const finishSwitch = () => {
       notifyDomTurboConversationChanged(conversationId, true);
-      sidebarSwitcherCtrl?.setData({ activeConversationId: conversationId });
+      syncActiveConversationId(conversationId);
       scheduleOwnedTimeout(() => pullTelemetry(false), 60);
     };
     try {
@@ -5669,12 +5693,13 @@ function bootstrapLayer2(): void {
     createSessionInFlight = true;
     try {
       const projectKey = (payload.projectKey ?? cachedSwitcherData?.activeProject ?? '').trim();
-      const matchedSession = projectKey
+      const canonicalProjectKey = resolveCanonicalAliasFromMap(projectKey, cachedSwitcherData?.projectAliases);
+      const matchedSession = canonicalProjectKey
         ? cachedSwitcherData?.sessions?.find((item) =>
-            (item.projectKey === projectKey || item.projectId === projectKey || item.workspace === projectKey) && item.projectId)
+            (item.projectKey === canonicalProjectKey || item.projectId === canonicalProjectKey || item.projectKey === projectKey || item.workspace === projectKey) && item.projectId)
         : undefined;
       const candidateProjectId = matchedSession?.projectId?.trim()
-        || (projectKey && projectKey !== '__unassigned__' && !/[\\/]/.test(projectKey) ? projectKey : '');
+        || (canonicalProjectKey && canonicalProjectKey !== '__unassigned__' && !/[\\/]/.test(canonicalProjectKey) ? canonicalProjectKey : '');
       const result = await requestBridge<Layer2BridgeResponses['create_conversation_result']>('create_conversation', {
         ...(candidateProjectId ? { projectId: candidateProjectId } : {}),
         ...(projectKey ? { projectKey } : {}),
@@ -5684,7 +5709,8 @@ function bootstrapLayer2(): void {
       }, 'create_conversation_result');
       if (disposed) return;
       if (result?.ok && result.conversationId) {
-        if (result.store) applySwitcherData({ taxonomy: result.store });
+        if (result.store) applySwitcherData({ taxonomy: result.store, activeConversationId: result.conversationId });
+        else syncActiveConversationId(result.conversationId);
         switchSession(result.conversationId);
         void refreshSwitcher();
         if (result.reused) {
@@ -5721,10 +5747,10 @@ function bootstrapLayer2(): void {
       },
       onSessionAction: sessionAction, onDropAction: handleDropAction,
       onNewSession: createSessionInScope,
-      onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (res) await refreshSwitcher(); },
-      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (res) await refreshSwitcher(); },
-      onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (res) await refreshSwitcher(); },
-      onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (res) await refreshSwitcher(); },
+      onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
+      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (!res) return false; await refreshSwitcher(); return true; },
+      onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
+      onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
       onOpenSessionContextMenu: ({ conversationId, title, clientX, clientY }) => {
         ctxMenuCtrl?.openSidebarConversationMenuAt({ conversationId, title }, clientX, clientY);
       },
@@ -5754,7 +5780,7 @@ function bootstrapLayer2(): void {
         const cid = href.match(/\/c\/([a-zA-Z0-9_-]+)/)?.[1] || row.getAttribute('data-cascade-id') || row.getAttribute('data-conversation-id') || '';
         if (cid) {
           ackRadarSession(cid);
-          sidebarSwitcherCtrl?.setData({ activeConversationId: cid });
+          syncActiveConversationId(cid);
         }
       }
     }, true);
@@ -5847,10 +5873,10 @@ function bootstrapLayer2(): void {
       resolveWorkspaceRoot: () => cachedSwitcherData?.rootDir || '',
       interceptDocumentContextMenu: CFG.flags.contextMenuBtw !== false,
       onNewSession: createSessionInScope,
-      onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (res) await refreshSwitcher(); },
-      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (res) await refreshSwitcher(); },
-      onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (res) await refreshSwitcher(); },
-      onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (res) await refreshSwitcher(); },
+      onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
+      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (!res) return false; await refreshSwitcher(); return true; },
+      onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
+      onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
       onToggleProjectFolders: ({ projectKey, expand }) => { toggleProjectFoldersInTree(projectKey, expand); },
       onFillComposer: fillComposer,
       onTriggerCompact: () => {
@@ -6006,6 +6032,12 @@ function bootstrapLayer2(): void {
       return;
     }
     if (action.type === 'compact') {
+      const targetCid = typeof action.conversationId === 'string' ? action.conversationId.trim() : '';
+      const activeCid = currentConversation();
+      // 若指定了目标会话 ID，当前窗口为空白新对话或处于其他会话时一律拒绝误压缩
+      if (targetCid && (!activeCid || targetCid !== activeCid)) {
+        return { ok: false, message: 'conversation_mismatch' };
+      }
       const res = await triggerSafeCompact(null, {
         dryRun: Boolean(action.dryRun)
       });
@@ -6256,6 +6288,7 @@ function bootstrapLayer2(): void {
       payload.conversationId ?? payload.session?.conversationId ?? payload.taskProgress?.conversationId ?? null;
     const isStaleConvPayload =
       (convState.isNewChat && Boolean(payloadCid)) ||
+      Boolean(!convState.isNewChat && convState.conversationId && !payloadCid) ||
       Boolean(convState.conversationId && payloadCid && convState.conversationId !== payloadCid);
 
     if (isStaleConvPayload && telemetry) {
@@ -6331,10 +6364,19 @@ function bootstrapLayer2(): void {
     for (let i = 0; i < records.length; i++) {
       const target = records[i].target as Element | null;
       if (target && target.nodeType === Node.ELEMENT_NODE) {
-        const added = records[i].addedNodes;
+        const isPluginOwnedNode = (n: Node): boolean =>
+          n instanceof Element &&
+          (n.id?.startsWith('agy-prism-') ||
+            n.hasAttribute('data-agy-prism-fold-btn') ||
+            n.hasAttribute(INLINE_BAR_ATTR) ||
+            n.hasAttribute('data-agy-prism-sidebar-status-style') ||
+            n.hasAttribute('data-agy-prism-sidebar-badge'));
+        const added = records[i].addedNodes ?? [];
+        const removed = records[i].removedNodes ?? [];
         if (
-          added.length > 0 &&
-          Array.from(added).every((n) => n instanceof Element && n.hasAttribute('data-agy-prism-fold-btn'))
+          (added.length > 0 || removed.length > 0) &&
+          Array.from(added).every(isPluginOwnedNode) &&
+          Array.from(removed).every(isPluginOwnedNode)
         ) {
           continue;
         }

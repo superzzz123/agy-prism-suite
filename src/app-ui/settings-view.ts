@@ -1,6 +1,12 @@
 // 偏好设置中心：左侧分类导览 + 精简设置首页 + 7 个二级分类设置页（对齐 ADG 批准设计）
 
 import {
+  UUID_PROJECT_KEY_RE,
+  normalizeUuidProjectKey,
+  normalizeWorkspacePathKey,
+  resolveCanonicalAliasFromMap
+} from '../shared/path-key.js';
+import {
   AUTO_TITLE_EFFORT_SPECS,
   AUTO_TITLE_MODEL_PRESETS,
   AUTO_TITLE_RULE_PRESETS,
@@ -775,7 +781,7 @@ export function renderSettingsBackupSection(ctx: SettingsRenderCtx): string {
   const { esc, fmtTime } = ctx;
   const st = (key: string, params: Record<string, string | number> = {}) => settingsText(ctx, key, '', params, ctx.data);
   const backupTip = ctx.settingsBackupTip || '';
-  const restoreSecrets = ctx.importRestoreSecrets !== false;
+  const restoreSecrets = ctx.importRestoreSecrets === true;
   const lastExport = ctx.lastExportedBackup ?? null;
   const localBackups = ctx.localBackups ?? null;
 
@@ -1388,33 +1394,10 @@ function compareSettingsFolders(
   return left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
 }
 
-const SETTINGS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SETTINGS_WINDOWS_PATH_PREFIX_RE = /^[A-Za-z]:[\\/]|^\\\\/;
-
-function normalizeSettingsAliasPath(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const isWin = SETTINGS_WINDOWS_PATH_PREFIX_RE.test(trimmed);
-  const unified =
-    trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)
-      ? trimmed.replace(/\\/g, '/')
-      : trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
-  return isWin ? unified.toLowerCase() : unified;
-}
+const SETTINGS_UUID_RE = UUID_PROJECT_KEY_RE;
 
 export function resolveSettingsCanonicalProjectKey(projectKey: string, aliases?: Record<string, string>): string {
-  const trimmed = projectKey.trim();
-  if (!trimmed || !aliases || SETTINGS_UUID_RE.test(trimmed)) return trimmed;
-  if (Object.hasOwn(aliases, trimmed) && aliases[trimmed]?.trim()) return aliases[trimmed].trim();
-  const norm = normalizeSettingsAliasPath(trimmed);
-  if (!norm) return trimmed;
-  if (Object.hasOwn(aliases, norm) && aliases[norm]?.trim()) return aliases[norm].trim();
-  for (const [aliasKey, targetKey] of Object.entries(aliases)) {
-    if (targetKey?.trim() && normalizeSettingsAliasPath(aliasKey) === norm) {
-      return targetKey.trim();
-    }
-  }
-  return trimmed;
+  return resolveCanonicalAliasFromMap(projectKey, aliases);
 }
 
 function resolveSettingsProjectLabel(
@@ -1442,9 +1425,18 @@ function buildSortedFolderGroups(
     if (session.folderId) sessionCounts.set(session.folderId, (sessionCounts.get(session.folderId) ?? 0) + 1);
   }
   const byProject = new Map<string, typeof folders>();
+  const pathGroupKeyMap = new Map<string, string>();
   for (const folder of folders) {
-    // 同一项目下历史路径键分区与新建官方 UUID 分区通过别名归并到同一分组展示，避免分裂成两个同名项目块。
-    const canonicalKey = resolveSettingsCanonicalProjectKey(folder.projectKey, projectAliases);
+    // 同一项目下历史路径键分区与新建官方 UUID 分区通过别名归并；无 UUID 别名时同规范化路径（如尾斜杠差异）亦归并同一分组。
+    let canonicalKey = resolveSettingsCanonicalProjectKey(folder.projectKey, projectAliases);
+    if (!SETTINGS_UUID_RE.test(canonicalKey)) {
+      const normPath = normalizeWorkspacePathKey(canonicalKey);
+      if (normPath) {
+        const existingGroupKey = pathGroupKeyMap.get(normPath);
+        if (existingGroupKey) canonicalKey = existingGroupKey;
+        else pathGroupKeyMap.set(normPath, canonicalKey);
+      }
+    }
     const list = byProject.get(canonicalKey) ?? [];
     list.push(folder);
     byProject.set(canonicalKey, list);
@@ -1553,22 +1545,27 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
 
   // 优先收集官方 UUID 项目（来自 projectLabels、已归并分组与最近工作区），避免首装或历史兼容时重复列出裸路径。
   const projectOptions = new Map<string, string>();
+  const seenNormalizedPaths = new Set<string>();
   for (const [pid, label] of Object.entries(labels ?? {})) {
-    if (SETTINGS_UUID_RE.test(pid)) {
-      projectOptions.set(pid, label.trim() || pid);
+    const cleanPid = normalizeUuidProjectKey(pid);
+    if (SETTINGS_UUID_RE.test(cleanPid)) {
+      projectOptions.set(cleanPid, label.trim() || cleanPid);
     }
   }
   for (const group of groups) {
     const canonicalKey = resolveSettingsCanonicalProjectKey(group.projectKey, aliases);
+    const normGroupPath = normalizeWorkspacePathKey(canonicalKey);
+    if (normGroupPath && seenNormalizedPaths.has(normGroupPath)) continue;
     if (!projectOptions.has(canonicalKey)) {
       projectOptions.set(canonicalKey, resolveSettingsProjectLabel(canonicalKey, labels, aliases) || group.label);
     }
+    if (normGroupPath) seenNormalizedPaths.add(normGroupPath);
   }
   for (const ws of data.recentWorkspaces ?? []) {
     const aliasPid = ws.path ? resolveSettingsCanonicalProjectKey(ws.path, aliases) : '';
     const candidatePid =
-      (ws.projectId && SETTINGS_UUID_RE.test(ws.projectId) ? ws.projectId : '') ||
-      (SETTINGS_UUID_RE.test(aliasPid) ? aliasPid : '');
+      (ws.projectId && SETTINGS_UUID_RE.test(ws.projectId) ? normalizeUuidProjectKey(ws.projectId) : '') ||
+      (SETTINGS_UUID_RE.test(aliasPid) ? normalizeUuidProjectKey(aliasPid) : '');
     if (candidatePid) {
       if (!projectOptions.has(candidatePid)) {
         const resolvedLabel = resolveSettingsProjectLabel(candidatePid, labels, aliases);
@@ -1576,10 +1573,12 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
       }
       continue;
     }
-    // 已知共享同一目录的多项目 UUID 已通过 projectLabels 展示，跳过裸路径避免歧义；其余无 UUID 的独立目录保留路径兜底。
+    // 已知共享同一目录的多项目 UUID 已通过 projectLabels 展示，跳过裸路径避免歧义；其余无 UUID 的独立目录按规范化路径去重后保留兜底。
     if (ws.sharedProjects) continue;
-    if (ws.path && !projectOptions.has(ws.path)) {
+    const normWsPath = ws.path ? normalizeWorkspacePathKey(ws.path) : '';
+    if (ws.path && !projectOptions.has(ws.path) && (!normWsPath || !seenNormalizedPaths.has(normWsPath))) {
       projectOptions.set(ws.path, ws.name || ws.path);
+      if (normWsPath) seenNormalizedPaths.add(normWsPath);
     }
   }
   const projectEntries = [...projectOptions.entries()];

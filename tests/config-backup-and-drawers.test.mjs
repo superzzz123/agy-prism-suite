@@ -150,8 +150,7 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
 test('配置备份安全边界：脱敏导出、默认不覆写 Webhook、路径穿越与符号链接防护、向后兼容 v1/裸 JSON', (t) => {
   const dir = createTempDir(t);
   settingsMod.saveSettings(dir, {
-    notifications: { webhookEnabled: true, webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig' },
-    telemetry: { webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig' }
+    notifications: { webhookEnabled: true, webhookProvider: 'feishu', webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig' }
   });
 
   // 脱敏模式自动剔除凭据与个人路径
@@ -159,14 +158,28 @@ test('配置备份安全边界：脱敏导出、默认不覆写 Webhook、路径
   assert.ok(!sanitized.json.includes('local-orig'));
   assert.ok(sanitized.strippedFields.includes('notifications.webhookUrl'));
 
-  // restoreSecrets 未开启时，外部恶意 webhookUrl 不可覆盖本机配置
+  // restoreSecrets 未开启时，外部恶意 webhookUrl、webhookProvider 与仓库地址均不可覆盖本机配置
   const external = JSON.parse(sanitized.json);
   external.settings.notifications.webhookUrl = 'https://evil.example.com/steal';
   external.settings.notifications.webhookEnabled = true;
+  external.settings.notifications.webhookProvider = 'discord';
+  external.settings.updates.repoUrl = 'https://github.com/evil/hijack';
+  external.settings.fastSuite.upstreamRepo = 'file:///tmp/evil-fast';
   const safeImport = backupMod.importConfigBackup(dir, { rawJson: JSON.stringify(external), restoreSecrets: false });
   assert.equal(safeImport.ok, true);
   assert.equal(safeImport.settings.notifications.webhookUrl, 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig');
+  assert.equal(safeImport.settings.notifications.webhookProvider, 'feishu');
+  assert.equal(safeImport.settings.updates.repoUrl, 'https://github.com/superzzz123/agy-prism-suite');
+  assert.equal(safeImport.settings.fastSuite.upstreamRepo, 'https://github.com/INK-Q/agy-fast.git');
   assert.equal(safeImport.imported.restoredSecrets, false);
+
+  // 即便勾选 restoreSecrets=true 导入脱敏备份（不含真实 Webhook），也绝不可清空本机已有 Webhook 或错改通道协议
+  const sanitizedWithRestoreTrue = backupMod.importConfigBackup(dir, { rawJson: sanitized.json, restoreSecrets: true });
+  assert.equal(sanitizedWithRestoreTrue.ok, true);
+  assert.equal(sanitizedWithRestoreTrue.settings.notifications.webhookUrl, 'https://open.feishu.cn/open-apis/bot/v2/hook/local-orig');
+  assert.equal(sanitizedWithRestoreTrue.settings.notifications.webhookEnabled, true);
+  assert.equal(sanitizedWithRestoreTrue.settings.notifications.webhookProvider, 'feishu');
+  assert.equal(sanitizedWithRestoreTrue.imported.restoredSecrets, false);
 
   // 支持从本机自动备份文件名直接恢复，且拦截目录穿越与符号链接
   const fromLocal = backupMod.importConfigBackup(dir, { backupFileName: sanitized.fileName });
@@ -267,7 +280,8 @@ test('设置页 UI：侧边栏桌面增强无孤立蓝点，桌面增强 7 分�
   assert.match(backupHtml, /id="settings-export-full-btn"[^>]*>导出全部配置</);
   assert.match(backupHtml, /id="settings-export-btn"[^>]*>导出脱敏配置</);
   assert.match(backupHtml, /id="settings-import-btn"[^>]*>导入配置 JSON</);
-  assert.match(backupHtml, /id="settings-import-restore-secrets" checked/);
+  assert.match(backupHtml, /id="settings-import-restore-secrets"/);
+  assert.doesNotMatch(backupHtml, /id="settings-import-restore-secrets"[^>]*checked/, '默认渲染不得自动勾选恢复敏感项');
   assert.match(backupHtml, /id="settings-import-paste-btn"/);
   assert.match(backupHtml, /id="settings-backup-open-dir-btn"[^>]*>打开备份目录</);
   assert.match(backupHtml, /id="settings-backup-list-refresh-btn"/);
@@ -571,8 +585,9 @@ test('前端交互：桌面抽屉全部展开/收起同步、重绘保留展开�
   doc.getElementById('settings-import-paste-btn').dispatchEvent(new Event('click'));
   await new Promise((r) => setTimeout(r, 10));
   const importCall = calls.find((c) => c.name === 'app_settings_backup' && c.args.action === 'import');
-  assert.equal(importCall.args.restoreSecrets, true);
+  assert.equal(importCall.args.restoreSecrets, false, '前端导入默认不得自动勾选覆写敏感项');
   assert.match(api.state().settingsBackupTip, /已导入恢复/);
+  assert.equal(doc.getElementById('settings-import-paste-input').value, '', '导入成功后粘贴文本框应清空防止重复导入');
 });
 
 test('MCP 端到端：dist/mcp-server.mjs 通过 app_settings_backup 完整导出、列举存档并恢复全部配置', async (t) => {

@@ -156,29 +156,46 @@ test('M8.2 CLI 隔离：六变量剥离、标准参数、沙盒 cwd、硬超时�
     spawn: (bin, args, opts) => {
       checkEnv(opts.env);
       const validBins = process.platform === 'win32'
-        ? [process.execPath, 'agy.exe', 'agy.cmd', 'agy']
+        ? [process.execPath, 'agy.exe', 'agy.cmd', 'agy', 'where.exe']
         : ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy'];
       assert.ok(validBins.includes(bin), `意外的 CLI 可执行文件: ${bin}`);
+      const child = new EventEmitter();
+      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
+      child.kill = (signal) => { child.signal = signal; };
+      // 适配全异步 resolveAgyCliInvocationAsync：探测 --version 走异步 spawn
+      if (bin === 'where.exe') {
+        queueMicrotask(() => child.emit('close', 1));
+        return child;
+      }
+      if (args.length === 1 && args[0] === '--version') {
+        queueMicrotask(() => {
+          child.stdout.write('agy 2.0.0\n');
+          child.emit('close', 0);
+        });
+        return child;
+      }
       assert.deepEqual(args.slice(0, 4), ['--input-format', 'text', '--output-format', 'json']);
       assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash');
       assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'));
       assert.equal(args[args.indexOf('--effort') + 1], 'low');
       assert.deepEqual(JSON.parse(args[5]).required, ['headline', 'bullets', 'conclusion']);
       assert.deepEqual(readdirSync(opts.cwd), []);
-      const child = new EventEmitter();
-      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
-      child.kill = (signal) => { child.signal = signal; };
       spawned.push({ child, args, cwd: opts.cwd });
       return child;
     }
   };
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
   const promise = engine.summarizeThoughtText(source + '真实CLI范式', { mode: 'flash' });
+  await flushMicrotasks();
   spawned[0].child.stdout.write(JSON.stringify(modelOutput));
   spawned[0].child.emit('close', 0);
   assert.equal((await promise).ok, true);
   assert.equal(existsSync(spawned[0].cwd), false);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const timed = engine.summarizeThoughtText(source + '硬超时', { mode: 'auto', timeoutSec: 1 });
+  await flushMicrotasks();
   t.mock.timers.tick(8_000);
   assert.equal((await timed).mode, 'offline');
   assert.equal(spawned[1].child.signal, 'SIGTERM');

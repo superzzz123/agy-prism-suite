@@ -310,6 +310,7 @@ export function detectForkedBannerBottom(doc: ParentNode | null | undefined): nu
   const direct = queryHostSelector<HTMLElement>(doc, 'forkedFromBanner', false);
   if (direct) {
     const r = typeof direct.element.getBoundingClientRect === 'function' ? direct.element.getBoundingClientRect() : null;
+    if (r && (r.width === 0 || r.height === 0)) return null;
     if (r && r.height >= 18 && r.height <= 56 && r.bottom > 24 && r.bottom <= 128) {
       return r.bottom;
     }
@@ -349,9 +350,14 @@ export function probeHostCompatSnapshot(doc: ParentNode | null | undefined): Hos
     entries,
     matchedCount: entries.filter((e) => e.matched).length,
     totalCount: entries.length,
-    hasForkedBanner: Boolean(byId.get('forkedFromBanner')?.matched || detectForkedBannerBottom(doc) !== null),
+    hasForkedBanner: Boolean(detectForkedBannerBottom(doc) !== null),
     hasCustomWindowControls: Boolean(byId.get('customWindowControls')?.matched),
-    hasNativeContextIndicator: Boolean(byId.get('nativeContextIndicator')?.matched),
+    hasNativeContextIndicator: (() => {
+      const hit = queryHostSelector<HTMLElement>(doc, 'nativeContextIndicator', false);
+      if (!hit) return false;
+      const r = typeof hit.element.getBoundingClientRect === 'function' ? hit.element.getBoundingClientRect() : null;
+      return !r || (r.width > 0 && r.height > 0);
+    })(),
     hasNativeModelIcon: Boolean(byId.get('modelSelectorIcon')?.matched),
     hasPluginRowGroup: Boolean(byId.get('sidebarPluginRow')?.matched)
   };

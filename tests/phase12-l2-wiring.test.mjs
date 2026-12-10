@@ -556,6 +556,8 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
   };
   const moduleContents = new Map();
   for (const match of clientSource.matchAll(/import\s+(?!type\b)\{([\s\S]*?)\}\s+from\s+'([^']+)'/g)) {
+    // 共享纯函数模块（path-key）保持真实加载，不以空桩替换，确保右键与会话路径别名归并测试命中真实逻辑。
+    if (match[2] === '../shared/path-key.js') continue;
     const entries = match[1].split(',').map((name) => name.trim()).filter((name) => name && !name.startsWith('type '));
     const exports = entries.map((name) => {
       if (/^[A-Z][a-z]/.test(name)) return `export class ${name} { constructor(options) { return h.make('${name}', options); } }`;
@@ -2853,5 +2855,63 @@ test('客户端消费 taxonomy_updated 在有消息非 /c/ 页面保留高亮、
     projectAliases: { [legacyPath]: uuid }
   });
   assert.equal(sidebarCtrl.data.activeConversationId, undefined, '空白新对话页收到 taxonomy_updated 仍应保持无旧高亮');
+
+  // 模拟从空白新对话发出首条用户消息（isNewChat 变为 false 但尚无新 ID），此时收到 taxonomy_updated 绝不可复活旧 conv-keep-1
+  const freshMsgNode = new ElementNode('article', { 'data-testid': 'user-message' }, '新对话首轮');
+  h.doc.body.append(freshMsgNode);
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'taxonomy_updated',
+    taxonomy: nextStore,
+    projectLabels: { [uuid]: 'home-repo' },
+    projectAliases: { [legacyPath]: uuid }
+  });
+  assert.equal(sidebarCtrl.data.activeConversationId, undefined, '新对话首轮消息在 ID 未就绪前不得复活旧会话高亮');
+
+  // 有消息的非 /c/ 页面通过侧栏切换会话后，紧接着收到 taxonomy_updated 应保留新切换的会话高亮而不倒退
+  h.options('SidebarSwitcherController').onSwitchSession('conv-next-2');
+  assert.equal(sidebarCtrl.data.activeConversationId, 'conv-next-2');
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'taxonomy_updated',
+    taxonomy: nextStore,
+    projectLabels: { [uuid]: 'home-repo' },
+    projectAliases: {}
+  });
+  assert.equal(sidebarCtrl.data.activeConversationId, 'conv-next-2', '切会话后收到 taxonomy_updated 不得倒退高亮');
+  // 服务端撤回共享目录别名（下发空 projectAliases: {}）时，客户端必须整体替换清除旧映射而非浅合并滞留
+  assert.equal(sidebarCtrl.data.projectAliases?.[legacyPath], undefined, '服务端撤回别名后客户端必须清除旧别名');
+  const ctxAfterRevoke = h.callbacks().getSessionTaxonomyContext('conv-keep-1');
+  assert.equal(
+    ctxAfterRevoke.folders.find((f) => f.id === 'f-legacy')?.projectKey,
+    legacyPath,
+    '撤回别名后历史路径分区不再归并到原 UUID'
+  );
   h.cleanup();
+
+  // 空白新对话页首屏恢复含旧 activeConversationId 的 sessionStorage 快照时，必须丢弃旧高亮防止误 ack
+  const snapshotStore = new Map();
+  snapshotStore.set(
+    'agy_prism_l2_sidebar_snapshot_v1',
+    JSON.stringify({
+      savedAtMs: Date.now(),
+      data: {
+        activeProject: uuid,
+        activeConversationId: 'conv-stale-unread',
+        sessions: [{ conversationId: 'conv-stale-unread', title: '未读旧会话', projectKey: uuid, state: 'unread_done' }]
+      }
+    })
+  );
+  const hBlank = await clientHarness(t, {}, '__AGY_PRISM_L2_CONFIG__', ({ win }) => {
+    win.location.pathname = '/';
+    win.sessionStorage = {
+      getItem: (k) => (snapshotStore.has(k) ? snapshotStore.get(k) : null),
+      setItem: (k, v) => { snapshotStore.set(k, String(v)); },
+      removeItem: (k) => { snapshotStore.delete(k); }
+    };
+  });
+  assert.equal(
+    hBlank.options('SidebarSwitcherController').initialData?.activeConversationId,
+    undefined,
+    '空白新对话页恢复快照不得复活旧 activeConversationId'
+  );
+  hBlank.cleanup();
 });

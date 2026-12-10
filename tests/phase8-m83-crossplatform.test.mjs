@@ -244,6 +244,10 @@ test('M8.3 Doctor 纯 ESM：六平台一致性、CLI 顺序、原有字段与离
     const calls = [];
     const report = await runDoctor({ ...fixture, quiet: true, rootDir: dir, pluginsDir: join(dir, 'plugins'), lsEndpoints: [], execFileSync: (bin, args) => {
       calls.push([bin, args]);
+      if (kind === 'windows') {
+        if (bin === 'agy.exe') return '1.0.0';
+        throw new Error('fixture absent');
+      }
       if (bin !== 'agy') throw new Error('fixture absent');
       return '1.0.0';
     } });
@@ -255,8 +259,8 @@ test('M8.3 Doctor 纯 ESM：六平台一致性、CLI 顺序、原有字段与离
     assert.equal(report.lsConnected, false);
     assert.deepEqual(report.platformEnv, platform.diagnosePlatformRuntime(fixture), kind);
     assert.deepEqual(report.platformEnv.dataDirChecks, { appDataExists: true, brainExists: true, daemonExists: true, cliDirExists: true });
-    assert.deepEqual(calls.map(([bin]) => bin), kind === 'macos' ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy'] : kind === 'windows' ? ['cmd.exe', 'agy.exe', 'agy'] : ['/usr/local/bin/agy', 'agy']);
-    if (kind === 'windows') assert.deepEqual(calls[0][1], ['/d', '/s', '/c', 'agy.cmd --version']);
+    assert.deepEqual(calls.map(([bin]) => bin), kind === 'macos' ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy'] : kind === 'windows' ? ['where.exe', 'agy.exe'] : ['/usr/local/bin/agy', 'agy']);
+    if (kind === 'windows') assert.deepEqual(calls[0][1], ['$PATH:agy']);
     assert.doesNotMatch(JSON.stringify(report), /203\.0\.113\.21|198\.51\.100\.8|tester/);
   }
   const output = [];

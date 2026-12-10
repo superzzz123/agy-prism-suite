@@ -3689,7 +3689,7 @@ export class PrismMascotStage {
     };
     sh.querySelector('.send')?.addEventListener('click', submit);
     inp?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         submit();
       } else if (e.key === 'Escape') {

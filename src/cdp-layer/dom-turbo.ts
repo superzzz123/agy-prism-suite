@@ -513,6 +513,7 @@ export class DomTurboController {
       `;
       const style = this.jumpHost.shadowRoot!.querySelector?.('style');
       const jumpLabel = cdpT('回到底部', 'Back to bottom');
+      const safeJumpLabel = jumpLabel.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       // 首次挂载才创建按钮；已有样式原位替换，避免换肤中丢失焦点和指针目标。
       if (style) {
         style.textContent = css;
@@ -523,7 +524,7 @@ export class DomTurboController {
           if (span) span.textContent = jumpLabel;
         }
       }
-      else this.jumpHost.shadowRoot!.innerHTML = `<style>${css}</style><button type="button" aria-label="${jumpLabel}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v13m-5-5 5 5 5-5"/></svg><span>${jumpLabel}</span></button>`;
+      else this.jumpHost.shadowRoot!.innerHTML = `<style>${css}</style><button type="button" aria-label="${safeJumpLabel}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v13m-5-5 5 5 5-5"/></svg><span>${safeJumpLabel}</span></button>`;
     }
     if (reposition) this.positionJump();
   }

@@ -538,7 +538,7 @@ export class HostToastManager {
   }
 
   private closeStackIfEmpty(): void {
-    if (!this.stackEl || !this.stackOpen || this.entries.length > 0) return;
+    if (this.destroyed || !this.stackEl || !this.stackOpen || this.entries.length > 0) return;
     const stack = this.stackEl;
     this.stackOpen = false;
     if (this.nativePopover && typeof stack.hidePopover === 'function') {
@@ -548,11 +548,11 @@ export class HostToastManager {
         void (anims.length > 0
           ? Promise.race([
               Promise.allSettled(anims.map((a) => a.finished)),
-              new Promise((r) => window.setTimeout(r, 260))
+              new Promise((r) => this.scheduleTimer(() => r(undefined), 260))
             ])
           : Promise.resolve()
         ).then(() => {
-          if (this.entries.length > 0 || !stack.hasAttribute('data-closing')) return;
+          if (this.destroyed || this.entries.length > 0 || !stack.hasAttribute('data-closing')) return;
           stack.removeAttribute('data-closing');
           try {
             stack.hidePopover();
@@ -572,6 +572,18 @@ export class HostToastManager {
     }
   }
 
+  private destroyed = false;
+  private readonly pendingTimers = new Set<number>();
+
+  private scheduleTimer(fn: () => void, ms: number): number {
+    const id = window.setTimeout(() => {
+      this.pendingTimers.delete(id);
+      if (!this.destroyed) fn();
+    }, ms);
+    this.pendingTimers.add(id);
+    return id;
+  }
+
   private announce(message: string): void {
     const docWithNotify = document as Document & {
       ariaNotify?: (text: string, opts?: { priority?: 'normal' | 'high' }) => void;
@@ -586,7 +598,7 @@ export class HostToastManager {
     }
     if (this.liveEl) {
       this.liveEl.textContent = '';
-      window.setTimeout(() => {
+      this.scheduleTimer(() => {
         if (this.liveEl) this.liveEl.textContent = message;
       }, 20);
     }
@@ -660,7 +672,7 @@ export class HostToastManager {
 
     entry.el.setAttribute('data-closing', '1');
     const removeDelay = this.opts.motionLevel === 'off' ? 90 : 190;
-    window.setTimeout(() => {
+    this.scheduleTimer(() => {
       entry.el.remove();
       this.closeStackIfEmpty();
     }, removeDelay);
@@ -729,7 +741,7 @@ export class HostToastManager {
     item.addEventListener('pointerleave', () => this.resumeEntry(entry));
     item.addEventListener('focusin', () => this.pauseEntry(entry));
     item.addEventListener('focusout', () => {
-      window.setTimeout(() => this.resumeEntry(entry), 0);
+      this.scheduleTimer(() => this.resumeEntry(entry), 0);
     });
     item.querySelector<HTMLButtonElement>('.toast-close')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -744,6 +756,11 @@ export class HostToastManager {
   }
 
   public destroy(): void {
+    this.destroyed = true;
+    for (const timerId of this.pendingTimers) {
+      window.clearTimeout(timerId);
+    }
+    this.pendingTimers.clear();
     if (typeof window !== 'undefined') {
       window.removeEventListener('resize', this.onResize);
     }

@@ -49,6 +49,7 @@ import {
   isAutoTitleRulePresetId
 } from '../shared/auto-title-presets.js';
 import { getScenePreset, getScenePresetTitle } from '../shared/presets.js';
+import { normalizeWorkspacePathKey } from '../shared/path-key.js';
 import {
   PRISM_THEME_IDS,
   getPrismThemeCatalogSpec as getPrismThemeSpec,
@@ -126,7 +127,7 @@ let lastExportedBackup: {
 let localBackups: LocalBackupFileEntry[] | null = null;
 let localBackupsLoading = false;
 let localBackupsAutoFetched = false;
-let importRestoreSecrets = true;
+let importRestoreSecrets = false;
 let importPasteDraft = '';
 let openDesktopDrawerId: string | null = null;
 let autoTitleTip = '';
@@ -174,6 +175,7 @@ let activeTab: DashboardTabId = 'overview';
 let lastHostTheme: 'light' | 'dark' | null = null;
 
 let loadingOverview = false;
+let queuedOverviewRefresh = false;
 let loadingAnalytics = false;
 let analyticsRequestSeq = 0;
 let moduleGateVersion = 0;
@@ -394,8 +396,11 @@ function syncAppearanceDom(): void {
   activeModelLab?.setAnimated(appearance.vialAnimation && appearance.motionLevel !== 'off');
 }
 
-function preserveOptimisticAppearance(settings: PluginSettings, requestVersion: number): PluginSettings {
-  if (!overview || (pendingAppearanceUpdates === 0 && appearanceRequestSeq === requestVersion)) return settings;
+function preserveOptimisticAppearance(settings: PluginSettings, requestVersion: number | null): PluginSettings {
+  if (!overview) return settings;
+  if (pendingAppearanceUpdates === 0 && (requestVersion === null || appearanceRequestSeq === requestVersion)) {
+    return settings;
+  }
   return { ...settings, appearance: { ...settings.appearance,
     theme: overview.settings.appearance.theme, accentPreset: overview.settings.appearance.accentPreset } };
 }
@@ -469,9 +474,11 @@ async function callAppTool<T>(name: string, args: Record<string, unknown> = {}):
   inFlightCalls++;
   try {
     const res = await app.callServerTool({ name, arguments: args });
-    if (res?.isError) return null;
+    // MCP 业务失败会同时返回 isError: true 与 structuredContent（含详细 error/steps/部分清理回执），优先透传供调用方读取
     const data = res?.structuredContent as T | undefined;
-    return data ?? null;
+    if (data !== undefined && data !== null) return data;
+    if (res?.isError) return null;
+    return null;
   } catch {
     return null;
   } finally {
@@ -553,7 +560,11 @@ async function refreshOverview(
   conversationId?: string,
   opts?: { background?: boolean }
 ): Promise<void> {
-  if (loadingOverview || (opts?.background && overview?.settings.modules.quotaMonitor === false)) return;
+  if (opts?.background && overview?.settings.modules.quotaMonitor === false) return;
+  if (loadingOverview) {
+    if (!opts?.background) queuedOverviewRefresh = true;
+    return;
+  }
   const gateVersion = moduleGateVersion;
   const appearanceVersion = appearanceRequestSeq;
   const isBg = Boolean(opts?.background);
@@ -589,6 +600,10 @@ async function refreshOverview(
       deferredBackgroundRender = false;
       render();
     }
+    if (queuedOverviewRefresh) {
+      queuedOverviewRefresh = false;
+      void refreshOverview();
+    }
   }
 }
 
@@ -609,8 +624,8 @@ async function ensureAnalyticsLoaded(force = false, rangeOverride?: UsageTimeRan
       maxSessions: 220,
       range: usageRange
     });
-    // 门控版本已覆盖停用、重开和迟到响应，不把旧载荷缺省字段误判为关闭。
-    if (res && requestSeq === analyticsRequestSeq) {
+    // 门控版本已覆盖停用、重开和迟到响应，不把旧载荷缺省字段误判为关闭；同时拒绝 isError 错误对象污染分析态。
+    if (res && (res as { ok?: boolean }).ok !== false && requestSeq === analyticsRequestSeq) {
       analyticsData = res;
       if (overview) {
         overview = {
@@ -650,7 +665,8 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<Plugi
     patch
   });
   if (seq !== settingsReqSeq) return res?.settings ?? null;
-  if (res?.settings && overview) {
+  const resMeta = res as { ok?: boolean; error?: unknown } | null;
+  if (res?.settings && resMeta?.ok !== false && overview) {
     if (res.activeCustomLocalePack) {
       registerLocalePack(res.activeCustomLocalePack);
     }
@@ -668,6 +684,8 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<Plugi
     if (activeTab === 'overview' && res.settings.modules.usageDashboard !== false) void ensureAnalyticsLoaded(false);
     return res.settings;
   }
+  // 当服务端返回失败或携带 error 错误对象时重绘回滚页面开关状态，避免界面显示与磁盘配置静默脱节
+  if (overview && (!res || resMeta?.ok === false || resMeta?.error !== undefined)) renderWhenIdle();
   return null;
 }
 
@@ -735,12 +753,18 @@ async function controlTaxonomy(
 function sortedSiblingFolderIds(projectKey: string, parentId: string | null): string[] {
   const folders = taxonomyStore?.folders ?? [];
   const targetCanonical = resolveSettingsCanonicalProjectKey(projectKey, taxonomyProjectAliases);
+  const targetNormPath = normalizeWorkspacePathKey(targetCanonical);
   return folders
-    .filter(
-      (item) =>
-        resolveSettingsCanonicalProjectKey(item.projectKey, taxonomyProjectAliases) === targetCanonical &&
-        (item.parentId ?? null) === (parentId || null)
-    )
+    .filter((item) => {
+      if ((item.parentId ?? null) !== (parentId || null)) return false;
+      const itemCanonical = resolveSettingsCanonicalProjectKey(item.projectKey, taxonomyProjectAliases);
+      if (itemCanonical === targetCanonical) return true;
+      if (targetNormPath) {
+        const itemNorm = normalizeWorkspacePathKey(itemCanonical);
+        if (itemNorm && itemNorm === targetNormPath) return true;
+      }
+      return false;
+    })
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
     .map((item) => item.id);
 }
@@ -820,15 +844,24 @@ function bindStageEvents(): void {
     const parentProject = selectedOption?.dataset.projectKey;
     if (parentProject && folderProjectEl) folderProjectEl.value = parentProject;
   });
+  folderProjectEl?.addEventListener('change', () => {
+    if (!folderParentSelect) return;
+    const selectedOption = folderParentSelect.selectedOptions?.[0];
+    const parentProject = selectedOption?.dataset.projectKey;
+    if (parentProject && folderProjectEl.value.trim() && parentProject !== folderProjectEl.value.trim()) {
+      folderParentSelect.value = '';
+    }
+  });
   on('folder-add-btn', () => {
     const name = value('folder-create-name').trim();
     const parentId = value('folder-create-parent').trim() || null;
     const parentFolder = parentId ? taxonomyStore?.folders.find((item) => item.id === parentId) : undefined;
+    const fallbackWorkspace = overview?.recentWorkspaces?.find((ws) => ws.projectId || (!ws.sharedProjects && ws.path));
     const projectKey =
       parentFolder?.projectKey ||
       value('folder-create-project').trim() ||
-      overview?.recentWorkspaces?.[0]?.projectId ||
-      overview?.recentWorkspaces?.[0]?.path ||
+      fallbackWorkspace?.projectId ||
+      (!fallbackWorkspace?.sharedProjects ? fallbackWorkspace?.path : '') ||
       '';
     if (!name || !projectKey) {
       taxonomyFoldersTip = stageText('required', '请填写所有必填字段。');
@@ -1199,8 +1232,9 @@ function render(): void {
   const savedWinScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
   const savedMainScrollTop = (document.querySelector?.('.ps-main') as HTMLElement | null)?.scrollTop ?? 0;
   const savedSidebarScrollTop = (document.querySelector?.('.ps-sidebar') as HTMLElement | null)?.scrollTop ?? 0;
+  // settings-import-paste-input 由 importPasteDraft 状态驱动渲染，避免导入成功后被旧 DOM 值回填残留
   const formDrafts = ['folder-create-project', 'folder-create-parent', 'folder-create-name',
-    'autorule-name', 'autorule-match-type', 'autorule-pattern', 'autorule-folder', 'settings-import-paste-input']
+    'autorule-name', 'autorule-match-type', 'autorule-pattern', 'autorule-folder']
     .filter((id) => id.startsWith('folder-create-') ? !resetFolderForm : id.startsWith('autorule-') ? !resetRuleForm : true)
     .map((id) => ({ id, value: (document.getElementById(id) as HTMLInputElement | null)?.value }));
   const ruleTags = resetRuleForm ? [] : [...document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')]
@@ -1305,8 +1339,26 @@ function render(): void {
     openDesktopDrawerId = null;
   }
   for (const { id, value } of formDrafts) {
-    const input = document.getElementById(id) as HTMLInputElement | null;
-    if (input && value !== undefined) input.value = value;
+    const input = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    if (!input || value === undefined) continue;
+    const tagName = (input as { tagName?: string }).tagName?.toUpperCase();
+    if (tagName === 'SELECT') {
+      const selectEl = input as HTMLSelectElement;
+      const optionVals = [...(selectEl.options ?? [])].map((opt) => opt.value);
+      if (optionVals.includes(value)) {
+        selectEl.value = value;
+      } else {
+        const canonicalVal = id === 'folder-create-project'
+          ? resolveSettingsCanonicalProjectKey(value, taxonomyProjectAliases)
+          : '';
+        if (canonicalVal && optionVals.includes(canonicalVal)) {
+          selectEl.value = canonicalVal;
+        }
+        // 不存在的旧值绝不强写回 select，避免将其置为空白 selectedIndex = -1
+      }
+      continue;
+    }
+    input.value = value;
   }
   for (const tag of document.querySelectorAll<HTMLInputElement>('.autorule-tag-chk[data-tag-id]')) tag.checked = ruleTags.includes(tag.dataset.tagId);
   bindEvents(overview);
@@ -1792,11 +1844,22 @@ function bindEvents(data: OverviewPayload): void {
       restoreSecrets: importRestoreSecrets
     });
     if (res?.ok && res.settings && overview) {
+      // 推进外观代次并同步基线，防止在途 updateAppearancePatch 回滚覆盖导入的新主题/强调色
+      appearanceRequestSeq++;
+      confirmedAppearance = {
+        theme: res.settings.appearance.theme,
+        accentPreset: res.settings.appearance.accentPreset
+      };
       overview = { ...overview, settings: res.settings };
       taxonomyStore = null;
       taxonomyProjectLabels = {};
+      taxonomyProjectAliases = {};
       folderEditingId = null;
       importPasteDraft = '';
+      titlePromptDraft = null;
+      webhookUrlDraft = null;
+      mascotModelDraft = null;
+      autoTitleModelDraft = null;
       syncModuleGates();
       const detail = res.imported;
       const parts: string[] = [];
@@ -1819,6 +1882,9 @@ function bindEvents(data: OverviewPayload): void {
       applyAppearanceAttributes(res.settings);
       render();
       void refreshOverview();
+      if (openDesktopDrawerId === 'folders' || openDesktopDrawerId === 'autorules') {
+        void controlTaxonomy('get', {}, openDesktopDrawerId === 'folders' ? 'folders' : 'rules');
+      }
     } else {
       const errText = res?.error || appText('格式错误', 'Invalid format');
       settingsBackupTip = appText(`导入失败：${errText}`, `Import failed: ${errText}`);
@@ -2944,6 +3010,7 @@ function bindEvents(data: OverviewPayload): void {
       if (btn.disabled || pluginUpdateChecking || pluginUpdateApplying) return;
       const nextChannel: PluginUpdateChannel = btn.dataset.updateChannel === 'main' ? 'main' : 'release';
       const reqId = ++pluginUpdateReqSeq;
+      const appearanceVersion = appearanceRequestSeq;
       pluginUpdateCheck = null;
       pluginUpdateApply = null;
       pluginUpdateTip = '';
@@ -2954,7 +3021,7 @@ function bindEvents(data: OverviewPayload): void {
         });
         if (reqId !== pluginUpdateReqSeq) return;
         if (res?.ok && res.settings && overview) {
-          overview.settings = preserveOptimisticAppearance(res.settings, 0);
+          overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
           if (overview.pluginUpdateState) overview.pluginUpdateState.channel = nextChannel;
         } else if (!res?.ok) {
           const errMsg = res?.error || appText('切换更新渠道失败', 'Failed to switch update channel');
@@ -3024,7 +3091,7 @@ app.ontoolresult = (result) => {
   if (payload.activeCustomLocalePack) {
     registerLocalePack(payload.activeCustomLocalePack);
   }
-  overview = { ...payload, settings: preserveOptimisticAppearance(payload.settings, 0) };
+  overview = { ...payload, settings: preserveOptimisticAppearance(payload.settings, null) };
   syncModuleGates();
   hydrateOverviewAnalytics(overview);
   const req = payload.activeTab;

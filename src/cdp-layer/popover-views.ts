@@ -974,14 +974,14 @@ function buildSessionHeatmapHtml(
     const tx = isLast ? leftAxisW + colCount * stepX - gap : leftAxisW + c * stepX;
     const anchor = isLast ? 'end' : 'start';
     colAxisSvg.push(
-      `<text x="${tx.toFixed(1)}" y="10.5" text-anchor="${anchor}" fill="${lblCol}" font-size="8.5">${txt}</text>`
+      `<text x="${tx.toFixed(1)}" y="10.5" text-anchor="${anchor}" fill="${lblCol}" font-size="8.5">${esc(txt)}</text>`
     );
   }
 
   const rowAxisSvg = rowLabels
     .map(
       (rl) =>
-        `<text x="0" y="${(topAxisH + rl.row * stepY + cellH - 2).toFixed(1)}" fill="${lblCol}" font-size="8.5">${rl.text}</text>`
+        `<text x="0" y="${(topAxisH + rl.row * stepY + cellH - 2).toFixed(1)}" fill="${lblCol}" font-size="8.5">${esc(rl.text)}</text>`
     )
     .join('');
 
@@ -1755,8 +1755,8 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
               <td class="r" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
               <td class="r">${r.cacheHitRate.toFixed(2)}%</td>
               <td class="r cost">${fmtCost(r.costUsd, true)}</td>
-              <td class="r">${fmtDurationZh(r.ttftMs)}</td>
-              <td class="r ${durCls}">${fmtDurationZh(dur)}</td>
+              <td class="r">${esc(fmtDurationZh(r.ttftMs))}</td>
+              <td class="r ${durCls}">${esc(fmtDurationZh(dur))}</td>
               <td class="r">${r.tps ? `${r.tps} tok/s` : '—'}</td>
               <td class="r"><span class="cv-st ${ok ? 'is-ok' : 'is-err'}">● ${esc(ok ? cdpT('成功', 'OK') : cdpT('异常', 'Err'))}</span></td>
             </tr>`;

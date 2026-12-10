@@ -129,7 +129,6 @@ test('agy-cli 统一探测：覆盖 ~/.local/bin/agy、AGY_BIN、Node 同级目�
 
   // 4. Windows .cmd shim 自动解包为 node + script，不直接 spawn .cmd
   const winCmd = 'C:\\Users\\dev\\.local\\bin\\agy.cmd';
-  const winScript = join(dirname(winCmd), 'node_modules/agy/cli.mjs');
   const hitWin = agyCli.resolveAgyCliInvocation({
     platform: 'win32',
     homeDir: 'C:\\Users\\dev',
@@ -147,7 +146,45 @@ test('agy-cli 统一探测：覆盖 ~/.local/bin/agy、AGY_BIN、Node 同级目�
   });
   assert.equal(hitWin?.command, 'C:\\Program Files\\nodejs\\node.exe');
   assert.equal(hitWin?.resolvedPath, winCmd);
-  assert.ok(winScript.endsWith('cli.mjs'));
+
+  // 4b. Windows .cmd 解包边界：绝不把 node.exe 误判为 agy；支持 %dp0%\*.exe、正斜杠与无分隔符 %dp0%
+  const nodeSameDirCmd = 'C:\\Program Files\\nodejs\\agy.cmd';
+  const shimOnlyNodeExe = agyCli.resolveWindowsCmdShim(nodeSameDirCmd, {
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    existsSyncImpl: (p) => p === nodeSameDirCmd || p === 'C:\\Program Files\\nodejs\\node.exe',
+    readFileSyncImpl: () => '@ECHO off\nIF EXIST "%~dp0\\node.exe" (\n  "%~dp0\\node.exe" "%~dp0\\node_modules\\agy\\bin\\agy" %*\n)\n'
+  });
+  assert.equal(shimOnlyNodeExe, null, 'shim 含 node.exe 且无 .js/.mjs/.cjs 后缀时绝不可误返回 node.exe');
+
+  const shimWithRealExe = agyCli.resolveWindowsCmdShim(nodeSameDirCmd, {
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    existsSyncImpl: (p) =>
+      p === nodeSameDirCmd ||
+      p === 'C:\\Program Files\\nodejs\\node.exe' ||
+      p === 'C:\\Program Files\\nodejs\\bin\\agy.exe',
+    readFileSyncImpl: () => '@ECHO off\nIF EXIST "%~dp0\\node.exe" (\n  echo skip\n)\n"%dp0%\\bin\\agy.exe" %*\n'
+  });
+  assert.deepEqual(shimWithRealExe, { command: 'C:\\Program Files\\nodejs\\bin\\agy.exe', prefixArgs: [] });
+
+  const shimForwardSlash = agyCli.resolveWindowsCmdShim(winCmd, {
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    existsSyncImpl: (p) => p === winCmd || p === 'C:\\Users\\dev\\.local\\bin\\node_modules\\agy\\cli.mjs',
+    readFileSyncImpl: () => '@ECHO off\n"%~dp0/node_modules/agy/cli.mjs" %*\n'
+  });
+  assert.deepEqual(shimForwardSlash, {
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    prefixArgs: ['C:\\Users\\dev\\.local\\bin\\node_modules\\agy\\cli.mjs']
+  });
+
+  const shimNoSlashDp0 = agyCli.resolveWindowsCmdShim(winCmd, {
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    existsSyncImpl: (p) => p === winCmd || p === 'C:\\Users\\dev\\.local\\bin\\node_modules\\agy\\cli.mjs',
+    readFileSyncImpl: () => '@ECHO off\nSET dp0=%~dp0\n"%dp0%node_modules\\agy\\cli.mjs" %*\n'
+  });
+  assert.deepEqual(shimNoSlashDp0, {
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    prefixArgs: ['C:\\Users\\dev\\.local\\bin\\node_modules\\agy\\cli.mjs']
+  });
 
   // 5. 全部缺失返回 null 且错误文案包含明确安装/AGY_BIN 指引
   const missing = agyCli.probeAgyCliStatus({
@@ -291,6 +328,69 @@ test('agy-cli 统一探测：覆盖 ~/.local/bin/agy、AGY_BIN、Node 同级目�
       assert.equal(noisyHit?.resolvedPath, noisyBin);
       assert.equal(noisyHit?.version, 'agy 3.0.0-stderr-ok');
     }
+
+    // 5e. 多 cacheKey 并发独立互不覆盖单飞/缓存，且内部同步抛错不触发分叉 UnhandledPromiseRejection
+    agyCli.clearAgyCliCache();
+    let releaseKeyA;
+    const gateKeyA = new Promise((resolve) => { releaseKeyA = resolve; });
+    const binA = '/Users/dev/bin-a/agy';
+    const binB = '/Users/dev/bin-b/agy';
+    const pKeyA = agyCli.resolveAgyCliInvocationAsync({
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: { AGY_BIN: binA },
+      execPath: '/usr/bin/node',
+      useCache: true,
+      existsSyncImpl: (p) => p === binA,
+      execFileAsyncImpl: async () => { await gateKeyA; return 'agy-a 1.0.0'; }
+    });
+    const resKeyB = await agyCli.resolveAgyCliInvocationAsync({
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: { AGY_BIN: binB },
+      execPath: '/usr/bin/node',
+      useCache: true,
+      existsSyncImpl: (p) => p === binB,
+      execFileAsyncImpl: async () => 'agy-b 2.0.0'
+    });
+    assert.equal(resKeyB?.version, 'agy-b 2.0.0');
+    releaseKeyA();
+    const resKeyA = await pKeyA;
+    assert.equal(resKeyA?.version, 'agy-a 1.0.0');
+    let hitCacheACalls = 0;
+    const cachedKeyA = await agyCli.resolveAgyCliInvocationAsync({
+      platform: 'darwin',
+      homeDir: '/Users/dev',
+      env: { AGY_BIN: binA },
+      execPath: '/usr/bin/node',
+      useCache: true,
+      existsSyncImpl: (p) => p === binA,
+      execFileAsyncImpl: async () => { hitCacheACalls++; return 'unexpected'; }
+    });
+    assert.equal(hitCacheACalls, 0, 'keyB 完成不得阻塞或丢弃并发 keyA 的缓存写回');
+    assert.equal(cachedKeyA?.version, 'agy-a 1.0.0');
+
+    let unhandledCount = 0;
+    const onUnhandled = () => { unhandledCount++; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await assert.rejects(
+        () =>
+          agyCli.resolveAgyCliInvocationAsync({
+            platform: 'darwin',
+            homeDir: '/Users/dev',
+            env: { AGY_BIN: '/boom/agy' },
+            execPath: '/usr/bin/node',
+            useCache: true,
+            existsSyncImpl: () => { throw new Error('fs boom'); }
+          }),
+        /fs boom/
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(unhandledCount, 0, '内部抛错不得通过分叉 finally 产生 UnhandledPromiseRejection');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   } finally {
     agyCli.clearAgyCliCache();
   }
@@ -400,11 +500,25 @@ test('路径↔UUID 双向归一化：MCP app_session_taxonomy 自动转 UUID、
   assert.equal(sharedWs?.projectId, undefined);
   assert.equal(sharedWs?.sharedProjects, true);
 
-  // Windows 路径归一化折叠 .. 与重复分隔符
-  assert.equal(
-    resolver.normalizeWorkspacePathKey('C:\\Users\\Dev\\work\\..\\repo\\\\'),
-    'c:/users/dev/repo'
-  );
+  // 跨平台路径键归一化：Windows 折叠 .. 与重复分隔符、UNC 严格幂等、POSIX 下正确处理 Windows file:// 与远程主机名
+  assert.equal(resolver.normalizeWorkspacePathKey('C:\\Users\\Dev\\work\\..\\repo\\\\'), 'c:/users/dev/repo');
+  assert.equal(resolver.normalizeWorkspacePathKey('C:\\\\\\\\'), 'c:/');
+  assert.equal(resolver.normalizeWorkspacePathKey('file:///C:/Users/Alice/My%20Repo'), 'c:/users/alice/my repo');
+  assert.equal(resolver.normalizeWorkspacePathKey('file:///c%3A/Users/Alice/My%20Repo/'), 'c:/users/alice/my repo');
+  const uncNorm = resolver.normalizeWorkspacePathKey('\\\\Server\\Share\\Repo\\sub\\..\\');
+  assert.equal(uncNorm, 'unc://server/share/repo');
+  assert.equal(resolver.normalizeWorkspacePathKey(uncNorm), 'unc://server/share/repo', 'UNC 路径归一化必须严格幂等');
+  assert.equal(resolver.normalizeWorkspacePathKey('\\\\?\\UNC\\Server\\Share\\Repo'), 'unc://server/share/repo', 'Windows 扩展 UNC 前缀应正确剥离');
+  assert.equal(resolver.normalizeWorkspacePathKey('\\\\?\\C:\\Users\\Dev\\Repo'), 'c:/users/dev/repo', 'Windows 扩展盘符前缀应正确剥离');
+  assert.equal(resolver.normalizeWorkspacePathKey('file://Server/Share/My%20Repo'), 'unc://server/share/my repo', 'file:// UNC 不得丢弃主机名');
+  assert.equal(resolver.normalizeWorkspacePathKey('file://server'), '', '无 share 的远程 file:// URI 不得伪装为本地 POSIX 路径');
+  assert.equal(resolver.normalizeWorkspacePathKey('file://Server/Share/..'), '', 'UNC 越过 share 根的 .. 应拒绝');
+  assert.equal(resolver.normalizeWorkspacePathKey('//Users/Alice/App'), '/Users/Alice/App', 'POSIX 双斜杠不得误判为 UNC 小写化');
+  assert.equal(resolver.normalizeWorkspacePathKey('file://localhost//Users/Alice/App'), '/Users/Alice/App', '本地 file:// 双斜杠不得误判 UNC');
+  assert.equal(resolver.normalizeWorkspacePathKey('file:///work/C#App'), '', '含未编码 # 的 file:// URI 应拒绝防截断碰撞');
+  assert.equal(resolver.normalizeWorkspacePathKey('/home/dev//work/./a/../App/'), '/home/dev/work/App');
+  assert.equal(resolver.normalizeWorkspacePathKey('///'), '/');
+  assert.equal(resolver.normalizeWorkspacePathKey('team\\web'), '');
 
   // 2. 启动真实 MCP Server 验证 app_session_taxonomy 路径归一化与历史路径分区兼容
   const bootstrap = join(dataDir, 'mock-ls.mjs');
@@ -535,6 +649,132 @@ test('路径↔UUID 双向归一化：MCP app_session_taxonomy 自动转 UUID、
   });
   assert.equal(reorderCrossSpoof.isError, true, '外部参数绝不能注入 equivalentProjectKeys 绕过跨项目排序校验');
 
+  // 2e. 必须修回归：共享目录历史分区不得被任一单项目 UUID 写入；assign 缺省或伪造 projectKey 必须按服务端摘要拦截跨项目挂目录；
+  // 非 UUID 路径变体对历史分区合法对齐；混合旧路径+UUID 下新建分区排末尾且支持同项目 move_folder 同步子树
+  const currentDiskStore = JSON.parse(readFileSync(join(dataDir, 'session-taxonomy.json'), 'utf8'));
+  currentDiskStore.folders.push({
+    id: 'shared-legacy-folder',
+    name: '共享目录历史分区',
+    projectKey: sharedWsDir,
+    parentId: null,
+    sortOrder: 0,
+    createdAtMs: 1,
+    updatedAtMs: 1
+  });
+  writeFileSync(join(dataDir, 'session-taxonomy.json'), JSON.stringify(currentDiskStore, null, 2));
+
+  const sharedAssignBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'assign', conversationId: 'conv-shared-a', folderId: 'shared-legacy-folder', projectKey: uuidSharedA }
+  });
+  assert.equal(sharedAssignBlocked.isError, true, '多项目共享目录历史分区不得被单项目 UUID 静默写入');
+
+  const sharedSubBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'create_folder', name: '非法共享子分区', parentId: 'shared-legacy-folder', projectKey: uuidSharedB }
+  });
+  assert.equal(sharedSubBlocked.isError, true, '多项目共享目录历史分区不得被单项目 UUID 建子目录');
+
+  const assignOmitCrossBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'assign', conversationId: 'conv-home-1', folderId: otherFolderId }
+  });
+  assert.equal(assignOmitCrossBlocked.isError, true, 'assign 省略 projectKey 时必须由服务端摘要拦截跨项目挂目录');
+
+  const assignSpoofCrossBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'assign', conversationId: 'conv-home-1', folderId: otherFolderId, projectKey: uuidOther }
+  });
+  assert.equal(assignSpoofCrossBlocked.isError, true, 'assign 伪造目标目录 projectKey 仍必须被服务端真实归属拦截');
+
+  const subVariantOk = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'create_folder', name: '变体路径子分区', parentId: 'legacy-path-folder', projectKey: `${realWsDir}/` }
+  });
+  assert.equal(subVariantOk.isError, false, '非 UUID 路径变体对同项目历史分区建子目录应自动对齐成功');
+
+  const appendedUuidFolder = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'create_folder', name: '末尾新分区', projectKey: uuidSingle }
+  });
+  assert.equal(appendedUuidFolder.isError, false);
+  assert.ok(appendedUuidFolder.structuredContent.folder.sortOrder >= 3, '混合历史与 UUID 分区共存时新建顶级分区应排在末尾而非 sortOrder=0 插队');
+
+  const moveMixedOk = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'move_folder', folderId: 'legacy-path-folder', parentId: c1Id }
+  });
+  assert.equal(moveMixedOk.isError, false, '同项目历史路径分区应支持移入 UUID 父分区并同步子树 projectKey');
+  assert.equal(moveMixedOk.structuredContent.folder.projectKey, uuidSingle);
+  assert.equal(
+    moveMixedOk.structuredContent.store.folders.find((f) => f.id === subOk.structuredContent.folder.id)?.projectKey,
+    uuidSingle,
+    '迁移历史父分区时后代子树 projectKey 必须同步迁移保持父子同键'
+  );
+  const moveCrossBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'move_folder', folderId: 'legacy-path-folder', parentId: otherFolderId }
+  });
+  assert.equal(moveCrossBlocked.isError, true, '跨项目 move_folder 必须严格拦截');
+
+  // 回归：move_folder 伪造外部 args.projectKey=other 绝不能跨项目劫持目录与子树
+  const moveCrossSpoofBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'move_folder', folderId: 'legacy-path-folder', parentId: otherFolderId, projectKey: uuidOther }
+  });
+  assert.equal(moveCrossSpoofBlocked.isError, true, 'move_folder 伪造目标 projectKey 必须严格拦截跨项目劫持');
+
+  // 回归：共享目录历史分区传入目录原键作为 projectKey 也绝不能绕过真实 UUID 校验写入
+  const sharedExactBypassBlocked = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'assign', conversationId: 'conv-shared-a', folderId: 'shared-legacy-folder', projectKey: sharedWsDir }
+  });
+  assert.equal(sharedExactBypassBlocked.isError, true, 'assign 传入非 UUID 目录原键不得跳过真实 UUID 归属校验');
+
+  // 回归：迁移历史路径子树到官方 UUID 父目录时，绑定的 autoRules 必须同步迁移 projectKey 不被重读丢弃
+  const migrateRuleStore = JSON.parse(readFileSync(join(dataDir, 'session-taxonomy.json'), 'utf8'));
+  migrateRuleStore.folders.push({
+    id: 'legacy-rule-folder',
+    name: '带规则历史分区',
+    projectKey: realWsDir,
+    parentId: null,
+    sortOrder: 8,
+    createdAtMs: 1,
+    updatedAtMs: 1
+  });
+  migrateRuleStore.autoRules.push({
+    id: 'rule-legacy-migrate',
+    name: '历史规则',
+    enabled: true,
+    projectKey: realWsDir,
+    matchType: 'keyword',
+    pattern: '首装',
+    targetFolderId: 'legacy-rule-folder',
+    addTags: []
+  });
+  writeFileSync(join(dataDir, 'session-taxonomy.json'), JSON.stringify(migrateRuleStore, null, 2));
+  const moveWithRule = await rpc('tools/call', {
+    name: 'app_session_taxonomy',
+    arguments: { action: 'move_folder', folderId: 'legacy-rule-folder', parentId: c1Id }
+  });
+  assert.equal(moveWithRule.isError, false);
+  const migratedRule = moveWithRule.structuredContent.store.autoRules.find((r) => r.id === 'rule-legacy-migrate');
+  assert.equal(migratedRule?.projectKey, uuidSingle, '迁移子树时绑定规则的 projectKey 必须同步迁移');
+
+  // 回归：历史旧名分区应归并到唯一官方 UUID 写入 projectAliases，不污染 projectLabels
+  const nameStore = {
+    version: 1,
+    updatedAtMs: 1,
+    folders: [{ id: 'legacy-name-folder', name: '旧名分区', projectKey: 'home-repo', parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1 }],
+    tags: [],
+    autoRules: [],
+    sessions: {},
+    orderMap: {}
+  };
+  const nameIdx = resolver.collectProjectIdentityIndex(analytics.readSummariesMap(), [], nameStore);
+  assert.equal(nameIdx.projectAliases['home-repo'], uuidSingle);
+  assert.equal(Object.hasOwn(nameIdx.projectLabels, 'home-repo'), false);
+
   // 3. 侧栏分组与拖拽解析：历史路径分区与真实 UUID 会话归并为同一分组，零幽灵分组，且支持拖入
   const index = resolver.collectProjectIdentityIndex(analytics.readSummariesMap(), [], assignOk.structuredContent.store);
   assert.equal(Object.hasOwn(index.projectLabels, realWsDir), false, '可归并的历史路径键不应污染 projectLabels 成为独立项目');
@@ -629,6 +869,45 @@ test('Sidecar 实时推送 session-taxonomy.json：原子替换监听、防抖�
   // 文件指纹未变化时不重复推送
   assert.equal(sidecar.pushTaxonomyUpdateToActiveSessions(false), false);
   assert.equal(sent.length, 1);
+
+  // 多窗口场景：首个窗口发送抛错时不得中断对健康窗口的广播，且全部不可写（返回 -1）时不提前锁死指纹
+  writeFileSync(
+    taxPath,
+    JSON.stringify({
+      version: 1,
+      updatedAtMs: 999999,
+      folders: [{ id: 'f2', name: '容错分区', projectKey: 'c0f80911-7432-4f95-b49c-5b7ecd9e9e6d', parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 2 }],
+      tags: [],
+      autoRules: [],
+      sessions: {},
+      orderMap: {}
+    })
+  );
+  sidecar.activeSessions.clear();
+  sidecar.activeSessions.set('win-unwritable', {
+    docGen: 'doc-closed',
+    mainContextId: 1,
+    send: () => -1
+  });
+  assert.equal(sidecar.pushTaxonomyUpdateToActiveSessions(false), false, '全窗口不可写时不得假推进指纹');
+
+  const okReceived = [];
+  sidecar.activeSessions.clear();
+  sidecar.activeSessions.set('win-broken', {
+    docGen: 'doc-broken',
+    mainContextId: 2,
+    send: () => { throw new Error('ws half-closed'); }
+  });
+  sidecar.activeSessions.set('win-healthy', {
+    docGen: 'doc-healthy',
+    mainContextId: 3,
+    send: (method, params) => { okReceived.push({ method, params }); return 1; }
+  });
+  assert.equal(sidecar.pushTaxonomyUpdateToActiveSessions(false), true, '首个窗口抛错后健康窗口仍应收到广播');
+  assert.equal(okReceived.length, 1);
+  const healthyPayload = JSON.parse(okReceived[0].params.expression.match(/\?\.\((.*)\)$/)[1]);
+  assert.equal(healthyPayload.docGen, 'doc-healthy');
+  assert.equal(healthyPayload.taxonomy.folders[0].name, '容错分区');
 });
 
 test('设置页首装体验：缺失 agy CLI 告警、桌面增强未开依赖提示、首页真实状态与分区下拉优先使用项目 UUID', () => {
@@ -778,4 +1057,80 @@ test('设置页首装体验：缺失 agy CLI 告警、桌面增强未开依赖�
     'move_sessions',
     'Windows 不同大小写/斜杠路径应允许归并拖入'
   );
+
+  // 6. POSIX 路径键出现在 projectLabels 中时，canonicalProjectKey 与 projectKeyResolver 不得通过小写名称折叠合并不同大小写目录
+  const posixPathLabelGroups = sidebar.buildSidebarProjectGroups(
+    [
+      { id: 'f-path-upper', name: 'Upper', projectKey: '/home/dev/App', parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1 },
+      { id: 'f-path-lower', name: 'Lower', projectKey: '/home/dev/app', parentId: null, sortOrder: 0, createdAtMs: 2, updatedAtMs: 2 }
+    ],
+    [],
+    { projectLabels: { '/home/dev/App': '/home/dev/App' }, projectAliases: {} }
+  );
+  assert.equal(posixPathLabelGroups.length, 2, 'projectLabels 含路径键时 POSIX 大小写不同目录绝不得错误合并');
+  assert.equal(
+    sidebar.resolveDragDropAction(
+      { kind: 'sessions', conversationIds: ['conv-l'], projectKey: '/home/dev/app', projectKeys: ['/home/dev/app'] },
+      { kind: 'folder', folderId: 'f-path-upper', projectKey: '/home/dev/App' },
+      { projectLabels: { '/home/dev/App': '/home/dev/App' }, projectAliases: {} }
+    ),
+    null,
+    'projectLabels 含路径键时 POSIX 不同大小写目录不得允许跨项目拖入'
+  );
+
+  // 7. 设置页无 UUID 独立路径带尾斜杠与 recentWorkspaces 无尾斜杠应按规范化路径去重
+  const dedupHtml = settingsView.renderSettingsView({
+    data: {
+      ...baseOverview,
+      recentWorkspaces: [{ name: 'oss-repo', path: '/Users/dev/oss/home-repo' }]
+    },
+    sectionFilter: 'desktop',
+    titlePromptDraft: null,
+    taxonomyStore: {
+      version: 1,
+      updatedAtMs: 1,
+      folders: [{ id: 'f-slash', name: '带尾斜杠目录', projectKey: '/Users/dev/oss/home-repo/', parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1 }],
+      tags: [],
+      autoRules: [],
+      sessions: {},
+      orderMap: {}
+    },
+    taxonomyProjectLabels: { '/Users/dev/oss/home-repo/': '/Users/dev/oss/home-repo/' },
+    taxonomyProjectAliases: {},
+    esc,
+    fmtTime: String,
+    uiText
+  });
+  const selectBlock = dedupHtml.match(/<select id="folder-create-project"[\s\S]*?<\/select>/)?.[0] ?? '';
+  assert.equal((selectBlock.match(/<option /g) ?? []).length, 1, '带/不带尾斜杠的同一无 UUID 路径在下拉框中应去重为 1 项');
+
+  // 8. 历史落盘 //server/share/repo 兼容匹配 unc://server/share/repo，且无 UUID 跨项目 assign 必须被阻断
+  const uncUuid = 'aaaa1111-2222-4333-8444-555566667777';
+  const legacyUncIndex = {
+    projectLabels: { [uncUuid]: 'Repo' },
+    projectAliases: { 'unc://server/share/repo': uncUuid },
+    pathToProjectIds: new Map([['unc://server/share/repo', new Set([uncUuid])]])
+  };
+  assert.equal(
+    resolver.resolveUniqueProjectUuidForPath('//server/share/repo', legacyUncIndex),
+    uncUuid,
+    '旧版已落盘的 //server/share/repo 键升级后应只读兼容匹配至对应 UUID'
+  );
+  const legacyAssignStore = {
+    version: 1,
+    updatedAtMs: 1,
+    folders: [{ id: 'f-proj-b', name: 'B', projectKey: '/work/project-b', parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1 }],
+    tags: [],
+    autoRules: [],
+    sessions: {},
+    orderMap: {}
+  };
+  const legacySummaries = new Map([['conv-a', { conversationId: 'conv-a', projectId: '/work/project-a', workspacePaths: ['/work/project-a'] }]]);
+  const crossNonUuidArgs = resolver.normalizeTaxonomyProjectArgs(
+    { action: 'assign', conversationId: 'conv-a', folderId: 'f-proj-b', projectKey: '/work/project-b' },
+    legacyAssignStore,
+    { projectLabels: {}, projectAliases: {}, pathToProjectIds: new Map() },
+    legacySummaries
+  );
+  assert.equal(crossNonUuidArgs.projectKey, '/work/project-a', '无 UUID 环境下不得借伪造 projectKey 跨项目挂入他项目目录');
 });

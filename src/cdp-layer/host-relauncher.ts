@@ -404,26 +404,7 @@ export function evaluateRelaunchGuard(
     };
   }
 
-  const elapsedSinceLast = nowMs - guard.lastAttemptAtMs;
-  if (guard.lastBarePid === barePid && elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_SAME_PID_COOLDOWN_MS) {
-    return {
-      allow: false,
-      reason: 'same_pid_cooldown',
-      nextAttemptsInWindow: guard.attemptsInWindow,
-      nextWindowStartMs: guard.windowStartMs
-    };
-  }
-
-  if (elapsedSinceLast >= 0 && elapsedSinceLast < RELAUNCH_MIN_GAP_MS) {
-    return {
-      allow: false,
-      reason: 'min_gap_cooldown',
-      nextAttemptsInWindow: guard.attemptsInWindow,
-      nextWindowStartMs: guard.windowStartMs
-    };
-  }
-
-  // 一旦触发过 loop_breaker 熔断，须由用户手动重试或成功连上 CDP 后 resetRelaunchGuard 解锁，不能在 3 分钟滑窗后无限复活
+  // 一旦触发过 loop_breaker 熔断，须优先拦截并由用户手动重试或成功连上 CDP 后 resetRelaunchGuard 解锁，不能在 60s 冷却期内被误报为正在等待重启
   if (guard.lastResult === 'blocked_loop') {
     return {
       allow: false,
@@ -433,7 +414,27 @@ export function evaluateRelaunchGuard(
     };
   }
 
-  const inWindow = nowMs - guard.windowStartMs >= 0 && nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
+  const elapsedSinceLast = nowMs - guard.lastAttemptAtMs;
+  if (guard.lastBarePid === barePid && elapsedSinceLast < RELAUNCH_SAME_PID_COOLDOWN_MS) {
+    return {
+      allow: false,
+      reason: 'same_pid_cooldown',
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
+  if (elapsedSinceLast < RELAUNCH_MIN_GAP_MS) {
+    return {
+      allow: false,
+      reason: 'min_gap_cooldown',
+      nextAttemptsInWindow: guard.attemptsInWindow,
+      nextWindowStartMs: guard.windowStartMs
+    };
+  }
+
+  // 时钟回拨（nowMs < guard.windowStartMs）仍按同一滑窗处理，防止绕过熔断
+  const inWindow = nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
   const activeCount = inWindow ? guard.attemptsInWindow : 0;
   if (activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
     return {
@@ -471,7 +472,10 @@ function tryAcquireRelaunchLock(lockFile: string): boolean {
     try {
       const st = statSync(lockFile);
       if (Date.now() - st.mtimeMs > RELAUNCH_LOCK_STALE_MS) {
-        unlinkSync(lockFile);
+        // 原子 rename 抢占过期锁，避免并发双进程同时 unlink 删掉对方刚创建的新锁
+        const staleTmp = `${lockFile}.stale.${process.pid}.${randomUUID()}`;
+        renameSync(lockFile, staleTmp);
+        try { unlinkSync(staleTmp); } catch { /* 忽略清理 */ }
         return createLockFileOnce(lockFile);
       }
     } catch {
@@ -517,9 +521,9 @@ export function buildMacRelaunchShellScript(): string {
     '}',
     '',
     'list_app_family_pids() {',
-    '  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" \'',
+    '  /bin/ps -axww -o pid=,command= | TARGET_APP="$TARGET_APP" /usr/bin/awk \'',
     '    BEGIN {',
-    '      app_low = tolower(app)',
+    '      app_low = tolower(ENVIRON["TARGET_APP"])',
     '      macos_pfx = app_low "/contents/macos/"',
     '      fw_pfx = app_low "/contents/frameworks/"',
     '    }',
@@ -528,27 +532,27 @@ export function buildMacRelaunchShellScript(): string {
     '      cmd = $0',
     '      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)',
     '      low = tolower(cmd)',
-    '      if (index(low, "sidecar_sdk") > 0 || index(low, "cdp-sidecar") > 0) next',
+    '      if (index(low, "sidecar_sdk") > 0 || index(low, "cdp-sidecar") > 0 || index(low, "mcp-server") > 0) next',
     '      if (index(low, macos_pfx) > 0 || index(low, fw_pfx) > 0) print pid',
     '    }',
     '  \'',
     '}',
     '',
     'has_cdp_main_running() {',
-    '  /bin/ps -ax -o command= | /usr/bin/awk -v app="$TARGET_APP" \'',
+    '  /bin/ps -axww -o command= | TARGET_APP="$TARGET_APP" /usr/bin/awk \'',
     '    BEGIN {',
-    '      app_low = tolower(app)',
+    '      app_low = tolower(ENVIRON["TARGET_APP"])',
     '      main_pfx = app_low "/contents/macos/antigravity"',
     '      found = 0',
     '    }',
     '    {',
     '      low = tolower($0)',
-    '      if (index(low, "--type=") > 0 || index(low, "antigravity helper") > 0 || index(low, "sidecar_sdk") > 0) next',
+    '      if (index(low, "--type=") > 0 || index(low, "antigravity helper") > 0 || index(low, "sidecar_sdk") > 0 || index(low, "mcp-server") > 0) next',
     '      pos = index(low, main_pfx)',
     '      if (pos == 0) next',
     '      after = substr(low, pos + length(main_pfx), 1)',
     '      if (after != "" && after != " " && after != "\\t" && after != "\\"") next',
-    '      if (index(low, "--remote-debugging-port") > 0) found = 1',
+    '      if (low ~ /(^|[[:space:]])--remote-debugging-port(=|[[:space:]]+)[0-9]+([[:space:]]|$)/) found = 1',
     '    }',
     '    END { exit(found ? 0 : 1) }',
     '  \'',
@@ -647,10 +651,10 @@ export function buildWindowsRelaunchPowerShellScript(configFilePath: string): st
     '  $normTarget = $targetExe.ToLowerInvariant()',
     '  @(Get-CimInstance Win32_Process -Filter "Name=\'Antigravity.exe\'" | Where-Object {',
     '    $exe = [string]$_.ExecutablePath',
-    '    if ($exe -and $exe.ToLowerInvariant() -ne $normTarget) { return $false }',
+    '    if (-not $exe -or $exe.ToLowerInvariant() -ne $normTarget) { return $false }',
     '    $cmd = [string]$_.CommandLine',
     '    $low = $cmd.ToLowerInvariant()',
-    '    if ($low.Contains("sidecar_sdk") -or $low.Contains("cdp-sidecar") -or $low.Contains("--import=")) { return $false }',
+    '    if ($low.Contains("sidecar_sdk") -or $low.Contains("cdp-sidecar") -or $low.Contains("mcp-server") -or $low.Contains("--import=")) { return $false }',
     '    if ($mainOnly -and ($low.Contains("--type=") -or $low.Contains("language_server") -or $low.Contains("crashpad"))) { return $false }',
     '    return $true',
     '  })',
@@ -753,12 +757,16 @@ export function buildWindowsRelaunchPowerShellScript(configFilePath: string): st
   ].join('\r\n');
 }
 
-function buildWindowsDetachedTriggerScript(): string {
+/** 构造 Windows 脱离进程树触发脚本：全程经 UTF-16LE Base64 -EncodedCommand 传递 worker 调用，彻底免疫路径引号/空格注入 */
+export function buildWindowsDetachedTriggerScript(): string {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     '$worker = $env:AGY_PRISM_RELAUNCH_WORKER',
-    'if (-not $worker -or -not (Test-Path -LiteralPath $worker)) { exit 1 }',
-    '$psArgs = \'-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "\' + $worker + \'"\'',
+    'if (-not $worker -or $worker -match \'["\\r\\n\\0]\' -or -not (Test-Path -LiteralPath $worker)) { exit 1 }',
+    '$safeWorker = $worker.Replace("\'", "\'\'")',
+    '$innerCmd = "& \'" + $safeWorker + "\'"',
+    '$innerB64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($innerCmd))',
+    '$psArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + $innerB64',
     '$launched = $false',
     '# 优先通过用户桌面 Explorer ShellWindows 派发，脱离 Electron Job Object 并保持在交互式桌面会话内',
     'try {',
@@ -772,7 +780,14 @@ function buildWindowsDetachedTriggerScript(): string {
     '  }',
     '} catch {}',
     'if (-not $launched) {',
-    '  Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", $worker) -WindowStyle Hidden',
+    '  # 二次脱离兜底：规避 Antigravity v2.38 退出时 taskkill /T /F 误杀同树重启进程',
+    '  try {',
+    '    $wmi = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ("powershell.exe " + $psArgs) }',
+    '    if ($wmi -and $wmi.ReturnValue -eq 0) { $launched = $true }',
+    '  } catch {}',
+    '}',
+    'if (-not $launched) {',
+    '  Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $innerB64) -WindowStyle Hidden',
     '}'
   ].join('\r\n');
 }
@@ -793,7 +808,7 @@ async function readCurrentPsSnapshot(): Promise<ProcessEntry[]> {
     );
     return parseWindowsProcessSnapshot(stdout);
   }
-  const { stdout } = await execFileAsync('/bin/ps', ['-ax', '-o', 'pid=,ppid=,command='], {
+  const { stdout } = await execFileAsync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], {
     encoding: 'utf8',
     timeout: 3000,
     maxBuffer: 4 * 1024 * 1024
@@ -999,8 +1014,14 @@ export async function triggerHostRelaunchForCdp(options: {
           }
         }
       );
-      child.on('error', () => {
+      const cleanupWinTriggerFail = () => {
         try { unlinkSync(lockFile); } catch { /* 忽略清理异常 */ }
+        try { unlinkSync(workerPath); } catch { /* 忽略清理异常 */ }
+        try { unlinkSync(configPath); } catch { /* 忽略清理异常 */ }
+      };
+      child.on('error', cleanupWinTriggerFail);
+      child.on('exit', (code) => {
+        if (typeof code === 'number' && code !== 0) cleanupWinTriggerFail();
       });
       child.unref();
     } else {

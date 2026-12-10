@@ -3112,4 +3112,42 @@ test('侧栏控制器混合原键分区排序：历史路径分区与新 UUID �
   assert.equal(overCross.defaultPrevented, false);
   h.emit(h.doc, 'drop', { target: legacySummary, path: [legacySummary, root, root.host], clientY: 105, dataTransfer: dt });
   assert.equal(dropped.length, dropCountBeforeCross, '跨项目分区拖拽不得产出排序动作');
+
+  // 6. 筛选态下（隐藏同项目其他兄弟分区）通过快捷键触发排序仍应基于完整未过滤兄弟集合输出完整顺序，且支持子分区排序
+  controller.setData({
+    taxonomy: taxonomy({
+      folders: [
+        folder('f-legacy', null, { projectKey: legacyPath, name: '历史路径分区', sortOrder: 0 }),
+        folder('f-uuid', null, { projectKey: uuid, name: '新版 UUID 分区', sortOrder: 1 }),
+        folder('f-sub-a', 'f-legacy', { projectKey: legacyPath, name: '子分区甲', sortOrder: 0 }),
+        folder('f-sub-b', 'f-legacy', { projectKey: legacyPath, name: '子分区乙', sortOrder: 1 })
+      ]
+    })
+  });
+  const searchInput = root.querySelector('[data-tree-search]');
+  searchInput.value = 's-home';
+  h.emit(root, 'input', { target: searchInput });
+  assert.equal(root.querySelector('[data-folder-node="f-uuid"]'), null, '筛选态应隐藏不匹配的兄弟分区');
+  const filteredLegacyDetails = root.querySelector('[data-folder-node="f-legacy"]');
+  assert.ok(filteredLegacyDetails, '筛选态应保留命中会话的历史路径分区');
+  const filteredLegacySummary = filteredLegacyDetails.querySelector('summary');
+  filteredLegacySummary.focus();
+  const filteredMoveEv = treeKey(h, root, 'ArrowDown', filteredLegacySummary, { altKey: true });
+  assert.equal(filteredMoveEv.defaultPrevented, true);
+  assert.deepEqual(
+    reordered.at(-1),
+    { projectKey: uuid, parentId: null, orderedFolderIds: ['f-uuid', 'f-legacy'] },
+    '筛选态隐藏兄弟分区时下移仍必须保留全部同项目兄弟 ID'
+  );
+  // 清除筛选后验证历史路径父分区下的子分区下移排序保留正确 parentId
+  searchInput.value = '';
+  h.emit(root, 'input', { target: searchInput });
+  const subADetails = root.querySelector('[data-folder-node="f-sub-a"]');
+  const subADown = subADetails.querySelector('button[data-tree-action="move-folder-down"]');
+  h.emit(root, 'click', { target: subADown });
+  assert.deepEqual(reordered.at(-1), {
+    projectKey: legacyPath,
+    parentId: 'f-legacy',
+    orderedFolderIds: ['f-sub-b', 'f-sub-a']
+  });
 });

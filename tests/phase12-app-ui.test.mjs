@@ -121,7 +121,13 @@ function appHarness(handler = () => null, parseDom = false) {
   if (parseDom) attachHtmlParser(root, document);
   const context = { module: { exports: {} }, document, Event, HTMLElement: Element, HTMLInputElement: Input, HTMLTextAreaElement: Textarea, HTMLSelectElement: Select,
     window: { setTimeout: () => 1, setInterval: () => 1, clearTimeout() {}, clearInterval() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) }, console,
-    __call: async ({ name, arguments: args }) => { calls.push({ name, args: plain(args) }); return { structuredContent: await handler(name, args) }; } };
+    __call: async ({ name, arguments: args }) => {
+      calls.push({ name, args: plain(args) });
+      const payload = await handler(name, args);
+      // 还原真实 MCP Server 契约：业务失败时同时返回 isError: true 与 structuredContent，防止掩盖 callAppTool 吞错缺陷
+      const isError = Boolean(payload && typeof payload === 'object' && payload.ok === false);
+      return { structuredContent: payload, isError };
+    } };
   runInNewContext(appBundle.outputFiles[0].text, context);
   const api = context.module.exports.testApi;
   api.seed({ overview: overview(), activeTab: 'settings', settingsSection: 'desktop' });

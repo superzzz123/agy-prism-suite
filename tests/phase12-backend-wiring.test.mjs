@@ -512,8 +512,21 @@ test('Stage 2A Sidecar：配置热重载、九类桥接回执、跨文档失效�
   assert.equal(quick.payload.content.trim(), 'const two = 2;');
   assert.equal((await dispatch('file_quicklook', { filePath: join(work, '.env') })).payload.blocked, true);
   const outside = put(temp, 'elsewhere/file.txt', 'outside root fallback');
-  assert.equal((await dispatch('file_quicklook', { filePath: outside })).payload.rootDir, dirname(outside));
+  const outsideQuick = await dispatch('file_quicklook', { filePath: outside });
+  assert.equal(outsideQuick.payload.ok, false, '超出已授权工作区范围的 filePath 必须被安全拦截');
+  assert.match(outsideQuick.payload.error || '', /安全拦截|超出/);
   assert.equal((await dispatch('file_quicklook', { relPath: 'sample.ts', mode: 'invalid' })).payload.ok, false);
+
+  // open_local_file 路径白名单回归：合法 file:// URI 与 ..前缀合法文件放行，symlink#L1 穿透工作区必须拦截
+  const dotDotFile = put(work, '..config', 'ok');
+  const escapedLink = join(work, 'escape-link.txt');
+  symlinkSync(outside, escapedLink);
+  const allowedFileUri = sidecar.resolveAuthorizedOpenLocalFile(`${pathToFileURL(file).href}#L2`, [work]);
+  assert.ok(allowedFileUri, '合法 file:// URI + 行号锚点应通过白名单校验');
+  assert.equal(allowedFileUri.path, file);
+  assert.equal(allowedFileUri.line, 2);
+  assert.ok(sidecar.resolveAuthorizedOpenLocalFile(dotDotFile, [work]), '.. 前缀合法文件不应被误杀');
+  assert.equal(sidecar.resolveAuthorizedOpenLocalFile(`${escapedLink}#L1`, [work]), null, '工作区内软链加 #L1 锚点不得绕过白名单');
 
   const taxonomy = await dispatch('session_taxonomy');
   assert.equal(taxonomy.type, 'session_taxonomy_result'); assert.equal(taxonomy.data.action, 'get'); assert.equal(taxonomy.data.sessions.length, 1);
@@ -1269,8 +1282,10 @@ test('P1-2 桥接：项目 UUID 真源、同目录最新活跃项目与分类别
   saved.folders.push({ ...home, id: 'legacy-folder', projectKey: 'home-repo' }, { ...home, id: 'manual-folder', projectKey: '手工项目' });
   put(data, 'session-taxonomy.json', JSON.stringify(saved));
   assert.equal((await dispatch('session_taxonomy', { action: 'create_folder', name: '旧目录子项', projectKey: 'home-repo', parentId: 'legacy-folder' })).folder.projectKey, 'home-repo');
-  assert.equal((await dispatch('session_taxonomy', { action: 'assign', conversationId: 'daily-active', projectKey: 'home-repo', folderId: 'legacy-folder' })).ok, true);
+  assert.equal((await dispatch('session_taxonomy', { action: 'assign', conversationId: 'home-first', projectKey: 'home-repo', folderId: 'legacy-folder' })).ok, true);
+  assert.equal((await dispatch('session_taxonomy', { action: 'assign', conversationId: 'daily-active', projectKey: 'home-repo', folderId: 'legacy-folder' })).ok, false, '他项目会话即使传入历史目录原名也不得跨项目写入');
   const normalized = await dispatch('list_switcher_sessions', { rootDir: work, maxFiles: 1 });
+  assert.equal(normalized.sessions.find((item) => item.conversationId === 'home-first').projectKey, ids.home);
   assert.equal(normalized.sessions.find((item) => item.conversationId === 'daily-active').projectKey, ids.daily);
   assert.equal(normalized.activeProject, ids.daily); assert.equal(normalized.projectLabels['手工项目'], '手工项目');
 
