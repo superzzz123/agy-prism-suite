@@ -446,7 +446,7 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
     button.item:focus-visible {
       background: ${pal.accentSoft};
       background: color-mix(in srgb, ${pal.accent} ${pal.isDark ? '24%' : '15%'}, ${pal.surfaceRaised});
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.accent} ${pal.isDark ? '46%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.accent};
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.accent} ${pal.isDark ? '46%' : '34%'}, transparent);
       color: ${pal.isDark ? '#f8fafc' : '#0f172a'};
       outline: none;
     }
@@ -466,7 +466,7 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
     button.item.is-danger:focus-visible {
       background: color-mix(in srgb, ${pal.danger} 14%, transparent);
       background: color-mix(in srgb, ${pal.danger} ${pal.isDark ? '22%' : '14%'}, ${pal.surfaceRaised});
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.danger} ${pal.isDark ? '48%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.danger};
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.danger} ${pal.isDark ? '48%' : '34%'}, transparent);
       color: ${pal.danger};
     }
     .ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: ${pal.muted}; }

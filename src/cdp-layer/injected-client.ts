@@ -910,14 +910,12 @@ function buildHostSafeCss(
   const opaquePopupBg = resolveOpaquePopupBg(themeMode, isDark);
   const menuHoverBg = isDark ? `rgba(${accentRgb}, 0.26)` : `rgba(${accentRgb}, 0.15)`;
   const menuHoverRing = isDark ? `rgba(${accentRgb}, 0.52)` : `rgba(${accentRgb}, 0.36)`;
-  const menuHoverBar = accentPalette.hex;
   const menuSelectedBg = isDark ? `rgba(${accentRgb}, 0.22)` : `rgba(${accentRgb}, 0.13)`;
   const menuSelectedRing = isDark ? `rgba(${accentRgb}, 0.44)` : `rgba(${accentRgb}, 0.30)`;
   const menuGhostHoverBg = isDark ? `rgba(${accentRgb}, 0.09)` : `rgba(${accentRgb}, 0.06)`;
   const menuHoverFg = isDark ? '#f8fafc' : '#0f172a';
   const menuDangerBg = isDark ? 'rgba(244, 63, 94, 0.22)' : 'rgba(225, 29, 72, 0.12)';
   const menuDangerRing = isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.34)';
-  const menuDangerBar = isDark ? '#fb7185' : '#e11d48';
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
     box-shadow: 0 0 0 1.5px rgba(${accentRgb}, 0.42) !important;
@@ -981,7 +979,7 @@ function buildHostSafeCss(
   [data-testid="model-selector-popover"] {
     opacity: 1 !important;
   }
-  /* 宿主原生菜单与选项列表（含斜杠/技能/@提及 Typeahead）高对比选中/悬停/展开高亮（左侧光学指示条 + 清晰强调底色，零重排） */
+  /* 宿主原生菜单与选项列表（含斜杠/技能/@提及 Typeahead）高对比选中/悬停/展开高亮（清晰强调底色 + 1px 细描边，无左侧竖条、零重排） */
   [role="menu"] [role="menuitem"],
   [role="menu"] [role="menuitemcheckbox"],
   [role="menu"] [role="menuitemradio"],
@@ -998,7 +996,7 @@ function buildHostSafeCss(
   [role="option"][data-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
   [role="option"][aria-current="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) {
     background-color: ${menuSelectedBg} !important;
-    box-shadow: inset 0 0 0 1px ${menuSelectedRing}, inset 3px 0 0 ${menuHoverBar} !important;
+    box-shadow: inset 0 0 0 1px ${menuSelectedRing} !important;
     color: ${menuHoverFg} !important;
   }
   /* Tier 2：活跃焦点态（悬停 / 键盘上下键选中 / 菜单展开 / Typeahead 当前候选焦点） */
@@ -1030,7 +1028,7 @@ function buildHostSafeCss(
   [data-testid="slash-command-menu"] [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
   .agy-fastpick [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled])) {
     background-color: ${menuHoverBg} !important;
-    box-shadow: inset 0 0 0 1px ${menuHoverRing}, inset 3px 0 0 ${menuHoverBar} !important;
+    box-shadow: inset 0 0 0 1px ${menuHoverRing} !important;
     color: ${menuHoverFg} !important;
     outline: none !important;
   }
@@ -1083,9 +1081,9 @@ function buildHostSafeCss(
   [role="menu"] [role="menuitem"].text-destructive:not([aria-disabled="true"]):hover,
   [role="menu"] [role="menuitem"].text-destructive:not([aria-disabled="true"])[data-highlighted] {
     background-color: ${menuDangerBg} !important;
-    box-shadow: inset 0 0 0 1px ${menuDangerRing}, inset 2.5px 0 0 ${menuDangerBar} !important;
+    box-shadow: inset 0 0 0 1px ${menuDangerRing} !important;
   }
-  /* 原生侧边栏对话行统一高对比悬停/聚焦/选中态（兜底覆盖极暗原生底色，绝不改变行几何布局） */
+  /* 原生侧边栏对话行统一高对比悬停/聚焦/选中态（兜底覆盖极暗原生底色，无左侧竖条、不改变行几何布局） */
   [data-testid="conversation-row-sidebar"] {
     border-radius: 8px !important;
     transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease !important;
@@ -1093,7 +1091,7 @@ function buildHostSafeCss(
   [data-testid="conversation-row-sidebar"]:hover,
   [data-testid="conversation-row-sidebar"]:focus-within {
     background-color: ${isDark ? `rgba(${accentRgb}, 0.20)` : `rgba(${accentRgb}, 0.12)`} !important;
-    box-shadow: inset 2.5px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${menuHoverRing} !important;
+    box-shadow: inset 0 0 0 1px ${menuHoverRing} !important;
   }
   [data-testid="conversation-row-sidebar"][aria-current="page"],
   [data-testid="conversation-row-sidebar"][data-active="true"],
@@ -1101,7 +1099,7 @@ function buildHostSafeCss(
   [data-testid="conversation-row-sidebar"][data-selected="true"],
   [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"] {
     background-color: ${isDark ? `rgba(${accentRgb}, 0.26)` : `rgba(${accentRgb}, 0.16)`} !important;
-    box-shadow: inset 3px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.56)` : `rgba(${accentRgb}, 0.42)`} !important;
+    box-shadow: inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.56)` : `rgba(${accentRgb}, 0.42)`} !important;
   }
   [data-testid="conversation-row-sidebar"][aria-current="page"]:hover,
   [data-testid="conversation-row-sidebar"][data-active="true"]:hover,
@@ -1109,7 +1107,7 @@ function buildHostSafeCss(
   [data-testid="conversation-row-sidebar"][data-selected="true"]:hover,
   [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"]:hover {
     background-color: ${isDark ? `rgba(${accentRgb}, 0.32)` : `rgba(${accentRgb}, 0.21)`} !important;
-    box-shadow: inset 3px 0 0 ${menuHoverBar}, inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.68)` : `rgba(${accentRgb}, 0.52)`} !important;
+    box-shadow: inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.68)` : `rgba(${accentRgb}, 0.52)`} !important;
   }
   .mlab-fly-drop {
     position: fixed; width: 26px; height: 26px; border-radius: 6px;

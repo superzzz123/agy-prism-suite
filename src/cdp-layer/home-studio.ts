@@ -1077,7 +1077,6 @@ export function buildHomeStudioCss(
     .hs-recent-item:focus-visible {
       background: rgba(${accent.rgb}, ${pal.isDark ? '0.16' : '0.09'});
       border-color: rgba(${accent.rgb}, ${pal.isDark ? '0.38' : '0.28'});
-      box-shadow: inset 2.5px 0 0 ${accent.hex};
       outline: none;
     }
     .hs-r-dot {

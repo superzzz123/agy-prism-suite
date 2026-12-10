@@ -1391,11 +1391,13 @@ test('#125 / #149 选中态：高对比选中与悬停、清晰当前态覆盖�
   assert.equal(cssDeclarations(root, '.tree-session').padding, '4px 6px');
   assert.equal(cssDeclarations(root, '.tree-session')['border-radius'], '6px');
   assert.match(cssDeclarations(root, '.tree-session:hover').background, /color-mix\(in srgb,var\(--accent\)/);
-  assert.match(cssDeclarations(root, '.tree-session:hover')['box-shadow'], /inset 2\.5px 0 0/);
+  assert.match(cssDeclarations(root, '.tree-session:hover')['border-color'], /color-mix\(in srgb,var\(--accent\)/);
+  assert.equal(cssDeclarations(root, '.tree-session:hover')['box-shadow'], undefined);
   assert.match(cssDeclarations(root, current).background, /linear-gradient\(90deg,color-mix\(in srgb,var\(--accent\)/);
   assert.match(cssRule(root, `${current} .title`), /font-weight:620/);
   assert.match(cssDeclarations(root, selected).background, /color-mix\(in srgb,var\(--accent\)/);
-  assert.match(cssDeclarations(root, selected)['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
+  assert.match(cssDeclarations(root, selected)['border-color'], /color-mix\(in srgb,var\(--accent\)/);
+  assert.equal(cssDeclarations(root, selected)['box-shadow'], undefined);
   assert.match(cssDeclarations(root, hover).background, /linear-gradient\(90deg,color-mix\(in srgb,var\(--accent\)/);
   assert.match(cssDeclarations(root, `${selected}:hover`).background, /color-mix\(in srgb,var\(--accent\)/);
   // 同等优先级依靠后声明覆盖；当前标识层级高于多选态与悬停态。
@@ -1416,7 +1418,8 @@ test('#125 / #149 选中态：高对比选中与悬停、清晰当前态覆盖�
   controller.openSwitcher(); const switcher = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
   assert.equal(switcher.querySelector('.tree-session'), null);
   assert.match(cssDeclarations(switcher, '.session-row[aria-selected=true]').background, /color-mix\(in srgb,var\(--accent\)/);
-  assert.equal(cssDeclarations(switcher, '.session-row[aria-selected=true]')['box-shadow'], 'inset 3px 0 0 var(--accent)');
+  assert.match(cssDeclarations(switcher, '.session-row[aria-selected=true]')['border-color'], /color-mix\(in srgb,var\(--accent\)/);
+  assert.equal(cssDeclarations(switcher, '.session-row[aria-selected=true]')['box-shadow'], undefined);
 });
 
 test('#125 树形缩进：逐级二十像素、十像素中轴导引线与内联表单零溢出', (t) => {
@@ -1750,7 +1753,7 @@ test('旗舰切换面板：全屏遮罩点击关闭、Esc 键帽、主按钮以�
   assert.match(cssRule(root, '.actions [data-action=switch]'), /background:var\(--accent\);color:var\(--accent-fg\);font-weight:600/);
   assert.match(cssRule(root, '.filters button'), /border-radius:999px;background:var\(--raised\)/);
   assert.match(cssRule(root, '.filters button[aria-pressed=true]'), /background:var\(--accent-soft\);border-color:var\(--accent\);color:var\(--accent\)/);
-  assert.match(cssRule(root, '.session-row[aria-selected=true]'), /background:color-mix\(in srgb,var\(--accent\).*var\(--selected\)\).*box-shadow:inset 3px 0 0 var\(--accent\)/);
+  assert.match(cssRule(root, '.session-row[aria-selected=true]'), /background:color-mix\(in srgb,var\(--accent\).*var\(--selected\)\).*border-color:color-mix\(in srgb,var\(--accent\)/);
   for (const [percent, expected, value] of [[-1, 'ok', 0], [64.99, 'ok', 64.99], [65, 'warn', 65], [85, 'warn', 85], [85.01, 'danger', 85.01], [91, 'danger', 91], [120, 'danger', 100], [NaN, 'ok', 0], [Infinity, 'ok', 0], [undefined, 'ok', 0]]) {
     controller.setData({ sessions: [session('a', { contextUsagePercent: percent })] });
     const bar = root.querySelector('.token-meter'); assert.equal(bar.dataset.level, expected); assert.equal(bar.getAttribute('role'), 'progressbar');
@@ -2295,9 +2298,7 @@ test('#149 当前树会话：双主题清晰高对比底边、独立发光短指
     assert.match(curDecl.background, new RegExp(`linear-gradient\\(90deg,color-mix\\(in srgb,var\\(--accent\\) ${isDark ? '28%,var\\(--selected\\)' : '19%,var\\(--panel\\)'}\\)`));
     assert.equal(curDecl['border-color'], `color-mix(in srgb,var(--accent) ${isDark ? '58%' : '46%'},transparent)`);
     assert.match(curDecl['box-shadow'], /inset 0 1px 0 rgba\(255,255,255,/);
-    const barDecl = cssDeclarations(root, `${current}::after`);
-    assert.equal(barDecl.content, "''"); assert.equal(barDecl.position, 'absolute'); assert.equal(barDecl.width, '3px');
-    assert.equal(barDecl.background, 'var(--accent)'); assert.equal(barDecl['pointer-events'], 'none');
+    assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-session\[data-current=true\]::after/);
     assert.match(cssRule(root, `${current} .title`), /font-weight:620/);
     assert.match(cssDeclarations(root, `${current}:hover`).background, new RegExp(`linear-gradient\\(90deg,color-mix\\(in srgb,var\\(--accent\\) ${isDark ? '34%,var\\(--selected\\)' : '24%,var\\(--panel\\)'}\\)`));
     assert.equal(cssRule(root, '.tree-session:focus'), 'outline:none');
@@ -2306,8 +2307,8 @@ test('#149 当前树会话：双主题清晰高对比底边、独立发光短指
     assert.ok(css.indexOf('.session-row[aria-selected=true]{') < css.indexOf(`${selected}{`));
     assert.ok(css.indexOf(`${selected}{`) < css.indexOf(`${current}{`));
     assert.ok(css.indexOf(`${selected}:hover{`) < css.indexOf(`${current}:hover{`));
-    assert.match(cssDeclarations(root, selected)['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
-    assert.match(cssDeclarations(root, '.tree-scroll summary:hover,.tree-scroll summary:focus-visible,.tree-scroll summary:focus-within')['box-shadow'], /inset 3px 0 0 var\(--accent\)/);
+    assert.equal(cssDeclarations(root, selected)['box-shadow'], undefined);
+    assert.doesNotMatch(cssDeclarations(root, '.tree-scroll summary:hover,.tree-scroll summary:focus-visible,.tree-scroll summary:focus-within')['box-shadow'], /inset 3px 0 0/);
     assert.equal(cssDeclarations(root, '.tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before').left, '-10px');
   }
 });
@@ -2326,7 +2327,8 @@ test('#149 原生当前态：虚拟行转移、无微标仍高亮、主题热更
     controller.updateOptions({ themeMode, isDark, accentPreset }); const theme = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
     assert.equal(style(), sheet); assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
     assert.ok(sheet.textContent.includes(`[${attr}="1"]{background:linear-gradient(90deg,color-mix(in srgb,${theme.accent} ${isDark ? 28 : 19}%,`));
-    assert.ok(sheet.textContent.includes(`box-shadow:inset 3px 0 0 ${theme.accent},inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${isDark ? 56 : 42}%,transparent)!important`));
+    assert.ok(sheet.textContent.includes(`box-shadow:inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${isDark ? 56 : 42}%,transparent)!important`));
+    assert.doesNotMatch(sheet.textContent, /inset (?:2\.5|3)px 0 0 /);
     assert.ok(sheet.textContent.includes('[data-testid="conversation-row-sidebar"]:hover,[data-testid="conversation-row-sidebar"]:focus-within{'));
     assert.doesNotMatch(sheet.textContent, /position:|transform:|z-index:|backdrop-filter/);
   }

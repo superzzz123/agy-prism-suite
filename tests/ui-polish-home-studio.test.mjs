@@ -60,11 +60,14 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
   const menuCssDark = buildMenuCss('obsidian', true, 'prism');
   const menuCssLight = buildMenuCss('crystal', false, 'prism');
   assert.match(menuCssDark, /button\.item:hover,\s*button\.item\.is-sub-open,\s*button\.item:focus-visible/, '自建菜单应覆盖 hover/展开/键盘聚焦态');
-  assert.match(menuCssDark, /inset 2\.5px 0 0 /, '自建菜单高亮应带 2.5px 左侧指示条');
-  assert.match(menuCssLight, /inset 2\.5px 0 0 /, '浅色主题自建菜单高亮应带 2.5px 左侧指示条');
+  assert.match(menuCssDark, /inset 0 0 0 1px /, '自建菜单高亮应带 1px 细描边');
+  assert.match(menuCssLight, /inset 0 0 0 1px /, '浅色主题自建菜单高亮应带 1px 细描边');
+  assert.doesNotMatch(menuCssDark, /inset (?:2\.5|3)px 0 0 /, '自建菜单不应再叠加左侧竖直强调条');
+  assert.doesNotMatch(menuCssLight, /inset (?:2\.5|3)px 0 0 /, '浅色主题自建菜单不应再叠加左侧竖直强调条');
 
   const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
   const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
+  const polishSrc = readFileSync(join(ROOT, 'src/cdp-layer/host-surface-polish.ts'), 'utf8');
   const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
 
   assert.match(
@@ -85,13 +88,15 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
   assert.match(
     clientSrc,
     /\[id\^="typeahead-item-"\]\[aria-selected="true"\]\s*\.w-full\.bg-secondary/,
-    '必须清除 Typeahead 选中项内层 .bg-secondary 实色遮挡以透出外层高亮与左指示条'
+    '必须清除 Typeahead 选中项内层 .bg-secondary 实色遮挡以透出外层高亮'
   );
   assert.match(
     clientSrc,
     /\[id\^="typeahead-item-"\]\[role="option"\]\[aria-selected="false"\]:hover/,
     'Typeahead 未选中项在鼠标静置悬停时应降级为轻柔底色，避免与键盘选中项双高亮混淆'
   );
+  assert.doesNotMatch(clientSrc, /inset (?:2\.5|3)px 0 0 /, '原生菜单/补全项/侧栏行不应再叠加左侧竖直强调条');
+  assert.doesNotMatch(polishSrc, /inset (?:2\.5|3)px 0 0 |conversation-row-sidebar"\]\[aria-current="page"\]::before/, '精修层侧栏行不应再叠加左侧竖直强调条');
   assert.match(fxSrc, /scanVisibleOverlayPortals/, 'PrismInteractiveFx 应具备活跃弹层扫描与退让机制');
   assert.match(fxSrc, /\[data-mention-menu\]/, '弹层扫描应识别斜杠/提及补全菜单以防光学层与桌宠穿透');
   assert.match(fxSrc, /if \(!overlaySuppressed && this\.pointerOpacity > 0\.02 && this\.cachedRects\.length > 0\)/, '弹层打开时禁止透画背后侧栏卡片边框');
