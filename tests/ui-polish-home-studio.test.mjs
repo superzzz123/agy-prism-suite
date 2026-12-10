@@ -147,7 +147,9 @@ test('3. 思考等级切换条上下结构与加高轨道门禁', async () => {
 test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Tab 尺寸恒定门禁', async () => {
   const {
     HOME_STUDIO_HOST_ID,
+    HOME_STUDIO_NATIVE_HIDDEN_ATTR,
     buildHomeStudioCss,
+    collectNativeHomeWelcomeTargets,
     computeHomeStudioLayoutMetrics,
     formatCompactCost,
     formatCompactTokens,
@@ -220,6 +222,8 @@ test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Ta
   assert.match(studioCss, /\.hs-recent-item/, '应提供最近会话快捷续聊样式');
   assert.match(studioCss, /\.hs-body-slot\s*\{[\s\S]*flex:\s*1 1 auto;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;/, '内容区应为固定卡片内的弹性滚动槽，防止切 Tab 撑缩卡片');
   assert.match(studioCss, /\.hs-ranges\[data-hidden="1"\]\s*\{[\s\S]*visibility:\s*hidden;/, '隐藏周期切换器应默认占位防头部高度/排版抖动');
+  assert.match(studioCss, /\.hs-shell\[data-compact="1"\]\s+\.hs-kpi\b/, '紧凑档应具备 KPI 紧凑间距规则防止底栏裁切');
+  assert.match(studioCss, /\.hs-shell\[data-hidden-card="1"\]\[data-native-restored="1"\]/, '收起卡片还原原生欢迎区时应提供顶部轻量停靠样式防双问候重叠');
   assert.doesNotMatch(studioCss, /\.hs-canvas\b/, '新建会话不应再保留整屏背景画布样式');
 
   // 布局几何纯函数校验：宽高与纵坐标仅取决于窗口锚点，切换 Tab 完全不变
@@ -231,11 +235,13 @@ test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Ta
     composerLeft: 440,
     composerTop: 710,
     composerWidth: 740,
-    composerBottom: 820
+    composerBottom: 820,
+    hasNativeHomeGreeting: true
   };
   const mStudio = computeHomeStudioLayoutMetrics(anchor, 'studio');
   assert.equal(mStudio.visible, true);
   assert.equal(mStudio.hideCard, false);
+  assert.equal(mStudio.suppressNativeHome, true, '工作台展开态必须请求零重排隐藏宿主原生欢迎区');
   assert.equal(mStudio.cardWidth, 668);
   assert.ok(mStudio.cardHeight > 0 && mStudio.cardHeight <= 472, `卡片应锁定固定高度，实际 ${mStudio.cardHeight}`);
   assert.deepEqual(
@@ -246,6 +252,96 @@ test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Ta
   const mMinimal = computeHomeStudioLayoutMetrics(anchor, 'minimal');
   assert.equal(mMinimal.hideCard, true);
   assert.equal(mMinimal.cardHeight, 0);
+  assert.equal(mMinimal.suppressNativeHome, false, '收起卡片时必须还原宿主原生欢迎区与快捷引导列表');
+  assert.equal(mMinimal.shellTop, 8, '存在宿主原生欢迎区且收起卡片时应贴顶停靠，避免落到页面中部重叠');
+
+  // 紧凑档高度门禁：availH=380 时卡片高度应不低于 252px 以完整展示 2 行 6 格 KPI
+  const compactAnchor = {
+    stageLeft: 260,
+    stageTop: 52,
+    stageWidth: 1080,
+    stageHeight: 600,
+    composerLeft: 420,
+    composerTop: 520,
+    composerWidth: 680,
+    composerBottom: 600,
+    hasNativeHomeGreeting: true
+  };
+  const mCompact = computeHomeStudioLayoutMetrics(compactAnchor, 'studio');
+  assert.equal(mCompact.compact, true);
+  assert.equal(mCompact.hideCard, false);
+  assert.ok(mCompact.cardHeight >= 252, `紧凑档卡片高度应足够展示全部 6 格 KPI，实际 ${mCompact.cardHeight}`);
+
+  // 宿主原生欢迎区精准收集单测：覆盖嵌套包装与同级兄弟提示列表，且绝不触碰标题栏/主输入框/全局容器
+  assert.equal(HOME_STUDIO_NATIVE_HIDDEN_ATTR, 'data-agy-prism-home-native-hidden');
+  const makeMockEl = (tag, opts = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      testid: opts.testid || '',
+      role: opts.role || '',
+      rect: opts.rect || { top: 0, bottom: 0, height: 0, width: 0 },
+      parentElement: null,
+      children: [],
+      append(child) {
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      contains(other) {
+        for (let cur = other; cur; cur = cur.parentElement) if (cur === el) return true;
+        return false;
+      },
+      getBoundingClientRect() { return el.rect; },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s.startsWith('#')) return el.id === s.slice(1);
+          const tidEq = s.match(/^\[data-testid="([^"]+)"\]$/);
+          if (tidEq) return el.testid === tidEq[1];
+          const tidHas = s.match(/^\[data-testid\*="([^"]+)"\]$/);
+          if (tidHas) return el.testid.includes(tidHas[1]);
+          const roleEq = s.match(/^\[role="([^"]+)"\]$/);
+          if (roleEq) return el.role === roleEq[1];
+          return el.tagName === s.toUpperCase();
+        });
+      },
+      closest(sel) {
+        for (let cur = el; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur;
+        return null;
+      },
+      querySelector(sel) {
+        for (const child of el.children) {
+          if (child.matches(sel)) return child;
+          const hit = child.querySelector(sel);
+          if (hit) return hit;
+        }
+        return null;
+      }
+    };
+    return el;
+  };
+  const convView = makeMockEl('div', { testid: 'conversation-view', rect: { top: 0, bottom: 860, height: 860, width: 1100 } });
+  const headerEl = convView.append(makeMockEl('header', { role: 'banner', rect: { top: 0, bottom: 48, height: 48, width: 1100 } }));
+  const stackEl = convView.append(makeMockEl('div', { rect: { top: 48, bottom: 840, height: 792, width: 1100 } }));
+  const logoEl = stackEl.append(makeMockEl('div', { rect: { top: 120, bottom: 164, height: 44, width: 44 } }));
+  const greetingWrap = stackEl.append(makeMockEl('div', { rect: { top: 170, bottom: 224, height: 54, width: 520 } }));
+  greetingWrap.append(makeMockEl('h1', { testid: 'home-greeting', rect: { top: 172, bottom: 220, height: 48, width: 500 } }));
+  const suggestionsEl = stackEl.append(makeMockEl('div', { rect: { top: 236, bottom: 390, height: 154, width: 560 } }));
+  const composerDock = stackEl.append(makeMockEl('div', { rect: { top: 690, bottom: 810, height: 120, width: 740 } }));
+  const composerEl = composerDock.append(makeMockEl('div', { testid: 'agent-input-box', rect: { top: 696, bottom: 804, height: 108, width: 740 } }));
+  const mockDoc = { querySelector: (sel) => convView.querySelector(sel) };
+
+  const targets = collectNativeHomeWelcomeTargets(convView, composerEl, mockDoc, 48);
+  assert.ok(targets.includes(logoEl), '应包含同级原生 Logo 区块');
+  assert.ok(targets.includes(greetingWrap), '应包含原生 home-greeting 容器');
+  assert.ok(targets.includes(suggestionsEl), '应包含 home-greeting 下方原生快捷引导项容器');
+  assert.ok(!targets.includes(convView) && !targets.includes(stackEl), '绝不可隐藏对话区外层或主输入框祖先容器');
+  assert.ok(!targets.includes(headerEl), '绝不可隐藏顶部标题栏');
+  assert.ok(!targets.includes(composerDock) && !targets.includes(composerEl), '绝不可隐藏主输入框及其父容器');
+
+  const emptyDoc = { querySelector: () => null };
+  assert.deepEqual(collectNativeHomeWelcomeTargets(convView, composerEl, emptyDoc, 48), [], '无原生 home-greeting 的纯空白页不触碰任何宿主节点');
 
   const homeSrc = readFileSync(join(ROOT, 'src/cdp-layer/home-studio.ts'), 'utf8');
   assert.match(homeSrc, /z-index:2;/, '新建对话舞台必须固定在低层级 z-index:2，绝不遮挡桌宠或弹窗');
@@ -312,5 +408,6 @@ test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Ta
   const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
   const distSidecar = readFileSync(join(ROOT, 'dist/cdp-sidecar.mjs'), 'utf8');
   assert.ok(distClient.includes('agy-prism-l2-home-stage'), 'dist/cdp-client.js 应打包新建对话光学工作台');
+  assert.ok(distClient.includes('data-agy-prism-home-native-hidden'), 'dist/cdp-client.js 应打包原生欢迎区零重排可逆隐藏逻辑');
   assert.ok(distSidecar.includes('home_studio_stats_result'), 'dist/cdp-sidecar.mjs 应打包侧车统计桥接');
 });

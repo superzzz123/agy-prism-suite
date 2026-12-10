@@ -25,14 +25,16 @@ import {
 type AccentPalette = ReturnType<typeof resolveAccentPalette>;
 
 export const HOME_STUDIO_HOST_ID = 'agy-prism-l2-home-stage';
+export const HOME_STUDIO_NATIVE_HIDDEN_ATTR = 'data-agy-prism-home-native-hidden';
 const HOME_STUDIO_MODE_STORAGE_KEY = 'agy-prism-home-studio-mode';
 const HOME_STUDIO_TAB_STORAGE_KEY = 'agy-prism-home-studio-tab';
 const HOME_STUDIO_RANGE_STORAGE_KEY = 'agy-prism-home-studio-range';
 
 const MASCOT_CLEARANCE_PX = 88;
-const STUDIO_TOP_CHROME_H = 66;
+const STUDIO_TOP_CHROME_H = 76;
+const STUDIO_TOP_CHROME_NARROW_H = 104;
 const STUDIO_FIXED_CARD_H = 472;
-const STUDIO_COMPACT_CARD_H = 236;
+const STUDIO_COMPACT_CARD_H = 256;
 
 export type HomeStudioTab = 'overview' | 'models' | 'quotas' | 'recent';
 export type HomeStudioRange = Extract<UsageTimeRange, '7d' | '30d' | 'all'>;
@@ -123,6 +125,8 @@ export interface HomeStudioOptions {
   onRequestStats: (range: HomeStudioRange) => Promise<HomeStudioStatsPayload | null>;
   onRefreshQuota?: () => void;
   onSwitchSession?: (conversationId: string) => void;
+  /** 当工作台卡片展开/收起或离场需要同步隐藏或还原宿主原生欢迎区时触发。 */
+  onNativeOverlayStateChange?: (suppressNative: boolean) => void;
 }
 
 /** 宿主空白对话区域几何锚点快照。@author wangrong */
@@ -135,6 +139,7 @@ export interface HomeStageAnchorRect {
   composerTop: number;
   composerWidth: number;
   composerBottom: number;
+  hasNativeHomeGreeting?: boolean;
 }
 
 /** 新建对话工作台稳定布局几何（仅取决于窗口锚点与展开模式，与当前内容标签无关）。@author wangrong */
@@ -143,6 +148,7 @@ export interface HomeStudioLayoutMetrics {
   hideCard: boolean;
   compact: boolean;
   narrow: boolean;
+  suppressNativeHome: boolean;
   cardWidth: number;
   cardHeight: number;
   shellHeight: number;
@@ -172,6 +178,7 @@ export function computeHomeStudioLayoutMetrics(
       hideCard,
       compact,
       narrow,
+      suppressNativeHome: false,
       cardWidth,
       cardHeight: 0,
       shellHeight: 0,
@@ -180,28 +187,140 @@ export function computeHomeStudioLayoutMetrics(
     };
   }
 
+  const topChromeH = narrow ? STUDIO_TOP_CHROME_NARROW_H : STUDIO_TOP_CHROME_H;
   let cardHeight = 0;
   if (!hideCard) {
-    const maxCardAvailH = Math.max(152, availH - STUDIO_TOP_CHROME_H - 24);
+    const maxCardAvailH = Math.max(152, availH - topChromeH - 16);
     const targetCardH = compact ? STUDIO_COMPACT_CARD_H : STUDIO_FIXED_CARD_H;
     cardHeight = Math.round(Math.min(maxCardAvailH, targetCardH));
   }
-  const shellHeight = hideCard ? 60 : STUDIO_TOP_CHROME_H + cardHeight;
+  const suppressNativeHome = !hideCard;
+  const nativeRestored = hideCard && Boolean(anchor.hasNativeHomeGreeting);
+  const shellHeight = nativeRestored ? 32 : hideCard ? 64 : topChromeH + cardHeight;
   const shellLeft = Math.round(Math.max(20, Math.min(sw - cardWidth - 20, composerCenterX - cardWidth * 0.5)));
   const topSpace = Math.max(14, Math.min(availH - shellHeight, Math.round((availH - shellHeight) * 0.42)));
-  const shellTop = Math.max(12, topSpace);
+  const shellTop = nativeRestored ? 8 : Math.max(12, topSpace);
 
   return {
     visible: true,
     hideCard,
     compact,
     narrow,
+    suppressNativeHome,
     cardWidth,
     cardHeight,
     shellHeight,
     shellLeft,
     shellTop
   };
+}
+
+const PROTECTED_HOME_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ASIDE', 'HEADER', 'NAV', 'SCRIPT', 'STYLE']);
+const PROTECTED_HOME_CONTAINER_SELECTOR = [
+  '#root',
+  '#app',
+  '[data-testid="conversation-view"]',
+  '[data-testid="conversation-list-sidebar"]',
+  '[data-testid="autoscroll-viewport"]',
+  '[role="banner"]',
+  '[role="dialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-base-ui-portal]',
+  '[data-radix-portal]',
+  '[data-floating-ui-portal]',
+  '[data-testid*="header"]',
+  '[data-testid*="topbar"]',
+  '[data-testid*="titlebar"]',
+  '[data-testid*="breadcrumb"]',
+  '[data-testid="forked-from-banner"]',
+  '[data-testid="custom-window-controls"]'
+].join(', ');
+const CONVERSATION_TURN_SELECTOR =
+  '[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]';
+
+function isProtectedNativeHomeNode(
+  el: HTMLElement,
+  convView: HTMLElement | null,
+  primaryComposer: HTMLElement | null
+): boolean {
+  if (el === convView) return true;
+  if (PROTECTED_HOME_TAGS.has(el.tagName)) return true;
+  if (el.id && el.id.startsWith('agy-prism-')) return true;
+  if (primaryComposer && (el === primaryComposer || el.contains(primaryComposer) || primaryComposer.contains(el))) {
+    return true;
+  }
+  try {
+    if (typeof el.matches === 'function' && el.matches(PROTECTED_HOME_CONTAINER_SELECTOR)) return true;
+    if (typeof el.querySelector === 'function') {
+      if (el.querySelector(CONVERSATION_TURN_SELECTOR)) return true;
+      if (el.querySelector('header, [role="banner"], [data-testid="forked-from-banner"], [data-testid="custom-window-controls"]')) {
+        return true;
+      }
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 精准收集新建对话空白页中宿主原生的欢迎区与快捷引导列表节点，
+ * 用于在光学工作台展开期间做零重排可逆隐藏，绝不触碰全局容器、标题栏或主输入框祖先。
+ * @author wangrong
+ */
+export function collectNativeHomeWelcomeTargets(
+  convView: HTMLElement | null,
+  primaryComposer: HTMLElement | null,
+  doc: Document | null | undefined = typeof document !== 'undefined' ? document : null,
+  headerBottom = 0
+): HTMLElement[] {
+  if (!doc || typeof doc.querySelector !== 'function') return [];
+  const greeting = doc.querySelector<HTMLElement>('[data-testid="home-greeting"]');
+  if (!greeting) return [];
+  try {
+    if (
+      typeof greeting.closest === 'function' &&
+      greeting.closest('[data-testid="conversation-list-sidebar"], aside, [role="dialog"], [data-base-ui-portal], [data-radix-portal]')
+    ) {
+      return [];
+    }
+  } catch {
+    // 忽略受限 DOM 环境 closest 异常
+  }
+  if (convView && typeof convView.contains === 'function' && !convView.contains(greeting)) return [];
+  if (isProtectedNativeHomeNode(greeting, convView, primaryComposer)) return [];
+
+  // 1. 从 home-greeting 向上收束到不含主输入框、标题栏与全局容器的最高欢迎子树
+  let welcomeRoot: HTMLElement = greeting;
+  let depth = 0;
+  while (welcomeRoot.parentElement && depth < 8) {
+    const parent = welcomeRoot.parentElement;
+    if (isProtectedNativeHomeNode(parent, convView, primaryComposer)) break;
+    welcomeRoot = parent;
+    depth += 1;
+  }
+
+  const targets = new Set<HTMLElement>([welcomeRoot]);
+  const sharedParent = welcomeRoot.parentElement;
+  if (!sharedParent || !sharedParent.children) return [...targets];
+
+  // 2. 收集同级位于主输入框上方、标题栏下方的原生 Logo / 快捷引导提示列表兄弟块
+  const composerRect = primaryComposer?.getBoundingClientRect?.();
+  const hasComposerGeom = Boolean(composerRect && composerRect.height > 0 && composerRect.top > 0);
+  const siblings = sharedParent.children;
+  for (let i = 0; i < siblings.length; i += 1) {
+    const sib = siblings[i] as HTMLElement | undefined;
+    if (!sib || sib === welcomeRoot || targets.has(sib)) continue;
+    if (isProtectedNativeHomeNode(sib, convView, primaryComposer)) continue;
+    const rect = sib.getBoundingClientRect?.();
+    if (rect && rect.height > 0) {
+      if (headerBottom > 0 && rect.bottom <= headerBottom + 4) continue;
+      if (hasComposerGeom && rect.top >= composerRect!.top + 8) continue;
+    }
+    targets.add(sib);
+  }
+  return [...targets];
 }
 
 interface BookReference {
@@ -467,6 +586,39 @@ export function buildHomeStudioCss(
     }
     .hs-shell[data-hidden-card="1"] .hs-card {
       display: none;
+    }
+    /* 收起卡片且恢复宿主原生欢迎区时，仅保留顶部右上角轻量恢复胶囊，避免与原生问候与引导项冲突 */
+    .hs-shell[data-hidden-card="1"][data-native-restored="1"] {
+      gap: 4px;
+    }
+    .hs-shell[data-hidden-card="1"][data-native-restored="1"] .hs-greet-left,
+    .hs-shell[data-hidden-card="1"][data-native-restored="1"] .hs-ctx-strip {
+      display: none;
+    }
+    .hs-shell[data-hidden-card="1"][data-native-restored="1"] .hs-greeting {
+      justify-content: flex-end;
+    }
+    /* 紧凑高度档适当收紧卡片内距与 KPI 间距，确保 6 格 KPI 完整呈现不被底栏截断 */
+    .hs-shell[data-compact="1"] {
+      gap: 8px;
+    }
+    .hs-shell[data-compact="1"] .hs-card {
+      padding: 10px 12px 9px;
+      gap: 8px;
+    }
+    .hs-shell[data-compact="1"] .hs-kpis {
+      gap: 6px;
+    }
+    .hs-shell[data-compact="1"] .hs-kpi {
+      padding: 6px 9px;
+      gap: 2px;
+    }
+    .hs-shell[data-compact="1"] .hs-kpi-val {
+      font-size: 14px;
+      line-height: 18px;
+    }
+    .hs-shell[data-compact="1"] .hs-foot {
+      padding-top: 6px;
     }
 
     /* 顶段：编辑部风棱镜问候行 */
@@ -1211,6 +1363,7 @@ export class PrismHomeStudioController {
   private rangesBoxEl: HTMLElement | null = null;
 
   private active = false;
+  private nativeSuppressed = false;
   private disposed = false;
   private reducedMotion = false;
   private anchor: HomeStageAnchorRect | null = null;
@@ -1316,8 +1469,20 @@ export class PrismHomeStudioController {
     }
   }
 
+  private setNativeSuppressed(next: boolean): void {
+    if (this.nativeSuppressed === next) return;
+    this.nativeSuppressed = next;
+    this.opts.onNativeOverlayStateChange?.(next);
+  }
+
+  /** 返回当前工作台是否处于抑制宿主原生欢迎区的活跃展开状态。 */
+  public shouldSuppressNativeHome(): boolean {
+    return this.active && this.nativeSuppressed;
+  }
+
   /** 离开空白页时停靠卸载 DOM（保留统计内存缓存以便秒开）。 */
   public park(): void {
+    this.setNativeSuppressed(false);
     if (!this.active && !this.host) return;
     this.active = false;
     this.host?.remove();
@@ -1574,6 +1739,8 @@ export class PrismHomeStudioController {
     this.shellEl.dataset.hiddenCard = metrics.hideCard ? '1' : '0';
     this.shellEl.dataset.compact = metrics.compact ? '1' : '0';
     this.shellEl.dataset.narrow = metrics.narrow ? '1' : '0';
+    this.shellEl.dataset.nativeRestored = metrics.hideCard && anchor.hasNativeHomeGreeting ? '1' : '0';
+    this.setNativeSuppressed(metrics.suppressNativeHome);
 
     if (!metrics.visible) {
       this.shellEl.style.display = 'none';

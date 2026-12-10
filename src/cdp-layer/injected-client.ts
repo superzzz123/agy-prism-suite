@@ -103,7 +103,9 @@ import { StreamInkHighlightController } from './stream-highlight.js';
 import { AmbientWallpaperController } from './ambient-wallpaper.js';
 import {
   HOME_STUDIO_HOST_ID,
+  HOME_STUDIO_NATIVE_HIDDEN_ATTR,
   PrismHomeStudioController,
+  collectNativeHomeWelcomeTargets,
   isBlankNewConversationStage,
   isUntitledConversationTitle,
   type HomeStageAnchorRect,
@@ -1108,6 +1110,12 @@ function buildHostSafeCss(
   [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"]:hover {
     background-color: ${isDark ? `rgba(${accentRgb}, 0.32)` : `rgba(${accentRgb}, 0.21)`} !important;
     box-shadow: inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.68)` : `rgba(${accentRgb}, 0.52)`} !important;
+  }
+  /* 新建对话光学工作台展开期间对宿主原生欢迎语与引导列表做零重排可逆隐藏（收起/离场立即移除属性还原） */
+  [${HOME_STUDIO_NATIVE_HIDDEN_ATTR}="1"] {
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
   }
   .mlab-fly-drop {
     position: fixed; width: 26px; height: 26px; border-radius: 6px;
@@ -2828,6 +2836,9 @@ function purgeAllLegacyNodes(): void {
   for (const bar of document.querySelectorAll(`[${INLINE_BAR_ATTR}]`)) {
     bar.remove();
   }
+  for (const node of document.querySelectorAll(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}]`)) {
+    node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
+  }
 }
 
 function isTopLevelFrame(): boolean {
@@ -3135,6 +3146,51 @@ function bootstrapLayer2(): void {
   disposers.push(() => wallpaperCtrl.dispose());
 
   // 1.16 新建对话空白页光学地平线与 Smoked Obsidian Studio 工作台（覆盖无 UUID 首页与带 UUID 的 Untitled Conversation 空会话，离场即 Park 并回收显存）
+  const hiddenNativeHomeNodes = new Set<HTMLElement>();
+  const restoreNativeHomeWelcome = () => {
+    for (const node of hiddenNativeHomeNodes) {
+      try {
+        node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
+      } catch {
+        // 忽略已卸载节点异常
+      }
+    }
+    hiddenNativeHomeNodes.clear();
+    try {
+      const stale = document.querySelectorAll<HTMLElement>(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}="1"]`);
+      for (let i = 0; i < stale.length; i += 1) {
+        stale[i].removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
+      }
+    } catch {
+      // 忽略异常
+    }
+  };
+  const applyNativeHomeSuppression = (suppress: boolean, primaryComposer: HTMLElement | null) => {
+    if (!suppress) {
+      restoreNativeHomeWelcome();
+      return;
+    }
+    const headerBottom = extractConversationHeaderInfo().headerBottom;
+    const nextTargets = new Set(
+      collectNativeHomeWelcomeTargets(findPrimaryConversationView(), primaryComposer, document, headerBottom)
+    );
+    for (const prev of [...hiddenNativeHomeNodes]) {
+      if (!nextTargets.has(prev) || !prev.isConnected) {
+        try {
+          prev.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
+        } catch {
+          // 忽略已卸载节点异常
+        }
+        hiddenNativeHomeNodes.delete(prev);
+      }
+    }
+    for (const target of nextTargets) {
+      if (target.getAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR) !== '1') {
+        target.setAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR, '1');
+      }
+      hiddenNativeHomeNodes.add(target);
+    }
+  };
   const homeStudioCtrl = new PrismHomeStudioController({
     themeMode: CFG.themeMode,
     isDark: isDarkInit,
@@ -3157,6 +3213,10 @@ function bootstrapLayer2(): void {
     },
     onSwitchSession: (conversationId) => {
       switchSession(conversationId);
+    },
+    onNativeOverlayStateChange: (suppress) => {
+      const composer = findMainComposerAndEditor(null).composer;
+      applyNativeHomeSuppression(suppress, composer);
     }
   });
   let homeStudioDeferredTimer: number | null = null;
@@ -3176,6 +3236,7 @@ function bootstrapLayer2(): void {
       homeStudioDeferredTimer = null;
     }
     homeStudioCtrl.dispose();
+    restoreNativeHomeWelcome();
   });
 
   /** 从主窗口顶部标题栏提取面包屑中的工作区名、会话标题与顶栏底边高度。 */
@@ -3316,15 +3377,15 @@ function bootstrapLayer2(): void {
       stageTop = minTop;
       stageHeight = Math.max(0, stageHeight - delta);
     }
-    // 若宿主渲染了可见的原生 home-greeting，自动避让到其下方以免欢迎标题重叠
+    // 探测宿主是否渲染了原生 home-greeting（工作台展开期以零重排属性隐藏，不再扣减 stageTop 挤压卡片高度）
     const nativeGreeting = document.querySelector<HTMLElement>('[data-testid="home-greeting"]');
-    if (nativeGreeting) {
+    let hasNativeHomeGreeting = false;
+    if (nativeGreeting && !nativeGreeting.closest('[data-testid="conversation-list-sidebar"], aside')) {
       const ncs = window.getComputedStyle(nativeGreeting);
       const nr = nativeGreeting.getBoundingClientRect();
-      if (ncs.display !== 'none' && ncs.visibility !== 'hidden' && nr.height > 12 && nr.bottom > stageTop && nr.bottom < cr.top - 120) {
-        const delta = Math.round(nr.bottom + 8 - stageTop);
-        stageTop += delta;
-        stageHeight = Math.max(0, stageHeight - delta);
+      const hiddenByUs = Boolean(nativeGreeting.closest(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}="1"]`));
+      if (ncs.display !== 'none' && (hiddenByUs || ncs.visibility !== 'hidden') && nr.height > 12) {
+        hasNativeHomeGreeting = true;
       }
     }
     return {
@@ -3335,7 +3396,8 @@ function bootstrapLayer2(): void {
       composerLeft: cr.left,
       composerTop: cr.top,
       composerWidth: cr.width,
-      composerBottom: cr.bottom
+      composerBottom: cr.bottom,
+      hasNativeHomeGreeting
     };
   };
 
@@ -3390,10 +3452,15 @@ function bootstrapLayer2(): void {
       : findMainComposerAndEditor(null).composer;
     if (!composer || !isCurrentBlankHomeStage()) {
       homeStudioCtrl.sync(false, null);
+      restoreNativeHomeWelcome();
       return;
     }
     syncHomeStudioWorkspaceContext();
     homeStudioCtrl.sync(true, measureHomeStageAnchor(composer));
+    // 幂等补藏晚于首次渲染异步挂载出来的宿主原生快捷引导列表
+    if (homeStudioCtrl.shouldSuppressNativeHome()) {
+      applyNativeHomeSuppression(true, composer);
+    }
   };
 
   // 1.18 统一 DOM 观察总线、临界自动压缩守卫与草稿/分支微胶囊

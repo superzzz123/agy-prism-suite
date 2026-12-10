@@ -13,9 +13,71 @@ export const SIDEBAR_BADGE_ATTR = 'data-agy-prism-sidebar-badge';
 export const SIDEBAR_ACTIVE_ATTR = 'data-agy-prism-sidebar-active';
 export const SIDEBAR_LOCATE_PULSE_ATTR = 'data-agy-prism-locate-pulse';
 export const SIDEBAR_TREE_HOST_ID = 'agy-prism-l2-sidebar-tree';
+export const SIDEBAR_TREE_BASE_Z_INDEX = 25;
+export const SIDEBAR_TREE_MAX_Z_INDEX = 45;
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
 export const DEFAULT_FOLDER_PAGE_SIZE = 10;
 const SIDEBAR_CONTAINER_SELECTOR = 'aside, [data-testid="sidebar"], [role="navigation"]';
+
+/**
+ * 动态探测侧栏分区树浮层的安全 z-index：
+ * 始终高于侧栏内部的粘性/抬层标题栏（常见 Tailwind z-10 / z-20），
+ * 同时严格低于宿主全局设置弹窗与 Portal（常见 z-50 及以上）。
+ * @author wangrong
+ */
+export function resolveSidebarTreeZIndex(
+  anchor: HTMLElement | null | undefined,
+  container?: HTMLElement | null | undefined
+): number {
+  let maxLocalZ = 0;
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return SIDEBAR_TREE_BASE_Z_INDEX;
+  }
+  const anchorRect = anchor?.getBoundingClientRect?.();
+  const anchorTop = anchorRect?.top ?? 0;
+  const hasAnchorGeom = Boolean(anchorRect && anchorRect.height > 0);
+  const visited = new Set<Element>();
+  const queue: Array<{ el: HTMLElement; depth: number }> = [];
+  const enqueueChildren = (parent: HTMLElement | null | undefined, depth: number) => {
+    if (!parent || depth > 3) return;
+    const kids = parent.children;
+    if (!kids) return;
+    const limit = Math.min(kids.length, 24);
+    for (let i = 0; i < limit; i += 1) {
+      const child = kids[i] as HTMLElement | undefined;
+      if (!child || child.id === SIDEBAR_TREE_HOST_ID || visited.has(child)) continue;
+      visited.add(child);
+      queue.push({ el: child, depth });
+    }
+  };
+  enqueueChildren(anchor, 0);
+  if (container && container !== anchor) enqueueChildren(container, 0);
+
+  let inspected = 0;
+  while (queue.length > 0 && inspected < 48) {
+    const item = queue.shift()!;
+    const el = item.el;
+    inspected += 1;
+    let cs: CSSStyleDeclaration | null = null;
+    try {
+      cs = window.getComputedStyle(el);
+    } catch {
+      cs = null;
+    }
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const pos = cs.position;
+    if (pos === 'sticky' || pos === 'fixed' || pos === 'absolute' || pos === 'relative') {
+      const rawZ = Number.parseInt(cs.zIndex || '', 10);
+      if (Number.isFinite(rawZ) && rawZ > 0 && rawZ < SIDEBAR_TREE_MAX_Z_INDEX) {
+        const rect = el.getBoundingClientRect?.();
+        const nearTop = !hasAnchorGeom || !rect || rect.height <= 0 || Math.abs(rect.top - anchorTop) <= 120;
+        if (nearTop && rawZ > maxLocalZ) maxLocalZ = rawZ;
+      }
+    }
+    if (item.depth < 3) enqueueChildren(el, item.depth + 1);
+  }
+  return Math.min(SIDEBAR_TREE_MAX_Z_INDEX, Math.max(SIDEBAR_TREE_BASE_Z_INDEX, maxLocalZ + 1));
+}
 
 /** 原生虚拟列表与独立分区树的显示模式。@author wangrong */
 export type SidebarViewMode = 'native' | 'tree';
@@ -1100,7 +1162,7 @@ export class SidebarSwitcherController {
   private mount(id: string, positioning: string, html: string): HTMLElement {
     const existing = this.hosts.get(id); if (existing) return existing;
     const host = document.createElement('div'); host.id = id;
-    const layer = id === QUICK_SWITCHER_HOST_ID ? 2147483630 : id === DROPZONE_HOST_ID ? 2147483640 : id === SIDEBAR_TREE_HOST_ID ? 1 : 2147483605;
+    const layer = id === QUICK_SWITCHER_HOST_ID ? 2147483630 : id === DROPZONE_HOST_ID ? 2147483640 : id === SIDEBAR_TREE_HOST_ID ? SIDEBAR_TREE_BASE_Z_INDEX : 2147483605;
     host.style.cssText = `position:fixed;z-index:${layer};${positioning}`;
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style></style>${html}`;
@@ -1501,6 +1563,8 @@ export class SidebarSwitcherController {
     if (!container || !rect || rect.width < 120 || rect.height < 80) { host.style.display = 'none'; return; }
     // Keep the overlay in the sidebar stack and inherit its live theme without touching the virtual list.
     if (host.parentElement !== container) container.appendChild(host);
+    const targetZ = String(resolveSidebarTreeZIndex(anchor, container));
+    if (host.style.zIndex !== targetZ) host.style.zIndex = targetZ;
     host.style.display = 'block'; host.style.left = `${rect.left}px`; host.style.top = `${rect.top}px`; host.style.width = `${rect.width}px`;
     host.style.height = this.sidebarViewMode === 'native' ? '29px' : `${rect.height}px`;
     host.style.pointerEvents = this.sidebarViewMode === 'native' ? 'none' : 'auto';

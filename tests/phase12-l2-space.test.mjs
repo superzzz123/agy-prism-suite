@@ -3338,3 +3338,44 @@ test('新建会话与外部切换会话时自动清理旧选区，杜绝两个�
   h.emit(h.doc, 'keydown', { key: 'Enter', target: root.host, path: [rowB, root, root.host] });
   assert.deepEqual(highlightedIds(), ['b'], '键盘 Enter 切换会话后只能唯一高亮目标会话');
 });
+
+test('侧栏分区工具栏层级：始终高于宿主粘性顶栏且严格低于宿主全局 z-50 弹窗', (t) => {
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const stickyHeader = h.doc.createElement('div');
+  stickyHeader.className = 'sticky top-0 z-10';
+  stickyHeader.rect = { left: 14.5, top: 82.25, width: 280.25, height: 29, right: 294.75, bottom: 111.25 };
+  anchor.prepend(stickyHeader);
+
+  const highStickyHeader = h.doc.createElement('div');
+  highStickyHeader.className = 'sticky top-0 z-30';
+  highStickyHeader.rect = { left: 14.5, top: 84, width: 280.25, height: 29, right: 294.75, bottom: 113 };
+
+  const hostModal = h.doc.createElement('div');
+  hostModal.className = 'fixed z-50';
+  hostModal.rect = { left: 14.5, top: 82.25, width: 280.25, height: 300, right: 294.75, bottom: 382.25 };
+  anchor.appendChild(hostModal);
+
+  const prevComputed = h.win.getComputedStyle;
+  const styleMap = new Map([
+    [stickyHeader, { display: 'flex', visibility: 'visible', position: 'sticky', zIndex: '10' }],
+    [highStickyHeader, { display: 'flex', visibility: 'visible', position: 'sticky', zIndex: '30' }],
+    [hostModal, { display: 'block', visibility: 'visible', position: 'fixed', zIndex: '50' }]
+  ]);
+  h.win.getComputedStyle = (node) => styleMap.get(node) ?? prevComputed(node);
+  t.after(() => { h.win.getComputedStyle = prevComputed; });
+
+  assert.equal(sidebar.SIDEBAR_TREE_BASE_Z_INDEX, 25);
+  assert.equal(sidebar.resolveSidebarTreeZIndex(anchor, anchor.parentElement), 25, 'z-10 粘性顶栏时保持安全基准层 25，且忽略 z-50 弹窗');
+
+  anchor.prepend(highStickyHeader);
+  assert.equal(sidebar.resolveSidebarTreeZIndex(anchor, anchor.parentElement), 31, '宿主粘性顶栏升至 z-30 时应动态抬升到 31');
+
+  const controller = new sidebar.SidebarSwitcherController({ defaultSidebarViewMode: 'tree' });
+  h.cleanup.push(() => controller.dispose());
+  controller.syncSidebarTreeGeometry();
+  const host = h.root(sidebar.SIDEBAR_TREE_HOST_ID).host;
+  assert.equal(host.style.zIndex, '31', 'syncSidebarTreeGeometry 应同步应用动态安全 z-index');
+  assert.ok(Number(host.style.zIndex) < 50, '侧栏浮层 z-index 必须严格低于宿主 z-50 弹窗');
+  assert.ok(Number(host.style.cssText.match(/z-index:(\d+)/)[1]) >= 25, '初始挂载层级也应高于宿主 z-10/z-20 粘性顶栏');
+});
