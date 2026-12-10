@@ -328,7 +328,7 @@ test('M8.3 Sidecar 接线：安全逐主机探测、禁止重定向、远端禁�
     if (url.includes('10.0.0.8')) throw new Error('offline timeout');
     const host = url.includes('172.24.0.1') ? '127.0.0.1' : '8.8.8.8';
     return { ok: true, json: async () => [null, { type: 'page', id: 'bad', url: 'devtools://inspector', webSocketDebuggerUrl: 'ws://127.0.0.1/a' },
-      { type: 'page', id: 'good', url: 'file:///app.html', webSocketDebuggerUrl: `ws://${host}:9222/devtools/page/good` }] };
+      { type: 'page', id: 'good', url: 'file:///C:/Program%20Files/Antigravity/resources/app/index.html', webSocketDebuggerUrl: `ws://${host}:9222/devtools/page/good` }] };
   });
   const targets = await sidecar.listHubTargets(9222);
   assert.equal(targets.length, 1);
