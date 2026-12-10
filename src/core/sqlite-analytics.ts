@@ -35,6 +35,14 @@ import {
   firstString,
   nestedFields
 } from './protobuf.js';
+import {
+  buildConversationForkMeta,
+  buildGenerationDedupKey,
+  decodeSummaryForkField,
+  partitionForkGenerations,
+  readForkRecordFromOpenDb,
+  type ConversationForkRecord
+} from './fork-lineage.js';
 
 interface SqliteStatement {
   all: (...params: unknown[]) => Array<Record<string, unknown>>;
@@ -67,6 +75,10 @@ interface DecodedGeneration {
   timestampMs: number | null;
   status: 'ok' | 'error';
   modelName: string;
+  /** 后台实际路由模型（仅当与展示模型不一致时记录） */
+  routedModel?: string;
+  /** 脱敏短哈希去重键（基于 execution_id + request_id，供跨会话防双倍计费） */
+  dedupKey?: string;
   role: 'planner' | 'execution' | '';
   inputTokens: number;
   cacheReadTokens: number;
@@ -103,6 +115,7 @@ interface ParsedConversationDb {
   compactingInProgress: boolean;
   stepCount: number;
   lastTimestampMs: number;
+  forkRecord?: ConversationForkRecord;
 }
 
 // 持久化白名单：只保留模型名、时间和数值，不写标题、正文或 X-Ray 标签。
@@ -110,7 +123,11 @@ type HistoricalGeneration = [string, number | null, number, number, number, numb
   number | null, number | null, number | null, number, number, number];
 interface HistoricalCacheEntry {
   stamp: string;
-  summary: { lastTimestampMs: number; generations: HistoricalGeneration[] };
+  summary: {
+    lastTimestampMs: number;
+    generations: HistoricalGeneration[];
+    dedupKeys?: string[];
+  };
 }
 interface ConversationDbFile {
   conversationId: string;
@@ -167,6 +184,10 @@ export interface SummaryRow {
   notFullyIdle?: boolean;
   /** 官方 killed 标记（会话被终止/取消） */
   killed?: boolean;
+  /** Antigravity v2.39+ 顶级 Fork 父会话 ID（取自 raw_summary field 24，绝不与子代理 parentConversationId 混淆） */
+  forkedFromConversationId?: string;
+  /** 父会话是否存在派生子分支（取自 raw_summary field 29） */
+  hasChildForks?: boolean;
 }
 
 /** 单会话末条有意义步骤的轻量只读快照，用于辅助区分思考流式输出/运行/审批/异常。@author wangrong */
@@ -310,11 +331,21 @@ function decodeGenerationBlob(raw: Uint8Array, lightweight = false): DecodedGene
       ? Math.round((ttftMs ?? 0) + (streamingMs ?? 0))
       : null;
 
+  const primaryModel = firstString(chat, 21);
+  const altModel = firstString(chat, 19);
+  const modelName = primaryModel || altModel || 'Unknown';
+  const routedModel = primaryModel && altModel && primaryModel !== altModel ? primaryModel : '';
+  const executionId = firstString(gen, 4);
+  const requestId = firstString(usage, 11) || firstString(usage, 7);
+  const dedupKey = buildGenerationDedupKey(executionId, requestId);
+
   return {
     stepIndices,
     timestampMs: null,
     status: 'ok',
-    modelName: firstString(chat, 21) || firstString(chat, 19) || 'Unknown',
+    modelName,
+    ...(routedModel ? { routedModel } : {}),
+    ...(dedupKey ? { dedupKey } : {}),
     role,
     inputTokens: firstNumber(usage, 2, 0),
     cacheReadTokens: firstNumber(usage, 5, 0),
@@ -333,6 +364,7 @@ export class SqliteAnalyticsService {
   private readonly historicalCache = new Map<string, ParsedConversationDb>();
   private readonly fileListCache = new Map<string, { atMs: number; directoryStamp: string; files: ConversationDbFile[] }>();
   private summariesCache: { stamp: string; rows: Map<string, SummaryRow> } | null = null;
+  private btwParentsCache: { stamp: string; map: Map<string, string> } | null = null;
   private readonly tailStepCache = new Map<string, { stamp: string; info: ConversationTailStepInfo | null }>();
   private readonly richCache = new Map<string, { signature: string; atMs: number; data: RichUsageDashboardData }>();
   private readonly cacheDir?: string;
@@ -367,14 +399,16 @@ export class SqliteAnalyticsService {
         if (!rows.every((r) => Array.isArray(r) && r.length === 13 && typeof r[0] === 'string' && r[0].length <= 256
           && r.slice(1).every((n, i) => (n === null && [0, 6, 7, 8].includes(i))
             || (typeof n === 'number' && Number.isFinite(n) && n >= 0)) && (r[10] === 0 || r[10] === 1))) continue;
+        const dedupKeys = Array.isArray(entry.summary.dedupKeys) ? entry.summary.dedupKeys : [];
         this.historicalCache.set(filePath, {
           stamp: entry.stamp, lastTimestampMs: entry.summary.lastTimestampMs,
           compactionCount: 0, latestCompletedCompaction: null, compactingInProgress: false, stepCount: 0,
-          generations: rows.map((r) => ({
+          generations: rows.map((r, idx) => ({
             modelName: r[0], timestampMs: r[1], inputTokens: r[2], cacheReadTokens: r[3], outputTokens: r[4],
             thinkingTokens: r[5], responseTokens: r[6], ttftMs: r[7], streamingMs: r[8], durationMs: r[9],
             status: r[10] ? 'error' : 'ok', context: r[12] > 0 ? { usedTokens: r[11], maxTokens: r[12], categories: [] } : null,
-            stepIndices: [], role: ''
+            stepIndices: [], role: '',
+            ...(typeof dedupKeys[idx] === 'string' && /^[0-9a-f]{8,32}$/.test(dedupKeys[idx]) ? { dedupKey: dedupKeys[idx] } : {})
           }))
         });
       }
@@ -396,11 +430,14 @@ export class SqliteAnalyticsService {
       if (previous && !previous.isFile()) return;
       const entries: Record<string, HistoricalCacheEntry> = Object.create(null);
       for (const [filePath, parsed] of this.historicalCache) {
+        const dedupKeys = parsed.generations.map((g) => g.dedupKey || '');
+        const hasDedup = dedupKeys.some(Boolean);
         entries[filePath] = { stamp: parsed.stamp, summary: {
           lastTimestampMs: parsed.lastTimestampMs,
           generations: parsed.generations.map((g) => [g.modelName, g.timestampMs, g.inputTokens, g.cacheReadTokens,
             g.outputTokens, g.thinkingTokens, g.responseTokens, g.ttftMs, g.streamingMs, g.durationMs,
-            g.status === 'error' ? 1 : 0, g.context?.usedTokens ?? 0, g.context?.maxTokens ?? 0])
+            g.status === 'error' ? 1 : 0, g.context?.usedTokens ?? 0, g.context?.maxTokens ?? 0]),
+          ...(hasDedup ? { dedupKeys } : {})
         } };
       }
       tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
@@ -523,7 +560,8 @@ export class SqliteAnalyticsService {
           'workspace_uris',
           'status',
           'not_fully_idle',
-          'killed'
+          'killed',
+          'raw_summary'
         ].filter((col) => summaryCols.has(col));
         const selectList = ['conversation_id', ...optionalCols].join(', ');
         rows = db.prepare(`SELECT ${selectList} FROM conversation_summaries`).all();
@@ -579,6 +617,8 @@ export class SqliteAnalyticsService {
           r.last_user_input_step_index !== undefined && r.last_user_input_step_index !== null
             ? Number(r.last_user_input_step_index)
             : undefined;
+        const rawSummaryBlob = r.raw_summary instanceof Uint8Array ? r.raw_summary : null;
+        const forkInfo = decodeSummaryForkField(rawSummaryBlob);
         map.set(cid, {
           conversationId: cid,
           title: String(r.title ?? ''),
@@ -592,8 +632,25 @@ export class SqliteAnalyticsService {
           projectLabel: ftsLabel || wsName || '',
           ...(runStatus ? { runStatus } : {}),
           ...(r.not_fully_idle !== undefined ? { notFullyIdle: Number(r.not_fully_idle) === 1 } : {}),
-          ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {})
+          ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {}),
+          ...(forkInfo.forkedFromConversationId ? { forkedFromConversationId: forkInfo.forkedFromConversationId } : {}),
+          ...(forkInfo.hasChildForks ? { hasChildForks: true } : {})
         });
+      }
+      // 同步只读缓存 conversation_parents 表（存储 /btw 旁白分支到父会话的映射）
+      const btwMap = new Map<string, string>();
+      try {
+        const parentRows = db.prepare('SELECT conversation_id, parent_id FROM conversation_parents').all();
+        for (const pr of parentRows) {
+          const childCid = String(pr.conversation_id ?? '').trim();
+          const parentCid = String(pr.parent_id ?? '').trim();
+          if (childCid && parentCid) btwMap.set(childCid, parentCid);
+        }
+      } catch {
+        // 旧版库无 conversation_parents 表时保持空映射
+      }
+      if (readDbFingerprint(dbPath)?.stamp === fingerprint.stamp) {
+        this.btwParentsCache = { stamp: fingerprint.stamp, map: btwMap };
       }
       // 冻结缓存 Map 的写方法，既保持零拷贝同引用复用，又彻底防止调用方误改污染全局摘要缓存
       const readonlyGuard = () => {
@@ -615,6 +672,12 @@ export class SqliteAnalyticsService {
     } finally {
       db?.close();
     }
+  }
+
+  /** 只读获取 conversation_parents 表中的 /btw 旁白分支 -> 父会话映射 */
+  readBtwParentsMap(): Map<string, string> {
+    this.readSummariesMap();
+    return new Map(this.btwParentsCache?.map ?? []);
   }
 
   /**
@@ -793,6 +856,10 @@ export class SqliteAnalyticsService {
       db = new DatabaseSyncClass(filePath, { readOnly: true });
       db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
 
+      const selfCid = basename(filePath, '.db');
+      const forkRecord = readForkRecordFromOpenDb(db, selfCid);
+      const forkBase = forkRecord.forkBase;
+
       const generations: DecodedGeneration[] = [];
       try {
         for (const row of db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all()) {
@@ -849,7 +916,7 @@ export class SqliteAnalyticsService {
               // 忽略单步元数据解析失败
             }
           }
-          if (!lightweight && hasStepType && Number(r.step_type) === 23) {
+          if (!lightweight && hasStepType && Number(r.step_type) === 23 && idx >= forkBase) {
             // status: 1=PENDING, 2=RUNNING, 3=DONE, 4=ERROR, 5=CANCELED
             if (status === 3 || status === 0) {
               compactionCount++;
@@ -930,14 +997,20 @@ export class SqliteAnalyticsService {
         latestRunningCompactionIdx >= 0 &&
         (!latestCompletedCompaction || latestRunningCompactionIdx > latestCompletedCompaction.stepIdx);
 
+      // 历史全局统计（lightweight=true）直接切除父会话深拷贝前缀，从源头杜绝 Fork 重复计费
+      const effectiveGenerations = lightweight && forkBase > 0
+        ? partitionForkGenerations(generations, forkBase).ownGenerations
+        : generations;
+
       const parsed: ParsedConversationDb = {
         stamp,
-        generations,
+        generations: effectiveGenerations,
         compactionCount,
         latestCompletedCompaction,
         compactingInProgress,
         stepCount,
-        lastTimestampMs: fallbackMtime
+        lastTimestampMs: fallbackMtime,
+        ...(forkRecord.isFork || forkRecord.worktreeId ? { forkRecord } : {})
       };
 
       // 轻量统计绝不能覆盖单会话的完整 X-Ray 解析缓存。
@@ -971,15 +1044,25 @@ export class SqliteAnalyticsService {
     let streamMsSum = 0;
     let peakTps = 0;
     let costUsd = 0;
+    const forkRecord = parsed.forkRecord;
+    const forkBase = forkRecord?.forkBase ?? 0;
+    const { ownGenerations, inheritedGenerations, preForkContext } = partitionForkGenerations(parsed.generations, forkBase);
+    let inheritedTokens = 0;
+    for (const ig of inheritedGenerations) {
+      inheritedTokens += ig.inputTokens + ig.cacheReadTokens + ig.outputTokens;
+    }
+
     let latestModel = 'Unknown';
+    let routedModel = '';
     let plannerModel = '';
     let execModel = '';
     let latestContext: DecodedGeneration['context'] = null;
     const allTurns: SessionTurnPoint[] = [];
     let prevUsed = 0;
 
-    for (let i = 0; i < parsed.generations.length; i++) {
-      const g = parsed.generations[i];
+    // 单会话指标严格按本分支自有生成记录（ownGenerations）统计；若尚无新轮次，最后从 preForkContext 兜底展示继承水位
+    for (let i = 0; i < ownGenerations.length; i++) {
+      const g = ownGenerations[i];
       totalInput += g.inputTokens;
       totalCache += g.cacheReadTokens;
       totalOutput += g.outputTokens;
@@ -988,6 +1071,7 @@ export class SqliteAnalyticsService {
       costUsd += turnCost;
 
       if (g.modelName && g.modelName !== 'Unknown') latestModel = g.modelName;
+      if (g.routedModel) routedModel = g.routedModel;
       if (g.role === 'planner' && g.modelName) plannerModel = g.modelName;
       if (g.role === 'execution' && g.modelName) execModel = g.modelName;
       if (g.context) latestContext = g.context;
@@ -1060,6 +1144,14 @@ export class SqliteAnalyticsService {
       }
     }
 
+    const contextInheritedFromParent = !latestContext && Boolean(preForkContext);
+    if (!latestContext && preForkContext) {
+      latestContext = preForkContext as DecodedGeneration['context'];
+      const lastInherited = inheritedGenerations[inheritedGenerations.length - 1];
+      if (latestModel === 'Unknown' && lastInherited?.modelName) {
+        latestModel = lastInherited.modelName;
+      }
+    }
     const totalPrompt = totalInput + totalCache;
     const cacheHitRate = totalPrompt > 0 ? Number(((totalCache / totalPrompt) * 100).toFixed(1)) : 0;
     let used = latestContext?.usedTokens ?? 0;
@@ -1167,6 +1259,24 @@ export class SqliteAnalyticsService {
         ? allTurns[allTurns.length - 1].timestampMs ?? summary?.lastModifiedMs ?? parsed.lastTimestampMs
         : summary?.lastModifiedMs || parsed.lastTimestampMs || null;
 
+    const summariesMapForFork = this.readSummariesMap();
+    const forkParentId = forkRecord?.parentConversationId || summary?.forkedFromConversationId || null;
+    const parentTitle = forkParentId ? summariesMapForFork.get(forkParentId)?.title : undefined;
+    const childForkIds: string[] = [];
+    const selfLower = conversationId.toLowerCase();
+    for (const row of summariesMapForFork.values()) {
+      if (row.forkedFromConversationId && row.forkedFromConversationId.toLowerCase() === selfLower) {
+        childForkIds.push(row.conversationId);
+      }
+    }
+    const forkMeta = buildConversationForkMeta({
+      record: forkRecord,
+      summaryForkParentId: summary?.forkedFromConversationId,
+      isSubagent: Boolean(summary?.parentConversationId),
+      parentTitle,
+      childForkIds
+    });
+
     return {
       conversationId,
       title: summary?.title || `${conversationId.slice(0, 8)}...`,
@@ -1191,7 +1301,7 @@ export class SqliteAnalyticsService {
       avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
       streamingTps: streamMsSum > 0 ? Number((streamTokSum / (streamMsSum / 1000)).toFixed(1)) : null,
       peakTps: peakTps > 0 ? Number(peakTps.toFixed(1)) : null,
-      generationCount: parsed.generations.length,
+      generationCount: ownGenerations.length,
       subagentCount,
       estimatedCostUsd: Number(costUsd.toFixed(4)),
       lastRequestAtMs,
@@ -1199,7 +1309,12 @@ export class SqliteAnalyticsService {
       contextEstimatedAfterCompaction,
       compactingInProgress: parsed.compactingInProgress,
       lastCompactionTimestampMs: cp?.timestampMs ?? null,
-      lastCompactionFreedTokens
+      lastCompactionFreedTokens,
+      ...(forkMeta ? { forkMeta } : {}),
+      ...(inheritedTokens > 0 ? { inheritedTokens } : {}),
+      ...(inheritedGenerations.length > 0 ? { inheritedTurns: inheritedGenerations.length } : {}),
+      ...(contextInheritedFromParent ? { contextInheritedFromParent: true } : {}),
+      ...(routedModel ? { routedModel } : {})
     };
   }
 
@@ -1356,12 +1471,17 @@ export class SqliteAnalyticsService {
     let totalTokens = 0;
     let scannedSessions = 0;
     let totalCostUsd = 0;
+    const seenDedupKeys = new Set<string>();
 
     for (const file of allFiles) {
       const parsed = this.readHistoricalDb(file.filePath);
       if (!parsed) continue;
       scannedSessions++;
       for (const g of parsed.generations) {
+        if (g.dedupKey) {
+          if (seenDedupKeys.has(g.dedupKey)) continue;
+          seenDedupKeys.add(g.dedupKey);
+        }
         totalTokens += g.inputTokens + g.cacheReadTokens + g.outputTokens;
         totalCostUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
       }
@@ -1408,6 +1528,7 @@ export class SqliteAnalyticsService {
     let cliTokens = 0;
 
     const allReqs: RequestLogRow[] = [];
+    const seenDedupKeys = new Set<string>();
 
     for (const file of allFiles) {
       const parsed = this.readHistoricalDb(file.filePath);
@@ -1420,6 +1541,10 @@ export class SqliteAnalyticsService {
 
       for (let i = 0; i < parsed.generations.length; i++) {
         const g = parsed.generations[i];
+        if (g.dedupKey) {
+          if (seenDedupKeys.has(g.dedupKey)) continue;
+          seenDedupKeys.add(g.dedupKey);
+        }
         const reqTokens = g.inputTokens + g.cacheReadTokens + g.outputTokens;
         if (reqTokens <= 0) continue;
 
@@ -1577,6 +1702,7 @@ export class SqliteAnalyticsService {
 
     const recentSessions: UsageAnalyticsSummary['recentSessions'] = [];
 
+    const seenAnalyticsDedupKeys = new Set<string>();
     for (const file of allFiles) {
       const parsed = this.readHistoricalDb(file.filePath);
       if (!parsed) continue;
@@ -1595,6 +1721,10 @@ export class SqliteAnalyticsService {
       let latestModel = 'Unknown';
 
       for (const g of parsed.generations) {
+        if (g.dedupKey) {
+          if (seenAnalyticsDedupKeys.has(g.dedupKey)) continue;
+          seenAnalyticsDedupKeys.add(g.dedupKey);
+        }
         totalRequests++;
         totalInput += g.inputTokens;
         totalCache += g.cacheReadTokens;
@@ -1981,6 +2111,7 @@ export class SqliteAnalyticsService {
 
     const recentSessions: RichUsageDashboardData['recentSessions'] = [];
     const recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }> = [];
+    const seenRichDedupKeys = new Set<string>();
 
     for (const f of allFiles) {
       const parsed = this.readHistoricalDb(f.filePath);
@@ -2002,6 +2133,10 @@ export class SqliteAnalyticsService {
       let prevUsedTok = 0;
 
       for (const g of parsed.generations) {
+        if (g.dedupKey) {
+          if (seenRichDedupKeys.has(g.dedupKey)) continue;
+          seenRichDedupKeys.add(g.dedupKey);
+        }
         const ts = g.timestampMs ?? summary?.lastModifiedMs ?? f.mtimeMs;
         const tok = g.inputTokens + g.cacheReadTokens + g.outputTokens;
         const cost = estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);

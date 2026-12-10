@@ -419,9 +419,21 @@ export function buildContextXrayReport(
     : { stamp: '0', totalUserPrompts: 0, checkpointIndices: [], parsedRecords: [] };
   const { totalUserPrompts, checkpointIndices, parsedRecords } = parsed;
 
-  const transcriptCompacts = checkpointIndices.length;
+  const forkBase =
+    session.forkMeta?.isFork && typeof session.forkMeta.forkStepIndex === 'number'
+      ? session.forkMeta.forkStepIndex + 1
+      : 0;
+  // Fork 会话隔离父会话历史压缩记录：只统计 step_index >= forkBase 的本分支压缩检查点
+  const ownCheckpointIndices =
+    forkBase > 0
+      ? checkpointIndices.filter((pos) => {
+          const stepIdx = parsedRecords[pos]?.rec?.step_index;
+          return typeof stepIdx !== 'number' || stepIdx >= forkBase;
+        })
+      : checkpointIndices;
+  const transcriptCompacts = ownCheckpointIndices.length;
   const compactionCount = Math.max(session.compactionCount, transcriptCompacts);
-  const lastCheckpointPos = checkpointIndices.length > 0 ? checkpointIndices[checkpointIndices.length - 1] : -1;
+  const lastCheckpointPos = ownCheckpointIndices.length > 0 ? ownCheckpointIndices[ownCheckpointIndices.length - 1] : -1;
 
   // 统计被压缩掉的早期用户 Prompt 数：最后一次压缩之前超出最近 10 条的计为已被压缩摘要替代
   let promptsBeforeLastCompact = 0;

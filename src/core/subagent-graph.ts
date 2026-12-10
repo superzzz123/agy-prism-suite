@@ -3,7 +3,8 @@
 
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { readConversationForkRecord } from './fork-lineage.js';
 import { isSafeConversationId, readFileTailUtf8 } from '../shared/security-utils.js';
 import type {
   ConversationRunState,
@@ -125,16 +126,22 @@ const subagentRefCache = new Map<string, { stamp: string; refs: Array<{ conversa
  */
 export function extractSubagentRefsFromTranscript(
   conversationId: string,
-  brainRoot: string
+  brainRoot: string,
+  minStepIndex?: number
 ): Array<{ conversationId: string; role: string }> {
   if (!isSafeConversationId(conversationId)) return [];
+  // Fork 会话不继承父会话的历史子代理，自动按 parent_references 推算分叉边界 stepIndex + 1
+  const resolvedMinStep = typeof minStepIndex === 'number' && Number.isFinite(minStepIndex)
+    ? minStepIndex
+    : readConversationForkRecord(join(dirname(brainRoot), 'conversations', `${conversationId}.db`), conversationId).forkBase;
   const transcriptPath = join(brainRoot, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+  const cacheKey = `${transcriptPath}#${resolvedMinStep}`;
   // 先校验文件元数据指纹再读盘，缓存命中时跳过 8MB 同步尾部读取
   try {
     const st = lstatSync(transcriptPath);
     if (!st.isFile() || st.isSymbolicLink()) return [];
     const fastStamp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
-    const fastHit = subagentRefCache.get(transcriptPath);
+    const fastHit = subagentRefCache.get(cacheKey);
     if (fastHit && fastHit.stamp === fastStamp) return fastHit.refs;
   } catch {
     return [];
@@ -142,7 +149,7 @@ export function extractSubagentRefsFromTranscript(
   const tail = readFileTailUtf8(transcriptPath, 8_000_000);
   if (!tail) return [];
   const stamp = `${Math.trunc(tail.mtimeMs)}:${tail.size}`;
-  const hit = subagentRefCache.get(transcriptPath);
+  const hit = subagentRefCache.get(cacheKey);
   if (hit && hit.stamp === stamp) return hit.refs;
 
   const selfLower = conversationId.toLowerCase();
@@ -155,9 +162,13 @@ export function extractSubagentRefsFromTranscript(
     try {
       const rec = JSON.parse(line) as {
         type?: string;
+        step_index?: number;
         tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
         content?: string;
       };
+      if (resolvedMinStep > 0 && typeof rec.step_index === 'number' && rec.step_index < resolvedMinStep) {
+        continue;
+      }
       if (Array.isArray(rec.tool_calls)) {
         for (const c of rec.tool_calls) {
           if (c.name === 'invoke_subagent') {
@@ -193,7 +204,7 @@ export function extractSubagentRefsFromTranscript(
     const oldest = subagentRefCache.keys().next().value;
     if (oldest) subagentRefCache.delete(oldest);
   }
-  subagentRefCache.set(transcriptPath, { stamp, refs });
+  subagentRefCache.set(cacheKey, { stamp, refs });
   return refs;
 }
 

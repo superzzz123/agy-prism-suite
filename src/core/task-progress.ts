@@ -3,7 +3,8 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { readConversationForkRecord } from './fork-lineage.js';
 import { normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { isSafeConversationId, readFileTailUtf8 } from '../shared/security-utils.js';
 import type {
@@ -310,12 +311,15 @@ export class TaskProgressService {
       return hit;
     }
 
+    const forkRecord = readConversationForkRecord(join(dirname(this.brainRoot), 'conversations', `${cid}.db`), cid);
+    const forkBase = forkRecord.forkBase;
     const lines = existsSync(transcriptPath) ? readTailLines(transcriptPath) : [];
-    // 倒序解析直至命中最新一轮用户消息即停，避免长会话每次变动都 JSON.parse 整段 1.4MB 历史
+    // 倒序解析直至命中最新一轮用户消息或退至分叉边界即停，避免把父会话历史轮次当成本分支进度
     const turnEventsRev: RawTranscriptLine[] = [];
     for (let i = lines.length - 1; i >= 0; i--) {
       try {
         const parsed = JSON.parse(lines[i]) as RawTranscriptLine;
+        if (forkBase > 0 && typeof parsed.step_index === 'number' && parsed.step_index < forkBase) break;
         turnEventsRev.push(parsed);
         if (isUserTurnEvent(parsed)) break;
       } catch {
@@ -419,9 +423,9 @@ export class TaskProgressService {
       }
     }
 
-    // 若本轮没有 update_steps，尝试只读解析未过期的 task.md 复选框清单
+    // 若本轮没有 update_steps，尝试只读解析未过期的 task.md 复选框清单（全新 Fork 未发新消息时跳过父拷贝的旧 task.md）
     let source: TaskProgressSnapshot['source'] = latestSteps.length > 0 ? 'steps' : 'transcript';
-    if (latestSteps.length === 0 && existsSync(taskMdPath)) {
+    if (latestSteps.length === 0 && !(forkBase > 0 && turnEvents.length === 0) && existsSync(taskMdPath)) {
       try {
         const st = statSync(taskMdPath);
         // 过期清单防误导：仅当文件在本轮开始前后 5 分钟内更新才纳入

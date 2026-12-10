@@ -729,6 +729,20 @@ export interface DetailedUsageBundle {
   recentRequests: RequestLogRow[];
 }
 
+export type ConversationKind = 'root' | 'fork' | 'btw' | 'subagent';
+
+export interface ConversationForkMeta {
+  isFork: boolean;
+  sessionKind: ConversationKind;
+  parentConversationId: string | null;
+  parentTitle?: string;
+  forkStepIndex: number | null;
+  worktreeId?: string | null;
+  worktreePath?: string | null;
+  worktreeBranch?: string | null;
+  childForkIds?: string[];
+}
+
 export interface SessionMetrics {
   conversationId: string;
   title: string;
@@ -766,6 +780,16 @@ export interface SessionMetrics {
   lastCompactionTimestampMs?: number | null;
   /** 最新一次压缩释放的 token 估算量 */
   lastCompactionFreedTokens?: number;
+  /** Antigravity v2.39+ Fork / /btw 分支血缘与 Worktree 元信息 */
+  forkMeta?: ConversationForkMeta;
+  /** 从父会话深拷贝继承的历史 Token 总量（已与本分支净增量剥离防重复计费） */
+  inheritedTokens?: number;
+  /** 从父会话深拷贝继承的历史生成轮次数 */
+  inheritedTurns?: number;
+  /** 全新 Fork 尚未发首条消息时，上下文水位是否回退展示自父会话分叉点快照 */
+  contextInheritedFromParent?: boolean;
+  /** 后台灰路由实际执行模型（仅当与前端选择模型不一致时非空） */
+  routedModel?: string;
 }
 
 export interface TaskProgressItem {
@@ -871,6 +895,12 @@ export interface SessionListItem {
   conversationGroupId?: string;
   folderId?: string;
   sortOrder?: number;
+  /** Antigravity v2.39+ Fork 分支血缘元信息 */
+  forkMeta?: ConversationForkMeta;
+  forkedFromConversationId?: string;
+  forkStepIndex?: number | null;
+  worktreeId?: string | null;
+  worktreeBranch?: string | null;
 }
 
 export interface WorkspaceTreeEntry {
