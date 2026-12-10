@@ -6,15 +6,20 @@ import { request as httpsRequest } from 'node:https';
 import { redactSecrets } from '../shared/security-utils.js';
 import type { ConversationRunState } from '../shared/types.js';
 
-function normalizeLoopbackLsEndpoint(rawAddr: string): { baseUrl: string; endpointHost: string } | null {
+export function normalizeLoopbackLsEndpoint(rawAddr: string): { baseUrl: string; endpointHost: string } | null {
   const trimmed = rawAddr.trim();
   if (!trimmed) return null;
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   try {
     const u = new URL(candidate);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
     const host = u.hostname.toLowerCase();
     if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') return null;
+    if (u.port !== '') {
+      const port = Number.parseInt(u.port, 10);
+      if (!/^\d+$/.test(u.port) || port < 1 || port > 65535) return null;
+    }
     return { baseUrl: `${u.protocol}//${u.host}`, endpointHost: u.host };
   } catch {
     return null;
@@ -227,7 +232,7 @@ async function postConnectJson<T>(
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSecrets(err instanceof Error ? err.message : String(err)),
       endpoint
     };
   }

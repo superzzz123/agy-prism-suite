@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { LocalePack } from '../i18n/types.js';
+import { extractPathBasename, isPathLikeProjectKey } from '../shared/path-key.js';
 import { redactSecrets } from '../shared/security-utils.js';
 import {
   KNOWN_SETTING_SECTIONS,
@@ -62,11 +63,48 @@ function formatBackupStamp(now: Date): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
+function sanitizeProjectKeyForShare(projectKey: string, map: Map<string, string>): { value: string; redacted: boolean } {
+  if (!isPathLikeProjectKey(projectKey)) return { value: projectKey, redacted: false };
+  let alias = map.get(projectKey);
+  if (!alias) {
+    const base = extractPathBasename(projectKey) || `project-${map.size + 1}`;
+    alias = `redacted-project:${base}`;
+    map.set(projectKey, alias);
+  }
+  return { value: alias, redacted: true };
+}
+
 function sanitizeTaxonomyForShare(store: SessionTaxonomyStore, strippedFields: string[]): SessionTaxonomyStore {
   const cloned = structuredClone(store);
+  const pathKeyMap = new Map<string, string>();
+  let folderRedacted = false;
   let ruleRedacted = false;
   let tagRedacted = false;
+  for (const folder of cloned.folders) {
+    const pk = sanitizeProjectKeyForShare(folder.projectKey, pathKeyMap);
+    if (pk.redacted) {
+      folder.projectKey = pk.value;
+      folderRedacted = true;
+    }
+    const safeName = redactSecrets(folder.name);
+    if (safeName !== folder.name) {
+      folder.name = safeName;
+      folderRedacted = true;
+    }
+  }
   for (const rule of cloned.autoRules) {
+    if (rule.projectKey) {
+      const pk = sanitizeProjectKeyForShare(rule.projectKey, pathKeyMap);
+      if (pk.redacted) {
+        rule.projectKey = pk.value;
+        ruleRedacted = true;
+      }
+    }
+    const safeName = redactSecrets(rule.name);
+    if (safeName !== rule.name) {
+      rule.name = safeName;
+      ruleRedacted = true;
+    }
     const safe = redactSecrets(rule.pattern);
     if (safe !== rule.pattern) {
       rule.pattern = safe;
@@ -74,6 +112,11 @@ function sanitizeTaxonomyForShare(store: SessionTaxonomyStore, strippedFields: s
     }
   }
   for (const tag of cloned.tags) {
+    const safeName = redactSecrets(tag.name);
+    if (safeName !== tag.name) {
+      tag.name = safeName;
+      tagRedacted = true;
+    }
     if (!tag.description) continue;
     const safe = redactSecrets(tag.description);
     if (safe !== tag.description) {
@@ -81,6 +124,7 @@ function sanitizeTaxonomyForShare(store: SessionTaxonomyStore, strippedFields: s
       tagRedacted = true;
     }
   }
+  if (folderRedacted) strippedFields.push('sessionTaxonomy.folders');
   if (ruleRedacted) strippedFields.push('sessionTaxonomy.autoRules');
   if (tagRedacted) strippedFields.push('sessionTaxonomy.tags');
   return cloned;
@@ -189,15 +233,30 @@ export function exportConfigBackup(
     strippedFields,
     settings: exportedSettings,
     sessionTaxonomy: exportedTaxonomy,
-    customLocales: customLocales.map((pack) => ({
-      code: pack.code,
-      name: pack.name,
-      nativeName: pack.nativeName,
-      direction: pack.direction,
-      exact: pack.exact,
-      patterns: pack.patterns,
-      pluginUi: pack.pluginUi
-    }))
+    customLocales: customLocales.map((pack) => {
+      if (mode === 'full') {
+        return {
+          code: pack.code,
+          name: pack.name,
+          nativeName: pack.nativeName,
+          direction: pack.direction,
+          exact: pack.exact,
+          patterns: pack.patterns,
+          pluginUi: pack.pluginUi
+        };
+      }
+      const redactMap = (rec: Record<string, string>) =>
+        Object.fromEntries(Object.entries(rec).map(([k, v]) => [redactSecrets(k), redactSecrets(v)]));
+      return {
+        code: pack.code,
+        name: redactSecrets(pack.name),
+        nativeName: redactSecrets(pack.nativeName),
+        direction: pack.direction,
+        exact: redactMap(pack.exact),
+        patterns: pack.patterns.map((p) => ({ ...p, pattern: redactSecrets(p.pattern), replace: redactSecrets(p.replace) })),
+        pluginUi: redactMap(pack.pluginUi)
+      };
+    })
   };
 
   const json = `${JSON.stringify(bundle, null, 2)}\n`;

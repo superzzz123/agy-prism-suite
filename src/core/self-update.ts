@@ -143,14 +143,15 @@ export function parseGitHubRepoUrl(rawUrl?: string): ParsedGitHubRepo {
   };
 }
 
-/** 校验下载 URL 仅指向安全白名单主机（默认强制 HTTPS） */
+/** 校验下载 URL 仅指向安全白名单主机（默认强制 HTTPS，拒绝自定义端口与嵌入式凭据） */
 export function isSafeUpdateUrl(rawUrl: string, allowLocalTestUrls = false): boolean {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
     if (allowLocalTestUrls && parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
       return true;
     }
-    if (parsed.protocol !== 'https:') return false;
+    if (parsed.protocol !== 'https:' || parsed.port !== '') return false;
     return ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
@@ -1365,6 +1366,10 @@ function parsePaxRecords(data: Buffer, isGlobal: boolean): { path?: string; size
   return out;
 }
 
+const WINDOWS_RESERVED_SEGMENT_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const MAX_TAR_META_PAYLOAD_BYTES = 64 * 1024;
+const MAX_TAR_TOTAL_HEADERS = MAX_TAR_ENTRIES * 2;
+
 function validateSafeTarEntryPath(rawEntryPath: string): { relPath: string; segments: string[] } {
   if (!rawEntryPath || rawEntryPath.includes('\0')) {
     throw new Error('安全拦截：更新包包含非法空路径或空字节条目');
@@ -1379,7 +1384,12 @@ function validateSafeTarEntryPath(rawEntryPath: string): { relPath: string; segm
   }
   const segments = rawParts.filter((seg) => seg.length > 0 && seg !== '.');
   for (const seg of segments) {
-    if (seg === '..' || /^[A-Za-z]:/.test(seg) || /[\x00-\x1f]/.test(seg)) {
+    if (
+      seg === '..' ||
+      seg.includes(':') ||
+      /[\x00-\x1f]/.test(seg) ||
+      WINDOWS_RESERVED_SEGMENT_RE.test(seg)
+    ) {
       throw new Error(`安全拦截：更新包包含非法路径段（${rawEntryPath}）`);
     }
   }
@@ -1392,7 +1402,10 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
   const entries: SafeTarEntry[] = [];
   let offset = 0;
   let entryCount = 0;
+  let totalHeaderCount = 0;
+  let consecutiveMetaHeaders = 0;
   let totalFileBytes = 0;
+  let sawZeroEof = false;
   let nextPaxPath: string | null = null;
   let nextPaxSize: number | null = null;
   let nextGnuLongName: string | null = null;
@@ -1407,6 +1420,7 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
       }
     }
     if (allZero) {
+      sawZeroEof = true;
       // POSIX EOF 为全零填充；检查剩余全部字节不得夹藏任何非零头块，杜绝单零块提前终止绕过
       for (let tail = offset + 512; tail < tarBuf.length; tail++) {
         if (tarBuf[tail] !== 0) {
@@ -1414,6 +1428,11 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
         }
       }
       break;
+    }
+
+    totalHeaderCount += 1;
+    if (totalHeaderCount > MAX_TAR_TOTAL_HEADERS) {
+      throw new Error(`安全拦截：更新包头部数量超过上限（>${MAX_TAR_TOTAL_HEADERS}）`);
     }
 
     if (!verifyTarHeaderChecksum(header)) {
@@ -1427,6 +1446,9 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
     const typeCode = header[156];
     const typeFlag = typeCode === 0 ? '0' : String.fromCharCode(typeCode);
     const isMetaHeader = typeFlag === 'x' || typeFlag === 'g' || typeFlag === 'L';
+    if (isMetaHeader && rawSize > MAX_TAR_META_PAYLOAD_BYTES) {
+      throw new Error(`安全拦截：更新包 TAR 元数据头体积超限（>${MAX_TAR_META_PAYLOAD_BYTES} 字节）`);
+    }
     const size = isMetaHeader ? rawSize : (nextPaxSize ?? rawSize);
     const dataStart = offset + 512;
     const dataEnd = dataStart + size;
@@ -1436,19 +1458,28 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
     }
 
     if (typeFlag === 'x' || typeFlag === 'g') {
+      consecutiveMetaHeaders += 1;
+      if (consecutiveMetaHeaders > 4) {
+        throw new Error('安全拦截：更新包包含异常连续的 TAR 元数据头');
+      }
       const pax = parsePaxRecords(tarBuf.subarray(dataStart, dataEnd), typeFlag === 'g');
       if (typeFlag === 'x') {
-        if (pax.path !== undefined) nextPaxPath = pax.path;
-        if (typeof pax.size === 'number') nextPaxSize = pax.size;
+        nextPaxPath = pax.path ?? null;
+        nextPaxSize = typeof pax.size === 'number' ? pax.size : null;
       }
       offset = nextOffset;
       continue;
     }
     if (typeFlag === 'L') {
+      consecutiveMetaHeaders += 1;
+      if (consecutiveMetaHeaders > 4) {
+        throw new Error('安全拦截：更新包包含异常连续的 TAR 元数据头');
+      }
       nextGnuLongName = readTarNullString(tarBuf, dataStart, size);
       offset = nextOffset;
       continue;
     }
+    consecutiveMetaHeaders = 0;
 
     // 仅在标准 POSIX ustar ("ustar\0") 下启用 prefix 字段，防止 oldgnu 头部借偏移 345 掩盖绝对/盘符路径
     const magic = header.subarray(257, 263).toString('ascii');
@@ -1463,14 +1494,17 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
     if (typeFlag !== '0' && typeFlag !== '5') {
       throw new Error(`安全拦截：更新包包含不允许的条目类型 '${typeFlag}'（${rawEntryPath}）`);
     }
-    const isDirEntry = typeFlag === '5' || rawEntryPath.endsWith('/');
+    const isDirEntry = typeFlag === '5' || rawEntryPath.endsWith('/') || rawEntryPath.endsWith('\\');
     if (isDirEntry && size !== 0) {
       throw new Error(`安全拦截：更新包目录条目不允许携带非零数据体（${rawEntryPath}）`);
     }
 
     const { relPath, segments } = validateSafeTarEntryPath(rawEntryPath);
     if (segments.length === 0) {
-      // 允许根目录 './' 占位条目，直接跳过不落盘
+      if (size !== 0) {
+        throw new Error(`安全拦截：更新包根目录占位条目不允许携带非零数据体（${rawEntryPath}）`);
+      }
+      // 允许 0 字节根目录 './' 占位条目，直接跳过不落盘
       offset = nextOffset;
       continue;
     }
@@ -1494,6 +1528,15 @@ function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
       mode: parseTarMode(header, 100, isDirEntry)
     });
     offset = nextOffset;
+  }
+
+  // 检查不足 512 字节的残余尾部不得携带非零垃圾数据
+  if (!sawZeroEof && offset < tarBuf.length) {
+    for (let tail = offset; tail < tarBuf.length; tail++) {
+      if (tarBuf[tail] !== 0) {
+        throw new Error('安全拦截：更新包 TAR 尾部存在未对齐的非零残余数据');
+      }
+    }
   }
 
   if (entryCount === 0) {

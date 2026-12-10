@@ -250,20 +250,16 @@ export function detectMacDesktopHost(entries: readonly ProcessEntry[]): DesktopH
   let bareMatch: DesktopHostInfo | null = null;
 
   for (const entry of entries) {
-    const low = entry.command.toLowerCase();
+    const match = mainExecRe.exec(entry.command);
+    if (!match) continue;
+    const restArgs = entry.command.slice(match[0].length).toLowerCase();
     if (
-      low.includes('--type=') ||
-      low.includes('antigravity helper') ||
-      low.includes('sidecar_sdk') ||
-      low.includes('cdp-sidecar') ||
-      low.includes('language_server') ||
-      low.includes('crashpad')
+      restArgs.includes('--type=') ||
+      restArgs.includes('sidecar_sdk') ||
+      restArgs.includes('cdp-sidecar')
     ) {
       continue;
     }
-
-    const match = mainExecRe.exec(entry.command);
-    if (!match) continue;
 
     const appBundlePath = match[1];
     if (debugPortRe.test(entry.command)) {
@@ -326,8 +322,9 @@ export function readSingletonLockPid(lockPath = resolveSingletonLockPath()): num
   try {
     const dest = readlinkSync(lockPath);
     const tail = dest.slice(dest.lastIndexOf('-') + 1).trim();
+    if (!/^\d+$/.test(tail)) return null;
     const pid = Number.parseInt(tail, 10);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
   } catch {
     return null;
   }
@@ -338,12 +335,20 @@ export function loadRelaunchGuard(dataDir: string): RelaunchGuardState | null {
   if (!existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<RelaunchGuardState>;
-    if (typeof parsed.lastAttemptAtMs !== 'number') return null;
+    if (typeof parsed.lastAttemptAtMs !== 'number' || !Number.isFinite(parsed.lastAttemptAtMs)) return null;
+    const windowStartMs =
+      typeof parsed.windowStartMs === 'number' && Number.isFinite(parsed.windowStartMs)
+        ? parsed.windowStartMs
+        : parsed.lastAttemptAtMs;
+    const attemptsInWindow =
+      typeof parsed.attemptsInWindow === 'number' && Number.isFinite(parsed.attemptsInWindow)
+        ? Math.max(0, Math.trunc(parsed.attemptsInWindow))
+        : 0;
     return {
       lastAttemptAtMs: parsed.lastAttemptAtMs,
-      lastBarePid: typeof parsed.lastBarePid === 'number' ? parsed.lastBarePid : 0,
-      windowStartMs: typeof parsed.windowStartMs === 'number' ? parsed.windowStartMs : parsed.lastAttemptAtMs,
-      attemptsInWindow: typeof parsed.attemptsInWindow === 'number' ? parsed.attemptsInWindow : 0,
+      lastBarePid: typeof parsed.lastBarePid === 'number' && Number.isFinite(parsed.lastBarePid) ? parsed.lastBarePid : 0,
+      windowStartMs,
+      attemptsInWindow,
       lastTargetApp: typeof parsed.lastTargetApp === 'string' ? parsed.lastTargetApp : '',
       lastResult:
         parsed.lastResult === 'triggered' ||
@@ -395,12 +400,27 @@ export function evaluateRelaunchGuard(
   barePid: number,
   nowMs = Date.now()
 ): GuardDecision {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Number.NaN;
   if (!guard || guard.lastResult === 'connected') {
+    const startMs = Number.isFinite(safeNow) ? safeNow : Date.now();
     return {
       allow: true,
       reason: 'ok',
       nextAttemptsInWindow: 1,
-      nextWindowStartMs: nowMs
+      nextWindowStartMs: startMs
+    };
+  }
+
+  const attempts = Number.isFinite(guard.attemptsInWindow) ? Math.max(0, Math.trunc(guard.attemptsInWindow)) : RELAUNCH_MAX_ATTEMPTS_IN_WINDOW;
+  const windowStart = Number.isFinite(guard.windowStartMs) ? guard.windowStartMs : guard.lastAttemptAtMs;
+
+  // 非有限时间戳（如 NaN/Infinity）按保守拒绝处理，绝不放行绕过冷却与熔断
+  if (!Number.isFinite(safeNow) || !Number.isFinite(guard.lastAttemptAtMs) || !Number.isFinite(windowStart)) {
+    return {
+      allow: false,
+      reason: 'loop_breaker',
+      nextAttemptsInWindow: Math.max(attempts, RELAUNCH_MAX_ATTEMPTS_IN_WINDOW),
+      nextWindowStartMs: Number.isFinite(windowStart) ? windowStart : Date.now()
     };
   }
 
@@ -409,18 +429,30 @@ export function evaluateRelaunchGuard(
     return {
       allow: false,
       reason: 'loop_breaker',
-      nextAttemptsInWindow: guard.attemptsInWindow,
-      nextWindowStartMs: guard.windowStartMs
+      nextAttemptsInWindow: attempts,
+      nextWindowStartMs: windowStart
     };
   }
 
-  const elapsedSinceLast = nowMs - guard.lastAttemptAtMs;
+  // 时钟回拨（nowMs < windowStart）仍按同一滑窗处理，且若窗内尝试已达上限优先触发 loop_breaker，避免卡在 min_gap_cooldown
+  const inWindow = safeNow - windowStart < RELAUNCH_WINDOW_MS;
+  const activeCount = inWindow ? attempts : 0;
+  const elapsedSinceLast = safeNow - guard.lastAttemptAtMs;
+  if (elapsedSinceLast < 0 && activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
+    return {
+      allow: false,
+      reason: 'loop_breaker',
+      nextAttemptsInWindow: activeCount,
+      nextWindowStartMs: windowStart
+    };
+  }
+
   if (guard.lastBarePid === barePid && elapsedSinceLast < RELAUNCH_SAME_PID_COOLDOWN_MS) {
     return {
       allow: false,
       reason: 'same_pid_cooldown',
-      nextAttemptsInWindow: guard.attemptsInWindow,
-      nextWindowStartMs: guard.windowStartMs
+      nextAttemptsInWindow: attempts,
+      nextWindowStartMs: windowStart
     };
   }
 
@@ -428,20 +460,17 @@ export function evaluateRelaunchGuard(
     return {
       allow: false,
       reason: 'min_gap_cooldown',
-      nextAttemptsInWindow: guard.attemptsInWindow,
-      nextWindowStartMs: guard.windowStartMs
+      nextAttemptsInWindow: attempts,
+      nextWindowStartMs: windowStart
     };
   }
 
-  // 时钟回拨（nowMs < guard.windowStartMs）仍按同一滑窗处理，防止绕过熔断
-  const inWindow = nowMs - guard.windowStartMs < RELAUNCH_WINDOW_MS;
-  const activeCount = inWindow ? guard.attemptsInWindow : 0;
   if (activeCount >= RELAUNCH_MAX_ATTEMPTS_IN_WINDOW) {
     return {
       allow: false,
       reason: 'loop_breaker',
       nextAttemptsInWindow: activeCount,
-      nextWindowStartMs: guard.windowStartMs
+      nextWindowStartMs: windowStart
     };
   }
 
@@ -449,7 +478,7 @@ export function evaluateRelaunchGuard(
     allow: true,
     reason: 'ok',
     nextAttemptsInWindow: activeCount + 1,
-    nextWindowStartMs: inWindow ? guard.windowStartMs : nowMs
+    nextWindowStartMs: inWindow ? windowStart : safeNow
   };
 }
 
@@ -629,7 +658,8 @@ export function buildMacRelaunchShellScript(): string {
 }
 
 function psSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  // PowerShell 5.1 解析器会将 Unicode 弯单引号（U+2018–U+201B）视为单引号定界符，必须同 ASCII `'` 一并成双转义
+  return `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, (ch) => `${ch}${ch}`)}'`;
 }
 
 /** 构造 Windows 温和退出并带 --remote-debugging-port=0 重启的 PowerShell 工作脚本（参数从 JSON 文件读取，零拼接注入风险） */
@@ -762,7 +792,7 @@ export function buildWindowsDetachedTriggerScript(): string {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     '$worker = $env:AGY_PRISM_RELAUNCH_WORKER',
-    'if (-not $worker -or $worker -match \'["\\r\\n\\0]\' -or -not (Test-Path -LiteralPath $worker)) { exit 1 }',
+    'if (-not $worker -or $worker -match \'["\\r\\n\\0\\u2018\\u2019\\u201A\\u201B]\' -or -not (Test-Path -LiteralPath $worker)) { exit 1 }',
     '$safeWorker = $worker.Replace("\'", "\'\'")',
     '$innerCmd = "& \'" + $safeWorker + "\'"',
     '$innerB64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($innerCmd))',

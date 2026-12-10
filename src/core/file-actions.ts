@@ -525,13 +525,15 @@ export function copyTextToSystemClipboard(text: string, locale?: string): { ok: 
   return { ok: false, message: pickLocaleText(locale, '当前系统未检测到可用的剪贴板工具（wl-copy / xclip / xsel）', 'No clipboard utility found (wl-copy / xclip / xsel)') };
 }
 
-/** 校验待打开的外部项目链接仅指向白名单 GitHub 仓库路径，防止任意协议或开放跳转 */
+/** 校验待打开的外部项目链接仅指向白名单 GitHub 仓库路径，防止任意协议、非默认端口、控制符或开放跳转 */
 export function isAllowedRepoExternalUrl(rawUrl: string, repoBaseUrl = 'https://github.com/superzzz123/agy-prism-suite'): boolean {
+  if (typeof rawUrl !== 'string' || /[\x00-\x1f\x7f\\]/.test(rawUrl)) return false;
   try {
     const target = new URL(rawUrl.trim());
     const base = new URL(repoBaseUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, ''));
     if (target.protocol !== 'https:' || base.protocol !== 'https:') return false;
     if (target.hostname.toLowerCase() !== base.hostname.toLowerCase()) return false;
+    if (target.port !== base.port) return false;
     if (target.username || target.password) return false;
     const basePath = base.pathname.replace(/\/+$/, '').toLowerCase();
     const targetPath = target.pathname.replace(/\/+$/, '').toLowerCase();
@@ -541,7 +543,7 @@ export function isAllowedRepoExternalUrl(rawUrl: string, repoBaseUrl = 'https://
   }
 }
 
-/** 跨平台调用系统默认浏览器打开经过白名单校验的 HTTPS 链接（严禁 shell 拼接） */
+/** 跨平台调用系统默认浏览器打开经过白名单校验的 HTTPS 链接（严禁 shell 拼接，并透传规范化 URL） */
 export async function openExternalUrl(
   rawUrl: string,
   repoBaseUrl = 'https://github.com/superzzz123/agy-prism-suite',
@@ -551,17 +553,18 @@ export async function openExternalUrl(
   if (!isAllowedRepoExternalUrl(cleaned, repoBaseUrl)) {
     return { ok: false, message: pickLocaleText(locale, '安全拦截：仅允许打开当前项目官方 GitHub 仓库链接', 'Security block: only official GitHub repository links are allowed') };
   }
+  const normalizedUrl = new URL(cleaned).toString();
   const okMsg = pickLocaleText(locale, '已在浏览器中打开链接', 'Opened link in browser');
   const failMsg = pickLocaleText(locale, '打开浏览器失败', 'Failed to open browser');
   if (process.platform === 'darwin') {
-    const r = await spawnDetached('open', [cleaned]);
-    return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
+    const r = await spawnDetached('open', [normalizedUrl]);
+    return r.ok ? { ok: true, message: okMsg, url: normalizedUrl } : { ok: false, message: r.error || failMsg };
   }
   if (process.platform === 'win32') {
     // 使用 rundll32 url.dll 直接拉起默认浏览器，避免 cmd.exe /c start 带来的元字符注入风险
-    const r = await spawnDetached('rundll32.exe', ['url.dll,FileProtocolHandler', cleaned]);
-    return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
+    const r = await spawnDetached('rundll32.exe', ['url.dll,FileProtocolHandler', normalizedUrl]);
+    return r.ok ? { ok: true, message: okMsg, url: normalizedUrl } : { ok: false, message: r.error || failMsg };
   }
-  const r = await spawnDetached('xdg-open', [cleaned]);
-  return r.ok ? { ok: true, message: okMsg, url: cleaned } : { ok: false, message: r.error || failMsg };
+  const r = await spawnDetached('xdg-open', [normalizedUrl]);
+  return r.ok ? { ok: true, message: okMsg, url: normalizedUrl } : { ok: false, message: r.error || failMsg };
 }

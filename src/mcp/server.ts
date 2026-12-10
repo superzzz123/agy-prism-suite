@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
@@ -830,6 +830,14 @@ startStdioMcpServer({
           const actionPath = join(dataDir, 'host-action.json');
           const tmpPath = `${actionPath}.${process.pid}.${randomUUID()}.tmp`;
           const nowMs = Date.now();
+          const rawCid = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+          if (rawCid && !isSafeConversationId(rawCid)) {
+            return {
+              content: [{ type: 'text', text: 'invalid conversationId' }],
+              structuredContent: { ok: false, dispatched: false, error: '非法 conversationId' },
+              isError: true
+            };
+          }
           // 使用与 sidecar 消费端一致的 type/ts 字段并原子替换，避免轮询读到半截 JSON
           try {
             writeFileSync(
@@ -837,7 +845,7 @@ startStdioMcpServer({
               JSON.stringify({
                 id: `${nowMs}-${Math.random().toString(36).slice(2, 8)}`,
                 type: 'compact',
-                conversationId: typeof args.conversationId === 'string' ? args.conversationId : '',
+                conversationId: rawCid,
                 ts: nowMs
               }),
               { encoding: 'utf8', mode: 0o600, flag: 'wx' }
@@ -1226,19 +1234,33 @@ startStdioMcpServer({
         const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
         let workspaceDir: string | undefined;
         if (typeof args.workspaceDir === 'string' && args.workspaceDir.trim()) {
-          const candidate = resolve(args.workspaceDir.trim());
-          const knownRoots = [
-            resolvePreferredWorkspaceDir(),
-            ...analyticsService.listRecentWorkspaces(20).map((item) => item.path)
-          ]
-            .filter((p): p is string => Boolean(p))
-            .map((p) => resolve(p));
-          const allowed = knownRoots.some((root) => {
-            const rel = relative(root, candidate);
-            return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-          });
-          if (allowed && existsSync(candidate)) {
-            workspaceDir = candidate;
+          const rawCandidate = resolve(args.workspaceDir.trim());
+          let realCandidate: string | null = null;
+          try {
+            if (existsSync(rawCandidate)) realCandidate = realpathSync(rawCandidate);
+          } catch {
+            realCandidate = null;
+          }
+          if (realCandidate) {
+            const knownRoots = [
+              resolvePreferredWorkspaceDir(),
+              ...analyticsService.listRecentWorkspaces(20).map((item) => item.path)
+            ]
+              .filter((p): p is string => Boolean(p))
+              .map((p) => {
+                try {
+                  return realpathSync(resolve(p));
+                } catch {
+                  return resolve(p);
+                }
+              });
+            const allowed = knownRoots.some((root) => {
+              const rel = relative(root, realCandidate!);
+              return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
+            });
+            if (allowed) {
+              workspaceDir = realCandidate;
+            }
           }
         }
         const report = getConflictDoctor(workspaceDir || resolvePreferredWorkspaceDir(), args.forceRefresh === true, uiLocale);

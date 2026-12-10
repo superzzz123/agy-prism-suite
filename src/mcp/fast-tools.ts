@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statSync,
@@ -34,8 +35,10 @@ const READONLY_GIT_CMDS = new Set([
 interface GitFlagSpec {
   /** 允许的无值独立标志（精确匹配，禁止 parse-options 缩写） */
   standalone: ReadonlySet<string>;
-  /** 允许携带等号值 `--flag=val` 或下一参数 `--flag val` 的安全只读标志（绝不含文件路径或外部命令选项） */
+  /** 允许携带等号值 `--flag=val` 或下一非选项参数 `--flag val` 的安全只读标志（绝不含可选值标志、文件路径或外部命令选项） */
   withValue?: ReadonlySet<string>;
+  /** Git PARSE_OPT_OPTARG 可选值标志：仅允许 `--flag=val` 粘连形式，禁止空格消费下一参数以防走私 `--output`/`--contents`/`--ext-diff` */
+  equalsOnlyValue?: ReadonlySet<string>;
   /** 允许携带纯数字值的短/长选项（如 -n 20 / -n20 / -U3 / -A2） */
   numericFlags?: ReadonlySet<string>;
 }
@@ -55,7 +58,8 @@ const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
       '--merges', '--no-merges', '--first-parent', '--follow', '--reverse', '--abbrev-commit',
       '-p', '--patch', '--no-patch', '--no-color', '--color=never', '--date-order', '--topo-order'
     ]),
-    withValue: new Set(['--format', '--pretty', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '--date', '-S', '-G']),
+    withValue: new Set(['--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '-S', '-G']),
+    equalsOnlyValue: new Set(['--format', '--pretty', '--date']),
     numericFlags: new Set(['-n', '--max-count', '--skip', '-U', '--unified'])
   },
   diff: {
@@ -65,7 +69,8 @@ const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
       '-w', '--ignore-all-space', '-b', '--ignore-space-change', '--ignore-blank-lines',
       '-M', '--find-renames', '--find-copies', '--merge-base', '--no-renames'
     ]),
-    withValue: new Set(['--diff-filter', '--word-diff']),
+    withValue: new Set(['--diff-filter']),
+    equalsOnlyValue: new Set(['--word-diff']),
     numericFlags: new Set(['-U', '--unified'])
   },
   show: {
@@ -73,7 +78,7 @@ const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
       '--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--oneline',
       '--no-patch', '-s', '--no-color', '--color=never', '--abbrev-commit', '-q', '--quiet'
     ]),
-    withValue: new Set(['--format', '--pretty', '--date']),
+    equalsOnlyValue: new Set(['--format', '--pretty', '--date']),
     numericFlags: new Set(['-U', '--unified'])
   },
   branch: {
@@ -81,11 +86,13 @@ const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
       '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--show-current',
       '-l', '--list', '--merged', '--no-merged', '--no-color', '--color=never'
     ]),
-    withValue: new Set(['--sort', '--format', '--contains', '--no-contains', '--points-at'])
+    withValue: new Set(['--sort']),
+    equalsOnlyValue: new Set(['--format', '--contains', '--no-contains', '--points-at'])
   },
   tag: {
     standalone: new Set(['-l', '--list', '--merged', '--no-merged', '--no-color', '--color=never']),
-    withValue: new Set(['--sort', '--format', '--contains', '--no-contains', '--points-at']),
+    withValue: new Set(['--sort']),
+    equalsOnlyValue: new Set(['--format', '--contains', '--no-contains', '--points-at']),
     numericFlags: new Set(['-n'])
   },
   'rev-parse': {
@@ -105,7 +112,7 @@ const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
   },
   blame: {
     standalone: new Set(['-l', '-s', '-e', '--show-email', '-n', '--show-number', '-w', '--porcelain', '--line-porcelain', '-c', '-t']),
-    withValue: new Set(['--date', '--abbrev']),
+    equalsOnlyValue: new Set(['--date', '--abbrev']),
     numericFlags: new Set(['-L'])
   },
   grep: {
@@ -200,8 +207,11 @@ export function validateReadonlyGitArgs(pattern: string): { ok: true; sub: strin
           validated.push(arg);
           continue;
         }
-        if (spec.withValue?.has(flagName)) {
+        if (spec.withValue?.has(flagName) || spec.equalsOnlyValue?.has(flagName)) {
           if (!flagVal || /[\x00-\x1f]/.test(flagVal)) return { ok: false, reason: `非法选项值：${arg}` };
+          if (flagName === '--abbrev' && !/^\d{1,3}$/.test(flagVal)) {
+            return { ok: false, reason: `非法数值选项：${arg}` };
+          }
           validated.push(arg);
           continue;
         }
@@ -229,6 +239,11 @@ export function validateReadonlyGitArgs(pattern: string): { ok: true; sub: strin
       if (spec.withValue?.has(arg)) {
         const nextVal = rawArgs[i + 1];
         if (!nextVal || /[\x00-\x1f]/.test(nextVal)) return { ok: false, reason: `选项 ${arg} 缺少合法参数` };
+        // 除搜索模式标志外，禁止空格后值以 `-` 开头，彻底杜绝标志走私
+        const allowDashValue = arg === '-e' || arg === '-S' || arg === '-G' || arg === '--grep';
+        if (!allowDashValue && nextVal.startsWith('-')) {
+          return { ok: false, reason: `选项 ${arg} 参数不得以 - 开头：${nextVal}` };
+        }
         validated.push(arg, nextVal);
         i += 1;
         continue;
@@ -257,6 +272,10 @@ function buildSanitizedGitEnv(cwd: string): NodeJS.ProcessEnv {
       upper.startsWith('GIT_CONFIG') ||
       upper === 'GIT_DIR' ||
       upper === 'GIT_WORK_TREE' ||
+      upper === 'GIT_INDEX_FILE' ||
+      upper === 'GIT_COMMON_DIR' ||
+      upper === 'GIT_OBJECT_DIRECTORY' ||
+      upper === 'GIT_ALTERNATE_OBJECT_DIRECTORIES' ||
       upper === 'GIT_SSH' ||
       upper === 'GIT_SSH_COMMAND' ||
       upper === 'GIT_EXTERNAL_DIFF' ||
@@ -286,7 +305,7 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 
 function isWithinDir(baseRealDir: string, candidateRealPath: string): boolean {
   const rel = relative(baseRealDir, candidateRealPath);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
 }
 
 function assertSafeCwd(cwdArg: unknown): string {
@@ -317,10 +336,28 @@ function resolveInside(cwd: string, targetPath: string): string {
   }
   const candidate = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw);
 
-  // 对已存在目标直接解析真实路径；对尚待新建文件，向上查找最近已存在祖先并验证不越出 cwd 牢笼
+  // 对已存在目标直接解析真实路径；对尚待新建文件，向上查找最近已存在祖先并验证不越出 cwd 牢笼；
+  // 若中间或目标段本身是悬空符号链接（existsSync 为 false 但 lstatSync 存在），同样按指向解析并拦截越界逃逸。
   let probe = candidate;
   const tailSegments: string[] = [];
-  while (!existsSync(probe)) {
+  while (true) {
+    let lst: ReturnType<typeof lstatSync> | null = null;
+    try {
+      lst = lstatSync(probe);
+    } catch {
+      lst = null;
+    }
+    if (lst) {
+      if (lst.isSymbolicLink() && !existsSync(probe)) {
+        const rawLink = readlinkSync(probe);
+        const linkTarget = isAbsolute(rawLink) ? resolve(rawLink) : resolve(dirname(probe), rawLink);
+        if (!isWithinDir(cwd, linkTarget)) {
+          throw new Error(`安全拦截：悬空符号链接超出工作区边界（${targetPath}）`);
+        }
+        throw new Error(`安全拦截：拒绝操作悬空符号链接（${targetPath}）`);
+      }
+      break;
+    }
     const parent = dirname(probe);
     if (parent === probe) break;
     tailSegments.unshift(probe.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
@@ -390,14 +427,38 @@ function walkFilesSimple(root: string, maxFiles = 2000): string[] {
   return out;
 }
 
+function sliceUtf8SafeHead(buf: Buffer, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let end = Math.min(buf.length, maxBytes);
+  // 若切点落在 UTF-8 多字节字符中间，向前退到完整字符起始字节
+  while (end > 0 && end < buf.length && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+function sliceUtf8SafeTail(buf: Buffer, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  let start = Math.max(0, buf.length - maxBytes);
+  // 若起点落在 UTF-8 续字节上，向后推进到下一完整字符起始字节
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+    start += 1;
+  }
+  return buf.subarray(start).toString('utf8');
+}
+
 function fitUtf8(text: string, maxBytes = MAX_OUTPUT_BYTES): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  const headBytes = Math.floor(maxBytes * 0.42);
-  const tailBytes = Math.floor(maxBytes * 0.52);
   const buf = Buffer.from(text, 'utf8');
-  const head = buf.subarray(0, headBytes).toString('utf8');
-  const tail = buf.subarray(buf.length - tailBytes).toString('utf8');
-  return `${head}\n...[truncated ${buf.length - maxBytes} bytes]...\n${tail}`;
+  if (buf.length <= maxBytes) return text;
+  const marker = `\n...[truncated ${buf.length - maxBytes} bytes]...\n`;
+  const markerBytes = Buffer.byteLength(marker, 'utf8');
+  const avail = Math.max(0, maxBytes - markerBytes);
+  if (avail < 16) {
+    return sliceUtf8SafeHead(buf, maxBytes);
+  }
+  const headBytes = Math.floor(avail * 0.45);
+  const tailBytes = avail - headBytes;
+  return `${sliceUtf8SafeHead(buf, headBytes)}${marker}${sliceUtf8SafeTail(buf, tailBytes)}`;
 }
 
 function globToRegex(pattern: string): RegExp {
@@ -468,10 +529,20 @@ async function runSingleQuery(
   }
 
   if (q.type === 'glob') {
+    const hasGlobMeta = /[*?]/.test(q.pattern);
+    const hasSlash = q.pattern.includes('/');
     const rx = globToRegex(q.pattern);
     const files = walkFilesSimple(searchBase, 4000)
       .map((f) => relative(searchBase, f).replace(/\\/g, '/'))
-      .filter((rel) => rx.test(rel) || rel.toLowerCase().includes(q.pattern.toLowerCase().replace(/\*/g, '')))
+      .filter((rel) => {
+        if (!hasGlobMeta) return rel.toLowerCase().includes(q.pattern.toLowerCase());
+        if (rx.test(rel)) return true;
+        if (!hasSlash) {
+          const base = rel.slice(rel.lastIndexOf('/') + 1);
+          return rx.test(base);
+        }
+        return false;
+      })
       .slice(0, limit);
     return files.length > 0 ? files.join('\n') : '(无匹配文件)';
   }
@@ -547,7 +618,22 @@ export async function handleBatchSearch(args: Record<string, unknown>): Promise<
 
   const results = await Promise.all(
     queries.map(async (q, i) => {
-      const item = q as { type: 'text' | 'regex' | 'glob' | 'git'; pattern: string; path?: string; maxResults?: number; caseSensitive?: boolean };
+      if (!q || typeof q !== 'object' || Array.isArray(q)) {
+        return `=== [${i + 1}] invalid ===\n[query error] 查询项必须为对象`;
+      }
+      const rawObj = q as Record<string, unknown>;
+      const type = typeof rawObj.type === 'string' ? rawObj.type : '';
+      const pattern = typeof rawObj.pattern === 'string' ? rawObj.pattern : '';
+      if (!['text', 'regex', 'glob', 'git'].includes(type) || !pattern) {
+        return `=== [${i + 1}] ${type || 'invalid'} ===\n[query error] 缺少合法 type 或 pattern`;
+      }
+      const item = {
+        type: type as 'text' | 'regex' | 'glob' | 'git',
+        pattern,
+        path: typeof rawObj.path === 'string' ? rawObj.path : undefined,
+        maxResults: typeof rawObj.maxResults === 'number' ? rawObj.maxResults : undefined,
+        caseSensitive: typeof rawObj.caseSensitive === 'boolean' ? rawObj.caseSensitive : undefined
+      };
       const body = await runSingleQuery(cwd, item);
       return `=== [${i + 1}] ${item.type}: ${item.pattern} ===\n${body}`;
     })
@@ -665,7 +751,8 @@ export function handleReadSlices(args: Record<string, unknown>): McpToolResult {
     for (const seg of rangePart.split(',')) {
       const [sRaw, eRaw] = seg.split('-');
       const start = Math.max(1, Number.parseInt(sRaw, 10) || 1);
-      const end = Math.min(lines.length, Math.max(start, Number.parseInt(eRaw, 10) || start + 40));
+      const parsedEnd = eRaw === undefined ? start + 40 : Number.parseInt(eRaw, 10);
+      const end = Math.min(lines.length, Math.max(start, Number.isFinite(parsedEnd) ? parsedEnd : start));
       const slice = lines
         .slice(start - 1, end)
         .map((l, idx) => `${start + idx}: ${l}`)
@@ -996,8 +1083,14 @@ export async function handleRunChecks(args: Record<string, unknown>): Promise<Mc
   const worker = async () => {
     while (cursor < commands.length) {
       const idx = cursor++;
-      const item = commands[idx] as { name?: string; command: string; cwd?: string; timeoutSec?: number };
-      const label = item.name || `cmd-${idx + 1}`;
+      const rawItem = commands[idx];
+      if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem) || typeof (rawItem as Record<string, unknown>).command !== 'string' || !(rawItem as Record<string, unknown>).command) {
+        hasFail = true;
+        outputs[idx] = `[FAIL(1) 0ms] cmd-${idx + 1}\n命令项必须包含非空字符串 command`;
+        continue;
+      }
+      const item = rawItem as { name?: string; command: string; cwd?: string; timeoutSec?: number };
+      const label = (typeof item.name === 'string' && item.name) || `cmd-${idx + 1}`;
       const remaining = deadline - Date.now();
       if (remaining < 1000) {
         outputs[idx] = `[SKIP] ${label}: 达到 170s 共享预算`;

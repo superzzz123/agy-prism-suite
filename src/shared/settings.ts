@@ -307,11 +307,16 @@ function normalizeWebhookUrl(val: unknown): string {
 function normalizeTtlOverrides(raw: unknown): Record<string, number> {
   const src = asRecord(raw);
   const out: Record<string, number> = {};
+  let count = 0;
   for (const [k, v] of Object.entries(src)) {
+    if (count >= 64) break;
     const key = k.trim().toLowerCase().slice(0, 48);
-    if (!key || !/^[a-z0-9._-]+$/.test(key)) continue;
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype' || !/^[a-z0-9._-]+$/.test(key)) {
+      continue;
+    }
     if (typeof v === 'number' && Number.isFinite(v)) {
       out[key] = clampInt(v, 180, 30, 3600);
+      count += 1;
     }
   }
   return out;

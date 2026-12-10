@@ -176,7 +176,9 @@ function isRelativeInside(realRoot: string, realTarget: string): string | null {
   const cmpTarget = process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
   if (cmpTarget === cmpRoot) return '';
   const rel = relative(cmpRoot, cmpTarget);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+    return null;
+  }
   // 返回原始大小写相对路径便于后续判断
   return relative(realRoot, realTarget);
 }
@@ -227,11 +229,11 @@ export function isSafeWorkspaceFile(filePath: string, workspaceRoots: string[]):
 export function isSensitiveFilePath(filePath: string): { sensitive: boolean; reason: string } {
   const normalized = (filePath || '').trim();
   if (!normalized) return { sensitive: false, reason: '' };
-  const name = basename(normalized);
+  const name = basename(normalized).replace(/[. ]+$/, '');
   if (ALLOWED_ENV_EXAMPLES.test(name)) {
     return { sensitive: false, reason: '' };
   }
-  if (/^\.env($|\.)/i.test(name)) {
+  if (/^\.env(?:rc)?($|\.)/i.test(name)) {
     return { sensitive: true, reason: `敏感环境配置文件 (${name})` };
   }
   if (/(?:^|[\\/])\.git[\\/]config$/i.test(normalized)) {
@@ -241,7 +243,18 @@ export function isSensitiveFilePath(filePath: string): { sensitive: boolean; rea
     return { sensitive: true, reason: '系统凭据或密钥目录' };
   }
   const ext = extname(name).toLowerCase();
-  if (ext === '.pem' || ext === '.key' || ext === '.ppk' || ext === '.p8' || ext === '.gpg') {
+  if (
+    ext === '.pem' ||
+    ext === '.key' ||
+    ext === '.ppk' ||
+    ext === '.p8' ||
+    ext === '.gpg' ||
+    ext === '.p12' ||
+    ext === '.pfx' ||
+    ext === '.jks' ||
+    ext === '.kdbx' ||
+    ext === '.ovpn'
+  ) {
     return { sensitive: true, reason: `密钥证书后缀 (${ext})` };
   }
   // 精确密钥/凭据文件名始终拦截；含 secret/credential 字样的常规业务源码文件放行避免误杀
@@ -276,12 +289,29 @@ export function trimUtf8(text: string, maxBytes: number): string {
 }
 
 function isBlockedPrivateOrMetaHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
     return true;
   }
-  if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('::ffff:')) {
-    return true;
+  // 仅在 IPv6 字面量（包含冒号）上执行 IPv6 保留段校验，防止误杀以 fc/fd 开头的公网域名（如 fcm.googleapis.com）
+  if (host.includes(':')) {
+    if (
+      host === '::1' ||
+      host === '::' ||
+      /^fe[89ab][0-9a-f]?:/i.test(host) ||
+      /^f[cd][0-9a-f]{0,2}:/i.test(host) ||
+      /^ff[0-9a-f]{0,2}:/i.test(host) ||
+      host.startsWith('::ffff:') ||
+      /^::(?:0:){0,5}[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(host) ||
+      /^::\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+      /^64:ff9b(?::1)?:/i.test(host) ||
+      /^2002:/i.test(host) ||
+      /^2001:0?:/i.test(host) ||
+      host.startsWith('100::')
+    ) {
+      return true;
+    }
+    return false;
   }
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4) {
@@ -291,8 +321,178 @@ function isBlockedPrivateOrMetaHost(rawHost: string): boolean {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
   }
   return false;
+}
+
+function parseBraceQuantifier(slice: string): { len: number; min: number; max: number } | null {
+  const m = /^\{(\d+)(?:,(\d*))?\}/.exec(slice);
+  if (!m) return null;
+  const min = Number.parseInt(m[1], 10);
+  const max = m[2] === undefined ? min : m[2] === '' ? Number.POSITIVE_INFINITY : Number.parseInt(m[2], 10);
+  if (!Number.isFinite(min) || (Number.isFinite(max) && max < min)) return null;
+  return { len: m[0].length, min, max };
+}
+
+/**
+ * 共享正则抗 ReDoS 安全校验：
+ * - 拒绝反向引用、超长模式与语法错误；
+ * - 数值化解析 `{m}`/`{m,}`/`{m,n}`（彻底堵死 `{020}` 前导零与 `{1,4096}` 大区间绕过）；
+ * - 拦截嵌套重复量词、重复分支分组、过多可选分支分组（`(a|a)?`×N）、过多无界/宽区间量词（`a+a+a+`）与过多可选链（`a?^N a^N`）；
+ * - 保留安全常用正则（如 `^BUG-[0-9]+`、`^(fix|bug)?[-:]\d+`、`^Turn (\d+)$`）。
+ */
+export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength = 200): void {
+  if (!pattern || pattern.length > maxLength) {
+    throw new Error(`正则表达式不能超过 ${maxLength} 个字符`);
+  }
+  try {
+    new RegExp(pattern, flags);
+  } catch {
+    throw new Error('正则表达式语法不合法');
+  }
+
+  const groups: Array<{
+    repeated: boolean;
+    alternative: boolean;
+    wideCount: number;
+    optAltCount: number;
+    optionalCount: number;
+  }> = [{ repeated: false, alternative: false, wideCount: 0, optAltCount: 0, optionalCount: 0 }];
+
+  const isWideBrace = (b: { min: number; max: number }): boolean =>
+    b.max === Number.POSITIVE_INFINITY || b.max - b.min >= 4 || b.max >= 20;
+
+  let inClass = false;
+  let lastTokenWasQuantifier = false;
+
+  for (let index = 0; index < pattern.length; index += 1) {
+    const ch = pattern[index];
+    if (ch === '\\') {
+      const next = pattern[index + 1] ?? '';
+      if (!inClass && (/[1-9]/.test(next) || (next === 'k' && pattern[index + 2] === '<'))) {
+        throw new Error('正则表达式不能包含反向引用');
+      }
+      index += 1;
+      lastTokenWasQuantifier = false;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      lastTokenWasQuantifier = false;
+      continue;
+    }
+    if (ch === '(') {
+      groups.push({ repeated: false, alternative: false, wideCount: 0, optAltCount: 0, optionalCount: 0 });
+      lastTokenWasQuantifier = false;
+      continue;
+    }
+    if (ch === ')' && groups.length > 1) {
+      const group = groups.pop()!;
+      const parent = groups.at(-1)!;
+      const tail = pattern.slice(index + 1);
+      const nextCh = tail[0] ?? '';
+      const brace = nextCh === '{' ? parseBraceQuantifier(tail) : null;
+      const repeats = nextCh === '+' || nextCh === '*' || Boolean(brace && brace.max > 1);
+      const isOptional = nextCh === '?' || Boolean(brace && brace.min === 0 && brace.max === 1);
+      const isWide = nextCh === '+' || nextCh === '*' || Boolean(brace && isWideBrace(brace));
+
+      if (repeats && (group.repeated || group.alternative)) {
+        throw new Error('正则表达式包含危险嵌套量词或重复分支');
+      }
+      parent.repeated ||= group.repeated || repeats || isOptional;
+      parent.alternative ||= group.alternative;
+      if (isOptional && group.alternative) {
+        parent.optAltCount += 1;
+        if (parent.optAltCount >= 4) {
+          throw new Error('正则表达式包含过多可选分支分组');
+        }
+      }
+      if (isWide) {
+        parent.wideCount += 1;
+        if (parent.wideCount >= 3) {
+          throw new Error('正则表达式包含过多重叠无界量词');
+        }
+      } else if (isOptional) {
+        parent.optionalCount += 1;
+        if (parent.optionalCount >= 10) {
+          throw new Error('正则表达式包含过多可选量词');
+        }
+      }
+      // 跳过已由分组闭合消费的量词字符，避免下一轮循环重复计数
+      if (brace) {
+        index += brace.len;
+        lastTokenWasQuantifier = true;
+      } else if (nextCh === '+' || nextCh === '*' || nextCh === '?') {
+        index += 1;
+        lastTokenWasQuantifier = true;
+      } else {
+        lastTokenWasQuantifier = false;
+      }
+      continue;
+    }
+    if (ch === '|') {
+      const top = groups.at(-1)!;
+      top.alternative = true;
+      top.wideCount = 0;
+      top.optAltCount = 0;
+      top.optionalCount = 0;
+      lastTokenWasQuantifier = false;
+      continue;
+    }
+    if (ch === '+' || ch === '*') {
+      const top = groups.at(-1)!;
+      top.repeated = true;
+      top.wideCount += 1;
+      if (top.wideCount >= 3) {
+        throw new Error('正则表达式包含过多重叠无界量词');
+      }
+      lastTokenWasQuantifier = true;
+      continue;
+    }
+    if (ch === '?') {
+      // 忽略分组前缀 `(?:` / `(?=` 与惰性修饰符 `*?` / `+?` / `??` / `{...}?`
+      if (pattern[index - 1] === '(' || lastTokenWasQuantifier) {
+        lastTokenWasQuantifier = false;
+        continue;
+      }
+      const top = groups.at(-1)!;
+      top.repeated = true;
+      top.optionalCount += 1;
+      if (top.optionalCount >= 10) {
+        throw new Error('正则表达式包含过多可选量词');
+      }
+      lastTokenWasQuantifier = true;
+      continue;
+    }
+    if (ch === '{') {
+      const brace = parseBraceQuantifier(pattern.slice(index));
+      if (brace) {
+        const top = groups.at(-1)!;
+        top.repeated = true;
+        if (isWideBrace(brace)) {
+          top.wideCount += 1;
+          if (top.wideCount >= 3) {
+            throw new Error('正则表达式包含过多重叠无界量词');
+          }
+        } else if (brace.min === 0 && brace.max === 1) {
+          top.optionalCount += 1;
+          if (top.optionalCount >= 10) {
+            throw new Error('正则表达式包含过多可选量词');
+          }
+        }
+        index += brace.len - 1;
+        lastTokenWasQuantifier = true;
+        continue;
+      }
+    }
+    lastTokenWasQuantifier = false;
+  }
 }
 
 /**

@@ -7,9 +7,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RESERVED_FUTURE_LOCALES, type BuiltinLocaleMetaItem } from '../i18n/locale-meta.js';
 import type { LocalePack, LocalePatternRule, LocaleSummaryItem } from '../i18n/types.js';
+import { assertSafeRegexPattern } from '../shared/security-utils.js';
 import type { LocalizationOverviewInfo } from '../shared/types.js';
 
 const LOCALE_CODE_RE = /^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/;
+const MAX_LOCALE_CODE_LENGTH = 24;
+const MAX_CUSTOM_LOCALE_PATTERNS = 200;
+const WINDOWS_RESERVED_LOCALE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 const FALLBACK_BUILTIN_META: readonly BuiltinLocaleMetaItem[] = [
   { code: 'zh-CN', name: 'Simplified Chinese', nativeName: '简体中文', direction: 'ltr', exactCount: 0, patternCount: 0 },
@@ -95,16 +99,17 @@ function sanitizePatternRules(raw: unknown): LocalePatternRule[] {
   if (!Array.isArray(raw)) return [];
   const out: LocalePatternRule[] = [];
   for (const item of raw) {
+    if (out.length >= MAX_CUSTOM_LOCALE_PATTERNS) break;
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     if (typeof obj.pattern !== 'string' || typeof obj.replace !== 'string') continue;
     const flags = typeof obj.flags === 'string' ? obj.flags.replace(/[^imsu]/g, '') : undefined;
     try {
-      // 提前验证正则语法合法性，避免坏正则污染客户端
-      new RegExp(obj.pattern, flags);
-      out.push({ pattern: obj.pattern, flags, replace: obj.replace });
+      // 提前验证语法合法性与抗 ReDoS 安全边界，避免恶意正则污染客户端翻译路径
+      assertSafeRegexPattern(obj.pattern, flags || '');
+      out.push({ pattern: obj.pattern, flags, replace: obj.replace.slice(0, 512) });
     } catch {
-      // 跳过非法正则条目
+      // 跳过非法或存在 ReDoS 风险的正则条目
     }
   }
   return out;
@@ -114,7 +119,9 @@ export function sanitizeCustomLocalePack(raw: unknown): LocalePack | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const code = typeof obj.code === 'string' ? obj.code.trim() : '';
-  if (!code || !LOCALE_CODE_RE.test(code)) return null;
+  if (!code || code.length > MAX_LOCALE_CODE_LENGTH || !LOCALE_CODE_RE.test(code) || WINDOWS_RESERVED_LOCALE_RE.test(code)) {
+    return null;
+  }
   const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 64) : code;
   const nativeName = typeof obj.nativeName === 'string' && obj.nativeName.trim() ? obj.nativeName.trim().slice(0, 64) : name;
   const direction = obj.direction === 'rtl' ? 'rtl' : 'ltr';
