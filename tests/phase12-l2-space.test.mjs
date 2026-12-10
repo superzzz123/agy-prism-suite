@@ -3226,6 +3226,9 @@ test('侧栏分区分页：每分区默认展示前 10 条、点击查看更多�
   assert.match(manyPager1.querySelector('[data-tree-action="folder-show-more"]').textContent, /查看更多（剩余 15）/);
   assert.ok(manyPager1.querySelector('[data-tree-action="folder-show-all"]'), '剩余超过 10 条时应提供全部展开按钮');
   assert.equal(manyPager1.querySelector('.pager-progress').textContent, '10/25');
+  const treeStyleText = root.querySelector('style')?.textContent || '';
+  assert.match(treeStyleText, /\.tree-folder-pager \.pager-more-btn\{[^}]*background:color-mix\(in srgb,var\(--text\) 3(?:\.5)?%,transparent\)/, '查看更多按钮默认背景应保持极浅通透，避免深蓝实底过重');
+  assert.doesNotMatch(treeStyleText, /\.tree-folder-pager \.pager-more-btn\{[^}]*var\(--raised\)/, '查看更多按钮默认态不应再垫实底 var(--raised)');
 
   // 2. 点击「查看更多」步进展示到 20 条，且不影响未分组分页
   h.emit(root, 'click', { target: manyPager1.querySelector('[data-tree-action="folder-show-more"]') });

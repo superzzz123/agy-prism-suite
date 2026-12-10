@@ -3472,7 +3472,6 @@ export class PrismInteractiveFx {
     const vh = window.innerHeight;
     const selectors = [
       '.surface-composer-card',
-      '[data-testid="conversation-row-sidebar"]',
       'pre',
       '[data-testid="assistant-message"]'
     ].join(',');
@@ -3480,7 +3479,13 @@ export class PrismInteractiveFx {
     const out: CachedTargetRect[] = [];
     for (let i = 0; i < nodes.length && out.length < 48; i++) {
       const el = nodes[i];
-      if (el.closest('[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]')) continue;
+      if (
+        el.closest(
+          '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [data-testid="conversation-list-sidebar"], aside'
+        )
+      ) {
+        continue;
+      }
       const r = el.getBoundingClientRect();
       if (r.width < 36 || r.height < 22) continue;
       if (r.bottom < -40 || r.top > vh + 40 || r.right < -40 || r.left > vw + 40) continue;

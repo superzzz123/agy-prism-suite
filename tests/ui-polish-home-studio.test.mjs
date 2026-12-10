@@ -54,6 +54,10 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
   );
   assert.match(fxSrc, /scanVisibleOverlayPortals/, 'PrismInteractiveFx 应具备活跃弹层扫描与退让机制');
   assert.match(fxSrc, /if \(!overlaySuppressed && this\.pointerOpacity > 0\.02 && this\.cachedRects\.length > 0\)/, '弹层打开时禁止透画背后侧栏卡片边框');
+  const rectsBlock = fxSrc.slice(fxSrc.indexOf('private refreshTargetRects()'), fxSrc.indexOf('private ensureRunning()'));
+  assert.doesNotMatch(rectsBlock, /conversation-row-sidebar/, '侧栏对话列表不得再由鼠标特效绘制背后边框线条');
+  assert.doesNotMatch(rectsBlock, /user-message/, '用户消息外层容器不得再由鼠标特效绘制整行大框扫光');
+  assert.match(rectsBlock, /conversation-list-sidebar/, '应主动排除侧边栏容器内部元素');
   assert.ok(distClient.includes('data-popup-open'), '构建产物应包含原生菜单项展开态高亮规则');
 });
 
