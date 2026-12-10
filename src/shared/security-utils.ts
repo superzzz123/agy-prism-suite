@@ -338,10 +338,11 @@ function parseBraceQuantifier(slice: string): { len: number; min: number; max: n
 
 /**
  * 共享正则抗 ReDoS 安全校验：
- * - 拒绝反向引用、超长模式与语法错误；
- * - 数值化解析 `{m}`/`{m,}`/`{m,n}`（彻底堵死 `{020}` 前导零与 `{1,4096}` 大区间绕过）；
- * - 拦截嵌套重复量词、重复分支分组、过多可选分支分组（`(a|a)?`×N）、过多无界/宽区间量词（`a+a+a+`）与过多可选链（`a?^N a^N`）；
- * - 保留安全常用正则（如 `^BUG-[0-9]+`、`^(fix|bug)?[-:]\d+`、`^Turn (\d+)$`）。
+ * - 拒绝反向引用、超长模式、过深括号嵌套与语法错误；
+ * - 数值化解析 `{m}`/`{m,}`/`{m,n}`（彻底堵死 `{020}` 前导零、`{1,4096}` 大区间与 `{1,3}`×N 变长量词绕过）；
+ * - 拦截嵌套重复量词、重复分支分组、串联分支分组（`(a|aa)`×N）、过多可选分支分组（`(a|a)?`×N）、过多无界/宽区间量词（`a+a+a+`、`(.+)`×N）与过多可选链（`a?^N a^N`）；
+ * - 子分组闭合时按各分支最大值向上累加至父组，杜绝括号包裹或 `|` 分支重置导致的计数绕过；
+ * - 保留安全常用正则（如 `^BUG-[0-9]+`、`^(fix|bug)?[-:]\d+`、`^Turn (\d+)$`、`^v\d{1,3}\.\d{1,3}\.\d{1,3}$`）。
  */
 export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength = 200): void {
   if (!pattern || pattern.length > maxLength) {
@@ -353,13 +354,48 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
     throw new Error('正则表达式语法不合法');
   }
 
-  const groups: Array<{
+  interface RegexGroupStats {
     repeated: boolean;
     alternative: boolean;
-    wideCount: number;
-    optAltCount: number;
-    optionalCount: number;
-  }> = [{ repeated: false, alternative: false, wideCount: 0, optAltCount: 0, optionalCount: 0 }];
+    curWide: number;
+    maxWide: number;
+    curOptAlt: number;
+    maxOptAlt: number;
+    curOptional: number;
+    maxOptional: number;
+    curAltGroup: number;
+    maxAltGroup: number;
+  }
+
+  const createGroupStats = (): RegexGroupStats => ({
+    repeated: false,
+    alternative: false,
+    curWide: 0,
+    maxWide: 0,
+    curOptAlt: 0,
+    maxOptAlt: 0,
+    curOptional: 0,
+    maxOptional: 0,
+    curAltGroup: 0,
+    maxAltGroup: 0
+  });
+
+  const checkGroupLimits = (group: RegexGroupStats): void => {
+    if (group.curWide >= 3) {
+      throw new Error('正则表达式包含过多重叠无界量词');
+    }
+    if (group.curOptAlt >= 4) {
+      throw new Error('正则表达式包含过多可选分支分组');
+    }
+    if (group.curAltGroup >= 4) {
+      throw new Error('正则表达式包含过多串联分支分组');
+    }
+    if (group.curOptional >= 10) {
+      throw new Error('正则表达式包含过多可选或变长量词');
+    }
+  };
+
+  const groups: RegexGroupStats[] = [createGroupStats()];
 
   const isWideBrace = (b: { min: number; max: number }): boolean =>
     b.max === Number.POSITIVE_INFINITY || b.max - b.min >= 4 || b.max >= 20;
@@ -388,7 +424,10 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
       continue;
     }
     if (ch === '(') {
-      groups.push({ repeated: false, alternative: false, wideCount: 0, optAltCount: 0, optionalCount: 0 });
+      if (groups.length >= 16) {
+        throw new Error('正则表达式括号嵌套过深');
+      }
+      groups.push(createGroupStats());
       lastTokenWasQuantifier = false;
       continue;
     }
@@ -400,30 +439,34 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
       const brace = nextCh === '{' ? parseBraceQuantifier(tail) : null;
       const repeats = nextCh === '+' || nextCh === '*' || Boolean(brace && brace.max > 1);
       const isOptional = nextCh === '?' || Boolean(brace && brace.min === 0 && brace.max === 1);
+      const isFlexibleBrace = Boolean(brace && !isWideBrace(brace) && brace.max > brace.min);
       const isWide = nextCh === '+' || nextCh === '*' || Boolean(brace && isWideBrace(brace));
 
       if (repeats && (group.repeated || group.alternative)) {
         throw new Error('正则表达式包含危险嵌套量词或重复分支');
       }
-      parent.repeated ||= group.repeated || repeats || isOptional;
+      // 结算子组所有分支中的最大回溯计数，并累加到父组，防止括号包裹或 `|` 分支清零绕过全局限制
+      const groupWide = Math.max(group.maxWide, group.curWide);
+      const groupOptAlt = Math.max(group.maxOptAlt, group.curOptAlt);
+      const groupOptional = Math.max(group.maxOptional, group.curOptional);
+      const groupAltGroup = Math.max(group.maxAltGroup, group.curAltGroup) + (group.alternative ? 1 : 0);
+
+      parent.repeated ||= group.repeated || repeats || isOptional || isFlexibleBrace;
       parent.alternative ||= group.alternative;
-      if (isOptional && group.alternative) {
-        parent.optAltCount += 1;
-        if (parent.optAltCount >= 4) {
-          throw new Error('正则表达式包含过多可选分支分组');
-        }
-      }
+      parent.curWide += groupWide + (isWide ? 1 : 0);
+      parent.curOptAlt += groupOptAlt + (isOptional && group.alternative ? 1 : 0);
+      parent.curAltGroup += groupAltGroup;
       if (isWide) {
-        parent.wideCount += 1;
-        if (parent.wideCount >= 3) {
-          throw new Error('正则表达式包含过多重叠无界量词');
-        }
+        parent.curOptional += groupOptional;
       } else if (isOptional) {
-        parent.optionalCount += 1;
-        if (parent.optionalCount >= 10) {
-          throw new Error('正则表达式包含过多可选量词');
-        }
+        parent.curOptional += groupOptional + 1;
+      } else if (isFlexibleBrace && brace) {
+        parent.curOptional += groupOptional + Math.min(4, brace.max - brace.min);
+      } else {
+        parent.curOptional += groupOptional;
       }
+      checkGroupLimits(parent);
+
       // 跳过已由分组闭合消费的量词字符，避免下一轮循环重复计数
       if (brace) {
         index += brace.len;
@@ -439,19 +482,22 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
     if (ch === '|') {
       const top = groups.at(-1)!;
       top.alternative = true;
-      top.wideCount = 0;
-      top.optAltCount = 0;
-      top.optionalCount = 0;
+      top.maxWide = Math.max(top.maxWide, top.curWide);
+      top.maxOptAlt = Math.max(top.maxOptAlt, top.curOptAlt);
+      top.maxOptional = Math.max(top.maxOptional, top.curOptional);
+      top.maxAltGroup = Math.max(top.maxAltGroup, top.curAltGroup);
+      top.curWide = 0;
+      top.curOptAlt = 0;
+      top.curOptional = 0;
+      top.curAltGroup = 0;
       lastTokenWasQuantifier = false;
       continue;
     }
     if (ch === '+' || ch === '*') {
       const top = groups.at(-1)!;
       top.repeated = true;
-      top.wideCount += 1;
-      if (top.wideCount >= 3) {
-        throw new Error('正则表达式包含过多重叠无界量词');
-      }
+      top.curWide += 1;
+      checkGroupLimits(top);
       lastTokenWasQuantifier = true;
       continue;
     }
@@ -463,10 +509,8 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
       }
       const top = groups.at(-1)!;
       top.repeated = true;
-      top.optionalCount += 1;
-      if (top.optionalCount >= 10) {
-        throw new Error('正则表达式包含过多可选量词');
-      }
+      top.curOptional += 1;
+      checkGroupLimits(top);
       lastTokenWasQuantifier = true;
       continue;
     }
@@ -474,18 +518,15 @@ export function assertSafeRegexPattern(pattern: string, flags = 'i', maxLength =
       const brace = parseBraceQuantifier(pattern.slice(index));
       if (brace) {
         const top = groups.at(-1)!;
-        top.repeated = true;
-        if (isWideBrace(brace)) {
-          top.wideCount += 1;
-          if (top.wideCount >= 3) {
-            throw new Error('正则表达式包含过多重叠无界量词');
-          }
-        } else if (brace.min === 0 && brace.max === 1) {
-          top.optionalCount += 1;
-          if (top.optionalCount >= 10) {
-            throw new Error('正则表达式包含过多可选量词');
-          }
+        if (brace.max > 1 || brace.min === 0) {
+          top.repeated = true;
         }
+        if (isWideBrace(brace)) {
+          top.curWide += 1;
+        } else if (brace.max > brace.min) {
+          top.curOptional += Math.min(4, brace.max - brace.min);
+        }
+        checkGroupLimits(top);
         index += brace.len - 1;
         lastTokenWasQuantifier = true;
         continue;

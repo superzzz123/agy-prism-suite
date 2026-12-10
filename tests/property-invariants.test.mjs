@@ -416,7 +416,7 @@ test('PBT-03 分区树状态机与 ReDoS 防护：森林无环、顺序一致、
     normalizeTaxonomyStore
   } = M.taxonomy;
 
-  // 五类已核实的 ReDoS 绕过必须全部被拒
+  // 已核实的 ReDoS 绕过（含 P0-6 括号隔离、串联分支分组、`|` 重置与变长区间绕过）必须全部被拒
   const evilRegexes = [
     '(a+){020}b',
     '(a+){0,020}b',
@@ -426,7 +426,16 @@ test('PBT-03 分区树状态机与 ReDoS 防护：森林无环、顺序一致、
     `${'a?'.repeat(30)}${'a'.repeat(30)}`,
     '(.+)+',
     '(a|aa)+$',
-    '(a+)\\1'
+    '(a+)\\1',
+    `${'(.+)'.repeat(12)}b`,
+    `${'(?:.+)'.repeat(6)}b`,
+    `${'(a|aa)'.repeat(24)}b`,
+    `${'(a|aa)'.repeat(4)}b`,
+    `${'((.+)|x)'.repeat(4)}b`,
+    `${'(a?)'.repeat(16)}${'a'.repeat(16)}`,
+    `${'((a|a)?)'.repeat(6)}b`,
+    `${'(a{1,3})'.repeat(6)}b`,
+    `${'('.repeat(20)}a${')'.repeat(20)}`
   ];
   const emptyStore = normalizeTaxonomyStore(null);
   for (const pattern of evilRegexes) {
@@ -436,9 +445,17 @@ test('PBT-03 分区树状态机与 ReDoS 防护：森林无环、顺序一致、
       `ReDoS 正则必须被拦截: ${pattern}`
     );
   }
-  // 合法安全正则仍须放行
-  for (const safe of ['^BUG-[0-9]+', '^(fix|bug)?[-:]\\d+', '^feat\\([a-z]+\\):']) {
-    assert.doesNotThrow(() => upsertAutoRule(emptyStore, { name: 'ok', enabled: true, matchType: 'regex', pattern: safe, addTags: [] }));
+  // 合法安全正则（含真实语言包常用模式与固定/轻量变长区间）仍须放行
+  for (const safe of [
+    '^BUG-[0-9]+',
+    '^(fix|bug)?[-:]\\d+',
+    '^feat\\([a-z]+\\):',
+    '^Turn (\\d+) of (\\d+)$',
+    '^You have used some of your (?:5-hour|five-hour) limit, it will fully refresh in (\\d+) hours?, (\\d+) minutes?\\.$',
+    '^v\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$',
+    '^\\d{4}-\\d{2}-\\d{2}$'
+  ]) {
+    assert.doesNotThrow(() => upsertAutoRule(emptyStore, { name: 'ok', enabled: true, matchType: 'regex', pattern: safe, addTags: [] }), `安全正则不应误杀: ${safe}`);
   }
 
   // 反例：连续两次 reorderSessionsInFolder(store, '', ...) 后 sortOrder 必须与 orderMap[''] 严格一致无重复
