@@ -27,13 +27,14 @@ export interface NativeForkProbeHooks {
   onProbeStart?: () => void;
   onProbeEnd?: () => void;
   registerSyntheticEvent?: (ev: Event) => void;
+  isCancelled?: () => boolean;
 }
 
 const FORK_CLOAK_STYLE_ATTR = 'data-agy-prism-fork-cloak';
 const FORK_PROBING_ATTR = 'data-agy-prism-fork-probing';
 const FORK_PREEXISTING_ATTR = 'data-agy-prism-fork-preexisting';
 const NATIVE_PORTAL_SELECTOR = '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [data-radix-portal]';
-const FORK_LABEL_RE = /\bfork\b|创建分支|建立分支|分支对话|分叉/i;
+const FORK_LABEL_RE = /\bfork\b|创建分支|創建分支|建立分支|分支对话|分支對話|分叉/i;
 const WORKTREE_LABEL_RE = /\bworktree\b|new\s+workspace|工作树|工作樹|新工作区|新工作區/i;
 const SHARED_DIR_LABEL_RE = /shared\s+workspace|current\s+directory|this\s+folder|共享工作区|共享工作區|当前目录|目前目錄|此目录|此目錄/i;
 
@@ -116,17 +117,45 @@ function queryNativePortals(): HTMLElement[] {
   return out;
 }
 
+function isElementInDocument(el: Element | null | undefined): boolean {
+  if (!el || !el.isConnected) return false;
+  if (typeof document !== 'undefined' && document.body && typeof document.body.contains === 'function') {
+    return document.body.contains(el);
+  }
+  return true;
+}
+
+function isNativeMenuActivelyOpen(menuEl: HTMLElement): boolean {
+  if (!isElementInDocument(menuEl)) return false;
+  if (menuEl.hidden || menuEl.getAttribute('aria-hidden') === 'true') return false;
+  if (menuEl.getAttribute('data-state') === 'closed') return false;
+  if (menuEl.hasAttribute('data-closed') || menuEl.hasAttribute('data-ending-style')) return false;
+  const wrapper =
+    typeof menuEl.closest === 'function'
+      ? (menuEl.closest('[data-state], [data-closed], [data-ending-style]') as HTMLElement | null)
+      : null;
+  if (
+    wrapper &&
+    (wrapper.getAttribute('data-state') === 'closed' ||
+      wrapper.hasAttribute('data-closed') ||
+      wrapper.hasAttribute('data-ending-style'))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function queryNativeMenus(): HTMLElement[] {
   const out: HTMLElement[] = [];
   const seen = new Set<HTMLElement>();
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]'))) {
-    if (!el.isConnected || isPrismOwnedElement(el) || seen.has(el)) continue;
+    if (!isNativeMenuActivelyOpen(el) || isPrismOwnedElement(el) || seen.has(el)) continue;
     seen.add(el);
     out.push(el);
   }
   for (const portal of queryNativePortals()) {
     for (const popup of Array.from(portal.querySelectorAll<HTMLElement>('[data-popup], [data-open]'))) {
-      if (!popup.isConnected || isPrismOwnedElement(popup) || seen.has(popup)) continue;
+      if (!isNativeMenuActivelyOpen(popup) || isPrismOwnedElement(popup) || seen.has(popup)) continue;
       if (popup.getAttribute('role') === 'tooltip') continue;
       if ([...seen].some((existing) => popup.contains(existing) || existing.contains(popup))) continue;
       if (popup.querySelector('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]')) {
@@ -184,7 +213,8 @@ export function collectNativeMenuItems(menuEl: HTMLElement): NativeMenuItemSnaps
 
 export function findMatchingNativeItem(
   items: NativeMenuItemSnapshot[],
-  target: { label: string; index?: number }
+  target: { label: string; index?: number },
+  options?: { allowIndexFallback?: boolean }
 ): NativeMenuItemSnapshot | null {
   const exact = items.find((item) => item.label === target.label);
   if (exact) return exact;
@@ -193,7 +223,13 @@ export function findMatchingNativeItem(
     const byNorm = items.find((item) => normalizeNativeMenuLabel(item.label) === norm);
     if (byNorm) return byNorm;
   }
-  if (typeof target.index === 'number' && target.index >= 0 && target.index < items.length) {
+  // 严格安全守卫：默认禁止按 index 回退，避免一级菜单项重排或文案漂移时误点相邻的删除/归档项
+  if (
+    options?.allowIndexFallback === true &&
+    typeof target.index === 'number' &&
+    target.index >= 0 &&
+    target.index < items.length
+  ) {
     return items[target.index] ?? null;
   }
   return null;
@@ -345,17 +381,57 @@ function dispatchSynthetic(target: EventTarget | null | undefined, type: string,
   } catch { /* 忽略宿主已卸载节点派发异常 */ }
 }
 
-/** 隐身遮罩：仅在探测/代理窗口期隐藏新挂载的原生菜单 Portal，绝不触碰宿主根布局属性。 */
-function acquireNativeMenuCloak(): () => void {
-  const preexisting = queryNativePortals();
-  for (const node of preexisting) {
-    node.setAttribute?.(FORK_PREEXISTING_ATTR, '1');
+interface NativeMenuCloakState {
+  refCount: number;
+  preexisting: Set<HTMLElement>;
+  styleEl: HTMLStyleElement | null;
+}
+
+const docCloakStates = new WeakMap<Document, NativeMenuCloakState>();
+const docOpQueues = new WeakMap<Document, Promise<void>>();
+
+/** 按文档维度串行化所有原生菜单探测与触发，杜绝快速切换会话时的 DOM 交错、误关与遮罩竞态。 */
+async function runSerializedNativeMenuOp<T>(fn: () => Promise<T>): Promise<T> {
+  const doc = typeof document !== 'undefined' ? document : null;
+  if (!doc) return fn();
+  const prev = docOpQueues.get(doc) ?? Promise.resolve();
+  let releaseTurn!: () => void;
+  const turn = new Promise<void>((resolve) => {
+    releaseTurn = resolve;
+  });
+  const chained = prev.catch(() => undefined).then(() => turn);
+  docOpQueues.set(doc, chained);
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    releaseTurn();
+    if (docOpQueues.get(doc) === chained) {
+      docOpQueues.delete(doc);
+    }
   }
-  let styleEl = document.head?.querySelector?.<HTMLStyleElement>(`style[${FORK_CLOAK_STYLE_ATTR}="1"]`) ?? null;
-  if (!styleEl && document.head?.appendChild) {
-    styleEl = document.createElement('style');
-    styleEl.setAttribute(FORK_CLOAK_STYLE_ATTR, '1');
-    styleEl.textContent = `
+}
+
+/** 隐身遮罩（带文档级引用计数）：仅在探测/代理窗口期隐藏新挂载的原生菜单 Portal，绝不触碰宿主根布局属性。 */
+function acquireNativeMenuCloak(): () => void {
+  const doc = typeof document !== 'undefined' ? document : null;
+  if (!doc) return () => {};
+  let state = docCloakStates.get(doc);
+  if (!state) {
+    state = { refCount: 0, preexisting: new Set<HTMLElement>(), styleEl: null };
+    docCloakStates.set(doc, state);
+  }
+  if (state.refCount === 0) {
+    state.preexisting.clear();
+    for (const node of queryNativePortals()) {
+      node.setAttribute?.(FORK_PREEXISTING_ATTR, '1');
+      state.preexisting.add(node);
+    }
+    let styleEl = doc.head?.querySelector?.<HTMLStyleElement>(`style[${FORK_CLOAK_STYLE_ATTR}="1"]`) ?? null;
+    if (!styleEl && doc.head?.appendChild) {
+      styleEl = doc.createElement('style');
+      styleEl.setAttribute(FORK_CLOAK_STYLE_ATTR, '1');
+      styleEl.textContent = `
       html[${FORK_PROBING_ATTR}="1"] [data-base-ui-portal]:not([${FORK_PREEXISTING_ATTR}="1"]),
       html[${FORK_PROBING_ATTR}="1"] [data-floating-ui-portal]:not([${FORK_PREEXISTING_ATTR}="1"]),
       html[${FORK_PROBING_ATTR}="1"] [data-radix-popper-content-wrapper]:not([${FORK_PREEXISTING_ATTR}="1"]),
@@ -365,18 +441,29 @@ function acquireNativeMenuCloak(): () => void {
         pointer-events: none !important;
       }
     `;
-    document.head.appendChild(styleEl);
+      doc.head.appendChild(styleEl);
+    }
+    state.styleEl = styleEl;
+    doc.documentElement?.setAttribute?.(FORK_PROBING_ATTR, '1');
   }
-  document.documentElement?.setAttribute?.(FORK_PROBING_ATTR, '1');
+  state.refCount++;
 
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    document.documentElement?.removeAttribute?.(FORK_PROBING_ATTR);
-    styleEl?.remove?.();
-    for (const node of preexisting) {
-      node.removeAttribute?.(FORK_PREEXISTING_ATTR);
+    const current = docCloakStates.get(doc);
+    if (!current) return;
+    current.refCount = Math.max(0, current.refCount - 1);
+    if (current.refCount === 0) {
+      doc.documentElement?.removeAttribute?.(FORK_PROBING_ATTR);
+      const activeStyle = doc.head?.querySelector?.<HTMLStyleElement>(`style[${FORK_CLOAK_STYLE_ATTR}="1"]`) ?? current.styleEl;
+      activeStyle?.remove?.();
+      current.styleEl = null;
+      for (const node of current.preexisting) {
+        node.removeAttribute?.(FORK_PREEXISTING_ATTR);
+      }
+      current.preexisting.clear();
     }
   };
 }
@@ -394,10 +481,11 @@ async function openNativeKebabMenu(
   kebabBtn: HTMLButtonElement,
   hooks?: NativeForkProbeHooks
 ): Promise<HTMLElement | null> {
+  if (hooks?.isCancelled?.()) return null;
   const beforeMenus = new Set(queryNativeMenus());
   kebabBtn.click();
   const quick = await waitForValue(() => findNewlyOpenedMenu(beforeMenus), 64, 16);
-  if (quick) return quick;
+  if (quick || hooks?.isCancelled?.()) return quick;
   // 兼容部分仅在 pointerdown/mousedown 周期激活的弹出菜单触发器
   if (kebabBtn.isConnected) {
     dispatchSynthetic(kebabBtn, 'pointerdown', { bubbles: true, cancelable: true, button: 0 }, hooks?.registerSyntheticEvent);
@@ -433,7 +521,7 @@ async function openNativeForkSubmenu(
   dispatchSynthetic(trigger.el, 'pointermove', pointerInit, reg);
 
   const afterHover = await waitForValue(() => findNewlyOpenedMenu(beforeMenus), hoverWaitMs, 16);
-  if (afterHover) return afterHover;
+  if (afterHover || hooks?.isCancelled?.()) return afterHover;
 
   trigger.el.focus?.();
   dispatchSynthetic(
@@ -443,7 +531,7 @@ async function openNativeForkSubmenu(
     reg
   );
   const afterArrow = await waitForValue(() => findNewlyOpenedMenu(beforeMenus), arrowWaitMs, 16);
-  if (afterArrow) return afterArrow;
+  if (afterArrow || hooks?.isCancelled?.()) return afterArrow;
 
   if (!allowClickFallback || !trigger.el.isConnected) return null;
   trigger.el.click();
@@ -456,21 +544,38 @@ async function dismissOpenedNativeMenus(
   hooks?: NativeForkProbeHooks
 ): Promise<void> {
   const reg = hooks?.registerSyntheticEvent;
-  const stillOpen = () => openedMenus.filter((m) => m.isConnected);
-  for (let attempt = 0; attempt < 2 && stillOpen().length > 0; attempt++) {
-    const active = stillOpen();
+  const stillActive = () => openedMenus.filter((m) => isNativeMenuActivelyOpen(m));
+  const stillMounted = () => openedMenus.filter((m) => isElementInDocument(m));
+  for (let attempt = 0; attempt < 2 && stillActive().length > 0; attempt++) {
+    const active = stillActive();
     const top = active[active.length - 1];
     const escInit = { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true };
     dispatchSynthetic(top, 'keydown', escInit, reg);
-    if (stillOpen().length >= active.length) {
+    if (stillActive().length >= active.length) {
       dispatchSynthetic(document, 'keydown', escInit, reg);
     }
     await Promise.resolve();
-    if (stillOpen().length > 0) await sleepShort(16);
+    if (stillActive().length > 0) await sleepShort(16);
   }
-  if (stillOpen().length > 0 && kebabBtn?.isConnected && kebabBtn.getAttribute('aria-expanded') === 'true') {
+  // 慢帧缓冲：若菜单正准备响应 Escape 进入关闭态，短暂观察避免补发 click 反手把菜单重新打开
+  if (stillActive().length > 0) {
+    await waitForValue(() => (stillActive().length === 0 ? true : null), 48, 16);
+  }
+  if (
+    stillActive().length > 0 &&
+    kebabBtn?.isConnected &&
+    kebabBtn.getAttribute('aria-expanded') === 'true' &&
+    kebabBtn.getAttribute('data-state') !== 'closed' &&
+    !kebabBtn.hasAttribute('data-closed') &&
+    !kebabBtn.hasAttribute('data-ending-style')
+  ) {
     kebabBtn.click();
     await Promise.resolve();
+    if (stillActive().length > 0) await sleepShort(16);
+  }
+  // 若菜单已进入退场动画（非活跃但尚未从 DOM 移除），短等动画完成再解除遮罩避免闪现
+  if (stillActive().length === 0 && stillMounted().length > 0) {
+    await waitForValue(() => (stillMounted().length === 0 ? true : null), 120, 16);
   }
 }
 
@@ -480,23 +585,62 @@ export async function probeNativeForkOptions(
   initialKebabBtn: HTMLButtonElement | null,
   hooks?: NativeForkProbeHooks
 ): Promise<{ options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }> {
-  const kebabBtn = await resolveNativeKebabButton(conversationId, initialKebabBtn);
-  if (!kebabBtn) return { options: [], kebabBtn: null };
+  return runSerializedNativeMenuOp(async () => {
+    if (hooks?.isCancelled?.()) return { options: [], kebabBtn: initialKebabBtn };
+    const kebabBtn = await resolveNativeKebabButton(conversationId, initialKebabBtn);
+    if (!kebabBtn || hooks?.isCancelled?.()) return { options: [], kebabBtn };
 
-  hooks?.onProbeStart?.();
-  const releaseCloak = acquireNativeMenuCloak();
-  const openedMenus: HTMLElement[] = [];
-  try {
-    const firstMenu = await openNativeKebabMenu(kebabBtn, hooks);
-    if (!firstMenu) return { options: [], kebabBtn };
-    openedMenus.push(firstMenu);
+    hooks?.onProbeStart?.();
+    const releaseCloak = acquireNativeMenuCloak();
+    const openedMenus: HTMLElement[] = [];
+    try {
+      const firstMenu = await openNativeKebabMenu(kebabBtn, hooks);
+      if (!firstMenu) return { options: [], kebabBtn };
+      openedMenus.push(firstMenu);
+      if (hooks?.isCancelled?.()) return { options: [], kebabBtn };
 
-    const items = collectNativeMenuItems(firstMenu);
-    const forkMatches = items.filter((item) => FORK_LABEL_RE.test(item.label));
-    if (forkMatches.length === 0) return { options: [], kebabBtn };
+      const items = collectNativeMenuItems(firstMenu);
+      const forkMatches = items.filter((item) => FORK_LABEL_RE.test(item.label));
+      if (forkMatches.length === 0) return { options: [], kebabBtn };
 
-    // 情况 1：原生一级菜单直接平铺了多个 Fork 选项，无嵌套子菜单触发器
-    if (forkMatches.length >= 2 && !forkMatches.some((item) => item.isSubmenuTrigger)) {
+      // 情况 1：原生一级菜单直接平铺了多个 Fork 选项，无嵌套子菜单触发器
+      if (forkMatches.length >= 2 && !forkMatches.some((item) => item.isSubmenuTrigger)) {
+        return {
+          kebabBtn,
+          options: forkMatches.map((item) => ({
+            label: item.label,
+            ...(item.description ? { description: item.description } : {}),
+            disabled: item.disabled,
+            viaSubmenu: false,
+            index: item.index
+          }))
+        };
+      }
+
+      // 情况 2：尝试展开原生 Fork 子菜单（仅明确带 ARIA submenu 标记时才允许 click 回退，零误触发风险）
+      const primary = forkMatches.find((item) => item.isSubmenuTrigger) ?? forkMatches[0];
+      const subMenu = await openNativeForkSubmenu(primary, primary.hasAriaSubmenu, hooks);
+      if (subMenu) {
+        openedMenus.push(subMenu);
+        if (hooks?.isCancelled?.()) return { options: [], kebabBtn };
+        const subItems = collectNativeMenuItems(subMenu);
+        if (subItems.length > 0) {
+          return {
+            kebabBtn,
+            options: subItems.map((item) => ({
+              label: item.label,
+              ...(item.description ? { description: item.description } : {}),
+              disabled: item.disabled,
+              viaSubmenu: true,
+              parentLabel: primary.label,
+              index: item.index
+            }))
+          };
+        }
+      }
+      if (hooks?.isCancelled?.()) return { options: [], kebabBtn };
+
+      // 情况 3：原生菜单中只有直接 Fork 项（无子菜单）
       return {
         kebabBtn,
         options: forkMatches.map((item) => ({
@@ -507,45 +651,12 @@ export async function probeNativeForkOptions(
           index: item.index
         }))
       };
+    } finally {
+      await dismissOpenedNativeMenus(openedMenus, kebabBtn, hooks);
+      releaseCloak();
+      hooks?.onProbeEnd?.();
     }
-
-    // 情况 2：尝试展开原生 Fork 子菜单（仅明确带 ARIA submenu 标记时才允许 click 回退，零误触发风险）
-    const primary = forkMatches.find((item) => item.isSubmenuTrigger) ?? forkMatches[0];
-    const subMenu = await openNativeForkSubmenu(primary, primary.hasAriaSubmenu, hooks);
-    if (subMenu) {
-      openedMenus.push(subMenu);
-      const subItems = collectNativeMenuItems(subMenu);
-      if (subItems.length > 0) {
-        return {
-          kebabBtn,
-          options: subItems.map((item) => ({
-            label: item.label,
-            ...(item.description ? { description: item.description } : {}),
-            disabled: item.disabled,
-            viaSubmenu: true,
-            parentLabel: primary.label,
-            index: item.index
-          }))
-        };
-      }
-    }
-
-    // 情况 3：原生菜单中只有直接 Fork 项（无子菜单）
-    return {
-      kebabBtn,
-      options: forkMatches.map((item) => ({
-        label: item.label,
-        ...(item.description ? { description: item.description } : {}),
-        disabled: item.disabled,
-        viaSubmenu: false,
-        index: item.index
-      }))
-    };
-  } finally {
-    await dismissOpenedNativeMenus(openedMenus, kebabBtn, hooks);
-    releaseCloak();
-    hooks?.onProbeEnd?.();
-  }
+  });
 }
 
 /** 静默复用原生会话菜单触发用户选中的 Fork 选项；触发前立即解除遮罩以保证原生弹窗与反馈可见。 */
@@ -555,52 +666,55 @@ export async function executeNativeForkOption(
   option: NativeForkOptionDescriptor,
   hooks?: NativeForkProbeHooks
 ): Promise<{ triggered: boolean; fallbackMenuOpen: boolean }> {
-  const kebabBtn = await resolveNativeKebabButton(conversationId, initialKebabBtn);
-  if (!kebabBtn) return { triggered: false, fallbackMenuOpen: false };
+  return runSerializedNativeMenuOp(async () => {
+    const kebabBtn = await resolveNativeKebabButton(conversationId, initialKebabBtn);
+    if (!kebabBtn) return { triggered: false, fallbackMenuOpen: false };
 
-  hooks?.onProbeStart?.();
-  const releaseCloak = acquireNativeMenuCloak();
-  try {
-    const firstMenu = await openNativeKebabMenu(kebabBtn, hooks);
-    if (!firstMenu) return { triggered: false, fallbackMenuOpen: false };
+    hooks?.onProbeStart?.();
+    const releaseCloak = acquireNativeMenuCloak();
+    try {
+      const firstMenu = await openNativeKebabMenu(kebabBtn, hooks);
+      if (!firstMenu) return { triggered: false, fallbackMenuOpen: false };
 
-    const firstItems = collectNativeMenuItems(firstMenu);
-    if (option.viaSubmenu) {
-      const parent =
-        (option.parentLabel ? findMatchingNativeItem(firstItems, { label: option.parentLabel }) : null) ??
-        firstItems.find((item) => item.isSubmenuTrigger && FORK_LABEL_RE.test(item.label)) ??
-        firstItems.find((item) => FORK_LABEL_RE.test(item.label));
-      if (!parent) {
+      const firstItems = collectNativeMenuItems(firstMenu);
+      const forkItems = firstItems.filter((item) => FORK_LABEL_RE.test(item.label));
+      if (option.viaSubmenu) {
+        // 一级父触发器严格限定在通过 FORK_LABEL_RE 过滤的候选中，绝不触碰删除/归档等非 Fork 项
+        const parent =
+          (option.parentLabel ? findMatchingNativeItem(forkItems, { label: option.parentLabel }) : null) ??
+          forkItems.find((item) => item.isSubmenuTrigger) ??
+          (forkItems.length === 1 ? forkItems[0] : null);
+        if (!parent) {
+          releaseCloak();
+          return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
+        }
+        const subMenu = await openNativeForkSubmenu(parent, true, hooks, true);
+        if (!subMenu) {
+          releaseCloak();
+          return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
+        }
+        const subItems = collectNativeMenuItems(subMenu);
+        // 二级子菜单严格按文案匹配（不盲退下标），避免子项动态增减或重排时点错分支模式
+        const target = findMatchingNativeItem(subItems, { label: option.label });
         releaseCloak();
-        return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
+        if (!target || target.disabled) {
+          return { triggered: false, fallbackMenuOpen: subMenu.isConnected || firstMenu.isConnected };
+        }
+        target.el.click();
+        return { triggered: true, fallbackMenuOpen: false };
       }
-      const subMenu = await openNativeForkSubmenu(parent, true, hooks, true);
-      if (!subMenu) {
-        releaseCloak();
-        return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
-      }
-      const subItems = collectNativeMenuItems(subMenu);
-      const target = findMatchingNativeItem(subItems, option);
+
+      // 一级直接 Fork 项：只在 FORK_LABEL_RE 白名单内按文案精确/归一化匹配，绝不按 index 回退点击未过滤菜单
+      const target = findMatchingNativeItem(forkItems, { label: option.label });
       releaseCloak();
-      if (!target || target.disabled) {
-        return { triggered: false, fallbackMenuOpen: subMenu.isConnected || firstMenu.isConnected };
+      if (!target || target.disabled || !FORK_LABEL_RE.test(target.label)) {
+        return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
       }
       target.el.click();
       return { triggered: true, fallbackMenuOpen: false };
+    } finally {
+      releaseCloak();
+      hooks?.onProbeEnd?.();
     }
-
-    const forkItems = firstItems.filter((item) => FORK_LABEL_RE.test(item.label));
-    const target =
-      findMatchingNativeItem(firstItems, option) ??
-      findMatchingNativeItem(forkItems, { label: option.label, index: 0 });
-    releaseCloak();
-    if (!target || target.disabled) {
-      return { triggered: false, fallbackMenuOpen: firstMenu.isConnected };
-    }
-    target.el.click();
-    return { triggered: true, fallbackMenuOpen: false };
-  } finally {
-    releaseCloak();
-    hooks?.onProbeEnd?.();
-  }
+  });
 }

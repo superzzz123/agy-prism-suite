@@ -806,7 +806,10 @@ export class PrismContextMenuController {
   private nativeForkProbeDepth = 0;
   private syntheticProbeEvents?: WeakSet<Event>;
   private nativeForkCache?: Map<string, { options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }>;
-  private nativeForkInFlight?: Map<string, Promise<{ options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }>>;
+  private nativeForkInFlight?: Map<
+    string,
+    { seq: number; task: Promise<{ options: NativeForkOptionDescriptor[]; kebabBtn: HTMLButtonElement | null }> }
+  >;
   private wheelAccumPx = 0;
   private renameOpenedAtMs = 0;
   private renameFocusTimer: number | null = null;
@@ -887,7 +890,7 @@ export class PrismContextMenuController {
   closeMenu(): void {
     this.menuSessionSeq = (this.menuSessionSeq || 0) + 1;
     this.nativeForkCache?.clear();
-    this.nativeForkInFlight?.clear();
+    // 保留 nativeForkInFlight 供串行等待在飞探测安全收尾；递增 menuSessionSeq 会自动取消旧探测
     this.submenuIntent?.destroy();
     this.submenuIntent = null;
     this.openMenuHost?.remove();
@@ -896,13 +899,14 @@ export class PrismContextMenuController {
     this.wheelAccumPx = 0;
   }
 
-  private nativeForkProbeHooks(): NativeForkProbeHooks {
+  private nativeForkProbeHooks(sessionSeq?: number): NativeForkProbeHooks {
     if (!this.syntheticProbeEvents) this.syntheticProbeEvents = new WeakSet<Event>();
     const synthetic = this.syntheticProbeEvents;
     return {
       onProbeStart: () => { this.nativeForkProbeDepth = (this.nativeForkProbeDepth || 0) + 1; },
       onProbeEnd: () => { this.nativeForkProbeDepth = Math.max(0, (this.nativeForkProbeDepth || 0) - 1); },
-      registerSyntheticEvent: (ev) => { synthetic.add(ev); }
+      registerSyntheticEvent: (ev) => { synthetic.add(ev); },
+      ...(sessionSeq !== undefined ? { isCancelled: () => (this.menuSessionSeq || 0) !== sessionSeq } : {})
     };
   }
 
@@ -914,10 +918,10 @@ export class PrismContextMenuController {
     if (!this.nativeForkInFlight) this.nativeForkInFlight = new Map();
     const cached = this.nativeForkCache.get(conversationId);
     if (cached) return cached;
-    const existing = this.nativeForkInFlight.get(conversationId);
-    if (existing) return existing;
     const sessionSeq = this.menuSessionSeq || 0;
-    const task = probeNativeForkOptions(conversationId, initialKebabBtn, this.nativeForkProbeHooks())
+    const existing = this.nativeForkInFlight.get(conversationId);
+    if (existing && existing.seq === sessionSeq) return existing.task;
+    const task = probeNativeForkOptions(conversationId, initialKebabBtn, this.nativeForkProbeHooks(sessionSeq))
       .then((res) => {
         if ((this.menuSessionSeq || 0) === sessionSeq && res.options.length > 0) {
           this.nativeForkCache?.set(conversationId, res);
@@ -925,11 +929,11 @@ export class PrismContextMenuController {
         return res;
       })
       .finally(() => {
-        if (this.nativeForkInFlight?.get(conversationId) === task) {
+        if (this.nativeForkInFlight?.get(conversationId)?.task === task) {
           this.nativeForkInFlight.delete(conversationId);
         }
       });
-    this.nativeForkInFlight.set(conversationId, task);
+    this.nativeForkInFlight.set(conversationId, { seq: sessionSeq, task });
     return task;
   }
 
@@ -938,9 +942,9 @@ export class PrismContextMenuController {
     kebabBtn: HTMLButtonElement | null,
     option: NativeForkOptionDescriptor
   ): Promise<void> {
-    const pending = this.nativeForkInFlight?.get(conversationId);
-    if (pending) {
-      try { await pending; } catch { /* 探测异常不阻断真实触发 */ }
+    const pendingTasks = Array.from(this.nativeForkInFlight?.values() ?? [], (entry) => entry.task);
+    if (pendingTasks.length > 0) {
+      await Promise.allSettled(pendingTasks);
     }
     const res = await executeNativeForkOption(conversationId, kebabBtn, option, this.nativeForkProbeHooks());
     if (res.triggered) return;
