@@ -127,6 +127,8 @@ export interface Layer2BootConfig {
   themeMode: PluginSettings['appearance']['theme'];
   motionLevel?: PluginSettings['appearance']['motionLevel'];
   accentPreset?: PluginSettings['appearance']['accentPreset'];
+  cornerStyle?: PluginSettings['appearance']['cornerStyle'];
+  ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
   vialAnimation: boolean;
   lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
@@ -170,7 +172,13 @@ type Layer2BridgeResponse = { [K in keyof Layer2BridgeResponses]: { type: K } & 
 type Layer2Action = Record<string, unknown> & {
   docGen?: string; requestId?: string; message?: string; text?: string; dryRun?: boolean;
   summary?: ThoughtSummaryResult; reply?: string; partnerReply?: string; modelUsed?: string; model?: string; effort?: AutoTitleEffort;
-} & (Layer2BridgeResponse | { type: 'theme_updated'; themeMode?: PrismThemeMode; accentPreset?: PrismAccentPreset }
+} & (Layer2BridgeResponse | {
+  type: 'theme_updated';
+  themeMode?: PrismThemeMode;
+  accentPreset?: PrismAccentPreset;
+  cornerStyle?: PluginSettings['appearance']['cornerStyle'];
+  ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
+}
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
@@ -857,9 +865,11 @@ function buildHostSafeCss(
   isDark: boolean,
   enableHostTheme: boolean,
   themeMode: PluginSettings['appearance']['theme'] = 'obsidian',
-  accentPreset?: PluginSettings['appearance']['accentPreset']
+  accentPreset?: PluginSettings['appearance']['accentPreset'],
+  cornerStyle?: PluginSettings['appearance']['cornerStyle'],
+  ambientIntensity?: PluginSettings['appearance']['ambientIntensity']
 ): string {
-  const accentRgb = resolveAccentPalette(accentPreset).rgb;
+  const accentRgb = resolveAccentPalette(accentPreset, isDark).rgb;
   const opaquePopupBg = resolveOpaquePopupBg(themeMode, isDark);
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
@@ -918,7 +928,7 @@ function buildHostSafeCss(
   }
   ${buildHoldHintHostCss(isDark)}`;
 
-  return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme)}`;
+  return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme, { cornerStyle, ambientIntensity, isDark })}`;
 }
 
 function buildInlineBarShadowCss(isDark: boolean): string {
@@ -2831,7 +2841,7 @@ function bootstrapLayer2(): void {
     : '';
   const polishCss = buildCompactLayoutCss(Boolean(CFG.flags.compactLayout)) + LONG_CONTENT_FOLD_CSS
     + '\n.agy-prism-tool-folded:not(details) { max-height: 32px; overflow: hidden; }' + voiceHideCss;
-  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset) + polishCss;
+  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
@@ -5930,13 +5940,19 @@ function bootstrapLayer2(): void {
   const syncLayer2ThemeState = (
     nextThemeMode?: PluginSettings['appearance']['theme'],
     nextAccentPreset?: PluginSettings['appearance']['accentPreset'],
-    force = false
+    force = false,
+    nextCornerStyle?: PluginSettings['appearance']['cornerStyle'],
+    nextAmbientIntensity?: PluginSettings['appearance']['ambientIntensity']
   ) => {
     if (disposed) return;
     const themeChanged = nextThemeMode !== undefined && nextThemeMode !== activeThemeMode;
     const accentChanged = nextAccentPreset !== undefined && nextAccentPreset !== activeAccentPreset;
+    const cornerChanged = nextCornerStyle !== undefined && nextCornerStyle !== CFG.cornerStyle;
+    const ambientChanged = nextAmbientIntensity !== undefined && nextAmbientIntensity !== CFG.ambientIntensity;
     if (nextThemeMode !== undefined) activeThemeMode = nextThemeMode;
     if (nextAccentPreset !== undefined) activeAccentPreset = nextAccentPreset;
+    if (nextCornerStyle !== undefined) CFG.cornerStyle = nextCornerStyle;
+    if (nextAmbientIntensity !== undefined) CFG.ambientIntensity = nextAmbientIntensity;
     CFG.themeMode = activeThemeMode;
     CFG.accentPreset = activeAccentPreset;
     // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主时不会继承插件的深浅类。
@@ -5945,9 +5961,9 @@ function bootstrapLayer2(): void {
       restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
     }
     const nextDark = resolveIsDark(activeThemeMode);
-    if (!force && !themeChanged && !accentChanged && nextDark === lastThemeDark) return;
+    if (!force && !themeChanged && !accentChanged && !cornerChanged && !ambientChanged && nextDark === lastThemeDark) return;
     lastThemeDark = nextDark;
-    styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset) + polishCss;
+    styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       const style = bar.shadowRoot?.querySelector('style');
       if (style) style.textContent = buildInlineBarShadowCss(nextDark);
@@ -6123,7 +6139,7 @@ function bootstrapLayer2(): void {
     if (action.docGen !== undefined && action.docGen !== CFG.docGen) return;
     if (disposed) return;
     if (action.type === 'theme_updated') {
-      syncLayer2ThemeState(action.themeMode, action.accentPreset, true);
+      syncLayer2ThemeState(action.themeMode, action.accentPreset, true, action.cornerStyle, action.ambientIntensity);
       return { ok: true, message: 'theme_updated' };
     }
     if (action.type === 'aurora_updated') {

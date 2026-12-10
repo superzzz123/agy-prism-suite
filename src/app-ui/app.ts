@@ -359,6 +359,8 @@ function applyAppearanceAttributes(settings: PluginSettings): void {
   rootEl.setAttribute('data-prism-theme', settings.appearance.theme);
   rootEl.setAttribute('data-prism-accent', settings.appearance.accentPreset || 'prism');
   rootEl.setAttribute('data-prism-motion', settings.appearance.motionLevel || 'full');
+  rootEl.setAttribute('data-prism-corner', settings.appearance.cornerStyle || 'balanced');
+  rootEl.setAttribute('data-prism-ambient', String(settings.appearance.ambientIntensity ?? 70));
   const uiLocale = resolvePluginUiLocale(settings.localization);
   rootEl.lang = uiLocale;
   rootEl.setAttribute('data-prism-locale', normalizePluginLocale(uiLocale));
@@ -387,6 +389,16 @@ function syncAppearanceDom(): void {
   }
   for (const btn of document.querySelectorAll<HTMLElement>('.accent-pick-btn')) {
     const active = btn.dataset.accent === appearance.accentPreset;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll<HTMLElement>('.corner-pick-btn')) {
+    const active = btn.dataset.corner === (appearance.cornerStyle || 'balanced');
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll<HTMLElement>('.ambient-pick-btn')) {
+    const active = Number(btn.dataset.ambient) === (appearance.ambientIntensity ?? 70);
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
@@ -2111,6 +2123,11 @@ function bindEvents(data: OverviewPayload): void {
     ['.theme-pick-btn', (btn) => (btn.dataset.theme ? { appearance: { theme: btn.dataset.theme as PrismThemeMode } } : null)],
     ['.accent-pick-btn', (btn) => (btn.dataset.accent ? { appearance: { accentPreset: btn.dataset.accent as PrismAccentPreset } } : null)],
     ['.motion-pick-btn', (btn) => (btn.dataset.motion ? { appearance: { motionLevel: btn.dataset.motion as PrismMotionLevel } } : null)],
+    ['.corner-pick-btn', (btn) => (btn.dataset.corner ? { appearance: { cornerStyle: btn.dataset.corner } } : null)],
+    ['.ambient-pick-btn', (btn) => {
+      const val = Number(btn.dataset.ambient);
+      return [0, 35, 70, 100].includes(val) ? { appearance: { ambientIntensity: val } } : null;
+    }],
     ['.aurora-placement-btn', (btn) => (btn.dataset.auroraPlacement ? { layer2Cdp: { auroraPlacement: btn.dataset.auroraPlacement as PrismAuroraPlacement } } : null)],
     ['.mascot-effort-btn', (btn) => (btn.dataset.mascotEffort ? { layer2Cdp: { mascotEffort: btn.dataset.mascotEffort as AutoTitleEffort } } : null)],
     ['.quota-threshold-btn', (btn) => {

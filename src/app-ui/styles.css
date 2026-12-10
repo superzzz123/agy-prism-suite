@@ -863,6 +863,55 @@ html[data-prism-accent="cobalt"] {
   --p-accent-border: rgba(59, 130, 246, 0.48);
   --p-switch-on-bg: linear-gradient(135deg, #2563eb, #38bdf8);
 }
+html[data-prism-accent="mono"] {
+  --p-accent: #d4dce8;
+  --p-accent-bg: rgba(212, 220, 232, 0.14);
+  --p-accent-border: rgba(212, 220, 232, 0.36);
+  --p-switch-on-bg: linear-gradient(135deg, #94a3b8, #e2e8f0);
+}
+html[data-prism-scheme="light"][data-prism-accent="mono"] {
+  --p-accent: #27272e;
+  --p-accent-bg: rgba(39, 39, 46, 0.10);
+  --p-accent-border: rgba(39, 39, 46, 0.34);
+  --p-switch-on-bg: linear-gradient(135deg, #18181b, #3f3f46);
+}
+
+/* 三档同心圆角与光学氛围缩放 */
+html[data-prism-corner="sharp"] {
+  --prism-radius-xs: 3px;
+  --prism-radius-sm: 4px;
+  --prism-radius-md: 6px;
+  --prism-radius-lg: 8px;
+  --prism-radius-xl: 12px;
+}
+html[data-prism-corner="balanced"] {
+  --prism-radius-xs: 4px;
+  --prism-radius-sm: 6px;
+  --prism-radius-md: 10px;
+  --prism-radius-lg: 12px;
+  --prism-radius-xl: 16px;
+}
+html[data-prism-corner="soft"] {
+  --prism-radius-xs: 6px;
+  --prism-radius-sm: 9px;
+  --prism-radius-md: 14px;
+  --prism-radius-lg: 16px;
+  --prism-radius-xl: 20px;
+}
+html[data-prism-corner] .ps-card,
+html[data-prism-corner] .ps-panel-card {
+  border-radius: var(--prism-radius-lg, 12px);
+}
+html[data-prism-corner] .ps-btn,
+html[data-prism-corner] .ps-seg-btn,
+html[data-prism-corner] .ps-select,
+html[data-prism-corner] .ps-input {
+  border-radius: var(--prism-radius-sm, 6px);
+}
+html[data-prism-ambient="0"] {
+  --p-glow: none;
+  --p-top-shine: none;
+}
 
 * {
   box-sizing: border-box;

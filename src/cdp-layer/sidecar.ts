@@ -370,7 +370,7 @@ const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
 const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
 
 export function computeSettingsFingerprint(settings: PluginSettings): string {
-  const { theme, accentPreset, ...structuralAppearance } = settings.appearance;
+  const { theme, accentPreset, cornerStyle, ambientIntensity, ...structuralAppearance } = settings.appearance;
   // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
   const { auroraBreathing, auroraColorPreset, auroraCustomColors, ...structuralL2 } = settings.layer2Cdp;
   let clientBundleSig = '';
@@ -396,7 +396,12 @@ export function computeSettingsFingerprint(settings: PluginSettings): string {
 }
 
 export function computeHotAppearanceFingerprint(settings: PluginSettings): string {
-  return JSON.stringify({ theme: settings.appearance.theme, accentPreset: settings.appearance.accentPreset });
+  return JSON.stringify({
+    theme: settings.appearance.theme,
+    accentPreset: settings.appearance.accentPreset,
+    cornerStyle: settings.appearance.cornerStyle,
+    ambientIntensity: settings.appearance.ambientIntensity
+  });
 }
 
 export function computeHotAuroraFingerprint(settings: PluginSettings): string {
@@ -441,6 +446,8 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     themeMode: settings.appearance.theme,
     motionLevel: settings.appearance.motionLevel,
     accentPreset: settings.appearance.accentPreset,
+    cornerStyle: settings.appearance.cornerStyle,
+    ambientIntensity: settings.appearance.ambientIntensity,
     vialAnimation: settings.appearance.vialAnimation && settings.appearance.motionLevel !== 'off',
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
@@ -2031,7 +2038,14 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
       try {
         if (hotThemeChanged) {
           session.send('Runtime.evaluate', {
-            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({ type: 'theme_updated', docGen: session.docGen, themeMode: settings.appearance.theme, accentPreset: settings.appearance.accentPreset })})`,
+            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+              type: 'theme_updated',
+              docGen: session.docGen,
+              themeMode: settings.appearance.theme,
+              accentPreset: settings.appearance.accentPreset,
+              cornerStyle: settings.appearance.cornerStyle,
+              ambientIntensity: settings.appearance.ambientIntensity
+            })})`,
             ...ctxArg,
             silent: true
           });

@@ -225,6 +225,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["iris","鸢尾紫","Iris Violet"],
     ["amber","琥珀金","Amber Gold"],
     ["cobalt","钴海蓝","Cobalt Blue"],
+    ["mono","银钛单色","銀鈦單色","Titanium Mono"],
     ["model","随模型","By Model"],
   ]],
   ["set.motion.", [
@@ -234,6 +235,11 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["fullTag","动效全效","Full motion"],
     ["subtleTag","动效轻量","Subtle motion"],
     ["offTag","动效关闭","Motion off"],
+  ]],
+  ["set.corner.", [
+    ["sharp","锐利","銳利","Sharp"],
+    ["balanced","均衡","均衡","Balanced"],
+    ["soft","柔和","柔和","Soft"],
   ]],
   ["set.mascot.", [
     ["prism-sprite","棱镜光灵","Prism Sprite"],
@@ -312,6 +318,10 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["visualSection","视觉细节","Visual details"],
     ["accent","主题强调色","Accent color"],
     ["motionDesc","失焦自动进入静止态","Pauses automatically when unfocused"],
+    ["cornerStyle","圆角阶梯","圓角階梯","Corner Radius"],
+    ["cornerStyleDesc","按同心圆角法则统一切换卡片与控件曲率","按同心圓角法則統一切換卡片與控制項曲率","Adjust concentric corner curvature across cards and controls"],
+    ["ambientIntensity","光学氛围强度","光學氛圍強度","Ambient Glow Intensity"],
+    ["ambientIntensityDesc","控制顶缘高光与环境微光的克制程度，0% 为纯静无光晕","控制頂緣高光與環境微光的克制程度，0% 為純靜無光暈","Control rim specular and ambient glow intensity (0% = matte)"],
     ["vial","水瓶流体特效","Fluid vial effects"],
     ["vialDesc","涟漪与鼠标互动","Ripples & pointer interaction"],
     ["compact","紧凑排版密度","Compact density"],

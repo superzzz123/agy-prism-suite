@@ -13,6 +13,7 @@ export const ACCENT_AURORA_STOP_COLORS: Record<PrismAccentPreset, readonly [stri
   iris: ['#a78bfa', '#38bdf8', '#6366f1', '#f472b6', '#ec4899'],
   amber: ['#fbbf24', '#2dd4bf', '#f59e0b', '#fdba74', '#fb7185'],
   cobalt: ['#3b82f6', '#818cf8', '#2dd4bf', '#93c5fd', '#22d3ee'],
+  mono: ['#e2e8f0', '#cbd5e1', '#94a3b8', '#f8fafc', '#cbd5e1'],
   model: ['#14b8a6', '#a78bfa', '#f472b6', '#34d399', '#38bdf8']
 };
 

@@ -23,7 +23,11 @@ export type PrismThemeMode =
   | 'mono-light'
   | 'host';
 export type PrismMotionLevel = 'full' | 'subtle' | 'off';
-export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'model';
+export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'mono' | 'model';
+/** 三档同心圆角阶梯：锐利 / 均衡（默认） / 柔和 */
+export type PrismCornerStyle = 'sharp' | 'balanced' | 'soft';
+/** 四档光学氛围强度：0% 关闭 / 35% 克制 / 70% 推荐 / 100% 充盈 */
+export type PrismAmbientIntensity = 0 | 35 | 70 | 100;
 export type PrismAuroraPlacement = 'composer' | 'conversation_bottom' | 'both';
 export type PrismAuroraColorPreset =
   | 'follow'
@@ -395,6 +399,8 @@ export interface PluginSettings {
     theme: PrismThemeMode;
     motionLevel: PrismMotionLevel;
     accentPreset: PrismAccentPreset;
+    cornerStyle: PrismCornerStyle;
+    ambientIntensity: PrismAmbientIntensity;
     vialAnimation: boolean;
     compactDensity: boolean;
   };

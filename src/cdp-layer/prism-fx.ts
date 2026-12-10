@@ -13,8 +13,10 @@ import { isLightPrismTheme } from '../shared/theme-catalog.js';
 import { resolveAuroraHexColors } from '../shared/aurora-preset-core.js';
 import type {
   PrismAccentPreset,
+  PrismAmbientIntensity,
   PrismAuroraColorPreset,
   PrismAuroraPlacement,
+  PrismCornerStyle,
   PrismMotionLevel,
   PrismThemeMode
 } from '../shared/types.js';
@@ -60,6 +62,13 @@ const AURORA_SPECTRUM_MAP: Record<PrismAccentPreset, AuroraSpectrum> = {
     tertiary: '#818cf8',
     quaternary: '#2dd4bf',
     highlight: '#93c5fd'
+  },
+  mono: {
+    primary: '#e2e8f0',
+    secondary: '#cbd5e1',
+    tertiary: '#94a3b8',
+    quaternary: '#e5e7eb',
+    highlight: '#f8fafc'
   },
   model: {
     primary: '#14b8a6',
@@ -1459,10 +1468,77 @@ const ACCENT_MAP: Record<PrismAccentPreset, AccentPalette> = {
   iris: { rgb: '139, 92, 246', hex: '#8b5cf6', hex2: '#ec4899', rgb2: '236, 72, 153', fg: '#ffffff' },
   amber: { rgb: '245, 158, 11', hex: '#f59e0b', hex2: '#fb7185', rgb2: '251, 113, 133', fg: '#1c1917' },
   cobalt: { rgb: '59, 130, 246', hex: '#3b82f6', hex2: '#22d3ee', rgb2: '34, 211, 238', fg: '#ffffff' },
+  // 银钛单色：极低彩度冷银/石墨，零彩色干扰（浅色模式下由 resolveAccentPalette 按 isDark 自适应反相）
+  mono: { rgb: '212, 220, 232', hex: '#d4dce8', hex2: '#94a3b8', rgb2: '148, 163, 184', fg: '#111318' },
   model: { rgb: '20, 184, 166', hex: '#14b8a6', hex2: '#a78bfa', rgb2: '167, 139, 250', fg: '#042f2e' }
 };
 
-export function resolveAccentPalette(preset?: PrismAccentPreset): AccentPalette {
+const MONO_LIGHT_ACCENT: AccentPalette = {
+  rgb: '39, 39, 46',
+  hex: '#27272e',
+  hex2: '#52525b',
+  rgb2: '82, 82, 91',
+  fg: '#fafafa'
+};
+
+export interface CornerRadiusTokens {
+  xs: string;
+  sm: string;
+  md: string;
+  lg: string;
+  xl: string;
+}
+
+const CORNER_RADIUS_MAP: Record<PrismCornerStyle, CornerRadiusTokens> = {
+  sharp: { xs: '3px', sm: '4px', md: '6px', lg: '8px', xl: '12px' },
+  balanced: { xs: '4px', sm: '6px', md: '10px', lg: '12px', xl: '16px' },
+  soft: { xs: '6px', sm: '9px', md: '14px', lg: '16px', xl: '20px' }
+};
+
+/** 洁净室 OKLCH 极低彩度（C = 0.005~0.009）旗舰 4 套 5 阶光学表面梯队（支持 APCA 高对比与现代 Chromium OKLCH）。 */
+export const FLAGSHIP_OKLCH_SURFACES: Partial<
+  Record<Exclude<PrismThemeMode, 'host'>, readonly [string, string, string, string, string]>
+> = {
+  // 深空冷曜（冷青石墨，低彩度 0.006~0.009）
+  obsidian: [
+    'oklch(0.145 0.006 258)',
+    'oklch(0.175 0.007 258)',
+    'oklch(0.205 0.008 258)',
+    'oklch(0.242 0.009 258)',
+    'oklch(0.285 0.009 258)'
+  ],
+  // 暖炭玄岩（低蓝光暖岩，低彩度 0.005~0.008）
+  pine: [
+    'oklch(0.165 0.006 168)',
+    'oklch(0.195 0.007 168)',
+    'oklch(0.225 0.008 168)',
+    'oklch(0.262 0.008 168)',
+    'oklch(0.305 0.009 168)'
+  ],
+  // 白昼冷瓷（极浅冷雾瓷白，拒绝刺眼纯白）
+  crystal: [
+    'oklch(0.956 0.006 248)',
+    'oklch(0.974 0.005 248)',
+    'oklch(0.992 0.004 248)',
+    'oklch(0.938 0.008 248)',
+    'oklch(0.912 0.009 248)'
+  ],
+  // 暖白手账（柔和纸感暖白）
+  paper: [
+    'oklch(0.958 0.008 82)',
+    'oklch(0.974 0.007 82)',
+    'oklch(0.990 0.005 82)',
+    'oklch(0.936 0.009 82)',
+    'oklch(0.908 0.009 82)'
+  ]
+};
+
+export function resolveCornerRadiusTokens(style?: PrismCornerStyle): CornerRadiusTokens {
+  return CORNER_RADIUS_MAP[style || 'balanced'] || CORNER_RADIUS_MAP.balanced;
+}
+
+export function resolveAccentPalette(preset?: PrismAccentPreset, isDark = true): AccentPalette {
+  if (preset === 'mono' && !isDark) return MONO_LIGHT_ACCENT;
   return ACCENT_MAP[preset || 'prism'] || ACCENT_MAP.prism;
 }
 
@@ -2236,6 +2312,7 @@ const LAYER2_DARK_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
   iris: { accent: '#a78bfa', accentFg: '#0d061f', accentSoft: 'rgba(167, 139, 250, 0.16)' },
   amber: { accent: '#fbbf24', accentFg: '#1c1404', accentSoft: 'rgba(251, 191, 36, 0.16)' },
   cobalt: { accent: '#60a5fa', accentFg: '#041326', accentSoft: 'rgba(96, 165, 250, 0.16)' },
+  mono: { accent: '#d4dce8', accentFg: '#0c0e14', accentSoft: 'rgba(212, 220, 232, 0.14)' },
   model: { accent: '#2dd4bf', accentFg: '#04131c', accentSoft: 'rgba(45, 212, 191, 0.15)' }
 };
 
@@ -2259,6 +2336,7 @@ const LAYER2_LIGHT_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
   iris: { accent: '#6d28d9', accentFg: '#ffffff', accentSoft: 'rgba(109, 40, 217, 0.11)' },
   amber: { accent: '#9a4a06', accentFg: '#ffffff', accentSoft: 'rgba(154, 74, 6, 0.12)' },
   cobalt: { accent: '#1d4ed8', accentFg: '#ffffff', accentSoft: 'rgba(29, 78, 216, 0.11)' },
+  mono: { accent: '#27272e', accentFg: '#ffffff', accentSoft: 'rgba(39, 39, 46, 0.10)' },
   model: { accent: '#0f766e', accentFg: '#ffffff', accentSoft: 'rgba(15, 118, 110, 0.11)' }
 };
 
@@ -2537,10 +2615,28 @@ export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostThem
 export function buildFullHostThemeCss(
   themeMode: PrismThemeMode,
   accentPreset: PrismAccentPreset | undefined,
-  enableHostTheme: boolean
+  enableHostTheme: boolean,
+  visualOpts?: { cornerStyle?: PrismCornerStyle; ambientIntensity?: PrismAmbientIntensity; isDark?: boolean }
 ): string {
-  const accent = resolveAccentPalette(accentPreset);
+  const effectiveDark = themeMode === 'host'
+    ? (visualOpts?.isDark ?? true)
+    : (HOST_THEMES[themeMode]?.isDark ?? true);
+  const accent = resolveAccentPalette(accentPreset, effectiveDark);
+  const corners = resolveCornerRadiusTokens(visualOpts?.cornerStyle);
+  const ambientRaw = typeof visualOpts?.ambientIntensity === 'number' ? visualOpts.ambientIntensity : 70;
+  const ambientScale = Math.max(0, Math.min(1, ambientRaw / 100));
   const foldCss = `
+    :root {
+      --prism-radius-xs: ${corners.xs};
+      --prism-radius-sm: ${corners.sm};
+      --prism-radius-md: ${corners.md};
+      --prism-radius-lg: ${corners.lg};
+      --prism-radius-xl: ${corners.xl};
+      --prism-ambient-scale: ${ambientScale.toFixed(2)};
+      --nux-radius-sm: ${corners.sm};
+      --nux-radius-md: ${corners.md};
+      --nux-radius-lg: ${corners.lg};
+    }
     .agy-prism-code-folded pre {
       max-height: 156px !important;
       overflow: hidden !important;
@@ -2581,12 +2677,28 @@ export function buildFullHostThemeCss(
   const t = HOST_THEMES[themeMode];
   if (!t) return foldCss;
 
+  const oklchLadder = FLAGSHIP_OKLCH_SURFACES[themeMode];
+  const s0 = oklchLadder?.[0] ?? t.shell;
+  const s1 = oklchLadder?.[1] ?? t.background;
+  const s2 = oklchLadder?.[2] ?? t.card;
+  const s3 = oklchLadder?.[3] ?? t.onyxRaised;
+  const s4 = oklchLadder?.[4] ?? t.onyxSelected;
+  const diffAddBg = t.isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.12)';
+  const diffDelBg = t.isDark ? 'rgba(244, 63, 94, 0.15)' : 'rgba(244, 63, 94, 0.11)';
+  const ambientGlow = ambientScale <= 0.01 ? 'none' : t.homeGlow;
+  const focusAlpha = (0.14 + 0.18 * ambientScale).toFixed(2);
+
   return `
     ${foldCss}
     :root,
     html,
     body {
       color-scheme: ${t.isDark ? 'dark' : 'light'} !important;
+      --prism-surface-0: ${s0};
+      --prism-surface-1: ${s1};
+      --prism-surface-2: ${s2};
+      --prism-surface-3: ${s3};
+      --prism-surface-4: ${s4};
       --background: ${t.background} !important;
       --foreground: ${t.foreground} !important;
       --primary: ${accent.hex} !important;
@@ -2615,10 +2727,27 @@ export function buildFullHostThemeCss(
       --onyx-selected: ${t.onyxSelected} !important;
       --onyx-key: ${t.onyxKey} !important;
       --editor-code-block-background: ${t.codeBlockBg} !important;
-      --home-glow: ${t.homeGlow} !important;
+      --home-glow: ${ambientGlow} !important;
       --link: ${accent.hex} !important;
       --ring: ${accent.hex} !important;
       --agy-prism-accent-rgb: ${accent.rgb};
+      /* 宿主编辑器、Diff、Sash 与 Antigravity SDK 全套 CSS 变量桥接 */
+      --vscode-editor-background: ${t.background};
+      --vscode-editor-foreground: ${t.foreground};
+      --vscode-sideBar-background: ${t.sidebar};
+      --vscode-panel-background: ${t.card};
+      --vscode-editorGroupHeader-tabsBackground: ${t.shell};
+      --vscode-focusBorder: rgba(${accent.rgb}, ${focusAlpha});
+      --vscode-widget-border: ${t.border};
+      --vscode-list-activeSelectionBackground: ${t.onyxSelected};
+      --vscode-list-hoverBackground: ${t.onyxRaised};
+      --editor-diff-insertedLineBackground: ${diffAddBg};
+      --editor-diff-removedLineBackground: ${diffDelBg};
+      --sash-hover-border: ${accent.hex};
+      --sash-active-border: ${accent.hex};
+      --sdk-color-surface: ${t.card};
+      --sdk-color-border: ${t.border};
+      --sdk-color-accent: ${accent.hex};
     }
 
     html,
@@ -2630,17 +2759,19 @@ export function buildFullHostThemeCss(
     .surface-composer-card {
       background-color: ${t.composerBg} !important;
       border-color: ${t.composerBorder} !important;
-      box-shadow: ${t.flat ? 'none' : `0 10px 28px rgba(0, 0, 0, ${t.isDark ? '0.32' : '0.07'}), inset 0 1px 0 rgba(255, 255, 255, ${t.isDark ? '0.05' : '0.65'})`} !important;
+      border-radius: ${corners.xl} !important;
+      box-shadow: ${t.flat || ambientScale <= 0.01 ? 'none' : `0 10px 28px rgba(0, 0, 0, ${t.isDark ? (0.32 * ambientScale).toFixed(2) : (0.07 * ambientScale).toFixed(2)}), inset 0 1px 0 rgba(255, 255, 255, ${t.isDark ? (0.06 * ambientScale).toFixed(3) : (0.65 * ambientScale).toFixed(2)})`} !important;
       transition: border-color 180ms ease, box-shadow 200ms ease !important;
     }
     .surface-composer-card:focus-within {
       border-color: ${t.composerFocusBorder} !important;
-      box-shadow: ${t.flat ? `0 0 0 1px ${t.composerFocusBorder}` : `0 0 0 1px rgba(${accent.rgb}, 0.28), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? '0.16' : '0.10'})`} !important;
+      box-shadow: ${t.flat || ambientScale <= 0.01 ? `0 0 0 1px ${t.composerFocusBorder}` : `0 0 0 1px rgba(${accent.rgb}, ${focusAlpha}), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? (0.16 * ambientScale).toFixed(3) : (0.10 * ambientScale).toFixed(3)})`} !important;
     }
 
     pre {
       background-color: ${t.codeBlockBg} !important;
       border-color: ${t.cardBorder} !important;
+      border-radius: ${corners.md} !important;
     }
 
     body[data-agy-theme] .agy-sidebar-raised,

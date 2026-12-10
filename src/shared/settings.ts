@@ -20,7 +20,9 @@ import type {
   PluginSettings,
   PluginUpdateChannel,
   PrismAccentPreset,
+  PrismAmbientIntensity,
   PrismAuroraPlacement,
+  PrismCornerStyle,
   PrismMotionLevel,
   PrismThemeMode,
   QuickSwitcherShortcut,
@@ -39,6 +41,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     theme: 'obsidian',
     motionLevel: 'full',
     accentPreset: 'prism',
+    cornerStyle: 'balanced',
+    ambientIntensity: 70,
     vialAnimation: true,
     compactDensity: false
   },
@@ -205,7 +209,20 @@ function normalizeTheme(val: unknown): PrismThemeMode {
 }
 
 const MOTION_LEVELS: readonly PrismMotionLevel[] = ['full', 'subtle', 'off'];
-const ACCENT_PRESETS: readonly PrismAccentPreset[] = ['prism', 'iris', 'amber', 'cobalt', 'model'];
+const ACCENT_PRESETS: readonly PrismAccentPreset[] = ['prism', 'iris', 'amber', 'cobalt', 'mono', 'model'];
+const CORNER_STYLES: readonly PrismCornerStyle[] = ['sharp', 'balanced', 'soft'];
+const AMBIENT_INTENSITIES: readonly PrismAmbientIntensity[] = [0, 35, 70, 100];
+
+function normalizeAmbientIntensity(val: unknown, fallback: PrismAmbientIntensity): PrismAmbientIntensity {
+  if (typeof val === 'number' && (AMBIENT_INTENSITIES as readonly number[]).includes(val)) {
+    return val as PrismAmbientIntensity;
+  }
+  if (typeof val === 'string') {
+    const num = Number(val);
+    if ((AMBIENT_INTENSITIES as readonly number[]).includes(num)) return num as PrismAmbientIntensity;
+  }
+  return fallback;
+}
 const AURORA_PLACEMENTS: readonly PrismAuroraPlacement[] = ['composer', 'conversation_bottom', 'both'];
 const EDITS_FORMATS: readonly FastEditsFormatMode[] = ['array', 'string', 'auto'];
 const AUTO_TITLE_EFFORTS: readonly AutoTitleEffort[] = ['low', 'medium', 'high', 'xhigh'];
@@ -367,6 +384,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
       theme: normalizeTheme(app.theme),
       motionLevel: oneOf(app.motionLevel, MOTION_LEVELS, d.appearance.motionLevel),
       accentPreset: oneOf(app.accentPreset, ACCENT_PRESETS, d.appearance.accentPreset),
+      cornerStyle: oneOf(app.cornerStyle, CORNER_STYLES, d.appearance.cornerStyle),
+      ambientIntensity: normalizeAmbientIntensity(app.ambientIntensity, d.appearance.ambientIntensity),
       vialAnimation: bool(app, 'vialAnimation', d.appearance.vialAnimation),
       compactDensity: bool(app, 'compactDensity', d.appearance.compactDensity)
     },

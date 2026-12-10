@@ -53,7 +53,9 @@ import type {
   PluginUpdateApplyResult,
   PluginUpdateCheckResult,
   PrismAccentPreset,
+  PrismAmbientIntensity,
   PrismAuroraColorPreset,
+  PrismCornerStyle,
   PrismMotionLevel,
   SessionTaxonomyStore,
   StorageAuditScanResult
@@ -153,7 +155,21 @@ const ACCENT_SPECS: ReadonlyArray<{ id: PrismAccentPreset; label: string; dot: s
   { id: 'iris', label: '鸢尾紫', dot: '#8b5cf6' },
   { id: 'amber', label: '琥珀金', dot: '#f59e0b' },
   { id: 'cobalt', label: '钴海蓝', dot: '#3b82f6' },
+  { id: 'mono', label: '银钛单色', dot: '#cbd5e1' },
   { id: 'model', label: '随模型', dot: '#38bdf8', multi: true }
+];
+
+const CORNER_SPECS: ReadonlyArray<{ id: PrismCornerStyle; label: string }> = [
+  { id: 'sharp', label: '锐利' },
+  { id: 'balanced', label: '均衡' },
+  { id: 'soft', label: '柔和' }
+];
+
+const AMBIENT_SPECS: ReadonlyArray<{ id: PrismAmbientIntensity; label: string }> = [
+  { id: 0, label: '0%' },
+  { id: 35, label: '35%' },
+  { id: 70, label: '70%' },
+  { id: 100, label: '100%' }
 ];
 
 const MOTION_SPECS: ReadonlyArray<{ id: PrismMotionLevel; label: string }> = [
@@ -330,7 +346,9 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   };
   const appearance: ReadonlyArray<[string, string, string, string]> = [
     ['appearance.theme', st('set.search.themeTitle'), st('set.search.themeMeta', { light: LIGHT_THEME_SPECS.length, dark: DARK_THEME_SPECS.length }), 'theme 主题 light dark flat minimal follow system 跟随系统 github mocha tokyo nord solarized stone mono'],
-    ['appearance.accentPreset', st('set.app.accent'), st('set.search.accentMeta'), 'accent color 主题强调色 强调色 cyan iris amber cobalt'],
+    ['appearance.accentPreset', st('set.app.accent'), st('set.search.accentMeta'), 'accent color 主题强调色 强调色 cyan iris amber cobalt mono 银钛 单色'],
+    ['appearance.cornerStyle', st('set.app.cornerStyle'), st('set.app.cornerStyleDesc'), 'corner radius 圆角 锐利 均衡 柔和 sharp balanced soft'],
+    ['appearance.ambientIntensity', st('set.app.ambientIntensity'), st('set.app.ambientIntensityDesc'), 'ambient glow 光学 强度 氛围 光晕 intensity'],
     ['appearance.motionLevel', st('set.home.motion'), st('set.search.motionMeta'), 'motion animation 动效强度 动效'],
     ['appearance.vialAnimation', st('set.app.vial'), st('set.search.vialMeta'), 'vial animation ripple 水瓶流体特效 水瓶 涟漪'],
     ['appearance.compactDensity', st('set.app.compact'), st('set.app.compactDesc'), 'compact density 紧凑排版密度 紧凑'],
@@ -946,6 +964,28 @@ export function renderSettingsQuickControls(
     esc
   );
 
+  const cornerCtrl = renderPsSegmented(
+    CORNER_SPECS.map((c) => ({
+      id: c.id,
+      label: st(`set.corner.${c.id}`),
+      btnClass: 'corner-pick-btn',
+      dataAttr: `data-corner="${c.id}"`
+    })),
+    s.appearance.cornerStyle || 'balanced',
+    esc
+  );
+
+  const ambientCtrl = renderPsSegmented(
+    AMBIENT_SPECS.map((a) => ({
+      id: String(a.id),
+      label: a.label,
+      btnClass: 'ambient-pick-btn',
+      dataAttr: `data-ambient="${a.id}"`
+    })),
+    String(s.appearance.ambientIntensity ?? 70),
+    esc
+  );
+
   const thresholdCtrl = renderPsSegmented(
     [10, 20, 30, 40].map((pct) => ({
       id: String(pct),
@@ -1155,6 +1195,28 @@ export function renderSettingsAppearanceSection(
     esc
   );
 
+  const cornerCtrl = renderPsSegmented(
+    CORNER_SPECS.map((c) => ({
+      id: c.id,
+      label: st(`set.corner.${c.id}`),
+      btnClass: 'corner-pick-btn',
+      dataAttr: `data-corner="${c.id}"`
+    })),
+    s.appearance.cornerStyle || 'balanced',
+    esc
+  );
+
+  const ambientCtrl = renderPsSegmented(
+    AMBIENT_SPECS.map((a) => ({
+      id: String(a.id),
+      label: a.label,
+      btnClass: 'ambient-pick-btn',
+      dataAttr: `data-ambient="${a.id}"`
+    })),
+    String(s.appearance.ambientIntensity ?? 70),
+    esc
+  );
+
   const reservedCodes = locInfo.reservedFuture.map((r) => r.code).join(' / ');
 
   return `
@@ -1219,6 +1281,20 @@ ${ACCENT_SPECS.map((a) => {
               meta: st('set.app.motionDesc'),
               borderTop: true,
               actionHtml: motionCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.cornerStyle'),
+              meta: st('set.app.cornerStyleDesc'),
+              borderTop: true,
+              actionHtml: cornerCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.ambientIntensity'),
+              meta: st('set.app.ambientIntensityDesc'),
+              borderTop: true,
+              actionHtml: ambientCtrl,
               esc
             }),
             `<div class="ps-grid-2-flush has-top">
