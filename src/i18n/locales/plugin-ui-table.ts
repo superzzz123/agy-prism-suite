@@ -241,6 +241,11 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["balanced","均衡","均衡","Balanced"],
     ["soft","柔和","柔和","Soft"],
   ]],
+  ["set.bubble.", [
+    ["subtle","轻烟熏","輕煙燻","Smoked"],
+    ["prism","棱镜细边","稜鏡細邊","Prism Rim"],
+    ["aurora","极光晕边","極光暈邊","Aurora Glow"],
+  ]],
   ["set.mascot.", [
     ["prism-sprite","棱镜光灵","Prism Sprite"],
     ["quantum-fox","量子星狐","Quantum Fox"],
@@ -322,6 +327,10 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["cornerStyleDesc","按同心圆角法则统一切换卡片与控件曲率","按同心圓角法則統一切換卡片與控制項曲率","Adjust concentric corner curvature across cards and controls"],
     ["ambientIntensity","光学氛围强度","光學氛圍強度","Ambient Glow Intensity"],
     ["ambientIntensityDesc","控制顶缘高光与环境微光的克制程度，0% 为纯静无光晕","控制頂緣高光與環境微光的克制程度，0% 為純靜無光暈","Control rim specular and ambient glow intensity (0% = matte)"],
+    ["surfacePolish","Smoked Obsidian 组件精修层","Smoked Obsidian 元件精修層","Smoked Obsidian Surface Polish"],
+    ["surfacePolishDesc","零实时模糊的纯 CSS 烟熏切面、去双框、键帽背光、侧栏光条与等宽数字","零即時模糊的純 CSS 煙燻切面、去雙框、鍵帽背光、側欄光條與等寬數字","Zero-blur pure CSS smoked facets, anti-double-frame, backlit keycap approve, sidebar glow bar & tabular numbers"],
+    ["bubbleStyle","用户气泡风格","使用者氣泡風格","User Bubble Style"],
+    ["bubbleStyleDesc","切换用户消息的烟熏切面、棱镜镂空细边或极光微晕效果","切換使用者訊息的煙燻切面、稜鏡鏤空細邊或極光微暈效果","Choose smoked facet, prism mask-cut rim, or aurora glow on user bubbles"],
     ["vial","水瓶流体特效","Fluid vial effects"],
     ["vialDesc","涟漪与鼠标互动","Ripples & pointer interaction"],
     ["compact","紧凑排版密度","Compact density"],

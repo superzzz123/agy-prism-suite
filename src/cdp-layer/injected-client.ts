@@ -72,6 +72,7 @@ import { QuickLookPreviewController, escapeHtml, type QuickLookOpenRequest } fro
 import { SidebarSwitcherController, SIDEBAR_TREE_HOST_ID, matchQuickSwitcherShortcut, type SidebarSwitcherDataPayload, type SidebarDropAction } from './sidebar-switcher.js';
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
 import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
+import { buildHostSurfacePolishCss } from './host-surface-polish.js';
 import {
   detectHostComposerRunState,
   isRunningTaskPhase,
@@ -129,6 +130,8 @@ export interface Layer2BootConfig {
   accentPreset?: PluginSettings['appearance']['accentPreset'];
   cornerStyle?: PluginSettings['appearance']['cornerStyle'];
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
+  surfacePolish?: boolean;
+  prismBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle'];
   vialAnimation: boolean;
   lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
@@ -178,6 +181,8 @@ type Layer2Action = Record<string, unknown> & {
   accentPreset?: PrismAccentPreset;
   cornerStyle?: PluginSettings['appearance']['cornerStyle'];
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
+  surfacePolish?: boolean;
+  prismBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle'];
 }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
@@ -2844,6 +2849,24 @@ function bootstrapLayer2(): void {
   styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
+
+  const surfacePolishEl = document.createElement('style');
+  surfacePolishEl.id = 'agy-prism-l2-surface-polish';
+  const refreshSurfacePolish = (dark: boolean) => {
+    surfacePolishEl.textContent = buildHostSurfacePolishCss({
+      enabled: CFG.surfacePolish !== false,
+      isDark: dark,
+      accentPreset: activeAccentPreset,
+      cornerStyle: CFG.cornerStyle,
+      ambientIntensity: CFG.ambientIntensity,
+      bubbleStyle: CFG.prismBubbleStyle,
+      motionLevel: CFG.motionLevel,
+      lowSpecNoBlurMode: perfCfg.lowSpecNoBlurMode
+    });
+  };
+  refreshSurfacePolish(isDarkInit);
+  document.head.appendChild(surfacePolishEl);
+  disposers.push(() => surfacePolishEl.remove());
 
   // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕
   const interactiveFx = new PrismInteractiveFx({
@@ -5942,17 +5965,23 @@ function bootstrapLayer2(): void {
     nextAccentPreset?: PluginSettings['appearance']['accentPreset'],
     force = false,
     nextCornerStyle?: PluginSettings['appearance']['cornerStyle'],
-    nextAmbientIntensity?: PluginSettings['appearance']['ambientIntensity']
+    nextAmbientIntensity?: PluginSettings['appearance']['ambientIntensity'],
+    nextSurfacePolish?: boolean,
+    nextBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle']
   ) => {
     if (disposed) return;
     const themeChanged = nextThemeMode !== undefined && nextThemeMode !== activeThemeMode;
     const accentChanged = nextAccentPreset !== undefined && nextAccentPreset !== activeAccentPreset;
     const cornerChanged = nextCornerStyle !== undefined && nextCornerStyle !== CFG.cornerStyle;
     const ambientChanged = nextAmbientIntensity !== undefined && nextAmbientIntensity !== CFG.ambientIntensity;
+    const polishChanged = nextSurfacePolish !== undefined && nextSurfacePolish !== CFG.surfacePolish;
+    const bubbleChanged = nextBubbleStyle !== undefined && nextBubbleStyle !== CFG.prismBubbleStyle;
     if (nextThemeMode !== undefined) activeThemeMode = nextThemeMode;
     if (nextAccentPreset !== undefined) activeAccentPreset = nextAccentPreset;
     if (nextCornerStyle !== undefined) CFG.cornerStyle = nextCornerStyle;
     if (nextAmbientIntensity !== undefined) CFG.ambientIntensity = nextAmbientIntensity;
+    if (nextSurfacePolish !== undefined) CFG.surfacePolish = nextSurfacePolish;
+    if (nextBubbleStyle !== undefined) CFG.prismBubbleStyle = nextBubbleStyle;
     CFG.themeMode = activeThemeMode;
     CFG.accentPreset = activeAccentPreset;
     // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主时不会继承插件的深浅类。
@@ -5961,9 +5990,10 @@ function bootstrapLayer2(): void {
       restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
     }
     const nextDark = resolveIsDark(activeThemeMode);
-    if (!force && !themeChanged && !accentChanged && !cornerChanged && !ambientChanged && nextDark === lastThemeDark) return;
+    if (!force && !themeChanged && !accentChanged && !cornerChanged && !ambientChanged && !polishChanged && !bubbleChanged && nextDark === lastThemeDark) return;
     lastThemeDark = nextDark;
     styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+    refreshSurfacePolish(nextDark);
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       const style = bar.shadowRoot?.querySelector('style');
       if (style) style.textContent = buildInlineBarShadowCss(nextDark);
@@ -6139,7 +6169,15 @@ function bootstrapLayer2(): void {
     if (action.docGen !== undefined && action.docGen !== CFG.docGen) return;
     if (disposed) return;
     if (action.type === 'theme_updated') {
-      syncLayer2ThemeState(action.themeMode, action.accentPreset, true, action.cornerStyle, action.ambientIntensity);
+      syncLayer2ThemeState(
+        action.themeMode,
+        action.accentPreset,
+        true,
+        action.cornerStyle,
+        action.ambientIntensity,
+        action.surfacePolish,
+        action.prismBubbleStyle
+      );
       return { ok: true, message: 'theme_updated' };
     }
     if (action.type === 'aurora_updated') {

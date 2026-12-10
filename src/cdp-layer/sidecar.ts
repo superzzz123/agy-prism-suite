@@ -370,7 +370,7 @@ const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
 const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
 
 export function computeSettingsFingerprint(settings: PluginSettings): string {
-  const { theme, accentPreset, cornerStyle, ambientIntensity, ...structuralAppearance } = settings.appearance;
+  const { theme, accentPreset, cornerStyle, ambientIntensity, surfacePolish, prismBubbleStyle, ...structuralAppearance } = settings.appearance;
   // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
   const { auroraBreathing, auroraColorPreset, auroraCustomColors, ...structuralL2 } = settings.layer2Cdp;
   let clientBundleSig = '';
@@ -400,7 +400,9 @@ export function computeHotAppearanceFingerprint(settings: PluginSettings): strin
     theme: settings.appearance.theme,
     accentPreset: settings.appearance.accentPreset,
     cornerStyle: settings.appearance.cornerStyle,
-    ambientIntensity: settings.appearance.ambientIntensity
+    ambientIntensity: settings.appearance.ambientIntensity,
+    surfacePolish: settings.appearance.surfacePolish,
+    prismBubbleStyle: settings.appearance.prismBubbleStyle
   });
 }
 
@@ -448,6 +450,8 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     accentPreset: settings.appearance.accentPreset,
     cornerStyle: settings.appearance.cornerStyle,
     ambientIntensity: settings.appearance.ambientIntensity,
+    surfacePolish: settings.appearance.surfacePolish,
+    prismBubbleStyle: settings.appearance.prismBubbleStyle,
     vialAnimation: settings.appearance.vialAnimation && settings.appearance.motionLevel !== 'off',
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
@@ -2044,7 +2048,9 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
               themeMode: settings.appearance.theme,
               accentPreset: settings.appearance.accentPreset,
               cornerStyle: settings.appearance.cornerStyle,
-              ambientIntensity: settings.appearance.ambientIntensity
+              ambientIntensity: settings.appearance.ambientIntensity,
+              surfacePolish: settings.appearance.surfacePolish,
+              prismBubbleStyle: settings.appearance.prismBubbleStyle
             })})`,
             ...ctxArg,
             silent: true

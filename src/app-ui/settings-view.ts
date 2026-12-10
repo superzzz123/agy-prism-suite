@@ -55,6 +55,7 @@ import type {
   PrismAccentPreset,
   PrismAmbientIntensity,
   PrismAuroraColorPreset,
+  PrismBubbleStyle,
   PrismCornerStyle,
   PrismMotionLevel,
   SessionTaxonomyStore,
@@ -170,6 +171,12 @@ const AMBIENT_SPECS: ReadonlyArray<{ id: PrismAmbientIntensity; label: string }>
   { id: 35, label: '35%' },
   { id: 70, label: '70%' },
   { id: 100, label: '100%' }
+];
+
+const BUBBLE_SPECS: ReadonlyArray<{ id: PrismBubbleStyle; label: string }> = [
+  { id: 'subtle', label: '轻烟熏' },
+  { id: 'prism', label: '棱镜细边' },
+  { id: 'aurora', label: '极光晕边' }
 ];
 
 const MOTION_SPECS: ReadonlyArray<{ id: PrismMotionLevel; label: string }> = [
@@ -349,6 +356,8 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['appearance.accentPreset', st('set.app.accent'), st('set.search.accentMeta'), 'accent color 主题强调色 强调色 cyan iris amber cobalt mono 银钛 单色'],
     ['appearance.cornerStyle', st('set.app.cornerStyle'), st('set.app.cornerStyleDesc'), 'corner radius 圆角 锐利 均衡 柔和 sharp balanced soft'],
     ['appearance.ambientIntensity', st('set.app.ambientIntensity'), st('set.app.ambientIntensityDesc'), 'ambient glow 光学 强度 氛围 光晕 intensity'],
+    ['appearance.surfacePolish', st('set.app.surfacePolish'), st('set.app.surfacePolishDesc'), 'smoked obsidian polish 烟熏 切面 组件 精修 去双框 键帽'],
+    ['appearance.prismBubbleStyle', st('set.app.bubbleStyle'), st('set.app.bubbleStyleDesc'), 'bubble style 气泡 棱镜 细边 极光 subtle prism aurora'],
     ['appearance.motionLevel', st('set.home.motion'), st('set.search.motionMeta'), 'motion animation 动效强度 动效'],
     ['appearance.vialAnimation', st('set.app.vial'), st('set.search.vialMeta'), 'vial animation ripple 水瓶流体特效 水瓶 涟漪'],
     ['appearance.compactDensity', st('set.app.compact'), st('set.app.compactDesc'), 'compact density 紧凑排版密度 紧凑'],
@@ -986,6 +995,17 @@ export function renderSettingsQuickControls(
     esc
   );
 
+  const bubbleCtrl = renderPsSegmented(
+    BUBBLE_SPECS.map((b) => ({
+      id: b.id,
+      label: st(`set.bubble.${b.id}`),
+      btnClass: 'bubble-pick-btn',
+      dataAttr: `data-bubble="${b.id}"`
+    })),
+    s.appearance.prismBubbleStyle || 'subtle',
+    esc
+  );
+
   const thresholdCtrl = renderPsSegmented(
     [10, 20, 30, 40].map((pct) => ({
       id: String(pct),
@@ -1217,6 +1237,17 @@ export function renderSettingsAppearanceSection(
     esc
   );
 
+  const bubbleCtrl = renderPsSegmented(
+    BUBBLE_SPECS.map((b) => ({
+      id: b.id,
+      label: st(`set.bubble.${b.id}`),
+      btnClass: 'bubble-pick-btn',
+      dataAttr: `data-bubble="${b.id}"`
+    })),
+    s.appearance.prismBubbleStyle || 'subtle',
+    esc
+  );
+
   const reservedCodes = locInfo.reservedFuture.map((r) => r.code).join(' / ');
 
   return `
@@ -1295,6 +1326,26 @@ ${ACCENT_SPECS.map((a) => {
               meta: st('set.app.ambientIntensityDesc'),
               borderTop: true,
               actionHtml: ambientCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.surfacePolish'),
+              meta: st('set.app.surfacePolishDesc'),
+              borderTop: true,
+              actionHtml: renderPsSwitch({
+                key: 'appearance.surfacePolish',
+                label: st('set.app.surfacePolish'),
+                checked: s.appearance.surfacePolish !== false,
+                esc
+              }),
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.bubbleStyle'),
+              meta: st('set.app.bubbleStyleDesc'),
+              borderTop: true,
+              disabled: s.appearance.surfacePolish === false,
+              actionHtml: bubbleCtrl,
               esc
             }),
             `<div class="ps-grid-2-flush has-top">

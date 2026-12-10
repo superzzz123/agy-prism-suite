@@ -402,6 +402,11 @@ function syncAppearanceDom(): void {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
+  for (const btn of document.querySelectorAll<HTMLElement>('.bubble-pick-btn')) {
+    const active = btn.dataset.bubble === (appearance.prismBubbleStyle || 'subtle');
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
   const quick = document.getElementById('quick-theme-btn');
   const label = quick?.querySelector('span') ?? quick;
   if (label) label.textContent = themeLabel(appearance.theme);
@@ -2128,6 +2133,7 @@ function bindEvents(data: OverviewPayload): void {
       const val = Number(btn.dataset.ambient);
       return [0, 35, 70, 100].includes(val) ? { appearance: { ambientIntensity: val } } : null;
     }],
+    ['.bubble-pick-btn', (btn) => (btn.dataset.bubble ? { appearance: { prismBubbleStyle: btn.dataset.bubble } } : null)],
     ['.aurora-placement-btn', (btn) => (btn.dataset.auroraPlacement ? { layer2Cdp: { auroraPlacement: btn.dataset.auroraPlacement as PrismAuroraPlacement } } : null)],
     ['.mascot-effort-btn', (btn) => (btn.dataset.mascotEffort ? { layer2Cdp: { mascotEffort: btn.dataset.mascotEffort as AutoTitleEffort } } : null)],
     ['.quota-threshold-btn', (btn) => {

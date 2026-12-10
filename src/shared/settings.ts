@@ -22,6 +22,7 @@ import type {
   PrismAccentPreset,
   PrismAmbientIntensity,
   PrismAuroraPlacement,
+  PrismBubbleStyle,
   PrismCornerStyle,
   PrismMotionLevel,
   PrismThemeMode,
@@ -43,6 +44,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     accentPreset: 'prism',
     cornerStyle: 'balanced',
     ambientIntensity: 70,
+    surfacePolish: true,
+    prismBubbleStyle: 'subtle',
     vialAnimation: true,
     compactDensity: false
   },
@@ -211,6 +214,7 @@ function normalizeTheme(val: unknown): PrismThemeMode {
 const MOTION_LEVELS: readonly PrismMotionLevel[] = ['full', 'subtle', 'off'];
 const ACCENT_PRESETS: readonly PrismAccentPreset[] = ['prism', 'iris', 'amber', 'cobalt', 'mono', 'model'];
 const CORNER_STYLES: readonly PrismCornerStyle[] = ['sharp', 'balanced', 'soft'];
+const BUBBLE_STYLES: readonly PrismBubbleStyle[] = ['subtle', 'prism', 'aurora'];
 const AMBIENT_INTENSITIES: readonly PrismAmbientIntensity[] = [0, 35, 70, 100];
 
 function normalizeAmbientIntensity(val: unknown, fallback: PrismAmbientIntensity): PrismAmbientIntensity {
@@ -386,6 +390,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
       accentPreset: oneOf(app.accentPreset, ACCENT_PRESETS, d.appearance.accentPreset),
       cornerStyle: oneOf(app.cornerStyle, CORNER_STYLES, d.appearance.cornerStyle),
       ambientIntensity: normalizeAmbientIntensity(app.ambientIntensity, d.appearance.ambientIntensity),
+      surfacePolish: bool(app, 'surfacePolish', d.appearance.surfacePolish),
+      prismBubbleStyle: oneOf(app.prismBubbleStyle, BUBBLE_STYLES, d.appearance.prismBubbleStyle),
       vialAnimation: bool(app, 'vialAnimation', d.appearance.vialAnimation),
       compactDensity: bool(app, 'compactDensity', d.appearance.compactDensity)
     },

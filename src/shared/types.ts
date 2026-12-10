@@ -28,6 +28,8 @@ export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'mono' |
 export type PrismCornerStyle = 'sharp' | 'balanced' | 'soft';
 /** 四档光学氛围强度：0% 关闭 / 35% 克制 / 70% 推荐 / 100% 充盈 */
 export type PrismAmbientIntensity = 0 | 35 | 70 | 100;
+/** 用户气泡精修风格：经典轻烟熏 / 棱镜镂空细边 / 极光微晕 */
+export type PrismBubbleStyle = 'subtle' | 'prism' | 'aurora';
 export type PrismAuroraPlacement = 'composer' | 'conversation_bottom' | 'both';
 export type PrismAuroraColorPreset =
   | 'follow'
@@ -401,6 +403,10 @@ export interface PluginSettings {
     accentPreset: PrismAccentPreset;
     cornerStyle: PrismCornerStyle;
     ambientIntensity: PrismAmbientIntensity;
+    /** Smoked Obsidian 纯 CSS 宿主组件精修层（零宿主全局容器模糊，独立热切） */
+    surfacePolish: boolean;
+    /** 用户消息气泡精修风格（需开启 surfacePolish） */
+    prismBubbleStyle: PrismBubbleStyle;
     vialAnimation: boolean;
     compactDensity: boolean;
   };
