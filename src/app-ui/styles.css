@@ -9387,62 +9387,7 @@ body.ps-ghost-tuning .ps-setting-row.ps-ghost-focus {
   }
 }
 
-/* F9: 同源 Fork 多分支对比卡片与 aux_pane 紧凑侧栏布局（100% 语义 Token，零硬编码脏色） */
-.ov-fork-families-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 0 16px 14px;
-}
-
-.ov-fork-family {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--surface-subtle);
-  overflow: hidden;
-}
-
-.ov-fork-family-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.ov-fork-family-root {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-fork-family-meta {
-  font-size: 11px;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.ov-fork-name-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 140px;
-  max-width: 240px;
-}
-
-.ov-fork-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-fork-role-pill,
-.ov-fork-wt-pill,
+/* F9: aux_pane 紧凑侧栏布局（100% 语义 Token，零硬编码脏色） */
 .ov-aux-pill {
   display: inline-flex;
   align-items: center;
@@ -9455,13 +9400,6 @@ body.ps-ghost-tuning .ps-setting-row.ps-ghost-focus {
   background: var(--surface);
   color: var(--text-secondary);
   flex-shrink: 0;
-}
-
-.ov-fork-role-pill.is-fork,
-.ov-fork-wt-pill {
-  border-color: var(--accent-border);
-  background: var(--accent-surface);
-  color: var(--accent-text);
 }
 
 .ov-aux-pulse-card {

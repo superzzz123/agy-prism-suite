@@ -79,7 +79,6 @@ import {
   renderUsageActivityTablePartial,
   renderOverviewQuotaCard,
   renderUsageOverviewSection,
-  type ForkCompareMode,
   type UsageActivityTab,
   type UsageChartMetric,
   type UsageChartType,
@@ -109,8 +108,7 @@ const usageUiState: UsageDashboardUiState = {
   speedSortDir: 'desc',
   heatMetric: 'tokens',
   activityTab: 'requests',
-  logQuery: '',
-  forkCompareMode: 'own'
+  logQuery: ''
 };
 let settingsSection: SettingsSectionId = 'home';
 let settingsSearchQuery = '';
@@ -1763,16 +1761,6 @@ function bindEvents(data: OverviewPayload): void {
         const next = btn.dataset.activityTab as UsageActivityTab | undefined;
         if (next && next !== usageUiState.activityTab) {
           usageUiState.activityTab = next;
-          render();
-        }
-      });
-    }
-
-    for (const btn of document.querySelectorAll<HTMLButtonElement>('.ov-fork-mode-btn')) {
-      btn.addEventListener('click', () => {
-        const next = btn.dataset.forkMode as ForkCompareMode | undefined;
-        if (next && next !== (usageUiState.forkCompareMode ?? 'own')) {
-          usageUiState.forkCompareMode = next;
           render();
         }
       });

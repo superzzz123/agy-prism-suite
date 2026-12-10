@@ -7,9 +7,6 @@ import { fileURLToPath } from 'node:url';
 import type {
   ContextCategoryItem,
   DetailedUsageBundle,
-  ForkFamilyBranchRow,
-  ForkFamilyBranchStats,
-  ForkFamilyGroup,
   HeatmapDay,
   ModelUsageRow,
   RequestLogRow,
@@ -2168,46 +2165,6 @@ export class SqliteAnalyticsService {
     const recentSessions: RichUsageDashboardData['recentSessions'] = [];
     const recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }> = [];
     const seenRichDedupKeys = new Set<string>();
-    const forkBranchIndex = new Map<string, ForkFamilyBranchRow>();
-
-    const summarizeBranchGenerations = (gens: readonly DecodedGeneration[]): ForkFamilyBranchStats => {
-      let reqs = 0;
-      let inTok = 0;
-      let cacheTok = 0;
-      let outTok = 0;
-      let costSum = 0;
-      let sTok = 0;
-      let sMs = 0;
-      let ttftSum = 0;
-      let ttftCnt = 0;
-      for (const g of gens) {
-        reqs += 1;
-        inTok += g.inputTokens;
-        cacheTok += g.cacheReadTokens;
-        outTok += g.outputTokens;
-        costSum += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
-        if (g.streamingMs && g.streamingMs >= 500 && g.outputTokens >= 20) {
-          sTok += g.outputTokens;
-          sMs += g.streamingMs;
-        }
-        if (g.ttftMs && g.ttftMs > 0 && g.ttftMs < 180_000) {
-          ttftSum += g.ttftMs;
-          ttftCnt += 1;
-        }
-      }
-      const prompt = inTok + cacheTok;
-      return {
-        requests: reqs,
-        totalTokens: inTok + cacheTok + outTok,
-        inputTokens: inTok,
-        cacheReadTokens: cacheTok,
-        outputTokens: outTok,
-        estimatedCostUsd: Number(costSum.toFixed(4)),
-        cacheHitRate: prompt > 0 ? Number(((cacheTok / prompt) * 100).toFixed(2)) : 0,
-        avgTps: sMs > 0 ? Number((sTok / (sMs / 1000)).toFixed(1)) : null,
-        avgTtftMs: ttftCnt > 0 ? Math.round(ttftSum / ttftCnt) : null
-      };
-    };
 
     for (const f of allFiles) {
       const parsed = this.readHistoricalDb(f.filePath);
@@ -2227,31 +2184,6 @@ export class SqliteAnalyticsService {
       let prevTs = 0;
       let prevHit = 0;
       let prevUsedTok = 0;
-
-      const forkRec = parsed.forkRecord;
-      const parentCid = forkRec?.parentConversationId || summary?.forkedFromConversationId || null;
-      const branchRole: 'root' | 'fork' | 'btw' =
-        forkRec?.sessionKind === 'btw' ? 'btw' : (forkRec?.isFork || parentCid) ? 'fork' : 'root';
-      const ownBranchGens = parsed.inheritedGenerations
-        ? parsed.generations
-        : partitionForkGenerations(parsed.generations, forkRec?.forkBase ?? 0).ownGenerations;
-      const inclusiveBranchGens = parsed.inheritedGenerations
-        ? [...parsed.inheritedGenerations, ...parsed.generations]
-        : parsed.generations;
-      const branchLatestModel =
-        [...inclusiveBranchGens].reverse().find((g) => g.modelName && g.modelName !== 'Unknown')?.modelName || 'Unknown';
-      forkBranchIndex.set(f.conversationId, {
-        conversationId: f.conversationId,
-        title,
-        role: branchRole,
-        parentConversationId: parentCid,
-        forkStepIndex: forkRec?.forkStepIndex ?? null,
-        worktreeId: forkRec?.worktreeId ?? null,
-        modelName: branchLatestModel,
-        lastModifiedMs: summary?.lastModifiedMs || parsed.lastTimestampMs || f.mtimeMs,
-        own: summarizeBranchGenerations(ownBranchGens),
-        inclusive: summarizeBranchGenerations(inclusiveBranchGens)
-      });
 
       for (const g of parsed.generations) {
         if (g.dedupKey) {
@@ -2659,49 +2591,6 @@ export class SqliteAnalyticsService {
     recentRequests.sort((a, b) => b.timestampMs - a.timestampMs);
     recentSessions.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
 
-    // 聚合存在父子 Fork 血缘关系的同源多分支家族（带环路保护，按最新活跃时间倒序保留前 8 组）
-    const findFamilyRoot = (cid: string): string => {
-      let cur = cid;
-      const visited = new Set<string>([cur]);
-      for (let hop = 0; hop < 16; hop += 1) {
-        const node = forkBranchIndex.get(cur);
-        const parent = node?.parentConversationId || summaries.get(cur)?.forkedFromConversationId || null;
-        if (!parent || visited.has(parent)) break;
-        visited.add(parent);
-        cur = parent;
-      }
-      return cur;
-    };
-    const familyMap = new Map<string, ForkFamilyBranchRow[]>();
-    for (const row of forkBranchIndex.values()) {
-      const rootId = findFamilyRoot(row.conversationId);
-      const list = familyMap.get(rootId) ?? [];
-      list.push(row);
-      familyMap.set(rootId, list);
-    }
-    const forkFamilies: ForkFamilyGroup[] = [];
-    for (const [rootId, members] of familyMap.entries()) {
-      const hasForkChild = members.some((m) => m.role !== 'root' || m.conversationId !== rootId);
-      if (!hasForkChild) continue;
-      const ordered = [...members].sort((a, b) => {
-        if (a.conversationId === rootId) return -1;
-        if (b.conversationId === rootId) return 1;
-        return b.lastModifiedMs - a.lastModifiedMs;
-      });
-      const rootMember = ordered.find((m) => m.conversationId === rootId);
-      const rootSummary = summaries.get(rootId);
-      const rootTitle = rootMember?.title || rootSummary?.title || `${rootId.slice(0, 8)}...`;
-      const latestModifiedMs = ordered.reduce((acc, m) => Math.max(acc, m.lastModifiedMs), 0);
-      forkFamilies.push({
-        rootConversationId: rootId,
-        rootTitle,
-        branchCount: ordered.length,
-        latestModifiedMs,
-        branches: ordered
-      });
-    }
-    forkFamilies.sort((a, b) => b.latestModifiedMs - a.latestModifiedMs);
-
     const spanDenom = range === 'today' ? 1 : range === '7d' ? 7 : range === '30d' ? Math.max(1, Math.min(30, activeDaysCount || 1)) : Math.max(1, activeDaysCount);
 
     const result: RichUsageDashboardData & { desktopSessions: number; cliSessions: number } = {
@@ -2753,7 +2642,6 @@ export class SqliteAnalyticsService {
       providerBreakdown,
       sourceBreakdown,
       modelProviderBreakdown,
-      forkFamilies: forkFamilies.slice(0, 8),
       recentSessions: recentSessions.slice(0, 12),
       recentRequests: recentRequests.slice(0, maxRequests)
     };

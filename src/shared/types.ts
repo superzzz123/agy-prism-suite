@@ -659,41 +659,6 @@ export interface UsageDimensionRow {
   sharePercent: number;
 }
 
-export interface ForkFamilyBranchStats {
-  requests: number;
-  totalTokens: number;
-  inputTokens: number;
-  cacheReadTokens: number;
-  outputTokens: number;
-  estimatedCostUsd: number;
-  cacheHitRate: number;
-  avgTps: number | null;
-  avgTtftMs: number | null;
-}
-
-export interface ForkFamilyBranchRow {
-  conversationId: string;
-  title: string;
-  role: 'root' | 'fork' | 'btw';
-  parentConversationId: string | null;
-  forkStepIndex: number | null;
-  worktreeId: string | null;
-  modelName: string;
-  lastModifiedMs: number;
-  /** 仅该分支自身产生的净增指标（排除分叉前从父会话继承的历史） */
-  own: ForkFamilyBranchStats;
-  /** 包含分叉前继承历史在内的完整指标 */
-  inclusive: ForkFamilyBranchStats;
-}
-
-export interface ForkFamilyGroup {
-  rootConversationId: string;
-  rootTitle: string;
-  branchCount: number;
-  latestModifiedMs: number;
-  branches: ForkFamilyBranchRow[];
-}
-
 export interface RichUsageDashboardData {
   range: UsageTimeRange;
   generatedAtMs: number;
@@ -765,8 +730,6 @@ export interface RichUsageDashboardData {
   providerBreakdown?: UsageDimensionRow[];
   sourceBreakdown?: UsageDimensionRow[];
   modelProviderBreakdown?: UsageDimensionRow[];
-  /** 同源 Fork 多分支对比家族（按根会话聚合父会话与子分支的双口径统计） */
-  forkFamilies?: ForkFamilyGroup[];
   recentSessions: Array<{
     conversationId: string;
     title: string;
