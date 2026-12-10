@@ -1937,8 +1937,11 @@ test('长按防误判时长、模型选择弹框 100% 实底不透明与 Codex �
   assert.match(clientSrc, /\.mlab-codex-dot\s*\{[\s\S]*width:\s*5\.5px;[\s\S]*height:\s*5\.5px;/, 'Model Lab 思考条四档节点应为明显可点击圆点');
   assert.match(clientSrc, /new ModelMenuEffortIntegrator\(/, '应把 Codex 思考等级拖动条集成到原生模型选择弹框内容中');
   const barSrc = readFileSync(join(ROOT, 'src/cdp-layer/codex-effort-bar.ts'), 'utf8');
-  assert.match(barSrc, /min-height:\s*40px;/, '原生模型选择框内嵌思考等级条应上下加宽至 40px 便于点击');
-  assert.match(barSrc, /\.cm-dot\s*\{[\s\S]*width:\s*5\.5px;[\s\S]*height:\s*5\.5px;/, '原生菜单思考条四档节点应为明显可点击圆点');
+  assert.match(barSrc, /flex-direction:\s*column;/, '原生模型选择框内嵌思考等级条应采用上下结构布局');
+  assert.match(barSrc, /class="cm-head"/, '上下结构应在上方承载小字思考标题与当前级别');
+  assert.match(barSrc, /min-height:\s*58px;/, '原生模型选择框内嵌思考等级条总高应舒展至 58px 以上');
+  assert.match(barSrc, /--track-h:\s*24px;/, '下方切换条轨道应具备更高的 24px 饱满触控高度');
+  assert.match(barSrc, /\.cm-dot\s*\{[\s\S]*width:\s*6\.5px;[\s\S]*height:\s*6\.5px;/, '原生菜单思考条四档节点应为明显可点击圆点');
   assert.ok(!barSrc.includes('cm-fx-btn') && !barSrc.includes('cm-reset-btn'), '原生模型选择框内嵌思考条应已移除暂停与刷新按钮');
   assert.match(barSrc, /keepMenuOpen:\s*true/, '原生模型选择框切思考等级应开启 keepMenuOpen 避免自动关闭');
   assert.match(barSrc, /setPointerCapture/, '原生菜单滑块拖拽应锁定指针防止越界松手误关闭弹框');

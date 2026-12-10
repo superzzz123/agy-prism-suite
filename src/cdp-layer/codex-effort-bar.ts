@@ -228,14 +228,15 @@ function buildCompactCodexBarCss(isDark: boolean): string {
       50% { opacity: 1; transform: scale(1.18); }
     }
 
-    /* 单行和谐加宽嵌入式思考等级条：高度 ~40px，轨道 14px + 热区 28px 便于精准点击 */
+    /* 上下结构嵌入式思考等级条：上方紧凑小字（思考 + 当前级别），下方全宽 24px 高饱满光学切换条 */
     .cm-wrap {
       --star-speed: 1.85;
       display: flex;
-      align-items: center;
-      gap: 9px;
-      min-height: 40px;
-      padding: 7px 12px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+      min-height: 58px;
+      padding: 8px 12px 10px;
       border-top: 1px solid ${divider};
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
       color: ${text};
@@ -246,6 +247,15 @@ function buildCompactCodexBarCss(isDark: boolean): string {
     .cm-wrap[data-heat="high"] { --star-speed: 1.3; }
     .cm-wrap[data-heat="xhigh"] { --star-speed: 0.92; }
 
+    .cm-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 16px;
+      padding: 0 1px;
+    }
+
     .cm-left {
       display: inline-flex;
       align-items: center;
@@ -255,8 +265,8 @@ function buildCompactCodexBarCss(isDark: boolean): string {
     .cm-bolt {
       display: inline-grid;
       place-items: center;
-      width: 14px;
-      height: 14px;
+      width: 12px;
+      height: 12px;
       color: ${muted};
       transition: color 180ms ease;
     }
@@ -266,21 +276,23 @@ function buildCompactCodexBarCss(isDark: boolean): string {
     .cm-wrap[data-heat="xhigh"] .cm-bolt { color: ${isDark ? '#c084fc' : '#7c3aed'}; }
 
     .cm-label {
-      font-size: 11.5px;
-      font-weight: 550;
+      font-size: 10.5px;
+      font-weight: 560;
+      letter-spacing: 0.02em;
+      line-height: 14px;
       color: ${muted};
       white-space: nowrap;
     }
 
     .cm-slider {
-      --track-h: 14px;
-      --thumb-size: 18px;
+      --track-h: 24px;
+      --thumb-size: 26px;
       --slider-ratio: 0.3333;
       --effort-accent: #2563eb;
       position: relative;
-      flex: 1 1 auto;
-      min-width: 112px;
-      height: 28px;
+      width: 100%;
+      min-width: 140px;
+      height: 32px;
       display: flex;
       align-items: center;
     }
@@ -320,7 +332,9 @@ function buildCompactCodexBarCss(isDark: boolean): string {
       height: var(--track-h);
       border-radius: 999px;
       background: ${trackBg};
-      box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, ${isDark ? '0.42' : '0.09'});
+      box-shadow:
+        inset 0 1px 2px rgba(15, 23, 42, ${isDark ? '0.52' : '0.11'}),
+        inset 0 0 0 1px ${isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)'};
       pointer-events: none;
     }
     .cm-fill {
@@ -332,6 +346,7 @@ function buildCompactCodexBarCss(isDark: boolean): string {
       border-radius: 999px;
       overflow: hidden;
       background: linear-gradient(90deg, #1d4ed8 0%, #2563eb 54%, #38bdf8 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
       transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), background 200ms ease;
     }
     .cm-slider[data-heat="low"] .cm-fill {
@@ -439,11 +454,11 @@ function buildCompactCodexBarCss(isDark: boolean): string {
       position: absolute;
       top: 50%;
       left: calc(var(--thumb-size) / 2 + (100% - var(--thumb-size)) * var(--stop-ratio));
-      width: 5.5px;
-      height: 5.5px;
+      width: 6.5px;
+      height: 6.5px;
       border-radius: 50%;
       transform: translate(-50%, -50%);
-      background: ${isDark ? 'rgba(203, 213, 225, 0.62)' : 'rgba(100, 116, 139, 0.62)'};
+      background: ${isDark ? 'rgba(203, 213, 225, 0.64)' : 'rgba(100, 116, 139, 0.62)'};
       box-shadow: 0 0 0 1.5px ${isDark ? 'rgba(15, 23, 42, 0.42)' : 'rgba(255, 255, 255, 0.80)'};
       transition: background 160ms ease, opacity 160ms ease, transform 160ms ease, box-shadow 160ms ease;
     }
@@ -552,33 +567,59 @@ function buildCompactCodexBarCss(isDark: boolean): string {
     }
     .cm-level {
       appearance: none;
-      border: 0;
-      background: transparent;
-      padding: 0 3px;
+      border: 1px solid ${isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.09)'};
+      background: ${isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.04)'};
+      border-radius: 999px;
+      padding: 1px 7px;
       min-width: 28px;
       text-align: center;
-      font-size: 11px;
-      font-weight: 750;
-      letter-spacing: -0.01em;
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 15px;
+      letter-spacing: 0.01em;
       color: ${isDark ? '#60a5fa' : '#2563eb'};
       cursor: pointer;
       white-space: nowrap;
-      transition: color 180ms ease, opacity 140ms ease;
+      transition: color 180ms ease, background 160ms ease, border-color 160ms ease, opacity 140ms ease;
     }
-    .cm-level:hover { opacity: 0.80; }
-    .cm-wrap[data-heat="low"] .cm-level { color: ${isDark ? '#7dd3fc' : '#0284c7'}; }
-    .cm-wrap[data-heat="medium"] .cm-level { color: ${isDark ? '#60a5fa' : '#2563eb'}; }
-    .cm-wrap[data-heat="high"] .cm-level { color: ${isDark ? '#60a5fa' : '#1a6ce7'}; }
+    .cm-level:hover {
+      background: ${hoverBg};
+      opacity: 0.94;
+    }
+    .cm-wrap[data-heat="low"] .cm-level {
+      color: ${isDark ? '#7dd3fc' : '#0284c7'};
+      border-color: ${isDark ? 'rgba(56, 189, 248, 0.28)' : 'rgba(2, 132, 199, 0.22)'};
+      background: ${isDark ? 'rgba(14, 165, 233, 0.12)' : 'rgba(14, 165, 233, 0.08)'};
+    }
+    .cm-wrap[data-heat="medium"] .cm-level {
+      color: ${isDark ? '#60a5fa' : '#2563eb'};
+      border-color: ${isDark ? 'rgba(96, 165, 250, 0.28)' : 'rgba(37, 99, 235, 0.22)'};
+      background: ${isDark ? 'rgba(37, 99, 235, 0.13)' : 'rgba(37, 99, 235, 0.08)'};
+    }
+    .cm-wrap[data-heat="high"] .cm-level {
+      color: ${isDark ? '#93c5fd' : '#1d4ed8'};
+      border-color: ${isDark ? 'rgba(96, 165, 250, 0.36)' : 'rgba(29, 78, 216, 0.26)'};
+      background: ${isDark ? 'rgba(37, 99, 235, 0.17)' : 'rgba(29, 78, 216, 0.10)'};
+    }
     .cm-wrap[data-heat="xhigh"] .cm-level {
+      border-color: ${isDark ? 'rgba(192, 132, 252, 0.38)' : 'rgba(124, 58, 237, 0.28)'};
+      background: ${isDark ? 'rgba(168, 85, 247, 0.16)' : 'rgba(124, 58, 237, 0.10)'};
+    }
+    .cm-wrap[data-heat="xhigh"] .cm-level-text {
       background: linear-gradient(90deg, ${isDark ? '#818cf8, #c084fc, #f472b6' : '#4338ca, #7c3aed, #a855f7'});
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
     }
     .cm-level.is-fallback {
-      background: none !important;
+      background: ${isDark ? 'rgba(245, 158, 11, 0.12)' : 'rgba(217, 119, 6, 0.08)'} !important;
+      border-color: ${isDark ? 'rgba(251, 191, 36, 0.30)' : 'rgba(180, 83, 9, 0.22)'} !important;
       color: ${isDark ? '#fbbf24' : '#b45309'} !important;
       font-size: 9.5px;
+    }
+    .cm-level.is-fallback .cm-level-text {
+      background: none !important;
+      color: inherit !important;
     }
 
     @media (prefers-reduced-motion: no-preference) {
@@ -822,13 +863,18 @@ export class ModelMenuEffortIntegrator {
     shadow.innerHTML = `
       <style>${buildCompactCodexBarCss(isDark)}</style>
       <div class="cm-wrap" data-heat="${initialGroup.currentHeat}" data-fx-paused="${!this.opts.isAnimated() ? 'true' : 'false'}">
-        <div class="cm-left" title="${escAttr(initialGroup.familyLabel)}">
-          <span class="cm-bolt" aria-hidden="true">
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
-            </svg>
-          </span>
-          <span class="cm-label">${escAttr(cdpT('思考', 'Effort'))}</span>
+        <div class="cm-head">
+          <div class="cm-left" title="${escAttr(initialGroup.familyLabel)}">
+            <span class="cm-bolt" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
+              </svg>
+            </span>
+            <span class="cm-label">${escAttr(cdpT('思考', 'Effort'))}</span>
+          </div>
+          <div class="cm-right">
+            <button type="button" class="cm-level" title="${cdpT('点击切换下一思考等级', 'Click to cycle reasoning effort')}"><span class="cm-level-text"></span></button>
+          </div>
         </div>
         <div class="cm-slider" data-heat="${initialGroup.currentHeat}" style="--slider-ratio:${initRatio.toFixed(4)};">
           <div class="cm-aura" aria-hidden="true"></div>
@@ -864,9 +910,6 @@ export class ModelMenuEffortIntegrator {
             aria-valuetext="${heatLabel(initialGroup.currentHeat)}: ${heatDesc(initialGroup.currentHeat)}"
           />
         </div>
-        <div class="cm-right">
-          <button type="button" class="cm-level" title="${cdpT('点击切换下一思考等级', 'Click to cycle reasoning effort')}"></button>
-        </div>
       </div>
     `;
 
@@ -875,6 +918,7 @@ export class ModelMenuEffortIntegrator {
     const sliderEl = shadow.querySelector<HTMLElement>('.cm-slider')!;
     const rangeEl = shadow.querySelector<HTMLInputElement>('.cm-range')!;
     const levelBtnEl = shadow.querySelector<HTMLButtonElement>('.cm-level')!;
+    const levelTextEl = shadow.querySelector<HTMLElement>('.cm-level-text')!;
 
     let currentGroup = initialGroup;
     let activeHeat: HeatLevel = initialGroup.currentHeat;
@@ -904,11 +948,11 @@ export class ModelMenuEffortIntegrator {
 
       leftEl.title = cdpT(`当前模型：${currentGroup.familyLabel}`, `Current model: ${currentGroup.familyLabel}`);
       if (fallbackText) {
-        levelBtnEl.textContent = fallbackText;
+        levelTextEl.textContent = fallbackText;
         levelBtnEl.classList.add('is-fallback');
         levelBtnEl.title = `${currentGroup.familyLabel} · ${fallbackText}`;
       } else {
-        levelBtnEl.textContent = dispLabel;
+        levelTextEl.textContent = dispLabel;
         levelBtnEl.classList.remove('is-fallback');
         levelBtnEl.title = cdpT(
           `${currentGroup.familyLabel} · ${dispLabel}（${dispDesc}）· 点击切换下一档`,
