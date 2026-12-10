@@ -433,7 +433,7 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
       font: inherit;
       text-align: left;
       white-space: nowrap;
-      transition: background 90ms ease;
+      transition: background 100ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 100ms ease, color 100ms ease;
     }
     button.item .lbl {
       flex: 1;
@@ -442,20 +442,30 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
       text-overflow: ellipsis;
     }
     button.item:hover,
-    button.item.is-sub-open {
-      background: ${pal.accentSoft};
-      color: ${pal.text};
+    button.item.is-sub-open,
+    button.item:focus-visible {
+      background: color-mix(in srgb, ${pal.accent} ${pal.isDark ? '24%' : '15%'}, ${pal.surfaceRaised});
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.accent} ${pal.isDark ? '46%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.accent};
+      color: ${pal.isDark ? '#f8fafc' : '#0f172a'};
+      outline: none;
     }
     button.item:hover .ico,
-    button.item.is-sub-open .ico { color: ${pal.accent}; }
-    button.item:focus-visible { outline: 1px solid ${pal.accent}; outline-offset: -1px; }
+    button.item.is-sub-open .ico,
+    button.item:focus-visible .ico,
+    button.item:hover .chev,
+    button.item.is-sub-open .chev { color: ${pal.accent}; }
+    button.item:hover .hint,
+    button.item.is-sub-open .hint { color: ${pal.text}; opacity: 0.78; }
     button.item:disabled { opacity: 0.42; cursor: default; pointer-events: none; }
     button.item.is-danger,
     button.item.is-danger .ico {
       color: ${pal.danger};
     }
-    button.item.is-danger:hover {
-      background: color-mix(in srgb, ${pal.danger} 14%, transparent);
+    button.item.is-danger:hover,
+    button.item.is-danger:focus-visible {
+      background: color-mix(in srgb, ${pal.danger} ${pal.isDark ? '22%' : '13%'}, ${pal.surfaceRaised});
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.danger} ${pal.isDark ? '48%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.danger};
+      color: ${pal.danger};
     }
     .ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: ${pal.muted}; }
     .dot { width: 7px; height: 7px; margin: 0 3.5px; border-radius: 999px; flex-shrink: 0; }

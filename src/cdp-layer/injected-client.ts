@@ -888,8 +888,17 @@ function buildHostSafeCss(
   cornerStyle?: PluginSettings['appearance']['cornerStyle'],
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity']
 ): string {
-  const accentRgb = resolveAccentPalette(accentPreset, isDark).rgb;
+  const accentPalette = resolveAccentPalette(accentPreset, isDark);
+  const accentRgb = accentPalette.rgb;
   const opaquePopupBg = resolveOpaquePopupBg(themeMode, isDark);
+  const menuHoverBg = isDark ? `rgba(${accentRgb}, 0.24)` : `rgba(${accentRgb}, 0.14)`;
+  const menuHoverRing = isDark ? `rgba(${accentRgb}, 0.46)` : `rgba(${accentRgb}, 0.34)`;
+  const menuHoverBar = accentPalette.hex;
+  const menuSelectedBg = isDark ? `rgba(${accentRgb}, 0.18)` : `rgba(${accentRgb}, 0.11)`;
+  const menuHoverFg = isDark ? '#f8fafc' : '#0f172a';
+  const menuDangerBg = isDark ? 'rgba(244, 63, 94, 0.22)' : 'rgba(225, 29, 72, 0.12)';
+  const menuDangerRing = isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.34)';
+  const menuDangerBar = isDark ? '#fb7185' : '#e11d48';
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
     box-shadow: 0 0 0 1.5px rgba(${accentRgb}, 0.42) !important;
@@ -897,7 +906,8 @@ function buildHostSafeCss(
   /* 模型选择弹框与原生菜单浮层强制 100% 不透明实底，完全遮挡背后对话与输入内容（绝不触碰定位/变换属性） */
   [data-base-ui-portal],
   [data-floating-ui-portal],
-  [data-radix-popper-content-wrapper] {
+  [data-radix-popper-content-wrapper],
+  [data-radix-portal] {
     --glass: ${opaquePopupBg} !important;
     --popover: ${opaquePopupBg} !important;
     --card: ${opaquePopupBg} !important;
@@ -914,13 +924,21 @@ function buildHostSafeCss(
   [data-floating-ui-portal] [role="dialog"],
   [data-radix-popper-content-wrapper] [role="menu"],
   [data-radix-popper-content-wrapper] [role="listbox"],
-  [data-radix-popper-content-wrapper] [data-state="open"],
+  [data-radix-popper-content-wrapper] [data-state="open"]:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]),
+  [data-radix-portal] [role="menu"],
+  [data-radix-portal] [role="listbox"],
+  [data-radix-portal] [role="dialog"],
+  [data-radix-menu-content],
+  body > [role="menu"],
+  body > [role="listbox"],
+  .context-view .monaco-menu-container,
   [data-testid*="model-selector"][role="menu"],
   [data-testid*="model-selector"][role="listbox"],
   [data-testid*="model-selector"][role="dialog"],
   [data-testid="model-selector-menu"],
   [data-testid="model-selector-popover"] {
     --glass: ${opaquePopupBg} !important;
+    --popover: ${opaquePopupBg} !important;
     background-color: ${opaquePopupBg} !important;
     background-image: none !important;
   }
@@ -929,9 +947,53 @@ function buildHostSafeCss(
   [data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
   [data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
   [data-base-ui-portal] [data-popup]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
+  [data-floating-ui-portal] [role="menu"],
+  [data-floating-ui-portal] [role="listbox"],
+  [data-radix-popper-content-wrapper] [role="menu"],
+  [data-radix-popper-content-wrapper] [role="listbox"],
+  [data-radix-menu-content],
   [data-testid="model-selector-menu"],
   [data-testid="model-selector-popover"] {
     opacity: 1 !important;
+  }
+  /* 宿主原生菜单与选项列表高对比选中/悬停/展开高亮（左侧 2.5px 光学指示条 + 清晰强调底色，零重排） */
+  [role="menu"] [role="menuitem"],
+  [role="menu"] [role="menuitemcheckbox"],
+  [role="menu"] [role="menuitemradio"],
+  [role="listbox"] [role="option"] {
+    border-radius: 6px;
+    transition: background-color 110ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 110ms ease, color 110ms ease;
+  }
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled]):hover,
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-state="open"],
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-popup-open],
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[aria-expanded="true"],
+  [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible,
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):hover,
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"])[data-highlighted],
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):hover,
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"])[data-highlighted],
+  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled]):hover,
+  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
+  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
+  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible {
+    background-color: ${menuHoverBg} !important;
+    box-shadow: inset 0 0 0 1px ${menuHoverRing}, inset 2.5px 0 0 ${menuHoverBar} !important;
+    color: ${menuHoverFg} !important;
+    outline: none !important;
+  }
+  [role="listbox"] [role="option"][aria-selected="true"]:not(:hover):not([data-highlighted]) {
+    background-color: ${menuSelectedBg} !important;
+    box-shadow: inset 2px 0 0 ${menuHoverBar} !important;
+  }
+  [role="menu"] [role="menuitem"][data-variant="destructive"]:not([aria-disabled="true"]):hover,
+  [role="menu"] [role="menuitem"][data-variant="destructive"]:not([aria-disabled="true"])[data-highlighted],
+  [role="menu"] [role="menuitem"].text-destructive:not([aria-disabled="true"]):hover,
+  [role="menu"] [role="menuitem"].text-destructive:not([aria-disabled="true"])[data-highlighted] {
+    background-color: ${menuDangerBg} !important;
+    box-shadow: inset 0 0 0 1px ${menuDangerRing}, inset 2.5px 0 0 ${menuDangerBar} !important;
   }
   .mlab-fly-drop {
     position: fixed; width: 26px; height: 26px; border-radius: 6px;

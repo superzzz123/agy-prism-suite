@@ -525,6 +525,117 @@ function measureComposerFrameGeometry(innerEl: HTMLElement): ComposerFrameGeomet
   };
 }
 
+/** 可见弹出层扫描结果（供特效层与桌宠层统一退让，防止遮挡宿主菜单/模型选择器）。@author wangrong */
+export interface VisibleOverlayScanResult {
+  hasActiveOverlay: boolean;
+  /** 所有可见宿主/插件弹层在根层叠上下文中对应的最小数值 z-index（未命中有效正数时为 null） */
+  minOverlayZ: number | null;
+  /** 是否存在处在根层叠上下文 auto/0 层（无正数 z-index）的可见弹层 */
+  hasZeroOrAutoOverlay: boolean;
+  overlayRects: Array<{ left: number; top: number; right: number; bottom: number }>;
+}
+
+const OVERLAY_PANEL_SCAN_SELECTOR = [
+  '[data-base-ui-portal] [role="menu"]',
+  '[data-base-ui-portal] [role="listbox"]',
+  '[data-base-ui-portal] [role="dialog"]',
+  '[data-base-ui-portal] [data-popup]:not([role="tooltip"])',
+  '[data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"])',
+  '[data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"])',
+  '[data-base-ui-portal] [data-side] > div:not([role="tooltip"])',
+  '[data-floating-ui-portal] [role="menu"]',
+  '[data-floating-ui-portal] [role="listbox"]',
+  '[data-floating-ui-portal] [role="dialog"]',
+  '[data-radix-popper-content-wrapper]',
+  '[data-radix-portal] [role="menu"]',
+  '[data-radix-portal] [role="listbox"]',
+  '[data-radix-portal] [role="dialog"]',
+  '[data-radix-menu-content]',
+  'body > [role="menu"]',
+  'body > [role="listbox"]',
+  '[data-testid="model-selector-menu"]',
+  '[data-testid="model-selector-popover"]',
+  '.context-view .monaco-menu-container',
+  '#agy-prism-l2-ctx-menu',
+  '#agy-prism-l2-popover-host',
+  '#agy-prism-l2-mlab-host',
+  '#agy-prism-l2-mascot-chat'
+].join(', ');
+
+/** 计算节点在根层叠上下文（document.body 直接子层）中的实际比较 z-index。 */
+function resolveRootStackingZIndex(el: HTMLElement): number | null {
+  let rootZ: number | null = null;
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const raw = window.getComputedStyle(cur).zIndex;
+    const z = Number.parseInt(raw, 10);
+    if (Number.isFinite(z)) {
+      rootZ = z;
+    }
+    cur = cur.parentElement;
+  }
+  return rootZ;
+}
+
+/**
+ * 扫描当前视口内所有可见的宿主弹出菜单、模型/思考强度选择器、对话框与插件弹层。
+ * 排除 tooltip 与插件桌宠自身节点；用于让鼠标光学层和桌宠自动退让至菜单之后。
+ */
+export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: boolean }): VisibleOverlayScanResult {
+  const result: VisibleOverlayScanResult = {
+    hasActiveOverlay: false,
+    minOverlayZ: null,
+    hasZeroOrAutoOverlay: false,
+    overlayRects: []
+  };
+  if (typeof document === 'undefined' || typeof window === 'undefined') return result;
+  const includePlugin = options?.includePluginOverlays !== false;
+  const nodes = document.querySelectorAll<HTMLElement>(OVERLAY_PANEL_SCAN_SELECTOR);
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (el.closest('[data-agy-prism-mascot="1"]')) continue;
+    const isPluginOverlay =
+      el.id === 'agy-prism-l2-ctx-menu' ||
+      el.id === 'agy-prism-l2-popover-host' ||
+      el.id === 'agy-prism-l2-mlab-host' ||
+      el.id === 'agy-prism-l2-mascot-chat';
+    if (isPluginOverlay && !includePlugin) continue;
+    if (el.getAttribute('role') === 'tooltip' || el.closest('[role="tooltip"]')) continue;
+
+    // Shadow DOM 宿主（如自建右键菜单容器）自身可能无宽高，检查其 Shadow 内首个可见浮层节点
+    let rectEl: HTMLElement = el;
+    if (isPluginOverlay && el.shadowRoot) {
+      const inner = el.shadowRoot.querySelector<HTMLElement>('.menu, .submenu, .rename-box, .pop, .card, .panel, .chat-card');
+      if (!inner) continue;
+      rectEl = inner;
+    }
+
+    const cs = window.getComputedStyle(rectEl);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.02) {
+      continue;
+    }
+    const r = rectEl.getBoundingClientRect();
+    if (r.width < 28 || r.height < 22) continue;
+
+    // 过滤纯容器壳（如整屏遮罩或空 div），聚焦真实可见的菜单/弹窗卡片
+    if (!isPluginOverlay && r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96) {
+      continue;
+    }
+
+    result.hasActiveOverlay = true;
+    result.overlayRects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    if (!isPluginOverlay) {
+      const rootZ = resolveRootStackingZIndex(el);
+      if (rootZ !== null && rootZ > 0) {
+        result.minOverlayZ = result.minOverlayZ === null ? rootZ : Math.min(result.minOverlayZ, rootZ);
+      } else {
+        result.hasZeroOrAutoOverlay = true;
+      }
+    }
+  }
+  return result;
+}
+
 function resolveSafeOverlayZIndex(composerEl: HTMLElement): number {
   let maxComposerZ = 0;
   let cur: HTMLElement | null = composerEl;
@@ -537,13 +648,13 @@ function resolveSafeOverlayZIndex(composerEl: HTMLElement): number {
 
   let minPortalZ = 2147482360;
   const portals = document.querySelectorAll<HTMLElement>(
-    '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]'
+    '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="dialog"]'
   );
   for (let i = 0; i < portals.length; i++) {
     const r = portals[i].getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
-    const z = Number.parseInt(window.getComputedStyle(portals[i]).zIndex, 10);
-    if (Number.isFinite(z) && z > 0 && z < minPortalZ) minPortalZ = z;
+    const z = resolveRootStackingZIndex(portals[i]);
+    if (z !== null && z > 0 && z < minPortalZ) minPortalZ = z;
   }
 
   const desired = Math.max(15, maxComposerZ + 1);
@@ -2745,6 +2856,10 @@ export function buildFullHostThemeCss(
       --border: ${t.border} !important;
       --shell: ${t.shell} !important;
       --glass: ${t.glass} !important;
+      --popover: ${t.glass} !important;
+      --popover-foreground: ${t.foreground} !important;
+      --accent: ${t.onyxRaised} !important;
+      --accent-foreground: ${t.foreground} !important;
       --glass-border: ${t.glassBorder} !important;
       --glass-highlight: ${t.glassHighlight} !important;
       --scrim: ${t.scrim} !important;
@@ -2936,6 +3051,8 @@ export class PrismInteractiveFx {
   private dpr = 1;
   private lastFrameMs = 0;
   private lastRectRefreshMs = 0;
+  private lastOverlayScanMs = 0;
+  private overlayActiveCached = false;
   private lastHoldSparkMs = 0;
   private layoutPauseUntilMs = 0;
 
@@ -3029,6 +3146,10 @@ export class PrismInteractiveFx {
         this.lastRectRefreshMs = now;
         scheduleRectRefresh();
       }
+      if (this.isOverlaySuppressed(now)) {
+        this.trail = [];
+        return;
+      }
 
       if (this.fullMotion) {
         this.trail.push({ x: nx, y: ny, ts: now });
@@ -3074,6 +3195,10 @@ export class PrismInteractiveFx {
       this.pointerActive = true;
       this.pointerDown = true;
       this.lastActivityMs = now;
+      this.lastOverlayScanMs = 0;
+      if (this.isOverlaySuppressed(now)) {
+        return;
+      }
 
       if (this.fullMotion) {
         if (this.ripples.length >= 6) this.ripples.shift();
@@ -3144,6 +3269,15 @@ export class PrismInteractiveFx {
       this.stopLoop();
     };
 
+    const onContextMenu = () => {
+      // 右键唤起菜单时立即失效浮层缓存，首帧即退让背后卡片边框与点阵
+      this.lastOverlayScanMs = 0;
+      this.overlayActiveCached = true;
+      this.pointerOpacity = 0;
+      this.trail = [];
+      if (this.ctx) this.ctx.clearRect(0, 0, this.width, this.height);
+    };
+
     const bind = (t: EventTarget, name: string, fn: EventListener, options?: AddEventListenerOptions | boolean) => {
       t.addEventListener(name, fn, options);
       this.disposers.push(() => t.removeEventListener(name, fn, options));
@@ -3153,6 +3287,7 @@ export class PrismInteractiveFx {
     bind(document, 'pointerleave', onPointerLeave as EventListener, { passive: true });
     bind(window, 'pointerdown', onPointerDown as EventListener, { passive: true });
     bind(window, 'pointerup', onPointerUp as EventListener, { passive: true });
+    bind(window, 'contextmenu', onContextMenu as EventListener, { passive: true, capture: true });
     bind(window, 'resize', onResize as EventListener, { passive: true });
     bind(window, 'scroll', scheduleRectRefresh as EventListener, { passive: true, capture: true });
     bind(document, 'visibilitychange', onVisChange as EventListener);
@@ -3401,18 +3536,33 @@ export class PrismInteractiveFx {
     ctx.closePath();
   }
 
+  private isOverlaySuppressed(now: number): boolean {
+    if (now - this.lastOverlayScanMs >= 90) {
+      this.lastOverlayScanMs = now;
+      const scan = scanVisibleOverlayPortals({ includePluginOverlays: true });
+      this.overlayActiveCached = scan.hasActiveOverlay;
+    }
+    return this.overlayActiveCached;
+  }
+
   private drawFrame(now: number): boolean {
     const ctx = this.ctx;
     if (!ctx) return false;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. 更新指针淡入淡出
-    const targetOp = this.pointerActive && (this.pointerDown || now - this.lastActivityMs < FX_IDLE_SLEEP_MS) ? 1 : 0;
-    this.pointerOpacity += (targetOp - this.pointerOpacity) * (targetOp > this.pointerOpacity ? 0.30 : 0.14);
-    if (this.pointerOpacity < 0.008) this.pointerOpacity = 0;
+    // 0. 当宿主或插件弹出菜单/选择框打开时，严禁在其上方叠加局部点阵与背后卡片边框扫光（防止“菜单透明穿透”错觉）
+    const overlaySuppressed = this.isOverlaySuppressed(now);
 
-    // 2. 局部低对比度微光学点阵（full 档位）
-    if (this.fullMotion && this.pointerOpacity > 0.02) {
+    // 1. 更新指针淡入淡出
+    const targetOp =
+      !overlaySuppressed && this.pointerActive && (this.pointerDown || now - this.lastActivityMs < FX_IDLE_SLEEP_MS)
+        ? 1
+        : 0;
+    this.pointerOpacity += (targetOp - this.pointerOpacity) * (targetOp > this.pointerOpacity ? 0.30 : 0.24);
+    if (overlaySuppressed || this.pointerOpacity < 0.008) this.pointerOpacity = 0;
+
+    // 2. 局部低对比度微光学点阵（full 档位；弹层展开时彻底退让）
+    if (!overlaySuppressed && this.fullMotion && this.pointerOpacity > 0.02) {
       const spacing = 26;
       const radius = 148;
       const minX = Math.max(0, Math.floor((this.pointerX - radius) / spacing) * spacing);
@@ -3435,8 +3585,8 @@ export class PrismInteractiveFx {
       }
     }
 
-    // 3. 近场指针卡片 1px 棱镜边框扫光 + 极柔和径向玻璃内晕
-    if (this.pointerOpacity > 0.02 && this.cachedRects.length > 0) {
+    // 3. 近场指针卡片 1px 棱镜边框扫光 + 极柔和径向玻璃内晕（弹层打开时禁止透画背后侧栏卡片边框）
+    if (!overlaySuppressed && this.pointerOpacity > 0.02 && this.cachedRects.length > 0) {
       const prox = 112;
       const glowRadius = 170;
       for (let i = 0; i < this.cachedRects.length; i++) {
@@ -3472,9 +3622,9 @@ export class PrismInteractiveFx {
       }
     }
 
-    // 4. 彗星折射双色光带拖尾（full 档位）
+    // 4. 彗星折射双色光带拖尾（full 档位；弹层打开时暂停）
     let trailActive = false;
-    if (this.fullMotion && this.trail.length > 1) {
+    if (!overlaySuppressed && this.fullMotion && this.trail.length > 1) {
       const cutoff = now - 190;
       while (this.trail.length > 0 && this.trail[0].ts < cutoff) {
         this.trail.shift();
@@ -3504,8 +3654,8 @@ export class PrismInteractiveFx {
       }
     }
 
-    // 5. 按住聚能旋转光环（按下鼠标时围绕光标流转）
-    if (this.pointerDown && this.pointerActive && this.fullMotion) {
+    // 5. 按住聚能旋转光环（按下鼠标时围绕光标流转；弹层打开时退让）
+    if (!overlaySuppressed && this.pointerDown && this.pointerActive && this.fullMotion) {
       ctx.save();
       ctx.translate(this.pointerX, this.pointerY);
       ctx.rotate(now * 0.0045);
@@ -3595,7 +3745,12 @@ export class PrismInteractiveFx {
       this.ripples = nextRipples;
     }
 
-    return this.pointerOpacity > 0.008 || this.pointerDown || trailActive || dustActive || activeRipples;
+    return (
+      (!overlaySuppressed && (this.pointerOpacity > 0.008 || this.pointerDown)) ||
+      trailActive ||
+      dustActive ||
+      activeRipples
+    );
   }
 
   public destroy(): void {
