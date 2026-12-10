@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
+import { pathToFileURL } from 'node:url';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, '..');
+
+async function importTsModule(relPath) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-compat-v239-'));
+  const outFile = join(dir, 'mod.mjs');
+  await build({
+    entryPoints: [join(rootDir, relPath)],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: outFile
+  });
+  const mod = await import(pathToFileURL(outFile).href);
+  return { mod, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function createFakeEl({ testid = '', className = '', tag = 'DIV', textContent = '', rect = { left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 }, attrs = {} } = {}) {
+  const attrMap = new Map(Object.entries(attrs));
+  if (testid) attrMap.set('data-testid', testid);
+  const el = {
+    tagName: tag,
+    className,
+    textContent,
+    parentElement: null,
+    children: [],
+    getBoundingClientRect: () => rect,
+    getAttribute: (k) => attrMap.get(k) ?? null,
+    hasAttribute: (k) => attrMap.has(k),
+    matches(sel) {
+      return sel.split(',').some((part) => {
+        const s = part.trim();
+        if (s.startsWith('.')) return className.split(/\s+/).includes(s.slice(1));
+        const mTest = /^\[data-testid="([^"]+)"\]$/.exec(s);
+        if (mTest) return testid === mTest[1];
+        const mClsContains = /^\[class\*="([^"]+)"\]$/.exec(s);
+        if (mClsContains) return className.includes(mClsContains[1]);
+        const mAttr = /^\[([^=\]]+)="([^"]+)"\]$/.exec(s);
+        if (mAttr) return attrMap.get(mAttr[1]) === mAttr[2];
+        const mAttrOnly = /^\[([^=\]]+)\]$/.exec(s);
+        if (mAttrOnly) return attrMap.has(mAttrOnly[1]);
+        return tag.toLowerCase() === s.toLowerCase();
+      });
+    },
+    closest(sel) {
+      let cur = el;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    querySelector(sel) {
+      const list = el.querySelectorAll(sel);
+      return list[0] ?? null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(el);
+      return out;
+    }
+  };
+  return el;
+}
+
+test('v2.37-v2.39 集中式三层宿主选择器真源：primary/fallback 分层解析、Forked 横幅与原生指示器探测', async () => {
+  const { mod, cleanup } = await importTsModule('src/cdp-layer/host-selectors.ts');
+  try {
+    assert.ok(Object.keys(mod.HOST_SELECTORS).length >= 16, '应集中登记至少 16 个核心宿主锚点');
+    assert.match(mod.buildHostSelector('sideQuestionButton'), /side-question-toolbar-button/);
+    assert.match(mod.buildHostSelector('customWindowControls'), /custom-window-controls/);
+    assert.match(mod.buildHostSelector('sidebarPluginRow'), /group\/plugin-row/);
+    assert.match(mod.buildHostSelector('modelSelectorIcon'), /model-selector-icon/);
+
+    const root = createFakeEl({ tag: 'BODY' });
+    const header = createFakeEl({ tag: 'HEADER', rect: { left: 0, top: 0, width: 1200, height: 42, right: 1200, bottom: 42 } });
+    const forkedBanner = createFakeEl({
+      testid: 'forked-from-banner',
+      textContent: 'Forked from previous chat',
+      rect: { left: 260, top: 42, width: 940, height: 29, right: 1200, bottom: 71 }
+    });
+    const winCtrls = createFakeEl({ testid: 'custom-window-controls' });
+    const pluginRow = createFakeEl({ className: 'flex group/plugin-row items-center' });
+    const floating = createFakeEl({ testid: 'floating-composer' });
+    const composer = createFakeEl({ className: 'surface-composer-card' });
+    const nativeIndicator = createFakeEl({
+      testid: 'context-usage-indicator',
+      rect: { left: 500, top: 700, width: 64, height: 20, right: 564, bottom: 720 }
+    });
+    composer.children.push(nativeIndicator);
+    nativeIndicator.parentElement = composer;
+    const legacySideBtn = createFakeEl({ testid: 'side-question-button' });
+
+    for (const child of [header, forkedBanner, winCtrls, pluginRow, floating, composer, legacySideBtn]) {
+      child.parentElement = root;
+      root.children.push(child);
+    }
+
+    const hitSideFallback = mod.queryHostSelector(root, 'sideQuestionButton', false);
+    assert.equal(hitSideFallback?.tier, 'fallback', '旧版 side-question-button 应平稳回退至 fallback 层');
+    assert.equal(mod.detectForkedBannerBottom(root), 71, '应准确识别 v2.39 Forked from 29px 横幅底边');
+    assert.equal(mod.hasNativeComposerIndicator(composer), true, '应探测到 v2.38 原生上下文指示器');
+    assert.equal(mod.isFloatingComposerElement(floating), true, '应识别 v2.36 悬浮输入框');
+    assert.equal(mod.isFloatingComposerElement(composer), false, '主输入框不应被误判为悬浮输入框');
+
+    const snapshot = mod.probeHostCompatSnapshot(root);
+    assert.equal(snapshot.hasForkedBanner, true);
+    assert.equal(snapshot.hasCustomWindowControls, true);
+    assert.equal(snapshot.hasNativeContextIndicator, true);
+    assert.equal(snapshot.hasPluginRowGroup, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('v2.39 Toast 避让与自定义窗口控制栏主题同步契约', async () => {
+  const toastMod = await importTsModule('src/cdp-layer/host-toast.ts');
+  const fxMod = await importTsModule('src/cdp-layer/prism-fx.ts');
+  try {
+    const anchor = toastMod.mod.computeHostToastAnchor({
+      composerRect: { left: 300, right: 980, top: 680, bottom: 760, width: 680, height: 80 },
+      headerBottom: 73, // 44px 顶栏 + 29px Forked from 横幅
+      viewportWidth: 1280
+    });
+    assert.equal(anchor.top, 83, 'Forked from 横幅下顶部 Toast 应顺延至横幅下方 10px 处避免遮挡');
+
+    const css = fxMod.mod.buildFullHostThemeCss('obsidian', 'prism', true);
+    assert.match(css, /\[data-testid="custom-window-controls"\]/, '全站换肤应同步 v2.37+ 自绘窗口控制栏文字与悬停底色');
+    assert.match(css, /\[class\*="group\/plugin-row"\]/, '全站换肤应兼容 v2.38/v2.39 侧栏插件行色彩衔接');
+
+    const sidebarSrc = readFileSync(join(rootDir, 'src/cdp-layer/sidebar-switcher.ts'), 'utf8');
+    assert.match(sidebarSrc, /queryHostSelector.*sidebarContainer/, 'sidebar-switcher 应接入集中式宿主选择器真源');
+    assert.match(sidebarSrc, /group\\\/plugin-row/, 'sidebar-switcher 应防范误将 group/plugin-row 当成整栏父容器');
+  } finally {
+    toastMod.cleanup();
+    fxMod.cleanup();
+  }
+});

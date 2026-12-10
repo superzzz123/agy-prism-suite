@@ -1,0 +1,358 @@
+// Antigravity 宿主 DOM 集中式三层弹性选择器真源（primary -> fallback -> structural）
+// 统一管理 v2.34–v2.39+ 宿主前端锚点，避免选择器散落各模块并在宿主发版时快速回归诊断。
+// 严格遵循合规红线：仅做只读 DOM 探测，不修改客户端本体，不触碰宿主全局容器定位属性。
+
+export type HostSelectorTier = 'primary' | 'fallback' | 'structural';
+
+export interface HostSelectorSpec {
+  readonly id: string;
+  readonly sinceVersion: string;
+  readonly notes: string;
+  readonly primary: readonly string[];
+  readonly fallback: readonly string[];
+  readonly structural: readonly string[];
+}
+
+export interface HostSelectorMatch<T extends Element = HTMLElement> {
+  element: T;
+  tier: HostSelectorTier;
+  selector: string;
+}
+
+export interface HostCompatProbeEntry {
+  id: string;
+  matched: boolean;
+  tier: HostSelectorTier | 'none';
+  count: number;
+}
+
+export interface HostCompatSnapshot {
+  probedAtMs: number;
+  entries: HostCompatProbeEntry[];
+  matchedCount: number;
+  totalCount: number;
+  hasForkedBanner: boolean;
+  hasCustomWindowControls: boolean;
+  hasNativeContextIndicator: boolean;
+  hasNativeModelIcon: boolean;
+  hasPluginRowGroup: boolean;
+}
+
+export const HOST_SELECTORS = {
+  composerCard: {
+    id: 'composerCard',
+    sinceVersion: '2.34',
+    notes: '主对话输入框外框容器',
+    primary: ['.surface-composer-card', '[data-testid="agent-input-box"]'],
+    fallback: ['.surface-composer'],
+    structural: ['form:has([data-lexical-editor])']
+  },
+  composerFooter: {
+    id: 'composerFooter',
+    sinceVersion: '2.37',
+    notes: 'v2.37 移除旧 composer-footer，迁至 .agy-composer-footer 与 input-box-bottom-toolbar',
+    primary: ['.agy-composer-footer', '[data-testid="input-box-bottom-toolbar"]'],
+    fallback: ['[data-testid="composer-footer"]', '[data-testid="agent-input-footer"]'],
+    structural: []
+  },
+  floatingComposer: {
+    id: 'floatingComposer',
+    sinceVersion: '2.36',
+    notes: 'v2.36 最大化侧栏底部悬浮输入框',
+    primary: ['[data-testid="floating-composer"]', '[data-floating-composer="true"]'],
+    fallback: ['.floating-composer', '.agy-floating-composer'],
+    structural: []
+  },
+  modelSelectorTrigger: {
+    id: 'modelSelectorTrigger',
+    sinceVersion: '2.34',
+    notes: '底部模型选择器按钮',
+    primary: ['[data-testid="model-selector-trigger"]', 'button[data-agy-prism-model-trigger="1"]'],
+    fallback: [
+      'button[aria-label^="Select model"]',
+      'button[aria-label^="选择模型"]',
+      'button[aria-label^="選擇模型"]'
+    ],
+    structural: []
+  },
+  modelSelectorIcon: {
+    id: 'modelSelectorIcon',
+    sinceVersion: '2.38',
+    notes: 'v2.38 官方原生彩色模型图标',
+    primary: ['[data-testid="model-selector-icon"]'],
+    fallback: [],
+    structural: []
+  },
+  sideQuestionButton: {
+    id: 'sideQuestionButton',
+    sinceVersion: '2.37',
+    notes: 'v2.37+ /btw 侧边追问按钮更名为 side-question-toolbar-button',
+    primary: ['[data-testid="side-question-toolbar-button"]'],
+    fallback: ['[data-testid="side-question-button"]', '[data-testid="selection-btw-button"]'],
+    structural: []
+  },
+  sideQuestionPanel: {
+    id: 'sideQuestionPanel',
+    sinceVersion: '2.34',
+    notes: '/btw 侧栏面板与子代理标签页作用域（用于排除主输入框挂载）',
+    primary: [
+      '[data-testid="side-question-panel"]',
+      '[data-side-panel-focus-scope="true"]',
+      '[data-testid="subagent-tab-conversation"]'
+    ],
+    fallback: ['[data-testid="aux-pane-split"]'],
+    structural: []
+  },
+  sidebarContainer: {
+    id: 'sidebarContainer',
+    sinceVersion: '2.34',
+    notes: '左侧会话列表滚动锚点，兼容 v2.38/v2.39 状态分组与 Pinned/Plugins 改版',
+    primary: ['[data-testid="conversation-list-sidebar"]', '[data-sidebar-scroll-container="true"]'],
+    fallback: ['aside[data-testid="sidebar"]', '[data-testid="sidebar"]'],
+    structural: ['aside[role="navigation"]', 'aside']
+  },
+  sidebarRow: {
+    id: 'sidebarRow',
+    sinceVersion: '2.34',
+    notes: '左侧单条对话项',
+    primary: ['[data-testid="conversation-row-sidebar"]'],
+    fallback: ['[data-testid="sidebar"] [role="listitem"]'],
+    structural: []
+  },
+  sidebarPluginRow: {
+    id: 'sidebarPluginRow',
+    sinceVersion: '2.38',
+    notes: 'v2.38/v2.39 左侧栏可折叠 Plugins 区域与 group/plugin-row 横向包裹层',
+    primary: ['[class*="group/plugin-row"]', '[data-testid="sidebar-plugins-section"]'],
+    fallback: ['[data-testid="plugin-row"]', '[data-testid="plugins-section"]'],
+    structural: []
+  },
+  sidebarPinnedSection: {
+    id: 'sidebarPinnedSection',
+    sinceVersion: '2.39',
+    notes: 'v2.39 新增侧栏 Pinned 置顶对话分区',
+    primary: ['[data-testid="sidebar-pinned-section"]', '[data-testid="pinned-conversations"]'],
+    fallback: ['[data-pinned-section="true"]'],
+    structural: []
+  },
+  customWindowControls: {
+    id: 'customWindowControls',
+    sinceVersion: '2.37',
+    notes: 'v2.37+ Windows/Linux 自绘窗口控制按钮栏',
+    primary: ['[data-testid="custom-window-controls"]'],
+    fallback: ['.custom-window-controls', '[data-ag-custom-win-controls="1"]'],
+    structural: []
+  },
+  forkedFromBanner: {
+    id: 'forkedFromBanner',
+    sinceVersion: '2.39',
+    notes: 'v2.39 本地会话分支顶部 29px Forked from 返回提示条',
+    primary: ['[data-testid="forked-from-banner"]', '[data-testid="conversation-fork-banner"]'],
+    fallback: ['.agy-forked-banner', '[data-forked-from]'],
+    structural: []
+  },
+  nativeContextIndicator: {
+    id: 'nativeContextIndicator',
+    sinceVersion: '2.38',
+    notes: 'v2.38 个人计划可选开启的官方原生上下文与额度指示器',
+    primary: [
+      '[data-testid="context-usage-indicator"]',
+      '[data-testid="composer-context-indicator"]',
+      '[data-testid="quota-usage-indicator"]'
+    ],
+    fallback: ['[data-testid="context-meter"]', '[data-testid="composer-quota-pill"]'],
+    structural: []
+  },
+  nativeVoiceButton: {
+    id: 'nativeVoiceButton',
+    sinceVersion: '2.38',
+    notes: 'v2.38 输入框语音输入触发按钮',
+    primary: ['[data-testid="voice-input-button"]', '[data-testid="composer-voice-button"]'],
+    fallback: [
+      '[data-testid="voice-mode-button"]',
+      'button[aria-label*="Voice" i]',
+      'button[aria-label*="语音"]',
+      'button[aria-label*="語音"]'
+    ],
+    structural: []
+  },
+  stepPlan: {
+    id: 'stepPlan',
+    sinceVersion: '2.37',
+    notes: 'v2.37 步骤计划胶囊与折叠工具组',
+    primary: [
+      '[data-testid="step-plan-chip"]',
+      '[data-testid="tool-group-collapsible"]',
+      '[data-testid="worked-for-collapsible"]'
+    ],
+    fallback: [],
+    structural: []
+  },
+  scrollBottomButton: {
+    id: 'scrollBottomButton',
+    sinceVersion: '2.34',
+    notes: '对话区底部回底悬浮按钮',
+    primary: ['.agy-scroll-bottom', '[data-testid="scroll-to-bottom"]'],
+    fallback: ['button[aria-label*="Scroll to bottom" i]'],
+    structural: []
+  },
+  headerBar: {
+    id: 'headerBar',
+    sinceVersion: '2.34',
+    notes: '主窗口顶部标题栏与操作区',
+    primary: ['header', '[role="banner"]'],
+    fallback: ['[data-testid*="header"]', '[data-testid*="topbar"]', '[data-testid*="titlebar"]'],
+    structural: []
+  }
+} as const satisfies Record<string, HostSelectorSpec>;
+
+export type HostSelectorKey = keyof typeof HOST_SELECTORS;
+
+function safeQueryOne<T extends Element>(root: ParentNode, selector: string): T | null {
+  try {
+    return root.querySelector<T>(selector);
+  } catch {
+    return null;
+  }
+}
+
+function safeQueryAll<T extends Element>(root: ParentNode, selector: string): T[] {
+  try {
+    return [...root.querySelectorAll<T>(selector)];
+  } catch {
+    return [];
+  }
+}
+
+/** 拼接指定锚点的合并 CSS 选择器（默认不包含易碎 structural 层以保持选择器简洁与兼容） */
+export function buildHostSelector(key: HostSelectorKey, includeStructural = false): string {
+  const spec = HOST_SELECTORS[key];
+  const list: string[] = [...spec.primary, ...spec.fallback];
+  if (includeStructural) list.push(...spec.structural);
+  return list.join(', ');
+}
+
+/** 按 primary -> fallback -> structural 三层弹性优先级匹配单个宿主元素 */
+export function queryHostSelector<T extends Element = HTMLElement>(
+  root: ParentNode | null | undefined,
+  key: HostSelectorKey,
+  includeStructural = true
+): HostSelectorMatch<T> | null {
+  if (!root) return null;
+  const spec = HOST_SELECTORS[key];
+  const tiers: readonly [HostSelectorTier, readonly string[]][] = includeStructural
+    ? [
+        ['primary', spec.primary],
+        ['fallback', spec.fallback],
+        ['structural', spec.structural]
+      ]
+    : [
+        ['primary', spec.primary],
+        ['fallback', spec.fallback]
+      ];
+  for (const [tier, selectors] of tiers) {
+    for (const selector of selectors) {
+      const element = safeQueryOne<T>(root, selector);
+      if (element) return { element, tier, selector };
+    }
+  }
+  return null;
+}
+
+/** 按三层顺序去重收集匹配的宿主元素集合 */
+export function queryAllHostSelector<T extends Element = HTMLElement>(
+  root: ParentNode | null | undefined,
+  key: HostSelectorKey,
+  includeStructural = false
+): T[] {
+  if (!root) return [];
+  const spec = HOST_SELECTORS[key];
+  const selectors = includeStructural
+    ? [...spec.primary, ...spec.fallback, ...spec.structural]
+    : [...spec.primary, ...spec.fallback];
+  const out: T[] = [];
+  const seen = new Set<Element>();
+  for (const selector of selectors) {
+    for (const el of safeQueryAll<T>(root, selector)) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      out.push(el);
+    }
+  }
+  return out;
+}
+
+/** 判断元素是否属于 v2.36 最大化侧栏的悬浮输入框（Floating Composer） */
+export function isFloatingComposerElement(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  const sel = buildHostSelector('floatingComposer');
+  if (!sel) return false;
+  try {
+    return Boolean(el.matches(sel) || el.closest(sel));
+  } catch {
+    return false;
+  }
+}
+
+/** 探测输入框内是否启用了 Antigravity v2.38 官方原生上下文/额度指示器 */
+export function hasNativeComposerIndicator(composerEl: ParentNode | null | undefined): boolean {
+  if (!composerEl) return false;
+  const hit = queryHostSelector<HTMLElement>(composerEl, 'nativeContextIndicator', false);
+  if (!hit) return false;
+  const rect = typeof hit.element.getBoundingClientRect === 'function' ? hit.element.getBoundingClientRect() : null;
+  if (!rect) return true;
+  return rect.width > 0 || rect.height > 0;
+}
+
+/** 探测 v2.39 Forked from 顶栏占用的额外顶部安全底边（无横幅返回 null） */
+export function detectForkedBannerBottom(doc: ParentNode | null | undefined): number | null {
+  if (!doc) return null;
+  const direct = queryHostSelector<HTMLElement>(doc, 'forkedFromBanner', false);
+  if (direct) {
+    const r = typeof direct.element.getBoundingClientRect === 'function' ? direct.element.getBoundingClientRect() : null;
+    if (r && r.height >= 18 && r.height <= 56 && r.bottom > 24 && r.bottom <= 128) {
+      return r.bottom;
+    }
+    return 76;
+  }
+
+  // 结构化文本兜底：识别顶部 120px 内高度 20–44px、文本以 "Forked from" 或 "分支自" 开头的轻量横幅
+  const candidates = safeQueryAll<HTMLElement>(doc, 'main [role="status"], main > div > div, [data-testid="conversation-view"] > div');
+  let best: number | null = null;
+  for (const el of candidates) {
+    const text = (el.textContent || '').trim();
+    if (!text || text.length > 140) continue;
+    if (!/^(?:Forked from\b|分支自|派生自)/i.test(text)) continue;
+    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (!r || r.height < 18 || r.height > 48 || r.top < 16 || r.bottom > 128) continue;
+    if (best === null || r.bottom > best) best = r.bottom;
+  }
+  return best;
+}
+
+/** 生成只读宿主兼容性快照，供诊断与自动化契约回归使用 */
+export function probeHostCompatSnapshot(doc: ParentNode | null | undefined): HostCompatSnapshot {
+  const keys = Object.keys(HOST_SELECTORS) as HostSelectorKey[];
+  const entries: HostCompatProbeEntry[] = keys.map((key) => {
+    const hit = queryHostSelector(doc, key, false);
+    const all = hit ? queryAllHostSelector(doc, key, false) : [];
+    return {
+      id: key,
+      matched: Boolean(hit),
+      tier: hit ? hit.tier : 'none',
+      count: all.length
+    };
+  });
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  return {
+    probedAtMs: Date.now(),
+    entries,
+    matchedCount: entries.filter((e) => e.matched).length,
+    totalCount: entries.length,
+    hasForkedBanner: Boolean(byId.get('forkedFromBanner')?.matched || detectForkedBannerBottom(doc) !== null),
+    hasCustomWindowControls: Boolean(byId.get('customWindowControls')?.matched),
+    hasNativeContextIndicator: Boolean(byId.get('nativeContextIndicator')?.matched),
+    hasNativeModelIcon: Boolean(byId.get('modelSelectorIcon')?.matched),
+    hasPluginRowGroup: Boolean(byId.get('sidebarPluginRow')?.matched)
+  };
+}

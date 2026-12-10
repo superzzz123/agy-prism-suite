@@ -1,5 +1,6 @@
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode, ProjectFolderNode, QuickSwitcherShortcut, QuoteChipItem, RadarSessionState, SessionTaxonomyStore, WorkspaceTreeEntry, WorkspaceTreeResult } from '../shared/types.js';
 import { cdpT, getCdpLocale, isCdpEnglish } from '../i18n/cdp-i18n.js';
+import { queryHostSelector } from './host-selectors.js';
 import { resolveLayer2SurfacePalette, type Layer2SurfacePalette } from './prism-fx.js';
 import { escapeHtml, estimatePreviewTokens, resolveSpaceTheme, QUICK_PREVIEW_HOST_ID } from './quick-preview.js';
 import type { QuickLookOpenRequest, QuickLookThemeOverride } from './quick-preview.js';
@@ -1349,20 +1350,23 @@ export class SidebarSwitcherController {
   }
 
   syncSidebarTreeGeometry(): void {
+    const anchor = queryHostSelector<HTMLElement>(document, 'sidebarContainer', false)?.element ?? null;
     const host = this.ensureSidebarTree();
     if (!host) {
       if (this.options.sidebarBadgesEnabled !== false) {
-        const anchor = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]');
         this.ensureSidebarResizeObserver(anchor);
         this.syncSidebarWidthTier(anchor);
       }
       return;
     }
-    const anchor = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]');
     this.observeSidebar(anchor);
     this.ensureSidebarResizeObserver(anchor);
     const rect = anchor?.getBoundingClientRect();
-    const container = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement;
+    const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement;
+    // 兼容 Antigravity v2.38/v2.39 新增的 group/plugin-row 横向包裹层，防止误把插件行当成整栏挂载容器
+    const container = rawContainer && /\bgroup\/plugin-row\b/.test(rawContainer.className || '')
+      ? rawContainer.parentElement
+      : rawContainer;
     if (!container || !rect || rect.width < 120 || rect.height < 80) { host.style.display = 'none'; return; }
     // Keep the overlay in the sidebar stack and inherit its live theme without touching the virtual list.
     if (host.parentElement !== container) container.appendChild(host);

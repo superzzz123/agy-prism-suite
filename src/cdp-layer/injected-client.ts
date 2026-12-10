@@ -16,6 +16,11 @@ import {
 } from '../app-ui/context-visuals.js';
 import { resolveContextTone } from '../app-ui/flask-vial.js';
 import {
+  buildHostSelector,
+  hasNativeComposerIndicator,
+  isFloatingComposerElement
+} from './host-selectors.js';
+import {
   ModelLabWidget,
   renderGeminiStarDepthSvg,
   renderGeminiStarSvg,
@@ -4597,9 +4602,7 @@ function bootstrapLayer2(): void {
   const syncComposerAnchors = () => {
     // 同一个补刷入口涵盖锚点与全部底栏，组合期间的遥测不会覆盖掉锚点刷新任务。
     if (imeGuard.isComposing()) { imeGuard.scheduleOrRun(syncComposerAnchors); return; }
-    const triggers = document.querySelectorAll<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
-    );
+    const triggers = document.querySelectorAll<HTMLElement>(buildHostSelector('modelSelectorTrigger'));
     const isDark = resolveIsDark(activeThemeMode);
     let primaryComposer: HTMLElement | null = null;
 
@@ -4622,13 +4625,15 @@ function bootstrapLayer2(): void {
       const trRect = trigger.getBoundingClientRect();
       if (trRect.width === 0 && trRect.height === 0) continue;
 
-      const composer = trigger.closest<HTMLElement>('.surface-composer-card, [data-testid="agent-input-box"]');
-      if (composer && !primaryComposer) primaryComposer = composer;
+      const composer = trigger.closest<HTMLElement>(buildHostSelector('composerCard'));
+      const isFloating = isFloatingComposerElement(composer || trigger);
+      if (composer && !isFloating && !primaryComposer) primaryComposer = composer;
 
       if (!CFG.flags.vial) continue;
       const found = findHorizontalAnchor(trigger);
       if (!found) continue;
       const { container, anchorNode } = found;
+      const nativeIndicatorActive = hasNativeComposerIndicator(composer || container);
 
       let barHost = container.querySelector<HTMLElement>(`:scope > [${INLINE_BAR_ATTR}]`);
       if (!barHost) {
@@ -4726,7 +4731,14 @@ function bootstrapLayer2(): void {
           });
         }
       }
+      barHost.dataset.nativeIndicator = nativeIndicatorActive ? '1' : '0';
       applyBarDensity(barHost, composer);
+      if (nativeIndicatorActive) {
+        const innerBar = barHost.shadowRoot?.querySelector<HTMLElement>('.bar');
+        if (innerBar && innerBar.getAttribute('data-density') === 'full') {
+          innerBar.setAttribute('data-density', 'compact');
+        }
+      }
       updateInlineMonitorVisual(barHost);
     }
 

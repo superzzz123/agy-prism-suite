@@ -2643,6 +2643,19 @@ export function buildFullHostThemeCss(
       box-shadow: none !important;
     }
 
+    /* 兼容 Antigravity v2.37+ 自绘窗口控制栏与 v2.38/v2.39 侧栏插件行色彩衔接 */
+    [data-testid="custom-window-controls"],
+    .custom-window-controls {
+      color: ${t.foreground} !important;
+    }
+    [data-testid="custom-window-controls"] button:hover,
+    .custom-window-controls button:hover {
+      background-color: ${t.muted} !important;
+    }
+    [class*="group/plugin-row"] {
+      color: ${t.foreground};
+    }
+
     ::selection {
       background: rgba(${accent.rgb}, ${t.isDark ? '0.34' : '0.24'});
     }

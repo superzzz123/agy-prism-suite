@@ -4,6 +4,7 @@
 
 import type { PrismAccentPreset, PrismMotionLevel } from '../shared/types.js';
 import { resolveAccentPalette } from './prism-fx.js';
+import { buildHostSelector, detectForkedBannerBottom } from './host-selectors.js';
 import { cdpT } from '../i18n/cdp-i18n.js';
 
 export const TOAST_HOST_ID = 'agy-prism-l2-toast';
@@ -131,10 +132,10 @@ export function computeHostToastAnchor(params: {
 }): HostToastAnchor {
   const vw = Math.max(320, Math.round(params.viewportWidth || 1024));
   const safeHeaderBottom =
-    params.headerBottom !== null && Number.isFinite(params.headerBottom) && params.headerBottom >= 24 && params.headerBottom <= 80
+    params.headerBottom !== null && Number.isFinite(params.headerBottom) && params.headerBottom >= 24 && params.headerBottom <= 128
       ? params.headerBottom
       : DEFAULT_HEADER_BOTTOM;
-  const top = Math.round(clamp(safeHeaderBottom + HEADER_GAP_PX, 44, 88));
+  const top = Math.round(clamp(safeHeaderBottom + HEADER_GAP_PX, 44, 136));
 
   const vwMaxWidth = Math.max(MIN_TOAST_WIDTH_PX, Math.min(MAX_TOAST_WIDTH_PX, vw - VIEWPORT_MARGIN_PX * 2));
   let maxWidth = vwMaxWidth;
@@ -159,13 +160,11 @@ export function computeHostToastAnchor(params: {
   return { top, left, maxWidth };
 }
 
-/** 探测宿主顶部标题栏底边位置，避免 Toast 压住顶栏标题与右上角操作按钮 */
+/** 探测宿主顶部标题栏及 v2.39 Forked from 横幅底边位置，避免 Toast 压住顶栏标题、分支提示与右上角操作按钮 */
 function detectHostHeaderBottom(): number | null {
   const vw = window.innerWidth || 1024;
   const minWidth = Math.min(240, vw * 0.35);
-  const candidates = document.querySelectorAll<HTMLElement>(
-    'header, [role="banner"], [data-testid*="header"], [data-testid*="topbar"], [data-testid*="titlebar"]'
-  );
+  const candidates = document.querySelectorAll<HTMLElement>(buildHostSelector('headerBar'));
   let bestBottom: number | null = null;
   for (const el of candidates) {
     const r = el.getBoundingClientRect();
@@ -175,6 +174,10 @@ function detectHostHeaderBottom(): number | null {
     if (bestBottom === null || r.bottom > bestBottom) {
       bestBottom = r.bottom;
     }
+  }
+  const forkedBottom = detectForkedBannerBottom(document);
+  if (forkedBottom !== null && (bestBottom === null || forkedBottom > bestBottom)) {
+    bestBottom = forkedBottom;
   }
   return bestBottom;
 }
