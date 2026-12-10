@@ -122,9 +122,11 @@ interface ParsedConversationDb {
 }
 
 // 持久化白名单：只保留模型名、时间和数值，不写标题、正文或 X-Ray 标签。
+const HISTORICAL_INDEX_SCHEMA_VERSION = 2;
 type HistoricalGeneration = [string, number | null, number, number, number, number, number,
   number | null, number | null, number | null, number, number, number];
 interface HistoricalCacheEntry {
+  v?: number;
   stamp: string;
   summary: {
     lastTimestampMs: number;
@@ -400,9 +402,14 @@ export class SqliteAnalyticsService {
       if (!info.isFile() || info.size > 32 * 1024 * 1024) return;
       const entries: unknown = JSON.parse(readFileSync(fd, 'utf8'));
       if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return;
+      let skippedLegacyEntries = false;
       for (const [filePath, raw] of Object.entries(entries).slice(-1500)) {
         const entry = raw as HistoricalCacheEntry;
-        if (!entry || typeof entry.stamp !== 'string' || !entry.summary
+        if (!entry || entry.v !== HISTORICAL_INDEX_SCHEMA_VERSION) {
+          skippedLegacyEntries = true;
+          continue;
+        }
+        if (typeof entry.stamp !== 'string' || !entry.summary
           || !Number.isFinite(entry.summary.lastTimestampMs) || !Array.isArray(entry.summary.generations)) continue;
         const rows = entry.summary.generations;
         if (!rows.every((r) => Array.isArray(r) && r.length === 13 && typeof r[0] === 'string' && r[0].length <= 256
@@ -421,6 +428,7 @@ export class SqliteAnalyticsService {
           }))
         });
       }
+      if (skippedLegacyEntries) this.indexDirty = true;
     } catch {
       // 索引缺失、损坏或符号链接一律降级为只读 SQLite 扫描。
     } finally {
@@ -441,7 +449,7 @@ export class SqliteAnalyticsService {
       for (const [filePath, parsed] of this.historicalCache) {
         const dedupKeys = parsed.generations.map((g) => g.dedupKey || '');
         const hasDedup = dedupKeys.some(Boolean);
-        entries[filePath] = { stamp: parsed.stamp, summary: {
+        entries[filePath] = { v: HISTORICAL_INDEX_SCHEMA_VERSION, stamp: parsed.stamp, summary: {
           lastTimestampMs: parsed.lastTimestampMs,
           generations: parsed.generations.map((g) => [g.modelName, g.timestampMs, g.inputTokens, g.cacheReadTokens,
             g.outputTokens, g.thinkingTokens, g.responseTokens, g.ttftMs, g.streamingMs, g.durationMs,
@@ -888,6 +896,24 @@ export class SqliteAnalyticsService {
     return recent[0]?.path ?? null;
   }
 
+  private static projectLightweightDb(parsed: ParsedConversationDb): ParsedConversationDb {
+    const forkBase = parsed.forkRecord?.forkBase ?? 0;
+    if (forkBase <= 0) return parsed;
+    const forkSplit = partitionForkGenerations(parsed.generations, forkBase);
+    const inheritedGenerations =
+      forkSplit.inheritedGenerations.length > 0 ? forkSplit.inheritedGenerations : undefined;
+    const projected: ParsedConversationDb = {
+      ...parsed,
+      generations: forkSplit.ownGenerations
+    };
+    if (inheritedGenerations) {
+      projected.inheritedGenerations = inheritedGenerations;
+    } else {
+      delete projected.inheritedGenerations;
+    }
+    return projected;
+  }
+
   private readConversationDb(filePath: string, lightweight = false): ParsedConversationDb | null {
     if (!DatabaseSyncClass) return null;
     const fingerprint = readDbFingerprint(filePath);
@@ -898,7 +924,7 @@ export class SqliteAnalyticsService {
     if (cached && cached.stamp === stamp) {
       this.dbCache.delete(filePath);
       this.dbCache.set(filePath, cached);
-      return cached;
+      return lightweight ? SqliteAnalyticsService.projectLightweightDb(cached) : cached;
     }
 
     let db: SqliteDatabase | null = null;
@@ -1073,7 +1099,8 @@ export class SqliteAnalyticsService {
       }
       return parsed;
     } catch {
-      return cached ?? null;
+      if (!cached) return null;
+      return lightweight ? SqliteAnalyticsService.projectLightweightDb(cached) : cached;
     } finally {
       db?.close();
     }

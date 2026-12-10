@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
@@ -262,6 +262,153 @@ test('F2 Fork 血缘只读解析 + 全链路双轨去重防双倍计费 + 零消
     assert.equal(snapB?.items?.length ?? 0, 0, '零消息新 Fork 不应把父会话拷贝的旧 task.md 与旧工具记录误展示为本分支进度');
     assert.equal(snapB?.recentTimeline?.length ?? 0, 0);
     assert.equal(snapB?.phase, 'idle');
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    rmSync(appDir, { recursive: true, force: true });
+    rmSync(cacheDir, { recursive: true, force: true });
+    cleanup();
+  }
+});
+
+test('P0-1: 先读取活跃 Fork 会话再聚合历史不击穿 dbCache，且旧版未带版本号磁盘索引自动失效重扫', async () => {
+  const { mods, cleanup } = await importModules({
+    analytics: 'src/core/sqlite-analytics.ts'
+  });
+  const appDir = realpathSync(mkdtempSync(join(tmpdir(), 'agy-fork-p01-app-')));
+  const cacheDir = realpathSync(mkdtempSync(join(tmpdir(), 'agy-fork-p01-cache-')));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HOME = appDir;
+  process.env.USERPROFILE = appDir;
+  try {
+    const convDir = join(appDir, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+
+    const parentCid = 'aaaa1111-1111-4111-8111-111111111111';
+    const forkCid = 'bbbb2222-2222-4222-8222-222222222222';
+    const forkFreshCid = 'cccc3333-3333-4333-8333-333333333333';
+
+    const sumDb = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    sumDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT "", preview text NOT NULL DEFAULT "",
+        step_count integer NOT NULL DEFAULT 0, last_modified_time datetime NOT NULL,
+        workspace_uris text NOT NULL, status text NOT NULL DEFAULT "",
+        project_id text NOT NULL DEFAULT "", parent_conversation_id text NOT NULL DEFAULT "",
+        not_fully_idle numeric NOT NULL DEFAULT false, killed numeric NOT NULL DEFAULT false,
+        raw_summary blob
+      );
+      CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID;
+    `);
+    const nowIso = new Date().toISOString();
+    const insertSum = sumDb.prepare(
+      'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
+    );
+    insertSum.run(parentCid, '父会话', '', 12, nowIso, JSON.stringify(['/work/app']), 'CASCADE_RUN_STATUS_IDLE', 'proj-1', '', pbVarint(29, 1));
+    insertSum.run(forkCid, '子分支 A', '', 16, nowIso, JSON.stringify(['/work/app']), 'CASCADE_RUN_STATUS_IDLE', 'proj-1', '', pbBytes(24, parentCid));
+    insertSum.run(forkFreshCid, '空子分支 B', '', 11, nowIso, JSON.stringify(['/work/app']), 'CASCADE_RUN_STATUS_IDLE', 'proj-1', '', pbBytes(24, parentCid));
+    sumDb.close();
+
+    const initConvDb = (cid, { parentRef = null, gens = [] }) => {
+      const dbPath = join(convDir, `${cid}.db`);
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, cascade_id text, trajectory_type integer, source integer);
+        CREATE TABLE parent_references (idx integer PRIMARY KEY, data blob);
+        CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer DEFAULT 0, status integer DEFAULT 0, metadata blob, step_payload blob);
+        CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer DEFAULT 0);
+      `);
+      db.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 4, 1)').run(cid, cid);
+      if (parentRef) {
+        db.prepare('INSERT INTO parent_references VALUES (0, ?)').run(buildParentRefBlob(parentRef));
+      }
+      const insGen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?, ?)');
+      gens.forEach((g, idx) => {
+        const blob = buildGenBlob(g);
+        insGen.run(idx, blob, blob.length);
+      });
+      db.close();
+      return dbPath;
+    };
+
+    // 刻意包含 1 条无 executionId/requestId 的父记录（用于暴露双倍计费）与 1 条有 executionId 的父记录（用于暴露父会话归零错挂）
+    const parentGenNoDedup = { stepIdx: 3, inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 500 }; // 3500
+    const parentGenWithDedup = { stepIdx: 9, inputTokens: 2000, cacheReadTokens: 3000, outputTokens: 500, executionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', requestId: 'req-p01-parent' }; // 5500
+    const forkOwnGen = { stepIdx: 14, inputTokens: 400, cacheReadTokens: 600, outputTokens: 200, executionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', requestId: 'req-p01-fork' }; // 1200
+
+    const parentDbPath = initConvDb(parentCid, { gens: [parentGenNoDedup, parentGenWithDedup] });
+    const forkDbPath = initConvDb(forkCid, { parentRef: { parentCid, forkStepIndex: 10 }, gens: [parentGenNoDedup, parentGenWithDedup, forkOwnGen] });
+    const freshDbPath = initConvDb(forkFreshCid, { parentRef: { parentCid, forkStepIndex: 10 }, gens: [parentGenNoDedup, parentGenWithDedup] });
+
+    // 模拟真实时间顺序：子分支晚于父会话修改，使全局聚合先扫描子分支
+    const baseSec = Math.floor(Date.now() / 1000);
+    utimesSync(parentDbPath, baseSec - 60, baseSec - 60);
+    utimesSync(forkDbPath, baseSec - 10, baseSec - 10);
+    utimesSync(freshDbPath, baseSec - 5, baseSec - 5);
+
+    const svc = new mods.analytics.SqliteAnalyticsService(appDir, { cacheDir });
+
+    // 关键复现顺序：先读取活跃 Fork 会话（将完整 generations 写入 dbCache），再执行所有历史聚合
+    const activeFork = svc.getActiveSessionMetrics(forkCid, { strict: true });
+    assert.ok(activeFork);
+    assert.equal(activeFork.inheritedTokens, 9000);
+    assert.equal(activeFork.totalInputTokens + activeFork.totalCacheReadTokens + activeFork.totalOutputTokens, 1200);
+    assert.ok(svc.getActiveSessionMetrics(forkFreshCid, { strict: true }));
+
+    // 历史聚合绝不能因命中 dbCache 而跳过 Fork 前缀切分
+    const totals = svc.getCumulativeTotals(50);
+    assert.equal(totals.totalTokens, 10_200, '先查活跃 Fork 再查累计不应双倍计费');
+
+    const rich = svc.getRichUsageDashboard('all', 50);
+    assert.equal(rich.totalTokens, 10_200, '先查活跃 Fork 再查总览不应双倍计费');
+    assert.equal(rich.totalRequests, 3);
+    const richParent = rich.recentSessions.find((s) => s.conversationId === parentCid);
+    const richFork = rich.recentSessions.find((s) => s.conversationId === forkCid);
+    assert.equal(richParent?.totalTokens, 9000, '父会话 Token 不应归零错挂到子 Fork');
+    assert.equal(richFork?.totalTokens, 1200, '子 Fork 只应统计自身净增量');
+
+    const detailed = svc.getDetailedUsageBundle(50);
+    assert.equal(detailed.totalTokens, 10_200);
+    assert.equal(detailed.totalRequests, 3);
+
+    const analytics = svc.getUsageAnalytics(50);
+    const analyticsParent = analytics.recentSessions.find((s) => s.conversationId === parentCid);
+    const analyticsFork = analytics.recentSessions.find((s) => s.conversationId === forkCid);
+    assert.equal(analyticsParent?.totalTokens, 9000);
+    assert.equal(analyticsFork?.totalTokens, 1200);
+
+    // 验证磁盘索引已持久化带版本号 v=2，且冷启动读取不漂移
+    const indexPath = join(cacheDir, 'analytics-index-v1.json');
+    const diskIndex = JSON.parse(readFileSync(indexPath, 'utf8'));
+    assert.equal(diskIndex[forkDbPath]?.v, 2);
+    assert.equal(diskIndex[forkDbPath]?.summary?.generations?.length, 1);
+    assert.equal(diskIndex[freshDbPath]?.summary?.generations?.length, 0);
+
+    const coldSvc = new mods.analytics.SqliteAnalyticsService(appDir, { cacheDir });
+    assert.equal(coldSvc.getRichUsageDashboard('all', 50).totalTokens, 10_200);
+
+    // 模拟老版本被污染的磁盘索引（无 v 字段，且 Fork 条目塞入了未切分的 3 条记录）
+    const polluted = JSON.parse(readFileSync(indexPath, 'utf8'));
+    for (const key of Object.keys(polluted)) {
+      delete polluted[key].v;
+    }
+    polluted[forkDbPath].summary.generations = [
+      ['gemini-4-neon', Date.now(), 1000, 2000, 500, 0, 0, null, null, null, 0, 40_000, 200_000],
+      ['gemini-4-neon', Date.now(), 2000, 3000, 500, 0, 0, null, null, null, 0, 40_000, 200_000],
+      ['gemini-4-neon', Date.now(), 400, 600, 200, 0, 0, null, null, null, 0, 40_000, 200_000]
+    ];
+    writeFileSync(indexPath, JSON.stringify(polluted), 'utf8');
+
+    const upgradedSvc = new mods.analytics.SqliteAnalyticsService(appDir, { cacheDir });
+    const recovered = upgradedSvc.getRichUsageDashboard('all', 50);
+    assert.equal(recovered.totalTokens, 10_200, '升级后应自动失效旧版无版本号磁盘索引并重扫 SQLite');
+    assert.equal(recovered.totalRequests, 3);
+    const rewritten = JSON.parse(readFileSync(indexPath, 'utf8'));
+    assert.equal(rewritten[forkDbPath]?.v, 2, '重扫后应覆写为 v=2 洁净索引');
+    assert.equal(rewritten[forkDbPath]?.summary?.generations?.length, 1);
   } finally {
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
