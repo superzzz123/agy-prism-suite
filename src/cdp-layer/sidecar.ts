@@ -65,11 +65,16 @@ const recentEmptyCreatedByDir = new Map<string, RecentEmptySessionRecord[]>();
 
 function isSummaryEmptyConversation(row: SummaryRow): boolean {
   if (row.parentConversationId?.trim()) return false;
+  if (row.forkedFromConversationId?.trim() || row.hasChildForks) return false;
   if (row.killed || row.notFullyIdle || row.runStatus === 'CASCADE_RUN_STATUS_RUNNING') return false;
   if (row.stepCount > 0) return false;
   if (typeof row.lastUserInputStepIndex === 'number' && row.lastUserInputStepIndex >= 0) return false;
   if (row.title.trim() || row.preview?.trim()) return false;
   return true;
+}
+
+function hasUserAssignedSessionTags(meta: SessionTaxonomyStore['sessions'][string] | undefined): boolean {
+  return Boolean(meta?.tags && meta.tags.length > 0);
 }
 
 function matchesProjectScope(
@@ -194,7 +199,7 @@ function findRelocatableBlankConversation(
     targetFolderId: string | null;
     targetFolderProjectKey: string;
   }
-): { conversationId: string; sameProject: boolean } | null {
+): { conversationId: string; sameProject: boolean; canDiscardOnProjectSwitch: boolean } | null {
   const folderById = new Map(store.folders.map((folder) => [folder.id, folder]));
   const scopeKeys = new Set(
     [scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey]
@@ -212,6 +217,7 @@ function findRelocatableBlankConversation(
       .filter((v) => v && v !== '__unassigned__');
     return scopeKeys.size === 0 ? itemKeys.length === 0 : itemKeys.some((k) => scopeKeys.has(k));
   };
+  const now = Date.now();
 
   // 1. 优先检查用户当前正停留在的活跃会话是否就是未发过消息的空白会话
   const activeCid = scope.activeConversationId.trim();
@@ -219,45 +225,60 @@ function findRelocatableBlankConversation(
     const activeSummary = summariesMap.get(activeCid);
     const recentList = recentEmptyCreatedByDir.get(storageDir) ?? [];
     const activeRecent = recentList.find((item) => item.conversationId === activeCid);
+    const activeMeta = store.sessions[activeCid];
+    const activeFolderId = activeMeta?.folderId ?? activeRecent?.folderId ?? null;
+    const isFreshRecentManaged = Boolean(
+      activeRecent &&
+      now - activeRecent.createdAtMs <= RECENT_EMPTY_SESSION_TTL_MS &&
+      (!activeSummary || isSummaryEmptyConversation(activeSummary)) &&
+      !hasUserAssignedSessionTags(activeMeta) &&
+      activeFolderId === activeRecent.folderId
+    );
     const activeEmpty = activeSummary
       ? isSummaryEmptyConversation(activeSummary)
-      : Boolean(activeRecent && Date.now() - activeRecent.createdAtMs <= RECENT_EMPTY_SESSION_TTL_MS);
-    if (activeEmpty) {
-      const activeMeta = store.sessions[activeCid];
-      const activeFolderId = activeMeta?.folderId ?? activeRecent?.folderId ?? null;
-      if (activeFolderId !== scope.targetFolderId) {
-        const sameProject = activeRecent
-          ? isSameProjectRecord(activeRecent, activeSummary)
-          : Boolean(
-              activeSummary &&
-              matchesProjectScope(
-                activeSummary,
-                activeFolderId ? (folderById.get(activeFolderId)?.projectKey ?? '') : '',
-                scope.resolvedProjectId,
-                scope.rawProjectKey,
-                scope.targetFolderProjectKey
-              )
-            );
-        return { conversationId: activeCid, sameProject };
+      : isFreshRecentManaged;
+    if (activeEmpty && activeFolderId !== scope.targetFolderId) {
+      const sameProject = activeRecent
+        ? isSameProjectRecord(activeRecent, activeSummary)
+        : Boolean(
+            activeSummary &&
+            matchesProjectScope(
+              activeSummary,
+              activeFolderId ? (folderById.get(activeFolderId)?.projectKey ?? '') : '',
+              scope.resolvedProjectId,
+              scope.rawProjectKey,
+              scope.targetFolderProjectKey
+            )
+          );
+      if (sameProject) {
+        // 同项目原地迁移：允许迁移近期托管空壳，或尚未归属分区/标签的原生空白会话；已有手工分区或标签的历史未发言会话不强行拽走
+        if (isFreshRecentManaged || (!activeFolderId && !hasUserAssignedSessionTags(activeMeta))) {
+          return { conversationId: activeCid, sameProject: true, canDiscardOnProjectSwitch: false };
+        }
+      } else if (isFreshRecentManaged) {
+        // 跨项目切换时，严格只允许清理 Prism 15 秒内刚新建且未发言/未加标签/未手工移区的临时空壳
+        return { conversationId: activeCid, sameProject: false, canDiscardOnProjectSwitch: true };
       }
     }
   }
 
   // 2. 兜底检查最近在同项目其他分区刚创建且依然零输入的空白会话
-  const now = Date.now();
   const list = recentEmptyCreatedByDir.get(storageDir) ?? [];
   let bestSameProject: RecentEmptySessionRecord | null = null;
   for (const item of list) {
     const summary = summariesMap.get(item.conversationId);
+    const meta = store.sessions[item.conversationId];
     if (summary && !isSummaryEmptyConversation(summary)) continue;
-    if (!summary && now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
-    const currentFolderId = store.sessions[item.conversationId]?.folderId ?? item.folderId;
+    if (now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
+    if (hasUserAssignedSessionTags(meta)) continue;
+    const currentFolderId = meta?.folderId ?? item.folderId;
+    if (currentFolderId !== item.folderId) continue;
     if (currentFolderId === scope.targetFolderId) continue;
     if (isSameProjectRecord(item, summary) && (!bestSameProject || item.createdAtMs > bestSameProject.createdAtMs)) {
       bestSameProject = item;
     }
   }
-  return bestSameProject ? { conversationId: bestSameProject.conversationId, sameProject: true } : null;
+  return bestSameProject ? { conversationId: bestSameProject.conversationId, sameProject: true, canDiscardOnProjectSwitch: false } : null;
 }
 
 interface CdpTarget {
@@ -1579,8 +1600,8 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             });
             return;
           }
-          if (relocatable && !relocatable.sameProject) {
-            // 跨项目切换时清理前一个未输入的空壳预绑定，并尽力通知官方删除空壳，避免留存幽灵会话
+          if (relocatable && !relocatable.sameProject && relocatable.canDiscardOnProjectSwitch) {
+            // 跨项目切换时仅清理 Prism 15 秒内刚创建且无用户手工资产的临时空壳，绝不静默删除已有未发言会话
             removeRecentEmptyConversations(storageDir, [relocatable.conversationId]);
             const latestStore = loadTaxonomyStore(storageDir);
             const cleaned = removeSessionTaxonomy(latestStore, [relocatable.conversationId]);

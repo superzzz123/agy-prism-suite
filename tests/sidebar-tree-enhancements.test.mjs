@@ -209,3 +209,137 @@ test('F1.2 全部展开/折叠、F1.4 永久删除菜单与 F1.5 Ctrl/Shift 批�
   assert.match(clientSrc, /case 'delete_conversations_result':/, 'injected-client 必须接通 delete_conversations_result 响应');
   assert.match(clientSrc, /result\.relocated/, 'injected-client 必须区分提示空白会话跨分区原地迁移');
 });
+
+test('P0-3: 跨项目新建会话绝不静默删除已有未发言会话、已加标签空壳或超期草稿空壳', async (t) => {
+  const sidecarMod = await importTs('src/cdp-layer/sidecar.ts');
+  const taxMod = await importTs('src/core/session-taxonomy.ts');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-p03-blank-guard-'));
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  try {
+    const tax = taxMod.mod;
+    let store = tax.loadTaxonomyStore(dataDir);
+    const fAlpha = tax.createFolder(store, { projectKey: 'proj-alpha', name: 'Alpha 分区' });
+    store = fAlpha.store;
+    const fAlpha2 = tax.createFolder(store, { projectKey: 'proj-alpha', name: 'Alpha 分区 2' });
+    store = fAlpha2.store;
+    const fAlpha3 = tax.createFolder(store, { projectKey: 'proj-alpha', name: 'Alpha 分区 3' });
+    store = fAlpha3.store;
+    const fBeta = tax.createFolder(store, { projectKey: 'proj-beta', name: 'Beta 分区' });
+    store = fBeta.store;
+    const tagRes = tax.upsertTag(store, { name: '草稿中', color: '#3b82f6' });
+    store = tagRes.store;
+    // 用户此前已经存在、且归入 Alpha 分区的未发言会话（从未进入 recentEmptyCreatedByDir）
+    store = tax.assignSessionTaxonomy(store, 'user-existing-empty-a', {
+      folderId: fAlpha.folder.id,
+      projectKey: 'proj-alpha'
+    }).store;
+    tax.saveTaxonomyStore(dataDir, store);
+
+    let seq = 0;
+    const deletedCalls = [];
+    const replies = [];
+    const summariesMap = new Map([
+      ['user-existing-empty-a', { conversationId: 'user-existing-empty-a', title: '', preview: '', lastModifiedMs: now - 60_000, stepCount: 0, parentConversationId: '', projectId: 'proj-alpha', workspacePaths: ['/work/alpha'], projectLabel: 'Alpha' }],
+      ['existing-beta', { conversationId: 'existing-beta', title: 'Beta对话', lastModifiedMs: now - 30_000, stepCount: 2, parentConversationId: '', projectId: 'proj-beta', workspacePaths: ['/work/beta'], projectLabel: 'Beta' }]
+    ]);
+
+    const ctx = {
+      docGen: 'doc-p03',
+      mainContextId: 1,
+      dataDir,
+      getCurrentDocument: () => ({ docGen: 'doc-p03', mainContextId: 1 }),
+      send: (_method, params) => {
+        const expr = String(params?.expression || '');
+        const idx = expr.indexOf('?.(');
+        if (idx >= 0) replies.push(JSON.parse(expr.slice(idx + 3, -1)));
+        return 1;
+      },
+      analyticsService: {
+        readSummariesMap: () => summariesMap,
+        resolveSessionWorkspaceDir: () => '/work/alpha',
+        listRecentWorkspaces: () => [{ name: 'Alpha', path: '/work/alpha', projectId: 'proj-alpha' }]
+      },
+      searchService: {
+        listSessions: async () => [],
+        createConversation: async () => ({ ok: true, conversationId: `new-cid-${++seq}` }),
+        updateSessionAnnotations: async () => ({ ok: true }),
+        deleteConversation: async (cid) => {
+          deletedCalls.push(cid);
+          return { ok: true };
+        }
+      }
+    };
+
+    const callBridge = async (type, payload = {}) => {
+      const before = replies.length;
+      await sidecarMod.mod.dispatchLayer2BridgeMessage({ docGen: 'doc-p03', type, requestId: `req-${before + 1}`, ...payload }, ctx);
+      return replies.slice(before).find((r) => r.requestId === `req-${before + 1}`);
+    };
+
+    // 1. 停留在项目 A 已有未发言会话，点击项目 B 新建 -> 绝不删除 user-existing-empty-a，也保留其分区归属
+    const r1 = await callBridge('create_conversation', {
+      projectKey: 'proj-beta',
+      folderId: fBeta.folder.id,
+      activeConversationId: 'user-existing-empty-a'
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(deletedCalls.includes('user-existing-empty-a'), false, '绝不可静默删除非近期创建的已有未发言会话');
+    assert.equal(
+      tax.loadTaxonomyStore(dataDir).sessions['user-existing-empty-a']?.folderId,
+      fAlpha.folder.id,
+      '已有未发言会话的分区归属必须完整保留'
+    );
+
+    // 2. 在项目 A 的空分区 fAlpha2 刚新建空白会话 new-cid-2，用户给它贴上标签后立刻切到项目 B 新建 -> 绝不删除 new-cid-2
+    const createdTagged = await callBridge('create_conversation', {
+      projectKey: 'proj-alpha',
+      folderId: fAlpha2.folder.id
+    });
+    assert.equal(createdTagged.conversationId, 'new-cid-2');
+    let taggedStore = tax.loadTaxonomyStore(dataDir);
+    taggedStore = tax.assignSessionTaxonomy(taggedStore, 'new-cid-2', {
+      folderId: fAlpha2.folder.id,
+      tags: [tagRes.tag.id]
+    }).store;
+    tax.saveTaxonomyStore(dataDir, taggedStore);
+    summariesMap.set('new-cid-2', {
+      conversationId: 'new-cid-2', title: '', preview: '', lastModifiedMs: now, stepCount: 0,
+      parentConversationId: '', projectId: 'proj-alpha', workspacePaths: ['/work/alpha'], projectLabel: 'Alpha'
+    });
+
+    const r2 = await callBridge('create_conversation', {
+      projectKey: 'proj-beta',
+      folderId: fBeta.folder.id,
+      activeConversationId: 'new-cid-2'
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(deletedCalls.includes('new-cid-2'), false, '用户已贴标签的未发言会话绝不可被静默删除');
+    assert.deepEqual(tax.loadTaxonomyStore(dataDir).sessions['new-cid-2']?.tags, [tagRes.tag.id]);
+
+    // 3. 在项目 A 的空分区 fAlpha3 刚新建空白会话，过了 20 秒（超过 15s TTL，用户正在输入框写草稿）后切到项目 B 新建 -> 绝不删除
+    const createdStale = await callBridge('create_conversation', {
+      projectKey: 'proj-alpha',
+      folderId: fAlpha3.folder.id
+    });
+    const staleCid = createdStale.conversationId;
+    summariesMap.set(staleCid, {
+      conversationId: staleCid, title: '', preview: '', lastModifiedMs: now, stepCount: 0,
+      parentConversationId: '', projectId: 'proj-alpha', workspacePaths: ['/work/alpha'], projectLabel: 'Alpha'
+    });
+    now += 20_000;
+
+    const r3 = await callBridge('create_conversation', {
+      projectKey: 'proj-beta',
+      folderId: fBeta.folder.id,
+      activeConversationId: staleCid
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(deletedCalls.includes(staleCid), false, '超过 15 秒窗口的未发言会话绝不可被静默删除');
+    assert.equal(tax.loadTaxonomyStore(dataDir).sessions[staleCid]?.folderId, fAlpha3.folder.id);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    sidecarMod.cleanup();
+    taxMod.cleanup();
+  }
+});
