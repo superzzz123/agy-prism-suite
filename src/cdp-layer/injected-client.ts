@@ -3074,7 +3074,24 @@ function bootstrapLayer2(): void {
       switchSession(conversationId);
     }
   });
-  disposers.push(() => homeStudioCtrl.dispose());
+  let homeStudioDeferredTimer: number | null = null;
+  const scheduleHomeStudioSync = (delayMs = 180) => {
+    if (homeStudioDeferredTimer !== null) {
+      window.clearTimeout(homeStudioDeferredTimer);
+      homeStudioDeferredTimer = null;
+    }
+    homeStudioDeferredTimer = window.setTimeout(() => {
+      homeStudioDeferredTimer = null;
+      if (!disposed) syncHomeStudioStage(null);
+    }, delayMs);
+  };
+  disposers.push(() => {
+    if (homeStudioDeferredTimer !== null) {
+      window.clearTimeout(homeStudioDeferredTimer);
+      homeStudioDeferredTimer = null;
+    }
+    homeStudioCtrl.dispose();
+  });
 
   /** 从主窗口顶部标题栏提取面包屑中的工作区名、会话标题与顶栏底边高度。 */
   const extractConversationHeaderInfo = (): { workspaceName: string; headerTitle: string; headerBottom: number } => {
@@ -6341,9 +6358,7 @@ function bootstrapLayer2(): void {
         else syncActiveConversationId(result.conversationId);
         switchSession(result.conversationId);
         void refreshSwitcher();
-        window.setTimeout(() => {
-          if (!disposed) syncHomeStudioStage(null);
-        }, 180);
+        scheduleHomeStudioSync(180);
         if (result.relocated) {
           showHostToast(payload.folderName
             ? cdpT('已将当前空白会话移至「{name}」', 'Moved current blank session to "{name}"', { name: payload.folderName })
