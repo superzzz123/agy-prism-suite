@@ -112,7 +112,12 @@ import {
 } from './home-studio.js';
 import { PrismDomBus } from './dom-bus.js';
 import { ContextAutoCompactGuard } from './context-guard.js';
-import { ComposerBranchPillController, ComposerDraftStore } from './composer-enhancements.js';
+import {
+  ComposerBranchPillController,
+  ComposerDraftStore,
+  normalizeDraftCompareText,
+  resolveDraftRestorePreview
+} from './composer-enhancements.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
@@ -3321,20 +3326,107 @@ function bootstrapLayer2(): void {
   });
 
   const draftStore = new ComposerDraftStore();
+  const draftPageSessionId = CFG.docGen || `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   let lastDraftSaveTimer: number | null = null;
   let lastBranchAnchor: HTMLElement | null = null;
+  let lastDraftActiveCid = '';
+  const leftDraftConversations = new Set<string>();
+  const recentlySubmittedByCid = new Map<string, { text: string; atMs: number }>();
+
+  const resolveDraftConversation = (): { cid: string; isNewChat: boolean } => {
+    const st = detectCurrentConversationState();
+    // 新建空白对话（含未发言的 Untitled 会话）严禁回退读取旧会话 telemetry，避免跨会话串台提示草稿
+    if (st.isNewChat || isCurrentBlankHomeStage()) return { cid: '', isNewChat: true };
+    const cid = st.conversationId || telemetry?.session?.conversationId || '';
+    return { cid, isNewChat: !cid };
+  };
+
+  const readActiveEditorText = (): string => {
+    const { editor } = findMainComposerAndEditor(null);
+    if (!editor) return '';
+    const tag = (editor.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      return (editor as HTMLInputElement | HTMLTextAreaElement).value || '';
+    }
+    return normalizeComposerCompareText(editor.textContent || '');
+  };
+
+  const readLatestSentUserMessageText = (): string => {
+    const users = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="user-message"]'))
+      .filter((el) => el.tagName !== 'BUTTON');
+    const latest = users.length > 0 ? users[users.length - 1] : null;
+    if (!latest) return '';
+    const inner =
+      latest.querySelector<HTMLElement>('[data-testid="user-message-content"]') ||
+      latest.querySelector<HTMLElement>('[data-testid="user-message-bubble"]') ||
+      latest;
+    return normalizeComposerCompareText(inner.textContent || '');
+  };
+
+  const resolveEventElement = (target: EventTarget | null): HTMLElement | null => {
+    if (!target || typeof target !== 'object') return null;
+    const candidate = target as { closest?: unknown; parentElement?: HTMLElement | null };
+    if (typeof candidate.closest === 'function') return candidate as unknown as HTMLElement;
+    return candidate.parentElement ?? null;
+  };
+
+  const isDraftMainEditorTarget = (target: EventTarget | null): boolean => {
+    const el = resolveEventElement(target);
+    if (!el?.closest) return false;
+    if (
+      el.closest(
+        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
+      )
+    ) {
+      return false;
+    }
+    const { editor } = findMainComposerAndEditor(null);
+    if (editor) return el === editor || Boolean(editor.contains?.(el));
+    return Boolean(el.closest('[data-lexical-editor="true"], [contenteditable="true"]'));
+  };
+
+  const isComposerTypeaheadMenuOpen = (): boolean => {
+    const options = document.querySelectorAll<HTMLElement>(
+      '[role="listbox"] [role="option"][aria-selected="true"], [data-testid*="typeahead"] [role="option"]'
+    );
+    for (const opt of options) {
+      const r = opt.getBoundingClientRect?.();
+      if (r && r.width > 0 && r.height > 0) return true;
+    }
+    return false;
+  };
+
+  const isComposerSendButtonClick = (target: EventTarget | null): boolean => {
+    const el = resolveEventElement(target);
+    if (!el?.closest) return false;
+    const btn = el.closest<HTMLButtonElement>(
+      'button[data-testid="send-button"], button[data-testid="input-send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"], button[aria-label*="傳送"]'
+    );
+    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    if (
+      btn.closest(
+        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
+      )
+    ) {
+      return false;
+    }
+    const { composer } = findMainComposerAndEditor(null);
+    return !composer || Boolean(composer.contains?.(btn));
+  };
+
   const branchPillCtrl = new ComposerBranchPillController({
     onCopyBranch: (branch) => {
       try { void navigator.clipboard?.writeText(branch); } catch { /* 剪贴板不可用忽略 */ }
     },
     onRestoreDraft: () => {
-      const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
-      const rec = cid ? draftStore.getDraft(cid) : null;
+      const { cid, isNewChat } = resolveDraftConversation();
+      const rec = cid && !isNewChat ? draftStore.getDraft(cid) : null;
       const { editor } = findMainComposerAndEditor(null);
       if (rec && editor) {
         void insertTextIntoLexicalEditor(editor, rec.text).then((res) => {
           if (res?.ok) {
             draftStore.clearDraft(cid);
+            leftDraftConversations.delete(cid);
             branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
             showHostToast(cdpT('已恢复上次未发送草稿', 'Restored unsent draft'));
           }
@@ -3342,8 +3434,11 @@ function bootstrapLayer2(): void {
       }
     },
     onDismissDraft: () => {
-      const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
-      if (cid) draftStore.clearDraft(cid);
+      const { cid } = resolveDraftConversation();
+      if (cid) {
+        draftStore.clearDraft(cid);
+        leftDraftConversations.delete(cid);
+      }
       branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
     }
   });
@@ -3352,41 +3447,125 @@ function bootstrapLayer2(): void {
     branchPillCtrl.dispose();
   });
 
-  const readActiveEditorText = (): string => {
-    const { editor } = findMainComposerAndEditor(null);
-    if (!editor) return '';
-    if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) return editor.value || '';
-    return normalizeComposerCompareText(editor.textContent || '');
+  const markDraftSubmitted = () => {
+    if (lastDraftSaveTimer !== null) {
+      window.clearTimeout(lastDraftSaveTimer);
+      lastDraftSaveTimer = null;
+    }
+    const { cid } = resolveDraftConversation();
+    const curText = readActiveEditorText();
+    if (cid) {
+      if (curText) recentlySubmittedByCid.set(cid, { text: curText, atMs: Date.now() });
+      draftStore.clearDraft(cid);
+      leftDraftConversations.delete(cid);
+    }
+    branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
   };
-  const onGlobalDraftInput = () => {
-    if (disposed || imeGuard.isComposing()) return;
-    const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
-    if (!cid) return;
+
+  const onGlobalDraftInput = (ev: Event) => {
+    if (disposed || imeGuard.isComposing() || !isDraftMainEditorTarget(ev.target)) return;
+    const { cid, isNewChat } = resolveDraftConversation();
+    if (isNewChat || !cid) return;
+    const immediateText = readActiveEditorText();
+    if (immediateText) {
+      // 用户一旦在主输入框继续输入，立即收起旧草稿提示条，避免 650ms 延迟闪烁
+      leftDraftConversations.delete(cid);
+      branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
+    } else {
+      if (lastDraftSaveTimer !== null) {
+        window.clearTimeout(lastDraftSaveTimer);
+        lastDraftSaveTimer = null;
+      }
+      draftStore.clearDraft(cid);
+      leftDraftConversations.delete(cid);
+      return;
+    }
     if (lastDraftSaveTimer !== null) window.clearTimeout(lastDraftSaveTimer);
     lastDraftSaveTimer = window.setTimeout(() => {
       lastDraftSaveTimer = null;
       if (disposed) return;
+      const live = resolveDraftConversation();
+      if (live.isNewChat || live.cid !== cid) return;
       const curText = readActiveEditorText();
-      draftStore.saveDraft(cid, curText);
+      const recent = recentlySubmittedByCid.get(cid);
+      if (
+        recent &&
+        Date.now() - recent.atMs < 4000 &&
+        normalizeDraftCompareText(recent.text) === normalizeDraftCompareText(curText)
+      ) {
+        return;
+      }
+      draftStore.saveDraft(cid, curText, Date.now(), draftPageSessionId);
       if (curText) branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
     }, 650);
   };
+  const onGlobalDraftKeydown = (ev: KeyboardEvent) => {
+    if (
+      disposed ||
+      ev.key !== 'Enter' ||
+      ev.shiftKey ||
+      ev.metaKey ||
+      ev.ctrlKey ||
+      ev.altKey ||
+      ev.isComposing ||
+      imeGuard.isComposing() ||
+      !isDraftMainEditorTarget(ev.target) ||
+      isComposerTypeaheadMenuOpen()
+    ) {
+      return;
+    }
+    if (readActiveEditorText()) markDraftSubmitted();
+  };
+  const onGlobalDraftSendClick = (ev: MouseEvent) => {
+    if (disposed || ev.button !== 0 || !isComposerSendButtonClick(ev.target)) return;
+    if (readActiveEditorText()) markDraftSubmitted();
+  };
   document.addEventListener('input', onGlobalDraftInput, true);
-  disposers.push(() => document.removeEventListener('input', onGlobalDraftInput, true));
+  document.addEventListener('keydown', onGlobalDraftKeydown, true);
+  document.addEventListener('click', onGlobalDraftSendClick, true);
+  disposers.push(() => {
+    document.removeEventListener('input', onGlobalDraftInput, true);
+    document.removeEventListener('keydown', onGlobalDraftKeydown, true);
+    document.removeEventListener('click', onGlobalDraftSendClick, true);
+  });
 
   const syncComposerBranchAndDraftPill = (anchor?: HTMLElement | null) => {
     if (anchor) lastBranchAnchor = anchor;
-    const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
-    const sessionItem = cid ? cachedSwitcherData?.sessions?.find((it) => it.conversationId === cid) : undefined;
-    const branch = sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId || '';
-    const isWt = Boolean(sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId);
+    const { cid, isNewChat } = resolveDraftConversation();
+    if (cid !== lastDraftActiveCid) {
+      // 切离旧会话时，若旧会话仍保留未发送草稿，标记为“已离开”，后续切回时才允许提示恢复
+      if (lastDraftActiveCid && draftStore.getDraft(lastDraftActiveCid)) {
+        leftDraftConversations.add(lastDraftActiveCid);
+      }
+      lastDraftActiveCid = cid;
+    }
+    const sessionItem = cid && !isNewChat ? cachedSwitcherData?.sessions?.find((it) => it.conversationId === cid) : undefined;
+    const branch = !isNewChat ? sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId || '' : '';
+    const isWt = Boolean(!isNewChat && (sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId));
     const curEditorText = readActiveEditorText();
-    const pendingDraft = cid && !curEditorText ? draftStore.getDraft(cid)?.text ?? null : null;
+    const stored = cid && !isNewChat ? draftStore.getDraft(cid) : null;
+    const recentEntry = cid ? recentlySubmittedByCid.get(cid) : undefined;
+    const recentlySubmittedText = recentEntry && Date.now() - recentEntry.atMs < 60_000 ? recentEntry.text : null;
+    if (recentEntry && !recentlySubmittedText && cid) recentlySubmittedByCid.delete(cid);
+    const check = resolveDraftRestorePreview({
+      conversationId: cid,
+      isNewChat,
+      currentEditorText: curEditorText,
+      stored,
+      currentPageSessionId: draftPageSessionId,
+      hasLeftConversation: Boolean(cid && leftDraftConversations.has(cid)),
+      latestSentUserMessageText: stored && !curEditorText ? readLatestSentUserMessageText() : null,
+      recentlySubmittedText
+    });
+    if (check.shouldClearStored && cid) {
+      draftStore.clearDraft(cid);
+      leftDraftConversations.delete(cid);
+    }
     branchPillCtrl.update(
       {
         branch,
         isWorktree: isWt,
-        draftPreview: pendingDraft,
+        draftPreview: check.preview,
         isDark: resolveIsDark(activeThemeMode)
       },
       lastBranchAnchor
@@ -5346,6 +5525,7 @@ function bootstrapLayer2(): void {
 
     mascotStage?.syncAnchor(primaryComposer);
     syncHomeStudioStage(primaryComposer);
+    syncComposerBranchAndDraftPill(primaryComposer);
     hostToast.syncPosition();
     syncLongCodeBlocks();
     maybeApplyDefaultModelForNewChat(primaryComposer);

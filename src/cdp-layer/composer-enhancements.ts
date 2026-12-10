@@ -22,6 +22,76 @@ export function redactDraftSecrets(input: string): string {
 export interface StoredDraftRecord {
   text: string;
   updatedAtMs: number;
+  originSessionId?: string;
+}
+
+export interface DraftRestoreCheckInput {
+  conversationId: string;
+  isNewChat?: boolean;
+  currentEditorText: string;
+  stored: StoredDraftRecord | null;
+  currentPageSessionId: string;
+  hasLeftConversation: boolean;
+  latestSentUserMessageText?: string | null;
+  recentlySubmittedText?: string | null;
+}
+
+export interface DraftRestoreCheckResult {
+  preview: string | null;
+  shouldClearStored: boolean;
+}
+
+/** 归一化草稿与已发送消息的比对文本（脱敏 + 去除零宽字符与空白差异）。 */
+export function normalizeDraftCompareText(input: string): string {
+  const cleaned = input
+    .replace(/\u200b/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{2,}/g, '\n\n')
+    .trim();
+  if (!cleaned) return '';
+  return redactDraftSecrets(cleaned).slice(0, MAX_DRAFT_CHARS);
+}
+
+/**
+ * 统一判定是否应弹出“草稿可恢复”提示，避免正常发送后清空、同会话原地编辑或新建对话串台误报：
+ * 1. 新对话或编辑器非空时不提示；
+ * 2. 若草稿文本与当前对话最新已发用户消息或刚提交内容一致，视为已发送并要求清理缓存；
+ * 3. 同一页面实例内从未离开过该会话时（当前会话刚输入/删除/发送），不原地弹出恢复条；
+ * 4. 仅跨重启遗留（originSessionId 不同）或切离会话再切回且未发送时才提示恢复。
+ */
+export function resolveDraftRestorePreview(input: DraftRestoreCheckInput): DraftRestoreCheckResult {
+  const cid = input.conversationId?.trim();
+  if (!cid || input.isNewChat || !input.stored || typeof input.stored.text !== 'string') {
+    return { preview: null, shouldClearStored: false };
+  }
+  const storedComparable = normalizeDraftCompareText(input.stored.text);
+  if (!storedComparable) {
+    return { preview: null, shouldClearStored: true };
+  }
+  const editorComparable = normalizeDraftCompareText(input.currentEditorText || '');
+  if (editorComparable) {
+    return { preview: null, shouldClearStored: false };
+  }
+  const latestSentComparable = normalizeDraftCompareText(input.latestSentUserMessageText || '');
+  if (latestSentComparable && latestSentComparable === storedComparable) {
+    return { preview: null, shouldClearStored: true };
+  }
+  const recentSubmittedComparable = normalizeDraftCompareText(input.recentlySubmittedText || '');
+  if (recentSubmittedComparable && recentSubmittedComparable === storedComparable) {
+    return { preview: null, shouldClearStored: true };
+  }
+  const isSamePageUnleft = Boolean(
+    input.stored.originSessionId &&
+      input.currentPageSessionId &&
+      input.stored.originSessionId === input.currentPageSessionId &&
+      !input.hasLeftConversation
+  );
+  if (isSamePageUnleft) {
+    return { preview: null, shouldClearStored: false };
+  }
+  return { preview: input.stored.text, shouldClearStored: false };
 }
 
 export interface StorageLike {
@@ -76,7 +146,12 @@ export class ComposerDraftStore {
     }
   }
 
-  public saveDraft(conversationId: string, rawText: string, nowMs = Date.now()): string | null {
+  public saveDraft(
+    conversationId: string,
+    rawText: string,
+    nowMs = Date.now(),
+    originSessionId?: string
+  ): string | null {
     const cid = conversationId?.trim();
     if (!cid) return null;
     const trimmed = rawText.replace(/\u200b/g, '').trim();
@@ -89,7 +164,9 @@ export class ComposerDraftStore {
       return null;
     }
     const sanitized = redactDraftSecrets(trimmed).slice(0, MAX_DRAFT_CHARS);
-    map[cid] = { text: sanitized, updatedAtMs: nowMs };
+    map[cid] = originSessionId
+      ? { text: sanitized, updatedAtMs: nowMs, originSessionId }
+      : { text: sanitized, updatedAtMs: nowMs };
     this.writeAll(map);
     return sanitized;
   }

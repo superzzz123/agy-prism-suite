@@ -141,6 +141,93 @@ test('F10: ComposerDraftStore 跨重启草稿脱敏暂存、按会话隔离与�
   // 发送后清空自动删档
   store.saveDraft('conv-15', '   ');
   assert.equal(store.getDraft('conv-15'), null);
+
+  // 草稿恢复判定：同页面未离开不原地误弹窗；已发送内容自动去重清档；新对话严禁串台；跨重启或切回才提示
+  store.saveDraft('conv-live', '帮我分析这个问题 token=sk-liveSecret9988776655443322', 2000, 'page-A');
+  const liveRec = store.getDraft('conv-live');
+  assert.equal(liveRec?.originSessionId, 'page-A');
+
+  // 1) 同页面当前会话未离开过，即便输入框暂时为空也不原地误报草稿
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: false,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-A',
+      hasLeftConversation: false
+    }),
+    { preview: null, shouldClearStored: false }
+  );
+
+  // 2) 若对话流最新一条用户消息与草稿一致（含脱敏匹配），视为正常已发送并要求清理缓存
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: false,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-B',
+      hasLeftConversation: true,
+      latestSentUserMessageText: '帮我分析这个问题 token=sk-liveSecret9988776655443322'
+    }),
+    { preview: null, shouldClearStored: true }
+  );
+
+  // 3) 若刚通过提交动作发出了同段文本，要求清理缓存且不弹窗
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: false,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-B',
+      hasLeftConversation: true,
+      recentlySubmittedText: '帮我分析这个问题 token=sk-liveSecret9988776655443322'
+    }),
+    { preview: null, shouldClearStored: true }
+  );
+
+  // 4) 新建对话绝不提示旧草稿
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: true,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-B',
+      hasLeftConversation: true
+    }),
+    { preview: null, shouldClearStored: false }
+  );
+
+  // 5) 跨重启（page-B）且确实未发送时才弹出恢复条
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: false,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-B',
+      hasLeftConversation: false,
+      latestSentUserMessageText: '上一条已经聊完的旧消息'
+    }),
+    { preview: liveRec.text, shouldClearStored: false }
+  );
+
+  // 6) 同页面切离会话后再切回，且未发送时弹出恢复条
+  assert.deepEqual(
+    mod.resolveDraftRestorePreview({
+      conversationId: 'conv-live',
+      isNewChat: false,
+      currentEditorText: '',
+      stored: liveRec,
+      currentPageSessionId: 'page-A',
+      hasLeftConversation: true,
+      latestSentUserMessageText: '上一条已经聊完的旧消息'
+    }),
+    { preview: liveRec.text, shouldClearStored: false }
+  );
 });
 
 test('F10: 侧栏 /btw 旁白分支、FIFO 防跳动与清已读按钮 + routedModel 灰路由微标静态接线契约', () => {
@@ -157,4 +244,6 @@ test('F10: 侧栏 /btw 旁白分支、FIFO 防跳动与清已读按钮 + routedM
   assert.match(clientSrc, /routed-bolt/);
   assert.match(clientSrc, /ContextAutoCompactGuard/);
   assert.match(clientSrc, /ComposerDraftStore/);
+  assert.match(clientSrc, /resolveDraftRestorePreview/);
+  assert.match(clientSrc, /markDraftSubmitted/);
 });
