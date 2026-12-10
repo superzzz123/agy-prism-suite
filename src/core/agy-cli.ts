@@ -14,6 +14,134 @@ import {
 } from '../shared/agy-cli-probe.mjs';
 import type { AgyCliStatus } from '../shared/types.js';
 
+export const OFFICIAL_AGY_MANIFEST_BASE_URL =
+  'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
+export const OFFICIAL_AGY_UNIX_INSTALL_COMMAND =
+  'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+export const OFFICIAL_AGY_WINDOWS_INSTALL_COMMAND =
+  'irm https://antigravity.google/cli/install.ps1 | iex';
+
+export interface AgyCliInstallPlan {
+  platform: NodeJS.Platform;
+  arch: string;
+  manifestPlatform: string | null;
+  manifestUrl: string | null;
+  defaultInstallDir: string;
+  defaultInstallPath: string;
+  manualInstallCommand: string;
+  canAutoInstall: boolean;
+  unsupportedReason?: string;
+}
+
+export interface AgyCliPlanOptions {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  locale?: string;
+  manifestBaseUrl?: string;
+  existsSyncImpl?: (p: string) => boolean;
+}
+
+function detectLinuxMusl(exists: (p: string) => boolean): boolean {
+  return exists('/lib/libc.musl-x86_64.so.1') || exists('/lib/libc.musl-aarch64.so.1');
+}
+
+/** 计算当前运行环境的 agy CLI 官方安装计划、默认落盘路径与手动兜底命令（纯本地无网络请求）。 */
+export function getAgyCliInstallPlan(options: AgyCliPlanOptions = {}): AgyCliInstallPlan {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const home = options.homeDir ?? homedir();
+  const env = options.env ?? process.env;
+  const exists = options.existsSyncImpl ?? existsSync;
+  const baseUrl = (options.manifestBaseUrl || OFFICIAL_AGY_MANIFEST_BASE_URL).replace(/\/+$/, '');
+  const loc = options.locale;
+
+  const isWin = platform === 'win32';
+  const localAppData = isWin
+    ? getEnvValue(env, 'LOCALAPPDATA', 'win32').trim() || `${home}\\AppData\\Local`
+    : '';
+  const defaultInstallDir = isWin
+    ? `${localAppData.replace(/[\\/]+$/, '')}\\agy\\bin`
+    : `${home.replace(/\/+$/, '')}/.local/bin`;
+  const defaultInstallPath = isWin
+    ? `${defaultInstallDir}\\agy.exe`
+    : `${defaultInstallDir}/agy`;
+  const manualInstallCommand = isWin
+    ? OFFICIAL_AGY_WINDOWS_INSTALL_COMMAND
+    : OFFICIAL_AGY_UNIX_INSTALL_COMMAND;
+
+  const mappedArch = arch === 'x64' ? 'amd64' : arch === 'arm64' ? 'arm64' : '';
+  if (!mappedArch) {
+    return {
+      platform,
+      arch,
+      manifestPlatform: null,
+      manifestUrl: null,
+      defaultInstallDir,
+      defaultInstallPath,
+      manualInstallCommand,
+      canAutoInstall: false,
+      unsupportedReason: pickLocaleText(
+        loc,
+        `当前 CPU 架构（${arch}）暂不支持官方一键安装，目前支持 64 位 x64 / arm64`,
+        `CPU architecture (${arch}) is not supported for one-click install; 64-bit x64 / arm64 is required`
+      )
+    };
+  }
+
+  let manifestPlatform: string | null = null;
+  if (platform === 'darwin') {
+    manifestPlatform = `darwin_${mappedArch}`;
+  } else if (platform === 'win32') {
+    manifestPlatform = `windows_${mappedArch}`;
+  } else if (platform === 'linux') {
+    manifestPlatform = detectLinuxMusl(exists) ? `linux_${mappedArch}_musl` : `linux_${mappedArch}`;
+  }
+
+  if (!manifestPlatform) {
+    return {
+      platform,
+      arch,
+      manifestPlatform: null,
+      manifestUrl: null,
+      defaultInstallDir,
+      defaultInstallPath,
+      manualInstallCommand,
+      canAutoInstall: false,
+      unsupportedReason: pickLocaleText(
+        loc,
+        `当前操作系统（${platform}）暂不支持官方一键安装，目前支持 macOS、Linux 与 Windows`,
+        `Operating system (${platform}) is not supported for one-click install; macOS, Linux, and Windows are supported`
+      )
+    };
+  }
+
+  return {
+    platform,
+    arch,
+    manifestPlatform,
+    manifestUrl: `${baseUrl}/manifests/${manifestPlatform}.json`,
+    defaultInstallDir,
+    defaultInstallPath,
+    manualInstallCommand,
+    canAutoInstall: true
+  };
+}
+
+/** 为 AgyCliStatus 补充跨平台安装能力元信息（纯本地计算，零网络开销）。 */
+export function attachAgyCliInstallMeta(status: AgyCliStatus, options: AgyCliPlanOptions = {}): AgyCliStatus {
+  const plan = getAgyCliInstallPlan(options);
+  return {
+    ...status,
+    platform: plan.platform,
+    defaultInstallPath: plan.defaultInstallPath,
+    manualInstallCommand: plan.manualInstallCommand,
+    canAutoInstall: plan.canAutoInstall,
+    ...(plan.unsupportedReason ? { unsupportedReason: plan.unsupportedReason } : {})
+  };
+}
+
 export { resolveWindowsCmdShim };
 
 export interface ResolvedAgyInvocation {
@@ -482,21 +610,37 @@ export async function resolveAgyCliInvocationAsync(
 /** 供设置页与诊断面板展示的本机 agy CLI 可用性状态（同步版）。 */
 export function probeAgyCliStatus(options: ResolveAgyCliOptions = {}): AgyCliStatus {
   const inv = resolveAgyCliInvocation(options);
-  return {
-    available: Boolean(inv),
-    ...(inv ? { path: inv.resolvedPath, version: inv.version } : {}),
-    checkedAtMs: Date.now()
-  };
+  return attachAgyCliInstallMeta(
+    {
+      available: Boolean(inv),
+      ...(inv ? { path: inv.resolvedPath, version: inv.version } : {}),
+      checkedAtMs: Date.now()
+    },
+    {
+      platform: options.platform,
+      homeDir: options.homeDir,
+      env: options.env,
+      existsSyncImpl: options.existsSyncImpl
+    }
+  );
 }
 
 /** 供 MCP Server 异步构建仪表盘使用的本机 agy CLI 可用性状态（非阻塞 + 单飞去重）。 */
 export async function probeAgyCliStatusAsync(options: ResolveAgyCliOptions = {}): Promise<AgyCliStatus> {
   const inv = await resolveAgyCliInvocationAsync(options);
-  return {
-    available: Boolean(inv),
-    ...(inv ? { path: inv.resolvedPath, version: inv.version } : {}),
-    checkedAtMs: Date.now()
-  };
+  return attachAgyCliInstallMeta(
+    {
+      available: Boolean(inv),
+      ...(inv ? { path: inv.resolvedPath, version: inv.version } : {}),
+      checkedAtMs: Date.now()
+    },
+    {
+      platform: options.platform,
+      homeDir: options.homeDir,
+      env: options.env,
+      existsSyncImpl: options.existsSyncImpl
+    }
+  );
 }
 
 /** 构造缺失 agy CLI 时的明确错误说明（保留原始中文核心词以兼容既有审计与测试）。 */

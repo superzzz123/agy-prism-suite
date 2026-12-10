@@ -4,6 +4,8 @@ import {
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import type {
+  AgyCliInstallResult,
+  AgyCliStatus,
   AgyFastBenchmarkResult,
   AutoTitleEffort,
   AutoTitleRuleMode,
@@ -62,6 +64,7 @@ import type { LocalePack } from '../i18n/types.js';
 import { ModelLabWidget } from './model-lab.js';
 import { resolveAmbientWallpaperBackground } from '../cdp-layer/ambient-wallpaper.js';
 import {
+  renderAgyCliMissingDialog,
   renderSettingsView,
   renderSettingsSearchResults,
   resolveSettingsCanonicalProjectKey,
@@ -143,6 +146,16 @@ let pluginUpdateApplyingForce = false;
 let pluginUpdateForceConfirmOpen = false;
 let pluginUpdateTip = '';
 let pluginUpdateReqSeq = 0;
+let agyCliInstalling = false;
+let agyCliChecking = false;
+let agyCliCmdCopied = false;
+let agyCliCopyTimer: number | null = null;
+let agyCliInstallResult: AgyCliInstallResult | null = null;
+let agyCliTip = '';
+let agyCliReqSeq = 0;
+let agyCliDialogDismissedThisSession = false;
+let agyCliDialogKeepOpenAfterInstall = false;
+let agyCliDialogAutoFocused = false;
 let i18nActionReqSeq = 0;
 let titleTestReqSeq = 0;
 let defaultModelTip = '';
@@ -228,8 +241,24 @@ root.addEventListener('compositionend', (event) => {
   }
 });
 
-// 只注册一次：输入控件及可编辑区域保留原生斜杠，避免重绑后重复抢焦点。
+// 只注册一次：输入控件及可编辑区域保留原生斜杠，避免重绑后重复抢焦点；Esc 支持在非安装态关闭缺失 agy CLI 弹窗。
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !agyCliInstalling && document.getElementById('agy-cli-missing-dialog')) {
+    event.preventDefault();
+    const installedNow = Boolean(
+      overview?.agyCliStatus?.available ||
+      (agyCliInstallResult?.ok && agyCliInstallResult.agyCliStatus?.available)
+    );
+    if (installedNow) {
+      agyCliDialogKeepOpenAfterInstall = false;
+      agyCliDialogDismissedThisSession = true;
+      render();
+      void refreshOverview(false);
+    } else {
+      void deferAgyCliPrompt();
+    }
+    return;
+  }
   const target = event.target as HTMLElement | null;
   if (activeTab !== 'settings' || event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey
     || isGlobalComposing || event.isComposing || target?.isContentEditable
@@ -1327,6 +1356,192 @@ function renderQuotaTab(data: OverviewPayload): string {
   `;
 }
 
+function shouldShowAgyCliDialog(data: OverviewPayload): boolean {
+  if (agyCliDialogKeepOpenAfterInstall) return true;
+  if (agyCliDialogDismissedThisSession) return false;
+  if (data.agyCliStatus?.available !== false) return false;
+  if (data.settings.agyCli?.installPromptDeferred) return false;
+  return true;
+}
+
+async function deferAgyCliPrompt(): Promise<void> {
+  if (agyCliInstalling) return;
+  const reqId = ++agyCliReqSeq;
+  const appearanceVersion = appearanceRequestSeq;
+  agyCliDialogDismissedThisSession = true;
+  agyCliDialogKeepOpenAfterInstall = false;
+  agyCliTip = uiText('set.agyCli.deferredTip', undefined, '已推迟安装提示，可随时在「偏好设置」中一键安装 agy CLI。');
+  if (overview) {
+    overview = {
+      ...overview,
+      settings: {
+        ...overview.settings,
+        agyCli: {
+          installPromptDeferred: true,
+          deferredAtMs: Date.now()
+        }
+      }
+    };
+  }
+  render();
+  try {
+    const res = await callAppTool<{ ok?: boolean; settings?: PluginSettings }>('app_agy_cli_control', {
+      action: 'defer_prompt'
+    });
+    if (reqId !== agyCliReqSeq) return;
+    if (res?.settings && overview) {
+      overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+      renderWhenIdle();
+    }
+  } catch {
+    // 本地本次会话已关闭弹窗，避免阻塞用户继续操作
+  }
+}
+
+async function runAgyCliRecheck(): Promise<void> {
+  if (agyCliInstalling || agyCliChecking) return;
+  const reqId = ++agyCliReqSeq;
+  const appearanceVersion = appearanceRequestSeq;
+  agyCliChecking = true;
+  agyCliTip = '';
+  render();
+  try {
+    const res = await callAppTool<{ ok?: boolean; agyCliStatus?: AgyCliStatus; settings?: PluginSettings }>(
+      'app_agy_cli_control',
+      { action: 'recheck' }
+    );
+    if (reqId !== agyCliReqSeq) return;
+    agyCliChecking = false;
+    if (res?.agyCliStatus && overview) {
+      overview.agyCliStatus = res.agyCliStatus;
+    }
+    if (res?.settings && overview) {
+      overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+    }
+    if (res?.agyCliStatus?.available) {
+      agyCliTip = appText(
+        `已检测到本机 agy CLI（${res.agyCliStatus.version || 'available'}），相关功能已恢复可用。`,
+        `Detected local agy CLI (${res.agyCliStatus.version || 'available'}); affected features are now ready.`
+      );
+      if (document.getElementById('agy-cli-missing-dialog')) {
+        agyCliDialogKeepOpenAfterInstall = true;
+      }
+    } else {
+      agyCliTip = appText(
+        '仍未检测到本机 agy CLI，可点击上方按钮一键安装或复制命令在终端手动安装。',
+        'Local agy CLI is still not detected. Use one-click install above or copy the terminal command.'
+      );
+    }
+    renderWhenIdle();
+  } catch (err) {
+    if (reqId !== agyCliReqSeq) return;
+    agyCliChecking = false;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    agyCliTip = appText(`检测失败：${errMsg}`, `Detection failed: ${errMsg}`);
+    renderWhenIdle();
+  }
+}
+
+async function runAgyCliInstall(fromDialog: boolean): Promise<void> {
+  if (agyCliInstalling || agyCliChecking) return;
+  const reqId = ++agyCliReqSeq;
+  const appearanceVersion = appearanceRequestSeq;
+  agyCliInstalling = true;
+  agyCliInstallResult = null;
+  agyCliTip = '';
+  if (fromDialog) {
+    agyCliDialogKeepOpenAfterInstall = true;
+  }
+  render();
+  try {
+    const res = await callAppTool<AgyCliInstallResult & { settings?: PluginSettings }>('app_agy_cli_control', {
+      action: 'install'
+    });
+    if (reqId !== agyCliReqSeq) return;
+    agyCliInstalling = false;
+    const fallbackManual =
+      overview?.agyCliStatus?.manualInstallCommand || 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+    const noResp = appText('安装服务未返回结果，请重试或复制命令在终端安装。', 'Installer returned no response. Please retry or use the terminal command.');
+    agyCliInstallResult = res || {
+      ok: false,
+      installedAtMs: Date.now(),
+      message: noResp,
+      steps: [],
+      manualCommand: fallbackManual,
+      agyCliStatus: overview?.agyCliStatus || { available: false, checkedAtMs: Date.now() },
+      error: noResp
+    };
+    if (res?.agyCliStatus && overview) {
+      overview.agyCliStatus = res.agyCliStatus;
+    }
+    if (res?.settings && overview) {
+      overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+    }
+    if (agyCliInstallResult.ok && !fromDialog) {
+      await refreshOverview(false);
+    } else {
+      renderWhenIdle();
+    }
+  } catch (err) {
+    if (reqId !== agyCliReqSeq) return;
+    agyCliInstalling = false;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const fallbackManual =
+      overview?.agyCliStatus?.manualInstallCommand || 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+    agyCliInstallResult = {
+      ok: false,
+      installedAtMs: Date.now(),
+      message: appText(`安装 agy CLI 失败：${errMsg}`, `Failed to install agy CLI: ${errMsg}`),
+      steps: [],
+      manualCommand: fallbackManual,
+      agyCliStatus: overview?.agyCliStatus || { available: false, checkedAtMs: Date.now() },
+      error: errMsg
+    };
+    renderWhenIdle();
+  }
+}
+
+async function copyAgyCliManualCommand(): Promise<void> {
+  const manualCmd =
+    agyCliInstallResult?.manualCommand ||
+    overview?.agyCliStatus?.manualInstallCommand ||
+    'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+  let copied = false;
+  try {
+    const res = await callAppTool<{ ok?: boolean; message?: string }>('app_agy_cli_control', {
+      action: 'copy_command'
+    });
+    copied = Boolean(res?.ok);
+    if (!copied && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(manualCmd);
+      copied = true;
+    }
+  } catch {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(manualCmd);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+  }
+  if (copied) {
+    agyCliCmdCopied = true;
+    if (agyCliCopyTimer !== null) window.clearTimeout(agyCliCopyTimer);
+    agyCliCopyTimer = window.setTimeout(() => {
+      agyCliCopyTimer = null;
+      agyCliCmdCopied = false;
+      renderWhenIdle();
+    }, 1800);
+    agyCliTip = appText('已复制官方安装命令到剪贴板，在终端执行完成后点击「重新检测」即可。', 'Copied official install command. Run it in your terminal, then click Re-check.');
+  } else {
+    agyCliCmdCopied = false;
+    agyCliTip = appText('复制失败，请手动选中上方命令复制到终端执行。', 'Copy failed. Please select and copy the command above manually.');
+  }
+  renderWhenIdle();
+}
+
 function teardownDynamicWidgets(): void {
   activeModelLab?.destroy();
   activeModelLab = null;
@@ -1416,10 +1631,32 @@ function render(): void {
       pluginUpdateApplyingForce,
       pluginUpdateForceConfirmOpen,
       pluginUpdateTip,
+      agyCliInstalling,
+      agyCliChecking,
+      agyCliCmdCopied,
+      agyCliInstallResult,
+      agyCliTip,
       esc,
       fmtTime,
       uiText
     });
+  }
+
+  const showCliDialog = shouldShowAgyCliDialog(overview);
+  const cliDialogHtml = showCliDialog
+    ? renderAgyCliMissingDialog({
+        data: overview,
+        installing: agyCliInstalling,
+        checking: agyCliChecking,
+        cmdCopied: agyCliCmdCopied,
+        installResult: agyCliInstallResult,
+        tip: agyCliTip,
+        esc,
+        uiText
+      })
+    : '';
+  if (!showCliDialog) {
+    agyCliDialogAutoFocused = false;
   }
 
   root.innerHTML = `
@@ -1435,6 +1672,7 @@ function render(): void {
       esc
     })}
     <div id="tab-content" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
+    ${cliDialogHtml}
   `;
 
   for (const { id, open } of drawerState) {
@@ -1472,6 +1710,10 @@ function render(): void {
   bindEvents(overview);
   mountCanvasWidgets(overview);
   void ensureConflictDoctorLoaded();
+  if (showCliDialog && !agyCliDialogAutoFocused) {
+    agyCliDialogAutoFocused = true;
+    document.getElementById('agy-cli-missing-dialog')?.focus({ preventScroll: true });
+  }
   if (focusedInput) {
     const input = document.getElementById(focusedInput.id) as HTMLInputElement | null;
     input?.focus();
@@ -1582,10 +1824,11 @@ function bindSettingsJumps(container: ParentNode): void {
         const shouldRefreshDoctor = sec === 'diagnostics' && Boolean(overview?.conflictDoctor);
         settingsSearchQuery = '';
         settingsSection = sec;
-        openDesktopDrawerId = targetDrawer === 'settings-update-section' ? null : targetDrawer;
+        openDesktopDrawerId =
+          targetDrawer === 'settings-update-section' || targetDrawer === 'settings-agy-cli-section' ? null : targetDrawer;
         render();
-        if (targetDrawer === 'settings-update-section') {
-          document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (targetDrawer === 'settings-update-section' || targetDrawer === 'settings-agy-cli-section') {
+          document.getElementById(targetDrawer)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         if (targetDrawer === 'settings-folders-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
         if (targetDrawer === 'settings-autorules-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip) void controlTaxonomy('get');
@@ -1647,6 +1890,52 @@ function bindEvents(data: OverviewPayload): void {
     const cur = overview?.settings.appearance.theme ?? data.settings.appearance.theme;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     void updateSettingPatch({ appearance: { theme: next } });
+  });
+
+  // 跨页签公共交互：Antigravity CLI (agy) 缺失引导弹窗与设置页内多入口一键安装/重新检测/推迟/复制命令
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.agy-cli-install-btn')) {
+    btn.addEventListener('click', () => {
+      void runAgyCliInstall(Boolean(btn.closest('#agy-cli-missing-dialog')));
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.agy-cli-recheck-btn')) {
+    btn.addEventListener('click', () => {
+      void runAgyCliRecheck();
+    });
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.agy-cli-copy-cmd-btn')) {
+    btn.addEventListener('click', () => {
+      void copyAgyCliManualCommand();
+    });
+  }
+  document.getElementById('agy-cli-dialog-defer-btn')?.addEventListener('click', () => {
+    void deferAgyCliPrompt();
+  });
+  const handleAgyCliDialogClose = () => {
+    if (agyCliInstalling) return;
+    const installedNow = Boolean(
+      overview?.agyCliStatus?.available ||
+      (agyCliInstallResult?.ok && agyCliInstallResult.agyCliStatus?.available)
+    );
+    if (installedNow) {
+      agyCliDialogKeepOpenAfterInstall = false;
+      agyCliDialogDismissedThisSession = true;
+      render();
+      void refreshOverview(false);
+    } else {
+      void deferAgyCliPrompt();
+    }
+  };
+  document.getElementById('agy-cli-dialog-close-btn')?.addEventListener('click', handleAgyCliDialogClose);
+  document.getElementById('agy-cli-dialog-done-btn')?.addEventListener('click', () => {
+    agyCliDialogKeepOpenAfterInstall = false;
+    agyCliDialogDismissedThisSession = true;
+    render();
+    void refreshOverview(false);
+  });
+  const cliBackdrop = document.getElementById('agy-cli-missing-backdrop');
+  cliBackdrop?.addEventListener('click', (ev) => {
+    if (ev.target === cliBackdrop) handleAgyCliDialogClose();
   });
 
   const bindEnableQuotaMonitor = () => {

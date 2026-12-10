@@ -7,7 +7,13 @@ import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
 import { scanStorageWaste, cleanStorageItems } from '../core/cache-cleaner.js';
 import { controlTaxonomy, validateInput } from '../core/control-actions.js';
-import { probeAgyCliStatusAsync } from '../core/agy-cli.js';
+import {
+  attachAgyCliInstallMeta,
+  clearAgyCliCache,
+  getAgyCliInstallPlan,
+  probeAgyCliStatusAsync
+} from '../core/agy-cli.js';
+import { installOfficialAgyCli } from '../core/agy-cli-installer.js';
 import { loadTaxonomyStore } from '../core/session-taxonomy.js';
 import {
   collectEquivalentProjectKeysForAction,
@@ -472,6 +478,20 @@ const TOOLS: McpToolDefinition[] = [
     },
     _meta: { ui: { visibility: ['app'] } }
   },
+  {
+    name: 'app_agy_cli_control',
+    title: 'Antigravity CLI Detection & Installer',
+    description: '内部视图工具：检测本机 agy CLI 可用性、按用户显式确认从 Google 官方渠道安全下载校验并安装 agy CLI、推迟或恢复缺失提示、或复制官方终端安装命令。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'recheck', 'install', 'defer_prompt', 'reset_prompt', 'copy_command'] }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 
@@ -592,10 +612,9 @@ async function buildOverviewFresh(
   const uiLocale = resolvePluginUiLocale(settings.localization);
   // 与 quota 和 SQLite 查询并发执行 agy CLI 探测并兜底异常，避免未装 CLI 时串行拉长首屏或拖垮整个概览接口。
   const agyCliStatusPromise = mode === 'dashboard'
-    ? probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }).catch(() => ({
-        available: false,
-        checkedAtMs: Date.now()
-      }))
+    ? probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }).catch(() =>
+        attachAgyCliInstallMeta({ available: false, checkedAtMs: Date.now() }, { locale: uiLocale })
+      )
     : Promise.resolve(undefined);
   const quota = await getQuotaForSettings(settings, options?.forceRefresh);
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
@@ -1234,6 +1253,61 @@ startStdioMcpServer({
           };
         }
         const error = `Unknown plugin update action: ${action}`;
+        return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
+      }
+      case 'app_agy_cli_control': {
+        const action = typeof args.action === 'string' ? args.action : 'status';
+        const currentSettings = loadSettings(dataDir);
+        const uiLocale = resolvePluginUiLocale(currentSettings.localization);
+        if (action === 'status' || action === 'recheck') {
+          if (action === 'recheck') clearAgyCliCache();
+          const agyCliStatus = await probeAgyCliStatusAsync({ forceRefresh: action === 'recheck' }).catch(() =>
+            attachAgyCliInstallMeta({ available: false, checkedAtMs: Date.now() }, { locale: uiLocale })
+          );
+          const nextSettings =
+            agyCliStatus.available && currentSettings.agyCli?.installPromptDeferred
+              ? saveSettings(dataDir, { agyCli: { installPromptDeferred: false, deferredAtMs: 0 } })
+              : currentSettings;
+          return {
+            content: [{ type: 'text', text: agyCliStatus.available ? (agyCliStatus.version || 'available') : 'missing' }],
+            structuredContent: { ok: true, agyCliStatus, settings: nextSettings }
+          };
+        }
+        if (action === 'install') {
+          const res = await installOfficialAgyCli({ locale: uiLocale });
+          const nextSettings =
+            res.ok && res.agyCliStatus.available && currentSettings.agyCli?.installPromptDeferred
+              ? saveSettings(dataDir, { agyCli: { installPromptDeferred: false, deferredAtMs: 0 } })
+              : currentSettings;
+          return {
+            content: [{ type: 'text', text: res.ok ? res.message : (res.error || 'install_failed') }],
+            structuredContent: { ...res, settings: nextSettings },
+            isError: !res.ok
+          };
+        }
+        if (action === 'defer_prompt' || action === 'reset_prompt') {
+          const deferred = action === 'defer_prompt';
+          const nextSettings = saveSettings(dataDir, {
+            agyCli: {
+              installPromptDeferred: deferred,
+              deferredAtMs: deferred ? Date.now() : 0
+            }
+          });
+          return {
+            content: [{ type: 'text', text: deferred ? 'deferred' : 'reset' }],
+            structuredContent: { ok: true, settings: nextSettings }
+          };
+        }
+        if (action === 'copy_command') {
+          const plan = getAgyCliInstallPlan({ locale: uiLocale });
+          const res = copyTextToSystemClipboard(plan.manualInstallCommand, uiLocale);
+          return {
+            content: [{ type: 'text', text: res.message }],
+            structuredContent: { ...res, command: plan.manualInstallCommand },
+            isError: !res.ok
+          };
+        }
+        const error = `Unknown agy CLI action: ${action}`;
         return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
       }
       case 'app_conflict_doctor': {

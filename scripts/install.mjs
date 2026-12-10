@@ -539,6 +539,13 @@ export async function runInstall(options = {}) {
   const enableResult = noEnable ? { attempted: false, ok: false, reason: 'skipped' } : tryEnableViaAgyCli();
   if (enableResult.ok) {
     log(`[install] 已通过 agy CLI 确认启用插件：${PLUGIN_NAME}`);
+  } else if (enableResult.reason === 'not_found') {
+    const manualCmd =
+      process.platform === 'win32'
+        ? 'irm https://antigravity.google/cli/install.ps1 | iex'
+        : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+    log('[install] 提示：未检测到本机 agy CLI（未安装时，后台自动命名不可用，桌宠问答与思考摘要将降级为离线模式）。');
+    log(`[install] 可先继续使用其余功能，稍后在 Prism Suite 偏好设置中一键安装，或运行官方命令：${manualCmd}`);
   }
 
   const refreshResult = noRefresh

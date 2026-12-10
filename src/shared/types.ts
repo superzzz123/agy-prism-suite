@@ -61,6 +61,13 @@ export type FastUpstreamChannel = 'release' | 'main';
 export type PluginUpdateChannel = 'release' | 'main';
 export type PluginInstallMode = 'git-link' | 'git-copy' | 'release-copy' | 'unknown';
 
+export interface AgyCliSettings {
+  /** 用户是否已推迟启动/进入面板时的缺失 agy CLI 安装引导弹窗 */
+  installPromptDeferred: boolean;
+  /** 最近一次推迟提示的时间戳（毫秒，0 表示未推迟） */
+  deferredAtMs: number;
+}
+
 export interface PluginUpdateSettings {
   channel: PluginUpdateChannel;
   repoUrl: string;
@@ -455,6 +462,7 @@ export interface PluginSettings {
   performance: PerformanceSettings;
   workspaceUx: WorkspaceUxSettings;
   updates: PluginUpdateSettings;
+  agyCli: AgyCliSettings;
   layer2Cdp: Layer2CdpSettings;
 }
 
@@ -1339,6 +1347,30 @@ export interface AgyCliStatus {
   path?: string;
   version?: string;
   checkedAtMs: number;
+  /** 当前运行平台（darwin / win32 / linux） */
+  platform?: NodeJS.Platform;
+  /** 官方默认安装路径 */
+  defaultInstallPath?: string;
+  /** 官方手动终端安装命令（供一键复制兜底） */
+  manualInstallCommand?: string;
+  /** 当前环境是否支持插件内置一键安装 */
+  canAutoInstall?: boolean;
+  /** 不支持自动安装时的说明 */
+  unsupportedReason?: string;
+}
+
+export interface AgyCliInstallResult {
+  ok: boolean;
+  installedAtMs: number;
+  alreadyInstalled?: boolean;
+  version?: string;
+  installedPath?: string;
+  needsRestartForHooks?: boolean;
+  message: string;
+  steps: string[];
+  manualCommand: string;
+  agyCliStatus: AgyCliStatus;
+  error?: string;
 }
 
 export interface OverviewPayload {

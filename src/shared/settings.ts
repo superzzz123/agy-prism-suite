@@ -152,6 +152,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     channel: 'release',
     repoUrl: DEFAULT_PLUGIN_REPO_URL
   },
+  agyCli: {
+    installPromptDeferred: false,
+    deferredAtMs: 0
+  },
   layer2Cdp: {
     enabled: false,
     autoRelaunchCdp: true,
@@ -382,6 +386,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const perfRaw = asRecord(obj.performance);
   const uxRaw = asRecord(obj.workspaceUx);
   const updRaw = asRecord(obj.updates);
+  const agyCliRaw = asRecord(obj.agyCli);
   const l2 = asRecord(obj.layer2Cdp);
 
   // 与旧字段 modules.fastTools / modules.autoTitle 保持双向兼容
@@ -516,6 +521,13 @@ export function mergeSettings(raw: unknown): PluginSettings {
     updates: {
       channel: (updRaw.channel === 'main' ? 'main' : 'release') as PluginUpdateChannel,
       repoUrl: normalizePluginRepoUrl(updRaw.repoUrl)
+    },
+    agyCli: {
+      installPromptDeferred: bool(agyCliRaw, 'installPromptDeferred', d.agyCli.installPromptDeferred),
+      deferredAtMs:
+        typeof agyCliRaw.deferredAtMs === 'number' && Number.isFinite(agyCliRaw.deferredAtMs) && agyCliRaw.deferredAtMs >= 0
+          ? Math.trunc(agyCliRaw.deferredAtMs)
+          : d.agyCli.deferredAtMs
     },
     layer2Cdp: {
       enabled: bool(l2, 'enabled', d.layer2Cdp.enabled),
@@ -679,6 +691,7 @@ export function saveSettings(
     performance: mergeSec(current.performance, patchObj.performance),
     workspaceUx: mergeSec(current.workspaceUx, patchObj.workspaceUx),
     updates: mergeSec(current.updates, patchObj.updates),
+    agyCli: mergeSec(current.agyCli, patchObj.agyCli),
     layer2Cdp: mergedL2
   });
 
@@ -701,7 +714,7 @@ export const SETTINGS_BUNDLE_SCHEMA = 'agy-prism-suite-settings-v1';
 const MAX_IMPORT_BYTES = 256 * 1024;
 export const KNOWN_SETTING_SECTIONS = [
   'appearance', 'modules', 'autoTitle', 'fastSuite', 'localization', 'defaultModel',
-  'quota', 'telemetry', 'notifications', 'updates', 'layer2Cdp',
+  'quota', 'telemetry', 'notifications', 'updates', 'agyCli', 'layer2Cdp',
   'performance', 'workspaceUx'
 ] as const;
 

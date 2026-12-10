@@ -43,6 +43,7 @@ import {
 import { BUILTIN_APP_LOCALE_PACKS, RESERVED_FUTURE_LOCALES, tPlugin } from '../i18n/app-registry.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import type {
+  AgyCliInstallResult,
   ConfigBackupMode,
   ConfigBackupSummary,
   LocalBackupFileEntry,
@@ -145,6 +146,11 @@ export interface SettingsRenderCtx {
   pluginUpdateApplyingForce?: boolean;
   pluginUpdateForceConfirmOpen?: boolean;
   pluginUpdateTip?: string;
+  agyCliInstalling?: boolean;
+  agyCliChecking?: boolean;
+  agyCliCmdCopied?: boolean;
+  agyCliInstallResult?: AgyCliInstallResult | null;
+  agyCliTip?: string;
   esc: (s: string) => string;
   fmtTime: (ms: number) => string;
   uiText: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
@@ -488,6 +494,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   ] as const) add('diagnostics', id, st(labelKey), st(metaKey), extra);
   add('diagnostics', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 强制更新 覆盖 本地修改 版本 升级 日志 update check force overwrite upgrade release changelog version', false, '', 'settings-update-section');
   add('diagnostics', 'updates.github', st('set.search.githubTitle'), st('set.search.githubMeta'), 'github 开源 仓库 源码 链接 反馈 release issues repo open source link', false, '', 'settings-update-section');
+  add('diagnostics', 'agyCli.install', st('set.search.agyCliTitle'), st('set.search.agyCliMeta'), 'agy cli install 安装 自动命名 桌宠 思考摘要 antigravity cli missing defer 推迟 探测 检测', false, '', 'settings-agy-cli-section');
   return items;
 }
 
@@ -2135,7 +2142,17 @@ ${customAuroraColors.map((hex, idx) => `
   </div>` : ''}
 </div>`;
 
-  const windowDrawerBody = `<div class="ps-grid-2-flush">
+  const agyCliMissing = data.agyCliStatus?.available === false;
+  const agyCliBusy = Boolean(desktopCtx?.agyCliInstalling || desktopCtx?.agyCliChecking);
+  const agyCliCanAuto = data.agyCliStatus?.canAutoInstall !== false;
+  const thoughtCliWarnHtml = agyCliMissing && d.enabled && d.thoughtSummary
+    ? `<div class="ps-update-warn ps-cli-inline-warn" role="status"><span>${esc(st('set.agyCli.desktopThoughtWarn'))}</span><div class="ps-cli-inline-actions">${agyCliCanAuto ? renderPsActionButton({ label: st(desktopCtx?.agyCliInstalling ? 'set.agyCli.installingBtn' : 'set.agyCli.installSettingsBtn'), variant: 'primary', extraClass: 'ps-btn-xs agy-cli-install-btn', disabled: agyCliBusy, esc }) : ''}${renderPsActionButton({ label: st(desktopCtx?.agyCliChecking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'), extraClass: 'ps-btn-xs agy-cli-recheck-btn', disabled: agyCliBusy, esc })}</div></div>`
+    : '';
+  const mascotCliWarnHtml = agyCliMissing && d.enabled && d.mascot
+    ? `<div class="ps-update-warn ps-cli-inline-warn" role="status"><span>${esc(st('set.agyCli.desktopMascotWarn'))}</span><div class="ps-cli-inline-actions">${agyCliCanAuto ? renderPsActionButton({ label: st(desktopCtx?.agyCliInstalling ? 'set.agyCli.installingBtn' : 'set.agyCli.installSettingsBtn'), variant: 'primary', extraClass: 'ps-btn-xs agy-cli-install-btn', disabled: agyCliBusy, esc }) : ''}${renderPsActionButton({ label: st(desktopCtx?.agyCliChecking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'), extraClass: 'ps-btn-xs agy-cli-recheck-btn', disabled: agyCliBusy, esc })}</div></div>`
+    : '';
+
+  const windowDrawerBody = `${thoughtCliWarnHtml}<div class="ps-grid-2-flush">
 ${DESKTOP_SUBFEATURES.map((item, idx) => {
     const sfLabel = st(`set.desk.sf.${item.prop}`);
     const sfMeta = st(`set.desk.sf.${item.prop}Desc`);
@@ -2210,7 +2227,7 @@ ${renderPsSettingRow({
 ${auroraPaletteBlock}`;
 
   const pickHint = st('set.mascot.pickHint', {}, '选择出战宠物（最多 6 只）');
-  const mascotDrawerBody = `
+  const mascotDrawerBody = `${mascotCliWarnHtml}
 ${renderPsSettingRow({
     label: st('set.mascot.enable'),
     meta: st('set.mascot.enableDesc'),
@@ -2497,6 +2514,15 @@ ${activePresetLoc.examples.map(
       : `<span class="ps-foot-hint">${esc(st('set.at.instantHint'))}</span>`;
 
   const agyCliMissing = data.agyCliStatus?.available === false;
+  const agyCliBusy = Boolean(ctx.agyCliInstalling || ctx.agyCliChecking);
+  const agyCliCanAuto = data.agyCliStatus?.canAutoInstall !== false;
+  const agyCliInlineFeedback = ctx.agyCliInstalling
+    ? `<div class="ps-update-status-line">${esc(st('set.agyCli.installingMsg'))}</div>`
+    : ctx.agyCliInstallResult
+      ? `<div class="ps-update-result ${ctx.agyCliInstallResult.ok ? 'is-ok' : 'is-error'}"><div class="ps-update-result-head">${esc(ctx.agyCliInstallResult.message)}</div></div>`
+      : ctx.agyCliTip
+        ? `<div class="ps-foot-hint">${esc(ctx.agyCliTip)}</div>`
+        : '';
 
   return `
 <div class="ps-stack-16">
@@ -2506,7 +2532,7 @@ ${renderPsPageHeader(
         `${agyCliMissing ? renderPsStatusBadge(st('set.at.cliMissingBadge'), 'warning', false, esc) : ''}${renderPsSwitch({ key: 'autoTitle.enabled', label: st('set.home.modAtAria'), checked: at.enabled, esc })}`,
         esc
       )}
-${agyCliMissing ? `<div class="ps-update-warn" role="alert"><strong>${esc(st('set.at.cliMissingTitle'))}</strong> · ${esc(st('set.at.cliMissingDesc'))}</div>` : ''}
+${agyCliMissing ? `<div class="ps-update-warn ps-cli-inline-warn" role="alert"><div><strong>${esc(st('set.at.cliMissingTitle'))}</strong> · ${esc(st('set.at.cliMissingDesc'))}</div><div class="ps-cli-inline-actions">${agyCliCanAuto ? renderPsActionButton({ label: st(ctx.agyCliInstalling ? 'set.agyCli.installingBtn' : 'set.agyCli.installSettingsBtn'), variant: 'primary', extraClass: 'ps-btn-xs agy-cli-install-btn', disabled: agyCliBusy, esc }) : ''}${renderPsActionButton({ label: st(ctx.agyCliChecking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'), extraClass: 'ps-btn-xs agy-cli-recheck-btn', disabled: agyCliBusy, esc })}${renderPsActionButton({ label: st(ctx.agyCliCmdCopied ? 'set.agyCli.copiedCmdBtn' : 'set.agyCli.copyCmdBtn'), extraClass: 'ps-btn-xs agy-cli-copy-cmd-btn', disabled: Boolean(ctx.agyCliInstalling), esc })}</div>${agyCliInlineFeedback}</div>` : ''}
 
 <div class="ps-stack-8">
 ${renderPsSectionLabel(st('set.at.strategySection'), undefined, esc)}
@@ -3180,6 +3206,8 @@ ${renderPsActionButton({
       )}
 </div>
 
+${renderSettingsAgyCliSection(ctx)}
+
 ${renderSettingsUpdateSection(ctx)}
 
 ${renderStorageAudit(ctx)}
@@ -3214,6 +3242,306 @@ ${audits
           'ps-audit-card'
         )}
 </div>
+</div>
+`;
+}
+
+function renderAgyCliImpactBox(
+  st: (key: string, params?: Record<string, string | number>, fallback?: string) => string,
+  esc: (s: string) => string
+): string {
+  const impacts: ReadonlyArray<{ title: string; tag: string; tone: 'danger' | 'warning'; desc: string }> = [
+    {
+      title: st('set.agyCli.impactAutoTitle'),
+      tag: st('set.agyCli.impactAutoTitleTag'),
+      tone: 'danger',
+      desc: st('set.agyCli.impactAutoTitleDesc')
+    },
+    {
+      title: st('set.agyCli.impactMascot'),
+      tag: st('set.agyCli.impactMascotTag'),
+      tone: 'warning',
+      desc: st('set.agyCli.impactMascotDesc')
+    },
+    {
+      title: st('set.agyCli.impactThought'),
+      tag: st('set.agyCli.impactThoughtTag'),
+      tone: 'warning',
+      desc: st('set.agyCli.impactThoughtDesc')
+    }
+  ];
+  return `
+<div class="ps-cli-impact-box">
+  <div class="ps-cli-impact-head">${esc(st('set.agyCli.impactHeading'))}</div>
+  <ul class="ps-cli-impact-list">
+    ${impacts
+      .map(
+        (item) => `<li class="ps-cli-impact-item">
+      <div class="ps-cli-impact-item-top">
+        <span class="ps-cli-impact-name">${esc(item.title)}</span>
+        ${renderPsStatusBadge(item.tag, item.tone, false, esc)}
+      </div>
+      <div class="ps-cli-impact-desc">${esc(item.desc)}</div>
+    </li>`
+      )
+      .join('')}
+  </ul>
+</div>
+<div class="ps-cli-unaffected">${esc(st('set.agyCli.unaffectedNote'))}</div>`;
+}
+
+function renderAgyCliInstallFeedback(
+  st: (key: string, params?: Record<string, string | number>, fallback?: string) => string,
+  esc: (s: string) => string,
+  opts: {
+    installing?: boolean;
+    result?: AgyCliInstallResult | null;
+    tip?: string;
+  }
+): string {
+  if (opts.installing) {
+    return `<div class="ps-update-status-line" role="status">${esc(st('set.agyCli.installingMsg'))}</div>`;
+  }
+  const blocks: string[] = [];
+  if (opts.result) {
+    const res = opts.result;
+    blocks.push(`
+<div class="ps-update-result ${res.ok ? 'is-ok' : 'is-error'}" role="status">
+  <div class="ps-update-result-head">${esc(res.message)}</div>
+  ${res.steps.length > 0 ? `<ul class="ps-update-steps">${res.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}
+  ${res.ok && res.needsRestartForHooks ? `<div class="ps-update-restart">${esc(st('set.agyCli.restartHookHint'))}</div>` : ''}
+</div>`);
+  }
+  if (opts.tip) {
+    blocks.push(`<div class="ps-foot-hint" role="status">${esc(opts.tip)}</div>`);
+  }
+  return blocks.join('');
+}
+
+function renderAgyCliManualCmdStrip(
+  st: (key: string, params?: Record<string, string | number>, fallback?: string) => string,
+  esc: (s: string) => string,
+  manualCommand: string,
+  disabled: boolean,
+  copied = false
+): string {
+  return `
+<div class="ps-cli-cmd-strip">
+  <div class="ps-cli-cmd-copy">
+    <span class="ps-cli-cmd-label">${esc(st('set.agyCli.manualCmdLabel'))}</span>
+    <code class="ps-cli-cmd-code ps-mono">${esc(manualCommand)}</code>
+  </div>
+  ${renderPsActionButton({
+    label: st(copied ? 'set.agyCli.copiedCmdBtn' : 'set.agyCli.copyCmdBtn'),
+    extraClass: 'ps-btn-xs agy-cli-copy-cmd-btn',
+    disabled,
+    esc
+  })}
+</div>`;
+}
+
+/** 渲染设置中心（首页缺失态 / 运行诊断页常驻）的 Antigravity CLI (agy) 检测与一键安装卡片。 */
+export function renderSettingsAgyCliSection(ctx: SettingsRenderCtx): string {
+  const { data, esc, agyCliInstalling, agyCliChecking, agyCliCmdCopied, agyCliInstallResult, agyCliTip } = ctx;
+  const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
+    settingsText(ctx, key, fallback, params, data);
+
+  const cli = data.agyCliStatus;
+  const available = cli?.available === true;
+  const deferred = Boolean(!available && data.settings.agyCli?.installPromptDeferred);
+  const busy = Boolean(agyCliInstalling || agyCliChecking);
+  const canAutoInstall = cli?.canAutoInstall !== false;
+  const defaultPath = cli?.defaultInstallPath || '~/.local/bin/agy';
+  const manualCommand = cli?.manualInstallCommand || 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+
+  const statusBadge = available
+    ? renderPsStatusBadge(st('set.agyCli.badgeReady'), 'ok', false, esc)
+    : deferred
+      ? `${renderPsStatusBadge(st('set.agyCli.badgeMissing'), 'warning', false, esc)}${renderPsStatusBadge(st('set.agyCli.badgeDeferred'), 'muted', false, esc)}`
+      : renderPsStatusBadge(st('set.agyCli.badgeMissing'), 'warning', false, esc);
+
+  const rowMeta = available
+    ? st('set.agyCli.rowMetaReady', { ver: cli?.version || 'available', path: cli?.path || 'PATH' })
+    : deferred
+      ? st('set.agyCli.rowMetaDeferred')
+      : st('set.agyCli.rowMetaMissing');
+
+  const sectionMeta = available ? (cli?.version || 'ready') : st('set.agyCli.badgeMissing');
+
+  const installBtnLabel = agyCliInstalling
+    ? st('set.agyCli.installingBtn')
+    : agyCliInstallResult && !agyCliInstallResult.ok
+      ? st('set.agyCli.retryBtn')
+      : st('set.agyCli.installSettingsBtn');
+
+  const feedbackHtml = renderAgyCliInstallFeedback(st, esc, {
+    installing: agyCliInstalling,
+    result: agyCliInstallResult,
+    tip: agyCliTip
+  });
+
+  const missingDetailsHtml = !available
+    ? `
+<details class="ps-cli-details"${agyCliInstallResult && !agyCliInstallResult.ok ? ' open' : ''}>
+  <summary>
+    <span>${esc(st('set.agyCli.viewImpactToggle'))}</span>
+    ${renderSettingsIcon('chevron-down', 13, 'ps-ico-muted')}
+  </summary>
+  <div class="ps-cli-details-body">
+    ${renderAgyCliImpactBox(st, esc)}
+    ${cli?.unsupportedReason ? `<div class="ps-update-warn" role="alert">${esc(cli.unsupportedReason)}</div>` : `<div class="ps-cli-source-meta">${esc(st('set.agyCli.sourceNote', { path: defaultPath }))}</div>`}
+    ${renderAgyCliManualCmdStrip(st, esc, manualCommand, Boolean(agyCliInstalling), Boolean(agyCliCmdCopied))}
+  </div>
+</details>`
+    : '';
+
+  return `
+<div id="settings-agy-cli-section" class="ps-stack-8">
+${renderPsSectionLabel(st('set.agyCli.section'), sectionMeta, esc)}
+${renderPsPanelCard(
+    `
+${renderPsSettingRow({
+      label: st('set.agyCli.rowTitle'),
+      meta: rowMeta,
+      actionHtml: `
+<div class="ps-btn-row ps-update-actions">
+  ${statusBadge}
+  ${!available && canAutoInstall ? renderPsActionButton({
+    id: 'settings-agy-cli-install-btn',
+    label: installBtnLabel,
+    variant: 'primary',
+    extraClass: 'agy-cli-install-btn',
+    disabled: busy,
+    esc
+  }) : ''}
+  ${renderPsActionButton({
+    id: 'settings-agy-cli-recheck-btn',
+    label: st(agyCliChecking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'),
+    extraClass: 'agy-cli-recheck-btn',
+    disabled: busy,
+    esc
+  })}
+</div>`,
+      esc
+    })}
+${feedbackHtml ? `<section id="agy-cli-action-panel" class="ps-update-panel">${feedbackHtml}</section>` : ''}
+${missingDetailsHtml}
+`
+  )}
+</div>
+`;
+}
+
+/** 渲染首次/未推迟进入工作台检测到缺少 agy CLI 时的安装引导弹窗。 */
+export function renderAgyCliMissingDialog(opts: {
+  data: OverviewPayload;
+  installing?: boolean;
+  checking?: boolean;
+  cmdCopied?: boolean;
+  installResult?: AgyCliInstallResult | null;
+  tip?: string;
+  esc: (s: string) => string;
+  uiText: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
+}): string {
+  const { data, installing = false, checking = false, cmdCopied = false, installResult = null, tip = '', esc, uiText } = opts;
+  const ctx: SettingsExtraCtx = { data, uiText };
+  const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
+    settingsText(ctx, key, fallback, params, data);
+
+  const cli = data.agyCliStatus;
+  const installedNow = Boolean(cli?.available || (installResult?.ok && installResult.agyCliStatus?.available));
+  const busy = installing || checking;
+  const canAutoInstall = cli?.canAutoInstall !== false;
+  const defaultPath = cli?.defaultInstallPath || '~/.local/bin/agy';
+  const manualCommand = installResult?.manualCommand || cli?.manualInstallCommand || 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+
+  const feedbackHtml = renderAgyCliInstallFeedback(st, esc, {
+    installing,
+    result: installResult,
+    tip
+  });
+
+  const primaryBtnLabel = installing
+    ? st('set.agyCli.installingBtn')
+    : installResult && !installResult.ok
+      ? st('set.agyCli.retryBtn')
+      : st('set.agyCli.installBtn');
+
+  return `
+<div id="agy-cli-missing-backdrop" class="ps-cli-modal-backdrop" data-cli-installing="${installing ? '1' : '0'}">
+  <section
+    id="agy-cli-missing-dialog"
+    class="ps-cli-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="agy-cli-dialog-title"
+    aria-describedby="agy-cli-dialog-sub"
+    tabindex="-1"
+  >
+    <div class="ps-cli-modal-head">
+      <div class="ps-cli-modal-head-left">
+        <span class="ps-icon-chip ${installedNow ? 'is-ok' : 'is-warn'}">${renderSettingsIcon('terminal', 16)}</span>
+        <div class="ps-cli-modal-title-wrap">
+          <div class="ps-cli-modal-title-row">
+            <h2 id="agy-cli-dialog-title" class="ps-cli-modal-title">${esc(st('set.agyCli.dialogTitle'))}</h2>
+            ${renderPsStatusBadge(st(installedNow ? 'set.agyCli.badgeReady' : 'set.agyCli.badgeMissing'), installedNow ? 'ok' : 'warning', false, esc)}
+          </div>
+          <p id="agy-cli-dialog-sub" class="ps-cli-modal-sub">${esc(st('set.agyCli.dialogSubtitle'))}</p>
+        </div>
+      </div>
+      <button
+        type="button"
+        id="agy-cli-dialog-close-btn"
+        class="ps-cli-modal-close"
+        aria-label="${esc(st('set.agyCli.closeAria'))}"
+        ${installing ? 'disabled' : ''}
+      >${renderSettingsIcon('x', 15)}</button>
+    </div>
+
+    <div class="ps-cli-modal-body">
+      ${!installedNow ? renderAgyCliImpactBox(st, esc) : ''}
+      ${feedbackHtml}
+      ${!installedNow ? (
+        cli?.unsupportedReason
+          ? `<div class="ps-update-warn" role="alert">${esc(cli.unsupportedReason)}</div>`
+          : `<div class="ps-cli-source-meta">${esc(st('set.agyCli.sourceNote', { path: defaultPath }))}</div>`
+      ) : ''}
+      ${!installedNow ? renderAgyCliManualCmdStrip(st, esc, manualCommand, installing, cmdCopied) : ''}
+    </div>
+
+    <div class="ps-cli-modal-foot">
+      ${installedNow
+        ? renderPsActionButton({
+            id: 'agy-cli-dialog-done-btn',
+            label: st('set.agyCli.doneBtn'),
+            variant: 'primary',
+            esc
+          })
+        : `
+        ${renderPsActionButton({
+          id: 'agy-cli-dialog-recheck-btn',
+          label: st(checking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'),
+          extraClass: 'agy-cli-recheck-btn',
+          disabled: busy,
+          esc
+        })}
+        ${renderPsActionButton({
+          id: 'agy-cli-dialog-defer-btn',
+          label: st('set.agyCli.deferBtn'),
+          disabled: installing,
+          esc
+        })}
+        ${canAutoInstall ? renderPsActionButton({
+          id: 'agy-cli-dialog-install-btn',
+          label: primaryBtnLabel,
+          variant: 'primary',
+          extraClass: 'agy-cli-install-btn',
+          disabled: busy,
+          esc
+        }) : ''}
+      `}
+    </div>
+  </section>
 </div>
 `;
 }
@@ -3479,11 +3807,14 @@ export function renderSettingsView(ctx: SettingsRenderCtx): string {
   const hasQuery = Boolean(query.trim());
   const t = (key: string, fallback = '') => settingsText(ctx, `set.search.${key}`, fallback, {}, data);
 
+  const showHomeAgyCliCard = data.agyCliStatus?.available === false || Boolean(ctx.agyCliInstalling || ctx.agyCliInstallResult);
+
   let contentHtml = '';
   if (activePage === 'home') {
     contentHtml = `
 <div class="ps-stack-20">
 ${renderSettingsStatusStrip(data, esc, ctx)}
+${showHomeAgyCliCard ? renderSettingsAgyCliSection(ctx) : ''}
 ${renderSettingsQuickControls(data, esc, ctx.settingsBackupTip, ctx)}
 ${renderSettingsModuleGrid(data, esc, ctx)}
 ${renderSettingsUpdateSection(ctx)}
