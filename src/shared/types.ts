@@ -901,6 +901,8 @@ export interface SessionListItem {
   forkStepIndex?: number | null;
   worktreeId?: string | null;
   worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  mainRepoPath?: string | null;
 }
 
 export interface WorkspaceTreeEntry {
@@ -1377,12 +1379,21 @@ export interface UpstreamHealthPulse {
 }
 
 /** 磁盘审计的可回收数据类别。 */
-export type StorageWasteCategory = 'orphan_brain' | 'cli_noise' | 'electron_cache' | 'crash_dumps' | 'browser_recordings' | 'expired_wal';
+export type StorageWasteCategory =
+  | 'orphan_brain'
+  | 'orphan_worktree'
+  | 'cli_noise'
+  | 'electron_cache'
+  | 'crash_dumps'
+  | 'browser_recordings'
+  | 'expired_wal';
 
 /** 磁盘候选清理条目及安全判定。 */
 export interface StorageWasteItem {
   id: string; category: StorageWasteCategory; label: string; relPath: string; bytes: number;
   itemCount: number; lastModifiedMs: number; ageDays: number; safeToClean: boolean; reason: string;
+  /** 孤儿 Git Worktree 附加元信息（分支、主仓与脏状态） */
+  worktreeMeta?: { branch: string; mainRepoName: string; dirty: boolean; changedCount: number; untrackedCount: number };
 }
 
 /** 磁盘审计扫描结果。 */
@@ -1443,7 +1454,9 @@ export interface FileQuickLookPayload {
   blocked?: boolean; binary?: boolean; content: string; symbols: FileQuickLookSymbol[];
   tableData?: { headers: string[]; rows: string[][]; totalRows: number; truncated: boolean };
   imageDataUrl?: string; imageMime?: string;
-  gitDiff?: { available: boolean; changed: boolean; addedLines: number; removedLines: number; unifiedDiff: string; source?: 'working' | 'commit'; commitHash?: string };
+  gitDiff?: { available: boolean; changed: boolean; addedLines: number; removedLines: number; unifiedDiff: string; source?: 'working' | 'commit' | 'worktree_vs_main'; commitHash?: string };
+  /** 当预览文件位于 Git Worktree 时携带工作树上下文 */
+  worktree?: { isWorktree: boolean; branch: string; worktreeName: string; mainRepoPath: string; mainFileExists: boolean };
   error?: string;
 }
 

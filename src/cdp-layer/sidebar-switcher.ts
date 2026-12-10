@@ -60,6 +60,8 @@ export interface SwitcherSessionItem {
   activeSubagentCount?: number; thinkingActive?: boolean;
   updatedAtMs?: number; lastModifiedMs?: number; pinned?: boolean; starred?: boolean; archived?: boolean;
   folderId?: string | null; tags?: readonly string[]; sortOrder?: number;
+  forkedFromConversationId?: string; forkStepIndex?: number | null; childForkIds?: readonly string[];
+  worktreeId?: string | null; worktreeBranch?: string | null; worktreePath?: string | null; mainRepoPath?: string | null;
 }
 
 /** 分类覆盖合并后的排序结果，分数越高越靠前。@author wangrong */

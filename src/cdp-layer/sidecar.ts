@@ -44,6 +44,7 @@ import {
   normalizeTaxonomyProjectArgs,
   normalizeWorkspacePathKey
 } from '../core/taxonomy-project-resolver.js';
+import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
@@ -932,8 +933,12 @@ export interface Layer2BridgeDispatchContext {
 
 function bridgeWorkspaceRoots(ctx: Layer2BridgeDispatchContext, conversationId?: string): string[] {
   const analytics = ctx.analyticsService ?? analyticsService;
+  const sessionDir = analytics.resolveSessionWorkspaceDir(conversationId);
+  const wtInfo = sessionDir ? resolveGitWorktreeInfo(sessionDir) : null;
+  const mainRepoDir = wtInfo?.isWorktree && wtInfo.mainRepoPath ? wtInfo.mainRepoPath : null;
   const raw = [
-    analytics.resolveSessionWorkspaceDir(conversationId),
+    sessionDir,
+    mainRepoDir,
     ...analytics.listRecentWorkspaces(12).map((item) => item.path),
     process.cwd()
   ].filter((p): p is string => Boolean(p));
@@ -1006,9 +1011,12 @@ function findMatchingAllowedRoot(
 }
 
 function resolveBridgeFile(body: Record<string, unknown>, ctx: Layer2BridgeDispatchContext): { rootDir: string; relPath: string } {
-  validateInput(body, { rootDir: 'string', relPath: 'string', filePath: 'string' });
+  validateInput(body, { rootDir: 'string', relPath: 'string', filePath: 'string', conversationId: 'string' });
   const explicit = typeof body.rootDir === 'string' ? body.rootDir.trim() : '';
-  const allowedRoots = bridgeWorkspaceRoots(ctx);
+  const cid = typeof body.conversationId === 'string' && isSafeConversationId(body.conversationId.trim())
+    ? body.conversationId.trim()
+    : undefined;
+  const allowedRoots = bridgeWorkspaceRoots(ctx, cid);
   if (explicit) {
     if (!isAbsolute(explicit) || !findMatchingAllowedRoot(explicit, allowedRoots)) {
       throw new Error('安全拦截：指定的 rootDir 超出已授权工作区范围');
@@ -1074,11 +1082,12 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
   try {
     switch (body.type) {
       case 'file_quicklook': {
-        validateInput(body, { startLine: 'number', endLine: 'number', mode: 'string', includeDiff: 'boolean' });
+        validateInput(body, { startLine: 'number', endLine: 'number', mode: 'string', includeDiff: 'boolean', compareWithMain: 'boolean', conversationId: 'string' });
         if (body.mode !== undefined && !['source', 'rendered', 'table', 'image', 'diff', 'locked'].includes(String(body.mode))) throw new Error('快览 mode 无效');
         const { rootDir, relPath } = resolveBridgeFile(body, ctx);
         const payload = await buildFileQuickLook(rootDir, relPath, { startLine: body.startLine as number | undefined,
-          endLine: body.endLine as number | undefined, mode: body.mode as FileQuickLookMode | undefined, includeDiff: body.includeDiff as boolean | undefined });
+          endLine: body.endLine as number | undefined, mode: body.mode as FileQuickLookMode | undefined,
+          includeDiff: body.includeDiff as boolean | undefined, compareWithMain: body.compareWithMain === true });
         reply({ type: 'file_quicklook_result', payload }); return;
       }
       case 'session_taxonomy': {
@@ -1195,6 +1204,13 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           }
           if (Object.hasOwn(taxonomy.sessions, cid)) applyTaxonomyOverride(item, taxonomy.sessions[cid]);
           else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
+          const summaryMeta = summaries.get(cid);
+          if (summaryMeta) {
+            if (summaryMeta.worktreePath) item.worktreePath = summaryMeta.worktreePath;
+            if (summaryMeta.worktreeBranch) item.worktreeBranch = summaryMeta.worktreeBranch;
+            if (summaryMeta.mainRepoPath) item.mainRepoPath = summaryMeta.mainRepoPath;
+            if (summaryMeta.forkedFromConversationId) item.forkedFromConversationId = summaryMeta.forkedFromConversationId;
+          }
         }
         const allSessions = [...byId.values()];
         const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, taxonomy);
@@ -1789,7 +1805,11 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     });
   } else if (body.type === 'open_local_file' && typeof body.filePath === 'string' && body.filePath.trim()) {
     const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
-    const allowedRoots = [...bridgeWorkspaceRoots(ctx), storageDir];
+    const activeCid =
+      typeof body.conversationId === 'string' && isSafeConversationId(body.conversationId.trim())
+        ? body.conversationId.trim()
+        : undefined;
+    const allowedRoots = [...bridgeWorkspaceRoots(ctx, activeCid), storageDir];
     const parsedFile = resolveAuthorizedOpenLocalFile(body.filePath, allowedRoots);
     if (!parsedFile) {
       notifyToast(pickLocaleText(uiLocale, '安全拦截：禁止打开工作区范围之外的本地文件', 'Security block: refusing to open file outside authorized workspaces'));

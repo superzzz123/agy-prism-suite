@@ -5222,8 +5222,11 @@ function bootstrapLayer2(): void {
     } catch { return raw; }
   };
   const previewRequest = async (req: QuickLookOpenRequest): Promise<FileQuickLookPayload | void> => {
+    const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;
     const result = await requestBridge<Layer2BridgeResponses['file_quicklook_result']>('file_quicklook', {
-      rootDir: req.rootDir, relPath: req.relPath, startLine: req.line, mode: req.mode || 'source', includeDiff: true
+      rootDir: req.rootDir, relPath: req.relPath, startLine: req.line, mode: req.mode || 'source', includeDiff: true,
+      ...(req.compareWithMain ? { compareWithMain: true } : {}),
+      ...(activeCid ? { conversationId: activeCid } : {})
     }, 'file_quicklook_result');
     if (disposed) return;
     const payload = result?.payload;
@@ -5232,17 +5235,22 @@ function bootstrapLayer2(): void {
     return { ...payload, rootDir: req.rootDir, relPath: req.relPath };
   };
   let absolutePreviewSequence = 0;
-  const openQuickLook = async (raw: string, line?: number, mode: 'source' | 'diff' = 'source') => {
+  const openQuickLook = async (raw: string, line?: number, mode: 'source' | 'diff' = 'source', compareWithMain = false) => {
     if (!uxCfg.quickLookEnabled || !quickLookCtrl) { showHostToast(cdpT('请先开启文件快览', 'Enable File Quick Look first')); return; }
     const sequence = ++absolutePreviewSequence;
     const filePath = normalizeFilePath(raw);
+    const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;
     const rootDir = cachedSwitcherData?.rootDir || '';
     const slashPath = filePath.replace(/\\/g, '/');
     const slashRoot = rootDir.replace(/\\/g, '/').replace(/\/$/, '');
     const relPath = slashRoot && slashPath.startsWith(`${slashRoot}/`) ? slashPath.slice(slashRoot.length + 1)
       : !/^(?:\/|[A-Za-z]:)/.test(slashPath) ? slashPath : '';
-    if (relPath) { await quickLookCtrl.openFile({ rootDir, relPath, line, mode }); return; }
-    const result = await requestBridge<Layer2BridgeResponses['file_quicklook_result']>('file_quicklook', { filePath, startLine: line, mode, includeDiff: true }, 'file_quicklook_result');
+    if (relPath) { await quickLookCtrl.openFile({ rootDir, relPath, line, mode, ...(compareWithMain ? { compareWithMain: true } : {}) }); return; }
+    const result = await requestBridge<Layer2BridgeResponses['file_quicklook_result']>('file_quicklook', {
+      filePath, startLine: line, mode, includeDiff: true,
+      ...(compareWithMain ? { compareWithMain: true } : {}),
+      ...(activeCid ? { conversationId: activeCid } : {})
+    }, 'file_quicklook_result');
     if (disposed || sequence !== absolutePreviewSequence) return;
     if (result?.payload && (result.payload.ok || result.payload.blocked || result.payload.mode === 'locked')) quickLookCtrl?.renderPayload(result.payload);
     else showHostToast(result?.payload?.error || cdpT('文件预览失败，请重试', 'File preview failed, please retry'));
@@ -5312,13 +5320,43 @@ function bootstrapLayer2(): void {
       storage.setItem(SIDEBAR_SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAtMs: Date.now(), data: snapshot }));
     } catch { /* 存储受限或超限时静默降级，不影响主流程。 */ }
   }
+  function resolveActiveSessionWorktree(): { worktreePath: string; mainRepoPath: string; branch?: string } | null {
+    const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
+    if (!activeCid || !cachedSwitcherData?.sessions?.length) return null;
+    const activeSession = cachedSwitcherData.sessions.find((s) => s.conversationId === activeCid);
+    if (activeSession?.worktreePath && activeSession?.mainRepoPath) {
+      return {
+        worktreePath: activeSession.worktreePath,
+        mainRepoPath: activeSession.mainRepoPath,
+        ...(activeSession.worktreeBranch ? { branch: activeSession.worktreeBranch } : {})
+      };
+    }
+    return null;
+  }
   function syncActiveConversationId(nextId: string | undefined) {
     const cleanId = nextId?.trim() || '';
+    let rootDirChanged = false;
     if (cachedSwitcherData) {
-      cachedSwitcherData = { ...cachedSwitcherData, activeConversationId: cleanId };
+      const targetSession = cleanId
+        ? cachedSwitcherData.sessions?.find((item) => item.conversationId === cleanId)
+        : undefined;
+      const targetRoot = targetSession?.worktreePath || targetSession?.mainRepoPath || '';
+      const nextRootDir = targetRoot && targetRoot !== cachedSwitcherData.rootDir ? targetRoot : cachedSwitcherData.rootDir;
+      rootDirChanged = Boolean(targetRoot && targetRoot !== cachedSwitcherData.rootDir);
+      cachedSwitcherData = {
+        ...cachedSwitcherData,
+        activeConversationId: cleanId,
+        ...(nextRootDir ? { rootDir: nextRootDir } : {})
+      };
       persistSidebarSnapshot(cachedSwitcherData);
     }
-    sidebarSwitcherCtrl?.setData({ activeConversationId: cleanId });
+    sidebarSwitcherCtrl?.setData({
+      activeConversationId: cleanId,
+      ...(rootDirChanged && cachedSwitcherData?.rootDir ? { rootDir: cachedSwitcherData.rootDir } : {})
+    });
+    if (rootDirChanged) {
+      void refreshSwitcher();
+    }
   }
   const applySwitcherData = (data: SidebarSwitcherDataPayload) => {
     const convState = detectCurrentConversationState();
@@ -5646,9 +5684,11 @@ function bootstrapLayer2(): void {
         const filePath = normalizeFilePath(match.path);
         const startLine = Math.max(1, match.line - 3);
         const endLine = match.endLine ? Math.max(match.endLine + 2, match.line + 4) : match.line + 8;
+        const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;
         const result = await requestBridge<Layer2BridgeResponses['file_quicklook_result']>('file_quicklook', {
           ...(/^(?:\/|[A-Za-z]:)/.test(filePath) ? { filePath } : { rootDir: cachedSwitcherData?.rootDir, relPath: filePath }),
-          startLine, endLine, mode: 'source'
+          startLine, endLine, mode: 'source',
+          ...(activeCid ? { conversationId: activeCid } : {})
         }, 'file_quicklook_result');
         if (disposed) return null;
         const payload = result?.payload;
@@ -5679,7 +5719,17 @@ function bootstrapLayer2(): void {
       onRequestPreview: previewRequest, onAddQuoteChip: addQuote,
       onOpenExternal: (req) => {
         if (req.rootDir === 'snippet') { showHostToast(cdpT('临时代码块未对应本地文件', 'Temporary code block has no local file')); return; }
-        postBridge({ type: 'open_local_file', filePath: joinWorkspaceFile(req.rootDir, req.relPath), line: req.line, action: 'default' });
+        const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;
+        postBridge({
+          type: 'open_local_file',
+          filePath: joinWorkspaceFile(req.rootDir, req.relPath),
+          line: req.line,
+          action: 'default',
+          ...(activeCid ? { conversationId: activeCid } : {})
+        });
+      },
+      onOpenMainFile: (req) => {
+        void quickLookCtrl?.openFile({ rootDir: req.mainRepoPath, relPath: req.relPath, line: req.line, mode: 'source' });
       },
       onClose: () => { absolutePreviewSequence++; }, onShowToast: showHostToast };
     quickLookCtrl = new QuickLookPreviewController(quickLookOptions);
@@ -5932,6 +5982,7 @@ function bootstrapLayer2(): void {
       taxonomyEnabled: () => uxCfg.taxonomyEnabled !== false,
       codeFoldEnabled: () => CFG.flags.codeFold !== false,
       resolveWorkspaceRoot: () => cachedSwitcherData?.rootDir || '',
+      resolveWorktreeContext: resolveActiveSessionWorktree,
       interceptDocumentContextMenu: CFG.flags.contextMenuBtw !== false,
       onNewSession: createSessionInScope,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
@@ -5948,7 +5999,10 @@ function bootstrapLayer2(): void {
       },
       onSessionAction: sessionAction,
       onAutoTitleAction: (payload) => postBridge({ type: 'auto_title_action', ...payload }),
-      onFileAction: (payload) => postBridge({ type: 'open_local_file', ...payload }),
+      onFileAction: (payload) => {
+        const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;
+        postBridge({ type: 'open_local_file', ...payload, ...(activeCid ? { conversationId: activeCid } : {}) });
+      },
       onOpenUrlInInternalBrowser: ({ url, target }) => { void openUrlInInternalBrowser(url, target); },
       onOpenUrlInDefaultBrowser: ({ url, target }) => { void openUrlInDefaultBrowser(url, target); },
       onCopyUrl: ({ url }) => {

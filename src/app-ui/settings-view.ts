@@ -1705,7 +1705,7 @@ function renderStorageAudit(ctx: SettingsRenderCtx): string {
   const selected = scan?.ok ? scan.items.filter((item) => item.safeToClean && selectedIds.has(item.id)) : [];
   const bytes = selected.reduce((sum, item) => sum + Math.max(0, item.bytes), 0);
   const busy = Boolean(ctx.storageScanning || ctx.storageCleaning);
-  const categories = [['orphan_brain', '孤儿 brain/'], ['cli_noise', '临时 CLI 残余'], ['electron_cache', 'Electron 缓存'], ['crash_dumps', '崩溃转储'], ['browser_recordings', '浏览器录屏'], ['expired_wal', '过期 WAL']] as const;
+  const categories = [['orphan_brain', '孤儿 brain/'], ['orphan_worktree', '孤儿 Worktree'], ['cli_noise', '临时 CLI 残余'], ['electron_cache', 'Electron 缓存'], ['crash_dumps', '崩溃转储'], ['browser_recordings', '浏览器录屏'], ['expired_wal', '过期 WAL']] as const;
   return `<div class="ps-stack-8">${renderPsSectionLabel(t('title'), t('manual'), esc)}
 ${renderPsPanelCard(`<div class="ps-row"><span class="ps-row-meta">${esc(t('hint'))}</span>
 ${renderPsActionButton({ id: 'storage-scan-btn', label: t(ctx.storageScanning ? 'scanning' : 'scan', ctx.storageScanning ? '扫描中…' : '扫描可释放空间'), disabled: busy, esc })}</div>

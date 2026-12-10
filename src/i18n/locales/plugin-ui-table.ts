@@ -102,6 +102,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["scan","扫描可释放空间","Scan reclaimable space"],
     ["protectedHint","以下受保护项不可勾选：","以下受保護項無法勾選：","Protected items cannot be selected:"],
     ["orphan_brain","孤立会话缓存","Orphan session cache"],
+    ["orphan_worktree","孤立分支工作树","孤立分支工作樹","Orphan Git worktrees"],
     ["cli_noise","终端临时文件","終端暫存檔","Terminal temporary files"],
     ["electron_cache","应用缓存","應用程式快取","App cache"],
     ["crash_dumps","崩溃转储","當機傾印","Crash dumps"],

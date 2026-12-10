@@ -5,12 +5,21 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
+import { normalizeWorkspacePathKey } from '../shared/path-key.js';
 import { isSafeConversationId, isSensitiveFilePath, redactSecrets } from '../shared/security-utils.js';
 import type { StorageAuditScanResult, StorageCleanResult, StorageWasteCategory, StorageWasteItem } from '../shared/types.js';
+import {
+  inspectWorktreeDirtyStatus,
+  listGitWorktrees,
+  removeOrphanWorktreeSafe,
+  resolveGitWorktreeInfo
+} from './git-worktree.js';
 
 /** 显式根目录可将扫描完全隔离到调用方的环境。@author wangrong */
 export interface StorageScanOptions {
   antigravityDir?: string; dataDir?: string; electronUserDataDir?: string; activeConversationIds?: Set<string>;
+  /** 显式补充要盘点孤儿 Git Worktree 的主仓库路径列表（隔离环境与测试专用） */
+  worktreeMainRepoPaths?: string[];
   orphanDays?: number; walRetentionDays?: number; nowMs?: number; locale?: string;
 }
 
@@ -39,12 +48,12 @@ function buildProtectedNotes(locale?: string): string[] {
     pickLocaleText(locale, '符号链接及其父路径、包含受保护内容的目录整体拒绝清理；仅处理重新扫描后明确选中的白名单条目。', 'Symlinks and directories containing protected items are rejected; only explicitly checked items after rescan are cleaned.')
   ];
 }
-type Eligibility = 'always' | 'orphan' | 'scratch' | 'backup' | 'wal';
-interface Candidate { item: StorageWasteItem; path: string; root: string; eligibility: Eligibility; stat: Stats; }
+type Eligibility = 'always' | 'orphan' | 'scratch' | 'backup' | 'wal' | 'worktree';
+interface Candidate { item: StorageWasteItem; path: string; root: string; eligibility: Eligibility; stat: Stats; worktreeMainRepo?: string; }
 interface TreeSize { bytes: number; count: number; lastModifiedMs: number; safe: boolean; reason: string; }
 interface ScanContext {
   report: StorageAuditScanResult; candidates: Map<string, Candidate>; antigravityRoot?: string; dataRoot?: string;
-  orphanDays: number; walDays: number; active: { ids: Set<string>; complete: boolean }; now: number; locale?: string;
+  orphanDays: number; walDays: number; active: { ids: Set<string>; complete: boolean; workspaceKeys: Set<string>; mainRepoPaths: Set<string> }; now: number; locale?: string;
 }
 
 function clampDays(value: number | undefined, fallback: number): number {
@@ -136,9 +145,42 @@ function listChildren(path: string): string[] {
   return stat.isDirectory() ? readdirSync(path).sort() : [];
 }
 
-function readActiveIds(root: string | undefined, provided?: Set<string>): { ids: Set<string>; complete: boolean } {
+function parseWorkspaceUrisLight(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  let list: string[] = [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) list = parsed.filter((x): x is string => typeof x === 'string');
+    } catch {
+      list = [trimmed];
+    }
+  } else {
+    list = trimmed.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+  }
+  const out: string[] = [];
+  for (const uri of list) {
+    let p = uri;
+    if (/^file:\/\//i.test(p)) {
+      try {
+        const url = new URL(p);
+        p = decodeURIComponent(url.pathname);
+        if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
+      } catch {
+        continue;
+      }
+    }
+    if (p && isAbsolute(p)) out.push(p);
+  }
+  return out;
+}
+
+function readActiveIds(root: string | undefined, provided?: Set<string>): { ids: Set<string>; complete: boolean; workspaceKeys: Set<string>; mainRepoPaths: Set<string> } {
   const ids = new Set([...provided ?? []].filter((id) => typeof id === 'string' && isSafeConversationId(id) && id === id.trim()));
-  const result = { ids, complete: true };
+  const workspaceKeys = new Set<string>();
+  const mainRepoPaths = new Set<string>();
+  const result = { ids, complete: true, workspaceKeys, mainRepoPaths };
   if (!root) return result;
   const database = join(root, 'conversation_summaries.db');
   let db: SqliteDatabase | undefined;
@@ -148,8 +190,26 @@ function readActiveIds(root: string | undefined, provided?: Set<string>): { ids:
       assertNoLinks(database);
       if (!stat.isFile() || !DatabaseSyncClass || !inside(root, realpathSync(database))) throw new Error('无法安全读取会话索引');
       db = new DatabaseSyncClass(database, { readOnly: true });
-      for (const row of db.prepare('SELECT conversation_id FROM conversation_summaries').all()) {
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = db.prepare('SELECT conversation_id, workspace_uris FROM conversation_summaries').all();
+      } catch {
+        rows = db.prepare('SELECT conversation_id FROM conversation_summaries').all();
+      }
+      for (const row of rows) {
         if (typeof row.conversation_id === 'string' && isSafeConversationId(row.conversation_id)) ids.add(row.conversation_id);
+        for (const wsPath of parseWorkspaceUrisLight(row.workspace_uris)) {
+          const norm = normalizeWorkspacePathKey(wsPath);
+          if (norm) workspaceKeys.add(norm);
+          try {
+            const realNorm = normalizeWorkspacePathKey(realpathSync(wsPath));
+            if (realNorm) workspaceKeys.add(realNorm);
+          } catch {
+            // 目录已移除时忽略 realpath
+          }
+          const wt = resolveGitWorktreeInfo(wsPath);
+          if (wt?.isGitRepo && wt.mainRepoPath) mainRepoPaths.add(wt.mainRepoPath);
+        }
       }
     }
   } catch { result.complete = false; }
@@ -157,13 +217,145 @@ function readActiveIds(root: string | undefined, provided?: Set<string>): { ids:
   try {
     const conversations = join(root, 'conversations');
     for (const name of listChildren(conversations)) {
-      if (!name.endsWith('.pb')) continue;
+      // 同时覆盖旧版 .pb 与 Antigravity v2.39+ 的 .db 会话文件，杜绝将活跃新会话误判为孤儿
+      if (!name.endsWith('.pb') && !name.endsWith('.db')) continue;
       const id = name.slice(0, -3);
       const stat = lstatSync(join(conversations, name));
       if (!stat.isSymbolicLink() && stat.isFile() && isSafeConversationId(id)) ids.add(id);
     }
   } catch { result.complete = false; }
   return result;
+}
+
+/** 轻量只读统计 Worktree 目录大小与最新修改时间（跳过 .git 指针文件，不触发敏感段拦截，单目录上限 20,000 项）。 */
+function measureWorktreeSize(wtPath: string): { bytes: number; count: number; lastModifiedMs: number } {
+  const result = { bytes: 0, count: 0, lastModifiedMs: 0 };
+  let visited = 0;
+  const walk = (dir: string, depth: number) => {
+    if (visited > 20_000 || depth > 32) return;
+    let entries: string[];
+    try { entries = readdirSync(dir); } catch { return; }
+    for (const name of entries) {
+      if (visited > 20_000) return;
+      visited += 1;
+      if (name === '.git' || name === 'node_modules') continue;
+      const full = join(dir, name);
+      try {
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        result.lastModifiedMs = Math.max(result.lastModifiedMs, st.mtimeMs);
+        if (st.isFile()) {
+          result.bytes += st.size;
+          result.count += 1;
+        } else if (st.isDirectory()) {
+          walk(full, depth + 1);
+        }
+      } catch {
+        // 忽略无权访问条目
+      }
+    }
+  };
+  try {
+    const rootStat = lstatSync(wtPath);
+    result.lastModifiedMs = rootStat.mtimeMs;
+    if (rootStat.isDirectory()) walk(wtPath, 0);
+  } catch {
+    // 忽略异常
+  }
+  return result;
+}
+
+function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[]): void {
+  const loc = context.locale;
+  const candidateMainRepos = new Set<string>();
+  for (const p of context.active.mainRepoPaths) candidateMainRepos.add(p);
+  for (const p of explicitMainRepos ?? []) {
+    if (typeof p === 'string' && isAbsolute(p)) {
+      const wt = resolveGitWorktreeInfo(p);
+      if (wt?.isGitRepo && wt.mainRepoPath) candidateMainRepos.add(wt.mainRepoPath);
+    }
+  }
+  if (context.antigravityRoot) {
+    for (const child of listChildren(join(context.antigravityRoot, 'worktrees'))) {
+      const childPath = join(context.antigravityRoot, 'worktrees', child);
+      const wt = resolveGitWorktreeInfo(childPath);
+      if (wt?.isWorktree && wt.mainRepoPath) candidateMainRepos.add(wt.mainRepoPath);
+    }
+  }
+
+  const seenWorktrees = new Set<string>();
+  for (const mainRepo of candidateMainRepos) {
+    const mainRepoName = basename(mainRepo) || mainRepo;
+    for (const entry of listGitWorktrees(mainRepo)) {
+      if (entry.isMain || entry.bare || entry.prunable) continue;
+      const wtNorm = normalizeWorkspacePathKey(entry.path);
+      if (!wtNorm || seenWorktrees.has(wtNorm)) continue;
+      seenWorktrees.add(wtNorm);
+      // 只要仍有活跃会话引用该 Worktree，绝不纳入孤儿候选
+      if (context.active.workspaceKeys.has(wtNorm)) continue;
+      const wtStat = statIfExists(entry.path);
+      if (!wtStat || wtStat.isSymbolicLink() || !wtStat.isDirectory()) continue;
+      const size = measureWorktreeSize(entry.path);
+      const ageDays = Math.max(0, Math.floor((context.now - size.lastModifiedMs) / DAY_MS));
+      if (ageDays < context.orphanDays) continue;
+
+      const dirty = inspectWorktreeDirtyStatus(entry.path);
+      const id = createHash('sha256').update(`orphan_worktree:${mainRepo}:${entry.path}`).digest('hex').slice(0, 24);
+      if (context.candidates.has(id)) continue;
+
+      const safeToClean = context.active.complete && !entry.locked && !dirty.dirty;
+      const branchLabel = entry.branch || (entry.head ? `detached@${entry.head.slice(0, 7)}` : 'detached');
+      const reason = !context.active.complete
+        ? pickLocaleText(loc, '会话索引读取不完整，无法确认该 Worktree 是否活跃，已锁定保护', 'Session index incomplete; worktree locked for safety')
+        : entry.locked
+          ? pickLocaleText(loc, '该 Git Worktree 已被 Git 锁定（locked），禁止清理', 'Git worktree is locked; cleanup disabled')
+          : dirty.dirty
+            ? pickLocaleText(
+                loc,
+                '检测到未提交改动（已修改 {changed} / 未跟踪 {untracked}），已锁定禁止清理',
+                'Uncommitted changes detected ({changed} modified / {untracked} untracked); locked to prevent data loss',
+                undefined,
+                { changed: dirty.changedCount, untracked: dirty.untrackedCount }
+              )
+            : pickLocaleText(
+                loc,
+                '无活跃会话关联且工作树干净（{days} 天未动），将通过 git worktree remove 安全移除',
+                'No active sessions and clean working tree ({days}d idle); will remove safely via git worktree remove',
+                undefined,
+                { days: ageDays }
+              );
+
+      const item: StorageWasteItem = {
+        id,
+        category: 'orphan_worktree',
+        label: redactSecrets(
+          pickLocaleText(loc, `孤儿分支工作树（${mainRepoName} · ⎇ ${branchLabel}）`, `Orphan Worktree (${mainRepoName} · ⎇ ${branchLabel})`)
+        ),
+        relPath: redactSecrets(entry.path),
+        bytes: size.bytes,
+        itemCount: Math.max(1, size.count),
+        lastModifiedMs: size.lastModifiedMs,
+        ageDays,
+        safeToClean,
+        reason,
+        worktreeMeta: {
+          branch: branchLabel,
+          mainRepoName,
+          dirty: dirty.dirty,
+          changedCount: dirty.changedCount,
+          untrackedCount: dirty.untrackedCount
+        }
+      };
+      context.candidates.set(id, {
+        item,
+        path: entry.path,
+        root: mainRepo,
+        eligibility: 'worktree',
+        stat: wtStat,
+        worktreeMainRepo: mainRepo
+      });
+    }
+  }
 }
 
 function inspectTree(path: string, root: string): TreeSize {
@@ -257,9 +449,9 @@ function scanCandidates(options?: StorageScanOptions): ScanContext {
   const loc = options?.locale;
   const now = Number.isFinite(options?.nowMs) ? options!.nowMs! : Date.now();
   const report: StorageAuditScanResult = { ok: true, scannedAtMs: now, totalBytes: 0, reclaimableBytes: 0,
-    byCategory: { orphan_brain: { count: 0, bytes: 0 }, cli_noise: { count: 0, bytes: 0 }, electron_cache: { count: 0, bytes: 0 },
+    byCategory: { orphan_brain: { count: 0, bytes: 0 }, orphan_worktree: { count: 0, bytes: 0 }, cli_noise: { count: 0, bytes: 0 }, electron_cache: { count: 0, bytes: 0 },
       crash_dumps: { count: 0, bytes: 0 }, browser_recordings: { count: 0, bytes: 0 }, expired_wal: { count: 0, bytes: 0 } }, items: [], protectedNotes: buildProtectedNotes(loc) };
-  const context: ScanContext = { report, candidates: new Map(), now, orphanDays: clampDays(options?.orphanDays, 14), walDays: clampDays(options?.walRetentionDays, 14), active: { ids: new Set(), complete: true }, locale: loc };
+  const context: ScanContext = { report, candidates: new Map(), now, orphanDays: clampDays(options?.orphanDays, 14), walDays: clampDays(options?.walRetentionDays, 14), active: { ids: new Set(), complete: true, workspaceKeys: new Set(), mainRepoPaths: new Set() }, locale: loc };
   try {
     const configuredRoot = options?.antigravityDir || join(homedir(), '.gemini', 'antigravity');
     context.antigravityRoot = safeRoot(configuredRoot);
@@ -302,6 +494,7 @@ function scanCandidates(options?: StorageScanOptions): ScanContext {
         addCandidate(context, context.dataRoot, join(context.dataRoot, 'wal', name), 'expired_wal', pickLocaleText(loc, '过期撤销快照', 'Expired WAL undo snapshot'), 'wal');
       }
     }
+    scanOrphanWorktrees(context, options?.worktreeMainRepoPaths);
   } catch (error) { report.ok = false; report.error = errorMessage(error); }
   // 汇总按候选项计算；根目录相同的缓存已去重，避免重复计算可回收空间。
   report.items = [...context.candidates.values()].map((candidate) => candidate.item).sort((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id));
@@ -368,6 +561,26 @@ export function cleanStorageItems(itemIds: string[], options?: StorageCleanOptio
     seen.add(id);
     if (reason || !candidate) { result.skipped.push({ id: redactSecrets(id), reason }); continue; }
     try {
+      if (candidate.eligibility === 'worktree') {
+        const mainRepo = candidate.worktreeMainRepo;
+        if (!mainRepo) throw new Error('缺少归属主仓库信息，已拒绝清理 Worktree');
+        context.active = readActiveIds(context.antigravityRoot, options?.activeConversationIds);
+        const wtNorm = normalizeWorkspacePathKey(candidate.path);
+        if (!context.active.complete || (wtNorm && context.active.workspaceKeys.has(wtNorm))) {
+          throw new Error('该 Worktree 已关联活跃会话或索引不完整，已拒绝清理');
+        }
+        const dirty = inspectWorktreeDirtyStatus(candidate.path);
+        if (dirty.dirty) {
+          throw new Error(dirty.error || '该 Worktree 存在未提交或未跟踪改动，已锁定禁止清理');
+        }
+        if (!options?.dryRun) {
+          const removed = removeOrphanWorktreeSafe(mainRepo, candidate.path);
+          if (!removed.ok) throw new Error(removed.error || 'git worktree remove 执行失败');
+        }
+        result.cleanedIds.push(id);
+        result.freedBytes += candidate.item.bytes;
+        continue;
+      }
       const tree = verifyCandidate(candidate, context, options);
       // 删除前再检查根与自身，目录内容已由上一步完整递归核查；不允许直接清理白名单根。
       const stat = validateTarget(candidate.path, candidate.root);

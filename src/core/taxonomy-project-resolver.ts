@@ -17,6 +17,8 @@ export interface ProjectSummaryLike {
   projectId?: string;
   projectLabel?: string;
   workspacePaths?: string[];
+  worktreePath?: string;
+  mainRepoPath?: string;
   lastModifiedMs?: number;
 }
 
@@ -121,11 +123,43 @@ export function collectProjectIdentityIndex(
   const pathToProjectIds = new Map<string, Set<string>>();
   const rawFormsByNormPath = new Map<string, Set<string>>();
 
+  // 优先收集主仓路径 -> 官方 UUID 映射，便于把同主仓的 Git Worktree Fork 会话自动归并到主仓逻辑项目
+  const mainRepoPathToPids = new Map<string, Set<string>>();
   for (const row of summaries.values()) {
     const pid = normalizeUuidProjectKey(row.projectId || '');
+    if (!UUID_RE.test(pid)) continue;
+    const candidatePaths = row.mainRepoPath
+      ? [row.mainRepoPath]
+      : (row.workspacePaths ?? []).map((v) => v.trim()).filter(Boolean);
+    for (const mp of candidatePaths) {
+      const norm = normalizeWorkspacePathKey(mp);
+      if (!norm) continue;
+      let ids = mainRepoPathToPids.get(norm);
+      if (!ids) {
+        ids = new Set<string>();
+        mainRepoPathToPids.set(norm, ids);
+      }
+      ids.add(pid);
+    }
+  }
+
+  for (const row of summaries.values()) {
+    let pid = normalizeUuidProjectKey(row.projectId || '');
+    const mainNorm = row.mainRepoPath ? normalizeWorkspacePathKey(row.mainRepoPath) : '';
+    const mainPids = mainNorm ? mainRepoPathToPids.get(mainNorm) : undefined;
+    // 若当前摘要是 Git Worktree 且主仓存在唯一官方 UUID，归并到主仓项目避免侧栏分裂出独立假项目
+    if (row.worktreePath && mainPids && mainPids.size === 1) {
+      const canonicalMainPid = mainPids.values().next().value!;
+      if (!pid || !UUID_RE.test(pid)) {
+        pid = canonicalMainPid;
+      }
+    }
     if (!pid) continue;
-    const paths = (row.workspacePaths ?? []).map((value) => value.trim()).filter(Boolean);
-    const firstPath = paths[0] || '';
+    const rawPaths = (row.workspacePaths ?? []).map((value) => value.trim()).filter(Boolean);
+    const paths = row.mainRepoPath && !rawPaths.includes(row.mainRepoPath)
+      ? [row.mainRepoPath, ...rawPaths]
+      : rawPaths;
+    const firstPath = row.mainRepoPath || paths[0] || '';
     const dirName = firstPath ? extractPathBasename(firstPath) : '';
     const label = (row.projectLabel || '').trim();
     const rank = label ? (label !== dirName ? 2 : 1) : 0;

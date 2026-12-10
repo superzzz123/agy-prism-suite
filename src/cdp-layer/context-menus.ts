@@ -34,6 +34,8 @@ export interface ContextMenuCallbacks {
   accentPreset?: PrismAccentPreset | (() => PrismAccentPreset | undefined);
   installedApps: InstalledAppSummary[];
   resolveWorkspaceRoot?: () => string;
+  /** 若当前活跃会话位于 Git Worktree，返回其 Worktree 与主仓路径以便文件菜单提供主仓对照入口 */
+  resolveWorktreeContext?: () => { worktreePath: string; mainRepoPath: string; branch?: string } | null;
   interceptDocumentContextMenu?: boolean;
   onBeforeOpenMenu?: () => void;
   onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void;
@@ -1554,6 +1556,35 @@ export class PrismContextMenuController {
         icon: 'folder', label: revealLabel(),
         run: () => this.cb.onFileAction({ filePath: ft.rawUri, action: 'reveal' })
       },
+      ...(() => {
+        const wt = this.cb.resolveWorktreeContext?.();
+        if (!wt?.worktreePath || !wt.mainRepoPath) return [];
+        const slashWt = wt.worktreePath.replace(/\\/g, '/').replace(/\/$/, '');
+        const slashFile = ft.filePath.replace(/\\/g, '/');
+        const insideWt = slashFile.toLowerCase().startsWith(`${slashWt.toLowerCase()}/`);
+        const rel = insideWt ? slashFile.slice(slashWt.length + 1) : '';
+        const mainFilePath = rel ? `${wt.mainRepoPath.replace(/[\\/]$/, '')}/${rel}` : '';
+        const items: MenuEntry[] = [];
+        if (mainFilePath) {
+          items.push({
+            icon: 'diff',
+            label: cdpT('对比主仓同名文件', 'Compare with Main Repo'),
+            run: () => this.cb.onQuickLookFile?.({ filePath: ft.rawUri, line: ft.line, mode: 'diff' })
+          });
+          items.push({
+            icon: 'open',
+            label: cdpT('在主仓打开对应文件', 'Open in Main Repo'),
+            run: () => this.cb.onFileAction({ filePath: mainFilePath, action: 'default', line: ft.line, col: ft.col })
+          });
+        }
+        items.push({
+          icon: 'folder',
+          label: cdpT('打开当前 Worktree 根目录', 'Reveal Worktree Root'),
+          hint: wt.branch ? `⎇ ${wt.branch.slice(0, 14)}` : undefined,
+          run: () => this.cb.onFileAction({ filePath: wt.worktreePath, action: 'reveal' })
+        });
+        return items;
+      })(),
       { divider: true },
       {
         icon: 'copy', label: cdpT('复制文件', 'Copy File'),

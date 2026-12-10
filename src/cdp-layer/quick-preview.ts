@@ -269,6 +269,7 @@ export function buildLineSelectionQuote(filePath: string, lines: readonly string
 /** 文件打开请求，行号使用文件中的绝对行号。@author wangrong */
 export interface QuickLookOpenRequest {
   rootDir: string; relPath: string; line?: number; mode?: FileQuickLookMode; payload?: FileQuickLookPayload; requestId?: number;
+  compareWithMain?: boolean;
 }
 
 /** 只接受实色的可选主题覆盖。@author wangrong */
@@ -284,6 +285,7 @@ export interface QuickLookPreviewOptions {
   onRequestFile?: (req: QuickLookOpenRequest) => FileQuickLookPayload | void | Promise<FileQuickLookPayload | void>;
   onAddQuoteChip?: (chip: QuoteChipItem) => void;
   onOpenExternal?: (req: { rootDir: string; relPath: string; line: number }) => void | Promise<void>;
+  onOpenMainFile?: (req: { mainRepoPath: string; relPath: string; line: number }) => void | Promise<void>;
   onShowToast?: (message: string) => void;
   onClose?: () => void;
 }
@@ -315,6 +317,8 @@ function previewCss(theme: Layer2SurfacePalette & Required<QuickLookThemeOverrid
     .window{position:relative;height:100%;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;animation:enter 120ms cubic-bezier(0.2, 0, 0, 1)}
     header{height:40px;flex:none;display:flex;align-items:center;gap:5px;padding:4px 8px;border-bottom:1px solid var(--border);background:var(--panel);background:color-mix(in srgb,var(--raised) 55%,var(--panel));cursor:move;touch-action:none}
     .tabs{display:flex;flex:1;min-width:35px;gap:4px;overflow:auto}.tab{display:flex;align-items:center;border:1px solid var(--border);border-radius:8px;flex-shrink:0;max-width:150px}.tab button{border:0;background:none;white-space:nowrap}.tab[aria-selected=true]{background:var(--panel);color:var(--accent)}
+    .wt-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:500;background:var(--accent-soft);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 26%,var(--border));white-space:nowrap;max-width:128px;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
+    .wt-btn{white-space:nowrap;flex-shrink:0;font-size:11px;padding:2px 6px}
     .modes{display:flex;flex-shrink:0;background:var(--well);border:1px solid var(--border);padding:2px;border-radius:8px;gap:2px}.modes button{padding:1px 5px;background:transparent;border-color:transparent}.modes [aria-pressed=true]{color:var(--text);background:var(--raised);border-color:var(--border);font-weight:500}
     .outline-wrap{position:relative;display:flex;align-items:center}.outline-wrap select{appearance:none;max-width:110px;padding-right:23px;background:var(--raised)}.outline-wrap svg{position:absolute;right:7px;pointer-events:none;color:var(--muted)}
     [data-wrap]{display:flex;align-items:center;gap:4px;white-space:nowrap}[data-wrap][aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
@@ -416,7 +420,13 @@ export class QuickLookPreviewController {
       tab = { key, request: { ...req }, loading: !req.payload, mode: req.mode ?? req.payload?.mode ?? 'source',
         payload: req.payload, anchorLine: null, startLine: null, endLine: null, searchQuery: '' };
       this.tabs.set(key, tab);
-    } else { tab.request = { ...tab.request, ...req }; if (req.mode) tab.mode = req.mode; if (req.payload) { tab.payload = req.payload; tab.loading = false; tab.error = undefined; } }
+    } else {
+      const compareChanged = Boolean(req.compareWithMain) !== Boolean(tab.request.compareWithMain);
+      tab.request = { ...tab.request, ...req };
+      if (req.mode) tab.mode = req.mode;
+      if (req.payload) { tab.payload = req.payload; tab.loading = false; tab.error = undefined; }
+      else if (compareChanged || req.compareWithMain) { tab.payload = undefined; tab.loading = true; tab.error = undefined; }
+    }
     const requestId = ++this.requestSequence;
     this.requests.set(key, requestId);
     if (!tab.payload) { tab.loading = true; tab.error = undefined; }
@@ -540,7 +550,11 @@ export class QuickLookPreviewController {
       rendered === 'table' ? cdpT('表格', 'Table') : rendered === 'image' ? cdpT('图片', 'Image') : cdpT('渲染', 'Rendered'),
       'Git Diff'
     ];
-    root.querySelector('header')!.innerHTML = `<div class="tabs" role="tablist" aria-label="${escapeHtml(cdpT('已打开文件', 'Open files'))}">${tabs}</div><div class="modes">${(['source', rendered ?? 'rendered', 'diff'] as FileQuickLookMode[]).map((mode, index) => `<button data-mode="${mode}" aria-pressed="${tab.mode === mode}" ${(index === 0 && sourceDisabled) || (index === 1 && (blocked || !rendered)) || (index === 2 && (blocked || !payload?.gitDiff?.available)) ? 'disabled' : ''}>${escapeHtml(modeLabels[index])}</button>`).join('')}</div><button data-wrap aria-label="${escapeHtml(cdpT('自动换行', 'Word wrap'))}" aria-pressed="${!!tab.wrap}" title="${escapeHtml(cdpT('自动换行（Wrap）', 'Toggle word wrap'))}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 16h4"></path></svg>${escapeHtml(cdpT('换行', 'Wrap'))}</button><span class="outline-wrap"><select data-outline aria-label="${escapeHtml(cdpT('符号大纲', 'Symbol outline'))}" ${blocked || !(payload?.symbols?.length) ? 'disabled' : ''}><option value="">${escapeHtml(cdpT('大纲跳转', 'Outline'))}</option>${(payload?.symbols ?? []).map((symbol) => `<option value="${Math.max(1, finiteLine(symbol.line, 1))}">${escapeHtml(symbol.name)}</option>`).join('')}</select><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span><button data-external title="${escapeHtml(cdpT('外部 IDE 打开当前行', 'Open current line in external IDE'))}" ${!payload || payload.blocked || !this.options.onOpenExternal ? 'disabled' : ''}>↗ IDE</button><button data-close aria-label="${escapeHtml(cdpT('关闭快览', 'Close Quick Look'))}">×</button>`;
+    const wt = payload?.worktree?.isWorktree ? payload.worktree : undefined;
+    const wtHtml = wt
+      ? `<span class="wt-badge" title="${escapeHtml(cdpT(`Git Worktree 分支：${wt.branch || wt.worktreeName}`, `Git Worktree branch: ${wt.branch || wt.worktreeName}`))}">⎇ ${escapeHtml(wt.branch || wt.worktreeName || 'worktree')}</span>${wt.mainFileExists ? `<button class="wt-btn" data-wt-compare title="${escapeHtml(cdpT('对比主仓库同名文件差异', 'Compare with same file in main repo'))}">${escapeHtml(cdpT('对比主仓', 'vs Main'))}</button><button class="wt-btn" data-wt-main title="${escapeHtml(cdpT('在主仓库打开对应文件', 'Open corresponding file in main repo'))}">${escapeHtml(cdpT('主仓文件', 'Main File'))}</button>` : ''}`
+      : '';
+    root.querySelector('header')!.innerHTML = `<div class="tabs" role="tablist" aria-label="${escapeHtml(cdpT('已打开文件', 'Open files'))}">${tabs}</div>${wtHtml}<div class="modes">${(['source', rendered ?? 'rendered', 'diff'] as FileQuickLookMode[]).map((mode, index) => `<button data-mode="${mode}" aria-pressed="${tab.mode === mode}" ${(index === 0 && sourceDisabled) || (index === 1 && (blocked || !rendered)) || (index === 2 && (blocked || !payload?.gitDiff?.available)) ? 'disabled' : ''}>${escapeHtml(modeLabels[index])}</button>`).join('')}</div><button data-wrap aria-label="${escapeHtml(cdpT('自动换行', 'Word wrap'))}" aria-pressed="${!!tab.wrap}" title="${escapeHtml(cdpT('自动换行（Wrap）', 'Toggle word wrap'))}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 16h4"></path></svg>${escapeHtml(cdpT('换行', 'Wrap'))}</button><span class="outline-wrap"><select data-outline aria-label="${escapeHtml(cdpT('符号大纲', 'Symbol outline'))}" ${blocked || !(payload?.symbols?.length) ? 'disabled' : ''}><option value="">${escapeHtml(cdpT('大纲跳转', 'Outline'))}</option>${(payload?.symbols ?? []).map((symbol) => `<option value="${Math.max(1, finiteLine(symbol.line, 1))}">${escapeHtml(symbol.name)}</option>`).join('')}</select><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span><button data-external title="${escapeHtml(cdpT('外部 IDE 打开当前行', 'Open current line in external IDE'))}" ${!payload || payload.blocked || !this.options.onOpenExternal ? 'disabled' : ''}>↗ IDE</button><button data-close aria-label="${escapeHtml(cdpT('关闭快览', 'Close Quick Look'))}">×</button>`;
     if (headerOnly) return;
     this.renderBody();
     const input = root.querySelector<HTMLInputElement>('[data-find]')!;
@@ -583,7 +597,12 @@ export class QuickLookPreviewController {
       } else if (!diff.changed || !diff.unifiedDiff.trim()) {
         body.innerHTML = `<div class="locked" role="status"><h3>◇ ${escapeHtml(cdpT('暂无 Git 变更', 'No Git Changes'))}</h3><p>${escapeHtml(cdpT('当前文件在工作区与提交历史中均没有可展示的差异。', 'No working tree or commit diff available for this file.'))}</p></div>`;
       } else {
-        const metaPrefix = diff.source === 'commit' && diff.commitHash ? `${escapeHtml(cdpT(`最近提交 ${diff.commitHash}`, `Latest commit ${diff.commitHash}`))} · ` : '';
+        const metaPrefix =
+          diff.source === 'worktree_vs_main'
+            ? `${escapeHtml(cdpT('与主仓同名文件对比', 'Diff vs Main Repo'))} · `
+            : diff.source === 'commit' && diff.commitHash
+              ? `${escapeHtml(cdpT(`最近提交 ${diff.commitHash}`, `Latest commit ${diff.commitHash}`))} · `
+              : '';
         const diffLines = diff.unifiedDiff.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
         body.innerHTML = `<div class="source"><div class="line diff-meta"><span class="gutter">Δ</span><span class="code">${metaPrefix}${escapeHtml(cdpT(`+${diff.addedLines} / -${diff.removedLines} 行变更`, `+${diff.addedLines} / -${diff.removedLines} lines`))}</span></div>${diffLines.map((line) => `<div class="line ${line.startsWith('+') ? 'diff-add' : line.startsWith('-') ? 'diff-del' : line.startsWith('@@') ? 'diff-meta' : ''}"><span class="gutter"></span><span class="code">${highlightCodeLine(line, 'diff')}</span></div>`).join('')}</div>`;
       }
@@ -641,6 +660,28 @@ export class QuickLookPreviewController {
       const range = computeLineSelectionRange(tab.anchorLine, Number(data.line), event.shiftKey, tab.payload.startLine, tab.payload.startLine + this.getPayloadLines(tab.payload).length - 1);
       Object.assign(tab, range);
       if (!this.syncLineSelectionDom(tab)) { this.renderBody(); this.updateFind(); }
+      return;
+    }
+    if ('wtCompare' in data && tab.payload?.worktree?.isWorktree) {
+      this.openFile({
+        rootDir: tab.payload.rootDir,
+        relPath: tab.payload.relPath,
+        line: tab.startLine ?? tab.request.line,
+        mode: 'diff',
+        compareWithMain: true
+      });
+      return;
+    }
+    if ('wtMain' in data && tab.payload?.worktree?.mainRepoPath) {
+      const mainRepoPath = tab.payload.worktree.mainRepoPath;
+      const line = tab.startLine ?? tab.request.line ?? tab.payload.startLine;
+      if (this.options.onOpenMainFile) {
+        Promise.resolve(this.options.onOpenMainFile({ mainRepoPath, relPath: tab.payload.relPath, line })).catch(() => {
+          this.setStatus(cdpT('主仓文件打开失败', 'Failed to open main repo file'));
+        });
+      } else {
+        this.openFile({ rootDir: mainRepoPath, relPath: tab.payload.relPath, line, mode: 'source' });
+      }
       return;
     }
     if ('external' in data && tab.payload) {

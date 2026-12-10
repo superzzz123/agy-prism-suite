@@ -5,6 +5,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from '
 import { promisify } from 'node:util';
 import { isSensitiveFilePath, redactSecrets } from '../shared/security-utils.js';
 import type { FileQuickLookMode, FileQuickLookPayload, FileQuickLookSymbol } from '../shared/types.js';
+import { diffWorktreeFileAgainstMain, resolveCorrespondingMainFile, resolveGitWorktreeInfo } from './git-worktree.js';
 import { resolveSafeWorkspaceFile } from './workspace-tree.js';
 
 const execFileAsync = promisify(execFile);
@@ -399,7 +400,7 @@ function precheckSensitivePath(rootDir: string, relPath: string): string | null 
 export async function buildFileQuickLook(
   rootDir: string,
   relPath: string,
-  options?: { startLine?: number; endLine?: number; mode?: FileQuickLookMode; includeDiff?: boolean }
+  options?: { startLine?: number; endLine?: number; mode?: FileQuickLookMode; includeDiff?: boolean; compareWithMain?: boolean }
 ): Promise<FileQuickLookPayload> {
   const extension = extname(relPath).toLowerCase();
   const startLine = boundedInteger(options?.startLine, 1, 1, Number.MAX_SAFE_INTEGER - 500);
@@ -417,6 +418,18 @@ export async function buildFileQuickLook(
   }
   result.rootDir = safe.rootDir;
   result.relPath = safe.relPath;
+  const wtInfo = resolveGitWorktreeInfo(safe.rootDir);
+  let mainFilePath: string | null = null;
+  if (wtInfo?.isWorktree && wtInfo.mainRepoPath) {
+    mainFilePath = resolveCorrespondingMainFile(safe.rootDir, safe.relPath, wtInfo.mainRepoPath);
+    result.worktree = {
+      isWorktree: true,
+      branch: wtInfo.branch,
+      worktreeName: wtInfo.worktreeName,
+      mainRepoPath: wtInfo.mainRepoPath,
+      mainFileExists: Boolean(mainFilePath)
+    };
+  }
   const imageMime = IMAGE_MIMES[extension];
   let bytes: Buffer;
   try {
@@ -459,7 +472,24 @@ export async function buildFileQuickLook(
     result.tableData = { ...table, headers, rows };
     result.redacted ||= JSON.stringify([headers, rows]) !== JSON.stringify([table.headers, table.rows]);
   }
-  if (options?.includeDiff || options?.mode === 'diff') {
+  if (options?.compareWithMain && mainFilePath) {
+    const wtDiff = await diffWorktreeFileAgainstMain(mainFilePath, safe.filePath);
+    if (wtDiff.available) {
+      const parsed = wtDiff.changed
+        ? summarizeDiff(wtDiff.unifiedDiff)
+        : { addedLines: 0, removedLines: 0, unifiedDiff: '', redacted: false };
+      result.gitDiff = {
+        available: true,
+        changed: wtDiff.changed,
+        addedLines: parsed.addedLines,
+        removedLines: parsed.removedLines,
+        unifiedDiff: parsed.unifiedDiff,
+        source: 'worktree_vs_main'
+      };
+      result.redacted ||= parsed.redacted;
+      result.availableModes.push('diff');
+    }
+  } else if (options?.includeDiff || options?.mode === 'diff') {
     const diff = await getDiff(safe);
     result.gitDiff = diff.diff;
     result.redacted ||= diff.redacted;

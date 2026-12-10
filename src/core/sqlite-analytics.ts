@@ -43,6 +43,7 @@ import {
   readForkRecordFromOpenDb,
   type ConversationForkRecord
 } from './fork-lineage.js';
+import { resolveGitWorktreeInfo } from './git-worktree.js';
 
 interface SqliteStatement {
   all: (...params: unknown[]) => Array<Record<string, unknown>>;
@@ -188,6 +189,12 @@ export interface SummaryRow {
   forkedFromConversationId?: string;
   /** 父会话是否存在派生子分支（取自 raw_summary field 29） */
   hasChildForks?: boolean;
+  /** 若会话运行在 Git Worktree，记录真实 Worktree 根目录路径 */
+  worktreePath?: string;
+  /** 若会话运行在 Git Worktree，记录分支名称 */
+  worktreeBranch?: string;
+  /** 若会话运行在 Git Worktree，记录归属主仓库路径 */
+  mainRepoPath?: string;
 }
 
 /** 单会话末条有意义步骤的轻量只读快照，用于辅助区分思考流式输出/运行/审批/异常。@author wangrong */
@@ -610,7 +617,14 @@ export class SqliteAnalyticsService {
         const t = Date.parse(String(r.last_modified_time ?? ''));
         const workspacePaths = SqliteAnalyticsService.parseWorkspaceUris(r.workspace_uris);
         const ftsLabel = ftsProjectByCid.get(cid) || '';
-        const wsName = workspacePaths[0] ? extractPathBasename(workspacePaths[0]) : '';
+        const primaryWsPath = workspacePaths[0] || '';
+        const wtInfo = primaryWsPath ? resolveGitWorktreeInfo(primaryWsPath) : null;
+        const isWorktree = Boolean(wtInfo?.isWorktree && wtInfo.mainRepoPath);
+        const wsName = isWorktree && wtInfo?.mainRepoPath
+          ? extractPathBasename(wtInfo.mainRepoPath)
+          : primaryWsPath
+            ? extractPathBasename(primaryWsPath)
+            : '';
         const runStatus = typeof r.status === 'string' && r.status.trim() ? r.status.trim() : undefined;
         const preview = typeof r.preview === 'string' && r.preview.trim() ? r.preview.trim() : undefined;
         const lastUserIdx =
@@ -634,7 +648,14 @@ export class SqliteAnalyticsService {
           ...(r.not_fully_idle !== undefined ? { notFullyIdle: Number(r.not_fully_idle) === 1 } : {}),
           ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {}),
           ...(forkInfo.forkedFromConversationId ? { forkedFromConversationId: forkInfo.forkedFromConversationId } : {}),
-          ...(forkInfo.hasChildForks ? { hasChildForks: true } : {})
+          ...(forkInfo.hasChildForks ? { hasChildForks: true } : {}),
+          ...(isWorktree && wtInfo
+            ? {
+                worktreePath: primaryWsPath,
+                worktreeBranch: wtInfo.branch,
+                mainRepoPath: wtInfo.mainRepoPath
+              }
+            : {})
         });
       }
       // 同步只读缓存 conversation_parents 表（存储 /btw 旁白分支到父会话的映射）
@@ -764,7 +785,12 @@ export class SqliteAnalyticsService {
       const paths = row.workspacePaths ?? [];
       const rowPid = normalizeUuidProjectKey(row.projectId || '');
       for (const rawPath of paths) {
-        const p = rawPath.trim();
+        const trimmed = rawPath.trim();
+        // Git Worktree 临时工作树自动归并到主仓库路径，避免污染最近工作区列表与分裂假项目
+        const p =
+          row.mainRepoPath && row.worktreePath && normalizeWorkspacePathKey(trimmed) === normalizeWorkspacePathKey(row.worktreePath)
+            ? row.mainRepoPath
+            : trimmed;
         if (!SqliteAnalyticsService.isValidWorkspaceRootPath(p, normHome)) continue;
         const normKey = normalizeWorkspacePathKey(p);
         if (!normKey) continue;
