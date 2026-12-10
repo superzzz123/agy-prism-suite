@@ -30,8 +30,253 @@ const SKIP_WALK_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'target
 const READONLY_GIT_CMDS = new Set([
   'status', 'log', 'diff', 'show', 'branch', 'tag', 'rev-parse', 'ls-files', 'blame', 'grep', 'shortlog', 'describe'
 ]);
-const FORBIDDEN_GIT_FLAGS = /(^|\s)(-[cC]|--config|--config-env|--exec|--upload-pack|--receive-pack|--ext-diff|--textconv|--git-dir|--work-tree|--output|[;&|`$<>])(\s|$|=)/;
-const FORBIDDEN_GIT_BRANCH_TAG_WRITE_FLAGS = /(^|\s)(-[dDmMcCfFasu]|--delete|--move|--copy|--force|--edit-description|--set-upstream-to|--unset-upstream|--annotate|--sign|--create-reflog|--message|-m)(\s|$|=)/;
+
+interface GitFlagSpec {
+  /** 允许的无值独立标志（精确匹配，禁止 parse-options 缩写） */
+  standalone: ReadonlySet<string>;
+  /** 允许携带等号值 `--flag=val` 或下一参数 `--flag val` 的安全只读标志（绝不含文件路径或外部命令选项） */
+  withValue?: ReadonlySet<string>;
+  /** 允许携带纯数字值的短/长选项（如 -n 20 / -n20 / -U3 / -A2） */
+  numericFlags?: ReadonlySet<string>;
+}
+
+const GIT_SUBCOMMAND_WHITELIST: Record<string, GitFlagSpec> = {
+  status: {
+    standalone: new Set([
+      '-s', '--short', '-b', '--branch', '--porcelain', '--porcelain=v1', '--porcelain=v2',
+      '--ignored', '--untracked-files', '--untracked-files=no', '--untracked-files=normal', '--untracked-files=all',
+      '-u', '-uno', '-unormal', '-uall', '--ahead-behind', '--no-ahead-behind', '--renames', '--no-renames', '-v', '--verbose'
+    ])
+  },
+  log: {
+    standalone: new Set([
+      '--oneline', '--stat', '--numstat', '--shortstat', '--name-only', '--name-status',
+      '--graph', '--decorate', '--no-decorate', '--all', '--branches', '--tags', '--remotes',
+      '--merges', '--no-merges', '--first-parent', '--follow', '--reverse', '--abbrev-commit',
+      '-p', '--patch', '--no-patch', '--no-color', '--color=never', '--date-order', '--topo-order'
+    ]),
+    withValue: new Set(['--format', '--pretty', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '--date', '-S', '-G']),
+    numericFlags: new Set(['-n', '--max-count', '--skip', '-U', '--unified'])
+  },
+  diff: {
+    standalone: new Set([
+      '--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--cached', '--staged',
+      '--summary', '--word-diff', '--check', '--no-color', '--color=never',
+      '-w', '--ignore-all-space', '-b', '--ignore-space-change', '--ignore-blank-lines',
+      '-M', '--find-renames', '--find-copies', '--merge-base', '--no-renames'
+    ]),
+    withValue: new Set(['--diff-filter', '--word-diff']),
+    numericFlags: new Set(['-U', '--unified'])
+  },
+  show: {
+    standalone: new Set([
+      '--stat', '--numstat', '--shortstat', '--name-only', '--name-status', '--oneline',
+      '--no-patch', '-s', '--no-color', '--color=never', '--abbrev-commit', '-q', '--quiet'
+    ]),
+    withValue: new Set(['--format', '--pretty', '--date']),
+    numericFlags: new Set(['-U', '--unified'])
+  },
+  branch: {
+    standalone: new Set([
+      '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--show-current',
+      '-l', '--list', '--merged', '--no-merged', '--no-color', '--color=never'
+    ]),
+    withValue: new Set(['--sort', '--format', '--contains', '--no-contains', '--points-at'])
+  },
+  tag: {
+    standalone: new Set(['-l', '--list', '--merged', '--no-merged', '--no-color', '--color=never']),
+    withValue: new Set(['--sort', '--format', '--contains', '--no-contains', '--points-at']),
+    numericFlags: new Set(['-n'])
+  },
+  'rev-parse': {
+    standalone: new Set([
+      '--abbrev-ref', '--short', '--verify', '--show-toplevel', '--show-prefix',
+      '--is-inside-work-tree', '--is-bare-repository', '--symbolic', '--symbolic-full-name',
+      '--branches', '--tags', '--remotes', '-q', '--quiet'
+    ]),
+    numericFlags: new Set(['--short'])
+  },
+  'ls-files': {
+    standalone: new Set([
+      '-c', '--cached', '-m', '--modified', '-o', '--others', '-d', '--deleted',
+      '-i', '--ignored', '--exclude-standard', '-s', '--stage', '-u', '--unmerged',
+      '--full-name', '--error-unmatch'
+    ])
+  },
+  blame: {
+    standalone: new Set(['-l', '-s', '-e', '--show-email', '-n', '--show-number', '-w', '--porcelain', '--line-porcelain', '-c', '-t']),
+    withValue: new Set(['--date', '--abbrev']),
+    numericFlags: new Set(['-L'])
+  },
+  grep: {
+    standalone: new Set([
+      '-n', '--line-number', '-i', '--ignore-case', '-l', '--files-with-matches', '--name-only',
+      '-L', '--files-without-match', '-c', '--count', '-w', '--word-regexp',
+      '-F', '--fixed-strings', '-E', '--extended-regexp', '-G', '--basic-regexp',
+      '-I', '-v', '--invert-match', '-h', '-H', '-q', '--quiet', '--untracked', '--cached',
+      '--heading', '--break', '--no-color', '--color=never'
+    ]),
+    withValue: new Set(['-e']),
+    numericFlags: new Set(['-A', '-B', '-m', '--max-count', '--max-depth', '--after-context', '--before-context', '--context'])
+  },
+  shortlog: {
+    standalone: new Set(['-s', '--summary', '-n', '--numbered', '-e', '--email', '--all', '--no-merges']),
+    withValue: new Set(['--since', '--after', '--until', '--before'])
+  },
+  describe: {
+    standalone: new Set(['--tags', '--always', '--long', '--dirty', '--exact-match', '--all']),
+    withValue: new Set(['--match']),
+    numericFlags: new Set(['--abbrev', '--candidates'])
+  }
+};
+
+function isUnsafeGitPositionalArg(arg: string, sub: string, afterDoubleDash: boolean): boolean {
+  if (!arg || /[\x00-\x1f]/.test(arg)) return true;
+  // 拒绝 pathspec magic（如 :(top) / :/），防止越出 cwd 读取父目录或仓库根外文件
+  if (arg.startsWith(':')) return true;
+  if (isAbsolute(arg) || /^[A-Za-z]:/.test(arg) || arg.startsWith('\\\\') || arg.startsWith('//')) return true;
+  const unified = arg.replace(/\\/g, '/');
+  // 拒绝 rev:../x 与任意路径穿越段（保留 git log/diff 常用的双点区间如 main..HEAD）
+  const pathPart = !afterDoubleDash && unified.includes(':') ? unified.slice(unified.indexOf(':') + 1) : unified;
+  const checkSegs = (text: string): boolean => {
+    if (text.startsWith('/') || /^[A-Za-z]:/.test(text) || text.startsWith('://')) return true;
+    const parts = text.split('/');
+    return parts.includes('..');
+  };
+  if (checkSegs(pathPart)) return true;
+  if (afterDoubleDash && checkSegs(unified)) return true;
+  // rev:path 形式（除 grep 搜索模式外）若包含冒号指向绝对/越界路径已由上方拦截；对 branch/tag 禁止任意位置修改参数
+  if ((sub === 'branch' || sub === 'tag') && !afterDoubleDash && unified.includes('..')) return true;
+  return false;
+}
+
+/** 按子命令白名单严格校验只读 git 参数，彻底根治黑名单绕过（-O / --open-files-in-pager / --contents / -f / --textc 等） */
+export function validateReadonlyGitArgs(pattern: string): { ok: true; sub: string; args: string[] } | { ok: false; reason: string } {
+  if (!pattern || /[\x00-\x1f]/.test(pattern)) {
+    return { ok: false, reason: '非法控制字符或空命令' };
+  }
+  const parts = pattern.trim().split(/\s+/).filter(Boolean);
+  const sub = parts[0] || '';
+  const spec = GIT_SUBCOMMAND_WHITELIST[sub];
+  if (!READONLY_GIT_CMDS.has(sub) || !spec) {
+    return { ok: false, reason: `不支持的 git 只读子命令：${sub || '(空)'}` };
+  }
+  const rawArgs = parts.slice(1);
+  const validated: string[] = [];
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (afterDoubleDash) {
+      if (isUnsafeGitPositionalArg(arg, sub, true)) {
+        return { ok: false, reason: `禁止越界路径参数：${arg}` };
+      }
+      validated.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      validated.push(arg);
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      // 兼容 git log -10 快捷行数写法
+      if (sub === 'log' && /^-\d{1,5}$/.test(arg)) {
+        validated.push(arg);
+        continue;
+      }
+      if (spec.standalone.has(arg)) {
+        validated.push(arg);
+        continue;
+      }
+      // 兼容数值标志：--max-count=10 / -n10 / -n 10 / blame -L 1,20 / -L1,20
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx > 0) {
+        const flagName = arg.slice(0, eqIdx);
+        const flagVal = arg.slice(eqIdx + 1);
+        if (spec.numericFlags?.has(flagName)) {
+          const validNum = flagName === '-L' ? /^\d+,(?:\+|-)?\d+$/.test(flagVal) : /^\d{1,6}$/.test(flagVal);
+          if (!validNum) return { ok: false, reason: `非法数值选项：${arg}` };
+          validated.push(arg);
+          continue;
+        }
+        if (spec.withValue?.has(flagName)) {
+          if (!flagVal || /[\x00-\x1f]/.test(flagVal)) return { ok: false, reason: `非法选项值：${arg}` };
+          validated.push(arg);
+          continue;
+        }
+        return { ok: false, reason: `禁止非白名单 git 选项：${flagName}` };
+      }
+      // 紧凑短数值标志（如 -n20 / -U3 / -A2 / -B2 / -m50）
+      if (spec.numericFlags && /^-[A-Za-z]\d{1,6}$/.test(arg) && spec.numericFlags.has(arg.slice(0, 2))) {
+        validated.push(arg);
+        continue;
+      }
+      if (sub === 'blame' && /^-L\d+,(?:\+|-)?\d+$/.test(arg)) {
+        validated.push(arg);
+        continue;
+      }
+      if (spec.numericFlags?.has(arg)) {
+        const nextVal = rawArgs[i + 1];
+        const validNum =
+          typeof nextVal === 'string' &&
+          (arg === '-L' ? /^\d+,(?:\+|-)?\d+$/.test(nextVal) : /^\d{1,6}$/.test(nextVal));
+        if (!validNum) return { ok: false, reason: `选项 ${arg} 缺少合法数值参数` };
+        validated.push(arg, nextVal);
+        i += 1;
+        continue;
+      }
+      if (spec.withValue?.has(arg)) {
+        const nextVal = rawArgs[i + 1];
+        if (!nextVal || /[\x00-\x1f]/.test(nextVal)) return { ok: false, reason: `选项 ${arg} 缺少合法参数` };
+        validated.push(arg, nextVal);
+        i += 1;
+        continue;
+      }
+      return { ok: false, reason: `禁止非白名单 git 选项：${arg}` };
+    }
+
+    if (isUnsafeGitPositionalArg(arg, sub, false)) {
+      return { ok: false, reason: `禁止越界或危险位置参数：${arg}` };
+    }
+    validated.push(arg);
+  }
+
+  // branch / tag 强制注入 --list，确保任何位置参数只能作模式过滤绝不能创建/修改分支或标签
+  if ((sub === 'branch' || sub === 'tag') && !validated.includes('--list') && !validated.includes('-l') && !validated.includes('--show-current')) {
+    validated.unshift('--list');
+  }
+  return { ok: true, sub, args: validated };
+}
+
+function buildSanitizedGitEnv(cwd: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    const upper = k.toUpperCase();
+    if (
+      upper.startsWith('GIT_CONFIG') ||
+      upper === 'GIT_DIR' ||
+      upper === 'GIT_WORK_TREE' ||
+      upper === 'GIT_SSH' ||
+      upper === 'GIT_SSH_COMMAND' ||
+      upper === 'GIT_EXTERNAL_DIFF' ||
+      upper === 'GIT_PAGER' ||
+      upper === 'GIT_EDITOR' ||
+      upper === 'GIT_EXEC_PATH'
+    ) {
+      continue;
+    }
+    env[k] = v;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GCM_INTERACTIVE = 'never';
+  // 限制 Git 不得越过 cwd 向上发现无关父仓库（若 cwd 本身已是某仓库根目录则仍正常命中 cwd/.git）
+  const parentDir = dirname(cwd);
+  if (parentDir && parentDir !== cwd) {
+    env.GIT_CEILING_DIRECTORIES = parentDir;
+  }
+  return env;
+}
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const num = Number(value);
@@ -184,25 +429,35 @@ async function runSingleQuery(
   }
 
   if (q.type === 'git') {
-    const parts = q.pattern.trim().split(/\s+/).filter(Boolean);
-    const sub = parts[0] || '';
-    const hasWriteSubFlag =
-      (sub === 'branch' || sub === 'tag') &&
-      (FORBIDDEN_GIT_BRANCH_TAG_WRITE_FLAGS.test(q.pattern) ||
-        parts.slice(1).some((arg) => !arg.startsWith('-') && !['--list', '-l'].includes(parts[1] || '')));
-    if (!READONLY_GIT_CMDS.has(sub) || FORBIDDEN_GIT_FLAGS.test(q.pattern) || hasWriteSubFlag) {
-      return `[git 拦截] 仅允许只读 git 子命令且禁止危险参数：${q.pattern}`;
+    const check = validateReadonlyGitArgs(q.pattern);
+    if (!check.ok) {
+      return `[git 拦截] ${check.reason}：${q.pattern}`;
     }
+    const { sub, args } = check;
     try {
+      const extraSafetyFlags =
+        sub === 'grep'
+          ? ['--no-textconv']
+          : ['diff', 'show', 'log'].includes(sub)
+            ? ['--no-ext-diff', '--no-textconv']
+            : [];
       const { stdout } = await execFileAsync(
         'git',
-        ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'gpg.program=false', '--no-pager', sub,
-          ...(['diff', 'show', 'log'].includes(sub) ? ['--no-ext-diff', '--no-textconv'] : []), ...parts.slice(1)],
+        [
+          '--no-optional-locks',
+          '-c', 'core.fsmonitor=false',
+          '-c', 'diff.external=',
+          '-c', 'gpg.program=false',
+          '--no-pager',
+          sub,
+          ...extraSafetyFlags,
+          ...args
+        ],
         {
           cwd: searchBase,
           timeout: 10_000,
           maxBuffer: 1_500_000,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+          env: buildSanitizedGitEnv(cwd),
           windowsHide: true
         }
       );

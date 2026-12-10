@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
@@ -10,7 +10,7 @@ import { controlTaxonomy, validateInput } from '../core/control-actions.js';
 import { probeAgyCliStatusAsync } from '../core/agy-cli.js';
 import { loadTaxonomyStore } from '../core/session-taxonomy.js';
 import {
-  collectEquivalentProjectKeysForReorder,
+  collectEquivalentProjectKeysForAction,
   collectProjectIdentityIndex,
   normalizeTaxonomyProjectArgs
 } from '../core/taxonomy-project-resolver.js';
@@ -586,6 +586,13 @@ async function buildOverviewFresh(
 ): Promise<OverviewPayload> {
   const settings = loadSettings(dataDir);
   const uiLocale = resolvePluginUiLocale(settings.localization);
+  // 与 quota 和 SQLite 查询并发执行 agy CLI 探测并兜底异常，避免未装 CLI 时串行拉长首屏或拖垮整个概览接口。
+  const agyCliStatusPromise = mode === 'dashboard'
+    ? probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }).catch(() => ({
+        available: false,
+        checkedAtMs: Date.now()
+      }))
+    : Promise.resolve(undefined);
   const quota = await getQuotaForSettings(settings, options?.forceRefresh);
   const activeSession = analyticsService.getActiveSessionMetrics(options?.conversationId);
   const firstOverview = mode === 'dashboard' && (!options?.activeTab || options.activeTab === 'overview');
@@ -601,7 +608,7 @@ async function buildOverviewFresh(
     || options?.activeTab === 'diagnostics' || options?.activeTab === 'hooks');
   const preferredWorkspaceDir = includeDiagnostics ? resolvePreferredWorkspaceDir(activeSession?.conversationId) : '';
   const recentWorkspaces = mode === 'dashboard' ? analyticsService.listRecentWorkspaces(10) : [];
-  const agyCliStatus = mode === 'dashboard' ? await probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }) : undefined;
+  const agyCliStatus = await agyCliStatusPromise;
   const detailedUsage = null;
   const titleState = activeSession && isSafeConversationId(activeSession.conversationId)
     ? loadThreadState(dataDir, activeSession.conversationId)
@@ -663,8 +670,8 @@ async function handleStageTools(name: string, args: Record<string, unknown>) {
         const summaries = analyticsService.readSummariesMap();
         const currentStore = loadTaxonomyStore(dataDir);
         const beforeIndex = collectProjectIdentityIndex(summaries, [], currentStore);
-        const normalizedArgs = normalizeTaxonomyProjectArgs(args, currentStore, beforeIndex);
-        const equivalentProjectKeys = collectEquivalentProjectKeysForReorder(normalizedArgs, currentStore, beforeIndex);
+        const normalizedArgs = normalizeTaxonomyProjectArgs(args, currentStore, beforeIndex, summaries);
+        const equivalentProjectKeys = collectEquivalentProjectKeysForAction(normalizedArgs, currentStore, beforeIndex);
         const taxonomyRes = await controlTaxonomy(dataDir, normalizedArgs, searchService, { equivalentProjectKeys });
         const nextStore = (taxonomyRes.store as SessionTaxonomyStore | undefined) ?? currentStore;
         const afterIndex = collectProjectIdentityIndex(summaries, [], nextStore);
@@ -723,7 +730,7 @@ startStdioMcpServer({
     };
   },
   callTool: async (name: string, args: Record<string, unknown>) => {
-    if (['app_storage_audit', 'app_session_taxonomy', 'app_snippets_control'].includes(name)) {
+    if (['app_storage_audit', 'app_session_taxonomy'].includes(name)) {
       return handleStageTools(name, args);
     }
     switch (name) {
@@ -770,7 +777,9 @@ startStdioMcpServer({
           args.range === 'today' || args.range === '7d' || args.range === '30d' || args.range === 'all'
             ? args.range
             : '30d';
-        const maxSessions = typeof args.maxSessions === 'number' ? Math.min(300, Math.max(20, args.maxSessions)) : 180;
+        const maxSessions = typeof args.maxSessions === 'number' && Number.isFinite(args.maxSessions)
+          ? Math.min(300, Math.max(20, Math.trunc(args.maxSessions)))
+          : 180;
         const richUsage = analyticsService.getRichUsageDashboard(range, 160);
         // 兼容旧客户端顶层统计字段，数据只聚合一次；完整明细仅在显式请求时读取。
         const sessionCounts = richUsage as typeof richUsage & { desktopSessions?: number; cliSessions?: number };
@@ -936,7 +945,9 @@ startStdioMcpServer({
           };
         }
         if (action === 'benchmark') {
-          const recent = typeof args.recent === 'number' ? args.recent : 10;
+          const recent = typeof args.recent === 'number' && Number.isFinite(args.recent)
+            ? Math.min(200, Math.max(1, Math.trunc(args.recent)))
+            : 10;
           const res = await runAgyFastBenchmark(pluginRoot, recent);
           return {
             content: [{ type: 'text', text: res.ok ? 'benchmark ok' : (res.error || 'benchmark failed') }],
@@ -1213,7 +1224,23 @@ startStdioMcpServer({
       }
       case 'app_conflict_doctor': {
         const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
-        const workspaceDir = typeof args.workspaceDir === 'string' && args.workspaceDir.trim() ? args.workspaceDir.trim() : undefined;
+        let workspaceDir: string | undefined;
+        if (typeof args.workspaceDir === 'string' && args.workspaceDir.trim()) {
+          const candidate = resolve(args.workspaceDir.trim());
+          const knownRoots = [
+            resolvePreferredWorkspaceDir(),
+            ...analyticsService.listRecentWorkspaces(20).map((item) => item.path)
+          ]
+            .filter((p): p is string => Boolean(p))
+            .map((p) => resolve(p));
+          const allowed = knownRoots.some((root) => {
+            const rel = relative(root, candidate);
+            return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+          });
+          if (allowed && existsSync(candidate)) {
+            workspaceDir = candidate;
+          }
+        }
         const report = getConflictDoctor(workspaceDir || resolvePreferredWorkspaceDir(), args.forceRefresh === true, uiLocale);
         return {
           content: [{ type: 'text', text: `conflicts=${report.conflicts.length}, skills=${report.skillFootprint.totalSkills}` }],

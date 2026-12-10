@@ -8,7 +8,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import {
-  cpSync,
+  chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,14 +18,16 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { DEFAULT_PLUGIN_REPO_URL } from '../shared/settings.js';
+import { discoverLsEndpoints } from './ls-client.js';
 import type {
   PluginInstallMode,
   PluginSettings,
@@ -151,6 +154,108 @@ export function isSafeUpdateUrl(rawUrl: string, allowLocalTestUrls = false): boo
     return ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
+  }
+}
+
+/** 解码常见 XML/HTML 实体，用于解析公开 GitHub releases.atom 摘要 */
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** 免 GitHub Token 解析公开 releases.atom，作为 API 403/429 限流回退数据源 */
+export function parseGitHubReleasesAtom(xml: string, repoInfo: ParsedGitHubRepo): PluginUpdateEntry[] {
+  const entries: PluginUpdateEntry[] = [];
+  const entryRegex = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRegex.exec(xml)) !== null) {
+    const block = match[1];
+    const linkMatch = /<link\b[^>]*href=["']([^"']+)["'][^>]*>/i.exec(block);
+    const idMatch = /<id>([\s\S]*?)<\/id>/i.exec(block);
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(block);
+    const updatedMatch = /<updated>([\s\S]*?)<\/updated>/i.exec(block);
+    const contentMatch = /<content[^>]*>([\s\S]*?)<\/content>/i.exec(block);
+
+    const rawUrl = decodeXmlEntities(linkMatch?.[1] || '').trim();
+    const tagFromUrl = /\/releases\/tag\/([^/?#]+)/i.exec(rawUrl)?.[1];
+    const tagFromId = /\/([^/\s<]+)$/.exec(decodeXmlEntities(idMatch?.[1] || '').trim())?.[1];
+    const rawTag = tagFromUrl || tagFromId || '';
+    let tag = '';
+    try {
+      tag = decodeURIComponent(rawTag).trim();
+    } catch {
+      tag = rawTag.trim();
+    }
+    if (!tag) continue;
+
+    const version = normalizeVersionStr(tag);
+    const parsedSemver = parseSemver(version);
+    if (!parsedSemver || parsedSemver.prerelease.length > 0) continue;
+
+    const rawContent = decodeXmlEntities(contentMatch?.[1] || '');
+    const body = rawContent
+      .replace(/<\/(?:p|div|li|h[1-6]|br)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '- ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+    entries.push({
+      version,
+      tag,
+      title: decodeXmlEntities(titleMatch?.[1] || tag).trim() || tag,
+      publishedAt: (updatedMatch?.[1] || '').trim(),
+      body,
+      highlights: extractHighlightsFromMarkdown(body),
+      url: rawUrl || `${repoInfo.releasesUrl}/tag/${encodeURIComponent(tag)}`,
+      source: 'github-release'
+    });
+  }
+  entries.sort((a, b) => compareSemver(b.version, a.version));
+  return entries;
+}
+
+/** 安全递归复制目录树（规避 Windows 非 ASCII 路径下 cpSync 的已知异常并拒绝符号链接） */
+function copyTreeSafe(src: string, dst: string): void {
+  const st = lstatSync(src);
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing to copy symlink: ${src}`);
+  }
+  if (st.isDirectory()) {
+    mkdirSync(dst, { recursive: true });
+    for (const entry of readdirSync(src)) {
+      copyTreeSafe(join(src, entry), join(dst, entry));
+    }
+    return;
+  }
+  if (st.isFile()) {
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+  }
+}
+
+/** 安全递归删除目录树（规避 Windows 非 ASCII 路径下 rmSync 的已知异常） */
+function removeTreeSafe(targetPath: string): void {
+  let st;
+  try {
+    st = lstatSync(targetPath);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || st.isFile()) {
+    unlinkSync(targetPath);
+    return;
+  }
+  if (st.isDirectory()) {
+    for (const entry of readdirSync(targetPath)) {
+      removeTreeSafe(join(targetPath, entry));
+    }
+    rmdirSync(targetPath);
   }
 }
 
@@ -526,6 +631,7 @@ async function fetchSafeWithRedirects(
     });
     if (resp.status >= 300 && resp.status < 400) {
       const location = resp.headers?.get?.('location');
+      void resp.body?.cancel?.().catch(() => {});
       if (!location) {
         return { ok: false, status: resp.status, error: `HTTP ${resp.status} 缺少重定向目标` };
       }
@@ -533,6 +639,7 @@ async function fetchSafeWithRedirects(
       continue;
     }
     if (!resp.ok) {
+      void resp.body?.cancel?.().catch(() => {});
       return { ok: false, status: resp.status, error: `HTTP ${resp.status}` };
     }
     return { ok: true, status: resp.status, response: resp };
@@ -842,7 +949,47 @@ export async function checkPluginUpdate(
         return mainFallback;
       }
 
-      // GitHub API 失败或限流时，通过 git ls-remote + raw CHANGELOG.md 降级校验
+      // GitHub API 遇 403/429 限流或故障时，优先免 Token 回退公开 releases.atom，再兜底 git ls-remote
+      const atomRes = await fetchTextWithTimeout(fetchImpl, `${repoInfo.webUrl}/releases.atom`);
+      if (atomRes.ok && atomRes.text) {
+        const atomEntries = parseGitHubReleasesAtom(atomRes.text, repoInfo);
+        if (atomEntries.length > 0) {
+          const latestAtom = atomEntries[0];
+          const hasUpdate = compareSemver(latestAtom.version, local.currentVersion) > 0;
+          const targetEntries = hasUpdate
+            ? atomEntries.filter((e) => compareSemver(e.version, local.currentVersion) > 0)
+            : [latestAtom];
+          const expectedAssetName = `${PLUGIN_NAME}-v${latestAtom.version}-runtime.tar.gz`;
+          const assetUrl = `${repoInfo.releasesUrl}/download/${encodeURIComponent(latestAtom.tag)}/${expectedAssetName}`;
+          const checksumUrl = `${repoInfo.releasesUrl}/download/${encodeURIComponent(latestAtom.tag)}/SHA256SUMS.txt`;
+          return {
+            ok: true,
+            checkedAtMs,
+            channel,
+            repoUrl: repoInfo.webUrl,
+            currentVersion: local.currentVersion,
+            currentCommit: local.currentCommit,
+            latestVersion: latestAtom.version,
+            latestTag: latestAtom.tag,
+            latestCommit: '',
+            hasUpdate,
+            aheadCount: hasUpdate ? targetEntries.length : 0,
+            installMode: local.installMode,
+            gitDirty,
+            canOneClickUpdate,
+            blockReason,
+            notesSource: 'github-release',
+            entries: targetEntries,
+            summaryMarkdown: summarizeEntriesMarkdown(targetEntries),
+            releaseUrl: latestAtom.url,
+            assetUrl,
+            checksumUrl,
+            fallbackNotice: 'GitHub API 暂时受限，已自动回退至公开 releases.atom 获取版本信息。'
+          };
+        }
+      }
+
+      // releases.atom 亦不可用时，通过 git ls-remote + raw CHANGELOG.md 降级校验
       const lsTarget = await resolveRemoteViaGitLsRemote(repoInfo.gitUrl, 'release', execGit);
       if (lsTarget) {
         const isSemverTag = parseSemverTuple(lsTarget.tag) !== null;
@@ -869,6 +1016,13 @@ export async function checkPluginUpdate(
             });
           }
         }
+        const lsAssetName = isSemverTag ? `${PLUGIN_NAME}-v${lsTarget.version}-runtime.tar.gz` : '';
+        const lsAssetUrl = isSemverTag
+          ? `${repoInfo.releasesUrl}/download/${encodeURIComponent(lsTarget.tag)}/${lsAssetName}`
+          : undefined;
+        const lsChecksumUrl = isSemverTag
+          ? `${repoInfo.releasesUrl}/download/${encodeURIComponent(lsTarget.tag)}/SHA256SUMS.txt`
+          : undefined;
         return {
           ok: true,
           checkedAtMs,
@@ -889,6 +1043,8 @@ export async function checkPluginUpdate(
           entries,
           summaryMarkdown: summarizeEntriesMarkdown(entries),
           releaseUrl: isSemverTag ? `${repoInfo.releasesUrl}/tag/${encodeURIComponent(lsTarget.tag)}` : repoInfo.webUrl,
+          assetUrl: lsAssetUrl,
+          checksumUrl: lsChecksumUrl,
           fallbackNotice: `GitHub API 暂不可用（${relRes.error || '限流'}），已通过只读 Git 与 CHANGELOG 完成校验。`
         };
       }
@@ -986,7 +1142,7 @@ async function checkMainBranchUpdate(params: {
   const remoteManifestVersion = pkgRes.ok && pkgRes.data?.version ? normalizeVersionStr(pkgRes.data.version) : '';
   const hasCommitDiff = Boolean(local.currentCommit && latestCommit && !latestCommit.startsWith(local.currentCommit) && !local.currentCommit.startsWith(latestCommit));
   const hasVersionDiff = Boolean(remoteManifestVersion && compareSemver(remoteManifestVersion, local.currentVersion) > 0);
-  const hasUpdate = local.currentCommit ? hasCommitDiff : hasVersionDiff || Boolean(latestCommit);
+  let hasUpdate = local.currentCommit ? hasCommitDiff : hasVersionDiff;
 
   const entries: PluginUpdateEntry[] = [];
   let aheadCount = hasUpdate ? 1 : 0;
@@ -1031,8 +1187,14 @@ async function checkMainBranchUpdate(params: {
       commits?: GitHubCommitApiItem[];
     }>(fetchImpl, `${apiBase}/compare/${encodeURIComponent(local.currentCommit)}...main`);
     if (cmpRes.ok && cmpRes.data) {
-      if (typeof cmpRes.data.ahead_by === 'number' && cmpRes.data.ahead_by > 0) {
-        aheadCount = cmpRes.data.ahead_by;
+      if (typeof cmpRes.data.ahead_by === 'number') {
+        if (cmpRes.data.ahead_by === 0) {
+          // 本地领先远端（存在未推送提交）或与远端等价，不应误报远端有更新
+          hasUpdate = false;
+          aheadCount = 0;
+        } else if (cmpRes.data.ahead_by > 0) {
+          aheadCount = cmpRes.data.ahead_by;
+        }
       }
       if (Array.isArray(cmpRes.data.commits) && cmpRes.data.commits.length > 0) {
         const reversed = [...cmpRes.data.commits].reverse();
@@ -1101,50 +1263,133 @@ function readTarNullString(buf: Buffer, start: number, len: number): string {
   return buf.subarray(start, nul).toString('utf8');
 }
 
+interface SafeTarEntry {
+  relPath: string;
+  segments: string[];
+  type: 'file' | 'dir';
+  data: Buffer;
+  mode: number;
+}
+
 function parseTarSize(buf: Buffer, offset: number): number {
   const first = buf[offset];
-  // GNU base-256 编码（最高位为 1）
+  // GNU base-256 编码（最高位为 1）：拒绝负数（次高位为 1）及超出安全整数上限的大数
   if ((first & 0x80) !== 0) {
+    if ((first & 0x40) !== 0) return -1;
     let val = BigInt(first & 0x7f);
     for (let i = 1; i < 12; i++) {
       val = (val << 8n) | BigInt(buf[offset + i]);
     }
+    if (val > BigInt(Number.MAX_SAFE_INTEGER)) return -1;
     return Number(val);
   }
   const raw = readTarNullString(buf, offset, 12).trim();
   if (!raw) return 0;
+  if (!/^[0-7]+$/.test(raw)) return -1;
   const parsed = Number.parseInt(raw, 8);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : -1;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : -1;
 }
 
-function parsePaxRecords(data: Buffer): { path?: string; size?: number } {
-  const text = data.toString('utf8');
+function parseTarMode(buf: Buffer, offset: number, isDir: boolean): number {
+  const raw = readTarNullString(buf, offset, 8).trim();
+  if (!raw || !/^[0-7]+$/.test(raw)) return isDir ? 0o755 : 0o644;
+  const parsed = Number.parseInt(raw, 8) & 0o777;
+  // 屏蔽危险特殊位并确保当前用户至少可读写（目录可执行）
+  return isDir ? ((parsed | 0o700) & 0o777) : ((parsed | 0o600) & 0o755);
+}
+
+function verifyTarHeaderChecksum(header: Buffer): boolean {
+  const rawChksum = readTarNullString(header, 148, 8).trim();
+  if (!rawChksum || !/^[0-7]+$/.test(rawChksum)) return false;
+  const expected = Number.parseInt(rawChksum, 8);
+  let unsignedSum = 0;
+  let signedSum = 0;
+  for (let i = 0; i < 512; i++) {
+    const byte = i >= 148 && i < 156 ? 0x20 : header[i];
+    unsignedSum += byte;
+    signedSum += byte < 128 ? byte : byte - 256;
+  }
+  return expected === unsignedSum || expected === signedSum;
+}
+
+/** 严格按 POSIX PAX 规范以 UTF-8 字节长度解析扩展头，并禁止危险稀疏/链接/全局路径覆写键 */
+function parsePaxRecords(data: Buffer, isGlobal: boolean): { path?: string; size?: number } {
   let pos = 0;
   const out: { path?: string; size?: number } = {};
-  while (pos < text.length) {
-    const sp = text.indexOf(' ', pos);
-    if (sp < 0) break;
-    const recLen = Number.parseInt(text.slice(pos, sp), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0) break;
-    const rec = text.slice(sp + 1, pos + recLen).replace(/\n$/, '');
+  while (pos < data.length) {
+    const sp = data.indexOf(0x20, pos);
+    if (sp <= pos) {
+      throw new Error('安全拦截：更新包 PAX 扩展头格式异常（缺少长度分隔符）');
+    }
+    const lenText = data.subarray(pos, sp).toString('ascii');
+    if (!/^\d+$/.test(lenText)) {
+      throw new Error('安全拦截：更新包 PAX 扩展头长度字段非法');
+    }
+    const recLen = Number.parseInt(lenText, 10);
+    const recEnd = pos + recLen;
+    if (!Number.isSafeInteger(recLen) || recLen <= sp - pos + 1 || recEnd > data.length) {
+      throw new Error('安全拦截：更新包 PAX 扩展头长度越界');
+    }
+    if (data[recEnd - 1] !== 0x0a) {
+      throw new Error('安全拦截：更新包 PAX 扩展头缺少换行终止符');
+    }
+    const rec = data.subarray(sp + 1, recEnd - 1).toString('utf8');
     const eq = rec.indexOf('=');
     if (eq > 0) {
       const key = rec.slice(0, eq);
       const val = rec.slice(eq + 1);
-      if (key === 'path') out.path = val;
-      else if (key === 'size') {
+      if (key.startsWith('GNU.sparse.') || key === 'linkpath' || key === 'GNU.dumpdir') {
+        throw new Error(`安全拦截：更新包 PAX 扩展头包含禁止的键 '${key}'`);
+      }
+      if (key === 'path') {
+        if (isGlobal) {
+          throw new Error("安全拦截：更新包全局 PAX 头 'g' 禁止覆写路径");
+        }
+        out.path = val;
+      } else if (key === 'size') {
+        if (isGlobal) {
+          throw new Error("安全拦截：更新包全局 PAX 头 'g' 禁止覆写体积");
+        }
+        if (!/^\d+$/.test(val)) {
+          throw new Error('安全拦截：更新包 PAX size 字段非法');
+        }
         const n = Number(val);
-        if (Number.isFinite(n) && n >= 0) out.size = n;
+        if (!Number.isSafeInteger(n) || n < 0) {
+          throw new Error('安全拦截：更新包 PAX size 字段越界');
+        }
+        out.size = n;
       }
     }
-    pos += recLen;
+    pos = recEnd;
   }
   return out;
 }
 
-/** 解压前逐块解析 POSIX ustar/PAX 头部，拦截符号链接、硬链接、设备文件、路径穿越与归档炸弹 */
-function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
+function validateSafeTarEntryPath(rawEntryPath: string): { relPath: string; segments: string[] } {
+  if (!rawEntryPath || rawEntryPath.includes('\0')) {
+    throw new Error('安全拦截：更新包包含非法空路径或空字节条目');
+  }
+  const normalized = rawEntryPath.replace(/\\/g, '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`安全拦截：更新包包含绝对路径条目（${rawEntryPath}）`);
+  }
+  const rawParts = normalized.split('/');
+  if (rawParts.includes('..')) {
+    throw new Error(`安全拦截：更新包包含路径穿越条目（${rawEntryPath}）`);
+  }
+  const segments = rawParts.filter((seg) => seg.length > 0 && seg !== '.');
+  for (const seg of segments) {
+    if (seg === '..' || /^[A-Za-z]:/.test(seg) || /[\x00-\x1f]/.test(seg)) {
+      throw new Error(`安全拦截：更新包包含非法路径段（${rawEntryPath}）`);
+    }
+  }
+  return { relPath: segments.join('/'), segments };
+}
+
+/** 纯 Node 单遍严格解析 tar.gz 归档：同时服务于校验与直接安全落盘，彻底消除与外部 tar 的 Parser Differential */
+function parseTarGzEntriesSafe(archiveBuf: Buffer): SafeTarEntry[] {
   const tarBuf = gunzipSync(archiveBuf, { maxOutputLength: MAX_TAR_UNCOMPRESSED_BYTES + 16 * 1024 * 1024 });
+  const entries: SafeTarEntry[] = [];
   let offset = 0;
   let entryCount = 0;
   let totalFileBytes = 0;
@@ -1161,26 +1406,39 @@ function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
         break;
       }
     }
-    if (allZero) break;
+    if (allZero) {
+      // POSIX EOF 为全零填充；检查剩余全部字节不得夹藏任何非零头块，杜绝单零块提前终止绕过
+      for (let tail = offset + 512; tail < tarBuf.length; tail++) {
+        if (tarBuf[tail] !== 0) {
+          throw new Error('安全拦截：更新包 TAR 零块后存在隐藏非零数据');
+        }
+      }
+      break;
+    }
+
+    if (!verifyTarHeaderChecksum(header)) {
+      throw new Error('安全拦截：更新包 TAR 头部校验和不匹配');
+    }
 
     const rawSize = parseTarSize(header, 124);
     if (rawSize < 0) {
       throw new Error('安全拦截：更新包 TAR 头部体积字段损坏');
     }
-    const size = nextPaxSize !== null ? nextPaxSize : rawSize;
     const typeCode = header[156];
     const typeFlag = typeCode === 0 ? '0' : String.fromCharCode(typeCode);
+    const isMetaHeader = typeFlag === 'x' || typeFlag === 'g' || typeFlag === 'L';
+    const size = isMetaHeader ? rawSize : (nextPaxSize ?? rawSize);
     const dataStart = offset + 512;
     const dataEnd = dataStart + size;
-    if (dataEnd > tarBuf.length) {
+    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
+    if (dataEnd > tarBuf.length || nextOffset > tarBuf.length) {
       throw new Error('安全拦截：更新包 TAR 归档不完整或已截断');
     }
-    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
 
     if (typeFlag === 'x' || typeFlag === 'g') {
-      const pax = parsePaxRecords(tarBuf.subarray(dataStart, dataEnd));
+      const pax = parsePaxRecords(tarBuf.subarray(dataStart, dataEnd), typeFlag === 'g');
       if (typeFlag === 'x') {
-        if (pax.path) nextPaxPath = pax.path;
+        if (pax.path !== undefined) nextPaxPath = pax.path;
         if (typeof pax.size === 'number') nextPaxSize = pax.size;
       }
       offset = nextOffset;
@@ -1192,7 +1450,10 @@ function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
       continue;
     }
 
-    const prefix = readTarNullString(header, 345, 155);
+    // 仅在标准 POSIX ustar ("ustar\0") 下启用 prefix 字段，防止 oldgnu 头部借偏移 345 掩盖绝对/盘符路径
+    const magic = header.subarray(257, 263).toString('ascii');
+    const isPosixUstar = magic === 'ustar\0';
+    const prefix = isPosixUstar ? readTarNullString(header, 345, 155) : '';
     const baseName = readTarNullString(header, 0, 100);
     const rawEntryPath = nextPaxPath ?? nextGnuLongName ?? (prefix ? `${prefix}/${baseName}` : baseName);
     nextPaxPath = null;
@@ -1202,45 +1463,106 @@ function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
     if (typeFlag !== '0' && typeFlag !== '5') {
       throw new Error(`安全拦截：更新包包含不允许的条目类型 '${typeFlag}'（${rawEntryPath}）`);
     }
-    if (!rawEntryPath || rawEntryPath.includes('\0')) {
-      throw new Error('安全拦截：更新包包含非法空路径或空字节条目');
+    const isDirEntry = typeFlag === '5' || rawEntryPath.endsWith('/');
+    if (isDirEntry && size !== 0) {
+      throw new Error(`安全拦截：更新包目录条目不允许携带非零数据体（${rawEntryPath}）`);
     }
-    const normalized = rawEntryPath.replace(/\\/g, '/');
-    if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
-      throw new Error(`安全拦截：更新包包含绝对路径条目（${rawEntryPath}）`);
-    }
-    if (normalized.split('/').includes('..')) {
-      throw new Error(`安全拦截：更新包包含路径穿越条目（${rawEntryPath}）`);
+
+    const { relPath, segments } = validateSafeTarEntryPath(rawEntryPath);
+    if (segments.length === 0) {
+      // 允许根目录 './' 占位条目，直接跳过不落盘
+      offset = nextOffset;
+      continue;
     }
 
     entryCount += 1;
     if (entryCount > MAX_TAR_ENTRIES) {
       throw new Error(`安全拦截：更新包条目数超过上限（>${MAX_TAR_ENTRIES}）`);
     }
-    if (typeFlag === '0') {
+    if (!isDirEntry) {
       totalFileBytes += size;
       if (totalFileBytes > MAX_TAR_UNCOMPRESSED_BYTES) {
         throw new Error(`安全拦截：更新包解压总体积超过上限（>${MAX_TAR_UNCOMPRESSED_BYTES} 字节）`);
       }
     }
+
+    entries.push({
+      relPath,
+      segments,
+      type: isDirEntry ? 'dir' : 'file',
+      data: isDirEntry ? Buffer.alloc(0) : tarBuf.subarray(dataStart, dataEnd),
+      mode: parseTarMode(header, 100, isDirEntry)
+    });
     offset = nextOffset;
   }
 
   if (entryCount === 0) {
     throw new Error('压缩包为空，已中止更新');
   }
+  return entries;
 }
 
-/** 校验 tar.gz 归档条目安全无符号链接/路径穿越后执行解压 */
+/** 解压前逐块解析 POSIX ustar/PAX 头部，拦截符号链接、硬链接、设备文件、路径穿越与归档炸弹 */
+export function inspectTarGzBufferBeforeExtract(archiveBuf: Buffer): void {
+  parseTarGzEntriesSafe(archiveBuf);
+}
+
+function isPathWithinExtractRoot(realExtractRoot: string, candidateRealPath: string): boolean {
+  const rel = relative(realExtractRoot, candidateRealPath);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
+}
+
+/** 纯 Node 单遍严格解析并安全落盘 tar.gz，完全不再调用外部 tar 二进制，彻底杜绝解析器差异与 Tar Slip */
 async function verifyAndExtractTarGz(archivePath: string, extractDir: string, archiveBuf?: Buffer): Promise<void> {
   const buf = archiveBuf ?? readFileSync(archivePath);
-  inspectTarGzBufferBeforeExtract(buf);
+  const entries = parseTarGzEntriesSafe(buf);
   mkdirSync(extractDir, { recursive: true });
-  await execFileAsync('tar', ['-xzf', archivePath, '-C', extractDir], {
-    timeout: 30_000,
-    maxBuffer: 4_000_000,
-    windowsHide: true
-  });
+  const realExtractRoot = realpathSync(extractDir);
+
+  const ensureSafeDirChain = (dirSegments: string[]): string => {
+    let cur = realExtractRoot;
+    for (const seg of dirSegments) {
+      cur = join(cur, seg);
+      if (pathExistsIncludingBrokenSymlink(cur)) {
+        const st = lstatSync(cur);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          throw new Error(`安全拦截：更新包解压目录冲突或存在符号链接（${seg}）`);
+        }
+      } else {
+        mkdirSync(cur, { mode: 0o755 });
+      }
+    }
+    const realCur = realpathSync(cur);
+    if (!isPathWithinExtractRoot(realExtractRoot, realCur)) {
+      throw new Error('安全拦截：更新包解压目录越出沙箱边界');
+    }
+    return realCur;
+  };
+
+  for (const entry of entries) {
+    if (entry.type === 'dir') {
+      ensureSafeDirChain(entry.segments);
+      continue;
+    }
+    const parentSegments = entry.segments.slice(0, -1);
+    const fileName = entry.segments[entry.segments.length - 1];
+    const safeParent = ensureSafeDirChain(parentSegments);
+    const destPath = join(safeParent, fileName);
+    if (pathExistsIncludingBrokenSymlink(destPath)) {
+      const existing = lstatSync(destPath);
+      if (existing.isSymbolicLink() || existing.isDirectory()) {
+        throw new Error(`安全拦截：更新包目标路径存在符号链接或目录冲突（${entry.relPath}）`);
+      }
+    }
+    writeFileSync(destPath, entry.data, { mode: entry.mode });
+    if (process.platform !== 'win32') {
+      try {
+        chmodSync(destPath, entry.mode);
+      } catch {
+        // 忽略底层文件系统不支持 chmod
+      }
+    }
+  }
 }
 
 function findExtractedPluginRoot(extractDir: string): string {
@@ -1312,13 +1634,13 @@ function swapRuntimeDirectoryAtomically(
     for (const relFile of UPDATE_RUNTIME_FILES) {
       const src = join(sourceRuntimeRoot, relFile);
       if (pathExistsIncludingBrokenSymlink(src)) {
-        cpSync(src, join(stageDir, relFile), { verbatimSymlinks: true });
+        copyTreeSafe(src, join(stageDir, relFile));
       }
     }
     for (const relDir of UPDATE_RUNTIME_DIRS) {
       const src = join(sourceRuntimeRoot, relDir);
       if (pathExistsIncludingBrokenSymlink(src)) {
-        cpSync(src, join(stageDir, relDir), { recursive: true, verbatimSymlinks: true });
+        copyTreeSafe(src, join(stageDir, relDir));
       }
     }
 
@@ -1363,7 +1685,7 @@ function swapRuntimeDirectoryAtomically(
     // 备份清理独立于原子替换事务，避免切换已成功后因文件句柄占用触发误回滚
     if (movedExisting) {
       try {
-        rmSync(backupDir, { recursive: true, force: true });
+        removeTreeSafe(backupDir);
       } catch {
         // 忽略 Windows 偶发文件锁导致的残留备份目录清理失败
       }
@@ -1371,7 +1693,7 @@ function swapRuntimeDirectoryAtomically(
   } finally {
     if (pathExistsIncludingBrokenSymlink(stageDir)) {
       try {
-        rmSync(stageDir, { recursive: true, force: true });
+        removeTreeSafe(stageDir);
       } catch {
         // 忽略临时目录清理异常
       }
@@ -1400,47 +1722,7 @@ function normalizeLoopbackLsBaseUrl(rawAddr: string): string | null {
 /** 轻量尝试通知本机运行中的 Antigravity Language Server 热刷新 MCP 服务 */
 async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
   const refreshed: string[] = [];
-  const endpoints: Array<{ baseUrl: string; csrfToken: string }> = [];
-  const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
-  const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
-  if (envAddr && envCsrf) {
-    const safeBase = normalizeLoopbackLsBaseUrl(envAddr);
-    if (safeBase) {
-      endpoints.push({ baseUrl: safeBase, csrfToken: envCsrf });
-    }
-  }
-
-  const baseDir =
-    appDataDir ||
-    process.env.ANTIGRAVITY_APP_DATA_DIR ||
-    join(homedir(), '.gemini', 'antigravity');
-  const daemonDir = join(baseDir, 'daemon');
-  if (existsSync(daemonDir)) {
-    try {
-      const files = readdirSync(daemonDir)
-        .filter((n) => /^hub_\d+\.json$/.test(n))
-        .map((n) => {
-          const full = join(daemonDir, n);
-          let mtimeMs = 0;
-          try { mtimeMs = statSync(full).mtimeMs; } catch { mtimeMs = 0; }
-          return { full, mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const item of files) {
-        const parsed = readJsonSafe<{ csrfToken?: string; httpPort?: number; pid?: number }>(item.full);
-        const port = Number(parsed?.httpPort);
-        if (!parsed?.csrfToken || !Number.isInteger(port) || port < 1 || port > 65535) continue;
-        try {
-          if (parsed.pid && parsed.pid > 0) process.kill(parsed.pid, 0);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') continue;
-        }
-        endpoints.push({ baseUrl: `http://127.0.0.1:${port}`, csrfToken: parsed.csrfToken });
-      }
-    } catch {
-      // 安全降级
-    }
-  }
+  const endpoints = discoverLsEndpoints(appDataDir).filter((ep) => Boolean(normalizeLoopbackLsBaseUrl(ep.baseUrl)));
 
   for (const ep of endpoints) {
     try {
@@ -1455,6 +1737,7 @@ async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
         body: '{}',
         signal: AbortSignal.timeout(3000)
       });
+      void pRes.body?.cancel?.().catch(() => {});
       if (!pRes.ok) continue;
       for (const serverName of [`${PLUGIN_NAME}_prism`, `${PLUGIN_NAME}_fast`]) {
         const r = await fetch(`${ep.baseUrl}/exa.language_server_pb.LanguageServerService/RefreshMcpServers`, {
@@ -1463,6 +1746,7 @@ async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
           body: JSON.stringify({ serverName }),
           signal: AbortSignal.timeout(4000)
         });
+        void r.body?.cancel?.().catch(() => {});
         if (r.ok) refreshed.push(serverName);
       }
       break;
@@ -1484,7 +1768,12 @@ export async function applyPluginUpdate(
     deps?: SelfUpdateRuntimeDeps;
   }
 ): Promise<PluginUpdateApplyResult> {
-  const lockKey = resolve(pluginRoot);
+  let lockKey = resolve(pluginRoot);
+  try {
+    lockKey = realpathSync(lockKey);
+  } catch {
+    // 目录尚未就绪时退回绝对路径
+  }
   const existing = inFlightApplyMap.get(lockKey);
   if (existing) return existing;
 
@@ -1722,7 +2011,7 @@ async function applyPluginUpdateInternal(
         steps
       };
     } finally {
-      rmSync(workDir, { recursive: true, force: true });
+      removeTreeSafe(workDir);
     }
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));

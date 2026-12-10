@@ -1,4 +1,10 @@
 // 零依赖 Stdio JSON-RPC 2.0 MCP 协议层（支持 NDJSON 与 Content-Length 帧，含 resources 与 MCP Apps _meta）
+import { redactSecrets } from '../shared/security-utils.js';
+
+const MAX_CONTENT_LENGTH_BYTES = 16 * 1024 * 1024;
+const MAX_HEADER_BYTES = 16 * 1024;
+const MAX_STDIO_BUFFER_BYTES = MAX_CONTENT_LENGTH_BYTES + MAX_HEADER_BYTES;
+const HEADER_START_PREFIXES = ['content-length:', 'content-type:'] as const;
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -56,6 +62,8 @@ export interface McpServerHandlers {
 export function startStdioMcpServer(handlers: McpServerHandlers): void {
   let framingMode: 'ndjson' | 'content-length' = 'ndjson';
   let buffer = Buffer.alloc(0);
+  let discardBytesRemaining = 0;
+  let discardUntilNewline = false;
 
   const sendMessage = (payload: JsonRpcResponse): void => {
     const json = JSON.stringify(payload);
@@ -68,13 +76,16 @@ export function startStdioMcpServer(handlers: McpServerHandlers): void {
   };
 
   const handleRequest = async (req: JsonRpcRequest): Promise<void> => {
-    // 通知消息（无 id）无需响应
-    if (req.id === undefined) {
-      return;
-    }
-    const id = req.id;
-
+    let id: string | number | null | undefined;
     try {
+      if (!req || typeof req !== 'object' || Array.isArray(req) || typeof req.method !== 'string') {
+        return;
+      }
+      // 通知消息（无 id）无需响应
+      if (req.id === undefined) {
+        return;
+      }
+      id = req.id;
       switch (req.method) {
         case 'initialize': {
           const clientProto = typeof req.params?.protocolVersion === 'string'
@@ -157,59 +168,156 @@ export function startStdioMcpServer(handlers: McpServerHandlers): void {
         }
       }
     } catch (err) {
-      sendMessage({
-        jsonrpc: '2.0',
-        id,
-        error: {
-          code: -32603,
-          message: err instanceof Error ? err.message : String(err)
-        }
+      if (id !== undefined) {
+        sendMessage({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32603,
+            message: redactSecrets(err instanceof Error ? err.message : String(err))
+          }
+        });
+      }
+    }
+  };
+
+  const parseContentLengthHeader = (headerText: string): number | null => {
+    let found: number | null = null;
+    for (const rawLine of headerText.split('\r\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const m = /^content-length:\s*(\d+)$/i.exec(line);
+      if (m) {
+        if (found !== null) return null; // 拒绝重复 Content-Length 头
+        const n = Number.parseInt(m[1], 10);
+        if (!Number.isSafeInteger(n) || n < 0) return null;
+        found = n;
+      }
+    }
+    return found;
+  };
+
+  const dispatchRawJson = (raw: string, switchToNdjson = false): void => {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const req = parsed as JsonRpcRequest;
+      if (typeof req.method !== 'string') {
+        return;
+      }
+      if (switchToNdjson) {
+        framingMode = 'ndjson';
+      }
+      void handleRequest(req).catch(() => {
+        // 兜底防止任何未捕获 Promise rejection 终止 MCP Server
       });
+    } catch {
+      // 忽略损坏帧
     }
   };
 
   const tryDrainBuffer = (): void => {
     while (buffer.length > 0) {
-      // 检测是否采用 Content-Length 帧头
+      if (discardBytesRemaining > 0) {
+        if (buffer.length <= discardBytesRemaining) {
+          discardBytesRemaining -= buffer.length;
+          buffer = Buffer.alloc(0);
+          return;
+        }
+        buffer = buffer.subarray(discardBytesRemaining);
+        discardBytesRemaining = 0;
+        continue;
+      }
+      if (discardUntilNewline) {
+        const nl = buffer.indexOf('\n');
+        if (nl < 0) {
+          buffer = Buffer.alloc(0);
+          return;
+        }
+        buffer = buffer.subarray(nl + 1);
+        discardUntilNewline = false;
+        continue;
+      }
+
+      // 检测是否采用标准 Content-Length / Content-Type LSP 帧头（先等待完整前导字避免首包小分片误切 NDJSON）
       const prefix = buffer.subarray(0, Math.min(32, buffer.length)).toString('ascii');
-      if (/^Content-Length:/i.test(prefix)) {
-        framingMode = 'content-length';
+      const prefixLower = prefix.toLowerCase();
+      const maybeHeaderPrefix =
+        !prefix.includes('\n') &&
+        HEADER_START_PREFIXES.some((p) => buffer.length < p.length && p.startsWith(prefixLower));
+      if (maybeHeaderPrefix) {
+        return;
+      }
+      if (/^(?:Content-Length|Content-Type):/i.test(prefix)) {
         const headerEnd = buffer.indexOf('\r\n\r\n');
-        if (headerEnd < 0) return;
-        const headerText = buffer.subarray(0, headerEnd).toString('ascii');
-        const match = /Content-Length:\s*(\d+)/i.exec(headerText);
-        if (!match) {
+        if (headerEnd < 0) {
+          if (buffer.length > MAX_HEADER_BYTES) {
+            buffer = Buffer.alloc(0);
+            discardUntilNewline = true;
+          }
+          return;
+        }
+        if (headerEnd > MAX_HEADER_BYTES) {
           buffer = buffer.subarray(headerEnd + 4);
           continue;
         }
-        const contentLength = Number.parseInt(match[1], 10);
-        const totalLen = headerEnd + 4 + contentLength;
+        const headerText = buffer.subarray(0, headerEnd).toString('ascii');
+        const contentLength = parseContentLengthHeader(headerText);
+        if (contentLength === null) {
+          buffer = buffer.subarray(headerEnd + 4);
+          continue;
+        }
+        framingMode = 'content-length';
+        const bodyStart = headerEnd + 4;
+        if (contentLength > MAX_CONTENT_LENGTH_BYTES) {
+          // 跳过超大帧剩余字节，保持后续帧边界同步不失步
+          const alreadyBufferedBody = buffer.length - bodyStart;
+          if (alreadyBufferedBody >= contentLength) {
+            buffer = buffer.subarray(bodyStart + contentLength);
+            continue;
+          }
+          discardBytesRemaining = contentLength - alreadyBufferedBody;
+          buffer = Buffer.alloc(0);
+          return;
+        }
+        const totalLen = bodyStart + contentLength;
         if (buffer.length < totalLen) return;
-        const body = buffer.subarray(headerEnd + 4, totalLen).toString('utf8');
+        const body = buffer.subarray(bodyStart, totalLen).toString('utf8');
         buffer = buffer.subarray(totalLen);
-        dispatchRawJson(body);
+        dispatchRawJson(body, false);
       } else {
         const nl = buffer.indexOf('\n');
         if (nl < 0) return;
         const line = buffer.subarray(0, nl).toString('utf8').trim();
         buffer = buffer.subarray(nl + 1);
         if (!line) continue;
-        framingMode = 'ndjson';
-        dispatchRawJson(line);
+        dispatchRawJson(line, true);
       }
     }
   };
 
-  const dispatchRawJson = (raw: string): void => {
-    try {
-      const parsed = JSON.parse(raw) as JsonRpcRequest;
-      void handleRequest(parsed);
-    } catch {
-      // 忽略损坏帧
-    }
-  };
-
   process.stdin.on('data', (chunk: Buffer) => {
+    if (discardBytesRemaining > 0) {
+      if (chunk.length <= discardBytesRemaining) {
+        discardBytesRemaining -= chunk.length;
+        return;
+      }
+      chunk = chunk.subarray(discardBytesRemaining);
+      discardBytesRemaining = 0;
+    }
+    if (discardUntilNewline) {
+      const nl = chunk.indexOf('\n');
+      if (nl < 0) return;
+      chunk = chunk.subarray(nl + 1);
+      discardUntilNewline = false;
+    }
+    if (buffer.length + chunk.length > MAX_STDIO_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      discardUntilNewline = true;
+      return;
+    }
     buffer = Buffer.concat([buffer, chunk]);
     tryDrainBuffer();
   });

@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -144,7 +145,7 @@ async function resolveRemoteTarget(
   explicitRef?: string
 ): Promise<{ ref: string; version: string; commit: string }> {
   const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-  const { stdout } = await execFileAsync('git', ['ls-remote', '--tags', '--heads', repoUrl], {
+  const { stdout } = await execFileAsync('git', ['ls-remote', '--tags', '--heads', '--', repoUrl], {
     timeout: 20_000,
     maxBuffer: 2_000_000,
     env: gitEnv,
@@ -468,7 +469,7 @@ export async function syncAgyFastUpstream(
       const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
       await execFileAsync(
         'git',
-        ['clone', '--depth', '1', '--branch', remote.ref, '--single-branch', repoUrl, sourceDir],
+        ['clone', '--depth', '1', '--branch', remote.ref, '--single-branch', '--', repoUrl, sourceDir],
         { timeout: 45_000, maxBuffer: 4_000_000, env: gitEnv, windowsHide: true }
       );
       try {
@@ -483,10 +484,15 @@ export async function syncAgyFastUpstream(
       }
     }
 
-    // 1. 校验核心上游产物存在性与 MIT 许可证
+    // 1. 校验核心上游产物存在性、非符号链接普通文件与 MIT 许可证
     for (const rel of AGY_FAST_REQUIRED_FILES) {
-      if (!existsSync(join(sourceDir, rel))) {
+      const p = join(sourceDir, rel);
+      if (!existsSync(p)) {
         throw new Error(`上游缺少必需文件：${rel}`);
+      }
+      const st = lstatSync(p);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        throw new Error(`安全拦截：上游文件非法或为符号链接：${rel}`);
       }
     }
     const licenseText = readFileSync(join(sourceDir, 'LICENSE'), 'utf8');

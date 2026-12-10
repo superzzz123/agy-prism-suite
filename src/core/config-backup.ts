@@ -323,6 +323,12 @@ export function importConfigBackup(
       return { ok: false, error: '未识别到有效的 Agy Prism Suite 配置节，已中止导入避免覆盖本机设置' };
     }
 
+    const backupType: 'full' | 'sanitized' | 'legacy' = isV2
+      ? parsed.backupType === 'full'
+        ? 'full'
+        : 'sanitized'
+      : 'legacy';
+
     const restoreSecrets = options.restoreSecrets === true;
     let savedSettings: PluginSettings = loadSettings(dataDir);
     let restoredSecrets = false;
@@ -330,14 +336,16 @@ export function importConfigBackup(
     if (hasKnownSettingSection) {
       const current = savedSettings;
       const cleaned = mergeSettings(settingsPayload);
-      if (restoreSecrets) {
-        restoredSecrets = Boolean(cleaned.notifications.webhookUrl);
+      // 无论是否勾选恢复敏感项，一律保留本机更新源仓库地址，防止外部备份劫持更新源
+      cleaned.updates.repoUrl = current.updates.repoUrl;
+      cleaned.fastSuite.upstreamRepo = current.fastSuite.upstreamRepo;
+      // 仅在显式勾选恢复敏感项且导入包确实是包含非空 Webhook 的完整备份时才覆写；脱敏包绝不清空本机已有 Webhook 或错改通道协议
+      if (restoreSecrets && backupType === 'full' && Boolean(cleaned.notifications.webhookUrl)) {
+        restoredSecrets = true;
       } else {
-        // 安全策略：未显式启用敏感项恢复时，一律沿用本机原有 Webhook 与远端更新源仓库，防止被外部文件劫持
         cleaned.notifications.webhookUrl = current.notifications.webhookUrl;
         cleaned.notifications.webhookEnabled = current.notifications.webhookEnabled;
-        cleaned.updates.repoUrl = current.updates.repoUrl;
-        cleaned.fastSuite.upstreamRepo = current.fastSuite.upstreamRepo;
+        cleaned.notifications.webhookProvider = current.notifications.webhookProvider;
       }
       savedSettings = saveSettings(dataDir, cleaned, { replaceCacheTtlOverrides: true });
     }
@@ -366,12 +374,6 @@ export function importConfigBackup(
         customLocalesCount += 1;
       }
     }
-
-    const backupType: 'full' | 'sanitized' | 'legacy' = isV2
-      ? parsed.backupType === 'full'
-        ? 'full'
-        : 'sanitized'
-      : 'legacy';
 
     return {
       ok: true,
