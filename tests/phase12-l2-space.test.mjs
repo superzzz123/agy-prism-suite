@@ -3267,3 +3267,72 @@ test('侧栏分区分页：每分区默认展示前 10 条、点击查看更多�
   h.emit(root, 'click', { target: manyNode().querySelector('[data-tree-action="folder-show-all"]') });
   assert.equal(manyNode().querySelectorAll('[data-session]').length, 25);
 });
+
+test('新建会话与外部切换会话时自动清理旧选区，杜绝两个会话同时高亮选中', (t) => {
+  const h = domHarness(t);
+  let newSessionCalls = 0;
+  const { controller, root, data } = treeFixture(h, {
+    onSwitchSession: (id) => controller.setData({ activeConversationId: id }),
+    onNewSession: () => { newSessionCalls++; }
+  });
+  const highlightedIds = () => root.querySelectorAll('.tree-session')
+    .filter((row) => row.dataset.current === 'true' || row.getAttribute('aria-selected') === 'true')
+    .map((row) => row.dataset.session);
+  const selectedIds = () => root.querySelectorAll('.tree-session')
+    .filter((row) => row.getAttribute('aria-selected') === 'true')
+    .map((row) => row.dataset.session);
+
+  // 1. 单击选中会话 a 后，仅 a 高亮，且保留单选锚点以支持后续 Ctrl/Cmd 多选
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') });
+  assert.deepEqual(highlightedIds(), ['a']);
+  assert.deepEqual(selectedIds(), ['a']);
+
+  // 2. 外部新建会话（先到达新 activeConversationId，再拉回包含新会话的 sessions）：旧会话 a 立即取消选中，仅新会话高亮
+  controller.setData({ activeConversationId: 'new-chat-1' });
+  assert.deepEqual(selectedIds(), [], '新建会话切换 activeConversationId 后不得残留旧会话选中态');
+  assert.deepEqual(highlightedIds(), [], '新会话尚未拉回列表时不应残留旧会话高亮');
+  const nextSessions = [
+    session('new-chat-1', { title: 'new-chat...', folderId: 'sub', updatedAtMs: 9999 }),
+    ...data.sessions
+  ];
+  controller.setData({ sessions: nextSessions, activeConversationId: 'new-chat-1' });
+  assert.deepEqual(highlightedIds(), ['new-chat-1'], '新建会话加载后只能唯一高亮新会话');
+  assert.equal(root.querySelector('[data-session="a"]').getAttribute('aria-selected'), 'false');
+  assert.equal(root.querySelector('[data-session="new-chat-1"]').dataset.current, 'true');
+
+  // 3. 切回空白新建页（activeConversationId 置空）时，清空选中态
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') });
+  assert.deepEqual(highlightedIds(), ['a']);
+  controller.setData({ activeConversationId: '' });
+  assert.deepEqual(highlightedIds(), [], '空白新建对话页不得保留旧会话选中高亮');
+
+  // 4. 在选中状态下点击分区树「+ 新建会话」按钮立即清选，随后回传新会话仍仅唯一高亮
+  h.emit(root, 'click', { target: root.querySelector('[data-session="b"]') });
+  assert.deepEqual(selectedIds(), ['b']);
+  const folderNewBtn = root.querySelector('[data-folder-node="sub"]').querySelector('[data-tree-action="new-session"]');
+  h.emit(root, 'click', { target: folderNewBtn });
+  assert.equal(newSessionCalls, 1);
+  assert.deepEqual(selectedIds(), [], '点击分区新建会话按钮应立即清理旧选区');
+  controller.setData({
+    sessions: [session('new-chat-2', { title: 'new-chat-2', folderId: 'sub', updatedAtMs: 10000 }), ...nextSessions],
+    activeConversationId: 'new-chat-2'
+  });
+  assert.deepEqual(highlightedIds(), ['new-chat-2']);
+
+  // 5. 多选期间同会话后台轮询不破坏多选，但切会话/新建会话会清空多选
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') });
+  h.emit(root, 'click', { target: root.querySelector('[data-session="b"]'), metaKey: true });
+  assert.deepEqual(selectedIds(), ['a', 'b']);
+  controller.setData({ sessions: [session('new-chat-2', { title: 'new-chat-2', folderId: 'sub', updatedAtMs: 10000 }), ...nextSessions] });
+  assert.deepEqual(selectedIds(), ['a', 'b'], '未切换活跃会话的列表轮询应保持多选状态');
+  controller.setData({ activeConversationId: 'new-chat-2' });
+  assert.deepEqual(selectedIds(), [], '活跃会话变更后应退出旧多选，避免多行与当前会话叠加高亮');
+  assert.deepEqual(highlightedIds(), ['new-chat-2']);
+
+  // 6. 选中 a 后通过键盘 Enter 激活 b，也应清理 a 的旧选中态
+  h.emit(root, 'click', { target: root.querySelector('[data-session="a"]') });
+  assert.deepEqual(highlightedIds(), ['a']);
+  const rowB = root.querySelector('[data-session="b"]');
+  h.emit(h.doc, 'keydown', { key: 'Enter', target: root.host, path: [rowB, root, root.host] });
+  assert.deepEqual(highlightedIds(), ['b'], '键盘 Enter 切换会话后只能唯一高亮目标会话');
+});
