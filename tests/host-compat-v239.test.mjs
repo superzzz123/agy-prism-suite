@@ -84,6 +84,11 @@ test('v2.37-v2.39 集中式三层宿主选择器真源：primary/fallback 分层
   try {
     assert.ok(Object.keys(mod.HOST_SELECTORS).length >= 16, '应集中登记至少 16 个核心宿主锚点');
     assert.match(mod.buildHostSelector('sideQuestionButton'), /side-question-toolbar-button/);
+    const sidePanelSelector = mod.buildHostSelector('sideQuestionPanel');
+    assert.match(sidePanelSelector, /side-question-panel/);
+    assert.match(sidePanelSelector, /data-side-panel-focus-scope="true"/);
+    assert.match(sidePanelSelector, /subagent-tab-conversation/);
+    assert.doesNotMatch(sidePanelSelector, /aux-pane-split/, 'aux-pane-split 是包裹主对话区与辅助栏的外层分栏容器，绝不可列入侧栏排除选择器');
     assert.match(mod.buildHostSelector('customWindowControls'), /custom-window-controls/);
     assert.match(mod.buildHostSelector('sidebarPluginRow'), /group\/plugin-row/);
     assert.match(mod.buildHostSelector('modelSelectorIcon'), /model-selector-icon/);

@@ -4633,8 +4633,16 @@ function bootstrapLayer2(): void {
     }
 
     for (const trigger of triggers) {
-      // 跳过子代理标签页、/btw 侧栏追问面板与辅助分栏，避免监控条误挂或抢占 primaryComposer
-      if (trigger.closest('[data-testid="subagent-tab-conversation"], [data-testid="side-question-panel"], [data-testid="aux-pane-split"]')) continue;
+      // 跳过子代理标签页与 /btw 侧栏追问面板，避免监控条误挂或抢占 primaryComposer；
+      // 注意：aux-pane-split 是包裹主对话区与右侧辅助栏的外层分栏容器，绝不可排除。
+      if (
+        trigger.closest(
+          buildHostSelector('sideQuestionPanel') ||
+            '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
+        )
+      ) {
+        continue;
+      }
       const trRect = trigger.getBoundingClientRect();
       if (trRect.width === 0 && trRect.height === 0) continue;
 

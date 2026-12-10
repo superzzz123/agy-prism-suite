@@ -78,6 +78,17 @@ class ElementNode extends Surface {
   removeAttribute(key) { this.attributes.delete(key); }
   append(...nodes) { for (const value of nodes) { const node = typeof value === 'string' ? new TextNode(value) : value; node.parentElement = this; this.childNodes.push(node); } }
   appendChild(node) { this.append(node); return node; }
+  insertAdjacentElement(position, node) {
+    if (!this.parentElement) return null;
+    const list = this.parentElement.childNodes;
+    const idx = list.indexOf(this);
+    if (idx < 0) return null;
+    node.parentElement = this.parentElement;
+    if (position === 'afterend') list.splice(idx + 1, 0, node);
+    else if (position === 'beforebegin') list.splice(idx, 0, node);
+    else this.parentElement.append(node);
+    return node;
+  }
   remove() { if (this.parentElement) this.parentElement.childNodes = this.parentElement.childNodes.filter((n) => n !== this); this.isConnected = false; }
   contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
   matches(selector) {
@@ -517,6 +528,7 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
         themeRefreshes: [], refreshTheme(value) { this.themeRefreshes.push(value); },
         appliedPacks: [], apply(pack) { this.appliedPacks.push(pack); },
         setData(data) { this.data = { ...this.data, ...data }; },
+        syncAnchorCalls: [], syncAnchor(el) { this.syncAnchorCalls.push(el); },
         setTaskRunning(running) { this.runStates.push(running); },
         // 隐藏页面也会通知长按守卫，模拟其空闲时的真实返回契约。
         onInterrupt() { return { cancelHold: false }; },
@@ -556,8 +568,8 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
   };
   const moduleContents = new Map();
   for (const match of clientSource.matchAll(/import\s+(?!type\b)\{([\s\S]*?)\}\s+from\s+'([^']+)'/g)) {
-    // 共享纯函数模块（path-key）保持真实加载，不以空桩替换，确保右键与会话路径别名归并测试命中真实逻辑。
-    if (match[2] === '../shared/path-key.js') continue;
+    // 共享纯函数模块（path-key / host-selectors）保持真实加载，确保路径归并与宿主锚点过滤测试命中真实逻辑。
+    if (match[2] === '../shared/path-key.js' || match[2] === './host-selectors.js') continue;
     const entries = match[1].split(',').map((name) => name.trim()).filter((name) => name && !name.startsWith('type '));
     const exports = entries.map((name) => {
       if (/^[A-Z][a-z]/.test(name)) return `export class ${name} { constructor(options) { return h.make('${name}', options); } }`;
@@ -2914,4 +2926,75 @@ test('客户端消费 taxonomy_updated 在有消息非 /c/ 页面保留高亮、
     '空白新对话页恢复快照不得复活旧 activeConversationId'
   );
   hBlank.cleanup();
+});
+
+test('syncComposerAnchors：aux-pane-split 内的主输入框正常挂载监控条与宠物锚点，侧栏追问与子代理标签仍被跳过', async (t) => {
+  let mainComposer = null;
+  let mainRow = null;
+  let sideRow = null;
+  let focusScopeRow = null;
+  let subagentRow = null;
+  const h = await clientHarness(
+    t,
+    { flags: { vial: true, mascot: true, contextMenuBtw: true } },
+    '__AGY_PRISM_L2_CONFIG__',
+    ({ doc, win }) => {
+      doc.body.childNodes = [];
+      win.getComputedStyle = (el) => ({
+        display: el?.getAttribute?.('data-row-flex') === '1' ? 'flex' : 'block',
+        flexDirection: 'row',
+        overflowY: 'visible',
+        colorScheme: 'light',
+        backgroundColor: 'rgb(255,255,255)'
+      });
+      globalThis.getComputedStyle = win.getComputedStyle;
+
+      const makeComposerBlock = (rowFlag) => {
+        const card = new ElementNode('div', { class: 'surface-composer-card' });
+        const row = new ElementNode('div', { 'data-row-flex': rowFlag ? '1' : '0' });
+        const trigger = new ElementNode('button', { 'data-testid': 'model-selector-trigger' }, 'Gemini');
+        row.append(trigger);
+        card.append(row);
+        return { card, row, trigger };
+      };
+
+      // Antigravity 主窗口真实层级：aux-pane-split 外层容器同时包裹主对话区与右侧辅助面板
+      const auxSplit = new ElementNode('div', { 'data-testid': 'aux-pane-split' });
+      const mainPane = new ElementNode('div', { 'data-testid': 'conversation-view' });
+      const mainBlock = makeComposerBlock(true);
+      mainComposer = mainBlock.card;
+      mainRow = mainBlock.row;
+      mainPane.append(mainBlock.card);
+
+      // 右侧 /btw 侧栏追问面板、焦点作用域侧栏、以及子代理标签页内的次级输入框应继续被排除
+      const sidePanel = new ElementNode('div', { 'data-testid': 'side-question-panel' });
+      const sideBlock = makeComposerBlock(true);
+      sideRow = sideBlock.row;
+      sidePanel.append(sideBlock.card);
+
+      const focusScopePanel = new ElementNode('div', { 'data-side-panel-focus-scope': 'true' });
+      const focusScopeBlock = makeComposerBlock(true);
+      focusScopeRow = focusScopeBlock.row;
+      focusScopePanel.append(focusScopeBlock.card);
+
+      const subagentTab = new ElementNode('div', { 'data-testid': 'subagent-tab-conversation' });
+      const subagentBlock = makeComposerBlock(true);
+      subagentRow = subagentBlock.row;
+      subagentTab.append(subagentBlock.card);
+
+      auxSplit.append(mainPane, sidePanel, focusScopePanel, subagentTab);
+      doc.body.append(auxSplit);
+    }
+  );
+
+  const mainBars = mainRow.querySelectorAll('[data-agy-prism-inline-monitor]');
+  assert.equal(mainBars.length, 1, 'aux-pane-split 内的主对话输入框必须正常挂载内嵌监控条');
+  assert.equal(sideRow.querySelectorAll('[data-agy-prism-inline-monitor]').length, 0, '/btw 侧栏追问面板不得挂载监控条');
+  assert.equal(focusScopeRow.querySelectorAll('[data-agy-prism-inline-monitor]').length, 0, '侧栏焦点作用域内不得挂载监控条');
+  assert.equal(subagentRow.querySelectorAll('[data-agy-prism-inline-monitor]').length, 0, '子代理标签页内不得挂载监控条');
+
+  const mascot = h.instances.get('PrismMascotStage');
+  assert.ok(mascot, '启用 mascot 开关时应初始化宠物舞台');
+  assert.equal(mascot.syncAnchorCalls.at(-1), mainComposer, '宠物舞台必须锚定到 aux-pane-split 内的主对话输入框，不得为 null');
+  h.cleanup();
 });

@@ -94,13 +94,13 @@ export const HOST_SELECTORS = {
   sideQuestionPanel: {
     id: 'sideQuestionPanel',
     sinceVersion: '2.34',
-    notes: '/btw 侧栏面板与子代理标签页作用域（用于排除主输入框挂载）',
+    notes: '/btw 侧栏面板与子代理标签页作用域（用于排除主输入框挂载；注意 aux-pane-split 是包裹主对话区与右侧辅助栏的外层分栏容器，绝不可加入）',
     primary: [
       '[data-testid="side-question-panel"]',
       '[data-side-panel-focus-scope="true"]',
       '[data-testid="subagent-tab-conversation"]'
     ],
-    fallback: ['[data-testid="aux-pane-split"]'],
+    fallback: [],
     structural: []
   },
   sidebarContainer: {
