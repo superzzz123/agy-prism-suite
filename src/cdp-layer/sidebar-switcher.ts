@@ -14,6 +14,7 @@ export const SIDEBAR_ACTIVE_ATTR = 'data-agy-prism-sidebar-active';
 export const SIDEBAR_LOCATE_PULSE_ATTR = 'data-agy-prism-locate-pulse';
 export const SIDEBAR_TREE_HOST_ID = 'agy-prism-l2-sidebar-tree';
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
+export const DEFAULT_FOLDER_PAGE_SIZE = 10;
 const SIDEBAR_CONTAINER_SELECTOR = 'aside, [data-testid="sidebar"], [role="navigation"]';
 
 /** 原生虚拟列表与独立分区树的显示模式。@author wangrong */
@@ -949,6 +950,14 @@ function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostI
     .divider-dot{width:3px;height:3px;border-radius:50%;background:currentColor;flex:none}.divider-label{white-space:nowrap;flex:none}.divider-rule{height:1px;flex:1;min-width:0;background:color-mix(in srgb,currentColor 18%,transparent)}
     .tree-editor{padding:4px;display:flex;gap:3px;flex-wrap:wrap;background:var(--raised);border-radius:6px;max-width:100%;min-width:0}.tree-editor input{padding:3px 5px;flex:1;min-width:60px;width:0}.tree-editor button{padding:1px 4px;font-size:10px}.tree-editor p{width:100%;font-size:11px;margin:0}.tree-panel>.status{min-height:0;padding:0 6px;font-size:10px}.tree-panel>.status:empty{display:none}
     .tree-scroll .project-group>.tree-editor,.tree-scroll .folder>.tree-editor{margin:2px 0 2px 10px;width:calc(100% - 10px)}
+    .tree-folder-pager{position:relative;display:flex;align-items:center;gap:4px;margin:2px 0 3px 20px;width:calc(100% - 20px);padding:2px 4px 2px 6px}
+    .tree-folder-pager::before{content:'';position:absolute;left:-10px;top:-1px;bottom:50%;width:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
+    .tree-folder-pager::after{content:'';position:absolute;left:-10px;top:50%;width:8px;height:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
+    .tree-folder-pager .pager-more-btn{flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;border:1px solid color-mix(in srgb,var(--accent) ${theme.isDark ? '30%' : '24%'},var(--border));background:color-mix(in srgb,var(--accent) ${theme.isDark ? '11%' : '7%'},var(--raised));color:var(--accent);font-size:10.5px;font-weight:560;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background 120ms cubic-bezier(0.22,1,0.36,1),border-color 120ms ease,color 120ms ease}
+    .tree-folder-pager .pager-more-btn:hover,.tree-folder-pager .pager-more-btn:focus-visible{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '22%' : '14%'},var(--raised));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '58%' : '46%'},transparent);color:${theme.isDark ? '#f8fafc' : 'var(--accent)'}}
+    .tree-folder-pager .pager-sub-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:10px;line-height:1;white-space:nowrap;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}
+    .tree-folder-pager .pager-sub-btn:hover,.tree-folder-pager .pager-sub-btn:focus-visible{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '14%' : '9%'},var(--raised));border-color:color-mix(in srgb,var(--accent) 42%,transparent);color:var(--text)}
+    .tree-folder-pager .pager-progress{flex:none;font-size:10px;color:var(--muted);opacity:.78;white-space:nowrap;font-variant-numeric:tabular-nums}
     @keyframes locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 55%,transparent)}40%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 36%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
   const motionCss = `@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
     ${motion === 'off' ? '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}' : ''}
@@ -1025,6 +1034,7 @@ export class SidebarSwitcherController {
   private sidebarWidthTier: SidebarWidthTier = 'xl';
   private projectOpen = new Map<string, boolean>();
   private ungroupedClosed = new Set<string>();
+  private folderVisibleLimits = new Map<string, number>();
   private collapsedForkParents = new Set<string>();
   private fifoStableOrder = false;
   private fifoRankMap = new Map<string, number>();
@@ -1842,14 +1852,14 @@ export class SidebarSwitcherController {
         ? `${action('move-folder-up', cdpT('上移分区', 'Move folder up'), spaceIcon('arrowUp', 12), index > 0)}${action('move-folder-down', cdpT('下移分区', 'Move folder down'), spaceIcon('arrowDown', 12), index < total - 1)}`
         : '';
       output.push(`<details class="folder" data-folder-node="${id}" data-parent-id="${parentAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="${id}" data-parent-id="${parentAttr}" data-project="${escapeHtml(group.projectKey)}" draggable="${draggableFolder}">${folderIcons(color)}<span class="folder-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span><span class="count">${entry.totalSessionCount}</span><span class="tree-actions">${sortButtons}${action('new-session', cdpT('在此分区新建会话', 'New chat in this folder'), spaceIcon('chatPlus', 13), !!this.options.onNewSession, ` data-project="${escapeHtml(group.projectKey)}" data-folder-name="${escapeHtml(entry.name)}"`)}${action('create', cdpT('新建子分区', 'New subfolder'), spaceIcon('plus', 13), !!this.options.onCreateFolder)}${action('rename', cdpT('重命名分区', 'Rename folder'), spaceIcon('edit', 13), !!this.options.onRenameFolder)}${action('delete', cdpT('删除分区', 'Delete folder'), spaceIcon('close', 13), !!this.options.onDeleteFolder)}</span></summary>`);
-      output.push(this.treeSessionsHtml(entry.sessions));
+      output.push(this.treeSessionsHtml(entry.sessions, `folder:${entry.id}`));
       stack.push('</details>', ...entry.children.map((child, childIndex, list) => ({ node: child, index: childIndex, total: list.length })).reverse());
     }
     const key = escapeHtml(group.projectKey);
     if (!hideEmptyUngrouped || group.tree.ungrouped.length > 0 || group.tree.roots.length === 0) {
       const open = !this.ungroupedClosed.has(group.projectKey);
       const ungroupedNewAria = escapeHtml(cdpT(`在 ${group.label} 未分组新建会话`, `New ungrouped chat in ${group.label}`));
-      output.push(`<details class="ungrouped" data-ungrouped="${key}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="" data-project="${key}">${folderIcons()}<span class="folder-name">${escapeHtml(cdpT('未分组', 'Ungrouped'))}</span><span class="count">${group.tree.ungrouped.length}</span><span class="tree-actions"><button data-tree-action="new-session" data-project="${key}" aria-label="${ungroupedNewAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button></span></summary>${this.treeSessionsHtml(group.tree.ungrouped)}</details>`);
+      output.push(`<details class="ungrouped" data-ungrouped="${key}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="" data-project="${key}">${folderIcons()}<span class="folder-name">${escapeHtml(cdpT('未分组', 'Ungrouped'))}</span><span class="count">${group.tree.ungrouped.length}</span><span class="tree-actions"><button data-tree-action="new-session" data-project="${key}" aria-label="${ungroupedNewAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button></span></summary>${this.treeSessionsHtml(group.tree.ungrouped, `ungrouped:${group.projectKey}`)}</details>`);
     }
     return output.join('');
   }
@@ -1919,7 +1929,43 @@ export class SidebarSwitcherController {
     }
   }
 
-  private treeSessionsHtml(sessions: RankedSwitcherSession[]): string {
+  private getFolderVisibleLimit(scopeKey: string): number {
+    const raw = this.folderVisibleLimits.get(scopeKey);
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= DEFAULT_FOLDER_PAGE_SIZE
+      ? Math.floor(raw)
+      : DEFAULT_FOLDER_PAGE_SIZE;
+  }
+
+  private renderFolderPagerHtml(
+    scopeKey: string,
+    shownCount: number,
+    totalCount: number,
+    hiddenTopCount: number,
+    totalTopCount: number,
+    currentLimit: number
+  ): string {
+    if (totalTopCount <= DEFAULT_FOLDER_PAGE_SIZE) return '';
+    const scopeAttr = escapeHtml(scopeKey);
+    const hiddenSessionCount = Math.max(0, totalCount - shownCount);
+    if (hiddenTopCount > 0) {
+      const nextStep = Math.min(DEFAULT_FOLDER_PAGE_SIZE, hiddenTopCount);
+      const moreLabel = cdpT(`查看更多（剩余 ${hiddenSessionCount}）`, `Show more (${hiddenSessionCount} left)`);
+      const moreTitle = cdpT(`再展开 ${nextStep} 条对话（共剩余 ${hiddenSessionCount} 条）`, `Load ${nextStep} more (${hiddenSessionCount} hidden)`);
+      const showAllBtn = hiddenTopCount > DEFAULT_FOLDER_PAGE_SIZE
+        ? `<button type="button" class="pager-sub-btn" data-tree-action="folder-show-all" data-page-scope="${scopeAttr}" data-page-total="${totalTopCount}" title="${escapeHtml(cdpT(`展开剩余全部 ${hiddenSessionCount} 条对话`, `Show all ${hiddenSessionCount} hidden chats`))}">${escapeHtml(cdpT('全部', 'All'))}</button>`
+        : '';
+      const collapseBtn = currentLimit > DEFAULT_FOLDER_PAGE_SIZE
+        ? `<button type="button" class="pager-sub-btn" data-tree-action="folder-collapse-more" data-page-scope="${scopeAttr}" title="${escapeHtml(cdpT(`收起至前 ${DEFAULT_FOLDER_PAGE_SIZE} 条`, `Collapse to top ${DEFAULT_FOLDER_PAGE_SIZE}`))}">${escapeHtml(cdpT('收起', 'Less'))}</button>`
+        : '';
+      return `<div class="tree-folder-pager" data-folder-pager="${scopeAttr}" data-shown="${shownCount}" data-total="${totalCount}"><button type="button" class="pager-more-btn" data-tree-action="folder-show-more" data-page-scope="${scopeAttr}" data-page-total="${totalTopCount}" title="${escapeHtml(moreTitle)}">${escapeHtml(moreLabel)}</button>${showAllBtn}${collapseBtn}<span class="pager-progress">${shownCount}/${totalCount}</span></div>`;
+    }
+    if (currentLimit > DEFAULT_FOLDER_PAGE_SIZE) {
+      return `<div class="tree-folder-pager" data-folder-pager="${scopeAttr}" data-shown="${totalCount}" data-total="${totalCount}"><button type="button" class="pager-sub-btn" style="flex:1" data-tree-action="folder-collapse-more" data-page-scope="${scopeAttr}" title="${escapeHtml(cdpT(`收起至默认前 ${DEFAULT_FOLDER_PAGE_SIZE} 条对话`, `Collapse to top ${DEFAULT_FOLDER_PAGE_SIZE} chats`))}">${escapeHtml(cdpT(`收起至前 ${DEFAULT_FOLDER_PAGE_SIZE} 条`, `Collapse to top ${DEFAULT_FOLDER_PAGE_SIZE}`))}</button><span class="pager-progress">${totalCount}/${totalCount}</span></div>`;
+    }
+    return '';
+  }
+
+  private treeSessionsHtml(sessions: RankedSwitcherSession[], scopeKey?: string): string {
     const now = Date.now();
     // FIFO 稳定排序防跳动：开启时按首次记录的槽位序号稳定展示，防止并发回复时列表上下跳动
     const orderedSessions = this.fifoStableOrder
@@ -1938,14 +1984,21 @@ export class SidebarSwitcherController {
 
     const forkTreeEnabled = this.options.sidebarForkTreeEnabled !== false;
     if (!forkTreeEnabled) {
+      const limit = scopeKey ? this.getFolderVisibleLimit(scopeKey) : orderedSessions.length;
+      const visibleSessions = scopeKey ? orderedSessions.slice(0, limit) : orderedSessions;
+      const hiddenCount = Math.max(0, orderedSessions.length - visibleSessions.length);
       let previous: TimeBucket | undefined;
-      return orderedSessions.map((session) => {
+      const rowsHtml = visibleSessions.map((session) => {
         const time = formatSessionTimeDisplay(session.updatedAtMs, now);
         const divider = time.bucket === previous ? '' : `<div class="tree-time-divider" data-time-bucket="${time.bucket}" role="presentation" aria-hidden="true"><span class="divider-dot"></span><span class="divider-label">${time.groupLabel}</span><span class="divider-rule"></span></div>`;
         previous = time.bucket;
         const parentTitle = session.forkedFromConversationId ? titleById.get(session.forkedFromConversationId) : undefined;
         return divider + this.rowHtml(session, this.selected.has(session.conversationId), undefined, true, { parentTitle });
       }).join('');
+      const pagerHtml = scopeKey
+        ? this.renderFolderPagerHtml(scopeKey, visibleSessions.length, orderedSessions.length, hiddenCount, orderedSessions.length, limit)
+        : '';
+      return rowsHtml + pagerHtml;
     }
 
     // 在同一容器内按父子血缘构建分支谱系树（带环防护）；父会话不在当前容器时子分支独立展示并保留 ⑂ / /btw 溯源标。
@@ -1975,6 +2028,19 @@ export class SidebarSwitcherController {
       }
     }
 
+    const countBranchSize = (sessionId: string, depth = 0): number => {
+      if (depth >= 6) return 1;
+      const children = childrenByParent.get(sessionId) ?? [];
+      let total = 1;
+      for (const child of children) total += countBranchSize(child.conversationId, depth + 1);
+      return total;
+    };
+
+    const topLevelSessions = orderedSessions.filter((s) => !nestedIds.has(s.conversationId));
+    const limit = scopeKey ? this.getFolderVisibleLimit(scopeKey) : topLevelSessions.length;
+    const visibleTop = scopeKey ? topLevelSessions.slice(0, limit) : topLevelSessions;
+    const hiddenTopCount = Math.max(0, topLevelSessions.length - visibleTop.length);
+
     const renderBranch = (session: RankedSwitcherSession, nested: boolean, depth: number): string => {
       const children = depth < 6 ? (childrenByParent.get(session.conversationId) ?? []) : [];
       const collapsed = children.length > 0 && this.collapsedForkParents.has(session.conversationId);
@@ -1991,15 +2057,19 @@ export class SidebarSwitcherController {
     };
 
     let previous: TimeBucket | undefined;
+    let shownSessionCount = 0;
     const chunks: string[] = [];
-    for (const session of orderedSessions) {
-      if (nestedIds.has(session.conversationId)) continue;
+    for (const session of visibleTop) {
+      shownSessionCount += countBranchSize(session.conversationId, 0);
       const time = formatSessionTimeDisplay(session.updatedAtMs, now);
       const divider = time.bucket === previous ? '' : `<div class="tree-time-divider" data-time-bucket="${time.bucket}" role="presentation" aria-hidden="true"><span class="divider-dot"></span><span class="divider-label">${time.groupLabel}</span><span class="divider-rule"></span></div>`;
       previous = time.bucket;
       chunks.push(divider + renderBranch(session, false, 0));
     }
-    return chunks.join('');
+    const pagerHtml = scopeKey
+      ? this.renderFolderPagerHtml(scopeKey, shownSessionCount, orderedSessions.length, hiddenTopCount, topLevelSessions.length, limit)
+      : '';
+    return chunks.join('') + pagerHtml;
   }
 
   private onTreeContextMenu(event: MouseEvent): void {
@@ -2132,6 +2202,7 @@ export class SidebarSwitcherController {
     if (open) {
       this.collapsedForkParents.clear();
     } else {
+      this.folderVisibleLimits.clear();
       for (const s of this.sessions()) {
         if (s.childForkIds?.length) this.collapsedForkParents.add(s.conversationId);
       }
@@ -2144,6 +2215,22 @@ export class SidebarSwitcherController {
     const action = target.dataset.treeAction;
     if (action === 'expand-all') { this.setAllTreeNodesOpen(true); return; }
     if (action === 'collapse-all') { this.setAllTreeNodesOpen(false); return; }
+    if (action === 'folder-show-more' || action === 'folder-show-all' || action === 'folder-collapse-more') {
+      const scope = target.dataset.pageScope;
+      if (!scope) return;
+      if (action === 'folder-collapse-more') {
+        this.folderVisibleLimits.delete(scope);
+      } else if (action === 'folder-show-all') {
+        const total = Number.parseInt(target.dataset.pageTotal || '0', 10);
+        const cur = this.getFolderVisibleLimit(scope);
+        this.folderVisibleLimits.set(scope, Math.max(cur + DEFAULT_FOLDER_PAGE_SIZE, Number.isFinite(total) ? total : cur + DEFAULT_FOLDER_PAGE_SIZE));
+      } else {
+        this.folderVisibleLimits.set(scope, this.getFolderVisibleLimit(scope) + DEFAULT_FOLDER_PAGE_SIZE);
+      }
+      this.lastTreeHtml = '';
+      this.renderSidebarTree();
+      return;
+    }
     if (action === 'toggle-fifo') {
       this.fifoStableOrder = !this.fifoStableOrder;
       if (this.fifoStableOrder) {
@@ -2457,10 +2544,12 @@ export class SidebarSwitcherController {
     });
     let matchedGroupKey: string | null = null;
     let matchedFolderId: string | null = null;
+    let matchedSessions: RankedSwitcherSession[] = [];
     for (const group of groups) {
       if (group.tree.ungrouped.some((s) => s.conversationId === activeId)) {
         matchedGroupKey = group.projectKey;
         matchedFolderId = null;
+        matchedSessions = group.tree.ungrouped;
         break;
       }
       const stack = [...group.tree.roots];
@@ -2469,6 +2558,7 @@ export class SidebarSwitcherController {
         if (node.sessions.some((s) => s.conversationId === activeId)) {
           matchedGroupKey = group.projectKey;
           matchedFolderId = node.id;
+          matchedSessions = node.sessions;
           break;
         }
         stack.push(...node.children);
@@ -2513,6 +2603,24 @@ export class SidebarSwitcherController {
       }
     } else {
       this.ungroupedClosed.delete(matchedGroupKey);
+    }
+    // 若当前会话落在分页隐藏区间（>10 条），定位时自动扩容该分区页数，并展开所属父分支，确保定位 100% 命中。
+    const pageScopeKey = matchedFolderId ? `folder:${matchedFolderId}` : `ungrouped:${matchedGroupKey}`;
+    if (matchedSessions.length > DEFAULT_FOLDER_PAGE_SIZE) {
+      const sessionById = new Map(matchedSessions.map((s) => [s.conversationId, s]));
+      let targetRootId = activeId;
+      const visited = new Set<string>([targetRootId]);
+      for (let guard = 0; guard < 12; guard++) {
+        const pid = sessionById.get(targetRootId)?.forkedFromConversationId;
+        if (!pid || !sessionById.has(pid) || visited.has(pid)) break;
+        this.collapsedForkParents.delete(pid);
+        visited.add(pid);
+        targetRootId = pid;
+      }
+      const rawIdx = matchedSessions.findIndex((s) => s.conversationId === targetRootId);
+      if (rawIdx >= this.getFolderVisibleLimit(pageScopeKey)) {
+        this.folderVisibleLimits.set(pageScopeKey, Math.ceil((rawIdx + 1) / DEFAULT_FOLDER_PAGE_SIZE) * DEFAULT_FOLDER_PAGE_SIZE);
+      }
     }
     if (this.treePointerReleaseTimer !== null) {
       clearTimeout(this.treePointerReleaseTimer);

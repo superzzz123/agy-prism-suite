@@ -3156,3 +3156,111 @@ test('侧栏控制器混合原键分区排序：历史路径分区与新 UUID �
     orderedFolderIds: ['f-sub-b', 'f-sub-a']
   });
 });
+
+test('侧栏分区分页：每分区默认展示前 10 条、点击查看更多步进翻页/全部展开/收起及定位自动扩页', (t) => {
+  const h = domHarness(t);
+  assert.equal(sidebar.DEFAULT_FOLDER_PAGE_SIZE, 10);
+  const now = Date.now();
+  const folderManySessions = Array.from({ length: 25 }, (_, i) =>
+    session(`m-${String(i + 1).padStart(2, '0')}`, {
+      title: `分区对话 ${i + 1}`,
+      projectKey: 'uuid-home',
+      workspace: 'home-repo',
+      folderId: 'many',
+      updatedAtMs: now - i * 60_000
+    })
+  );
+  const folderSmallSessions = Array.from({ length: 6 }, (_, i) =>
+    session(`s-${i + 1}`, {
+      title: `小分区对话 ${i + 1}`,
+      projectKey: 'uuid-home',
+      workspace: 'home-repo',
+      folderId: 'small',
+      updatedAtMs: now - i * 60_000
+    })
+  );
+  const ungroupedSessions = Array.from({ length: 14 }, (_, i) =>
+    session(`u-${String(i + 1).padStart(2, '0')}`, {
+      title: `未分组对话 ${i + 1}`,
+      projectKey: 'uuid-home',
+      workspace: 'home-repo',
+      updatedAtMs: now - i * 60_000
+    })
+  );
+
+  const data = {
+    activeProject: 'uuid-home',
+    activeConversationId: 'm-23',
+    projectLabels: { 'uuid-home': 'home-repo' },
+    taxonomy: taxonomy({
+      folders: [
+        folder('many', null, { projectKey: 'uuid-home', name: '超长分区', sortOrder: 0 }),
+        folder('small', null, { projectKey: 'uuid-home', name: '精简分区', sortOrder: 1 })
+      ]
+    }),
+    sessions: [...folderManySessions, ...folderSmallSessions, ...ungroupedSessions]
+  };
+  const anchor = h.doc.createElement('aside');
+  anchor.setAttribute('data-testid', 'conversation-list-sidebar');
+  anchor.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 720, right: 320, bottom: 720 });
+  h.doc.body.appendChild(anchor);
+  const controller = new sidebar.SidebarSwitcherController({
+    defaultSidebarViewMode: 'tree',
+    initialData: data
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+
+  // 1. 初始状态：超长分区展示前 10 条（标题总数仍为 25），小分区 6 条无分页条，未分组展示前 10 条
+  const manyNode = () => root.querySelector('[data-folder-node="many"]');
+  const smallNode = () => root.querySelector('[data-folder-node="small"]');
+  const ungroupedNode = () => root.querySelector('[data-ungrouped="uuid-home"]');
+  assert.equal(manyNode().querySelector('.count').textContent, '25');
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 10);
+  assert.equal(smallNode().querySelectorAll('[data-session]').length, 6);
+  assert.equal(smallNode().querySelector('[data-folder-pager]'), null, '不超过 10 条的分区不显示分页条');
+  assert.equal(ungroupedNode().querySelectorAll('[data-session]').length, 10);
+
+  const manyPager1 = manyNode().querySelector('[data-folder-pager="folder:many"]');
+  assert.ok(manyPager1, '超长分区应渲染分页条');
+  assert.match(manyPager1.querySelector('[data-tree-action="folder-show-more"]').textContent, /查看更多（剩余 15）/);
+  assert.ok(manyPager1.querySelector('[data-tree-action="folder-show-all"]'), '剩余超过 10 条时应提供全部展开按钮');
+  assert.equal(manyPager1.querySelector('.pager-progress').textContent, '10/25');
+
+  // 2. 点击「查看更多」步进展示到 20 条，且不影响未分组分页
+  h.emit(root, 'click', { target: manyPager1.querySelector('[data-tree-action="folder-show-more"]') });
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 20);
+  assert.equal(ungroupedNode().querySelectorAll('[data-session]').length, 10, '其他分区独立分页互不干扰');
+  const manyPager2 = manyNode().querySelector('[data-folder-pager="folder:many"]');
+  assert.match(manyPager2.querySelector('[data-tree-action="folder-show-more"]').textContent, /查看更多（剩余 5）/);
+  assert.equal(manyPager2.querySelector('[data-tree-action="folder-show-all"]'), null, '剩余 <=10 条时不再重复显示全部按钮');
+  assert.ok(manyPager2.querySelector('[data-tree-action="folder-collapse-more"]'), '展开超 10 条后应提供收起按钮');
+  assert.equal(manyPager2.querySelector('.pager-progress').textContent, '20/25');
+
+  // 3. 再点一次「查看更多」展示全部 25 条，并切换为「收起至前 10 条」
+  h.emit(root, 'click', { target: manyPager2.querySelector('[data-tree-action="folder-show-more"]') });
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 25);
+  const manyPager3 = manyNode().querySelector('[data-folder-pager="folder:many"]');
+  assert.equal(manyPager3.querySelector('[data-tree-action="folder-show-more"]'), null);
+  assert.match(manyPager3.querySelector('[data-tree-action="folder-collapse-more"]').textContent, /收起至前 10 条/);
+
+  // 4. 点收起还原为 10 条，再测试「定位当前会话」自动扩页命中第 23 条（m-23）
+  h.emit(root, 'click', { target: manyPager3.querySelector('[data-tree-action="folder-collapse-more"]') });
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 10);
+  assert.equal(root.querySelector('[data-session="m-23"]'), null, '收起后第 23 条应回到隐藏状态');
+  assert.equal(controller.locateCurrentSession(), true, '定位隐藏在第 23 条的当前会话应自动扩页成功');
+  assert.ok(root.querySelector('[data-session="m-23"]'), '定位后 m-23 应已可见');
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 25);
+
+  // 5. 未分组点击查看更多展开至全部 14 条；一键全部折叠后重置分页回默认 10 条
+  h.emit(root, 'click', { target: ungroupedNode().querySelector('[data-tree-action="folder-show-more"]') });
+  assert.equal(ungroupedNode().querySelectorAll('[data-session]').length, 14);
+  controller.setAllTreeNodesOpen(false);
+  controller.setAllTreeNodesOpen(true);
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 10, '一键全部折叠后再展开应还原清爽前 10 条');
+  assert.equal(ungroupedNode().querySelectorAll('[data-session]').length, 10);
+
+  // 6. 点击「全部」一步展开 25 条
+  h.emit(root, 'click', { target: manyNode().querySelector('[data-tree-action="folder-show-all"]') });
+  assert.equal(manyNode().querySelectorAll('[data-session]').length, 25);
+});
