@@ -108,7 +108,9 @@ export interface PluginUpdateCheckResult {
   aheadCount: number;
   installMode: PluginInstallMode;
   gitDirty: boolean;
+  gitDirtyCount?: number;
   canOneClickUpdate: boolean;
+  canForceUpdate?: boolean;
   blockReason?: string;
   notesSource: 'github-release' | 'changelog' | 'git-commits' | 'none';
   entries: PluginUpdateEntry[];
@@ -123,7 +125,9 @@ export interface PluginUpdateCheckResult {
 export interface PluginUpdateApplyResult {
   ok: boolean;
   appliedAtMs: number;
-  strategy: 'git-pull' | 'git-copy-sync' | 'release-archive' | 'noop';
+  strategy: 'git-pull' | 'git-force-reset' | 'git-copy-sync' | 'release-archive' | 'noop';
+  forced?: boolean;
+  backupRef?: string;
   previousVersion: string;
   newVersion: string;
   previousCommit: string;

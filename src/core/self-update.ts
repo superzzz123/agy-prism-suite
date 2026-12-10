@@ -536,13 +536,37 @@ export function readPluginUpdateState(
   };
 }
 
-async function detectGitDirty(repoDir: string, execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>): Promise<boolean> {
-  if (!repoDir || !existsSync(join(repoDir, '.git'))) return false;
+async function inspectGitDirtyStatus(
+  repoDir: string,
+  execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>
+): Promise<{ dirty: boolean; count: number }> {
+  if (!repoDir || !existsSync(join(repoDir, '.git'))) return { dirty: false, count: 0 };
   try {
     const { stdout } = await execGit(['status', '--porcelain'], repoDir, 5000);
-    return stdout.trim().length > 0;
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return { dirty: lines.length > 0, count: lines.length };
   } catch {
-    return false;
+    return { dirty: false, count: 0 };
+  }
+}
+
+async function resolveOriginDefaultBranch(
+  repoDir: string,
+  execGit: NonNullable<SelfUpdateRuntimeDeps['execGit']>
+): Promise<'main' | 'master'> {
+  try {
+    await execGit(['rev-parse', '--verify', '-q', 'refs/remotes/origin/main'], repoDir, 5000);
+    return 'main';
+  } catch {
+    try {
+      await execGit(['rev-parse', '--verify', '-q', 'refs/remotes/origin/master'], repoDir, 5000);
+      return 'master';
+    } catch {
+      return 'main';
+    }
   }
 }
 
@@ -822,10 +846,15 @@ export async function checkPluginUpdate(
   const checkedAtMs = Date.now();
 
   // 实时核验 Git 工作树是否干净，保护开发者未提交代码
-  const gitDirty = local.installMode === 'git-link' ? await detectGitDirty(local.sourceRoot, execGit) : false;
+  const dirtyStatus = local.installMode === 'git-link'
+    ? await inspectGitDirtyStatus(local.sourceRoot, execGit)
+    : { dirty: false, count: 0 };
+  const gitDirty = dirtyStatus.dirty;
+  const gitDirtyCount = dirtyStatus.count;
+  const canForceUpdate = local.installMode !== 'unknown';
   const canOneClickUpdate = local.installMode !== 'unknown' && !gitDirty;
   const blockReason = gitDirty
-    ? '当前本地仓库存在未提交改动，为防止覆盖已保护性禁用一键更新；请先提交或暂存本地修改后再更新。'
+    ? `当前本地仓库存在 ${gitDirtyCount} 项未提交改动，为防止覆盖已暂停普通一键更新；你可以先提交/暂存本地修改，或点击「强制更新」（将自动 stash 备份未提交改动后同步远端版本）。`
     : local.blockReason;
 
   const baseFail = (error: string): PluginUpdateCheckResult => ({
@@ -842,7 +871,9 @@ export async function checkPluginUpdate(
     aheadCount: 0,
     installMode: local.installMode,
     gitDirty,
+    gitDirtyCount,
     canOneClickUpdate,
+    canForceUpdate,
     blockReason,
     notesSource: 'none',
     entries: [],
@@ -921,7 +952,9 @@ export async function checkPluginUpdate(
             aheadCount: hasUpdate ? targetReleases.length : 0,
             installMode: local.installMode,
             gitDirty,
+            gitDirtyCount,
             canOneClickUpdate,
+            canForceUpdate,
             blockReason,
             notesSource: entries.some((e) => e.source === 'github-release') ? 'github-release' : entries.length > 0 ? 'changelog' : 'none',
             entries,
@@ -942,7 +975,9 @@ export async function checkPluginUpdate(
           local,
           checkedAtMs,
           gitDirty,
+          gitDirtyCount,
           canOneClickUpdate,
+          canForceUpdate,
           blockReason,
           reportedChannel: 'release',
           noReleaseFallbackNote: '仓库尚未发布正式 GitHub Release，已自动展示 main 分支最新变更。'
@@ -977,7 +1012,9 @@ export async function checkPluginUpdate(
             aheadCount: hasUpdate ? targetEntries.length : 0,
             installMode: local.installMode,
             gitDirty,
+            gitDirtyCount,
             canOneClickUpdate,
+            canForceUpdate,
             blockReason,
             notesSource: 'github-release',
             entries: targetEntries,
@@ -1038,7 +1075,9 @@ export async function checkPluginUpdate(
           aheadCount: hasUpdate ? 1 : 0,
           installMode: local.installMode,
           gitDirty,
+          gitDirtyCount,
           canOneClickUpdate,
+          canForceUpdate,
           blockReason,
           notesSource: entries.length > 0 ? 'changelog' : 'none',
           entries,
@@ -1062,7 +1101,9 @@ export async function checkPluginUpdate(
       local,
       checkedAtMs,
       gitDirty,
+      gitDirtyCount,
       canOneClickUpdate,
+      canForceUpdate,
       blockReason,
       reportedChannel: 'main'
     });
@@ -1080,7 +1121,9 @@ async function checkMainBranchUpdate(params: {
   local: PluginUpdateState;
   checkedAtMs: number;
   gitDirty: boolean;
+  gitDirtyCount: number;
   canOneClickUpdate: boolean;
+  canForceUpdate: boolean;
   blockReason?: string;
   reportedChannel: PluginUpdateChannel;
   noReleaseFallbackNote?: string;
@@ -1094,7 +1137,9 @@ async function checkMainBranchUpdate(params: {
     local,
     checkedAtMs,
     gitDirty,
+    gitDirtyCount,
     canOneClickUpdate,
+    canForceUpdate,
     blockReason,
     reportedChannel,
     noReleaseFallbackNote
@@ -1127,7 +1172,9 @@ async function checkMainBranchUpdate(params: {
         aheadCount: 0,
         installMode: local.installMode,
         gitDirty,
+        gitDirtyCount,
         canOneClickUpdate,
+        canForceUpdate,
         blockReason,
         notesSource: 'none',
         entries: [],
@@ -1230,7 +1277,9 @@ async function checkMainBranchUpdate(params: {
     aheadCount,
     installMode: local.installMode,
     gitDirty,
+    gitDirtyCount,
     canOneClickUpdate,
+    canForceUpdate,
     blockReason,
     notesSource,
     entries,
@@ -1800,11 +1849,12 @@ async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
   return refreshed;
 }
 
-/** 用户手动点击「一键更新」：按当前安装形态安全拉取或原子替换，并触发热刷新（同目录单飞防并发） */
+/** 用户手动点击「一键更新」或「强制更新」：按当前安装形态安全拉取或原子替换，并触发热刷新（同目录单飞防并发） */
 export async function applyPluginUpdate(
   pluginRoot: string,
   options?: {
     channel?: PluginUpdateChannel;
+    force?: boolean;
     repoUrl?: string;
     settings?: PluginSettings;
     checkSnapshot?: PluginUpdateCheckResult;
@@ -1831,6 +1881,7 @@ async function applyPluginUpdateInternal(
   pluginRoot: string,
   options?: {
     channel?: PluginUpdateChannel;
+    force?: boolean;
     repoUrl?: string;
     settings?: PluginSettings;
     checkSnapshot?: PluginUpdateCheckResult;
@@ -1841,6 +1892,7 @@ async function applyPluginUpdateInternal(
   const execGit = options?.deps?.execGit ?? defaultExecGit;
   const refreshLs = options?.deps?.refreshLs ?? defaultRefreshLocalLs;
   const allowLocalTestUrls = Boolean(options?.deps?.allowLocalTestUrls);
+  const force = Boolean(options?.force);
   const steps: string[] = [];
 
   const local = readPluginUpdateState(pluginRoot, options?.settings);
@@ -1851,6 +1903,7 @@ async function applyPluginUpdateInternal(
     ok: false,
     appliedAtMs: Date.now(),
     strategy,
+    forced: force || undefined,
     previousVersion: local.currentVersion,
     newVersion: local.currentVersion,
     previousCommit: local.currentCommit,
@@ -1881,7 +1934,7 @@ async function applyPluginUpdateInternal(
     if (!check.ok) {
       return fail(check.error || '更新前检查远端版本失败');
     }
-    if (!check.hasUpdate) {
+    if (!check.hasUpdate && !force) {
       return {
         ok: true,
         appliedAtMs: Date.now(),
@@ -1898,30 +1951,113 @@ async function applyPluginUpdateInternal(
       };
     }
 
-    // 2. 策略 A：Git 软链安装（就地安全快进拉取）
+    // 2. 策略 A：Git 软链安装（默认安全快进；显式 force=true 时自动 stash 备份本地未提交改动后强制对齐远端）
     if (local.installMode === 'git-link') {
       const repoDir = local.sourceRoot;
-      if (await detectGitDirty(repoDir, execGit)) {
-        return fail('本地仓库存在未提交改动，已安全拦截一键更新，请先提交或暂存本地修改。', 'git-pull');
-      }
-      steps.push('工作树干净，开始拉取远端更新');
-      await execGit(['fetch', '--tags', 'origin'], repoDir, 30_000);
+      const dirtyStatus = await inspectGitDirtyStatus(repoDir, execGit);
+      let backupRef: string | undefined;
 
-      const useTagTarget = channel === 'release' && parseSemverTuple(check.latestTag) !== null;
-      if (useTagTarget) {
-        try {
-          await execGit(['merge', '--ff-only', check.latestTag], repoDir, 20_000);
-          steps.push(`已快进至发布标签 ${check.latestTag}`);
-        } catch {
-          // 当前本地分支已有分叉但处于干净状态时，不强行 reset，明确提示用户
+      if (!force) {
+        if (dirtyStatus.dirty) {
           return fail(
-            `本地分支无法快进合并至 ${check.latestTag}（存在未推送提交或分支偏离），请手动执行 git fetch --tags 并切换版本。`,
+            `本地仓库存在 ${dirtyStatus.count} 项未提交改动，已安全拦截一键更新；请先提交/暂存本地修改，或改用「强制更新」。`,
             'git-pull'
           );
         }
+        steps.push('工作树干净，开始拉取远端更新');
+        await execGit(['fetch', '--tags', 'origin'], repoDir, 30_000);
+
+        const useTagTarget = channel === 'release' && parseSemverTuple(check.latestTag) !== null;
+        if (useTagTarget) {
+          try {
+            await execGit(['merge', '--ff-only', check.latestTag], repoDir, 20_000);
+            steps.push(`已快进至发布标签 ${check.latestTag}`);
+          } catch {
+            // 当前本地分支已有分叉但处于干净状态时，不强行 reset，明确提示用户可手动处理或强制更新
+            return fail(
+              `本地分支无法快进合并至 ${check.latestTag}（存在未推送提交或分支偏离），请手动处理或点击「强制更新」直接对齐远端版本。`,
+              'git-pull'
+            );
+          }
+        } else {
+          try {
+            const targetBranch = await resolveOriginDefaultBranch(repoDir, execGit);
+            await execGit(['pull', '--ff-only', 'origin', targetBranch], repoDir, 30_000);
+            steps.push(`已快进拉取 origin/${targetBranch} 最新代码`);
+          } catch {
+            return fail(
+              '本地分支无法快进拉取远端主分支（存在未推送提交或分支偏离），请手动处理或点击「强制更新」直接对齐远端版本。',
+              'git-pull'
+            );
+          }
+        }
       } else {
-        await execGit(['pull', '--ff-only', 'origin', 'main'], repoDir, 30_000);
-        steps.push('已快进拉取 origin/main 最新代码');
+        // 强制更新路径：先尽力自动 stash 备份未提交修改与未跟踪文件（绝不触碰 .gitignore 忽略文件如 node_modules）
+        if (dirtyStatus.dirty) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+          try {
+            const stashOut = await execGit(
+              [
+                '-c', 'user.name=agy-prism-updater',
+                '-c', 'user.email=updater@local',
+                'stash', 'push', '--include-untracked',
+                '-m', `agy-prism-suite force-update backup ${stamp}`
+              ],
+              repoDir,
+              20_000
+            );
+            if (!/No local changes to save/i.test(stashOut.stdout || '')) {
+              let stashSha = '';
+              try {
+                const rev = await execGit(['rev-parse', '--short', 'stash@{0}'], repoDir, 5_000);
+                stashSha = rev.stdout.trim();
+              } catch {
+                // 无法读取短 SHA 不影响已创建的 stash
+              }
+              backupRef = stashSha ? `stash@{0} (${stashSha})` : 'stash@{0}';
+              steps.push(`已将本地 ${dirtyStatus.count} 项未提交改动自动备份至 git stash：${backupRef}（可运行 git stash list 找回）`);
+            }
+          } catch {
+            // 若仓库正处于未完成的 merge/rebase 状态导致 stash 失败，尝试中止异常状态后继续强制对齐
+            await execGit(['merge', '--abort'], repoDir, 8_000).catch(() => {});
+            await execGit(['rebase', '--abort'], repoDir, 8_000).catch(() => {});
+            steps.push('本地仓库处于冲突或特殊状态未能创建 stash，已尝试清理状态并继续强制对齐');
+          }
+        } else {
+          steps.push('已启用强制更新模式，正在同步远端最新引用');
+        }
+
+        await execGit(['fetch', '--tags', '--force', 'origin'], repoDir, 30_000);
+
+        const useTagTarget = channel === 'release' && parseSemverTuple(check.latestTag) !== null;
+        const applyForceAlign = async (): Promise<string> => {
+          if (useTagTarget) {
+            if (local.gitBranch && local.gitBranch !== 'detached') {
+              await execGit(['reset', '--hard', check.latestTag], repoDir, 20_000);
+            } else {
+              await execGit(['checkout', '--force', check.latestTag], repoDir, 20_000);
+            }
+            return `发布标签 ${check.latestTag}`;
+          }
+          const targetBranch = await resolveOriginDefaultBranch(repoDir, execGit);
+          const remoteRef = `origin/${targetBranch}`;
+          if (local.gitBranch === targetBranch) {
+            await execGit(['reset', '--hard', remoteRef], repoDir, 20_000);
+          } else {
+            await execGit(['checkout', '-B', targetBranch, remoteRef], repoDir, 20_000);
+          }
+          return remoteRef;
+        };
+
+        let alignedLabel = '';
+        try {
+          alignedLabel = await applyForceAlign();
+        } catch {
+          // 若仍存在未忽略的冲突未跟踪文件，仅清理未跟踪文件（不带 -x，严禁删除 node_modules 等忽略资产）后重试一次
+          await execGit(['clean', '-fd'], repoDir, 15_000).catch(() => {});
+          alignedLabel = await applyForceAlign();
+        }
+        steps.push(`已强制重置工作区并对齐至 ${alignedLabel}`);
       }
 
       // 仅当缺失 dist 核心产物且存在本地 node_modules 时才执行本机构建（绝不硬编码 'node'）
@@ -1939,6 +2075,9 @@ async function applyPluginUpdateInternal(
       const verified = verifyRuntimeCoreFiles(repoDir);
       const { stdout: newCommitRaw } = await execGit(['rev-parse', 'HEAD'], repoDir, 5000);
       const newCommit = newCommitRaw.trim() || check.latestCommit;
+      if (force && local.currentCommit && newCommit && !newCommit.startsWith(local.currentCommit) && !local.currentCommit.startsWith(newCommit)) {
+        steps.push(`原本地提交 ${local.currentCommit.slice(0, 7)} 仍保留于 git reflog，可随时回溯`);
+      }
       steps.push(`产物校验通过（v${verified.version}）`);
 
       const refreshedServers = await refreshLs(options?.deps?.appDataDir).catch(() => []);
@@ -1946,10 +2085,13 @@ async function applyPluginUpdateInternal(
         steps.push(`已发送 MCP 热刷新（${refreshedServers.join(', ')}）`);
       }
 
+      const backupHint = backupRef ? `；本地改动已备份至 ${backupRef}` : '';
       return {
         ok: true,
         appliedAtMs: Date.now(),
-        strategy: 'git-pull',
+        strategy: force ? 'git-force-reset' : 'git-pull',
+        forced: force || undefined,
+        backupRef,
         previousVersion: local.currentVersion,
         newVersion: verified.version,
         previousCommit: local.currentCommit,
@@ -1957,13 +2099,18 @@ async function applyPluginUpdateInternal(
         installMode: local.installMode,
         needsRestart: true,
         refreshedServers,
-        message: `更新完成：v${local.currentVersion} → v${verified.version}（${newCommit.slice(0, 7)}），请按需重启或重载 Antigravity 使最新进程生效。`,
+        message: force
+          ? `强制更新完成：v${local.currentVersion} → v${verified.version}（${newCommit.slice(0, 7)}）${backupHint}，请按需重启或重载 Antigravity 使最新进程生效。`
+          : `更新完成：v${local.currentVersion} → v${verified.version}（${newCommit.slice(0, 7)}），请按需重启或重载 Antigravity 使最新进程生效。`,
         steps
       };
     }
 
     // 3. 策略 B：复制安装 / Release 安装
     // 优先使用 Release 运行时包或 GitHub 源码归档（零 Git 依赖），若配置了干净本地 git-copy 源仓且无发布包则走源仓快进 + 原子复制
+    if (force) {
+      steps.push('已启用强制更新模式：将重新下载校验并覆盖运行时目录（保留用户配置与历史数据）');
+    }
     const archiveUrl = check.assetUrl
       || (channel === 'release' && parseSemverTuple(check.latestTag) !== null
         ? `https://codeload.github.com/${repoInfo.owner}/${repoInfo.repo}/tar.gz/refs/tags/${encodeURIComponent(check.latestTag)}`
@@ -2043,6 +2190,7 @@ async function applyPluginUpdateInternal(
         ok: true,
         appliedAtMs: Date.now(),
         strategy: 'release-archive',
+        forced: force || undefined,
         previousVersion: local.currentVersion,
         newVersion: verified.version,
         previousCommit: local.currentCommit,
@@ -2050,7 +2198,9 @@ async function applyPluginUpdateInternal(
         installMode: local.installMode,
         needsRestart: true,
         refreshedServers,
-        message: `更新完成：v${local.currentVersion} → v${verified.version}，请按需重启或重载 Antigravity 使最新进程生效。`,
+        message: force
+          ? `强制更新完成：v${local.currentVersion} → v${verified.version}（运行时文件已重新覆盖），请按需重启或重载 Antigravity 使最新进程生效。`
+          : `更新完成：v${local.currentVersion} → v${verified.version}，请按需重启或重载 Antigravity 使最新进程生效。`,
         steps
       };
     } finally {

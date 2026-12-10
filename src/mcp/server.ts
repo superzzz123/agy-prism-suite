@@ -458,12 +458,13 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_plugin_update',
     title: 'Plugin Self-Update & Repo Links',
-    description: '内部视图工具：读取本机插件版本与安装形态、手动检查 GitHub 远端更新与更新内容、执行一键安全更新、切换更新渠道或安全打开官方 GitHub 仓库链接。',
+    description: '内部视图工具：读取本机插件版本与安装形态、手动检查 GitHub 远端更新与更新内容、执行一键安全更新或强制覆盖更新、切换更新渠道或安全打开官方 GitHub 仓库链接。',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['status', 'check_update', 'apply_update', 'set_channel', 'open_url', 'copy_url'] },
         channel: { type: 'string', enum: ['release', 'main'] },
+        force: { type: 'boolean' },
         url: { type: 'string' }
       },
       required: ['action'],
@@ -1181,6 +1182,7 @@ startStdioMcpServer({
           };
         }
         if (action === 'apply_update') {
+          const force = args.force === true;
           const localNow = readPluginUpdateState(pluginRoot, settings);
           const reusableCheck =
             lastPluginUpdateCheck &&
@@ -1194,6 +1196,7 @@ startStdioMcpServer({
               : undefined;
           const res = await applyPluginUpdate(pluginRoot, {
             channel: requestedChannel,
+            force,
             settings,
             checkSnapshot: reusableCheck
           });

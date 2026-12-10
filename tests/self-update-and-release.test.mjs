@@ -499,6 +499,195 @@ test('self-update.ts：Git 软链安装脏工作树安全拦截，干净工作�
   }
 });
 
+test('self-update.ts：强制更新（force=true）在本地有未提交修改、未跟踪文件与分叉提交时自动 stash 备份并成功更新，绝不误删忽略目录', async () => {
+  const { applyPluginUpdate } = await importTsModule('src/core/self-update.ts');
+  const tmp = makeTempDir('agy-prism-force-git-');
+  const bareDir = join(tmp, 'remote.git');
+  const devDir = join(tmp, 'dev-clone');
+  const userDir = join(tmp, 'user-clone');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com'
+  };
+  try {
+    execFileSync('git', ['init', '--bare', bareDir], { env: gitEnv });
+    execFileSync('git', ['clone', bareDir, devDir], { env: gitEnv });
+    execFileSync('git', ['checkout', '-b', 'main'], { cwd: devDir, env: gitEnv });
+    seedMinimalPluginDir(devDir, '0.3.0', 'aaa');
+    writeFileSync(join(devDir, '.gitignore'), 'node_modules/\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['commit', '-m', 'init v0.3.0'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['tag', '-a', 'v0.3.0', '-m', 'v0.3.0'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['push', '-u', 'origin', 'main', '--tags'], { cwd: devDir, env: gitEnv });
+
+    // 用户克隆到 v0.3.0，制造本地未推送分叉提交 + 已跟踪修改 + 未跟踪文件 + .gitignore 忽略目录
+    execFileSync('git', ['clone', '-b', 'main', bareDir, userDir], { env: gitEnv });
+    writeFileSync(join(userDir, 'local-diverged.txt'), 'local commit only\n', 'utf8');
+    execFileSync('git', ['add', 'local-diverged.txt'], { cwd: userDir, env: gitEnv });
+    execFileSync('git', ['commit', '-m', 'local diverged commit'], { cwd: userDir, env: gitEnv });
+    writeFileSync(join(userDir, 'README.md'), '# locally hacked readme\n', 'utf8');
+    writeFileSync(join(userDir, 'local-untracked.txt'), 'unsaved wip notes\n', 'utf8');
+    mkdirSync(join(userDir, 'node_modules', 'demo'), { recursive: true });
+    writeFileSync(join(userDir, 'node_modules', 'demo', 'keep.txt'), 'must keep ignored files\n', 'utf8');
+
+    // 远端推进到 v0.4.0 并新增主分支提交
+    seedMinimalPluginDir(devDir, '0.4.0', 'bbb');
+    writeFileSync(join(devDir, 'README.md'), '# official v0.4.0 readme\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['commit', '-m', 'release v0.4.0'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['tag', '-a', 'v0.4.0', '-m', 'v0.4.0'], { cwd: devDir, env: gitEnv });
+    execFileSync('git', ['push', 'origin', 'main', '--tags'], { cwd: devDir, env: gitEnv });
+
+    const releaseSnap = {
+      ok: true,
+      checkedAtMs: Date.now(),
+      channel: 'release',
+      repoUrl: 'https://github.com/superzzz123/agy-prism-suite',
+      currentVersion: '0.3.0',
+      currentCommit: '',
+      latestVersion: '0.4.0',
+      latestTag: 'v0.4.0',
+      latestCommit: '',
+      hasUpdate: true,
+      aheadCount: 1,
+      installMode: 'git-link',
+      gitDirty: true,
+      gitDirtyCount: 2,
+      canOneClickUpdate: false,
+      canForceUpdate: true,
+      notesSource: 'github-release',
+      entries: [],
+      summaryMarkdown: '',
+      releaseUrl: ''
+    };
+
+    // 1. 普通更新仍被脏工作树安全拦截
+    const blocked = await applyPluginUpdate(userDir, {
+      channel: 'release',
+      checkSnapshot: releaseSnap,
+      deps: { refreshLs: async () => [] }
+    });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error || '', /未提交改动/);
+
+    // 2. 强制更新自动 stash 备份未提交修改并强制对齐至 v0.4.0（同时保留被忽略的 node_modules）
+    const forcedRes = await applyPluginUpdate(userDir, {
+      channel: 'release',
+      force: true,
+      checkSnapshot: releaseSnap,
+      deps: { refreshLs: async () => ['agy-prism-suite_prism'] }
+    });
+    assert.equal(forcedRes.ok, true, forcedRes.error || forcedRes.message);
+    assert.equal(forcedRes.strategy, 'git-force-reset');
+    assert.equal(forcedRes.forced, true);
+    assert.equal(forcedRes.newVersion, '0.4.0');
+    assert.match(forcedRes.backupRef || '', /^stash@\{0\}/);
+    assert.equal(JSON.parse(readFileSync(join(userDir, 'plugin.json'), 'utf8')).version, '0.4.0');
+    assert.match(readFileSync(join(userDir, 'README.md'), 'utf8'), /official v0\.4\.0 readme/);
+    assert.equal(readFileSync(join(userDir, 'node_modules', 'demo', 'keep.txt'), 'utf8'), 'must keep ignored files\n');
+
+    const stashList = execFileSync('git', ['stash', 'list'], { cwd: userDir, encoding: 'utf8' });
+    assert.match(stashList, /agy-prism-suite force-update backup/);
+    const statusAfter = execFileSync('git', ['status', '--porcelain'], { cwd: userDir, encoding: 'utf8' });
+    assert.equal(statusAfter.trim(), '', '强制更新后工作树应完全干净');
+
+    // 3. 即使 hasUpdate=false（版本一致但本地有修改），main 通道强制更新也不应 noop，而应备份并重置对齐远端
+    writeFileSync(join(userDir, 'README.md'), '# dirty on same version\n', 'utf8');
+    const sameVerMainSnap = {
+      ...releaseSnap,
+      channel: 'main',
+      currentVersion: '0.4.0',
+      latestVersion: 'main@latest',
+      latestTag: 'main',
+      hasUpdate: false,
+      aheadCount: 0
+    };
+    const forcedMainRes = await applyPluginUpdate(userDir, {
+      channel: 'main',
+      force: true,
+      checkSnapshot: sameVerMainSnap,
+      deps: { refreshLs: async () => [] }
+    });
+    assert.equal(forcedMainRes.ok, true, forcedMainRes.error || forcedMainRes.message);
+    assert.equal(forcedMainRes.strategy, 'git-force-reset');
+    assert.equal(forcedMainRes.forced, true);
+    assert.match(readFileSync(join(userDir, 'README.md'), 'utf8'), /official v0\.4\.0 readme/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('self-update.ts：Release 运行时包在版本一致（hasUpdate=false）时支持强制覆盖重装且仍严守 SHA-256 校验', async () => {
+  const { applyPluginUpdate } = await importTsModule('src/core/self-update.ts');
+  const tmp = makeTempDir('agy-prism-force-archive-');
+  const installedDir = join(tmp, 'installed', 'agy-prism-suite');
+  const cleanSourceDir = join(tmp, 'clean-src');
+  const packOutDir = join(tmp, 'pack-out');
+  try {
+    seedMinimalPluginDir(installedDir, '0.4.0', 'bbb');
+    // 模拟用户手动修改了已安装目录内的文件
+    writeFileSync(join(installedDir, 'README.md'), '# corrupted local file\n', 'utf8');
+    seedMinimalPluginDir(cleanSourceDir, '0.4.0', 'bbb');
+    writeFileSync(join(cleanSourceDir, 'README.md'), '# pristine v0.4.0 readme\n', 'utf8');
+    const packed = packRuntimeRelease({ rootDir: cleanSourceDir, outDir: packOutDir, version: '0.4.0' });
+    const srv = await startStaticFileServer({
+      '/agy-prism-suite-v0.4.0-runtime.tar.gz': readFileSync(packed.tarPath),
+      '/SHA256SUMS.txt': readFileSync(packed.checksumPath, 'utf8')
+    });
+    try {
+      const sameVersionSnap = {
+        ok: true,
+        checkedAtMs: Date.now(),
+        channel: 'release',
+        repoUrl: 'https://github.com/superzzz123/agy-prism-suite',
+        currentVersion: '0.4.0',
+        currentCommit: 'bbb',
+        latestVersion: '0.4.0',
+        latestTag: 'v0.4.0',
+        latestCommit: 'bbb',
+        hasUpdate: false,
+        aheadCount: 0,
+        installMode: 'release-copy',
+        gitDirty: false,
+        canOneClickUpdate: true,
+        canForceUpdate: true,
+        notesSource: 'github-release',
+        entries: [],
+        summaryMarkdown: '',
+        releaseUrl: '',
+        assetUrl: `${srv.baseUrl}/agy-prism-suite-v0.4.0-runtime.tar.gz`,
+        checksumUrl: `${srv.baseUrl}/SHA256SUMS.txt`
+      };
+
+      const noopRes = await applyPluginUpdate(installedDir, {
+        channel: 'release',
+        checkSnapshot: sameVersionSnap,
+        deps: { allowLocalTestUrls: true, refreshLs: async () => [] }
+      });
+      assert.equal(noopRes.ok, true);
+      assert.equal(noopRes.strategy, 'noop');
+
+      const forceRes = await applyPluginUpdate(installedDir, {
+        channel: 'release',
+        force: true,
+        checkSnapshot: sameVersionSnap,
+        deps: { allowLocalTestUrls: true, refreshLs: async () => ['agy-prism-suite_prism'] }
+      });
+      assert.equal(forceRes.ok, true, forceRes.error || forceRes.message);
+      assert.equal(forceRes.strategy, 'release-archive');
+      assert.equal(forceRes.forced, true);
+      assert.match(readFileSync(join(installedDir, 'README.md'), 'utf8'), /pristine v0\.4\.0 readme/);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('file-actions.ts：外部链接白名单校验仅放行本项目官方 GitHub 路径', async () => {
   const { isAllowedRepoExternalUrl } = await importTsModule('src/core/file-actions.ts');
   assert.equal(isAllowedRepoExternalUrl('https://github.com/superzzz123/agy-prism-suite'), true);
@@ -592,8 +781,102 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
   assert.match(html, /问题反馈/);
 
   const searchItems = buildSettingsSearchIndex(data, { uiText });
-  assert.ok(searchItems.some((item) => item.id === 'updates.check' && item.keywords.includes('检查更新')));
+  assert.ok(searchItems.some((item) => item.id === 'updates.check' && item.keywords.includes('检查更新') && item.keywords.includes('强制更新')));
   assert.ok(searchItems.some((item) => item.id === 'updates.github' && item.keywords.includes('github')));
+
+  // 脏工作树拦截态：直接提供「强制更新」入口与原地二次确认条（展示改动数与 git stash 备份提示）
+  const dirtyHtml = renderSettingsView({
+    data,
+    sectionFilter: 'home',
+    titlePromptDraft: null,
+    pluginUpdateForceConfirmOpen: true,
+    pluginUpdateCheck: {
+      ok: true,
+      checkedAtMs: Date.now(),
+      channel: 'release',
+      repoUrl: 'https://github.com/superzzz123/agy-prism-suite',
+      currentVersion: '0.3.0',
+      currentCommit: 'abcdef1',
+      latestVersion: '0.4.0',
+      latestTag: 'v0.4.0',
+      latestCommit: '1234567',
+      hasUpdate: true,
+      aheadCount: 1,
+      installMode: 'git-link',
+      gitDirty: true,
+      gitDirtyCount: 3,
+      canOneClickUpdate: false,
+      canForceUpdate: true,
+      blockReason: '当前本地仓库存在 3 项未提交改动，已暂停普通一键更新。',
+      notesSource: 'github-release',
+      entries: [],
+      summaryMarkdown: '',
+      releaseUrl: 'https://github.com/superzzz123/agy-prism-suite/releases/tag/v0.4.0'
+    },
+    esc,
+    fmtTime: () => '12:00',
+    uiText
+  });
+  assert.match(dirtyHtml, /id="plugin-force-update-btn"/);
+  assert.match(dirtyHtml, /id="plugin-force-update-confirm"/);
+  assert.match(dirtyHtml, /id="plugin-confirm-force-update-btn"/);
+  assert.match(dirtyHtml, /id="plugin-cancel-force-update-btn"/);
+  assert.match(dirtyHtml, /3 项本地未提交修改/);
+  assert.match(dirtyHtml, /git stash/);
+
+  // 普通更新失败后：错误卡片内就近展示「改用强制更新」按钮；强制更新成功带 backupRef 时展示备份凭证
+  const failedApplyHtml = renderSettingsView({
+    data,
+    sectionFilter: 'home',
+    titlePromptDraft: null,
+    pluginUpdateApply: {
+      ok: false,
+      appliedAtMs: Date.now(),
+      strategy: 'git-pull',
+      previousVersion: '0.3.0',
+      newVersion: '0.3.0',
+      previousCommit: 'abcdef1',
+      newCommit: 'abcdef1',
+      installMode: 'git-link',
+      needsRestart: false,
+      refreshedServers: [],
+      message: '本地分支无法快进合并',
+      steps: [],
+      error: '本地分支无法快进合并'
+    },
+    esc,
+    fmtTime: () => '12:00',
+    uiText
+  });
+  assert.match(failedApplyHtml, /id="plugin-force-update-btn"/);
+  assert.match(failedApplyHtml, /改用强制更新/);
+
+  const forcedOkHtml = renderSettingsView({
+    data,
+    sectionFilter: 'home',
+    titlePromptDraft: null,
+    pluginUpdateApply: {
+      ok: true,
+      appliedAtMs: Date.now(),
+      strategy: 'git-force-reset',
+      forced: true,
+      backupRef: 'stash@{0} (9876543)',
+      previousVersion: '0.3.0',
+      newVersion: '0.4.0',
+      previousCommit: 'abcdef1',
+      newCommit: '1234567',
+      installMode: 'git-link',
+      needsRestart: true,
+      refreshedServers: ['agy-prism-suite_prism'],
+      message: '强制更新完成：v0.3.0 → v0.4.0',
+      steps: ['已将本地 2 项未提交改动自动备份至 git stash：stash@{0} (9876543)']
+    },
+    esc,
+    fmtTime: () => '12:00',
+    uiText
+  });
+  assert.match(forcedOkHtml, /ps-update-backup-hint/);
+  assert.match(forcedOkHtml, /stash@\{0\} \(9876543\)/);
 });
 
 test('MCP 端到端：app_plugin_update 权限可见性、渠道持久化与非法外链安全拦截', async () => {
@@ -611,6 +894,7 @@ test('MCP 端到端：app_plugin_update 权限可见性、渠道持久化与非�
     const updateTool = (tools.result?.tools || []).find((t) => t.name === 'app_plugin_update');
     assert.ok(updateTool, '应注册 app_plugin_update 内部视图工具');
     assert.deepEqual(updateTool._meta?.ui?.visibility, ['app']);
+    assert.equal(updateTool.inputSchema?.properties?.force?.type, 'boolean', 'app_plugin_update 应支持 force 布尔参数');
 
     // 只读查询状态（零网络请求）
     const statusRes = await mcp.rpc('tools/call', {

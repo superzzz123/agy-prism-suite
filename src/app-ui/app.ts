@@ -139,6 +139,8 @@ let pluginUpdateCheck: PluginUpdateCheckResult | null = null;
 let pluginUpdateApply: PluginUpdateApplyResult | null = null;
 let pluginUpdateChecking = false;
 let pluginUpdateApplying = false;
+let pluginUpdateApplyingForce = false;
+let pluginUpdateForceConfirmOpen = false;
 let pluginUpdateTip = '';
 let pluginUpdateReqSeq = 0;
 let i18nActionReqSeq = 0;
@@ -1411,6 +1413,8 @@ function render(): void {
       pluginUpdateApply,
       pluginUpdateChecking,
       pluginUpdateApplying,
+      pluginUpdateApplyingForce,
+      pluginUpdateForceConfirmOpen,
       pluginUpdateTip,
       esc,
       fmtTime,
@@ -3100,6 +3104,7 @@ function bindEvents(data: OverviewPayload): void {
     const reqId = ++pluginUpdateReqSeq;
     pluginUpdateChecking = true;
     pluginUpdateApply = null;
+    pluginUpdateForceConfirmOpen = false;
     pluginUpdateTip = '';
     // 诊断页同样包含更新卡片，不误跳首页；若当前处于搜索过滤态则清空搜索词以露出更新卡片
     if (settingsSearchQuery.trim()) settingsSearchQuery = '';
@@ -3173,6 +3178,7 @@ function bindEvents(data: OverviewPayload): void {
       const appearanceVersion = appearanceRequestSeq;
       pluginUpdateCheck = null;
       pluginUpdateApply = null;
+      pluginUpdateForceConfirmOpen = false;
       pluginUpdateTip = '';
       try {
         const res = await callAppTool<{ ok: boolean; settings?: PluginSettings; error?: string }>('app_plugin_update', {
@@ -3204,10 +3210,12 @@ function bindEvents(data: OverviewPayload): void {
     void runPluginUpdateCheck(true);
   });
 
-  document.getElementById('plugin-apply-update-btn')?.addEventListener('click', async () => {
+  const runPluginUpdateApply = async (force: boolean) => {
     if (pluginUpdateApplying || pluginUpdateChecking) return;
     const reqId = ++pluginUpdateReqSeq;
+    pluginUpdateForceConfirmOpen = false;
     pluginUpdateApplying = true;
+    pluginUpdateApplyingForce = force;
     pluginUpdateApply = null;
     pluginUpdateTip = '';
     render();
@@ -3215,10 +3223,12 @@ function bindEvents(data: OverviewPayload): void {
       const channel: PluginUpdateChannel = overview?.settings.updates?.channel === 'main' ? 'main' : 'release';
       const res = await callAppTool<PluginUpdateApplyResult>('app_plugin_update', {
         action: 'apply_update',
-        channel
+        channel,
+        ...(force ? { force: true } : {})
       });
       if (reqId !== pluginUpdateReqSeq) return;
       pluginUpdateApplying = false;
+      pluginUpdateApplyingForce = false;
       const noResp = appText('更新未返回结果', 'No response from updater');
       pluginUpdateApply = res || makePluginUpdateApplyError(noResp, noResp);
       if (pluginUpdateApply.ok) {
@@ -3230,10 +3240,38 @@ function bindEvents(data: OverviewPayload): void {
     } catch (err) {
       if (reqId !== pluginUpdateReqSeq) return;
       pluginUpdateApplying = false;
+      pluginUpdateApplyingForce = false;
       const errMsg = err instanceof Error ? err.message : String(err);
-      pluginUpdateApply = makePluginUpdateApplyError(appText(`更新失败：${errMsg}`, `Update failed: ${errMsg}`), errMsg);
+      pluginUpdateApply = makePluginUpdateApplyError(
+        force
+          ? appText(`强制更新失败：${errMsg}`, `Force update failed: ${errMsg}`)
+          : appText(`更新失败：${errMsg}`, `Update failed: ${errMsg}`),
+        errMsg
+      );
       renderWhenIdle();
     }
+  };
+
+  document.getElementById('plugin-apply-update-btn')?.addEventListener('click', () => {
+    void runPluginUpdateApply(false);
+  });
+
+  document.getElementById('plugin-force-update-btn')?.addEventListener('click', () => {
+    if (pluginUpdateApplying || pluginUpdateChecking) return;
+    pluginUpdateForceConfirmOpen = true;
+    pluginUpdateTip = '';
+    render();
+    document.getElementById('plugin-force-update-confirm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  document.getElementById('plugin-cancel-force-update-btn')?.addEventListener('click', () => {
+    if (pluginUpdateApplying) return;
+    pluginUpdateForceConfirmOpen = false;
+    render();
+  });
+
+  document.getElementById('plugin-confirm-force-update-btn')?.addEventListener('click', () => {
+    void runPluginUpdateApply(true);
   });
 }
 

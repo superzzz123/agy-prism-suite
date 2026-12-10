@@ -142,6 +142,8 @@ export interface SettingsRenderCtx {
   pluginUpdateApply?: PluginUpdateApplyResult | null;
   pluginUpdateChecking?: boolean;
   pluginUpdateApplying?: boolean;
+  pluginUpdateApplyingForce?: boolean;
+  pluginUpdateForceConfirmOpen?: boolean;
   pluginUpdateTip?: string;
   esc: (s: string) => string;
   fmtTime: (ms: number) => string;
@@ -484,7 +486,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['storage', 'set.search.diagStorageTitle', 'set.search.diagStorageMeta', 'diagnostics 瘦身 清理 磁盘 缓存 disk cache cleanup storage'],
     ['audits', 'set.diag.auditSection', 'set.search.diagAuditsMeta', 'diagnostics audit hook log 自动化执行日志 日志']
   ] as const) add('diagnostics', id, st(labelKey), st(metaKey), extra);
-  add('diagnostics', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 版本 升级 日志 update check upgrade release changelog version', false, '', 'settings-update-section');
+  add('diagnostics', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 强制更新 覆盖 本地修改 版本 升级 日志 update check force overwrite upgrade release changelog version', false, '', 'settings-update-section');
   add('diagnostics', 'updates.github', st('set.search.githubTitle'), st('set.search.githubMeta'), 'github 开源 仓库 源码 链接 反馈 release issues repo open source link', false, '', 'settings-update-section');
   return items;
 }
@@ -3225,6 +3227,8 @@ export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
     pluginUpdateApply,
     pluginUpdateChecking,
     pluginUpdateApplying,
+    pluginUpdateApplyingForce,
+    pluginUpdateForceConfirmOpen,
     pluginUpdateTip
   } = ctx;
   const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
@@ -3253,6 +3257,17 @@ export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
   const apply = pluginUpdateApply ?? null;
   const hasUpdate = Boolean(check?.ok && check.hasUpdate);
   const canApply = Boolean(hasUpdate && check?.canOneClickUpdate && !busy);
+  const effectiveInstallMode = check?.installMode || info?.installMode || 'unknown';
+  const forceSupported = Boolean(effectiveInstallMode !== 'unknown' && (check ? check.canForceUpdate !== false : true));
+  const showForceInTopActions = Boolean(
+    forceSupported && !apply && ((hasUpdate && !check?.canOneClickUpdate) || (!hasUpdate && check?.ok && check.gitDirty) || (pluginUpdateApplying && pluginUpdateApplyingForce))
+  );
+  const showForceInHead = Boolean(forceSupported && !apply && check?.ok && !showForceInTopActions);
+  const showForceInError = Boolean(forceSupported && apply && !apply.ok);
+  const forceTargetLabel = check?.ok && check.latestVersion
+    ? (check.latestVersion.startsWith('v') || check.latestVersion.startsWith('main@') ? check.latestVersion : `v${check.latestVersion}`)
+    : (channel === 'main' ? 'main' : `v${version}`);
+  const dirtyCount = check?.gitDirtyCount ?? (check?.gitDirty ? 1 : 0);
 
   let statusBadgeHtml = renderPsStatusBadge(`v${version}`, 'muted', true, esc);
   if (apply?.ok && apply.strategy !== 'noop') {
@@ -3276,52 +3291,96 @@ export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
   if (pluginUpdateChecking) {
     panelBlocks.push(`<div class="ps-update-status-line">${esc(st('set.update.checkingMsg'))}</div>`);
   } else if (pluginUpdateApplying) {
-    panelBlocks.push(`<div class="ps-update-status-line">${esc(st('set.update.applyingMsg'))}</div>`);
-  } else if (apply) {
-    panelBlocks.push(`
+    panelBlocks.push(`<div class="ps-update-status-line">${esc(st(pluginUpdateApplyingForce ? 'set.update.forceApplyingMsg' : 'set.update.applyingMsg'))}</div>`);
+  } else {
+    if (pluginUpdateForceConfirmOpen && forceSupported && !busy) {
+      const confirmDesc = effectiveInstallMode === 'git-link'
+        ? (dirtyCount > 0
+            ? st('set.update.forceConfirmGitDirty', { count: dirtyCount })
+            : st('set.update.forceConfirmGitClean'))
+        : st('set.update.forceConfirmArchive');
+      panelBlocks.push(`
+<div id="plugin-force-update-confirm" class="ps-confirm-bar" role="alert">
+  <strong>${esc(st('set.update.forceConfirmTitle', { target: forceTargetLabel }))}</strong>
+  <p>${esc(confirmDesc)}</p>
+  <div class="ps-btn-row">
+    ${renderPsActionButton({
+      id: 'plugin-confirm-force-update-btn',
+      label: st('set.update.forceConfirmSubmit'),
+      variant: 'primary',
+      disabled: busy,
+      esc
+    })}
+    ${renderPsActionButton({
+      id: 'plugin-cancel-force-update-btn',
+      label: st('set.update.forceConfirmCancel'),
+      variant: 'secondary',
+      disabled: busy,
+      esc
+    })}
+  </div>
+</div>`);
+    }
+
+    if (apply) {
+      panelBlocks.push(`
 <div class="ps-update-result ${apply.ok ? 'is-ok' : 'is-error'}">
 <div class="ps-update-result-head">${esc(apply.message)}</div>
+${apply.backupRef ? `<div class="ps-update-backup-hint ps-mono">${esc(st('set.update.backupNotice', { ref: apply.backupRef }))}</div>` : ''}
 ${apply.steps.length > 0 ? `<ul class="ps-update-steps">${apply.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}
 ${apply.ok && apply.needsRestart ? `<div class="ps-update-restart">${esc(st('set.update.restartHint'))}</div>` : ''}
+${showForceInError && !pluginUpdateForceConfirmOpen ? `<div class="ps-update-error-actions">${renderPsActionButton({
+  id: 'plugin-force-update-btn',
+  label: st('set.update.forceRetryBtn'),
+  variant: 'secondary',
+  extraClass: 'ps-btn-warning ps-btn-xs',
+  disabled: busy,
+  esc
+})}</div>` : ''}
 </div>`);
-  } else if (check) {
-    if (!check.ok) {
-      panelBlocks.push(`
+    } else if (check) {
+      if (!check.ok) {
+        panelBlocks.push(`
 <div class="ps-update-result is-error">
 <div class="ps-update-result-head">${esc(check.error || pickLocaleText(resolvePluginUiLocale(data.settings.localization), '检查更新失败', 'Failed to check for updates'))}</div>
 </div>`);
-    } else {
-      const headText = check.hasUpdate
-        ? st('set.update.availableHead', { cur: check.currentVersion, latest: check.latestVersion.startsWith('v') || check.latestVersion.startsWith('main@') ? check.latestVersion : `v${check.latestVersion}` })
-        : st('set.update.upToDateHead', { ver: check.currentVersion });
-      const checkedAtText = st('set.update.checkedAt', { time: fmtTime(check.checkedAtMs) });
+      } else {
+        const headText = check.hasUpdate
+          ? st('set.update.availableHead', { cur: check.currentVersion, latest: check.latestVersion.startsWith('v') || check.latestVersion.startsWith('main@') ? check.latestVersion : `v${check.latestVersion}` })
+          : st('set.update.upToDateHead', { ver: check.currentVersion });
+        const checkedAtText = st('set.update.checkedAt', { time: fmtTime(check.checkedAtMs) });
 
-      panelBlocks.push(`
+        panelBlocks.push(`
 <div class="ps-update-head">
 <div class="ps-update-head-main">
 <span class="ps-update-head-title">${esc(headText)}</span>
 <span class="ps-update-head-meta ps-mono">${esc(checkedAtText)}</span>
 </div>
+<div class="ps-update-head-actions">
+${showForceInHead ? `<button type="button" id="plugin-force-update-btn" class="ps-btn ps-btn-ghost ps-btn-xs ps-update-force-link"${busy ? ' disabled' : ''}>${esc(st(hasUpdate ? 'set.update.forceBtn' : 'set.update.forceReinstallBtn'))}</button>` : ''}
 ${check.releaseUrl ? `<button type="button" class="ps-btn ps-btn-ghost ps-btn-xs plugin-open-url-btn" data-url="${esc(check.releaseUrl)}">${esc(st('set.update.viewOnGithub'))}${renderSettingsIcon('external-link', 12)}</button>` : ''}
+</div>
 </div>`);
 
-      if (check.fallbackNotice) {
-        panelBlocks.push(`<div class="ps-update-notice">${esc(check.fallbackNotice)}</div>`);
-      }
-      if (check.hasUpdate && !check.canOneClickUpdate && check.blockReason) {
-        panelBlocks.push(`<div class="ps-update-warn">${esc(check.blockReason)}</div>`);
-      }
+        if (check.fallbackNotice) {
+          panelBlocks.push(`<div class="ps-update-notice">${esc(check.fallbackNotice)}</div>`);
+        }
+        if (check.hasUpdate && !check.canOneClickUpdate && check.blockReason) {
+          panelBlocks.push(`<div class="ps-update-warn">${esc(check.blockReason)}</div>`);
+        } else if (!check.hasUpdate && check.gitDirty) {
+          panelBlocks.push(`<div class="ps-update-warn">${esc(st('set.update.dirtyNoticeNoUpdate', { count: Math.max(1, dirtyCount) }))}</div>`);
+        }
 
-      if (check.entries.length > 0) {
-        const entriesHtml = check.entries
-          .map((entry) => {
-            const dateStr = entry.publishedAt ? entry.publishedAt.slice(0, 10) : '';
-            const bullets = entry.highlights.length > 0
-              ? `<ul class="ps-update-list">${entry.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul>`
-              : entry.body
-                ? `<div class="ps-update-body-plain">${esc(entry.body.slice(0, 420))}</div>`
-                : '';
-            return `
+        if (check.entries.length > 0) {
+          const entriesHtml = check.entries
+            .map((entry) => {
+              const dateStr = entry.publishedAt ? entry.publishedAt.slice(0, 10) : '';
+              const bullets = entry.highlights.length > 0
+                ? `<ul class="ps-update-list">${entry.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul>`
+                : entry.body
+                  ? `<div class="ps-update-body-plain">${esc(entry.body.slice(0, 420))}</div>`
+                  : '';
+              return `
 <div class="ps-update-entry">
 <div class="ps-update-entry-head">
 <span class="ps-update-entry-title ps-mono">${esc(entry.title || entry.tag)}</span>
@@ -3329,15 +3388,16 @@ ${dateStr ? `<span class="ps-update-entry-date ps-mono">${esc(dateStr)}</span>` 
 </div>
 ${bullets}
 </div>`;
-          })
-          .join('');
-        panelBlocks.push(`
+            })
+            .join('');
+          panelBlocks.push(`
 <div class="ps-update-notes">
 <div class="ps-update-notes-label">${esc(st('set.update.notesHeading'))}</div>
 ${entriesHtml}
 </div>`);
-      } else {
-        panelBlocks.push(`<div class="ps-update-empty">${esc(st('set.update.notesEmpty'))}</div>`);
+        } else {
+          panelBlocks.push(`<div class="ps-update-empty">${esc(st('set.update.notesEmpty'))}</div>`);
+        }
       }
     }
   }
@@ -3357,15 +3417,23 @@ ${channelCtrl}
 ${renderPsActionButton({
         id: 'plugin-check-update-btn',
         label: st(pluginUpdateChecking ? 'set.update.checkingBtn' : 'set.update.checkBtn'),
-        variant: hasUpdate ? 'secondary' : 'primary',
+        variant: hasUpdate || showForceInTopActions ? 'secondary' : 'primary',
         disabled: busy,
         esc
       })}
-${hasUpdate ? renderPsActionButton({
+${hasUpdate && !showForceInTopActions ? renderPsActionButton({
         id: 'plugin-apply-update-btn',
-        label: st(pluginUpdateApplying ? 'set.update.applyingBtn' : 'set.update.applyBtn'),
+        label: st(pluginUpdateApplying && !pluginUpdateApplyingForce ? 'set.update.applyingBtn' : 'set.update.applyBtn'),
         variant: 'primary',
         disabled: !canApply,
+        esc
+      }) : ''}
+${showForceInTopActions ? renderPsActionButton({
+        id: 'plugin-force-update-btn',
+        label: st(pluginUpdateApplying && pluginUpdateApplyingForce ? 'set.update.forceApplyingBtn' : 'set.update.forceBtn'),
+        variant: 'secondary',
+        extraClass: 'ps-btn-warning',
+        disabled: busy,
         esc
       }) : ''}
 </div>
