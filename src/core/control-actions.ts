@@ -57,9 +57,9 @@ export async function controlTaxonomy(
     case 'create_folder': result = createFolder(store, {
       projectKey: str('projectKey'), name: str('name'),
       parentId: args.parentId as string | null | undefined, color: opt('color'), sortOrder: args.sortOrder as number | undefined
-    }); break;
+    }, options?.equivalentProjectKeys); break;
     case 'rename_folder': result = renameFolder(store, str('folderId'), str('name'), opt('color')); break;
-    case 'move_folder': result = moveFolder(store, str('folderId'), args.parentId as string | null ?? null, args.sortOrder as number | undefined); break;
+    case 'move_folder': result = moveFolder(store, str('folderId'), args.parentId as string | null ?? null, args.sortOrder as number | undefined, options?.equivalentProjectKeys); break;
     case 'delete_folder': {
       const deleted = deleteFolder(store, str('folderId')); result = deleted; affected = deleted.movedSessionIds; break;
     }
@@ -77,9 +77,13 @@ export async function controlTaxonomy(
       });
       affected = [cid]; break;
     }
-    case 'reorder':
+    case 'reorder': {
       if (!Array.isArray(args.orderedConversationIds)) throw new Error('缺少 orderedConversationIds');
-      result = { store: reorderSessionsInFolder(store, str('folderKey'), args.orderedConversationIds as string[]) }; break;
+      if (args.orderedConversationIds.length > 500) throw new Error('orderedConversationIds 超过最大长度限制');
+      const orderedIds = (args.orderedConversationIds as unknown[]).map((item) => String(item ?? '').trim()).filter(Boolean);
+      if (orderedIds.some((id) => !isSafeConversationId(id))) throw new Error('orderedConversationIds 包含非法 conversationId');
+      result = { store: reorderSessionsInFolder(store, str('folderKey'), orderedIds) }; break;
+    }
     case 'reorder_folders':
       if (!Array.isArray(args.orderedFolderIds)) throw new Error('缺少 orderedFolderIds');
       result = {

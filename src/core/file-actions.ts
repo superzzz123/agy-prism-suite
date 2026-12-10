@@ -5,7 +5,7 @@
 // 3. Windows 资源管理器定位启用 windowsVerbatimArguments，确保含空格/逗号路径精准选中目标文件。
 
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, posix, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
@@ -20,11 +20,23 @@ export interface InstalledAppEntry {
 }
 
 const WINDOWS_DANGEROUS_EXTS = new Set([
-  '.exe', '.bat', '.cmd', '.com', '.ps1', '.psm1', '.vbs', '.vbe',
-  '.js', '.jse', '.wsf', '.wsh', '.msi', '.msp', '.lnk', '.scr',
-  '.pif', '.reg', '.hta', '.cpl', '.jar', '.appref-ms',
-  '.url', '.chm', '.scf', '.iso', '.img'
+  '.exe', '.bat', '.cmd', '.com', '.ps1', '.ps2', '.psm1', '.vbs', '.vbe',
+  '.js', '.jse', '.wsf', '.wsh', '.msi', '.msp', '.msix', '.appx', '.msc',
+  '.lnk', '.scr', '.pif', '.reg', '.hta', '.cpl', '.jar', '.jnlp', '.sct',
+  '.appref-ms', '.library-ms', '.url', '.chm', '.scf', '.iso', '.img', '.vhd', '.vhdx'
 ]);
+
+const POSIX_DANGEROUS_EXTS = new Set([
+  '.app', '.command', '.workflow', '.pkg', '.dmg', '.scpt', '.scptd', '.applescript',
+  '.action', '.tool', '.terminal', '.inetloc', '.webloc', '.jar',
+  '.sh', '.bash', '.zsh', '.csh', '.ksh', '.desktop', '.appimage', '.run'
+]);
+
+function hasPosixDangerousExt(targetPath: string): string | null {
+  const stripped = targetPath.replace(/\/+$/, '');
+  const ext = extname(stripped).toLowerCase();
+  return POSIX_DANGEROUS_EXTS.has(ext) ? ext : null;
+}
 
 const BATCH_UNSAFE_RE = /[&|<>^%!`"\r\n]/;
 
@@ -189,16 +201,18 @@ export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv
     }
   }
 
-  if (s.startsWith('file://')) {
+  if (/^file:\/\//i.test(s)) {
     s = s.replace(/^file:\/\//i, '');
     try {
       s = decodeURIComponent(s);
     } catch {
       // 保留原字符串
     }
-    // Windows 盘符路径 file:///C:/foo -> C:\foo
+    // Windows 盘符路径 file:///C:/foo -> C:\foo，以及标准 UNC URI file://Server/Share/foo -> \\Server\Share\foo
     if (/^\/[A-Za-z]:\//.test(s)) {
       s = s.slice(1).replace(/\//g, '\\');
+    } else if ((probe?.platform ?? process.platform) === 'win32' && !s.startsWith('/') && /^[^/\\]+\/[^/\\]+/.test(s)) {
+      s = `\\\\${s.replace(/\//g, '\\')}`;
     } else if ((probe?.platform ?? process.platform) === 'win32' && s.startsWith('//')) {
       s = `\\\\${s.slice(2).replace(/\//g, '\\')}`;
     }
@@ -327,11 +341,24 @@ export async function executeLocalFileAction(req: FileActionRequest): Promise<{ 
       : { ok: false, message: r.error || pickLocaleText(loc, '打开文件夹失败', 'Failed to open folder') };
   }
 
-  // 3. 用默认应用打开（Windows 拦截高危可执行文件防误运行，且正确处理目录打开）
+  // 3. 用默认应用打开（同时校验字面路径与 realpathSync 防软链伪装，并在 POSIX 拦截带 +x 可执行权限位的非目录文件）
   if (req.action === 'default') {
+    let realTargetPath = targetPath;
+    try {
+      realTargetPath = realpathSync(targetPath);
+    } catch {
+      return { ok: false, message: pickLocaleText(loc, '路径不存在：{path}', 'Path does not exist: {path}', undefined, { path: targetPath }) };
+    }
+    let realStat: ReturnType<typeof statSync> | null = null;
+    try {
+      realStat = statSync(realTargetPath);
+    } catch {
+      realStat = null;
+    }
+    const realIsDir = realStat ? realStat.isDirectory() : isDir;
     if (process.platform === 'win32') {
-      if (!isDir) {
-        const danger = hasWindowsDangerousExt(targetPath);
+      if (!realIsDir) {
+        const danger = hasWindowsDangerousExt(targetPath) || hasWindowsDangerousExt(realTargetPath);
         if (danger) {
           return {
             ok: false,
@@ -349,6 +376,29 @@ export async function executeLocalFileAction(req: FileActionRequest): Promise<{ 
       return r.ok
         ? { ok: true, message: pickLocaleText(loc, '已用默认应用打开', 'Opened with default app') }
         : { ok: false, message: r.error || pickLocaleText(loc, '默认应用打开失败', 'Failed to open with default app') };
+    }
+    const posixDanger = hasPosixDangerousExt(targetPath) || hasPosixDangerousExt(realTargetPath);
+    if (posixDanger) {
+      return {
+        ok: false,
+        message: pickLocaleText(
+          loc,
+          '安全拦截：禁止以默认方式直接运行 {ext} 文件，请改用编辑器或访达打开',
+          'Security block: refusing to run {ext} file directly; open with an editor or Finder instead.',
+          undefined,
+          { ext: posixDanger }
+        )
+      };
+    }
+    if (!realIsDir && realStat && (realStat.mode & 0o111) !== 0) {
+      return {
+        ok: false,
+        message: pickLocaleText(
+          loc,
+          '安全拦截：禁止以默认方式直接运行带可执行权限的文件，请改用编辑器打开',
+          'Security block: refusing to run executable file directly; open with an editor instead.'
+        )
+      };
     }
     if (process.platform === 'darwin') {
       const r = await spawnDetached('open', [targetPath]);

@@ -1,0 +1,232 @@
+// 跨平台工作区路径键与项目 UUID 统一归一化（纯 JS/TS 无 Node 依赖，供服务端与浏览器前端共用）
+
+export const UUID_PROJECT_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const FILE_URI_PREFIX_RE = /^file:\/\//i;
+const UNC_URI_PREFIX_RE = /^unc:\/\//i;
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:(?:[\\/]|$)/;
+const WINDOWS_UNC_BACKSLASH_RE = /^\\\\[^\\/]+[\\/][^\\/]+/;
+const WINDOWS_EXTENDED_UNC_RE = /^\\\\\?\\UNC\\/i;
+const WINDOWS_EXTENDED_DRIVE_RE = /^\\\\\?\\([A-Za-z]:(?:[\\/]|$))/;
+const ENCODED_SLASH_RE = /%2f|%5c/i;
+
+/** 对 UUID 统一转为小写；非 UUID 仅返回 trim 后原文。 */
+export function normalizeUuidProjectKey(raw: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  return UUID_PROJECT_KEY_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+/** 判断项目键是否为绝对路径、UNC 键或 file:// URI（用于禁止对路径键执行大小写不敏感的普通名称合并）。 */
+export function isPathLikeProjectKey(raw: string): boolean {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed || UUID_PROJECT_KEY_RE.test(trimmed)) return false;
+  return (
+    FILE_URI_PREFIX_RE.test(trimmed) ||
+    UNC_URI_PREFIX_RE.test(trimmed) ||
+    WINDOWS_DRIVE_PREFIX_RE.test(trimmed) ||
+    WINDOWS_UNC_BACKSLASH_RE.test(trimmed) ||
+    WINDOWS_EXTENDED_UNC_RE.test(trimmed) ||
+    WINDOWS_EXTENDED_DRIVE_RE.test(trimmed) ||
+    trimmed.startsWith('/')
+  );
+}
+
+/** 折叠路径片段中的 `.`、`..` 与空段；`..` 不会越过根目录。 */
+function collapsePathSegments(rawSegments: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length > 0) out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  return out;
+}
+
+/** 校验并规整 UNC 路径片段：`host`/`share` 均不可为空或 `.`/`..`，且尾段 `..` 不得越出 share 根。 */
+function formatNormalizedUnc(hostRaw: string, tailRaw: readonly string[]): string {
+  const host = hostRaw.trim();
+  if (!host || host === '.' || host === '..') return '';
+  const nonEmpty = tailRaw.filter((s) => s.length > 0);
+  const share = nonEmpty[0] ?? '';
+  if (!share || share === '.' || share === '..') return '';
+  const tail: string[] = [];
+  for (const seg of nonEmpty.slice(1)) {
+    if (seg === '.') continue;
+    if (seg === '..') {
+      // UNC 中 `..` 试图越过 share 层级属于非法路径，绝不降级成 `/host`
+      if (tail.length === 0) return '';
+      tail.pop();
+      continue;
+    }
+    tail.push(seg);
+  }
+  const joined = tail.length > 0 ? `unc://${host}/${share}/${tail.join('/')}` : `unc://${host}/${share}`;
+  return joined.toLowerCase();
+}
+
+function decodeUriPathSafe(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
+function stripWindowsExtendedPrefix(raw: string): string {
+  if (WINDOWS_EXTENDED_UNC_RE.test(raw)) {
+    return `\\\\${raw.slice(8)}`;
+  }
+  if (WINDOWS_EXTENDED_DRIVE_RE.test(raw)) {
+    return raw.slice(4);
+  }
+  return raw;
+}
+
+/**
+ * 将本地工作区绝对路径或 `file://` URI 规整为跨平台稳定且严格幂等的对比键：
+ * - Windows 盘符路径（`C:\...` / `C:/...` / `\\?\C:\...` / `file:///C:/...`）统一为小写正斜杠（根为 `c:/`，非根无尾斜杠）；
+ * - Windows UNC 路径（`\\host\share\...` / `\\?\UNC\host\share\...` / `file://host/share/...` / `unc://host/share/...`）统一为小写 `unc://host/share/...`，彻底避免与 POSIX 前导双斜杠冲突；
+ * - POSIX 绝对路径（`/home/dev/App/...` / `//Users/Alice/App` / `file:///home/dev/App`）折叠 `.`/`..`/重复斜杠并严格保留大小写；
+ * - 非绝对路径或非法 URI（含裸 `?`/`#`、编码斜杠 `%2F`/`%5C`、无 share 的远程 URI）返回空串，避免误碰撞。
+ */
+export function normalizeWorkspacePathKey(raw: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed || UUID_PROJECT_KEY_RE.test(trimmed)) return '';
+
+  // 0. 规范化后的 UNC 键（严格幂等）
+  if (UNC_URI_PREFIX_RE.test(trimmed)) {
+    const rest = trimmed.slice(6).replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = rest.split('/');
+    return formatNormalizedUnc(parts[0] ?? '', parts.slice(1));
+  }
+
+  let pathText = stripWindowsExtendedPrefix(trimmed);
+  let fromLocalFileUri = false;
+  if (FILE_URI_PREFIX_RE.test(pathText)) {
+    try {
+      const parsed = new URL(pathText);
+      // 拒绝未编码的 query/hash 以及编码路径分隔符，防止静默截断或跨路径分裂
+      if (parsed.search || parsed.hash || ENCODED_SLASH_RE.test(parsed.pathname)) {
+        return '';
+      }
+      const decodedPath = decodeUriPathSafe(parsed.pathname);
+      const host = parsed.hostname;
+      if (host && host.toLowerCase() !== 'localhost') {
+        // 远程主机 URI 仅按 UNC 处理，无合法 share 时直接返回空串，绝不落入 POSIX 分支
+        return formatNormalizedUnc(host, decodedPath.replace(/\\/g, '/').split('/'));
+      }
+      fromLocalFileUri = true;
+      pathText = stripWindowsExtendedPrefix(decodedPath.replace(/^\/([A-Za-z]:(?:[\\/]|$))/, '$1'));
+    } catch {
+      return '';
+    }
+  }
+
+  // 1. Windows 盘符路径（含 `C:` / `C:\` / `C:/...`）
+  if (WINDOWS_DRIVE_PREFIX_RE.test(pathText)) {
+    const unified = pathText.replace(/\\/g, '/');
+    const drive = unified.slice(0, 2).toLowerCase();
+    const rest = unified.slice(2);
+    const segments = collapsePathSegments(rest.split('/'));
+    return segments.length > 0 ? `${drive}/${segments.join('/')}`.toLowerCase() : `${drive}/`;
+  }
+
+  // 2. Windows 反斜杠 UNC 路径（`\\host\share\...`）
+  if (!fromLocalFileUri && WINDOWS_UNC_BACKSLASH_RE.test(pathText)) {
+    const unified = pathText.replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = unified.split('/');
+    return formatNormalizedUnc(parts[0] ?? '', parts.slice(1));
+  }
+
+  // 3. POSIX 绝对路径（含前导多斜杠，严格区分大小写且不受 Windows 宿主 path.resolve 盘符污染）
+  if (pathText.startsWith('/')) {
+    const segments = collapsePathSegments(pathText.split('/'));
+    return segments.length > 0 ? `/${segments.join('/')}` : '/';
+  }
+
+  return '';
+}
+
+/** 跨平台提取路径末段目录名（兼容 Windows 反斜杠、UNC、POSIX 与 file:// URI，且折叠 `.`/`..`）。 */
+export function extractPathBasename(raw: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  if (UNC_URI_PREFIX_RE.test(trimmed)) {
+    const normUnc = normalizeWorkspacePathKey(trimmed);
+    if (!normUnc) return '';
+    const idx = normUnc.lastIndexOf('/');
+    return idx >= 0 ? normUnc.slice(idx + 1) : '';
+  }
+  let text = stripWindowsExtendedPrefix(trimmed);
+  if (FILE_URI_PREFIX_RE.test(text)) {
+    try {
+      const parsed = new URL(text);
+      if (parsed.search || parsed.hash || ENCODED_SLASH_RE.test(parsed.pathname)) return '';
+      const decoded = decodeUriPathSafe(parsed.pathname);
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+        const normUnc = formatNormalizedUnc(parsed.hostname, decoded.replace(/\\/g, '/').split('/'));
+        if (!normUnc) return '';
+        const idx = normUnc.lastIndexOf('/');
+        return idx >= 0 ? normUnc.slice(idx + 1) : '';
+      }
+      text = stripWindowsExtendedPrefix(decoded.replace(/^\/([A-Za-z]:(?:[\\/]|$))/, '$1'));
+    } catch {
+      return '';
+    }
+  }
+  if (WINDOWS_DRIVE_PREFIX_RE.test(text)) {
+    const segs = collapsePathSegments(text.replace(/\\/g, '/').slice(2).split('/'));
+    return segs.at(-1) ?? '';
+  }
+  if (WINDOWS_UNC_BACKSLASH_RE.test(text)) {
+    const parts = text.replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+    const host = parts[0] ?? '';
+    const nonEmpty = parts.slice(1).filter((s) => s.length > 0);
+    const share = nonEmpty[0] ?? '';
+    if (!host || host === '.' || host === '..' || !share || share === '.' || share === '..') return '';
+    const tail: string[] = [];
+    for (const seg of nonEmpty.slice(1)) {
+      if (seg === '.') continue;
+      if (seg === '..') {
+        if (tail.length === 0) return '';
+        tail.pop();
+        continue;
+      }
+      tail.push(seg);
+    }
+    return tail.at(-1) ?? share;
+  }
+  const unified = text.replace(/\\/g, '/');
+  if (unified.startsWith('/')) {
+    const segs = collapsePathSegments(unified.split('/'));
+    return segs.at(-1) ?? '';
+  }
+  const segs = collapsePathSegments(unified.split('/'));
+  return segs.at(-1) ?? '';
+}
+
+/** 在前端 `projectAliases` 表中查找路径键对应的规范化官方项目 UUID（严格沿用服务端路径归一化口径）。 */
+export function resolveCanonicalAliasFromMap(rawKey: string, aliases?: Record<string, string>): string {
+  const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+  if (!trimmed) return '';
+  if (UUID_PROJECT_KEY_RE.test(trimmed)) return trimmed.toLowerCase();
+  if (!aliases) return trimmed;
+  if (Object.hasOwn(aliases, trimmed) && typeof aliases[trimmed] === 'string' && aliases[trimmed].trim()) {
+    return normalizeUuidProjectKey(aliases[trimmed]);
+  }
+  const norm = normalizeWorkspacePathKey(trimmed);
+  if (!norm) return trimmed;
+  if (Object.hasOwn(aliases, norm) && typeof aliases[norm] === 'string' && aliases[norm].trim()) {
+    return normalizeUuidProjectKey(aliases[norm]);
+  }
+  for (const [aliasKey, targetKey] of Object.entries(aliases)) {
+    if (typeof targetKey !== 'string' || !targetKey.trim() || UUID_PROJECT_KEY_RE.test(aliasKey.trim())) continue;
+    if (normalizeWorkspacePathKey(aliasKey) === norm) {
+      return normalizeUuidProjectKey(targetKey);
+    }
+  }
+  return trimmed;
+}

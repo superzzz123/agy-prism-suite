@@ -2,10 +2,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeUuidProjectKey } from '../shared/path-key.js';
 import type { ProjectFolderNode, SessionMetaOverride, SessionTagDef, SessionTaxonomyStore, TaxonomyAutoRule } from '../shared/types.js';
 
 function clean(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+}
+
+function cleanProjectKey(value: unknown): string {
+  return normalizeUuidProjectKey(clean(value));
 }
 
 function strings(value: unknown): string[] {
@@ -44,22 +49,27 @@ function validateParent(store: SessionTaxonomyStore, projectKey: string, parentI
   if (parentId && folderById(store, parentId).projectKey !== projectKey) throw new Error('不能使用其他项目的父目录');
 }
 
-/** 按语法结构拒绝嵌套量词与重复的歧义分支，转义字符和字符类不作为分组处理。 */
+/** 按语法结构拒绝嵌套量词、反向引用与多段无界重叠量词，转义字符和字符类不作为分组处理。 */
 function validateRegex(pattern: string): void {
   if (pattern.length > 200) throw new Error('正则表达式不能超过 200 个字符');
   try { new RegExp(pattern, 'i'); } catch { throw new Error('正则表达式语法不合法'); }
-  const groups: Array<{ repeated: boolean; alternative: boolean }> = [{ repeated: false, alternative: false }];
+  const groups: Array<{ repeated: boolean; alternative: boolean; unboundedCount: number }> = [
+    { repeated: false, alternative: false, unboundedCount: 0 }
+  ];
   let inClass = false;
   for (let index = 0; index < pattern.length; index += 1) {
     const ch = pattern[index];
     if (ch === '\\') {
-      if (/[1-9]/.test(pattern[index + 1] ?? '')) throw new Error('正则表达式不能包含反向引用');
+      const next = pattern[index + 1] ?? '';
+      if (/[1-9]/.test(next) || (next === 'k' && pattern[index + 2] === '<')) {
+        throw new Error('正则表达式不能包含反向引用');
+      }
       index += 1;
       continue;
     }
     if (ch === '[') inClass = true;
     if (inClass) { if (ch === ']') inClass = false; continue; }
-    if (ch === '(') groups.push({ repeated: false, alternative: false });
+    if (ch === '(') groups.push({ repeated: false, alternative: false, unboundedCount: 0 });
     else if (ch === ')' && groups.length > 1) {
       const group = groups.pop()!;
       // 仅对可能产生多次重复回溯的量词拦截，放行安全的可选分组（如 (fix|bug)?）。
@@ -67,9 +77,19 @@ function validateRegex(pattern: string): void {
       if (repeats && (group.repeated || group.alternative)) throw new Error('正则表达式包含危险嵌套量词或重复分支');
       groups.at(-1)!.repeated ||= group.repeated || repeats;
       groups.at(-1)!.alternative ||= group.alternative;
-    } else if (ch === '|') groups.at(-1)!.alternative = true;
-    else if (ch === '+' || ch === '*' || (ch === '?' && pattern[index - 1] !== '(') || (ch === '{' && /\d/.test(pattern[index + 1] ?? ''))) {
+      if (repeats) {
+        groups.at(-1)!.unboundedCount += 1;
+        if (groups.at(-1)!.unboundedCount >= 4) throw new Error('正则表达式包含过多重叠无界量词');
+      }
+    } else if (ch === '|') {
+      groups.at(-1)!.alternative = true;
+      groups.at(-1)!.unboundedCount = 0;
+    } else if (ch === '+' || ch === '*' || (ch === '?' && pattern[index - 1] !== '(') || (ch === '{' && /\d/.test(pattern[index + 1] ?? ''))) {
       groups.at(-1)!.repeated = true;
+      if (ch === '+' || ch === '*' || (ch === '{' && /^\{\d+,\}/.test(pattern.slice(index)))) {
+        groups.at(-1)!.unboundedCount += 1;
+        if (groups.at(-1)!.unboundedCount >= 4) throw new Error('正则表达式包含过多重叠无界量词');
+      }
     }
   }
 }
@@ -79,7 +99,7 @@ function normalizedRule(store: SessionTaxonomyStore, input: Omit<TaxonomyAutoRul
   const pattern = required(input.pattern, '匹配内容');
   if (!['keyword', 'regex'].includes(input.matchType)) throw new Error('不支持的规则类型');
   if (input.matchType === 'regex') validateRegex(pattern);
-  const projectKey = clean(input.projectKey) || undefined;
+  const projectKey = cleanProjectKey(input.projectKey) || undefined;
   const targetFolderId = clean(input.targetFolderId) || undefined;
   if (targetFolderId) {
     const target = folderById(store, targetFolderId);
@@ -97,9 +117,10 @@ function normalizeStore(raw: unknown): SessionTaxonomyStore {
   for (const value of Array.isArray(source.folders) ? source.folders : []) {
     const item = record(value);
     const id = clean(item.id);
-    if (!id || !clean(item.name) || !clean(item.projectKey) || folderIds.has(id)) continue;
+    const projectKey = cleanProjectKey(item.projectKey);
+    if (!id || !clean(item.name) || !projectKey || folderIds.has(id)) continue;
     folderIds.add(id);
-    store.folders.push({ id, name: clean(item.name), projectKey: clean(item.projectKey), parentId: clean(item.parentId) || null,
+    store.folders.push({ id, name: clean(item.name), projectKey, parentId: clean(item.parentId) || null,
       color: clean(item.color) || undefined, collapsed: item.collapsed === true, sortOrder: number(item.sortOrder),
       createdAtMs: number(item.createdAtMs), updatedAtMs: number(item.updatedAtMs) });
   }
@@ -125,14 +146,19 @@ function normalizeStore(raw: unknown): SessionTaxonomyStore {
     tagNames.add(name);
     store.tags.push({ id, name, color: clean(item.color) || undefined, description: clean(item.description) || undefined, createdAtMs: number(item.createdAtMs) });
   }
-  store.sessions = Object.fromEntries(Object.entries(record(source.sessions)).filter(([id]) => Boolean(clean(id))).map(([id, value]) => {
+  const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const normalizedSessions: Record<string, SessionMetaOverride> = {};
+  for (const [rawId, value] of Object.entries(record(source.sessions))) {
+    const id = clean(rawId);
+    if (!id || FORBIDDEN_RECORD_KEYS.has(id) || Object.hasOwn(normalizedSessions, id)) continue;
     const item = record(value);
     const folderId = clean(item.folderId);
     const session: SessionMetaOverride = { conversationId: id, folderId: folders.has(folderId) ? folderId : null,
       tags: strings(item.tags), updatedAtMs: number(item.updatedAtMs) };
     if (typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder)) session.sortOrder = item.sortOrder;
-    return [id, session];
-  }));
+    normalizedSessions[id] = session;
+  }
+  store.sessions = normalizedSessions;
   const ruleIds = new Set<string>();
   for (const value of Array.isArray(source.autoRules) ? source.autoRules : []) {
     const item = record(value);
@@ -200,21 +226,34 @@ export function saveTaxonomyStore(dataDir: string, store: SessionTaxonomyStore):
     writeFileSync(temporary, JSON.stringify(store, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     renameSync(temporary, filePath);
     const nextStamp = readTaxonomyStamp(filePath);
-    if (nextStamp) taxonomyFileCache.set(filePath, { stamp: nextStamp, store: structuredClone(store) });
-    else taxonomyFileCache.delete(filePath);
+    if (nextStamp) {
+      taxonomyFileCache.set(filePath, { stamp: nextStamp, store: structuredClone(store) });
+      if (taxonomyFileCache.size > 16) taxonomyFileCache.delete(taxonomyFileCache.keys().next().value!);
+    } else taxonomyFileCache.delete(filePath);
   } catch (err) {
     try { unlinkSync(temporary); } catch { /* 尚未创建或已替换时无需清理。 */ }
     throw err;
   }
 }
 
-export function createFolder(store: SessionTaxonomyStore, input: { projectKey: string; parentId?: string | null; name: string; color?: string; sortOrder?: number }): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
-  const projectKey = required(input.projectKey, '项目标识');
+export function createFolder(
+  store: SessionTaxonomyStore,
+  input: { projectKey: string; parentId?: string | null; name: string; color?: string; sortOrder?: number },
+  equivalentProjectKeys?: readonly string[]
+): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
+  const projectKey = normalizeUuidProjectKey(required(input.projectKey, '项目标识'));
   const parentId = clean(input.parentId) || null;
   validateParent(store, projectKey, parentId);
+  const allowedProjectKeys = new Set<string>([projectKey]);
+  if (Array.isArray(equivalentProjectKeys)) {
+    for (const key of equivalentProjectKeys) {
+      const cleaned = cleanProjectKey(key);
+      if (cleaned) allowedProjectKeys.add(cleaned);
+    }
+  }
   const now = Date.now();
   const nextOrder = store.folders
-    .filter((item) => item.projectKey === projectKey && (item.parentId ?? null) === parentId)
+    .filter((item) => allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId)
     .reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
   const folder: ProjectFolderNode = { id: randomUUID(), projectKey, parentId, name: required(input.name, '目录名称'),
     color: clean(input.color) || undefined, sortOrder: number(input.sortOrder, nextOrder),
@@ -228,10 +267,33 @@ export function renameFolder(store: SessionTaxonomyStore, folderId: string, name
   return { store: changed(store, { folders: store.folders.map((item) => item.id === folderId ? folder : item) }), folder };
 }
 
-export function moveFolder(store: SessionTaxonomyStore, folderId: string, newParentId: string | null, sortOrder?: number): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
+export function moveFolder(
+  store: SessionTaxonomyStore,
+  folderId: string,
+  newParentId: string | null,
+  sortOrder?: number,
+  equivalentProjectKeys?: readonly string[]
+): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
   const previous = folderById(store, folderId);
   const parentId = clean(newParentId) || null;
-  validateParent(store, previous.projectKey, parentId);
+  let targetProjectKey = previous.projectKey;
+  if (parentId) {
+    const parent = folderById(store, parentId);
+    if (parent.projectKey !== previous.projectKey) {
+      // 双端等价约束：服务端提供的等价键集合必须同时包含源目录与目标父目录的 projectKey，防止单边污染越权跨项目移动
+      const eqSet = new Set<string>();
+      if (Array.isArray(equivalentProjectKeys)) {
+        for (const key of equivalentProjectKeys) {
+          const cleaned = cleanProjectKey(key);
+          if (cleaned) eqSet.add(cleaned);
+        }
+      }
+      if (!eqSet.has(previous.projectKey) || !eqSet.has(parent.projectKey)) {
+        throw new Error('不能使用其他项目的父目录');
+      }
+      targetProjectKey = parent.projectKey;
+    }
+  }
   const seen = new Set([folderId]);
   let ancestor = parentId;
   while (ancestor) {
@@ -239,8 +301,56 @@ export function moveFolder(store: SessionTaxonomyStore, folderId: string, newPar
     seen.add(ancestor);
     ancestor = folderById(store, ancestor).parentId;
   }
-  const folder = { ...previous, parentId, sortOrder: number(sortOrder, previous.sortOrder), updatedAtMs: Date.now() };
-  return { store: changed(store, { folders: store.folders.map((item) => item.id === folderId ? folder : item) }), folder };
+  // 若混合历史路径分区与新 UUID 分区发生合法同项目层级移动，同步迁移整个子树 projectKey 以满足父子同键不变式。
+  const subtreeIds = new Set<string>([folderId]);
+  if (targetProjectKey !== previous.projectKey) {
+    const childrenByParent = new Map<string, string[]>();
+    for (const item of store.folders) {
+      if (!item.parentId) continue;
+      const list = childrenByParent.get(item.parentId);
+      if (list) list.push(item.id);
+      else childrenByParent.set(item.parentId, [item.id]);
+    }
+    const queue = [folderId];
+    while (queue.length) {
+      const cur = queue.pop()!;
+      for (const childId of childrenByParent.get(cur) ?? []) {
+        if (!subtreeIds.has(childId)) {
+          subtreeIds.add(childId);
+          queue.push(childId);
+        }
+      }
+    }
+  }
+  const now = Date.now();
+  const folder = {
+    ...previous,
+    projectKey: targetProjectKey,
+    parentId,
+    sortOrder: number(sortOrder, previous.sortOrder),
+    updatedAtMs: now
+  };
+  const migratedAutoRules =
+    targetProjectKey !== previous.projectKey
+      ? store.autoRules.map((rule) =>
+          rule.targetFolderId && subtreeIds.has(rule.targetFolderId) && rule.projectKey === previous.projectKey
+            ? { ...rule, projectKey: targetProjectKey }
+            : rule
+        )
+      : store.autoRules;
+  return {
+    store: changed(store, {
+      folders: store.folders.map((item) => {
+        if (item.id === folderId) return folder;
+        if (targetProjectKey !== previous.projectKey && subtreeIds.has(item.id)) {
+          return { ...item, projectKey: targetProjectKey, updatedAtMs: now };
+        }
+        return item;
+      }),
+      autoRules: migratedAutoRules
+    }),
+    folder
+  };
 }
 
 /** 同级分区按手动 sortOrder 升序排列，序号相同时再按名称与标识稳定兜底。 */
@@ -259,12 +369,12 @@ export function reorderFolders(
   orderedFolderIds: string[],
   equivalentProjectKeys?: readonly string[]
 ): SessionTaxonomyStore {
-  const normalizedProject = required(projectKey, '项目标识');
+  const normalizedProject = normalizeUuidProjectKey(required(projectKey, '项目标识'));
   const normalizedParentId = clean(parentId) || null;
   const allowedProjectKeys = new Set<string>([normalizedProject]);
   if (Array.isArray(equivalentProjectKeys)) {
     for (const key of equivalentProjectKeys) {
-      const cleaned = clean(key);
+      const cleaned = cleanProjectKey(key);
       if (cleaned) allowedProjectKeys.add(cleaned);
     }
   }
@@ -313,7 +423,8 @@ export function deleteFolder(store: SessionTaxonomyStore, folderId: string): { s
   const sessions = Object.fromEntries(Object.entries(store.sessions).map(([id, session]) => {
     if (!session.folderId || !removed.has(session.folderId)) return [id, session];
     movedSessionIds.push(id);
-    return [id, { ...session, folderId: null, updatedAtMs: Date.now() }];
+    const { sortOrder: _droppedOrder, ...rest } = session;
+    return [id, { ...rest, folderId: null, updatedAtMs: Date.now() }];
   }));
   const moved = new Set(movedSessionIds);
   const orderMap = Object.fromEntries(Object.entries(store.orderMap).filter(([key]) => !removed.has(key)).map(([key, ids]) => [key, ids.filter((id) => !moved.has(id))]));
@@ -354,12 +465,18 @@ export function deleteTag(store: SessionTaxonomyStore, tagIdOrName: string): { s
 
 export function assignSessionTaxonomy(store: SessionTaxonomyStore, conversationId: string, patch: { folderId?: string | null; tags?: string[]; sortOrder?: number; projectKey?: string }): { store: SessionTaxonomyStore; session: SessionMetaOverride } {
   const id = required(conversationId, '对话标识');
+  if (id === '__proto__' || id === 'constructor' || id === 'prototype') throw new Error('对话标识非法');
   const previous = Object.hasOwn(store.sessions, id) ? store.sessions[id] : undefined;
   const folderId = patch.folderId === undefined ? previous?.folderId : clean(patch.folderId) || null;
   const movedFolder = (folderId ?? null) !== (previous?.folderId ?? null);
   if (folderId) {
     const folder = folderById(store, folderId);
-    if (patch.projectKey !== undefined && folder.projectKey !== clean(patch.projectKey)) throw new Error('会话与目录必须属于同一项目');
+    if (patch.projectKey !== undefined) {
+      if (folder.projectKey !== cleanProjectKey(patch.projectKey)) throw new Error('会话与目录必须属于同一项目');
+    } else if (previous?.folderId && previous.folderId !== folderId) {
+      const prevFolder = store.folders.find((item) => item.id === previous.folderId);
+      if (prevFolder && prevFolder.projectKey !== folder.projectKey) throw new Error('会话与目录必须属于同一项目');
+    }
   }
   const session: SessionMetaOverride = { ...previous, conversationId: id, folderId, updatedAtMs: Date.now(),
     ...(patch.tags === undefined ? {} : { tags: strings(patch.tags) }),
@@ -370,19 +487,34 @@ export function assignSessionTaxonomy(store: SessionTaxonomyStore, conversationI
   return { store: changed(store, { sessions: { ...store.sessions, [id]: session }, orderMap }), session };
 }
 
-/** 分区键为目录标识，空字符串表示未分组；遗漏的同分区会话保留在排序尾部。 */
+/** 分区键为目录标识，空字符串表示未分组；目录内遗漏会话保留尾部，未分组支持惰性初始化且不覆盖跨项目会话顺序。 */
 export function reorderSessionsInFolder(store: SessionTaxonomyStore, folderKey: string, orderedConversationIds: string[]): SessionTaxonomyStore {
   if (folderKey) folderById(store, folderKey);
-  const ids = strings(orderedConversationIds);
+  const ids = strings(orderedConversationIds).filter((id) => id !== '__proto__' && id !== 'constructor' && id !== 'prototype');
+  const sessions = { ...store.sessions };
+  const now = Date.now();
+  if (!folderKey) {
+    for (const id of ids) {
+      if (Object.hasOwn(sessions, id) && (sessions[id].folderId ?? '') !== '') {
+        throw new Error('只能对同一目录分区内的会话排序');
+      }
+      if (!Object.hasOwn(sessions, id)) {
+        sessions[id] = { conversationId: id, folderId: null, tags: [], updatedAtMs: now };
+      }
+    }
+    const idSet = new Set(ids);
+    const prevOrder = (store.orderMap[''] ?? []).filter((id) => Object.hasOwn(sessions, id) && (sessions[id].folderId ?? '') === '' && !idSet.has(id));
+    ids.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: now }; });
+    return changed(store, { sessions, orderMap: { ...store.orderMap, '': [...ids, ...prevOrder] } });
+  }
   for (const id of ids) {
-    if (!Object.hasOwn(store.sessions, id) || (store.sessions[id].folderId ?? '') !== folderKey) throw new Error('只能对同一目录分区内的会话排序');
+    if (!Object.hasOwn(sessions, id) || (sessions[id].folderId ?? '') !== folderKey) throw new Error('只能对同一目录分区内的会话排序');
   }
   const idSet = new Set(ids);
-  const remaining = Object.values(store.sessions).filter((item) => (item.folderId ?? '') === folderKey && !idSet.has(item.conversationId))
+  const remaining = Object.values(sessions).filter((item) => (item.folderId ?? '') === folderKey && !idSet.has(item.conversationId))
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
   ids.push(...remaining.map((item) => item.conversationId));
-  const sessions = { ...store.sessions };
-  ids.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: Date.now() }; });
+  ids.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: now }; });
   return changed(store, { sessions, orderMap: { ...store.orderMap, [folderKey]: ids } });
 }
 

@@ -17,6 +17,9 @@ interface RawUserStatusResponse {
     email?: string;
     userTier?: { name?: string; id?: string };
     planStatus?: { planInfo?: { planName?: string; teamsTier?: string } };
+    byokEnabled?: boolean;
+    hasPersonalApiKey?: boolean;
+    apiKeyMode?: string;
     cascadeModelConfigData?: {
       clientModelConfigs?: Array<{
         label?: string;
@@ -26,6 +29,7 @@ interface RawUserStatusResponse {
         quotaInfo?: {
           remainingFraction?: number;
           resetTime?: string;
+          window?: string;
         };
       }>;
     };
@@ -81,11 +85,80 @@ function classifyFraction(fraction: number | null, lowThresholdPct: number): Quo
   return 'available';
 }
 
+const TWELVE_HOURS_MS = 12 * 3_600_000;
+const SEVEN_DAYS_MS = 7 * 24 * 3_600_000;
+
 /** 展示用窗口排序权重：先 5 小时窗口，再 7 天周窗口，其余保持原序 */
 function quotaWindowSortRank(windowName: string): number {
   if (windowName === '5h' || /5h|5\s*hour|five/i.test(windowName)) return 0;
   if (windowName === 'weekly' || /week|7d|7\s*day/i.test(windowName)) return 1;
   return 2;
+}
+
+/** 兼容 Antigravity v2.39：优先使用结构化 window 字段，缺失时按 resetTime 距今时长（>12h 为周窗）兜底判定 */
+export function resolveQuotaWindowKind(
+  rawWindow: string | undefined,
+  resetAtMs: number | null,
+  nowMs: number,
+  fallbackText = ''
+): '5h' | 'weekly' | string {
+  const cleaned = String(rawWindow || '').trim();
+  if (cleaned && cleaned.toLowerCase() !== 'unknown') {
+    if (/^(?:5h|five[_ -]?hour|5\s*hour)/i.test(cleaned)) return '5h';
+    if (/^(?:weekly|week|7d|7\s*day|seven[_ -]?day)/i.test(cleaned)) return 'weekly';
+    return cleaned;
+  }
+  if (resetAtMs !== null && Number.isFinite(resetAtMs)) {
+    const remainingMs = resetAtMs - nowMs;
+    if (remainingMs > TWELVE_HOURS_MS) return 'weekly';
+    if (remainingMs > 0) return '5h';
+  }
+  if (/week|7d|7\s*day/i.test(fallbackText)) return 'weekly';
+  if (/5h|5\s*hour/i.test(fallbackText)) return '5h';
+  return 'unknown';
+}
+
+/** 计算周限额 7 天匀速参考刻度：剩余周期占比即匀速消耗下预期应保留余量 */
+export function computeWeeklyPaceBenchmark(
+  windowKind: string,
+  remainingPercent: number,
+  resetAtMs: number | null,
+  nowMs: number
+): { weeklyPaceExpectedPercent: number | null; weeklyPaceDeltaPercent: number | null } {
+  if (quotaWindowSortRank(windowKind) !== 1 || resetAtMs === null || !Number.isFinite(resetAtMs)) {
+    return { weeklyPaceExpectedPercent: null, weeklyPaceDeltaPercent: null };
+  }
+  const remainingWindowMs = resetAtMs - nowMs;
+  if (remainingWindowMs <= 0 || remainingWindowMs > SEVEN_DAYS_MS * 1.15) {
+    return { weeklyPaceExpectedPercent: null, weeklyPaceDeltaPercent: null };
+  }
+  const ratio = Math.max(0, Math.min(1, remainingWindowMs / SEVEN_DAYS_MS));
+  const expected = Number((ratio * 100).toFixed(1));
+  const delta = Number((remainingPercent - expected).toFixed(1));
+  return { weeklyPaceExpectedPercent: expected, weeklyPaceDeltaPercent: delta };
+}
+
+/** 细化识别 Google AI Ultra 5x / 20x 档位 */
+export function detectUltraTierMultiplier(
+  tier?: string,
+  planName?: string,
+  teamsTier?: string
+): '5x' | '20x' | null {
+  const joined = [tier || '', planName || '', teamsTier || ''].join(' ').trim();
+  if (!joined || !/ultra/i.test(joined)) return null;
+  if (/(?:\b20[\s_-]*x\b|ultra[\s_-]*20\b)/i.test(joined)) return '20x';
+  if (/(?:\b5[\s_-]*x\b|ultra[\s_-]*5\b)/i.test(joined)) return '5x';
+  return null;
+}
+
+/** 识别 v2.39+ 个人账号自带 Gemini API Key（BYOK）状态，不读取任何密钥内容 */
+export function detectByokActive(userStatus: RawUserStatusResponse['userStatus']): boolean {
+  if (!userStatus) return false;
+  if (userStatus.byokEnabled === true || userStatus.hasPersonalApiKey === true) return true;
+  if (typeof userStatus.apiKeyMode === 'string' && /byok|personal|custom|user[_-]?key/i.test(userStatus.apiKeyMode)) {
+    return true;
+  }
+  return false;
 }
 
 function loadSamples(filePath: string): QuotaSampleRecord[] {
@@ -99,14 +172,18 @@ function loadSamples(filePath: string): QuotaSampleRecord[] {
 }
 
 function saveSamples(dataDir: string, samples: QuotaSampleRecord[]): void {
+  let tmpPath: string | undefined;
   try {
     mkdirSync(dataDir, { recursive: true });
     const filePath = join(dataDir, 'quota-samples.json');
-    const tmpPath = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmpPath, JSON.stringify(samples.slice(-MAX_SAMPLES)), { encoding: 'utf8', mode: 0o600 });
+    if (!lstatSync(dataDir).isDirectory() || lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(samples.slice(-MAX_SAMPLES)), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(tmpPath, filePath);
   } catch {
     // 采样文件落盘失败不影响主查询流程
+  } finally {
+    if (tmpPath) { try { unlinkSync(tmpPath); } catch { /* 重命名后临时文件已不存在 */ } }
   }
 }
 
@@ -115,24 +192,35 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20): QuotaSnapshot 
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Partial<QuotaSnapshot>;
   const validState = value.state === 'available' || value.state === 'low' || value.state === 'exhausted';
+  const rawGroups = Array.isArray(value.groups) ? value.groups : [];
+  const rawModels = Array.isArray(value.models) ? value.models : [];
   if (!validState || !Number.isFinite(value.fetchedAtMs) || value.fetchedAtMs! <= 0
-    || !Array.isArray(value.groups) || value.groups.length === 0) return null;
+    || (rawGroups.length === 0 && rawModels.length === 0)) return null;
   const finite = (n: unknown): number | null => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
   const text = (s: unknown, fallback = ''): string => typeof s === 'string' ? s.slice(0, 256) : fallback;
   const groups: QuotaGroupItem[] = [];
-  for (const [idx, group] of value.groups.entries()) {
+  for (const [idx, group] of rawGroups.entries()) {
     if (!group || !Array.isArray(group.buckets) || group.buckets.length === 0) return null;
     const buckets: QuotaBucketItem[] = [];
     for (const [bIdx, bucket] of group.buckets.entries()) {
       if (!bucket || finite(bucket.remainingPercent) === null || bucket.remainingPercent > 100) return null;
       const resetAtMs = finite(bucket.resetAtMs);
       const fraction = bucket.remainingPercent / 100;
+      const displayName = text(bucket.displayName, text(bucket.window, 'unknown'));
+      const resolvedWindow = resolveQuotaWindowKind(text(bucket.window, 'unknown'), resetAtMs, Date.now(), displayName);
+      const { weeklyPaceExpectedPercent, weeklyPaceDeltaPercent } = computeWeeklyPaceBenchmark(
+        resolvedWindow,
+        bucket.remainingPercent,
+        resetAtMs,
+        Date.now()
+      );
       buckets.push({
         bucketId: text(bucket.bucketId, `group-${idx}-bucket-${bIdx}`),
-        displayName: text(bucket.displayName, text(bucket.window, 'unknown')), description: '',
-        window: text(bucket.window, 'unknown'), remainingPercent: bucket.remainingPercent, remainingFraction: fraction,
+        displayName, description: '',
+        window: resolvedWindow, remainingPercent: bucket.remainingPercent, remainingFraction: fraction,
         resetAtMs, resetTime: resetAtMs !== null && resetAtMs <= 8.64e15 ? new Date(resetAtMs).toISOString() : null,
         pacePercentPerHour: finite(bucket.pacePercentPerHour), etaExhaustedMs: finite(bucket.etaExhaustedMs),
+        weeklyPaceExpectedPercent, weeklyPaceDeltaPercent,
         state: classifyFraction(fraction, lowThresholdPct)
       });
     }
@@ -141,20 +229,31 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20): QuotaSnapshot 
     groups.push({ groupId: text(group.groupId, `group-${idx}`), displayName: text(group.displayName),
       description: '', buckets, primaryBucket, state: primaryBucket.state });
   }
-  const models: ModelQuotaItem[] = (Array.isArray(value.models) ? value.models : []).filter((m) => m && typeof m === 'object').map((model) => {
+  const models: ModelQuotaItem[] = rawModels.filter((m) => m && typeof m === 'object').map((model) => {
     const remainingPercent = finite(model.remainingPercent);
-    const fraction = remainingPercent === null ? null : Math.min(1, remainingPercent / 100);
     const resetAtMs = finite(model.resetAtMs);
+    const fraction = remainingPercent !== null ? Math.min(1, remainingPercent / 100) : (resetAtMs !== null ? 0 : null);
     return { modelId: text(model.modelId), label: text(model.label), tagTitle: text(model.tagTitle),
       remainingPercent: fraction === null ? null : fraction * 100, remainingFraction: fraction, resetAtMs,
       resetTime: resetAtMs !== null && resetAtMs <= 8.64e15 ? new Date(resetAtMs).toISOString() : null,
       state: classifyFraction(fraction, lowThresholdPct) };
   });
+  const rawAcc = value.account && typeof value.account === 'object' ? value.account : undefined;
+  const cachedUltra = rawAcc?.ultraMultiplier === '5x' || rawAcc?.ultraMultiplier === '20x' ? rawAcc.ultraMultiplier : null;
+  const cachedByok = rawAcc?.byokActive === true;
+  const derivedStates = groups.length > 0 ? groups.map((g) => g.state) : models.map((m) => m.state);
+  const recomputedState: QuotaState = derivedStates.includes('exhausted')
+    ? 'exhausted'
+    : derivedStates.includes('low')
+      ? 'low'
+      : derivedStates.includes('available')
+        ? 'available'
+        : (value.state as QuotaState);
   return {
-    fetchedAtMs: value.fetchedAtMs!, state: value.state as QuotaState,
+    fetchedAtMs: value.fetchedAtMs!, state: recomputedState,
     source: value.source === 'env' || value.source === 'daemon_file' ? value.source : 'unavailable',
     lsVersion: text(value.lsVersion, 'unknown'), endpointHost: '',
-    account: { name: '', emailMasked: '', tier: '', planName: '' },
+    account: { name: '', emailMasked: '', tier: '', planName: '', ultraMultiplier: cachedUltra, byokActive: cachedByok },
     groups, models, nextResetAtMs: finite(value.nextResetAtMs)
       ?? groups.flatMap((g) => g.buckets).map((b) => b.resetAtMs).filter((n): n is number => n !== null).sort((a, b) => a - b)[0] ?? null
   };
@@ -221,6 +320,8 @@ function computePaceAndEta(
 export class QuotaService {
   private lastSnapshot: QuotaSnapshot | null = null;
   private inFlight: Promise<QuotaSnapshot> | null = null;
+  private inFlightBackground = false;
+  private refreshSeq = 0;
   private diskSnapshotReusable = false;
   private cachedSamples: QuotaSampleRecord[] | null = null;
 
@@ -236,39 +337,48 @@ export class QuotaService {
       if (cached) {
         this.lastSnapshot = cached;
         this.diskSnapshotReusable = true;
-        void this.refresh(lowThreshold, true, options?.locale).catch(() => {});
+        void this.refresh(lowThreshold, true, options?.locale, false).catch(() => {});
         return cached;
       }
     }
-    // 后台刷新期间并发首屏复用盘快照；强刷始终等待真实 RPC。
+    // 后台刷新期间并发首屏复用盘快照；强刷始终发起或等待前台真实 RPC。
     if (!force && this.diskSnapshotReusable && this.lastSnapshot && this.inFlight) return this.lastSnapshot;
     if (!force && this.lastSnapshot && nowMs - this.lastSnapshot.fetchedAtMs < CACHE_TTL_MS) {
       return this.lastSnapshot;
     }
 
-    return this.refresh(lowThreshold, false, options?.locale);
+    return this.refresh(lowThreshold, false, options?.locale, force);
   }
 
-  private refresh(lowThreshold: number, background = false, locale?: string): Promise<QuotaSnapshot> {
-    if (this.inFlight) return this.inFlight;
+  private refresh(lowThreshold: number, background = false, locale?: string, force = false): Promise<QuotaSnapshot> {
+    if (this.inFlight && !(force && this.inFlightBackground)) return this.inFlight;
 
-    this.inFlight = this.fetchFresh(lowThreshold, background, locale)
+    const seq = ++this.refreshSeq;
+    this.inFlightBackground = background;
+    const task = this.fetchFresh(lowThreshold, background, locale)
       .then((snap) => {
-        if (snap.state !== 'error' && snap.state !== 'unknown') {
+        if (seq !== this.refreshSeq) return snap;
+        // 仅成功数据态写入内存与磁盘缓存；no_permission 不覆盖可用缓存，避免 15s 锁死重试；
+        // 网络/LS 瞬断时只要存在历史可用快照即平滑降级返回 stale（避免 15s~180s 窗内闪现白屏报错）
+        if (snap.state !== 'error' && snap.state !== 'unknown' && snap.state !== 'no_permission') {
           this.lastSnapshot = snap;
           saveLatestQuotaCache(this.dataDir, snap);
-        } else if (this.lastSnapshot && Date.now() - this.lastSnapshot.fetchedAtMs > STALE_THRESHOLD_MS) {
+        } else if (snap.state !== 'no_permission' && this.lastSnapshot) {
           this.lastSnapshot = { ...this.lastSnapshot, state: 'stale', errorMessage: snap.errorMessage };
           return this.lastSnapshot;
         }
         return snap;
       })
       .finally(() => {
-        this.inFlight = null;
-        this.diskSnapshotReusable = false;
+        if (this.inFlight === task) {
+          this.inFlight = null;
+          this.inFlightBackground = false;
+          this.diskSnapshotReusable = false;
+        }
       });
 
-    return this.inFlight;
+    this.inFlight = task;
+    return task;
   }
 
   private async fetchFresh(lowThresholdPct: number, background = false, locale?: string): Promise<QuotaSnapshot> {
@@ -300,11 +410,15 @@ export class QuotaService {
     const userStatus = statusRes.data?.userStatus;
     const rawModels = userStatus?.cascadeModelConfigData?.clientModelConfigs ?? [];
     const models: ModelQuotaItem[] = rawModels.map((m) => {
-      const frac = typeof m.quotaInfo?.remainingFraction === 'number'
-        ? Math.max(0, Math.min(1, m.quotaInfo.remainingFraction))
-        : null;
       const resetTime = m.quotaInfo?.resetTime ?? null;
       const resetAtMs = parseIsoMs(resetTime ?? undefined);
+      const rawFrac = m.quotaInfo?.remainingFraction;
+      // Protobuf3 JSON 默认省略值为 0 的数值字段；若附带 resetTime 但省略 remainingFraction，按 0（耗尽等待重置）处理
+      const frac = typeof rawFrac === 'number' && Number.isFinite(rawFrac)
+        ? Math.max(0, Math.min(1, rawFrac))
+        : resetAtMs !== null
+          ? 0
+          : null;
       return {
         modelId: m.modelId || m.modelOrAlias?.model || m.label || 'unknown',
         label: m.label || m.modelId || 'Unknown Model',
@@ -329,12 +443,16 @@ export class QuotaService {
     const groups: QuotaGroupItem[] = rawGroups.map((g, idx) => {
       const buckets: QuotaBucketItem[] = (g.buckets ?? []).map((b, bIdx) => {
         const bucketId = b.bucketId || `group-${idx}-bucket-${bIdx}`;
-        const frac = typeof b.remainingFraction === 'number'
-          ? Math.max(0, Math.min(1, b.remainingFraction))
-          : 1;
-        const pct = Number((frac * 100).toFixed(1));
         const resetTime = b.resetTime ?? null;
         const resetAtMs = parseIsoMs(resetTime ?? undefined);
+        // Protobuf3 JSON 默认省略值为 0 的数值字段；若附带 resetTime 但省略 remainingFraction，按 0（耗尽等待重置）处理而非误判满额
+        const frac =
+          typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction)
+            ? Math.max(0, Math.min(1, b.remainingFraction))
+            : resetAtMs !== null
+              ? 0
+              : 1;
+        const pct = Number((frac * 100).toFixed(1));
 
         if (resetAtMs && resetAtMs > nowMs) {
           if (nextResetAtMs === null || resetAtMs < nextResetAtMs) {
@@ -366,17 +484,27 @@ export class QuotaService {
           }
         }
 
+        const resolvedWindow = resolveQuotaWindowKind(b.window, resetAtMs, nowMs, `${b.displayName || ''} ${b.description || ''}`);
+        const { weeklyPaceExpectedPercent, weeklyPaceDeltaPercent } = computeWeeklyPaceBenchmark(
+          resolvedWindow,
+          pct,
+          resetAtMs,
+          nowMs
+        );
+
         return {
           bucketId,
           displayName: b.displayName || bucketId,
           description: b.description || '',
-          window: b.window || 'unknown',
+          window: resolvedWindow,
           remainingFraction: frac,
           remainingPercent: pct,
           resetTime,
           resetAtMs,
           pacePercentPerHour,
           etaExhaustedMs,
+          weeklyPaceExpectedPercent,
+          weeklyPaceDeltaPercent,
           state: classifyFraction(frac, lowThresholdPct)
         };
       });
@@ -427,7 +555,13 @@ export class QuotaService {
         name: userStatus?.name || '',
         emailMasked: maskEmail(userStatus?.email),
         tier: userStatus?.userTier?.name || userStatus?.userTier?.id || '',
-        planName: userStatus?.planStatus?.planInfo?.planName || ''
+        planName: userStatus?.planStatus?.planInfo?.planName || '',
+        ultraMultiplier: detectUltraTierMultiplier(
+          userStatus?.userTier?.name || userStatus?.userTier?.id,
+          userStatus?.planStatus?.planInfo?.planName,
+          userStatus?.planStatus?.planInfo?.teamsTier
+        ),
+        byokActive: detectByokActive(userStatus)
       },
       groups,
       models,

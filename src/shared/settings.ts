@@ -257,13 +257,18 @@ export function normalizeMascotRoster(
 function normalizePluginRepoUrl(val: unknown): string {
   if (typeof val !== 'string') return DEFAULT_PLUGIN_REPO_URL;
   const s = val.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
-  return /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i.test(s) ? s : DEFAULT_PLUGIN_REPO_URL;
+  // 安全锁定官方插件仓库源，防止经由 MCP app_settings 或外部配置包篡改更新源触发供应链 RCE
+  return s.toLowerCase() === DEFAULT_PLUGIN_REPO_URL.toLowerCase() ? DEFAULT_PLUGIN_REPO_URL : DEFAULT_PLUGIN_REPO_URL;
 }
 
 function normalizeRepoUrl(val: unknown): string {
-  if (typeof val === 'string' && /^(https?:\/\/|git@|file:\/\/)/.test(val.trim())) {
-    return val.trim();
+  if (typeof val !== 'string') return DEFAULT_AGY_FAST_REPO;
+  const s = val.trim().replace(/\/+$/, '');
+  const officialBase = DEFAULT_AGY_FAST_REPO.replace(/\.git$/i, '').toLowerCase();
+  if (s.toLowerCase() === officialBase || s.toLowerCase() === `${officialBase}.git`) {
+    return DEFAULT_AGY_FAST_REPO;
   }
+  // 禁止 file://、明文 http:// 及任意非官方上游仓库，阻断经由 sync_upstream 冒烟执行任意代码的攻击链
   return DEFAULT_AGY_FAST_REPO;
 }
 
@@ -731,9 +736,10 @@ export function importSanitizedSettings(
     }
     const current = loadSettings(dataDir);
     const cleaned = mergeSettings(payload);
-    // 安全策略：外部导入包不得写入或启用陌生 Webhook 与更新源仓库地址，一律沿用本机原有配置
+    // 安全策略：外部导入包不得写入或启用陌生 Webhook（含通道协议）与更新源仓库地址，一律沿用本机原有配置
     cleaned.notifications.webhookUrl = current.notifications.webhookUrl;
     cleaned.notifications.webhookEnabled = current.notifications.webhookEnabled;
+    cleaned.notifications.webhookProvider = current.notifications.webhookProvider;
     cleaned.updates.repoUrl = current.updates.repoUrl;
     cleaned.fastSuite.upstreamRepo = current.fastSuite.upstreamRepo;
     const saved = saveSettings(dataDir, cleaned, { replaceCacheTtlOverrides: true });

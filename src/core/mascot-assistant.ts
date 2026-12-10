@@ -9,7 +9,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAgyCliInvocation, resolveAgyCliInvocationAsync, type ResolvedAgyInvocation } from './agy-cli.js';
+import { resolveAgyCliInvocationAsync, type ResolvedAgyInvocation } from './agy-cli.js';
 import { isEnglishLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import type {
@@ -555,18 +555,23 @@ const WARM_SESSION_IDLE_TTL_MS = 10 * 60_000;
 const WARM_SESSION_MAX_TURNS = 12;
 const WARM_SESSION_INIT_TIMEOUT_MS = 22_000;
 
+const MASCOT_ISOLATED_ENV_KEYS = new Set([
+  'antigravity_conversation_id',
+  'antigravity_trajectory_id',
+  'antigravity_project_id',
+  'antigravity_app_data_dir',
+  'antigravity_ls_address',
+  'antigravity_csrf_token',
+  'prism_notify_error'
+]);
+const MAX_WARM_LINE_BUF_CHARS = 512 * 1024;
+
 function buildMascotChildEnv(): NodeJS.ProcessEnv {
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, PRISM_MASCOT_WORKER: '1' };
-  for (const key of [
-    'ANTIGRAVITY_CONVERSATION_ID',
-    'ANTIGRAVITY_TRAJECTORY_ID',
-    'ANTIGRAVITY_PROJECT_ID',
-    'ANTIGRAVITY_APP_DATA_DIR',
-    'ANTIGRAVITY_LS_ADDRESS',
-    'ANTIGRAVITY_CSRF_TOKEN'
-  ]) {
-    delete childEnv[key];
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(childEnv)) {
+    if (MASCOT_ISOLATED_ENV_KEYS.has(key.toLowerCase())) delete childEnv[key];
   }
+  childEnv.PRISM_MASCOT_WORKER = '1';
   return childEnv;
 }
 
@@ -600,6 +605,7 @@ class MascotWarmSession {
   private activeTurn: WarmTurnContext | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private initTimer: ReturnType<typeof setTimeout> | null = null;
+  private killTimer: ReturnType<typeof setTimeout> | null = null;
   private initWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
 
   constructor(agyInv: ResolvedAgyInvocation, cliModel: string, effectiveEffort: AutoTitleEffort) {
@@ -608,24 +614,29 @@ class MascotWarmSession {
     this.sessionKey = `${cliModel}::${effectiveEffort}`;
     this.scratchCwd = mkdtempSync(join(tmpdir(), 'agy-prism-mascot-warm-'));
 
-    this.child = spawn(
-      agyInv.command,
-      [
-        ...agyInv.prefixArgs,
-        '--input-format', 'stream-json',
-        '--output-format', 'stream-json',
-        '--model', cliModel,
-        '--effort', effectiveEffort,
-        '--disable-slash-commands',
-        '--sandbox'
-      ],
-      {
-        cwd: this.scratchCwd,
-        env: buildMascotChildEnv(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true
-      }
-    );
+    try {
+      this.child = spawn(
+        agyInv.command,
+        [
+          ...agyInv.prefixArgs,
+          '--input-format', 'stream-json',
+          '--output-format', 'stream-json',
+          '--model', cliModel,
+          '--effort', effectiveEffort,
+          '--disable-slash-commands',
+          '--sandbox'
+        ],
+        {
+          cwd: this.scratchCwd,
+          env: buildMascotChildEnv(),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true
+        }
+      );
+    } catch (err) {
+      this.cleanupCwd();
+      throw err;
+    }
 
     this.initTimer = setTimeout(() => {
       if (!this.ready && !this.closed) {
@@ -636,6 +647,7 @@ class MascotWarmSession {
 
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', (chunk: string) => {
+      if (this.closed) return;
       this.lineBuf += chunk;
       let nl = this.lineBuf.indexOf('\n');
       while (nl !== -1) {
@@ -644,6 +656,9 @@ class MascotWarmSession {
         this.handleLine(line);
         nl = this.lineBuf.indexOf('\n');
       }
+      if (this.lineBuf.length > MAX_WARM_LINE_BUF_CHARS) {
+        this.lineBuf = this.lineBuf.slice(-MAX_WARM_LINE_BUF_CHARS);
+      }
     });
 
     this.child.stderr.setEncoding('utf8');
@@ -651,15 +666,41 @@ class MascotWarmSession {
       this.stderrTail = `${this.stderrTail}${chunk}`.slice(-600);
     });
 
-    this.child.on('error', (err) => {
+    this.child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+      // EPIPE 说明常驻 Worker 已提前退出，交由 close 事件收口，防止未捕获流错误击穿 Sidecar。
+      if (err.code === 'EPIPE') return;
       this.dispose(err.message);
     });
 
+    this.child.on('error', (err) => {
+      this.clearKillTimer();
+      this.dispose(err.message);
+      this.cleanupCwd();
+    });
+
     this.child.on('close', (code) => {
+      this.clearKillTimer();
       this.dispose(typeof code === 'number' && code !== 0 ? `agy warm worker exit ${code}` : 'agy warm worker closed');
+      // Windows 必须在进程退出释放 cwd 句柄后再删除临时目录，且不受 this.closed 短路拦截
+      this.cleanupCwd();
     });
 
     this.touchIdleTimer();
+  }
+
+  private clearKillTimer(): void {
+    if (this.killTimer) {
+      clearTimeout(this.killTimer);
+      this.killTimer = null;
+    }
+  }
+
+  private cleanupCwd(): void {
+    try {
+      rmSync(this.scratchCwd, { recursive: true, force: true });
+    } catch {
+      // 忽略临时目录清理异常
+    }
   }
 
   public isUsableFor(sessionKey: string): boolean {
@@ -925,16 +966,26 @@ class MascotWarmSession {
     } catch {
       // 忽略
     }
-    try {
-      rmSync(this.scratchCwd, { recursive: true, force: true });
-    } catch {
-      // 忽略临时目录清理异常
+    if (!this.killTimer && this.child.exitCode === null) {
+      this.killTimer = setTimeout(() => {
+        this.killTimer = null;
+        try {
+          this.child.kill('SIGKILL');
+        } catch {
+          // 忽略已退出进程
+        }
+      }, 1500);
+      this.killTimer.unref?.();
+    }
+    if (process.platform !== 'win32') {
+      this.cleanupCwd();
     }
   }
 }
 
 let activeWarmSession: MascotWarmSession | null = null;
 let warmExitHookRegistered = false;
+let warmProbeSeq = 0;
 
 function ensureWarmExitHook(): void {
   if (warmExitHookRegistered) return;
@@ -946,15 +997,14 @@ function ensureWarmExitHook(): void {
 
 /**
  * 零 Token 后台预热宠物常驻流式 agy Worker：
- * 仅完成 CLI 初始化与工具加载，不发送任何用户消息（0 Token 费用），让用户点发问时跳过 ~5 秒冷启动。
+ * 仅完成 CLI 初始化与工具加载，不发送任何用户消息（0 Token 费用），让用户点发问时跳过 ~5 秒冷启动；
+ * 探测过程全异步执行，避免冷启动或未安装 CLI 时阻塞 Sidecar 主事件循环。
  */
 export function warmupMascotSession(options?: {
   model?: string;
   effort?: AutoTitleEffort;
   quota?: QuotaSnapshot | null;
 }): boolean {
-  const agyInv = resolveAgyCliInvocation();
-  if (!agyInv) return false;
   const { cliModel, effectiveEffort } = resolveMascotCliModel(
     options?.model,
     options?.effort,
@@ -965,19 +1015,35 @@ export function warmupMascotSession(options?: {
     activeWarmSession.touchIdleTimer();
     return true;
   }
-  if (activeWarmSession && !activeWarmSession.isBusy()) {
-    activeWarmSession.dispose('model or effort changed');
-  }
-  if (!activeWarmSession) {
-    ensureWarmExitHook();
-    activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
-    return true;
-  }
-  return false;
+  const seq = ++warmProbeSeq;
+  void resolveAgyCliInvocationAsync()
+    .then((agyInv) => {
+      if (!agyInv || seq !== warmProbeSeq) return;
+      if (activeWarmSession?.isAliveFor(key)) {
+        activeWarmSession.touchIdleTimer();
+        return;
+      }
+      if (activeWarmSession && !activeWarmSession.isBusy()) {
+        activeWarmSession.dispose('model or effort changed');
+      }
+      if (!activeWarmSession) {
+        ensureWarmExitHook();
+        try {
+          activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
+        } catch {
+          // 忽略后台预热进程启动异常，问答时再走兜底路径
+        }
+      }
+    })
+    .catch(() => {
+      // 忽略后台异步探测异常
+    });
+  return true;
 }
 
 /** 优雅关闭并清理宠物常驻流式 Worker 与其临时工作目录 */
 export function disposeMascotWarmSession(): void {
+  warmProbeSeq++;
   activeWarmSession?.dispose('explicit dispose');
 }
 
@@ -995,26 +1061,6 @@ function runOneShotStreamQuery(
   const hardTimeoutMs = (printTimeoutSec + 10) * 1000;
 
   return new Promise((resolvePromise) => {
-    const child = spawn(
-      agyInv.command,
-      [
-        ...agyInv.prefixArgs,
-        '--input-format', 'text',
-        '--output-format', 'stream-json',
-        '--model', cliModel,
-        '--effort', effectiveEffort,
-        '--disable-slash-commands',
-        '--sandbox',
-        '--print-timeout', `${printTimeoutSec}s`
-      ],
-      {
-        cwd: scratchCwd,
-        env: buildMascotChildEnv(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true
-      }
-    );
-
     let stdout = '';
     let stderr = '';
     let lineBuf = '';
@@ -1023,23 +1069,59 @@ function runOneShotStreamQuery(
     let lastEmittedPartner = '';
     let finalResultObj: Record<string, unknown> | null = null;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (res: MascotAskResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = null;
-      }
+    const cleanupCwd = () => {
       try {
         rmSync(scratchCwd, { recursive: true, force: true });
       } catch {
         // 忽略清理异常
       }
+    };
+
+    const finish = (res: MascotAskResult, shouldCleanNow = true) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (shouldCleanNow) cleanupCwd();
       resolvePromise(res);
     };
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(
+        agyInv.command,
+        [
+          ...agyInv.prefixArgs,
+          '--input-format', 'text',
+          '--output-format', 'stream-json',
+          '--model', cliModel,
+          '--effort', effectiveEffort,
+          '--disable-slash-commands',
+          '--sandbox',
+          '--print-timeout', `${printTimeoutSec}s`
+        ],
+        {
+          cwd: scratchCwd,
+          env: buildMascotChildEnv(),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true
+        }
+      );
+    } catch (err) {
+      const fb = buildLocalFallbackReply(input);
+      finish({
+        ok: true,
+        reply: fb.reply,
+        partnerReply: fb.partnerReply,
+        modelUsed: 'local-fallback',
+        usedFallback: true,
+        errorReason: err instanceof Error ? err.message : String(err),
+        durationMs: Date.now() - startMs
+      });
+      return;
+    }
 
     const handleNdjsonLine = (rawLine: string) => {
       const line = rawLine.trim();
@@ -1049,7 +1131,10 @@ function runOneShotStreamQuery(
         if (ev.event === 'step_update' && ev.step_update && typeof ev.step_update === 'object') {
           const su = ev.step_update as Record<string, unknown>;
           if (su.step_type === 'agent_response' && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
-            streamText += su.text_delta;
+            if (settled) return;
+            if (streamText.length < MAX_ONESHOT_OUTPUT_CHARS) {
+              streamText += su.text_delta.slice(0, MAX_ONESHOT_OUTPUT_CHARS - streamText.length);
+            }
             if (input.onStreamChunk) {
               const snap = parseMascotStreamText(streamText, input.duo, false);
               const nextReply = snap.reply;
@@ -1076,16 +1161,24 @@ function runOneShotStreamQuery(
       }
     };
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
+      try {
+        child.stdout.destroy();
+      } catch {
+        // 忽略
+      }
       try {
         child.kill('SIGTERM');
       } catch {
         // 忽略
       }
-      killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* 忽略已退出进程 */ }
-      }, 1500);
-      killTimer.unref?.();
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          try { child.kill('SIGKILL'); } catch { /* 忽略已退出进程 */ }
+        }, 1500);
+        killTimer.unref?.();
+      }
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
@@ -1095,11 +1188,28 @@ function runOneShotStreamQuery(
         usedFallback: true,
         errorReason: `agy CLI timeout (${printTimeoutSec}s)`,
         durationMs: Date.now() - startMs
-      });
+      }, process.platform !== 'win32');
     }, hardTimeoutMs);
 
+    child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+      // EPIPE 说明子进程已提前退出，交由 close 事件统一收口，防止未捕获异常打挂进程。
+      if (err.code === 'EPIPE') return;
+      const fb = buildLocalFallbackReply(input);
+      finish({
+        ok: true,
+        reply: fb.reply,
+        partnerReply: fb.partnerReply,
+        modelUsed: 'local-fallback',
+        usedFallback: true,
+        errorReason: err.message,
+        durationMs: Date.now() - startMs
+      });
+    });
+
     child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => { /* 超时销毁 stdout 读端时忽略流错误 */ });
     child.stdout.on('data', (chunk: string) => {
+      if (settled) return;
       if (stdout.length < MAX_ONESHOT_OUTPUT_CHARS) {
         stdout += chunk.slice(0, MAX_ONESHOT_OUTPUT_CHARS - stdout.length);
       }
@@ -1111,6 +1221,9 @@ function runOneShotStreamQuery(
         handleNdjsonLine(line);
         nl = lineBuf.indexOf('\n');
       }
+      if (lineBuf.length > MAX_ONESHOT_OUTPUT_CHARS) {
+        lineBuf = lineBuf.slice(-MAX_ONESHOT_OUTPUT_CHARS);
+      }
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
@@ -1119,6 +1232,10 @@ function runOneShotStreamQuery(
       }
     });
     child.on('error', (err) => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
       const fb = buildLocalFallbackReply(input);
       finish({
         ok: true,
@@ -1131,6 +1248,12 @@ function runOneShotStreamQuery(
       });
     });
     child.on('close', (code) => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      cleanupCwd();
+      if (settled) return;
       if (lineBuf.trim()) handleNdjsonLine(lineBuf);
 
       if (finalResultObj && finalResultObj.status === 'ERROR') {
@@ -1209,6 +1332,8 @@ function runOneShotStreamQuery(
 /** 调用本机官方 agy CLI 所选模型完成宠物汇总或互动问答（优先复用零 Token 预热常驻流式 Worker，实时吐字） */
 export async function runMascotQuickQuery(input: MascotAskInput): Promise<MascotAskResult> {
   const startMs = Date.now();
+  // 主动提问递增预热序号，防止先前较慢的后台预热回调晚到后反杀新建会话
+  warmProbeSeq++;
   const { cliModel, effectiveEffort } = resolveMascotCliModel(input.model, input.effort, input.quota);
   const agyInv = await resolveAgyCliInvocationAsync();
 
@@ -1235,7 +1360,12 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
     }
     if (!activeWarmSession) {
       ensureWarmExitHook();
-      activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
+      try {
+        activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
+      } catch {
+        // 常驻进程构造失败时无缝回落单次流式或本地兜底，绝不让异常穿透
+        activeWarmSession = null;
+      }
     }
   }
 

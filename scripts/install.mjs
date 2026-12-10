@@ -18,6 +18,12 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildPosixExtraCliPaths,
+  buildWindowsRawCliPaths,
+  isExplicitCliPath,
+  resolveWindowsCmdShim
+} from '../src/shared/agy-cli-probe.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const defaultRootDir = resolve(__dirname, '..');
@@ -56,6 +62,21 @@ function isPidAlive(pid) {
   }
 }
 
+function normalizeLoopbackLsEndpoint(rawAddr) {
+  const trimmed = String(rawAddr || '').trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') return null;
+    return { baseUrl: `${u.protocol}//${u.host}`, endpointHost: u.host };
+  } catch {
+    return null;
+  }
+}
+
 export function discoverLsEndpoints(appDataDir) {
   const results = [];
   const seenHosts = new Set();
@@ -63,14 +84,16 @@ export function discoverLsEndpoints(appDataDir) {
   const envAddr = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
   const envCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
   if (envAddr && envCsrf) {
-    const cleanAddr = envAddr.replace(/^https?:\/\//i, '');
-    seenHosts.add(cleanAddr);
-    results.push({
-      baseUrl: `http://${cleanAddr}`,
-      endpointHost: cleanAddr,
-      csrfToken: envCsrf,
-      source: 'env'
-    });
+    const safe = normalizeLoopbackLsEndpoint(envAddr);
+    if (safe) {
+      seenHosts.add(safe.endpointHost);
+      results.push({
+        baseUrl: safe.baseUrl,
+        endpointHost: safe.endpointHost,
+        csrfToken: envCsrf,
+        source: 'env'
+      });
+    }
   }
 
   const baseDir =
@@ -81,26 +104,33 @@ export function discoverLsEndpoints(appDataDir) {
   if (!existsSync(daemonDir)) return results;
 
   try {
+    const dirStat = lstatSync(daemonDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return results;
     const entries = readdirSync(daemonDir)
-      .filter((name) => /^hub_\d+\.json$/.test(name))
+      .filter((name) => /\.json$/i.test(name) && !name.startsWith('.'))
       .map((name) => {
         const fullPath = join(daemonDir, name);
         let mtimeMs = 0;
+        let safeFile = false;
         try {
-          mtimeMs = statSync(fullPath).mtimeMs;
+          const st = lstatSync(fullPath);
+          safeFile = st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= 64 * 1024;
+          mtimeMs = st.mtimeMs;
         } catch {
-          mtimeMs = 0;
+          safeFile = false;
         }
-        return { fullPath, mtimeMs };
+        return { fullPath, mtimeMs, safeFile, isHub: /^hub_\d+\.json$/.test(name) };
       })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      .filter((item) => item.safeFile)
+      .sort((a, b) => Number(b.isHub) - Number(a.isHub) || b.mtimeMs - a.mtimeMs);
 
     for (const item of entries) {
       try {
         const parsed = JSON.parse(readFileSync(item.fullPath, 'utf8'));
-        if (!parsed?.csrfToken || !parsed?.httpPort) continue;
+        const port = Number(parsed?.httpPort);
+        if (!parsed?.csrfToken || !Number.isInteger(port) || port < 1 || port > 65535) continue;
         if (!isPidAlive(parsed.pid)) continue;
-        const host = `127.0.0.1:${parsed.httpPort}`;
+        const host = `127.0.0.1:${port}`;
         if (seenHosts.has(host)) continue;
         seenHosts.add(host);
         results.push({
@@ -110,7 +140,7 @@ export function discoverLsEndpoints(appDataDir) {
           source: 'daemon_file'
         });
       } catch {
-        // 忽略并发写入中的 hub 描述文件
+        // 忽略并发写入中的 daemon 描述文件
       }
     }
   } catch {
@@ -264,10 +294,8 @@ function lstatOrNull(filePath) {
 export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force = false } = {}) {
   mkdirSync(pluginsDir, { recursive: true });
   const existingStat = lstatOrNull(targetPath);
-  if (existingStat) {
-    if (existingStat.isSymbolicLink()) {
-      unlinkSync(targetPath);
-    } else if (!isOwnedCopyDirectory(targetPath) || (!force && !existsSync(join(targetPath, COPY_RECEIPT_FILE)))) {
+  if (existingStat && !existingStat.isSymbolicLink()) {
+    if (!isOwnedCopyDirectory(targetPath) || (!force && !existsSync(join(targetPath, COPY_RECEIPT_FILE)))) {
       throw new Error(`目标路径已存在非本脚本管理的目录，拒绝覆盖：${targetPath}（如需强制替换请加 --force）`);
     }
   }
@@ -363,23 +391,52 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
 }
 
 function tryEnableViaAgyCli() {
-  try {
-    execFileSync('agy', ['plugin', 'enable', PLUGIN_NAME], {
-      encoding: 'utf8',
-      stdio: 'pipe',
-      timeout: 8000
-    });
-    return { attempted: true, ok: true };
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      return { attempted: false, ok: false, reason: 'not_found' };
+  const platform = process.platform;
+  const home = homedir();
+  const extra = platform === 'win32'
+    ? buildWindowsRawCliPaths(process.env, home, process.execPath)
+    : buildPosixExtraCliPaths(process.env, home, process.execPath, platform);
+  const existing = extra.filter((c) => !isExplicitCliPath(c, platform) || existsSync(c));
+  const defaults = platform === 'darwin'
+    ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
+    : platform === 'win32'
+      ? ['agy.exe']
+      : ['/usr/local/bin/agy', 'agy'];
+  const candidates = [...new Set([...existing, ...defaults])];
+  let lastError = null;
+  let attempted = false;
+  for (const candidate of candidates) {
+    let command = candidate;
+    let prefixArgs = [];
+    const lower = candidate.toLowerCase();
+    if (platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+      const unwrapped = resolveWindowsCmdShim(candidate, { execPath: process.execPath });
+      if (!unwrapped) continue;
+      command = unwrapped.command;
+      prefixArgs = unwrapped.prefixArgs;
     }
-    return {
-      attempted: true,
-      ok: false,
-      reason: err instanceof Error ? err.message : String(err)
-    };
+    try {
+      execFileSync(command, [...prefixArgs, 'plugin', 'enable', PLUGIN_NAME], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 8000,
+        windowsHide: true
+      });
+      return { attempted: true, ok: true };
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      attempted = true;
+      lastError = err;
+    }
   }
+  if (!attempted) {
+    return { attempted: false, ok: false, reason: 'not_found' };
+  }
+  return {
+    attempted: true,
+    ok: false,
+    reason: lastError instanceof Error ? lastError.message : String(lastError)
+  };
 }
 
 export function parseInstallArgs(argv) {
@@ -528,10 +585,12 @@ export async function runInstall(options = {}) {
 
 function isExecutedDirectly() {
   if (!process.argv[1]) return false;
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const toReal = (p) => (process.platform === 'win32' && typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p));
   try {
-    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    return norm(toReal(resolve(process.argv[1]))) === norm(toReal(fileURLToPath(import.meta.url)));
   } catch {
-    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    return norm(resolve(process.argv[1])) === norm(resolve(fileURLToPath(import.meta.url)));
   }
 }
 

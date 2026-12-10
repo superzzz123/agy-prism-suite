@@ -469,6 +469,10 @@ export interface QuotaBucketItem {
   resetAtMs: number | null;
   pacePercentPerHour: number | null;
   etaExhaustedMs: number | null;
+  /** 7 天周配额窗口下的匀速预期剩余百分比（供 UI 绘制 7 天节奏参考刻度） */
+  weeklyPaceExpectedPercent?: number | null;
+  /** 实际余量减去匀速预期余量的偏差（正值偏充裕，负值偏超速） */
+  weeklyPaceDeltaPercent?: number | null;
   state: QuotaState;
 }
 
@@ -504,6 +508,10 @@ export interface QuotaSnapshot {
     emailMasked: string;
     tier: string;
     planName: string;
+    /** 细化识别 Google AI Ultra 5x / 20x 档位 */
+    ultraMultiplier?: '5x' | '20x' | null;
+    /** v2.39+ 个人账号自带 Gemini API Key（BYOK）生效提示 */
+    byokActive?: boolean;
   };
   groups: QuotaGroupItem[];
   models: ModelQuotaItem[];

@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker } from '../core/auto-title-service.js';
 import { dispatchNotification, isNotificationEventEnabled, type NotifyEventKind } from '../core/notifier.js';
 import { appendHookAudit } from '../shared/audit.js';
-import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
+import { isPrismInternalWorkerEnv, isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
 interface StopHookPayload {
@@ -14,6 +15,8 @@ interface StopHookPayload {
   transcriptPath?: string;
   artifactDirectoryPath?: string;
   terminationReason?: string;
+  trajectoryType?: number | string;
+  lastUserInput?: string;
   error?: unknown;
   modelName?: string;
   fullyIdle?: boolean;
@@ -21,6 +24,16 @@ interface StopHookPayload {
 }
 
 const SKIP_TITLE_REASONS = new Set(['USER_CANCELED', 'ERROR', 'TERMINAL_CUSTOM_HOOK']);
+
+/** 识别 Antigravity 自动生成 Commit Message 的临时会话（trajectoryType === 23），避免自动命名与通知误触发 */
+export function isEphemeralCommitMessageSession(payload: StopHookPayload): boolean {
+  if (payload.trajectoryType === 23) return true;
+  if (typeof payload.trajectoryType === 'string') {
+    const norm = payload.trajectoryType.trim();
+    if (norm === '23' || /commit[_ -]?message/i.test(norm)) return true;
+  }
+  return false;
+}
 
 function readStdinSafe(): string {
   try {
@@ -41,22 +54,31 @@ function normalizeHookError(raw: unknown): string {
   return redactSecrets(text).replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
-function isDesktopPath(payload: StopHookPayload): boolean {
-  const paths = [payload.transcriptPath || '', payload.artifactDirectoryPath || ''].join(' ').replace(/\\/g, '/');
-  if (paths.includes('antigravity-cli') || paths.includes('antigravity-ide')) return false;
-  if (/[\\/]\.gemini[\\/]antigravity[\\/]/i.test(paths)) return true;
+export function isDesktopPath(payload: StopHookPayload): boolean {
+  const rawPaths = [payload.transcriptPath || '', payload.artifactDirectoryPath || '']
+    .map((p) => p.trim().replace(/\\/g, '/'))
+    .filter(Boolean);
+  const customAppDir = (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const desktopRoot = customAppDir || join(homedir(), '.gemini', 'antigravity').replace(/\\/g, '/').replace(/\/+$/, '');
+  const desktopRootLower = desktopRoot.toLowerCase();
+
+  for (const p of rawPaths) {
+    // 仅排除真正的 CLI/IDE 数据目录段，避免误杀名为 antigravity-cli 的普通项目仓库
+    if (/(?:^|\/)\.gemini\/antigravity-(?:cli|ide)(?:\/|$)/i.test(p)) return false;
+  }
+  for (const p of rawPaths) {
+    const lower = p.toLowerCase();
+    if (customAppDir && (lower === desktopRootLower || lower.startsWith(`${desktopRootLower}/`))) return true;
+    if (/(?:^|\/)\.gemini\/antigravity(?:\/|$)/i.test(p)) return true;
+  }
   if (payload.conversationId && isSafeConversationId(payload.conversationId)) {
-    return existsSync(join(homedir(), '.gemini', 'antigravity', 'brain', payload.conversationId));
+    return existsSync(join(desktopRoot, 'brain', payload.conversationId));
   }
   return false;
 }
 
 function dispatchStopHook(): void {
-  if (
-    process.env.PRISM_TITLE_WORKER === '1' ||
-    process.env.PRISM_MASCOT_WORKER === '1' ||
-    process.env.PRISM_SUMMARY_WORKER === '1'
-  ) {
+  if (isPrismInternalWorkerEnv(process.env) || process.env.PRISM_MASCOT_WORKER === '1') {
     process.stdout.write('{}\n');
     return;
   }
@@ -92,6 +114,7 @@ function dispatchStopHook(): void {
     (payload.hookEventName && payload.hookEventName !== 'Stop') ||
     payload.continuationActive === true ||
     payload.fullyIdle === false ||
+    isEphemeralCommitMessageSession(payload) ||
     !payload.conversationId
   ) {
     process.stdout.write('{}\n');
@@ -120,8 +143,15 @@ function dispatchStopHook(): void {
     return;
   }
 
+  const scriptPath = (() => {
+    try {
+      return fileURLToPath(import.meta.url);
+    } catch {
+      return resolve(process.argv[1] || '');
+    }
+  })();
   const args = [
-    process.argv[1],
+    scriptPath,
     'worker',
     '--cid', payload.conversationId,
     '--data-dir', dataDir
@@ -138,16 +168,22 @@ function dispatchStopHook(): void {
     if (payload.modelName) args.push('--model', String(payload.modelName).slice(0, 100));
   }
 
-  // 敏感错误文本经环境变量传入 worker，不在命令行 argv 中暴露给 ps
+  // 敏感错误文本经环境变量传入 worker，不在命令行 argv 中暴露给 ps；先清除旧残留避免误继承
+  const workerEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(workerEnv)) {
+    if (key.toLowerCase() === 'prism_notify_error') delete workerEnv[key];
+  }
+  workerEnv.PRISM_TITLE_WORKER = '1';
+  if (safeError) workerEnv.PRISM_NOTIFY_ERROR = safeError;
+
   const child = spawn(process.execPath, args, {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...process.env,
-      PRISM_TITLE_WORKER: '1',
-      ...(safeError ? { PRISM_NOTIFY_ERROR: safeError } : {})
-    }
+    env: workerEnv
+  });
+  child.on('error', () => {
+    // 后台 worker 启动异常不影响宿主 Stop Hook 正常收口
   });
   child.unref();
   process.stdout.write('{}\n');
@@ -164,6 +200,9 @@ async function main(): Promise<void> {
     let notifyKind: NotifyEventKind | '' = '';
     let modelName = '';
     let errDetail = normalizeHookError(process.env.PRISM_NOTIFY_ERROR || '');
+    for (const key of Object.keys(process.env)) {
+      if (key.toLowerCase() === 'prism_notify_error') delete process.env[key];
+    }
 
     for (let i = 1; i < argv.length; i++) {
       if (argv[i] === '--cid' && argv[i + 1]) cid = argv[++i];
@@ -225,8 +264,29 @@ async function main(): Promise<void> {
   dispatchStopHook();
 }
 
-void main().catch(() => {
-  if ((process.argv[2] || 'hook') === 'hook') {
-    process.stdout.write('{}\n');
+function isExecutedDirectly(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const normalizeForCompare = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const toReal = (p: string): string => {
+    const fn = process.platform === 'win32' && typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
+    return fn(p);
+  };
+  try {
+    return normalizeForCompare(toReal(resolve(entry))) === normalizeForCompare(toReal(fileURLToPath(import.meta.url)));
+  } catch {
+    try {
+      return normalizeForCompare(resolve(entry)) === normalizeForCompare(resolve(fileURLToPath(import.meta.url)));
+    } catch {
+      return false;
+    }
   }
-});
+}
+
+if (isExecutedDirectly()) {
+  void main().catch(() => {
+    if ((process.argv[2] || 'hook') === 'hook') {
+      process.stdout.write('{}\n');
+    }
+  });
+}

@@ -5,13 +5,17 @@
 // 3. 单会话原子文件锁 + 手动改名自动锁定保护 + 写回前二次竞态检查（stale_result 防覆盖）
 // 4. 同项目已有标题冲突自动二次避重 + 独立调用统计账本 + 官方 ConversationService 写回
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -41,7 +45,7 @@ import type {
   AutoTitleUsageStats
 } from '../shared/types.js';
 import { callConversationServiceRpc } from './ls-client.js';
-import { formatMissingAgyCliError, resolveAgyCliInvocation } from './agy-cli.js';
+import { formatMissingAgyCliError, resolveAgyCliInvocationAsync } from './agy-cli.js';
 
 export {
   AUTO_TITLE_MODEL_PRESETS,
@@ -115,7 +119,19 @@ interface ModelInvokeResult {
 const ALLOWED_EMOJIS = ['🎬', '🧩', '🔎', '📝', '📅', '🎨', '⚙️', '💬'];
 const GREETING_REGEX = /^(hi|hello|hey|你好|您好|在吗|测试|test|ok|好的|收到|谢谢|thanks|继续|👍|嗯|1)$/i;
 const SENSITIVE_TITLE_REGEX = /(https?:\/\/|\/Users\/|\/home\/|C:\\|sk-[a-zA-Z0-9]|ghp_|AKIA|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
-const STALE_LOCK_MS = 60_000;
+const STALE_LOCK_MS = 300_000;
+const MAX_TITLE_STDOUT_CHARS = 512 * 1024;
+const MAX_TITLE_STDERR_CHARS = 16 * 1024;
+const MAX_DIRECT_TRANSCRIPT_BYTES = 2 * 1024 * 1024;
+const TITLE_ISOLATED_ENV_KEYS = new Set([
+  'antigravity_conversation_id',
+  'antigravity_trajectory_id',
+  'antigravity_project_id',
+  'antigravity_app_data_dir',
+  'antigravity_ls_address',
+  'antigravity_csrf_token',
+  'prism_notify_error'
+]);
 
 const TITLE_JSON_SCHEMA = JSON.stringify({
   type: 'object',
@@ -150,9 +166,16 @@ function threadLockPath(dataDir: string, cid: string): string {
 function atomicWriteJson(filePath: string, payload: unknown): void {
   const dir = join(filePath, '..');
   mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, filePath);
+  if (!lstatSync(dir).isDirectory() || lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return;
+  }
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameSync(tmp, filePath);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* 成功替换或未创建时无需清理 */ }
+  }
 }
 
 export function loadThreadState(dataDir: string, cid: string): ThreadTitleState | null {
@@ -235,22 +258,54 @@ function recordAutoTitleUsage(
   }
 }
 
+function isLockOwnerPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
 function acquireThreadLock(dataDir: string, cid: string): (() => void) | null {
   const lockFile = threadLockPath(dataDir, cid);
   mkdirSync(join(dataDir, 'title-locks'), { recursive: true });
+  const ownerToken = `${process.pid}-${randomUUID()}`;
+  const lockContent = `${process.pid}\n${ownerToken}\n${Date.now()}\n`;
   try {
-    if (existsSync(lockFile)) {
-      const st = statSync(lockFile);
-      if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
-        unlinkSync(lockFile);
-      } else {
+    try {
+      writeFileSync(lockFile, lockContent, { flag: 'wx', mode: 0o600 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
+      const st = lstatSync(lockFile);
+      if (st.isSymbolicLink()) return null;
+      let existingPid = 0;
+      try {
+        const firstLine = readFileSync(lockFile, 'utf8').split('\n')[0]?.trim() ?? '';
+        existingPid = Number.parseInt(firstLine, 10);
+      } catch {
+        existingPid = 0;
+      }
+      const isExpired = Date.now() - st.mtimeMs > STALE_LOCK_MS;
+      const ownerDead = existingPid > 0 && !isLockOwnerPidAlive(existingPid);
+      if (!isExpired && !ownerDead) return null;
+      // 使用原子 rename 抢占过期/死锁文件，杜绝双进程 TOCTOU 互相删除新锁
+      const staleGrab = `${lockFile}.stale.${process.pid}.${randomUUID()}`;
+      try {
+        renameSync(lockFile, staleGrab);
+      } catch {
         return null;
       }
+      try { unlinkSync(staleGrab); } catch { /* 忽略 */ }
+      writeFileSync(lockFile, lockContent, { flag: 'wx', mode: 0o600 });
     }
-    writeFileSync(lockFile, `${process.pid}\n${Date.now()}\n`, { flag: 'wx', mode: 0o600 });
     return () => {
       try {
-        unlinkSync(lockFile);
+        const current = readFileSync(lockFile, 'utf8');
+        if (current.includes(ownerToken)) {
+          unlinkSync(lockFile);
+        }
       } catch {
         // 忽略解锁异常
       }
@@ -274,7 +329,29 @@ function extractTurns(transcriptPath: string): Array<{ role: 'user' | 'assistant
   if (!existsSync(transcriptPath)) return [];
   const turns: Array<{ role: 'user' | 'assistant'; text: string }> = [];
   try {
-    const lines = readFileSync(transcriptPath, 'utf8').split('\n');
+    const st = lstatSync(transcriptPath);
+    if (!st.isFile() || st.isSymbolicLink()) return [];
+    let content = '';
+    if (st.size <= MAX_DIRECT_TRANSCRIPT_BYTES) {
+      content = readFileSync(transcriptPath, 'utf8');
+    } else {
+      // 超大会话仅取首部 256KB（保留首轮目标）+ 尾部 512KB（保留近期轮次），避免主线程 OOM
+      const fd = openSync(transcriptPath, 'r');
+      try {
+        const headBuf = Buffer.alloc(256 * 1024);
+        const headRead = readSync(fd, headBuf, 0, headBuf.length, 0);
+        const tailLen = Math.min(512 * 1024, Math.max(0, st.size - headRead));
+        const tailBuf = Buffer.alloc(tailLen);
+        const tailRead = tailLen > 0 ? readSync(fd, tailBuf, 0, tailLen, st.size - tailLen) : 0;
+        const headText = headBuf.subarray(0, headRead).toString('utf8');
+        const tailText = tailBuf.subarray(0, tailRead).toString('utf8');
+        const tailFirstNl = tailText.indexOf('\n');
+        content = `${headText}\n${tailFirstNl >= 0 ? tailText.slice(tailFirstNl + 1) : tailText}`;
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const lines = content.split('\n');
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
@@ -426,28 +503,22 @@ function resolveTimeoutSecForEffort(effort: AutoTitleEffort): number {
   return 100;
 }
 
-function invokeAgyNamingModel(
+async function invokeAgyNamingModel(
   promptText: string,
   cliModel: string,
   effort: AutoTitleEffort
 ): Promise<{ ok: true; data: ModelInvokeResult } | { ok: false; error: string }> {
-  const agyInv = resolveAgyCliInvocation();
+  const agyInv = await resolveAgyCliInvocationAsync();
   if (!agyInv) {
-    return Promise.resolve({ ok: false, error: formatMissingAgyCliError() });
+    return { ok: false, error: formatMissingAgyCliError() };
   }
 
-  // 彻底剥离 6 个桌面端宿主环境变量并设 Worker 标志，杜绝递归与会话串扰
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, PRISM_TITLE_WORKER: '1' };
-  for (const key of [
-    'ANTIGRAVITY_CONVERSATION_ID',
-    'ANTIGRAVITY_TRAJECTORY_ID',
-    'ANTIGRAVITY_PROJECT_ID',
-    'ANTIGRAVITY_APP_DATA_DIR',
-    'ANTIGRAVITY_LS_ADDRESS',
-    'ANTIGRAVITY_CSRF_TOKEN'
-  ]) {
-    delete childEnv[key];
+  // 彻底按大小写不敏感剥离桌面端宿主环境变量并设 Worker 标志，杜绝 Windows 克隆漏删与递归串扰
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(childEnv)) {
+    if (TITLE_ISOLATED_ENV_KEYS.has(key.toLowerCase())) delete childEnv[key];
   }
+  childEnv.PRISM_TITLE_WORKER = '1';
 
   const scratchCwd = mkdtempSync(join(tmpdir(), 'agy-prism-title-'));
   const printTimeoutSec = resolveTimeoutSecForEffort(effort);
@@ -455,31 +526,11 @@ function invokeAgyNamingModel(
   const startMs = Date.now();
 
   return new Promise((resolvePromise) => {
-    // 重要：不传 -p 参数，改用纯 --input-format text 从 stdin 管道读入 Prompt，且采用异步 spawn 不阻塞 MCP Server 事件循环
-    const child = spawn(
-      agyInv.command,
-      [
-        ...agyInv.prefixArgs,
-        '--input-format', 'text',
-        '--output-format', 'json',
-        '--json-schema', TITLE_JSON_SCHEMA,
-        '--model', cliModel,
-        '--effort', effort,
-        '--disable-slash-commands',
-        '--sandbox',
-        '--print-timeout', `${printTimeoutSec}s`
-      ],
-      {
-        cwd: scratchCwd,
-        env: childEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true
-      }
-    );
-
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanup = () => {
       try {
@@ -489,41 +540,107 @@ function invokeAgyNamingModel(
       }
     };
 
-    const done = (res: { ok: true; data: ModelInvokeResult } | { ok: false; error: string }) => {
+    const done = (
+      res: { ok: true; data: ModelInvokeResult } | { ok: false; error: string },
+      shouldCleanNow = true
+    ) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      cleanup();
+      if (timer !== null) clearTimeout(timer);
+      if (shouldCleanNow) cleanup();
       resolvePromise(res);
     };
 
-    const timer = setTimeout(() => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      // 重要：不传 -p 参数，改用纯 --input-format text 从 stdin 管道读入 Prompt，且采用异步 spawn 不阻塞 MCP Server 事件循环
+      child = spawn(
+        agyInv.command,
+        [
+          ...agyInv.prefixArgs,
+          '--input-format', 'text',
+          '--output-format', 'json',
+          '--json-schema', TITLE_JSON_SCHEMA,
+          '--model', cliModel,
+          '--effort', effort,
+          '--disable-slash-commands',
+          '--sandbox',
+          '--print-timeout', `${printTimeoutSec}s`
+        ],
+        {
+          cwd: scratchCwd,
+          env: childEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true
+        }
+      );
+    } catch (err) {
+      done({ ok: false, error: err instanceof Error ? err.message : String(err) }, true);
+      return;
+    }
+
+    timer = setTimeout(() => {
       try {
         child.kill('SIGTERM');
       } catch {
         // 忽略终止异常
       }
-      done({ ok: false, error: `agy CLI (${cliModel}) 超时 (${printTimeoutSec}s)` });
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        try { child.kill('SIGKILL'); } catch { /* 忽略已退出进程 */ }
+      }, 1500);
+      killTimer.unref?.();
+      // Windows 需等 close 事件释放 cwd 句柄后再删临时目录，避免 EBUSY 泄漏。
+      done({ ok: false, error: `agy CLI (${cliModel}) 超时 (${printTimeoutSec}s)` }, process.platform !== 'win32');
     }, hardTimeoutMs);
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('error', () => { /* 超限主动销毁读端时忽略流错误 */ });
+    child.stdout?.on('data', (chunk: string) => {
+      if (settled) return;
       stdout += chunk;
+      if (stdout.length > MAX_TITLE_STDOUT_CHARS) {
+        try { child.stdout?.destroy(); } catch { /* 忽略 */ }
+        try { child.kill('SIGTERM'); } catch { /* 忽略 */ }
+        if (killTimer === null) {
+          killTimer = setTimeout(() => {
+            killTimer = null;
+            try { child.kill('SIGKILL'); } catch { /* 忽略 */ }
+          }, 1500);
+          killTimer.unref?.();
+        }
+        done({ ok: false, error: `agy CLI (${cliModel}) 输出超出安全上限` }, process.platform !== 'win32');
+      }
     });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-MAX_TITLE_STDERR_CHARS);
+    });
+    child.stdin?.on('error', (err: NodeJS.ErrnoException) => {
+      // EPIPE 说明子进程已提前退出，交由 close 事件返回真实 stderr 信息，避免未捕获流错误打挂进程。
+      if (err.code === 'EPIPE') return;
+      done({ ok: false, error: err.message }, true);
     });
     child.on('error', (err) => {
-      done({ ok: false, error: err.message });
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      done({ ok: false, error: err.message }, true);
     });
 
     child.on('close', (code) => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      cleanup();
+      if (settled) return;
       const durationMs = Date.now() - startMs;
       try {
         const trimmed = stdout.trim();
         if (!trimmed) {
-          done({ ok: false, error: stderr.trim().slice(0, 200) || `agy CLI 退出码 ${code}` });
+          done({ ok: false, error: stderr.trim().slice(0, 200) || `agy CLI 退出码 ${code}` }, false);
           return;
         }
         const envelope = JSON.parse(trimmed) as {
@@ -535,7 +652,7 @@ function invokeAgyNamingModel(
         };
 
         if (envelope.status === 'ERROR' && envelope.error) {
-          done({ ok: false, error: envelope.error.slice(0, 200) });
+          done({ ok: false, error: envelope.error.slice(0, 200) }, false);
           return;
         }
 
@@ -552,7 +669,7 @@ function invokeAgyNamingModel(
         }
 
         if (!parsed || typeof parsed.title !== 'string') {
-          done({ ok: false, error: `未解析到结构化标题输出 (${stderr.trim().slice(0, 120) || `code=${code}`})` });
+          done({ ok: false, error: `未解析到结构化标题输出 (${stderr.trim().slice(0, 120) || `code=${code}`})` }, false);
           return;
         }
         done({
@@ -563,16 +680,20 @@ function invokeAgyNamingModel(
             reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 60) : '',
             durationMs
           }
-        });
+        }, false);
       } catch (err) {
         done({
           ok: false,
           error: `解析 agy 输出失败：${err instanceof Error ? err.message : String(err)}`
-        });
+        }, false);
       }
     });
 
-    child.stdin.end(promptText, 'utf8');
+    try {
+      child.stdin?.end(promptText, 'utf8');
+    } catch {
+      // 忽略写入异常，交由 close/error 事件收口
+    }
   });
 }
 
@@ -642,9 +763,10 @@ export async function runAutoTitleWorker(options: {
       }
     }
 
+    const appDataRoot = (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim() || join(homedir(), '.gemini', 'antigravity');
     const resolvedTranscript =
       options.transcriptPath ||
-      join(homedir(), '.gemini', 'antigravity', 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+      join(appDataRoot, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
     const turns = extractTurns(resolvedTranscript);
     const userTurns = turns.filter((t) => t.role === 'user');
 
@@ -794,6 +916,21 @@ export async function runAutoTitleWorker(options: {
             durationMs: generated.durationMs
           };
         }
+      } else {
+        // 避重重试失败时绝不写回已确认重名的旧候选标题
+        recordAutoTitleUsage(dataDir, 'kept', cliModel, effectiveEffort, ruleMode, rulePreset);
+        return {
+          ok: true,
+          status: 'ambiguous_title',
+          title: currentTitle || validTitle,
+          reason: `避重重试失败（${retryCall.error}），已保留原标题避免重名`,
+          modelUsed: cliModel,
+          effortUsed: effectiveEffort,
+          ruleMode,
+          rulePreset,
+          ruleLabel,
+          durationMs: generated.durationMs
+        };
       }
     }
 
@@ -864,13 +1001,14 @@ export async function runAutoTitleWorker(options: {
       }
     }
 
+    // 写回前仅登记 pendingTitle，保留旧指纹与轮次，确保 UpdateConversation 失败时后续仍可重试
     saveThreadState(dataDir, {
       conversationId,
       locked: false,
       lastSeenTitle: currentTitle,
       pendingTitle: validTitle,
-      lastFingerprint: fingerprint,
-      lastUserTurns: userTurns.length,
+      lastFingerprint: prevState?.lastFingerprint ?? '',
+      lastUserTurns: prevState?.lastUserTurns ?? 0,
       updatedAtMs: Date.now()
     });
 

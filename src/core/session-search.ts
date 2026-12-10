@@ -118,6 +118,7 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
   const isExistingDir = createDirExistsChecker();
 
   let db: SqliteDbLike | null = null;
+  let loadedOk = false;
   try {
     db = new SqliteDatabaseClass(dbPath, { readOnly: true });
     db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800;');
@@ -147,20 +148,26 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
       const lastMs = Date.parse(String(r.last_modified_time ?? '')) || 0;
       let fsPath = '';
       if (rawUris) {
+        let parsed: unknown = null;
         try {
-          const parsed = JSON.parse(rawUris) as unknown;
-          if (Array.isArray(parsed)) {
-            for (const u of parsed) {
-              if (typeof u !== 'string') continue;
-              const decoded = u.startsWith('file://') ? fileURLToPath(u) : u.trim();
-              if (decoded && decoded !== home && decoded !== '/' && !isTempDir(decoded)) {
-                fsPath = decoded;
-                break;
-              }
+          parsed = JSON.parse(rawUris) as unknown;
+        } catch {
+          parsed = null;
+        }
+        if (Array.isArray(parsed)) {
+          for (const u of parsed) {
+            if (typeof u !== 'string') continue;
+            let decoded = '';
+            try {
+              decoded = u.startsWith('file://') ? fileURLToPath(u) : u.trim();
+            } catch {
+              continue;
+            }
+            if (decoded && decoded !== home && decoded !== '/' && !isTempDir(decoded)) {
+              fsPath = decoded;
+              break;
             }
           }
-        } catch {
-          // 忽略异常 URI
         }
       }
       const ftsLabel = ftsLabelByCid.get(cid) || '';
@@ -187,8 +194,10 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
         }
       }
     }
+    loadedOk = true;
   } catch {
-    // 忽略只读数据库异常
+    // 只读 SQLite 遇瞬时锁竞争时回退既有缓存，绝不将空结果写入负缓存
+    if (cached) return cached.data;
   } finally {
     db?.close();
   }
@@ -197,11 +206,13 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
     .slice(0, 12)
     .map(({ name, path }) => ({ name, path }));
   const data: LocalProjectDirectoryData = { byProjectId, byCid, recentWorkspaces };
-  if (projectDirCache.size >= 4) {
-    const oldest = projectDirCache.keys().next().value;
-    if (oldest) projectDirCache.delete(oldest);
+  if (loadedOk) {
+    if (projectDirCache.size >= 4) {
+      const oldest = projectDirCache.keys().next().value;
+      if (oldest) projectDirCache.delete(oldest);
+    }
+    projectDirCache.set(dbPath, { stamp, data });
   }
-  projectDirCache.set(dbPath, { stamp, data });
   return data;
 }
 

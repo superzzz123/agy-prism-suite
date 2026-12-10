@@ -21,7 +21,12 @@ import type {
   UsageTrendBucket
 } from '../shared/types.js';
 import { isSafeConversationId } from '../shared/security-utils.js';
-import { normalizeWorkspacePathKey, UUID_RE } from './taxonomy-project-resolver.js';
+import {
+  extractPathBasename,
+  normalizeUuidProjectKey,
+  normalizeWorkspacePathKey,
+  UUID_PROJECT_KEY_RE as UUID_RE
+} from '../shared/path-key.js';
 import {
   decodeDurationMs,
   decodeFields,
@@ -441,14 +446,17 @@ export class SqliteAnalyticsService {
       const out: string[] = [];
       for (const item of parsed) {
         if (typeof item !== 'string' || !item.trim()) continue;
-        if (item.startsWith('file://')) {
+        const trimmed = item.trim();
+        if (/^file:\/\//i.test(trimmed)) {
           try {
-            out.push(fileURLToPath(item));
+            out.push(fileURLToPath(trimmed));
           } catch {
-            // 忽略非法 file URI
+            // 跨平台 file:// URI（如 POSIX 读取 UNC 或 Windows 盘符 URI）走平台无关安全回退解析
+            const fallbackNorm = normalizeWorkspacePathKey(trimmed);
+            if (fallbackNorm) out.push(trimmed);
           }
         } else {
-          out.push(item.trim());
+          out.push(trimmed);
         }
       }
       return out;
@@ -460,17 +468,25 @@ export class SqliteAnalyticsService {
   private static isTempWorkspacePath(dirPath: string): boolean {
     const norm = dirPath.replace(/\\/g, '/').toLowerCase();
     const sysTmp = tmpdir().replace(/\\/g, '/').toLowerCase();
-    return (
+    const inSystemTemp =
       norm === '/tmp' ||
       norm.startsWith('/tmp/') ||
       norm === '/private/tmp' ||
       norm.startsWith('/private/tmp/') ||
       norm.includes('/var/folders/') ||
       norm.includes('/appdata/local/temp/') ||
-      (sysTmp.length > 1 && (norm === sysTmp || norm.startsWith(`${sysTmp}/`))) ||
-      norm.includes('/scratchpad/') ||
-      /(?:^|\/)(?:oil-agy-title|agy-prism-|prism-thought|prism-mascot|arc-agy)/.test(norm)
-    );
+      (sysTmp.length > 1 && (norm === sysTmp || norm.startsWith(`${sysTmp}/`)));
+    if (inSystemTemp || norm.includes('/scratchpad/')) return true;
+    // 仅拦截内部自动生成的临时沙箱目录，避免误杀 agy-prism-suite 等真实插件仓库
+    return /(?:^|\/)(?:oil-agy-title|prism-thought|prism-mascot|arc-agy|agy-prism-(?:title|mascot|summary|hardening|release|apply|check|test|tmp)-)/.test(norm);
+  }
+
+  private static isValidWorkspaceRootPath(dirPath: string, normHome = normalizeWorkspacePathKey(homedir())): boolean {
+    const p = dirPath.trim();
+    if (!p || SqliteAnalyticsService.isTempWorkspacePath(p)) return false;
+    const normKey = normalizeWorkspacePathKey(p);
+    if (!normKey || normKey === '/' || /^[a-z]:\/$/.test(normKey) || (normHome && normKey === normHome)) return false;
+    return true;
   }
 
   readSummariesMap(): Map<string, SummaryRow> {
@@ -489,48 +505,61 @@ export class SqliteAnalyticsService {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
       db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
       let rows: Array<Record<string, unknown>> = [];
-      try {
-        rows = db
-          .prepare(
-            'SELECT conversation_id, title, preview, last_modified_time, step_count, last_user_input_step_index, parent_conversation_id, project_id, workspace_uris, status, not_fully_idle, killed FROM conversation_summaries'
-          )
-          .all();
-      } catch {
-        try {
-          rows = db
-            .prepare(
-              'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id, project_id, workspace_uris, status, not_fully_idle, killed FROM conversation_summaries'
-            )
-            .all();
-        } catch {
-          try {
-            rows = db
-              .prepare(
-                'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id, project_id, workspace_uris FROM conversation_summaries'
-              )
-              .all();
-          } catch {
-            rows = db
-              .prepare(
-                'SELECT conversation_id, title, last_modified_time, step_count, parent_conversation_id FROM conversation_summaries'
-              )
-              .all();
-          }
-        }
+      const summaryCols = new Set(
+        db
+          .prepare('PRAGMA table_info(conversation_summaries)')
+          .all()
+          .map((c) => String(c.name ?? '').toLowerCase())
+      );
+      if (summaryCols.has('conversation_id')) {
+        const optionalCols = [
+          'title',
+          'preview',
+          'last_modified_time',
+          'step_count',
+          'last_user_input_step_index',
+          'parent_conversation_id',
+          'project_id',
+          'workspace_uris',
+          'status',
+          'not_fully_idle',
+          'killed'
+        ].filter((col) => summaryCols.has(col));
+        const selectList = ['conversation_id', ...optionalCols].join(', ');
+        rows = db.prepare(`SELECT ${selectList} FROM conversation_summaries`).all();
       }
 
-      // 尝试从官方 FTS 索引补齐人类可读项目名（如 "Master分支主要项目" / "杂项"），失败则静默降级
+      // 尝试从官方 FTS 索引补齐人类可读项目名（按实际列动态拼接，避免单列变化导致退化）
       const ftsProjectByCid = new Map<string, string>();
       try {
-        const ftsRows = db
-          .prepare("SELECT DISTINCT conversation_id, project, workspace FROM conversations_fts WHERE project != '' OR workspace != ''")
-          .all();
-        for (const r of ftsRows) {
-          const cid = String(r.conversation_id ?? '');
-          const proj = String(r.project ?? '').trim();
-          const ws = String(r.workspace ?? '').trim();
-          if (cid && (proj || ws)) {
-            ftsProjectByCid.set(cid, proj || ws);
+        const ftsCols = new Set(
+          db
+            .prepare('PRAGMA table_info(conversations_fts)')
+            .all()
+            .map((c) => String(c.name ?? '').toLowerCase())
+        );
+        const hasProject = ftsCols.has('project');
+        const hasWorkspace = ftsCols.has('workspace');
+        if (ftsCols.has('conversation_id') && (hasProject || hasWorkspace)) {
+          const selectExpr = [
+            'conversation_id',
+            hasProject ? 'project' : "'' AS project",
+            hasWorkspace ? 'workspace' : "'' AS workspace"
+          ].join(', ');
+          const whereExpr = [
+            hasProject ? "project != ''" : '',
+            hasWorkspace ? "workspace != ''" : ''
+          ]
+            .filter(Boolean)
+            .join(' OR ');
+          const ftsRows = db.prepare(`SELECT DISTINCT ${selectExpr} FROM conversations_fts WHERE ${whereExpr}`).all();
+          for (const r of ftsRows) {
+            const cid = String(r.conversation_id ?? '');
+            const proj = String(r.project ?? '').trim();
+            const ws = String(r.workspace ?? '').trim();
+            if (cid && (proj || ws)) {
+              ftsProjectByCid.set(cid, proj || ws);
+            }
           }
         }
       } catch {
@@ -543,7 +572,7 @@ export class SqliteAnalyticsService {
         const t = Date.parse(String(r.last_modified_time ?? ''));
         const workspacePaths = SqliteAnalyticsService.parseWorkspaceUris(r.workspace_uris);
         const ftsLabel = ftsProjectByCid.get(cid) || '';
-        const wsName = workspacePaths[0] ? basename(workspacePaths[0]) : '';
+        const wsName = workspacePaths[0] ? extractPathBasename(workspacePaths[0]) : '';
         const runStatus = typeof r.status === 'string' && r.status.trim() ? r.status.trim() : undefined;
         const preview = typeof r.preview === 'string' && r.preview.trim() ? r.preview.trim() : undefined;
         const lastUserIdx =
@@ -569,12 +598,14 @@ export class SqliteAnalyticsService {
       if (readDbFingerprint(dbPath)?.stamp === fingerprint.stamp) {
         this.summariesCache = { stamp: fingerprint.stamp, rows: map };
       }
+      return new Map(map);
     } catch {
-      // 数据库被锁或不存在时返回空映射
+      // SQLite 瞬时持锁超时等异常时优先回退最近一份有效缓存，避免退化为空映射削弱项目隔离校验
+      if (this.summariesCache?.rows) return new Map(this.summariesCache.rows);
+      return map;
     } finally {
       db?.close();
     }
-    return map;
   }
 
   /**
@@ -651,22 +682,40 @@ export class SqliteAnalyticsService {
    */
   listRecentWorkspaces(limit = 10): Array<{ name: string; path: string; projectId?: string; sharedProjects?: boolean }> {
     const summaries = this.readSummariesMap();
-    const byPath = new Map<string, { name: string; path: string; lastModifiedMs: number; projectIds: Set<string> }>();
-    const home = homedir();
-    // 先按规范化路径去重并记录最新修改时间，再仅对唯一候选路径做目录存在性检查，避免数百同项目会话重复 syscall
+    const byPath = new Map<
+      string,
+      { name: string; path: string; lastModifiedMs: number; nameRank: number; projectIds: Set<string> }
+    >();
+    const normHome = normalizeWorkspacePathKey(homedir());
+    // 先按规范化路径去重并记录最新修改时间与项目名优先级，再仅对唯一候选路径做目录存在性检查，避免数百同项目会话重复 syscall
     for (const row of summaries.values()) {
       const paths = row.workspacePaths ?? [];
-      const rowPid = (row.projectId || '').trim();
-      for (const p of paths) {
-        if (!p || p === home || p === '/' || SqliteAnalyticsService.isTempWorkspacePath(p)) continue;
-        const normKey = normalizeWorkspacePathKey(p) || p;
+      const rowPid = normalizeUuidProjectKey(row.projectId || '');
+      for (const rawPath of paths) {
+        const p = rawPath.trim();
+        if (!SqliteAnalyticsService.isValidWorkspaceRootPath(p, normHome)) continue;
+        const normKey = normalizeWorkspacePathKey(p);
+        if (!normKey) continue;
         const prev = byPath.get(normKey);
         const projectIds = prev?.projectIds ?? new Set<string>();
         if (UUID_RE.test(rowPid)) projectIds.add(rowPid);
-        if (!prev || row.lastModifiedMs > prev.lastModifiedMs) {
-          const base = basename(p) || p;
-          const label = row.projectLabel && row.projectLabel !== base ? `${row.projectLabel} (${base})` : base;
-          byPath.set(normKey, { name: label, path: p, lastModifiedMs: row.lastModifiedMs, projectIds });
+        const base = extractPathBasename(p) || p;
+        const hasOfficialName = Boolean(row.projectLabel && row.projectLabel !== base);
+        const label = hasOfficialName ? `${row.projectLabel} (${base})` : base;
+        const nameRank = hasOfficialName ? 2 : 1;
+        if (!prev) {
+          byPath.set(normKey, { name: label, path: p, lastModifiedMs: row.lastModifiedMs, nameRank, projectIds });
+        } else {
+          const nextModifiedMs = Math.max(prev.lastModifiedMs, row.lastModifiedMs);
+          const shouldUpdateName =
+            nameRank > prev.nameRank || (nameRank === prev.nameRank && row.lastModifiedMs > prev.lastModifiedMs);
+          byPath.set(normKey, {
+            name: shouldUpdateName ? label : prev.name,
+            path: row.lastModifiedMs > prev.lastModifiedMs ? p : prev.path,
+            lastModifiedMs: nextModifiedMs,
+            nameRank: Math.max(prev.nameRank, nameRank),
+            projectIds
+          });
         }
       }
     }
@@ -696,11 +745,11 @@ export class SqliteAnalyticsService {
    */
   resolveSessionWorkspaceDir(conversationId?: string): string | null {
     const summaries = this.readSummariesMap();
-    const home = homedir();
+    const normHome = normalizeWorkspacePathKey(homedir());
     const tryPaths = (paths?: string[]): string | null => {
       if (!paths) return null;
       for (const p of paths) {
-        if (!p || p === home || p === '/' || SqliteAnalyticsService.isTempWorkspacePath(p)) continue;
+        if (!SqliteAnalyticsService.isValidWorkspaceRootPath(p, normHome)) continue;
         try {
           if (existsSync(p) && statSync(p).isDirectory()) return p;
         } catch {
@@ -818,11 +867,16 @@ export class SqliteAnalyticsService {
         }
 
         // 仅当最新一条已完成压缩缺少 usage responseTokens 时，按单条读取 step_payload 估算摘要字节数
-        if (latestCompletedCompaction && latestCompletedCompaction.summaryTokens <= 0 && hasStepPayload) {
+        if (
+          latestCompletedCompaction &&
+          latestCompletedCompaction.summaryTokens <= 0 &&
+          hasStepPayload &&
+          Number.isFinite(latestCompletedCompaction.stepIdx)
+        ) {
           try {
             const payloadRows = db
-              .prepare(`SELECT step_payload FROM steps WHERE idx = ${Math.trunc(latestCompletedCompaction.stepIdx)} LIMIT 1`)
-              .all();
+              .prepare('SELECT step_payload FROM steps WHERE idx = ? LIMIT 1')
+              .all(Math.trunc(latestCompletedCompaction.stepIdx));
             const payloadRow = payloadRows[0];
             if (payloadRow?.step_payload instanceof Uint8Array && payloadRow.step_payload.length > 0) {
               const sp = decodeFields(payloadRow.step_payload);
@@ -885,7 +939,7 @@ export class SqliteAnalyticsService {
       }
       return parsed;
     } catch {
-      return null;
+      return cached ?? null;
     } finally {
       db?.close();
     }

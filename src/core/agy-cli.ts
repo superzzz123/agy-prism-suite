@@ -2,10 +2,19 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, posix, win32 } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { pickLocaleText } from '../i18n/locale-utils.js';
+import {
+  buildPosixExtraCliPaths,
+  buildWindowsRawCliPaths,
+  getEnvValue,
+  isExplicitCliPath,
+  resolveExplicitCliCandidate,
+  resolveWindowsCmdShim
+} from '../shared/agy-cli-probe.mjs';
 import type { AgyCliStatus } from '../shared/types.js';
+
+export { resolveWindowsCmdShim };
 
 export interface ResolvedAgyInvocation {
   command: string;
@@ -32,7 +41,7 @@ export interface ResolveAgyCliOptions {
       env?: NodeJS.ProcessEnv;
       timeout?: number;
       encoding?: BufferEncoding;
-      stdio?: ['ignore', 'pipe', 'pipe'];
+      stdio?: ['ignore', 'pipe', 'ignore'];
       windowsHide?: boolean;
     }
   ) => string;
@@ -49,76 +58,57 @@ export interface ResolveAgyCliOptions {
 }
 
 interface AgyCliCacheEntry {
-  cacheKey: string;
   checkedAtMs: number;
   invocation: ResolvedAgyInvocation | null;
 }
 
+interface InFlightEntry {
+  seq: number;
+  promise: Promise<ResolvedAgyInvocation | null>;
+}
+
+interface AgyCliCacheBucket {
+  cached: AgyCliCacheEntry | null;
+  inFlight: InFlightEntry | null;
+  probeSeq: number;
+  appliedSeq: number;
+}
+
 const POSITIVE_CACHE_TTL_MS = 60_000;
 const NEGATIVE_CACHE_TTL_MS = 60_000;
-let cachedResult: AgyCliCacheEntry | null = null;
-let inFlightAsync: { cacheKey: string; seq: number; promise: Promise<ResolvedAgyInvocation | null> } | null = null;
-let probeSeq = 0;
-let appliedSeq = 0;
+const MAX_CACHE_BUCKETS = 32;
+const MAX_STDOUT_CHARS = 256 * 1024;
+const cacheBuckets = new Map<string, AgyCliCacheBucket>();
+
+function getOrCreateBucket(cacheKey: string): AgyCliCacheBucket {
+  const existing = cacheBuckets.get(cacheKey);
+  if (existing) return existing;
+  if (cacheBuckets.size >= MAX_CACHE_BUCKETS) {
+    const oldestKey = cacheBuckets.keys().next().value;
+    if (oldestKey !== undefined) cacheBuckets.delete(oldestKey);
+  }
+  const created: AgyCliCacheBucket = { cached: null, inFlight: null, probeSeq: 0, appliedSeq: 0 };
+  cacheBuckets.set(cacheKey, created);
+  return created;
+}
 
 export function clearAgyCliCache(): void {
-  probeSeq++;
-  appliedSeq = probeSeq;
-  cachedResult = null;
-  inFlightAsync = null;
+  for (const bucket of cacheBuckets.values()) {
+    bucket.probeSeq++;
+    bucket.appliedSeq = bucket.probeSeq;
+    bucket.cached = null;
+    bucket.inFlight = null;
+  }
+  cacheBuckets.clear();
 }
 
 function buildCacheKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, homeDir: string, execPath: string): string {
-  return `${platform}\0${homeDir}\0${execPath}\0${env.AGY_BIN ?? ''}\0${env.PATH ?? env.Path ?? ''}\0${env.LOCALAPPDATA ?? ''}\0${env.APPDATA ?? ''}`;
-}
-
-/**
- * 解析 Windows npm/shim `.cmd`/`.bat` 文件指向的底层 Node 脚本或 .exe，
- * 避免 Node 22 直接 spawn `.cmd` 抛 EINVAL 或因启用 shell: true 破坏 JSON 参数引号。
- */
-export function resolveWindowsCmdShim(
-  cmdPath: string,
-  deps?: {
-    execPath?: string;
-    existsSyncImpl?: (path: string) => boolean;
-    readFileSyncImpl?: (path: string, encoding: BufferEncoding) => string;
-  }
-): { command: string; prefixArgs: string[] } | null {
-  const exists = deps?.existsSyncImpl ?? existsSync;
-  const read = deps?.readFileSyncImpl ?? readFileSync;
-  const nodeExec = deps?.execPath ?? process.execPath;
-  try {
-    if (!exists(cmdPath)) return null;
-    const raw = read(cmdPath, 'utf8');
-    const dir = win32.dirname(cmdPath);
-    const scriptMatch =
-      /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw) ??
-      /"%~dp0\\?([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw);
-    if (scriptMatch) {
-      const target = win32.resolve(dir, scriptMatch[1]);
-      if (exists(target)) {
-        return { command: nodeExec, prefixArgs: [target] };
-      }
-    }
-    const exeMatch = /"%~?dp0\\?([^"\r\n]+\.exe)"/i.exec(raw);
-    if (exeMatch) {
-      const target = win32.resolve(dir, exeMatch[1]);
-      if (exists(target)) {
-        return { command: target, prefixArgs: [] };
-      }
-    }
-  } catch {
-    // 忽略解析失败
-  }
-  return null;
-}
-
-function isExplicitPath(candidate: string, platform: NodeJS.Platform): boolean {
-  if (!candidate) return false;
-  if (platform === 'win32') {
-    return /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('\\\\') || candidate.includes('\\') || candidate.includes('/');
-  }
-  return isAbsolute(candidate) || candidate.includes('/');
+  const agyBinRaw = getEnvValue(env, 'AGY_BIN', platform);
+  const agyBin = agyBinRaw ? resolveExplicitCliCandidate(agyBinRaw, platform) : '';
+  const pathVal = getEnvValue(env, 'PATH', platform);
+  const localAppData = getEnvValue(env, 'LOCALAPPDATA', platform);
+  const appData = getEnvValue(env, 'APPDATA', platform);
+  return `${platform}\0${homeDir}\0${execPath}\0${agyBin}\0${pathVal}\0${localAppData}\0${appData}`;
 }
 
 function extractVersionLine(raw: unknown): string {
@@ -139,7 +129,7 @@ function probeCandidateInvocation(
       env,
       timeout: timeoutMs,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true
     });
     return {
@@ -166,6 +156,14 @@ function defaultExecFileAsync(
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let stdout = '';
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimers = () => {
+      if (timer !== null) clearTimeout(timer);
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
     const finish = (err: Error | null, out?: string) => {
       if (settled) return;
       settled = true;
@@ -183,17 +181,27 @@ function defaultExecFileAsync(
       options.timeout && options.timeout > 0
         ? setTimeout(() => {
             try { child.stdout?.destroy(); } catch { /* ignore */ }
-            try { child.kill(); } catch { /* ignore */ }
+            try { child.kill('SIGTERM'); } catch { /* ignore */ }
+            killTimer = setTimeout(() => {
+              killTimer = null;
+              try { child.kill('SIGKILL'); } catch { /* ignore */ }
+            }, 500);
+            killTimer.unref?.();
             finish(new Error('ETIMEDOUT'));
           }, options.timeout)
         : null;
     child.stdout?.setEncoding(options.encoding ?? 'utf8');
     child.stdout?.on('error', () => { /* 超时销毁读端时忽略流错误 */ });
     child.stdout?.on('data', (chunk: string) => {
-      if (stdout.length < 256 * 1024) stdout += chunk;
+      const remain = MAX_STDOUT_CHARS - stdout.length;
+      if (remain > 0) stdout += chunk.length > remain ? chunk.slice(0, remain) : chunk;
     });
-    child.on('error', (err) => finish(err));
+    child.on('error', (err) => {
+      clearTimers();
+      finish(err);
+    });
     child.on('close', (code) => {
+      clearTimers();
       if (code === 0) finish(null, stdout);
       else finish(new Error(`exit ${String(code)}`));
     });
@@ -224,22 +232,6 @@ async function probeCandidateInvocationAsync(
   }
 }
 
-function buildWindowsRawPaths(env: NodeJS.ProcessEnv, home: string, execPath: string): string[] {
-  const localAppData = env.LOCALAPPDATA?.trim() || win32.join(home, 'AppData', 'Local');
-  const appData = env.APPDATA?.trim() || win32.join(home, 'AppData', 'Roaming');
-  const nodeBinDir = execPath ? win32.dirname(execPath) : '';
-  return [
-    env.AGY_BIN?.trim(),
-    win32.join(localAppData, 'agy', 'bin', 'agy.exe'),
-    win32.join(home, '.local', 'bin', 'agy.exe'),
-    win32.join(home, '.local', 'bin', 'agy.cmd'),
-    win32.join(home, '.agy', 'bin', 'agy.exe'),
-    win32.join(appData, 'npm', 'agy.cmd'),
-    ...(nodeBinDir ? [win32.join(nodeBinDir, 'agy.exe'), win32.join(nodeBinDir, 'agy.cmd')] : []),
-    win32.join(localAppData, 'Programs', 'Antigravity', 'resources', 'app', 'bin', 'agy.cmd')
-  ].filter((p): p is string => Boolean(p));
-}
-
 function finalizeWindowsInvocations(
   rawPaths: readonly string[],
   execPath: string,
@@ -249,7 +241,7 @@ function finalizeWindowsInvocations(
   const out: Array<{ command: string; prefixArgs: string[]; resolvedPath: string }> = [];
   const seen = new Set<string>();
   const pushUnique = (item: { command: string; prefixArgs: string[]; resolvedPath: string }) => {
-    const sig = `${item.command}\0${item.prefixArgs.join('\0')}`;
+    const sig = `${item.command.toLowerCase()}\0${item.prefixArgs.map((a) => a.toLowerCase()).join('\0')}`;
     if (!seen.has(sig)) {
       seen.add(sig);
       out.push(item);
@@ -257,7 +249,7 @@ function finalizeWindowsInvocations(
   };
 
   for (const candidate of rawPaths) {
-    const explicit = isExplicitPath(candidate, 'win32');
+    const explicit = isExplicitCliPath(candidate, 'win32');
     if (explicit && !exists(candidate)) continue;
     const lower = candidate.toLowerCase();
     if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
@@ -286,15 +278,17 @@ function collectWindowsInvocations(
   read: (p: string, enc: BufferEncoding) => string,
   runExec: NonNullable<ResolveAgyCliOptions['execFileSyncImpl']>
 ): Array<{ command: string; prefixArgs: string[]; resolvedPath: string }> {
-  const rawPaths = buildWindowsRawPaths(env, home, execPath);
+  const rawPaths = buildWindowsRawCliPaths(env, home, execPath);
   try {
-    const whereOut = runExec('where.exe', ['agy'], {
+    // 显式使用 $PATH:agy 且切换到 tmpdir，防止 Windows where.exe 优先命中不可信 CWD 中的同名恶意程序
+    const whereOut = runExec('where.exe', ['$PATH:agy'], {
+      cwd: tmpdir(),
       env,
       timeout: 1500,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true
-    });
+    } as Record<string, unknown>);
     for (const line of String(whereOut).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
       rawPaths.push(line);
     }
@@ -312,9 +306,10 @@ async function collectWindowsInvocationsAsync(
   read: (p: string, enc: BufferEncoding) => string,
   runExecAsync: NonNullable<ResolveAgyCliOptions['execFileAsyncImpl']>
 ): Promise<Array<{ command: string; prefixArgs: string[]; resolvedPath: string }>> {
-  const rawPaths = buildWindowsRawPaths(env, home, execPath);
+  const rawPaths = buildWindowsRawCliPaths(env, home, execPath);
   try {
-    const whereOut = await runExecAsync('where.exe', ['agy'], {
+    // 显式使用 $PATH:agy 避免 Windows CWD 二进制劫持
+    const whereOut = await runExecAsync('where.exe', ['$PATH:agy'], {
       env,
       timeout: 1500,
       encoding: 'utf8',
@@ -333,21 +328,14 @@ function collectPosixInvocations(
   env: NodeJS.ProcessEnv,
   home: string,
   execPath: string,
+  platform: NodeJS.Platform,
   exists: (p: string) => boolean
 ): Array<{ command: string; prefixArgs: string[]; resolvedPath: string }> {
-  const nodeBinDir = execPath ? posix.dirname(execPath) : '';
-  const rawCandidates = [
-    env.AGY_BIN?.trim(),
-    posix.join(home, '.local', 'bin', 'agy'),
-    posix.join(home, '.agy', 'bin', 'agy'),
-    posix.join(home, '.volta', 'bin', 'agy'),
-    posix.join(home, '.npm-global', 'bin', 'agy'),
-    ...(nodeBinDir ? [posix.join(nodeBinDir, 'agy')] : []),
-    '/opt/homebrew/bin/agy',
-    '/usr/local/bin/agy',
-    '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
-    'agy'
-  ].filter((p): p is string => Boolean(p));
+  const extras = buildPosixExtraCliPaths(env, home, execPath, platform);
+  const defaults = platform === 'darwin'
+    ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
+    : ['/usr/local/bin/agy', 'agy'];
+  const rawCandidates = [...extras, ...defaults];
 
   const out: Array<{ command: string; prefixArgs: string[]; resolvedPath: string }> = [];
   const seen = new Set<string>();
@@ -355,7 +343,7 @@ function collectPosixInvocations(
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     // 绝对/显式路径先用 existsSync 过滤，避免在不存在路径上触发冗余子进程探测；同时保留 PATH 名称回退。
-    if (isExplicitPath(candidate, 'darwin') && !exists(candidate)) continue;
+    if (isExplicitCliPath(candidate, platform) && !exists(candidate)) continue;
     out.push({ command: candidate, prefixArgs: [], resolvedPath: candidate });
   }
   return out;
@@ -380,23 +368,24 @@ export function resolveAgyCliInvocation(options: ResolveAgyCliOptions = {}): Res
       !options.execFileSyncImpl &&
       !options.execFileAsyncImpl);
   const cacheKey = buildCacheKey(env, platform, home, execPath);
+  const bucket = useCache ? getOrCreateBucket(cacheKey) : null;
   const now = Date.now();
 
-  if (useCache && !options.forceRefresh && cachedResult && cachedResult.cacheKey === cacheKey) {
-    const ttl = cachedResult.invocation ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
-    if (now - cachedResult.checkedAtMs < ttl) {
-      const inv = cachedResult.invocation;
-      if (!inv || !isExplicitPath(inv.resolvedPath, platform) || exists(inv.resolvedPath)) {
+  if (bucket && !options.forceRefresh && bucket.cached) {
+    const ttl = bucket.cached.invocation ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+    if (now - bucket.cached.checkedAtMs < ttl) {
+      const inv = bucket.cached.invocation;
+      if (!inv || !isExplicitCliPath(inv.resolvedPath, platform) || exists(inv.resolvedPath)) {
         return inv;
       }
     }
   }
 
-  const seq = useCache ? ++probeSeq : 0;
+  const seq = bucket ? ++bucket.probeSeq : 0;
   const probes =
     platform === 'win32'
       ? collectWindowsInvocations(env, home, execPath, exists, read, runExec)
-      : collectPosixInvocations(env, home, execPath, exists);
+      : collectPosixInvocations(env, home, execPath, platform, exists);
 
   let found: ResolvedAgyInvocation | null = null;
   for (const probe of probes) {
@@ -407,9 +396,12 @@ export function resolveAgyCliInvocation(options: ResolveAgyCliOptions = {}): Res
     }
   }
 
-  if (useCache && seq >= appliedSeq) {
-    appliedSeq = seq;
-    cachedResult = { cacheKey, checkedAtMs: Date.now(), invocation: found };
+  if (bucket && seq >= bucket.appliedSeq) {
+    bucket.appliedSeq = seq;
+    bucket.cached = { checkedAtMs: Date.now(), invocation: found };
+    if (bucket.inFlight && bucket.inFlight.seq < seq) {
+      bucket.inFlight = null;
+    }
   }
   return found;
 }
@@ -433,49 +425,56 @@ export async function resolveAgyCliInvocationAsync(
       !options.execFileSyncImpl &&
       !options.execFileAsyncImpl);
   const cacheKey = buildCacheKey(env, platform, home, execPath);
+  const bucket = useCache ? getOrCreateBucket(cacheKey) : null;
   const now = Date.now();
 
-  if (useCache && !options.forceRefresh && cachedResult && cachedResult.cacheKey === cacheKey) {
-    const ttl = cachedResult.invocation ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
-    if (now - cachedResult.checkedAtMs < ttl) {
-      const inv = cachedResult.invocation;
-      if (!inv || !isExplicitPath(inv.resolvedPath, platform) || exists(inv.resolvedPath)) {
+  if (bucket && !options.forceRefresh && bucket.cached) {
+    const ttl = bucket.cached.invocation ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+    if (now - bucket.cached.checkedAtMs < ttl) {
+      const inv = bucket.cached.invocation;
+      if (!inv || !isExplicitCliPath(inv.resolvedPath, platform) || exists(inv.resolvedPath)) {
         return inv;
       }
     }
   }
 
-  if (useCache && !options.forceRefresh && inFlightAsync && inFlightAsync.cacheKey === cacheKey) {
-    return inFlightAsync.promise;
+  if (bucket && !options.forceRefresh && bucket.inFlight && bucket.inFlight.seq >= bucket.appliedSeq) {
+    return bucket.inFlight.promise;
   }
 
-  const seq = useCache ? ++probeSeq : 0;
+  const seq = bucket ? ++bucket.probeSeq : 0;
+  let entry: InFlightEntry | null = null;
+  let settled = false;
   const task = (async (): Promise<ResolvedAgyInvocation | null> => {
-    const probes =
-      platform === 'win32'
-        ? await collectWindowsInvocationsAsync(env, home, execPath, exists, read, runExecAsync)
-        : collectPosixInvocations(env, home, execPath, exists);
-    let found: ResolvedAgyInvocation | null = null;
-    for (const probe of probes) {
-      const verified = await probeCandidateInvocationAsync(probe, env, timeoutMs, runExecAsync);
-      if (verified) {
-        found = verified;
-        break;
+    try {
+      const probes =
+        platform === 'win32'
+          ? await collectWindowsInvocationsAsync(env, home, execPath, exists, read, runExecAsync)
+          : collectPosixInvocations(env, home, execPath, platform, exists);
+      let found: ResolvedAgyInvocation | null = null;
+      for (const probe of probes) {
+        const verified = await probeCandidateInvocationAsync(probe, env, timeoutMs, runExecAsync);
+        if (verified) {
+          found = verified;
+          break;
+        }
+      }
+      if (bucket && seq >= bucket.appliedSeq) {
+        bucket.appliedSeq = seq;
+        bucket.cached = { checkedAtMs: Date.now(), invocation: found };
+      }
+      return found;
+    } finally {
+      settled = true;
+      if (bucket && entry && bucket.inFlight === entry) {
+        bucket.inFlight = null;
       }
     }
-    if (useCache && seq >= appliedSeq) {
-      appliedSeq = seq;
-      cachedResult = { cacheKey, checkedAtMs: Date.now(), invocation: found };
-    }
-    return found;
   })();
 
-  if (useCache) {
-    const entry = { cacheKey, seq, promise: task };
-    inFlightAsync = entry;
-    void task.finally(() => {
-      if (inFlightAsync === entry) inFlightAsync = null;
-    });
+  if (bucket && !settled) {
+    entry = { seq, promise: task };
+    bucket.inFlight = entry;
   }
   return task;
 }

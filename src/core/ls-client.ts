@@ -1,8 +1,25 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { redactSecrets } from '../shared/security-utils.js';
 import type { ConversationRunState } from '../shared/types.js';
+
+function normalizeLoopbackLsEndpoint(rawAddr: string): { baseUrl: string; endpointHost: string } | null {
+  const trimmed = rawAddr.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') return null;
+    return { baseUrl: `${u.protocol}//${u.host}`, endpointHost: u.host };
+  } catch {
+    return null;
+  }
+}
 
 interface RpcOptions {
   timeoutMs?: number;
@@ -65,20 +82,22 @@ export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
   const results: LsEndpoint[] = [];
   const seenHosts = new Set<string>();
 
-  // 1. 优先使用宿主透传环境变量
+  // 1. 优先使用宿主透传环境变量（严格校验本机回环并保留 http/https 协议，杜绝 CSRF Token 泄露到外部主机）
   if (envAddr && envCsrf) {
-    const cleanAddr = envAddr.replace(/^https?:\/\//i, '');
-    seenHosts.add(cleanAddr);
-    results.push({
-      baseUrl: `http://${cleanAddr}`,
-      endpointHost: cleanAddr,
-      csrfToken: envCsrf,
-      source: 'env',
-      lsVersion: envVer || 'unknown'
-    });
+    const safe = normalizeLoopbackLsEndpoint(envAddr);
+    if (safe) {
+      seenHosts.add(safe.endpointHost);
+      results.push({
+        baseUrl: safe.baseUrl,
+        endpointHost: safe.endpointHost,
+        csrfToken: envCsrf,
+        source: 'env',
+        lsVersion: envVer || 'unknown'
+      });
+    }
   }
 
-  // 2. 降级只读扫描 ~/.gemini/antigravity/daemon/hub_*.json
+  // 2. 降级只读扫描 ~/.gemini/antigravity/daemon/*.json（优先 hub_*.json，严格拒绝软链与异常大文件）
   const daemonDir = join(baseDir, 'daemon');
   if (!existsSync(daemonDir)) {
     cachedLsEndpoints = { key: cacheKey, ts: now, endpoints: results };
@@ -86,27 +105,38 @@ export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
   }
 
   try {
+    const dirStat = lstatSync(daemonDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      cachedLsEndpoints = { key: cacheKey, ts: now, endpoints: results };
+      return results.slice();
+    }
     const entries = readdirSync(daemonDir)
-      .filter((name) => /^hub_\d+\.json$/.test(name))
+      .filter((name) => /\.json$/i.test(name) && !name.startsWith('.'))
       .map((name) => {
         const fullPath = join(daemonDir, name);
         let mtimeMs = 0;
+        let safeFile = false;
         try {
-          mtimeMs = statSync(fullPath).mtimeMs;
+          const st = lstatSync(fullPath);
+          safeFile = st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= 64 * 1024;
+          mtimeMs = st.mtimeMs;
         } catch {
-          mtimeMs = 0;
+          safeFile = false;
         }
-        return { fullPath, mtimeMs };
+        return { fullPath, mtimeMs, safeFile, isHub: /^hub_\d+\.json$/.test(name) };
       })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      .filter((item) => item.safeFile)
+      .sort((a, b) => Number(b.isHub) - Number(a.isHub) || b.mtimeMs - a.mtimeMs);
 
     for (const item of entries) {
       try {
         const parsed = JSON.parse(readFileSync(item.fullPath, 'utf8')) as DaemonHubFile;
-        if (!parsed.csrfToken || !parsed.httpPort) continue;
+        const port = Number(parsed.httpPort);
+        if (!parsed.csrfToken || typeof parsed.csrfToken !== 'string') continue;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
         if (!isPidAlive(parsed.pid)) continue;
 
-        const host = `127.0.0.1:${parsed.httpPort}`;
+        const host = `127.0.0.1:${port}`;
         if (seenHosts.has(host)) continue;
         seenHosts.add(host);
 
@@ -118,7 +148,7 @@ export function discoverLsEndpoints(appDataDir?: string): LsEndpoint[] {
           lsVersion: parsed.lsVersion || 'unknown'
         });
       } catch {
-        // 忽略损坏或并发写入中的 hub 描述文件
+        // 忽略损坏或并发写入中的 daemon 描述文件
       }
     }
   } catch {
@@ -142,29 +172,30 @@ async function postConnectJson<T>(
     if (typeof options !== 'number' && options.background) {
       // SWR 使用不持有事件循环的本机连接；宿主退出时无需等候历史 Hub 超时。
       return await new Promise<RpcCallResult<T>>((resolve) => {
-        const req = request(url, {
+        const reqFn = url.startsWith('https://') ? httpsRequest : request;
+        const req = reqFn(url, {
           method: 'POST', agent: false, signal: AbortSignal.timeout(timeoutMs),
           headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', [csrfHeaderName]: endpoint.csrfToken }
         }, (res) => {
           let text = '';
           res.setEncoding('utf8');
           res.on('data', (chunk: string) => { text += chunk; });
-          res.on('error', (err) => resolve({ ok: false, status: 0, error: err.message, endpoint }));
+          res.on('error', (err) => resolve({ ok: false, status: 0, error: redactSecrets(err.message), endpoint }));
           res.on('end', () => {
             const status = res.statusCode ?? 0;
             if (status < 200 || status >= 300) {
-              resolve({ ok: false, status, error: text.slice(0, 300) || `HTTP ${status}`, endpoint });
+              resolve({ ok: false, status, error: redactSecrets(text.slice(0, 300)) || `HTTP ${status}`, endpoint });
               return;
             }
             try {
               resolve({ ok: true, status, data: text.trim() ? JSON.parse(text) as T : {} as T, endpoint });
             } catch (err) {
-              resolve({ ok: false, status: 0, error: String(err), endpoint });
+              resolve({ ok: false, status: 0, error: redactSecrets(String(err)), endpoint });
             }
           });
         });
         req.on('socket', (socket) => socket.unref());
-        req.on('error', (err) => resolve({ ok: false, status: 0, error: err.message, endpoint }));
+        req.on('error', (err) => resolve({ ok: false, status: 0, error: redactSecrets(err.message), endpoint }));
         req.end(JSON.stringify(body));
       });
     }
@@ -185,7 +216,7 @@ async function postConnectJson<T>(
       return {
         ok: false,
         status: resp.status,
-        error: text.slice(0, 300) || `HTTP ${resp.status}`,
+        error: redactSecrets(text.slice(0, 300)) || `HTTP ${resp.status}`,
         endpoint
       };
     }
@@ -220,8 +251,17 @@ async function callConnectRpc<T>(
     const res = await postConnectJson<T>(ep, servicePath, csrfHeaderName, body, options);
     if (res.ok) return res;
     lastResult = res;
-    // 若遇 401/403 或连接拒绝则继续尝试下一个活跃 hub
-    if (res.status !== 0 && res.status !== 401 && res.status !== 403) {
+    // 若遇连接拒绝、401/403 鉴权失败，或多 daemon 场景下不支持该 RPC（404/405/501）或重启瞬态（502/503），继续尝试下一个活跃端点
+    if (
+      res.status !== 0 &&
+      res.status !== 401 &&
+      res.status !== 403 &&
+      res.status !== 404 &&
+      res.status !== 405 &&
+      res.status !== 501 &&
+      res.status !== 502 &&
+      res.status !== 503
+    ) {
       return res;
     }
   }

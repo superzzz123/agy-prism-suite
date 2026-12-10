@@ -10,6 +10,12 @@ import {
   redactDiagnosticPath,
   resolveCdpHostCandidatesFromRuntime
 } from '../src/shared/platform-probe.mjs';
+import {
+  buildPosixExtraCliPaths,
+  buildWindowsRawCliPaths,
+  isExplicitCliPath,
+  resolveWindowsCmdShim
+} from '../src/shared/agy-cli-probe.mjs';
 import { COPY_RECEIPT_FILE, PLUGIN_NAME, discoverLsEndpoints, extractPrismMcpState } from './install.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -61,97 +67,82 @@ function diagnoseDoctorPlatform(options, sqliteOk) {
   };
 }
 
-function resolveDoctorWindowsCmdShim(cmdPath, options) {
-  const read = options.readFileSync ?? readFileSync;
-  const nodeExec = options.execPath ?? process.execPath;
-  try {
-    if (!probePathExists(cmdPath, options)) return null;
-    const raw = read(cmdPath, 'utf8');
-    const dir = win32.dirname(cmdPath);
-    const scriptMatch =
-      /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw) ??
-      /"%~dp0\\?([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw);
-    if (scriptMatch) {
-      const target = win32.resolve(dir, scriptMatch[1]);
-      if (probePathExists(target, options)) {
-        return { command: nodeExec, args: [target, '--version'] };
-      }
-    }
-    const exeMatch = /"%~?dp0\\?([^"\r\n]+\.exe)"/i.exec(raw);
-    if (exeMatch) {
-      const target = win32.resolve(dir, exeMatch[1]);
-      if (probePathExists(target, options)) {
-        return { command: target, args: ['--version'] };
-      }
-    }
-  } catch {
-    // 忽略无法解析的批处理脚本
-  }
-  return null;
-}
-
 function probeAgyCli(options) {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const home = options.homeDir ?? homedir();
+  const execPath = options.execPath ?? process.execPath;
   const run = options.execFileSync ?? execFileSync;
-  const paths = platform === 'win32' ? win32 : posix;
-  const agyEnv = env.AGY_BIN?.trim();
-  const localAppData = env.LOCALAPPDATA?.trim() || paths.join(home, 'AppData', 'Local');
-  const appData = env.APPDATA?.trim() || paths.join(home, 'AppData', 'Roaming');
-  // 额外用户目录与环境变量路径仅在文件实际存在时探测，避免无效子进程开销并保留默认探测顺序。
-  const extraPaths = platform === 'darwin'
-    ? [
-        ...(agyEnv ? [agyEnv] : []),
-        paths.join(home, '.local', 'bin', 'agy'),
-        paths.join(home, '.agy', 'bin', 'agy'),
-        '/Applications/Antigravity.app/Contents/Resources/app/bin/agy'
-      ]
-    : platform === 'win32'
-      ? [
-          ...(agyEnv ? [agyEnv] : []),
-          paths.join(localAppData, 'agy', 'bin', 'agy.exe'),
-          paths.join(home, '.local', 'bin', 'agy.exe'),
-          paths.join(home, '.local', 'bin', 'agy.cmd'),
-          paths.join(home, '.agy', 'bin', 'agy.exe'),
-          paths.join(appData, 'npm', 'agy.cmd')
-        ]
-      : [
-          ...(agyEnv ? [agyEnv] : []),
-          paths.join(home, '.local', 'bin', 'agy'),
-          paths.join(home, '.agy', 'bin', 'agy')
-        ];
-  const existingExtras = extraPaths.filter((candidate) => probePathExists(candidate, options));
-  const defaults = platform === 'darwin'
-    ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
-    : platform === 'win32'
-      ? ['agy.cmd', 'agy.exe', 'agy']
-      : ['/usr/local/bin/agy', 'agy'];
-  const candidates = [...new Set([...existingExtras, ...defaults])];
-  for (const candidate of candidates) {
+  // 复用共享 CLI 候选目录列表（含 AGY_BIN、Node 同级目录、~/.volta、~/.npm-global 与 Windows Antigravity 安装目录）；
+  // 显式路径仅在实际存在时加入，裸命令名 AGY_BIN 保留进入探测，避免无效子进程开销并保留默认探测顺序。
+  const extraPaths = platform === 'win32'
+    ? buildWindowsRawCliPaths(env, home, execPath)
+    : buildPosixExtraCliPaths(env, home, execPath, platform);
+  const existingExtras = extraPaths.filter(
+    (candidate) => !isExplicitCliPath(candidate, platform) || probePathExists(candidate, options)
+  );
+  const tryCandidate = (candidate) => {
     try {
       const lower = candidate.toLowerCase();
       let command = candidate;
       let args = ['--version'];
       if (platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
-        if (lower === 'agy.cmd') {
-          // 固定裸名由 cmd.exe 启动；禁止把动态环境路径拼入 cmd.exe /c，避免命令注入。
-          command = 'cmd.exe';
-          args = ['/d', '/s', '/c', 'agy.cmd --version'];
-        } else {
-          // 显式 .cmd/.bat 路径解析底层 Node 脚本或 .exe，避免 Node 22+ 直接执行 .cmd 抛 EINVAL。
-          const unwrapped = resolveDoctorWindowsCmdShim(candidate, options);
-          if (!unwrapped) continue;
-          command = unwrapped.command;
-          args = unwrapped.args;
-        }
+        // 与运行时 agy-cli.ts 保持完全一致：仅对可静态解包的 .cmd/.bat 执行，避免 doctor 报绿而运行时失败或 CWD 劫持
+        const unwrapped = resolveWindowsCmdShim(candidate, {
+          execPath,
+          existsSyncImpl: (target) => probePathExists(target, options),
+          readFileSyncImpl: options.readFileSync ?? readFileSync
+        });
+        if (!unwrapped) return null;
+        command = unwrapped.command;
+        args = [...unwrapped.prefixArgs, '--version'];
       }
       const out = run(command, args,
-        { encoding: 'utf8', timeout: 4000, windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        { encoding: 'utf8', timeout: 4000, windowsHide: true, env, stdio: ['ignore', 'pipe', 'ignore'] });
       return String(out).trim() || 'available';
     } catch {
-      // PATH 或安装路径不匹配时继续下一候选。
+      return null;
     }
+  };
+
+  // 先探测已知安装目录与 AGY_BIN，命中后直接返回，避免无谓拉起 where.exe
+  const tried = new Set();
+  for (const candidate of existingExtras) {
+    if (tried.has(candidate)) continue;
+    tried.add(candidate);
+    const hit = tryCandidate(candidate);
+    if (hit) return hit;
+  }
+
+  const fallbackCandidates = [];
+  if (platform === 'win32') {
+    try {
+      const whereOut = run('where.exe', ['$PATH:agy'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        windowsHide: true,
+        env,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      for (const line of String(whereOut).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+        if (!isExplicitCliPath(line, 'win32') || probePathExists(line, options)) {
+          fallbackCandidates.push(line);
+        }
+      }
+    } catch {
+      // PATH 中无 agy 或 where.exe 不可用
+    }
+  }
+  const defaults = platform === 'darwin'
+    ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
+    : platform === 'win32'
+      ? ['agy.exe']
+      : ['/usr/local/bin/agy', 'agy'];
+  for (const candidate of [...fallbackCandidates, ...defaults]) {
+    if (tried.has(candidate)) continue;
+    tried.add(candidate);
+    const hit = tryCandidate(candidate);
+    if (hit) return hit;
   }
   return null;
 }
@@ -290,7 +281,16 @@ export async function runDoctor(options = {}) {
     return report;
   }
 
-  const maskEndpointHost = (h) => (['127.0.0.1', 'localhost', '::1', '[::1]'].includes(String(h || '').toLowerCase()) ? h : '<remote-host>');
+  const maskEndpointHost = (h) => {
+    const raw = String(h || '').trim();
+    const match = /^(?:(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?|::1)$/i.exec(raw);
+    if (!match) return '<remote-host>';
+    if (match[1] !== undefined) {
+      const port = Number(match[1]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return '<remote-host>';
+    }
+    return raw;
+  };
   let activeEndpoint = null;
   let cachedPluginsRes = null;
   for (const ep of endpoints) {
@@ -361,10 +361,12 @@ export async function runDoctor(options = {}) {
 
 function isExecutedDirectly() {
   if (!process.argv[1]) return false;
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const toReal = (p) => (process.platform === 'win32' && typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p));
   try {
-    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    return norm(toReal(resolve(process.argv[1]))) === norm(toReal(fileURLToPath(import.meta.url)));
   } catch {
-    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    return norm(resolve(process.argv[1])) === norm(resolve(fileURLToPath(import.meta.url)));
   }
 }
 

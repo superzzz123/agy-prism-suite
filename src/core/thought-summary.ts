@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAgyCliInvocation } from './agy-cli.js';
+import { resolveAgyCliInvocationAsync } from './agy-cli.js';
 import { isEnglishLocale, normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
 import type { ThoughtSummaryResult } from '../shared/types.js';
@@ -161,20 +161,30 @@ function cachedResult(key: string, dataDir?: string): ThoughtSummaryResult | und
   return result;
 }
 
+const ISOLATED_HOST_ENV_KEYS = new Set([
+  'antigravity_conversation_id',
+  'antigravity_trajectory_id',
+  'antigravity_project_id',
+  'antigravity_app_data_dir',
+  'antigravity_ls_address',
+  'antigravity_csrf_token',
+  'prism_notify_error'
+]);
+
 function workerEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env, PRISM_SUMMARY_WORKER: '1' };
-  for (const key of [
-    'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID',
-    'ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN'
-  ]) delete (env as NodeJS.ProcessEnv)[key];
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (ISOLATED_HOST_ENV_KEYS.has(key.toLowerCase())) delete env[key];
+  }
+  env.PRISM_SUMMARY_WORKER = '1';
   return env;
 }
 
-function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResult> {
-  if (process.env.PRISM_SUMMARY_WORKER === '1') return Promise.resolve({ ok: false, error: '已阻止递归摘要调用' });
+async function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResult> {
+  if (process.env.PRISM_SUMMARY_WORKER === '1') return { ok: false, error: '已阻止递归摘要调用' };
   const env = workerEnv();
-  const inv = resolveAgyCliInvocation({ env, timeoutMs: 1500 });
-  if (!inv) return Promise.resolve({ ok: false, error: '未找到本机 agy CLI 可执行文件' });
+  const inv = await resolveAgyCliInvocationAsync({ env, timeoutMs: 1500 });
+  if (!inv) return { ok: false, error: '未找到本机 agy CLI 可执行文件' };
   const cwd = mkdtempSync(join(tmpdir(), 'agy-prism-summary-'));
   const cleanupCwd = () => {
     try { rmSync(cwd, { recursive: true, force: true }); } catch { /* 忽略清理失败 */ }
@@ -193,11 +203,15 @@ function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResult> {
       resolvePromise(result);
     };
     const terminateChild = (child: ReturnType<typeof spawn>) => {
+      try { child.stdout?.destroy(); } catch { /* 忽略 */ }
       try { child.kill('SIGTERM'); } catch { /* 忽略 */ }
-      killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* 忽略 */ }
-      }, 2000);
-      killTimer.unref?.();
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTimer = undefined;
+          try { child.kill('SIGKILL'); } catch { /* 忽略 */ }
+        }, 2000);
+        killTimer.unref?.();
+      }
     };
     try {
       const child = spawn(inv.command, [
@@ -212,7 +226,9 @@ function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResult> {
         done({ ok: false, error: `agy CLI 摘要超时 (${timeoutSec}s)` }, process.platform !== 'win32');
       }, (timeoutSec + 7) * 1000);
       child.stdout.setEncoding('utf8');
+      child.stdout.on('error', () => { /* 超限或超时主动销毁 stdout 读端时忽略流错误 */ });
       child.stdout.on('data', (chunk: string) => {
+        if (settled) return;
         stdout += chunk;
         if (stdout.length > 256_000) {
           terminateChild(child);
@@ -291,7 +307,7 @@ export async function summarizeThoughtText(rawText: string, options: SummaryOpti
       result = { ...offline, cached: true };
       fromOfflineCache = true;
     } else {
-      result = extractOfflineThoughtSummary(input.sanitized);
+      result = extractOfflineThoughtSummary(input.sanitized, loc);
     }
   }
   const final = { ...result, bullets: [...result.bullets], sourceChars: input.sourceChars, redacted: input.redacted || result.redacted, durationMs: Date.now() - start };
