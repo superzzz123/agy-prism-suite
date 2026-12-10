@@ -156,7 +156,7 @@ export class ComposerBranchPillController {
     if (!this.host) {
       const el = document.createElement('div');
       el.id = BRANCH_PILL_HOST_ID;
-      el.style.cssText = 'position:fixed;z-index:2147482410;pointer-events:none;display:flex;gap:6px;align-items:center;';
+      el.style.cssText = 'position:fixed;z-index:18;pointer-events:none;display:flex;gap:6px;align-items:center;';
       this.shadow = el.attachShadow({ mode: 'open' });
       document.body.appendChild(el);
       this.host = el;

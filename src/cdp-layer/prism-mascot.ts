@@ -9,6 +9,7 @@
 import { cdpT } from '../i18n/cdp-i18n.js';
 import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import type { AutoTitleEffort, MascotSpecies } from '../shared/types.js';
+import { scanVisibleOverlayPortals, type VisibleOverlayScanResult } from './prism-fx.js';
 
 export type MascotMoodState =
   | 'idle'
@@ -1005,6 +1006,44 @@ export function resolveEffectiveAnchorTop(
 }
 
 /**
+ * 计算桌宠舞台在宿主层叠上下文中的安全 z-index，确保模型选择与思考等级弹窗始终置为最前。
+ * 平时仅略高于输入框（默认 19），绝不以超高 z-index 压盖原生弹出层。
+ */
+export function computeSafeMascotZIndex(
+  composerZ: number,
+  overlayScan: Pick<VisibleOverlayScanResult, 'hasActiveOverlay' | 'minOverlayZ' | 'hasZeroOrAutoOverlay'>
+): { zIndex: number; hideForZeroOverlay: boolean } {
+  const safeComposerZ = Number.isFinite(composerZ) && composerZ > 0 ? Math.floor(composerZ) : 0;
+  const baseZ = safeComposerZ >= 38 ? safeComposerZ + 1 : Math.max(19, Math.min(39, safeComposerZ + 2));
+  if (!overlayScan.hasActiveOverlay) {
+    return { zIndex: baseZ, hideForZeroOverlay: false };
+  }
+  if (overlayScan.hasZeroOrAutoOverlay) {
+    return { zIndex: 0, hideForZeroOverlay: true };
+  }
+  if (overlayScan.minOverlayZ !== null) {
+    if (overlayScan.minOverlayZ <= 0) {
+      return { zIndex: 0, hideForZeroOverlay: true };
+    }
+    return { zIndex: Math.max(0, Math.min(baseZ, overlayScan.minOverlayZ - 1)), hideForZeroOverlay: false };
+  }
+  return { zIndex: baseZ, hideForZeroOverlay: false };
+}
+
+function resolveComposerMaxZ(composerEl: HTMLElement | null): number {
+  if (!composerEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return 0;
+  let maxZ = 0;
+  let cur: HTMLElement | null = composerEl;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const raw = window.getComputedStyle(cur)?.zIndex ?? '';
+    const z = Number.parseInt(raw, 10);
+    if (Number.isFinite(z) && z > maxZ) maxZ = z;
+    cur = cur.parentElement;
+  }
+  return maxZ;
+}
+
+/**
  * 检测指定屏幕坐标下方（跳过宠物自身节点）是否存在原生可交互控件，
  * 若存在则宠物交互热区主动切入穿透避让态，确保原生按钮随时可悬停与点击。
  */
@@ -1149,6 +1188,10 @@ export class PrismMascotStage {
   private lastMenuCtx: { actorId: number; clientX: number; clientY: number } | null = null;
   private trackedTimers = new Set<number>();
   private socialTimers = new Set<number>();
+  private overlayBodyObserver: MutationObserver | null = null;
+  private overlaySyncRaf: number | null = null;
+  private overlayYieldHidden = false;
+  private lastMascotZIndex = '19';
 
   constructor(opts: MascotOptions) {
     this.opts = { ...opts };
@@ -1163,6 +1206,12 @@ export class PrismMascotStage {
     this.mount();
     document.addEventListener('visibilitychange', this.onVisibility);
     document.addEventListener('pointerdown', this.onGlobalPointerDown, true);
+    document.addEventListener('click', this.onGlobalOverlayTrigger, true);
+    document.addEventListener('keydown', this.onGlobalOverlayTrigger, true);
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      this.overlayBodyObserver = new MutationObserver(() => this.scheduleOverlayStackSync());
+      this.overlayBodyObserver.observe(document.body, { childList: true });
+    }
     if (this.isAnimationAllowed()) this.wake();
     else this.render();
   }
@@ -1405,7 +1454,7 @@ export class PrismMascotStage {
     host.dataset.agyPrismMascot = '1';
     host.dataset.dockSide = this.dockSide;
     host.dataset.theme = this.opts.isDark ? 'dark' : 'light';
-    host.style.cssText = `position:fixed;left:0;top:0;z-index:2147482600;pointer-events:none;width:${this.stageW}px;height:${STAGE_H}px;opacity:0;transform:translate3d(-9999px,-9999px,0);will-change:transform;transition:opacity 180ms ease;`;
+    host.style.cssText = `position:fixed;left:0;top:0;z-index:19;pointer-events:none;width:${this.stageW}px;height:${STAGE_H}px;opacity:0;transform:translate3d(-9999px,-9999px,0);will-change:transform;transition:opacity 180ms ease;`;
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `
       <style>
@@ -1423,6 +1472,8 @@ export class PrismMascotStage {
         }
         :host([data-pass-through="1"]) .pet-hit,
         :host([data-pass-through="1"]) .chat-fab,
+        :host([data-overlay-behind="1"]) .pet-hit,
+        :host([data-overlay-behind="1"]) .chat-fab,
         :host([data-hidden="1"]) .pet-hit,
         :host([data-hidden="1"]) .chat-fab {
           pointer-events: none !important;
@@ -1669,11 +1720,71 @@ export class PrismMascotStage {
       this.lastAnchorKey = key;
       this.host.style.transform = `translate3d(${left}px, ${top}px, 0)`;
     }
-    if (this.host.style.opacity !== '1') {
+    this.syncOverlayStacking();
+    if (!this.overlayYieldHidden && this.host.style.opacity !== '1') {
       this.host.style.opacity = '1';
     }
     if (this.chatHost && prevEffectiveTop !== null && Math.abs(prevEffectiveTop - effectiveTop) > 2) {
       this.renderChatPopup();
+    }
+  }
+
+  private scheduleOverlayStackSync(): void {
+    if (this.destroyed || this.overlaySyncRaf !== null || typeof window === 'undefined') return;
+    this.overlaySyncRaf = window.requestAnimationFrame(() => {
+      this.overlaySyncRaf = null;
+      if (!this.destroyed) this.syncOverlayStacking();
+    });
+  }
+
+  /**
+   * 实时将桌宠舞台层级压在宿主模型选择、思考等级、右键菜单与对话框之下，
+   * 并在弹层覆盖桌宠区域时禁用热区穿透，杜绝桌宠或气泡遮挡弹窗内容。
+   */
+  public syncOverlayStacking(): void {
+    if (!this.host || this.destroyed) return;
+    const scan = scanVisibleOverlayPortals({ includePluginOverlays: true });
+    const composerZ = resolveComposerMaxZ(this.lastComposerEl);
+    const { zIndex, hideForZeroOverlay } = computeSafeMascotZIndex(composerZ, scan);
+    const nextZ = String(zIndex);
+    if (nextZ !== this.lastMascotZIndex) {
+      this.lastMascotZIndex = nextZ;
+      this.host.style.zIndex = nextZ;
+    }
+
+    let overlapsStage = false;
+    if (scan.hasActiveOverlay && scan.overlayRects.length > 0 && this.host.getAttribute('data-hidden') !== '1') {
+      const hr = this.host.getBoundingClientRect();
+      if (hr.width > 0 && hr.height > 0) {
+        const pad = 8;
+        for (const or of scan.overlayRects) {
+          if (
+            hr.right + pad > or.left &&
+            hr.left - pad < or.right &&
+            hr.bottom + pad > or.top &&
+            hr.top - pad < or.bottom
+          ) {
+            overlapsStage = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (overlapsStage) {
+      if (this.host.getAttribute('data-overlay-behind') !== '1') {
+        this.host.setAttribute('data-overlay-behind', '1');
+      }
+    } else if (this.host.getAttribute('data-overlay-behind') === '1') {
+      this.host.removeAttribute('data-overlay-behind');
+    }
+
+    const shouldYieldHide = hideForZeroOverlay && overlapsStage;
+    if (shouldYieldHide !== this.overlayYieldHidden) {
+      this.overlayYieldHidden = shouldYieldHide;
+      if (this.host.getAttribute('data-hidden') !== '1') {
+        this.host.style.opacity = shouldYieldHide ? '0' : '1';
+      }
     }
   }
 
@@ -2919,8 +3030,16 @@ export class PrismMascotStage {
     this.timedOutReqIds.clear();
     this.reducedMotionMql?.removeEventListener?.('change', this.onReducedMotionChange);
     this.reducedMotionMql = null;
+    this.overlayBodyObserver?.disconnect();
+    this.overlayBodyObserver = null;
+    if (this.overlaySyncRaf !== null) {
+      window.cancelAnimationFrame(this.overlaySyncRaf);
+      this.overlaySyncRaf = null;
+    }
     document.removeEventListener('visibilitychange', this.onVisibility);
     document.removeEventListener('pointerdown', this.onGlobalPointerDown, true);
+    document.removeEventListener('click', this.onGlobalOverlayTrigger, true);
+    document.removeEventListener('keydown', this.onGlobalOverlayTrigger, true);
     this.chatBtn?.removeEventListener('pointerenter', this.onChatFabPointerProbe);
     this.chatBtn?.removeEventListener('pointermove', this.onChatFabPointerProbe);
     this.hitEls.clear();
@@ -2937,7 +3056,13 @@ export class PrismMascotStage {
     this.chatBtn = null;
   }
 
+  private readonly onGlobalOverlayTrigger = () => {
+    this.scheduleOverlayStackSync();
+    this.scheduleTimer(() => this.syncOverlayStacking(), 80);
+  };
+
   private readonly onGlobalPointerDown = (ev: PointerEvent) => {
+    this.scheduleOverlayStackSync();
     const t = ev.target as Node | null;
     if (this.menuHost && t !== this.menuHost && !this.menuHost.contains(t)) {
       this.closeMiniMenu();

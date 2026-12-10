@@ -551,8 +551,9 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
   '[data-radix-portal] [role="listbox"]',
   '[data-radix-portal] [role="dialog"]',
   '[data-radix-menu-content]',
-  'body > [role="menu"]',
-  'body > [role="listbox"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-popup]:not([role="tooltip"])',
   '[data-testid="model-selector-menu"]',
   '[data-testid="model-selector-popover"]',
   '.context-view .monaco-menu-container',
@@ -564,10 +565,11 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
 
 /** 计算节点在根层叠上下文（document.body 直接子层）中的实际比较 z-index。 */
 function resolveRootStackingZIndex(el: HTMLElement): number | null {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
   let rootZ: number | null = null;
   let cur: HTMLElement | null = el;
   while (cur && cur !== document.body && cur !== document.documentElement) {
-    const raw = window.getComputedStyle(cur).zIndex;
+    const raw = window.getComputedStyle(cur)?.zIndex ?? '';
     const z = Number.parseInt(raw, 10);
     if (Number.isFinite(z)) {
       rootZ = z;
@@ -588,19 +590,26 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     hasZeroOrAutoOverlay: false,
     overlayRects: []
   };
-  if (typeof document === 'undefined' || typeof window === 'undefined') return result;
+  if (
+    typeof document === 'undefined' ||
+    typeof document.querySelectorAll !== 'function' ||
+    typeof window === 'undefined' ||
+    typeof window.getComputedStyle !== 'function'
+  ) {
+    return result;
+  }
   const includePlugin = options?.includePluginOverlays !== false;
   const nodes = document.querySelectorAll<HTMLElement>(OVERLAY_PANEL_SCAN_SELECTOR);
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
-    if (el.closest('[data-agy-prism-mascot="1"]')) continue;
+    if (el.closest?.('[data-agy-prism-mascot="1"]')) continue;
     const isPluginOverlay =
       el.id === 'agy-prism-l2-ctx-menu' ||
       el.id === 'agy-prism-l2-popover-host' ||
       el.id === 'agy-prism-l2-mlab-host' ||
       el.id === 'agy-prism-l2-mascot-chat';
     if (isPluginOverlay && !includePlugin) continue;
-    if (el.getAttribute('role') === 'tooltip' || el.closest('[role="tooltip"]')) continue;
+    if (el.getAttribute?.('role') === 'tooltip' || el.closest?.('[role="tooltip"]')) continue;
 
     // Shadow DOM 宿主（如自建右键菜单容器）自身可能无宽高，检查其 Shadow 内首个可见浮层节点
     let rectEl: HTMLElement = el;
@@ -611,11 +620,11 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     }
 
     const cs = window.getComputedStyle(rectEl);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.02) {
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.02) {
       continue;
     }
-    const r = rectEl.getBoundingClientRect();
-    if (r.width < 28 || r.height < 22) continue;
+    const r = rectEl.getBoundingClientRect?.();
+    if (!r || r.width < 28 || r.height < 22) continue;
 
     // 过滤纯容器壳（如整屏遮罩或空 div），聚焦真实可见的菜单/弹窗卡片
     if (!isPluginOverlay && r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96) {
