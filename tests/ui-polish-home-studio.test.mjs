@@ -97,10 +97,11 @@ test('3. 思考等级切换条上下结构与加高轨道门禁', async () => {
   assert.ok(distClient.includes('cm-head') && distClient.includes('--track-h: 24px') || distClient.includes('--track-h:24px'), '构建产物应包含上下结构与 24px 轨道');
 });
 
-test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', async () => {
+test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Tab 尺寸恒定门禁', async () => {
   const {
     HOME_STUDIO_HOST_ID,
     buildHomeStudioCss,
+    computeHomeStudioLayoutMetrics,
     formatCompactCost,
     formatCompactTokens,
     formatDateBadge,
@@ -170,14 +171,44 @@ test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', 
   assert.match(studioCss, /prefers-reduced-motion:\s*reduce/, '应兼容减弱动态效果无障碍模式');
   assert.match(studioCss, /\.hs-ctx-strip/, '应提供工作区与实时状态语境胶囊条样式');
   assert.match(studioCss, /\.hs-recent-item/, '应提供最近会话快捷续聊样式');
+  assert.match(studioCss, /\.hs-body-slot\s*\{[\s\S]*flex:\s*1 1 auto;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;/, '内容区应为固定卡片内的弹性滚动槽，防止切 Tab 撑缩卡片');
+  assert.match(studioCss, /\.hs-ranges\[data-hidden="1"\]\s*\{[\s\S]*visibility:\s*hidden;/, '隐藏周期切换器应默认占位防头部高度/排版抖动');
+  assert.doesNotMatch(studioCss, /\.hs-canvas\b/, '新建会话不应再保留整屏背景画布样式');
+
+  // 布局几何纯函数校验：宽高与纵坐标仅取决于窗口锚点，切换 Tab 完全不变
+  const anchor = {
+    stageLeft: 260,
+    stageTop: 52,
+    stageWidth: 1120,
+    stageHeight: 820,
+    composerLeft: 440,
+    composerTop: 710,
+    composerWidth: 740,
+    composerBottom: 820
+  };
+  const mStudio = computeHomeStudioLayoutMetrics(anchor, 'studio');
+  assert.equal(mStudio.visible, true);
+  assert.equal(mStudio.hideCard, false);
+  assert.equal(mStudio.cardWidth, 668);
+  assert.ok(mStudio.cardHeight > 0 && mStudio.cardHeight <= 472, `卡片应锁定固定高度，实际 ${mStudio.cardHeight}`);
+  assert.deepEqual(
+    computeHomeStudioLayoutMetrics(anchor, 'studio'),
+    mStudio,
+    '同一锚点下应返回完全一致的恒定卡片尺寸与坐标'
+  );
+  const mMinimal = computeHomeStudioLayoutMetrics(anchor, 'minimal');
+  assert.equal(mMinimal.hideCard, true);
+  assert.equal(mMinimal.cardHeight, 0);
 
   const homeSrc = readFileSync(join(ROOT, 'src/cdp-layer/home-studio.ts'), 'utf8');
   assert.match(homeSrc, /z-index:2;/, '新建对话舞台必须固定在低层级 z-index:2，绝不遮挡桌宠或弹窗');
-  assert.match(homeSrc, /this\.canvas\.width = 0;\s*this\.canvas\.height = 0;/, '离场 Park 必须归零画布释放 VRAM');
   assert.match(homeSrc, /hasActiveBrowserHole/, '必须豁免宿主 Browser Hole 防止遮挡内嵌浏览器');
   assert.match(homeSrc, /@author wangrong/, '导出类与接口必须包含 @author wangrong 标识');
   assert.match(homeSrc, /data-tab="recent"/, '新建对话工作台应提供最近会话 Tab');
-  assert.match(homeSrc, /leftCloud[\s\S]*rightCloud[\s\S]*arcRadius/, '空白背景画布应包含双色棱镜星云穹顶与光学弧轨');
+  assert.doesNotMatch(homeSrc, /createElement\(['"]canvas['"]\)|drawOpticalCanvas|leftCloud|rightCloud/, '新建会话不应再创建或绘制任何整屏装饰背景画布');
+  assert.match(homeSrc, /this\.cardEl\.style\.height = `\$\{metrics\.cardHeight\}px`/, '应按恒定几何高度锁定工作台卡片');
+  const switchTabBlock = homeSrc.slice(homeSrc.indexOf('private switchTab('), homeSrc.indexOf('private bindShellControls()'));
+  assert.doesNotMatch(switchTabBlock, /applyStageGeometry/, '切换内容标签时不应触发整块卡片重新定位或改高度');
 
   // 侧车桥接 home_studio_stats 单元测试
   let capturedEval = '';

@@ -1,9 +1,9 @@
-// 新建对话空白页光学 Studio 工作台与地平线画布（洁净室原创，参考 Obsidian Prism 视觉美学）
+// 新建对话空白页光学 Studio 工作台（洁净室原创，无整屏装饰背景，切 Tab 尺寸恒定）
 // 设计与合规铁律：
 // 1. 严禁修改宿主全局容器（html/body/main/aside/#root/#app）的 position/transform/z-index/backdrop-filter；
-// 2. 全模块零 backdrop-filter、零顶层 :has()，使用 Smoked Obsidian 纯光学切面（实底 + 斜向微光 + 1px Specular 顶缘高光）；
+// 2. 全模块零 backdrop-filter、零顶层 :has()，不绘制整屏装饰 Canvas 背景，透出主题原生干净底色；
 // 3. 严格 z-index: 2，始终低于极光边框、桌宠舞台与所有宿主/插件弹出菜单；并在输入框上方预留 >=88px 桌宠净空区；
-// 4. 严格 0fps 休眠与离场 VRAM 回收（canvas.width = canvas.height = 0），豁免 data-has-browser-hole="true"，尊重 prefers-reduced-motion。
+// 4. 切换 4 个内容标签时卡片宽高与屏幕位置完全锁定，内容区内部平滑滚动，零布局跳动，豁免 data-has-browser-hole="true"。
 
 import { cdpT, isCdpEnglish } from '../i18n/cdp-i18n.js';
 import type {
@@ -29,11 +29,10 @@ const HOME_STUDIO_MODE_STORAGE_KEY = 'agy-prism-home-studio-mode';
 const HOME_STUDIO_TAB_STORAGE_KEY = 'agy-prism-home-studio-tab';
 const HOME_STUDIO_RANGE_STORAGE_KEY = 'agy-prism-home-studio-range';
 
-const MAX_CANVAS_PIXELS = 1_600_000;
-const IDLE_SLEEP_MS = 1150;
-const INTRO_DURATION_MS = 850;
-const MIN_FRAME_MS = 28;
 const MASCOT_CLEARANCE_PX = 88;
+const STUDIO_TOP_CHROME_H = 66;
+const STUDIO_FIXED_CARD_H = 472;
+const STUDIO_COMPACT_CARD_H = 236;
 
 export type HomeStudioTab = 'overview' | 'models' | 'quotas' | 'recent';
 export type HomeStudioRange = Extract<UsageTimeRange, '7d' | '30d' | 'all'>;
@@ -138,12 +137,71 @@ export interface HomeStageAnchorRect {
   composerBottom: number;
 }
 
-interface HomeRippleWave {
-  x: number;
-  y: number;
-  bornMs: number;
-  durationMs: number;
-  maxRadius: number;
+/** 新建对话工作台稳定布局几何（仅取决于窗口锚点与展开模式，与当前内容标签无关）。@author wangrong */
+export interface HomeStudioLayoutMetrics {
+  visible: boolean;
+  hideCard: boolean;
+  compact: boolean;
+  narrow: boolean;
+  cardWidth: number;
+  cardHeight: number;
+  shellHeight: number;
+  shellLeft: number;
+  shellTop: number;
+}
+
+/** 计算工作台与卡片的恒定几何尺寸，确保在四个内容标签间切换时宽高与纵坐标零抖动。 */
+export function computeHomeStudioLayoutMetrics(
+  anchor: HomeStageAnchorRect,
+  viewMode: HomeStudioViewMode
+): HomeStudioLayoutMetrics {
+  const sw = Math.max(1, Math.round(anchor.stageWidth));
+  const composerLocalLeft = anchor.composerLeft - anchor.stageLeft;
+  const composerCenterX = composerLocalLeft + anchor.composerWidth * 0.5;
+  const preferredW = Math.max(anchor.composerWidth, Math.min(668, sw - 56));
+  const cardWidth = Math.round(Math.min(668, Math.max(292, Math.min(preferredW, sw - 40))));
+  const availH = Math.max(0, anchor.composerTop - anchor.stageTop - MASCOT_CLEARANCE_PX);
+
+  const hideCard = availH < 210 || viewMode === 'minimal';
+  const compact = availH < 430;
+  const narrow = cardWidth < 450;
+
+  if (availH < 84) {
+    return {
+      visible: false,
+      hideCard,
+      compact,
+      narrow,
+      cardWidth,
+      cardHeight: 0,
+      shellHeight: 0,
+      shellLeft: 20,
+      shellTop: 12
+    };
+  }
+
+  let cardHeight = 0;
+  if (!hideCard) {
+    const maxCardAvailH = Math.max(152, availH - STUDIO_TOP_CHROME_H - 24);
+    const targetCardH = compact ? STUDIO_COMPACT_CARD_H : STUDIO_FIXED_CARD_H;
+    cardHeight = Math.round(Math.min(maxCardAvailH, targetCardH));
+  }
+  const shellHeight = hideCard ? 60 : STUDIO_TOP_CHROME_H + cardHeight;
+  const shellLeft = Math.round(Math.max(20, Math.min(sw - cardWidth - 20, composerCenterX - cardWidth * 0.5)));
+  const topSpace = Math.max(14, Math.min(availH - shellHeight, Math.round((availH - shellHeight) * 0.42)));
+  const shellTop = Math.max(12, topSpace);
+
+  return {
+    visible: true,
+    hideCard,
+    compact,
+    narrow,
+    cardWidth,
+    cardHeight,
+    shellHeight,
+    shellLeft,
+    shellTop
+  };
 }
 
 interface BookReference {
@@ -165,7 +223,6 @@ const BOOK_REFERENCES: readonly BookReference[] = [
 
 const MODEL_SERIES_COLORS_DARK = ['#60a5fa', '#a78bfa', '#34d399', '#f59e0b', '#f472b6', '#38bdf8'];
 const MODEL_SERIES_COLORS_LIGHT = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#db2777', '#0284c7'];
-const OPTICAL_GLYPHS = ['·', '·', '·', '+', '✦', '0', '1', 'A', 'F', '8', 'E', '·'];
 
 function escHtml(raw: string): string {
   return String(raw)
@@ -392,14 +449,6 @@ export function buildHomeStudioCss(
       -webkit-font-smoothing: antialiased;
       font-variant-numeric: tabular-nums;
     }
-    .hs-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      display: block;
-      pointer-events: none;
-    }
     .hs-shell {
       position: absolute;
       left: 0;
@@ -560,7 +609,7 @@ export function buildHomeStudioCss(
       outline: none;
     }
 
-    /* 中段：Smoked Obsidian 烟熏切面工作台卡片（零实时高斯模糊开销） */
+    /* 中段：Smoked Obsidian 工作台卡片（固定尺寸防跳动，内容区内部平滑滚动） */
     .hs-card {
       pointer-events: auto;
       width: 100%;
@@ -575,13 +624,38 @@ export function buildHomeStudioCss(
       display: flex;
       flex-direction: column;
       gap: 11px;
+      min-height: 0;
+      overflow: hidden;
     }
     .hs-head {
+      flex: 0 0 auto;
+      min-height: 28px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+    }
+    .hs-body-slot {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: ${pal.isDark ? 'rgba(255, 255, 255, 0.16) transparent' : 'rgba(15, 23, 42, 0.16) transparent'};
+    }
+    .hs-body-slot::-webkit-scrollbar {
+      width: 4px;
+    }
+    .hs-body-slot::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .hs-body-slot::-webkit-scrollbar-thumb {
+      background: ${pal.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.16)'};
+      border-radius: 999px;
     }
     .hs-tabs {
       display: inline-flex;
@@ -631,6 +705,13 @@ export function buildHomeStudioCss(
       border-radius: 999px;
       background: ${subCardBg};
       border: 1px solid ${subCardBorder};
+    }
+    .hs-ranges[data-hidden="1"] {
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .hs-shell[data-narrow="1"] .hs-ranges[data-hidden="1"] {
+      display: none;
     }
     .hs-range-btn {
       appearance: none;
@@ -1061,6 +1142,7 @@ export function buildHomeStudioCss(
 
     /* 底部尺度注脚（Book Metaphor + 本地口径） */
     .hs-foot {
+      flex: 0 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1083,6 +1165,10 @@ export function buildHomeStudioCss(
       opacity: 0.72;
     }
     .hs-empty {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       padding: 18px 10px;
       text-align: center;
       font-size: 11.5px;
@@ -1107,8 +1193,8 @@ export function buildHomeStudioCss(
 
 /**
  * 新建对话空白页光学 Studio 控制器：
- * 在空对话页铺设地平线极光 + 透视半调网格 + 静谧护字字符矩阵，并挂载 Smoked Obsidian 三 Tab 遥测工作台；
- * 切入对话页后立即 Park 并释放 Canvas VRAM 显存，平时静止 0fps 零性能负担。
+ * 不渲染整屏装饰背景画布，仅在新建空白页居中挂载 Smoked Obsidian 四 Tab 遥测工作台；
+ * 切换内容标签时严格锁定卡片宽高与屏幕位置，内容区内部滚动，彻底消除跳动。
  * @author wangrong
  */
 export class PrismHomeStudioController {
@@ -1116,9 +1202,8 @@ export class PrismHomeStudioController {
   private host: HTMLElement | null = null;
   private shadow: ShadowRoot | null = null;
   private styleEl: HTMLStyleElement | null = null;
-  private canvas: HTMLCanvasElement | null = null;
-  private ctx: CanvasRenderingContext2D | null = null;
   private shellEl: HTMLElement | null = null;
+  private cardEl: HTMLElement | null = null;
   private ctxStripEl: HTMLElement | null = null;
   private bodySlotEl: HTMLElement | null = null;
   private footBookEl: HTMLElement | null = null;
@@ -1140,22 +1225,6 @@ export class PrismHomeStudioController {
   private quotaGroups: QuotaGroupItem[] = [];
   private workspaceCtx: HomeStudioWorkspaceContext = {};
 
-  // Canvas 渲染与 0fps 休眠状态
-  private rafId: number | null = null;
-  private introStartMs = 0;
-  private lastFrameMs = 0;
-  private lastActivityMs = 0;
-  private pointerX = -9999;
-  private pointerY = -9999;
-  private pointerActive = false;
-  private pointerStrength = 0;
-  private ripples: HomeRippleWave[] = [];
-  private canvasW = 0;
-  private canvasH = 0;
-  private canvasDpr = 1;
-  private calmRect: { left: number; top: number; right: number; bottom: number } | null = null;
-  private readonly cleanups: Array<() => void> = [];
-
   constructor(opts: HomeStudioOptions) {
     this.opts = { ...opts };
     this.reducedMotion =
@@ -1165,69 +1234,6 @@ export class PrismHomeStudioController {
     this.viewMode = readLocalPref<HomeStudioViewMode>(HOME_STUDIO_MODE_STORAGE_KEY, ['studio', 'minimal'], 'studio');
     this.activeTab = readLocalPref<HomeStudioTab>(HOME_STUDIO_TAB_STORAGE_KEY, ['overview', 'models', 'quotas', 'recent'], 'overview');
     this.activeRange = readLocalPref<HomeStudioRange>(HOME_STUDIO_RANGE_STORAGE_KEY, ['7d', '30d', 'all'], '30d');
-    this.bindGlobalListeners();
-  }
-
-  private bindGlobalListeners(): void {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const onPointerMove = (ev: PointerEvent) => {
-      if (!this.active || this.disposed || !this.anchor || !this.isAnimated()) return;
-      const lx = ev.clientX - this.anchor.stageLeft;
-      const ly = ev.clientY - this.anchor.stageTop;
-      const inside = lx >= 0 && lx <= this.anchor.stageWidth && ly >= 0 && ly <= this.anchor.stageHeight;
-      this.pointerActive = inside;
-      if (!inside) return;
-      this.pointerX = lx;
-      this.pointerY = ly;
-      this.lastActivityMs = performance.now();
-      this.ensureCanvasLoop();
-    };
-    const onPointerLeave = () => {
-      if (!this.active) return;
-      this.pointerActive = false;
-      this.lastActivityMs = performance.now();
-      if (this.isAnimated()) this.ensureCanvasLoop();
-    };
-    const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0 || !this.active || this.disposed || !this.anchor || !this.isAnimated()) return;
-      const target = ev.target as HTMLElement | null;
-      // 仅在点击空白对话画布（非卡片按钮、非输入框、非菜单）时触发扩散波纹
-      if (target?.closest?.('.surface-composer-card, [data-testid="agent-input-box"], [role="menu"], [role="listbox"], [role="dialog"], aside')) {
-        return;
-      }
-      const lx = ev.clientX - this.anchor.stageLeft;
-      const ly = ev.clientY - this.anchor.stageTop;
-      if (lx < 0 || lx > this.anchor.stageWidth || ly < 0 || ly > this.anchor.stageHeight) return;
-      if (this.calmRect && lx >= this.calmRect.left && lx <= this.calmRect.right && ly >= this.calmRect.top && ly <= this.calmRect.bottom) {
-        return;
-      }
-      const now = performance.now();
-      if (this.ripples.length >= 4) this.ripples.shift();
-      this.ripples.push({ x: lx, y: ly, bornMs: now, durationMs: 740, maxRadius: 210 });
-      this.lastActivityMs = now;
-      this.ensureCanvasLoop();
-    };
-    const onVisibility = () => {
-      if (document.hidden) this.stopCanvasLoop();
-      else if (this.active && !this.disposed) this.drawSingleOrWake();
-    };
-    const onBlur = () => {
-      this.pointerActive = false;
-      this.stopCanvasLoop();
-    };
-
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    document.addEventListener('pointerleave', onPointerLeave, { passive: true });
-    window.addEventListener('pointerdown', onPointerDown, { passive: true });
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('blur', onBlur);
-    this.cleanups.push(() => {
-      window.removeEventListener('pointermove', onPointerMove);
-      document.removeEventListener('pointerleave', onPointerLeave);
-      window.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('blur', onBlur);
-    });
   }
 
   private isAnimated(): boolean {
@@ -1258,9 +1264,7 @@ export class PrismHomeStudioController {
     this.applyStageGeometry(anchor);
 
     if (!wasActive) {
-      this.introStartMs = performance.now();
-      this.lastActivityMs = this.introStartMs;
-      if (this.shellEl && this.isAnimated()) {
+      if (this.shellEl && this.isAnimated() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         this.shellEl.classList.add('is-entering');
         window.requestAnimationFrame(() => {
           if (!this.disposed && this.active) this.shellEl?.classList.remove('is-entering');
@@ -1269,7 +1273,6 @@ export class PrismHomeStudioController {
       this.renderDynamicContent();
       void this.ensureStatsLoaded(false);
     }
-    this.drawSingleOrWake();
   }
 
   /** 更新实时模型配额分组，同步刷新语境配额胶囊与配额 Tab。 */
@@ -1292,7 +1295,6 @@ export class PrismHomeStudioController {
       this.renderContextStrip();
       if (this.activeTab === 'overview' || this.activeTab === 'recent') {
         this.renderDynamicContent();
-        if (this.anchor) this.applyStageGeometry(this.anchor);
       }
     }
   }
@@ -1312,52 +1314,31 @@ export class PrismHomeStudioController {
     }
     if (this.active) {
       this.renderDynamicContent();
-      this.drawSingleOrWake();
     }
   }
 
-  /** 离开空白页时停靠卸载 DOM 并回收 Canvas VRAM（保留统计内存缓存以便秒开）。 */
+  /** 离开空白页时停靠卸载 DOM（保留统计内存缓存以便秒开）。 */
   public park(): void {
     if (!this.active && !this.host) return;
     this.active = false;
-    this.pointerActive = false;
-    this.pointerStrength = 0;
-    this.ripples = [];
-    this.stopCanvasLoop();
-    if (this.canvas) {
-      // 显存归零回收（CanvasVramReclaimer 规范）
-      this.canvas.width = 0;
-      this.canvas.height = 0;
-      this.canvasW = 0;
-      this.canvasH = 0;
-    }
     this.host?.remove();
     this.host = null;
     this.shadow = null;
     this.styleEl = null;
-    this.canvas = null;
-    this.ctx = null;
     this.shellEl = null;
+    this.cardEl = null;
     this.ctxStripEl = null;
     this.bodySlotEl = null;
     this.footBookEl = null;
     this.modeBtnEl = null;
     this.refreshBtnEl = null;
     this.rangesBoxEl = null;
-    this.calmRect = null;
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.park();
-    while (this.cleanups.length > 0) {
-      try {
-        this.cleanups.pop()?.();
-      } catch {
-        // 忽略清理异常
-      }
-    }
     this.statsCache.clear();
   }
 
@@ -1383,26 +1364,20 @@ export class PrismHomeStudioController {
     const styleEl = document.createElement('style');
     styleEl.textContent = buildHomeStudioCss(pal, accent, this.opts.cornerStyle, this.ambientScale());
 
-    const canvas = document.createElement('canvas');
-    canvas.className = 'hs-canvas';
-    canvas.setAttribute('aria-hidden', 'true');
-
     const shell = document.createElement('section');
     shell.className = 'hs-shell';
     shell.setAttribute('aria-label', cdpT('新对话光学工作台', 'New Chat Optical Studio'));
     shell.innerHTML = this.buildStaticShellHtml(accent);
 
     shadow.appendChild(styleEl);
-    shadow.appendChild(canvas);
     shadow.appendChild(shell);
     document.body.appendChild(host);
 
     this.host = host;
     this.shadow = shadow;
     this.styleEl = styleEl;
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
     this.shellEl = shell;
+    this.cardEl = shadow.querySelector<HTMLElement>('.hs-card');
     this.ctxStripEl = shadow.querySelector<HTMLElement>('.hs-ctx-strip');
     this.bodySlotEl = shadow.querySelector<HTMLElement>('.hs-body-slot');
     this.footBookEl = shadow.querySelector<HTMLElement>('.hs-foot-book');
@@ -1432,8 +1407,8 @@ export class PrismHomeStudioController {
           <span class="hs-date-tag">${escHtml(dateBadge)}</span>
         </div>
         <div class="hs-greet-actions">
-          <button type="button" class="hs-mode-btn" aria-pressed="${isMinimal ? 'true' : 'false'}" title="${escHtml(cdpT('切换工作台卡片或纯净星空留白', 'Toggle Studio panel or minimal canvas'))}">
-            ${escHtml(isMinimal ? cdpT('展开工作台', 'Show Studio') : cdpT('纯净留白', 'Minimal'))}
+          <button type="button" class="hs-mode-btn" aria-pressed="${isMinimal ? 'true' : 'false'}" title="${escHtml(cdpT('切换展开或收起工作台卡片', 'Toggle Studio panel visibility'))}">
+            ${escHtml(isMinimal ? cdpT('展开工作台', 'Show Studio') : cdpT('收起卡片', 'Hide Panel'))}
           </button>
         </div>
       </header>
@@ -1447,7 +1422,7 @@ export class PrismHomeStudioController {
             <button type="button" class="hs-tab" role="tab" data-tab="recent" aria-selected="${this.activeTab === 'recent' ? 'true' : 'false'}">${escHtml(cdpT('最近会话', 'Recent'))}</button>
           </div>
           <div class="hs-head-right">
-            <div class="hs-ranges" style="display:${hideRanges ? 'none' : 'inline-flex'}">
+            <div class="hs-ranges" data-hidden="${hideRanges ? '1' : '0'}">
               <button type="button" class="hs-range-btn${this.activeRange === '7d' ? ' is-active' : ''}" data-range="7d">${escHtml(cdpT('7天', '7D'))}</button>
               <button type="button" class="hs-range-btn${this.activeRange === '30d' ? ' is-active' : ''}" data-range="30d">${escHtml(cdpT('30天', '30D'))}</button>
               <button type="button" class="hs-range-btn${this.activeRange === 'all' ? ' is-active' : ''}" data-range="all">${escHtml(cdpT('全部', 'All'))}</button>
@@ -1477,12 +1452,12 @@ export class PrismHomeStudioController {
       b.setAttribute('aria-selected', b.dataset.tab === nextTab ? 'true' : 'false');
     }
     if (this.rangesBoxEl) {
-      this.rangesBoxEl.style.display = nextTab === 'quotas' || nextTab === 'recent' ? 'none' : 'inline-flex';
+      this.rangesBoxEl.dataset.hidden = nextTab === 'quotas' || nextTab === 'recent' ? '1' : '0';
     }
     this.renderDynamicContent();
+    if (this.bodySlotEl) this.bodySlotEl.scrollTop = 0;
     if (nextTab === 'quotas') this.opts.onRefreshQuota?.();
     else if (nextTab !== 'recent') void this.ensureStatsLoaded(false);
-    if (this.anchor) this.applyStageGeometry(this.anchor);
   }
 
   private bindShellControls(): void {
@@ -1493,10 +1468,9 @@ export class PrismHomeStudioController {
       if (this.modeBtnEl) {
         const isMin = this.viewMode === 'minimal';
         this.modeBtnEl.setAttribute('aria-pressed', isMin ? 'true' : 'false');
-        this.modeBtnEl.textContent = isMin ? cdpT('展开工作台', 'Show Studio') : cdpT('纯净留白', 'Minimal');
+        this.modeBtnEl.textContent = isMin ? cdpT('展开工作台', 'Show Studio') : cdpT('收起卡片', 'Hide Panel');
       }
       if (this.anchor) this.applyStageGeometry(this.anchor);
-      this.drawSingleOrWake();
     });
 
     for (const tabBtn of this.shadow.querySelectorAll<HTMLButtonElement>('.hs-tab')) {
@@ -1541,8 +1515,9 @@ export class PrismHomeStudioController {
           writeLocalPref(HOME_STUDIO_MODE_STORAGE_KEY, this.viewMode);
           if (this.modeBtnEl) {
             this.modeBtnEl.setAttribute('aria-pressed', 'false');
-            this.modeBtnEl.textContent = cdpT('纯净留白', 'Minimal');
+            this.modeBtnEl.textContent = cdpT('收起卡片', 'Hide Panel');
           }
+          if (this.anchor) this.applyStageGeometry(this.anchor);
         }
         this.switchTab(gotoTab);
         return;
@@ -1583,7 +1558,6 @@ export class PrismHomeStudioController {
       this.refreshBtnEl?.classList.remove('is-loading');
       if (this.active && !this.disposed) {
         this.renderDynamicContent();
-        if (this.anchor) this.applyStageGeometry(this.anchor);
       }
     }
   }
@@ -1597,43 +1571,22 @@ export class PrismHomeStudioController {
     this.host.style.width = `${sw}px`;
     this.host.style.height = `${sh}px`;
 
-    this.resizeCanvas(sw, sh);
+    const metrics = computeHomeStudioLayoutMetrics(anchor, this.viewMode);
+    this.shellEl.dataset.hiddenCard = metrics.hideCard ? '1' : '0';
+    this.shellEl.dataset.compact = metrics.compact ? '1' : '0';
+    this.shellEl.dataset.narrow = metrics.narrow ? '1' : '0';
 
-    // 计算输入框中轴与上方可用安全净空（预留桌宠与宿主积雪条高度），宽屏舒展至 668px
-    const composerLocalLeft = anchor.composerLeft - anchor.stageLeft;
-    const composerCenterX = composerLocalLeft + anchor.composerWidth * 0.5;
-    const preferredW = Math.max(anchor.composerWidth, Math.min(668, sw - 56));
-    const maxCardW = Math.min(668, Math.max(292, Math.min(preferredW, sw - 40)));
-    const availH = Math.max(0, anchor.composerTop - anchor.stageTop - MASCOT_CLEARANCE_PX);
-
-    const hideCardByHeight = availH < 210 || this.viewMode === 'minimal';
-    const compactMode = availH < 430;
-    this.shellEl.dataset.hiddenCard = hideCardByHeight ? '1' : '0';
-    this.shellEl.dataset.compact = compactMode ? '1' : '0';
-    this.shellEl.dataset.narrow = maxCardW < 450 ? '1' : '0';
-
-    if (availH < 84) {
+    if (!metrics.visible) {
       this.shellEl.style.display = 'none';
-      this.calmRect = null;
       return;
     }
     this.shellEl.style.display = 'flex';
-    this.shellEl.style.width = `${Math.round(maxCardW)}px`;
-
-    const shellLeft = Math.round(Math.max(20, Math.min(sw - maxCardW - 20, composerCenterX - maxCardW * 0.5)));
-    const measuredH = this.shellEl.offsetHeight || (hideCardByHeight ? 52 : compactMode ? 240 : 410);
-    // 黄金视线上偏重心：略偏上留出下方地平线与桌宠呼吸空间
-    const topSpace = Math.max(14, Math.min(availH - measuredH, Math.round((availH - measuredH) * 0.42)));
-    const shellTop = Math.max(12, topSpace);
-    this.shellEl.style.left = `${shellLeft}px`;
-    this.shellEl.style.top = `${shellTop}px`;
-
-    this.calmRect = {
-      left: shellLeft - 28,
-      top: shellTop - 18,
-      right: shellLeft + maxCardW + 28,
-      bottom: shellTop + measuredH + 22
-    };
+    this.shellEl.style.width = `${metrics.cardWidth}px`;
+    this.shellEl.style.left = `${metrics.shellLeft}px`;
+    this.shellEl.style.top = `${metrics.shellTop}px`;
+    if (this.cardEl && metrics.cardHeight > 0) {
+      this.cardEl.style.height = `${metrics.cardHeight}px`;
+    }
   }
 
   private renderContextStrip(): void {
@@ -1955,350 +1908,5 @@ export class PrismHomeStudioController {
           })
           .join('')}
       </div>`;
-  }
-
-  private resizeCanvas(w: number, h: number): void {
-    if (!this.canvas || !this.ctx) return;
-    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const budgetDpr = Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, w * h));
-    const nextDpr = Math.max(0.75, Math.min(rawDpr, 1.25, budgetDpr));
-    const pw = Math.max(1, Math.round(w * nextDpr));
-    const ph = Math.max(1, Math.round(h * nextDpr));
-    this.canvasW = w;
-    this.canvasH = h;
-    this.canvasDpr = nextDpr;
-    if (this.canvas.width !== pw || this.canvas.height !== ph) {
-      this.canvas.width = pw;
-      this.canvas.height = ph;
-    }
-    this.ctx.setTransform(this.canvasDpr, 0, 0, this.canvasDpr, 0, 0);
-  }
-
-  private drawSingleOrWake(): void {
-    if (!this.active || !this.ctx || !this.canvas) return;
-    if (!this.isAnimated()) {
-      this.stopCanvasLoop();
-      this.drawOpticalCanvas(performance.now(), 1);
-      return;
-    }
-    this.ensureCanvasLoop();
-  }
-
-  private ensureCanvasLoop(): void {
-    if (this.disposed || !this.active || !this.ctx || document.hidden || this.rafId !== null) return;
-    const step = (now: number) => {
-      if (this.disposed || !this.active || document.hidden) {
-        this.stopCanvasLoop();
-        return;
-      }
-      if (now - this.lastFrameMs < MIN_FRAME_MS) {
-        this.rafId = window.requestAnimationFrame(step);
-        return;
-      }
-      this.lastFrameMs = now;
-      const introProgress = Math.min(1, Math.max(0, (now - this.introStartMs) / INTRO_DURATION_MS));
-      const easedIntro = 1 - Math.pow(1 - introProgress, 3);
-      const keepAlive = this.drawOpticalCanvas(now, easedIntro);
-      if (keepAlive) {
-        this.rafId = window.requestAnimationFrame(step);
-      } else {
-        this.rafId = null;
-      }
-    };
-    this.rafId = window.requestAnimationFrame(step);
-  }
-
-  private stopCanvasLoop(): void {
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-  }
-
-  /** 绘制多层棱镜星云穹顶 + 穹顶弧轨 + 透视地平经纬网 + 静态星尘 + 护字星阵 + 指针波纹。 */
-  private drawOpticalCanvas(now: number, introFactor: number): boolean {
-    const ctx = this.ctx;
-    const w = this.canvasW;
-    const h = this.canvasH;
-    if (!ctx || w <= 0 || h <= 0) return false;
-
-    ctx.clearRect(0, 0, w, h);
-
-    const isDark = this.opts.isDark;
-    const accent = resolveAccentPalette(this.opts.accentPreset, isDark);
-    const ambient = Math.max(0.28, this.ambientScale());
-    const anchor = this.anchor;
-    const horizonY = anchor ? Math.min(h, Math.max(h * 0.56, anchor.composerBottom - anchor.stageTop)) : h;
-    const centerX = anchor
-      ? Math.max(w * 0.25, Math.min(w * 0.75, anchor.composerLeft - anchor.stageLeft + anchor.composerWidth * 0.5))
-      : w * 0.5;
-
-    if (this.ambientScale() > 0.01) {
-      // 1. 顶空双色棱镜星云穹顶（驱散纯黑死寂，赋予通透深空光学纵深）
-      ctx.save();
-      const leftCloud = ctx.createRadialGradient(w * 0.18, h * 0.14, 10, w * 0.18, h * 0.14, Math.max(w * 0.52, h * 0.54));
-      leftCloud.addColorStop(0, `rgba(${accent.rgb}, ${((isDark ? 0.20 : 0.12) * ambient * introFactor).toFixed(3)})`);
-      leftCloud.addColorStop(0.48, `rgba(${accent.rgb2}, ${((isDark ? 0.085 : 0.055) * ambient * introFactor).toFixed(3)})`);
-      leftCloud.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = leftCloud;
-      ctx.fillRect(0, 0, w, h);
-
-      const rightCloud = ctx.createRadialGradient(w * 0.84, h * 0.26, 8, w * 0.84, h * 0.26, Math.max(w * 0.46, h * 0.48));
-      rightCloud.addColorStop(0, `rgba(${accent.rgb2}, ${((isDark ? 0.17 : 0.10) * ambient * introFactor).toFixed(3)})`);
-      rightCloud.addColorStop(0.52, `rgba(${accent.rgb}, ${((isDark ? 0.06 : 0.04) * ambient * introFactor).toFixed(3)})`);
-      rightCloud.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = rightCloud;
-      ctx.fillRect(0, 0, w, h);
-
-      // 1.5 穹顶微弧轨道与对角棱镜折射微束（克制精密光学语言）
-      const rayGrad = ctx.createLinearGradient(w * 0.12, 0, w * 0.78, h * 0.65);
-      rayGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      rayGrad.addColorStop(0.45, `rgba(${accent.rgb}, ${((isDark ? 0.065 : 0.045) * ambient * introFactor).toFixed(3)})`);
-      rayGrad.addColorStop(0.62, `rgba(${accent.rgb2}, ${((isDark ? 0.055 : 0.035) * ambient * introFactor).toFixed(3)})`);
-      rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = rayGrad;
-      ctx.beginPath();
-      ctx.moveTo(w * 0.04, 0);
-      ctx.lineTo(w * 0.28, 0);
-      ctx.lineTo(w * 0.86, h * 0.68);
-      ctx.lineTo(w * 0.62, h * 0.68);
-      ctx.closePath();
-      ctx.fill();
-
-      const arcRadius = Math.max(w * 0.68, h * 0.92);
-      ctx.strokeStyle = `rgba(${accent.rgb}, ${((isDark ? 0.14 : 0.11) * ambient * introFactor).toFixed(3)})`;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(centerX, horizonY + arcRadius * 0.56, arcRadius, Math.PI * 1.18, Math.PI * 1.82);
-      ctx.stroke();
-
-      ctx.strokeStyle = `rgba(${accent.rgb2}, ${((isDark ? 0.095 : 0.08) * ambient * introFactor).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(centerX, horizonY + arcRadius * 0.56, arcRadius * 0.86, Math.PI * 1.22, Math.PI * 1.78);
-      ctx.stroke();
-      ctx.restore();
-
-      // 2. 底部光学地平线极光 + 透视经纬网格（承托底部输入框与像素桌宠）
-      const reach = Math.max(190, h * (0.38 + 0.14 * introFactor));
-      const spreadX = Math.max(300, w * 0.58);
-
-      ctx.save();
-      const mainGrad = ctx.createRadialGradient(centerX, horizonY + 14, 12, centerX, horizonY + 14, Math.max(reach, spreadX));
-      const coreAlpha = (isDark ? 0.34 : 0.21) * ambient * introFactor;
-      const midAlpha = (isDark ? 0.16 : 0.11) * ambient * introFactor;
-      mainGrad.addColorStop(0, `rgba(${accent.rgb}, ${coreAlpha.toFixed(3)})`);
-      mainGrad.addColorStop(0.42, `rgba(${accent.rgb2}, ${midAlpha.toFixed(3)})`);
-      mainGrad.addColorStop(0.78, `rgba(${accent.rgb}, ${(midAlpha * 0.32).toFixed(3)})`);
-      mainGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = mainGrad;
-      ctx.fillRect(0, Math.max(0, horizonY - reach * 1.18), w, reach * 1.32);
-
-      // 透视水平纬线 + 对称收敛经线
-      const gridTop = Math.max(0, horizonY - reach * 0.72);
-      const hLines = 5;
-      for (let i = 0; i < hLines; i++) {
-        const t = (i + 1) / hLines;
-        const y = gridTop + (horizonY - gridTop) * Math.pow(t, 1.55);
-        const lineAlpha = (isDark ? 0.13 : 0.09) * t * ambient * introFactor;
-        const g = ctx.createLinearGradient(centerX - spreadX, y, centerX + spreadX, y);
-        g.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        g.addColorStop(0.22, `rgba(${accent.rgb}, ${lineAlpha.toFixed(3)})`);
-        g.addColorStop(0.5, `rgba(${accent.rgb2}, ${(lineAlpha * 1.35).toFixed(3)})`);
-        g.addColorStop(0.78, `rgba(${accent.rgb}, ${lineAlpha.toFixed(3)})`);
-        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.strokeStyle = g;
-        ctx.lineWidth = 0.85;
-        ctx.beginPath();
-        ctx.moveTo(centerX - spreadX, y);
-        ctx.lineTo(centerX + spreadX, y);
-        ctx.stroke();
-      }
-      const rayCount = 8;
-      for (let i = -rayCount; i <= rayCount; i++) {
-        const ratio = i / rayCount;
-        const xTop = centerX + ratio * spreadX * 0.56;
-        const xBot = centerX + ratio * spreadX * 1.18;
-        const edgeFade = Math.max(0, 1 - Math.abs(ratio) * 0.88);
-        const rayAlpha = (isDark ? 0.11 : 0.08) * edgeFade * ambient * introFactor;
-        if (rayAlpha < 0.01) continue;
-        const vg = ctx.createLinearGradient(xTop, gridTop, xBot, horizonY);
-        vg.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        vg.addColorStop(0.55, `rgba(${accent.rgb}, ${(rayAlpha * 0.7).toFixed(3)})`);
-        vg.addColorStop(1, `rgba(${accent.rgb2}, ${rayAlpha.toFixed(3)})`);
-        ctx.strokeStyle = vg;
-        ctx.lineWidth = 0.8;
-        ctx.beginPath();
-        ctx.moveTo(xTop, gridTop);
-        ctx.lineTo(xBot, horizonY);
-        ctx.stroke();
-      }
-
-      // 细棱镜地平脊线，托举输入框底部视觉焦点
-      const ridgeGrad = ctx.createLinearGradient(centerX - spreadX * 0.82, horizonY, centerX + spreadX * 0.82, horizonY);
-      ridgeGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-      ridgeGrad.addColorStop(0.25, `rgba(${accent.rgb}, ${(coreAlpha * 0.56).toFixed(3)})`);
-      ridgeGrad.addColorStop(0.5, `rgba(${accent.rgb2}, ${(coreAlpha * 0.85).toFixed(3)})`);
-      ridgeGrad.addColorStop(0.75, `rgba(${accent.rgb}, ${(coreAlpha * 0.56).toFixed(3)})`);
-      ridgeGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = ridgeGrad;
-      ctx.fillRect(0, Math.max(0, horizonY - 42), w, 42);
-      ctx.restore();
-
-      // 2.5 透视半调点阵（靠近底部清晰、向上柔和渐隐）
-      const dotSpacingX = 22;
-      const dotSpacingY = 20;
-      const bandTop = Math.max(0, horizonY - reach * 0.92);
-      const maxDotAlpha = (isDark ? 0.28 : 0.20) * ambient * introFactor;
-      for (let gy = horizonY - 10; gy >= bandTop; gy -= dotSpacingY) {
-        const yRatio = 1 - (horizonY - gy) / Math.max(1, horizonY - bandTop);
-        const yWeight = yRatio * yRatio;
-        if (yWeight < 0.04) continue;
-        for (let gx = (centerX % dotSpacingX); gx < w; gx += dotSpacingX) {
-          const xDist = Math.abs(gx - centerX) / Math.max(1, w * 0.52);
-          const xWeight = Math.max(0, 1 - xDist * xDist * 0.92);
-          const alpha = maxDotAlpha * yWeight * xWeight;
-          if (alpha < 0.012) continue;
-          const r = 0.85 + yWeight * 1.1;
-          ctx.fillStyle = `rgba(${accent.rgb}, ${alpha.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(gx, gy, r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
-      // 2.8 确定性静谧星尘与棱镜十字星芒（0fps 零动画开销）
-      ctx.save();
-      const calm = this.calmRect;
-      for (let i = 0; i < 28; i++) {
-        const sx = ((Math.sin(i * 127.1 + 31.7) * 43758.5453) % 1 + 1) % 1;
-        const sy = ((Math.sin(i * 269.5 + 18.3) * 19384.2197) % 1 + 1) % 1;
-        const px = 28 + sx * Math.max(1, w - 56);
-        const py = 24 + sy * Math.max(1, horizonY - 40);
-        if (calm && px >= calm.left && px <= calm.right && py >= calm.top && py <= calm.bottom) continue;
-        const starAlpha = (isDark ? 0.26 + (i % 4) * 0.08 : 0.16 + (i % 4) * 0.05) * ambient * introFactor;
-        const rgb = i % 3 === 0 ? accent.rgb : i % 3 === 1 ? accent.rgb2 : isDark ? '226, 236, 255' : '71, 85, 105';
-        const rad = i % 5 === 0 ? 1.8 : 1.05;
-        ctx.fillStyle = `rgba(${rgb}, ${starAlpha.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(px, py, rad, 0, Math.PI * 2);
-        ctx.fill();
-        if (i % 7 === 0) {
-          ctx.strokeStyle = `rgba(${rgb}, ${(starAlpha * 0.65).toFixed(3)})`;
-          ctx.lineWidth = 0.8;
-          ctx.beginPath();
-          ctx.moveTo(px - 5, py);
-          ctx.lineTo(px + 5, py);
-          ctx.moveTo(px, py - 5);
-          ctx.lineTo(px, py + 5);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-
-    // 3. 更新指针折射强度
-    const targetPtr = this.pointerActive && now - this.lastActivityMs < IDLE_SLEEP_MS ? 1 : 0;
-    this.pointerStrength += (targetPtr - this.pointerStrength) * (targetPtr > this.pointerStrength ? 0.26 : 0.16);
-    if (this.pointerStrength < 0.008) this.pointerStrength = 0;
-
-    // 4. 稀疏等宽光学字符星阵（四周 6% 羽化 + 前景卡片 Calm Zone 静谧保护区）
-    if (this.ambientScale() > 0.01) {
-      const cellX = 40;
-      const cellY = 30;
-      const edgeX = Math.max(24, w * 0.06);
-      const edgeY = Math.max(24, h * 0.06);
-      const baseAlpha = (isDark ? 0.165 : 0.135) * ambient * introFactor;
-      const calm = this.calmRect;
-      const ptrRadius = 195;
-      ctx.save();
-      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-
-      let rowIdx = 0;
-      for (let gy = 20; gy < h - 14; gy += cellY, rowIdx++) {
-        const ey = Math.min(1, gy / edgeY, (h - gy) / edgeY);
-        let colIdx = 0;
-        for (let gx = 24; gx < w - 16; gx += cellX, colIdx++) {
-          const ex = Math.min(1, gx / edgeX, (w - gx) / edgeX);
-          const edgeFade = ex * ey;
-          if (edgeFade < 0.08) continue;
-
-          // 静谧保护区：前景 Studio 卡片与标题周围衰减字符对比度，护字不杂乱
-          let calmAtten = 1;
-          if (calm && gx >= calm.left && gx <= calm.right && gy >= calm.top && gy <= calm.bottom) {
-            calmAtten = 0.24;
-          }
-
-          let ptrBoost = 0;
-          if (this.pointerStrength > 0.02) {
-            const dist = Math.hypot(gx - this.pointerX, gy - this.pointerY);
-            if (dist < ptrRadius) {
-              const f = 1 - dist / ptrRadius;
-              ptrBoost = f * f * this.pointerStrength;
-            }
-          }
-
-          const hash = (rowIdx * 31 + colIdx * 17) % OPTICAL_GLYPHS.length;
-          const glyph = OPTICAL_GLYPHS[hash];
-          const alpha = Math.min(0.72, (baseAlpha + ptrBoost * (isDark ? 0.36 : 0.28)) * edgeFade * calmAtten);
-          if (alpha < 0.014) continue;
-
-          ctx.fillStyle =
-            ptrBoost > 0.18
-              ? `rgba(${(rowIdx + colIdx) % 2 === 0 ? accent.rgb : accent.rgb2}, ${alpha.toFixed(3)})`
-              : isDark
-                ? `rgba(186, 204, 232, ${alpha.toFixed(3)})`
-                : `rgba(71, 85, 105, ${alpha.toFixed(3)})`;
-          ctx.fillText(glyph, gx, gy);
-        }
-      }
-      ctx.restore();
-    }
-
-    // 5. 指针柔和棱镜光晕
-    if (this.pointerStrength > 0.02 && ambient > 0.01) {
-      const grad = ctx.createRadialGradient(this.pointerX, this.pointerY, 4, this.pointerX, this.pointerY, 170);
-      grad.addColorStop(0, `rgba(${accent.rgb}, ${((isDark ? 0.11 : 0.08) * this.pointerStrength * ambient).toFixed(3)})`);
-      grad.addColorStop(0.55, `rgba(${accent.rgb2}, ${((isDark ? 0.05 : 0.035) * this.pointerStrength * ambient).toFixed(3)})`);
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(this.pointerX, this.pointerY, 170, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 6. 点击空白区扩散光学双环波纹
-    let hasRipples = false;
-    if (this.ripples.length > 0) {
-      const alive: HomeRippleWave[] = [];
-      for (const rp of this.ripples) {
-        const elapsed = now - rp.bornMs;
-        if (elapsed >= rp.durationMs) continue;
-        alive.push(rp);
-        hasRipples = true;
-        const t = elapsed / rp.durationMs;
-        const eased = 1 - Math.pow(1 - t, 3);
-        const radius = 10 + eased * rp.maxRadius;
-        const alpha = (1 - t) * (1 - t) * (isDark ? 0.42 : 0.30);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(rp.x, rp.y, radius, 0, Math.PI * 2);
-        ctx.lineWidth = Math.max(0.6, 1.8 - t * 1.0);
-        ctx.strokeStyle = `rgba(${accent.rgb}, ${alpha.toFixed(3)})`;
-        ctx.stroke();
-        if (t < 0.78) {
-          ctx.beginPath();
-          ctx.arc(rp.x, rp.y, radius * 0.68, 0, Math.PI * 2);
-          ctx.lineWidth = 0.9;
-          ctx.strokeStyle = `rgba(${accent.rgb2}, ${(alpha * 0.72).toFixed(3)})`;
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-      this.ripples = alive;
-    }
-
-    return introFactor < 1 || this.pointerStrength > 0.008 || hasRipples;
   }
 }
