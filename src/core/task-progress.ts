@@ -198,10 +198,43 @@ function summarizeToolCall(call: RawToolCall, locale?: string): { label: string;
  */
 export function parseMarkdownChecklistLeaves(markdown: string): TaskProgressItem[] {
   const lines = markdown.split(/\r?\n/);
-  const parsed: Array<{ indent: number; title: string; status: TaskProgressItem['status'] }> = [];
   const rx = /^(\s*)[-*+]\s+\[([ xX/\-])\]\s+(.+)$/;
+  const fenceRx = /^\s*(```|~~~)/;
+  const headingRx = /^\s*#{1,6}\s+/;
+  const leaves: TaskProgressItem[] = [];
+  let block: Array<{ indent: number; title: string; status: TaskProgressItem['status'] }> = [];
+  let inCodeFence = false;
+  let fenceChar = '';
+
+  const flushBlock = () => {
+    for (let i = 0; i < block.length; i++) {
+      const cur = block[i];
+      const next = block[i + 1];
+      if (next && next.indent > cur.indent) {
+        continue;
+      }
+      leaves.push({ title: cur.title, status: cur.status });
+    }
+    block = [];
+  };
 
   for (const line of lines) {
+    const fence = fenceRx.exec(line);
+    if (fence) {
+      if (!inCodeFence) {
+        inCodeFence = true;
+        fenceChar = fence[1][0];
+      } else if (fence[1][0] === fenceChar) {
+        inCodeFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inCodeFence) continue;
+    if (headingRx.test(line)) {
+      flushBlock();
+      continue;
+    }
     const m = rx.exec(line);
     if (!m) continue;
     const indent = m[1].replace(/\t/g, '  ').length;
@@ -210,18 +243,9 @@ export function parseMarkdownChecklistLeaves(markdown: string): TaskProgressItem
     if (!title) continue;
     const status: TaskProgressItem['status'] =
       mark === 'x' ? 'done' : mark === '/' || mark === '-' ? 'in_progress' : 'pending';
-    parsed.push({ indent, title, status });
+    block.push({ indent, title, status });
   }
-
-  const leaves: TaskProgressItem[] = [];
-  for (let i = 0; i < parsed.length; i++) {
-    const cur = parsed[i];
-    const next = parsed[i + 1];
-    if (next && next.indent > cur.indent) {
-      continue;
-    }
-    leaves.push({ title: cur.title, status: cur.status });
-  }
+  flushBlock();
   return leaves;
 }
 
@@ -309,12 +333,14 @@ export class TaskProgressService {
         break;
       }
     }
-    const startedAtMs = firstTs ? Date.parse(firstTs) : nowMs;
-    const updatedAtMs = lastEvent?.created_at
-      ? Date.parse(lastEvent.created_at)
-      : rawLastEvent?.created_at
-        ? Date.parse(rawLastEvent.created_at)
-        : startedAtMs;
+    const parseFiniteTs = (raw: string | undefined, fallback: number): number => {
+      if (!raw) return fallback;
+      const ms = Date.parse(raw);
+      return Number.isFinite(ms) && ms > 0 ? ms : fallback;
+    };
+    const startedAtMs = parseFiniteTs(firstTs, nowMs);
+    const rawUpdatedAtMs = parseFiniteTs(lastEvent?.created_at || rawLastEvent?.created_at, startedAtMs);
+    const updatedAtMs = Math.max(startedAtMs, rawUpdatedAtMs);
 
     let latestSteps: TaskProgressItem[] = [];
     let latestFocus = '';
@@ -326,8 +352,9 @@ export class TaskProgressService {
 
     for (let i = 0; i < turnEvents.length; i++) {
       const ev = turnEvents[i];
-      const evTs = ev.created_at ? Date.parse(ev.created_at) : updatedAtMs;
-      const nextTs = turnEvents[i + 1]?.created_at ? Date.parse(turnEvents[i + 1].created_at!) : null;
+      const evTs = parseFiniteTs(ev.created_at, updatedAtMs);
+      const parsedNext = turnEvents[i + 1]?.created_at ? Date.parse(turnEvents[i + 1].created_at!) : Number.NaN;
+      const nextTs = Number.isFinite(parsedNext) && parsedNext > 0 ? parsedNext : null;
 
       if (ev.type === 'ERROR_MESSAGE' || ev.status === 'ERROR') {
         errorCount++;

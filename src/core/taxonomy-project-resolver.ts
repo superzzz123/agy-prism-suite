@@ -85,11 +85,12 @@ function sameWorkspaceOrLegacyUncPath(a: string, b: string): boolean {
   const normA = normalizeWorkspacePathKey(a);
   const normB = normalizeWorkspacePathKey(b);
   if (normA && normB && normA === normB) return true;
+  // 仅当一端为显式 UNC 键（unc://）且另一端为旧版 `//server/share` 写法时做只读兼容匹配；
+  // 绝不允许两条 `//...` POSIX 路径借 legacy 小写化折叠大小写，亦不跨平台桥接 POSIX 与 UNC。
   const legacyA = deriveLegacyUncPathKey(a);
+  if (legacyA && normB && normB.startsWith('unc://') && legacyA === normB) return true;
   const legacyB = deriveLegacyUncPathKey(b);
-  if (legacyA && normB && legacyA === normB) return true;
-  if (normA && legacyB && normA === legacyB) return true;
-  if (legacyA && legacyB && legacyA === legacyB) return true;
+  if (legacyB && normA && normA.startsWith('unc://') && normA === legacyB) return true;
   return false;
 }
 
@@ -255,7 +256,7 @@ export function normalizeTaxonomyProjectArgs(
     const folderId = typeof body.folderId === 'string' ? body.folderId.trim() : '';
     const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
     if (folderId && conversationId) {
-      const summaryRow = summaries.get(conversationId);
+      const summaryRow = summaries.get(conversationId) ?? summaries.get(conversationId.toLowerCase());
       let realPid = normalizeUuidProjectKey(summaryRow?.projectId || '');
       if (!realPid && Array.isArray(summaryRow?.workspacePaths)) {
         for (const ws of summaryRow.workspacePaths) {
@@ -419,16 +420,27 @@ export function collectEquivalentProjectKeysForAction(
     ? baseKey
     : resolveUniqueProjectUuidForPath(baseKey, index) || (!isPathLikeProjectKey(baseKey) ? uniqueIdsByLabel.get(baseKey) || '' : '');
   if (!canonicalUuid) {
-    // 无官方 UUID 时（如离线或共享目录历史分区），仅允许按同一规范化路径归并尾斜杠/分隔符/历史 UNC 变体
+    // 无官方 UUID 时（如离线或共享目录历史分区），按规范化路径归并尾斜杠/分隔符变体；
+    // 若 baseKey 为 `//...`，绝不同时桥接 POSIX `/...` 与 Windows `unc://...` 两个互不兼容的命名空间。
     const baseNormPath = normalizeWorkspacePathKey(baseKey);
     if (!baseNormPath) return [];
-    const equivalent = new Set<string>([baseKey]);
+    const exactNormMatches: string[] = [];
+    const uncLegacyMatches: string[] = [];
     for (const folder of taxonomy.folders) {
       const fk = folder.projectKey.trim();
       if (!fk || UUID_RE.test(fk)) continue;
-      if (sameWorkspaceOrLegacyUncPath(fk, baseKey)) {
-        equivalent.add(fk);
+      const fn = normalizeWorkspacePathKey(fk);
+      if (fn && fn === baseNormPath) {
+        exactNormMatches.push(fk);
+      } else if (sameWorkspaceOrLegacyUncPath(fk, baseKey)) {
+        uncLegacyMatches.push(fk);
       }
+    }
+    const equivalent = new Set<string>([baseKey]);
+    if (exactNormMatches.some((k) => k !== baseKey)) {
+      for (const k of exactNormMatches) equivalent.add(k);
+    } else {
+      for (const k of uncLegacyMatches) equivalent.add(k);
     }
     return equivalent.size > 1 ? [...equivalent] : [];
   }

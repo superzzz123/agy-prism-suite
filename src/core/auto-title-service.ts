@@ -118,7 +118,8 @@ interface ModelInvokeResult {
 
 const ALLOWED_EMOJIS = ['🎬', '🧩', '🔎', '📝', '📅', '🎨', '⚙️', '💬'];
 const GREETING_REGEX = /^(hi|hello|hey|你好|您好|在吗|测试|test|ok|好的|收到|谢谢|thanks|继续|👍|嗯|1)$/i;
-const SENSITIVE_TITLE_REGEX = /(https?:\/\/|\/Users\/|\/home\/|C:\\|sk-[a-zA-Z0-9]|ghp_|AKIA|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
+const SENSITIVE_TITLE_REGEX =
+  /(https?:\/\/|\/Users\/|\/home\/|[A-Z]:\\|(?<![a-zA-Z0-9_])sk-[a-zA-Z0-9]|gh[po]_|github_pat_|glpat-|AIza|AKIA|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
 const STALE_LOCK_MS = 300_000;
 const MAX_TITLE_STDOUT_CHARS = 512 * 1024;
 const MAX_TITLE_STDERR_CHARS = 16 * 1024;
@@ -973,10 +974,22 @@ export async function runAutoTitleWorker(options: {
       };
     }
 
-    // 写回前二次竞态检查：若模型生成期间用户手动修改了标题，放弃本次陈旧结果绝不覆盖
+    // 写回前二次竞态检查：若模型生成期间用户手动修改了标题（或复检 RPC 失败无法确认未改名），保守放弃写入
     if (!forceApply && autoCfg.respectManualRename) {
       const latestConvRes = await callConversationServiceRpc<ConvResp>('GetConversation', { conversationId });
-      const latestConv = latestConvRes.ok ? unwrapConversation(latestConvRes.data) : null;
+      if (!latestConvRes.ok) {
+        return {
+          ok: false,
+          status: 'error',
+          reason: `写回前标题复检失败，已保守跳过防覆盖：${latestConvRes.error || latestConvRes.status}`,
+          modelUsed: cliModel,
+          effortUsed: effectiveEffort,
+          ruleMode,
+          rulePreset,
+          ruleLabel
+        };
+      }
+      const latestConv = unwrapConversation(latestConvRes.data);
       const latestTitle = (latestConv?.annotations?.title || latestConv?.state?.summary || '').trim();
       if (latestTitle && latestTitle !== currentTitle) {
         saveThreadState(dataDir, {
@@ -1001,10 +1014,10 @@ export async function runAutoTitleWorker(options: {
       }
     }
 
-    // 写回前仅登记 pendingTitle，保留旧指纹与轮次，确保 UpdateConversation 失败时后续仍可重试
+    // 写回前仅登记 pendingTitle，保留原锁定态、旧指纹与轮次，确保 UpdateConversation 失败时不误解锁原锁定会话
     saveThreadState(dataDir, {
       conversationId,
-      locked: false,
+      locked: Boolean(prevState?.locked),
       lastSeenTitle: currentTitle,
       pendingTitle: validTitle,
       lastFingerprint: prevState?.lastFingerprint ?? '',

@@ -3,7 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeUuidProjectKey } from '../shared/path-key.js';
+import { assertSafeRegexPattern } from '../shared/security-utils.js';
 import type { ProjectFolderNode, SessionMetaOverride, SessionTagDef, SessionTaxonomyStore, TaxonomyAutoRule } from '../shared/types.js';
+
+const MAX_FOLDER_DEPTH = 32;
 
 function clean(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
@@ -49,49 +52,9 @@ function validateParent(store: SessionTaxonomyStore, projectKey: string, parentI
   if (parentId && folderById(store, parentId).projectKey !== projectKey) throw new Error('不能使用其他项目的父目录');
 }
 
-/** 按语法结构拒绝嵌套量词、反向引用与多段无界重叠量词，转义字符和字符类不作为分组处理。 */
+/** 复用共享抗 ReDoS 安全正则校验（覆盖前导零量词、多段重叠量词、可选分支爆炸与反向引用）。 */
 function validateRegex(pattern: string): void {
-  if (pattern.length > 200) throw new Error('正则表达式不能超过 200 个字符');
-  try { new RegExp(pattern, 'i'); } catch { throw new Error('正则表达式语法不合法'); }
-  const groups: Array<{ repeated: boolean; alternative: boolean; unboundedCount: number }> = [
-    { repeated: false, alternative: false, unboundedCount: 0 }
-  ];
-  let inClass = false;
-  for (let index = 0; index < pattern.length; index += 1) {
-    const ch = pattern[index];
-    if (ch === '\\') {
-      const next = pattern[index + 1] ?? '';
-      if (/[1-9]/.test(next) || (next === 'k' && pattern[index + 2] === '<')) {
-        throw new Error('正则表达式不能包含反向引用');
-      }
-      index += 1;
-      continue;
-    }
-    if (ch === '[') inClass = true;
-    if (inClass) { if (ch === ']') inClass = false; continue; }
-    if (ch === '(') groups.push({ repeated: false, alternative: false, unboundedCount: 0 });
-    else if (ch === ')' && groups.length > 1) {
-      const group = groups.pop()!;
-      // 仅对可能产生多次重复回溯的量词拦截，放行安全的可选分组（如 (fix|bug)?）。
-      const repeats = /^(?:[+*]|\{(?:\d+,|[2-9]\d*|1\d+)\})/.test(pattern.slice(index + 1));
-      if (repeats && (group.repeated || group.alternative)) throw new Error('正则表达式包含危险嵌套量词或重复分支');
-      groups.at(-1)!.repeated ||= group.repeated || repeats;
-      groups.at(-1)!.alternative ||= group.alternative;
-      if (repeats) {
-        groups.at(-1)!.unboundedCount += 1;
-        if (groups.at(-1)!.unboundedCount >= 4) throw new Error('正则表达式包含过多重叠无界量词');
-      }
-    } else if (ch === '|') {
-      groups.at(-1)!.alternative = true;
-      groups.at(-1)!.unboundedCount = 0;
-    } else if (ch === '+' || ch === '*' || (ch === '?' && pattern[index - 1] !== '(') || (ch === '{' && /\d/.test(pattern[index + 1] ?? ''))) {
-      groups.at(-1)!.repeated = true;
-      if (ch === '+' || ch === '*' || (ch === '{' && /^\{\d+,\}/.test(pattern.slice(index)))) {
-        groups.at(-1)!.unboundedCount += 1;
-        if (groups.at(-1)!.unboundedCount >= 4) throw new Error('正则表达式包含过多重叠无界量词');
-      }
-    }
-  }
+  assertSafeRegexPattern(pattern, 'i', 200);
 }
 
 function normalizedRule(store: SessionTaxonomyStore, input: Omit<TaxonomyAutoRule, 'id'> & { id?: string }): TaxonomyAutoRule {
@@ -125,14 +88,42 @@ function normalizeStore(raw: unknown): SessionTaxonomyStore {
       createdAtMs: number(item.createdAtMs), updatedAtMs: number(item.updatedAtMs) });
   }
   const folders = new Map(store.folders.map((item) => [item.id, item]));
+  const verifiedDepth = new Map<string, number>();
   for (const folder of store.folders) {
-    const seen = new Set([folder.id]);
-    let current = folder;
-    while (current.parentId) {
+    if (verifiedDepth.has(folder.id)) continue;
+    const path: ProjectFolderNode[] = [];
+    const seen = new Set<string>();
+    let current: ProjectFolderNode | undefined = folder;
+    let baseDepth = 0;
+    while (current) {
+      if (verifiedDepth.has(current.id)) {
+        baseDepth = verifiedDepth.get(current.id)!;
+        break;
+      }
+      path.push(current);
+      seen.add(current.id);
+      if (!current.parentId) break;
       const parent = folders.get(current.parentId);
-      if (!parent || parent.projectKey !== folder.projectKey || seen.has(parent.id)) { current.parentId = null; break; }
-      seen.add(parent.id);
+      if (!parent || parent.projectKey !== current.projectKey || seen.has(parent.id)) {
+        current.parentId = null;
+        break;
+      }
       current = parent;
+    }
+    // 自根向下回填深度，超过 MAX_FOLDER_DEPTH 的节点自动提升为同项目根分区防深链栈溢出
+    let depth = baseDepth;
+    for (let i = path.length - 1; i >= 0; i -= 1) {
+      const node = path[i];
+      if (!node.parentId) {
+        depth = 0;
+      } else {
+        depth += 1;
+        if (depth > MAX_FOLDER_DEPTH) {
+          node.parentId = null;
+          depth = 0;
+        }
+      }
+      verifiedDepth.set(node.id, depth);
     }
   }
   const tagIds = new Set<string>();
@@ -478,9 +469,14 @@ export function assignSessionTaxonomy(store: SessionTaxonomyStore, conversationI
       if (prevFolder && prevFolder.projectKey !== folder.projectKey) throw new Error('会话与目录必须属于同一项目');
     }
   }
-  const session: SessionMetaOverride = { ...previous, conversationId: id, folderId, updatedAtMs: Date.now(),
-    ...(patch.tags === undefined ? {} : { tags: strings(patch.tags) }),
-    ...(patch.sortOrder === undefined ? {} : { sortOrder: number(patch.sortOrder) }) };
+  const session: SessionMetaOverride = {
+    ...previous,
+    conversationId: id,
+    folderId,
+    tags: patch.tags === undefined ? (previous?.tags ? [...previous.tags] : []) : strings(patch.tags),
+    updatedAtMs: Date.now(),
+    ...(patch.sortOrder === undefined ? {} : { sortOrder: number(patch.sortOrder) })
+  };
   // 排序序号仅在原分区内有效，跨分区未指定新序号时清除残留。
   if (movedFolder && patch.sortOrder === undefined) delete session.sortOrder;
   const orderMap = !movedFolder ? store.orderMap : Object.fromEntries(Object.entries(store.orderMap).map(([key, ids]) => [key, ids.filter((item) => item !== id)]));
@@ -504,8 +500,9 @@ export function reorderSessionsInFolder(store: SessionTaxonomyStore, folderKey: 
     }
     const idSet = new Set(ids);
     const prevOrder = (store.orderMap[''] ?? []).filter((id) => Object.hasOwn(sessions, id) && (sessions[id].folderId ?? '') === '' && !idSet.has(id));
-    ids.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: now }; });
-    return changed(store, { sessions, orderMap: { ...store.orderMap, '': [...ids, ...prevOrder] } });
+    const mergedOrder = [...ids, ...prevOrder];
+    mergedOrder.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: now }; });
+    return changed(store, { sessions, orderMap: { ...store.orderMap, '': mergedOrder } });
   }
   for (const id of ids) {
     if (!Object.hasOwn(sessions, id) || (sessions[id].folderId ?? '') !== folderKey) throw new Error('只能对同一目录分区内的会话排序');
@@ -534,11 +531,12 @@ export function evaluateAutoRules(title: string, projectKey: string, store: Sess
   const matchedRuleIds: string[] = [];
   const tags = new Set<string>();
   let folderId: string | undefined;
+  const normalizedKey = cleanProjectKey(projectKey);
   const folderProjectById = new Map(store.folders.map((folder) => [folder.id, folder.projectKey]));
   const titleLower = title.toLowerCase();
   const titleSlice = title.slice(0, 4096);
   for (const rule of store.autoRules) {
-    if (rule.enabled !== true || (rule.projectKey && rule.projectKey !== projectKey)) continue;
+    if (rule.enabled !== true || (rule.projectKey && rule.projectKey !== normalizedKey)) continue;
     let matches = false;
     try {
       if (!rule.pattern.trim()) continue;
@@ -551,7 +549,7 @@ export function evaluateAutoRules(title: string, projectKey: string, store: Sess
     if (!matches) continue;
     matchedRuleIds.push(rule.id);
     strings(rule.addTags).forEach((tag) => tags.add(tag));
-    if (!folderId && rule.targetFolderId && folderProjectById.get(rule.targetFolderId) === projectKey) folderId = rule.targetFolderId;
+    if (!folderId && rule.targetFolderId && folderProjectById.get(rule.targetFolderId) === normalizedKey) folderId = rule.targetFolderId;
   }
   return { matchedRuleIds, ...(folderId ? { folderId } : {}), tags: [...tags] };
 }

@@ -89,13 +89,13 @@ const TWELVE_HOURS_MS = 12 * 3_600_000;
 const SEVEN_DAYS_MS = 7 * 24 * 3_600_000;
 
 /** 展示用窗口排序权重：先 5 小时窗口，再 7 天周窗口，其余保持原序 */
-function quotaWindowSortRank(windowName: string): number {
+export function quotaWindowSortRank(windowName: string): number {
   if (windowName === '5h' || /5h|5\s*hour|five/i.test(windowName)) return 0;
   if (windowName === 'weekly' || /week|7d|7\s*day/i.test(windowName)) return 1;
   return 2;
 }
 
-/** 兼容 Antigravity v2.39：优先使用结构化 window 字段，缺失时按 resetTime 距今时长（>12h 为周窗）兜底判定 */
+/** 兼容 Antigravity v2.39：优先使用结构化 window 与显式文案标识，缺失时按 resetTime 距今时长（>12h 为周窗）兜底判定 */
 export function resolveQuotaWindowKind(
   rawWindow: string | undefined,
   resetAtMs: number | null,
@@ -108,13 +108,14 @@ export function resolveQuotaWindowKind(
     if (/^(?:weekly|week|7d|7\s*day|seven[_ -]?day)/i.test(cleaned)) return 'weekly';
     return cleaned;
   }
-  if (resetAtMs !== null && Number.isFinite(resetAtMs)) {
+  // 显式文案标注（如 "Weekly Quota"）优先于 12 小时时长启发式，防止周窗进入最后 12 小时被翻转为 5h
+  if (/week|7d|7\s*day/i.test(fallbackText)) return 'weekly';
+  if (/5h|5\s*hour/i.test(fallbackText)) return '5h';
+  if (resetAtMs !== null && Number.isFinite(resetAtMs) && Number.isFinite(nowMs)) {
     const remainingMs = resetAtMs - nowMs;
     if (remainingMs > TWELVE_HOURS_MS) return 'weekly';
     if (remainingMs > 0) return '5h';
   }
-  if (/week|7d|7\s*day/i.test(fallbackText)) return 'weekly';
-  if (/5h|5\s*hour/i.test(fallbackText)) return '5h';
   return 'unknown';
 }
 
@@ -125,16 +126,23 @@ export function computeWeeklyPaceBenchmark(
   resetAtMs: number | null,
   nowMs: number
 ): { weeklyPaceExpectedPercent: number | null; weeklyPaceDeltaPercent: number | null } {
-  if (quotaWindowSortRank(windowKind) !== 1 || resetAtMs === null || !Number.isFinite(resetAtMs)) {
+  if (
+    quotaWindowSortRank(windowKind) !== 1 ||
+    resetAtMs === null ||
+    !Number.isFinite(resetAtMs) ||
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(remainingPercent)
+  ) {
     return { weeklyPaceExpectedPercent: null, weeklyPaceDeltaPercent: null };
   }
   const remainingWindowMs = resetAtMs - nowMs;
-  if (remainingWindowMs <= 0 || remainingWindowMs > SEVEN_DAYS_MS * 1.15) {
+  if (!Number.isFinite(remainingWindowMs) || remainingWindowMs <= 0 || remainingWindowMs > SEVEN_DAYS_MS * 1.15) {
     return { weeklyPaceExpectedPercent: null, weeklyPaceDeltaPercent: null };
   }
+  const clampedPct = Math.max(0, Math.min(100, remainingPercent));
   const ratio = Math.max(0, Math.min(1, remainingWindowMs / SEVEN_DAYS_MS));
   const expected = Number((ratio * 100).toFixed(1));
-  const delta = Number((remainingPercent - expected).toFixed(1));
+  const delta = Number((clampedPct - expected).toFixed(1));
   return { weeklyPaceExpectedPercent: expected, weeklyPaceDeltaPercent: delta };
 }
 
@@ -165,7 +173,17 @@ function loadSamples(filePath: string): QuotaSampleRecord[] {
   try {
     if (!existsSync(filePath)) return [];
     const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as QuotaSampleRecord[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is QuotaSampleRecord =>
+        Boolean(item && typeof item === 'object') &&
+        typeof item.bucketId === 'string' &&
+        typeof item.tsMs === 'number' &&
+        Number.isFinite(item.tsMs) &&
+        item.tsMs > 0 &&
+        typeof item.remainingPercent === 'number' &&
+        Number.isFinite(item.remainingPercent)
+    );
   } catch {
     return [];
   }
@@ -537,13 +555,18 @@ export class QuotaService {
       saveSamples(this.dataDir, samples);
     }
 
-    // 计算整体状态
+    // 计算整体状态（与 normalizeQuotaCache 保持严格 round-trip 一致）
     let overallState: QuotaState = 'unknown';
     const allStates = groups.map((g) => g.state).filter((s) => s !== 'unknown');
     if (allStates.includes('exhausted')) overallState = 'exhausted';
     else if (allStates.includes('low')) overallState = 'low';
     else if (allStates.includes('available')) overallState = 'available';
-    else if (models.length > 0) overallState = 'available';
+    else if (models.length > 0) {
+      const modelStates = models.map((m) => m.state).filter((s) => s !== 'unknown');
+      if (modelStates.includes('exhausted')) overallState = 'exhausted';
+      else if (modelStates.includes('low')) overallState = 'low';
+      else overallState = 'available';
+    }
 
     return {
       fetchedAtMs: nowMs,

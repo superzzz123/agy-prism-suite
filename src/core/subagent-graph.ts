@@ -211,9 +211,16 @@ export function collectActiveSubagentCandidates(
     nowMs?: number;
   }
 ): string[] {
-  const maxCandidates = Math.max(1, Math.min(24, options?.maxCandidates ?? 12));
-  const nowMs = options?.nowMs ?? Date.now();
-  const recentWindowMs = options?.recentWindowMs ?? 30 * 60_000;
+  const rawMaxCandidates = options?.maxCandidates;
+  const maxCandidates =
+    typeof rawMaxCandidates === 'number' && Number.isFinite(rawMaxCandidates)
+      ? Math.max(1, Math.min(24, Math.trunc(rawMaxCandidates)))
+      : 12;
+  const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const recentWindowMs =
+    typeof options?.recentWindowMs === 'number' && Number.isFinite(options.recentWindowMs) && options.recentWindowMs > 0
+      ? options.recentWindowMs
+      : 30 * 60_000;
   const brainRoot = options?.brainRoot || join(homedir(), '.gemini', 'antigravity', 'brain');
   const rootSet = options?.rootConversationIds?.length
     ? new Set(options.rootConversationIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
@@ -300,8 +307,14 @@ export function buildSubagentAttribution(
   const desktopBrain = options?.brainRoot || join(home, '.gemini', 'antigravity', 'brain');
   const cliBrain = options?.cliBrainRoot || join(home, '.gemini', 'antigravity-cli', 'brain');
   const brainRoot = parentSession.source === 'cli' ? cliBrain : desktopBrain;
-  const maxDepth = options?.maxDepth ?? 4;
-  const maxNodes = options?.maxNodes ?? 24;
+  const maxDepth =
+    typeof options?.maxDepth === 'number' && Number.isFinite(options.maxDepth)
+      ? Math.max(1, Math.min(8, Math.trunc(options.maxDepth)))
+      : 4;
+  const maxNodes =
+    typeof options?.maxNodes === 'number' && Number.isFinite(options.maxNodes)
+      ? Math.max(1, Math.min(64, Math.trunc(options.maxNodes)))
+      : 24;
 
   const summaries = analytics.readSummariesMap();
   const summariesLower = new Map<string, ReturnType<typeof summaries.get>>();

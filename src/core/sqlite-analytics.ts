@@ -498,7 +498,7 @@ export class SqliteAnalyticsService {
       this.summariesCache = null;
       return map;
     }
-    if (this.summariesCache?.stamp === fingerprint.stamp) return this.summariesCache.rows;
+    if (this.summariesCache?.stamp === fingerprint.stamp) return new Map(this.summariesCache.rows);
 
     let db: SqliteDatabase | null = null;
     try {
@@ -1029,18 +1029,25 @@ export class SqliteAnalyticsService {
       const ts = allTurns[i].timestampMs;
       if (ts && ts > 0) seenNextTs = ts;
     }
-    for (let i = 0; i < allTurns.length; i++) {
-      if (allTurns[i].timestampMs && allTurns[i].timestampMs! > 0) continue;
-      const prevTs = i > 0 ? allTurns[i - 1].timestampMs : null;
-      const nextTs = nextValidTs[i];
-      if (prevTs && nextTs) {
-        allTurns[i].timestampMs = Math.round((prevTs + nextTs) / 2);
-      } else if (prevTs) {
-        allTurns[i].timestampMs = prevTs + 15_000;
-      } else if (nextTs) {
-        allTurns[i].timestampMs = Math.max(1, nextTs - 15_000);
-      } else {
-        allTurns[i].timestampMs = endFallback - (allTurns.length - 1 - i) * 30_000;
+    const hasAnyRealTs = allTurns.some((t) => Boolean(t.timestampMs && t.timestampMs > 0));
+    if (!hasAnyRealTs) {
+      for (let i = 0; i < allTurns.length; i++) {
+        allTurns[i].timestampMs = Math.max(1, endFallback - (allTurns.length - 1 - i) * 30_000);
+      }
+    } else {
+      for (let i = 0; i < allTurns.length; i++) {
+        if (allTurns[i].timestampMs && allTurns[i].timestampMs! > 0) continue;
+        const prevTs = i > 0 ? allTurns[i - 1].timestampMs : null;
+        const nextTs = nextValidTs[i];
+        if (prevTs && nextTs) {
+          allTurns[i].timestampMs = Math.round((prevTs + nextTs) / 2);
+        } else if (prevTs) {
+          allTurns[i].timestampMs = prevTs + 15_000;
+        } else if (nextTs) {
+          allTurns[i].timestampMs = Math.max(1, nextTs - 15_000);
+        } else {
+          allTurns[i].timestampMs = Math.max(1, endFallback - (allTurns.length - 1 - i) * 30_000);
+        }
       }
     }
 
@@ -1053,7 +1060,7 @@ export class SqliteAnalyticsService {
       key: c.key,
       label: c.label,
       tokens: c.tokens,
-      percent: max > 0 ? Number(((c.tokens / max) * 100).toFixed(1)) : 0,
+      percent: max > 0 ? Number(Math.max(0, Math.min(100, (c.tokens / max) * 100)).toFixed(1)) : 0,
       children: c.children
     }));
 
@@ -2143,27 +2150,30 @@ export class SqliteAnalyticsService {
         addDimAgg(sourceAgg, srcLabel, srcLabel, dimPayload);
         addDimAgg(modelProviderAgg, mpKey, mpKey, dimPayload);
 
-        if (recentRequests.length < maxRequests * 3) {
-          recentRequests.push({
-            timestampMs: ts,
-            conversationId: f.conversationId,
-            conversationTitle: title,
-            source: f.source,
-            modelName: mKey,
-            inputTokens: g.inputTokens,
-            cacheReadTokens: g.cacheReadTokens,
-            totalInputTokens: promptSum,
-            outputTokens: g.outputTokens,
-            thinkingTokens: g.thinkingTokens,
-            cacheHitRate: hitRate,
-            costUsd: Number(cost.toFixed(4)),
-            ttftMs: g.ttftMs,
-            streamingMs: g.streamingMs,
-            durationMs: g.durationMs,
-            tps,
-            status: g.status,
-            cacheDropped
-          });
+        const recentCap = Math.max(10, maxRequests * 3);
+        recentRequests.push({
+          timestampMs: ts,
+          conversationId: f.conversationId,
+          conversationTitle: title,
+          source: f.source,
+          modelName: mKey,
+          inputTokens: g.inputTokens,
+          cacheReadTokens: g.cacheReadTokens,
+          totalInputTokens: promptSum,
+          outputTokens: g.outputTokens,
+          thinkingTokens: g.thinkingTokens,
+          cacheHitRate: hitRate,
+          costUsd: Number(cost.toFixed(4)),
+          ttftMs: g.ttftMs,
+          streamingMs: g.streamingMs,
+          durationMs: g.durationMs,
+          tps,
+          status: g.status,
+          cacheDropped
+        });
+        if (recentRequests.length > recentCap * 2) {
+          recentRequests.sort((a, b) => b.timestampMs - a.timestampMs);
+          recentRequests.length = recentCap;
         }
       }
 

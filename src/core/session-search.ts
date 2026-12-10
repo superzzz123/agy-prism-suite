@@ -366,12 +366,17 @@ export function groupSessionsByLifecycle(
   const projectLabels: Record<string, string> = {};
   for (const item of items) {
     counts[item.lifecycle]++;
-    if (item.projectId) projectLabels[item.projectId] = item.workspace || item.projectId;
+    if (item.projectId && (item.workspace || !projectLabels[item.projectId])) {
+      projectLabels[item.projectId] = item.workspace || item.projectId;
+    }
     const groupKey = item.projectId || item.workspace || '未绑定工作区';
     const workspace = item.workspace || '未绑定工作区';
     // 路径等旧式项目键保留原有五字段结构，只有独立身份才额外透传 projectId。
     const project = projects.get(groupKey) ?? { workspace, active: 0, dormant: 0, archived: 0, total: 0,
       ...(item.projectId && item.projectId !== workspace ? { projectId: item.projectId } : {}) };
+    if (project.workspace === '未绑定工作区' && item.workspace) {
+      project.workspace = item.workspace;
+    }
     project[item.lifecycle]++;
     project.total++;
     projects.set(groupKey, project);
@@ -388,8 +393,13 @@ export class SessionSearchService {
   }
 
   async listSessions(options?: { includeArchived?: boolean; pageSize?: number }): Promise<SessionListItem[]> {
+    const rawPageSize = options?.pageSize;
+    const pageSize =
+      typeof rawPageSize === 'number' && Number.isFinite(rawPageSize)
+        ? Math.min(100, Math.max(10, Math.trunc(rawPageSize)))
+        : 60;
     const res = await callConversationServiceRpc<ListConversationsResp>('ListConversations', {
-      pageSize: Math.min(100, Math.max(10, options?.pageSize ?? 60)),
+      pageSize,
       includeArchived: Boolean(options?.includeArchived)
     });
 
@@ -441,7 +451,7 @@ export class SessionSearchService {
   async batchArchiveSessions(conversationIds: string[], archived = true): Promise<{
     ok: boolean; requested: number; succeeded: number; failed: number; errors: Array<{ conversationId: string; error: string }>;
   }> {
-    const ids = [...new Set(conversationIds.map((id) => id.trim()))];
+    const ids = [...new Set((Array.isArray(conversationIds) ? conversationIds : []).filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))];
     const errors: Array<{ conversationId: string; error: string }> = [];
     // 超限整批拒绝，绝不静默丢弃第 31 条以后的请求。
     if (ids.length > 30) {
@@ -498,6 +508,7 @@ export class SessionSearchService {
           starred: sess.starred,
           archived: sess.archived
         });
+        if (hits.length >= limit) break;
       }
 
       if (!isSafeConversationId(sess.conversationId)) continue;

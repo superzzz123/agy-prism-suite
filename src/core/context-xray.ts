@@ -159,7 +159,7 @@ export function computeCacheTtlStatus(params: {
   nowMs?: number;
   locale?: string;
 }): CacheTtlStatus {
-  const nowMs = params.nowMs ?? Date.now();
+  const nowMs = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
   const base = resolveDefaultTtlSec(params.modelName);
   const overrides = params.overridesSec ?? {};
   const modelKey = (params.modelName || '').trim().toLowerCase();
@@ -167,13 +167,27 @@ export function computeCacheTtlStatus(params: {
   let ttlSec = base.ttlSec;
   let ttlSource: CacheTtlStatus['ttlSource'] = 'default';
 
-  if (typeof overrides[modelKey] === 'number' && overrides[modelKey] >= 30) {
-    ttlSec = overrides[modelKey];
+  const readSafeOverride = (key: string): number | null => {
+    if (!key || !Object.hasOwn(overrides, key)) return null;
+    const val = overrides[key];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 30) return null;
+    return Math.min(3600, Math.round(val));
+  };
+  const modelOverride = readSafeOverride(modelKey);
+  const familyOverride = readSafeOverride(base.family);
+
+  if (modelOverride !== null) {
+    ttlSec = modelOverride;
     ttlSource = 'override';
-  } else if (typeof overrides[base.family] === 'number' && overrides[base.family] >= 30) {
-    ttlSec = overrides[base.family];
+  } else if (familyOverride !== null) {
+    ttlSec = familyOverride;
     ttlSource = 'override';
-  } else if (typeof params.calibratedTtlSec === 'number' && params.calibratedTtlSec >= 45 && params.calibratedTtlSec <= 900) {
+  } else if (
+    typeof params.calibratedTtlSec === 'number' &&
+    Number.isFinite(params.calibratedTtlSec) &&
+    params.calibratedTtlSec >= 45 &&
+    params.calibratedTtlSec <= 900
+  ) {
     ttlSec = Math.round(params.calibratedTtlSec);
     ttlSource = 'calibrated';
   }
@@ -216,7 +230,7 @@ export function computeCacheTtlStatus(params: {
     }
   }
 
-  if (!params.lastRequestAtMs || params.lastRequestAtMs <= 0) {
+  if (typeof params.lastRequestAtMs !== 'number' || !Number.isFinite(params.lastRequestAtMs) || params.lastRequestAtMs <= 0) {
     return {
       modelName: params.modelName || 'Unknown',
       modelFamily: base.family,
@@ -434,13 +448,15 @@ export function buildContextXrayReport(
     }
   }
   const observedMedian = computeMedian(compactPeakSamples);
-  let observedCeilingTokens = session.contextMaxTokens;
+  const safeUsedTokens = Number.isFinite(session.contextUsedTokens) ? Math.max(0, session.contextUsedTokens) : 0;
+  let observedCeilingTokens =
+    typeof session.contextMaxTokens === 'number' && Number.isFinite(session.contextMaxTokens) ? session.contextMaxTokens : 0;
   let ceilingSource: ContextXrayReport['ceilingSource'] = 'reported_max';
-  if (observedMedian && observedMedian > 0) {
-    observedCeilingTokens = Math.max(observedMedian, session.contextUsedTokens);
+  if (observedMedian && Number.isFinite(observedMedian) && observedMedian > 0) {
+    observedCeilingTokens = Math.max(observedMedian, safeUsedTokens);
     ceilingSource = 'observed_median';
   } else if (observedCeilingTokens <= 0) {
-    observedCeilingTokens = Math.max(200_000, session.contextUsedTokens);
+    observedCeilingTokens = Math.max(200_000, safeUsedTokens);
     ceilingSource = 'default_fallback';
   }
 
@@ -552,10 +568,13 @@ export function buildContextXrayReport(
     locale: options?.locale
   });
 
+  const fallbackPct = Number.isFinite(session.contextUsagePercent)
+    ? Math.max(0, Math.min(100, session.contextUsagePercent))
+    : 0;
   const usagePercent =
     observedCeilingTokens > 0
-      ? Number(Math.min(100, (session.contextUsedTokens / observedCeilingTokens) * 100).toFixed(1))
-      : session.contextUsagePercent;
+      ? Number(Math.max(0, Math.min(100, (safeUsedTokens / observedCeilingTokens) * 100)).toFixed(1))
+      : fallbackPct;
 
   return {
     conversationId: session.conversationId,

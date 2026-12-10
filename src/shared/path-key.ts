@@ -45,12 +45,26 @@ function collapsePathSegments(rawSegments: readonly string[]): string[] {
   return out;
 }
 
+function trimTrailingSegmentSpaces(segments: string[]): string[] {
+  const out = [...segments];
+  while (out.length > 0) {
+    const last = out[out.length - 1].replace(/\s+$/, '');
+    if (last.length === 0) {
+      out.pop();
+      continue;
+    }
+    out[out.length - 1] = last;
+    break;
+  }
+  return out;
+}
+
 /** 校验并规整 UNC 路径片段：`host`/`share` 均不可为空或 `.`/`..`，且尾段 `..` 不得越出 share 根。 */
 function formatNormalizedUnc(hostRaw: string, tailRaw: readonly string[]): string {
   const host = hostRaw.trim();
   if (!host || host === '.' || host === '..') return '';
   const nonEmpty = tailRaw.filter((s) => s.length > 0);
-  const share = nonEmpty[0] ?? '';
+  const share = (nonEmpty[0] ?? '').trim();
   if (!share || share === '.' || share === '..') return '';
   const tail: string[] = [];
   for (const seg of nonEmpty.slice(1)) {
@@ -63,7 +77,8 @@ function formatNormalizedUnc(hostRaw: string, tailRaw: readonly string[]): strin
     }
     tail.push(seg);
   }
-  const joined = tail.length > 0 ? `unc://${host}/${share}/${tail.join('/')}` : `unc://${host}/${share}`;
+  const cleanTail = trimTrailingSegmentSpaces(tail);
+  const joined = cleanTail.length > 0 ? `unc://${host}/${share}/${cleanTail.join('/')}` : `unc://${host}/${share}`;
   return joined.toLowerCase();
 }
 
@@ -130,7 +145,7 @@ export function normalizeWorkspacePathKey(raw: string): string {
     const unified = pathText.replace(/\\/g, '/');
     const drive = unified.slice(0, 2).toLowerCase();
     const rest = unified.slice(2);
-    const segments = collapsePathSegments(rest.split('/'));
+    const segments = trimTrailingSegmentSpaces(collapsePathSegments(rest.split('/')));
     return segments.length > 0 ? `${drive}/${segments.join('/')}`.toLowerCase() : `${drive}/`;
   }
 
@@ -143,7 +158,7 @@ export function normalizeWorkspacePathKey(raw: string): string {
 
   // 3. POSIX 绝对路径（含前导多斜杠，严格区分大小写且不受 Windows 宿主 path.resolve 盘符污染）
   if (pathText.startsWith('/')) {
-    const segments = collapsePathSegments(pathText.split('/'));
+    const segments = trimTrailingSegmentSpaces(collapsePathSegments(pathText.split('/')));
     return segments.length > 0 ? `/${segments.join('/')}` : '/';
   }
 
@@ -208,6 +223,12 @@ export function extractPathBasename(raw: string): string {
   return segs.at(-1) ?? '';
 }
 
+/** 兼容旧版落盘的 `//server/share/...` 历史 UNC 键：仅作只读查询回退。 */
+function deriveLegacyUncAliasKey(rawKey: string): string {
+  if (!/^\/\/[^/\s]+\/[^/\s]+/.test(rawKey)) return '';
+  return normalizeWorkspacePathKey(`\\\\${rawKey.slice(2).replace(/\//g, '\\')}`);
+}
+
 /** 在前端 `projectAliases` 表中查找路径键对应的规范化官方项目 UUID（严格沿用服务端路径归一化口径）。 */
 export function resolveCanonicalAliasFromMap(rawKey: string, aliases?: Record<string, string>): string {
   const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
@@ -218,13 +239,18 @@ export function resolveCanonicalAliasFromMap(rawKey: string, aliases?: Record<st
     return normalizeUuidProjectKey(aliases[trimmed]);
   }
   const norm = normalizeWorkspacePathKey(trimmed);
-  if (!norm) return trimmed;
-  if (Object.hasOwn(aliases, norm) && typeof aliases[norm] === 'string' && aliases[norm].trim()) {
+  const legacyUnc = deriveLegacyUncAliasKey(trimmed);
+  if (!norm && !legacyUnc) return trimmed;
+  if (norm && Object.hasOwn(aliases, norm) && typeof aliases[norm] === 'string' && aliases[norm].trim()) {
     return normalizeUuidProjectKey(aliases[norm]);
+  }
+  if (legacyUnc && Object.hasOwn(aliases, legacyUnc) && typeof aliases[legacyUnc] === 'string' && aliases[legacyUnc].trim()) {
+    return normalizeUuidProjectKey(aliases[legacyUnc]);
   }
   for (const [aliasKey, targetKey] of Object.entries(aliases)) {
     if (typeof targetKey !== 'string' || !targetKey.trim() || UUID_PROJECT_KEY_RE.test(aliasKey.trim())) continue;
-    if (normalizeWorkspacePathKey(aliasKey) === norm) {
+    const aliasNorm = normalizeWorkspacePathKey(aliasKey);
+    if ((norm && aliasNorm === norm) || (legacyUnc && aliasNorm.startsWith('unc://') && aliasNorm === legacyUnc)) {
       return normalizeUuidProjectKey(targetKey);
     }
   }
