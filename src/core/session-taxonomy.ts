@@ -243,8 +243,34 @@ export function createFolder(
     }
   }
   const now = Date.now();
+  const isSibling = (item: ProjectFolderNode) =>
+    allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId;
+  // 未显式指定 sortOrder 时，新增分区默认排在同级首位（sortOrder = 0），其余已有兄弟保持相对次序顺延为 1, 2, 3...
+  if (input.sortOrder === undefined) {
+    const siblings = store.folders.filter(isSibling).sort(compareFolders);
+    const shiftedOrder = new Map<string, number>();
+    siblings.forEach((item, index) => shiftedOrder.set(item.id, index + 1));
+    const folder: ProjectFolderNode = {
+      id: randomUUID(),
+      projectKey,
+      parentId,
+      name: required(input.name, '目录名称'),
+      color: clean(input.color) || undefined,
+      sortOrder: 0,
+      createdAtMs: now,
+      updatedAtMs: now
+    };
+    const nextFolders = [
+      folder,
+      ...store.folders.map((item) => {
+        const nextSort = shiftedOrder.get(item.id);
+        return nextSort === undefined || item.sortOrder === nextSort ? item : { ...item, sortOrder: nextSort };
+      })
+    ];
+    return { store: changed(store, { folders: nextFolders }), folder };
+  }
   const nextOrder = store.folders
-    .filter((item) => allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId)
+    .filter(isSibling)
     .reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
   const folder: ProjectFolderNode = { id: randomUUID(), projectKey, parentId, name: required(input.name, '目录名称'),
     color: clean(input.color) || undefined, sortOrder: number(input.sortOrder, nextOrder),
@@ -513,6 +539,35 @@ export function reorderSessionsInFolder(store: SessionTaxonomyStore, folderKey: 
   ids.push(...remaining.map((item) => item.conversationId));
   ids.forEach((id, sortOrder) => { sessions[id] = { ...sessions[id], sortOrder, updatedAtMs: now }; });
   return changed(store, { sessions, orderMap: { ...store.orderMap, [folderKey]: ids } });
+}
+
+/** 批量移除已永久删除或失效的会话归属记录，并同步清理 orderMap 中的悬空 ID */
+export function removeSessionTaxonomy(
+  store: SessionTaxonomyStore,
+  conversationIds: readonly string[]
+): { store: SessionTaxonomyStore; removedIds: string[] } {
+  const targetIds = new Set(
+    strings(conversationIds).filter((id) => id !== '__proto__' && id !== 'constructor' && id !== 'prototype')
+  );
+  if (!targetIds.size) return { store, removedIds: [] };
+  const removedIds: string[] = [];
+  const sessions: SessionTaxonomyStore['sessions'] = {};
+  for (const [cid, meta] of Object.entries(store.sessions)) {
+    if (targetIds.has(cid)) {
+      removedIds.push(cid);
+      continue;
+    }
+    sessions[cid] = meta;
+  }
+  let orderChanged = false;
+  const orderMap: Record<string, string[]> = {};
+  for (const [key, list] of Object.entries(store.orderMap)) {
+    const filtered = list.filter((id) => !targetIds.has(id));
+    if (filtered.length !== list.length) orderChanged = true;
+    orderMap[key] = filtered;
+  }
+  if (!removedIds.length && !orderChanged) return { store, removedIds: [] };
+  return { store: changed(store, { sessions, orderMap }), removedIds };
 }
 
 export function upsertAutoRule(store: SessionTaxonomyStore, input: Omit<TaxonomyAutoRule, 'id'> & { id?: string }): { store: SessionTaxonomyStore; rule: TaxonomyAutoRule } {

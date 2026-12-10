@@ -625,6 +625,27 @@ export class SessionSearchService {
     };
   }
 
+  /** 调用官方 ConversationService/DeleteConversation 永久删除指定本地会话 */
+  async deleteConversation(conversationId: string): Promise<{ ok: boolean; error?: string }> {
+    const cleanId = typeof conversationId === 'string' ? conversationId.trim() : '';
+    if (!cleanId || !isSafeConversationId(cleanId)) {
+      return { ok: false, error: 'conversationId 无效' };
+    }
+    const res = await callConversationServiceRpc<Record<string, unknown>>(
+      'DeleteConversation',
+      { conversationId: cleanId },
+      5000,
+      this.appDataDir
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: redactSecrets((res.error || (res.status ? `HTTP ${res.status}` : '未发现可用的本机会话服务')).slice(0, 200))
+      };
+    }
+    return { ok: true };
+  }
+
   async updateSessionAnnotations(
     conversationId: string,
     annotations: {

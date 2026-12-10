@@ -69,7 +69,10 @@ export interface ContextMenuCallbacks {
   codeFoldEnabled?: () => boolean;
   getSessionTaxonomyContext?: (conversationId: string) => ContextMenuSessionTaxonomyContext | null;
   onMoveToFolder?: (payload: { conversationId: string; folderId: string | null; projectKey?: string }) => void;
+  onMoveManyToFolder?: (payload: { conversationIds: string[]; folderId: string | null; projectKey?: string }) => void;
   onCreateFolderAndMove?: (payload: { conversationId: string; name: string; projectKey?: string }) => void;
+  onCreateFolderAndMoveMany?: (payload: { conversationIds: string[]; name: string; projectKey?: string }) => void;
+  onDeleteConversations?: (payload: { conversationIds: string[]; titles: string[] }) => void;
   onToggleTag?: (payload: { conversationId: string; tagId: string; nextTags: string[] }) => void;
   onCreateTagAndApply?: (payload: { conversationId: string; name: string; currentTags: string[] }) => void;
   onCopyHandoff?: (payload: { conversationId: string; title: string; upToTurn?: number }) => void;
@@ -866,11 +869,23 @@ export class PrismContextMenuController {
     this.closeRename();
   }
 
-  /** 分区树叶子显式打开会话菜单；原生行不在虚拟列表视口时仍可操作。 */
-  openSidebarConversationMenuAt(info: { conversationId: string; title: string }, clientX: number, clientY: number): void {
+  /** 分区树叶子显式打开会话菜单（支持单条与 Ctrl/Shift 多选批量操作）；原生行不在虚拟列表视口时仍可操作。 */
+  openSidebarConversationMenuAt(
+    info: { conversationId: string; title: string; selectedConversationIds?: string[]; selectedTitles?: string[] },
+    clientX: number,
+    clientY: number
+  ): void {
     const cid = info?.conversationId?.trim();
     if (!cid) return;
     this.cb.onBeforeOpenMenu?.();
+    const selectedIds = [...new Set((info.selectedConversationIds ?? []).map((id) => id.trim()).filter(Boolean))];
+    if (selectedIds.length > 1 && selectedIds.includes(cid)) {
+      const titles = info.selectedTitles && info.selectedTitles.length === selectedIds.length
+        ? info.selectedTitles
+        : selectedIds.map((id) => id.slice(0, 8));
+      this.renderMenu(this.buildBatchSidebarMenu({ conversationIds: selectedIds, titles }, clientX, clientY), clientX, clientY);
+      return;
+    }
     let kebabBtn: HTMLButtonElement | null = null;
     for (const row of document.querySelectorAll<HTMLElement>('[data-testid="conversation-row-sidebar"]')) {
       const nativeInfo = extractConversationRowInfo(row);
@@ -1050,6 +1065,48 @@ export class PrismContextMenuController {
     }, 20);
   }
 
+  /** 就近高危二次确认弹框（用于永久删除会话，防止误触不可逆操作） */
+  private openInlineConfirmDialog(options: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    x?: number;
+    y?: number;
+    onConfirm: () => void;
+  }): void {
+    if (typeof document === 'undefined' || !document.body?.appendChild || options.x === undefined || options.y === undefined) {
+      return;
+    }
+    this.closeAll();
+    const host = document.createElement('div');
+    host.id = RENAME_HOST_ID;
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483610;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const left = Math.max(12, Math.min(options.x, window.innerWidth - 344));
+    const top = Math.max(12, Math.min(options.y, window.innerHeight - 164));
+    const confirmStyle = options.danger ? 'background:#e11d48;color:#ffffff;border-color:#e11d48;' : '';
+    shadow.innerHTML = `
+      <style>${buildMenuCss(...this.resolveThemeArgs())}</style>
+      <div class="rename-box" role="alertdialog" aria-modal="true" style="left:${left}px;top:${top}px;">
+        <div class="rename-title">${escHtml(options.title)}</div>
+        <div style="font-size:12px;line-height:1.5;opacity:0.86;margin:4px 0 12px;word-break:break-word;">${escHtml(options.message)}</div>
+        <div class="rename-actions">
+          <button type="button" class="rename-btn cancel">${escHtml(cdpT('取消', 'Cancel'))}</button>
+          <button type="button" class="rename-btn primary confirm" style="${confirmStyle}">${escHtml(options.confirmLabel)}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(host);
+    this.openRenameHost = host;
+    this.renameOpenedAtMs = Date.now();
+    shadow.querySelector('.cancel')?.addEventListener('click', () => this.closeRename());
+    shadow.querySelector('.confirm')?.addEventListener('click', () => {
+      this.closeRename();
+      options.onConfirm();
+    });
+  }
+
   private renderMenu(entries: MenuEntry[], clientX: number, clientY: number): void {
     this.closeMenu();
     const host = document.createElement('div');
@@ -1213,6 +1270,97 @@ export class PrismContextMenuController {
     this.renderMenu(entries, ev.clientX, ev.clientY);
   }
 
+  /** 多选会话批量右键菜单：支持批量移动至分区、批量归档与批量永久删除 */
+  private buildBatchSidebarMenu(
+    info: { conversationIds: string[]; titles: string[] },
+    clientX: number,
+    clientY: number
+  ): MenuEntry[] {
+    const { conversationIds, titles } = info;
+    const count = conversationIds.length;
+    const contexts = conversationIds.map((cid) => this.cb.getSessionTaxonomyContext?.(cid));
+    const projectKeys = new Set(
+      contexts.map((ctx) => ctx?.session?.projectKey || ctx?.projectKey || '').filter(Boolean)
+    );
+    const sameProject = projectKeys.size === 1;
+    const projectKey = sameProject ? [...projectKeys][0] : undefined;
+    const folders = sameProject ? (contexts[0]?.folders ?? []).filter((f) => !projectKey || f.projectKey === projectKey) : [];
+    const entries: MenuEntry[] = [];
+    if (this.cb.taxonomyEnabled?.() !== false) {
+      if (sameProject) {
+        entries.push({
+          icon: 'folder',
+          label: cdpT(`移动已选 ${count} 条到分区`, `Move ${count} Selected to Folder`),
+          submenu: [
+            ...folders.map((folder) => ({
+              label: folder.path,
+              depth: folder.depth ?? Math.max(0, folder.path.split(' / ').length - 1),
+              dotColor: sanitizeCssColor(folder.color) || 'var(--prism-accent)',
+              run: () => this.cb.onMoveManyToFolder?.({ conversationIds, folderId: folder.id, projectKey })
+            })),
+            {
+              label: cdpT('未分组', 'Ungrouped'),
+              depth: 0,
+              dotColor: 'var(--prism-muted)',
+              run: () => this.cb.onMoveManyToFolder?.({ conversationIds, folderId: null, projectKey })
+            },
+            { divider: true },
+            {
+              icon: 'plus',
+              label: cdpT('新建分区并移入…', 'New Folder & Move...'),
+              run: () => this.openInlineInputDialog({
+                title: cdpT(`新建分区并移入 ${count} 条会话`, `New Folder for ${count} Chats`),
+                placeholder: cdpT('输入名称', 'Enter name'),
+                confirmLabel: cdpT('创建并移入', 'Create & Move'),
+                x: clientX,
+                y: clientY,
+                onConfirm: (name) => this.cb.onCreateFolderAndMoveMany?.({ conversationIds, name, projectKey })
+              })
+            }
+          ]
+        });
+      } else {
+        entries.push({
+          icon: 'folder',
+          label: cdpT(`跨项目已选 ${count} 条（移区限同项目）`, `${count} Cross-Project Selected (Move Same-Project Only)`),
+          disabled: true
+        });
+      }
+      entries.push({ divider: true });
+    }
+    entries.push({
+      icon: 'archive',
+      label: cdpT(`批量归档 (${count})`, `Archive Selected (${count})`),
+      danger: true,
+      run: () => {
+        for (const cid of conversationIds) {
+          this.cb.onSessionAction({ conversationId: cid, archived: true });
+        }
+        this.toast(cdpT(`已归档 ${count} 条对话`, `Archived ${count} chats`));
+      }
+    });
+    if (this.cb.onDeleteConversations) {
+      entries.push({
+        icon: 'trash',
+        label: cdpT(`永久删除 (${count})…`, `Delete Permanently (${count})...`),
+        danger: true,
+        run: () => this.openInlineConfirmDialog({
+          title: cdpT(`永久删除 ${count} 条对话`, `Delete ${count} Chats Permanently`),
+          message: cdpT(
+            `确定永久删除已选的 ${count} 条对话？删除后将从 Antigravity 永久移除且不可恢复。`,
+            `Permanently delete the ${count} selected chats? They will be removed from Antigravity and cannot be recovered.`
+          ),
+          confirmLabel: cdpT('确认永久删除', 'Delete Permanently'),
+          danger: true,
+          x: clientX,
+          y: clientY,
+          onConfirm: () => this.cb.onDeleteConversations?.({ conversationIds, titles })
+        })
+      });
+    }
+    return entries;
+  }
+
   /** 对话列表右键菜单：语义图标与分区色标保持统一纵轴。 */
   private buildSidebarMenu(
     info: { conversationId: string; title: string; kebabBtn: HTMLButtonElement | null },
@@ -1310,6 +1458,26 @@ export class PrismContextMenuController {
           this.toast(cdpT('已归档对话', 'Chat archived'));
         }
       },
+      ...(this.cb.onDeleteConversations
+        ? [
+            {
+              icon: 'trash' as const, label: cdpT('永久删除…', 'Delete Permanently...'),
+              danger: true,
+              run: () => this.openInlineConfirmDialog({
+                title: cdpT('永久删除对话', 'Delete Chat Permanently'),
+                message: cdpT(
+                  `确定永久删除「${info.title}」？删除后将从 Antigravity 永久移除且不可恢复。`,
+                  `Permanently delete "${info.title}"? This removes the chat from Antigravity and cannot be undone.`
+                ),
+                confirmLabel: cdpT('确认永久删除', 'Delete Permanently'),
+                danger: true,
+                x: clientX,
+                y: clientY,
+                onConfirm: () => this.cb.onDeleteConversations?.({ conversationIds: [info.conversationId], titles: [info.title] })
+              })
+            }
+          ]
+        : []),
       ...(info.kebabBtn
         ? [
             {

@@ -267,7 +267,7 @@ test('M12 分区同级手动排序：同项目同层重排、遗漏保留尾部�
   // 子分区与其他项目不受影响
   assert.deepEqual(
     reorderedTop.folders.filter((item) => item.parentId === f1.folder.id).sort(compareFolders).map((item) => [item.id, item.sortOrder]),
-    [[sub1.folder.id, 0], [sub2.folder.id, 1]]
+    [[sub2.folder.id, 0], [sub1.folder.id, 1]]
   );
   assert.equal(reorderedTop.folders.find((item) => item.id === other.folder.id).sortOrder, 0);
 
@@ -284,10 +284,15 @@ test('M12 分区同级手动排序：同项目同层重排、遗漏保留尾部�
   assert.throws(() => reorderFolders(reorderedChild, 'project-a', null, ['missing-folder']), /同一项目同一层级/);
   assert.throws(() => reorderFolders(reorderedChild, 'project-a', other.folder.id, [sub1.folder.id]), /其他项目的父目录/);
 
-  // 删除首项后新建分区，sortOrder 取同级 max + 1，不与现存 sortOrder 撞车
+  // 删除首项后新建分区，默认置顶到第一位置（sortOrder = 0），已有兄弟顺延不撞车
   const deleted = deleteFolder(reorderedChild, f3.folder.id).store;
   const f4 = createFolder(deleted, { projectKey: 'project-a', name: '丁' });
-  assert.equal(f4.folder.sortOrder, 3);
+  assert.equal(f4.folder.sortOrder, 0);
+  const topOrderAfterCreate = f4.store.folders
+    .filter((item) => item.projectKey === 'project-a' && item.parentId === null)
+    .sort(compareFolders)
+    .map((item) => [item.id, item.sortOrder]);
+  assert.deepEqual(topOrderAfterCreate, [[f4.folder.id, 0], [f1.folder.id, 1], [f2.folder.id, 2]]);
 });
 
 test('M12 文件路径牢笼与受限、敏感路径均返回锁定', async (t) => {

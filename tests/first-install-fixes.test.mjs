@@ -693,12 +693,17 @@ test('路径↔UUID 双向归一化：MCP app_session_taxonomy 自动转 UUID、
   });
   assert.equal(subVariantOk.isError, false, '非 UUID 路径变体对同项目历史分区建子目录应自动对齐成功');
 
-  const appendedUuidFolder = await rpc('tools/call', {
+  const prependedUuidFolder = await rpc('tools/call', {
     name: 'app_session_taxonomy',
-    arguments: { action: 'create_folder', name: '末尾新分区', projectKey: uuidSingle }
+    arguments: { action: 'create_folder', name: '首位新分区', projectKey: uuidSingle }
   });
-  assert.equal(appendedUuidFolder.isError, false);
-  assert.ok(appendedUuidFolder.structuredContent.folder.sortOrder >= 3, '混合历史与 UUID 分区共存时新建顶级分区应排在末尾而非 sortOrder=0 插队');
+  assert.equal(prependedUuidFolder.isError, false);
+  assert.equal(prependedUuidFolder.structuredContent.folder.sortOrder, 0, '新建顶级分区默认排在同级第一位置（sortOrder=0）');
+  const topOrdersAfterPrepend = prependedUuidFolder.structuredContent.store.folders
+    .filter((f) => (f.parentId ?? null) === null && (f.projectKey === uuidSingle || f.id === 'legacy-path-folder'))
+    .map((f) => f.sortOrder)
+    .sort((a, b) => a - b);
+  assert.equal(new Set(topOrdersAfterPrepend).size, topOrdersAfterPrepend.length, '混合历史与 UUID 分区共存时顺延后的同级 sortOrder 必须严格唯一不撞车');
 
   const moveMixedOk = await rpc('tools/call', {
     name: 'app_session_taxonomy',

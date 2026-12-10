@@ -37,7 +37,7 @@ import { buildFileQuickLook } from '../core/file-preview-service.js';
 import { appendAntigravityIgnoreEntry } from '../core/ignore-generator.js';
 import { listWorkspaceTree } from '../core/workspace-tree.js';
 import { controlTaxonomy, validateInput } from '../core/control-actions.js';
-import { assignSessionTaxonomy, buildOfficialSyncAnnotations, loadTaxonomyStore, saveTaxonomyStore } from '../core/session-taxonomy.js';
+import { assignSessionTaxonomy, buildOfficialSyncAnnotations, loadTaxonomyStore, removeSessionTaxonomy, saveTaxonomyStore } from '../core/session-taxonomy.js';
 import {
   collectEquivalentProjectKeysForAction,
   collectProjectIdentityIndex,
@@ -169,6 +169,94 @@ function recordRecentEmptyConversation(storageDir: string, entry: RecentEmptySes
   prev.push(entry);
   if (prev.length > 16) prev.splice(0, prev.length - 16);
   recentEmptyCreatedByDir.set(storageDir, prev);
+}
+
+function removeRecentEmptyConversations(storageDir: string, conversationIds: readonly string[]): void {
+  const dropSet = new Set(conversationIds);
+  if (!dropSet.size) return;
+  const list = recentEmptyCreatedByDir.get(storageDir);
+  if (!list || list.length === 0) return;
+  const next = list.filter((item) => !dropSet.has(item.conversationId));
+  if (next.length > 0) recentEmptyCreatedByDir.set(storageDir, next);
+  else recentEmptyCreatedByDir.delete(storageDir);
+}
+
+/** 查找同项目下“用户刚打开或刚新建但尚未输入任何消息”的可迁移空白会话，避免跨分区连点产生多余空壳 */
+function findRelocatableBlankConversation(
+  storageDir: string,
+  summariesMap: Map<string, SummaryRow>,
+  store: SessionTaxonomyStore,
+  scope: {
+    activeConversationId: string;
+    resolvedProjectId: string;
+    rawProjectKey: string;
+    targetFolderId: string | null;
+    targetFolderProjectKey: string;
+  }
+): { conversationId: string; sameProject: boolean } | null {
+  const folderById = new Map(store.folders.map((folder) => [folder.id, folder]));
+  const scopeKeys = new Set(
+    [scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey]
+      .map((v) => v.trim().toLocaleLowerCase())
+      .filter((v) => v && v !== '__unassigned__')
+  );
+  const isSameProjectRecord = (item: RecentEmptySessionRecord, summary: SummaryRow | undefined): boolean => {
+    if (summary) {
+      const meta = store.sessions[item.conversationId];
+      const folderProjectKey = meta?.folderId ? (folderById.get(meta.folderId)?.projectKey ?? '') : '';
+      return matchesProjectScope(summary, folderProjectKey, scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey);
+    }
+    const itemKeys = [item.projectId, item.projectKey]
+      .map((v) => v.trim().toLocaleLowerCase())
+      .filter((v) => v && v !== '__unassigned__');
+    return scopeKeys.size === 0 ? itemKeys.length === 0 : itemKeys.some((k) => scopeKeys.has(k));
+  };
+
+  // 1. 优先检查用户当前正停留在的活跃会话是否就是未发过消息的空白会话
+  const activeCid = scope.activeConversationId.trim();
+  if (activeCid && isSafeConversationId(activeCid)) {
+    const activeSummary = summariesMap.get(activeCid);
+    const recentList = recentEmptyCreatedByDir.get(storageDir) ?? [];
+    const activeRecent = recentList.find((item) => item.conversationId === activeCid);
+    const activeEmpty = activeSummary
+      ? isSummaryEmptyConversation(activeSummary)
+      : Boolean(activeRecent && Date.now() - activeRecent.createdAtMs <= RECENT_EMPTY_SESSION_TTL_MS);
+    if (activeEmpty) {
+      const activeMeta = store.sessions[activeCid];
+      const activeFolderId = activeMeta?.folderId ?? activeRecent?.folderId ?? null;
+      if (activeFolderId !== scope.targetFolderId) {
+        const sameProject = activeRecent
+          ? isSameProjectRecord(activeRecent, activeSummary)
+          : Boolean(
+              activeSummary &&
+              matchesProjectScope(
+                activeSummary,
+                activeFolderId ? (folderById.get(activeFolderId)?.projectKey ?? '') : '',
+                scope.resolvedProjectId,
+                scope.rawProjectKey,
+                scope.targetFolderProjectKey
+              )
+            );
+        return { conversationId: activeCid, sameProject };
+      }
+    }
+  }
+
+  // 2. 兜底检查最近在同项目其他分区刚创建且依然零输入的空白会话
+  const now = Date.now();
+  const list = recentEmptyCreatedByDir.get(storageDir) ?? [];
+  let bestSameProject: RecentEmptySessionRecord | null = null;
+  for (const item of list) {
+    const summary = summariesMap.get(item.conversationId);
+    if (summary && !isSummaryEmptyConversation(summary)) continue;
+    if (!summary && now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
+    const currentFolderId = store.sessions[item.conversationId]?.folderId ?? item.folderId;
+    if (currentFolderId === scope.targetFolderId) continue;
+    if (isSameProjectRecord(item, summary) && (!bestSameProject || item.createdAtMs > bestSameProject.createdAtMs)) {
+      bestSameProject = item;
+    }
+  }
+  return bestSameProject ? { conversationId: bestSameProject.conversationId, sameProject: true } : null;
 }
 
 interface CdpTarget {
@@ -834,7 +922,9 @@ export interface Layer2BridgeDispatchContext {
   getCurrentDocument: () => { docGen: string; mainContextId: number | null } | undefined;
   send: (method: string, params?: Record<string, unknown>) => number;
   dataDir?: string;
-  searchService?: Pick<SessionSearchService, 'listSessions' | 'updateSessionAnnotations' | 'createConversation'>;
+  searchService?: Pick<SessionSearchService, 'listSessions' | 'updateSessionAnnotations' | 'createConversation'> & {
+    deleteConversation?: SessionSearchService['deleteConversation'];
+  };
   analyticsService?: SqliteAnalyticsService;
   pushTelemetry?: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
   onMetricsRequest?: (conversationId: string, isNewChat: boolean) => void;
@@ -1191,12 +1281,73 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         if (body.requestId !== undefined) reply({ type: 'session_action_result', ok: res.ok, ...(res.error ? { error: res.error } : {}) });
         return;
       }
+      case 'delete_conversations': {
+        validateInput(body, { conversationIds: 'strings' }, ['conversationIds']);
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const rawIds = Array.isArray(body.conversationIds) ? (body.conversationIds as string[]) : [];
+        const validIds = [...new Set(rawIds.map((id) => id.trim()).filter((id) => isSafeConversationId(id)))];
+        if (!validIds.length) {
+          reply({ type: 'delete_conversations_result', ok: false, deletedIds: [], failedIds: [], error: pickLocaleText(uiLocale, '未提供有效会话 ID', 'No valid conversation IDs provided') });
+          return;
+        }
+        const deleteFn = typeof sessionsService.deleteConversation === 'function'
+          ? (cid: string) => sessionsService.deleteConversation!(cid)
+          : null;
+        if (!deleteFn) {
+          reply({ type: 'delete_conversations_result', ok: false, deletedIds: [], failedIds: validIds, error: pickLocaleText(uiLocale, '当前会话服务不支持永久删除', 'Permanent delete is unavailable in current session service') });
+          return;
+        }
+        const deletedIds: string[] = [];
+        const failedIds: string[] = [];
+        let lastError = '';
+        for (const cid of validIds) {
+          try {
+            const res = await deleteFn(cid);
+            if (res.ok) deletedIds.push(cid);
+            else {
+              failedIds.push(cid);
+              lastError = res.error || lastError;
+            }
+          } catch (err) {
+            failedIds.push(cid);
+            lastError = redactSecrets(err instanceof Error ? err.message : String(err));
+          }
+        }
+        let updatedStore: SessionTaxonomyStore | undefined;
+        if (deletedIds.length > 0) {
+          removeRecentEmptyConversations(storageDir, deletedIds);
+          const latestStore = loadTaxonomyStore(storageDir);
+          const cleaned = removeSessionTaxonomy(latestStore, deletedIds);
+          if (cleaned.store !== latestStore) {
+            saveTaxonomyStore(storageDir, cleaned.store);
+          }
+          updatedStore = cleaned.store;
+        }
+        const ok = deletedIds.length > 0 && failedIds.length === 0;
+        if (failedIds.length > 0) {
+          toast(pickLocaleText(uiLocale, '部分会话永久删除失败（成功 {ok}/{total}）：{err}', 'Some chats failed to delete ({ok}/{total}): {err}', undefined, {
+            ok: deletedIds.length,
+            total: validIds.length,
+            err: lastError || pickLocaleText(uiLocale, '未知错误', 'Unknown error')
+          }));
+        }
+        reply({
+          type: 'delete_conversations_result',
+          ok,
+          deletedIds,
+          failedIds,
+          ...(updatedStore ? { store: updatedStore } : {}),
+          ...(lastError && !ok ? { error: lastError } : {})
+        });
+        return;
+      }
       case 'create_conversation': {
-        validateInput(body, { projectId: 'string', projectKey: 'string', folderId: 'nullableString', title: 'string', initialPrompt: 'string', workspaceUri: 'string' });
+        validateInput(body, { projectId: 'string', projectKey: 'string', folderId: 'nullableString', title: 'string', initialPrompt: 'string', workspaceUri: 'string', activeConversationId: 'string' });
         const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
         const rawProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
         const rawProjectKey = typeof body.projectKey === 'string' ? body.projectKey.trim() : '';
         const rawFolderId = typeof body.folderId === 'string' ? body.folderId.trim() : '';
+        const activeConversationId = typeof body.activeConversationId === 'string' ? body.activeConversationId.trim() : '';
         const cleanTitle = typeof body.title === 'string' ? body.title.trim() : '';
         const cleanPrompt = typeof body.initialPrompt === 'string' ? body.initialPrompt.trim() : '';
         const store = loadTaxonomyStore(storageDir);
@@ -1230,7 +1381,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           return;
         }
         const resolvedProjectId = folderOfficialProjectId || explicitOfficialProjectId;
-        // 无初始内容与自定义标题时，若同作用域内已有未产生对话内容的空白会话，直接复用切换而不重复新建。
+        // 1. 同作用域已有空白会话：直接复用切换
+        // 2. 同项目其他分区刚创建且零输入的空白会话：原地迁移到目标分区（彻底消除空壳残留与跨分区发消息错位）
+        // 3. 跨项目且前一个活跃会话是刚创建的零输入空壳：自动清理旧空壳预绑定后再建新会话
         if (!cleanPrompt && !cleanTitle) {
           const reusableCid = findReusableEmptyConversation(storageDir, summariesMap, store, {
             resolvedProjectId,
@@ -1248,12 +1401,72 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             });
             return;
           }
+          const relocatable = findRelocatableBlankConversation(storageDir, summariesMap, store, {
+            activeConversationId,
+            resolvedProjectId,
+            rawProjectKey,
+            targetFolderId: targetFolder?.id ?? null,
+            targetFolderProjectKey: targetFolder?.projectKey ?? ''
+          });
+          if (relocatable?.sameProject) {
+            const latestStore = loadTaxonomyStore(storageDir);
+            const latestFolder = targetFolder ? latestStore.folders.find((item) => item.id === targetFolder.id) : undefined;
+            const assigned = assignSessionTaxonomy(latestStore, relocatable.conversationId, {
+              folderId: latestFolder ? latestFolder.id : null,
+              projectKey: latestFolder?.projectKey || resolvedProjectId || rawProjectKey || undefined
+            });
+            saveTaxonomyStore(storageDir, assigned.store);
+            recordRecentEmptyConversation(storageDir, {
+              conversationId: relocatable.conversationId,
+              projectId: resolvedProjectId,
+              projectKey: latestFolder?.projectKey || rawProjectKey,
+              folderId: latestFolder ? latestFolder.id : null,
+              createdAtMs: Date.now()
+            });
+            let syncWarning: string | undefined;
+            try {
+              const sync = await sessionsService.updateSessionAnnotations(
+                relocatable.conversationId,
+                buildOfficialSyncAnnotations(relocatable.conversationId, assigned.store)
+              );
+              if (!sync.ok) syncWarning = redactSecrets(sync.error || pickLocaleText(uiLocale, '官方分组同步失败', 'Official group sync failed'));
+            } catch (err) {
+              syncWarning = redactSecrets(err instanceof Error ? err.message : String(err));
+            }
+            reply({
+              type: 'create_conversation_result',
+              ok: true,
+              reused: true,
+              relocated: true,
+              conversationId: relocatable.conversationId,
+              folderId: latestFolder ? latestFolder.id : null,
+              store: assigned.store,
+              ...(syncWarning ? { syncWarning } : {})
+            });
+            return;
+          }
+          if (relocatable && !relocatable.sameProject) {
+            // 跨项目切换时清理前一个未输入的空壳预绑定，并尽力通知官方删除空壳，避免留存幽灵会话
+            removeRecentEmptyConversations(storageDir, [relocatable.conversationId]);
+            const latestStore = loadTaxonomyStore(storageDir);
+            const cleaned = removeSessionTaxonomy(latestStore, [relocatable.conversationId]);
+            if (cleaned.store !== latestStore) saveTaxonomyStore(storageDir, cleaned.store);
+            if (typeof sessionsService.deleteConversation === 'function') {
+              void sessionsService.deleteConversation(relocatable.conversationId).catch(() => {});
+            }
+          }
         }
+        // 为目标项目解析精确工作区路径，避免跨项目新建会话沿用旧项目 workspaceUri
+        const targetWorkspaceUri =
+          summaries
+            .filter((item) => resolvedProjectId && normalizeUuidProjectKey(item.projectId || '') === resolvedProjectId && item.workspacePaths?.[0])
+            .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]?.workspacePaths?.[0]
+          || (body.workspaceUri as string | undefined);
         const result = await sessionsService.createConversation({
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
           title: body.title as string | undefined,
           initialPrompt: body.initialPrompt as string | undefined,
-          workspaceUri: body.workspaceUri as string | undefined
+          workspaceUri: targetWorkspaceUri
         });
         if (!result.ok) {
           toast(pickLocaleText(uiLocale, '创建会话失败：{err}', 'Failed to create session: {err}', undefined, { err: result.error || pickLocaleText(uiLocale, '未知错误', 'Unknown error') }));

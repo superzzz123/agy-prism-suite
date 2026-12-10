@@ -154,10 +154,16 @@ interface Layer2BridgeResponses {
   create_conversation_result: BridgeStatus & {
     conversationId?: string;
     reused?: boolean;
+    relocated?: boolean;
     title?: string;
     folderId?: string | null;
     store?: SessionTaxonomyStore;
     syncWarning?: string;
+  };
+  delete_conversations_result: BridgeStatus & {
+    deletedIds?: string[];
+    failedIds?: string[];
+    store?: SessionTaxonomyStore;
   };
 }
 type Layer2BridgeResponse = { [K in keyof Layer2BridgeResponses]: { type: K } & Layer2BridgeResponses[K] }[keyof Layer2BridgeResponses];
@@ -5708,12 +5714,15 @@ function bootstrapLayer2(): void {
         : undefined;
       const candidateProjectId = matchedSession?.projectId?.trim()
         || (canonicalProjectKey && canonicalProjectKey !== '__unassigned__' && !/[\\/]/.test(canonicalProjectKey) ? canonicalProjectKey : '');
+      const targetWorkspace = matchedSession?.workspace?.trim() || cachedSwitcherData?.rootDir;
+      const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
       const result = await requestBridge<Layer2BridgeResponses['create_conversation_result']>('create_conversation', {
         ...(candidateProjectId ? { projectId: candidateProjectId } : {}),
         ...(projectKey ? { projectKey } : {}),
         ...(payload.folderId ? { folderId: payload.folderId } : {}),
         ...(payload.initialPrompt ? { initialPrompt: payload.initialPrompt } : {}),
-        workspaceUri: cachedSwitcherData?.rootDir
+        ...(activeCid ? { activeConversationId: activeCid } : {}),
+        ...(targetWorkspace ? { workspaceUri: targetWorkspace } : {})
       }, 'create_conversation_result');
       if (disposed) return;
       if (result?.ok && result.conversationId) {
@@ -5721,7 +5730,11 @@ function bootstrapLayer2(): void {
         else syncActiveConversationId(result.conversationId);
         switchSession(result.conversationId);
         void refreshSwitcher();
-        if (result.reused) {
+        if (result.relocated) {
+          showHostToast(payload.folderName
+            ? cdpT('已将当前空白会话移至「{name}」', 'Moved current blank session to "{name}"', { name: payload.folderName })
+            : cdpT('已将当前空白会话移至未分组', 'Moved current blank session to Ungrouped'));
+        } else if (result.reused) {
           showHostToast(payload.folderName
             ? cdpT('「{name}」已有空白会话，已直接切换', 'Switched to existing blank session in "{name}"', { name: payload.folderName })
             : cdpT('已有空白会话，已直接切换', 'Switched to existing blank session'));
@@ -5733,6 +5746,35 @@ function bootstrapLayer2(): void {
       }
     } finally {
       createSessionInFlight = false;
+    }
+  };
+  const deleteConversations = async (payload: { conversationIds: string[]; titles: string[] }) => {
+    const ids = [...new Set((payload.conversationIds ?? []).map((id) => id.trim()).filter(Boolean))];
+    if (!ids.length) return;
+    const result = await requestBridge<Layer2BridgeResponses['delete_conversations_result']>(
+      'delete_conversations',
+      { conversationIds: ids },
+      'delete_conversations_result'
+    );
+    if (disposed) return;
+    const deleted = result?.deletedIds ?? [];
+    if (result?.store) {
+      applySwitcherData({ taxonomy: result.store });
+    }
+    if (deleted.length > 0) {
+      const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
+      if (activeCid && deleted.includes(activeCid)) {
+        const remaining = (cachedSwitcherData?.sessions ?? []).find((s) => !deleted.includes(s.conversationId));
+        if (remaining) switchSession(remaining.conversationId);
+      }
+      showHostToast(
+        deleted.length === 1
+          ? cdpT('已永久删除对话', 'Chat permanently deleted')
+          : cdpT(`已永久删除 ${deleted.length} 条对话`, `Permanently deleted ${deleted.length} chats`)
+      );
+      void refreshSwitcher();
+    } else if (result?.error) {
+      showHostToast(result.error);
     }
   };
   if (uxCfg.quickSwitcherEnabled || uxCfg.sidebarBadgesEnabled || uxCfg.edgeDockEnabled || uxCfg.taxonomyEnabled || uxCfg.dragDropEnabled) {
@@ -5755,12 +5797,23 @@ function bootstrapLayer2(): void {
       },
       onSessionAction: sessionAction, onDropAction: handleDropAction,
       onNewSession: createSessionInScope,
+      onDeleteConversations: deleteConversations,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
       onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
-      onOpenSessionContextMenu: ({ conversationId, title, clientX, clientY }) => {
-        ctxMenuCtrl?.openSidebarConversationMenuAt({ conversationId, title }, clientX, clientY);
+      onOpenSessionContextMenu: ({ conversationId, title, selectedConversationIds, selectedTitles, clientX, clientY }) => {
+        ctxMenuCtrl?.openSidebarConversationMenuAt(
+          {
+            conversationId,
+            title,
+            ...(selectedConversationIds && selectedConversationIds.length > 1
+              ? { selectedConversationIds, ...(selectedTitles ? { selectedTitles } : {}) }
+              : {})
+          },
+          clientX,
+          clientY
+        );
       },
       onOpenFolderContextMenu: ({ folderId, folderName, projectKey, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
         ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
@@ -5905,6 +5958,17 @@ function bootstrapLayer2(): void {
       },
       getSessionTaxonomyContext: taxonomyContext,
       onMoveToFolder: async (payload) => { const res = await mutateTaxonomy({ action: 'assign', ...payload }); if (res) await refreshSwitcher(); },
+      onMoveManyToFolder: async ({ conversationIds, folderId, projectKey }) => {
+        let moved = 0;
+        for (const conversationId of conversationIds) {
+          const res = await mutateTaxonomy({ action: 'assign', conversationId, folderId, projectKey });
+          if (res) moved++;
+        }
+        if (moved > 0) {
+          await refreshSwitcher();
+          showHostToast(cdpT(`已移动 ${moved} 条对话至目标分区`, `Moved ${moved} chats to target folder`));
+        }
+      },
       onCreateFolderAndMove: async ({ conversationId, name, projectKey }) => {
         const result = await mutateTaxonomy({ action: 'create_folder', name, projectKey });
         if (result?.folder) {
@@ -5912,6 +5976,19 @@ function bootstrapLayer2(): void {
           if (res) await refreshSwitcher();
         }
       },
+      onCreateFolderAndMoveMany: async ({ conversationIds, name, projectKey }) => {
+        const result = await mutateTaxonomy({ action: 'create_folder', name, projectKey });
+        if (result?.folder) {
+          let moved = 0;
+          for (const conversationId of conversationIds) {
+            const res = await mutateTaxonomy({ action: 'assign', conversationId, folderId: result.folder.id, projectKey });
+            if (res) moved++;
+          }
+          await refreshSwitcher();
+          if (moved > 0) showHostToast(cdpT(`已新建「${name}」并移入 ${moved} 条对话`, `Created "${name}" and moved ${moved} chats`));
+        }
+      },
+      onDeleteConversations: deleteConversations,
       onToggleTag: async ({ conversationId, nextTags }) => {
         const res = await mutateTaxonomy({ action: 'assign', conversationId, tags: nextTags }); if (res) await refreshSwitcher();
       },
@@ -6022,7 +6099,8 @@ function bootstrapLayer2(): void {
       case 'add_antigravity_ignore_result':
       case 'quote_session_summary_result':
       case 'session_action_result':
-      case 'create_conversation_result': {
+      case 'create_conversation_result':
+      case 'delete_conversations_result': {
         const pending = action.requestId ? pendingBridgeRequests.get(action.requestId) : undefined;
         if (pending?.expectedTypes.has(action.type)) {
           window.clearTimeout(pending.timer);

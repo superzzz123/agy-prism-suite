@@ -290,7 +290,7 @@ export async function callLanguageServerRpc<T>(
 }
 
 export async function callConversationServiceRpc<T>(
-  method: 'ListConversations' | 'GetConversation' | 'UpdateConversation' | 'CreateConversation',
+  method: 'ListConversations' | 'GetConversation' | 'UpdateConversation' | 'CreateConversation' | 'DeleteConversation',
   body: Record<string, unknown>,
   options: number | RpcOptions = 2000,
   appDataDir?: string
