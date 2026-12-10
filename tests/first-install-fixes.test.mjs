@@ -939,7 +939,7 @@ test('设置页首装体验：缺失 agy CLI 告警、桌面增强未开依赖�
     fmtTime: String,
     uiText
   });
-  assert.match(homeHtml, /桌面 0\/16 · 工作区 0\/9/);
+  assert.match(homeHtml, /桌面 0\/16 · 工作区 0\/11/);
   assert.match(homeHtml, /class="ps-badge is-muted">未开启<\/span>/);
   assert.match(homeHtml, /缺少 agy CLI/);
 

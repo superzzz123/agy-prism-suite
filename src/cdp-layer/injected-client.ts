@@ -2664,7 +2664,9 @@ function bootstrapLayer2(): void {
     edgeDockEnabled: CFG.workspaceUx?.edgeDockEnabled ?? false,
     taxonomyEnabled: CFG.workspaceUx?.taxonomyEnabled ?? true,
     sidebarTreeEnabled: CFG.workspaceUx?.sidebarTreeEnabled ?? true,
-    dragDropEnabled: CFG.workspaceUx?.dragDropEnabled ?? true
+    dragDropEnabled: CFG.workspaceUx?.dragDropEnabled ?? true,
+    forkInheritTaxonomy: CFG.workspaceUx?.forkInheritTaxonomy ?? true,
+    sidebarForkTreeEnabled: CFG.workspaceUx?.sidebarForkTreeEnabled ?? true
   };
   // 旧引导配置可能省略默认开启项；显式全部关闭时才停止状态采样。
   const statusTelemetryEnabled = CFG.flags.vial !== false || CFG.flags.taskProgress !== false || CFG.flags.mascot !== false;
@@ -5835,6 +5837,7 @@ function bootstrapLayer2(): void {
       isDark: () => resolveIsDark(activeThemeMode), motionLevel: CFG.motionLevel,
       ...(restoredSnapshot ? { initialData: restoredSnapshot } : {}),
       sidebarTreeEnabled: Boolean(uxCfg.taxonomyEnabled && uxCfg.sidebarTreeEnabled !== false),
+      sidebarForkTreeEnabled: uxCfg.sidebarForkTreeEnabled !== false,
       onSwitchSession: switchSession, onCopyHandoff: copyHandoff,
       onAcknowledgeSession: (conversationId, updatedAtMs) => ackRadarSession(conversationId, updatedAtMs),
       onExportMarkdown: (ids) => { for (const conversationId of ids) postBridge({ type: 'export_markdown', conversationId }); },
@@ -6043,6 +6046,7 @@ function bootstrapLayer2(): void {
         }
       },
       onDeleteConversations: deleteConversations,
+      onJumpToSession: switchSession,
       onToggleTag: async ({ conversationId, nextTags }) => {
         const res = await mutateTaxonomy({ action: 'assign', conversationId, tags: nextTags }); if (res) await refreshSwitcher();
       },

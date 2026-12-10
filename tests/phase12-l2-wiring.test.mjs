@@ -268,7 +268,7 @@ test('#81 菜单色板：二十一套主题及全部强调色复用真实实底�
 test('#81 三区主菜单：每项语义图标为 14px 单色线框，子菜单使用 12px 箭头且无表情符号', (t) => {
   const h = menuHarness(t, { onSummarizeThought() {}, onExportMarkdownUpTo() {}, installedApps: [{ id: 'code', label: 'Code', kind: 'editor' }] }, true);
   const sidebar = h.menu.buildSidebarMenu({ conversationId: 'c', title: '会话', kebabBtn: new ElementNode('button') }, 10, 10);
-  assert.equal(sidebar.filter((entry) => !entry.divider).length, 12);
+  assert.equal(sidebar.filter((entry) => !entry.divider).length, 13);
   const file = h.menu.buildFileMenu({ rawUri: 'file:///work/a.ts', filePath: '/work/a.ts', fileName: 'a.ts' });
   const code = h.menu.buildContentMenu(new ElementNode('pre', {}, new ElementNode('code', { class: 'language-ts' }, 'const n = 1;')));
   const message = new ElementNode('article', { 'data-testid': 'agent-response' }, '用于检查消息菜单的长文本。'.repeat(8));
@@ -366,7 +366,7 @@ test('对话列表：项目多级分区、勾选切换、新建弹窗、置顶�
   const h = menuHarness(t, { getSessionTaxonomyContext: () => context }, true);
   const info = { conversationId: 'conv-a', title: '菜单接线', kebabBtn: new ElementNode('button') };
   let entries = h.menu.buildSidebarMenu(info, 10, 20);
-  assert.deepEqual(labels(entries), ['移动到分区', '标签管理', '取消置顶', '取消星标', '复制交接包（Smart Handoff）', '引用此对话摘要到当前输入框',
+  assert.deepEqual(labels(entries), ['移动到分区', '标签管理', '取消置顶', '取消星标', '创建分支对话（Fork）', '复制交接包（Smart Handoff）', '引用此对话摘要到当前输入框',
     '导出完整 Markdown', '复制深链', '重命名…', '更多标题与复制', '归档对话', '更多原生选项…']);
   const folders = item(entries, '移动到分区').submenu;
   assert.deepEqual(labels(folders), ['研发 / 联调', '未分组', '新建分区…']); assert.equal(folders[0].hint, '✓');

@@ -130,7 +130,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     edgeDockEnabled: false,
     taxonomyEnabled: true,
     sidebarTreeEnabled: true,
-    dragDropEnabled: true
+    dragDropEnabled: true,
+    forkInheritTaxonomy: true,
+    sidebarForkTreeEnabled: true
   },
   updates: {
     channel: 'release',
@@ -455,7 +457,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
       edgeDockEnabled: bool(uxRaw, 'edgeDockEnabled', d.workspaceUx.edgeDockEnabled),
       taxonomyEnabled: bool(uxRaw, 'taxonomyEnabled', d.workspaceUx.taxonomyEnabled),
       sidebarTreeEnabled: bool(uxRaw, 'sidebarTreeEnabled', d.workspaceUx.sidebarTreeEnabled),
-      dragDropEnabled: bool(uxRaw, 'dragDropEnabled', d.workspaceUx.dragDropEnabled)
+      dragDropEnabled: bool(uxRaw, 'dragDropEnabled', d.workspaceUx.dragDropEnabled),
+      forkInheritTaxonomy: bool(uxRaw, 'forkInheritTaxonomy', d.workspaceUx.forkInheritTaxonomy),
+      sidebarForkTreeEnabled: bool(uxRaw, 'sidebarForkTreeEnabled', d.workspaceUx.sidebarForkTreeEnabled)
     },
     updates: {
       channel: (updRaw.channel === 'main' ? 'main' : 'release') as PluginUpdateChannel,

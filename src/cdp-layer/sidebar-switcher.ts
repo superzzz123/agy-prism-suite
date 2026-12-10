@@ -137,7 +137,7 @@ export interface SidebarSwitcherOptions {
   accentPreset?: PrismAccentPreset;
   quickSwitcherEnabled?: boolean; quickSwitcherShortcut?: QuickSwitcherShortcut; sidebarBadgesEnabled?: boolean; edgeDockEnabled?: boolean;
   taxonomyEnabled?: boolean; dragDropEnabled?: boolean; isMac?: boolean; initialData?: SidebarSwitcherDataPayload;
-  sidebarTreeEnabled?: boolean; defaultSidebarViewMode?: SidebarViewMode;
+  sidebarTreeEnabled?: boolean; sidebarForkTreeEnabled?: boolean; defaultSidebarViewMode?: SidebarViewMode;
   onSwitchSession?: (conversationId: string) => void | Promise<void>;
   onAcknowledgeSession?: (conversationId: string, updatedAtMs?: number) => void;
   onCopyHandoff?: (session: SwitcherSessionItem) => void | Promise<void>;
@@ -174,6 +174,8 @@ const STATE_ALIASES: Record<string, string> = {
   未读: 'unread_done', 未讀: 'unread_done', unread: 'unread_done', 空闲: 'idle', 空閒: 'idle', 需关注: 'attention', 需關注: 'attention', attention: 'attention',
   等待批准: 'waiting_approval', 等待输入: 'waiting_input', 等待輸入: 'waiting_input', 待批准: 'waiting_approval', 待输入: 'waiting_input', 待輸入: 'waiting_input',
   已读: 'idle', 已讀: 'idle', read: 'idle', 异常: 'error', 異常: 'error',
+  forked: 'forked', fork: 'forked', 分支: 'forked', 分支会话: 'forked', 分支對話: 'forked',
+  worktree: 'worktree', wt: 'worktree', 工作树: 'worktree', 工作樹: 'worktree',
 };
 const TIME_ALIASES: Record<string, TimeBucket> = { recent: 'recent', 近期: 'recent', today: 'today', 今天: 'today', week: 'week', 本周: 'week', 本週: 'week', older: 'older', 较久: 'older', 較久: 'older', 较久远: 'older', 較久遠: 'older' };
 const TAG_ALIASES: Record<string, string> = { 标星: 'starred', 標星: 'starred', 已标星: 'starred', 已標星: 'starred', 置顶: 'pinned', 置頂: 'pinned', starred: 'starred', pinned: 'pinned' };
@@ -303,7 +305,7 @@ export function parseQuickSwitcherQuery(raw: string): ParsedQuickSwitcherQuery {
       const token = normalized(entry.slice(3));
       const state = Object.hasOwn(STATE_ALIASES, token) ? STATE_ALIASES[token] : token;
       if (Object.hasOwn(TIME_ALIASES, token)) result.times.push(TIME_ALIASES[token]);
-      else if (state === 'waiting' || state === 'issue' || state === 'attention' || Object.hasOwn(STATE_PRIORITY, state)) result.states.push(state);
+      else if (state === 'waiting' || state === 'issue' || state === 'attention' || state === 'forked' || state === 'worktree' || Object.hasOwn(STATE_PRIORITY, state)) result.states.push(state);
       else result.keywords.push(normalized(entry));
     }
     else result.keywords.push(normalized(entry));
@@ -397,6 +399,8 @@ export function filterAndRankSessions(
       && parsed.states.every((item) => item === 'waiting' ? session.state === 'waiting_input' || session.state === 'waiting_approval'
         : item === 'issue' ? session.state === 'error' || session.state === 'stalled'
         : item === 'attention' ? session.state !== 'idle'
+        : item === 'forked' ? Boolean(session.forkedFromConversationId)
+        : item === 'worktree' ? Boolean(session.worktreePath || session.worktreeBranch || session.worktreeId)
         : session.state === item)
       && (!parsed.times?.length || parsed.times.includes(classifySessionTimeBucket(session.updatedAtMs, nowMs)))
       && parsed.keywords.every((item) => normalized([session.title, session.summary, session.preview, session.headline, session.folderPath, ...projects, ...tagNames].filter(Boolean).join(' ')).includes(item));
@@ -915,15 +919,22 @@ function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostI
     .tree-session[data-locate-pulse=true]{animation:locate-pulse 1.25s ease-out}
     .tree-session:focus{outline:none}.tree-session:focus-visible{outline:1.5px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:-1px}
     .tree-session .row-title{gap:4px;min-width:0;overflow:hidden}.tree-session .tag{font-size:10px;line-height:12px;padding:0 3px;max-width:48px;min-width:0;overflow:hidden;text-overflow:ellipsis}.tree-session .session-mark{color:var(--muted);font-size:10px;flex:none}.session-time{flex:none;font-size:10px;color:var(--muted);margin-left:2px;white-space:nowrap}
+    .fork-glyph{flex:none;font-size:10px;line-height:1;color:var(--accent);opacity:.85;margin-right:1px}
+    .fork-wt-chip{flex:none;font-size:9.5px;line-height:13px;padding:0 4px;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,var(--raised));color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 26%,transparent)}
+    .fork-toggle-btn{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;line-height:13px;padding:0 4px;border-radius:4px;border:1px solid var(--border);background:var(--raised);color:var(--muted);cursor:pointer}
+    .fork-toggle-btn:hover{border-color:var(--accent);color:var(--accent)}
+    .tree-fork-children{position:relative;margin-left:16px;padding-left:8px;border-left:1px solid color-mix(in srgb,var(--accent) 28%,var(--border))}
+    .tree-fork-children>.tree-session{position:relative;width:100%;margin-left:0;padding:3px 6px 3px 6px}
+    .tree-fork-children>.tree-session::before{content:'';position:absolute;left:-8px;top:50%;width:7px;height:1px;background:color-mix(in srgb,var(--accent) 32%,var(--border));pointer-events:none}
     .tree-session[data-status-kind=read] .status-pill{opacity:.78}
     /* 分区树按容器宽度的渐进展示：窄宽只保标题与状态，拉宽依次释放时间、标记与标签。 */
-    .sidebar-tree[data-width-tier=xs] .tree-session .status-pill,.sidebar-tree[data-width-tier=xs] .tree-session .session-time,.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag{display:none}
+    .sidebar-tree[data-width-tier=xs] .tree-session .status-pill,.sidebar-tree[data-width-tier=xs] .tree-session .session-time,.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=xs] .psf-chip .psf-label{display:none}
     .sidebar-tree[data-width-tier=xs] .psf-chip{padding:0 4px}
-    .sidebar-tree[data-width-tier=sm] .tree-session .session-time,.sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag{display:none}
+    .sidebar-tree[data-width-tier=sm] .tree-session .session-time,.sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag,.sidebar-tree[data-width-tier=sm] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=md] .tree-session .session-mark,.sidebar-tree[data-width-tier=md] .tree-session .tag{display:none}
-    @container sidebar-tree (max-width: 219px){.tree-session .status-pill,.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.psf-chip .psf-label{display:none}.psf-chip{padding:0 4px}}
-    @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-time,.tree-session .session-mark,.tree-session .tag{display:none}}
+    @container sidebar-tree (max-width: 219px){.tree-session .status-pill,.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label{display:none}.psf-chip{padding:0 4px}}
+    @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
     @container sidebar-tree (max-width: 245px){.psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}.psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 4px}}
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
     .tree-scroll .folder>.tree-session,.tree-scroll .ungrouped>.tree-session{position:relative;margin-left:20px;width:calc(100% - 20px);padding:4px 6px 4px 8px}
@@ -1011,6 +1022,7 @@ export class SidebarSwitcherController {
   private sidebarWidthTier: SidebarWidthTier = 'xl';
   private projectOpen = new Map<string, boolean>();
   private ungroupedClosed = new Set<string>();
+  private collapsedForkParents = new Set<string>();
   private locatePulseTimer: ReturnType<typeof setTimeout> | null = null;
   private locateSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private locatePulseRow: HTMLElement | null = null;
@@ -1159,8 +1171,8 @@ export class SidebarSwitcherController {
     if (!this.hosts.has(QUICK_SWITCHER_HOST_ID)) this.switcherFocus = document.activeElement as HTMLElement | null;
     const mod = (this.options.isMac ?? /Mac|iPhone|iPad/.test(navigator.platform)) ? '⌘' : 'Ctrl';
     const quickFilters = isCdpEnglish()
-      ? ['@current', '!running', '#starred', '/ungrouped']
-      : [cdpT('@当前项目', '@current'), cdpT('!运行中', '!running'), cdpT('#标星', '#starred'), cdpT('/未分组', '/ungrouped')];
+      ? ['@current', '!running', '!forked', '!worktree', '#starred', '/ungrouped']
+      : [cdpT('@当前项目', '@current'), cdpT('!运行中', '!running'), cdpT('!分支', '!forked'), cdpT('!工作树', '!worktree'), cdpT('#标星', '#starred'), cdpT('/未分组', '/ungrouped')];
     const host = this.mount(QUICK_SWITCHER_HOST_ID, 'inset:0;',
       `<div class="switcher-backdrop"><section class="card switcher" role="dialog" aria-modal="true" aria-label="${escapeHtml(cdpT('极速切换', 'Quick Switcher'))}"><div class="search"><div class="search-field">${spaceIcon('search', 15)}<input data-search role="combobox" aria-label="${escapeHtml(cdpT('搜索项目、标签、分区或会话', 'Search projects, tags, folders, or chats'))}" aria-expanded="true" aria-controls="switcher-list" placeholder="${escapeHtml(cdpT('搜索会话 · @项目 #标签 /分区 !状态', 'Search chats · @project #tag /folder !status'))}"></div><button data-action="close-switcher" class="kbd-close" aria-label="${escapeHtml(cdpT('关闭', 'Close'))}"><kbd>Esc</kbd></button></div><div class="filters">` + quickFilters.map((filter) => `<button data-filter="${escapeHtml(filter)}">${escapeHtml(filter)}</button>`).join('') + `</div><div class="results"></div><div class="status" role="status"></div><footer class="switcher-footer"><kbd>↑</kbd><kbd>↓</kbd> ${escapeHtml(cdpT('选择', 'Select'))} · <kbd>↵</kbd> ${escapeHtml(cdpT('切换', 'Switch'))} · <kbd>${mod}↵</kbd> ${escapeHtml(cdpT('交接包', 'Handoff'))} · <kbd>Esc</kbd> ${escapeHtml(cdpT('关闭', 'Close'))}</footer></section></div>`);
     const input = host.shadowRoot!.querySelector<HTMLInputElement>('[data-search]')!; input.value = this.query;
@@ -1295,7 +1307,13 @@ export class SidebarSwitcherController {
     }
     return visual.label;
   }
-  private rowHtml(session: RankedSwitcherSession, selected: boolean, index?: number, compact = false): string {
+  private rowHtml(
+    session: RankedSwitcherSession,
+    selected: boolean,
+    index?: number,
+    compact = false,
+    forkMeta?: { childCount?: number; collapsed?: boolean; parentTitle?: string; nested?: boolean }
+  ): string {
     const visual = resolveSessionStatusVisual(session.state, this.currentTheme());
     const tip = escapeHtml(this.statusTooltip(visual, session));
     const time = formatSessionTimeDisplay(session.updatedAtMs);
@@ -1305,8 +1323,26 @@ export class SidebarSwitcherController {
     const pill = `<span class="status-pill" title="${tip}">${escapeHtml(visual.shortLabel)}</span>`;
     const timestamp = `<time class="session-time" data-time-bucket="${time.bucket}" title="${escapeHtml(time.groupLabel)}">${escapeHtml(time.text)}</time>`;
     const draggable = index === undefined && this.options.dragDropEnabled !== false;
-    if (compact) return `<button class="session-row tree-session" ${status} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" data-drop-kind="reorder" draggable="${draggable}" aria-pressed="${selected}" aria-selected="${selected}" data-current="${session.conversationId === this.data.activeConversationId}" ${session.conversationId === this.data.activeConversationId ? 'aria-current="true"' : ''}><span class="row-title">${dot}<span class="title">${escapeHtml(session.title)}</span>${pill}<span class="session-mark">${session.pinned ? '⌃' : ''}${session.starred ? '☆' : ''}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
-    return `<button class="session-row" ${status} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" ${index !== undefined ? `id="switcher-option-${index}" data-index="${index}" role="option"` : 'data-drop-kind="reorder"'} draggable="${draggable}" aria-selected="${selected}"><span class="row-title">${dot}<span class="title">${escapeHtml(session.title)}</span>${pill}${session.pinned ? '⌃' : session.starred ? '☆' : ''}</span><span class="row-meta"><span class="folder-path">${escapeHtml(session.folderPath || cdpT('未分组', 'Ungrouped'))}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
+    const forkParentId = session.forkedFromConversationId || '';
+    const forkTip = forkParentId
+      ? cdpT(
+          `分支自：${forkMeta?.parentTitle || forkParentId.slice(0, 8)}${typeof session.forkStepIndex === 'number' ? `（第 ${session.forkStepIndex} 步）` : ''}`,
+          `Forked from: ${forkMeta?.parentTitle || forkParentId.slice(0, 8)}${typeof session.forkStepIndex === 'number' ? ` (step ${session.forkStepIndex})` : ''}`
+        )
+      : '';
+    const forkGlyph = forkParentId
+      ? `<span class="fork-glyph" title="${escapeHtml(forkTip)}" aria-label="${escapeHtml(forkTip)}">⑂</span>`
+      : '';
+    const wtChip = session.worktreeBranch
+      ? `<span class="fork-wt-chip" title="${escapeHtml(cdpT(`Git Worktree：${session.worktreeBranch}`, `Git Worktree: ${session.worktreeBranch}`))}">⎇ ${escapeHtml(session.worktreeBranch)}</span>`
+      : '';
+    const childCount = forkMeta?.childCount ?? 0;
+    const forkToggle = childCount > 0
+      ? `<span class="fork-toggle-btn" role="button" tabindex="-1" data-fork-toggle="${escapeHtml(session.conversationId)}" aria-expanded="${!forkMeta?.collapsed}" title="${escapeHtml(forkMeta?.collapsed ? cdpT(`展开 ${childCount} 个子分支`, `Expand ${childCount} fork(s)`) : cdpT(`折叠 ${childCount} 个子分支`, `Collapse ${childCount} fork(s)`))}">⑂${forkMeta?.collapsed ? `+${childCount}` : `−${childCount}`}</span>`
+      : '';
+    const forkAttrs = `${forkParentId ? ` data-fork-parent="${escapeHtml(forkParentId)}"` : ''}${forkMeta?.nested ? ' data-fork-nested="true"' : ''}`;
+    if (compact) return `<button class="session-row tree-session" ${status}${forkAttrs} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" data-drop-kind="reorder" draggable="${draggable}" aria-pressed="${selected}" aria-selected="${selected}" data-current="${session.conversationId === this.data.activeConversationId}" ${session.conversationId === this.data.activeConversationId ? 'aria-current="true"' : ''}><span class="row-title">${dot}${forkGlyph}<span class="title">${escapeHtml(session.title)}</span>${forkToggle}${wtChip}${pill}<span class="session-mark">${session.pinned ? '⌃' : ''}${session.starred ? '☆' : ''}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
+    return `<button class="session-row" ${status}${forkAttrs} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" ${index !== undefined ? `id="switcher-option-${index}" data-index="${index}" role="option"` : 'data-drop-kind="reorder"'} draggable="${draggable}" aria-selected="${selected}"><span class="row-title">${dot}${forkGlyph}<span class="title">${escapeHtml(session.title)}</span>${wtChip}${pill}${session.pinned ? '⌃' : session.starred ? '☆' : ''}</span><span class="row-meta"><span class="folder-path">${escapeHtml(session.folderPath || cdpT('未分组', 'Ungrouped'))}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
   }
 
   private previewHtml(session: RankedSwitcherSession): string {
@@ -1316,9 +1352,18 @@ export class SidebarSwitcherController {
     const usage = Number.isFinite(session.contextUsagePercent) ? Math.max(0, Math.min(100, session.contextUsagePercent!)) : 0;
     const level = usage < 65 ? 'ok' : usage <= 85 ? 'warn' : 'danger';
     const id = escapeHtml(session.conversationId);
-    const action = (key: string, label: string, enabled: boolean) => `<button data-action="${key}" data-id="${id}" ${enabled ? '' : 'disabled'}>${escapeHtml(label)}</button>`;
+    const action = (key: string, label: string, enabled: boolean, targetId = id) => `<button data-action="${key}" data-id="${targetId}" ${enabled ? '' : 'disabled'}>${escapeHtml(label)}</button>`;
     const title = `<h3>${escapeHtml(session.title)}</h3>`;
-    return `${title}<p class="muted preview-status" data-state="${visual.state}"><span class="dot status-dot" data-hollow="${visual.hollow}" data-pulse="${visual.pulse}" title="${escapeHtml(visual.label)}"></span><span class="status-pill">${escapeHtml(visual.shortLabel)}</span> · ${escapeHtml(session.folderPath || cdpT('未分组', 'Ungrouped'))} · <time class="session-time" data-time-bucket="${time.bucket}" title="${escapeHtml(timestamp)}">${escapeHtml(time.text)}</time></p><p>${this.tagHtml(session.tags)}</p><p class="summary">${escapeHtml(session.summary || session.preview || session.headline || cdpT('暂无末条摘要', 'No recent summary'))}</p><p class="muted">${escapeHtml(cdpT('上下文', 'Context'))} ${usage.toFixed(0)}%${session.totalTokens !== undefined ? ` · ${session.totalTokens.toLocaleString()} tok` : ''}</p><div class="token-meter" data-level="${level}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage}" aria-label="${escapeHtml(cdpT('Token 水位', 'Token level'))}"><div class="token-meter-fill" style="width:${usage}%"></div></div><div class="actions">${action('switch', cdpT('切换', 'Switch'), !!this.options.onSwitchSession) + action('handoff', cdpT('复制交接包', 'Copy Handoff'), !!this.options.onCopyHandoff) + action('export', cdpT('导出 MD', 'Export MD'), !!this.options.onExportMarkdown) + action('quote', cdpT('引用摘要', 'Quote Summary'), !!this.options.onAddQuoteChip)}</div>`;
+    const parentSession = session.forkedFromConversationId ? this.findSession(session.forkedFromConversationId) : undefined;
+    const forkLine = session.forkedFromConversationId
+      ? `<p class="muted">⑂ ${escapeHtml(cdpT(`分支自：${parentSession?.title || session.forkedFromConversationId.slice(0, 8)}${typeof session.forkStepIndex === 'number' ? `（第 ${session.forkStepIndex} 步）` : ''}`, `Forked from: ${parentSession?.title || session.forkedFromConversationId.slice(0, 8)}${typeof session.forkStepIndex === 'number' ? ` (step ${session.forkStepIndex})` : ''}`))}${session.worktreeBranch ? ` · ⎇ ${escapeHtml(session.worktreeBranch)}` : ''}</p>`
+      : session.worktreeBranch
+        ? `<p class="muted">⎇ Git Worktree · ${escapeHtml(session.worktreeBranch)}</p>`
+        : '';
+    const parentAction = session.forkedFromConversationId
+      ? action('switch', cdpT('跳转原会话', 'Go to Parent'), !!this.options.onSwitchSession, escapeHtml(session.forkedFromConversationId))
+      : '';
+    return `${title}<p class="muted preview-status" data-state="${visual.state}"><span class="dot status-dot" data-hollow="${visual.hollow}" data-pulse="${visual.pulse}" title="${escapeHtml(visual.label)}"></span><span class="status-pill">${escapeHtml(visual.shortLabel)}</span> · ${escapeHtml(session.folderPath || cdpT('未分组', 'Ungrouped'))} · <time class="session-time" data-time-bucket="${time.bucket}" title="${escapeHtml(timestamp)}">${escapeHtml(time.text)}</time></p>${forkLine}<p>${this.tagHtml(session.tags)}</p><p class="summary">${escapeHtml(session.summary || session.preview || session.headline || cdpT('暂无末条摘要', 'No recent summary'))}</p><p class="muted">${escapeHtml(cdpT('上下文', 'Context'))} ${usage.toFixed(0)}%${session.totalTokens !== undefined ? ` · ${session.totalTokens.toLocaleString()} tok` : ''}</p><div class="token-meter" data-level="${level}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage}" aria-label="${escapeHtml(cdpT('Token 水位', 'Token level'))}"><div class="token-meter-fill" style="width:${usage}%"></div></div><div class="actions">${action('switch', cdpT('切换', 'Switch'), !!this.options.onSwitchSession) + parentAction + action('handoff', cdpT('复制交接包', 'Copy Handoff'), !!this.options.onCopyHandoff) + action('export', cdpT('导出 MD', 'Export MD'), !!this.options.onExportMarkdown) + action('quote', cdpT('引用摘要', 'Quote Summary'), !!this.options.onAddQuoteChip)}</div>`;
   }
 
   private renderSwitcher(): void {
@@ -1867,15 +1912,75 @@ export class SidebarSwitcherController {
   }
 
   private treeSessionsHtml(sessions: RankedSwitcherSession[]): string {
-    let previous: TimeBucket | undefined;
     const now = Date.now();
-    // 只按原排序插入眉标，不重排会话；同一桶再次出现时重新标明时间段。
-    return sessions.map((session) => {
+    const titleById = new Map<string, string>();
+    for (const s of this.data.sessions ?? []) titleById.set(s.conversationId, s.title);
+    for (const s of sessions) titleById.set(s.conversationId, s.title);
+
+    const forkTreeEnabled = this.options.sidebarForkTreeEnabled !== false;
+    if (!forkTreeEnabled) {
+      let previous: TimeBucket | undefined;
+      return sessions.map((session) => {
+        const time = formatSessionTimeDisplay(session.updatedAtMs, now);
+        const divider = time.bucket === previous ? '' : `<div class="tree-time-divider" data-time-bucket="${time.bucket}" role="presentation" aria-hidden="true"><span class="divider-dot"></span><span class="divider-label">${time.groupLabel}</span><span class="divider-rule"></span></div>`;
+        previous = time.bucket;
+        const parentTitle = session.forkedFromConversationId ? titleById.get(session.forkedFromConversationId) : undefined;
+        return divider + this.rowHtml(session, this.selected.has(session.conversationId), undefined, true, { parentTitle });
+      }).join('');
+    }
+
+    // 在同一容器内按父子血缘构建分支谱系树（带环防护）；父会话不在当前容器时子分支独立展示并保留 ⑂ 溯源标。
+    const inContainer = new Set(sessions.map((s) => s.conversationId));
+    const childrenByParent = new Map<string, RankedSwitcherSession[]>();
+    const nestedIds = new Set<string>();
+    const createsCycle = (childId: string, parentId: string): boolean => {
+      let cur: string | undefined = parentId;
+      const seen = new Set<string>([childId]);
+      let guard = 0;
+      while (cur && guard < 12) {
+        if (seen.has(cur)) return true;
+        seen.add(cur);
+        const found = sessions.find((s) => s.conversationId === cur);
+        cur = found?.forkedFromConversationId;
+        guard += 1;
+      }
+      return false;
+    };
+    for (const session of sessions) {
+      const pid = session.forkedFromConversationId;
+      if (pid && pid !== session.conversationId && inContainer.has(pid) && !createsCycle(session.conversationId, pid)) {
+        const list = childrenByParent.get(pid) ?? [];
+        list.push(session);
+        childrenByParent.set(pid, list);
+        nestedIds.add(session.conversationId);
+      }
+    }
+
+    const renderBranch = (session: RankedSwitcherSession, nested: boolean, depth: number): string => {
+      const children = depth < 6 ? (childrenByParent.get(session.conversationId) ?? []) : [];
+      const collapsed = children.length > 0 && this.collapsedForkParents.has(session.conversationId);
+      const parentTitle = session.forkedFromConversationId ? titleById.get(session.forkedFromConversationId) : undefined;
+      const row = this.rowHtml(session, this.selected.has(session.conversationId), undefined, true, {
+        childCount: children.length,
+        collapsed,
+        parentTitle,
+        nested
+      });
+      if (!children.length || collapsed) return row;
+      const childrenHtml = children.map((child) => renderBranch(child, true, depth + 1)).join('');
+      return `${row}<div class="tree-fork-children" data-fork-group-of="${escapeHtml(session.conversationId)}">${childrenHtml}</div>`;
+    };
+
+    let previous: TimeBucket | undefined;
+    const chunks: string[] = [];
+    for (const session of sessions) {
+      if (nestedIds.has(session.conversationId)) continue;
       const time = formatSessionTimeDisplay(session.updatedAtMs, now);
       const divider = time.bucket === previous ? '' : `<div class="tree-time-divider" data-time-bucket="${time.bucket}" role="presentation" aria-hidden="true"><span class="divider-dot"></span><span class="divider-label">${time.groupLabel}</span><span class="divider-rule"></span></div>`;
       previous = time.bucket;
-      return divider + this.rowHtml(session, this.selected.has(session.conversationId), undefined, true);
-    }).join('');
+      chunks.push(divider + renderBranch(session, false, 0));
+    }
+    return chunks.join('');
   }
 
   private onTreeContextMenu(event: MouseEvent): void {
@@ -2004,6 +2109,13 @@ export class SidebarSwitcherController {
       this.projectOpen.set(key, open);
       if (open) this.ungroupedClosed.delete(key);
       else this.ungroupedClosed.add(key);
+    }
+    if (open) {
+      this.collapsedForkParents.clear();
+    } else {
+      for (const s of this.sessions()) {
+        if (s.childForkIds?.length) this.collapsedForkParents.add(s.conversationId);
+      }
     }
     this.lastTreeHtml = '';
     this.renderSidebarTree();
@@ -2682,6 +2794,19 @@ export class SidebarSwitcherController {
     const data = target.dataset;
     if (data.viewMode === 'native' || data.viewMode === 'tree') { this.setSidebarViewMode(data.viewMode); return; }
     if (data.treeAction) { event.preventDefault(); event.stopPropagation(); this.onTreeAction(target); return; }
+    if (hostId === SIDEBAR_TREE_HOST_ID) {
+      const forkToggleEl = (event.target as Element).closest<HTMLElement>('[data-fork-toggle]');
+      if (forkToggleEl?.dataset.forkToggle) {
+        event.preventDefault();
+        event.stopPropagation();
+        const pid = forkToggleEl.dataset.forkToggle;
+        if (this.collapsedForkParents.has(pid)) this.collapsedForkParents.delete(pid);
+        else this.collapsedForkParents.add(pid);
+        this.lastTreeHtml = '';
+        this.renderSidebarTree();
+        return;
+      }
+    }
     if (hostId === SIDEBAR_TREE_HOST_ID && data.projectStatusBtn && data.project !== undefined) {
       event.preventDefault(); event.stopPropagation();
       this.closeProjectStatusMenu(false);

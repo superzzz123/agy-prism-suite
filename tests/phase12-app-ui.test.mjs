@@ -209,12 +209,12 @@ test('空间增强：3/6 统一抽屉分组、实时启用计数、九开关与�
   assert.equal(groups.filter(Boolean).length, 2);
   for (const [index, label] of ['文件与快览', '空间与分区导航'].entries()) {
     assert.ok(groups[index].includes(label));
-    assert.equal([...groups[index].matchAll(/data-toggle-key="workspaceUx\./g)].length, [3, 6][index]);
+    assert.equal([...groups[index].matchAll(/data-toggle-key="workspaceUx\./g)].length, [3, 8][index]);
     assert.equal(groups[index].includes('ps-ux-grid is-odd'), index === 0);
   }
   assert.match(groups[0], /已启 2\/3/);
   const keys = [...groups.join('').matchAll(/data-toggle-key="workspaceUx\.([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(new Set(keys).size, 9);
+  assert.equal(new Set(keys).size, 11);
   assert.equal(keys.includes('selectionQuotePillEnabled'), false);
   assert.deepEqual(keys.sort(), Object.keys(data.settings.workspaceUx).filter((key) => typeof data.settings.workspaceUx[key] === 'boolean').sort());
   assert.equal((groups[1].match(/data-ux-shortcut=/g) ?? []).length, 3);
@@ -336,9 +336,9 @@ test('设置搜索 CSS 与三语：呼吸间距、吸顶、窄屏及新增规则
 });
 
 // 设置页信息结构与所有保留设置入口。
-test('设置：10 项 workspaceUx、3 项 performance 均可见', () => {
+test('设置：12 项 workspaceUx、3 项 performance 均可见', () => {
   const defaults = mergeSettings({});
-  assert.equal(Object.keys(defaults.workspaceUx).length, 10); assert.equal(Object.keys(defaults.performance).length, 3);
+  assert.equal(Object.keys(defaults.workspaceUx).length, 12); assert.equal(Object.keys(defaults.performance).length, 3);
   const desktop = settingsHtml('desktop'); const core = settingsHtml('core');
   for (const key of Object.keys(defaults.workspaceUx).filter((key) => key !== 'quickSwitcherShortcut')) assert.ok(desktop.includes(`data-toggle-key="workspaceUx.${key}"`), key);
   assert.doesNotMatch(desktop, /selectionQuotePillEnabled|draftVaultEnabled|promptQueueEnabled|quoteTrayEnabled|snippetsEnabled/);

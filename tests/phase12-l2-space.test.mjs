@@ -628,7 +628,7 @@ test('Sidebar：真实快捷键、实时筛选、IME 延后刷新、方向键/En
   assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID), undefined);
   h.emit(h.doc, 'keydown', { key: 'k', metaKey: true, shiftKey: true });
   let root = h.root(sidebar.QUICK_SWITCHER_HOST_ID); const host = root.host;
-  assert.equal(root.querySelectorAll('[data-filter]').length, 4); assert.equal(root.querySelectorAll('[data-index]').length, 2);
+  assert.equal(root.querySelectorAll('[data-filter]').length, 6); assert.equal(root.querySelectorAll('[data-index]').length, 2);
   const input = root.querySelector('[data-search]');
   h.emit(root, 'compositionstart', { target: input }); input.value = '中文二'; h.emit(root, 'input', { target: input, isComposing: true });
   controller.setData({ sessions: [session('a', { title: '中文一', state: 'running' }), session('b', { title: '中文二', starred: true })] });

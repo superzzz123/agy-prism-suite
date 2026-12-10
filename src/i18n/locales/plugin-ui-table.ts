@@ -177,6 +177,10 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["pathHoverPreviewEnabledDesc","悬停路径查看迷你预览","Hover over paths for a mini preview"],
     ["sidebarTreeEnabled","侧边栏分区树","Sidebar folder tree"],
     ["sidebarTreeEnabledDesc","展开多级文件夹导航","展開多層資料夾導覽","Navigate nested folders"],
+    ["forkInheritTaxonomy","Fork 自动继承分区与标签","Fork 自動繼承分區與標籤","Auto-inherit parent folder & tags on Fork"],
+    ["forkInheritTaxonomyDesc","新建对话分支自动沿用原对话的分区和标签","新建對話分支自動沿用原對話的分區與標籤","New forks automatically inherit their parent chat's folder and tags"],
+    ["sidebarForkTreeEnabled","侧栏分支谱系树","側欄分支譜系樹","Sidebar fork lineage tree"],
+    ["sidebarForkTreeEnabledDesc","在分区树内将子分支缩进折叠挂载到原对话下方","在分區樹內將子分支縮排摺疊掛載至原對話下方","Indent and collapse child forks beneath their parent chat in the folder tree"],
     ["requiresDesktop","桌面增强总开关未开启，以下选项可预先配置，开启总开关后在 Antigravity 窗口生效。","桌面增強總開關未開啟，以下選項可預先設定，開啟總開關後在 Antigravity 視窗生效。","Desktop enhancements master switch is off. You can preconfigure these options; they take effect in Antigravity once Desktop enhancements are enabled."],
   ]],
   ["", [

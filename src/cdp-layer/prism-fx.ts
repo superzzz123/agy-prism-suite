@@ -2561,6 +2561,17 @@ export function buildFullHostThemeCss(
     .agy-prism-code-fold-btn:hover {
       background: rgba(${accent.rgb}, 0.22);
     }
+    /* 修复 Antigravity v2.39 Forked from 29px 顶栏将下方 h-full 滚动区压沉溢出的原生布局缺陷（仅限对话区内部子容器，全主题生效） */
+    [data-testid="conversation-view"] > div.self-stretch.min-h-0 {
+      display: flex !important;
+      flex-direction: column !important;
+      overflow: hidden !important;
+    }
+    [data-testid="conversation-view"] > div.self-stretch.min-h-0 > div.h-full {
+      flex: 1 1 0% !important;
+      min-height: 0 !important;
+      height: auto !important;
+    }
   `;
 
   if (!enableHostTheme || themeMode === 'host') {
@@ -2654,6 +2665,28 @@ export function buildFullHostThemeCss(
     }
     [class*="group/plugin-row"] {
       color: ${t.foreground};
+    }
+
+    [data-testid="forked-from-banner"],
+    [data-testid="conversation-fork-banner"],
+    .agy-forked-banner {
+      background-color: ${t.card} !important;
+      color: ${t.mutedFg} !important;
+      border-bottom: 1px solid ${t.border} !important;
+    }
+    [data-testid="forked-from-banner"] a,
+    [data-testid="forked-from-banner"] button,
+    [data-testid="conversation-fork-banner"] a,
+    [data-testid="conversation-fork-banner"] button,
+    .agy-forked-banner a,
+    .agy-forked-banner button {
+      color: ${accent.hex} !important;
+    }
+    .agy-scroll-bottom,
+    [data-testid="scroll-to-bottom"] {
+      background-color: ${t.card} !important;
+      color: ${t.foreground} !important;
+      border-color: ${t.border} !important;
     }
 
     ::selection {

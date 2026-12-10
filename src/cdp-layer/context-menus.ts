@@ -23,6 +23,7 @@ export interface ContextMenuTagOption { id: string; name: string; color?: string
 export interface ContextMenuSessionMeta {
   conversationId: string; projectKey?: string; pinned?: boolean; starred?: boolean;
   archived?: boolean; folderId?: string | null; tags?: string[];
+  forkedFromConversationId?: string; worktreeBranch?: string | null;
 }
 export interface ContextMenuSessionTaxonomyContext {
   session?: ContextMenuSessionMeta; folders: ContextMenuFolderOption[]; tags: ContextMenuTagOption[]; projectKey?: string;
@@ -75,6 +76,7 @@ export interface ContextMenuCallbacks {
   onCreateFolderAndMove?: (payload: { conversationId: string; name: string; projectKey?: string }) => void;
   onCreateFolderAndMoveMany?: (payload: { conversationIds: string[]; name: string; projectKey?: string }) => void;
   onDeleteConversations?: (payload: { conversationIds: string[]; titles: string[] }) => void;
+  onJumpToSession?: (conversationId: string) => void;
   onToggleTag?: (payload: { conversationId: string; tagId: string; nextTags: string[] }) => void;
   onCreateTagAndApply?: (payload: { conversationId: string; name: string; currentTags: string[] }) => void;
   onCopyHandoff?: (payload: { conversationId: string; title: string; upToTurn?: number }) => void;
@@ -1411,6 +1413,28 @@ export class PrismContextMenuController {
         this.toast(session?.starred ? cdpT('已取消星标', 'Chat unstarred') : cdpT('已星标收藏', 'Chat starred'));
       } },
       { divider: true },
+      ...(session?.forkedFromConversationId && this.cb.onJumpToSession
+        ? [
+            {
+              icon: 'open' as const,
+              label: cdpT('跳转到原会话（Parent）', 'Go to Parent Chat'),
+              run: () => this.cb.onJumpToSession?.(session.forkedFromConversationId!)
+            }
+          ]
+        : []),
+      {
+        icon: 'chat' as const,
+        label: cdpT('创建分支对话（Fork）', 'Fork Conversation'),
+        hint: info.kebabBtn ? cdpT('原生菜单', 'Native') : undefined,
+        run: () => {
+          if (info.kebabBtn) {
+            info.kebabBtn.click();
+            this.toast(cdpT('已打开原生会话菜单，可直接选择「创建分支 / Git Worktree」', 'Opened native menu — choose Fork / Git Worktree'));
+          } else {
+            this.toast(cdpT('请按住 Shift+右键 或在对话顶栏触发原生 Fork 分支', 'Hold Shift+Right-Click or use the chat header to Fork'));
+          }
+        }
+      },
       { icon: 'handoff', label: cdpT('复制交接包（Smart Handoff）', 'Copy Smart Handoff'), run: () => this.cb.onCopyHandoff?.({ conversationId, title }) },
       { icon: 'quote', label: cdpT('引用此对话摘要到当前输入框', 'Quote Chat Summary to Composer'), run: () => this.cb.onQuoteSessionSummary?.({ conversationId, title }) },
       { icon: 'export', label: cdpT('导出完整 Markdown', 'Export Full Markdown'), run: () => this.cb.onExportSessionMarkdown?.({ conversationId, title }) },
@@ -1824,6 +1848,28 @@ export class PrismContextMenuController {
         icon: 'compact', label: cdpT('压缩当前上下文', 'Compact Context'),
         hint: '/compact',
         run: () => this.cb.onTriggerCompact()
+      },
+      {
+        icon: 'chat', label: cdpT('从此轮创建分支（Fork）', 'Fork from Here'),
+        hint: 'v2.39+',
+        run: () => {
+          const nativeForkBtn = msgContainer.querySelector<HTMLElement>(
+            'button[aria-label*="Fork" i], button[title*="Fork" i], button[aria-label*="分支"], [data-testid*="fork"]'
+          );
+          if (nativeForkBtn) {
+            nativeForkBtn.click();
+            return;
+          }
+          const nativeMoreBtn = msgContainer.querySelector<HTMLElement>(
+            'button[aria-label*="More" i], button[aria-label*="更多"], button[data-testid*="more"]'
+          );
+          if (nativeMoreBtn) {
+            nativeMoreBtn.click();
+            this.toast(cdpT('已展开消息原生菜单，可点击「从此轮创建分支」', 'Opened native message menu — pick "Fork from here"'));
+            return;
+          }
+          this.toast(cdpT('可按住 Shift+右键 唤出宿主原生「从此轮分支（Fork from here）」菜单', 'Hold Shift+Right-Click to open native "Fork from here" menu'));
+        }
       },
       { icon: 'handoff', label: cdpT('从此轮生成交接包', 'Copy Handoff up to Here'), hint: cdpT(`前 ${upToTurn} 轮`, `First ${upToTurn}`), run: () => this.cb.onCopyHandoff?.({
         conversationId: window.location?.pathname.match(/\/c\/([\w-]+)/)?.[1] || '', title: document.title || '', upToTurn

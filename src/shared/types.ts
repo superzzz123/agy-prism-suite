@@ -345,6 +345,10 @@ export interface WorkspaceUxSettings {
   /** 分区树覆盖视图，仍受分区与标签总开关控制。 */
   sidebarTreeEnabled: boolean;
   dragDropEnabled: boolean;
+  /** 新建 Fork 分支时自动继承父会话的所属分区与标签（默认开启）。 */
+  forkInheritTaxonomy: boolean;
+  /** 在侧栏分区树中将 Fork 子分支缩进折叠挂载到父会话下方（默认开启）。 */
+  sidebarForkTreeEnabled: boolean;
 }
 
 export type PrismScenePresetId = 'observe' | 'eco' | 'focus' | 'prism';

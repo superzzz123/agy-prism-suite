@@ -907,6 +907,7 @@ type BridgeSession = Omit<SessionListItem, 'folderId'> & {
   headline?: string;
   activeSubagentCount?: number;
   thinkingActive?: boolean;
+  childForkIds?: string[];
 };
 
 /** 分类仅覆盖业务字段，元数据操作时间不能覆盖真实会话时间。 */
@@ -1175,6 +1176,63 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             pinned: false, starred: false, archived: false
           });
         }
+        // 反查父会话 -> 子分支列表，并按配置为尚未手工归类的新建 Fork 自动继承父会话分区与标签
+        const childForksByParent = new Map<string, string[]>();
+        for (const s of summaries.values()) {
+          if (s.forkedFromConversationId) {
+            const list = childForksByParent.get(s.forkedFromConversationId) ?? [];
+            list.push(s.conversationId);
+            childForksByParent.set(s.forkedFromConversationId, list);
+          }
+        }
+        let workingTaxonomy = taxonomy;
+        let inheritedTaxonomyDirty = false;
+        const allowForkInherit = latestSettings.workspaceUx.forkInheritTaxonomy !== false;
+        if (allowForkInherit) {
+          const resolveParentOrigin = (cid: string): { folderId?: string | null; tags?: string[] } | null => {
+            let cursor = summaries.get(cid)?.forkedFromConversationId;
+            const visited = new Set<string>([cid]);
+            let depth = 0;
+            while (cursor && !visited.has(cursor) && depth < 6) {
+              visited.add(cursor);
+              depth += 1;
+              const parentOverride = Object.hasOwn(workingTaxonomy.sessions, cursor) ? workingTaxonomy.sessions[cursor] : undefined;
+              const parentOfficial = byId.get(cursor);
+              const folderId = parentOverride && Object.hasOwn(parentOverride, 'folderId')
+                ? parentOverride.folderId
+                : parentOfficial?.conversationGroupId;
+              const tags = parentOverride?.tags?.length
+                ? parentOverride.tags
+                : parentOfficial?.tags?.length
+                  ? parentOfficial.tags
+                  : undefined;
+              if (folderId || (tags && tags.length > 0)) {
+                return { ...(folderId ? { folderId } : {}), ...(tags ? { tags: [...tags] } : {}) };
+              }
+              cursor = summaries.get(cursor)?.forkedFromConversationId;
+            }
+            return null;
+          };
+          for (const [cid, item] of byId) {
+            if (Object.hasOwn(workingTaxonomy.sessions, cid) || item.conversationGroupId) continue;
+            const summaryMeta = summaries.get(cid);
+            if (!summaryMeta?.forkedFromConversationId) continue;
+            const inherited = resolveParentOrigin(cid);
+            if (!inherited) continue;
+            workingTaxonomy = assignSessionTaxonomy(workingTaxonomy, cid, {
+              ...(inherited.folderId !== undefined ? { folderId: inherited.folderId } : {}),
+              ...(inherited.tags ? { tags: inherited.tags } : {})
+            }).store;
+            inheritedTaxonomyDirty = true;
+          }
+          if (inheritedTaxonomyDirty) {
+            try {
+              saveTaxonomyStore(storageDir, workingTaxonomy);
+            } catch {
+              // 继承落盘失败不影响只读展示
+            }
+          }
+        }
         for (const [cid, item] of byId) {
           const radarItem = radarByCid.get(cid);
           const officialMs = item.lastModifiedMs || summaries.get(cid)?.lastModifiedMs || 0;
@@ -1202,18 +1260,29 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             if (item.runState === 'RUN_STATE_RUNNING') item.state = 'running';
             if (realUpdatedAtMs > 0) item.updatedAtMs = realUpdatedAtMs;
           }
-          if (Object.hasOwn(taxonomy.sessions, cid)) applyTaxonomyOverride(item, taxonomy.sessions[cid]);
+          if (Object.hasOwn(workingTaxonomy.sessions, cid)) applyTaxonomyOverride(item, workingTaxonomy.sessions[cid]);
           else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
           const summaryMeta = summaries.get(cid);
           if (summaryMeta) {
             if (summaryMeta.worktreePath) item.worktreePath = summaryMeta.worktreePath;
             if (summaryMeta.worktreeBranch) item.worktreeBranch = summaryMeta.worktreeBranch;
             if (summaryMeta.mainRepoPath) item.mainRepoPath = summaryMeta.mainRepoPath;
-            if (summaryMeta.forkedFromConversationId) item.forkedFromConversationId = summaryMeta.forkedFromConversationId;
+            if (summaryMeta.forkedFromConversationId) {
+              item.forkedFromConversationId = summaryMeta.forkedFromConversationId;
+              const forkRec = typeof analytics.getConversationForkRecord === 'function'
+                ? analytics.getConversationForkRecord(cid)
+                : null;
+              if (forkRec) {
+                if (forkRec.forkStepIndex !== null) item.forkStepIndex = forkRec.forkStepIndex;
+                if (forkRec.worktreeId) item.worktreeId = forkRec.worktreeId;
+              }
+            }
           }
+          const childForks = childForksByParent.get(cid);
+          if (childForks?.length) item.childForkIds = childForks;
         }
         const allSessions = [...byId.values()];
-        const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, taxonomy);
+        const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, workingTaxonomy);
         const projectLabels = projectIdentity.projectLabels;
         const projectAliases = projectIdentity.projectAliases;
         const allowedRoots = bridgeWorkspaceRoots(ctx, activeCid);
@@ -1248,7 +1317,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
               maxEntries: body.maxFiles as number | undefined
             });
         reply({ type: 'switcher_sessions_result', data: { ok: true, sessions: allSessions.filter((item) => !item.isSubagent && (body.includeArchived === true || !item.archived)),
-          taxonomy, activeProject, projectLabels, projectAliases, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
+          taxonomy: workingTaxonomy, activeProject, projectLabels, projectAliases, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
           radarCounts: radar.counts, generatedAtMs: Date.now() } }); return;
       }
       case 'ack_radar_session': {

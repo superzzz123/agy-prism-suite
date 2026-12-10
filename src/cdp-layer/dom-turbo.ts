@@ -558,8 +558,18 @@ export class DomTurboController {
       const rect = element.getBoundingClientRect();
       const style = win.getComputedStyle(element);
       return !(element as HTMLElement).hidden && rect.width > 0 && rect.height > 0
-        && style.display !== 'none' && style.visibility !== 'hidden';
+        && style.display !== 'none' && style.visibility !== 'hidden'
+        && !(style.opacity !== '' && Number(style.opacity) <= 0.05);
     };
+    // 当宿主原生回底按钮（.agy-scroll-bottom）当前已可见时，主动隐藏自绘回底按钮以消除双回底视觉重叠
+    const nativeScrollBottom = this.doc.querySelector('.agy-scroll-bottom, [data-testid="scroll-to-bottom"]');
+    if (nativeScrollBottom && !nativeScrollBottom.closest('[id^="agy-prism-"]') && visible(nativeScrollBottom)) {
+      this.jumpHost.style.display = 'none';
+      return;
+    }
+    if (this.jumpHost.style.display === 'none') {
+      this.jumpHost.style.display = '';
+    }
     const obstacles: JumpButtonRect[] = [];
     if (dock && visible(dock) && Array.from(dock.children).some(visible)) obstacles.push(dock.getBoundingClientRect());
     const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';

@@ -318,8 +318,11 @@ export function detectForkedBannerBottom(doc: ParentNode | null | undefined): nu
     return null;
   }
 
-  // 结构化文本兜底：识别顶部 120px 内高度 20–44px、文本以 "Forked from" 或 "分支自" 开头的轻量横幅
-  const candidates = safeQueryAll<HTMLElement>(doc, 'main [role="status"], main > div > div, [data-testid="conversation-view"] > div');
+  // 结构化文本兜底：识别顶部 128px 内高度 18–48px、文本以 "Forked from" 或 "分支自" 开头的轻量横幅
+  const candidates = safeQueryAll<HTMLElement>(
+    doc,
+    'main [role="status"], main > div > div, [data-testid="conversation-view"] > div, [data-testid="conversation-view"] > div > div'
+  );
   let best: number | null = null;
   for (const el of candidates) {
     const text = (el.textContent || '').trim();

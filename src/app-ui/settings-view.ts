@@ -202,7 +202,7 @@ function settingDescriptions<T extends string>(prefix: string, keys: readonly T[
 
 const WORKSPACE_UX_ITEMS = settingDescriptions('set.ux', [
   'quickLookEnabled', 'quickLookSingleClickOpen', 'pathHoverPreviewEnabled', 'quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled',
-  'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled'
+  'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled', 'forkInheritTaxonomy', 'sidebarForkTreeEnabled'
 ] as const);
 
 const PERFORMANCE_ITEMS = settingDescriptions('set.perf', [
@@ -295,7 +295,9 @@ const UX_DRAWER_BY_KEY: Record<string, string> = {
   edgeDockEnabled: 'settings-ux-space-drawer',
   taxonomyEnabled: 'settings-ux-space-drawer',
   sidebarTreeEnabled: 'settings-ux-space-drawer',
-  dragDropEnabled: 'settings-ux-space-drawer'
+  dragDropEnabled: 'settings-ux-space-drawer',
+  forkInheritTaxonomy: 'settings-ux-space-drawer',
+  sidebarForkTreeEnabled: 'settings-ux-space-drawer'
 };
 
 function settingValue(data: OverviewPayload, key: string): unknown {
@@ -394,6 +396,8 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   const aliases: Record<string, string> = {
     taxonomyEnabled: '分区 文件夹 树 标签 folder folders tree tags', dragDropEnabled: '文件夹 folder drag drop',
     sidebarTreeEnabled: '分区 文件夹 树 folder tree', pathHoverPreviewEnabled: '悬停 预览 hover preview',
+    forkInheritTaxonomy: 'fork 分支 继承 分区 标签 inherit folder tag',
+    sidebarForkTreeEnabled: 'fork 分支 谱系 树 缩进 折叠 lineage tree',
     quickLookEnabled: '快览 预览 preview', quickSwitcherEnabled: 'shortcut'
   };
   for (const [key, label, meta] of WORKSPACE_UX_ITEMS) add('desktop', `workspaceUx.${key}`,
@@ -1337,7 +1341,7 @@ function renderWorkspaceUxDrawers(data: OverviewPayload, esc: (s: string) => str
   const desktopRequiredLabel = settingsText(ctx, 'set.search.desktopRequired', '', {}, data);
   const groups = [
     ['files', 'settings-ux-files-drawer', 'search', '文件与快览', ['quickLookEnabled', 'quickLookSingleClickOpen', 'pathHoverPreviewEnabled']],
-    ['space', 'settings-ux-space-drawer', 'activity', '空间与分区导航', ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled']]
+    ['space', 'settings-ux-space-drawer', 'activity', '空间与分区导航', ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled', 'forkInheritTaxonomy', 'sidebarForkTreeEnabled']]
   ] as const;
   return groups.map(([id, drawerId, icon, label, keys]) => {
     const items = WORKSPACE_UX_ITEMS.filter(([key]) => (keys as readonly string[]).includes(key));

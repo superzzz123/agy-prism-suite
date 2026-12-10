@@ -701,6 +701,28 @@ export class SqliteAnalyticsService {
     return new Map(this.btwParentsCache?.map ?? []);
   }
 
+  /** 按会话 ID 只读解析单个会话的 Fork/Worktree 血缘记录（复用当前桌面数据目录，支持测试隔离）。 */
+  getConversationForkRecord(conversationId: string): ConversationForkRecord | null {
+    if (!isSafeConversationId(conversationId)) return null;
+    const summary = this.readSummariesMap().get(conversationId);
+    const dbPath = join(this.desktopDir, 'conversations', `${conversationId}.db`);
+    const parsed = this.readConversationDb(dbPath, true);
+    if (parsed?.forkRecord) return parsed.forkRecord;
+    if (summary?.forkedFromConversationId) {
+      return {
+        isFork: true,
+        sessionKind: 'fork',
+        parentConversationId: summary.forkedFromConversationId,
+        forkStepIndex: null,
+        forkBase: 0,
+        trajectoryType: 4,
+        projectId: summary.projectId || '',
+        worktreeId: null
+      };
+    }
+    return null;
+  }
+
   /**
    * 仅读取单会话 SQLite 尾部最多 4 条 steps 的状态与错误/审批位，带文件指纹缓存，用于雷达精准排错。
    */
