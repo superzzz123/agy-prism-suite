@@ -40,6 +40,10 @@ export interface GitWorktreeDirtyStatus {
   dirty: boolean;
   changedCount: number;
   untrackedCount: number;
+  /** 被 .gitignore 忽略的本地文件/目录数量（可能包含 .env、本地密钥、SQLite 等资产） */
+  ignoredCount?: number;
+  /** detached HEAD 上未被任何本地分支、标签或远端分支引用的独有提交数量 */
+  detachedCommitCount?: number;
   error?: string;
 }
 
@@ -253,7 +257,7 @@ export function listGitWorktrees(mainRepoPath: string): GitWorktreeListEntry[] {
   const clean = typeof mainRepoPath === 'string' ? mainRepoPath.trim() : '';
   if (!clean || !isAbsolute(clean) || !existsSync(clean)) return [];
   try {
-    const stdout = execFileSync('git', ['-C', clean, 'worktree', 'list', '--porcelain'], {
+    const stdout = execFileSync('git', ['-C', clean, '-c', 'core.fsmonitor=false', 'worktree', 'list', '--porcelain'], {
       encoding: 'utf8',
       timeout: 3000,
       windowsHide: true,
@@ -265,46 +269,112 @@ export function listGitWorktrees(mainRepoPath: string): GitWorktreeListEntry[] {
   }
 }
 
-/** 只读检查指定 Worktree 是否存在未提交修改或未跟踪文件。 */
+/** 只读检查指定 Worktree 是否存在未提交修改、未跟踪文件、gitignored 本地资产或 detached HEAD 独有提交。 */
 export function inspectWorktreeDirtyStatus(worktreePath: string): GitWorktreeDirtyStatus {
   const clean = typeof worktreePath === 'string' ? worktreePath.trim() : '';
   if (!clean || !isAbsolute(clean) || !existsSync(clean)) {
-    return { dirty: true, changedCount: 0, untrackedCount: 0, error: '工作树路径不存在' };
+    return { dirty: true, changedCount: 0, untrackedCount: 0, ignoredCount: 0, detachedCommitCount: 0, error: '工作树路径不存在' };
   }
   try {
-    const stdout = execFileSync('git', ['-C', clean, 'status', '--porcelain'], {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+    const stdout = execFileSync(
+      'git',
+      ['-C', clean, '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--ignored=matching'],
+      {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    );
     const lines = stdout.replace(/\r\n?/g, '\n').split('\n').filter((line) => line.length > 0);
     let changedCount = 0;
     let untrackedCount = 0;
+    let ignoredCount = 0;
     for (const line of lines) {
-      if (line.startsWith('??')) untrackedCount += 1;
+      if (line.startsWith('?? ')) untrackedCount += 1;
+      else if (line.startsWith('!! ')) ignoredCount += 1;
       else changedCount += 1;
     }
-    return { dirty: lines.length > 0, changedCount, untrackedCount };
+
+    // 检查 detached HEAD 是否存在未被任何分支、标签或远端分支可达的独有本地提交（移除 Worktree 会使其悬空丢失）
+    let detachedCommitCount = 0;
+    const headRef = execFileSync(
+      'git',
+      ['-C', clean, '-c', 'core.fsmonitor=false', 'rev-parse', '--abbrev-ref', 'HEAD'],
+      {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    ).trim();
+    if (headRef === 'HEAD') {
+      const unreachableRaw = execFileSync(
+        'git',
+        ['-C', clean, '-c', 'core.fsmonitor=false', 'rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes'],
+        {
+          encoding: 'utf8',
+          timeout: 3000,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe']
+        }
+      ).trim();
+      const parsedCount = Number.parseInt(unreachableRaw, 10);
+      if (!Number.isFinite(parsedCount) || parsedCount < 0) {
+        return {
+          dirty: true,
+          changedCount,
+          untrackedCount,
+          ignoredCount,
+          detachedCommitCount: 1,
+          error: '无法核实 detached HEAD 提交可达性，已锁定禁止清理'
+        };
+      }
+      detachedCommitCount = parsedCount;
+    }
+
+    const dirty = changedCount > 0 || untrackedCount > 0 || ignoredCount > 0 || detachedCommitCount > 0;
+    return { dirty, changedCount, untrackedCount, ignoredCount, detachedCommitCount };
   } catch (error) {
     return {
       dirty: true,
       changedCount: 0,
       untrackedCount: 0,
+      ignoredCount: 0,
+      detachedCommitCount: 0,
       error: error instanceof Error ? error.message : '无法读取 Git 状态'
     };
   }
 }
 
+function isStrictlyInsideDir(rootDir: string, targetPath: string): boolean {
+  const realRoot = normalizePathSafe(rootDir);
+  const realTarget = normalizePathSafe(targetPath);
+  const rel = relative(realRoot, realTarget);
+  return Boolean(rel) && !isAbsolute(rel) && !rel.split(/[\\/]/).includes('..');
+}
+
 /**
- * 通过官方 `git worktree remove` + `git worktree prune` 安全移除已确认为干净且无活跃会话的辅助 Worktree。
- * 绝不使用 `rmSync` 暴力删除，避免破坏主仓 `.git/worktrees` 注册表或误删未提交改动。
+ * 通过官方 `git worktree remove` 安全移除已确认为干净且无活跃会话的受托管辅助 Worktree。
+ * 绝不使用 `rmSync` 暴力删除，也不执行主仓全局 `git worktree prune`（避免误清外接盘/加密卷上的其他手工 Worktree 元数据）。
  */
-export function removeOrphanWorktreeSafe(mainRepoPath: string, worktreePath: string): { ok: boolean; error?: string } {
+export function removeOrphanWorktreeSafe(
+  mainRepoPath: string,
+  worktreePath: string,
+  options?: { managedRoot?: string }
+): { ok: boolean; error?: string } {
   const realMain = normalizePathSafe(mainRepoPath);
   const realWt = normalizePathSafe(worktreePath);
   if (!realMain || !realWt || realMain === realWt) {
     return { ok: false, error: '拒绝移除主仓库目录' };
+  }
+  if (options?.managedRoot) {
+    if (!isAbsolute(options.managedRoot) || !existsSync(options.managedRoot)) {
+      return { ok: false, error: '托管 Worktree 根目录无效，已拒绝移除' };
+    }
+    if (!isStrictlyInsideDir(options.managedRoot, realWt)) {
+      return { ok: false, error: '目标不在 Antigravity 托管 worktrees 目录内，已拒绝移除' };
+    }
   }
   try {
     const wtStat = lstatSync(worktreePath);
@@ -327,25 +397,21 @@ export function removeOrphanWorktreeSafe(mainRepoPath: string, worktreePath: str
   }
   const dirty = inspectWorktreeDirtyStatus(realWt);
   if (dirty.dirty) {
-    return { ok: false, error: dirty.error || 'Worktree 存在未提交或未跟踪改动，已锁定禁止清理' };
+    if ((dirty.detachedCommitCount ?? 0) > 0) {
+      return { ok: false, error: dirty.error || `Worktree 处于 detached HEAD 且存在 ${dirty.detachedCommitCount} 个独有本地提交，已锁定禁止清理` };
+    }
+    if ((dirty.ignoredCount ?? 0) > 0 && dirty.changedCount === 0 && dirty.untrackedCount === 0) {
+      return { ok: false, error: dirty.error || `Worktree 包含 ${dirty.ignoredCount} 项被 Git 忽略的本地文件（如 .env/本地数据），已锁定禁止清理` };
+    }
+    return { ok: false, error: dirty.error || 'Worktree 存在未提交、未跟踪或忽略的本地资产，已锁定禁止清理' };
   }
   try {
-    execFileSync('git', ['-C', realMain, 'worktree', 'remove', '--', realWt], {
+    execFileSync('git', ['-C', realMain, '-c', 'core.fsmonitor=false', 'worktree', 'remove', '--', realWt], {
       encoding: 'utf8',
       timeout: 8000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
-    try {
-      execFileSync('git', ['-C', realMain, 'worktree', 'prune'], {
-        encoding: 'utf8',
-        timeout: 4000,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-    } catch {
-      // prune 失败不影响已完成的 remove
-    }
     clearGitWorktreeCache();
     return { ok: true };
   } catch (error) {

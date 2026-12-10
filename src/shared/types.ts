@@ -1425,7 +1425,15 @@ export interface StorageWasteItem {
   id: string; category: StorageWasteCategory; label: string; relPath: string; bytes: number;
   itemCount: number; lastModifiedMs: number; ageDays: number; safeToClean: boolean; reason: string;
   /** 孤儿 Git Worktree 附加元信息（分支、主仓与脏状态） */
-  worktreeMeta?: { branch: string; mainRepoName: string; dirty: boolean; changedCount: number; untrackedCount: number };
+  worktreeMeta?: {
+    branch: string;
+    mainRepoName: string;
+    dirty: boolean;
+    changedCount: number;
+    untrackedCount: number;
+    ignoredCount?: number;
+    detachedCommitCount?: number;
+  };
 }
 
 /** 磁盘审计扫描结果。 */

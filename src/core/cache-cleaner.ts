@@ -265,8 +265,31 @@ function measureWorktreeSize(wtPath: string): { bytes: number; count: number; la
   return result;
 }
 
+function resolveManagedWorktreesRoot(antigravityRoot?: string): string | undefined {
+  if (!antigravityRoot) return undefined;
+  try {
+    return safeRoot(join(antigravityRoot, 'worktrees'));
+  } catch {
+    return undefined;
+  }
+}
+
+function isManagedWorktreePath(wtPath: string, managedRoot: string): boolean {
+  try {
+    assertNoLinks(wtPath, managedRoot);
+    const realWt = realpathSync(wtPath);
+    return inside(managedRoot, realWt);
+  } catch {
+    return false;
+  }
+}
+
 function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[]): void {
   const loc = context.locale;
+  // 严格限定在 Antigravity 托管 worktrees/ 目录内，绝不扫描或清理用户手工创建在其他目录的 Git Worktree
+  const managedWorktreesRoot = resolveManagedWorktreesRoot(context.antigravityRoot);
+  if (!managedWorktreesRoot) return;
+
   const candidateMainRepos = new Set<string>();
   for (const p of context.active.mainRepoPaths) candidateMainRepos.add(p);
   for (const p of explicitMainRepos ?? []) {
@@ -275,11 +298,22 @@ function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[])
       if (wt?.isGitRepo && wt.mainRepoPath) candidateMainRepos.add(wt.mainRepoPath);
     }
   }
-  if (context.antigravityRoot) {
-    for (const child of listChildren(join(context.antigravityRoot, 'worktrees'))) {
-      const childPath = join(context.antigravityRoot, 'worktrees', child);
-      const wt = resolveGitWorktreeInfo(childPath);
-      if (wt?.isWorktree && wt.mainRepoPath) candidateMainRepos.add(wt.mainRepoPath);
+  // 兼容托管 worktrees/<wt> 与 worktrees/<project>/<wt> 两层目录组织，且不穿越符号链接
+  for (const child of listChildren(managedWorktreesRoot)) {
+    const childPath = join(managedWorktreesRoot, child);
+    const childStat = statIfExists(childPath);
+    if (!childStat || childStat.isSymbolicLink() || !childStat.isDirectory()) continue;
+    const wt = resolveGitWorktreeInfo(childPath);
+    if (wt?.isWorktree && wt.mainRepoPath) {
+      candidateMainRepos.add(wt.mainRepoPath);
+      continue;
+    }
+    for (const nested of listChildren(childPath)) {
+      const nestedPath = join(childPath, nested);
+      const nestedStat = statIfExists(nestedPath);
+      if (!nestedStat || nestedStat.isSymbolicLink() || !nestedStat.isDirectory()) continue;
+      const nestedWt = resolveGitWorktreeInfo(nestedPath);
+      if (nestedWt?.isWorktree && nestedWt.mainRepoPath) candidateMainRepos.add(nestedWt.mainRepoPath);
     }
   }
 
@@ -288,6 +322,8 @@ function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[])
     const mainRepoName = basename(mainRepo) || mainRepo;
     for (const entry of listGitWorktrees(mainRepo)) {
       if (entry.isMain || entry.bare || entry.prunable) continue;
+      // 托管边界硬防线：托管目录之外的手工 Worktree 一律跳过，永不入榜
+      if (!isManagedWorktreePath(entry.path, managedWorktreesRoot)) continue;
       const wtNorm = normalizeWorkspacePathKey(entry.path);
       if (!wtNorm || seenWorktrees.has(wtNorm)) continue;
       seenWorktrees.add(wtNorm);
@@ -305,18 +341,43 @@ function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[])
 
       const safeToClean = context.active.complete && !entry.locked && !dirty.dirty;
       const branchLabel = entry.branch || (entry.head ? `detached@${entry.head.slice(0, 7)}` : 'detached');
+      const ignoredCount = dirty.ignoredCount ?? 0;
+      const detachedCommitCount = dirty.detachedCommitCount ?? 0;
+      const dirtyReason = dirty.error
+        ? pickLocaleText(loc, '无法完整核查工作树安全状态（{err}），已锁定禁止清理', 'Unable to verify worktree safety ({err}); locked to prevent data loss', undefined, { err: dirty.error })
+        : detachedCommitCount > 0
+          ? pickLocaleText(
+              loc,
+              '检测到 detached HEAD 存在 {commits} 个独有本地提交（未被任何分支/标签引用），已锁定禁止清理',
+              'Detected {commits} unreachable commit(s) on detached HEAD; locked to prevent commit loss',
+              undefined,
+              { commits: detachedCommitCount }
+            )
+          : ignoredCount > 0 && dirty.changedCount === 0 && dirty.untrackedCount === 0
+            ? pickLocaleText(
+                loc,
+                '检测到 {ignored} 项被 Git 忽略的本地文件（可能含 .env / 密钥 / 本地数据库），已锁定禁止清理',
+                'Detected {ignored} gitignored local item(s) (e.g. .env / secrets / local DB); locked to prevent data loss',
+                undefined,
+                { ignored: ignoredCount }
+              )
+            : pickLocaleText(
+                loc,
+                '检测到未提交改动（已修改 {changed} / 未跟踪 {untracked}{ignoredSuffix}），已锁定禁止清理',
+                'Uncommitted changes detected ({changed} modified / {untracked} untracked{ignoredSuffix}); locked to prevent data loss',
+                undefined,
+                {
+                  changed: dirty.changedCount,
+                  untracked: dirty.untrackedCount,
+                  ignoredSuffix: ignoredCount > 0 ? pickLocaleText(loc, ` / 忽略文件 ${ignoredCount}`, ` / ${ignoredCount} ignored`) : ''
+                }
+              );
       const reason = !context.active.complete
         ? pickLocaleText(loc, '会话索引读取不完整，无法确认该 Worktree 是否活跃，已锁定保护', 'Session index incomplete; worktree locked for safety')
         : entry.locked
           ? pickLocaleText(loc, '该 Git Worktree 已被 Git 锁定（locked），禁止清理', 'Git worktree is locked; cleanup disabled')
           : dirty.dirty
-            ? pickLocaleText(
-                loc,
-                '检测到未提交改动（已修改 {changed} / 未跟踪 {untracked}），已锁定禁止清理',
-                'Uncommitted changes detected ({changed} modified / {untracked} untracked); locked to prevent data loss',
-                undefined,
-                { changed: dirty.changedCount, untracked: dirty.untrackedCount }
-              )
+            ? dirtyReason
             : pickLocaleText(
                 loc,
                 '无活跃会话关联且工作树干净（{days} 天未动），将通过 git worktree remove 安全移除',
@@ -343,13 +404,15 @@ function scanOrphanWorktrees(context: ScanContext, explicitMainRepos?: string[])
           mainRepoName,
           dirty: dirty.dirty,
           changedCount: dirty.changedCount,
-          untrackedCount: dirty.untrackedCount
+          untrackedCount: dirty.untrackedCount,
+          ...(ignoredCount > 0 ? { ignoredCount } : {}),
+          ...(detachedCommitCount > 0 ? { detachedCommitCount } : {})
         }
       };
       context.candidates.set(id, {
         item,
         path: entry.path,
-        root: mainRepo,
+        root: managedWorktreesRoot,
         eligibility: 'worktree',
         stat: wtStat,
         worktreeMainRepo: mainRepo
@@ -564,6 +627,15 @@ export function cleanStorageItems(itemIds: string[], options?: StorageCleanOptio
       if (candidate.eligibility === 'worktree') {
         const mainRepo = candidate.worktreeMainRepo;
         if (!mainRepo) throw new Error('缺少归属主仓库信息，已拒绝清理 Worktree');
+        const managedWorktreesRoot = resolveManagedWorktreesRoot(context.antigravityRoot);
+        if (!managedWorktreesRoot || !isManagedWorktreePath(candidate.path, managedWorktreesRoot)) {
+          throw new Error('目标不在 Antigravity 托管 worktrees 目录内，已拒绝清理');
+        }
+        const liveStat = statIfExists(candidate.path);
+        if (!liveStat || liveStat.isSymbolicLink() || !liveStat.isDirectory()
+          || liveStat.ino !== candidate.stat.ino || liveStat.dev !== candidate.stat.dev) {
+          throw new Error('候选 Worktree 在核查后发生变化，已拒绝清理');
+        }
         context.active = readActiveIds(context.antigravityRoot, options?.activeConversationIds);
         const wtNorm = normalizeWorkspacePathKey(candidate.path);
         if (!context.active.complete || (wtNorm && context.active.workspaceKeys.has(wtNorm))) {
@@ -571,10 +643,10 @@ export function cleanStorageItems(itemIds: string[], options?: StorageCleanOptio
         }
         const dirty = inspectWorktreeDirtyStatus(candidate.path);
         if (dirty.dirty) {
-          throw new Error(dirty.error || '该 Worktree 存在未提交或未跟踪改动，已锁定禁止清理');
+          throw new Error(dirty.error || '该 Worktree 存在未提交、忽略资产或 detached HEAD 独有提交，已锁定禁止清理');
         }
         if (!options?.dryRun) {
-          const removed = removeOrphanWorktreeSafe(mainRepo, candidate.path);
+          const removed = removeOrphanWorktreeSafe(mainRepo, candidate.path, { managedRoot: managedWorktreesRoot });
           if (!removed.ok) throw new Error(removed.error || 'git worktree remove 执行失败');
         }
         result.cleanedIds.push(id);
