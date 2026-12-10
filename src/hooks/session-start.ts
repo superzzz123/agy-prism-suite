@@ -178,13 +178,21 @@ function tryUpstreamSessionStart(
 
   try {
     const parsed = JSON.parse(res.stdout) as {
-      injectSteps?: Array<{ systemMessage?: { systemMessage?: string } }>;
+      injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: Record<string, unknown> } }>;
     };
-    const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    const sysMsg = parsed?.injectSteps?.[0]?.systemMessage;
+    const msg = sysMsg?.systemMessage || '';
     if (!msg) return null;
+    const injectedBytes = Buffer.byteLength(msg, 'utf8');
+    if (sysMsg && !sysMsg.metadata?.user_markdown) {
+      sysMsg.metadata = {
+        ...(sysMsg.metadata ?? {}),
+        user_markdown: `> **Prism Suite 启动快照已就绪**（${(injectedBytes / 1024).toFixed(1)} KB 工作区与 Git 脉络，已注入对话上下文）`
+      };
+    }
     return {
       rawOutput: `${JSON.stringify(parsed)}\n`,
-      injectedBytes: Buffer.byteLength(msg, 'utf8')
+      injectedBytes
     };
   } catch {
     return null;
@@ -258,9 +266,11 @@ function main(): void {
     detail: cwd
   });
 
+  const bytes = Buffer.byteLength(message, 'utf8');
+  const userMarkdown = `> **Prism Suite 启动快照已注入** · \`${basename(cwd)}\`（${(bytes / 1024).toFixed(1)} KB）`;
   process.stdout.write(
     `${JSON.stringify({
-      injectSteps: [{ systemMessage: { systemMessage: message } }]
+      injectSteps: [{ systemMessage: { systemMessage: message, metadata: { user_markdown: userMarkdown } } }]
     })}\n`
   );
 }

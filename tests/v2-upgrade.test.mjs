@@ -1169,14 +1169,14 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 21 
   assert.match(vizSrc, /PrismPulseRing/, '应包含点击折射扩散光环');
   assert.match(vizSrc, /prefers-reduced-motion:\s*reduce/, '棱镜动效应尊重系统减弱动态效果偏好');
 
-  // 3. 彻底移除侧边栏入口与渲染逻辑
+  // 3. 不保留旧版冗余 open_prism_monitor / renderMonitorShell，通过 open_prism_dashboard 统一承载 global + aux_pane 入口
   const serverSrc = readFileSync(join(ROOT, 'src/mcp/server.ts'), 'utf8');
   const appSrc = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
   const pluginManifest = readFileSync(join(ROOT, 'plugin.json'), 'utf8');
   assert.ok(!serverSrc.includes('open_prism_monitor'), 'MCP server 不应再注册 open_prism_monitor');
-  assert.ok(!serverSrc.includes('aux_pane'), 'MCP server 不应再声明 aux_pane 侧边栏入口');
-  assert.ok(!appSrc.includes('renderMonitorShell'), 'app.ts 不应再保留侧边栏渲染壳');
-  assert.ok(!pluginManifest.includes('Prism Monitor'), 'plugin.json 推荐提示词不应再提及 Prism Monitor 侧边栏');
+  assert.ok(serverSrc.includes("type: 'aux_pane'"), 'open_prism_dashboard 应通过官方 aux_pane 复用承载侧边栏入口');
+  assert.ok(!appSrc.includes('renderMonitorShell'), 'app.ts 不应再保留旧版侧边栏渲染壳');
+  assert.ok(!pluginManifest.includes('Prism Monitor'), 'plugin.json 推荐提示词不应再提及旧版 Prism Monitor 侧边栏');
 
   // 4. 21 套深浅与极简扁平主题（10 套浅色 + 10 套暗色 + 1 套跟随系统，明暗严格相等）全链路校验
   assert.equal(PRISM_THEME_SPECS.length, 21);

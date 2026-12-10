@@ -4,6 +4,7 @@
 import { normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import type {
   DetailedUsageBundle,
+  ForkFamilyGroup,
   HeatmapDay,
   QuotaBucketItem,
   QuotaSnapshot,
@@ -28,6 +29,7 @@ export type UsageChartType = 'bar' | 'line';
 export type UsageSpeedSortKey = 'tps' | 'ttft' | 'cache' | 'requests';
 export type UsageHeatMetric = 'tokens' | 'requests' | 'cost';
 export type UsageActivityTab = 'requests' | 'speed';
+export type ForkCompareMode = 'own' | 'inclusive';
 
 export interface UsageDashboardUiState {
   range: UsageTimeRange;
@@ -39,6 +41,7 @@ export interface UsageDashboardUiState {
   heatMetric: UsageHeatMetric;
   activityTab: UsageActivityTab;
   logQuery: string;
+  forkCompareMode?: ForkCompareMode;
 }
 
 export interface UsageDashboardRenderInput {
@@ -988,6 +991,93 @@ export function renderOverviewHeatmapCard(
   `;
 }
 
+/** 渲染同源 Fork 多分支对比卡片（支持仅看净增量 / 包含继承历史双口径即时切换）。 */
+export function renderOverviewForkCompareCard(
+  families: readonly ForkFamilyGroup[] | undefined,
+  mode: ForkCompareMode,
+  esc: (s: string) => string,
+  locale?: string
+): string {
+  if (!families || families.length === 0) return '';
+  const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
+  const modeOpts = [
+    { id: 'own', label: t('仅看净增量', 'Net Own'), btnClass: 'ov-fork-mode-btn', dataAttr: 'data-fork-mode="own"' },
+    { id: 'inclusive', label: t('包含继承历史', 'Incl. Inherited'), btnClass: 'ov-fork-mode-btn', dataAttr: 'data-fork-mode="inclusive"' }
+  ];
+  const totalBranches = families.reduce((acc, fam) => acc + fam.branches.length, 0);
+
+  const familyBlocks = families
+    .map((fam) => {
+      const rows = fam.branches
+        .map((b) => {
+          const stats = mode === 'inclusive' ? b.inclusive : b.own;
+          const roleText = b.role === 'root' ? t('原会话', 'Root') : b.role === 'btw' ? '/btw' : 'Fork';
+          const stepHint = b.forkStepIndex !== null ? ` #${b.forkStepIndex}` : '';
+          const wtBadge = b.worktreeId
+            ? `<span class="ov-fork-wt-pill" title="Worktree: ${esc(b.worktreeId)}">WT</span>`
+            : '';
+          return `
+            <tr class="ov-fork-row" data-cid="${esc(b.conversationId)}">
+              <td class="ov-fork-name-cell">
+                <span class="ov-fork-role-pill is-${b.role}">${esc(roleText)}${esc(stepHint)}</span>
+                <span class="ov-fork-title" title="${esc(b.title)}">${esc(b.title)}</span>
+                ${wtBadge}
+              </td>
+              <td class="ov-td-model" title="${esc(b.modelName)}">${esc(shortModelName(b.modelName))}</td>
+              <td class="r ps-mono ps-tabular">${fmtNum(stats.requests)}</td>
+              <td class="r ps-mono ps-tabular">${fmtNum(stats.totalTokens)}</td>
+              <td class="r ps-mono ps-tabular ov-td-accent">${fmtCost(stats.estimatedCostUsd, true)}</td>
+              <td class="r ps-mono ps-tabular ov-td-sec">${stats.cacheHitRate.toFixed(1)}%</td>
+              <td class="r ps-mono ps-tabular">${stats.avgTps !== null ? `${Math.round(stats.avgTps)} tok/s` : '—'}</td>
+              <td class="r ps-mono ps-tabular ov-td-sec">${fmtSecCompact(stats.avgTtftMs)}</td>
+            </tr>
+          `;
+        })
+        .join('');
+      return `
+        <div class="ov-fork-family">
+          <div class="ov-fork-family-head">
+            <span class="ov-fork-family-root" title="${esc(fam.rootTitle)}">${esc(fam.rootTitle)}</span>
+            <span class="ov-fork-family-meta ps-mono ps-tabular">${esc(t(`${fam.branchCount} 个分支`, `${fam.branchCount} branches`))}</span>
+          </div>
+          <div class="ud-table-region ov-table-region" tabindex="0">
+            <table class="ud-table ov-table ov-fork-table">
+              <thead>
+                <tr>
+                  <th scope="col">${t('分支', 'Branch')}</th>
+                  <th scope="col">${t('模型', 'Model')}</th>
+                  <th scope="col" class="r">${t('请求', 'Req')}</th>
+                  <th scope="col" class="r">${t('Token', 'Tokens')}</th>
+                  <th scope="col" class="r">${t('费用', 'Cost')}</th>
+                  <th scope="col" class="r">${t('命中率', 'Hit %')}</th>
+                  <th scope="col" class="r">${t('速度', 'Speed')}</th>
+                  <th scope="col" class="r">${t('首字', 'TTFT')}</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <section class="ps-card ov-fork-compare-card" aria-label="${esc(t('同源 Fork 多分支对比', 'Fork Family Branch Comparison'))}">
+      <div class="ov-card-bar">
+        <div class="ov-card-bar-left">
+          <span class="ov-card-heading">${t('同源 Fork 多分支对比', 'Fork Branch Comparison')}</span>
+          <span class="ov-card-sub ps-tabular">${esc(t(`${families.length} 组同源 · ${totalBranches} 分支`, `${families.length} families · ${totalBranches} branches`))}</span>
+        </div>
+        <div class="ov-card-bar-right">
+          ${renderPsSegmented(modeOpts, mode, esc)}
+        </div>
+      </div>
+      <div class="ov-fork-families-list">${familyBlocks}</div>
+    </section>
+  `;
+}
+
 /** 内部共用：一次过滤生成活动明细/速度表格体与计数文本，供整卡渲染与搜索框局部更新复用。 */
 function buildOverviewActivityBody(opts: {
   totalRequests: number;
@@ -1354,6 +1444,8 @@ export function renderUsageOverviewSection(input: UsageDashboardRenderInput): st
       })}
 
       ${renderOverviewHeatmapCard(heat53wDays, state.heatMetric, esc, locale)}
+
+      ${renderOverviewForkCompareCard(rich?.forkFamilies, state.forkCompareMode ?? 'own', esc, locale)}
 
       ${renderOverviewActivityCard({
         totalRequests,

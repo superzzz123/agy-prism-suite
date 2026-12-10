@@ -204,7 +204,7 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'open_prism_dashboard',
     title: 'Prism Suite',
-    description: '打开 Agy Prism Suite 全屏工作台（全局总览与热力图、默认模型实验台、偏好设置与运行诊断）。',
+    description: '打开 Agy Prism Suite 全屏工作台或对话侧边栏（全局总览与热力图、同源 Fork 分支对比、默认模型实验台、偏好设置与运行诊断）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -219,7 +219,10 @@ const TOOLS: McpToolDefinition[] = [
     _meta: {
       ui: { resourceUri: APP_URI },
       'com.google.antigravity/ui': {
-        entrypoints: [{ type: 'global', title: 'Prism Suite' }]
+        entrypoints: [
+          { type: 'global', title: 'Prism Suite' },
+          { type: 'aux_pane', title: 'Prism Suite' }
+        ]
       }
     }
   },

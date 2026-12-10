@@ -79,6 +79,7 @@ import {
   renderUsageActivityTablePartial,
   renderOverviewQuotaCard,
   renderUsageOverviewSection,
+  type ForkCompareMode,
   type UsageActivityTab,
   type UsageChartMetric,
   type UsageChartType,
@@ -108,7 +109,8 @@ const usageUiState: UsageDashboardUiState = {
   speedSortDir: 'desc',
   heatMetric: 'tokens',
   activityTab: 'requests',
-  logQuery: ''
+  logQuery: '',
+  forkCompareMode: 'own'
 };
 let settingsSection: SettingsSectionId = 'home';
 let settingsSearchQuery = '';
@@ -1176,13 +1178,63 @@ function renderDisabledModuleCard(module: 'usageDashboard' | 'quotaMonitor'): st
   </div></section>`;
 }
 
+function isAuxPaneLayout(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.innerWidth > 0 && window.innerWidth <= 520;
+}
+
+function syncAuxPaneLayout(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const compact = isAuxPaneLayout();
+  document.documentElement.setAttribute('data-prism-layout', compact ? 'aux-pane' : 'full');
+}
+
+function renderAuxPaneSessionPulse(data: OverviewPayload, locale: string): string {
+  const s = data.activeSession;
+  if (!s) return '';
+  const pct = Math.max(0, Math.min(100, Number(s.contextUsagePercent ?? 0)));
+  const forkMeta = s.forkMeta;
+  const badges: string[] = [];
+  if (forkMeta?.isFork) {
+    badges.push(`<span class="ov-aux-pill">${esc(forkMeta.sessionKind === 'btw' ? '/btw' : 'Fork')}${forkMeta.forkStepIndex !== null ? ` #${forkMeta.forkStepIndex}` : ''}</span>`);
+  }
+  if (forkMeta?.worktreeId) {
+    badges.push(`<span class="ov-aux-pill">WT</span>`);
+  }
+  const tp = data.taskProgress;
+  const taskHint = tp && tp.totalSteps > 0
+    ? `${tp.completedSteps}/${tp.totalSteps}${typeof tp.percent === 'number' ? ` (${Math.round(tp.percent)}%)` : ''}`
+    : '';
+  return `
+    <section class="ps-card ov-aux-pulse-card" aria-label="${esc(pickLocaleText(locale, '当前会话实时脉冲', 'Active Session Pulse'))}">
+      <div class="ov-aux-pulse-head">
+        <span class="ov-aux-pulse-title" title="${esc(s.title)}">${esc(s.title || pickLocaleText(locale, '当前活跃会话', 'Active Session'))}</span>
+        <span class="ov-aux-pulse-badges">${badges.join('')}</span>
+      </div>
+      <div class="ov-aux-meter-row">
+        <span class="ov-aux-meter-label">${esc(pickLocaleText(locale, '上下文水位', 'Context'))}</span>
+        <span class="ps-mono ps-tabular ov-aux-meter-val">${pct.toFixed(1)}% · ${Math.round((s.contextUsedTokens || 0) / 1000)}K / ${Math.round((s.contextMaxTokens || 0) / 1000)}K</span>
+      </div>
+      <div class="ov-aux-meter-track" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">
+        <div class="ov-aux-meter-fill" style="width:${pct.toFixed(1)}%"></div>
+      </div>
+      <div class="ov-aux-pulse-foot ps-mono ps-tabular">
+        <span>${esc(s.modelName || '—')}</span>
+        <span>${s.streamingTps ? `${Math.round(s.streamingTps)} tok/s` : ''}${taskHint ? ` · ${esc(pickLocaleText(locale, '任务', 'Tasks'))} ${esc(taskHint)}` : ''}</span>
+      </div>
+    </section>
+  `;
+}
+
 /** 全局总览主页：额度和用量分别门控，保留仍启用模块的展示。 */
 function renderOverviewTab(data: OverviewPayload): string {
   const locale = resolveUiLocale(data);
+  syncAuxPaneLayout();
+  const auxPulse = renderAuxPaneSessionPulse(data, locale);
   const quotaEnabled = data.settings.modules.quotaMonitor !== false;
   const quotaCard = quotaEnabled ? renderOverviewQuotaCard(data.quota, esc, locale) : renderDisabledModuleCard('quotaMonitor');
   if (data.settings.modules.usageDashboard === false) {
-    return `<div class="ov-shell">${quotaCard}${renderDisabledModuleCard('usageDashboard')}</div>`;
+    return `<div class="ov-shell">${auxPulse}${quotaCard}${renderDisabledModuleCard('usageDashboard')}</div>`;
   }
   const rich: RichUsageDashboardData | null = analyticsData?.richUsage ?? data.richUsage ?? null;
   const bundle = analyticsData?.detailedUsage ?? data.detailedUsage ?? null;
@@ -1202,7 +1254,8 @@ function renderOverviewTab(data: OverviewPayload): string {
     locale,
     esc
   });
-  return quotaEnabled ? html : html.replace(renderOverviewQuotaCard(quota, esc, locale), quotaCard);
+  const withPulse = auxPulse ? html.replace('<div class="ov-shell">', `<div class="ov-shell">${auxPulse}`) : html;
+  return quotaEnabled ? withPulse : withPulse.replace(renderOverviewQuotaCard(quota, esc, locale), quotaCard);
 }
 
 /** 默认模型元素实验台（与全局总览、偏好设置统一 ADG 全宽铺满卡片语言） */
@@ -1710,6 +1763,16 @@ function bindEvents(data: OverviewPayload): void {
         const next = btn.dataset.activityTab as UsageActivityTab | undefined;
         if (next && next !== usageUiState.activityTab) {
           usageUiState.activityTab = next;
+          render();
+        }
+      });
+    }
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.ov-fork-mode-btn')) {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.forkMode as ForkCompareMode | undefined;
+        if (next && next !== (usageUiState.forkCompareMode ?? 'own')) {
+          usageUiState.forkCompareMode = next;
           render();
         }
       });
@@ -3239,6 +3302,9 @@ window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change'
 document.addEventListener?.('visibilitychange', () => {
   if (overview) scheduleAutoRefresh();
 });
+
+syncAuxPaneLayout();
+window.addEventListener?.('resize', () => syncAuxPaneLayout(), { passive: true });
 
 async function bootstrap(): Promise<void> {
   try {
