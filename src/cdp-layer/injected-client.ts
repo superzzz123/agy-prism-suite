@@ -97,6 +97,9 @@ import {
   syncHostBodyThemeClass
 } from './prism-fx.js';
 import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
+import { buildMotionSpringsCss, runRadialThemeTransition } from './motion-springs.js';
+import { StreamInkHighlightController } from './stream-highlight.js';
+import { AmbientWallpaperController } from './ambient-wallpaper.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
@@ -132,6 +135,10 @@ export interface Layer2BootConfig {
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
   surfacePolish?: boolean;
   prismBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle'];
+  streamInkFade?: boolean;
+  wallpaperPreset?: PluginSettings['appearance']['wallpaperPreset'];
+  wallpaperOpacity?: number;
+  auroraStrokeWidth?: number;
   vialAnimation: boolean;
   lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
@@ -183,6 +190,10 @@ type Layer2Action = Record<string, unknown> & {
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity'];
   surfacePolish?: boolean;
   prismBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle'];
+  streamInkFade?: boolean;
+  wallpaperPreset?: PluginSettings['appearance']['wallpaperPreset'];
+  wallpaperOpacity?: number;
+  auroraStrokeWidth?: number;
 }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
@@ -2868,6 +2879,73 @@ function bootstrapLayer2(): void {
   document.head.appendChild(surfacePolishEl);
   disposers.push(() => surfacePolishEl.remove());
 
+  const motionSpringsEl = document.createElement('style');
+  motionSpringsEl.id = 'agy-prism-l2-motion-springs';
+  motionSpringsEl.textContent = buildMotionSpringsCss(CFG.motionLevel || 'full');
+  document.head.appendChild(motionSpringsEl);
+  disposers.push(() => motionSpringsEl.remove());
+
+  const streamInkCtrl = new StreamInkHighlightController({
+    enabled: CFG.streamInkFade !== false,
+    isDark: isDarkInit,
+    motionLevel: CFG.motionLevel || 'full'
+  });
+  disposers.push(() => streamInkCtrl.dispose());
+
+  let observedAgentRespEl: Element | null = null;
+  const streamCharObs = new MutationObserver((muts) => {
+    if (!streamInkCtrl.isActive()) return;
+    for (let i = 0; i < muts.length; i++) {
+      const m = muts[i];
+      if (m.type === 'characterData' && m.target.nodeType === Node.TEXT_NODE) {
+        streamInkCtrl.notifyTextNodeAppended(m.target as Text);
+      } else if (m.type === 'childList') {
+        for (const added of m.addedNodes) {
+          if (added.nodeType === Node.TEXT_NODE) {
+            streamInkCtrl.notifyTextNodeAppended(added as Text);
+          } else if (added instanceof Element) {
+            const walker = document.createTreeWalker(added, NodeFilter.SHOW_TEXT);
+            let tn = walker.nextNode() as Text | null;
+            let count = 0;
+            while (tn && count < 8) {
+              streamInkCtrl.notifyTextNodeAppended(tn);
+              tn = walker.nextNode() as Text | null;
+              count += 1;
+            }
+          }
+        }
+      }
+    }
+  });
+  const bindLatestAgentResponseForInk = () => {
+    if (!streamInkCtrl.isActive()) {
+      if (observedAgentRespEl) {
+        streamCharObs.disconnect();
+        observedAgentRespEl = null;
+      }
+      return;
+    }
+    const list = document.querySelectorAll('[data-testid="agent-response"], article');
+    const latest = list.length > 0 ? list[list.length - 1] : null;
+    if (latest === observedAgentRespEl) return;
+    streamCharObs.disconnect();
+    observedAgentRespEl = latest;
+    if (latest) {
+      streamCharObs.observe(latest, { childList: true, subtree: true, characterData: true });
+    }
+  };
+  disposers.push(() => {
+    streamCharObs.disconnect();
+    observedAgentRespEl = null;
+  });
+
+  const wallpaperCtrl = new AmbientWallpaperController({
+    preset: CFG.wallpaperPreset || 'none',
+    opacityPercent: CFG.wallpaperOpacity ?? 16,
+    isDark: isDarkInit
+  });
+  disposers.push(() => wallpaperCtrl.dispose());
+
   // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕
   const interactiveFx = new PrismInteractiveFx({
     themeMode: CFG.themeMode,
@@ -2879,7 +2957,8 @@ function bootstrapLayer2(): void {
     auroraPlacement: CFG.flags.auroraPlacement ?? 'composer',
     auroraBreathing: CFG.flags.auroraBreathing !== false,
     auroraColorPreset: CFG.flags.auroraColorPreset ?? 'follow',
-    auroraCustomColors: CFG.flags.auroraCustomColors
+    auroraCustomColors: CFG.flags.auroraCustomColors,
+    auroraStrokeWidth: CFG.auroraStrokeWidth ?? 2
   });
   disposers.push(() => interactiveFx.destroy());
 
@@ -5967,7 +6046,11 @@ function bootstrapLayer2(): void {
     nextCornerStyle?: PluginSettings['appearance']['cornerStyle'],
     nextAmbientIntensity?: PluginSettings['appearance']['ambientIntensity'],
     nextSurfacePolish?: boolean,
-    nextBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle']
+    nextBubbleStyle?: PluginSettings['appearance']['prismBubbleStyle'],
+    nextStreamInkFade?: boolean,
+    nextWallpaperPreset?: PluginSettings['appearance']['wallpaperPreset'],
+    nextWallpaperOpacity?: number,
+    nextAuroraStrokeWidth?: number
   ) => {
     if (disposed) return;
     const themeChanged = nextThemeMode !== undefined && nextThemeMode !== activeThemeMode;
@@ -5976,38 +6059,83 @@ function bootstrapLayer2(): void {
     const ambientChanged = nextAmbientIntensity !== undefined && nextAmbientIntensity !== CFG.ambientIntensity;
     const polishChanged = nextSurfacePolish !== undefined && nextSurfacePolish !== CFG.surfacePolish;
     const bubbleChanged = nextBubbleStyle !== undefined && nextBubbleStyle !== CFG.prismBubbleStyle;
+    const inkChanged = nextStreamInkFade !== undefined && nextStreamInkFade !== CFG.streamInkFade;
+    const wallpaperChanged =
+      (nextWallpaperPreset !== undefined && nextWallpaperPreset !== CFG.wallpaperPreset) ||
+      (nextWallpaperOpacity !== undefined && nextWallpaperOpacity !== CFG.wallpaperOpacity);
+    const strokeChanged = nextAuroraStrokeWidth !== undefined && nextAuroraStrokeWidth !== CFG.auroraStrokeWidth;
     if (nextThemeMode !== undefined) activeThemeMode = nextThemeMode;
     if (nextAccentPreset !== undefined) activeAccentPreset = nextAccentPreset;
     if (nextCornerStyle !== undefined) CFG.cornerStyle = nextCornerStyle;
     if (nextAmbientIntensity !== undefined) CFG.ambientIntensity = nextAmbientIntensity;
     if (nextSurfacePolish !== undefined) CFG.surfacePolish = nextSurfacePolish;
     if (nextBubbleStyle !== undefined) CFG.prismBubbleStyle = nextBubbleStyle;
+    if (nextStreamInkFade !== undefined) CFG.streamInkFade = nextStreamInkFade;
+    if (nextWallpaperPreset !== undefined) CFG.wallpaperPreset = nextWallpaperPreset;
+    if (nextWallpaperOpacity !== undefined) CFG.wallpaperOpacity = nextWallpaperOpacity;
+    if (nextAuroraStrokeWidth !== undefined) CFG.auroraStrokeWidth = nextAuroraStrokeWidth;
     CFG.themeMode = activeThemeMode;
     CFG.accentPreset = activeAccentPreset;
-    // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主时不会继承插件的深浅类。
-    if (themeChanged || force) {
-      restoreBodyTheme();
-      restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
+    const applyCoreThemeUpdate = () => {
+      // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主时不会继承插件的深浅类。
+      if (themeChanged || force) {
+        restoreBodyTheme();
+        restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
+      }
+      const nextDark = resolveIsDark(activeThemeMode);
+      if (
+        !force &&
+        !themeChanged &&
+        !accentChanged &&
+        !cornerChanged &&
+        !ambientChanged &&
+        !polishChanged &&
+        !bubbleChanged &&
+        !inkChanged &&
+        !wallpaperChanged &&
+        !strokeChanged &&
+        nextDark === lastThemeDark
+      ) {
+        return;
+      }
+      lastThemeDark = nextDark;
+      styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+      refreshSurfacePolish(nextDark);
+      streamInkCtrl.updateOptions({
+        enabled: CFG.streamInkFade !== false,
+        isDark: nextDark,
+        motionLevel: CFG.motionLevel || 'full'
+      });
+      bindLatestAgentResponseForInk();
+      wallpaperCtrl.updateOptions({
+        preset: CFG.wallpaperPreset || 'none',
+        opacityPercent: CFG.wallpaperOpacity ?? 16,
+        isDark: nextDark
+      });
+      for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+        const style = bar.shadowRoot?.querySelector('style');
+        if (style) style.textContent = buildInlineBarShadowCss(nextDark);
+      }
+      hostToast.refreshTheme(nextDark);
+      mascotStage?.updateOptions({ isDark: nextDark });
+      interactiveFx.updateTheme({
+        themeMode: activeThemeMode,
+        accentPreset: activeAccentPreset,
+        ...(CFG.auroraStrokeWidth !== undefined ? { auroraStrokeWidth: CFG.auroraStrokeWidth } : {})
+      });
+      const themeOptions = { themeMode: activeThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
+      syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
+      syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
+      syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
+      syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
+      ctxMenuCtrl?.updateTheme({ themeMode: activeThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
+      if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
+    };
+    if (themeChanged) {
+      runRadialThemeTransition(applyCoreThemeUpdate, { motionLevel: CFG.motionLevel || 'full' });
+    } else {
+      applyCoreThemeUpdate();
     }
-    const nextDark = resolveIsDark(activeThemeMode);
-    if (!force && !themeChanged && !accentChanged && !cornerChanged && !ambientChanged && !polishChanged && !bubbleChanged && nextDark === lastThemeDark) return;
-    lastThemeDark = nextDark;
-    styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
-    refreshSurfacePolish(nextDark);
-    for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
-      const style = bar.shadowRoot?.querySelector('style');
-      if (style) style.textContent = buildInlineBarShadowCss(nextDark);
-    }
-    hostToast.refreshTheme(nextDark);
-    mascotStage?.updateOptions({ isDark: nextDark });
-    interactiveFx.updateTheme({ themeMode: activeThemeMode, accentPreset: activeAccentPreset });
-    const themeOptions = { themeMode: activeThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
-    syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
-    syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
-    syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
-    syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
-    ctxMenuCtrl?.updateTheme({ themeMode: activeThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
-    if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
   };
 
   // 监听器全程保留，回调只在宿主模式生效，动态切回宿主也能继续跟随。
@@ -6176,7 +6304,11 @@ function bootstrapLayer2(): void {
         action.cornerStyle,
         action.ambientIntensity,
         action.surfacePolish,
-        action.prismBubbleStyle
+        action.prismBubbleStyle,
+        action.streamInkFade,
+        action.wallpaperPreset,
+        action.wallpaperOpacity,
+        action.auroraStrokeWidth
       );
       return { ok: true, message: 'theme_updated' };
     }
@@ -6610,6 +6742,7 @@ function bootstrapLayer2(): void {
     scheduleOwnedTimeout(() => {
       syncScheduled = false;
       syncComposerAnchors();
+      bindLatestAgentResponseForInk();
     }, 260);
   });
   observer.observe(document.body, { childList: true, subtree: true });

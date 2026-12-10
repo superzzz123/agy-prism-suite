@@ -555,6 +555,8 @@ export interface ComposerAuroraOptions {
   auroraBreathing?: boolean;
   auroraColorPreset?: PrismAuroraColorPreset;
   auroraCustomColors?: readonly string[];
+  /** 流光边框粗细（1..4，默认 2） */
+  auroraStrokeWidth?: number;
   motionLevel: PrismMotionLevel;
   enabled: boolean;
 }
@@ -590,6 +592,7 @@ abstract class BaseAuroraOverlay {
   protected canvasH = 0;
   protected isDark: boolean;
   protected breathing: boolean;
+  protected strokeScale: number;
   protected readonly subtle: boolean;
   protected readonly baseLapSec: number;
   protected workingStops: readonly RgbTriplet[];
@@ -608,6 +611,7 @@ abstract class BaseAuroraOverlay {
         ? !document.body.classList.contains('theme-light')
         : !isLightPrismTheme(opts.themeMode);
     this.breathing = opts.auroraBreathing !== false;
+    this.strokeScale = Math.max(0.5, Math.min(2, (typeof opts.auroraStrokeWidth === 'number' && Number.isFinite(opts.auroraStrokeWidth) ? opts.auroraStrokeWidth : 2) / 2));
     this.subtle = opts.motionLevel === 'subtle';
     this.baseLapSec = this.subtle ? AURORA_BASE_LAP_SEC_SUBTLE : AURORA_BASE_LAP_SEC_FULL;
     this.workingStops = resolveAuroraRgbStops({
@@ -673,6 +677,7 @@ abstract class BaseAuroraOverlay {
     auroraBreathing?: boolean;
     auroraColorPreset?: PrismAuroraColorPreset;
     auroraCustomColors?: readonly string[];
+    auroraStrokeWidth?: number;
   }): void {
     if (this.destroyed) return;
     this.opts = { ...this.opts, ...opts };
@@ -683,6 +688,9 @@ abstract class BaseAuroraOverlay {
     if (opts.auroraBreathing !== undefined) {
       this.breathing = opts.auroraBreathing !== false;
       if (this.canvas) this.canvas.dataset.breathing = this.breathing ? 'on' : 'off';
+    }
+    if (typeof opts.auroraStrokeWidth === 'number' && Number.isFinite(opts.auroraStrokeWidth)) {
+      this.strokeScale = Math.max(0.5, Math.min(2, opts.auroraStrokeWidth / 2));
     }
     const previousStops = this.workingStops;
     this.workingStops = resolveAuroraRgbStops({
@@ -1069,10 +1077,11 @@ export class ComposerAuroraOverlay extends BaseAuroraOverlay {
     // 4. 采样多列顺向行波位移点集 + 有机呼吸节律（外层漫射波浪晕 + 叠层二次浪带 + 主传播液态浪带 + 波峰流光脊）
     const breath = evalAuroraBreathing(this.breathTimeSec, this.subtle, this.breathing);
     const breathOp = op * breath.opacityScale;
-    const outerAmp = (this.subtle ? 10 : 16.5) * breath.spreadScale;
-    const midAmp = (this.subtle ? 7.5 : 12.2) * breath.spreadScale;
-    const primaryAmp = (this.subtle ? 6.5 : 10.8) * (0.85 + (breath.spreadScale - 1) * 0.65 + 0.15);
-    const maxRidgeThick = (this.subtle ? 1.8 : 2.8) * (0.9 + breath.level * 0.22);
+    const strokeK = this.strokeScale;
+    const outerAmp = (this.subtle ? 10 : 16.5) * breath.spreadScale * (0.72 + strokeK * 0.28);
+    const midAmp = (this.subtle ? 7.5 : 12.2) * breath.spreadScale * (0.72 + strokeK * 0.28);
+    const primaryAmp = (this.subtle ? 6.5 : 10.8) * (0.85 + (breath.spreadScale - 1) * 0.65 + 0.15) * (0.7 + strokeK * 0.3);
+    const maxRidgeThick = (this.subtle ? 1.8 : 2.8) * (0.9 + breath.level * 0.22) * strokeK;
     const sampleCount = this.outerSamples.length;
     for (let i = 0; i < sampleCount; i++) {
       const pt = this.outerSamples[i];
@@ -1183,8 +1192,9 @@ export class ComposerAuroraOverlay extends BaseAuroraOverlay {
     ctx.restore();
 
     const rimBoostAlpha = Math.min(1, (this.isDark ? (this.subtle ? 0.28 : 0.40) : this.subtle ? 0.24 : 0.34) * breathOp);
+    const rimPad = 1.5 * strokeK;
     ctx.save();
-    traceRoundedRect(ctx, ix - 1.5, iy - 1.5, inner.w + 3, inner.h + 3, inner.r + 1.5);
+    traceRoundedRect(ctx, ix - rimPad, iy - rimPad, inner.w + rimPad * 2, inner.h + rimPad * 2, inner.r + rimPad);
     ctx.clip();
     ctx.translate(cxBox, cyBox);
     ctx.scale(halfW, halfH);
@@ -2887,6 +2897,7 @@ export interface PrismFxOptions {
   auroraBreathing?: boolean;
   auroraColorPreset?: PrismAuroraColorPreset;
   auroraCustomColors?: readonly string[];
+  auroraStrokeWidth?: number;
 }
 
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
@@ -2949,6 +2960,7 @@ export class PrismInteractiveFx {
       auroraBreathing: opts.auroraBreathing,
       auroraColorPreset: opts.auroraColorPreset,
       auroraCustomColors: opts.auroraCustomColors,
+      auroraStrokeWidth: opts.auroraStrokeWidth,
       motionLevel: opts.motionLevel,
       enabled: auroraMaster && (placement === 'composer' || placement === 'both')
     });
@@ -2958,6 +2970,7 @@ export class PrismInteractiveFx {
       auroraBreathing: opts.auroraBreathing,
       auroraColorPreset: opts.auroraColorPreset,
       auroraCustomColors: opts.auroraCustomColors,
+      auroraStrokeWidth: opts.auroraStrokeWidth,
       motionLevel: opts.motionLevel,
       enabled: auroraMaster && (placement === 'conversation_bottom' || placement === 'both')
     });
@@ -3135,6 +3148,7 @@ export class PrismInteractiveFx {
     auroraBreathing?: boolean;
     auroraColorPreset?: PrismAuroraColorPreset;
     auroraCustomColors?: readonly string[];
+    auroraStrokeWidth?: number;
   }): void {
     if (this.destroyed) return;
     this.opts = { ...this.opts, ...opts };

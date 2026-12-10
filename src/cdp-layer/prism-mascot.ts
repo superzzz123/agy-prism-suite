@@ -4864,6 +4864,27 @@ export class PrismMascotStage {
       this.drawActor(ctx, a, now, sleeping);
     }
 
+    // 柔和棱镜环境顶缘反光（仅叠加于已有角色非透明像素，零额外定时器、绝不破坏 0fps 休眠）
+    if (this.actors.length > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      const rimGrad = ctx.createLinearGradient(0, 0, 0, STAGE_H);
+      if (this.opts.isDark) {
+        rimGrad.addColorStop(0, 'rgba(186, 230, 253, 0.22)');
+        rimGrad.addColorStop(0.32, 'rgba(196, 181, 253, 0.08)');
+        rimGrad.addColorStop(0.62, 'rgba(255, 255, 255, 0)');
+        rimGrad.addColorStop(1, 'rgba(15, 23, 42, 0.10)');
+      } else {
+        rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.28)');
+        rimGrad.addColorStop(0.35, 'rgba(125, 211, 252, 0.08)');
+        rimGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0)');
+        rimGrad.addColorStop(1, 'rgba(15, 23, 42, 0.05)');
+      }
+      ctx.fillStyle = rimGrad;
+      ctx.fillRect(0, 0, this.stageW, STAGE_H);
+      ctx.restore();
+    }
+
     // 绘制前景层专属舞台道具（钓竿锦鲤、风筝、激光点、野生 Bug、折纸飞机）
     this.renderSocialForegroundProps(ctx);
 

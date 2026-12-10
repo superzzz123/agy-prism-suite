@@ -60,6 +60,7 @@ import { registerLocalePack, tPlugin } from '../i18n/app-registry.js';
 import { normalizePluginLocale, pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import type { LocalePack } from '../i18n/types.js';
 import { ModelLabWidget } from './model-lab.js';
+import { resolveAmbientWallpaperBackground } from '../cdp-layer/ambient-wallpaper.js';
 import {
   renderSettingsView,
   renderSettingsSearchResults,
@@ -367,6 +368,36 @@ function applyAppearanceAttributes(settings: PluginSettings): void {
   const isLight = resolveEffectiveLight(settings.appearance.theme);
   rootEl.setAttribute('data-prism-scheme', isLight ? 'light' : 'dark');
   rootEl.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  syncAppAmbientWallpaper(
+    settings.appearance.wallpaperPreset || 'none',
+    settings.appearance.wallpaperOpacity ?? 16,
+    !isLight
+  );
+}
+
+function syncAppAmbientWallpaper(
+  preset: PluginSettings['appearance']['wallpaperPreset'],
+  opacityPercent: number,
+  isDark: boolean
+): void {
+  const id = 'prism-app-ambient-wallpaper';
+  const bg = resolveAmbientWallpaperBackground({ preset, opacityPercent, isDark });
+  let layer = document.getElementById(id);
+  if (bg === 'none' || opacityPercent <= 0) {
+    layer?.remove();
+    return;
+  }
+  if (!layer && document.body) {
+    layer = document.createElement('div');
+    layer.id = id;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.className = 'ps-app-ambient-wallpaper';
+    document.body.prepend(layer);
+  }
+  if (layer) {
+    layer.style.background = bg;
+    layer.style.opacity = String(Math.max(0, Math.min(45, opacityPercent)) / 100);
+  }
 }
 
 /** 只更新现有节点，保留 ModelLab 实例、焦点和用户尚未提交的表单。 */
@@ -404,6 +435,11 @@ function syncAppearanceDom(): void {
   }
   for (const btn of document.querySelectorAll<HTMLElement>('.bubble-pick-btn')) {
     const active = btn.dataset.bubble === (appearance.prismBubbleStyle || 'subtle');
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll<HTMLElement>('.wallpaper-pick-btn')) {
+    const active = btn.dataset.wallpaper === (appearance.wallpaperPreset || 'none');
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   }
@@ -2134,6 +2170,7 @@ function bindEvents(data: OverviewPayload): void {
       return [0, 35, 70, 100].includes(val) ? { appearance: { ambientIntensity: val } } : null;
     }],
     ['.bubble-pick-btn', (btn) => (btn.dataset.bubble ? { appearance: { prismBubbleStyle: btn.dataset.bubble } } : null)],
+    ['.wallpaper-pick-btn', (btn) => (btn.dataset.wallpaper ? { appearance: { wallpaperPreset: btn.dataset.wallpaper } } : null)],
     ['.aurora-placement-btn', (btn) => (btn.dataset.auroraPlacement ? { layer2Cdp: { auroraPlacement: btn.dataset.auroraPlacement as PrismAuroraPlacement } } : null)],
     ['.mascot-effort-btn', (btn) => (btn.dataset.mascotEffort ? { layer2Cdp: { mascotEffort: btn.dataset.mascotEffort as AutoTitleEffort } } : null)],
     ['.quota-threshold-btn', (btn) => {
@@ -2149,6 +2186,55 @@ function bindEvents(data: OverviewPayload): void {
   ];
   for (const [selector, builder] of singlePatchBindings) {
     bindButtonPatch(selector, builder);
+  }
+
+  // 壁纸透明度滑块 + Ghost Transparency 幽灵透视调参（拖动时界面柔和淡至 12%，仅突出当前调节行）
+  const wpRange = document.getElementById('wallpaper-opacity-range') as HTMLInputElement | null;
+  const wpValEl = document.getElementById('wallpaper-opacity-val');
+  if (wpRange) {
+    const rowEl = wpRange.closest('.ps-setting-row');
+    const enterGhost = () => {
+      document.body.classList.add('ps-ghost-tuning');
+      rowEl?.classList.add('ps-ghost-focus');
+    };
+    const exitGhost = () => {
+      document.body.classList.remove('ps-ghost-tuning');
+      rowEl?.classList.remove('ps-ghost-focus');
+    };
+    wpRange.addEventListener('pointerdown', enterGhost);
+    wpRange.addEventListener('pointerup', exitGhost);
+    wpRange.addEventListener('pointercancel', exitGhost);
+    wpRange.addEventListener('blur', exitGhost);
+    wpRange.addEventListener('input', () => {
+      enterGhost();
+      const val = Math.max(0, Math.min(45, Math.round(Number(wpRange.value) || 0)));
+      if (wpValEl) wpValEl.textContent = `${val}%`;
+      if (overview) {
+        const isLight = resolveEffectiveLight(overview.settings.appearance.theme);
+        syncAppAmbientWallpaper(overview.settings.appearance.wallpaperPreset || 'none', val, !isLight);
+      }
+    });
+    wpRange.addEventListener('change', () => {
+      exitGhost();
+      const val = Math.max(0, Math.min(45, Math.round(Number(wpRange.value) || 0)));
+      void updateSettingPatch({ appearance: { wallpaperOpacity: val } });
+    });
+  }
+
+  // 流光边框粗细滑块 + 内嵌实时预览胶囊
+  const strokeRange = document.getElementById('aurora-stroke-range') as HTMLInputElement | null;
+  const strokeValEl = document.getElementById('aurora-stroke-val');
+  const strokePreviewEl = document.getElementById('aurora-stroke-preview') as HTMLElement | null;
+  if (strokeRange) {
+    strokeRange.addEventListener('input', () => {
+      const val = Math.max(1, Math.min(4, Math.round((Number(strokeRange.value) || 2) * 2) / 2));
+      if (strokeValEl) strokeValEl.textContent = `${val.toFixed(1)}px`;
+      if (strokePreviewEl) strokePreviewEl.style.setProperty('--aurora-stroke', `${val}px`);
+    });
+    strokeRange.addEventListener('change', () => {
+      const val = Math.max(1, Math.min(4, Math.round((Number(strokeRange.value) || 2) * 2) / 2));
+      void updateSettingPatch({ appearance: { auroraStrokeWidth: val } });
+    });
   }
 
   bindSettingsJumps(document);

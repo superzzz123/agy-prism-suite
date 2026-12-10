@@ -9301,3 +9301,88 @@ html.is-folder-dragging * { cursor: grabbing !important; }
   font-size: 11.5px;
   gap: 4px;
 }
+
+/* F8: 合规轻壁纸氛围预览层 + Ghost Transparency 幽灵透视调参 + 流光粗细内嵌预览 */
+.ps-app-ambient-wallpaper {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ps-range-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ps-range-slider {
+  width: 116px;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ps-range-slider:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ps-range-val {
+  min-width: 40px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.ps-aurora-stroke-preview {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--accent-text);
+  background: var(--accent-surface);
+  border: var(--aurora-stroke, 2px) solid var(--accent);
+  box-sizing: border-box;
+}
+
+body.ps-ghost-tuning .topbar,
+body.ps-ghost-tuning .ps-sidebar,
+body.ps-ghost-tuning .ps-page-header,
+body.ps-ghost-tuning .ps-section-label,
+body.ps-ghost-tuning .ps-setting-row:not(.ps-ghost-focus),
+body.ps-ghost-tuning .ps-grid-2-flush,
+body.ps-ghost-tuning .ps-grid-3-flush,
+body.ps-ghost-tuning .ps-theme-groups {
+  opacity: 0.12 !important;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.ps-ghost-tuning .ps-panel-card {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+body.ps-ghost-tuning .ps-setting-row.ps-ghost-focus {
+  opacity: 1 !important;
+  background: var(--surface);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--accent-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-app-ambient-wallpaper,
+  body.ps-ghost-tuning .ps-setting-row {
+    transition: none !important;
+  }
+}

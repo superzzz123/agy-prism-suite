@@ -568,8 +568,8 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
   };
   const moduleContents = new Map();
   for (const match of clientSource.matchAll(/import\s+(?!type\b)\{([\s\S]*?)\}\s+from\s+'([^']+)'/g)) {
-    // 共享纯函数模块（path-key / host-selectors）保持真实加载，确保路径归并与宿主锚点过滤测试命中真实逻辑。
-    if (match[2] === '../shared/path-key.js' || match[2] === './host-selectors.js') continue;
+    // 共享纯函数模块（path-key / host-selectors / motion-springs）保持真实加载，确保路径归并、宿主锚点与主题过渡命中真实逻辑。
+    if (match[2] === '../shared/path-key.js' || match[2] === './host-selectors.js' || match[2] === './motion-springs.js') continue;
     const entries = match[1].split(',').map((name) => name.trim()).filter((name) => name && !name.startsWith('type '));
     const exports = entries.map((name) => {
       if (/^[A-Z][a-z]/.test(name)) return `export class ${name} { constructor(options) { return h.make('${name}', options); } }`;

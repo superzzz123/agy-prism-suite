@@ -114,9 +114,9 @@ test('Wave 2B 活页热切：多窗口立即收到小动作，不断线；异步
   for (const [index, socket] of sockets.entries()) {
     const messages = socket.messages.slice(before[index]); assert.equal(messages.length, 1);
     const action = messages[0]; assert.equal(action.method, 'Runtime.evaluate'); assert.equal(action.params.contextId, index + 10);
-    assert.ok(Buffer.byteLength(action.params.expression) < 350);
+    assert.ok(Buffer.byteLength(action.params.expression) < 480);
     const payload = JSON.parse(action.params.expression.match(/\?\.\((.*)\)$/)[1]);
-    assert.deepEqual(payload, { type: 'theme_updated', docGen: sessions[index].docGen, themeMode: 'obsidian', accentPreset: 'amber', cornerStyle: 'balanced', ambientIntensity: 70, surfacePolish: true, prismBubbleStyle: 'subtle' });
+    assert.deepEqual(payload, { type: 'theme_updated', docGen: sessions[index].docGen, themeMode: 'obsidian', accentPreset: 'amber', cornerStyle: 'balanced', ambientIntensity: 70, surfacePolish: true, prismBubbleStyle: 'subtle', streamInkFade: true, wallpaperPreset: 'none', wallpaperOpacity: 16, auroraStrokeWidth: 2 });
     assert.equal(socket.closed, false);
   }
   await Promise.resolve();

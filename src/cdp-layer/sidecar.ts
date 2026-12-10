@@ -370,7 +370,19 @@ const selfBundlePath = resolve(__dirname, 'cdp-sidecar.mjs');
 const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundlePath) : '';
 
 export function computeSettingsFingerprint(settings: PluginSettings): string {
-  const { theme, accentPreset, cornerStyle, ambientIntensity, surfacePolish, prismBubbleStyle, ...structuralAppearance } = settings.appearance;
+  const {
+    theme,
+    accentPreset,
+    cornerStyle,
+    ambientIntensity,
+    surfacePolish,
+    prismBubbleStyle,
+    streamInkFade,
+    wallpaperPreset,
+    wallpaperOpacity,
+    auroraStrokeWidth,
+    ...structuralAppearance
+  } = settings.appearance;
   // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
   const { auroraBreathing, auroraColorPreset, auroraCustomColors, ...structuralL2 } = settings.layer2Cdp;
   let clientBundleSig = '';
@@ -402,7 +414,11 @@ export function computeHotAppearanceFingerprint(settings: PluginSettings): strin
     cornerStyle: settings.appearance.cornerStyle,
     ambientIntensity: settings.appearance.ambientIntensity,
     surfacePolish: settings.appearance.surfacePolish,
-    prismBubbleStyle: settings.appearance.prismBubbleStyle
+    prismBubbleStyle: settings.appearance.prismBubbleStyle,
+    streamInkFade: settings.appearance.streamInkFade,
+    wallpaperPreset: settings.appearance.wallpaperPreset,
+    wallpaperOpacity: settings.appearance.wallpaperOpacity,
+    auroraStrokeWidth: settings.appearance.auroraStrokeWidth
   });
 }
 
@@ -452,6 +468,10 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     ambientIntensity: settings.appearance.ambientIntensity,
     surfacePolish: settings.appearance.surfacePolish,
     prismBubbleStyle: settings.appearance.prismBubbleStyle,
+    streamInkFade: settings.appearance.streamInkFade,
+    wallpaperPreset: settings.appearance.wallpaperPreset,
+    wallpaperOpacity: settings.appearance.wallpaperOpacity,
+    auroraStrokeWidth: settings.appearance.auroraStrokeWidth,
     vialAnimation: settings.appearance.vialAnimation && settings.appearance.motionLevel !== 'off',
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
@@ -2050,7 +2070,11 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
               cornerStyle: settings.appearance.cornerStyle,
               ambientIntensity: settings.appearance.ambientIntensity,
               surfacePolish: settings.appearance.surfacePolish,
-              prismBubbleStyle: settings.appearance.prismBubbleStyle
+              prismBubbleStyle: settings.appearance.prismBubbleStyle,
+              streamInkFade: settings.appearance.streamInkFade,
+              wallpaperPreset: settings.appearance.wallpaperPreset,
+              wallpaperOpacity: settings.appearance.wallpaperOpacity,
+              auroraStrokeWidth: settings.appearance.auroraStrokeWidth
             })})`,
             ...ctxArg,
             silent: true

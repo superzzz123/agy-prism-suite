@@ -26,6 +26,7 @@ import type {
   PrismCornerStyle,
   PrismMotionLevel,
   PrismThemeMode,
+  PrismWallpaperPreset,
   QuickSwitcherShortcut,
   WebhookProvider
 } from './types.js';
@@ -46,6 +47,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     ambientIntensity: 70,
     surfacePolish: true,
     prismBubbleStyle: 'subtle',
+    streamInkFade: true,
+    wallpaperPreset: 'none',
+    wallpaperOpacity: 16,
+    auroraStrokeWidth: 2,
     vialAnimation: true,
     compactDensity: false
   },
@@ -215,7 +220,15 @@ const MOTION_LEVELS: readonly PrismMotionLevel[] = ['full', 'subtle', 'off'];
 const ACCENT_PRESETS: readonly PrismAccentPreset[] = ['prism', 'iris', 'amber', 'cobalt', 'mono', 'model'];
 const CORNER_STYLES: readonly PrismCornerStyle[] = ['sharp', 'balanced', 'soft'];
 const BUBBLE_STYLES: readonly PrismBubbleStyle[] = ['subtle', 'prism', 'aurora'];
+const WALLPAPER_PRESETS: readonly PrismWallpaperPreset[] = ['none', 'nebula', 'glacier', 'ember', 'mist'];
 const AMBIENT_INTENSITIES: readonly PrismAmbientIntensity[] = [0, 35, 70, 100];
+
+function clampHalfStep(val: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof val === 'number' ? val : typeof val === 'string' && val.trim() ? Number(val) : NaN;
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.max(min, Math.min(max, num));
+  return Math.round(clamped * 2) / 2;
+}
 
 function normalizeAmbientIntensity(val: unknown, fallback: PrismAmbientIntensity): PrismAmbientIntensity {
   if (typeof val === 'number' && (AMBIENT_INTENSITIES as readonly number[]).includes(val)) {
@@ -392,6 +405,15 @@ export function mergeSettings(raw: unknown): PluginSettings {
       ambientIntensity: normalizeAmbientIntensity(app.ambientIntensity, d.appearance.ambientIntensity),
       surfacePolish: bool(app, 'surfacePolish', d.appearance.surfacePolish),
       prismBubbleStyle: oneOf(app.prismBubbleStyle, BUBBLE_STYLES, d.appearance.prismBubbleStyle),
+      streamInkFade: bool(app, 'streamInkFade', d.appearance.streamInkFade),
+      wallpaperPreset: oneOf(app.wallpaperPreset, WALLPAPER_PRESETS, d.appearance.wallpaperPreset),
+      wallpaperOpacity: clampInt(
+        typeof app.wallpaperOpacity === 'string' && app.wallpaperOpacity.trim() ? Number(app.wallpaperOpacity) : app.wallpaperOpacity,
+        d.appearance.wallpaperOpacity,
+        0,
+        45
+      ),
+      auroraStrokeWidth: clampHalfStep(app.auroraStrokeWidth, d.appearance.auroraStrokeWidth, 1, 4),
       vialAnimation: bool(app, 'vialAnimation', d.appearance.vialAnimation),
       compactDensity: bool(app, 'compactDensity', d.appearance.compactDensity)
     },

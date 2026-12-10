@@ -30,6 +30,8 @@ export type PrismCornerStyle = 'sharp' | 'balanced' | 'soft';
 export type PrismAmbientIntensity = 0 | 35 | 70 | 100;
 /** 用户气泡精修风格：经典轻烟熏 / 棱镜镂空细边 / 极光微晕 */
 export type PrismBubbleStyle = 'subtle' | 'prism' | 'aurora';
+/** 合规轻量化光学壁纸氛围预设 */
+export type PrismWallpaperPreset = 'none' | 'nebula' | 'glacier' | 'ember' | 'mist';
 export type PrismAuroraPlacement = 'composer' | 'conversation_bottom' | 'both';
 export type PrismAuroraColorPreset =
   | 'follow'
@@ -407,6 +409,14 @@ export interface PluginSettings {
     surfacePolish: boolean;
     /** 用户消息气泡精修风格（需开启 surfacePolish） */
     prismBubbleStyle: PrismBubbleStyle;
+    /** 基于 CSS.highlights 的零 DOM 插入五级水墨流式淡入 */
+    streamInkFade: boolean;
+    /** 合规轻壁纸氛围预设（零宿主全局容器模糊/定位篡改） */
+    wallpaperPreset: PrismWallpaperPreset;
+    /** 壁纸氛围透明度百分比（0..45） */
+    wallpaperOpacity: number;
+    /** 输入框极光流光边框粗细（1..4 px，步进 0.5） */
+    auroraStrokeWidth: number;
     vialAnimation: boolean;
     compactDensity: boolean;
   };

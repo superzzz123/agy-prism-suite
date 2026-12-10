@@ -58,6 +58,7 @@ import type {
   PrismBubbleStyle,
   PrismCornerStyle,
   PrismMotionLevel,
+  PrismWallpaperPreset,
   SessionTaxonomyStore,
   StorageAuditScanResult
 } from '../shared/types.js';
@@ -177,6 +178,14 @@ const BUBBLE_SPECS: ReadonlyArray<{ id: PrismBubbleStyle; label: string }> = [
   { id: 'subtle', label: '轻烟熏' },
   { id: 'prism', label: '棱镜细边' },
   { id: 'aurora', label: '极光晕边' }
+];
+
+const WALLPAPER_SPECS: ReadonlyArray<{ id: PrismWallpaperPreset; label: string }> = [
+  { id: 'none', label: '关闭' },
+  { id: 'nebula', label: '星云' },
+  { id: 'glacier', label: '冰川' },
+  { id: 'ember', label: '琥珀' },
+  { id: 'mist', label: '青雾' }
 ];
 
 const MOTION_SPECS: ReadonlyArray<{ id: PrismMotionLevel; label: string }> = [
@@ -358,6 +367,10 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['appearance.ambientIntensity', st('set.app.ambientIntensity'), st('set.app.ambientIntensityDesc'), 'ambient glow 光学 强度 氛围 光晕 intensity'],
     ['appearance.surfacePolish', st('set.app.surfacePolish'), st('set.app.surfacePolishDesc'), 'smoked obsidian polish 烟熏 切面 组件 精修 去双框 键帽'],
     ['appearance.prismBubbleStyle', st('set.app.bubbleStyle'), st('set.app.bubbleStyleDesc'), 'bubble style 气泡 棱镜 细边 极光 subtle prism aurora'],
+    ['appearance.streamInkFade', st('set.app.streamInkFade'), st('set.app.streamInkFadeDesc'), 'stream ink highlight fade 流式 水墨 淡入'],
+    ['appearance.wallpaperPreset', st('set.app.wallpaperPreset'), st('set.app.wallpaperPresetDesc'), 'wallpaper backdrop ambient 壁纸 氛围 星云 冰川 琥珀 青雾'],
+    ['appearance.wallpaperOpacity', st('set.app.wallpaperOpacity'), st('set.app.wallpaperOpacityDesc'), 'wallpaper opacity ghost transparency 壁纸 透明度 幽灵 透视'],
+    ['appearance.auroraStrokeWidth', st('set.app.auroraStrokeWidth'), st('set.app.auroraStrokeWidthDesc'), 'aurora stroke border width 流光 边框 粗细 预览'],
     ['appearance.motionLevel', st('set.home.motion'), st('set.search.motionMeta'), 'motion animation 动效强度 动效'],
     ['appearance.vialAnimation', st('set.app.vial'), st('set.search.vialMeta'), 'vial animation ripple 水瓶流体特效 水瓶 涟漪'],
     ['appearance.compactDensity', st('set.app.compact'), st('set.app.compactDesc'), 'compact density 紧凑排版密度 紧凑'],
@@ -1248,6 +1261,31 @@ export function renderSettingsAppearanceSection(
     esc
   );
 
+  const wallpaperCtrl = renderPsSegmented(
+    WALLPAPER_SPECS.map((w) => ({
+      id: w.id,
+      label: st(`set.wallpaper.${w.id}`),
+      btnClass: 'wallpaper-pick-btn',
+      dataAttr: `data-wallpaper="${w.id}"`
+    })),
+    s.appearance.wallpaperPreset || 'none',
+    esc
+  );
+  const wallpaperOpacity = typeof s.appearance.wallpaperOpacity === 'number' ? s.appearance.wallpaperOpacity : 16;
+  const wallpaperDisabled = (s.appearance.wallpaperPreset || 'none') === 'none';
+  const auroraStrokeWidth = typeof s.appearance.auroraStrokeWidth === 'number' ? s.appearance.auroraStrokeWidth : 2;
+  const wallpaperOpacityCtrl = `
+<div class="ps-range-inline" data-ghost-control="wallpaper">
+<input id="wallpaper-opacity-range" class="ps-range-slider" type="range" min="0" max="45" step="1" value="${wallpaperOpacity}" ${wallpaperDisabled ? 'disabled' : ''} aria-label="${esc(st('set.app.wallpaperOpacity'))}" />
+<span id="wallpaper-opacity-val" class="ps-range-val">${wallpaperOpacity}%</span>
+</div>`;
+  const auroraStrokeCtrl = `
+<div class="ps-range-inline">
+<span id="aurora-stroke-preview" class="ps-aurora-stroke-preview" style="--aurora-stroke:${auroraStrokeWidth}px" aria-hidden="true"><span>Aurora</span></span>
+<input id="aurora-stroke-range" class="ps-range-slider" type="range" min="1" max="4" step="0.5" value="${auroraStrokeWidth}" aria-label="${esc(st('set.app.auroraStrokeWidth'))}" />
+<span id="aurora-stroke-val" class="ps-range-val">${auroraStrokeWidth.toFixed(1)}px</span>
+</div>`;
+
   const reservedCodes = locInfo.reservedFuture.map((r) => r.code).join(' / ');
 
   return `
@@ -1346,6 +1384,40 @@ ${ACCENT_SPECS.map((a) => {
               borderTop: true,
               disabled: s.appearance.surfacePolish === false,
               actionHtml: bubbleCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.streamInkFade'),
+              meta: st('set.app.streamInkFadeDesc'),
+              borderTop: true,
+              actionHtml: renderPsSwitch({
+                key: 'appearance.streamInkFade',
+                label: st('set.app.streamInkFade'),
+                checked: s.appearance.streamInkFade !== false,
+                esc
+              }),
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.wallpaperPreset'),
+              meta: st('set.app.wallpaperPresetDesc'),
+              borderTop: true,
+              actionHtml: wallpaperCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.wallpaperOpacity'),
+              meta: st('set.app.wallpaperOpacityDesc'),
+              borderTop: true,
+              disabled: wallpaperDisabled,
+              actionHtml: wallpaperOpacityCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.auroraStrokeWidth'),
+              meta: st('set.app.auroraStrokeWidthDesc'),
+              borderTop: true,
+              actionHtml: auroraStrokeCtrl,
               esc
             }),
             `<div class="ps-grid-2-flush has-top">
