@@ -506,7 +506,8 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     customLocalePack
   });
   const bundleCode = clientBundleCache.source;
-  return `window.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\nwindow.__AGY_PRISM_L2_CFG__ = window.__AGY_PRISM_L2_CONFIG__;\n${bundleCode}`;
+  // 顶层 Frame 守卫：Page.addScriptToEvaluateOnNewDocument 默认注入所有子 iframe，必须第一时间拒绝对子 iframe 暴露 docGen 与挂接客户端
+  return `(function(){try{if(window.top&&window!==window.top)return;}catch{return;}\nwindow.__AGY_PRISM_L2_CONFIG__ = ${bootConfig};\nwindow.__AGY_PRISM_L2_CFG__ = window.__AGY_PRISM_L2_CONFIG__;\n${bundleCode}\n})();`;
 }
 
 function writeStatus(state: Layer2StatusInfo['state'], message: string, enabled: boolean, locale?: string): void {
@@ -532,12 +533,57 @@ function readDebugPort(): number | null {
   return discoverDevToolsPort().port;
 }
 
+function isTrustedFileHostUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'file:') return false;
+    // 拒绝带远端主机名的 UNC / SMB file:// 路径（仅允许本机空 host 或 localhost）
+    const host = u.hostname.toLowerCase();
+    if (host && host !== 'localhost') return false;
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(u.pathname);
+    } catch {
+      return false;
+    }
+    const norm = decoded.replace(/\\/g, '/');
+    if (!norm || norm.includes('\0') || /(?:^|\/)\.\.(?:\/|$)/.test(norm)) return false;
+    // 仅允许 Antigravity 安装包内部资源目录下的 HTML 宿主壳页面，绝不放行用户目录/Downloads/tmp 等任意本地文件
+    const isMacAppBundle = /\/antigravity\.app\/contents\/resources\/app(?:\.asar)?\/.+\.html$/i.test(norm);
+    const isDesktopAppBundle = /(?:^|\/)antigravity[^/]*\/resources\/app(?:\.asar)?\/.+\.html$/i.test(norm);
+    return isMacAppBundle || isDesktopAppBundle;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedVscodeFileUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'vscode-file:') return false;
+    if (u.hostname.toLowerCase() !== 'vscode-app') return false;
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(u.pathname);
+    } catch {
+      return false;
+    }
+    const norm = decoded.replace(/\\/g, '/');
+    if (!norm || norm.includes('\0') || /(?:^|\/)\.\.(?:\/|$)/.test(norm)) return false;
+    return /\/(?:antigravity(?:\.app)?\/(?:contents\/)?resources|resources\/app(?:\.asar)?)\/.+\.html$/i.test(norm);
+  } catch {
+    return false;
+  }
+}
+
 function isAntigravityHostTarget(target: Partial<CdpTarget> & { parentId?: unknown }, allowedHubPorts?: ReadonlySet<number>): boolean {
   if (target.type !== 'page' || typeof target.url !== 'string' || !target.url.trim()) return false;
   if (typeof target.parentId === 'string' && target.parentId.trim()) return false;
   const rawUrl = target.url.trim();
   if (/^(devtools|plugin|vscode-webview|data|about|blob|chrome-extension|chrome|javascript):/i.test(rawUrl)) return false;
-  if (/^(file|vscode-file|app|antigravity):/i.test(rawUrl)) return true;
+  if (/^file:/i.test(rawUrl)) return isTrustedFileHostUrl(rawUrl);
+  if (/^vscode-file:/i.test(rawUrl)) return isTrustedVscodeFileUrl(rawUrl);
+  if (/^(app|antigravity):/i.test(rawUrl)) return !rawUrl.includes('\0') && !/(?:^|\/)\.\.(?:\/|$)/.test(rawUrl);
   try {
     const u = new URL(rawUrl);
     const h = u.hostname.toLowerCase();
@@ -596,6 +642,8 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   let mainFrameId = '';
   let mainContextId: number | null = null;
   const defaultContextByFrame = new Map<string, number>();
+  const contextMetaById = new Map<number, { frameId: string; isDefault: boolean }>();
+  const pendingBridgeCalls: Array<{ ctxId: number; body: Record<string, unknown> }> = [];
   let frameTreeReqId = -1;
   let addScriptReqId = -1;
   let scriptIdentifier = '';
@@ -749,7 +797,40 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     });
   };
 
+  const dispatchVerifiedBridge = (ctxId: number, body: Record<string, unknown>) => {
+    void dispatchLayer2BridgeMessage(body, {
+      docGen, mainContextId: ctxId, dataDir, send,
+      getCurrentDocument: () => activeSessions.get(target.id),
+      pushTelemetry: pushTelemetryToPage,
+      onMetricsRequest: (cid, isNewChat) => {
+        const entry = activeSessions.get(target.id);
+        if (!entry) return;
+        const trimmedCid = cid.trim();
+        const changedConv = entry.lastConversationId !== trimmedCid || entry.lastIsNewChat !== isNewChat;
+        entry.lastConversationId = trimmedCid;
+        entry.lastIsNewChat = isNewChat;
+        entry.lastDbStamp = trimmedCid && !isNewChat ? analyticsService.getConversationDbStamp(trimmedCid) : '';
+        entry.lastTranscriptStamp = trimmedCid && !isNewChat ? taskProgressService.getTranscriptStamp(trimmedCid) : '';
+        if (changedConv) {
+          entry.lastRunState = null;
+          entry.lastSubagentStamp = '';
+        }
+      }
+    }).catch(() => {});
+  };
+
+  const flushPendingBridgeCalls = () => {
+    if (mainContextId === null || pendingBridgeCalls.length === 0) return;
+    const queued = pendingBridgeCalls.splice(0, pendingBridgeCalls.length);
+    for (const item of queued) {
+      if (item.ctxId === mainContextId) {
+        dispatchVerifiedBridge(item.ctxId, item.body);
+      }
+    }
+  };
+
   const cleanup = () => {
+    pendingBridgeCalls.length = 0;
     pendingScriptSettings = null;
     try {
       if (scriptIdentifier) {
@@ -875,34 +956,70 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             mainContextId = resolvedCtx;
             const entry = activeSessions.get(target.id);
             if (entry && entry.ws === ws) entry.mainContextId = resolvedCtx;
+            flushPendingBridgeCalls();
           }
+        }
+      }
+      if (msg.method === 'Page.frameNavigated') {
+        const frame = msg.params?.frame as { id?: string; parentId?: string } | undefined;
+        if (frame?.id && !frame.parentId) {
+          if (mainFrameId !== frame.id) {
+            mainFrameId = frame.id;
+            const resolvedCtx = defaultContextByFrame.get(frame.id) ?? null;
+            mainContextId = resolvedCtx;
+            const entry = activeSessions.get(target.id);
+            if (entry && entry.ws === ws) entry.mainContextId = resolvedCtx;
+          }
+          pendingBridgeCalls.length = 0;
         }
       }
       if (msg.method === 'Runtime.executionContextCreated') {
         const ctx = msg.params?.context as { id?: number; auxData?: { isDefault?: boolean; frameId?: string } } | undefined;
-        if (ctx?.id && ctx.auxData?.isDefault && ctx.auxData.frameId) {
-          defaultContextByFrame.set(ctx.auxData.frameId, ctx.id);
-          if (mainFrameId && ctx.auxData.frameId === mainFrameId) {
-            mainContextId = ctx.id;
-            const entry = activeSessions.get(target.id);
-            if (entry && entry.ws === ws) entry.mainContextId = ctx.id;
+        if (ctx?.id) {
+          const frameId = typeof ctx.auxData?.frameId === 'string' ? ctx.auxData.frameId : '';
+          const isDefault = Boolean(ctx.auxData?.isDefault);
+          contextMetaById.set(ctx.id, { frameId, isDefault });
+          if (isDefault && frameId) {
+            defaultContextByFrame.set(frameId, ctx.id);
+            if (mainFrameId && frameId === mainFrameId) {
+              mainContextId = ctx.id;
+              const entry = activeSessions.get(target.id);
+              if (entry && entry.ws === ws) entry.mainContextId = ctx.id;
+              flushPendingBridgeCalls();
+            }
           }
         }
       }
       if (msg.method === 'Runtime.executionContextsCleared' || msg.method === 'Runtime.executionContextDestroyed') {
-        const destroyedId = msg.params?.executionContextId;
+        const destroyedId = Number(msg.params?.executionContextId);
         if (msg.method === 'Runtime.executionContextsCleared' || destroyedId === mainContextId) {
           mainContextId = null;
           const entry = activeSessions.get(target.id);
           if (entry && entry.ws === ws) entry.mainContextId = null;
         }
-        for (const [frame, id] of defaultContextByFrame) {
-          if (msg.method === 'Runtime.executionContextsCleared' || id === destroyedId) defaultContextByFrame.delete(frame);
+        if (msg.method === 'Runtime.executionContextsCleared') {
+          defaultContextByFrame.clear();
+          contextMetaById.clear();
+          pendingBridgeCalls.length = 0;
+        } else if (Number.isInteger(destroyedId)) {
+          contextMetaById.delete(destroyedId);
+          for (const [frame, id] of defaultContextByFrame) {
+            if (id === destroyedId) defaultContextByFrame.delete(frame);
+          }
+          for (let i = pendingBridgeCalls.length - 1; i >= 0; i--) {
+            if (pendingBridgeCalls[i].ctxId === destroyedId) pendingBridgeCalls.splice(i, 1);
+          }
         }
       }
       if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agyPrismLayer2Bridge') {
         const ctxId = Number(msg.params.executionContextId);
         if (!Number.isInteger(ctxId)) return;
+        const ctxMeta = contextMetaById.get(ctxId);
+        if (ctxMeta) {
+          // 明确属于非默认执行世界或子 iframe 的调用立即拒绝
+          if (!ctxMeta.isDefault) return;
+          if (mainFrameId && ctxMeta.frameId && ctxMeta.frameId !== mainFrameId) return;
+        }
         if (mainContextId === null && mainFrameId) {
           const resolved = defaultContextByFrame.get(mainFrameId);
           if (resolved !== undefined) {
@@ -911,35 +1028,18 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             if (entry && entry.ws === ws) entry.mainContextId = resolved;
           }
         }
-        if (mainContextId !== null && ctxId !== mainContextId) return;
         const body: unknown = JSON.parse(String(msg.params.payload || '{}'));
         if (!body || typeof body !== 'object' || Array.isArray(body)) return;
         if ((body as Record<string, unknown>).docGen !== docGen) return;
-        // 首次注入早于 Page.getFrameTree 回包时，由已验证 docGen 的调用方补齐主上下文 ID，避免丢失首包。
+        // 严禁在 mainContextId 尚未由权威 CDP 事件确立前让调用方抢占锁死 mainContextId；先暂存待权威核验
         if (mainContextId === null) {
-          mainContextId = ctxId;
-          const entry = activeSessions.get(target.id);
-          if (entry && entry.ws === ws) entry.mainContextId = ctxId;
-        }
-        void dispatchLayer2BridgeMessage(body as Record<string, unknown>, {
-          docGen, mainContextId: ctxId, dataDir, send,
-          getCurrentDocument: () => activeSessions.get(target.id),
-          pushTelemetry: pushTelemetryToPage,
-          onMetricsRequest: (cid, isNewChat) => {
-            const entry = activeSessions.get(target.id);
-            if (!entry) return;
-            const trimmedCid = cid.trim();
-            const changedConv = entry.lastConversationId !== trimmedCid || entry.lastIsNewChat !== isNewChat;
-            entry.lastConversationId = trimmedCid;
-            entry.lastIsNewChat = isNewChat;
-            entry.lastDbStamp = trimmedCid && !isNewChat ? analyticsService.getConversationDbStamp(trimmedCid) : '';
-            entry.lastTranscriptStamp = trimmedCid && !isNewChat ? taskProgressService.getTranscriptStamp(trimmedCid) : '';
-            if (changedConv) {
-              entry.lastRunState = null;
-              entry.lastSubagentStamp = '';
-            }
+          if (pendingBridgeCalls.length < 16) {
+            pendingBridgeCalls.push({ ctxId, body: body as Record<string, unknown> });
           }
-        }).catch(() => {});
+          return;
+        }
+        if (ctxId !== mainContextId) return;
+        dispatchVerifiedBridge(ctxId, body as Record<string, unknown>);
       }
     } catch {
       // 忽略单条解析异常

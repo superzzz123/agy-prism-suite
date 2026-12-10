@@ -1067,9 +1067,27 @@ test('P1-2 CDP：严格端口白名单与远端宿主特征筛选，拒绝业务
   assert.equal(sidecar.isAntigravityHostTarget(fake, new Set([51068])), false);
   assert.equal(sidecar.isAntigravityHostTarget(devtools, new Set([51068])), false);
   assert.deepEqual((await sidecar.listHubTargets(9222, { hubPorts: new Set([51068]) })).map((item) => item.id), ['conversation', 'home']);
-  for (const url of ['file:///app.html', 'vscode-file:///app.html', 'app://main', 'antigravity://main', 'http://antigravity.local/']) {
+  for (const url of [
+    'file:///Applications/Antigravity.app/Contents/Resources/app/index.html',
+    'file:///C:/Program%20Files/Antigravity/resources/app.asar/workbench.html',
+    'vscode-file://vscode-app/Applications/Antigravity.app/Contents/Resources/app/workbench.html',
+    'app://main',
+    'antigravity://main',
+    'http://antigravity.local/'
+  ]) {
     assert.equal(sidecar.isAntigravityHostTarget(target('shell', url)), true, url);
     assert.equal(sidecar.isAntigravityHostTarget(target('shell-child', url, '', { parentId: 'parent' })), false, url);
+  }
+  for (const url of [
+    'file:///app.html',
+    'file:///Users/alice/Downloads/evil.html',
+    'file:///tmp/poc.html',
+    'file://evil.host/Applications/Antigravity.app/Contents/Resources/app/index.html',
+    'file:///Applications/Antigravity.app/Contents/Resources/app/../../evil.html',
+    'vscode-file:///app.html',
+    'vscode-file://vscode-app/Users/alice/Downloads/evil.html'
+  ]) {
+    assert.equal(sidecar.isAntigravityHostTarget(target('untrusted-local', url, 'Antigravity')), false, `不应信任任意本地文件 target: ${url}`);
   }
   for (const url of ['https://localhost:51068/', 'https://[::1]:51068/', `https://127.0.0.1:51068/c/${cid}`,
     `https://127.0.0.1:51068/?project=${pid}`, 'http://localhost:51069/new', 'http://localhost:51069/settings/profile',
@@ -1599,4 +1617,94 @@ test('子代理运行与深度思考监控：主会话等子代理回调保持�
     nowMs: now
   });
   assert.equal(staleNotIdle.state, 'idle', '全部已知子代理均已结束时，陈旧 not_fully_idle 标志不得锁死运行态');
+});
+
+test('P0-5: 注入脚本具备顶层 Frame 守卫且子 iframe 无法在 mainContextId 确立前抢占特权 Bridge', async (t) => {
+  const vm = await import('node:vm');
+
+  // 1. buildInjectSource 在子 iframe 与跨域受限 iframe 中零暴露 docGen、零执行客户端脚本
+  put(bundleDir, 'cdp-client.js', 'window.__p05Booted = true;');
+  const scriptSrc = sidecar.buildInjectSource(DEFAULT_SETTINGS, 'secret-doc-gen-p05');
+
+  const childWin = { top: {} };
+  vm.runInNewContext(scriptSrc, { window: childWin });
+  assert.equal(childWin.__AGY_PRISM_L2_CONFIG__, undefined, '子 iframe 不得获取 __AGY_PRISM_L2_CONFIG__');
+  assert.equal(childWin.__AGY_PRISM_L2_CFG__, undefined, '子 iframe 不得获取 __AGY_PRISM_L2_CFG__');
+  assert.equal(childWin.__p05Booted, undefined, '子 iframe 不得执行注入客户端代码');
+
+  const crossOriginWin = {};
+  Object.defineProperty(crossOriginWin, 'top', { get() { throw new Error('SecurityError'); } });
+  vm.runInNewContext(scriptSrc, { window: crossOriginWin });
+  assert.equal(crossOriginWin.__AGY_PRISM_L2_CONFIG__, undefined, '跨域异常 iframe 必须 fail-closed');
+  assert.equal(crossOriginWin.__p05Booted, undefined);
+
+  const topWin = {};
+  topWin.top = topWin;
+  vm.runInNewContext(scriptSrc, { window: topWin });
+  assert.equal(topWin.__p05Booted, true, '顶层窗口必须正常引导');
+  assert.equal(topWin.__AGY_PRISM_L2_CONFIG__?.docGen, 'secret-doc-gen-p05');
+
+  // 2. Sidecar Runtime.bindingCalled 绝不允许子 iframe 在 mainContextId === null 窗口期内抢占并锁死 mainContextId
+  const originalWebSocket = globalThis.WebSocket;
+  const sockets = [];
+  class MockSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = 1; messages = []; closed = false;
+    constructor() { super(); sockets.push(this); }
+    send(json) { this.messages.push(JSON.parse(json)); }
+    close() { this.closed = true; this.readyState = 3; }
+    receive(payload) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(payload) })); }
+  }
+  globalThis.WebSocket = MockSocket;
+  const data = process.env.PLUGIN_DATA;
+  const originalFiles = new Map(['settings.json', 'layer2-status.json'].map((name) => {
+    const path = join(data, name); return [path, existsSync(path) ? readFileSync(path) : null];
+  }));
+  t.after(() => {
+    sidecar.activeSessions.clear();
+    globalThis.WebSocket = originalWebSocket;
+    for (const [path, content] of originalFiles) {
+      if (content === null) rmSync(path, { force: true }); else writeFileSync(path, content);
+    }
+  });
+
+  settings(data, { layer2Cdp: { enabled: true, mascot: false, mascotPrewarm: false } });
+  const baseline = sidecar.syncSettings().settings;
+  sidecar.attachTarget({ id: 'p05-win', webSocketDebuggerUrl: 'ws://127.0.0.1:1/devtools/page/p05-win' }, baseline);
+  const sock = sockets.at(-1);
+  sock.dispatchEvent(new Event('open'));
+  const session = sidecar.activeSessions.get('p05-win');
+  assert.ok(session);
+  const frameTreeReq = sock.messages.find((m) => m.method === 'Page.getFrameTree');
+  assert.ok(frameTreeReq);
+
+  // 子 iframe 与非默认执行世界先于 Page.getFrameTree 报告创建，并抢跑伪造携带 docGen 的桥接请求
+  sock.receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 99, auxData: { isDefault: true, frameId: 'child-iframe' } } } });
+  sock.receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 100, auxData: { isDefault: false, frameId: 'main-frame' } } } });
+  sock.receive({
+    method: 'Runtime.bindingCalled',
+    params: { name: '__agyPrismLayer2Bridge', executionContextId: 99, payload: JSON.stringify({ docGen: session.docGen, requestId: 'evil-1', type: 'session_taxonomy', action: 'get' }) }
+  });
+  sock.receive({
+    method: 'Runtime.bindingCalled',
+    params: { name: '__agyPrismLayer2Bridge', executionContextId: 100, payload: JSON.stringify({ docGen: session.docGen, requestId: 'evil-iso', type: 'session_taxonomy', action: 'get' }) }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(session.mainContextId, null, 'Page.getFrameTree 回包前绝不允许任意 bindingCalled 锁死 mainContextId');
+  assert.equal(sock.messages.some((m) => m.method === 'Runtime.evaluate' && (m.params?.contextId === 99 || m.params?.contextId === 100)), false, '绝不可向子 iframe 或非默认世界回包');
+
+  // 主 Frame 首包若在 Page.getFrameTree 前到达，应暂存；Page.getFrameTree 权威确立后仅放行主 Frame (42) 并彻底丢弃子 iframe (99)
+  sock.receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 42, auxData: { isDefault: true, frameId: 'main-frame' } } } });
+  sock.receive({
+    method: 'Runtime.bindingCalled',
+    params: { name: '__agyPrismLayer2Bridge', executionContextId: 42, payload: JSON.stringify({ docGen: session.docGen, requestId: 'main-early', type: 'session_taxonomy', action: 'get' }) }
+  });
+  sock.receive({ id: frameTreeReq.id, result: { frameTree: { frame: { id: 'main-frame' } } } });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(session.mainContextId, 42, 'mainContextId 必须仅由权威 Page.getFrameTree + default context 确立');
+  const mainReplies = sock.messages.filter((m) => m.method === 'Runtime.evaluate' && m.params?.contextId === 42 && String(m.params?.expression || '').includes('main-early'));
+  const evilReplies = sock.messages.filter((m) => m.method === 'Runtime.evaluate' && (String(m.params?.expression || '').includes('evil-1') || String(m.params?.expression || '').includes('evil-iso')));
+  assert.equal(mainReplies.length, 1, '权威确立后应准确放行主 Frame 的合法首包');
+  assert.equal(evilReplies.length, 0, '子 iframe 与非默认世界的伪造调用必须被彻底丢弃');
 });

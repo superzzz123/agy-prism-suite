@@ -3397,3 +3397,14 @@ test('P0-2: 原生 Fork 菜单严禁按 index 误触删除项、串行隔离并�
     assert.equal(h.doc.documentElement.hasAttribute('data-agy-prism-fork-probing'), false);
   }
 });
+
+test('P0-5: injected-client 在子 iframe 中拒绝引导并立即清除残留配置，零挂载控制器与定时器', async (t) => {
+  const h = await clientHarness(t, {}, '__AGY_PRISM_L2_CONFIG__', ({ win }) => {
+    win.top = {};
+  });
+  assert.equal(h.win.__AGY_PRISM_L2_CONFIG__, undefined, '子 iframe 中必须立即清除残留引导配置');
+  assert.equal(h.win.__AGY_PRISM_L2_CFG__, undefined);
+  assert.equal(h.instances.size, 0, '子 iframe 不得挂载任何 Layer 2 控制器');
+  assert.equal(h.timers.size, 0, '子 iframe 不得注册任何定时器');
+  assert.equal(h.requests.length, 0, '子 iframe 不得向特权桥接发起任何请求');
+});

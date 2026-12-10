@@ -2830,12 +2830,21 @@ function purgeAllLegacyNodes(): void {
   }
 }
 
+function isTopLevelFrame(): boolean {
+  try {
+    const topWin = (window as unknown as { top?: Window | null }).top;
+    return !topWin || topWin === window;
+  } catch {
+    return false;
+  }
+}
+
 function bootstrapLayer2(): void {
   const CFG = window.__AGY_PRISM_L2_CONFIG__ ?? window.__AGY_PRISM_L2_CFG__;
   // 读取后立即清除全局引导配置，防止同源页面脚本读取 docGen 伪造桥接调用
   delete window.__AGY_PRISM_L2_CONFIG__;
   delete window.__AGY_PRISM_L2_CFG__;
-  if (!CFG) return;
+  if (!CFG || !isTopLevelFrame()) return;
   let activeThemeMode: PluginSettings['appearance']['theme'] = CFG.themeMode;
   let activeAccentPreset: PluginSettings['appearance']['accentPreset'] | undefined = CFG.accentPreset;
   const syncCdpPluginLocale = (): string => {
