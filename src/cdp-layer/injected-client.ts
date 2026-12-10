@@ -936,9 +936,9 @@ function buildHostSafeCss(
   [data-base-ui-portal] [role="menu"],
   [data-base-ui-portal] [role="listbox"],
   [data-base-ui-portal] [role="dialog"],
-  [data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
-  [data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
-  [data-base-ui-portal] [data-side] > div:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > div:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
   [data-base-ui-portal] [data-popup]:not([role="tooltip"]),
   [data-floating-ui-portal] [role="menu"],
   [data-floating-ui-portal] [role="listbox"],
@@ -967,8 +967,8 @@ function buildHostSafeCss(
   }
   [data-base-ui-portal] [role="menu"]:not([data-starting-style]):not([data-ending-style]),
   [data-base-ui-portal] [role="listbox"]:not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled]):not([data-starting-style]):not([data-ending-style]),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled]):not([data-starting-style]):not([data-ending-style]),
   [data-base-ui-portal] [data-popup]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
   [data-floating-ui-portal] [role="menu"],
   [data-floating-ui-portal] [role="listbox"],
@@ -993,7 +993,9 @@ function buildHostSafeCss(
     border-radius: 6px;
     transition: background-color 110ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 110ms ease, color 110ms ease;
   }
-  /* Tier 1：通用已选中选项态（如选择框当前已选值或无悬停键盘聚焦项） */
+  /* Tier 1：通用已选中选项态（如选择框当前已选值、单选菜单项或无悬停键盘聚焦项） */
+  [role="menu"] [role="menuitemradio"][aria-checked="true"]:not([aria-disabled="true"]):not([data-disabled]),
+  [role="menu"] [role="menuitemradio"][data-checked]:not([aria-disabled="true"]):not([data-disabled]),
   [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
   [role="option"][data-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
   [role="option"][aria-current="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) {
@@ -1009,10 +1011,14 @@ function buildHostSafeCss(
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-popup-open],
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[aria-expanded="true"],
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible,
-  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):hover,
-  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"])[data-highlighted],
-  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):hover,
-  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"])[data-highlighted],
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):not([data-disabled]):hover,
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
+  [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible,
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):not([data-disabled]):hover,
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
+  [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible,
   [role="listbox"] [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
   [role="listbox"] [role="option"][data-highlighted]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
   [role="listbox"] [role="option"][data-active]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),

@@ -157,3 +157,31 @@ test('v2.39 Toast 避让与自定义窗口控制栏主题同步契约', async ()
     fxMod.cleanup();
   }
 });
+
+test('v2.39 侧栏原生分组/排序选择器真源与简繁中文词条完整覆盖', async () => {
+  const selectorsMod = await importTsModule('src/cdp-layer/host-selectors.ts');
+  const zhCnMod = await importTsModule('src/i18n/locales/host-zh-CN.ts');
+  const zhTwMod = await importTsModule('src/i18n/locales/host-zh-TW.ts');
+  try {
+    const { HOST_SELECTORS } = selectorsMod.mod;
+    assert.ok(HOST_SELECTORS.sidebarSectionHeader?.primary.includes('[data-testid="section-header"]'));
+    assert.ok(HOST_SELECTORS.sidebarCustomizeButton?.primary.includes('[data-testid="customize-sidebar-button"]'));
+    assert.ok(HOST_SELECTORS.sidebarCustomizeMenu?.primary.includes('[data-testid="customize-sidebar-menu"]'));
+    assert.ok(HOST_SELECTORS.sidebarAddProjectButton?.primary.includes('[data-testid="sidebar-add-project-button"]'));
+
+    const requiredKeys = [
+      'Customize Sidebar', 'Group By', 'Sort By', 'Archived Only', 'Inbox Mode',
+      'Working Section', 'Auto-Resolve', 'Show Subtitles', 'Locked while grouped by Status',
+      'Manual Order', 'Custom Order', 'Last Updated', 'Last Activity', 'Last Prompt',
+      'Projects (Archived)', 'Conversations (Archived)', 'Workspaces (Archived)'
+    ];
+    for (const key of requiredKeys) {
+      assert.ok(zhCnMod.mod.HOST_LOCALE_ZH_CN.exact[key], `简体中文词典缺少新版侧栏分组/排序词条: ${key}`);
+      assert.ok(zhTwMod.mod.HOST_LOCALE_ZH_TW.exact[key], `繁体中文词典缺少新版侧栏分组/排序词条: ${key}`);
+    }
+  } finally {
+    selectorsMod.cleanup();
+    zhCnMod.cleanup();
+    zhTwMod.cleanup();
+  }
+});

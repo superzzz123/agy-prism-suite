@@ -380,7 +380,7 @@ function domHarness(t) {
   }
   const decode = (value) => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[entity]);
   class Element extends Node {
-    nodeType = 1; attrs = new Map(); style = {}; shadowRoot = null; value = ''; inert = false; scrollTop = 0;
+    nodeType = 1; attrs = new Map(); style = Object.defineProperty({}, 'setProperty', { value(name, value) { this[name] = String(value); }, enumerable: false, configurable: true }); shadowRoot = null; value = ''; inert = false; scrollTop = 0;
     constructor(tag) {
       super(); this.tagName = tag.toUpperCase();
       const key = (name) => 'data-' + name.replace(/[A-Z]/g, (char) => '-' + char.toLowerCase());
@@ -912,11 +912,12 @@ test('侧栏树视图：无分区原生、有分区首次引导、显式切换�
   assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(host.style.height, '29px'); assert.equal(host.style.pointerEvents, 'none');
   assert.equal(root.querySelector('[data-view-mode="native"]').getAttribute('aria-selected'), 'true');
   const css = root.querySelector('style').textContent;
-  assert.match(css, /\.tree-toolbar\{[^}]*height:29px[^}]*pointer-events:auto/);
+  assert.match(css, /\.tree-toolbar\{[^}]*height:var\(--toolbar-height,29px\)[^}]*background:transparent;pointer-events:none/);
+  assert.match(css, /\.tree-panel\{[^}]*pointer-events:auto/);
   assert.match(css, /\[data-mode=native\] \.tree-panel\{display:none\}/); assert.match(css, /overflow-y:auto;overscroll-behavior:contain/);
   assert.equal(h.emit(root, 'wheel').defaultPrevented, false);
   controller.setData({ taxonomy: taxonomy({ folders: [folder('f')] }), sessions: [session('a')] });
-  assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.pointerEvents, 'auto'); assert.equal(h.storage.size, 0);
+  assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.pointerEvents, 'none'); assert.equal(h.storage.size, 0);
   h.emit(root, 'click', { target: root.querySelector('[data-view-mode="native"]') });
   assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(h.storage.get(sidebar.SIDEBAR_VIEW_MODE_STORAGE_KEY), 'native');
   assert.equal(root.querySelector('[role="tablist"]').textContent, '列表分区'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); assert.equal(host.style.height, '29px');
@@ -1219,15 +1220,18 @@ test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题与对�
   const h = domHarness(t); const { root } = treeFixture(h);
   assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
   assert.deepEqual(cssDeclarations(root, '.tree-toolbar'), {
-    position: 'relative', height: '29px', 'min-height': '29px', padding: '1px 12px 6px 64px', display: 'flex',
-    'align-items': 'center', 'justify-content': 'space-between', gap: '4px',
-    background: 'linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px)', 'pointer-events': 'auto',
+    position: 'relative', height: 'var(--toolbar-height,29px)', 'min-height': 'var(--toolbar-height,29px)',
+    padding: '1px var(--toolbar-pad-right,60px) 6px var(--toolbar-pad-left,64px)', display: 'flex',
+    'align-items': 'center', 'justify-content': 'flex-start', gap: '4px',
+    background: 'transparent', 'pointer-events': 'none',
   });
   assert.deepEqual(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar'), {
     background: 'transparent', 'pointer-events': 'none',
   });
   assert.equal(cssRule(root, '.sidebar-tree[data-mode=native]'), 'background:transparent');
   for (const selector of ['.tree-tools', '.tree-panel']) assert.equal(cssRule(root, `.sidebar-tree[data-mode=native] ${selector}`), 'display:none');
+  assert.equal(root.querySelector('.tree-toolbar')?.querySelector('.tree-tools'), null, '搜索与新建分区按钮应下沉至折叠动作行，禁止占压宿主右侧原生分组/排序按钮');
+  assert.ok(root.querySelector('.tree-fold-bar')?.querySelector('.tree-tools'), '搜索与新建分区按钮应位于分区面板顶部动作栏左侧');
   assert.equal(root.querySelector('.tree-title'), null, '顶栏左侧 0..60px 透明透出宿主原生「项目」标题，不再重复自绘标题');
   assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-hint\b/);
   const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
@@ -1278,7 +1282,7 @@ test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区
         for (const tab of tabs) assert.equal(tab.getAttribute('aria-selected'), String(tab.dataset.viewMode === mode));
         assert.equal(root.querySelectorAll('[data-folder-node]').length, count);
         assert.deepEqual([host.style.left, host.style.top, host.style.width], ['14.5px', '82.25px', `${width}px`]);
-        assert.equal(host.style.height, mode === 'native' ? '29px' : '610.5px'); assert.equal(host.style.pointerEvents, mode === 'native' ? 'none' : 'auto');
+        assert.equal(host.style.height, mode === 'native' ? '29px' : '610.5px'); assert.equal(host.style.pointerEvents, 'none');
       }
     }
   }
@@ -1296,32 +1300,35 @@ test('左侧切换胶囊零漂移回归：解析 CSS 验证 256–456px 全宽�
   const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]'); const tools = cssDeclarations(root, '.tree-tools');
   const toolButton = cssDeclarations(root, '.tree-tools button');
   const tabButton = { ...cssDeclarations(root, 'button,select'), ...cssDeclarations(root, '.tree-toolbar button'), ...cssDeclarations(root, '.tree-toolbar [role=tab]') };
-  // 模拟 DOM 没有字体布局，胶囊宽度使用任务给定的 88px 基准，其余盒模型尺寸从渲染 CSS 解析。
+  // 模拟 DOM 没有字体布局，胶囊宽度使用任务给定的 88px 基准，其余盒模型尺寸从渲染 CSS 解析（兼容 CSS 变量默认值）。
+  const parseCssPx = (value) => {
+    const varFallback = /var\([^,]+,\s*([0-9.]+)px\)/.exec(value);
+    return varFallback ? parseFloat(varFallback[1]) : parseFloat(value);
+  };
   const capsuleWidth = 88;
-  const capsuleHeight = Math.max(parseFloat(segment.height), parseFloat(tabButton.height) + 2 * parseFloat(segment.padding));
-  const toolsWidth = parseFloat(toolButton.width) * root.querySelector('.tree-tools').children.length + parseFloat(tools.gap);
+  const capsuleHeight = Math.max(parseCssPx(segment.height), parseCssPx(tabButton.height) + 2 * parseCssPx(segment.padding));
+  const toolsWidth = parseCssPx(toolButton.width) * root.querySelector('.tree-tools').children.length + parseCssPx(tools.gap);
+  assert.equal(toolsWidth, 48);
   const geometry = (mode, sidebarWidth) => {
     const style = { ...toolbar, ...(mode === 'native' ? native : {}) };
-    const [top, right, bottom, left] = style.padding.split(' ').map((value) => parseFloat(value));
-    const height = Math.max(parseFloat(style.height), parseFloat(style['min-height']));
-    assert.equal(style['justify-content'], 'space-between'); assert.equal(style['align-items'], 'center');
-    assert.ok(sidebarWidth - left - right >= capsuleWidth + (mode === 'tree' ? toolsWidth + parseFloat(style.gap) : 0));
-    return { x: left, y: top + (height - top - bottom - capsuleHeight) / 2, w: capsuleWidth, h: capsuleHeight };
+    const [top, right, bottom, left] = style.padding.split(' ').map(parseCssPx);
+    const height = Math.max(parseCssPx(style.height), parseCssPx(style['min-height']));
+    assert.equal(style['justify-content'], 'flex-start'); assert.equal(style['align-items'], 'center');
+    assert.equal(style['pointer-events'], 'none');
+    assert.ok(sidebarWidth - left - right >= capsuleWidth);
+    return { x: left, y: top + (height - top - bottom - capsuleHeight) / 2, w: capsuleWidth, h: capsuleHeight, rightClearance: right };
   };
-  // 空隙随侧栏宽度线性增长；端点与每半像素采样共同验证最窄边界和小数尺寸，且中轴精准落在 12px 对齐原生行。
+  // 端点与每半像素采样共同验证最窄边界和小数尺寸，双模式下胶囊零漂移、中轴精准对齐 12px 且永不触碰宿主右侧两按钮。
   for (let width = 256; width <= 456; width += 0.5) {
     const nativeRect = geometry('native', width); const treeRect = geometry('tree', width);
-    assert.deepEqual(nativeRect, { x: 64, y: 1, w: 88, h: 22 });
+    assert.deepEqual(nativeRect, { x: 64, y: 1, w: 88, h: 22, rightClearance: 60 });
     assert.equal(nativeRect.y + nativeRect.h / 2, 12, '切换分段控件垂直中轴必须精准对齐宿主原生 12px 标题中轴');
-    assert.deepEqual(Object.fromEntries(Object.keys(nativeRect).map((key) => [key, treeRect[key] - nativeRect[key]])), { x: 0, y: 0, w: 0, h: 0 });
+    assert.deepEqual(Object.fromEntries(Object.keys(nativeRect).map((key) => [key, treeRect[key] - nativeRect[key]])), { x: 0, y: 0, w: 0, h: 0, rightClearance: 0 });
     const capsuleRight = nativeRect.x + nativeRect.w;
     const displayOptionsLeft = width - 58;
-    const toolsLeft = width - parseFloat(toolbar.padding.split(' ')[1]) - toolsWidth;
     assert.ok(nativeRect.x > 55.64, '胶囊必须避开宿主“项目”的右沿');
     assert.equal(capsuleRight, 152); assert.ok(capsuleRight < displayOptionsLeft, '胶囊必须位于宿主右侧两按钮之前');
-    assert.ok(toolsLeft - capsuleRight >= 40, '分区树双图标与胶囊之间至少保留 40px 净空隙');
-    if (width === 256) assert.deepEqual([displayOptionsLeft, toolsLeft, toolsLeft - capsuleRight], [198, 196, 44]);
-    if (width === 456) assert.deepEqual([displayOptionsLeft, toolsLeft, toolsLeft - capsuleRight], [398, 396, 244]);
+    assert.ok(width - nativeRect.rightClearance <= displayOptionsLeft, '右侧避让留白必须覆盖宿主原生新建项目与自定义侧边栏按钮');
   }
   controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
 });
@@ -1331,8 +1338,8 @@ test('旗舰侧栏：实底融合、原生三按钮避让、统一 SVG 动作图
   const nativeHtml = anchor.innerHTML;
   assert.match(root.querySelector('style').textContent, /--sidebar-bg:#0c1224;/);
   assert.match(cssRule(root, '.sidebar-tree'), /background:transparent/);
-  assert.match(cssRule(root, '.tree-toolbar'), /background:linear-gradient\(to right,transparent 0,transparent 60px,var\(--sidebar-bg\) 60px\)/);
-  assert.match(cssRule(root, '.tree-panel'), /background:var\(--sidebar-bg\)/);
+  assert.match(cssRule(root, '.tree-toolbar'), /background:transparent;pointer-events:none/);
+  assert.match(cssRule(root, '.tree-panel'), /background:var\(--sidebar-bg\);pointer-events:auto/);
   assert.doesNotMatch(cssRule(root, '.sidebar-tree'), /border-radius/);
   assert.doesNotMatch(cssRule(root, '.tree-toolbar'), /border-bottom:/);
   controller.setSidebarViewMode('native');
@@ -2570,11 +2577,10 @@ test('顶栏「项目」左侧透出宿主标题，顶栏与列表使用同一�
   const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
   assert.equal(root.querySelector('.tree-title'), null, '不应在 Shadow DOM 中重复绘制「项目」标题');
   assert.equal(cssDeclarations(root, '.sidebar-tree').background, 'transparent');
-  assert.equal(
-    cssDeclarations(root, '.tree-toolbar').background,
-    'linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px)'
-  );
+  assert.equal(cssDeclarations(root, '.tree-toolbar').background, 'transparent');
+  assert.equal(cssDeclarations(root, '.tree-toolbar')['pointer-events'], 'none');
   assert.equal(cssDeclarations(root, '.tree-panel').background, 'var(--sidebar-bg)');
+  assert.equal(cssDeclarations(root, '.tree-panel')['pointer-events'], 'auto');
   assert.equal(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar').background, 'transparent');
 });
 
@@ -3378,4 +3384,174 @@ test('侧栏分区工具栏层级：始终高于宿主粘性顶栏且严格低�
   assert.equal(host.style.zIndex, '31', 'syncSidebarTreeGeometry 应同步应用动态安全 z-index');
   assert.ok(Number(host.style.zIndex) < 50, '侧栏浮层 z-index 必须严格低于宿主 z-50 弹窗');
   assert.ok(Number(host.style.cssText.match(/z-index:(\d+)/)[1]) >= 25, '初始挂载层级也应高于宿主 z-10/z-20 粘性顶栏');
+});
+
+test('新版侧栏分组/排序兼容：动态避让左右原生按钮、窄栏三级压缩与多分组粘性层级', (t) => {
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const header = h.doc.createElement('div');
+  header.setAttribute('data-testid', 'section-header');
+  header.className = 'sticky top-0 z-10';
+  header.rect = { left: 14.5, top: 82.25, width: 320, height: 24, right: 334.5, bottom: 106.25 };
+  const h2 = h.doc.createElement('h2');
+  const titleBtn = h.doc.createElement('button');
+  titleBtn.textContent = '项目';
+  titleBtn.rect = { left: 26, top: 84, width: 38, height: 20, right: 64, bottom: 104 };
+  h2.appendChild(titleBtn);
+  const addBtn = h.doc.createElement('button');
+  addBtn.setAttribute('data-testid', 'sidebar-add-project-button');
+  addBtn.rect = { left: 274.5, top: 84, width: 20, height: 20, right: 294.5, bottom: 104 };
+  const customizeBtn = h.doc.createElement('button');
+  customizeBtn.setAttribute('data-testid', 'customize-sidebar-button');
+  customizeBtn.rect = { left: 298.5, top: 84, width: 20, height: 20, right: 318.5, bottom: 104 };
+  header.appendChild(h2);
+  header.appendChild(addBtn);
+  header.appendChild(customizeBtn);
+  anchor.prepend(header);
+
+  // 1. 宽侧栏 + 短标题：完整模式，不碰左侧标题也不碰右侧双按钮
+  anchor.rect = { left: 14.5, top: 82.25, width: 320, height: 610.5, right: 334.5, bottom: 692.75 };
+  const wide = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
+  assert.equal(wide.compactTier, 'full');
+  assert.equal(wide.toolbarHeight, 29);
+  assert.equal(wide.padLeft, 64);
+  assert.equal(wide.padRight, 66);
+
+  // 2. 长标题 Projects (Archived) + 中等侧栏 300px：自动切换 icon 档且严格保护右侧按钮
+  anchor.rect = { left: 14.5, top: 82.25, width: 300, height: 610.5, right: 314.5, bottom: 692.75 };
+  header.rect = { left: 14.5, top: 82.25, width: 300, height: 24, right: 314.5, bottom: 106.25 };
+  titleBtn.rect = { left: 26, top: 84, width: 120, height: 20, right: 146, bottom: 104 };
+  addBtn.rect = { left: 254.5, top: 84, width: 20, height: 20, right: 274.5, bottom: 104 };
+  customizeBtn.rect = { left: 278.5, top: 84, width: 20, height: 20, right: 298.5, bottom: 104 };
+  const medium = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
+  assert.equal(medium.compactTier, 'icon');
+  assert.equal(medium.padLeft, 138);
+  assert.equal(medium.padRight, 66);
+  assert.ok(medium.padLeft + 82 <= anchor.rect.width - medium.padRight, 'icon 档不应侵入右侧原生按钮安全区');
+
+  // 3. 窄侧栏 230px + 长标题 Conversations：降级 tight 档，右侧原生分组/排序按钮绝不退让
+  anchor.rect = { left: 14.5, top: 82.25, width: 230, height: 610.5, right: 244.5, bottom: 692.75 };
+  header.rect = { left: 14.5, top: 82.25, width: 230, height: 24, right: 244.5, bottom: 106.25 };
+  titleBtn.rect = { left: 26, top: 84, width: 96, height: 20, right: 122, bottom: 104 };
+  addBtn.rect = { left: 184.5, top: 84, width: 20, height: 20, right: 204.5, bottom: 104 };
+  customizeBtn.rect = { left: 208.5, top: 84, width: 20, height: 20, right: 228.5, bottom: 104 };
+  const narrow = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
+  assert.equal(narrow.compactTier, 'tight');
+  assert.equal(narrow.padRight, 66);
+  assert.ok(narrow.padLeft + 68 <= anchor.rect.width - narrow.padRight, 'tight 档必须优先保住右侧原生按钮完全可点');
+
+  // 4. 控制器同步几何应把动态 CSS 变量与压缩档位写入 Shadow DOM .sidebar-tree
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: { activeProject: 'prism', sessions: [session('a')], taxonomy: taxonomy({ folders: [folder('f')] }) }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  const section = root.querySelector('.sidebar-tree');
+  assert.equal(root.host.style.pointerEvents, 'none');
+  assert.equal(section.dataset.toolbarCompact, 'tight');
+  assert.equal(section.style['--toolbar-height'], '29px');
+  assert.equal(section.style['--toolbar-pad-right'], '66px');
+  assert.equal(section.style['--toolbar-pad-left'], `${narrow.padLeft}px`);
+
+  // 5. 多分组累加粘性 section-header (z-60) 应安全抬升至 61（<= 95），同时仍忽略普通 fixed z-50 弹窗
+  const prevComputed = h.win.getComputedStyle;
+  const hostModal = h.doc.createElement('div');
+  hostModal.className = 'fixed z-50';
+  hostModal.rect = { left: 14.5, top: 82.25, width: 230, height: 300, right: 244.5, bottom: 382.25 };
+  anchor.appendChild(hostModal);
+  const styleMap = new Map([
+    [header, { display: 'flex', visibility: 'visible', position: 'sticky', zIndex: '60' }],
+    [hostModal, { display: 'block', visibility: 'visible', position: 'fixed', zIndex: '50' }]
+  ]);
+  h.win.getComputedStyle = (node) => styleMap.get(node) ?? prevComputed(node);
+  t.after(() => { h.win.getComputedStyle = prevComputed; });
+  assert.equal(sidebar.SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX, 95);
+  assert.equal(sidebar.resolveSidebarTreeZIndex(anchor, anchor.parentElement), 61);
+});
+
+test('新版侧栏分组/排序联动：分区模式下点选原生分组/排序/归档/收件箱自动切至列表视图，排除父级触发器与禁用项', (t) => {
+  const h = domHarness(t);
+  nativeSidebar(h);
+  const toasts = [];
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: { activeProject: 'prism', sessions: [session('a')], taxonomy: taxonomy({ folders: [folder('f')] }) },
+    onShowToast: (msg) => toasts.push(msg)
+  });
+  h.cleanup.push(() => controller.dispose());
+  assert.equal(controller.getSidebarViewMode(), 'tree');
+
+  const menu = h.doc.createElement('div');
+  menu.setAttribute('data-testid', 'customize-sidebar-menu');
+  menu.setAttribute('role', 'menu');
+  const groupByTrigger = h.doc.createElement('div');
+  groupByTrigger.setAttribute('data-testid', 'customize-group-by');
+  groupByTrigger.setAttribute('role', 'menuitem');
+  groupByTrigger.setAttribute('aria-haspopup', 'menu');
+  const sortByDisabled = h.doc.createElement('div');
+  sortByDisabled.setAttribute('data-testid', 'filter-sort-by');
+  sortByDisabled.setAttribute('role', 'menuitem');
+  sortByDisabled.setAttribute('aria-disabled', 'true');
+  sortByDisabled.setAttribute('data-disabled', '');
+  const groupStatusOption = h.doc.createElement('div');
+  groupStatusOption.setAttribute('data-testid', 'customize-group-by-option-status');
+  groupStatusOption.setAttribute('role', 'menuitemradio');
+  const groupStatusLabel = h.doc.createElement('span');
+  groupStatusLabel.textContent = '状态';
+  groupStatusOption.appendChild(groupStatusLabel);
+  const archivedCheckbox = h.doc.createElement('div');
+  archivedCheckbox.setAttribute('data-testid', 'customize-archived-only');
+  archivedCheckbox.setAttribute('role', 'menuitemcheckbox');
+  const sortUpdatedOption = h.doc.createElement('div');
+  sortUpdatedOption.setAttribute('data-testid', 'filter-sort-by-last_updated');
+  sortUpdatedOption.setAttribute('role', 'menuitemradio');
+  menu.appendChild(groupByTrigger);
+  menu.appendChild(sortByDisabled);
+  menu.appendChild(archivedCheckbox);
+  h.doc.body.appendChild(menu);
+  h.doc.body.appendChild(groupStatusOption);
+  h.doc.body.appendChild(sortUpdatedOption);
+
+  // 1. 识别函数严守边界：子菜单触发器、禁用项、插件自身节点绝不误判
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(groupByTrigger), false);
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(sortByDisabled), false);
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(h.root(sidebar.SIDEBAR_TREE_HOST_ID).host), false);
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(groupStatusLabel), true);
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(archivedCheckbox), true);
+  assert.equal(sidebar.isNativeSidebarCustomizeSelection(sortUpdatedOption), true);
+
+  // 2. 点击父级触发器与禁用项不切换模式
+  h.emit(h.doc, 'click', { button: 0, target: groupByTrigger });
+  h.emit(h.doc, 'click', { button: 0, target: sortByDisabled });
+  h.tick(200);
+  assert.equal(controller.getSidebarViewMode(), 'tree');
+  assert.equal(toasts.length, 0);
+
+  // 3. 在分区模式下点击「按状态分组」选项 -> 自动切至原生列表视图并轻提示
+  h.emit(h.doc, 'click', { button: 0, target: groupStatusLabel });
+  assert.equal(controller.getSidebarViewMode(), 'tree', '不应同步拦截宿主事件，需在下一拍切换');
+  h.tick(10);
+  assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /原生列表|native list/);
+  h.tick(150);
+
+  // 4. 已在原生列表模式下再次切换排序方式：不弹多余提示，保持原生列表
+  h.emit(h.doc, 'click', { button: 0, target: sortUpdatedOption });
+  h.tick(150);
+  assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(toasts.length, 1);
+
+  // 5. 切回分区模式后勾选「仅看已归档」同样自动切至原生列表，且 dispose 清理所有监听与定时器
+  controller.setSidebarViewMode('tree');
+  h.emit(h.doc, 'click', { button: 0, target: archivedCheckbox });
+  h.tick(10);
+  assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(toasts.length, 2);
+  controller.dispose();
+  assert.equal(h.listenerCount(), 0);
+  assert.equal(h.timers.size, 0);
 });

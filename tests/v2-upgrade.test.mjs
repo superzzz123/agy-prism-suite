@@ -1924,7 +1924,9 @@ test('长按防误判时长、模型选择弹框 100% 实底不透明与 Codex �
   assert.match(clientSrc, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*codexStarDrift/, '持续特效必须遵守 prefers-reduced-motion: no-preference');
   assert.match(stylesCss, /@keyframes codexStarDrift/, '全屏 Model Lab 样式应同步包含星河粒子漂流加速动画');
   assert.match(stylesCss, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*codexStarDrift/, '全屏 Model Lab 持续特效必须遵守 prefers-reduced-motion: no-preference');
-  assert.match(clientSrc, /\[data-base-ui-portal\]\s*\[data-side\]\s*>\s*\[data-open\]:not\(\[role="tooltip"\]\)/, '应覆盖 Base UI Popover/Menu 真实 [data-side] > [data-open] 弹框容器');
+  assert.match(clientSrc, /\[data-base-ui-portal\]\s*\[data-side\]:not\(\[role="menu"\]\):not\(\[role="listbox"\]\):not\(\[role="dialog"\]\)\s*>\s*\[data-open\]:not\(\[role="tooltip"\]\)/, '应覆盖 Base UI Popover/Menu 真实 [data-side] > [data-open] 弹框容器且绝不误伤 [role="menu"] 内部项');
+  assert.match(clientSrc, /:not\(\[role="menuitemcheckbox"\]\):not\(\[role="menuitemradio"\]\):not\(\[role="option"\]\):not\(\[role="separator"\]\):not\(\[role="group"\]\)/, '实底与 opacity 规则不得覆写菜单内部复选/单选/选项/分隔线及禁用项样式');
+  assert.match(clientSrc, /\[role="menu"\]\s*\[role="menuitemradio"\]\[aria-checked="true"\]:not\(\[aria-disabled="true"\]\):not\(\[data-disabled\]\)/, '应为原生分组/排序单选菜单项提供柔和当前选中态');
   assert.match(clientSrc, /if \(expectedDocGen && expectedDocGen !== CFG\.docGen\) return;/, '热重载清理应校验 docGen 防止旧连接误杀新版注入脚本');
   const sidecarSrc = readFileSync(join(ROOT, 'src/cdp-layer/sidecar.ts'), 'utf8');
   assert.match(sidecarSrc, /__agyPrismLayer2Cleanup\(\$\{JSON\.stringify\(docGen\)\}\)/, 'sidecar 卸载旧连接时应携带 docGen 防竞态');

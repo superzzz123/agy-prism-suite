@@ -135,6 +135,42 @@ export const HOST_SELECTORS = {
     fallback: ['[data-pinned-section="true"]'],
     structural: []
   },
+  sidebarSectionHeader: {
+    id: 'sidebarSectionHeader',
+    sinceVersion: '2.39',
+    notes: 'v2.39 侧栏粘性分区顶栏（承载项目/对话/置顶/自定义分组标题与右侧原生操作按钮）',
+    primary: ['[data-testid="section-header"]'],
+    fallback: ['[data-section-id="main-section-header"]'],
+    structural: []
+  },
+  sidebarCustomizeButton: {
+    id: 'sidebarCustomizeButton',
+    sinceVersion: '2.39',
+    notes: 'v2.39 侧栏顶部原生自定义按钮（打开分组方式 Group By / 排序方式 Sort By / 归档 / 高级菜单）',
+    primary: ['[data-testid="customize-sidebar-button"]'],
+    fallback: [
+      'button[aria-label="Customize Sidebar"]',
+      'button[aria-label="自定义侧边栏"]',
+      'button[aria-label="自訂側邊欄"]'
+    ],
+    structural: []
+  },
+  sidebarCustomizeMenu: {
+    id: 'sidebarCustomizeMenu',
+    sinceVersion: '2.39',
+    notes: 'v2.39 侧栏原生自定义弹出菜单（对话分组、排序、仅看已归档、收件箱模式与高级选项）',
+    primary: ['[data-testid="customize-sidebar-menu"]'],
+    fallback: [],
+    structural: []
+  },
+  sidebarAddProjectButton: {
+    id: 'sidebarAddProjectButton',
+    sinceVersion: '2.38',
+    notes: '侧栏顶部新建项目触发按钮（位于 customize-sidebar-button 左侧）',
+    primary: ['[data-testid="sidebar-add-project-button"]'],
+    fallback: [],
+    structural: []
+  },
   customWindowControls: {
     id: 'customWindowControls',
     sinceVersion: '2.37',

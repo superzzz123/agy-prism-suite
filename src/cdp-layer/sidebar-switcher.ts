@@ -15,14 +15,146 @@ export const SIDEBAR_LOCATE_PULSE_ATTR = 'data-agy-prism-locate-pulse';
 export const SIDEBAR_TREE_HOST_ID = 'agy-prism-l2-sidebar-tree';
 export const SIDEBAR_TREE_BASE_Z_INDEX = 25;
 export const SIDEBAR_TREE_MAX_Z_INDEX = 45;
+export const SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX = 95;
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
 export const DEFAULT_FOLDER_PAGE_SIZE = 10;
 const SIDEBAR_CONTAINER_SELECTOR = 'aside, [data-testid="sidebar"], [role="navigation"]';
+const SIDEBAR_SECTION_HEADER_SELECTOR = '[data-testid="section-header"], [data-section-id="main-section-header"]';
+const SIDEBAR_NATIVE_HEADER_ACTIONS_SELECTOR = [
+  '[data-testid="customize-sidebar-button"]',
+  '[data-testid="sidebar-add-project-button"]',
+  '[data-testid="section-hover-reveal"]',
+  'button[aria-haspopup="menu"]',
+  'button[aria-haspopup="dialog"]'
+].join(', ');
+const NATIVE_SIDEBAR_CUSTOMIZE_SELECTION_SELECTOR = [
+  '[data-testid^="customize-group-by-option-"]',
+  '[data-testid^="filter-sort-by-"]',
+  '[data-testid="customize-inbox-mode"]',
+  '[data-testid="customize-archived-only"]',
+  '[data-testid="customize-fold-working"]',
+  '[data-testid^="group-by-option-"]',
+  '[data-testid^="sort-option-"]',
+  '[data-testid^="folder-sort-option-"]',
+  '[data-testid^="group-header-sort-"]'
+].join(', ');
+
+/** 侧栏顶部原生操作区避让与工具栏响应式压缩几何参数。@author wangrong */
+export interface SidebarHeaderClearance {
+  toolbarHeight: number;
+  padLeft: number;
+  padRight: number;
+  compactTier: 'full' | 'icon' | 'tight';
+}
+
+/**
+ * 动态探测侧栏顶部宿主 section-header 的左右占用区间，确保插件「列表/分区」切换胶囊
+ * 永不遮挡宿主左侧分组标题与右侧原生操作按钮（含新建项目与自定义侧边栏分组/排序按钮）。
+ * @author wangrong
+ */
+export function resolveSidebarHeaderClearance(
+  anchor: HTMLElement | null | undefined,
+  anchorRect?: { left: number; right: number; top: number; width: number; height: number } | null
+): SidebarHeaderClearance {
+  const rect = anchorRect ?? anchor?.getBoundingClientRect?.();
+  if (!rect || !Number.isFinite(rect.width) || rect.width <= 0) {
+    return { toolbarHeight: 29, padLeft: 64, padRight: 60, compactTier: 'full' };
+  }
+  let toolbarHeight = 29;
+  let desiredLeft = 64;
+  let padRight = 60;
+
+  // 定位当前位于侧栏顶部的宿主 section-header（兼容 Projects / Conversations / Pinned / 自定义分组 / Status）
+  const headers = typeof anchor?.querySelectorAll === 'function'
+    ? [...anchor.querySelectorAll<HTMLElement>(SIDEBAR_SECTION_HEADER_SELECTOR)]
+    : [];
+  let topHeader: HTMLElement | null = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (const header of headers) {
+    const hr = header.getBoundingClientRect?.();
+    if (!hr || hr.width <= 0 || hr.height <= 0) continue;
+    const delta = Math.abs(hr.top - rect.top);
+    if (hr.top >= rect.top - 10 && hr.top <= rect.top + 24 && delta < bestDelta) {
+      bestDelta = delta;
+      topHeader = header;
+    }
+  }
+
+  if (topHeader) {
+    const hr = topHeader.getBoundingClientRect?.();
+    if (hr && hr.height >= 20 && hr.height <= 40) {
+      toolbarHeight = Math.max(29, Math.min(40, Math.ceil(hr.height) + 2));
+    }
+    const titleEl = typeof topHeader.querySelector === 'function'
+      ? (topHeader.querySelector<HTMLElement>('h2')?.querySelector<HTMLElement>('button')
+        ?? topHeader.querySelector<HTMLElement>('h2, [data-testid="section-header-title"]')
+        ?? null)
+      : null;
+    const tr = titleEl?.getBoundingClientRect?.();
+    if (tr && tr.width > 0 && tr.right > rect.left) {
+      desiredLeft = Math.max(64, Math.ceil(tr.right - rect.left) + 6);
+    }
+    const actionEls = typeof topHeader.querySelectorAll === 'function'
+      ? [...topHeader.querySelectorAll<HTMLElement>(SIDEBAR_NATIVE_HEADER_ACTIONS_SELECTOR)]
+      : [];
+    let minActionLeft = Number.POSITIVE_INFINITY;
+    const midX = rect.left + rect.width * 0.42;
+    for (const act of actionEls) {
+      const ar = act.getBoundingClientRect?.();
+      if (!ar || ar.width <= 0 || ar.height <= 0) continue;
+      if (ar.left >= midX && ar.left < minActionLeft) {
+        minActionLeft = ar.left;
+      }
+    }
+    if (Number.isFinite(minActionLeft)) {
+      padRight = Math.max(60, Math.ceil(rect.right - minActionLeft) + 6);
+    }
+  }
+
+  // 根据剩余中段安全通道自适应压缩切换器，永远优先保全右侧原生分组/排序按钮不被挤压覆盖。
+  const fullGroupWidth = 136;
+  const iconGroupWidth = 82;
+  const tightGroupWidth = 68;
+  const availableMid = rect.width - desiredLeft - padRight;
+  if (availableMid >= fullGroupWidth) {
+    return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'full' };
+  }
+  if (availableMid >= iconGroupWidth) {
+    return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'icon' };
+  }
+  if (availableMid >= tightGroupWidth) {
+    return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'tight' };
+  }
+  const clampedTightLeft = Math.max(8, Math.floor(rect.width - padRight - tightGroupWidth));
+  return { toolbarHeight, padLeft: Math.min(desiredLeft, clampedTightLeft), padRight, compactTier: 'tight' };
+}
+
+/**
+ * 判断点击目标是否为新版 Antigravity 原生侧栏分组/排序/归档/收件箱切换项（严格排除子菜单触发器与禁用项）。
+ * @author wangrong
+ */
+export function isNativeSidebarCustomizeSelection(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as Element;
+  if (typeof el.closest !== 'function') return false;
+  // 排除插件自有 Shadow 宿主内部点击
+  if (el.closest('[id^="agy-prism-"]')) return false;
+  const roleItem = el.closest<HTMLElement>('[role="menuitemradio"], [role="menuitemcheckbox"]');
+  const matched =
+    el.closest<HTMLElement>(NATIVE_SIDEBAR_CUSTOMIZE_SELECTION_SELECTOR)
+    ?? (roleItem && roleItem.closest('[data-testid="customize-sidebar-menu"]') ? roleItem : null);
+  if (!matched) return false;
+  if (matched.getAttribute('aria-disabled') === 'true' || matched.hasAttribute('data-disabled')) return false;
+  if (matched.getAttribute('aria-haspopup') === 'menu') return false;
+  const tid = matched.getAttribute('data-testid') || '';
+  if (tid === 'filter-sort-by' || tid === 'customize-group-by' || tid === 'customize-advanced-trigger') return false;
+  return true;
+}
 
 /**
  * 动态探测侧栏分区树浮层的安全 z-index：
- * 始终高于侧栏内部的粘性/抬层标题栏（常见 Tailwind z-10 / z-20），
- * 同时严格低于宿主全局设置弹窗与 Portal（常见 z-50 及以上）。
+ * 始终高于侧栏内部的粘性/抬层标题栏（含新版多分组累加粘性顶栏），
+ * 同时严格低于宿主全局设置弹窗与 Portal（常见 z-50 及 z-[6000] 菜单）。
  * @author wangrong
  */
 export function resolveSidebarTreeZIndex(
@@ -30,6 +162,7 @@ export function resolveSidebarTreeZIndex(
   container?: HTMLElement | null | undefined
 ): number {
   let maxLocalZ = 0;
+  let maxStickyHeaderZ = 0;
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
     return SIDEBAR_TREE_BASE_Z_INDEX;
   }
@@ -68,15 +201,27 @@ export function resolveSidebarTreeZIndex(
     const pos = cs.position;
     if (pos === 'sticky' || pos === 'fixed' || pos === 'absolute' || pos === 'relative') {
       const rawZ = Number.parseInt(cs.zIndex || '', 10);
-      if (Number.isFinite(rawZ) && rawZ > 0 && rawZ < SIDEBAR_TREE_MAX_Z_INDEX) {
+      if (Number.isFinite(rawZ) && rawZ > 0) {
         const rect = el.getBoundingClientRect?.();
         const nearTop = !hasAnchorGeom || !rect || rect.height <= 0 || Math.abs(rect.top - anchorTop) <= 120;
-        if (nearTop && rawZ > maxLocalZ) maxLocalZ = rawZ;
+        const isStickySectionHeader =
+          pos === 'sticky'
+          && typeof el.querySelector === 'function'
+          && Boolean(el.matches?.(SIDEBAR_SECTION_HEADER_SELECTOR) || el.querySelector(SIDEBAR_SECTION_HEADER_SELECTOR));
+        if (isStickySectionHeader && nearTop && rawZ < SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX) {
+          if (rawZ > maxStickyHeaderZ) maxStickyHeaderZ = rawZ;
+        } else if (rawZ < SIDEBAR_TREE_MAX_Z_INDEX && nearTop && rawZ > maxLocalZ) {
+          maxLocalZ = rawZ;
+        }
       }
     }
     if (item.depth < 3) enqueueChildren(el, item.depth + 1);
   }
-  return Math.min(SIDEBAR_TREE_MAX_Z_INDEX, Math.max(SIDEBAR_TREE_BASE_Z_INDEX, maxLocalZ + 1));
+  const baseCap = Math.min(SIDEBAR_TREE_MAX_Z_INDEX, Math.max(SIDEBAR_TREE_BASE_Z_INDEX, maxLocalZ + 1));
+  if (maxStickyHeaderZ > 0) {
+    return Math.min(SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX, Math.max(baseCap, maxStickyHeaderZ + 1));
+  }
+  return baseCap;
 }
 
 /** 原生虚拟列表与独立分区树的显示模式。@author wangrong */
@@ -894,17 +1039,27 @@ function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostI
       --border-strong:color-mix(in srgb,var(--text) 22%,transparent);
       color-scheme:inherit;
     }
-    .sidebar-tree{height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;container:sidebar-tree / inline-size}.tree-toolbar{position:relative;height:29px;min-height:29px;padding:1px 12px 6px 64px;display:flex;align-items:center;justify-content:space-between;gap:4px;background:linear-gradient(to right,transparent 0,transparent 60px,var(--sidebar-bg) 60px);pointer-events:auto}
+    .sidebar-tree{height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;pointer-events:none;container:sidebar-tree / inline-size}
+    .tree-toolbar{position:relative;height:var(--toolbar-height,29px);min-height:var(--toolbar-height,29px);padding:1px var(--toolbar-pad-right,60px) 6px var(--toolbar-pad-left,64px);display:flex;align-items:center;justify-content:flex-start;gap:4px;background:transparent;pointer-events:none}
     .tree-mode-group{display:inline-flex;align-items:center;gap:4px;flex:none;pointer-events:auto}
     .tree-toolbar button{padding:0 6px;line-height:1;font-size:11px;border:0;background:transparent}.tree-toolbar [role=tablist]{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:2px;flex:none;height:22px;background:color-mix(in srgb,var(--well) 86%,var(--text) ${theme.isDark ? '6%' : '4%'});border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '82%' : '76%'},transparent);padding:1px;border-radius:7px;pointer-events:auto}.tree-toolbar [role=tab]{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:46px;padding:0 6px;border:1px solid transparent;border-radius:5px;font-size:11px;font-weight:500;line-height:1;color:var(--muted);white-space:nowrap;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1),box-shadow 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab] .view-tab-ico{opacity:.78;transition:opacity 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab]:hover{color:var(--text);background:color-mix(in srgb,var(--text) ${theme.isDark ? '7%' : '5%'},transparent)}.tree-toolbar [role=tab]:hover .view-tab-ico{opacity:1}.tree-toolbar [aria-selected=true]{background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'};border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '44%' : '36%'},transparent);color:var(--accent);font-weight:500;box-shadow:${theme.isDark ? '0 1px 2px rgba(0,0,0,.38)' : '0 1px 2px rgba(15,23,42,.10)'}}.tree-toolbar [aria-selected=true] .view-tab-ico{opacity:1}
     .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '72%' : '68%'},transparent);border-radius:6px;background:color-mix(in srgb,var(--well) 84%,var(--text) ${theme.isDark ? '5%' : '3%'});color:var(--muted);pointer-events:auto;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar .tree-locate-btn:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'}}
+    .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab] span,.sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab] span{display:none}
+    .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab]{min-width:24px;padding:0 5px}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab]{min-width:20px;padding:0 3px}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-mode-group{gap:2px}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar .tree-locate-btn{width:20px;height:20px}
     .tree-tools{display:flex;align-items:center;gap:4px;flex:none}.tree-tools button{display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted)}.tree-tools button:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
     .sidebar-tree[data-mode=native]{background:transparent}.sidebar-tree[data-mode=native] .tree-toolbar{background:transparent;pointer-events:none}.sidebar-tree[data-mode=native] .tree-tools{display:none}.sidebar-tree[data-mode=native] .tree-panel{display:none}
-    .tree-panel{display:flex;flex:1;flex-direction:column;min-height:0;background:var(--sidebar-bg)}.tree-filter{display:flex;align-items:center;gap:4px;height:28px;min-height:28px;margin:2px 6px 5px;padding:0 6px;border-radius:7px;background:var(--raised);border:1px solid var(--border);color:var(--muted)}.tree-filter input{flex:1;width:0;padding:2px 4px;font-size:11px;background:transparent;border:0;color:var(--text)}.tree-filter button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;background:transparent;border:0;color:var(--muted)}.tree-filter button:hover{color:var(--text)}
+    .tree-panel{display:flex;flex:1;flex-direction:column;min-height:0;background:var(--sidebar-bg);pointer-events:auto}.tree-filter{display:flex;align-items:center;gap:4px;height:28px;min-height:28px;margin:2px 6px 5px;padding:0 6px;border-radius:7px;background:var(--raised);border:1px solid var(--border);color:var(--muted)}.tree-filter input{flex:1;width:0;padding:2px 4px;font-size:11px;background:transparent;border:0;color:var(--text)}.tree-filter button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;background:transparent;border:0;color:var(--muted)}.tree-filter button:hover{color:var(--text)}
     .tree-quick-filters{display:flex;flex-direction:column;gap:4px;padding:0 6px 5px;flex:none}.tree-quick-filters>div{display:flex;gap:4px;min-width:0}.tree-quick-filters button{min-width:0;padding:0 6px;font-size:10px;line-height:17px;border-radius:999px;white-space:nowrap;background:transparent;color:var(--muted)}.tree-quick-filters button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
-    .tree-fold-bar{display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:0 6px 3px;flex:none}
-    .tree-fold-bar button{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border:1px solid color-mix(in srgb,var(--border) 72%,transparent);border-radius:5px;background:transparent;color:var(--muted);font-size:10px;line-height:1}
-    .tree-fold-bar button:hover{color:var(--text);border-color:var(--border-strong);background:color-mix(in srgb,var(--text) 6%,transparent)}
+    .tree-fold-bar{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:2px 6px 4px;flex:none}
+    .tree-fold-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0;flex:1}
+    .tree-fold-actions button{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border:1px solid color-mix(in srgb,var(--border) 72%,transparent);border-radius:5px;background:transparent;color:var(--muted);font-size:10px;line-height:1;white-space:nowrap}
+    .tree-fold-actions button:hover{color:var(--text);border-color:var(--border-strong);background:color-mix(in srgb,var(--text) 6%,transparent)}
+    .sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=expand-all] span,.sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=collapse-all] span,.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=expand-all] span,.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=collapse-all] span{display:none}
+    .sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=expand-all],.sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=collapse-all],.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=expand-all],.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=collapse-all]{padding:0 4px}
+    @container sidebar-tree (max-width: 299px){.tree-fold-actions [data-tree-action=expand-all] span,.tree-fold-actions [data-tree-action=collapse-all] span{display:none}.tree-fold-actions [data-tree-action=expand-all],.tree-fold-actions [data-tree-action=collapse-all]{padding:0 4px}}
     .tree-selection{display:flex;flex-direction:column;gap:4px;margin:0 6px 5px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--accent) ${theme.isDark ? '12%,var(--raised)' : '8%,var(--panel)'});border:1px solid color-mix(in srgb,var(--accent) 34%,var(--border));color:var(--text);font-size:11px;flex:none}
     .tree-selection-row{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:wrap}
     .tree-selection-count{font-weight:600;color:var(--accent);white-space:nowrap}
@@ -1101,6 +1256,8 @@ export class SidebarSwitcherController {
   private fifoRankMap = new Map<string, number>();
   private locatePulseTimer: ReturnType<typeof setTimeout> | null = null;
   private locateSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeCustomizeSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeCustomizeResyncTimer: ReturnType<typeof setTimeout> | null = null;
   private locatePulseRow: HTMLElement | null = null;
   private treeFilterOpenState: { closedFolders: Set<string>; projectOpen: Map<string, boolean>; ungroupedClosed: Set<string> } | null = null;
   private projectStatusFilters = new Map<string, Set<ProjectQuickStatusKey>>();
@@ -1118,6 +1275,7 @@ export class SidebarSwitcherController {
     else if (options.defaultSidebarViewMode) { this.sidebarViewMode = options.defaultSidebarViewMode; this.viewModeExplicit = true; }
     this.listen(document, 'keydown', (event) => this.onKey(event as KeyboardEvent), true);
     this.listen(document, 'pointerdown', (event) => this.onOutside(event), true);
+    this.listen(document, 'click', (event) => this.onHostNativeCustomizeClick(event as MouseEvent), { capture: true, passive: true });
     this.listen(document, 'dragover', (event) => this.onDragOver(event as DragEvent));
     this.listen(document, 'dragleave', (event) => this.onDragLeave(event as DragEvent));
     this.listen(document, 'drop', (event) => this.onDrop(event as DragEvent));
@@ -1495,7 +1653,7 @@ export class SidebarSwitcherController {
       return undefined;
     }
     if (!this.viewModeExplicit && !this.treeAutoGuided && this.taxonomy()?.folders.length) { this.sidebarViewMode = 'tree'; this.treeAutoGuided = true; }
-    // 顶栏左侧 0..60px 保持透明以透出宿主原生「项目」标题，列表/分区切换与定位按钮在双模式下位置零漂移。
+    // 顶栏双模式保持透明穿透，透出宿主原生标题与右侧操作按钮（创建新项目 / 自定义侧边栏分组与排序）；分区专属搜索与新建收拢在分区面板顶栏。
     const statusChips = [
       ['running', cdpT('运行中', 'Running')],
       ['waiting', cdpT('待输入', 'Input')],
@@ -1508,7 +1666,7 @@ export class SidebarSwitcherController {
       ['week', cdpT('本周', 'This Week')],
       ['older', cdpT('较久远', 'Earlier')]
     ];
-    return this.mount(SIDEBAR_TREE_HOST_ID, 'display:none;pointer-events:none;', `<section class="sidebar-tree" aria-label="${escapeHtml(cdpT('对话分区', 'Chat folders'))}"><div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('对话列表视图', 'Chat list view'))}"><button role="tab" data-view-mode="native" title="${escapeHtml(cdpT('切换为原生对话列表', 'Switch to native chat list'))}">${spaceIcon('list', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('列表', 'List'))}</span></button><button role="tab" data-view-mode="tree" title="${escapeHtml(cdpT('切换为多级分区树视图', 'Switch to folder tree view'))}">${spaceIcon('folderTree', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}">${spaceIcon('locate', 13)}</button></div><div class="tree-tools"><button data-tree-action="toggle-filter" aria-label="${escapeHtml(cdpT('展开搜索', 'Show search'))}" title="${escapeHtml(cdpT('展开搜索', 'Show search'))}" aria-expanded="false" aria-controls="tree-filter">${spaceIcon('search', 14)}</button><button data-tree-action="create" data-new-parent="" aria-label="${escapeHtml(cdpT('新建分区', 'New folder'))}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}">${spaceIcon('folderPlus', 14)}</button></div></div><div class="tree-panel"><div class="tree-fold-bar"><button type="button" data-tree-action="expand-all" aria-label="${escapeHtml(cdpT('全部展开', 'Expand all'))}" title="${escapeHtml(cdpT('展开所有项目与分区', 'Expand all projects & folders'))}">${spaceIcon('expandAll', 11)}<span>${escapeHtml(cdpT('全部展开', 'Expand'))}</span></button><button type="button" data-tree-action="collapse-all" aria-label="${escapeHtml(cdpT('全部折叠', 'Collapse all'))}" title="${escapeHtml(cdpT('折叠所有项目与分区', 'Collapse all projects & folders'))}">${spaceIcon('collapseAll', 11)}<span>${escapeHtml(cdpT('全部折叠', 'Collapse'))}</span></button><button type="button" data-tree-action="toggle-fifo" aria-pressed="false" aria-label="${escapeHtml(cdpT('固定排序防跳动', 'Stable FIFO order'))}" title="${escapeHtml(cdpT('锁定会话顺序，防止并发对话高频回复时列表跳动', 'Lock session order (FIFO) to prevent list jumping during concurrent replies'))}"><span>${escapeHtml(cdpT('防跳动', 'FIFO'))}</span></button><button type="button" data-tree-action="clear-unread" aria-label="${escapeHtml(cdpT('清除已读红点', 'Clear unread done'))}" title="${escapeHtml(cdpT('一键标记所有「刚完成」会话为已读', 'Mark all unread completed chats as read'))}"><span>${escapeHtml(cdpT('清已读', 'Read'))}</span></button></div><div id="tree-filter" class="tree-filter" hidden>${spaceIcon('search', 13)}<input data-tree-search aria-label="${escapeHtml(cdpT('过滤项目、分区和会话', 'Filter projects, folders, and chats'))}" placeholder="${escapeHtml(cdpT('过滤分区与会话', 'Filter folders & chats'))}"><button data-tree-action="clear-filter" aria-label="${escapeHtml(cdpT('清空过滤', 'Clear filter'))}" hidden>${spaceIcon('close', 12)}</button></div><div class="tree-quick-filters" hidden><div aria-label="${escapeHtml(cdpT('状态快筛', 'Status filter'))}">${statusChips.map(([value, label]) => `<button data-tree-status-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div><div aria-label="${escapeHtml(cdpT('时间快筛', 'Time filter'))}">${timeChips.map(([value, label]) => `<button data-tree-time-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div></div><div class="tree-selection" hidden></div><div class="tree-scroll" tabindex="-1"></div><div class="status" role="status"></div></div></section>`);
+    return this.mount(SIDEBAR_TREE_HOST_ID, 'display:none;pointer-events:none;', `<section class="sidebar-tree" aria-label="${escapeHtml(cdpT('对话分区', 'Chat folders'))}"><div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('对话列表视图', 'Chat list view'))}"><button role="tab" data-view-mode="native" title="${escapeHtml(cdpT('切换为原生对话列表', 'Switch to native chat list'))}">${spaceIcon('list', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('列表', 'List'))}</span></button><button role="tab" data-view-mode="tree" title="${escapeHtml(cdpT('切换为多级分区树视图', 'Switch to folder tree view'))}">${spaceIcon('folderTree', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}">${spaceIcon('locate', 13)}</button></div></div><div class="tree-panel"><div class="tree-fold-bar"><div class="tree-tools"><button data-tree-action="toggle-filter" aria-label="${escapeHtml(cdpT('展开搜索', 'Show search'))}" title="${escapeHtml(cdpT('展开搜索', 'Show search'))}" aria-expanded="false" aria-controls="tree-filter">${spaceIcon('search', 14)}</button><button data-tree-action="create" data-new-parent="" aria-label="${escapeHtml(cdpT('新建分区', 'New folder'))}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}">${spaceIcon('folderPlus', 14)}</button></div><div class="tree-fold-actions"><button type="button" data-tree-action="expand-all" aria-label="${escapeHtml(cdpT('全部展开', 'Expand all'))}" title="${escapeHtml(cdpT('展开所有项目与分区', 'Expand all projects & folders'))}">${spaceIcon('expandAll', 11)}<span>${escapeHtml(cdpT('全部展开', 'Expand'))}</span></button><button type="button" data-tree-action="collapse-all" aria-label="${escapeHtml(cdpT('全部折叠', 'Collapse all'))}" title="${escapeHtml(cdpT('折叠所有项目与分区', 'Collapse all projects & folders'))}">${spaceIcon('collapseAll', 11)}<span>${escapeHtml(cdpT('全部折叠', 'Collapse'))}</span></button><button type="button" data-tree-action="toggle-fifo" aria-pressed="false" aria-label="${escapeHtml(cdpT('固定排序防跳动', 'Stable FIFO order'))}" title="${escapeHtml(cdpT('锁定会话顺序，防止并发对话高频回复时列表跳动', 'Lock session order (FIFO) to prevent list jumping during concurrent replies'))}"><span>${escapeHtml(cdpT('防跳动', 'FIFO'))}</span></button><button type="button" data-tree-action="clear-unread" aria-label="${escapeHtml(cdpT('清除已读红点', 'Clear unread done'))}" title="${escapeHtml(cdpT('一键标记所有「刚完成」会话为已读', 'Mark all unread completed chats as read'))}"><span>${escapeHtml(cdpT('清已读', 'Read'))}</span></button></div></div><div id="tree-filter" class="tree-filter" hidden>${spaceIcon('search', 13)}<input data-tree-search aria-label="${escapeHtml(cdpT('过滤项目、分区和会话', 'Filter projects, folders, and chats'))}" placeholder="${escapeHtml(cdpT('过滤分区与会话', 'Filter folders & chats'))}"><button data-tree-action="clear-filter" aria-label="${escapeHtml(cdpT('清空过滤', 'Clear filter'))}" hidden>${spaceIcon('close', 12)}</button></div><div class="tree-quick-filters" hidden><div aria-label="${escapeHtml(cdpT('状态快筛', 'Status filter'))}">${statusChips.map(([value, label]) => `<button data-tree-status-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div><div aria-label="${escapeHtml(cdpT('时间快筛', 'Time filter'))}">${timeChips.map(([value, label]) => `<button data-tree-time-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div></div><div class="tree-selection" hidden></div><div class="tree-scroll" tabindex="-1"></div><div class="status" role="status"></div></div></section>`);
   }
 
   private ensureSidebarResizeObserver(anchor: HTMLElement | null): void {
@@ -1565,11 +1723,20 @@ export class SidebarSwitcherController {
     if (host.parentElement !== container) container.appendChild(host);
     const targetZ = String(resolveSidebarTreeZIndex(anchor, container));
     if (host.style.zIndex !== targetZ) host.style.zIndex = targetZ;
+    const clearance = resolveSidebarHeaderClearance(anchor, rect);
     host.style.display = 'block'; host.style.left = `${rect.left}px`; host.style.top = `${rect.top}px`; host.style.width = `${rect.width}px`;
-    host.style.height = this.sidebarViewMode === 'native' ? '29px' : `${rect.height}px`;
-    host.style.pointerEvents = this.sidebarViewMode === 'native' ? 'none' : 'auto';
+    host.style.height = this.sidebarViewMode === 'native' ? `${clearance.toolbarHeight}px` : `${rect.height}px`;
+    // 宿主容器双模式保持 pointer-events:none，仅交互子区（.tree-mode-group 与 .tree-panel）接管事件，
+    // 确保顶栏左侧宿主标题与右侧原生按钮（新建项目 / 自定义侧边栏分组排序）在双模式下均 100% 透出可点。
+    host.style.pointerEvents = 'none';
     const section = host.shadowRoot!.querySelector<HTMLElement>('.sidebar-tree')!;
     section.dataset.mode = this.sidebarViewMode;
+    section.dataset.toolbarCompact = clearance.compactTier;
+    if (typeof section.style?.setProperty === 'function') {
+      section.style.setProperty('--toolbar-height', `${clearance.toolbarHeight}px`);
+      section.style.setProperty('--toolbar-pad-left', `${clearance.padLeft}px`);
+      section.style.setProperty('--toolbar-pad-right', `${clearance.padRight}px`);
+    }
     this.applySidebarWidthTier(rect.width);
   }
 
@@ -3369,6 +3536,35 @@ export class SidebarSwitcherController {
     }
   }
 
+  /**
+   * 监听用户在宿主原生「自定义侧边栏 / 分组排序」菜单中的选择：
+   * 绝不拦截宿主事件；若当前处于分区树遮罩态，等宿主应用新分组/排序后自动切至原生列表视图并重测顶栏避让。
+   */
+  private onHostNativeCustomizeClick(event: MouseEvent): void {
+    if (this.disposed || event.button !== 0 || !this.treeEnabled()) return;
+    if (!isNativeSidebarCustomizeSelection(event.target)) return;
+    const wasTreeMode = this.sidebarViewMode === 'tree';
+    if (this.nativeCustomizeSyncTimer !== null) clearTimeout(this.nativeCustomizeSyncTimer);
+    if (this.nativeCustomizeResyncTimer !== null) clearTimeout(this.nativeCustomizeResyncTimer);
+    this.nativeCustomizeSyncTimer = setTimeout(() => {
+      this.nativeCustomizeSyncTimer = null;
+      if (this.disposed) return;
+      if (wasTreeMode && this.sidebarViewMode === 'tree') {
+        this.setSidebarViewMode('native');
+        this.options.onShowToast?.(
+          cdpT('已切至原生列表以展示分组/排序，可随时点「分区」切回', 'Switched to native list for grouping/sorting; click Folders anytime to return')
+        );
+      } else {
+        this.syncSidebarTreeGeometry();
+      }
+      // 宿主切换分组/归档后 section-header 标题与按钮宽度会异步更新，延迟一拍补测确保零碰撞。
+      this.nativeCustomizeResyncTimer = setTimeout(() => {
+        this.nativeCustomizeResyncTimer = null;
+        if (!this.disposed) this.syncSidebarTreeGeometry();
+      }, 120);
+    }, 0);
+  }
+
   private onDragStart(event: DragEvent, hostId: string): void {
     if (![EDGE_DOCK_HOST_ID, SIDEBAR_TREE_HOST_ID].includes(hostId) || this.options.dragDropEnabled === false || !event.dataTransfer) return;
     const originEl = event.target as Element;
@@ -3615,6 +3811,8 @@ export class SidebarSwitcherController {
     if (this.disposed) return;
     this.disposed = true;
     if (this.locateSettleTimer !== null) { clearTimeout(this.locateSettleTimer); this.locateSettleTimer = null; }
+    if (this.nativeCustomizeSyncTimer !== null) { clearTimeout(this.nativeCustomizeSyncTimer); this.nativeCustomizeSyncTimer = null; }
+    if (this.nativeCustomizeResyncTimer !== null) { clearTimeout(this.nativeCustomizeResyncTimer); this.nativeCustomizeResyncTimer = null; }
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }
     this.resizeThrottlePending = false;
     this.clearLocatePulse(); this.observer?.disconnect(); this.observer = null; this.observedSidebar = null; this.finishDrag(true);
