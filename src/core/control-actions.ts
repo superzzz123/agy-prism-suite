@@ -38,7 +38,8 @@ export function validateInput(args: Record<string, unknown>, fields: Record<stri
 export async function controlTaxonomy(
   storageDir: string,
   args: Record<string, unknown>,
-  sessions: Pick<SessionSearchService, 'updateSessionAnnotations'>
+  sessions: Pick<SessionSearchService, 'updateSessionAnnotations'>,
+  options?: { equivalentProjectKeys?: readonly string[] }
 ): Promise<Record<string, unknown>> {
   validateInput(args, {
     action: 'string', projectKey: 'string', parentId: 'nullableString', folderId: 'nullableString', name: 'string',
@@ -86,7 +87,8 @@ export async function controlTaxonomy(
           store,
           str('projectKey'),
           (args.parentId as string | null | undefined) ?? null,
-          args.orderedFolderIds as string[]
+          args.orderedFolderIds as string[],
+          options?.equivalentProjectKeys
         )
       }; break;
     case 'upsert_rule': {

@@ -92,6 +92,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["namePlaceholder","输入新分区名称","Enter folder name"],
     ["add","新增分区","Add folder"],
     ["moved","已将「{name}」移至第 {pos} 位","Moved \"{name}\" to position {pos}"],
+    ["treeRequiresHint","提示：当前未在侧栏显示分区树（未开启：{missing}），开启后新建或修改的分区将即时同步至左侧栏。","提示：目前未在側欄顯示分區樹（未開啟：{missing}），開啟後新建或修改的分區將即時同步至左側欄。","Note: Sidebar folder tree is currently inactive ({missing} off). Once enabled, folder changes sync to the sidebar immediately."],
   ]],
   ["set.storage.", [
     ["title","磁盘瘦身","Disk cleanup"],
@@ -175,6 +176,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["pathHoverPreviewEnabledDesc","悬停路径查看迷你预览","Hover over paths for a mini preview"],
     ["sidebarTreeEnabled","侧边栏分区树","Sidebar folder tree"],
     ["sidebarTreeEnabledDesc","展开多级文件夹导航","展開多層資料夾導覽","Navigate nested folders"],
+    ["requiresDesktop","桌面增强总开关未开启，以下选项可预先配置，开启总开关后在 Antigravity 窗口生效。","桌面增強總開關未開啟，以下選項可預先設定，開啟總開關後在 Antigravity 視窗生效。","Desktop enhancements master switch is off. You can preconfigure these options; they take effect in Antigravity once Desktop enhancements are enabled."],
   ]],
   ["", [
     ["set.search.mascotRequired","需先开启桌面宠物","需先啟用桌面寵物","Enable the desktop pet first"],
@@ -326,6 +328,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
   ["set.desk.", [
     ["subtitleOn","{conn} · {count}/{total} 项启用","{conn} · {count}/{total} enabled"],
     ["subtitleOff","换肤、通知与桌面互动","Themes, alerts & desktop integration"],
+    ["masterOffNotice","桌面增强总开关当前关闭：窗口美化、文件快览、侧边栏分区树与桌面宠物均需开启右上角总开关后才能在主窗口生效。","桌面增強總開關目前關閉：視窗美化、檔案快覽、側邊欄分區樹與桌面寵物均需開啟右上角總開關後才能在主視窗生效。","Desktop enhancements are currently off. Enable the master switch above for theming, file preview, sidebar folder tree, and desktop pets to take effect."],
     ["toolbarMeta","共 7 个设置分组 · 点击展开","7 setting groups · Click to expand"],
     ["expandAll","全部展开","Expand all"],
     ["collapseAll","全部收起","Collapse all"],
@@ -423,6 +426,9 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["previewSession","预览当前会话","Preview current chat"],
     ["applySession","立即应用标题","Apply title now"],
     ["openSessionHint","打开会话后可预览或应用","Open a chat to preview or apply"],
+    ["cliMissingBadge","缺少 agy CLI","agy CLI missing"],
+    ["cliMissingTitle","未检测到本机 agy CLI","Local agy CLI not found"],
+    ["cliMissingDesc","后台自动命名与手动预览均依赖独立 agy CLI；请安装 Antigravity CLI 并确保 agy 位于 PATH / ~/.local/bin / /opt/homebrew/bin（或配置 AGY_BIN 环境变量），安装或首次启用后请重启 Antigravity 使 Hook 生效。","背景自動命名與手動預覽均依賴獨立 agy CLI；請安裝 Antigravity CLI 並確保 agy 位於 PATH / ~/.local/bin / /opt/homebrew/bin（或設定 AGY_BIN 環境變數），安裝或首次啟用後請重啟 Antigravity 使 Hook 生效。","Background auto-naming and manual preview require the standalone agy CLI. Install Antigravity CLI and ensure agy is in PATH / ~/.local/bin / /opt/homebrew/bin (or set AGY_BIN), then restart Antigravity so Stop hooks take effect."],
   ]],
   ["set.fast.", [
     ["unsynced","未同步","Unsynced"],

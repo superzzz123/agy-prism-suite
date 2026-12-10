@@ -38,6 +38,11 @@ import { appendAntigravityIgnoreEntry } from '../core/ignore-generator.js';
 import { listWorkspaceTree } from '../core/workspace-tree.js';
 import { controlTaxonomy, validateInput } from '../core/control-actions.js';
 import { assignSessionTaxonomy, buildOfficialSyncAnnotations, loadTaxonomyStore, saveTaxonomyStore } from '../core/session-taxonomy.js';
+import {
+  collectEquivalentProjectKeysForReorder,
+  collectProjectIdentityIndex,
+  normalizeTaxonomyProjectArgs
+} from '../core/taxonomy-project-resolver.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
@@ -191,6 +196,8 @@ let lastHotAppearanceFingerprint = '';
 let lastHotAuroraFingerprint = '';
 let lastHotLocalizationFingerprint = '';
 let stopSettingsWatcher: (() => void) | null = null;
+let stopTaxonomyWatcher: (() => void) | null = null;
+let lastPushedTaxonomyStamp = '';
 let exiting = false;
 let pollInFlight = false;
 let radarAlertInFlight = false;
@@ -743,7 +750,6 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
   ws.addEventListener('error', removeIfCurrent);
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type BridgeSession = Omit<SessionListItem, 'folderId'> & {
   folderId?: string | null;
   projectKey?: string;
@@ -760,76 +766,6 @@ function applyTaxonomyOverride(item: BridgeSession, override: SessionMetaOverrid
   if (override.tags !== undefined) item.tags = [...override.tags];
   if (override.sortOrder !== undefined) item.sortOrder = override.sortOrder;
   if ('projectKey' in override && typeof override.projectKey === 'string' && !item.projectKey) item.projectKey = override.projectKey;
-}
-
-/** 官方身份优先，目录名只作展示兜底；重复摘要中的官方名不能被纯目录名覆盖。 */
-function collectBridgeProjectLabels(
-  summaries: ReturnType<SqliteAnalyticsService['readSummariesMap']>, sessions: BridgeSession[], taxonomy: SessionTaxonomyStore
-): Record<string, string> {
-  const projectLabels: Record<string, string> = {};
-  const labelRanks = new Map<string, number>();
-  for (const row of summaries.values()) {
-    const pid = (row.projectId || '').trim();
-    if (!pid) continue;
-    const path = row.workspacePaths?.find((value) => value.trim())?.trim() || '';
-    const dirName = path ? basename(path) : '';
-    const label = (row.projectLabel || '').trim();
-    const rank = label ? (label !== dirName ? 2 : 1) : 0;
-    if ((label || dirName) && (!Object.hasOwn(projectLabels, pid) || rank > (labelRanks.get(pid) ?? -1))) {
-      projectLabels[pid] = label || dirName;
-      labelRanks.set(pid, rank);
-    }
-  }
-  const folderProjectKeyById = new Map(taxonomy.folders.map((folder) => [folder.id, folder.projectKey]));
-  for (const item of sessions) {
-    const rawPid = (typeof item.projectId === 'string' ? item.projectId.trim() : '') || (summaries.get(item.conversationId)?.projectId?.trim() || '');
-    const folderProjectKey = (item.folderId ? folderProjectKeyById.get(item.folderId) : '') || '';
-    const rawWs = typeof item.workspace === 'string' ? item.workspace.trim() : '';
-    const canonical = (UUID_RE.test(rawPid) ? rawPid : '') || (UUID_RE.test(folderProjectKey) ? folderProjectKey : '') || rawPid || folderProjectKey || rawWs;
-    item.projectId = canonical;
-    item.projectKey = canonical;
-    if (projectLabels[canonical] && (!rawWs || UUID_RE.test(rawWs))) item.workspace = projectLabels[canonical];
-    if (canonical && !projectLabels[canonical]) {
-      if (item.workspace && !UUID_RE.test(item.workspace)) projectLabels[canonical] = item.workspace;
-      else if (!UUID_RE.test(canonical)) projectLabels[canonical] = canonical;
-    }
-  }
-  for (const folder of taxonomy.folders) {
-    if (folder.projectKey && !UUID_RE.test(folder.projectKey) && !Object.hasOwn(projectLabels, folder.projectKey)) {
-      projectLabels[folder.projectKey] = folder.projectKey;
-    }
-  }
-  return projectLabels;
-}
-
-/** 同名项目只允许由目标目录消歧；旧目录仍保留原键，入参及嵌套规则均不原地修改。 */
-function normalizeTaxonomyProjectArgs(body: Record<string, unknown>, taxonomy: SessionTaxonomyStore, projectLabels: Record<string, string>) {
-  const args = { ...body };
-  if (!['create_folder', 'assign', 'upsert_rule', 'reorder_folders'].includes(String(body.action))) return args;
-  const uniqueIds = new Map<string, string | null>();
-  for (const [pid, label] of Object.entries(projectLabels)) {
-    if (UUID_RE.test(pid) && label) uniqueIds.set(label, uniqueIds.has(label) ? null : pid);
-  }
-  const rule = body.action === 'upsert_rule' && body.rule && typeof body.rule === 'object' && !Array.isArray(body.rule)
-    ? { ...body.rule as Record<string, unknown> } : undefined;
-  const input = rule ?? args;
-  const projectKey = input.projectKey ?? args.projectKey;
-  if (typeof projectKey !== 'string' || UUID_RE.test(projectKey)) return args;
-  const firstOrderedFolderId = Array.isArray(body.orderedFolderIds) && typeof body.orderedFolderIds[0] === 'string'
-    ? body.orderedFolderIds[0] : undefined;
-  const targetId = body.action === 'create_folder' ? body.parentId
-    : body.action === 'reorder_folders' ? (body.parentId || firstOrderedFolderId)
-      : body.action === 'assign' ? body.folderId : input.targetFolderId ?? body.targetFolderId;
-  const target = taxonomy.folders.find((folder) => folder.id === targetId);
-  const canonical = target
-    ? (UUID_RE.test(target.projectKey) && projectLabels[target.projectKey] === projectKey ? target.projectKey : '')
-    : uniqueIds.get(projectKey);
-  if (canonical) {
-    input.projectKey = canonical;
-    if (rule) args.rule = rule;
-    if (typeof args.projectKey === 'string') args.projectKey = canonical;
-  }
-  return args;
 }
 
 export interface Layer2BridgeDispatchContext {
@@ -915,9 +851,11 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'session_taxonomy': {
         const summaries = analytics.readSummariesMap();
         const taxonomy = loadTaxonomyStore(storageDir);
-        taxonomyProjectLabels = collectBridgeProjectLabels(summaries, [], taxonomy);
-        const normalizedArgs = normalizeTaxonomyProjectArgs(body, taxonomy, taxonomyProjectLabels);
-        const data = await controlTaxonomy(storageDir, normalizedArgs, sessionsService);
+        const beforeIndex = collectProjectIdentityIndex(summaries, [], taxonomy);
+        taxonomyProjectLabels = beforeIndex.projectLabels;
+        const normalizedArgs = normalizeTaxonomyProjectArgs(body, taxonomy, beforeIndex);
+        const equivalentProjectKeys = collectEquivalentProjectKeysForReorder(normalizedArgs, taxonomy, beforeIndex);
+        const data = await controlTaxonomy(storageDir, normalizedArgs, sessionsService, { equivalentProjectKeys });
         const store = data.store as SessionTaxonomyStore;
         const sessions: BridgeSession[] = data.action === 'get'
           ? (await sessionsService.listSessions({ includeArchived: true, pageSize: 100 }).catch(() => [])).map((item) => ({ ...item })) : [];
@@ -927,9 +865,11 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           const realUpdatedAtMs = item.lastModifiedMs || summaries.get(item.conversationId)?.lastModifiedMs || 0;
           if (realUpdatedAtMs > 0) item.updatedAtMs = realUpdatedAtMs;
         }
-        taxonomyProjectLabels = collectBridgeProjectLabels(summaries, sessions, store);
+        const afterIndex = collectProjectIdentityIndex(summaries, sessions, store);
+        taxonomyProjectLabels = afterIndex.projectLabels;
         if (data.action === 'get') data.sessions = sessions;
-        data.projectLabels = taxonomyProjectLabels;
+        data.projectLabels = afterIndex.projectLabels;
+        data.projectAliases = afterIndex.projectAliases;
         reply({ type: 'session_taxonomy_result', data }); return;
       }
       case 'list_switcher_sessions': {
@@ -1024,7 +964,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
         }
         const allSessions = [...byId.values()];
-        const projectLabels = collectBridgeProjectLabels(summaries, allSessions, taxonomy);
+        const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, taxonomy);
+        const projectLabels = projectIdentity.projectLabels;
+        const projectAliases = projectIdentity.projectAliases;
         const rootDir = typeof body.rootDir === 'string' && body.rootDir.trim() ? body.rootDir.trim() : bridgeWorkspaceRoots(ctx)[0];
         const resolvedRootDir = resolve(rootDir);
         // 同目录可关联多个项目，先取当前列表内的会话，再按时间选择最近项目，避免误选旧摘要。
@@ -1047,7 +989,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
               maxEntries: body.maxFiles as number | undefined
             });
         reply({ type: 'switcher_sessions_result', data: { ok: true, sessions: allSessions.filter((item) => !item.isSubagent && (body.includeArchived === true || !item.archived)),
-          taxonomy, activeProject, projectLabels, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
+          taxonomy, activeProject, projectLabels, projectAliases, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
           radarCounts: radar.counts, generatedAtMs: Date.now() } }); return;
       }
       case 'ack_radar_session': {
@@ -1690,6 +1632,68 @@ function watchSettingsChanges(onChange: () => void): () => void {
   return stop;
 }
 
+function readTaxonomyFileStamp(dir = dataDir): string {
+  const filePath = join(dir, 'session-taxonomy.json');
+  try {
+    const st = statSync(filePath, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return '';
+  }
+}
+
+/** 实时向全部活跃窗口推送最新分区配置，消除设置页建/改/删分区后的 15 秒轮询延迟。 */
+function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
+  if (activeSessions.size === 0 || exiting) return false;
+  const nextStamp = readTaxonomyFileStamp(dataDir);
+  if (!force && nextStamp === lastPushedTaxonomyStamp) return false;
+  lastPushedTaxonomyStamp = nextStamp;
+  const taxonomy = loadTaxonomyStore(dataDir);
+  const summaries = analyticsService.readSummariesMap();
+  const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy);
+  for (const session of activeSessions.values()) {
+    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+    session.send('Runtime.evaluate', {
+      expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+        type: 'taxonomy_updated',
+        docGen: session.docGen,
+        taxonomy,
+        projectLabels,
+        projectAliases
+      })})`,
+      ...ctxArg,
+      silent: true
+    });
+  }
+  return true;
+}
+
+function watchTaxonomyChanges(onChange: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let watcher: ReturnType<typeof watch> | null = null;
+  let closed = false;
+  const stop = () => {
+    closed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    watcher?.close(); watcher = null;
+  };
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    // 监听目录以覆盖 session-taxonomy.json 的原子替换；忽略同目录其他文件与 .tmp 中间文件。
+    watcher = watch(dataDir, (_event, filename) => {
+      if (closed || (filename != null && String(filename) !== 'session-taxonomy.json')) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!closed) onChange();
+      }, 40);
+    });
+    watcher.on('error', stop);
+  } catch { stop(); /* 不支持目录监听时保留常规轮询兜底。 */ }
+  return stop;
+}
+
 async function pollLoop(): Promise<void> {
   if (pollInFlight || exiting) return;
   pollInFlight = true;
@@ -1818,6 +1822,7 @@ function gracefulExit(reason = 'signal'): void {
   recordSidecarLifecycleEvent('exit', reason);
   for (const timer of bgIntervals.splice(0, bgIntervals.length)) clearInterval(timer);
   stopSettingsWatcher?.(); stopSettingsWatcher = null;
+  stopTaxonomyWatcher?.(); stopTaxonomyWatcher = null;
   if (quickRetryTimer) clearTimeout(quickRetryTimer);
   quickRetryTimer = null;
   disposeMascotWarmSession();
@@ -1959,6 +1964,12 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
     try {
       const { settings, structuralChanged } = syncSettings();
       if (settings.layer2Cdp.enabled && (structuralChanged || activeSessions.size === 0)) scheduleQuickRetry(120);
+    } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
+  });
+  lastPushedTaxonomyStamp = readTaxonomyFileStamp(dataDir);
+  stopTaxonomyWatcher = watchTaxonomyChanges(() => {
+    try {
+      pushTaxonomyUpdateToActiveSessions(false);
     } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
   });
   void pollLoop();

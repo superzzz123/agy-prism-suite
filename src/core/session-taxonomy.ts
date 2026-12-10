@@ -256,12 +256,24 @@ export function reorderFolders(
   store: SessionTaxonomyStore,
   projectKey: string,
   parentId: string | null,
-  orderedFolderIds: string[]
+  orderedFolderIds: string[],
+  equivalentProjectKeys?: readonly string[]
 ): SessionTaxonomyStore {
   const normalizedProject = required(projectKey, '项目标识');
   const normalizedParentId = clean(parentId) || null;
-  validateParent(store, normalizedProject, normalizedParentId);
-  const siblings = store.folders.filter((item) => item.projectKey === normalizedProject && (item.parentId ?? null) === normalizedParentId);
+  const allowedProjectKeys = new Set<string>([normalizedProject]);
+  if (Array.isArray(equivalentProjectKeys)) {
+    for (const key of equivalentProjectKeys) {
+      const cleaned = clean(key);
+      if (cleaned) allowedProjectKeys.add(cleaned);
+    }
+  }
+  if (normalizedParentId && !allowedProjectKeys.has(folderById(store, normalizedParentId).projectKey)) {
+    throw new Error('不能使用其他项目的父目录');
+  }
+  const siblings = store.folders.filter(
+    (item) => allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === normalizedParentId
+  );
   const siblingIds = new Set(siblings.map((item) => item.id));
   const ids = strings(orderedFolderIds);
   for (const id of ids) {

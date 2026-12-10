@@ -123,7 +123,8 @@ export interface SidebarSwitcherThemeOverride extends QuickLookThemeOverride {}
 /** 接线层推送的会话、分类和已加载文件目录。@author wangrong */
 export interface SidebarSwitcherDataPayload {
   sessions?: readonly SwitcherSessionItem[]; taxonomy?: SessionTaxonomyStore | null; activeProject?: string; rootDir?: string;
-  files?: readonly WorkspaceTreeEntry[]; fileTree?: WorkspaceTreeResult; projectLabels?: Record<string, string>; activeConversationId?: string;
+  files?: readonly WorkspaceTreeEntry[]; fileTree?: WorkspaceTreeResult; projectLabels?: Record<string, string>;
+  projectAliases?: Record<string, string>; activeConversationId?: string;
 }
 
 /** 所有业务写入通过回调交给上层，控制器只管理界面状态。@author wangrong */
@@ -185,28 +186,70 @@ function inferProjectLabels(sessions: readonly SwitcherSessionItem[], labels: Re
   return { ...inferred, ...labels };
 }
 
-function canonicalProjectKey(key: string, labels: Record<string, string> = {}): string {
+const UUID_PROJECT_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WINDOWS_PATH_PREFIX_RE = /^[A-Za-z]:[\\/]|^\\\\/;
+function normalizePathAliasKey(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const isWin = WINDOWS_PATH_PREFIX_RE.test(trimmed);
+  const unified =
+    trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)
+      ? trimmed.replace(/\\/g, '/')
+      : trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+  return isWin ? unified.toLowerCase() : unified;
+}
+
+function buildExplicitAliasMap(extraAliases?: Record<string, string>): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!extraAliases) return map;
+  for (const [alias, target] of Object.entries(extraAliases)) {
+    const cleanAlias = alias.trim();
+    const cleanTarget = target.trim();
+    if (!cleanAlias || !cleanTarget || cleanAlias === cleanTarget || UUID_PROJECT_KEY_RE.test(cleanAlias)) continue;
+    map.set(cleanAlias, cleanTarget);
+    const normAlias = normalizePathAliasKey(cleanAlias);
+    if (normAlias) map.set(normAlias, cleanTarget);
+  }
+  return map;
+}
+
+function canonicalProjectKey(key: string, labels: Record<string, string> = {}, extraAliases?: Record<string, string>): string {
+  if (extraAliases) {
+    const explicit = buildExplicitAliasMap(extraAliases);
+    const mapped = explicit.get(key) ?? explicit.get(normalizePathAliasKey(key));
+    if (mapped) return mapped;
+  }
   if (Object.hasOwn(labels, key)) return key;
   const matches = Object.keys(labels).filter((id) => labels[id].trim() && normalized(labels[id]) === normalized(key));
   // 同名的两个真实项目不能互相拖入；只有唯一对应的历史名称才合并。
   return matches.length === 1 ? matches[0] : key;
 }
 
-function projectKeyResolver(sessions: readonly SwitcherSessionItem[], labels: Record<string, string>): (key: string) => string {
+function projectKeyResolver(
+  sessions: readonly SwitcherSessionItem[],
+  labels: Record<string, string>,
+  extraAliases?: Record<string, string>
+): (key: string) => string {
+  const explicit = buildExplicitAliasMap(extraAliases);
   const aliases = new Map<string, Set<string>>();
-  const identities = new Set(Object.keys(labels));
+  const identities = new Set(Object.keys(labels).filter((k) => !explicit.has(k) && !explicit.has(normalizePathAliasKey(k))));
   const add = (alias: string | undefined, key: string) => {
     if (!alias?.trim() || normalized(alias) === normalized(key)) return;
     const matches = aliases.get(normalized(alias)) ?? new Set<string>(); matches.add(key); aliases.set(normalized(alias), matches);
   };
-  for (const [key, label] of Object.entries(labels)) add(label, key);
+  for (const [key, label] of Object.entries(labels)) {
+    const target = explicit.get(key) ?? explicit.get(normalizePathAliasKey(key)) ?? key;
+    add(label, target);
+  }
   for (const session of sessions) {
-    const key = canonicalProjectKey(sessionProjectKey(session), labels);
+    const key = canonicalProjectKey(sessionProjectKey(session), labels, extraAliases);
     // 显示名可能已改名，历史 workspace 仍是合法别名，不能被显示名映射覆盖掉。
     add(session.workspace, key); add(session.projectLabel, key);
     if (key !== session.workspace && key !== session.projectLabel) identities.add(key);
   }
   return (key) => {
+    const mapped = explicit.get(key) ?? explicit.get(normalizePathAliasKey(key));
+    if (mapped) return mapped;
     if (identities.has(key)) return key;
     const matches = aliases.get(normalized(key));
     return matches?.size === 1 ? matches.values().next().value! : key;
@@ -277,9 +320,15 @@ function safeFolderParents(folders: readonly ProjectFolderNode[]): { folders: Ma
   return { folders: byId, parents, cycles };
 }
 
-function mergeSessions(sessions: readonly SwitcherSessionItem[], taxonomy: SessionTaxonomyStore | null | undefined, folders = taxonomy?.folders ?? [], projectLabels?: Record<string, string>): RankedSwitcherSession[] {
+function mergeSessions(
+  sessions: readonly SwitcherSessionItem[],
+  taxonomy: SessionTaxonomyStore | null | undefined,
+  folders = taxonomy?.folders ?? [],
+  projectLabels?: Record<string, string>,
+  projectAliases?: Record<string, string>
+): RankedSwitcherSession[] {
   const labels = inferProjectLabels(sessions, projectLabels);
-  const canonical = projectKeyResolver(sessions, labels);
+  const canonical = projectKeyResolver(sessions, labels, projectAliases);
   const graph = safeFolderParents(folders.map((folder) => ({ ...folder, projectKey: canonical(folder.projectKey) })));
   const paths = new Map<string, string>();
   const folderPath = (id: string): string => {
@@ -306,14 +355,22 @@ function mergeSessions(sessions: readonly SwitcherSessionItem[], taxonomy: Sessi
   });
 }
 
-export function filterAndRankSessions(sessions: readonly SwitcherSessionItem[], taxonomy: SessionTaxonomyStore | null | undefined, query: string | ParsedQuickSwitcherQuery, activeProject = '', projectLabels?: Record<string, string>, nowMs = Date.now()): RankedSwitcherSession[] {
+export function filterAndRankSessions(
+  sessions: readonly SwitcherSessionItem[],
+  taxonomy: SessionTaxonomyStore | null | undefined,
+  query: string | ParsedQuickSwitcherQuery,
+  activeProject = '',
+  projectLabels?: Record<string, string>,
+  nowMs = Date.now(),
+  projectKeyAliases?: Record<string, string>
+): RankedSwitcherSession[] {
   const parsed = typeof query === 'string' ? parseQuickSwitcherQuery(query) : query;
   const tags = new Map(taxonomy?.tags.map((tag) => [tag.id, normalized(tag.name)]) ?? []);
   const labels = inferProjectLabels(sessions, projectLabels);
-  const canonical = projectKeyResolver(sessions, labels);
+  const canonical = projectKeyResolver(sessions, labels, projectKeyAliases);
   const current = normalized(canonical(activeProject));
   const isCurrent = (session: RankedSwitcherSession) => !!current && normalized(canonical(session.projectKey)) === current;
-  const results = mergeSessions(sessions, taxonomy, taxonomy?.folders, projectLabels).filter((session) => {
+  const results = mergeSessions(sessions, taxonomy, taxonomy?.folders, projectLabels, projectKeyAliases).filter((session) => {
     const projects = projectAliases(session, labels, canonical(session.projectKey));
     const tagNames = session.tags.flatMap((tag) => [normalized(tag), tags.get(tag) ?? '']);
     return parsed.projects.every((item) => item === 'current' ? isCurrent(session) : projects.some((project) => project.includes(item)))
@@ -337,9 +394,13 @@ export function filterAndRankSessions(sessions: readonly SwitcherSessionItem[], 
   return results.sort((left, right) => right.score - left.score || right.updatedAtMs - left.updatedAtMs || left.conversationId.localeCompare(right.conversationId));
 }
 
-export function buildProjectFolderTree(folders: readonly ProjectFolderNode[], sessions: readonly SwitcherSessionItem[], options: { projectKey?: string; taxonomy?: SessionTaxonomyStore | null; projectLabels?: Record<string, string> } = {}): ProjectFolderTreeResult {
+export function buildProjectFolderTree(
+  folders: readonly ProjectFolderNode[],
+  sessions: readonly SwitcherSessionItem[],
+  options: { projectKey?: string; taxonomy?: SessionTaxonomyStore | null; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> } = {}
+): ProjectFolderTreeResult {
   const labels = inferProjectLabels(sessions, options.projectLabels);
-  const canonical = projectKeyResolver(sessions, labels);
+  const canonical = projectKeyResolver(sessions, labels, options.projectAliases);
   const projectKey = options.projectKey === undefined ? undefined : canonical(options.projectKey);
   const relevantFolders = folders.map((folder) => ({ ...folder, projectKey: canonical(folder.projectKey) })).filter((folder) => projectKey === undefined || folder.projectKey === projectKey);
   const graph = safeFolderParents(relevantFolders);
@@ -348,7 +409,7 @@ export function buildProjectFolderTree(folders: readonly ProjectFolderNode[], se
   const roots: ProjectFolderTreeNode[] = [];
   for (const node of nodes.values()) { const parent = node.parentId ? nodes.get(node.parentId) : undefined; if (parent) parent.children.push(node); else roots.push(node); }
   const ungrouped: RankedSwitcherSession[] = [];
-  const merged = mergeSessions(sessions, options.taxonomy, relevantFolders, labels).map((session) => ({ ...session, projectKey: canonical(session.projectKey) }))
+  const merged = mergeSessions(sessions, options.taxonomy, relevantFolders, labels, options.projectAliases).map((session) => ({ ...session, projectKey: canonical(session.projectKey) }))
     .filter((session) => projectKey === undefined || session.projectKey === projectKey);
   for (const session of merged) { const node = session.folderId ? nodes.get(session.folderId) : undefined; if (node) node.sessions.push(session); else ungrouped.push(session); }
   const orderSessions = (items: RankedSwitcherSession[], folderId: string | null) => {
@@ -375,10 +436,10 @@ export function buildProjectFolderTree(folders: readonly ProjectFolderNode[], se
 
 /** 聚合项目别名并按查询裁剪目录树，计数始终只包含可见结果。@author wangrong */
 export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[], sessions: readonly SwitcherSessionItem[], options: {
-  taxonomy?: SessionTaxonomyStore | null; activeProject?: string; projectLabels?: Record<string, string>; filterQuery?: string;
+  taxonomy?: SessionTaxonomyStore | null; activeProject?: string; projectLabels?: Record<string, string>; projectAliases?: Record<string, string>; filterQuery?: string;
 } = {}): SidebarProjectGroup[] {
   const labels = inferProjectLabels(sessions, options.projectLabels);
-  const canonical = projectKeyResolver(sessions, labels);
+  const canonical = projectKeyResolver(sessions, labels, options.projectAliases);
   const projectFolders = new Map<string, ProjectFolderNode[]>();
   const projectSessions = new Map<string, SwitcherSessionItem[]>();
   for (const folder of folders) { const key = canonical(folder.projectKey); const items = projectFolders.get(key) ?? []; items.push(folder); projectFolders.set(key, items); }
@@ -388,16 +449,16 @@ export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[],
   const query = options.filterQuery?.trim() ?? '';
   const normalizedFolders = folders.map((folder) => ({ ...folder, projectKey: canonical(folder.projectKey) }));
   const store = options.taxonomy ? { ...options.taxonomy, folders: normalizedFolders } : { version: 1, updatedAtMs: 0, folders: normalizedFolders, tags: [], sessions: {}, orderMap: {}, autoRules: [] };
-  const matching = new Set(filterAndRankSessions(sessions, store, query, options.activeProject, labels).map((session) => session.conversationId));
+  const matching = new Set(filterAndRankSessions(sessions, store, query, options.activeProject, labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
   const parsed = parseQuickSwitcherQuery(query);
   // 目录名命中也保留空目录；标签、状态和时间筛选不能凭空生成会话。
   const folderMatches = new Set(parsed.tags.length || parsed.states.length || parsed.times.length ? [] : filterAndRankSessions(
     normalizedFolders.map((folder) => ({ conversationId: folder.id, title: folder.name, projectKey: folder.projectKey, folderId: folder.id })),
-    { ...store, sessions: {} }, parsed, canonical(options.activeProject ?? ''), labels).map((session) => session.conversationId));
+    { ...store, sessions: {} }, parsed, canonical(options.activeProject ?? ''), labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
   const groups: SidebarProjectGroup[] = [];
   for (const projectKey of keys) {
     // 每个项目仅遍历自己的条目，输入过滤不会随着项目数量重复扫描全部会话。
-    const tree = buildProjectFolderTree(projectFolders.get(projectKey) ?? [], projectSessions.get(projectKey) ?? [], { projectKey, taxonomy: options.taxonomy, projectLabels: labels });
+    const tree = buildProjectFolderTree(projectFolders.get(projectKey) ?? [], projectSessions.get(projectKey) ?? [], { projectKey, taxonomy: options.taxonomy, projectLabels: labels, projectAliases: options.projectAliases });
     if (query) {
       const stack = [...tree.roots];
       const traversal: ProjectFolderTreeNode[] = [];
@@ -606,7 +667,11 @@ function safeRelativePath(path: string): string | null {
   return normalizedPath;
 }
 
-export function resolveDragDropAction(drag: SidebarDragPayload, target: SidebarDropTarget, options: { currentOrderedIds?: readonly string[]; nowMs?: number; projectLabels?: Record<string, string> } = {}): SidebarDropAction | null {
+export function resolveDragDropAction(
+  drag: SidebarDragPayload,
+  target: SidebarDropTarget,
+  options: { currentOrderedIds?: readonly string[]; nowMs?: number; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> } = {}
+): SidebarDropAction | null {
   if (drag.kind === 'file') {
     const path = safeRelativePath(drag.relPath ?? '');
     if (target.kind !== 'input' || !path) return null;
@@ -620,7 +685,7 @@ export function resolveDragDropAction(drag: SidebarDragPayload, target: SidebarD
     const targetId = target.folderId?.trim() ?? '';
     if (!sourceId || target.kind !== 'folder' || !targetId || sourceId === targetId) return null;
     if ((drag.parentId ?? null) !== (target.parentId ?? null)) return null;
-    const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels);
+    const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels, options.projectAliases) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels, options.projectAliases);
     if (target.projectKey !== undefined && drag.projectKey !== undefined && !sameProject(drag.projectKey)) return null;
     const current = unique(options.currentOrderedIds ?? []);
     if (!current.includes(sourceId) || !current.includes(targetId)) return null;
@@ -631,7 +696,7 @@ export function resolveDragDropAction(drag: SidebarDragPayload, target: SidebarD
     return { type: 'reorder_folders', conversationIds: [], projectKey: target.projectKey ?? drag.projectKey, parentId: drag.parentId ?? null, folderId: sourceId, orderedIds: ordered };
   }
   const ids = unique(drag.conversationIds ?? []);
-  const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels);
+  const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels, options.projectAliases) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels, options.projectAliases);
   if (!ids.length || (target.projectKey !== undefined && drag.projectKey !== undefined && !sameProject(drag.projectKey))) return null;
   if (target.projectKey !== undefined && drag.projectKeys?.some((project) => !sameProject(project))) return null;
   if (target.kind === 'folder') return { type: 'move_sessions', conversationIds: ids, folderId: target.folderId ?? null, projectKey: target.projectKey ?? drag.projectKey };
@@ -1083,8 +1148,8 @@ export class SidebarSwitcherController {
     if (rootDir !== this.data.rootDir) { this.fileEntries.clear(); this.openFiles.clear(); }
     this.data = { ...this.data, ...payload, rootDir };
     if (Array.isArray(payload.sessions)) this.dataLoaded = true;
-    if (payload.projectLabels || payload.sessions) {
-      const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    if (payload.projectLabels || payload.projectAliases || payload.sessions) {
+      const canonical = this.canonicalProject();
       // 官方项目标识补齐时迁移旧名称；筛选前的偏好也必须迁移，避免清空筛选后丢失折叠态。
       const migrateOpen = (state: Map<string, boolean>) => new Map([...state].map(([key, open]) => [canonical(key), state.get(canonical(key)) ?? open]));
       this.projectOpen = migrateOpen(this.projectOpen);
@@ -1149,7 +1214,8 @@ export class SidebarSwitcherController {
 
   private taxonomy(): SessionTaxonomyStore | null | undefined { return this.options.taxonomyEnabled === false ? null : this.data.taxonomy; }
   private projectLabels(): Record<string, string> { return inferProjectLabels(this.data.sessions ?? [], this.data.projectLabels); }
-  private sessions(): RankedSwitcherSession[] { return filterAndRankSessions(this.data.sessions ?? [], this.taxonomy(), '', this.data.activeProject, this.projectLabels()); }
+  private canonicalProject(): (key: string) => string { return projectKeyResolver(this.data.sessions ?? [], this.projectLabels(), this.data.projectAliases); }
+  private sessions(): RankedSwitcherSession[] { return filterAndRankSessions(this.data.sessions ?? [], this.taxonomy(), '', this.data.activeProject, this.projectLabels(), Date.now(), this.data.projectAliases); }
   private findSession(id: string): RankedSwitcherSession | undefined { return this.sessions().find((session) => session.conversationId === id); }
   private tagName(id: string): string { return this.taxonomy()?.tags.find((tag) => tag.id === id)?.name ?? id; }
   private matchesTag(session: SwitcherSessionItem): boolean {
@@ -1200,7 +1266,7 @@ export class SidebarSwitcherController {
     const root = this.hosts.get(QUICK_SWITCHER_HOST_ID)?.shadowRoot;
     if (!root || this.composing) return;
     const previous = this.ranked[this.activeIndex]?.conversationId;
-    this.ranked = filterAndRankSessions(this.data.sessions ?? [], this.taxonomy(), this.query, this.data.activeProject, this.projectLabels());
+    this.ranked = filterAndRankSessions(this.data.sessions ?? [], this.taxonomy(), this.query, this.data.activeProject, this.projectLabels(), Date.now(), this.data.projectAliases);
     const retained = this.ranked.findIndex((session) => session.conversationId === previous);
     this.activeIndex = Math.max(0, Math.min(retained >= 0 ? retained : this.activeIndex, this.ranked.length - 1));
     const selected = this.ranked[this.activeIndex];
@@ -1310,7 +1376,7 @@ export class SidebarSwitcherController {
 
   /** 读取指定项目的已选快速状态筛选列表（按固定规范顺序返回，支持项目别名归一化）。 */
   getProjectStatusFilters(projectKey: string): ProjectQuickStatusKey[] {
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const selected = this.projectStatusFilters.get(canonical(projectKey));
     return selected?.size ? PROJECT_STATUS_ORDER.filter((key) => selected.has(key)) : [];
   }
@@ -1323,7 +1389,7 @@ export class SidebarSwitcherController {
   /** 在多选集合中切换单个状态的勾选/取消；首次激活时自动展开该项目，全部清空时还原折叠偏好。 */
   toggleProjectStatusFilter(projectKey: string, statusKey: ProjectQuickStatusKey): void {
     if (this.disposed) return;
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const key = canonical(projectKey);
     const next = new Set(this.projectStatusFilters.get(key));
     if (next.has(statusKey)) next.delete(statusKey);
@@ -1334,7 +1400,7 @@ export class SidebarSwitcherController {
   /** 设置或清除单个项目的快速状态筛选集合（支持单键、多选数组/集合、attention 预设或空值清除）。 */
   setProjectStatusFilter(projectKey: string, filter: ProjectQuickStatusFilter): void {
     if (this.disposed) return;
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const key = canonical(projectKey);
     const previous = this.projectStatusFilters.get(key);
     const next = normalizeProjectStatusFilterSet(filter);
@@ -1354,7 +1420,7 @@ export class SidebarSwitcherController {
 
   private captureProjectOpenState(projectKey: string): void {
     if (this.treeFilterOpenState || this.projectStatusOpenStates.has(projectKey)) return;
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const closedFolders = new Set<string>();
     for (const folder of this.taxonomy()?.folders ?? []) {
       if (canonical(folder.projectKey) === projectKey && this.closedFolders.has(folder.id)) closedFolders.add(folder.id);
@@ -1385,7 +1451,7 @@ export class SidebarSwitcherController {
     else targetProjectOpen.set(projectKey, snapshot.projectOpen);
     if (snapshot.ungroupedClosed) targetUngroupedClosed.add(projectKey);
     else targetUngroupedClosed.delete(projectKey);
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     for (const folder of this.taxonomy()?.folders ?? []) {
       if (canonical(folder.projectKey) !== projectKey) continue;
       if (snapshot.closedFolders.has(folder.id)) targetClosedFolders.add(folder.id);
@@ -1526,7 +1592,7 @@ export class SidebarSwitcherController {
   }
 
   private toggleProjectStatusMenu(projectKey: string, trigger: HTMLElement): void {
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const key = canonical(projectKey);
     if (this.projectStatusMenuProjectKey === key) {
       this.closeProjectStatusMenu(false);
@@ -1574,7 +1640,7 @@ export class SidebarSwitcherController {
     const body = root.querySelector<HTMLElement>('.tree-scroll')!;
     const scrollTop = body.scrollTop;
     const groups = buildSidebarProjectGroups(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), filterQuery: this.treeFilterQuery(),
+      taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: this.treeFilterQuery(),
     });
     const countsByProject = new Map<string, ProjectStatusCounts>();
     const nextHtml = groups.map((group) => {
@@ -1632,7 +1698,7 @@ export class SidebarSwitcherController {
       this.treeFilterOpenState = null;
       // 退出全局筛选后，仍激活项目行状态快筛的项目继续保持展开，并先补存原折叠态以防后续清除时丢失。
       if (this.projectStatusFilters.size) {
-        const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+        const canonical = this.canonicalProject();
         for (const projectKey of this.projectStatusFilters.keys()) {
           this.captureProjectOpenState(projectKey);
           this.expandProjectForStatusFilter(projectKey, canonical);
@@ -1755,7 +1821,7 @@ export class SidebarSwitcherController {
 
   openCreateFolderEditor(projectKey: string, parentId: string | null = null): void {
     if (this.disposed) return;
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     this.setSidebarViewMode('tree');
     this.showNewFolder(parentId, SIDEBAR_TREE_HOST_ID, canonical(projectKey));
   }
@@ -1780,7 +1846,7 @@ export class SidebarSwitcherController {
 
   setAllFoldersOpen(projectKey: string, open: boolean): void {
     if (this.disposed) return;
-    const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+    const canonical = this.canonicalProject();
     const key = canonical(projectKey);
     this.projectOpen.set(key, open);
     if (open) this.ungroupedClosed.delete(key); else this.ungroupedClosed.add(key);
@@ -1822,17 +1888,24 @@ export class SidebarSwitcherController {
     this.openDeleteFolderConfirm(folder.id);
   }
 
-  /** 基于未过滤的完整分区树提取某分区的有序同级兄弟列表，确保筛选态也不会遗漏隐藏分区。 */
+  /** 基于未过滤的完整分区树提取某分区的有序同级兄弟列表，确保筛选态与历史路径/UUID 共存时都不会遗漏同项目兄弟分区。 */
   private siblingFolderIdsFor(folderId: string): { projectKey: string; parentId: string | null; siblingIds: string[]; folder: ProjectFolderNode } | null {
     const taxonomy = this.taxonomy();
     const folder = taxonomy?.folders.find((item) => item.id === folderId);
     if (!folder) return null;
     const parentId = folder.parentId ?? null;
-    const siblingIds = taxonomy!.folders
-      .filter((item) => item.projectKey === folder.projectKey && (item.parentId ?? null) === parentId)
-      .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
-      .map((item) => item.id);
-    return { projectKey: folder.projectKey, parentId, siblingIds, folder };
+    const canonical = this.canonicalProject();
+    const targetCanonical = canonical(folder.projectKey);
+    const siblings = taxonomy!.folders
+      .filter((item) => canonical(item.projectKey) === targetCanonical && (item.parentId ?? null) === parentId)
+      .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+    const sameRawKey = siblings.every((item) => item.projectKey === folder.projectKey);
+    return {
+      projectKey: sameRawKey ? folder.projectKey : targetCanonical,
+      parentId,
+      siblingIds: siblings.map((item) => item.id),
+      folder
+    };
   }
 
   private reorderSiblingFolder(folderId: string, direction: 'up' | 'down'): boolean {
@@ -2021,7 +2094,7 @@ export class SidebarSwitcherController {
     if (!root) return false;
     const taxonomy = this.taxonomy();
     const groups = buildSidebarProjectGroups(taxonomy?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy, activeProject: this.data.activeProject, projectLabels: this.projectLabels(), filterQuery: ''
+      taxonomy, activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
     });
     let matchedGroupKey: string | null = null;
     let matchedFolderId: string | null = null;
@@ -2193,7 +2266,7 @@ export class SidebarSwitcherController {
     if (this.edgeTab === 'files') { body.innerHTML = this.filesHtml(); return; }
     if (this.edgeTab === 'radar') { body.innerHTML = this.sessions().filter((session) => session.state !== 'idle').map((session) => this.rowHtml(session, this.selected.has(session.conversationId))).join('') || `<p class="empty">${escapeHtml(cdpT('当前没有需要关注的会话。', 'No conversations need attention right now.'))}</p>`; return; }
     const taxonomy = this.taxonomy();
-    const tree = buildProjectFolderTree(taxonomy?.folders ?? [], this.data.sessions ?? [], { projectKey: this.data.activeProject || undefined, taxonomy, projectLabels: this.projectLabels() });
+    const tree = buildProjectFolderTree(taxonomy?.folders ?? [], this.data.sessions ?? [], { projectKey: this.data.activeProject || undefined, taxonomy, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases });
     const tags = taxonomy?.tags.map((tag) => `<button class="tag" data-tag-filter="${escapeHtml(tag.id)}" data-drop-kind="tag" data-tag="${escapeHtml(tag.id)}" aria-pressed="${this.tagFilter === tag.id}">${escapeHtml(tag.name)}</button>`).join('') ?? '';
     body.innerHTML = `<div class="tag-filter">${tags}</div><div class="folder-header"><button data-new-parent="" ${this.options.onCreateFolder ? '' : 'disabled'}>${escapeHtml(cdpT('＋ 新建分区', '+ New Folder'))}</button><span class="muted">${escapeHtml(cdpT(`已选 ${this.selected.size} 条`, `${this.selected.size} selected`))}</span></div>${this.folderTreeHtml(tree)}`;
   }
@@ -2703,7 +2776,7 @@ export class SidebarSwitcherController {
       const folder = this.taxonomy()?.folders.find((item) => item.id === target.dataset.folder);
       if (!folder || (!this.options.onReorderFolders && !this.options.onDropAction)) return;
       this.finishDrag(true);
-      const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+      const canonical = this.canonicalProject();
       this.drag = { kind: 'folder', folderId: folder.id, parentId: folder.parentId ?? null, projectKey: canonical(folder.projectKey) };
       target.closest<HTMLElement>('details.folder')?.setAttribute('data-dragging', 'true');
       event.dataTransfer.effectAllowed = 'move';
@@ -2718,7 +2791,7 @@ export class SidebarSwitcherController {
       if (!this.selected.has(id)) this.selected = new Set([id]);
       const sessions = this.sessions().filter((session) => this.selected.has(session.conversationId));
       const folders = [...new Set(sessions.map((session) => session.folderId))];
-      const canonical = projectKeyResolver(this.data.sessions ?? [], this.projectLabels());
+      const canonical = this.canonicalProject();
       const projects = [...new Set(sessions.map((session) => canonical(session.projectKey)))];
       this.drag = { kind: 'sessions', conversationIds: sessions.map((session) => session.conversationId),
         sourceFolderId: folders.length === 1 ? folders[0] : undefined, sourceFolderIds: folders, projectKey: projects.length === 1 ? projects[0] : undefined, projectKeys: projects,
@@ -2780,16 +2853,17 @@ export class SidebarSwitcherController {
   private resolveDrop(target: SidebarDropTarget): SidebarDropAction | null {
     if (!this.drag) return null;
     const labels = this.projectLabels();
-    const canonical = projectKeyResolver(this.data.sessions ?? [], labels);
+    const aliases = this.data.projectAliases;
+    const canonical = projectKeyResolver(this.data.sessions ?? [], labels, aliases);
     if (this.drag.kind === 'folder') {
       const sourceInfo = this.drag.folderId ? this.siblingFolderIdsFor(this.drag.folderId) : null;
       const targetFolder = target.folderId ? this.taxonomy()?.folders.find((folder) => folder.id === target.folderId) : undefined;
       if (!sourceInfo || !targetFolder) return null;
-      if (sourceInfo.projectKey !== targetFolder.projectKey || sourceInfo.parentId !== (targetFolder.parentId ?? null)) return null;
+      if (canonical(sourceInfo.projectKey) !== canonical(targetFolder.projectKey) || sourceInfo.parentId !== (targetFolder.parentId ?? null)) return null;
       const action = resolveDragDropAction(
         this.drag,
         { ...target, parentId: targetFolder.parentId ?? null, projectKey: canonical(targetFolder.projectKey) },
-        { currentOrderedIds: sourceInfo.siblingIds, projectLabels: labels }
+        { currentOrderedIds: sourceInfo.siblingIds, projectLabels: labels, projectAliases: aliases }
       );
       return action?.type === 'reorder_folders' ? { ...action, projectKey: sourceInfo.projectKey, parentId: sourceInfo.parentId } : null;
     }
@@ -2802,13 +2876,13 @@ export class SidebarSwitcherController {
     // 仅同级重排需要目标目录现有顺序；拖到目录、标签、快捷区或输入框跳过整树重建。
     let currentOrderedIds: string[] | undefined;
     if (target.kind === 'reorder') {
-      const tree = buildProjectFolderTree(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], { taxonomy: this.taxonomy(), projectKey: target.projectKey, projectLabels: labels });
+      const tree = buildProjectFolderTree(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], { taxonomy: this.taxonomy(), projectKey: target.projectKey, projectLabels: labels, projectAliases: aliases });
       const stack = [...tree.roots];
       let ordered = tree.ungrouped;
       while (stack.length) { const node = stack.pop()!; if (node.id === target.folderId) { ordered = node.sessions; break; } stack.push(...node.children); }
       currentOrderedIds = ordered.map((session) => session.conversationId);
     }
-    const action = resolveDragDropAction(this.drag, { ...target, projectKey: target.projectKey === undefined ? undefined : canonical(target.projectKey) }, { currentOrderedIds, projectLabels: labels });
+    const action = resolveDragDropAction(this.drag, { ...target, projectKey: target.projectKey === undefined ? undefined : canonical(target.projectKey) }, { currentOrderedIds, projectLabels: labels, projectAliases: aliases });
     // 展示与校验用统一项目键，持久化必须携带目录原键以兼容后端的精确归属校验。
     return action?.type === 'move_sessions' && destination ? { ...action, projectKey: destination.projectKey } : action;
   }

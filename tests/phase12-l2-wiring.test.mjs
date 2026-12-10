@@ -2775,3 +2775,83 @@ test('syncHostBodyThemeClass 同步宿主 body/html 的 dark 类并在卸载时�
   assert.equal(h.doc.body.classList.contains('dark'), false, '卸载时应还原宿主原始 dark 类状态');
   assert.equal(h.doc.documentElement.classList.contains('dark'), false);
 });
+
+test('客户端消费 taxonomy_updated 在有消息非 /c/ 页面保留高亮、切到空白新对话清除旧高亮，且 POSIX 路径区分大小写', async (t) => {
+  const uuid = 'c0f80911-7432-4f95-b49c-5b7ecd9e9e6d';
+  const legacyPath = '/Users/dev/work/home-repo';
+  const diffCasePosixPath = '/Users/dev/work/Home-Repo';
+  // 模拟不含 /c/<id> 但已有消息气泡的活跃对话页（isNewChat === false）
+  const h = await clientHarness(t, {}, '__AGY_PRISM_L2_CONFIG__', ({ win }) => {
+    win.location.pathname = '/';
+  });
+  const msgNode = new ElementNode('article', { 'data-testid': 'user-message' }, '首轮消息');
+  h.doc.body.append(msgNode);
+
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'switcher_sessions_result',
+    data: {
+      ok: true,
+      activeProject: uuid,
+      activeConversationId: 'conv-keep-1',
+      projectLabels: { [uuid]: 'home-repo' },
+      projectAliases: { [legacyPath]: uuid },
+      sessions: [{ conversationId: 'conv-keep-1', title: '首装排查', projectId: uuid, projectKey: uuid, workspace: 'home-repo', lastModifiedMs: 100 }],
+      taxonomy: taxonomyStore()
+    }
+  });
+  // 设置页新建分区后 Sidecar 推送 taxonomy_updated（不携带 activeConversationId）
+  const nextStore = taxonomyStore({
+    folders: [
+      { id: 'f-new', name: '新分区', projectKey: uuid, parentId: null, sortOrder: 1, createdAtMs: 2, updatedAtMs: 2 },
+      { id: 'f-legacy', name: '历史路径分区', projectKey: legacyPath, parentId: null, sortOrder: 0, createdAtMs: 1, updatedAtMs: 1 },
+      { id: 'f-diff-case', name: '不同大小写目录分区', projectKey: diffCasePosixPath, parentId: null, sortOrder: 2, createdAtMs: 3, updatedAtMs: 3 }
+    ]
+  });
+  const res = await h.win.__agyPrismLayer2RunAction({
+    type: 'taxonomy_updated',
+    taxonomy: nextStore,
+    projectLabels: { [uuid]: 'home-repo' },
+    projectAliases: { [legacyPath]: uuid }
+  });
+  assert.equal(res?.ok, true);
+  const sidebarCtrl = h.instances.get('SidebarSwitcherController');
+  assert.equal(sidebarCtrl.data.activeConversationId, 'conv-keep-1', '有消息的非 /c/ 页面收到 taxonomy_updated 应保留已有 activeConversationId');
+  assert.equal(sidebarCtrl.data.projectAliases?.[legacyPath], uuid);
+  assert.equal(sidebarCtrl.data.taxonomy?.folders.length, 3);
+
+  // 右键上下文应将同项目历史路径分区与新 UUID 分区按 sortOrder 统一排序并归属到同一 UUID，
+  // 且 POSIX 不同大小写目录保留原键、不得被错并到 uuid
+  const ctx = h.callbacks().getSessionTaxonomyContext('conv-keep-1');
+  assert.equal(ctx.projectKey, uuid);
+  assert.deepEqual(ctx.folders.map((f) => [f.id, f.projectKey]), [
+    ['f-legacy', uuid],
+    ['f-new', uuid],
+    ['f-diff-case', diffCasePosixPath]
+  ]);
+
+  // 切换到「新建空白对话」页（pathname = '/' 且无消息节点，isNewChat === true）：
+  // 收到不含 activeConversationId 的刷新回包时必须显式清除侧栏旧会话高亮，不得复活 conv-keep-1
+  h.doc.body.childNodes = h.doc.body.childNodes.filter((node) => node !== msgNode);
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'switcher_sessions_result',
+    data: {
+      ok: true,
+      activeProject: uuid,
+      projectLabels: { [uuid]: 'home-repo' },
+      projectAliases: { [legacyPath]: uuid },
+      sessions: [{ conversationId: 'conv-keep-1', title: '首装排查', projectId: uuid, projectKey: uuid, workspace: 'home-repo', lastModifiedMs: 100 }],
+      taxonomy: nextStore
+    }
+  });
+  assert.equal(sidebarCtrl.data.activeConversationId, undefined, '切到空白新对话页后必须清除侧栏旧会话高亮');
+
+  // 空白新对话页继续收到 taxonomy_updated 也不得复活旧高亮
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'taxonomy_updated',
+    taxonomy: nextStore,
+    projectLabels: { [uuid]: 'home-repo' },
+    projectAliases: { [legacyPath]: uuid }
+  });
+  assert.equal(sidebarCtrl.data.activeConversationId, undefined, '空白新对话页收到 taxonomy_updated 仍应保持无旧高亮');
+  h.cleanup();
+});

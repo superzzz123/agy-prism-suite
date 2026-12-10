@@ -1,9 +1,10 @@
 // 思考摘要只处理用户显式提交的文本；模型调用限定为官方 CLI，缓存中不保存原文。
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { resolveAgyCliInvocation } from './agy-cli.js';
 import { isEnglishLocale, normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
 import type { ThoughtSummaryResult } from '../shared/types.js';
@@ -169,103 +170,10 @@ function workerEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-type ResolvedAgyInvocation = { command: string; prefixArgs: string[] };
-let cachedAgyInvocation: { value: ResolvedAgyInvocation | null; tsMs: number } | undefined;
-const NEGATIVE_CACHE_TTL_MS = 60_000;
-
-/**
- * 解析 Windows npm/shim `.cmd` 文件指向的底层 Node 脚本或 .exe，避免 Node 22 直接 spawn `.cmd` 抛 EINVAL
- * 或因启用 shell: true 破坏 `--json-schema` 双引号参数。
- */
-function resolveWindowsCmdShim(cmdPath: string): ResolvedAgyInvocation | null {
-  try {
-    if (!existsSync(cmdPath)) return null;
-    const raw = readFileSync(cmdPath, 'utf8');
-    const dir = dirname(cmdPath);
-    const scriptMatch = /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw)
-      ?? /"%~dp0\\?([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw);
-    if (scriptMatch) {
-      const target = resolve(dir, scriptMatch[1].replace(/\\/g, '/'));
-      if (existsSync(target)) {
-        return { command: process.execPath, prefixArgs: [target] };
-      }
-    }
-    const exeMatch = /"%~?dp0\\?([^"\r\n]+\.exe)"/i.exec(raw);
-    if (exeMatch) {
-      const target = resolve(dir, exeMatch[1].replace(/\\/g, '/'));
-      if (existsSync(target)) {
-        return { command: target, prefixArgs: [] };
-      }
-    }
-  } catch {
-    // 忽略解析失败
-  }
-  return null;
-}
-
-function detectAgyBinary(env: NodeJS.ProcessEnv): ResolvedAgyInvocation | null {
-  if (cachedAgyInvocation) {
-    if (cachedAgyInvocation.value || Date.now() - cachedAgyInvocation.tsMs < NEGATIVE_CACHE_TTL_MS) {
-      return cachedAgyInvocation.value;
-    }
-  }
-  if (process.platform === 'win32') {
-    const probes: ResolvedAgyInvocation[] = [{ command: 'agy.exe', prefixArgs: [] }];
-    try {
-      const whereOut = execFileSync('where.exe', ['agy'], {
-        env,
-        timeout: 1500,
-        encoding: 'utf8',
-        windowsHide: true
-      });
-      for (const line of whereOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
-        const lower = line.toLowerCase();
-        if (lower.endsWith('.exe')) {
-          probes.unshift({ command: line, prefixArgs: [] });
-        } else if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
-          const unwrapped = resolveWindowsCmdShim(line);
-          if (unwrapped) probes.push(unwrapped);
-        }
-      }
-    } catch {
-      // PATH 中未找到或 where 不可用
-    }
-    for (const inv of probes) {
-      try {
-        execFileSync(inv.command, [...inv.prefixArgs, '--version'], {
-          env,
-          timeout: 1500,
-          stdio: 'ignore',
-          windowsHide: true
-        });
-        cachedAgyInvocation = { value: inv, tsMs: Date.now() };
-        return inv;
-      } catch { /* 继续尝试下一个候选 */ }
-    }
-    cachedAgyInvocation = { value: null, tsMs: Date.now() };
-    return null;
-  }
-
-  // 绝对路径先用 existsSync 过滤，避免在不存在路径上发起冗余子进程探测；同时保留 PATH 名称回退
-  const candidates = ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy'].filter(
-    (candidate) => !candidate.startsWith('/') || existsSync(candidate)
-  );
-  for (const candidate of candidates) {
-    try {
-      execFileSync(candidate, ['--version'], { env, timeout: 1500, stdio: 'ignore', windowsHide: true });
-      const inv = { command: candidate, prefixArgs: [] };
-      cachedAgyInvocation = { value: inv, tsMs: Date.now() };
-      return inv;
-    } catch { /* 继续探测 PATH 或其它平台安装位置。 */ }
-  }
-  cachedAgyInvocation = { value: null, tsMs: Date.now() };
-  return null;
-}
-
 function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResult> {
   if (process.env.PRISM_SUMMARY_WORKER === '1') return Promise.resolve({ ok: false, error: '已阻止递归摘要调用' });
   const env = workerEnv();
-  const inv = detectAgyBinary(env);
+  const inv = resolveAgyCliInvocation({ env, timeoutMs: 1500 });
   if (!inv) return Promise.resolve({ ok: false, error: '未找到本机 agy CLI 可执行文件' });
   const cwd = mkdtempSync(join(tmpdir(), 'agy-prism-summary-'));
   const cleanupCwd = () => {

@@ -116,6 +116,7 @@ export interface SettingsRenderCtx {
   autoTitleModelDraft?: string | null;
   taxonomyStore?: SessionTaxonomyStore | null;
   taxonomyProjectLabels?: Record<string, string>;
+  taxonomyProjectAliases?: Record<string, string>;
   taxonomyLoading?: boolean;
   taxonomyFoldersTip?: string;
   taxonomyRulesTip?: string;
@@ -1007,12 +1008,14 @@ export function renderSettingsModuleGrid(
   const st = (key: string, params: Record<string, string | number> = {}) => settingsText(ctx, key, '', params, data);
   const { totalCount } = countDesktopEnabled(d);
   const uxEnabled = WORKSPACE_UX_ITEMS.filter(([key]) => s.workspaceUx?.[key]).length;
+  const activeUxEnabled = d.enabled ? uxEnabled : 0;
   const perfEnabled = PERFORMANCE_ITEMS.filter(([key]) => s.performance?.[key]).length;
   const fastToolCount = Object.values(fs.tools).filter(Boolean).length;
   const coreEnabled = s.modules.quotaMonitor || s.modules.usageDashboard || s.modules.compactRehydrate;
   const resolvedAt = resolveCliModelAndEffort(at.model, at.effort);
   const up = data.agyFastUpstream;
   const atPresetLoc = getAutoTitleRuleLocalized(getAutoTitleRulePreset(at.rulePreset), locale);
+  const agyCliMissing = data.agyCliStatus?.available === false;
 
   const cards: Array<{
     sec: ActiveSettingsPage;
@@ -1029,16 +1032,18 @@ export function renderSettingsModuleGrid(
       summary: st('set.home.modDesktopSummary', {
         desk: d.enabled ? totalCount : 0,
         deskTotal: DESKTOP_SUBFEATURES.length + 1,
-        ux: uxEnabled,
+        ux: activeUxEnabled,
         uxTotal: WORKSPACE_UX_ITEMS.length
       }),
       enabled: d.enabled,
       rightControlHtml: renderPsStatusBadge(
-        st('set.common.itemsRatio', {
-          count: (d.enabled ? totalCount : 0) + uxEnabled,
-          total: DESKTOP_SUBFEATURES.length + 1 + WORKSPACE_UX_ITEMS.length
-        }),
-        d.enabled || uxEnabled > 0 ? 'ok' : 'muted',
+        d.enabled
+          ? st('set.common.itemsRatio', {
+              count: totalCount + uxEnabled,
+              total: DESKTOP_SUBFEATURES.length + 1 + WORKSPACE_UX_ITEMS.length
+            })
+          : st('set.common.notEnabled'),
+        d.enabled ? 'ok' : 'muted',
         false,
         esc
       )
@@ -1047,7 +1052,7 @@ export function renderSettingsModuleGrid(
       sec: 'autotitle',
       icon: 'tag',
       title: st('set.search.autotitle'),
-      summary: `${resolvedAt.preset?.id ?? at.model} · ${resolvedAt.effectiveEffort} · ${at.ruleMode === 'custom' && at.customPrompt.trim() ? st('set.home.modAtCustom') : st('set.home.modAtPreset', { name: atPresetLoc.label })}`,
+      summary: `${resolvedAt.preset?.id ?? at.model} · ${resolvedAt.effectiveEffort} · ${at.ruleMode === 'custom' && at.customPrompt.trim() ? st('set.home.modAtCustom') : st('set.home.modAtPreset', { name: atPresetLoc.label })}${at.enabled && agyCliMissing ? ` · ${st('set.at.cliMissingBadge')}` : ''}`,
       enabled: at.enabled,
       rightControlHtml: renderPsSwitch({ key: 'autoTitle.enabled', label: st('set.home.modAtAria'), checked: at.enabled, esc })
     },
@@ -1321,7 +1326,9 @@ function renderSettingsDrawer(opts: {
 
 function renderWorkspaceUxDrawers(data: OverviewPayload, esc: (s: string) => string, ctx?: SettingsExtraCtx): string {
   const ux = data.settings.workspaceUx;
-  const t = (key: string, fallback = '', params = {}) => settingsText(ctx, `set.ux.${key}`, fallback, params);
+  const desktopEnabled = Boolean(data.settings.layer2Cdp?.enabled);
+  const t = (key: string, fallback = '', params = {}) => settingsText(ctx, `set.ux.${key}`, fallback, params, data);
+  const desktopRequiredLabel = settingsText(ctx, 'set.search.desktopRequired', '', {}, data);
   const groups = [
     ['files', 'settings-ux-files-drawer', 'search', '文件与快览', ['quickLookEnabled', 'quickLookSingleClickOpen', 'pathHoverPreviewEnabled']],
     ['space', 'settings-ux-space-drawer', 'activity', '空间与分区导航', ['quickSwitcherEnabled', 'sidebarBadgesEnabled', 'edgeDockEnabled', 'taxonomyEnabled', 'sidebarTreeEnabled', 'dragDropEnabled']]
@@ -1333,14 +1340,18 @@ function renderWorkspaceUxDrawers(data: OverviewPayload, esc: (s: string) => str
       label: t(key, title), meta: t(`${key}Desc`, meta), borderTop: index >= 2, borderLeft: index % 2 === 1,
       actionHtml: renderPsSwitch({ key: `workspaceUx.${key}`, label: t(key, title), checked: Boolean(ux?.[key]), esc }), esc
     })).join('');
-    const bodyHtml = `<div class="ps-grid-2-flush ps-ux-grid${items.length % 2 ? ' is-odd' : ''}">${rows}</div>
+    const noticeHtml = !desktopEnabled
+      ? `<div class="ps-update-notice" role="status">${esc(t('requiresDesktop'))}</div>`
+      : '';
+    const bodyHtml = `${noticeHtml}<div class="ps-grid-2-flush ps-ux-grid${items.length % 2 ? ' is-odd' : ''}">${rows}</div>
 ${id === 'space' ? renderPsSettingRow({ label: t('quickSwitcherShortcut'), meta: t('quickSwitcherShortcutDesc'), borderTop: true,
       actionHtml: renderPsSegmented([['mod+shift+k', '⌘⇧K'], ['mod+k', '⌘K'], ['alt+space', '⌥Space']].map(([shortcut, title]) => ({ id: shortcut, label: title, btnClass: 'ux-shortcut-btn', dataAttr: `data-ux-shortcut="${shortcut}"` })), ux?.quickSwitcherShortcut ?? 'mod+shift+k', esc), esc }) : ''}`;
+    const countMeta = t('enabledCount', '', { count: enabled, total: items.length });
     return renderSettingsDrawer({
       id: drawerId,
       icon,
       title: t(id, label),
-      meta: t('enabledCount', '', { count: enabled, total: items.length }),
+      meta: desktopEnabled ? countMeta : `${countMeta} · ${desktopRequiredLabel}`,
       open: ctx?.openDesktopDrawerId === drawerId,
       bodyHtml,
       esc
@@ -1377,15 +1388,52 @@ function compareSettingsFolders(
   return left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
 }
 
-function resolveSettingsProjectLabel(projectKey: string, labels?: Record<string, string>): string {
+const SETTINGS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SETTINGS_WINDOWS_PATH_PREFIX_RE = /^[A-Za-z]:[\\/]|^\\\\/;
+
+function normalizeSettingsAliasPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const isWin = SETTINGS_WINDOWS_PATH_PREFIX_RE.test(trimmed);
+  const unified =
+    trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)
+      ? trimmed.replace(/\\/g, '/')
+      : trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+  return isWin ? unified.toLowerCase() : unified;
+}
+
+export function resolveSettingsCanonicalProjectKey(projectKey: string, aliases?: Record<string, string>): string {
+  const trimmed = projectKey.trim();
+  if (!trimmed || !aliases || SETTINGS_UUID_RE.test(trimmed)) return trimmed;
+  if (Object.hasOwn(aliases, trimmed) && aliases[trimmed]?.trim()) return aliases[trimmed].trim();
+  const norm = normalizeSettingsAliasPath(trimmed);
+  if (!norm) return trimmed;
+  if (Object.hasOwn(aliases, norm) && aliases[norm]?.trim()) return aliases[norm].trim();
+  for (const [aliasKey, targetKey] of Object.entries(aliases)) {
+    if (targetKey?.trim() && normalizeSettingsAliasPath(aliasKey) === norm) {
+      return targetKey.trim();
+    }
+  }
+  return trimmed;
+}
+
+function resolveSettingsProjectLabel(
+  projectKey: string,
+  labels?: Record<string, string>,
+  aliases?: Record<string, string>
+): string {
   const mapped = labels && Object.hasOwn(labels, projectKey) ? labels[projectKey]?.trim() : '';
-  return mapped || projectKey;
+  if (mapped) return mapped;
+  const aliasTarget = resolveSettingsCanonicalProjectKey(projectKey, aliases);
+  const aliasLabel = aliasTarget && labels && Object.hasOwn(labels, aliasTarget) ? labels[aliasTarget]?.trim() : '';
+  return aliasLabel || projectKey;
 }
 
 /** 按项目与同级 sortOrder 构造有序分区树，供分区列表、排序操作和归类下拉复用同一顺序。 */
 function buildSortedFolderGroups(
   store: SessionTaxonomyStore | null | undefined,
-  projectLabels?: Record<string, string>
+  projectLabels?: Record<string, string>,
+  projectAliases?: Record<string, string>
 ): SettingsFolderProjectGroup[] {
   const folders = store?.folders ?? [];
   if (!folders.length) return [];
@@ -1395,9 +1443,11 @@ function buildSortedFolderGroups(
   }
   const byProject = new Map<string, typeof folders>();
   for (const folder of folders) {
-    const list = byProject.get(folder.projectKey) ?? [];
+    // 同一项目下历史路径键分区与新建官方 UUID 分区通过别名归并到同一分组展示，避免分裂成两个同名项目块。
+    const canonicalKey = resolveSettingsCanonicalProjectKey(folder.projectKey, projectAliases);
+    const list = byProject.get(canonicalKey) ?? [];
     list.push(folder);
-    byProject.set(folder.projectKey, list);
+    byProject.set(canonicalKey, list);
   }
   const groups: SettingsFolderProjectGroup[] = [];
   for (const [projectKey, list] of byProject.entries()) {
@@ -1454,7 +1504,7 @@ function buildSortedFolderGroups(
     visit(roots, 0, '');
     groups.push({
       projectKey,
-      label: resolveSettingsProjectLabel(projectKey, projectLabels),
+      label: resolveSettingsProjectLabel(projectKey, projectLabels, projectAliases),
       roots,
       flat,
       totalCount: list.length
@@ -1464,10 +1514,11 @@ function buildSortedFolderGroups(
 }
 
 function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, ctx?: SettingsExtraCtx): string {
-  const t = (key: string, fallback = '', params: Record<string, string | number> = {}) => settingsText(ctx, `set.folders.${key}`, fallback, params);
+  const t = (key: string, fallback = '', params: Record<string, string | number> = {}) => settingsText(ctx, `set.folders.${key}`, fallback, params, data);
   const store = ctx?.taxonomyStore;
   const labels = ctx?.taxonomyProjectLabels;
-  const groups = buildSortedFolderGroups(store, labels);
+  const aliases = ctx?.taxonomyProjectAliases;
+  const groups = buildSortedFolderGroups(store, labels, aliases);
   const disabled = ctx?.taxonomyLoading ? ' disabled' : '';
   const totalFolders = store?.folders.length ?? 0;
   const meta = ctx?.taxonomyLoading
@@ -1500,11 +1551,36 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
     }).join('')}</div>`;
   };
 
-  // 合并已有分区项目与最近工作区，确保空分区时也能直接选择项目创建第一个分区。
+  // 优先收集官方 UUID 项目（来自 projectLabels、已归并分组与最近工作区），避免首装或历史兼容时重复列出裸路径。
   const projectOptions = new Map<string, string>();
-  for (const group of groups) projectOptions.set(group.projectKey, group.label);
+  for (const [pid, label] of Object.entries(labels ?? {})) {
+    if (SETTINGS_UUID_RE.test(pid)) {
+      projectOptions.set(pid, label.trim() || pid);
+    }
+  }
+  for (const group of groups) {
+    const canonicalKey = resolveSettingsCanonicalProjectKey(group.projectKey, aliases);
+    if (!projectOptions.has(canonicalKey)) {
+      projectOptions.set(canonicalKey, resolveSettingsProjectLabel(canonicalKey, labels, aliases) || group.label);
+    }
+  }
   for (const ws of data.recentWorkspaces ?? []) {
-    if (ws.path && !projectOptions.has(ws.path)) projectOptions.set(ws.path, ws.name || ws.path);
+    const aliasPid = ws.path ? resolveSettingsCanonicalProjectKey(ws.path, aliases) : '';
+    const candidatePid =
+      (ws.projectId && SETTINGS_UUID_RE.test(ws.projectId) ? ws.projectId : '') ||
+      (SETTINGS_UUID_RE.test(aliasPid) ? aliasPid : '');
+    if (candidatePid) {
+      if (!projectOptions.has(candidatePid)) {
+        const resolvedLabel = resolveSettingsProjectLabel(candidatePid, labels, aliases);
+        projectOptions.set(candidatePid, resolvedLabel !== candidatePid ? resolvedLabel : (ws.name || ws.path));
+      }
+      continue;
+    }
+    // 已知共享同一目录的多项目 UUID 已通过 projectLabels 展示，跳过裸路径避免歧义；其余无 UUID 的独立目录保留路径兜底。
+    if (ws.sharedProjects) continue;
+    if (ws.path && !projectOptions.has(ws.path)) {
+      projectOptions.set(ws.path, ws.name || ws.path);
+    }
   }
   const projectEntries = [...projectOptions.entries()];
   const parentOptions = groups.flatMap((group) => group.flat.map((node) => ({
@@ -1527,7 +1603,15 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
       })
     : `<input id="folder-create-project" class="ps-input" placeholder="/path/to/workspace" autocomplete="off"${disabled}>`;
 
-  const bodyHtml = `<div class="ps-btn-row">${renderPsActionButton({ id: 'folders-refresh-btn', label: t('refresh', '刷新分区'), disabled: ctx?.taxonomyLoading, esc })}</div>
+  const missingDeps: string[] = [];
+  if (!data.settings.layer2Cdp?.enabled) missingDeps.push(settingsText(ctx, 'set.search.desktop', '桌面增强', {}, data));
+  if (data.settings.workspaceUx?.taxonomyEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.taxonomyEnabled', '分区与标签', {}, data));
+  if (data.settings.workspaceUx?.sidebarTreeEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.sidebarTreeEnabled', '侧边栏分区树', {}, data));
+  const treeDepWarnHtml = missingDeps.length
+    ? `<div class="ps-update-notice" role="status">${esc(t('treeRequiresHint', '', { missing: missingDeps.join(' / ') }))}</div>`
+    : '';
+
+  const bodyHtml = `${treeDepWarnHtml}<div class="ps-btn-row">${renderPsActionButton({ id: 'folders-refresh-btn', label: t('refresh', '刷新分区'), disabled: ctx?.taxonomyLoading, esc })}</div>
 <p class="ps-foot-hint">${esc(t('hint'))}</p>
 <div class="ps-folder-groups" aria-busy="${Boolean(ctx?.taxonomyLoading)}">${listHtml}</div>
 <div class="ps-folder-create-grid">
@@ -1557,7 +1641,7 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
 function renderAutoRulesDrawer(esc: (s: string) => string, ctx?: SettingsExtraCtx): string {
   const t = (key: string, fallback = '') => settingsText(ctx, `set.rules.${key}`, fallback);
   const store = ctx?.taxonomyStore;
-  const sortedGroups = buildSortedFolderGroups(store, ctx?.taxonomyProjectLabels);
+  const sortedGroups = buildSortedFolderGroups(store, ctx?.taxonomyProjectLabels, ctx?.taxonomyProjectAliases);
   const disabled = ctx?.taxonomyLoading ? ' disabled' : '';
   const meta = ctx?.taxonomyLoading
     ? t('loading')
@@ -2013,6 +2097,7 @@ ${renderPsSwitch({ key: 'layer2Cdp.enabled', label: st('set.home.l2Aria'), check
 `,
     esc
   )}
+${!d.enabled ? `<div class="ps-update-warn" role="status">${esc(st('set.desk.masterOffNotice'))}</div>` : ''}
 
 <div class="ps-drawer-toolbar">
 <span class="ps-drawer-toolbar-meta">${esc(st('set.desk.toolbarMeta'))}</span>
@@ -2192,14 +2277,17 @@ ${activePresetLoc.examples.map(
       ? renderPsActionButton({ id: 'auto-title-preset-reset', label: st('set.at.resetPreset'), esc })
       : `<span class="ps-foot-hint">${esc(st('set.at.instantHint'))}</span>`;
 
+  const agyCliMissing = data.agyCliStatus?.available === false;
+
   return `
 <div class="ps-stack-16">
 ${renderPsPageHeader(
         st('set.search.autotitle'),
         subtitle,
-        renderPsSwitch({ key: 'autoTitle.enabled', label: st('set.home.modAtAria'), checked: at.enabled, esc }),
+        `${agyCliMissing ? renderPsStatusBadge(st('set.at.cliMissingBadge'), 'warning', false, esc) : ''}${renderPsSwitch({ key: 'autoTitle.enabled', label: st('set.home.modAtAria'), checked: at.enabled, esc })}`,
         esc
       )}
+${agyCliMissing ? `<div class="ps-update-warn" role="alert"><strong>${esc(st('set.at.cliMissingTitle'))}</strong> · ${esc(st('set.at.cliMissingDesc'))}</div>` : ''}
 
 <div class="ps-stack-8">
 ${renderPsSectionLabel(st('set.at.strategySection'), undefined, esc)}

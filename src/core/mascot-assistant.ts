@@ -5,10 +5,11 @@
 // 3. 宠物人设打气与双宠接力互动
 // 4. 用户自由一句提问（基于当前会话与今日只读统计上下文简明答复）
 
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveAgyCliInvocation, resolveAgyCliInvocationAsync, type ResolvedAgyInvocation } from './agy-cli.js';
 import { isEnglishLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import type {
@@ -68,56 +69,7 @@ const SPECIES_PERSONA: Record<MascotSpecies, { name: string; style: string; enNa
   'quad-star': { name: '四芒星灵', style: '璀璨灵动、思维敏锐、喜欢用星芒与灵感闪现比喻、简短俏皮', enName: 'Quad Star', enStyle: 'sparkling, quick-witted, fond of starlight & inspiration metaphors' }
 };
 
-let cachedAgyBin: { ts: number; bin: string | null } | null = null;
-const AGY_BIN_CACHE_TTL_MS = 30_000;
 const MAX_ONESHOT_OUTPUT_CHARS = 512 * 1024;
-
-function findAgyBinary(): string | null {
-  const now = Date.now();
-  if (cachedAgyBin && now - cachedAgyBin.ts < AGY_BIN_CACHE_TTL_MS && (!cachedAgyBin.bin || existsSync(cachedAgyBin.bin))) {
-    return cachedAgyBin.bin;
-  }
-  const home = homedir();
-  const localAppData = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local');
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          process.env.AGY_BIN?.trim(),
-          join(localAppData, 'agy', 'bin', 'agy.exe'),
-          join(home, '.local', 'bin', 'agy.exe'),
-          join(home, '.local', 'bin', 'agy.cmd'),
-          join(localAppData, 'Programs', 'Antigravity', 'resources', 'app', 'bin', 'agy.cmd')
-        ].filter((p): p is string => Boolean(p))
-      : [
-          process.env.AGY_BIN?.trim(),
-          join(home, '.local', 'bin', 'agy'),
-          '/opt/homebrew/bin/agy',
-          '/usr/local/bin/agy',
-          '/Applications/Antigravity.app/Contents/Resources/app/bin/agy'
-        ].filter((p): p is string => Boolean(p));
-
-  for (const p of candidates) {
-    if (existsSync(p)) {
-      cachedAgyBin = { ts: now, bin: p };
-      return p;
-    }
-  }
-  try {
-    const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
-    const out = execFileSync(cmd, ['agy'], { encoding: 'utf8', timeout: 2500, windowsHide: true })
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => Boolean(l) && existsSync(l));
-    if (out) {
-      cachedAgyBin = { ts: now, bin: out };
-      return out;
-    }
-  } catch {
-    // 忽略
-  }
-  cachedAgyBin = { ts: now, bin: null };
-  return null;
-}
 
 /** 从本机可见模型中择优挑选最低成本极速模型（对齐当前 agy CLI 合法模型族与思考等级） */
 export function selectCheapestFastCliModel(
@@ -650,15 +602,16 @@ class MascotWarmSession {
   private initTimer: ReturnType<typeof setTimeout> | null = null;
   private initWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
 
-  constructor(agyBin: string, cliModel: string, effectiveEffort: AutoTitleEffort) {
+  constructor(agyInv: ResolvedAgyInvocation, cliModel: string, effectiveEffort: AutoTitleEffort) {
     this.cliModel = cliModel;
     this.effectiveEffort = effectiveEffort;
     this.sessionKey = `${cliModel}::${effectiveEffort}`;
     this.scratchCwd = mkdtempSync(join(tmpdir(), 'agy-prism-mascot-warm-'));
 
     this.child = spawn(
-      agyBin,
+      agyInv.command,
       [
+        ...agyInv.prefixArgs,
         '--input-format', 'stream-json',
         '--output-format', 'stream-json',
         '--model', cliModel,
@@ -1000,8 +953,8 @@ export function warmupMascotSession(options?: {
   effort?: AutoTitleEffort;
   quota?: QuotaSnapshot | null;
 }): boolean {
-  const agyBin = findAgyBinary();
-  if (!agyBin) return false;
+  const agyInv = resolveAgyCliInvocation();
+  if (!agyInv) return false;
   const { cliModel, effectiveEffort } = resolveMascotCliModel(
     options?.model,
     options?.effort,
@@ -1017,7 +970,7 @@ export function warmupMascotSession(options?: {
   }
   if (!activeWarmSession) {
     ensureWarmExitHook();
-    activeWarmSession = new MascotWarmSession(agyBin, cliModel, effectiveEffort);
+    activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
     return true;
   }
   return false;
@@ -1030,7 +983,7 @@ export function disposeMascotWarmSession(): void {
 
 /** 独立一次性 stream-json 兜底执行（当常驻进程忙碌或异常断开时自动降级调用） */
 function runOneShotStreamQuery(
-  agyBin: string,
+  agyInv: ResolvedAgyInvocation,
   cliModel: string,
   effectiveEffort: AutoTitleEffort,
   input: MascotAskInput,
@@ -1043,8 +996,9 @@ function runOneShotStreamQuery(
 
   return new Promise((resolvePromise) => {
     const child = spawn(
-      agyBin,
+      agyInv.command,
       [
+        ...agyInv.prefixArgs,
         '--input-format', 'text',
         '--output-format', 'stream-json',
         '--model', cliModel,
@@ -1256,9 +1210,9 @@ function runOneShotStreamQuery(
 export async function runMascotQuickQuery(input: MascotAskInput): Promise<MascotAskResult> {
   const startMs = Date.now();
   const { cliModel, effectiveEffort } = resolveMascotCliModel(input.model, input.effort, input.quota);
-  const agyBin = findAgyBinary();
+  const agyInv = await resolveAgyCliInvocationAsync();
 
-  if (!agyBin) {
+  if (!agyInv) {
     const fb = buildLocalFallbackReply(input);
     return {
       ok: true,
@@ -1281,7 +1235,7 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
     }
     if (!activeWarmSession) {
       ensureWarmExitHook();
-      activeWarmSession = new MascotWarmSession(agyBin, cliModel, effectiveEffort);
+      activeWarmSession = new MascotWarmSession(agyInv, cliModel, effectiveEffort);
     }
   }
 
@@ -1293,5 +1247,5 @@ export async function runMascotQuickQuery(input: MascotAskInput): Promise<Mascot
     }
   }
 
-  return runOneShotStreamQuery(agyBin, cliModel, effectiveEffort, input, startMs);
+  return runOneShotStreamQuery(agyInv, cliModel, effectiveEffort, input, startMs);
 }

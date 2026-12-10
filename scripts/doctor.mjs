@@ -61,17 +61,93 @@ function diagnoseDoctorPlatform(options, sqliteOk) {
   };
 }
 
+function resolveDoctorWindowsCmdShim(cmdPath, options) {
+  const read = options.readFileSync ?? readFileSync;
+  const nodeExec = options.execPath ?? process.execPath;
+  try {
+    if (!probePathExists(cmdPath, options)) return null;
+    const raw = read(cmdPath, 'utf8');
+    const dir = win32.dirname(cmdPath);
+    const scriptMatch =
+      /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw) ??
+      /"%~dp0\\?([^"\r\n]+\.(?:m?js|cjs))"/i.exec(raw);
+    if (scriptMatch) {
+      const target = win32.resolve(dir, scriptMatch[1]);
+      if (probePathExists(target, options)) {
+        return { command: nodeExec, args: [target, '--version'] };
+      }
+    }
+    const exeMatch = /"%~?dp0\\?([^"\r\n]+\.exe)"/i.exec(raw);
+    if (exeMatch) {
+      const target = win32.resolve(dir, exeMatch[1]);
+      if (probePathExists(target, options)) {
+        return { command: target, args: ['--version'] };
+      }
+    }
+  } catch {
+    // 忽略无法解析的批处理脚本
+  }
+  return null;
+}
+
 function probeAgyCli(options) {
   const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const home = options.homeDir ?? homedir();
   const run = options.execFileSync ?? execFileSync;
-  const candidates = platform === 'darwin' ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
-    : platform === 'win32' ? ['agy.cmd', 'agy.exe', 'agy'] : ['/usr/local/bin/agy', 'agy'];
+  const paths = platform === 'win32' ? win32 : posix;
+  const agyEnv = env.AGY_BIN?.trim();
+  const localAppData = env.LOCALAPPDATA?.trim() || paths.join(home, 'AppData', 'Local');
+  const appData = env.APPDATA?.trim() || paths.join(home, 'AppData', 'Roaming');
+  // 额外用户目录与环境变量路径仅在文件实际存在时探测，避免无效子进程开销并保留默认探测顺序。
+  const extraPaths = platform === 'darwin'
+    ? [
+        ...(agyEnv ? [agyEnv] : []),
+        paths.join(home, '.local', 'bin', 'agy'),
+        paths.join(home, '.agy', 'bin', 'agy'),
+        '/Applications/Antigravity.app/Contents/Resources/app/bin/agy'
+      ]
+    : platform === 'win32'
+      ? [
+          ...(agyEnv ? [agyEnv] : []),
+          paths.join(localAppData, 'agy', 'bin', 'agy.exe'),
+          paths.join(home, '.local', 'bin', 'agy.exe'),
+          paths.join(home, '.local', 'bin', 'agy.cmd'),
+          paths.join(home, '.agy', 'bin', 'agy.exe'),
+          paths.join(appData, 'npm', 'agy.cmd')
+        ]
+      : [
+          ...(agyEnv ? [agyEnv] : []),
+          paths.join(home, '.local', 'bin', 'agy'),
+          paths.join(home, '.agy', 'bin', 'agy')
+        ];
+  const existingExtras = extraPaths.filter((candidate) => probePathExists(candidate, options));
+  const defaults = platform === 'darwin'
+    ? ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', 'agy']
+    : platform === 'win32'
+      ? ['agy.cmd', 'agy.exe', 'agy']
+      : ['/usr/local/bin/agy', 'agy'];
+  const candidates = [...new Set([...existingExtras, ...defaults])];
   for (const candidate of candidates) {
     try {
-      // Windows 批处理由 cmd.exe 启动；命令与参数均为固定值，禁止拼入环境输入。
-      const isCmd = platform === 'win32' && candidate.endsWith('.cmd');
-      const out = run(isCmd ? 'cmd.exe' : candidate, isCmd ? ['/d', '/s', '/c', 'agy.cmd --version'] : ['--version'],
-        { encoding: 'utf8', timeout: 4000, windowsHide: true, env: options.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const lower = candidate.toLowerCase();
+      let command = candidate;
+      let args = ['--version'];
+      if (platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+        if (lower === 'agy.cmd') {
+          // 固定裸名由 cmd.exe 启动；禁止把动态环境路径拼入 cmd.exe /c，避免命令注入。
+          command = 'cmd.exe';
+          args = ['/d', '/s', '/c', 'agy.cmd --version'];
+        } else {
+          // 显式 .cmd/.bat 路径解析底层 Node 脚本或 .exe，避免 Node 22+ 直接执行 .cmd 抛 EINVAL。
+          const unwrapped = resolveDoctorWindowsCmdShim(candidate, options);
+          if (!unwrapped) continue;
+          command = unwrapped.command;
+          args = unwrapped.args;
+        }
+      }
+      const out = run(command, args,
+        { encoding: 'utf8', timeout: 4000, windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
       return String(out).trim() || 'available';
     } catch {
       // PATH 或安装路径不匹配时继续下一候选。

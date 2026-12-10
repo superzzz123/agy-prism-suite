@@ -135,6 +135,7 @@ export interface Layer2BootConfig {
 interface BridgeStatus { ok: boolean; error?: string }
 interface TaxonomyBridgeData extends BridgeStatus {
   action?: string; store?: SessionTaxonomyStore; folder?: ProjectFolderNode; tag?: SessionTagDef;
+  projectLabels?: Record<string, string>; projectAliases?: Record<string, string>;
 }
 interface Layer2BridgeResponses {
   file_quicklook_result: { payload: FileQuickLookPayload };
@@ -160,6 +161,7 @@ type Layer2Action = Record<string, unknown> & {
 } & (Layer2BridgeResponse | { type: 'theme_updated'; themeMode?: PrismThemeMode; accentPreset?: PrismAccentPreset }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
+  | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
 
 // 并行控制器尚未声明主题字段时仍保持结构兼容，构造选项继续按各自契约检查。
@@ -5260,6 +5262,7 @@ function bootstrapLayer2(): void {
         ...(data.taxonomy ? { taxonomy: data.taxonomy } : {}),
         ...(data.activeProject ? { activeProject: data.activeProject } : {}),
         ...(data.projectLabels ? { projectLabels: data.projectLabels } : {}),
+        ...(data.projectAliases ? { projectAliases: data.projectAliases } : {}),
         ...(data.rootDir ? { rootDir: data.rootDir } : {}),
         ...(data.activeConversationId ? { activeConversationId: data.activeConversationId } : {})
       };
@@ -5267,9 +5270,24 @@ function bootstrapLayer2(): void {
     } catch { /* 存储受限或超限时静默降级，不影响主流程。 */ }
   };
   const applySwitcherData = (data: SidebarSwitcherDataPayload) => {
-    const nextData = { ...data, projectLabels: {
-      ...cachedSwitcherData?.projectLabels, ...extractHostProjectLabelsFromSidebar(), ...data.projectLabels
-    }, activeConversationId: currentConversation() || data.activeConversationId };
+    const convState = detectCurrentConversationState();
+    const detectedConversationId =
+      convState.conversationId || (convState.isNewChat ? '' : telemetry?.session?.conversationId) || '';
+    // 空白新对话页（isNewChat）不得沿用缓存旧会话 ID，且显式写入 activeConversationId 以清除侧栏旧高亮；
+    // 仅在已有消息的非 /c/ 路由页面保留缓存高亮，避免 taxonomy_updated 等局部推送抹掉当前会话。
+    const activeConversationId = convState.isNewChat
+      ? data.activeConversationId
+      : detectedConversationId || data.activeConversationId || cachedSwitcherData?.activeConversationId;
+    const nextData: SidebarSwitcherDataPayload = {
+      ...data,
+      projectLabels: {
+        ...cachedSwitcherData?.projectLabels, ...extractHostProjectLabelsFromSidebar(), ...data.projectLabels
+      },
+      ...(data.projectAliases || cachedSwitcherData?.projectAliases
+        ? { projectAliases: { ...cachedSwitcherData?.projectAliases, ...data.projectAliases } }
+        : {}),
+      activeConversationId
+    };
     cachedSwitcherData = { ...cachedSwitcherData, ...nextData };
     persistSidebarSnapshot(cachedSwitcherData);
     sidebarSwitcherCtrl?.setData(nextData);
@@ -5344,7 +5362,30 @@ function bootstrapLayer2(): void {
     const session = data?.sessions?.find((item) => item.conversationId === conversationId);
     const store = data?.taxonomy;
     const meta = store?.sessions[conversationId];
-    const projectKey = session?.projectKey || session?.projectId || session?.workspace || data?.activeProject;
+    const aliases = data?.projectAliases;
+    const normalizeAliasPath = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (!trimmed) return '';
+      const isWin = /^[A-Za-z]:[\\/]|^\\\\/.test(trimmed);
+      const unified =
+        trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)
+          ? trimmed.replace(/\\/g, '/')
+          : trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+      return isWin ? unified.toLowerCase() : unified;
+    };
+    const resolveCanonicalKey = (rawKey?: string): string => {
+      const k = (rawKey || '').trim();
+      if (!k || !aliases) return k;
+      if (Object.hasOwn(aliases, k)) return aliases[k];
+      const norm = normalizeAliasPath(k);
+      if (!norm) return k;
+      if (Object.hasOwn(aliases, norm)) return aliases[norm];
+      for (const [aliasKey, targetKey] of Object.entries(aliases)) {
+        if (normalizeAliasPath(aliasKey) === norm) return targetKey;
+      }
+      return k;
+    };
+    const projectKey = resolveCanonicalKey(session?.projectKey || session?.projectId || session?.workspace || data?.activeProject);
     // 同项目同级分区按手动 sortOrder 稳定排列（未设置或相等时保持原顺序），使右键「移动到分区」与手动排序一致。
     const rawFolders = store?.folders ?? [];
     const origIndex = new Map(rawFolders.map((item, idx) => [item.id, idx]));
@@ -5352,15 +5393,16 @@ function bootstrapLayer2(): void {
       ((left.sortOrder ?? 0) - (right.sortOrder ?? 0)) || ((origIndex.get(left.id) ?? 0) - (origIndex.get(right.id) ?? 0));
     const byProjectId = new Map<string, Map<string, (typeof rawFolders)[number]>>();
     for (const folder of rawFolders) {
-      const map = byProjectId.get(folder.projectKey) ?? new Map<string, (typeof rawFolders)[number]>();
+      const canonicalFolderProject = resolveCanonicalKey(folder.projectKey);
+      const map = byProjectId.get(canonicalFolderProject) ?? new Map<string, (typeof rawFolders)[number]>();
       map.set(folder.id, folder);
-      byProjectId.set(folder.projectKey, map);
+      byProjectId.set(canonicalFolderProject, map);
     }
     const validParentOf = new Map<string, string | null>();
     const childrenByParent = new Map<string, (typeof rawFolders)[number][]>();
     const rootOrder: (typeof rawFolders)[number][] = [];
     for (const item of rawFolders) {
-      const sameProjMap = byProjectId.get(item.projectKey)!;
+      const sameProjMap = byProjectId.get(resolveCanonicalKey(item.projectKey))!;
       let validParent: string | null = item.parentId && sameProjMap.has(item.parentId) ? item.parentId : null;
       const seen = new Set([item.id]);
       let cur = validParent;
@@ -5382,9 +5424,10 @@ function bootstrapLayer2(): void {
     // 顶级分区按同项目槽位重排：同项目顶级分区按 sortOrder 排序后填回各自原槽位，不打乱不同项目的既有交错顺序。
     const projectRootSlots = new Map<string, number[]>();
     rootOrder.forEach((item, idx) => {
-      const slots = projectRootSlots.get(item.projectKey) ?? [];
+      const canonicalFolderProject = resolveCanonicalKey(item.projectKey);
+      const slots = projectRootSlots.get(canonicalFolderProject) ?? [];
       slots.push(idx);
-      projectRootSlots.set(item.projectKey, slots);
+      projectRootSlots.set(canonicalFolderProject, slots);
     });
     const sortedRoots = [...rootOrder];
     for (const slots of projectRootSlots.values()) {
@@ -5395,7 +5438,7 @@ function bootstrapLayer2(): void {
     const folders: ContextMenuSessionTaxonomyContext['folders'] = [];
     const visit = (folder: (typeof rawFolders)[number], names: string[]) => {
       const nextNames = [...names, folder.name];
-      folders.push({ id: folder.id, projectKey: folder.projectKey, path: nextNames.join(' / '), color: folder.color, depth: nextNames.length - 1 });
+      folders.push({ id: folder.id, projectKey: resolveCanonicalKey(folder.projectKey), path: nextNames.join(' / '), color: folder.color, depth: nextNames.length - 1 });
       const children = [...(childrenByParent.get(folder.id) ?? [])].sort(compareMenuFolders);
       for (const child of children) visit(child, nextNames);
     };
@@ -5408,7 +5451,13 @@ function bootstrapLayer2(): void {
     const result = await requestBridge<Layer2BridgeResponses['session_taxonomy_result']>('session_taxonomy', payload, 'session_taxonomy_result');
     if (disposed) return null;
     if (!result?.data?.ok) { showHostToast(result?.data?.error || cdpT('分类操作失败，请重试', 'Taxonomy action failed, please retry')); return null; }
-    if (result.data.store) applySwitcherData({ taxonomy: result.data.store });
+    if (result.data.store) {
+      applySwitcherData({
+        taxonomy: result.data.store,
+        ...(result.data.projectLabels ? { projectLabels: result.data.projectLabels } : {}),
+        ...(result.data.projectAliases ? { projectAliases: result.data.projectAliases } : {})
+      });
+    }
     return result.data;
   };
   const sessionAction = async (payload: { conversationId: string; title?: string; pinned?: boolean; starred?: boolean; archived?: boolean }) => {
@@ -5907,6 +5956,17 @@ function bootstrapLayer2(): void {
     if (action.type === 'localization_updated') {
       syncLayer2LocalizationState(action.localization, action.customLocalePack);
       return { ok: true, message: 'localization_updated' };
+    }
+    if (action.type === 'taxonomy_updated') {
+      if (action.taxonomy) {
+        applySwitcherData({
+          taxonomy: action.taxonomy,
+          ...(action.projectLabels ? { projectLabels: action.projectLabels } : {}),
+          ...(action.projectAliases ? { projectAliases: action.projectAliases } : {})
+        });
+      }
+      if (!cachedSwitcherData?.sessions?.length) void refreshSwitcher();
+      return { ok: true, message: 'taxonomy_updated' };
     }
     switch (action.type) {
       case 'file_quicklook_result':

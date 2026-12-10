@@ -7,6 +7,13 @@ import { fetchConversationRunState } from '../core/ls-client.js';
 import { QuotaService } from '../core/quota-service.js';
 import { scanStorageWaste, cleanStorageItems } from '../core/cache-cleaner.js';
 import { controlTaxonomy, validateInput } from '../core/control-actions.js';
+import { probeAgyCliStatusAsync } from '../core/agy-cli.js';
+import { loadTaxonomyStore } from '../core/session-taxonomy.js';
+import {
+  collectEquivalentProjectKeysForReorder,
+  collectProjectIdentityIndex,
+  normalizeTaxonomyProjectArgs
+} from '../core/taxonomy-project-resolver.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
@@ -57,7 +64,7 @@ import {
 } from '../shared/settings.js';
 import type { UsageTimeRange } from '../shared/types.js';
 import { formatManualLaunchCommand, triggerHostRelaunchForCdp } from '../cdp-layer/host-relauncher.js';
-import type { AutoTitleEffort, AutoTitleRuleMode, AutoTitleRulePresetId, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, PluginSettings, PluginUpdateChannel, PluginUpdateCheckResult, QuotaSnapshot } from '../shared/types.js';
+import type { AutoTitleEffort, AutoTitleRuleMode, AutoTitleRulePresetId, FastSuiteToolsConfig, FastToolLoadingMode, Layer2StatusInfo, OverviewPayload, PluginSettings, PluginUpdateChannel, PluginUpdateCheckResult, QuotaSnapshot, SessionTaxonomyStore } from '../shared/types.js';
 import {
   FAST_TOOL_DEFINITIONS,
   handleApplyEdits,
@@ -594,6 +601,7 @@ async function buildOverviewFresh(
     || options?.activeTab === 'diagnostics' || options?.activeTab === 'hooks');
   const preferredWorkspaceDir = includeDiagnostics ? resolvePreferredWorkspaceDir(activeSession?.conversationId) : '';
   const recentWorkspaces = mode === 'dashboard' ? analyticsService.listRecentWorkspaces(10) : [];
+  const agyCliStatus = mode === 'dashboard' ? await probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }) : undefined;
   const detailedUsage = null;
   const titleState = activeSession && isSafeConversationId(activeSession.conversationId)
     ? loadThreadState(dataDir, activeSession.conversationId)
@@ -608,6 +616,7 @@ async function buildOverviewFresh(
     activeSession,
     taskProgress,
     recentWorkspaces,
+    ...(agyCliStatus ? { agyCliStatus } : {}),
     conflictDoctor: includeDiagnostics ? getConflictDoctor(preferredWorkspaceDir || process.cwd(), options?.forceRefresh, uiLocale) : null,
     detailedUsage,
     richUsage,
@@ -651,23 +660,20 @@ async function handleStageTools(name: string, args: Record<string, unknown>) {
       }
       case 'app_session_taxonomy': {
         validateInput(args, { action: 'string' }, ['action']);
-        const taxonomyRes = await controlTaxonomy(dataDir, args, searchService);
-        // 附加项目友好名称映射，供设置页分区列表与归类规则展示可读项目名。
-        const projectLabels: Record<string, string> = {};
-        const labelRanks = new Map<string, number>();
-        for (const row of analyticsService.readSummariesMap().values()) {
-          const pid = (row.projectId || '').trim();
-          if (!pid) continue;
-          const wsPath = row.workspacePaths?.find((value) => value.trim())?.trim() || '';
-          const dirName = wsPath ? basename(wsPath) : '';
-          const label = (row.projectLabel || '').trim();
-          const rank = label ? (label !== dirName ? 2 : 1) : 0;
-          if ((label || dirName) && (!Object.hasOwn(projectLabels, pid) || rank > (labelRanks.get(pid) ?? -1))) {
-            projectLabels[pid] = label || dirName;
-            labelRanks.set(pid, rank);
-          }
-        }
-        result = { ...taxonomyRes, projectLabels };
+        const summaries = analyticsService.readSummariesMap();
+        const currentStore = loadTaxonomyStore(dataDir);
+        const beforeIndex = collectProjectIdentityIndex(summaries, [], currentStore);
+        const normalizedArgs = normalizeTaxonomyProjectArgs(args, currentStore, beforeIndex);
+        const equivalentProjectKeys = collectEquivalentProjectKeysForReorder(normalizedArgs, currentStore, beforeIndex);
+        const taxonomyRes = await controlTaxonomy(dataDir, normalizedArgs, searchService, { equivalentProjectKeys });
+        const nextStore = (taxonomyRes.store as SessionTaxonomyStore | undefined) ?? currentStore;
+        const afterIndex = collectProjectIdentityIndex(summaries, [], nextStore);
+        // 附加项目友好名称与路径别名映射，供设置页分区列表、下拉项与归类规则展示可读项目名并对齐官方 UUID。
+        result = {
+          ...taxonomyRes,
+          projectLabels: afterIndex.projectLabels,
+          projectAliases: afterIndex.projectAliases
+        };
         break;
       }
       default: throw new Error('未知内部工具');

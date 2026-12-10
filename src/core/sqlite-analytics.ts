@@ -21,6 +21,7 @@ import type {
   UsageTrendBucket
 } from '../shared/types.js';
 import { isSafeConversationId } from '../shared/security-utils.js';
+import { normalizeWorkspacePathKey, UUID_RE } from './taxonomy-project-resolver.js';
 import {
   decodeDurationMs,
   decodeFields,
@@ -646,27 +647,31 @@ export class SqliteAnalyticsService {
   }
 
   /**
-   * 列出本地近期真实存在的项目工作区目录（过滤临时目录与不存在路径），供工作区浏览器与 Git 漂移一键切换
+   * 列出本地近期真实存在的项目工作区目录（过滤临时目录与不存在路径），供工作区浏览器、设置页分区创建与 Git 漂移一键切换
    */
-  listRecentWorkspaces(limit = 10): Array<{ name: string; path: string }> {
+  listRecentWorkspaces(limit = 10): Array<{ name: string; path: string; projectId?: string; sharedProjects?: boolean }> {
     const summaries = this.readSummariesMap();
-    const byPath = new Map<string, { name: string; path: string; lastModifiedMs: number }>();
+    const byPath = new Map<string, { name: string; path: string; lastModifiedMs: number; projectIds: Set<string> }>();
     const home = homedir();
-    // 先按路径去重并记录最新修改时间，再仅对唯一候选路径做目录存在性检查，避免数百同项目会话重复 syscall
+    // 先按规范化路径去重并记录最新修改时间，再仅对唯一候选路径做目录存在性检查，避免数百同项目会话重复 syscall
     for (const row of summaries.values()) {
       const paths = row.workspacePaths ?? [];
+      const rowPid = (row.projectId || '').trim();
       for (const p of paths) {
         if (!p || p === home || p === '/' || SqliteAnalyticsService.isTempWorkspacePath(p)) continue;
-        const prev = byPath.get(p);
+        const normKey = normalizeWorkspacePathKey(p) || p;
+        const prev = byPath.get(normKey);
+        const projectIds = prev?.projectIds ?? new Set<string>();
+        if (UUID_RE.test(rowPid)) projectIds.add(rowPid);
         if (!prev || row.lastModifiedMs > prev.lastModifiedMs) {
           const base = basename(p) || p;
           const label = row.projectLabel && row.projectLabel !== base ? `${row.projectLabel} (${base})` : base;
-          byPath.set(p, { name: label, path: p, lastModifiedMs: row.lastModifiedMs });
+          byPath.set(normKey, { name: label, path: p, lastModifiedMs: row.lastModifiedMs, projectIds });
         }
       }
     }
     const maxItems = Math.max(1, limit);
-    const out: Array<{ name: string; path: string }> = [];
+    const out: Array<{ name: string; path: string; projectId?: string; sharedProjects?: boolean }> = [];
     for (const candidate of [...byPath.values()].sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)) {
       if (out.length >= maxItems) break;
       try {
@@ -674,7 +679,14 @@ export class SqliteAnalyticsService {
       } catch {
         continue;
       }
-      out.push({ name: candidate.name, path: candidate.path });
+      const uniquePid = candidate.projectIds.size === 1 ? candidate.projectIds.values().next().value : undefined;
+      const sharedProjects = candidate.projectIds.size > 1;
+      out.push({
+        name: candidate.name,
+        path: candidate.path,
+        ...(uniquePid ? { projectId: uniquePid } : {}),
+        ...(sharedProjects ? { sharedProjects: true } : {})
+      });
     }
     return out;
   }

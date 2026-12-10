@@ -62,6 +62,7 @@ import { ModelLabWidget } from './model-lab.js';
 import {
   renderSettingsView,
   renderSettingsSearchResults,
+  resolveSettingsCanonicalProjectKey,
   type FastActionOutputState,
   type SettingsSectionId
 } from './settings-view.js';
@@ -143,6 +144,7 @@ let titleTestReqSeq = 0;
 let defaultModelTip = '';
 let taxonomyStore: SessionTaxonomyStore | null = null;
 let taxonomyProjectLabels: Record<string, string> = {};
+let taxonomyProjectAliases: Record<string, string> = {};
 let taxonomyLoading = false;
 let taxonomyFoldersTip = '';
 let taxonomyRulesTip = '';
@@ -706,6 +708,7 @@ async function controlTaxonomy(
     ok: boolean;
     store?: SessionTaxonomyStore;
     projectLabels?: Record<string, string>;
+    projectAliases?: Record<string, string>;
     error?: string;
     syncWarning?: string;
   }>('app_session_taxonomy', { action, ...args });
@@ -713,6 +716,7 @@ async function controlTaxonomy(
   if (res?.ok && res.store && Array.isArray(res.store.autoRules) && Array.isArray(res.store.folders) && Array.isArray(res.store.tags)) {
     taxonomyStore = res.store;
     if (res.projectLabels && typeof res.projectLabels === 'object') taxonomyProjectLabels = res.projectLabels;
+    if (res.projectAliases && typeof res.projectAliases === 'object') taxonomyProjectAliases = res.projectAliases;
     if (action === 'upsert_rule' && !(args.rule as { id?: string })?.id) resetRuleForm = true;
     if (action === 'create_folder') resetFolderForm = true;
     if (action === 'rename_folder' || action === 'delete_folder') folderEditingId = null;
@@ -730,8 +734,13 @@ async function controlTaxonomy(
 
 function sortedSiblingFolderIds(projectKey: string, parentId: string | null): string[] {
   const folders = taxonomyStore?.folders ?? [];
+  const targetCanonical = resolveSettingsCanonicalProjectKey(projectKey, taxonomyProjectAliases);
   return folders
-    .filter((item) => item.projectKey === projectKey && (item.parentId ?? null) === (parentId || null))
+    .filter(
+      (item) =>
+        resolveSettingsCanonicalProjectKey(item.projectKey, taxonomyProjectAliases) === targetCanonical &&
+        (item.parentId ?? null) === (parentId || null)
+    )
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
     .map((item) => item.id);
 }
@@ -815,7 +824,12 @@ function bindStageEvents(): void {
     const name = value('folder-create-name').trim();
     const parentId = value('folder-create-parent').trim() || null;
     const parentFolder = parentId ? taxonomyStore?.folders.find((item) => item.id === parentId) : undefined;
-    const projectKey = parentFolder?.projectKey || value('folder-create-project').trim() || overview?.recentWorkspaces?.[0]?.path || '';
+    const projectKey =
+      parentFolder?.projectKey ||
+      value('folder-create-project').trim() ||
+      overview?.recentWorkspaces?.[0]?.projectId ||
+      overview?.recentWorkspaces?.[0]?.path ||
+      '';
     if (!name || !projectKey) {
       taxonomyFoldersTip = stageText('required', '请填写所有必填字段。');
       const out = document.getElementById('folders-action-out');
@@ -1252,7 +1266,7 @@ function render(): void {
       webhookUrlDraft,
       mascotModelDraft,
       autoTitleModelDraft,
-      taxonomyStore, taxonomyProjectLabels, taxonomyLoading, taxonomyFoldersTip, taxonomyRulesTip, folderEditingId,
+      taxonomyStore, taxonomyProjectLabels, taxonomyProjectAliases, taxonomyLoading, taxonomyFoldersTip, taxonomyRulesTip, folderEditingId,
       storageScan, storageScanning, storageCleaning, storageSelectedIds, storageConfirmOpen, storageTip,
       conflictDoctorLoading,
       pluginUpdateCheck,

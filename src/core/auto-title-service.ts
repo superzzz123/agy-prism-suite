@@ -6,7 +6,7 @@
 // 4. 同项目已有标题冲突自动二次避重 + 独立调用统计账本 + 官方 ConversationService 写回
 
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -41,6 +41,7 @@ import type {
   AutoTitleUsageStats
 } from '../shared/types.js';
 import { callConversationServiceRpc } from './ls-client.js';
+import { formatMissingAgyCliError, resolveAgyCliInvocation } from './agy-cli.js';
 
 export {
   AUTO_TITLE_MODEL_PRESETS,
@@ -419,28 +420,6 @@ export function buildAutoTitlePrompt(params: {
   return { prompt, ruleMode: effectiveRuleMode, rulePreset: preset.id, ruleLabel };
 }
 
-function findAgyBinary(): string | null {
-  const candidates = [
-    process.env.AGY_BIN?.trim(),
-    ...(process.platform === 'win32' && process.env.LOCALAPPDATA
-      ? [join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe')]
-      : []),
-    '/opt/homebrew/bin/agy',
-    '/usr/local/bin/agy',
-    'agy'
-  ].filter((c): c is string => Boolean(c));
-
-  for (const cand of candidates) {
-    try {
-      execFileSync(cand, ['--version'], { timeout: 2500, stdio: 'ignore', windowsHide: true });
-      return cand;
-    } catch {
-      // 继续探测下一个候选
-    }
-  }
-  return null;
-}
-
 function resolveTimeoutSecForEffort(effort: AutoTitleEffort): number {
   if (effort === 'low') return 50;
   if (effort === 'medium') return 75;
@@ -452,9 +431,9 @@ function invokeAgyNamingModel(
   cliModel: string,
   effort: AutoTitleEffort
 ): Promise<{ ok: true; data: ModelInvokeResult } | { ok: false; error: string }> {
-  const agyBin = findAgyBinary();
-  if (!agyBin) {
-    return Promise.resolve({ ok: false, error: '未找到本机 agy CLI 可执行文件' });
+  const agyInv = resolveAgyCliInvocation();
+  if (!agyInv) {
+    return Promise.resolve({ ok: false, error: formatMissingAgyCliError() });
   }
 
   // 彻底剥离 6 个桌面端宿主环境变量并设 Worker 标志，杜绝递归与会话串扰
@@ -478,8 +457,9 @@ function invokeAgyNamingModel(
   return new Promise((resolvePromise) => {
     // 重要：不传 -p 参数，改用纯 --input-format text 从 stdin 管道读入 Prompt，且采用异步 spawn 不阻塞 MCP Server 事件循环
     const child = spawn(
-      agyBin,
+      agyInv.command,
       [
+        ...agyInv.prefixArgs,
         '--input-format', 'text',
         '--output-format', 'json',
         '--json-schema', TITLE_JSON_SCHEMA,

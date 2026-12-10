@@ -1258,6 +1258,13 @@ export interface Layer2StatusInfo {
   updatedAtMs: number;
 }
 
+export interface AgyCliStatus {
+  available: boolean;
+  path?: string;
+  version?: string;
+  checkedAtMs: number;
+}
+
 export interface OverviewPayload {
   mode: 'monitor' | 'dashboard';
   activeTab?: string;
@@ -1267,7 +1274,8 @@ export interface OverviewPayload {
   quota: QuotaSnapshot;
   activeSession: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
-  recentWorkspaces?: Array<{ name: string; path: string }>;
+  recentWorkspaces?: Array<{ name: string; path: string; projectId?: string; sharedProjects?: boolean }>;
+  agyCliStatus?: AgyCliStatus;
   conflictDoctor?: ConflictDoctorReport | null;
   detailedUsage?: DetailedUsageBundle | null;
   richUsage?: RichUsageDashboardData | null;

@@ -524,7 +524,7 @@ test('Stage 2A Sidecar：配置热重载、九类桥接回执、跨文档失效�
   assert.deepEqual(updates.at(-1).annotations, { conversationGroupId: folder.id, tags: ['标签'] });
   const switcher = await dispatch('list_switcher_sessions', { filter: 'sample', maxFiles: 10 });
   assert.equal(switcher.type, 'switcher_sessions_result');
-  assert.deepEqual(Object.keys(switcher.data).sort(), ['ok', 'sessions', 'taxonomy', 'activeProject', 'projectLabels', 'rootDir', 'files', 'fileTree', 'radarCounts', 'generatedAtMs'].sort());
+  assert.deepEqual(Object.keys(switcher.data).sort(), ['ok', 'sessions', 'taxonomy', 'activeProject', 'projectLabels', 'projectAliases', 'rootDir', 'files', 'fileTree', 'radarCounts', 'generatedAtMs'].sort());
   assert.equal(switcher.data.sessions.find((item) => item.conversationId === 'session-a').folderId, folder.id);
   assert.equal(switcher.data.files[0].relPath, 'sample.ts');
   assert.equal(switcher.data.activeProject, 'project-a');

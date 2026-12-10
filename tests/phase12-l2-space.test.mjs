@@ -3003,3 +3003,113 @@ test('项目行其他状态多选菜单：连续勾选保活、需关注快捷�
   assert.equal(h.listenerCount(), 0);
   assert.equal(h.timers.size, 0);
 });
+
+test('侧栏控制器混合原键分区排序：历史路径分区与新 UUID 分区共存时上下移与拖拽输出统一 UUID projectKey 及完整兄弟顺序，跨项目严格拦截', (t) => {
+  const h = domHarness(t);
+  nativeSidebar(h);
+  const uuid = 'c0f80911-7432-4f95-b49c-5b7ecd9e9e6d';
+  const uuidOther = '99999999-8888-4777-8666-555555555555';
+  const legacyPath = '/Users/dev/work/home-repo';
+  const reordered = [];
+  const dropped = [];
+
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: {
+      activeProject: uuid,
+      projectLabels: { [uuid]: 'home-repo', [uuidOther]: 'other-repo' },
+      projectAliases: { [legacyPath]: uuid },
+      taxonomy: taxonomy({
+        folders: [
+          folder('f-legacy', null, { projectKey: legacyPath, name: '历史路径分区', sortOrder: 0 }),
+          folder('f-uuid', null, { projectKey: uuid, name: '新版 UUID 分区', sortOrder: 1 }),
+          folder('f-other', null, { projectKey: uuidOther, name: '他项目分区', sortOrder: 0 })
+        ]
+      }),
+      sessions: [
+        session('s-home', { projectId: uuid, projectKey: uuid, workspace: 'home-repo', folderId: 'f-legacy' }),
+        session('s-other', { projectId: uuidOther, projectKey: uuidOther, workspace: 'other-repo', folderId: 'f-other' })
+      ]
+    },
+    onReorderFolders: (payload) => { reordered.push(payload); },
+    onDropAction: (action) => { dropped.push(action); }
+  });
+  h.cleanup.push(() => controller.dispose());
+
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  const homeGroup = root.querySelector(`[data-project-group="${uuid}"]`);
+  assert.ok(homeGroup, '历史路径分区与 UUID 分区应合并在统一 UUID 项目分组下');
+  assert.equal(root.querySelector(`[data-project-group="${legacyPath}"]`), null, '不得渲染历史路径幽灵分组');
+  const orderedRoots = [...homeGroup.children]
+    .filter((el) => el.dataset?.folderNode)
+    .map((el) => el.dataset.folderNode);
+  assert.deepEqual(orderedRoots, ['f-legacy', 'f-uuid']);
+
+  // 1. 按钮下移（reorderSiblingFolder）：混合原键兄弟应输出归一化 UUID projectKey 与完整互换顺序
+  const legacyDetails = root.querySelector('[data-folder-node="f-legacy"]');
+  const uuidDetails = root.querySelector('[data-folder-node="f-uuid"]');
+  const otherDetails = root.querySelector('[data-folder-node="f-other"]');
+  const legacyDown = legacyDetails.querySelector('button[data-tree-action="move-folder-down"]');
+  assert.equal(legacyDown.hasAttribute('disabled'), false);
+  h.emit(root, 'click', { target: legacyDown });
+  assert.deepEqual(reordered.at(-1), {
+    projectKey: uuid,
+    parentId: null,
+    orderedFolderIds: ['f-uuid', 'f-legacy']
+  });
+
+  // 2. 快捷键 Alt+ArrowUp 上移新版 UUID 分区（越过历史路径分区）
+  const uuidSummary = uuidDetails.querySelector('summary');
+  uuidSummary.focus();
+  const keyEv = treeKey(h, root, 'ArrowUp', uuidSummary, { altKey: true });
+  assert.equal(keyEv.defaultPrevented, true);
+  assert.deepEqual(reordered.at(-1), {
+    projectKey: uuid,
+    parentId: null,
+    orderedFolderIds: ['f-uuid', 'f-legacy']
+  });
+
+  // 3. 拖拽新版 UUID 分区到历史路径分区上半区（resolveDrop 放行同项目混合原键互换）
+  const legacySummary = legacyDetails.querySelector('summary');
+  legacySummary.rect = { left: 0, top: 100, right: 200, bottom: 126, width: 200, height: 26 };
+  uuidSummary.rect = { left: 0, top: 130, right: 200, bottom: 156, width: 200, height: 26 };
+  const dt = { effectAllowed: '', dropEffect: '', data: {}, setData(k, v) { this.data[k] = v; } };
+  h.emit(root, 'dragstart', { target: uuidSummary, dataTransfer: dt });
+  const overBefore = h.emit(h.doc, 'dragover', { target: legacySummary, path: [legacySummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.equal(overBefore.defaultPrevented, true);
+  assert.equal(legacySummary.dataset.dropPosition, 'before');
+  h.emit(h.doc, 'drop', { target: legacySummary, path: [legacySummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.deepEqual(dropped.at(-1), {
+    type: 'reorder_folders',
+    conversationIds: [],
+    projectKey: uuid,
+    parentId: null,
+    folderId: 'f-uuid',
+    orderedIds: ['f-uuid', 'f-legacy']
+  });
+
+  // 4. 反向拖拽历史路径分区到新版 UUID 分区下半区
+  h.emit(root, 'dragstart', { target: legacySummary, dataTransfer: dt });
+  const overAfter = h.emit(h.doc, 'dragover', { target: uuidSummary, path: [uuidSummary, root, root.host], clientY: 152, dataTransfer: dt });
+  assert.equal(overAfter.defaultPrevented, true);
+  assert.equal(uuidSummary.dataset.dropPosition, 'after');
+  h.emit(h.doc, 'drop', { target: uuidSummary, path: [uuidSummary, root, root.host], clientY: 152, dataTransfer: dt });
+  assert.deepEqual(dropped.at(-1), {
+    type: 'reorder_folders',
+    conversationIds: [],
+    projectKey: uuid,
+    parentId: null,
+    folderId: 'f-legacy',
+    orderedIds: ['f-uuid', 'f-legacy']
+  });
+
+  // 5. 跨项目拖拽（uuidOther -> legacyPath）必须严格拦截
+  const dropCountBeforeCross = dropped.length;
+  const otherSummary = otherDetails.querySelector('summary');
+  h.emit(root, 'dragstart', { target: otherSummary, dataTransfer: dt });
+  const overCross = h.emit(h.doc, 'dragover', { target: legacySummary, path: [legacySummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.equal(overCross.defaultPrevented, false);
+  h.emit(h.doc, 'drop', { target: legacySummary, path: [legacySummary, root, root.host], clientY: 105, dataTransfer: dt });
+  assert.equal(dropped.length, dropCountBeforeCross, '跨项目分区拖拽不得产出排序动作');
+});
