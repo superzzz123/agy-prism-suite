@@ -6,14 +6,27 @@
 
 ## [Unreleased]
 
+<!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
+
+## [0.5.0] - 2026-12-10
+
 ### 新增
-- **Antigravity v2.39 Fork & Git Worktree 全链路适配**：新增只读 Fork 血缘解析器与全链路双轨去重防双倍计费；Git Worktree 自动归并主仓、支持同名文件对比与孤儿 Worktree 安全盘点清理；侧栏分区树支持分支与 `/btw` 旁白缩进折叠谱系树、新建 Fork 自动继承父分区标签、右键 Fork、FIFO 防跳动稳定排序与一键清除已读；并修复全主题 v2.39 29px `Forked from` 顶栏溢出。
-- **分区树 5 项高频效率增强**：新增分区默认排在同级首位；支持侧栏全部展开/全部折叠；修复空白会话跨分区新建产生的空壳冲突（改为原地迁移分区）；接入官方 `delete_conversations` 永久删除；支持 `Ctrl/Cmd + Shift` 多选批量调整分区。
-- **OKLCH 5 阶光学表面、Smoked Obsidian 精修与动效氛围体系**：旗舰主题升级 OKLCH 低彩度 5 阶表面梯队，新增亮暗自适应银钛单色 (`mono`)、3 档同心圆角阶梯、4 档光学氛围强度与全宿主变量桥接；推出独立秒级热切的 Smoked Obsidian 纯 CSS 组件精修层（3 档用户气泡含棱镜镂空细边、去双框、键帽背光、静态蓝噪纹、零全局模糊）；新增预编译物理弹簧 `linear(...)` + 径向 `startViewTransition`、`CSS.highlights` 五级水墨流式淡入、合规轻壁纸氛围层（`Alt+Shift+V` 按住鉴赏）与 Ghost Transparency 幽灵透视调参、桌宠 `source-atop` 环境反光与流光边框粗细实时预览。
+- **Antigravity v2.39 Fork & Git Worktree 全链路适配**：新增只读 Fork 血缘解析器与全链路双轨去重防双倍计费；Git Worktree 自动归并主仓、支持同名文件对比与托管目录孤儿 Worktree 安全盘点清理；侧栏分区树支持分支与 `/btw` 旁白缩进折叠谱系树、新建 Fork 自动继承父分区标签、对话右键直复宿主原生 Fork 二级菜单、FIFO 防跳动稳定排序与一键清除已读；并修复全主题 v2.39 29px `Forked from` 顶栏溢出。
+- **分区树高频效率增强**：新增分区默认排在同级首位；支持侧栏全部展开/全部折叠与默认前 10 条分页展开；修复空白会话跨分区新建产生的空壳冲突（改为原地迁移分区）；接入官方 `delete_conversations` 永久删除；支持 `Ctrl/Cmd + Shift` 多选批量调整分区。
+- **OKLCH 5 阶光学表面、Smoked Obsidian 精修与动效氛围体系**：旗舰主题升级 OKLCH 低彩度 5 阶表面梯队，新增亮暗自适应银钛单色 (`mono`)、3 档同心圆角阶梯、4 档光学氛围强度与全宿主变量桥接；推出独立秒级热切的 Smoked Obsidian 纯 CSS 组件精修层（3 档内层用户气泡、键帽背光、静态蓝噪纹、零全局模糊）；新增预编译物理弹簧 `linear(...)` + 径向 `startViewTransition`、`CSS.highlights` 五级水墨流式淡入、合规轻壁纸氛围层（`Alt+Shift+V` 按住鉴赏）与 Ghost Transparency 幽灵透视调参、桌宠 `source-atop` 环境反光与流光边框粗细实时预览。
+- **空白新建对话光学 Studio 工作台与交互升级**：新建空白对话新增四 Tab 锁定尺寸 Studio 卡片工作台；重构思考等级切换为上下结构并加高光学滑轨；优化侧栏/补全菜单/右键菜单实底高对比高亮并移除选中行左侧强调色条；降低桌宠与分支胶囊层级并支持模型/思考弹窗自动退让。
 - **官方 `aux_pane` 侧边栏复用、Hooks `user_markdown` 与实用工作流闭环**：`open_prism_dashboard` 复用支持官方 `global` + `aux_pane` 双入口（窄宽侧栏自动切换紧凑会话脉冲视图，免 CDP 开箱即用）；`SessionStart` / `PreInvocation` 钩子输出官方 `metadata.user_markdown`；新增构建期 `:is()` 扁平化与零顶层 `:has()` 静态门禁、`PrismDomBus` 与 Canvas 15s VRAM 回收、`routedModel` 灰路由微标（`⚡`）、临界上下文自动 `/compact` 守卫（默认关闭）、隐藏 v2.38+ 原生语音按钮开关，以及跨重启脱敏草稿保护与输入框顶部 Git/Worktree 分支微胶囊。
 
 ### 优化
+- **Antigravity v2.37–v2.39 兼容与安全底盘加固**：建立集中式三层宿主选择器真源、跨平台路径↔UUID 双向归一化与统一 `agy` CLI 探测；自更新改为纯 Node TAR/PAX 解析与 `releases.atom` 限流回退；加固 `fast-tools` 只读 Git 白名单、Stdio 分片帧协议、重启熔断守卫及配额周窗/Ultra/BYOK 识别。
 - **Fork 增量自动命名与压缩恢复边界隔离**：Fork 自动命名只采分叉后的增量对话；压缩恢复自动跳过分叉前父会话旧检查点，并将主仓文件路径安全重映射至当前 Git Worktree；关闭宿主界面翻译时立即断开 `MutationObserver` 实现零流式开销。
+
+### 修复
+- **Fork 去重缓存击穿与磁盘索引污染修复**：修复历史聚合命中 `dbCache` 时跳过 Fork 前缀切分导致的双倍计费与父会话归零漂移，并升级磁盘统计索引版本号使旧缓存自动失效重扫。
+- **原生 Fork 菜单防误删与并发竞态修复**：禁止在未过滤的一级原生菜单上按索引回退点击（杜绝文案变化时误触删除/归档项），补齐文档级串行队列、引用计数遮罩、过时探测取消与关闭动画期防反手重开保护。
+- **跨项目新建会话与孤儿 Worktree 安全边界修复**：跨项目新建会话不再静默删除已有未发言/已加标签/超期草稿会话；孤儿 Worktree 扫描与清理严格锁定在 Antigravity 托管 `worktrees/` 目录内，新增 gitignored 本地资产（如 `.env`）与 detached HEAD 独有本地提交保护，并移除可能波及离线手工工作树的主仓全局 `git worktree prune`。
+- **CDP 顶层 Frame 守卫与抗 ReDoS 正则加固**：为注入引导脚本与客户端补齐双重顶层 Frame 守卫，加固 `Runtime.bindingCalled` 权威 `mainContextId` 校验防子 `<iframe>` 抢占，收紧 `file://`/`vscode-file://` 仅放行 Antigravity 安装包内壳；修复抗 ReDoS 正则校验的括号子组、`|` 分支重置与串联分支分组绕过漏洞。
+- **桌面交互与宿主适配修复**：修复误排除 `aux-pane-split` 导致主输入框监控条与宠物消失、选中会话时新建导致侧栏双高亮、草稿恢复误触发与跨会话串台、斜杠与选项补全菜单高亮对比过低及弹出菜单穿透问题。
 
 ## [0.4.1] - 2026-12-09
 
