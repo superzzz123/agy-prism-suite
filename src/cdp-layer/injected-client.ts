@@ -908,10 +908,12 @@ function buildHostSafeCss(
   const accentPalette = resolveAccentPalette(accentPreset, isDark);
   const accentRgb = accentPalette.rgb;
   const opaquePopupBg = resolveOpaquePopupBg(themeMode, isDark);
-  const menuHoverBg = isDark ? `rgba(${accentRgb}, 0.24)` : `rgba(${accentRgb}, 0.14)`;
-  const menuHoverRing = isDark ? `rgba(${accentRgb}, 0.46)` : `rgba(${accentRgb}, 0.34)`;
+  const menuHoverBg = isDark ? `rgba(${accentRgb}, 0.26)` : `rgba(${accentRgb}, 0.15)`;
+  const menuHoverRing = isDark ? `rgba(${accentRgb}, 0.52)` : `rgba(${accentRgb}, 0.36)`;
   const menuHoverBar = accentPalette.hex;
-  const menuSelectedBg = isDark ? `rgba(${accentRgb}, 0.18)` : `rgba(${accentRgb}, 0.11)`;
+  const menuSelectedBg = isDark ? `rgba(${accentRgb}, 0.22)` : `rgba(${accentRgb}, 0.13)`;
+  const menuSelectedRing = isDark ? `rgba(${accentRgb}, 0.44)` : `rgba(${accentRgb}, 0.30)`;
+  const menuGhostHoverBg = isDark ? `rgba(${accentRgb}, 0.09)` : `rgba(${accentRgb}, 0.06)`;
   const menuHoverFg = isDark ? '#f8fafc' : '#0f172a';
   const menuDangerBg = isDark ? 'rgba(244, 63, 94, 0.22)' : 'rgba(225, 29, 72, 0.12)';
   const menuDangerRing = isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.34)';
@@ -924,7 +926,9 @@ function buildHostSafeCss(
   [data-base-ui-portal],
   [data-floating-ui-portal],
   [data-radix-popper-content-wrapper],
-  [data-radix-portal] {
+  [data-radix-portal],
+  [data-mention-menu],
+  [data-testid="slash-command-menu"] {
     --glass: ${opaquePopupBg} !important;
     --popover: ${opaquePopupBg} !important;
     --card: ${opaquePopupBg} !important;
@@ -932,9 +936,9 @@ function buildHostSafeCss(
   [data-base-ui-portal] [role="menu"],
   [data-base-ui-portal] [role="listbox"],
   [data-base-ui-portal] [role="dialog"],
-  [data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"]),
-  [data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"]),
-  [data-base-ui-portal] [data-side] > div:not([role="tooltip"]),
+  [data-base-ui-portal] [data-side] > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
+  [data-base-ui-portal] [data-side] > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
+  [data-base-ui-portal] [data-side] > div:not([role="tooltip"]):not([role="menuitem"]):not([role="option"]),
   [data-base-ui-portal] [data-popup]:not([role="tooltip"]),
   [data-floating-ui-portal] [role="menu"],
   [data-floating-ui-portal] [role="listbox"],
@@ -946,6 +950,8 @@ function buildHostSafeCss(
   [data-radix-portal] [role="listbox"],
   [data-radix-portal] [role="dialog"],
   [data-radix-menu-content],
+  [data-mention-menu],
+  [data-testid="slash-command-menu"],
   body > [role="menu"],
   body > [role="listbox"],
   .context-view .monaco-menu-container,
@@ -969,18 +975,33 @@ function buildHostSafeCss(
   [data-radix-popper-content-wrapper] [role="menu"],
   [data-radix-popper-content-wrapper] [role="listbox"],
   [data-radix-menu-content],
+  [data-mention-menu],
+  [data-testid="slash-command-menu"],
   [data-testid="model-selector-menu"],
   [data-testid="model-selector-popover"] {
     opacity: 1 !important;
   }
-  /* 宿主原生菜单与选项列表高对比选中/悬停/展开高亮（左侧 2.5px 光学指示条 + 清晰强调底色，零重排） */
+  /* 宿主原生菜单与选项列表（含斜杠/技能/@提及 Typeahead）高对比选中/悬停/展开高亮（左侧光学指示条 + 清晰强调底色，零重排） */
   [role="menu"] [role="menuitem"],
   [role="menu"] [role="menuitemcheckbox"],
   [role="menu"] [role="menuitemradio"],
-  [role="listbox"] [role="option"] {
+  [role="listbox"] [role="option"],
+  [data-mention-menu] [role="option"],
+  [data-testid="slash-command-menu"] [role="option"],
+  [id^="typeahead-item-"],
+  [role="option"]:where(:not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) {
     border-radius: 6px;
     transition: background-color 110ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 110ms ease, color 110ms ease;
   }
+  /* Tier 1：通用已选中选项态（如选择框当前已选值或无悬停键盘聚焦项） */
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [role="option"][data-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [role="option"][aria-current="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) {
+    background-color: ${menuSelectedBg} !important;
+    box-shadow: inset 0 0 0 1px ${menuSelectedRing}, inset 3px 0 0 ${menuHoverBar} !important;
+    color: ${menuHoverFg} !important;
+  }
+  /* Tier 2：活跃焦点态（悬停 / 键盘上下键选中 / 菜单展开 / Typeahead 当前候选焦点） */
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled]):hover,
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
   [role="menu"] [role="menuitem"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
@@ -992,18 +1013,70 @@ function buildHostSafeCss(
   [role="menu"] [role="menuitemcheckbox"]:not([aria-disabled="true"])[data-highlighted],
   [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"]):hover,
   [role="menu"] [role="menuitemradio"]:not([aria-disabled="true"])[data-highlighted],
-  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled]):hover,
-  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled])[data-highlighted],
-  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled])[data-active],
-  [role="listbox"] [role="option"]:not([aria-disabled="true"]):not([data-disabled]):focus-visible {
+  [role="listbox"] [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [role="listbox"] [role="option"][data-highlighted]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [role="listbox"] [role="option"][data-active]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [role="listbox"] [role="option"]:focus-visible:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [role="option"][data-highlighted]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [role="option"][data-active]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [role="option"]:focus-visible:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])),
+  [id^="typeahead-item-"][role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [id^="typeahead-item-"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [id^="typeahead-item-"][data-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [id^="typeahead-item-"][data-highlighted]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [id^="typeahead-item-"][data-active]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [data-mention-menu] [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  [data-testid="slash-command-menu"] [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"])),
+  .agy-fastpick [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled])) {
     background-color: ${menuHoverBg} !important;
-    box-shadow: inset 0 0 0 1px ${menuHoverRing}, inset 2.5px 0 0 ${menuHoverBar} !important;
+    box-shadow: inset 0 0 0 1px ${menuHoverRing}, inset 3px 0 0 ${menuHoverBar} !important;
     color: ${menuHoverFg} !important;
     outline: none !important;
   }
-  [role="listbox"] [role="option"][aria-selected="true"]:not(:hover):not([data-highlighted]) {
-    background-color: ${menuSelectedBg} !important;
-    box-shadow: inset 2px 0 0 ${menuHoverBar} !important;
+  /* Tier 3：Typeahead 补全列表以 aria-selected="true" 作为唯一键盘/回车焦点：鼠标静置在未选中项上时仅给轻柔底色，避免双高亮混淆 */
+  [id^="typeahead-item-"][role="option"][aria-selected="false"]:hover:where(:not([data-highlighted])),
+  [id^="typeahead-item-"][aria-selected="false"]:hover:where(:not([data-highlighted])),
+  [data-mention-menu] [role="option"][aria-selected="false"]:hover:where(:not([data-highlighted])),
+  [data-testid="slash-command-menu"] [role="option"][aria-selected="false"]:hover:where(:not([data-highlighted])) {
+    background-color: ${menuGhostHoverBg} !important;
+    box-shadow: none !important;
+  }
+  /* 清除宿主 Typeahead/Option 内层整行包装元素（如 div.w-full.bg-secondary）的实色覆盖，确保外层高亮与左侧指示条清晰透出 */
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > div:only-child,
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > button:only-child,
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > a:only-child,
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > .w-full.bg-secondary,
+  [role="option"][aria-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > .cursor-pointer.bg-secondary,
+  [role="option"][data-selected="true"]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > div:only-child,
+  [role="option"][data-highlighted]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > div:only-child,
+  [role="option"][data-active]:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > div:only-child,
+  [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > div:only-child,
+  [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > button:only-child,
+  [role="option"]:hover:where(:not([aria-disabled="true"]):not([data-disabled]):not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) > a:only-child,
+  [id^="typeahead-item-"][aria-selected="true"] > div:only-child,
+  [id^="typeahead-item-"][aria-selected="true"] > div:only-child > div:only-child,
+  [id^="typeahead-item-"][aria-selected="true"] > button:only-child,
+  [id^="typeahead-item-"][aria-selected="true"] .w-full.bg-secondary,
+  [id^="typeahead-item-"][aria-selected="true"] .cursor-pointer.bg-secondary,
+  [id^="typeahead-item-"][aria-selected="true"] .w-full.bg-accent,
+  [id^="typeahead-item-"][aria-selected="true"] .w-full.bg-muted,
+  [data-mention-menu] [role="option"][aria-selected="true"] .w-full.bg-secondary,
+  [data-testid="slash-command-menu"] [role="option"][aria-selected="true"] .w-full.bg-secondary {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [role="menu"] [role="menuitem"],
+    [role="menu"] [role="menuitemcheckbox"],
+    [role="menu"] [role="menuitemradio"],
+    [role="listbox"] [role="option"],
+    [data-mention-menu] [role="option"],
+    [data-testid="slash-command-menu"] [role="option"],
+    [id^="typeahead-item-"],
+    [role="option"]:where(:not([data-testid="menu-category-row"]):not([data-testid*="question-option"])) {
+      transition: none !important;
+    }
   }
   [role="menu"] [role="menuitem"][data-variant="destructive"]:not([aria-disabled="true"]):hover,
   [role="menu"] [role="menuitem"][data-variant="destructive"]:not([aria-disabled="true"])[data-highlighted],
@@ -3387,7 +3460,7 @@ function bootstrapLayer2(): void {
 
   const isComposerTypeaheadMenuOpen = (): boolean => {
     const options = document.querySelectorAll<HTMLElement>(
-      '[role="listbox"] [role="option"][aria-selected="true"], [data-testid*="typeahead"] [role="option"]'
+      '[id^="typeahead-item-"][role="option"], [data-mention-menu] [role="option"], [data-testid="slash-command-menu"] [role="option"], [role="listbox"] [role="option"][aria-selected="true"], [data-testid*="typeahead"] [role="option"]'
     );
     for (const opt of options) {
       const r = opt.getBoundingClientRect?.();

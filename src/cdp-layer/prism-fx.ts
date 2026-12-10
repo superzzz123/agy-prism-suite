@@ -553,6 +553,8 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
   '[data-radix-menu-content]',
   '[role="menu"]',
   '[role="listbox"]',
+  '[data-mention-menu]',
+  '[data-testid="slash-command-menu"]',
   '[data-popup]:not([role="tooltip"])',
   '[data-testid="model-selector-menu"]',
   '[data-testid="model-selector-popover"]',
@@ -1731,7 +1733,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#08090d',
     foreground: '#eceff6',
-    secondary: '#12151e',
+    secondary: '#1a2030',
     secondaryFg: '#dfe5f2',
     muted: '#171b26',
     mutedFg: '#96a0b5',
@@ -1765,7 +1767,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#0b1211',
     foreground: '#e4f0ec',
-    secondary: '#121d1b',
+    secondary: '#192a26',
     secondaryFg: '#d6e7e1',
     muted: '#172623',
     mutedFg: '#8ba89f',
@@ -1799,7 +1801,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#090d1b',
     foreground: '#edf2ff',
-    secondary: '#121932',
+    secondary: '#1a2546',
     secondaryFg: '#dce6ff',
     muted: '#182240',
     mutedFg: '#96a8cf',
@@ -2006,7 +2008,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#242933',
     foreground: '#eceff4',
-    secondary: '#2e3440',
+    secondary: '#394152',
     secondaryFg: '#e5e9f0',
     muted: '#3b4252',
     mutedFg: '#aeb9cc',
@@ -2215,7 +2217,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#181825',
     foreground: '#cdd6f4',
-    secondary: '#1e1e2e',
+    secondary: '#2b2c40',
     secondaryFg: '#cdd6f4',
     muted: '#313244',
     mutedFg: '#a6adc8',
@@ -2249,7 +2251,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#191724',
     foreground: '#e0def4',
-    secondary: '#1f1d2e',
+    secondary: '#2c2940',
     secondaryFg: '#e0def4',
     muted: '#26233a',
     mutedFg: '#9e9ab8',
@@ -2283,7 +2285,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     isDark: true,
     background: '#16161e',
     foreground: '#c0caf5',
-    secondary: '#1a1b26',
+    secondary: '#262a3e',
     secondaryFg: '#c0caf5',
     muted: '#24283b',
     mutedFg: '#9aa5ce',
@@ -2318,7 +2320,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     flat: true,
     background: '#21252b',
     foreground: '#dce1ea',
-    secondary: '#282c34',
+    secondary: '#333945',
     secondaryFg: '#dce1ea',
     muted: '#2f343f',
     mutedFg: '#9da5b4',
@@ -2353,7 +2355,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     flat: true,
     background: '#0d1117',
     foreground: '#e6edf3',
-    secondary: '#161b22',
+    secondary: '#212832',
     secondaryFg: '#e6edf3',
     muted: '#1c2128',
     mutedFg: '#8d96a0',
@@ -2388,7 +2390,7 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     flat: true,
     background: '#09090b',
     foreground: '#fafafa',
-    secondary: '#111113',
+    secondary: '#1d1d22',
     secondaryFg: '#f4f4f5',
     muted: '#18181b',
     mutedFg: '#a1a1aa',
@@ -2867,7 +2869,7 @@ export function buildFullHostThemeCss(
       --glass: ${t.glass} !important;
       --popover: ${t.glass} !important;
       --popover-foreground: ${t.foreground} !important;
-      --accent: ${t.onyxRaised} !important;
+      --accent: ${t.isDark ? t.onyxRaised : t.secondary} !important;
       --accent-foreground: ${t.foreground} !important;
       --glass-border: ${t.glassBorder} !important;
       --glass-highlight: ${t.glassHighlight} !important;
@@ -2891,7 +2893,7 @@ export function buildFullHostThemeCss(
       --vscode-focusBorder: rgba(${accent.rgb}, ${focusAlpha});
       --vscode-widget-border: ${t.border};
       --vscode-list-activeSelectionBackground: ${t.onyxSelected};
-      --vscode-list-hoverBackground: ${t.onyxRaised};
+      --vscode-list-hoverBackground: ${t.isDark ? t.onyxRaised : t.secondary};
       --editor-diff-insertedLineBackground: ${diffAddBg};
       --editor-diff-removedLineBackground: ${diffDelBg};
       --sash-hover-border: ${accent.hex};

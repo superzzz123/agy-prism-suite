@@ -24,12 +24,37 @@ async function importTs(relPath) {
 test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async () => {
   const { buildFullHostThemeCss } = await importTs('src/cdp-layer/prism-fx.ts');
   const { buildMenuCss } = await importTs('src/cdp-layer/context-menus.ts');
+  const { PRISM_THEME_IDS } = await importTs('src/shared/theme-ids.ts');
 
-  for (const theme of ['obsidian', 'crystal', 'mono-dark', 'mono-light']) {
+  const parseHex = (hex) => [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16)
+  ];
+  const colorDelta = (a, b) => {
+    const [r1, g1, b1] = parseHex(a);
+    const [r2, g2, b2] = parseHex(b);
+    return Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
+  };
+
+  for (const theme of PRISM_THEME_IDS) {
+    if (theme === 'host') continue;
     const css = buildFullHostThemeCss(theme, 'prism', true);
-    assert.match(css, /--popover:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明实底 --popover`);
+    const popoverHex = css.match(/--popover:\s*(#[0-9a-f]{6})\s*!important;/i)?.[1];
+    const secondaryHex = css.match(/--secondary:\s*(#[0-9a-f]{6})\s*!important;/i)?.[1];
+    const accentHex = css.match(/--accent:\s*(#[0-9a-f]{6})\s*!important;/i)?.[1];
+    assert.ok(popoverHex, `${theme} 必须声明实底 --popover`);
     assert.match(css, /--popover-foreground:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明 --popover-foreground`);
-    assert.match(css, /--accent:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明 --accent`);
+    assert.ok(secondaryHex, `${theme} 必须声明 --secondary`);
+    assert.ok(accentHex, `${theme} 必须声明 --accent`);
+    assert.ok(
+      colorDelta(popoverHex, secondaryHex) >= 20,
+      `${theme} 的 --secondary (${secondaryHex}) 与弹框底色 --popover (${popoverHex}) 对比过低，会导致原生 .bg-secondary 选中行不可见`
+    );
+    assert.ok(
+      colorDelta(popoverHex, accentHex) >= 20,
+      `${theme} 的 --accent (${accentHex}) 与弹框底色 --popover (${popoverHex}) 对比过低，会导致悬停/高亮项不可见`
+    );
   }
 
   const menuCssDark = buildMenuCss('obsidian', true, 'prism');
@@ -52,13 +77,30 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
     /\[role="menu"\]\s*\[role="menuitem"\]:not\(\[aria-disabled="true"\]\):not\(\[data-disabled\]\):hover/,
     '应为宿主原生菜单项提供清晰悬停与展开态高亮规则'
   );
+  assert.match(
+    clientSrc,
+    /\[id\^="typeahead-item-"\]\[role="option"\]\[aria-selected="true"\]/,
+    '应为斜杠/技能/@提及 Typeahead 选中项提供高对比高亮'
+  );
+  assert.match(
+    clientSrc,
+    /\[id\^="typeahead-item-"\]\[aria-selected="true"\]\s*\.w-full\.bg-secondary/,
+    '必须清除 Typeahead 选中项内层 .bg-secondary 实色遮挡以透出外层高亮与左指示条'
+  );
+  assert.match(
+    clientSrc,
+    /\[id\^="typeahead-item-"\]\[role="option"\]\[aria-selected="false"\]:hover/,
+    'Typeahead 未选中项在鼠标静置悬停时应降级为轻柔底色，避免与键盘选中项双高亮混淆'
+  );
   assert.match(fxSrc, /scanVisibleOverlayPortals/, 'PrismInteractiveFx 应具备活跃弹层扫描与退让机制');
+  assert.match(fxSrc, /\[data-mention-menu\]/, '弹层扫描应识别斜杠/提及补全菜单以防光学层与桌宠穿透');
   assert.match(fxSrc, /if \(!overlaySuppressed && this\.pointerOpacity > 0\.02 && this\.cachedRects\.length > 0\)/, '弹层打开时禁止透画背后侧栏卡片边框');
   const rectsBlock = fxSrc.slice(fxSrc.indexOf('private refreshTargetRects()'), fxSrc.indexOf('private ensureRunning()'));
   assert.doesNotMatch(rectsBlock, /conversation-row-sidebar/, '侧栏对话列表不得再由鼠标特效绘制背后边框线条');
   assert.doesNotMatch(rectsBlock, /user-message/, '用户消息外层容器不得再由鼠标特效绘制整行大框扫光');
   assert.match(rectsBlock, /conversation-list-sidebar/, '应主动排除侧边栏容器内部元素');
   assert.ok(distClient.includes('data-popup-open'), '构建产物应包含原生菜单项展开态高亮规则');
+  assert.ok(distClient.includes('typeahead-item-'), '构建产物应包含斜杠/提及 Typeahead 选中高亮规则');
 });
 
 test('2. 选择模型与思考弹窗置前：桌宠与分支胶囊安全层级退让单测', async () => {
