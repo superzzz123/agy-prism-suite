@@ -400,7 +400,9 @@ export function computeSettingsFingerprint(settings: PluginSettings): string {
     performance: {
       domTurboEnabled: settings.performance.domTurboEnabled,
       antiScrollJumpEnabled: settings.performance.antiScrollJumpEnabled,
-      lowSpecNoBlurMode: settings.performance.lowSpecNoBlurMode
+      lowSpecNoBlurMode: settings.performance.lowSpecNoBlurMode,
+      autoCompactGuardEnabled: settings.performance.autoCompactGuardEnabled ?? false,
+      autoCompactThresholdPercent: settings.performance.autoCompactThresholdPercent ?? 85
     },
     workspaceUx: settings.workspaceUx,
     clientBundleSig
@@ -939,6 +941,7 @@ type BridgeSession = Omit<SessionListItem, 'folderId'> & {
   activeSubagentCount?: number;
   thinkingActive?: boolean;
   childForkIds?: string[];
+  sessionKind?: 'root' | 'fork' | 'btw' | 'subagent';
 };
 
 /** 分类仅覆盖业务字段，元数据操作时间不能覆盖真实会话时间。 */
@@ -1207,14 +1210,22 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             pinned: false, starred: false, archived: false
           });
         }
-        // 反查父会话 -> 子分支列表，并按配置为尚未手工归类的新建 Fork 自动继承父会话分区与标签
+        // 反查父会话 -> 子分支列表（涵盖 Fork 与 /btw 旁白分支），并按配置为尚未手工归类的新建 Fork 自动继承父会话分区与标签
+        const btwParents = typeof analytics.readBtwParentsMap === 'function' ? analytics.readBtwParentsMap() : new Map<string, string>();
         const childForksByParent = new Map<string, string[]>();
         for (const s of summaries.values()) {
-          if (s.forkedFromConversationId) {
-            const list = childForksByParent.get(s.forkedFromConversationId) ?? [];
-            list.push(s.conversationId);
-            childForksByParent.set(s.forkedFromConversationId, list);
+          const parentId = s.forkedFromConversationId || btwParents.get(s.conversationId);
+          if (parentId) {
+            const list = childForksByParent.get(parentId) ?? [];
+            if (!list.includes(s.conversationId)) list.push(s.conversationId);
+            childForksByParent.set(parentId, list);
           }
+        }
+        for (const [btwCid, btwParent] of btwParents.entries()) {
+          if (!btwParent) continue;
+          const list = childForksByParent.get(btwParent) ?? [];
+          if (!list.includes(btwCid)) list.push(btwCid);
+          childForksByParent.set(btwParent, list);
         }
         let workingTaxonomy = taxonomy;
         let inheritedTaxonomyDirty = false;
@@ -1294,20 +1305,27 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           if (Object.hasOwn(workingTaxonomy.sessions, cid)) applyTaxonomyOverride(item, workingTaxonomy.sessions[cid]);
           else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
           const summaryMeta = summaries.get(cid);
+          const btwParentId = btwParents.get(cid);
           if (summaryMeta) {
             if (summaryMeta.worktreePath) item.worktreePath = summaryMeta.worktreePath;
             if (summaryMeta.worktreeBranch) item.worktreeBranch = summaryMeta.worktreeBranch;
             if (summaryMeta.mainRepoPath) item.mainRepoPath = summaryMeta.mainRepoPath;
             if (summaryMeta.forkedFromConversationId) {
               item.forkedFromConversationId = summaryMeta.forkedFromConversationId;
+              item.sessionKind = 'fork';
               const forkRec = typeof analytics.getConversationForkRecord === 'function'
                 ? analytics.getConversationForkRecord(cid)
                 : null;
               if (forkRec) {
+                if (forkRec.sessionKind === 'btw') item.sessionKind = 'btw';
                 if (forkRec.forkStepIndex !== null) item.forkStepIndex = forkRec.forkStepIndex;
                 if (forkRec.worktreeId) item.worktreeId = forkRec.worktreeId;
               }
             }
+          }
+          if (btwParentId && !item.forkedFromConversationId) {
+            item.forkedFromConversationId = btwParentId;
+            item.sessionKind = 'btw';
           }
           const childForks = childForksByParent.get(cid);
           if (childForks?.length) item.childForkIds = childForks;

@@ -1,0 +1,84 @@
+// 临界上下文自动 /compact 守卫（默认关闭，严格遵守空闲态门控、单会话冷却窗与零草稿覆盖安全铁律）
+
+export interface ContextGuardOptions {
+  enabled: boolean;
+  /** 自动触发压缩的上下文占用阈值百分比（80..95，默认 85） */
+  thresholdPercent: number;
+  /** 单会话冷却窗毫秒数（默认 10 分钟，防止重复自动压缩循环） */
+  cooldownMs?: number;
+}
+
+export interface ContextGuardSnapshot {
+  conversationId: string;
+  usagePercent: number;
+  isRunning: boolean;
+  compactingInProgress: boolean;
+  hasUnsentDraft?: boolean;
+  nowMs?: number;
+}
+
+export type ContextGuardDecision =
+  | 'disabled'
+  | 'no_conversation'
+  | 'busy'
+  | 'has_draft'
+  | 'below_threshold'
+  | 'cooldown'
+  | 'trigger';
+
+/**
+ * 临界上下文自动 `/compact` 守卫：
+ * 仅在用户显式启用、当前会话空闲、无未发送草稿、水位达到阈值且冷却窗已过时发出触发信号。
+ * @author wangrong
+ */
+export class ContextAutoCompactGuard {
+  private enabled: boolean;
+  private thresholdPercent: number;
+  private readonly cooldownMs: number;
+  private readonly lastTriggerByCid = new Map<string, number>();
+
+  constructor(opts: ContextGuardOptions) {
+    this.enabled = Boolean(opts.enabled);
+    this.thresholdPercent = ContextAutoCompactGuard.clampThreshold(opts.thresholdPercent);
+    this.cooldownMs = Math.max(60_000, opts.cooldownMs ?? 10 * 60_000);
+  }
+
+  public static clampThreshold(val: number): number {
+    if (!Number.isFinite(val)) return 85;
+    return Math.max(80, Math.min(95, Math.round(val)));
+  }
+
+  public updateOptions(patch: Partial<ContextGuardOptions>): void {
+    if (patch.enabled !== undefined) this.enabled = Boolean(patch.enabled);
+    if (patch.thresholdPercent !== undefined) {
+      this.thresholdPercent = ContextAutoCompactGuard.clampThreshold(patch.thresholdPercent);
+    }
+  }
+
+  public evaluate(snap: ContextGuardSnapshot): ContextGuardDecision {
+    if (!this.enabled) return 'disabled';
+    const cid = snap.conversationId?.trim() || '';
+    if (!cid) return 'no_conversation';
+    if (snap.isRunning || snap.compactingInProgress) return 'busy';
+    if (snap.hasUnsentDraft) return 'has_draft';
+    if (!Number.isFinite(snap.usagePercent) || snap.usagePercent < this.thresholdPercent) {
+      return 'below_threshold';
+    }
+    const now = snap.nowMs ?? Date.now();
+    const last = this.lastTriggerByCid.get(cid) ?? 0;
+    if (last > 0 && now - last < this.cooldownMs) {
+      return 'cooldown';
+    }
+    this.lastTriggerByCid.set(cid, now);
+    if (this.lastTriggerByCid.size > 64) {
+      const oldest = this.lastTriggerByCid.keys().next().value;
+      if (oldest) this.lastTriggerByCid.delete(oldest);
+    }
+    return 'trigger';
+  }
+
+  public clearCooldown(conversationId?: string): void {
+    if (conversationId) this.lastTriggerByCid.delete(conversationId);
+    else this.lastTriggerByCid.clear();
+  }
+}

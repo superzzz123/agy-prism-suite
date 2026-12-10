@@ -336,18 +336,18 @@ test('设置搜索 CSS 与三语：呼吸间距、吸顶、窄屏及新增规则
 });
 
 // 设置页信息结构与所有保留设置入口。
-test('设置：12 项 workspaceUx、3 项 performance 均可见', () => {
+test('设置：12 项 workspaceUx、4 项 performance 开关（含阈值共 5 字段）均可见', () => {
   const defaults = mergeSettings({});
-  assert.equal(Object.keys(defaults.workspaceUx).length, 12); assert.equal(Object.keys(defaults.performance).length, 3);
+  assert.equal(Object.keys(defaults.workspaceUx).length, 12); assert.equal(Object.keys(defaults.performance).length, 5);
   const desktop = settingsHtml('desktop'); const core = settingsHtml('core');
   for (const key of Object.keys(defaults.workspaceUx).filter((key) => key !== 'quickSwitcherShortcut')) assert.ok(desktop.includes(`data-toggle-key="workspaceUx.${key}"`), key);
   assert.doesNotMatch(desktop, /selectionQuotePillEnabled|draftVaultEnabled|promptQueueEnabled|quoteTrayEnabled|snippetsEnabled/);
   assert.match(desktop, /ux-shortcut-btn/);
-  for (const key of Object.keys(defaults.performance)) assert.ok(core.includes(`data-toggle-key="performance.${key}"`), key);
+  for (const key of Object.keys(defaults.performance).filter((key) => key !== 'autoCompactThresholdPercent')) assert.ok(core.includes(`data-toggle-key="performance.${key}"`), key);
   assert.doesNotMatch(core, /resourceSentinelEnabled|lsMemoryWarnGb|idleCpuWarnPercent|outputCompressionEnabled|guardrails\./);
   const perfStart = core.indexOf('ps-performance-grid');
   const perfEnd = core.indexOf('</section>', perfStart);
-  assert.equal((core.slice(perfStart, perfEnd).match(/data-toggle-key="performance\./g) ?? []).length, 3);
+  assert.equal((core.slice(perfStart, perfEnd).match(/data-toggle-key="performance\./g) ?? []).length, 4);
 });
 test('Wave 3：桌面 15 项、宠物双开关与默认模型状态及禁用联动', () => {
   const added = ['composerAurora', 'pointerFx', 'nativeEffortBar', 'modelHoldHint', 'linkInterceptor'];

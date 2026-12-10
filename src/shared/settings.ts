@@ -130,7 +130,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   performance: {
     domTurboEnabled: true,
     antiScrollJumpEnabled: true,
-    lowSpecNoBlurMode: false
+    lowSpecNoBlurMode: false,
+    autoCompactGuardEnabled: false,
+    autoCompactThresholdPercent: 85
   },
   workspaceUx: {
     quickLookEnabled: true,
@@ -493,7 +495,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
     performance: {
       domTurboEnabled: bool(perfRaw, 'domTurboEnabled', d.performance.domTurboEnabled),
       antiScrollJumpEnabled: bool(perfRaw, 'antiScrollJumpEnabled', d.performance.antiScrollJumpEnabled),
-      lowSpecNoBlurMode: bool(perfRaw, 'lowSpecNoBlurMode', d.performance.lowSpecNoBlurMode)
+      lowSpecNoBlurMode: bool(perfRaw, 'lowSpecNoBlurMode', d.performance.lowSpecNoBlurMode),
+      autoCompactGuardEnabled: bool(perfRaw, 'autoCompactGuardEnabled', d.performance.autoCompactGuardEnabled ?? false),
+      autoCompactThresholdPercent: clampInt(perfRaw.autoCompactThresholdPercent, d.performance.autoCompactThresholdPercent ?? 85, 80, 95)
     },
     workspaceUx: {
       quickLookEnabled: bool(uxRaw, 'quickLookEnabled', d.workspaceUx.quickLookEnabled),

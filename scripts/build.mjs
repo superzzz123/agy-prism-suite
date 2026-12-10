@@ -3,6 +3,7 @@ import { build, transform } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { auditTopLevelHasSelectors, flattenTopLevelIsSelectors } from './css-flatten.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -97,11 +98,22 @@ async function main() {
 
   const localeAssetsPromise = buildBuiltinLocaleAssets();
   const cssRaw = readFileSync(resolve(rootDir, 'src/app-ui/styles.css'), 'utf8');
+  const hasViolations = auditTopLevelHasSelectors(cssRaw);
+  if (hasViolations.length > 0) {
+    throw new Error(
+      `[build] 检测到高开销顶层 :has() 选择器 (${hasViolations.length} 处): ` +
+        hasViolations.map((v) => `L${v.line}: ${v.snippet}`).join(' | ')
+    );
+  }
+  const { css: cssFlattened, flattenedRules } = flattenTopLevelIsSelectors(cssRaw);
   const [, , cssResult] = await Promise.all([
     nodeBuildPromise,
     localeAssetsPromise,
-    transform(cssRaw, { loader: 'css', minify: true })
+    transform(cssFlattened, { loader: 'css', minify: true })
   ]);
+  if (flattenedRules > 0) {
+    console.log(`[build] css-flatten: flattened ${flattenedRules} top-level :is() rule(s), 0 top-level :has() violations`);
+  }
 
   const jsCode = uiResult.outputFiles[0].text;
   const cssCode = cssResult.code;

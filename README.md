@@ -5,7 +5,7 @@
   <p><em>A compliant, dual-layer all-in-one optical prism workbench, quota/burn/context telemetry suite, Phase 12 workspace &amp; input toolkit, workflow guardrails, and coding acceleration bridge for Google Antigravity.</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.4.0-0ea5e9.svg?style=flat-square" alt="Version: v0.4.0" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.4.1-0ea5e9.svg?style=flat-square" alt="Version: v0.4.1" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
@@ -57,6 +57,8 @@
 | **🗂️ Phase 12 空间与输入效率套件** | 推出 Shadow DOM 物理隔离的空间与输入效率套件：**`⌘⇧K` 对话快捷切换与多级分区标签树（五态脉冲灯）**、**文件快览浮窗（源码高亮 / Markdown / JSON / Git Diff / 行号直达外部 IDE）**、**草稿保险箱（跨会话保护+密钥自动脱敏）**、**提示词发送队列**、**划词引用托盘** 与 **`;;` 常用片段联想库**。 |
 | **🛡️ 安全闸门、WAL 撤回与 CLI HUD** | 接入第四大官方 Hook **`PreToolUse` 确定性安全闸门**（敏感路径拦截、高危命令审查、整文件重写防呆、只读命令白名单与压缩锚点规则）；新增被动行级 **WAL 快照撤回**、多通道 Webhook 异步提醒（飞书/企微/钉钉/Slack/Discord）以及 **`<20ms` Antigravity CLI 原生光学 StatusLine HUD** 一键接线。 |
 | **🎛️ ADG 净室设置中心与跨平台加固** | 全面重构为 **8 大侧栏模块 + `/` 实时全局搜索 + 4 档一键场景预设（Observe / Eco / Focus / Prism）**；新增全量/脱敏配置备份与本机历史存档恢复、多插件冲突与 Skills 基线扫描、6 类磁盘安全清理面板；同步上游 `INK-Q/agy-fast` 至 **`v0.3.3`**；全面加固 **macOS / Windows / Linux / WSL2 / Remote SSH** 探测与 Windows 后台子进程控制台静默（全链路 `windowsHide: true`）。 |
+| **🌿 Antigravity v2.39 Fork / Worktree 全链路原生适配** | 底层只读解析 Fork 血缘与双轨去重防双倍计费；Git Worktree 自动归并主仓、路径对比与孤儿 Worktree 安全清理；侧栏分区树支持 **分支谱系树缩进折叠、`/btw` 子行、新建 Fork 自动继承分区标签、新增分区首位、全展/全折、官方永久删除、`Ctrl/Shift` 多选调分区、FIFO 防跳动排序与一键清除已读**；工作台新增 **同源 Fork 多分支双口径（净增 vs 含继承）对比视图** 与官方 **`aux_pane` 侧边栏复用入口**；Fork 增量命名与 Worktree 压缩路径安全重映射。 |
+| **💎 OKLCH 光学视觉与性能微动效体系** | 升级 **OKLCH 5 阶光学表面梯队**、亮暗自适应 **银钛单色 (`mono`)**、3 档同心圆角阶梯、4 档光学氛围强度与全宿主变量桥接；新增独立热切的 **Smoked Obsidian 纯 CSS 组件精修层**（3 档气泡含棱镜镂空细边、去双框、键帽背光、静态蓝噪纹、零全局模糊）；内置 **预编译物理弹簧 `linear(...)` + `startViewTransition` 径向切肤、`CSS.highlights` 五级水墨流式淡入、合规轻壁纸氛围层（`Alt+Shift+V` 鉴赏）+ Ghost Transparency 幽灵透视调参、桌宠 `source-atop` 环境反光**、构建期 `:is()` 扁平化与零顶层 `:has()` 门禁、`DomBus` / 15s Canvas VRAM 回收、`routedModel` 灰路由微标（`⚡`）、临界自动 `/compact` 守卫及跨重启草稿保护/分支微胶囊。 |
 
 ---
 

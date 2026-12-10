@@ -6,7 +6,14 @@
 
 ## [Unreleased]
 
-<!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
+### 新增
+- **Antigravity v2.39 Fork & Git Worktree 全链路适配**：新增只读 Fork 血缘解析器与全链路双轨去重防双倍计费；Git Worktree 自动归并主仓、支持同名文件对比与孤儿 Worktree 安全盘点清理；侧栏分区树支持分支与 `/btw` 旁白缩进折叠谱系树、新建 Fork 自动继承父分区标签、右键 Fork、FIFO 防跳动稳定排序与一键清除已读；工作台新增「同源 Fork 多分支对比」卡片（支持净增量 / 含继承历史双口径切换）并修复全主题 v2.39 29px `Forked from` 顶栏溢出。
+- **分区树 5 项高频效率增强**：新增分区默认排在同级首位；支持侧栏全部展开/全部折叠；修复空白会话跨分区新建产生的空壳冲突（改为原地迁移分区）；接入官方 `delete_conversations` 永久删除；支持 `Ctrl/Cmd + Shift` 多选批量调整分区。
+- **OKLCH 5 阶光学表面、Smoked Obsidian 精修与动效氛围体系**：旗舰主题升级 OKLCH 低彩度 5 阶表面梯队，新增亮暗自适应银钛单色 (`mono`)、3 档同心圆角阶梯、4 档光学氛围强度与全宿主变量桥接；推出独立秒级热切的 Smoked Obsidian 纯 CSS 组件精修层（3 档用户气泡含棱镜镂空细边、去双框、键帽背光、静态蓝噪纹、零全局模糊）；新增预编译物理弹簧 `linear(...)` + 径向 `startViewTransition`、`CSS.highlights` 五级水墨流式淡入、合规轻壁纸氛围层（`Alt+Shift+V` 按住鉴赏）与 Ghost Transparency 幽灵透视调参、桌宠 `source-atop` 环境反光与流光边框粗细实时预览。
+- **官方 `aux_pane` 侧边栏复用、Hooks `user_markdown` 与实用工作流闭环**：`open_prism_dashboard` 复用支持官方 `global` + `aux_pane` 双入口（窄宽侧栏自动切换紧凑会话脉冲视图，免 CDP 开箱即用）；`SessionStart` / `PreInvocation` 钩子输出官方 `metadata.user_markdown`；新增构建期 `:is()` 扁平化与零顶层 `:has()` 静态门禁、`PrismDomBus` 与 Canvas 15s VRAM 回收、`routedModel` 灰路由微标（`⚡`）、临界上下文自动 `/compact` 守卫（默认关闭）、隐藏 v2.38+ 原生语音按钮开关，以及跨重启脱敏草稿保护与输入框顶部 Git/Worktree 分支微胶囊。
+
+### 优化
+- **Fork 增量自动命名与压缩恢复边界隔离**：Fork 自动命名只采分叉后的增量对话；压缩恢复自动跳过分叉前父会话旧检查点，并将主仓文件路径安全重映射至当前 Git Worktree；关闭宿主界面翻译时立即断开 `MutationObserver` 实现零流式开销。
 
 ## [0.4.1] - 2026-12-09
 

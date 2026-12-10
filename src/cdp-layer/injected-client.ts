@@ -100,6 +100,9 @@ import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
 import { buildMotionSpringsCss, runRadialThemeTransition } from './motion-springs.js';
 import { StreamInkHighlightController } from './stream-highlight.js';
 import { AmbientWallpaperController } from './ambient-wallpaper.js';
+import { PrismDomBus } from './dom-bus.js';
+import { ContextAutoCompactGuard } from './context-guard.js';
+import { ComposerBranchPillController, ComposerDraftStore } from './composer-enhancements.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
   buildStandalonePopoverCss,
@@ -2946,6 +2949,88 @@ function bootstrapLayer2(): void {
   });
   disposers.push(() => wallpaperCtrl.dispose());
 
+  // 1.18 统一 DOM 观察总线、临界自动压缩守卫与草稿/分支微胶囊
+  const domBus = new PrismDomBus(document.body);
+  disposers.push(() => domBus.dispose());
+
+  const contextGuard = new ContextAutoCompactGuard({
+    enabled: Boolean(perfCfg.autoCompactGuardEnabled),
+    thresholdPercent: perfCfg.autoCompactThresholdPercent ?? 85
+  });
+
+  const draftStore = new ComposerDraftStore();
+  let lastDraftSaveTimer: number | null = null;
+  let lastBranchAnchor: HTMLElement | null = null;
+  const branchPillCtrl = new ComposerBranchPillController({
+    onCopyBranch: (branch) => {
+      try { void navigator.clipboard?.writeText(branch); } catch { /* 剪贴板不可用忽略 */ }
+    },
+    onRestoreDraft: () => {
+      const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
+      const rec = cid ? draftStore.getDraft(cid) : null;
+      const { editor } = findMainComposerAndEditor(null);
+      if (rec && editor) {
+        void insertTextIntoLexicalEditor(editor, rec.text).then((res) => {
+          if (res?.ok) {
+            draftStore.clearDraft(cid);
+            branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
+            showHostToast(cdpT('已恢复上次未发送草稿', 'Restored unsent draft'));
+          }
+        });
+      }
+    },
+    onDismissDraft: () => {
+      const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
+      if (cid) draftStore.clearDraft(cid);
+      branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
+    }
+  });
+  disposers.push(() => {
+    if (lastDraftSaveTimer !== null) window.clearTimeout(lastDraftSaveTimer);
+    branchPillCtrl.dispose();
+  });
+
+  const readActiveEditorText = (): string => {
+    const { editor } = findMainComposerAndEditor(null);
+    if (!editor) return '';
+    if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) return editor.value || '';
+    return normalizeComposerCompareText(editor.textContent || '');
+  };
+  const onGlobalDraftInput = () => {
+    if (disposed || imeGuard.isComposing()) return;
+    const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
+    if (!cid) return;
+    if (lastDraftSaveTimer !== null) window.clearTimeout(lastDraftSaveTimer);
+    lastDraftSaveTimer = window.setTimeout(() => {
+      lastDraftSaveTimer = null;
+      if (disposed) return;
+      const curText = readActiveEditorText();
+      draftStore.saveDraft(cid, curText);
+      if (curText) branchPillCtrl.update({ draftPreview: null }, lastBranchAnchor);
+    }, 650);
+  };
+  document.addEventListener('input', onGlobalDraftInput, true);
+  disposers.push(() => document.removeEventListener('input', onGlobalDraftInput, true));
+
+  const syncComposerBranchAndDraftPill = (anchor?: HTMLElement | null) => {
+    if (anchor) lastBranchAnchor = anchor;
+    const cid = detectCurrentConversationState().conversationId || telemetry?.session?.conversationId || '';
+    const sessionItem = cid ? cachedSwitcherData?.sessions?.find((it) => it.conversationId === cid) : undefined;
+    const branch = sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId || '';
+    const isWt = Boolean(sessionItem?.worktreeBranch || telemetry?.session?.forkMeta?.worktreeId);
+    const curEditorText = readActiveEditorText();
+    const pendingDraft = cid && !curEditorText ? draftStore.getDraft(cid)?.text ?? null : null;
+    branchPillCtrl.update(
+      {
+        branch,
+        isWorktree: isWt,
+        draftPreview: pendingDraft,
+        isDark: resolveIsDark(activeThemeMode)
+      },
+      lastBranchAnchor
+    );
+  };
+
   // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕
   const interactiveFx = new PrismInteractiveFx({
     themeMode: CFG.themeMode,
@@ -4625,11 +4710,20 @@ function bootstrapLayer2(): void {
         : s?.compactingInProgress
           ? cdpT('（正在执行原生上下文压缩…）', ' (running native context compaction…)')
           : '';
+      const routedHint = s?.routedModel && s.routedModel !== s.modelName
+        ? cdpT(' · ⚡ 实际路由：{rm}', ' · ⚡ Routed: {rm}', { rm: s.routedModel })
+        : '';
+      const routedBolt = root.querySelector<HTMLElement>('.routed-bolt');
+      if (routedBolt) {
+        const showBolt = Boolean(s?.routedModel && s.routedModel !== s.modelName);
+        routedBolt.style.display = showBolt ? 'inline' : 'none';
+        if (showBolt) routedBolt.title = cdpT(`后台实际路由：${s!.routedModel}`, `Backend routed: ${s!.routedModel}`);
+      }
       ctxBtn.title = hasCtx
         ? cdpT(
-            '当前上下文：{pct}%（{used} / {max}）{est} · 缓存命中 {hit}% · 点击展开上下文监控',
-            'Context: {pct}% ({used} / {max}){est} · Cache hit {hit}% · Click for context monitor',
-            { pct, used: fmtNum(used), max: fmtNum(max), est: estTag, hit: s?.cacheHitRate ?? 0 }
+            '当前上下文：{pct}%（{used} / {max}）{est}{routed} · 缓存命中 {hit}% · 点击展开上下文监控',
+            'Context: {pct}% ({used} / {max}){est}{routed} · Cache hit {hit}% · Click for context monitor',
+            { pct, used: fmtNum(used), max: fmtNum(max), est: estTag, routed: routedHint, hit: s?.cacheHitRate ?? 0 }
           )
         : cdpT('新会话上下文 0% · 发送首条消息后实时统计', 'New session context 0% · Live stats start after first message');
     }
@@ -4808,6 +4902,7 @@ function bootstrapLayer2(): void {
                 </g>
               </svg>
               <span class="val-strong ctx-val">--%</span>
+              <span class="routed-bolt" style="display:none;margin-left:2px;font-size:10px;color:#f59e0b;" aria-hidden="true">⚡</span>
             </button>
             <button type="button" class="unit unit-speed" aria-label="${escapeHtml(cdpT('模型输出速度', 'Model output speed'))}" aria-expanded="false">
               <span class="ico" aria-hidden="true">
@@ -6503,6 +6598,26 @@ function bootstrapLayer2(): void {
     // 权威遥测到达：统一驱动 Composer Aurora、监控胶囊、宠物状态机与后台完成未读提醒
     mascotStage?.setTaskRunning(resolved.isRunning);
     interactiveFx.setStreamingTps(telemetry?.session?.streamingTps ?? null);
+
+    // 临界上下文自动 /compact 守卫（默认关闭；仅空闲且无未发送草稿且超冷却窗时安全触发）
+    if (telemetry?.session && convState.conversationId) {
+      const guardDecision = contextGuard.evaluate({
+        conversationId: convState.conversationId,
+        usagePercent: telemetry.session.contextUsagePercent ?? 0,
+        isRunning: resolved.isRunning,
+        compactingInProgress: Boolean(telemetry.session.compactingInProgress),
+        hasUnsentDraft: readActiveEditorText().length > 0
+      });
+      if (guardDecision === 'trigger') {
+        void triggerSafeCompact(null).then((res) => {
+          if (res?.ok) {
+            beginCompactRefreshWatch();
+            showHostToast(cdpT('临界上下文守卫已自动执行安全 /compact', 'Context guard auto-triggered safe /compact'));
+          }
+        });
+      }
+    }
+    syncComposerBranchAndDraftPill(findMainComposerAndEditor(null).composer);
 
     if (resolved.isRunning || resolved.didJustComplete || resolved.didJustError || resolved.didJustPause) {
       pendingEndTransition = null;

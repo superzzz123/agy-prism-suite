@@ -51,6 +51,8 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["antiScrollJumpEnabledDesc","新输出不打断历史翻阅","新輸出不中斷歷史翻閱","Keep your reading position"],
     ["lowSpecNoBlurMode","低配节能模式","Low-spec mode"],
     ["lowSpecNoBlurModeDesc","关闭毛玻璃模糊效果","Disable blur effects"],
+    ["autoCompactGuardEnabled","临界自动 /compact 守卫","臨界自動 /compact 守衛","Critical Auto /compact Guard"],
+    ["autoCompactGuardEnabledDesc","上下文达 85% 且空闲无草稿时自动触发安全压缩（默认关闭，10 分钟冷却）","上下文達 85% 且閒置無草稿時自動觸發安全壓縮（預設關閉，10 分鐘冷卻）","Auto-run safe /compact at 85% when idle with no draft (off by default, 10m cooldown)"],
   ]],
   ["set.rules.", [
     ["title","自动归类规则管理","自動分類規則管理","Automatic classification rules"],

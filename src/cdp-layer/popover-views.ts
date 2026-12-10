@@ -1161,6 +1161,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       <div class="cv-top-pills">
         ${renderPopSwitchBar('context')}
         <span class="cv-model-badge" title="${esc(st.modelLabel)}">${esc(st.modelLabel)}</span>
+        ${s?.routedModel && s.routedModel !== st.modelLabel ? `<span class="cv-pill is-warn" title="${esc(cdpT(`后台实际路由模型：${s.routedModel}（与界面所选不同）`, `Backend routed model: ${s.routedModel} (differs from selected)`))}">⚡ ${esc(shortModel(s.routedModel))}</span>` : ''}
         <span class="cv-pill ${statusMeta.cls}">${esc(statusMeta.txt)}</span>
         ${cacheWinPill}
         ${(() => {

@@ -337,6 +337,10 @@ export interface PerformanceSettings {
   domTurboEnabled: boolean;
   antiScrollJumpEnabled: boolean;
   lowSpecNoBlurMode: boolean;
+  /** 临界上下文自动 /compact 守卫（默认关闭，仅空闲且无未发送草稿时触发） */
+  autoCompactGuardEnabled?: boolean;
+  /** 临界自动压缩触发水位阈值百分比（80..95，默认 85） */
+  autoCompactThresholdPercent?: number;
 }
 
 /** 桌面交互与空间导航配置。 */

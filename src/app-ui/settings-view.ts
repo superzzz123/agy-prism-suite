@@ -238,7 +238,7 @@ const WORKSPACE_UX_ITEMS = settingDescriptions('set.ux', [
 ] as const);
 
 const PERFORMANCE_ITEMS = settingDescriptions('set.perf', [
-  'domTurboEnabled', 'antiScrollJumpEnabled', 'lowSpecNoBlurMode'
+  'domTurboEnabled', 'antiScrollJumpEnabled', 'lowSpecNoBlurMode', 'autoCompactGuardEnabled'
 ] as const);
 
 function getFastToolItems(fs: OverviewPayload['settings']['fastSuite'], ctx?: SettingsExtraCtx, data?: OverviewPayload) {

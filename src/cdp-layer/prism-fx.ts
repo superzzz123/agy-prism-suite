@@ -11,6 +11,7 @@
 
 import { isLightPrismTheme } from '../shared/theme-catalog.js';
 import { resolveAuroraHexColors } from '../shared/aurora-preset-core.js';
+import { CanvasVramReclaimer } from './dom-bus.js';
 import type {
   PrismAccentPreset,
   PrismAmbientIntensity,
@@ -597,6 +598,7 @@ abstract class BaseAuroraOverlay {
   protected readonly baseLapSec: number;
   protected workingStops: readonly RgbTriplet[];
   protected activeStops: readonly RgbTriplet[];
+  protected readonly vramReclaimer: CanvasVramReclaimer;
   protected readonly disposers: Array<() => void> = [];
 
   constructor(
@@ -620,6 +622,19 @@ abstract class BaseAuroraOverlay {
       customColors: opts.auroraCustomColors
     });
     this.activeStops = this.workingStops;
+    this.vramReclaimer = new CanvasVramReclaimer(
+      () => [this.canvas, this.waveCanvas],
+      {
+        idleMs: 15_000,
+        onReclaim: () => {
+          // 物理显存收缩至 0x0 后清空几何指纹，下次唤醒按需原位重建
+          this.lastGeomKey = '';
+          this.canvasW = 0;
+          this.canvasH = 0;
+        }
+      }
+    );
+    this.disposers.push(() => this.vramReclaimer.dispose());
 
     if (!opts.enabled || opts.motionLevel === 'off' || reducedMotion) {
       return;
@@ -817,11 +832,13 @@ abstract class BaseAuroraOverlay {
     if (this.canvas && this.canvas.style.display !== 'none') {
       this.canvas.style.display = 'none';
     }
+    this.vramReclaimer.scheduleReclaim();
   }
 
   protected ensureLoop(): void {
     if (this.destroyed || !this.canvas || !this.ctx || document.hidden) return;
     if (performance.now() < this.layoutPauseUntilMs) return;
+    this.vramReclaimer.markActive();
     this.geomDirty = false;
     this.lastGeomCheckMs = performance.now();
     const synced = this.syncGeometry();
