@@ -115,22 +115,18 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       : `background-image: linear-gradient(174deg, ${sheenTop} 0%, transparent 46%, ${sheenBottom} 100%);`;
   const scrimGradient = buildSmoothScrimGradient(opts.isDark, Math.max(0.35, ambient));
 
-  let userBubbleCss = `
-    [data-testid="user-message"] {
-      border-radius: ${corners.lg};
-      box-shadow: ${specular};
-      background-image: linear-gradient(172deg, ${sheenTop} 0%, transparent 52%);
-    }
-  `;
+  // 默认 subtle 档保持宿主原生气泡简洁外观，绝不对整行外层 [data-testid="user-message"] 容器套加背景大框；
+  // 仅在显式选择 prism / aurora 风格时修饰真正贴合文本的内层气泡 [data-testid="user-message-bubble"]。
+  let userBubbleCss = '';
   if (bubbleStyle === 'prism') {
     userBubbleCss = `
-      [data-testid="user-message"] {
+      [data-testid="user-message-bubble"] {
         position: relative;
         border-radius: ${corners.lg};
         box-shadow: ${specular};
         background-image: linear-gradient(172deg, ${sheenTop} 0%, transparent 52%);
       }
-      [data-testid="user-message"]::before {
+      [data-testid="user-message-bubble"]::before {
         content: "";
         position: absolute;
         inset: 0;
@@ -146,7 +142,7 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
     `;
   } else if (bubbleStyle === 'aurora') {
     userBubbleCss = `
-      [data-testid="user-message"] {
+      [data-testid="user-message-bubble"] {
         border-radius: ${corners.lg};
         border: 1px solid rgba(${accent.rgb}, ${(0.28 * Math.max(0.4, ambient)).toFixed(2)});
         background-image: radial-gradient(110% 90% at 0% 0%, rgba(${accent.rgb}, ${(0.12 * ambient).toFixed(3)}), transparent 62%), radial-gradient(90% 80% at 100% 100%, rgba(${accent.rgb2}, ${(0.09 * ambient).toFixed(3)}), transparent 64%);

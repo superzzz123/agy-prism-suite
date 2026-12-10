@@ -3474,8 +3474,7 @@ export class PrismInteractiveFx {
       '.surface-composer-card',
       '[data-testid="conversation-row-sidebar"]',
       'pre',
-      '[data-testid="assistant-message"]',
-      '[data-testid="user-message"]'
+      '[data-testid="assistant-message"]'
     ].join(',');
     const nodes = document.querySelectorAll<HTMLElement>(selectors);
     const out: CachedTargetRect[] = [];

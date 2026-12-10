@@ -36,6 +36,18 @@ test('F7 Smoked Obsidian 纯 CSS 精修层：零全局容器模糊/定位干扰�
     // 关闭时 100% 返回空字符串
     assert.equal(mods.polish.buildHostSurfacePolishCss({ enabled: false, isDark: true }), '');
 
+    // 默认 subtle 档彻底移除用户消息外层整行背景框，保持原生气泡简洁
+    const cssSubtle = mods.polish.buildHostSurfacePolishCss({
+      enabled: true,
+      isDark: true,
+      accentPreset: 'cobalt',
+      cornerStyle: 'balanced',
+      ambientIntensity: 70,
+      bubbleStyle: 'subtle',
+      motionLevel: 'full'
+    });
+    assert.doesNotMatch(cssSubtle, /\[data-testid="user-message(?:-bubble)?"\]/);
+
     const cssPrism = mods.polish.buildHostSurfacePolishCss({
       enabled: true,
       isDark: true,
@@ -46,6 +58,8 @@ test('F7 Smoked Obsidian 纯 CSS 精修层：零全局容器模糊/定位干扰�
       motionLevel: 'full'
     });
     assert.match(cssPrism, /font-variant-numeric:\s*tabular-nums/);
+    assert.match(cssPrism, /\[data-testid="user-message-bubble"\]::before/);
+    assert.doesNotMatch(cssPrism, /\[data-testid="user-message"\]/);
     assert.match(cssPrism, /mask-composite:\s*exclude/);
     assert.match(cssPrism, /conic-gradient\(/);
     assert.match(cssPrism, /changed-files-card/);
@@ -69,6 +83,8 @@ test('F7 Smoked Obsidian 纯 CSS 精修层：零全局容器模糊/定位干扰�
       motionLevel: 'off'
     });
     assert.doesNotMatch(cssNoMotion, /@keyframes agy-prism-stop-orbit/);
+    assert.match(cssNoMotion, /\[data-testid="user-message-bubble"\]/);
+    assert.doesNotMatch(cssNoMotion, /\[data-testid="user-message"\]/);
     assert.match(cssNoMotion, /radial-gradient/);
 
     // 设置持久化校验
