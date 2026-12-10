@@ -229,6 +229,11 @@ export class HostDomTranslator {
     };
   }
 
+  /** 返回后台 DOM MutationObserver 当前是否处于运行监听状态（关闭宿主汉化后应严格为 false，零流式 CPU 开销） */
+  public isObserving(): boolean {
+    return this.observer !== null;
+  }
+
   private withMutationGuard(fn: () => void): void {
     this.mutating = true;
     try {

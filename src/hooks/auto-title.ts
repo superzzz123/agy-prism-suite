@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadThreadState, runAutoTitleWorker } from '../core/auto-title-service.js';
 import { dispatchNotification, isNotificationEventEnabled, type NotifyEventKind } from '../core/notifier.js';
+import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { appendHookAudit } from '../shared/audit.js';
 import { isPrismInternalWorkerEnv, isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
@@ -228,11 +229,26 @@ async function main(): Promise<void> {
       }
       if (notifyKind === 'done' || notifyKind === 'error') {
         const settings = loadSettings(dataDir);
-        const savedTitle = loadThreadState(dataDir, cid)?.lastSeenTitle?.trim();
+        let notifyTitle = loadThreadState(dataDir, cid)?.lastSeenTitle?.trim() || '';
+        if (!notifyTitle) {
+          try {
+            const appDir = (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim() || join(homedir(), '.gemini', 'antigravity');
+            const summaries = new SqliteAnalyticsService(appDir, { cacheDir: dataDir }).readSummariesMap();
+            const row = summaries.get(cid);
+            if (row?.title?.trim()) {
+              notifyTitle = row.title.trim();
+            } else if (row?.forkedFromConversationId) {
+              const parentTitle = summaries.get(row.forkedFromConversationId)?.title?.trim();
+              notifyTitle = parentTitle ? `分支自 ${parentTitle}` : `分支会话 ${cid.slice(0, 8)}`;
+            }
+          } catch {
+            // 只读标题回退失败不影响通知发送
+          }
+        }
         jobs.push(
           dispatchNotification(dataDir, settings.notifications, {
             kind: notifyKind,
-            title: savedTitle || `会话 ${cid.slice(0, 8)}`,
+            title: notifyTitle || `会话 ${cid.slice(0, 8)}`,
             body: notifyKind === 'error' ? errDetail || '对话执行出现异常终止，请及时排查' : '本轮代理任务已执行完成，可返回查收结果',
             conversationId: cid,
             deepLink: `antigravity://conversation/${cid}`,

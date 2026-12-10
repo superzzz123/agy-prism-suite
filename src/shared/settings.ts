@@ -166,7 +166,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     compactLayout: false,
     thoughtSummary: true,
     effortSlider: true,
-    contextMenuBtw: true
+    contextMenuBtw: true,
+    hideVoiceButton: false
   }
 };
 
@@ -493,7 +494,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
       compactLayout: bool(l2, 'compactLayout', d.layer2Cdp.compactLayout),
       thoughtSummary: bool(l2, 'thoughtSummary', d.layer2Cdp.thoughtSummary),
       effortSlider: bool(l2, 'effortSlider', d.layer2Cdp.effortSlider),
-      contextMenuBtw: bool(l2, 'contextMenuBtw', d.layer2Cdp.contextMenuBtw)
+      contextMenuBtw: bool(l2, 'contextMenuBtw', d.layer2Cdp.contextMenuBtw),
+      hideVoiceButton: bool(l2, 'hideVoiceButton', Boolean(d.layer2Cdp.hideVoiceButton))
     }
   };
 }

@@ -2826,8 +2826,11 @@ function bootstrapLayer2(): void {
   const isDarkInit = resolveIsDark(activeThemeMode);
   const styleEl = document.createElement('style');
   styleEl.id = STYLE_ID;
+  const voiceHideCss = CFG.flags.hideVoiceButton
+    ? `\n${buildHostSelector('nativeVoiceButton')} { display: none !important; }`
+    : '';
   const polishCss = buildCompactLayoutCss(Boolean(CFG.flags.compactLayout)) + LONG_CONTENT_FOLD_CSS
-    + '\n.agy-prism-tool-folded:not(details) { max-height: 32px; overflow: hidden; }';
+    + '\n.agy-prism-tool-folded:not(details) { max-height: 32px; overflow: hidden; }' + voiceHideCss;
   styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());

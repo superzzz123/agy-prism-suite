@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readConversationForkRecord } from '../core/fork-lineage.js';
+import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { appendHookAudit } from '../shared/audit.js';
 import {
   isPrismInternalWorkerEnv,
@@ -13,7 +16,7 @@ import {
 } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
-interface PreInvocationInput {
+export interface PreInvocationInput {
   conversationId?: string;
   transcriptPath?: string;
   workspacePaths?: string[];
@@ -26,6 +29,21 @@ interface RehydrateStateMap {
     lastLineCount: number;
     updatedAtMs: number;
   };
+}
+
+export interface CompactRehydrateRunOptions {
+  dataDir?: string;
+  appDataDir?: string;
+  nowMs?: number;
+}
+
+export interface CompactRehydrateResult {
+  injected: boolean;
+  reason?: string;
+  checkpointToken?: string;
+  payload?: string;
+  userMarkdown?: string;
+  remappedFileCount?: number;
 }
 
 const MAX_INJECT_BYTES = 42_000;
@@ -61,51 +79,85 @@ function saveState(dataDir: string, stateFile: string, state: RehydrateStateMap)
   }
 }
 
-function main(): void {
-  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1' || isPrismInternalWorkerEnv()) {
-    process.stdout.write('{}\n');
-    return;
+/**
+ * 若当前工作区为 Git Worktree，尝试将历史轨迹中指向主仓库的文件路径安全重映射为当前 Worktree 对应路径。
+ * 严格校验重映射后文件位于当前 Worktree 内部且不为符号链接穿透。
+ */
+export function remapPathToActiveWorktree(
+  rawPath: string,
+  workspaceRoots: readonly string[]
+): { path: string; remapped: boolean } {
+  const clean = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!clean || !isAbsolute(clean) || workspaceRoots.length === 0) {
+    return { path: clean, remapped: false };
   }
-  const startMs = Date.now();
-  const dataDir = resolveDataDir();
+  for (const root of workspaceRoots) {
+    const wt = resolveGitWorktreeInfo(root);
+    if (!wt?.isWorktree || !wt.mainRepoPath) continue;
+    try {
+      const realMain = realpathSync(wt.mainRepoPath);
+      const realWt = realpathSync(wt.worktreePath);
+      const resolvedRaw = resolve(clean);
+      const cmpMain = process.platform === 'darwin' || process.platform === 'win32' ? realMain.toLowerCase() : realMain;
+      const cmpRaw = process.platform === 'darwin' || process.platform === 'win32' ? resolvedRaw.toLowerCase() : resolvedRaw;
+      let rel = relative(cmpMain, cmpRaw);
+      if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel)) {
+        // 兼容 rawPath 使用符号链接别名（如 /var -> /private/var）但实际指向主仓路径
+        try {
+          const realRaw = realpathSync(resolvedRaw);
+          const cmpRealRaw = process.platform === 'darwin' || process.platform === 'win32' ? realRaw.toLowerCase() : realRaw;
+          rel = relative(cmpMain, cmpRealRaw);
+        } catch {
+          continue;
+        }
+      }
+      if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel)) {
+        continue;
+      }
+      // 使用原始大小写截取相对段
+      const exactRel = relative(realMain, existsSync(resolvedRaw) ? realpathSync(resolvedRaw) : resolvedRaw);
+      const candidate = resolve(realWt, exactRel.startsWith('..') ? rel : exactRel);
+      if (existsSync(candidate) && isSafeWorkspaceFile(candidate, [realWt, root])) {
+        return { path: candidate, remapped: true };
+      }
+    } catch {
+      // 重映射失败保留原路径
+    }
+  }
+  return { path: clean, remapped: false };
+}
+
+/** 压缩恢复核心逻辑（导出以便单测与 CLI 复用）。@author wangrong */
+export function runCompactRehydrate(
+  input: PreInvocationInput,
+  options?: CompactRehydrateRunOptions
+): CompactRehydrateResult {
+  const startMs = options?.nowMs ?? Date.now();
+  const dataDir = options?.dataDir || resolveDataDir();
+  const appDataDir =
+    options?.appDataDir ||
+    (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim() ||
+    join(homedir(), '.gemini', 'antigravity');
   const settings = loadSettings(dataDir);
   if (!settings.modules.compactRehydrate) {
-    process.stdout.write('{}\n');
-    return;
-  }
-
-  const raw = readStdinSafe();
-  if (!raw.trim()) {
-    process.stdout.write('{}\n');
-    return;
-  }
-
-  let input: PreInvocationInput = {};
-  try {
-    input = JSON.parse(raw) as PreInvocationInput;
-  } catch {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'disabled' };
   }
 
   const cid = input.conversationId?.trim() || '';
   const transcriptPath =
     input.transcriptPath?.trim() ||
-    (cid ? join(homedir(), '.gemini', 'antigravity', 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl') : '');
+    (cid ? join(appDataDir, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl') : '');
 
   if (!cid || !transcriptPath || !existsSync(transcriptPath)) {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'missing_transcript' };
   }
   if (lstatSync(transcriptPath).isSymbolicLink()) {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'symlink_blocked' };
   }
 
   const tailRead = readFileTailUtf8(transcriptPath, 96_000);
   if (!tailRead || !tailRead.content.includes('CHECKPOINT')) {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'no_checkpoint' };
   }
   const tailLines = tailRead.content.split('\n').filter((l) => l.trim().length > 0);
   const stateFile = join(dataDir, 'rehydrate-state.json');
@@ -125,8 +177,7 @@ function main(): void {
               .digest('hex')
               .slice(0, 12);
             if (fastToken === prev.lastCheckpointToken) {
-              process.stdout.write('{}\n');
-              return;
+              return { injected: false, reason: 'already_applied' };
             }
           }
           break;
@@ -139,6 +190,7 @@ function main(): void {
   const fullTail = tailRead.truncated ? readFileTailUtf8(transcriptPath, 8_000_000) : tailRead;
   const lines = (fullTail?.content ?? tailRead.content).split('\n').filter((l) => l.trim().length > 0);
   let latestCpIdx = -1;
+  let latestCpStepIndex: number | null = null;
   let latestCpToken = '';
 
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -148,6 +200,7 @@ function main(): void {
       const type = String(rec.type ?? '');
       if (type.includes('CHECKPOINT')) {
         latestCpIdx = i;
+        latestCpStepIndex = typeof rec.step_index === 'number' && Number.isFinite(rec.step_index) ? rec.step_index : null;
         const seed = `${rec.step_index ?? i}|${rec.created_at ?? rec.timestamp ?? ''}`;
         latestCpToken = createHash('sha256').update(seed).digest('hex').slice(0, 12);
         break;
@@ -158,14 +211,24 @@ function main(): void {
   }
 
   if (latestCpIdx < 0 || !latestCpToken) {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'no_checkpoint' };
   }
 
   // 已处理过该检查点，毫秒级放行
   if (prev && prev.lastCheckpointToken === latestCpToken) {
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'already_applied' };
+  }
+
+  // Fork 边界隔离：若最新 CHECKPOINT 属于父会话分叉点之前的历史拷贝，记录基线并直接跳过，绝不重复注入 42KB 旧历史
+  const forkRecord = readConversationForkRecord(join(appDataDir, 'conversations', `${cid}.db`), cid);
+  if (forkRecord.isFork && forkRecord.forkBase > 0 && latestCpStepIndex !== null && latestCpStepIndex < forkRecord.forkBase) {
+    stateMap[cid] = {
+      lastCheckpointToken: latestCpToken,
+      lastLineCount: lines.length,
+      updatedAtMs: Date.now()
+    };
+    saveState(dataDir, stateFile, stateMap);
+    return { injected: false, reason: 'pre_fork_checkpoint_skipped', checkpointToken: latestCpToken };
   }
 
   // 冷启动保护：若首次建档且最新压缩点距今超过 16 条记录，仅记录基线不重复注入历史
@@ -176,8 +239,7 @@ function main(): void {
       updatedAtMs: Date.now()
     };
     saveState(dataDir, stateFile, stateMap);
-    process.stdout.write('{}\n');
-    return;
+    return { injected: false, reason: 'cold_start_skipped', checkpointToken: latestCpToken };
   }
 
   // 命中新压缩检查点，读取 transcript_full.jsonl（尾部 8MB 上限防 OOM）重建 4 节脉络
@@ -187,11 +249,17 @@ function main(): void {
     ? fullSourceRead.content.split('\n').filter((l) => l.trim().length > 0)
     : lines;
 
+  const workspaceRoots = [
+    ...(input.workspacePaths ?? []),
+    ...(input.cwd ? [input.cwd] : [])
+  ].filter(Boolean);
+
   const userRequests: string[] = [];
   const recentExchanges: string[] = [];
   const touchedWriteFiles: string[] = [];
   const touchedReadFiles: string[] = [];
   const specDocs: string[] = [];
+  let remappedFileCount = 0;
 
   for (const line of sourceLines) {
     if (Date.now() - startMs > SOFT_DEADLINE_MS) break;
@@ -210,7 +278,10 @@ function main(): void {
       }
       const rawStr = line;
       const pathMatches = rawStr.match(/\/(?:Users|home|workspace)[^"\\\s]{4,180}/g) ?? [];
-      for (const p of pathMatches) {
+      for (const rawPath of pathMatches) {
+        const mapped = remapPathToActiveWorktree(rawPath, workspaceRoots);
+        const p = mapped.path;
+        if (mapped.remapped) remappedFileCount += 1;
         if (/SKILL\.md|PLAN\.md|SPEC\.md|DESIGN\.md/i.test(p) && !specDocs.includes(p)) {
           specDocs.push(p);
         } else if (type.includes('EDIT') || type.includes('WRITE')) {
@@ -223,11 +294,6 @@ function main(): void {
       // 跳过单行异常
     }
   }
-
-  const workspaceRoots = [
-    ...(input.workspacePaths ?? []),
-    ...(input.cwd ? [input.cwd] : [])
-  ].filter(Boolean);
 
   const sections: string[] = [
     '[agy-prism-suite post-compact rehydration]',
@@ -289,24 +355,81 @@ function main(): void {
   };
   saveState(dataDir, stateFile, stateMap);
 
+  const bytes = Buffer.byteLength(finalPayload, 'utf8');
   appendHookAudit(dataDir, {
     tsMs: Date.now(),
     hook: 'compact-rehydrate',
     conversationId: cid,
     status: 'applied',
-    summary: `检测到压缩点 #${latestCpToken}，已注入 ${Buffer.byteLength(finalPayload, 'utf8')}B 恢复上下文`,
-    detail: `请求 ${userRequests.length} 条，安全文件 ${activeFiles.length} 个`
+    summary: `检测到压缩点 #${latestCpToken}，已注入 ${bytes}B 恢复上下文`,
+    detail: `请求 ${userRequests.length} 条，安全文件 ${activeFiles.length} 个${remappedFileCount > 0 ? `（含 ${remappedFileCount} 处 Worktree 重映射）` : ''}`
   });
 
+  const userMarkdown = [
+    `> **Prism Suite 压缩恢复已触发**（检查点 \`#${latestCpToken}\`）`,
+    `> 已自动找回 **${userRequests.length}** 条核心诉求与 **${activeFiles.length}** 个活跃工作区文件参考（共 ${(bytes / 1024).toFixed(1)} KB）${remappedFileCount > 0 ? `，并将 **${remappedFileCount}** 处主仓路径安全映射至当前 Git Worktree` : ''}。`
+  ].join('\n');
+
+  return {
+    injected: true,
+    checkpointToken: latestCpToken,
+    payload: finalPayload,
+    userMarkdown,
+    remappedFileCount
+  };
+}
+
+function isExecutedDirectly(): boolean {
+  try {
+    const entry = process.argv[1];
+    if (!entry) return false;
+    const selfPath = fileURLToPath(import.meta.url);
+    return realpathSync(resolve(entry)) === realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+}
+
+function main(): void {
+  if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1' || isPrismInternalWorkerEnv()) {
+    process.stdout.write('{}\n');
+    return;
+  }
+  const raw = readStdinSafe();
+  if (!raw.trim()) {
+    process.stdout.write('{}\n');
+    return;
+  }
+  let input: PreInvocationInput = {};
+  try {
+    input = JSON.parse(raw) as PreInvocationInput;
+  } catch {
+    process.stdout.write('{}\n');
+    return;
+  }
+  const res = runCompactRehydrate(input);
+  if (!res.injected || !res.payload) {
+    process.stdout.write('{}\n');
+    return;
+  }
   process.stdout.write(
     `${JSON.stringify({
-      injectSteps: [{ systemMessage: { systemMessage: finalPayload } }]
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: res.payload,
+            ...(res.userMarkdown ? { metadata: { user_markdown: res.userMarkdown } } : {})
+          }
+        }
+      ]
     })}\n`
   );
 }
 
-try {
-  main();
-} catch {
-  process.stdout.write('{}\n');
+if (isExecutedDirectly()) {
+  try {
+    main();
+  } catch {
+    process.stdout.write('{}\n');
+  }
 }

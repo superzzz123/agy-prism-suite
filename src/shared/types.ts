@@ -385,6 +385,8 @@ export interface Layer2CdpSettings {
   thoughtSummary: boolean;
   effortSlider: boolean;
   contextMenuBtw: boolean;
+  /** 隐藏 Antigravity v2.38+ 输入框原生语音输入按钮（释放底栏空间，默认关闭） */
+  hideVoiceButton?: boolean;
 }
 
 export interface PluginSettings {

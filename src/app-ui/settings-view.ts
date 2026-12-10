@@ -337,9 +337,10 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['localization.enabled', st('set.search.locEnabled'), st('set.search.locEnabledMeta'), 'language translation 界面翻译 汉化'],
     ['localization.translateHostUi', st('set.app.hostUi'), st('set.search.desktopRequired'), 'host language 翻译主界面 汉化'],
     ['localization.translatePluginUi', st('set.app.pluginUi'), st('set.app.pluginUiDesc'), 'plugin language 翻译插件面板 汉化'],
+    ['layer2Cdp.hideVoiceButton', st('set.app.hideVoiceBtn'), st('set.app.hideVoiceBtnDesc'), 'voice button 隐藏 语音 输入 按钮'],
     ['localization.locale', st('set.search.locLocale'), st('set.search.locLocaleMeta'), 'locale language export template rescan 界面语言 扩展语言包 导出模板 重新扫描 汉化']
   ];
-  for (const [id, label, meta, keywords] of appearance) add('appearance', id, label, meta, keywords, id === 'localization.translateHostUi' && !s.layer2Cdp.enabled);
+  for (const [id, label, meta, keywords] of appearance) add('appearance', id, label, meta, keywords, (id === 'localization.translateHostUi' || id === 'layer2Cdp.hideVoiceButton') && !s.layer2Cdp.enabled);
   add('desktop', 'layer2Cdp.enabled', st('set.search.deskMaster'), st('set.search.deskMasterMeta'), 'desktop CDP 桌面增强总开关 桌面增强');
   for (const item of DESKTOP_SUBFEATURES) {
     const sfKey = `set.desk.sf.${item.prop}`;
@@ -1297,6 +1298,20 @@ ${renderPsSettingGridCell({
                 esc
               })}
 </div>`,
+            renderPsSettingRow({
+              label: st('set.app.hideVoiceBtn'),
+              meta: d.enabled ? st('set.app.hideVoiceBtnDesc') : st('set.search.desktopRequired'),
+              borderTop: true,
+              disabled: !d.enabled,
+              actionHtml: renderPsSwitch({
+                key: 'layer2Cdp.hideVoiceButton',
+                label: st('set.app.hideVoiceBtn'),
+                checked: Boolean(d.hideVoiceButton),
+                disabled: !d.enabled,
+                esc
+              }),
+              esc
+            }),
             renderPsSettingRow({
               label: st('set.app.extPacks'),
               meta: st('set.app.extPacksDesc', { codes: reservedCodes }),

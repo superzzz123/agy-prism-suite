@@ -24,6 +24,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { readConversationForkRecord } from './fork-lineage.js';
 import { appendHookAudit } from '../shared/audit.js';
 import {
   AUTO_TITLE_MODEL_PRESETS,
@@ -326,9 +327,9 @@ function stripTags(text: string): string {
     .trim();
 }
 
-function extractTurns(transcriptPath: string): Array<{ role: 'user' | 'assistant'; text: string }> {
+function extractTurns(transcriptPath: string): Array<{ role: 'user' | 'assistant'; text: string; stepIndex?: number }> {
   if (!existsSync(transcriptPath)) return [];
-  const turns: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+  const turns: Array<{ role: 'user' | 'assistant'; text: string; stepIndex?: number }> = [];
   try {
     const st = lstatSync(transcriptPath);
     if (!st.isFile() || st.isSymbolicLink()) return [];
@@ -358,12 +359,14 @@ function extractTurns(transcriptPath: string): Array<{ role: 'user' | 'assistant
       try {
         const rec = JSON.parse(line) as Record<string, unknown>;
         const type = String(rec.type ?? '');
+        const rawIdx = rec.step_index;
+        const stepIndex = typeof rawIdx === 'number' && Number.isFinite(rawIdx) ? rawIdx : undefined;
         if (type.includes('USER_INPUT')) {
           const t = stripTags(String(rec.content ?? rec.text ?? ''));
-          if (t) turns.push({ role: 'user', text: t });
+          if (t) turns.push({ role: 'user', text: t, ...(stepIndex !== undefined ? { stepIndex } : {}) });
         } else if (type.includes('PLANNER_RESPONSE') && !rec.tool_calls) {
           const t = stripTags(String(rec.content ?? rec.text ?? ''));
-          if (t) turns.push({ role: 'assistant', text: t });
+          if (t) turns.push({ role: 'assistant', text: t, ...(stepIndex !== undefined ? { stepIndex } : {}) });
         }
       } catch {
         // 忽略损坏行
@@ -446,6 +449,12 @@ export function buildAutoTitlePrompt(params: {
   firstUserGoal: string;
   recentTurns: Array<{ role: 'user' | 'assistant'; text: string }>;
   conflictRetryTitle?: string;
+  /** 若当前会话是 Fork 分支，传入分叉后的增量目标、父会话背景摘要与父会话标题以突出分支差异 */
+  forkContext?: {
+    branchGoal: string;
+    parentBackground?: string;
+    parentTitle?: string;
+  };
 }): {
   prompt: string;
   ruleMode: AutoTitleRuleMode;
@@ -468,6 +477,15 @@ export function buildAutoTitlePrompt(params: {
     current_title: params.currentTitle || '',
     project_hint: params.projectHint || '',
     original_goal: params.firstUserGoal.slice(0, 600),
+    ...(params.forkContext
+      ? {
+          is_fork_branch: true,
+          branch_goal: params.forkContext.branchGoal.slice(0, 600),
+          ...(params.forkContext.parentBackground ? { parent_background: params.forkContext.parentBackground.slice(0, 220) } : {}),
+          ...(params.forkContext.parentTitle ? { parent_title_to_differentiate: params.forkContext.parentTitle } : {}),
+          fork_naming_hint: '这是一个从原会话分叉出的新分支，请优先围绕 branch_goal 命名，避免与 parent_title_to_differentiate 雷同。'
+        }
+      : {}),
     recent_turns: params.recentTurns.slice(-6).map((t) => ({
       role: t.role,
       text: t.text.slice(0, 380)
@@ -768,12 +786,30 @@ export async function runAutoTitleWorker(options: {
     const resolvedTranscript =
       options.transcriptPath ||
       join(appDataRoot, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-    const turns = extractTurns(resolvedTranscript);
+    const allTurns = extractTurns(resolvedTranscript);
+    const forkRecord = readConversationForkRecord(join(appDataRoot, 'conversations', `${conversationId}.db`), conversationId);
+    const isForkWithBoundary = Boolean(forkRecord.isFork && forkRecord.forkBase > 0);
+    const preForkTurns = isForkWithBoundary
+      ? allTurns.filter((t) => t.stepIndex !== undefined && t.stepIndex < forkRecord.forkBase)
+      : [];
+    const turns = isForkWithBoundary
+      ? allTurns.filter((t) => t.stepIndex === undefined || t.stepIndex >= forkRecord.forkBase)
+      : allTurns;
     const userTurns = turns.filter((t) => t.role === 'user');
 
     if (userTurns.length === 0) return { ok: true, status: 'empty_turns' };
     if (!previewOnly && !forceApply && userTurns.length === 1 && GREETING_REGEX.test(userTurns[0].text)) {
       return { ok: true, status: 'greeting_skipped' };
+    }
+
+    const preForkFirstUser = preForkTurns.find((t) => t.role === 'user')?.text;
+    let parentTitle = '';
+    if (forkRecord.isFork && forkRecord.parentConversationId) {
+      const parentRes = await callConversationServiceRpc<ConvResp>('GetConversation', {
+        conversationId: forkRecord.parentConversationId
+      }).catch(() => ({ ok: false as const, data: null }));
+      const parentConv = parentRes.ok ? unwrapConversation(parentRes.data) : null;
+      parentTitle = (parentConv?.annotations?.title || parentConv?.state?.summary || '').trim();
     }
 
     const effectiveCustomPrompt =
@@ -805,6 +841,7 @@ export async function runAutoTitleWorker(options: {
     }
 
     const siblingTitles: string[] = [];
+    if (parentTitle) siblingTitles.push(parentTitle);
     if (autoCfg.avoidSiblingDuplicate) {
       const listRes = await callConversationServiceRpc<ListConvResp>('ListConversations', {
         pageSize: 50,
@@ -813,12 +850,19 @@ export async function runAutoTitleWorker(options: {
       for (const item of listRes.data?.conversations ?? []) {
         if (item.id && item.id !== conversationId) {
           const t = (item.annotations?.title || item.state?.summary || '').trim();
-          if (t) siblingTitles.push(t);
+          if (t && !siblingTitles.includes(t)) siblingTitles.push(t);
         }
       }
     }
 
     const projectHint = conv.metadata?.workspacePath ? basename(conv.metadata.workspacePath) : '';
+    const forkContext = isForkWithBoundary
+      ? {
+          branchGoal: userTurns[0].text,
+          ...(preForkFirstUser ? { parentBackground: preForkFirstUser } : {}),
+          ...(parentTitle ? { parentTitle } : {})
+        }
+      : undefined;
     const { prompt, ruleMode, rulePreset, ruleLabel } = buildAutoTitlePrompt({
       ruleMode: effectiveRuleMode,
       rulePreset: effectiveRulePreset,
@@ -827,7 +871,8 @@ export async function runAutoTitleWorker(options: {
       projectHint,
       siblingTitles,
       firstUserGoal: userTurns[0].text,
-      recentTurns: turns
+      recentTurns: turns,
+      ...(forkContext ? { forkContext } : {})
     });
 
     const firstCall = await invokeAgyNamingModel(prompt, cliModel, effectiveEffort);
