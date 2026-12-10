@@ -444,6 +444,7 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
     button.item:hover,
     button.item.is-sub-open,
     button.item:focus-visible {
+      background: ${pal.accentSoft};
       background: color-mix(in srgb, ${pal.accent} ${pal.isDark ? '24%' : '15%'}, ${pal.surfaceRaised});
       box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.accent} ${pal.isDark ? '46%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.accent};
       color: ${pal.isDark ? '#f8fafc' : '#0f172a'};
@@ -463,7 +464,8 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
     }
     button.item.is-danger:hover,
     button.item.is-danger:focus-visible {
-      background: color-mix(in srgb, ${pal.danger} ${pal.isDark ? '22%' : '13%'}, ${pal.surfaceRaised});
+      background: color-mix(in srgb, ${pal.danger} 14%, transparent);
+      background: color-mix(in srgb, ${pal.danger} ${pal.isDark ? '22%' : '14%'}, ${pal.surfaceRaised});
       box-shadow: inset 0 0 0 1px color-mix(in srgb, ${pal.danger} ${pal.isDark ? '48%' : '34%'}, transparent), inset 2.5px 0 0 ${pal.danger};
       color: ${pal.danger};
     }

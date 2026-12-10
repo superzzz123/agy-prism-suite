@@ -90,6 +90,7 @@ import {
   buildFullHostThemeCss,
   COMPOSER_AURORA_HOST_ID,
   CONVERSATION_AURORA_HOST_ID,
+  findPrimaryConversationView,
   PrismInteractiveFx,
   resolveAccentPalette,
   resolveLayer2SurfacePalette,
@@ -100,6 +101,12 @@ import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
 import { buildMotionSpringsCss, runRadialThemeTransition } from './motion-springs.js';
 import { StreamInkHighlightController } from './stream-highlight.js';
 import { AmbientWallpaperController } from './ambient-wallpaper.js';
+import {
+  HOME_STUDIO_HOST_ID,
+  PrismHomeStudioController,
+  type HomeStageAnchorRect,
+  type HomeStudioStatsPayload
+} from './home-studio.js';
 import { PrismDomBus } from './dom-bus.js';
 import { ContextAutoCompactGuard } from './context-guard.js';
 import { ComposerBranchPillController, ComposerDraftStore } from './composer-enhancements.js';
@@ -180,6 +187,7 @@ interface Layer2BridgeResponses {
     failedIds?: string[];
     store?: SessionTaxonomyStore;
   };
+  home_studio_stats_result: { data: HomeStudioStatsPayload };
 }
 type Layer2BridgeResponse = { [K in keyof Layer2BridgeResponses]: { type: K } & Layer2BridgeResponses[K] }[keyof Layer2BridgeResponses];
 type Layer2Action = Record<string, unknown> & {
@@ -341,6 +349,7 @@ const LEGACY_IDS = [
   COMPOSER_AURORA_HOST_ID,
   CONVERSATION_AURORA_HOST_ID,
   MASCOT_HOST_ID,
+  HOME_STUDIO_HOST_ID,
   TOAST_HOST_ID,
   THOUGHT_SUMMARY_HOST_ID,
   SIDEBAR_TREE_HOST_ID,
@@ -3011,6 +3020,97 @@ function bootstrapLayer2(): void {
   });
   disposers.push(() => wallpaperCtrl.dispose());
 
+  // 1.16 新建对话空白页光学地平线与 Smoked Obsidian Studio 工作台（仅空对话页激活，离场即 Park 并回收显存）
+  const homeStudioCtrl = new PrismHomeStudioController({
+    themeMode: CFG.themeMode,
+    isDark: isDarkInit,
+    accentPreset: CFG.accentPreset,
+    cornerStyle: CFG.cornerStyle,
+    ambientIntensity: CFG.ambientIntensity,
+    motionLevel: CFG.motionLevel || 'full',
+    enabled: Boolean(CFG.flags.theme !== false),
+    onRequestStats: async (range) => {
+      const res = await requestBridge<Layer2BridgeResponses['home_studio_stats_result']>(
+        'home_studio_stats',
+        { range },
+        'home_studio_stats_result',
+        8500
+      );
+      return res?.data?.ok ? res.data : null;
+    },
+    onRefreshQuota: () => {
+      pullTelemetry(true);
+    }
+  });
+  disposers.push(() => homeStudioCtrl.dispose());
+
+  const measureHomeStageAnchor = (primaryComposer: HTMLElement | null): HomeStageAnchorRect | null => {
+    if (!primaryComposer || !primaryComposer.isConnected) return null;
+    const cs = window.getComputedStyle(primaryComposer);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.05) return null;
+    const cr = primaryComposer.getBoundingClientRect();
+    if (cr.width < 220 || cr.height < 28 || cr.bottom <= 0 || cr.top >= window.innerHeight) return null;
+    const convView = findPrimaryConversationView();
+    let stageLeft = 0;
+    let stageTop = 0;
+    let stageWidth = window.innerWidth;
+    let stageHeight = window.innerHeight;
+    if (convView && convView.contains(primaryComposer)) {
+      const vr = convView.getBoundingClientRect();
+      if (vr.width >= 260 && vr.height >= 220) {
+        stageLeft = vr.left;
+        stageTop = vr.top;
+        stageWidth = vr.width;
+        stageHeight = vr.height;
+      }
+    } else {
+      const sidebar = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], aside');
+      if (sidebar) {
+        const sr = sidebar.getBoundingClientRect();
+        if (sr.width > 40 && sr.right < cr.left + 8 && sr.right < window.innerWidth * 0.6) {
+          stageLeft = sr.right;
+          stageWidth = Math.max(0, window.innerWidth - stageLeft);
+        }
+      }
+    }
+    // 顶部保留窗口栏净距，避免压近原生标题控制按钮
+    if (stageTop < 32) {
+      const delta = 32 - stageTop;
+      stageTop = 32;
+      stageHeight = Math.max(0, stageHeight - delta);
+    }
+    // 若宿主渲染了可见的原生 home-greeting，自动避让到其下方以免欢迎标题重叠
+    const nativeGreeting = document.querySelector<HTMLElement>('[data-testid="home-greeting"]');
+    if (nativeGreeting) {
+      const ncs = window.getComputedStyle(nativeGreeting);
+      const nr = nativeGreeting.getBoundingClientRect();
+      if (ncs.display !== 'none' && ncs.visibility !== 'hidden' && nr.height > 12 && nr.bottom > stageTop && nr.bottom < cr.top - 120) {
+        const delta = Math.round(nr.bottom + 8 - stageTop);
+        stageTop += delta;
+        stageHeight = Math.max(0, stageHeight - delta);
+      }
+    }
+    return {
+      stageLeft,
+      stageTop,
+      stageWidth,
+      stageHeight,
+      composerLeft: cr.left,
+      composerTop: cr.top,
+      composerWidth: cr.width,
+      composerBottom: cr.bottom
+    };
+  };
+
+  const syncHomeStudioStage = (primaryComposer: HTMLElement | null) => {
+    const convState = detectCurrentConversationState();
+    if (!convState.isNewChat || !primaryComposer) {
+      homeStudioCtrl.sync(false, null);
+      return;
+    }
+    homeStudioCtrl.sync(true, measureHomeStageAnchor(primaryComposer));
+  };
+
   // 1.18 统一 DOM 观察总线、临界自动压缩守卫与草稿/分支微胶囊
   const domBus = new PrismDomBus(document.body);
   disposers.push(() => domBus.dispose());
@@ -5023,6 +5123,7 @@ function bootstrapLayer2(): void {
               anchorDebounce = null;
               mascotStage?.syncAnchor(composer);
               hostToast.syncPosition();
+              syncHomeStudioStage(composer);
             }, 110);
           });
           ro.observe(composer);
@@ -5044,6 +5145,7 @@ function bootstrapLayer2(): void {
     }
 
     mascotStage?.syncAnchor(primaryComposer);
+    syncHomeStudioStage(primaryComposer);
     hostToast.syncPosition();
     syncLongCodeBlocks();
     maybeApplyDefaultModelForNewChat(primaryComposer);
@@ -6269,6 +6371,15 @@ function bootstrapLayer2(): void {
         opacityPercent: CFG.wallpaperOpacity ?? 16,
         isDark: nextDark
       });
+      homeStudioCtrl.updateAppearance({
+        themeMode: activeThemeMode,
+        isDark: nextDark,
+        accentPreset: activeAccentPreset,
+        cornerStyle: CFG.cornerStyle,
+        ambientIntensity: CFG.ambientIntensity,
+        motionLevel: CFG.motionLevel || 'full',
+        enabled: Boolean(CFG.flags.theme !== false)
+      });
       for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
         const style = bar.shadowRoot?.querySelector('style');
         if (style) style.textContent = buildInlineBarShadowCss(nextDark);
@@ -6504,7 +6615,8 @@ function bootstrapLayer2(): void {
       case 'quote_session_summary_result':
       case 'session_action_result':
       case 'create_conversation_result':
-      case 'delete_conversations_result': {
+      case 'delete_conversations_result':
+      case 'home_studio_stats_result': {
         const pending = action.requestId ? pendingBridgeRequests.get(action.requestId) : undefined;
         if (pending?.expectedTypes.has(action.type)) {
           window.clearTimeout(pending.timer);
@@ -6787,6 +6899,9 @@ function bootstrapLayer2(): void {
       generationCount: telemetry?.session?.generationCount ?? 0,
       isNewChat: !telemetry?.session && convState.isNewChat
     });
+    if (!convState.isNewChat || resolved.isRunning) {
+      homeStudioCtrl.sync(false, null);
+    }
     lastObservedRunning = resolved.isRunning;
     lastEffectivePhase = resolved.phase;
   };
@@ -6874,6 +6989,9 @@ function bootstrapLayer2(): void {
     if (activeMlabWidget && payload.models) {
       activeMlabWidget.setModels(payload.models);
     }
+    if (telemetry?.groups) {
+      homeStudioCtrl.updateQuotas(telemetry.groups);
+    }
   };
   disposers.push(() => {
     delete window.__agyPrismLayer2PushTelemetry;
@@ -6906,7 +7024,7 @@ function bootstrapLayer2(): void {
         if (
           target.id?.startsWith('agy-prism-') ||
           target.hasAttribute?.('data-agy-prism-fold-btn') ||
-          target.closest?.('.monaco-editor, .view-lines, .cm-editor, .xterm, #agy-prism-l2-popover-host, #agy-prism-l2-mascot-host')
+          target.closest?.('.monaco-editor, .view-lines, .cm-editor, .xterm, #agy-prism-l2-popover-host, #agy-prism-l2-mascot-host, #agy-prism-l2-home-stage')
         ) {
           continue;
         }
@@ -6964,6 +7082,7 @@ function bootstrapLayer2(): void {
       winResizeTimer = null;
       const { composer } = findMainComposerAndEditor(null);
       mascotStage?.syncAnchor(composer);
+      syncHomeStudioStage(composer);
       hostToast.syncPosition();
     }, 140);
   });

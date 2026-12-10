@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..');
+
+async function importTs(relPath) {
+  const result = await esbuild.build({
+    entryPoints: [join(ROOT, relPath)],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    external: ['node:sqlite'],
+    write: false
+  });
+  const code = result.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+}
+
+test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async () => {
+  const { buildFullHostThemeCss } = await importTs('src/cdp-layer/prism-fx.ts');
+  const { buildMenuCss } = await importTs('src/cdp-layer/context-menus.ts');
+
+  for (const theme of ['obsidian', 'crystal', 'mono-dark', 'mono-light']) {
+    const css = buildFullHostThemeCss(theme, 'prism', true);
+    assert.match(css, /--popover:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明实底 --popover`);
+    assert.match(css, /--popover-foreground:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明 --popover-foreground`);
+    assert.match(css, /--accent:\s*#[0-9a-f]{6}\s*!important;/i, `${theme} 必须声明 --accent`);
+  }
+
+  const menuCssDark = buildMenuCss('obsidian', true, 'prism');
+  const menuCssLight = buildMenuCss('crystal', false, 'prism');
+  assert.match(menuCssDark, /button\.item:hover,\s*button\.item\.is-sub-open,\s*button\.item:focus-visible/, '自建菜单应覆盖 hover/展开/键盘聚焦态');
+  assert.match(menuCssDark, /inset 2\.5px 0 0 /, '自建菜单高亮应带 2.5px 左侧指示条');
+  assert.match(menuCssLight, /inset 2\.5px 0 0 /, '浅色主题自建菜单高亮应带 2.5px 左侧指示条');
+
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  const fxSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-fx.ts'), 'utf8');
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+
+  assert.match(
+    clientSrc,
+    /\[data-radix-popper-content-wrapper\]\s*\[data-state="open"\]:not\(\[role="menuitem"\]\)/,
+    '不得把展开态菜单项误刷成与面板相同的实底背景'
+  );
+  assert.match(
+    clientSrc,
+    /\[role="menu"\]\s*\[role="menuitem"\]:not\(\[aria-disabled="true"\]\):not\(\[data-disabled\]\):hover/,
+    '应为宿主原生菜单项提供清晰悬停与展开态高亮规则'
+  );
+  assert.match(fxSrc, /scanVisibleOverlayPortals/, 'PrismInteractiveFx 应具备活跃弹层扫描与退让机制');
+  assert.match(fxSrc, /if \(!overlaySuppressed && this\.pointerOpacity > 0\.02 && this\.cachedRects\.length > 0\)/, '弹层打开时禁止透画背后侧栏卡片边框');
+  assert.ok(distClient.includes('data-popup-open'), '构建产物应包含原生菜单项展开态高亮规则');
+});
+
+test('2. 选择模型与思考弹窗置前：桌宠与分支胶囊安全层级退让单测', async () => {
+  const { computeSafeMascotZIndex } = await importTs('src/cdp-layer/prism-mascot.ts');
+
+  const noOverlay = computeSafeMascotZIndex(0, { hasActiveOverlay: false, minOverlayZ: null, hasZeroOrAutoOverlay: false });
+  assert.equal(noOverlay.zIndex, 19);
+  assert.equal(noOverlay.hideForZeroOverlay, false);
+
+  const highPortal = computeSafeMascotZIndex(10, { hasActiveOverlay: true, minOverlayZ: 50, hasZeroOrAutoOverlay: false });
+  assert.ok(highPortal.zIndex < 50 && highPortal.zIndex >= 19, `应在 composer 之上且低于 z-50 弹窗，实际 ${highPortal.zIndex}`);
+  assert.equal(highPortal.hideForZeroOverlay, false);
+
+  const lowPortal = computeSafeMascotZIndex(10, { hasActiveOverlay: true, minOverlayZ: 12, hasZeroOrAutoOverlay: false });
+  assert.equal(lowPortal.zIndex, 11, '低于基准层的弹窗应把桌宠压到 minOverlayZ - 1');
+  assert.equal(lowPortal.hideForZeroOverlay, false);
+
+  const autoPortal = computeSafeMascotZIndex(10, { hasActiveOverlay: true, minOverlayZ: null, hasZeroOrAutoOverlay: true });
+  assert.equal(autoPortal.zIndex, 0);
+  assert.equal(autoPortal.hideForZeroOverlay, true, '根层 auto/0 弹窗应触发重叠平滑退让隐匿');
+
+  const mascotSrc = readFileSync(join(ROOT, 'src/cdp-layer/prism-mascot.ts'), 'utf8');
+  const branchSrc = readFileSync(join(ROOT, 'src/cdp-layer/composer-enhancements.ts'), 'utf8');
+  assert.ok(!mascotSrc.includes('z-index:2147482600'), '桌宠主容器不得再写死超高 z-index:2147482600');
+  assert.match(mascotSrc, /data-overlay-behind="1"/, '弹层重叠时桌宠应关闭热区避免拦截点击');
+  assert.ok(!branchSrc.includes('z-index:2147482410'), '分支/草稿胶囊应同步降层避免遮挡模型弹窗');
+});
+
+test('3. 思考等级切换条上下结构与加高轨道门禁', async () => {
+  const barSrc = readFileSync(join(ROOT, 'src/cdp-layer/codex-effort-bar.ts'), 'utf8');
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+
+  assert.match(barSrc, /\.cm-wrap\s*\{[\s\S]*flex-direction:\s*column;/, '思考等级条应采用上下纵向布局');
+  assert.match(barSrc, /class="cm-head"[\s\S]*class="cm-label"[\s\S]*class="cm-level-text"/, '上方应承载小字思考标题与当前级别按钮');
+  assert.match(barSrc, /--track-h:\s*24px;[\s\S]*--thumb-size:\s*26px;/, '下方切换条应采用 24px 饱满轨道与 26px 滑块');
+  assert.ok(distClient.includes('cm-head') && distClient.includes('--track-h: 24px') || distClient.includes('--track-h:24px'), '构建产物应包含上下结构与 24px 轨道');
+});
+
+test('4. 新建对话空白页光学 Studio 工作台与地平线画布门禁', async () => {
+  const {
+    HOME_STUDIO_HOST_ID,
+    buildHomeStudioCss,
+    formatCompactCost,
+    formatCompactTokens,
+    formatTokenBookMetaphor,
+    resolveTimeGreeting
+  } = await importTs('src/cdp-layer/home-studio.ts');
+  const { resolveAccentPalette, resolveLayer2SurfacePalette } = await importTs('src/cdp-layer/prism-fx.ts');
+  process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = '1';
+  const { dispatchLayer2BridgeMessage } = await import('../dist/cdp-sidecar.mjs');
+
+  assert.equal(HOME_STUDIO_HOST_ID, 'agy-prism-l2-home-stage');
+  assert.equal(formatCompactTokens(0), '0');
+  assert.equal(formatCompactTokens(15_400), '15.4K');
+  assert.equal(formatCompactTokens(2_450_000), '2.45M');
+  assert.equal(formatCompactCost(1.234), '$1.23');
+  assert.match(formatTokenBookMetaphor(520_000, false), /《三体》/);
+  assert.match(formatTokenBookMetaphor(520_000, true), /Three-Body/);
+  assert.ok(resolveTimeGreeting(new Date('2026-12-10T10:00:00'), false).includes('上午好'));
+  assert.ok(resolveTimeGreeting(new Date('2026-12-10T21:00:00'), true).includes('Good evening'));
+
+  const palDark = resolveLayer2SurfacePalette('obsidian', true, 'prism');
+  const accentDark = resolveAccentPalette('prism', true);
+  const studioCss = buildHomeStudioCss(palDark, accentDark, 'balanced', 0.7);
+  assert.ok(!studioCss.includes('backdrop-filter'), '新建对话工作台严禁使用 backdrop-filter');
+  assert.ok(!studioCss.includes(':has('), '新建对话工作台严禁使用 :has()');
+  assert.match(studioCss, /font-variant-numeric:\s*tabular-nums;/, '动态数字应启用 tabular-nums');
+  assert.match(studioCss, /prefers-reduced-motion:\s*reduce/, '应兼容减弱动态效果无障碍模式');
+
+  const homeSrc = readFileSync(join(ROOT, 'src/cdp-layer/home-studio.ts'), 'utf8');
+  assert.match(homeSrc, /z-index:2;/, '新建对话舞台必须固定在低层级 z-index:2，绝不遮挡桌宠或弹窗');
+  assert.match(homeSrc, /this\.canvas\.width = 0;\s*this\.canvas\.height = 0;/, '离场 Park 必须归零画布释放 VRAM');
+  assert.match(homeSrc, /hasActiveBrowserHole/, '必须豁免宿主 Browser Hole 防止遮挡内嵌浏览器');
+  assert.match(homeSrc, /@author wangrong/, '导出类与接口必须包含 @author wangrong 标识');
+
+  // 侧车桥接 home_studio_stats 单元测试
+  let capturedEval = '';
+  const mockAnalytics = {
+    getRichUsageDashboard(range) {
+      return {
+        range,
+        generatedAtMs: 1700000000000,
+        activeSessionsInRange: 12,
+        totalRequests: 88,
+        totalTokens: 1_250_000,
+        totalInputTokens: 300_000,
+        totalCacheReadTokens: 800_000,
+        totalOutputTokens: 150_000,
+        overallCacheHitRate: 72.7,
+        estimatedTotalCostUsd: 4.56,
+        activeDaysCount: 9,
+        currentStreakDays: 4,
+        heatmap53w: [{ date: '2026-12-10', tokens: 120000, requests: 10, level: 3 }],
+        trendBuckets: [{ label: '12-10', tokens: 120000, requests: 10 }],
+        models: [
+          {
+            modelName: 'Gemini 4 Neon',
+            requests: 50,
+            inputTokens: 200_000,
+            cacheReadTokens: 600_000,
+            outputTokens: 100_000,
+            thinkingTokens: 20_000,
+            cacheHitRate: 75,
+            estimatedCostUsd: 3.1,
+            sharePercent: 72
+          }
+        ]
+      };
+    }
+  };
+  await dispatchLayer2BridgeMessage(
+    { type: 'home_studio_stats', docGen: 'g1', requestId: 'r1', range: '7d' },
+    {
+      docGen: 'g1',
+      mainContextId: 1,
+      getCurrentDocument: () => ({ docGen: 'g1', mainContextId: 1 }),
+      analyticsService: mockAnalytics,
+      send: (_method, params) => {
+        capturedEval = String(params?.expression || '');
+        return 1;
+      }
+    }
+  );
+  assert.match(capturedEval, /home_studio_stats_result/, '侧车应回传 home_studio_stats_result');
+  assert.match(capturedEval, /"totalTokens":1250000/, '回传应包含总 Token 数');
+  assert.match(capturedEval, /"modelName":"Gemini 4 Neon"/, '回传应包含主力模型分布');
+
+  const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
+  const distSidecar = readFileSync(join(ROOT, 'dist/cdp-sidecar.mjs'), 'utf8');
+  assert.ok(distClient.includes('agy-prism-l2-home-stage'), 'dist/cdp-client.js 应打包新建对话光学工作台');
+  assert.ok(distSidecar.includes('home_studio_stats_result'), 'dist/cdp-sidecar.mjs 应打包侧车统计桥接');
+});

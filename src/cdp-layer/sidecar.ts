@@ -1651,6 +1651,54 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         });
         return;
       }
+      case 'home_studio_stats': {
+        const rawRange = typeof body.range === 'string' ? body.range : '30d';
+        const range = rawRange === '7d' || rawRange === '30d' || rawRange === 'all' ? rawRange : '30d';
+        const dash = analytics.getRichUsageDashboard(range, 16);
+        const fullHeatmap = dash.heatmap53w ?? dash.heatmap ?? [];
+        const heatmap26w = fullHeatmap.slice(-182).map((d) => ({
+          date: d.date,
+          tokens: d.tokens,
+          requests: d.requests,
+          level: d.level
+        }));
+        const trend14d = (dash.trendBuckets ?? []).slice(-14).map((b) => ({
+          label: b.label,
+          tokens: b.tokens,
+          requests: b.requests
+        }));
+        const topModels = (dash.models ?? []).slice(0, 6).map((m) => ({
+          modelName: m.modelName,
+          requests: m.requests,
+          totalTokens: m.inputTokens + m.cacheReadTokens + m.outputTokens,
+          inputTokens: m.inputTokens,
+          outputTokens: m.outputTokens,
+          cacheHitRate: m.cacheHitRate,
+          sharePercent: m.sharePercent
+        }));
+        reply({
+          type: 'home_studio_stats_result',
+          data: {
+            ok: true,
+            range,
+            generatedAtMs: dash.generatedAtMs,
+            activeSessions: dash.activeSessionsInRange,
+            totalRequests: dash.totalRequests,
+            totalTokens: dash.totalTokens,
+            totalInputTokens: dash.totalInputTokens,
+            totalCacheReadTokens: dash.totalCacheReadTokens,
+            totalOutputTokens: dash.totalOutputTokens,
+            overallCacheHitRate: dash.overallCacheHitRate,
+            estimatedTotalCostUsd: dash.estimatedTotalCostUsd,
+            activeDaysCount: dash.activeDaysCount,
+            currentStreakDays: dash.currentStreakDays,
+            heatmap26w,
+            trend14d,
+            topModels
+          }
+        });
+        return;
+      }
       default: await dispatchLegacyBridgeMessage(body as LegacyBridgeBody, ctx);
     }
   } catch (err) {
@@ -1665,6 +1713,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'quote_session_summary': reply({ type: 'quote_session_summary_result', ...failed }); break;
       case 'session_action': toast(error); if (body.requestId !== undefined) reply({ type: 'session_action_result', ...failed }); break;
       case 'create_conversation': toast(error); reply({ type: 'create_conversation_result', ...failed }); break;
+      case 'home_studio_stats': reply({ type: 'home_studio_stats_result', data: failed }); break;
       default: toast(error);
     }
   }
