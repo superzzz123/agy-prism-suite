@@ -540,6 +540,38 @@ test('DOM 操作栏归一化与多轮抗错位对齐（含同轮多回复去重�
   assert.ok(hostCss.includes('margin-left: auto !important'), '微标必须自动推至同一行最右侧');
   assert.ok(hostCss.includes('.ap-ts-sep'), '分项之间应采用精致细竖线分隔');
 
+  // 回归校验：悬停明细卡片默认隐藏态必须不拦截鼠标/滚轮事件，防止透明砖块挡住代码复制按钮与文本选区
+  const tooltipCss = badge.buildTurnStatsTooltipShadowCss(
+    {
+      isDark: true,
+      sidebarBg: '#101218',
+      panelBg: '#14171f',
+      surfaceRaised: '#1c202a',
+      surfaceSelected: '#242936',
+      surfaceWell: '#0f1218',
+      border: 'rgba(255,255,255,0.08)',
+      borderStrong: 'rgba(255,255,255,0.14)',
+      scrim: 'rgba(0,0,0,0.5)',
+      shadow: '0 8px 24px rgba(0,0,0,0.4)',
+      text: '#f1f5f9',
+      muted: '#94a3b8',
+      accent: '#2dd4bf',
+      accentFg: '#04131c',
+      accentSoft: 'rgba(45,212,191,0.16)',
+      ok: '#34d399',
+      warn: '#fbbf24',
+      danger: '#fb7185'
+    },
+    'full'
+  );
+  const baseCardBlock = tooltipCss.match(/\.ts-card\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  const visibleCardBlock = tooltipCss.match(/\.ts-card\[data-visible="1"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+  assert.ok(baseCardBlock.includes('pointer-events: none;'), '隐藏态 .ts-card 必须为 pointer-events: none');
+  assert.ok(baseCardBlock.includes('visibility: hidden;'), '隐藏态 .ts-card 必须为 visibility: hidden');
+  assert.ok(!baseCardBlock.includes('pointer-events: auto;'), '隐藏态 .ts-card 绝不可开启 pointer-events: auto');
+  assert.ok(visibleCardBlock.includes('pointer-events: auto;'), '仅 data-visible="1" 显式可见时才允许 pointer-events: auto');
+  assert.ok(visibleCardBlock.includes('visibility: visible;'), '可见态 .ts-card 必须恢复 visibility: visible');
+
   // 场景 2：侧边 /btw 面板内的操作栏必须被排除
   const btwBtn = makeNode({ tag: 'BUTTON', attrs: { 'aria-label': 'Good response' } });
   const btwRow = makeNode({ tag: 'DIV', attrs: { 'aria-label': 'Response actions' }, children: [btwBtn] });

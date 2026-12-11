@@ -782,7 +782,7 @@ function isBlockedContextTarget(target: HTMLElement): boolean {
   }
   if (
     target.closest(
-      '#agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, #agy-prism-l2-thought-summary, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort], '
+      '[id^="agy-prism-"], #agy-prism-l2-ctx-menu, #agy-prism-l2-rename-dialog, #agy-prism-l2-popover-host, #agy-prism-l2-mlab-host, #agy-prism-l2-mascot-host, #agy-prism-l2-mascot-chat, #agy-prism-l2-thought-summary, [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort], '
       + '#agy-prism-l2-quick-preview, #agy-prism-l2-quick-switcher, #agy-prism-l2-edge-dock, #agy-prism-l2-drag-dropzone, #agy-prism-l2-selection-pill, #agy-prism-l2-quote-preview, #agy-prism-l2-composer-dock, #agy-prism-l2-scroll-jump'
       + `, #${SIDEBAR_TREE_HOST_ID}`
     )

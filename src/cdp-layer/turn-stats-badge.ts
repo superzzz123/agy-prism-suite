@@ -667,14 +667,18 @@ export function buildTurnStatsTooltipShadowCss(
       box-sizing: border-box;
       box-shadow: inset 0 1px 0 ${topHighlight}, ${palette.shadow};
       font-variant-numeric: tabular-nums;
-      pointer-events: auto;
+      pointer-events: none;
+      visibility: hidden;
       opacity: 0;
       transform: ${reduced ? 'none' : 'translateY(4px) scale(0.985)'};
-      ${reduced ? 'transition: opacity 110ms ease;' : 'transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);'}
+      ${reduced ? 'transition: opacity 110ms ease, visibility 0ms linear 110ms;' : 'transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0ms linear 180ms;'}
     }
     .ts-card[data-visible="1"] {
+      pointer-events: auto;
+      visibility: visible;
       opacity: 1;
       transform: none;
+      ${reduced ? 'transition: opacity 110ms ease, visibility 0ms linear 0ms;' : 'transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0ms linear 0ms;'}
     }
     .ts-head {
       display: flex;
@@ -1073,8 +1077,27 @@ export class TurnStatsBadgeController {
     return resolveLayer2SurfacePalette(this.themeMode, this.isDarkGetter(), this.accentPreset);
   }
 
+  private detachListeners(): void {
+    this.unsubDomBus?.();
+    this.unsubDomBus = null;
+    while (this.cleanups.length > 0) {
+      try {
+        this.cleanups.pop()?.();
+      } catch { /* ignore */ }
+    }
+  }
+
+  private removeTooltipHost(): void {
+    this.tooltipHost?.remove();
+    this.tooltipHost = null;
+    this.tooltipShadow = null;
+    this.tooltipStyleEl = null;
+    this.tooltipCardEl = null;
+  }
+
   private attach(): void {
     if (this.disposed || typeof document === 'undefined') return;
+    this.detachListeners();
     this.syncStyles();
     if (this.domBus && !this.unsubDomBus) {
       this.unsubDomBus = this.domBus.subscribe((records) => {
@@ -1118,13 +1141,24 @@ export class TurnStatsBadgeController {
         this.hideTooltip(true);
         return;
       }
+      const rect = this.openAnchor.getBoundingClientRect();
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+      if (
+        (rect.width === 0 && rect.height === 0) ||
+        (vh > 0 && (rect.bottom < 0 || rect.top > vh)) ||
+        (vw > 0 && (rect.right < 0 || rect.left > vw))
+      ) {
+        this.hideTooltip(true);
+        return;
+      }
       this.positionTooltip(this.openAnchor);
     };
 
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('scroll', onScrollOrResize, true);
-    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, { capture: true, passive: true });
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
     this.cleanups.push(
       () => document.removeEventListener('keydown', onKeyDown, true),
       () => document.removeEventListener('pointerdown', onPointerDown, true),
@@ -1160,6 +1194,7 @@ export class TurnStatsBadgeController {
     const card = document.createElement('div');
     card.className = 'ts-card';
     card.setAttribute('role', 'tooltip');
+    card.setAttribute('aria-hidden', 'true');
     card.addEventListener('mouseenter', () => {
       this.hoverIntent.cancel();
       this.cancelScheduledClose();
@@ -1213,6 +1248,7 @@ export class TurnStatsBadgeController {
 
     this.tooltipCardEl.innerHTML = renderTurnStatsTooltipHtml(turn);
     this.positionTooltip(anchor);
+    this.tooltipCardEl.setAttribute('aria-hidden', 'false');
     this.tooltipCardEl.setAttribute('data-visible', '1');
   }
 
@@ -1251,6 +1287,7 @@ export class TurnStatsBadgeController {
     }
     if (this.tooltipCardEl) {
       this.tooltipCardEl.removeAttribute('data-visible');
+      this.tooltipCardEl.setAttribute('aria-hidden', 'true');
     }
   }
 
@@ -1451,8 +1488,14 @@ export class TurnStatsBadgeController {
     if (patch.enabled !== undefined && patch.enabled !== this.enabled) {
       this.enabled = patch.enabled;
       if (!this.enabled) {
+        if (this.syncTimer !== null) {
+          clearTimeout(this.syncTimer);
+          this.syncTimer = null;
+        }
         this.hideTooltip(true);
+        this.detachListeners();
         this.clearMountedBadges();
+        this.removeTooltipHost();
         this.styleEl?.remove();
         this.styleEl = null;
         return;
@@ -1603,21 +1646,11 @@ export class TurnStatsBadgeController {
     }
     this.hideTooltip(true);
     this.hoverIntent.destroy();
-    this.unsubDomBus?.();
-    this.unsubDomBus = null;
-    while (this.cleanups.length > 0) {
-      try {
-        this.cleanups.pop()?.();
-      } catch { /* ignore */ }
-    }
+    this.detachListeners();
     this.clearMountedBadges();
     this.styleEl?.remove();
     this.styleEl = null;
-    this.tooltipHost?.remove();
-    this.tooltipHost = null;
-    this.tooltipShadow = null;
-    this.tooltipStyleEl = null;
-    this.tooltipCardEl = null;
+    this.removeTooltipHost();
   }
 }
 
