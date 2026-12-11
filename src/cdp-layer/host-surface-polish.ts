@@ -203,10 +203,9 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       ${noiseCss}
     }
 
-    /* 3. 去双框工艺：收敛工具变更卡、折叠工具组与行内芯片的冗余套娃边框 */
+    /* 3. 去双框工艺：收敛工具变更卡与折叠工具组的冗余套娃边框（worked-for-collapsible 原生无框且与相邻 step-plan-chip 布局盒水平交叠，不可附加外框） */
     [data-testid="changed-files-card"],
-    [data-testid="tool-group-collapsible"],
-    [data-testid="worked-for-collapsible"] {
+    [data-testid="tool-group-collapsible"] {
       border-radius: ${corners.md};
       border: 1px solid ${hairBorder};
       box-shadow: ${specular};
@@ -217,7 +216,6 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
     }
     [data-testid="step-plan-chip"] {
       border-radius: ${corners.sm};
-      border-color: ${hairBorder};
       background-color: ${subtleBg};
     }
 

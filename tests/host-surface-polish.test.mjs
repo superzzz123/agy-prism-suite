@@ -63,6 +63,8 @@ test('F7 Smoked Obsidian 纯 CSS 精修层：零全局容器模糊/定位干扰�
     assert.match(cssPrism, /mask-composite:\s*exclude/);
     assert.match(cssPrism, /conic-gradient\(/);
     assert.match(cssPrism, /changed-files-card/);
+    assert.doesNotMatch(cssPrism, /\[data-testid="worked-for-collapsible"\]/);
+    assert.doesNotMatch(cssPrism, /\[data-testid="step-plan-chip"\]\s*\{[^}]*border-color:/);
     assert.match(cssPrism, /approve-button/);
     assert.match(cssPrism, /conversation-row-sidebar/);
     assert.match(cssPrism, /prefers-reduced-motion:\s*reduce/);

@@ -106,6 +106,12 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
   assert.match(rectsBlock, /conversation-list-sidebar/, '应主动排除侧边栏容器内部元素');
   assert.ok(distClient.includes('data-popup-open'), '构建产物应包含原生菜单项展开态高亮规则');
   assert.ok(distClient.includes('typeahead-item-'), '构建产物应包含斜杠/提及 Typeahead 选中高亮规则');
+  const distPolishStart = distClient.indexOf('Smoked Obsidian 纯 CSS 组件精修层');
+  const distPolishEnd = distClient.indexOf('prefers-reduced-motion: reduce', distPolishStart);
+  assert.ok(distPolishStart > 0 && distPolishEnd > distPolishStart, '构建产物应包含宿主组件精修 CSS 区块');
+  const distPolishBlock = distClient.slice(distPolishStart, distPolishEnd);
+  assert.doesNotMatch(distPolishBlock, /\[data-testid="worked-for-collapsible"\]/, '构建产物精修层不得对 worked-for-collapsible 注入外边框');
+  assert.doesNotMatch(distPolishBlock, /\[data-testid="step-plan-chip"\]\s*\{[^}]*border-color:/, '构建产物 step-plan-chip 不应残留无效 border-color 声明');
 });
 
 test('2. 选择模型与思考弹窗置前：桌宠与分支胶囊安全层级退让单测', async () => {
