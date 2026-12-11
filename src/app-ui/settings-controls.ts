@@ -35,6 +35,7 @@ export type SettingsIconName =
   | 'external-link'
   | 'arrow-up-circle'
   | 'terminal'
+  | 'info'
   | 'x';
 
 const ICON_PATHS: Record<SettingsIconName, string> = {
@@ -74,6 +75,7 @@ const ICON_PATHS: Record<SettingsIconName, string> = {
   'external-link': '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   'arrow-up-circle': '<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
 };
 

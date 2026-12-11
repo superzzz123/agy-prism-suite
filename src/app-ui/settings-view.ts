@@ -1,5 +1,6 @@
-// 偏好设置中心：左侧分类导览 + 精简设置首页 + 7 个二级分类设置页（对齐 ADG 批准设计）
+// 偏好设置中心：左侧分类导览 + 精简设置首页 + 二级分类设置页与关于页（对齐 ADG 批准设计）
 
+import { renderPrismBrandSvg } from '../shared/brand-icon.js';
 import {
   UUID_PROJECT_KEY_RE,
   normalizeUuidProjectKey,
@@ -94,11 +95,12 @@ export type SettingsSectionId =
   | 'fast'
   | 'core'
   | 'backup'
+  | 'about'
   | 'diagnostics'
   | 'all'
   | 'locale';
 
-export type ActiveSettingsPage = 'home' | 'appearance' | 'desktop' | 'autotitle' | 'fast' | 'core' | 'backup' | 'diagnostics';
+export type ActiveSettingsPage = 'home' | 'appearance' | 'desktop' | 'autotitle' | 'fast' | 'core' | 'backup' | 'about' | 'diagnostics';
 
 export interface SettingsRenderCtx {
   data: OverviewPayload;
@@ -146,6 +148,7 @@ export interface SettingsRenderCtx {
   pluginUpdateApplyingForce?: boolean;
   pluginUpdateForceConfirmOpen?: boolean;
   pluginUpdateTip?: string;
+  repoUrlCopied?: boolean;
   agyCliInstalling?: boolean;
   agyCliChecking?: boolean;
   agyCliCmdCopied?: boolean;
@@ -492,9 +495,10 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['storage', 'set.search.diagStorageTitle', 'set.search.diagStorageMeta', 'diagnostics 瘦身 清理 磁盘 缓存 disk cache cleanup storage'],
     ['audits', 'set.diag.auditSection', 'set.search.diagAuditsMeta', 'diagnostics audit hook log 自动化执行日志 日志']
   ] as const) add('diagnostics', id, st(labelKey), st(metaKey), extra);
-  add('diagnostics', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 强制更新 覆盖 本地修改 版本 升级 日志 update check force overwrite upgrade release changelog version', false, '', 'settings-update-section');
-  add('diagnostics', 'updates.github', st('set.search.githubTitle'), st('set.search.githubMeta'), 'github 开源 仓库 源码 链接 反馈 release issues repo open source link', false, '', 'settings-update-section');
   add('diagnostics', 'agyCli.install', st('set.search.agyCliTitle'), st('set.search.agyCliMeta'), 'agy cli install 安装 自动命名 桌宠 思考摘要 antigravity cli missing defer 推迟 探测 检测', false, '', 'settings-agy-cli-section');
+  add('about', 'about.intro', st('set.search.aboutIntroTitle'), st('set.search.aboutIntroMeta'), '关于 介绍 插件 开源 协议 架构 版本 about intro overview license mit agy prism suite', false, '', 'settings-about-intro-section');
+  add('about', 'updates.github', st('set.search.githubTitle'), st('set.search.githubMeta'), 'github 开源 仓库 源码 链接 反馈 地址 release issues repo open source link url', false, '', 'settings-github-section');
+  add('about', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 强制更新 覆盖 本地修改 版本 升级 日志 update check force overwrite upgrade release changelog version', false, '', 'settings-update-section');
   return items;
 }
 
@@ -663,7 +667,8 @@ export function renderSettingsSidebar(
     { id: 'autotitle', label: st('set.search.autotitle'), icon: 'tag' },
     { id: 'fast', label: st('set.search.fast'), icon: 'zap' },
     { id: 'core', label: st('set.search.core'), icon: 'activity' },
-    { id: 'backup', label: st('set.search.backup'), icon: 'download' }
+    { id: 'backup', label: st('set.search.backup'), icon: 'download' },
+    { id: 'about', label: st('set.search.about'), icon: 'info', dividerBefore: true, dot: hasUpdate ? 'ok' : undefined }
   ];
 
   return `
@@ -3208,8 +3213,6 @@ ${renderPsActionButton({
 
 ${renderSettingsAgyCliSection(ctx)}
 
-${renderSettingsUpdateSection(ctx)}
-
 ${renderStorageAudit(ctx)}
 
 <div class="ps-stack-8">
@@ -3546,7 +3549,152 @@ export function renderAgyCliMissingDialog(opts: {
 `;
 }
 
-export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
+function resolvePluginInstallModeLabel(
+  installMode: string | undefined,
+  st: (key: string, params?: Record<string, string | number>, fallback?: string) => string
+): string {
+  const modeKey =
+    installMode === 'git-link'
+      ? 'set.update.modeGitLink'
+      : installMode === 'git-copy'
+        ? 'set.update.modeGitCopy'
+        : installMode === 'release-copy'
+          ? 'set.update.modeReleaseCopy'
+          : 'set.update.modeUnknown';
+  return st(modeKey);
+}
+
+export function renderSettingsAboutSection(ctx: SettingsRenderCtx): string {
+  const { data, esc, pluginUpdateCheck, repoUrlCopied, pluginUpdateTip } = ctx;
+  const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
+    settingsText(ctx, key, fallback, params, data);
+
+  const info = data.pluginUpdateState;
+  const version = info?.currentVersion || data.pluginVersion || '0.3.0';
+  const commitShort = info?.currentCommit ? ` (${info.currentCommit.slice(0, 7)})` : '';
+  const repoUrl = info?.repoUrl || data.settings.updates?.repoUrl || 'https://github.com/superzzz123/agy-prism-suite';
+  const releasesUrl = info?.releasesUrl || `${repoUrl}/releases`;
+  const issuesUrl = info?.issuesUrl || `${repoUrl}/issues`;
+  const modeLabel = resolvePluginInstallModeLabel(info?.installMode, st);
+  const hasUpdate = Boolean(pluginUpdateCheck?.ok && pluginUpdateCheck.hasUpdate);
+
+  const capabilities: ReadonlyArray<{ icon: SettingsIconName; titleKey: string; descKey: string }> = [
+    { icon: 'activity', titleKey: 'set.about.capMonitorTitle', descKey: 'set.about.capMonitorDesc' },
+    { icon: 'zap', titleKey: 'set.about.capFlowTitle', descKey: 'set.about.capFlowDesc' },
+    { icon: 'palette', titleKey: 'set.about.capVisualTitle', descKey: 'set.about.capVisualDesc' },
+    { icon: 'shield-check', titleKey: 'set.about.capSafeTitle', descKey: 'set.about.capSafeDesc' }
+  ];
+
+  const headerBadge = hasUpdate
+    ? renderPsStatusBadge(st('set.update.badgeAvailable'), 'warning', false, esc)
+    : renderPsStatusBadge(`v${version}`, 'muted', true, esc);
+
+  return `
+<div class="ps-stack-16">
+${renderPsPageHeader(
+    st('set.search.about'),
+    st('set.about.subtitle', { ver: version, commit: commitShort }),
+    headerBadge,
+    esc
+  )}
+
+<div id="settings-about-intro-section" class="ps-stack-8">
+${renderPsSectionLabel(st('set.about.introSection'), 'Agy Prism Suite', esc)}
+${renderPsPanelCard(
+    `
+<div class="ps-about-hero-head">
+  <div class="ps-about-logo" aria-hidden="true">${renderPrismBrandSvg(42)}</div>
+  <div class="ps-about-hero-copy">
+    <div class="ps-about-title-row">
+      <h2 class="ps-about-brand">Agy Prism Suite</h2>
+      ${renderPsStatusBadge(`v${version}`, 'ok', true, esc)}
+      ${renderPsStatusBadge('MIT', 'muted', true, esc)}
+    </div>
+    <p class="ps-about-tagline">${esc(st('set.about.tagline'))}</p>
+    <p class="ps-about-desc">${esc(st('set.about.desc'))}</p>
+  </div>
+</div>
+<div class="ps-about-caps">
+${capabilities
+  .map(
+    (cap) => `
+  <div class="ps-about-cap">
+    <span class="ps-about-cap-ico">${renderSettingsIcon(cap.icon, 15, 'ps-ico-accent')}</span>
+    <div class="ps-about-cap-copy">
+      <div class="ps-about-cap-title">${esc(st(cap.titleKey))}</div>
+      <div class="ps-about-cap-desc">${esc(st(cap.descKey))}</div>
+    </div>
+  </div>`
+  )
+  .join('')}
+</div>
+<div class="ps-about-meta-strip">
+  <div class="ps-about-meta-cell">
+    <span class="ps-about-meta-label">${esc(st('set.about.metaAuthor'))}</span>
+    <span class="ps-about-meta-val ps-mono">wangrong</span>
+  </div>
+  <div class="ps-about-meta-cell">
+    <span class="ps-about-meta-label">${esc(st('set.about.metaLicense'))}</span>
+    <span class="ps-about-meta-val ps-mono">MIT License</span>
+  </div>
+  <div class="ps-about-meta-cell">
+    <span class="ps-about-meta-label">${esc(st('set.about.metaInstall'))}</span>
+    <span class="ps-about-meta-val">${esc(modeLabel)}</span>
+  </div>
+  <div class="ps-about-meta-cell">
+    <span class="ps-about-meta-label">${esc(st('set.about.metaArch'))}</span>
+    <span class="ps-about-meta-val ps-mono">${esc(st('set.about.metaArchVal'))}</span>
+  </div>
+</div>
+`,
+    'ps-about-hero'
+  )}
+</div>
+
+<div id="settings-github-section" class="ps-stack-8">
+${renderPsSectionLabel(st('set.about.githubSection'), 'superzzz123/agy-prism-suite', esc)}
+${renderPsPanelCard(
+    `
+${renderPsSettingRow({
+      label: st('set.update.repoTitle'),
+      meta: st('set.update.repoMeta'),
+      actionHtml: `
+<div class="ps-btn-row">
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(repoUrl)}">
+${renderSettingsIcon('github', 13)}
+<span>${esc(st('set.update.openRepo'))}</span>
+${renderSettingsIcon('external-link', 11, 'ps-ico-muted')}
+</button>
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(releasesUrl)}">
+<span>${esc(st('set.update.openReleases'))}</span>
+</button>
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(issuesUrl)}">
+<span>${esc(st('set.update.openIssues'))}</span>
+</button>
+<button type="button" class="ps-btn ps-btn-ghost plugin-copy-url-btn${repoUrlCopied ? ' is-copied' : ''}" data-url="${esc(repoUrl)}">
+<span>${esc(st(repoUrlCopied ? 'set.agyCli.copiedCmdBtn' : 'set.update.copyRepo'))}</span>
+</button>
+</div>
+`,
+      esc
+    })}
+<div class="ps-about-repo-url-bar${repoUrlCopied ? ' is-copied' : ''}">
+  <span class="ps-about-repo-url ps-mono">${esc(repoUrl)}</span>
+  ${repoUrlCopied && pluginUpdateTip ? `<span class="ps-about-repo-copied" role="status">${esc(pluginUpdateTip)}</span>` : ''}
+</div>
+`
+  )}
+</div>
+
+${renderSettingsUpdateSection(ctx, { includeRepoRow: false, sectionTitleKey: 'set.about.upgradeSection' })}
+</div>
+`;
+}
+
+export function renderSettingsUpdateSection(
+  ctx: SettingsRenderCtx,
+  opts: { includeRepoRow?: boolean; sectionTitleKey?: string } = {}
+): string {
   const {
     data,
     esc,
@@ -3557,8 +3705,10 @@ export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
     pluginUpdateApplying,
     pluginUpdateApplyingForce,
     pluginUpdateForceConfirmOpen,
-    pluginUpdateTip
+    pluginUpdateTip,
+    repoUrlCopied
   } = ctx;
+  const { includeRepoRow = true, sectionTitleKey = 'set.update.section' } = opts;
   const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
     settingsText(ctx, key, fallback, params, data);
 
@@ -3569,16 +3719,7 @@ export function renderSettingsUpdateSection(ctx: SettingsRenderCtx): string {
   const repoUrl = info?.repoUrl || data.settings.updates?.repoUrl || 'https://github.com/superzzz123/agy-prism-suite';
   const releasesUrl = info?.releasesUrl || `${repoUrl}/releases`;
   const issuesUrl = info?.issuesUrl || `${repoUrl}/issues`;
-
-  const modeKey =
-    info?.installMode === 'git-link'
-      ? 'set.update.modeGitLink'
-      : info?.installMode === 'git-copy'
-        ? 'set.update.modeGitCopy'
-        : info?.installMode === 'release-copy'
-          ? 'set.update.modeReleaseCopy'
-          : 'set.update.modeUnknown';
-  const modeLabel = st(modeKey);
+  const modeLabel = resolvePluginInstallModeLabel(info?.installMode, st);
 
   const busy = Boolean(pluginUpdateChecking || pluginUpdateApplying);
   const check = pluginUpdateCheck ?? null;
@@ -3730,9 +3871,37 @@ ${entriesHtml}
     }
   }
 
+  const repoRowHtml = includeRepoRow
+    ? renderPsSettingRow({
+        label: st('set.update.repoTitle'),
+        meta: st('set.update.repoMeta'),
+        borderTop: true,
+        actionHtml: `
+<div class="ps-btn-row">
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(repoUrl)}">
+${renderSettingsIcon('github', 13)}
+<span>${esc(st('set.update.openRepo'))}</span>
+${renderSettingsIcon('external-link', 11, 'ps-ico-muted')}
+</button>
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(releasesUrl)}">
+<span>${esc(st('set.update.openReleases'))}</span>
+</button>
+<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(issuesUrl)}">
+<span>${esc(st('set.update.openIssues'))}</span>
+</button>
+<button type="button" class="ps-btn ps-btn-ghost plugin-copy-url-btn" data-url="${esc(repoUrl)}">
+<span>${esc(st('set.update.copyRepo'))}</span>
+</button>
+</div>
+`,
+        esc
+      })
+    : '';
+  const showUpdateTip = Boolean(pluginUpdateTip && (!repoUrlCopied || includeRepoRow));
+
   return `
 <div id="settings-update-section" class="ps-stack-8">
-${renderPsSectionLabel(st('set.update.section'), `v${version}${commitShort}`, esc)}
+${renderPsSectionLabel(st(sectionTitleKey), `v${version}${commitShort}`, esc)}
 ${renderPsPanelCard(
     `
 ${renderPsSettingRow({
@@ -3769,31 +3938,8 @@ ${showForceInTopActions ? renderPsActionButton({
       esc
     })}
 ${panelBlocks.length > 0 ? `<section id="plugin-update-panel" class="ps-update-panel">${panelBlocks.join('')}</section>` : ''}
-${renderPsSettingRow({
-      label: st('set.update.repoTitle'),
-      meta: st('set.update.repoMeta'),
-      borderTop: true,
-      actionHtml: `
-<div class="ps-btn-row">
-<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(repoUrl)}">
-${renderSettingsIcon('github', 13)}
-<span>${esc(st('set.update.openRepo'))}</span>
-${renderSettingsIcon('external-link', 11, 'ps-ico-muted')}
-</button>
-<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(releasesUrl)}">
-<span>${esc(st('set.update.openReleases'))}</span>
-</button>
-<button type="button" class="ps-btn ps-btn-secondary plugin-open-url-btn" data-url="${esc(issuesUrl)}">
-<span>${esc(st('set.update.openIssues'))}</span>
-</button>
-<button type="button" class="ps-btn ps-btn-ghost plugin-copy-url-btn" data-url="${esc(repoUrl)}">
-<span>${esc(st('set.update.copyRepo'))}</span>
-</button>
-</div>
-`,
-      esc
-    })}
-${pluginUpdateTip ? `<div id="plugin-update-tip" class="ps-update-tip">${esc(pluginUpdateTip)}</div>` : ''}
+${repoRowHtml}
+${showUpdateTip ? `<div id="plugin-update-tip" class="ps-update-tip">${esc(pluginUpdateTip || '')}</div>` : ''}
 `
   )}
 </div>
@@ -3817,7 +3963,6 @@ ${renderSettingsStatusStrip(data, esc, ctx)}
 ${showHomeAgyCliCard ? renderSettingsAgyCliSection(ctx) : ''}
 ${renderSettingsQuickControls(data, esc, ctx.settingsBackupTip, ctx)}
 ${renderSettingsModuleGrid(data, esc, ctx)}
-${renderSettingsUpdateSection(ctx)}
 </div>
 `;
   } else if (activePage === 'appearance') {
@@ -3832,6 +3977,8 @@ ${renderSettingsUpdateSection(ctx)}
     contentHtml = renderSettingsCoreSection(data, esc, ctx);
   } else if (activePage === 'backup') {
     contentHtml = renderSettingsBackupSection(ctx);
+  } else if (activePage === 'about') {
+    contentHtml = renderSettingsAboutSection(ctx);
   } else {
     contentHtml = renderSettingsDiagnosticsSection(ctx);
   }

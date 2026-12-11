@@ -142,14 +142,14 @@ test('设置搜索：六分类完整索引、全部开关和高频别名、动�
   data.settings.autoTitle.customPrompt = 'SECRET_PROMPT';
   const before = JSON.stringify(data);
   const items = buildSettingsSearchIndex(data, { uiText });
-  assert.deepEqual([...new Set(items.map((item) => item.section))], ['appearance', 'desktop', 'autotitle', 'fast', 'core', 'backup', 'diagnostics']);
+  assert.deepEqual([...new Set(items.map((item) => item.section))], ['appearance', 'desktop', 'autotitle', 'fast', 'core', 'backup', 'diagnostics', 'about']);
   assert.equal(new Set(items.map((item) => item.id)).size, items.length);
   for (const section of new Set(items.map((item) => item.section))) {
     for (const [, key] of settingsHtml(section, { data }).matchAll(/data-toggle-key="([^"]+)"/g)) {
       assert.ok(items.some((item) => item.section === section && item.toggleKey === key), `${section}:${key}`);
     }
   }
-  const aliases = '分区 文件夹 树 标签 快览 预览 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 脱敏 webhook 通知 主题 语言 汉化 自动命名 默认模型 极光 粒子 思考条 链接 预热 悬停'.split(' ');
+  const aliases = '分区 文件夹 树 标签 快览 预览 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 脱敏 webhook 通知 主题 语言 汉化 自动命名 默认模型 极光 粒子 思考条 链接 预热 悬停 关于 github 升级'.split(' ');
   for (const alias of aliases) assert.ok(searchSettingsItems(data, alias).length, alias);
   assert.doesNotMatch(JSON.stringify(items), /SECRET_WEBHOOK|SECRET_PROMPT/);
   assert.equal(JSON.stringify(data), before);
@@ -444,13 +444,14 @@ test('Wave 3 交互：默认模型配置按钮进入 quota Tab', () => {
   assert.equal(h.api.state().activeTab, 'quota'); assert.match(h.root.innerHTML, /id="model-lab-mount"/); assert.equal(h.calls.length, 0);
 });
 
-test('设置与顶栏：3 顶栏 Tab、7 设置导航（含代码加速与独立备份导入，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
+test('设置与顶栏：3 顶栏 Tab、8 设置导航（含代码加速、备份导入与关于页，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
   const h = appHarness(); h.api.render();
   const tabs = [...h.root.innerHTML.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tabs, ['overview', 'quota', 'settings']);
   const desktop = settingsHtml('desktop');
-  assert.equal((desktop.match(/class="ps-nav-item settings-sec-jump-btn/g) ?? []).length, 7);
+  assert.equal((desktop.match(/class="ps-nav-item settings-sec-jump-btn/g) ?? []).length, 8);
   assert.match(desktop, /class="ps-nav-item settings-sec-jump-btn[^"]*"[\s\S]*?data-settings-sec="backup"/);
+  assert.match(desktop, /class="ps-nav-item settings-sec-jump-btn[^"]*"[\s\S]*?data-settings-sec="about"/);
   assert.doesNotMatch(desktop, /class="ps-nav-item settings-sec-jump-btn[^"]*"[^>]*data-settings-sec="diagnostics"/);
   assert.doesNotMatch(desktop, /data-settings-sec="interaction"/);
   assert.match(settingsHtml('home'), /data-settings-sec="diagnostics"/);

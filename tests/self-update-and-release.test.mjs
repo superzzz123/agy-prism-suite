@@ -699,7 +699,7 @@ test('file-actions.ts：外部链接白名单校验仅放行本项目官方 GitH
   assert.equal(isAllowedRepoExternalUrl('https://user:pass@github.com/superzzz123/agy-prism-suite'), false);
 });
 
-test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新内容与一键更新交互', async () => {
+test('settings-view.ts：设置侧栏渲染关于导航与 GitHub 链接，关于页签集中展示介绍、GitHub 地址与一键升级交互', async () => {
   const { renderSettingsView, buildSettingsSearchIndex } = await importTsModule('src/app-ui/settings-view.ts');
   const { DEFAULT_SETTINGS } = await importTsModule('src/shared/settings.ts');
   const { tPlugin } = await importTsModule('src/i18n/app-registry.ts');
@@ -734,7 +734,7 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
 
   const html = renderSettingsView({
     data,
-    sectionFilter: 'home',
+    sectionFilter: 'about',
     titlePromptDraft: null,
     pluginUpdateCheck: {
       ok: true,
@@ -772,6 +772,10 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
     uiText
   });
 
+  assert.match(html, /data-settings-sec="about"/);
+  assert.match(html, /id="settings-about-intro-section"/);
+  assert.match(html, /id="settings-github-section"/);
+  assert.match(html, /id="settings-update-section"/);
   assert.match(html, /ps-sidebar-github-btn/);
   assert.match(html, /https:\/\/github\.com\/superzzz123\/agy-prism-suite/);
   assert.match(html, /id="plugin-check-update-btn"/);
@@ -780,14 +784,21 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
   assert.match(html, /版本历史/);
   assert.match(html, /问题反馈/);
 
+  // 升级模块已收口到「关于」页签，概览页与运行诊断页不再重复渲染升级卡片
+  const homeHtml = renderSettingsView({ data, sectionFilter: 'home', titlePromptDraft: null, esc, fmtTime: () => '12:00', uiText });
+  const diagHtml = renderSettingsView({ data, sectionFilter: 'diagnostics', titlePromptDraft: null, esc, fmtTime: () => '12:00', uiText });
+  assert.doesNotMatch(homeHtml, /id="settings-update-section"/);
+  assert.doesNotMatch(diagHtml, /id="settings-update-section"/);
+
   const searchItems = buildSettingsSearchIndex(data, { uiText });
-  assert.ok(searchItems.some((item) => item.id === 'updates.check' && item.keywords.includes('检查更新') && item.keywords.includes('强制更新')));
-  assert.ok(searchItems.some((item) => item.id === 'updates.github' && item.keywords.includes('github')));
+  assert.ok(searchItems.some((item) => item.id === 'about.intro' && item.section === 'about' && item.keywords.includes('关于')));
+  assert.ok(searchItems.some((item) => item.id === 'updates.check' && item.section === 'about' && item.keywords.includes('检查更新') && item.keywords.includes('强制更新')));
+  assert.ok(searchItems.some((item) => item.id === 'updates.github' && item.section === 'about' && item.keywords.includes('github')));
 
   // 脏工作树拦截态：直接提供「强制更新」入口与原地二次确认条（展示改动数与 git stash 备份提示）
   const dirtyHtml = renderSettingsView({
     data,
-    sectionFilter: 'home',
+    sectionFilter: 'about',
     titlePromptDraft: null,
     pluginUpdateForceConfirmOpen: true,
     pluginUpdateCheck: {
@@ -827,7 +838,7 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
   // 普通更新失败后：错误卡片内就近展示「改用强制更新」按钮；强制更新成功带 backupRef 时展示备份凭证
   const failedApplyHtml = renderSettingsView({
     data,
-    sectionFilter: 'home',
+    sectionFilter: 'about',
     titlePromptDraft: null,
     pluginUpdateApply: {
       ok: false,
@@ -853,7 +864,7 @@ test('settings-view.ts：设置侧栏渲染 GitHub 链接，首页渲染更新�
 
   const forcedOkHtml = renderSettingsView({
     data,
-    sectionFilter: 'home',
+    sectionFilter: 'about',
     titlePromptDraft: null,
     pluginUpdateApply: {
       ok: true,

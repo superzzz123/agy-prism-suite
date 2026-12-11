@@ -704,7 +704,7 @@ test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面�
       .replace(/简体中文|繁體中文|日本語|한국어/g, '')
       .replace(/<style[\s\S]*?<\/style>/g, '');
 
-  const pages = ['home', 'appearance', 'desktop', 'autotitle', 'fast', 'core', 'backup', 'diagnostics'];
+  const pages = ['home', 'appearance', 'desktop', 'autotitle', 'fast', 'core', 'backup', 'about', 'diagnostics'];
   for (const page of pages) {
     const html = renderSettingsView({
       data: baseDataEn,
@@ -736,7 +736,7 @@ test('MCP App 英文模式无中文残留、全 8 个设置页/总览/Fast 面�
   }
 
   // 英文搜索关键词命中率与返回标题校验
-  for (const kw of ['theme', 'follow system', 'pet', 'backup', 'conflict', 'aurora', 'update', 'export']) {
+  for (const kw of ['theme', 'follow system', 'pet', 'backup', 'conflict', 'aurora', 'about', 'github', 'update', 'export']) {
     const hits = searchSettingsItems(baseDataEn, kw, { uiText: uiTextEn });
     assert.ok(hits.length > 0, `英文搜索关键词 "${kw}" 应至少命中 1 条设置项`);
     for (const item of hits) {

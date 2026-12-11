@@ -145,6 +145,8 @@ let pluginUpdateApplying = false;
 let pluginUpdateApplyingForce = false;
 let pluginUpdateForceConfirmOpen = false;
 let pluginUpdateTip = '';
+let repoUrlCopied = false;
+let repoUrlCopyTimer: number | null = null;
 let pluginUpdateReqSeq = 0;
 let agyCliInstalling = false;
 let agyCliChecking = false;
@@ -1631,6 +1633,7 @@ function render(): void {
       pluginUpdateApplyingForce,
       pluginUpdateForceConfirmOpen,
       pluginUpdateTip,
+      repoUrlCopied,
       agyCliInstalling,
       agyCliChecking,
       agyCliCmdCopied,
@@ -1824,10 +1827,14 @@ function bindSettingsJumps(container: ParentNode): void {
         const shouldRefreshDoctor = sec === 'diagnostics' && Boolean(overview?.conflictDoctor);
         settingsSearchQuery = '';
         settingsSection = sec;
-        openDesktopDrawerId =
-          targetDrawer === 'settings-update-section' || targetDrawer === 'settings-agy-cli-section' ? null : targetDrawer;
+        const isScrollAnchor =
+          targetDrawer === 'settings-update-section' ||
+          targetDrawer === 'settings-agy-cli-section' ||
+          targetDrawer === 'settings-github-section' ||
+          targetDrawer === 'settings-about-intro-section';
+        openDesktopDrawerId = isScrollAnchor ? null : targetDrawer;
         render();
-        if (targetDrawer === 'settings-update-section' || targetDrawer === 'settings-agy-cli-section') {
+        if (isScrollAnchor && targetDrawer) {
           document.getElementById(targetDrawer)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         if (targetDrawer === 'settings-folders-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
@@ -3395,9 +3402,9 @@ function bindEvents(data: OverviewPayload): void {
     pluginUpdateApply = null;
     pluginUpdateForceConfirmOpen = false;
     pluginUpdateTip = '';
-    // 诊断页同样包含更新卡片，不误跳首页；若当前处于搜索过滤态则清空搜索词以露出更新卡片
+    // 更新卡片统一收口在「关于」页签；若当前处于搜索过滤态或其它页签，则切换至「关于」页露出更新面板
     if (settingsSearchQuery.trim()) settingsSearchQuery = '';
-    if (settingsSection !== 'home' && settingsSection !== 'diagnostics') settingsSection = 'home';
+    if (settingsSection !== 'about') settingsSection = 'about';
     render();
     if (scrollIntoView) {
       document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3432,15 +3439,18 @@ function bindEvents(data: OverviewPayload): void {
     btn.addEventListener('click', async () => {
       const url = btn.dataset.url || '';
       if (!url) return;
+      let copied = false;
       try {
         const res = await callAppTool<{ ok: boolean; message?: string }>('app_plugin_update', {
           action: 'copy_url',
           url
         });
         if (res?.ok) {
+          copied = true;
           pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
         } else if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(url);
+          copied = true;
           pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
         } else {
           pluginUpdateTip = res?.message || appText('复制失败，请手动复制地址。', 'Copy failed.');
@@ -3449,11 +3459,21 @@ function bindEvents(data: OverviewPayload): void {
         if (navigator.clipboard?.writeText) {
           try {
             await navigator.clipboard.writeText(url);
+            copied = true;
             pluginUpdateTip = appText(`已复制仓库链接：${url}`, `Copied URL: ${url}`);
           } catch {
             pluginUpdateTip = appText('复制失败，请手动复制地址。', 'Copy failed.');
           }
         }
+      }
+      if (copied) {
+        repoUrlCopied = true;
+        if (repoUrlCopyTimer !== null) window.clearTimeout(repoUrlCopyTimer);
+        repoUrlCopyTimer = window.setTimeout(() => {
+          repoUrlCopied = false;
+          repoUrlCopyTimer = null;
+          renderWhenIdle();
+        }, 2000);
       }
       renderWhenIdle();
     });
