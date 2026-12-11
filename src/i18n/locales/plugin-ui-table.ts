@@ -409,6 +409,8 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["sf.modelHoldHintDesc","提示长按切换模型入口","Show hint for long-press Model Lab entry"],
     ["sf.linkInterceptor","对话链接拦截","In-app link opener"],
     ["sf.linkInterceptorDesc","在应用内打开会话链接","Open chat links inside the app"],
+    ["sf.turnStats","回复底栏耗时统计","回覆底欄耗時統計","Reply footer turn stats"],
+    ["sf.turnStatsDesc","每轮回复后显示耗时与 Token 分项","每輪回覆後顯示耗時與 Token 分項","Show per-turn duration & token breakdown after replies"],
     ["auroraPos","流光显示位置","Aurora placement"],
     ["auroraPosDesc","支持在对话框外框与对话任务详情下方间切换","Choose composer rim, below task details, or both"],
     ["auroraComposer","对话框","Composer"],

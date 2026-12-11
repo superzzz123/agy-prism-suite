@@ -349,13 +349,13 @@ test('设置：12 项 workspaceUx、4 项 performance 开关（含阈值共 5 �
   const perfEnd = core.indexOf('</section>', perfStart);
   assert.equal((core.slice(perfStart, perfEnd).match(/data-toggle-key="performance\./g) ?? []).length, 4);
 });
-test('Wave 3：桌面 15 项、宠物双开关与默认模型状态及禁用联动', () => {
-  const added = ['composerAurora', 'pointerFx', 'nativeEffortBar', 'modelHoldHint', 'linkInterceptor'];
+test('Wave 3：桌面 16 项、宠物双开关与默认模型状态及禁用联动', () => {
+  const added = ['composerAurora', 'pointerFx', 'nativeEffortBar', 'modelHoldHint', 'linkInterceptor', 'turnStats'];
   for (const [enabled, mascot] of [[false, true], [true, false], [true, true]]) {
     const data = overview({ settings: mergeSettings({ layer2Cdp: { enabled, mascot }, defaultModel: { enabled: true, modelLabel: '<模型>' } }) });
     const html = settingsHtml('desktop', { data });
     const grid = html.split('窗口与交互增强')[1].split('桌面宠物伴侣')[0];
-    assert.equal((grid.match(/data-toggle-key="layer2Cdp\./g) ?? []).length, 15);
+    assert.equal((grid.match(/data-toggle-key="layer2Cdp\./g) ?? []).length, 16);
     const items = buildSettingsSearchIndex(data);
     for (const prop of [...added, 'mascotQuickChat', 'mascotPrewarm']) {
       const key = `layer2Cdp.${prop}`;

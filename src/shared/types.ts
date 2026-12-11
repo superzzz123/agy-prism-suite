@@ -408,6 +408,8 @@ export interface Layer2CdpSettings {
   thoughtSummary: boolean;
   effortSlider: boolean;
   contextMenuBtw: boolean;
+  /** 回复底栏单轮耗时与 Token 分项统计微标（紧跟「X 分钟前」右侧，默认开启） */
+  turnStats: boolean;
   /** 隐藏 Antigravity v2.38+ 输入框原生语音输入按钮（释放底栏空间，默认关闭） */
   hideVoiceButton?: boolean;
 }
@@ -568,6 +570,74 @@ export interface ContextCategoryItem {
   tokens: number;
   percent: number;
   children: Array<{ label: string; tokens: number }>;
+}
+
+export interface ConversationTurnSubagentItem {
+  conversationId: string;
+  role: string;
+  modelName: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  generationCount: number;
+  estimatedCostUsd: number;
+}
+
+export interface ConversationTurnSummary {
+  /** 1-based 用户对话轮次序号（按 USER_INPUT 划分） */
+  turnIndex: number;
+  /** 本轮步骤起止索引（闭区间） */
+  startStepIdx: number;
+  endStepIdx: number;
+  /** 本轮起止精确时间戳（ms） */
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+  /** 端到端总耗时（ms，用户输入到本轮最终回复完成） */
+  wallDurationMs: number | null;
+  /** 纯模型生成耗时合计（ms，本轮所有 LLM 调用 ttftMs + streamingMs 累加） */
+  modelDurationMs: number | null;
+  /** 工具执行与等待耗时（ms，wallDurationMs - modelDurationMs） */
+  toolAndWaitMs: number | null;
+  /** 本轮平均首字延迟（ms）与加权流式吐字速度（tok/s） */
+  avgTtftMs: number | null;
+  streamingTps: number | null;
+  /** 本轮合计消耗（已直接合并本轮派发的子代理 Token） */
+  inputTokens: number;
+  cacheReadTokens: number;
+  totalInputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  cacheHitRate: number;
+  generationCount: number;
+  estimatedCostUsd: number;
+  /** 主对话自身消耗（供悬停明细拆解主对话与子代理） */
+  mainInputTokens: number;
+  mainCacheReadTokens: number;
+  mainOutputTokens: number;
+  mainThinkingTokens: number;
+  mainTotalTokens: number;
+  mainGenerationCount: number;
+  mainCostUsd: number;
+  /** 本轮归属的子代理消耗明细 */
+  subagentCount: number;
+  subagentInputTokens: number;
+  subagentCacheReadTokens: number;
+  subagentOutputTokens: number;
+  subagentThinkingTokens: number;
+  subagentTotalTokens: number;
+  subagentGenerationCount: number;
+  subagentCostUsd: number;
+  subagents?: ConversationTurnSubagentItem[];
+  /** 本轮主模型及实际涉及的所有模型 */
+  modelName: string;
+  models: string[];
+  /** 本轮状态（running 时不在回复底栏提前固化显示） */
+  status: 'completed' | 'running' | 'error' | 'canceled';
+  /** Fork 分叉前继承自父会话的历史轮次标记 */
+  inherited?: boolean;
 }
 
 export interface SessionTurnPoint {
@@ -803,6 +873,8 @@ export interface SessionMetrics {
   categories: ContextCategoryItem[];
   recentTurns?: SessionTurnPoint[];
   allTurns?: SessionTurnPoint[];
+  /** 按用户轮次聚合的耗时与 Token 分项汇总（覆盖当前对话全部可见轮次） */
+  turnSummaries?: ConversationTurnSummary[];
   totalInputTokens: number;
   totalCacheReadTokens: number;
   totalOutputTokens: number;
@@ -1112,11 +1184,13 @@ export interface SubagentNodeInfo {
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
+  thinkingTokens?: number;
   totalTokens: number;
   cacheHitRate: number;
   estimatedCostUsd: number;
   generationCount: number;
   phase: TaskProgressSnapshot['phase'];
+  firstRequestAtMs?: number | null;
   lastModifiedMs: number;
 }
 

@@ -30,7 +30,11 @@ import {
 } from '../core/radar-service.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService, type SummaryRow } from '../core/sqlite-analytics.js';
-import { buildSubagentAttribution, collectActiveSubagentCandidates } from '../core/subagent-graph.js';
+import {
+  buildSubagentAttribution,
+  collectActiveSubagentCandidates,
+  mergeSubagentsIntoTurnSummaries
+} from '../core/subagent-graph.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { summarizeThoughtText } from '../core/thought-summary.js';
 import { buildFileQuickLook } from '../core/file-preview-service.js';
@@ -768,6 +772,19 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       !isNewChat && session && (latestSettings.telemetry.subagentAggregation || latestSettings.telemetry.modelConsistencyCheck)
         ? buildSubagentAttribution(session, analyticsService, { runStateByCid })
         : null;
+    const turnStatsEnabled = latestSettings.layer2Cdp.turnStats !== false;
+    const turnSubagentSource =
+      subagentAttribution ??
+      (!isNewChat && session && turnStatsEnabled && (session.subagentCount > 0 || (subagentAgg?.totalCount ?? 0) > 0)
+        ? buildSubagentAttribution(session, analyticsService, { runStateByCid })
+        : null);
+    const enrichedSession =
+      !isNewChat && session && turnStatsEnabled
+        ? mergeSubagentsIntoTurnSummaries(session, turnSubagentSource, {
+            runState,
+            activeSubagentCount: subagentAgg?.runningCount ?? 0
+          })
+        : session;
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -775,7 +792,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       models: quota.models,
       conversationId: targetCid || null,
       runState,
-      session,
+      session: enrichedSession,
       taskProgress,
       contextXray,
       subagentAttribution,

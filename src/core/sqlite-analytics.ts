@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   ContextCategoryItem,
+  ConversationTurnSummary,
   DetailedUsageBundle,
   HeatmapDay,
   ModelUsageRow,
@@ -108,11 +109,21 @@ interface CompactionCheckpointInfo {
   summaryBytes: number;
 }
 
+export interface ParsedStepMeta {
+  idx: number;
+  stepType: number;
+  status: number;
+  createdMs: number | null;
+  completedMs: number | null;
+}
+
 interface ParsedConversationDb {
   stamp: string;
   generations: DecodedGeneration[];
   /** Fork 分叉前从父会话深拷贝继承的历史轮次（仅用于双口径分支对比，不参与全局总计防重） */
   inheritedGenerations?: DecodedGeneration[];
+  /** 单会话非轻量模式下保留的步骤元信息，用于按用户轮次聚合耗时与 Token 统计 */
+  stepsMeta?: ParsedStepMeta[];
   compactionCount: number;
   latestCompletedCompaction: CompactionCheckpointInfo | null;
   compactingInProgress: boolean;
@@ -368,6 +379,316 @@ function decodeGenerationBlob(raw: Uint8Array, lightweight = false): DecodedGene
     durationMs,
     context: maxTokens > 0 ? { usedTokens, maxTokens, categories } : null
   };
+}
+
+const MAX_TURN_SUMMARIES = 120;
+const USER_INPUT_STEP_TYPE = 14;
+const PLANNER_RESPONSE_STEP_TYPE = 15;
+const SYSTEM_ANCHOR_STEP_TYPE = 101;
+
+/**
+ * 将单会话 steps 元信息与全部 gen_metadata 按用户轮次（step_type=14）聚合成每轮耗时与 Token 摘要。
+ * 保留 Fork 分叉前继承轮次并打标 inherited=true，确保页面展示的全部历史回复与轮次序号 1:1 严格对齐。@author wangrong
+ */
+export function buildConversationTurnSummaries(params: {
+  stepsMeta?: readonly ParsedStepMeta[];
+  generations: readonly DecodedGeneration[];
+  forkBase?: number;
+}): ConversationTurnSummary[] {
+  const { generations } = params;
+  const forkBase = typeof params.forkBase === 'number' && params.forkBase > 0 ? params.forkBase : 0;
+  const sortedSteps = [...(params.stepsMeta ?? [])].sort((a, b) => a.idx - b.idx);
+
+  const userSteps = sortedSteps.filter((s) => s.stepType === USER_INPUT_STEP_TYPE);
+  let maxStepIdx = sortedSteps.length > 0 ? sortedSteps[sortedSteps.length - 1].idx : 0;
+  for (const g of generations) {
+    for (const si of g.stepIndices) {
+      if (si > maxStepIdx) maxStepIdx = si;
+    }
+  }
+
+  interface TurnBucket {
+    turnIndex: number;
+    startStepIdx: number;
+    endStepIdx: number;
+    userStep: ParsedStepMeta | null;
+    steps: ParsedStepMeta[];
+    gens: DecodedGeneration[];
+  }
+
+  const buckets: TurnBucket[] = [];
+  if (userSteps.length > 0) {
+    for (let i = 0; i < userSteps.length; i++) {
+      const startIdx = userSteps[i].idx;
+      const endIdx = i + 1 < userSteps.length ? userSteps[i + 1].idx - 1 : Math.max(maxStepIdx, startIdx);
+      buckets.push({
+        turnIndex: i + 1,
+        startStepIdx: startIdx,
+        endStepIdx: Math.max(startIdx, endIdx),
+        userStep: userSteps[i],
+        steps: [],
+        gens: []
+      });
+    }
+  } else if (generations.length > 0) {
+    const startIdx = sortedSteps[0]?.idx ?? 0;
+    buckets.push({
+      turnIndex: 1,
+      startStepIdx: startIdx,
+      endStepIdx: Math.max(maxStepIdx, startIdx),
+      userStep: null,
+      steps: [],
+      gens: []
+    });
+  }
+
+  if (buckets.length === 0) return [];
+
+  // 1. 将 steps 分配进各轮次区间（单指针 O(S + T)）
+  let bucketCursor = 0;
+  for (const step of sortedSteps) {
+    while (bucketCursor + 1 < buckets.length && step.idx > buckets[bucketCursor].endStepIdx) {
+      bucketCursor++;
+    }
+    const target = buckets[bucketCursor];
+    if (step.idx >= target.startStepIdx && step.idx <= target.endStepIdx) {
+      target.steps.push(step);
+    }
+  }
+
+  // 预计算每轮起始时间戳，供偶发缺失 stepIndices 的 generation 按时间归属
+  const bucketStartTs: Array<number | null> = buckets.map((b) => {
+    if (b.userStep?.createdMs) return b.userStep.createdMs;
+    for (const s of b.steps) {
+      if (s.createdMs) return s.createdMs;
+    }
+    return null;
+  });
+
+  // 2. 将每条 generation 严格归属到唯一轮次（优先 stepIndices，次选时间戳，兜底末轮）
+  for (const g of generations) {
+    let matched: TurnBucket | null = null;
+    if (g.stepIndices.length > 0) {
+      const anchorStep = g.stepIndices[g.stepIndices.length - 1];
+      for (const b of buckets) {
+        if (anchorStep >= b.startStepIdx && anchorStep <= b.endStepIdx) {
+          matched = b;
+          break;
+        }
+      }
+      if (!matched) {
+        for (const si of g.stepIndices) {
+          const hit = buckets.find((b) => si >= b.startStepIdx && si <= b.endStepIdx);
+          if (hit) {
+            matched = hit;
+            break;
+          }
+        }
+      }
+    }
+    if (!matched && g.timestampMs && g.timestampMs > 0) {
+      for (let i = buckets.length - 1; i >= 0; i--) {
+        const startTs = bucketStartTs[i];
+        if (startTs !== null && g.timestampMs >= startTs - 1000) {
+          matched = buckets[i];
+          break;
+        }
+      }
+    }
+    (matched ?? buckets[buckets.length - 1]).gens.push(g);
+  }
+
+  const summaries: ConversationTurnSummary[] = [];
+  for (let i = 0; i < buckets.length; i++) {
+    const b = buckets[i];
+    const isLastBucket = i === buckets.length - 1;
+
+    let inputTokens = 0;
+    let cacheReadTokens = 0;
+    let outputTokens = 0;
+    let thinkingTokens = 0;
+    let costUsd = 0;
+    let modelDurSum = 0;
+    let hasModelDur = false;
+    let ttftSum = 0;
+    let ttftCount = 0;
+    let strictStreamTok = 0;
+    let strictStreamMs = 0;
+    let looseStreamTok = 0;
+    let looseStreamMs = 0;
+    let firstGenTs: number | null = null;
+    let lastGenEndTs: number | null = null;
+    let latestModel = 'Unknown';
+    const modelSet = new Set<string>();
+
+    for (const g of b.gens) {
+      inputTokens += g.inputTokens;
+      cacheReadTokens += g.cacheReadTokens;
+      outputTokens += g.outputTokens;
+      thinkingTokens += g.thinkingTokens;
+      costUsd += estimateCostUsd(g.modelName, g.inputTokens, g.cacheReadTokens, g.outputTokens);
+      if (g.modelName && g.modelName !== 'Unknown') {
+        latestModel = g.modelName;
+        modelSet.add(g.modelName);
+      }
+      if (g.durationMs !== null && g.durationMs >= 0) {
+        modelDurSum += g.durationMs;
+        hasModelDur = true;
+      }
+      if (g.ttftMs !== null && g.ttftMs > 0) {
+        ttftSum += g.ttftMs;
+        ttftCount++;
+      }
+      if (g.streamingMs !== null && g.streamingMs > 0 && g.outputTokens > 0) {
+        if (g.streamingMs >= 500 && g.outputTokens >= 20) {
+          strictStreamTok += g.outputTokens;
+          strictStreamMs += g.streamingMs;
+        }
+        if (g.streamingMs >= 100) {
+          looseStreamTok += g.outputTokens;
+          looseStreamMs += g.streamingMs;
+        }
+      }
+      if (g.timestampMs && g.timestampMs > 0) {
+        if (firstGenTs === null || g.timestampMs < firstGenTs) firstGenTs = g.timestampMs;
+        const endTs = g.timestampMs + (g.durationMs && g.durationMs > 0 ? g.durationMs : 0);
+        if (lastGenEndTs === null || endTs > lastGenEndTs) lastGenEndTs = endTs;
+      }
+    }
+
+    const startedAtMs = bucketStartTs[i] ?? firstGenTs;
+
+    // 端到端完成时间：优先取该轮内最后一条非系统步骤 / 最后一条 PLANNER_RESPONSE 的完成时间戳
+    const meaningfulSteps = b.steps.filter((s) => s.stepType !== SYSTEM_ANCHOR_STEP_TYPE);
+    const activeSteps = meaningfulSteps.length > 0 ? meaningfulSteps : b.steps;
+    let completedAtMs: number | null = null;
+    let lastPlannerStep: ParsedStepMeta | null = null;
+    let lastActiveStep: ParsedStepMeta | null = null;
+    let hasUnfinishedAfterPlanner = false;
+    let lastCompletedPlannerIdx = -1;
+
+    for (const s of activeSteps) {
+      lastActiveStep = s;
+      const stepEnd = s.completedMs ?? s.createdMs;
+      if (stepEnd !== null && (completedAtMs === null || stepEnd > completedAtMs)) {
+        completedAtMs = stepEnd;
+      }
+      if (s.stepType === PLANNER_RESPONSE_STEP_TYPE) {
+        lastPlannerStep = s;
+        if (s.status === 3 || s.status === 0) {
+          lastCompletedPlannerIdx = s.idx;
+        }
+      }
+    }
+    for (const s of activeSteps) {
+      if ((s.status === 1 || s.status === 2 || s.status === 8) && s.idx >= lastCompletedPlannerIdx) {
+        hasUnfinishedAfterPlanner = true;
+        break;
+      }
+    }
+
+    const plannerEnd = lastPlannerStep?.completedMs ?? lastPlannerStep?.createdMs ?? null;
+    if (plannerEnd !== null && (completedAtMs === null || plannerEnd > completedAtMs)) {
+      completedAtMs = plannerEnd;
+    }
+    if (completedAtMs === null && lastGenEndTs !== null) {
+      completedAtMs = lastGenEndTs;
+    }
+    if (startedAtMs !== null && completedAtMs !== null && completedAtMs < startedAtMs) {
+      completedAtMs = startedAtMs;
+    }
+
+    const modelDurationMs = hasModelDur ? Math.round(modelDurSum) : null;
+    const rawWallMs =
+      startedAtMs !== null && completedAtMs !== null && completedAtMs >= startedAtMs
+        ? Math.round(completedAtMs - startedAtMs)
+        : null;
+    const wallDurationMs =
+      rawWallMs !== null && rawWallMs > 0
+        ? rawWallMs
+        : modelDurationMs !== null
+          ? modelDurationMs
+          : rawWallMs;
+    const toolAndWaitMs =
+      wallDurationMs !== null && modelDurationMs !== null
+        ? Math.max(0, Math.round(wallDurationMs - modelDurationMs))
+        : null;
+
+    let status: ConversationTurnSummary['status'] = 'completed';
+    if (isLastBucket) {
+      const onlyUserInput =
+        b.gens.length === 0 &&
+        activeSteps.length <= 1 &&
+        (!lastActiveStep || lastActiveStep.stepType === USER_INPUT_STEP_TYPE);
+      if (hasUnfinishedAfterPlanner || onlyUserInput) {
+        status = 'running';
+      } else if (lastActiveStep?.status === 5 || lastPlannerStep?.status === 5) {
+        status = 'canceled';
+      } else if (lastActiveStep?.status === 4 || lastPlannerStep?.status === 4) {
+        status = 'error';
+      } else {
+        status = 'completed';
+      }
+    } else if (b.gens.length === 0) {
+      if (lastActiveStep?.status === 5) status = 'canceled';
+      else if (lastActiveStep?.status === 4) status = 'error';
+    }
+
+    const totalInputTokens = inputTokens + cacheReadTokens;
+    const totalTokens = totalInputTokens + outputTokens;
+    const cacheHitRate = totalInputTokens > 0 ? Number(((cacheReadTokens / totalInputTokens) * 100).toFixed(1)) : 0;
+    const streamingTps =
+      strictStreamMs > 0
+        ? Number((strictStreamTok / (strictStreamMs / 1000)).toFixed(1))
+        : looseStreamMs > 0
+          ? Number((looseStreamTok / (looseStreamMs / 1000)).toFixed(1))
+          : null;
+    const roundedCost = Number(costUsd.toFixed(4));
+    const inherited = forkBase > 0 && b.endStepIdx < forkBase;
+
+    summaries.push({
+      turnIndex: b.turnIndex,
+      startStepIdx: b.startStepIdx,
+      endStepIdx: b.endStepIdx,
+      startedAtMs,
+      completedAtMs,
+      wallDurationMs,
+      modelDurationMs,
+      toolAndWaitMs,
+      avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
+      streamingTps,
+      inputTokens,
+      cacheReadTokens,
+      totalInputTokens,
+      outputTokens,
+      thinkingTokens,
+      totalTokens,
+      cacheHitRate,
+      generationCount: b.gens.length,
+      estimatedCostUsd: roundedCost,
+      mainInputTokens: inputTokens,
+      mainCacheReadTokens: cacheReadTokens,
+      mainOutputTokens: outputTokens,
+      mainThinkingTokens: thinkingTokens,
+      mainTotalTokens: totalTokens,
+      mainGenerationCount: b.gens.length,
+      mainCostUsd: roundedCost,
+      subagentCount: 0,
+      subagentInputTokens: 0,
+      subagentCacheReadTokens: 0,
+      subagentOutputTokens: 0,
+      subagentThinkingTokens: 0,
+      subagentTotalTokens: 0,
+      subagentGenerationCount: 0,
+      subagentCostUsd: 0,
+      modelName: latestModel,
+      models: Array.from(modelSet),
+      status,
+      ...(inherited ? { inherited: true } : {})
+    });
+  }
+
+  return summaries.length > MAX_TURN_SUMMARIES ? summaries.slice(-MAX_TURN_SUMMARIES) : summaries;
 }
 
 export class SqliteAnalyticsService {
@@ -906,6 +1227,7 @@ export class SqliteAnalyticsService {
       ...parsed,
       generations: forkSplit.ownGenerations
     };
+    delete projected.stepsMeta;
     if (inheritedGenerations) {
       projected.inheritedGenerations = inheritedGenerations;
     } else {
@@ -956,6 +1278,7 @@ export class SqliteAnalyticsService {
       let latestRunningCompactionIdx = -1;
       let stepCount = 0;
       const stepTimeMap = new Map<number, { createdMs: number | null; completedMs: number | null; status: number }>();
+      const stepsMeta: ParsedStepMeta[] = [];
       try {
         const cols = db.prepare('PRAGMA table_info(steps)').all();
         const colNames = new Set(cols.map((c) => String(c.name ?? '')));
@@ -974,11 +1297,12 @@ export class SqliteAnalyticsService {
           hasStatus ? 'status' : '0 AS status',
           hasMetadata ? metadataColumn : 'NULL AS metadata'
         ].join(', ');
-        const rows = db.prepare(`SELECT ${selectCols} FROM steps`).all();
+        const rows = db.prepare(`SELECT ${selectCols} FROM steps ORDER BY idx`).all();
         stepCount = rows.length;
         for (const r of rows) {
           const idx = Number(r.idx);
           const status = Number(r.status ?? 0);
+          const stepType = Number(r.step_type ?? 0);
           let createdMs: number | null = null;
           let completedMs: number | null = null;
           let stepMeta: Map<number, Array<number | Uint8Array>> | null = null;
@@ -992,7 +1316,10 @@ export class SqliteAnalyticsService {
               // 忽略单步元数据解析失败
             }
           }
-          if (!lightweight && hasStepType && Number(r.step_type) === 23 && idx >= forkBase) {
+          if (!lightweight) {
+            stepsMeta.push({ idx, stepType, status, createdMs, completedMs });
+          }
+          if (!lightweight && hasStepType && stepType === 23 && idx >= forkBase) {
             // status: 1=PENDING, 2=RUNNING, 3=DONE, 4=ERROR, 5=CANCELED
             if (status === 3 || status === 0) {
               compactionCount++;
@@ -1083,6 +1410,7 @@ export class SqliteAnalyticsService {
         stamp,
         generations: effectiveGenerations,
         ...(inheritedGenerations ? { inheritedGenerations } : {}),
+        ...(!lightweight && stepsMeta.length > 0 ? { stepsMeta } : {}),
         compactionCount,
         latestCompletedCompaction,
         compactingInProgress,
@@ -1356,6 +1684,12 @@ export class SqliteAnalyticsService {
       childForkIds
     });
 
+    const turnSummaries = buildConversationTurnSummaries({
+      stepsMeta: parsed.stepsMeta,
+      generations: parsed.generations,
+      forkBase
+    });
+
     return {
       conversationId,
       title: summary?.title || `${conversationId.slice(0, 8)}...`,
@@ -1372,6 +1706,7 @@ export class SqliteAnalyticsService {
       categories,
       recentTurns: allTurns.slice(-18),
       allTurns: allTurns.slice(-300),
+      ...(turnSummaries.length > 0 ? { turnSummaries } : {}),
       totalInputTokens: totalInput,
       totalCacheReadTokens: totalCache,
       totalOutputTokens: totalOutput,

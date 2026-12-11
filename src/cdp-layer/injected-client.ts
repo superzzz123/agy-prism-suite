@@ -115,6 +115,12 @@ import {
 import { PrismDomBus } from './dom-bus.js';
 import { ContextAutoCompactGuard } from './context-guard.js';
 import {
+  TURN_STATS_BADGE_ATTR,
+  TURN_STATS_STYLE_ID,
+  TURN_STATS_TOOLTIP_HOST_ID,
+  TurnStatsBadgeController
+} from './turn-stats-badge.js';
+import {
   ComposerBranchPillController,
   ComposerDraftStore,
   normalizeDraftCompareText,
@@ -369,6 +375,8 @@ const LEGACY_IDS = [
   'agy-prism-l2-selection-pill', 'agy-prism-l2-quote-preview', 'agy-prism-l2-draft-queue',
   'agy-prism-l2-composer-dock', 'agy-prism-l2-snippets', 'agy-prism-l2-scroll-jump', 'agy-prism-l2-wal-history',
   'agy-prism-l2-dom-turbo-style',
+  TURN_STATS_STYLE_ID,
+  TURN_STATS_TOOLTIP_HOST_ID,
   'agy-prism-l2-popover',
   'agy-prism-l2-mlab-popup',
   'agy-prism-l2-ctxmenu'
@@ -2842,6 +2850,9 @@ function purgeAllLegacyNodes(): void {
   for (const bar of document.querySelectorAll(`[${INLINE_BAR_ATTR}]`)) {
     bar.remove();
   }
+  for (const badge of document.querySelectorAll(`[${TURN_STATS_BADGE_ATTR}]`)) {
+    badge.remove();
+  }
   for (const node of document.querySelectorAll(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}]`)) {
     node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
   }
@@ -2900,7 +2911,11 @@ function bootstrapLayer2(): void {
     sidebarForkTreeEnabled: CFG.workspaceUx?.sidebarForkTreeEnabled ?? true
   };
   // 旧引导配置可能省略默认开启项；显式全部关闭时才停止状态采样。
-  const statusTelemetryEnabled = CFG.flags.vial !== false || CFG.flags.taskProgress !== false || CFG.flags.mascot !== false;
+  const statusTelemetryEnabled =
+    CFG.flags.vial !== false ||
+    CFG.flags.taskProgress !== false ||
+    CFG.flags.mascot !== false ||
+    CFG.flags.turnStats !== false;
 
   if (typeof window.__agyPrismLayer2Cleanup === 'function') {
     try {
@@ -3469,9 +3484,19 @@ function bootstrapLayer2(): void {
     }
   };
 
-  // 1.18 统一 DOM 观察总线、临界自动压缩守卫与草稿/分支微胶囊
+  // 1.18 统一 DOM 观察总线、回复底栏单轮耗时统计、临界自动压缩守卫与草稿/分支微胶囊
   const domBus = new PrismDomBus(document.body);
   disposers.push(() => domBus.dispose());
+
+  const turnStatsCtrl = new TurnStatsBadgeController({
+    enabled: CFG.flags.turnStats !== false,
+    isDark: () => resolveIsDark(activeThemeMode),
+    themeMode: activeThemeMode,
+    accentPreset: activeAccentPreset,
+    motionLevel: CFG.motionLevel || 'full',
+    domBus
+  });
+  disposers.push(() => turnStatsCtrl.dispose());
 
   const contextGuard = new ContextAutoCompactGuard({
     enabled: Boolean(perfCfg.autoCompactGuardEnabled),
@@ -4061,6 +4086,7 @@ function bootstrapLayer2(): void {
     if (pluginLocaleChanged) {
       sidebarSwitcherCtrl?.refreshLocale();
       mascotStage?.refreshLocale();
+      turnStatsCtrl.refreshLocale();
       for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
         updateInlineMonitorVisual(bar);
       }
@@ -6929,6 +6955,7 @@ function bootstrapLayer2(): void {
       });
       const themeOptions = { themeMode: activeThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
       syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
+      syncControllerTheme(turnStatsCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
@@ -7379,6 +7406,9 @@ function bootstrapLayer2(): void {
       }
       mascotStage?.setMood('celebrate', cdpT('任务大功告成 ✦', 'Task complete ✦'));
       interactiveFx.setHorizonState('success');
+      if (CFG.flags.turnStats !== false) {
+        scheduleOwnedTimeout(() => pullTelemetry(false), 380);
+      }
     } else if (resolved.isRunning) {
       const stepTag = tp && tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps} ` : '';
       if (resolved.phase === 'waiting_subagent') {
@@ -7517,6 +7547,10 @@ function bootstrapLayer2(): void {
     }
 
     syncExecutionVisualState('telemetry');
+    turnStatsCtrl.updateData(
+      telemetry?.session?.conversationId ?? null,
+      telemetry?.session?.turnSummaries ?? null
+    );
 
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
@@ -7548,6 +7582,7 @@ function bootstrapLayer2(): void {
           n instanceof Element &&
           (n.id?.startsWith('agy-prism-') ||
             n.hasAttribute('data-agy-prism-fold-btn') ||
+            n.hasAttribute(TURN_STATS_BADGE_ATTR) ||
             n.hasAttribute(INLINE_BAR_ATTR) ||
             n.hasAttribute('data-agy-prism-sidebar-status-style') ||
             n.hasAttribute('data-agy-prism-sidebar-badge'));
@@ -7563,7 +7598,8 @@ function bootstrapLayer2(): void {
         if (
           target.id?.startsWith('agy-prism-') ||
           target.hasAttribute?.('data-agy-prism-fold-btn') ||
-          target.closest?.('.monaco-editor, .view-lines, .cm-editor, .xterm, #agy-prism-l2-popover-host, #agy-prism-l2-mascot-host, #agy-prism-l2-home-stage')
+          target.hasAttribute?.(TURN_STATS_BADGE_ATTR) ||
+          target.closest?.('.monaco-editor, .view-lines, .cm-editor, .xterm, #agy-prism-l2-popover-host, #agy-prism-l2-mascot-host, #agy-prism-l2-home-stage, #agy-prism-l2-turn-stats-tooltip')
         ) {
           continue;
         }

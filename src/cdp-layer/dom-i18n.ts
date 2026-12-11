@@ -128,7 +128,8 @@ function isPluginOwnedNode(node: Node | null | undefined): boolean {
     el.hasAttribute('data-agy-prism-inline-monitor') ||
     el.hasAttribute('data-agy-prism-model-menu-effort') ||
     el.hasAttribute('data-agy-prism-hold-hint') ||
-    el.hasAttribute('data-agy-prism-fold-btn')
+    el.hasAttribute('data-agy-prism-fold-btn') ||
+    el.hasAttribute('data-agy-prism-turn-stats')
   )) {
     return true;
   }

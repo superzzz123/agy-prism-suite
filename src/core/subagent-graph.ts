@@ -8,6 +8,8 @@ import { readConversationForkRecord } from './fork-lineage.js';
 import { isSafeConversationId, readFileTailUtf8 } from '../shared/security-utils.js';
 import type {
   ConversationRunState,
+  ConversationTurnSubagentItem,
+  ConversationTurnSummary,
   ModelConsistencyReport,
   ModelConsistencySwitch,
   SessionMetrics,
@@ -118,17 +120,30 @@ export function evaluateModelConsistency(session: SessionMetrics): ModelConsiste
   };
 }
 
-const subagentRefCache = new Map<string, { stamp: string; refs: Array<{ conversationId: string; role: string }> }>();
+export interface TranscriptSubagentRef {
+  conversationId: string;
+  role: string;
+  stepIndex?: number;
+  timestampMs?: number;
+}
+
+const subagentRefCache = new Map<string, { stamp: string; refs: TranscriptSubagentRef[] }>();
+
+function parseIsoTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 /**
- * 仅从主会话 transcript.jsonl 的 invoke_subagent 调用与紧随结果提取派生的子代理会话 ID 与角色名称，
+ * 仅从主会话 transcript.jsonl 的 invoke_subagent 调用与紧随结果提取派生的子代理会话 ID、角色名称与首次派发步骤，
  * 避免盲扫 sender= 或正文任意 UUID 造成父会话/无关会话倒挂计费。
  */
-export function extractSubagentRefsFromTranscript(
+export function extractSubagentTurnRefsFromTranscript(
   conversationId: string,
   brainRoot: string,
   minStepIndex?: number
-): Array<{ conversationId: string; role: string }> {
+): TranscriptSubagentRef[] {
   if (!isSafeConversationId(conversationId)) return [];
   // Fork 会话不继承父会话的历史子代理，自动按 parent_references 推算分叉边界 stepIndex + 1
   const resolvedMinStep = typeof minStepIndex === 'number' && Number.isFinite(minStepIndex)
@@ -153,9 +168,9 @@ export function extractSubagentRefsFromTranscript(
   if (hit && hit.stamp === stamp) return hit.refs;
 
   const selfLower = conversationId.toLowerCase();
-  const roleById = new Map<string, string>();
+  const refById = new Map<string, TranscriptSubagentRef>();
   const lines = tail.content.split('\n');
-  const pendingRoles: string[] = [];
+  const pendingCalls: Array<{ role: string; stepIndex?: number; timestampMs?: number }> = [];
 
   for (const line of lines) {
     if (!line.includes('invoke_subagent') && !line.includes('conversationId')) continue;
@@ -163,25 +178,31 @@ export function extractSubagentRefsFromTranscript(
       const rec = JSON.parse(line) as {
         type?: string;
         step_index?: number;
+        created_at?: string;
         tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }>;
         content?: string;
       };
       if (resolvedMinStep > 0 && typeof rec.step_index === 'number' && rec.step_index < resolvedMinStep) {
         continue;
       }
+      const recTs = parseIsoTimestampMs(rec.created_at);
       if (Array.isArray(rec.tool_calls)) {
         for (const c of rec.tool_calls) {
           if (c.name === 'invoke_subagent') {
             const role = typeof c.args?.Role === 'string' && c.args.Role.trim()
               ? c.args.Role.trim().slice(0, 48)
               : 'Subagent';
-            pendingRoles.push(role);
+            pendingCalls.push({
+              role,
+              ...(typeof rec.step_index === 'number' ? { stepIndex: rec.step_index } : {}),
+              ...(recTs !== undefined ? { timestampMs: recTs } : {})
+            });
           }
         }
         continue;
       }
       // 仅在存在待匹配 invoke_subagent 且本行为工具结果/回执时提取 conversationId
-      if (pendingRoles.length === 0) continue;
+      if (pendingCalls.length === 0) continue;
       const type = String(rec.type ?? '');
       if (type && !type.includes('RESULT') && !type.includes('TOOL') && !line.includes('Created the following subagent')) {
         continue;
@@ -192,20 +213,45 @@ export function extractSubagentRefsFromTranscript(
       while ((m = cidRx.exec(text)) !== null) {
         const id = m[1].toLowerCase();
         if (id === selfLower) continue;
-        const role = pendingRoles.shift() || roleById.get(id) || 'Subagent';
-        roleById.set(id, role);
+        const call = pendingCalls.shift();
+        const existing = refById.get(id);
+        if (existing) {
+          if (!existing.role || existing.role === 'Subagent') {
+            existing.role = call?.role || existing.role;
+          }
+          continue;
+        }
+        const stepIndex = call?.stepIndex ?? (typeof rec.step_index === 'number' ? rec.step_index : undefined);
+        const timestampMs = call?.timestampMs ?? recTs;
+        refById.set(id, {
+          conversationId: id,
+          role: call?.role || 'Subagent',
+          ...(stepIndex !== undefined ? { stepIndex } : {}),
+          ...(timestampMs !== undefined ? { timestampMs } : {})
+        });
       }
     } catch {
       // 忽略单行异常
     }
   }
-  const refs = Array.from(roleById.entries()).map(([id, role]) => ({ conversationId: id, role }));
+  const refs = Array.from(refById.values());
   if (subagentRefCache.size > 48) {
     const oldest = subagentRefCache.keys().next().value;
     if (oldest) subagentRefCache.delete(oldest);
   }
   subagentRefCache.set(cacheKey, { stamp, refs });
   return refs;
+}
+
+/** 保持兼容的轻量版 transcript 子代理引用提取（仅返回 conversationId 与 role）。 */
+export function extractSubagentRefsFromTranscript(
+  conversationId: string,
+  brainRoot: string,
+  minStepIndex?: number
+): Array<{ conversationId: string; role: string }> {
+  return extractSubagentTurnRefsFromTranscript(conversationId, brainRoot, minStepIndex).map(
+    ({ conversationId: id, role }) => ({ conversationId: id, role })
+  );
 }
 
 /**
@@ -425,7 +471,9 @@ export function buildSubagentAttribution(
     const inputTokens = childMetrics?.totalInputTokens ?? 0;
     const cacheReadTokens = childMetrics?.totalCacheReadTokens ?? 0;
     const outputTokens = childMetrics?.totalOutputTokens ?? 0;
+    const thinkingTokens = childMetrics?.totalThinkingTokens ?? 0;
     const totalTokens = inputTokens + cacheReadTokens + outputTokens;
+    const firstTurnTs = childMetrics?.allTurns?.[0]?.timestampMs ?? childMetrics?.turnSummaries?.[0]?.startedAtMs ?? null;
 
     nodes.push({
       conversationId: item.cid,
@@ -437,11 +485,13 @@ export function buildSubagentAttribution(
       inputTokens,
       cacheReadTokens,
       outputTokens,
+      thinkingTokens,
       totalTokens,
       cacheHitRate: childMetrics?.cacheHitRate ?? 0,
       estimatedCostUsd: childMetrics?.estimatedCostUsd ?? 0,
       generationCount: childMetrics?.generationCount ?? 0,
       phase: tp?.phase ?? (childRunState === 'RUN_STATE_RUNNING' ? 'thinking' : 'idle'),
+      firstRequestAtMs: firstTurnTs,
       lastModifiedMs: childMetrics?.lastModifiedMs || summary?.lastModifiedMs || 0
     });
 
@@ -485,4 +535,166 @@ export function buildSubagentAttribution(
     nodes,
     modelConsistency: evaluateModelConsistency(parentSession)
   };
+}
+
+export interface MergeTurnSubagentsOptions {
+  brainRoot?: string;
+  cliBrainRoot?: string;
+  runState?: ConversationRunState | null;
+  activeSubagentCount?: number;
+  /** 可选预传入 transcript 引用（用于单测或避免重复读盘） */
+  transcriptRefs?: readonly TranscriptSubagentRef[];
+}
+
+/**
+ * 将本轮派发的子代理（含递归孙子代理）精准归属到对应用户轮次，并直接合并计入每轮总消耗，
+ * 同时完整保留主对话与子代理拆解明细供回复底栏悬停浮层透视。@author wangrong
+ */
+export function mergeSubagentsIntoTurnSummaries(
+  parentSession: SessionMetrics,
+  subagentAttribution: SubagentAttributionSummary | null | undefined,
+  options?: MergeTurnSubagentsOptions
+): SessionMetrics {
+  const baseTurns = parentSession.turnSummaries;
+  if (!baseTurns || baseTurns.length === 0) return parentSession;
+
+  const cloned: ConversationTurnSummary[] = baseTurns.map((t) => ({
+    ...t,
+    models: [...t.models],
+    ...(t.subagents ? { subagents: t.subagents.map((s) => ({ ...s })) } : {})
+  }));
+
+  // 若服务端或子树明确处于运行中，末轮保持 running 避免提前固化半成品统计
+  const isActivelyRunning =
+    options?.runState === 'RUN_STATE_RUNNING' || (typeof options?.activeSubagentCount === 'number' && options.activeSubagentCount > 0);
+  if (isActivelyRunning && cloned.length > 0) {
+    cloned[cloned.length - 1].status = 'running';
+  }
+
+  const nodes = subagentAttribution?.nodes ?? [];
+  if (nodes.length === 0) {
+    return { ...parentSession, turnSummaries: cloned };
+  }
+
+  const home = homedir();
+  const desktopBrain = options?.brainRoot || join(home, '.gemini', 'antigravity', 'brain');
+  const cliBrain = options?.cliBrainRoot || join(home, '.gemini', 'antigravity-cli', 'brain');
+  const brainRoot = parentSession.source === 'cli' ? cliBrain : desktopBrain;
+  const refs = options?.transcriptRefs ?? extractSubagentTurnRefsFromTranscript(parentSession.conversationId, brainRoot);
+  const refByLower = new Map<string, TranscriptSubagentRef>(refs.map((r) => [r.conversationId.toLowerCase(), r]));
+
+  const parentLower = parentSession.conversationId.toLowerCase();
+  const childrenByParent = new Map<string, SubagentNodeInfo[]>();
+  const directChildren: SubagentNodeInfo[] = [];
+  for (const node of nodes) {
+    const pLower = (node.parentConversationId || '').toLowerCase();
+    const list = childrenByParent.get(pLower) ?? [];
+    list.push(node);
+    childrenByParent.set(pLower, list);
+    if (node.depth === 1 || pLower === parentLower) {
+      directChildren.push(node);
+    }
+  }
+
+  // 收集某一级子代理及其全部递归后代（防循环、防重）
+  const collectSubtree = (root: SubagentNodeInfo): SubagentNodeInfo[] => {
+    const out: SubagentNodeInfo[] = [];
+    const seen = new Set<string>();
+    const stack: SubagentNodeInfo[] = [root];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const lower = cur.conversationId.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(cur);
+      const kids = childrenByParent.get(lower);
+      if (kids) {
+        for (const k of kids) stack.push(k);
+      }
+    }
+    return out;
+  };
+
+  const matchTurnForChild = (child: SubagentNodeInfo): ConversationTurnSummary | null => {
+    const ref = refByLower.get(child.conversationId.toLowerCase());
+    if (typeof ref?.stepIndex === 'number') {
+      const byStep = cloned.find((t) => ref.stepIndex! >= t.startStepIdx && ref.stepIndex! <= t.endStepIdx);
+      if (byStep) return byStep;
+    }
+    const anchorTs = ref?.timestampMs ?? child.firstRequestAtMs ?? (child.lastModifiedMs > 0 ? child.lastModifiedMs : null);
+    if (anchorTs && anchorTs > 0) {
+      for (let i = cloned.length - 1; i >= 0; i--) {
+        const startTs = cloned[i].startedAtMs;
+        if (startTs !== null && anchorTs >= startTs - 2000) {
+          return cloned[i];
+        }
+      }
+    }
+    return cloned[cloned.length - 1] ?? null;
+  };
+
+  const assignedSubagentIds = new Set<string>();
+  for (const child of directChildren) {
+    const targetTurn = matchTurnForChild(child);
+    if (!targetTurn) continue;
+    const subtree = collectSubtree(child).filter((n) => {
+      const lower = n.conversationId.toLowerCase();
+      if (assignedSubagentIds.has(lower)) return false;
+      assignedSubagentIds.add(lower);
+      return true;
+    });
+    if (subtree.length === 0) continue;
+
+    if (!targetTurn.subagents) targetTurn.subagents = [];
+    for (const node of subtree) {
+      const thinking = node.thinkingTokens ?? 0;
+      targetTurn.subagentCount += 1;
+      targetTurn.subagentInputTokens += node.inputTokens;
+      targetTurn.subagentCacheReadTokens += node.cacheReadTokens;
+      targetTurn.subagentOutputTokens += node.outputTokens;
+      targetTurn.subagentThinkingTokens += thinking;
+      targetTurn.subagentTotalTokens += node.totalTokens;
+      targetTurn.subagentGenerationCount += node.generationCount;
+      targetTurn.subagentCostUsd = Number((targetTurn.subagentCostUsd + node.estimatedCostUsd).toFixed(4));
+
+      const item: ConversationTurnSubagentItem = {
+        conversationId: node.conversationId,
+        role: node.role || node.title || 'Subagent',
+        modelName: node.modelName || 'Unknown',
+        inputTokens: node.inputTokens,
+        cacheReadTokens: node.cacheReadTokens,
+        outputTokens: node.outputTokens,
+        thinkingTokens: thinking,
+        totalTokens: node.totalTokens,
+        generationCount: node.generationCount,
+        estimatedCostUsd: node.estimatedCostUsd
+      };
+      targetTurn.subagents.push(item);
+      if (node.modelName && node.modelName !== 'Unknown' && !targetTurn.models.includes(node.modelName)) {
+        targetTurn.models.push(node.modelName);
+      }
+      if (isRunningTaskPhase(node.phase) && targetTurn === cloned[cloned.length - 1]) {
+        targetTurn.status = 'running';
+      }
+    }
+  }
+
+  for (const turn of cloned) {
+    if (turn.subagentCount <= 0) continue;
+    turn.inputTokens = turn.mainInputTokens + turn.subagentInputTokens;
+    turn.cacheReadTokens = turn.mainCacheReadTokens + turn.subagentCacheReadTokens;
+    turn.totalInputTokens = turn.inputTokens + turn.cacheReadTokens;
+    turn.outputTokens = turn.mainOutputTokens + turn.subagentOutputTokens;
+    turn.thinkingTokens = turn.mainThinkingTokens + turn.subagentThinkingTokens;
+    turn.totalTokens = turn.totalInputTokens + turn.outputTokens;
+    turn.generationCount = turn.mainGenerationCount + turn.subagentGenerationCount;
+    turn.estimatedCostUsd = Number((turn.mainCostUsd + turn.subagentCostUsd).toFixed(4));
+    turn.cacheHitRate =
+      turn.totalInputTokens > 0
+        ? Number(((turn.cacheReadTokens / turn.totalInputTokens) * 100).toFixed(1))
+        : 0;
+    turn.subagents?.sort((a, b) => b.totalTokens - a.totalTokens);
+  }
+
+  return { ...parentSession, turnSummaries: cloned };
 }

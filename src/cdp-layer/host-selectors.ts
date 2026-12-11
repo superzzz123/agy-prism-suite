@@ -239,6 +239,27 @@ export const HOST_SELECTORS = {
     primary: ['header', '[role="banner"]'],
     fallback: ['[data-testid*="header"]', '[data-testid*="topbar"]', '[data-testid*="titlebar"]'],
     structural: []
+  },
+  responseActions: {
+    id: 'responseActions',
+    sinceVersion: '2.34',
+    notes: '助手最终回复底部原生操作栏（复制 / 分叉 / 点赞 / 点踩 / 相对时间）',
+    primary: [
+      '[aria-label="Response actions"]',
+      '[aria-label="回复操作"]',
+      '[aria-label="回覆操作"]',
+      '[data-testid="response-actions"]',
+      '[data-testid="message-actions"]'
+    ],
+    fallback: [
+      'button[aria-label="Good response"]',
+      'button[aria-label="赞一个"]',
+      'button[aria-label="優質回覆"]',
+      'button[aria-label="Bad response"]',
+      'button[aria-label="踩一下"]',
+      'button[aria-label="不佳回覆"]'
+    ],
+    structural: []
   }
 } as const satisfies Record<string, HostSelectorSpec>;
 

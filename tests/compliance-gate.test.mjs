@@ -134,7 +134,7 @@ test('Phase 9–12 安全边界静态门禁：存储白名单、路径悬停预�
   assert.doesNotMatch(pathHover, /SendUserCascadeMessage|sendUserCascadeMessage|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/,
     '路径悬停预览只能请求本地桥接，禁止修改出站消息或接管网络');
 
-  for (const path of ['src/cdp-layer/dom-turbo.ts', 'src/cdp-layer/path-hover-preview.ts', 'src/cdp-layer/sidebar-switcher.ts']) {
+  for (const path of ['src/cdp-layer/dom-turbo.ts', 'src/cdp-layer/path-hover-preview.ts', 'src/cdp-layer/sidebar-switcher.ts', 'src/cdp-layer/turn-stats-badge.ts']) {
     let text;
     try { text = source(path); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     for (const match of text.matchAll(/\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*['"]([^'"]+)['"]/g)) {

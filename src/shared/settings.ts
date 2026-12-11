@@ -186,6 +186,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     thoughtSummary: true,
     effortSlider: true,
     contextMenuBtw: true,
+    turnStats: true,
     hideVoiceButton: false
   }
 };
@@ -562,6 +563,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
       thoughtSummary: bool(l2, 'thoughtSummary', d.layer2Cdp.thoughtSummary),
       effortSlider: bool(l2, 'effortSlider', d.layer2Cdp.effortSlider),
       contextMenuBtw: bool(l2, 'contextMenuBtw', d.layer2Cdp.contextMenuBtw),
+      turnStats: bool(l2, 'turnStats', d.layer2Cdp.turnStats),
       hideVoiceButton: bool(l2, 'hideVoiceButton', Boolean(d.layer2Cdp.hideVoiceButton))
     }
   };

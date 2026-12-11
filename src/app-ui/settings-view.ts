@@ -218,7 +218,7 @@ const MASCOT_SPECS: ReadonlyArray<{ id: MascotSpecies; icon: SettingsIconName; n
 ];
 
 const DESKTOP_SUBFEATURES: ReadonlyArray<{
-  prop: 'autoRelaunchCdp' | 'theme' | 'vial' | 'taskProgress' | 'effortSlider' | 'contextMenuBtw' | 'unreadBadge' | 'codeFold' | 'compactLayout' | 'thoughtSummary' | 'composerAurora' | 'pointerFx' | 'nativeEffortBar' | 'modelHoldHint' | 'linkInterceptor';
+  prop: 'autoRelaunchCdp' | 'theme' | 'vial' | 'taskProgress' | 'effortSlider' | 'contextMenuBtw' | 'unreadBadge' | 'codeFold' | 'compactLayout' | 'thoughtSummary' | 'composerAurora' | 'pointerFx' | 'nativeEffortBar' | 'modelHoldHint' | 'linkInterceptor' | 'turnStats';
   toggleKey: string;
 }> = [
   { prop: 'autoRelaunchCdp', toggleKey: 'layer2Cdp.autoRelaunchCdp' },
@@ -235,7 +235,8 @@ const DESKTOP_SUBFEATURES: ReadonlyArray<{
   { prop: 'pointerFx', toggleKey: 'layer2Cdp.pointerFx' },
   { prop: 'nativeEffortBar', toggleKey: 'layer2Cdp.nativeEffortBar' },
   { prop: 'modelHoldHint', toggleKey: 'layer2Cdp.modelHoldHint' },
-  { prop: 'linkInterceptor', toggleKey: 'layer2Cdp.linkInterceptor' }
+  { prop: 'linkInterceptor', toggleKey: 'layer2Cdp.linkInterceptor' },
+  { prop: 'turnStats', toggleKey: 'layer2Cdp.turnStats' }
 ];
 
 // 插件三语表已随 App 加载；复用其中的中文默认值，避免索引与分类页重复长文案。
@@ -397,7 +398,9 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     const sfKey = `set.desk.sf.${item.prop}`;
     const extraKw = item.prop === 'composerAurora'
       ? 'desktop 流光 极光 输入框 对话框 任务详情下方 aurora glow'
-      : 'desktop';
+      : item.prop === 'turnStats'
+        ? 'desktop 回复 底栏 耗时 token 消耗 统计 缓存 子代理 duration breakdown footer turn stats'
+        : 'desktop';
     add(
       'desktop',
       item.toggleKey,

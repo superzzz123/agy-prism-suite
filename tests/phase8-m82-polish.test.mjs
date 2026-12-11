@@ -286,20 +286,21 @@ test('M8.2 安全打开：敏感文件、路径穿越、普通目录和所有链
   assert.deepEqual(resolveSafeWorkspaceFile(dir, 'source.ts'), { ok: true, rootDir: realpathSync(dir), relPath: 'source.ts', filePath: join(realpathSync(dir), 'source.ts') });
 });
 
-test('M8.2 配置：旧字段默认值、增量 patch 与 15 项 ADG 开关动态计数', (t) => {
+test('M8.2 配置：旧字段默认值、增量 patch 与 16 项 ADG 开关动态计数', (t) => {
   const dir = tempDir(t);
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({ layer2Cdp: { codeFold: true } }));
   assert.equal(loadSettings(dir).layer2Cdp.compactLayout, false);
   assert.equal(loadSettings(dir).layer2Cdp.thoughtSummary, true);
+  assert.equal(loadSettings(dir).layer2Cdp.turnStats, true);
   saveSettings(dir, { layer2Cdp: { compactLayout: true, thoughtSummary: false } });
   const settings = loadSettings(dir);
   assert.equal(settings.layer2Cdp.compactLayout, true); assert.equal(settings.layer2Cdp.thoughtSummary, false); assert.equal(settings.layer2Cdp.codeFold, true);
   settings.layer2Cdp.enabled = true;
   const html = renderSettingsDesktopSection({ settings, layer2Status: { state: 'connected' } }, esc);
-  assert.ok(html.includes('layer2Cdp.compactLayout') && html.includes('layer2Cdp.thoughtSummary'));
+  assert.ok(html.includes('layer2Cdp.compactLayout') && html.includes('layer2Cdp.thoughtSummary') && html.includes('layer2Cdp.turnStats'));
   const enhancementGrid = html.split('桌面宠物伴侣')[0];
-  assert.equal((enhancementGrid.match(/class="ps-grid-cell(?: |")/g) ?? []).length, 15);
-  assert.ok(html.includes('14/15 项') && html.includes('15/16 项启用'));
+  assert.equal((enhancementGrid.match(/class="ps-grid-cell(?: |")/g) ?? []).length, 16);
+  assert.ok(html.includes('15/16 项') && html.includes('16/17 项启用'));
 });
 
 test('M8.2 思考定位与右键菜单：输入/插件过滤、选区和空白区摘要、pre 原位折叠', async (t) => {

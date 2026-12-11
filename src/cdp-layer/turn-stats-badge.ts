@@ -1,0 +1,1419 @@
+// 回复底栏单轮耗时与 Token 分项统计微标 + 悬停完整明细浮层（Shadow DOM 物理隔离）
+// 设计原则：
+// 1. 仅作只读 DOM 锚点探测，不修改宿主任何全局布局属性（position/transform/z-index/backdrop-filter）；
+// 2. 紧贴宿主回复底部原生操作栏（[复制][分叉][赞][踩] X 分钟前）右侧挂载，默认极简克制、等宽数字零抖动；
+// 3. 悬停或键盘聚焦时在 Shadow DOM 100% 实底浮层中完整细拆端到端耗时、纯模型耗时、Token 四分项及合并子代理明细；
+// 4. 全程自带 dispose() 彻底清理所有挂载节点、样式表、定时器与事件监听，关闭开关零残留。
+// @author wangrong
+
+import { cdpT } from '../i18n/cdp-i18n.js';
+import type {
+  ConversationTurnSummary,
+  PrismAccentPreset,
+  PrismMotionLevel,
+  PrismThemeMode
+} from '../shared/types.js';
+import type { PrismDomBus } from './dom-bus.js';
+import { HOST_SELECTORS, buildHostSelector } from './host-selectors.js';
+import { opaqueColor } from './l2-utils.js';
+import { resolveLayer2SurfacePalette, type Layer2SurfacePalette } from './prism-fx.js';
+import { HoverIntentController } from './ux-polish.js';
+
+export const TURN_STATS_BADGE_ATTR = 'data-agy-prism-turn-stats';
+export const TURN_STATS_STYLE_ID = 'agy-prism-l2-turn-stats-style';
+export const TURN_STATS_TOOLTIP_HOST_ID = 'agy-prism-l2-turn-stats-tooltip';
+
+const EXCLUDED_ANCESTOR_SELECTOR = [
+  ...HOST_SELECTORS.sideQuestionPanel.primary,
+  'aside',
+  '[data-testid="sidebar"]',
+  '[data-testid="conversation-list-sidebar"]',
+  '.surface-composer-card',
+  '[data-testid="agent-input-box"]',
+  '[data-testid="floating-composer"]',
+  '[data-base-ui-portal]',
+  '[data-floating-ui-portal]',
+  '[data-radix-portal]',
+  '[role="menu"]',
+  '[role="dialog"]',
+  '[id^="agy-prism-"]'
+].join(', ');
+
+const RELATIVE_TIME_RE =
+  /^(?:\d+\s*(?:s|m|h|d)\s*ago|just\s+now|\d+\s*(?:秒|分钟|分鐘|小时|小時|天)前|刚刚|剛剛)$/i;
+
+const LOAD_OLDER_RE = /^(?:load\s+older\s+messages|加载更早消息|載入較舊訊息)/i;
+
+export interface TurnInlineBadgeParts {
+  durationText: string;
+  inputText: string;
+  outputText: string;
+  cacheText: string;
+  cacheTone: 'ok' | 'warn' | 'neutral';
+  subagentText: string;
+  ariaLabel: string;
+  signature: string;
+}
+
+export interface TurnStatsBadgeOptions {
+  enabled: boolean;
+  isDark: boolean | (() => boolean);
+  themeMode: PrismThemeMode;
+  accentPreset?: PrismAccentPreset;
+  motionLevel?: PrismMotionLevel;
+  domBus?: PrismDomBus | null;
+}
+
+function esc(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** 将毫秒耗时格式化为紧凑易读字符串（毫秒 / 秒 / 分秒 / 时分） */
+export function formatTurnDuration(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '--';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = ms / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const totalWholeSec = Math.round(totalSec);
+  const hours = Math.floor(totalWholeSec / 3600);
+  const mins = Math.floor((totalWholeSec % 3600) / 60);
+  const secs = totalWholeSec % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+/** 将 Token 数量格式化为紧凑缩写（支持 K / M） */
+export function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+  if (n >= 1_000) {
+    return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return String(Math.round(n));
+}
+
+function formatExactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  return Math.round(n).toLocaleString('en-US');
+}
+
+function formatCostUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
+  if (usd < 0.0001) return '<$0.0001';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  if (usd < 1) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2)}`;
+}
+
+function formatClock(tsMs: number | null): string {
+  if (!tsMs || !Number.isFinite(tsMs) || tsMs <= 0) return '--:--:--';
+  const d = new Date(tsMs);
+  const pad = (v: number) => String(v).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function shortModelName(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s || s === 'Unknown') return 'Model';
+  return s.replace(/^models\//i, '').slice(0, 32);
+}
+
+/** 构造回复底栏「分项版」行内紧凑展示片段及可访问性描述 */
+export function formatTurnInlineBadgeParts(
+  turn: ConversationTurnSummary,
+  locale?: string | null
+): TurnInlineBadgeParts {
+  const durationText = formatTurnDuration(turn.wallDurationMs);
+  const inputText = `↑${formatCompactTokens(turn.totalInputTokens)}`;
+  const outputText = `↓${formatCompactTokens(turn.outputTokens)}`;
+
+  let cacheText = '';
+  let cacheTone: TurnInlineBadgeParts['cacheTone'] = 'neutral';
+  if (turn.totalInputTokens > 0) {
+    const pctStr =
+      turn.cacheHitRate > 0 && turn.cacheHitRate < 1
+        ? '<1%'
+        : `${Math.round(turn.cacheHitRate)}%`;
+    cacheText = cdpT('{pct} 缓存', '{pct} cache', { pct: pctStr }, locale);
+    if (turn.cacheHitRate >= 75) {
+      cacheTone = 'ok';
+    } else if (turn.cacheHitRate < 30 && turn.totalInputTokens >= 8000) {
+      cacheTone = 'warn';
+    }
+  }
+
+  const subagentText =
+    turn.subagentCount > 0
+      ? cdpT('含{count}子代理', '+{count} sub', { count: turn.subagentCount }, locale)
+      : '';
+
+  const ariaLabel = cdpT(
+    '第 {turn} 轮统计：耗时 {dur}，总输入 {inTok}，输出 {outTok}{cache}{sub}。悬停或回车查看完整明细',
+    'Turn {turn} stats: {dur}, input {inTok}, output {outTok}{cache}{sub}. Hover or press Enter for full breakdown',
+    {
+      turn: turn.turnIndex,
+      dur: durationText,
+      inTok: formatCompactTokens(turn.totalInputTokens),
+      outTok: formatCompactTokens(turn.outputTokens),
+      cache: cacheText ? `，${cacheText}` : '',
+      sub: subagentText ? `（${subagentText}）` : ''
+    },
+    locale
+  );
+
+  const signature = [
+    turn.turnIndex,
+    durationText,
+    inputText,
+    outputText,
+    cacheText,
+    cacheTone,
+    subagentText,
+    turn.totalTokens,
+    turn.modelDurationMs ?? -1,
+    turn.generationCount,
+    turn.subagentCount,
+    turn.estimatedCostUsd,
+    turn.status
+  ].join('|');
+
+  return {
+    durationText,
+    inputText,
+    outputText,
+    cacheText,
+    cacheTone,
+    subagentText,
+    ariaLabel,
+    signature
+  };
+}
+
+function isExcludedNode(el: Element | null | undefined): boolean {
+  if (!el) return true;
+  if (typeof el.closest === 'function' && el.closest(EXCLUDED_ANCESTOR_SELECTOR)) return true;
+  return false;
+}
+
+function containsRelativeTimeNode(root: Element): boolean {
+  const candidates = root.querySelectorAll?.('span, time, div, p') ?? [];
+  for (let i = 0; i < candidates.length; i++) {
+    const child = candidates[i];
+    if (child.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
+    if ((child.children?.length ?? 0) > 1) continue;
+    const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text && text.length <= 24 && RELATIVE_TIME_RE.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSafeCompactActionRow(el: HTMLElement): boolean {
+  if (!el || isExcludedNode(el)) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'ARTICLE' || tag === 'SECTION') {
+    return false;
+  }
+  const testId = el.getAttribute?.('data-testid') || '';
+  if (
+    testId === 'agent-response' ||
+    testId === 'conversation-view' ||
+    testId === 'autoscroll-viewport' ||
+    testId === 'user-message'
+  ) {
+    return false;
+  }
+  if (el.querySelector?.('pre, table, h1, h2, h3, [data-testid="agent-response"], [data-testid="user-message"]')) {
+    return false;
+  }
+  const buttons = el.querySelectorAll?.('button') ?? [];
+  if (buttons.length === 0 || buttons.length > 10) return false;
+  const plainText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+  // 排除误包正文文本的容器（移除已挂载徽标后的剩余长度应极短）
+  const ownBadge = el.querySelector?.(`[${TURN_STATS_BADGE_ATTR}]`);
+  const ownLen = ownBadge ? (ownBadge.textContent || '').length : 0;
+  if (plainText.length - ownLen > 120) return false;
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  if (rect && rect.height > 64) return false;
+  return true;
+}
+
+/**
+ * 将命中的原生操作栏或赞/踩按钮归一化到包含「X 分钟前」的紧凑水平父行，
+ * 确保统计微标永远贴在时间文本紧邻右侧且不误挂到整条消息外框。
+ */
+export function resolveActionRowMountHost(seed: HTMLElement): HTMLElement | null {
+  if (!seed || isExcludedNode(seed)) return null;
+  let current: HTMLElement | null =
+    (seed.tagName || '').toUpperCase() === 'BUTTON' ? seed.parentElement : seed;
+  if (!current || !isSafeCompactActionRow(current)) {
+    current = seed.parentElement;
+  }
+  if (!current || !isSafeCompactActionRow(current)) return null;
+
+  // 若当前行已直接包含相对时间（如「3 分钟前」），直接使用当前行
+  if (containsRelativeTimeNode(current)) return current;
+
+  // 否则向上探测至多 2 层，将包裹「按钮组 + 3 分钟前」的同一水平行作为挂载目标
+  let probe: HTMLElement | null = current.parentElement;
+  for (let depth = 0; depth < 2 && probe; depth++, probe = probe.parentElement) {
+    if (!isSafeCompactActionRow(probe)) break;
+    if (containsRelativeTimeNode(probe)) {
+      return probe;
+    }
+  }
+  return current;
+}
+
+function compareDomOrder(a: Element, b: Element): number {
+  if (a === b) return 0;
+  if (typeof a.compareDocumentPosition === 'function') {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & 4) return -1; // b follows a
+    if (pos & 2) return 1; // b precedes a
+  }
+  return 0;
+}
+
+/** 扫描主对话区全部有效的回复底部操作栏并按文档顺序去重 */
+export function discoverResponseActionRows(doc: Document): HTMLElement[] {
+  const root: ParentNode =
+    doc.querySelector<HTMLElement>('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]') ??
+    doc;
+  const primarySel = HOST_SELECTORS.responseActions.primary.join(', ');
+  const fallbackSel = HOST_SELECTORS.responseActions.fallback.join(', ');
+
+  const rawSeeds: HTMLElement[] = [];
+  try {
+    rawSeeds.push(...Array.from(root.querySelectorAll<HTMLElement>(primarySel)));
+  } catch { /* ignore */ }
+  if (rawSeeds.length === 0) {
+    try {
+      rawSeeds.push(...Array.from(root.querySelectorAll<HTMLElement>(fallbackSel)));
+    } catch { /* ignore */ }
+  }
+
+  const hosts: HTMLElement[] = [];
+  const seen = new Set<HTMLElement>();
+  for (const seed of rawSeeds) {
+    const host = resolveActionRowMountHost(seed);
+    if (!host || seen.has(host)) continue;
+    // 若已收录其祖先或子代，保留包含时间节点的外层紧凑横行
+    let subsumed = false;
+    for (let i = hosts.length - 1; i >= 0; i--) {
+      const existing = hosts[i];
+      if (existing.contains?.(host)) {
+        subsumed = true;
+        break;
+      }
+      if (host.contains?.(existing)) {
+        seen.delete(existing);
+        hosts.splice(i, 1);
+      }
+    }
+    if (subsumed) continue;
+    seen.add(host);
+    hosts.push(host);
+  }
+
+  hosts.sort(compareDomOrder);
+  return hosts;
+}
+
+/** 只读尝试从操作栏或浅层 React Fiber 提取 stepIndex（若宿主未暴露则返回 null） */
+function readFiberStepIndex(el: HTMLElement): number | null {
+  try {
+    const fiberKey = Object.keys(el).find(
+      (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+    );
+    if (!fiberKey) return null;
+    let cur = (el as unknown as Record<string, unknown>)[fiberKey] as Record<string, unknown> | null;
+    for (let depth = 0; depth < 14 && cur; depth++) {
+      const props = (cur.memoizedProps ?? cur.pendingProps) as Record<string, unknown> | undefined;
+      if (props && typeof props === 'object') {
+        const direct = props.stepIndex ?? props.stepIdx ?? props.lastStepIndex;
+        if (typeof direct === 'number' && Number.isInteger(direct) && direct >= 0) {
+          return direct;
+        }
+        const stepObj = (props.step ?? props.message) as Record<string, unknown> | undefined;
+        if (stepObj && typeof stepObj === 'object') {
+          const nested = stepObj.stepIndex ?? stepObj.stepIdx ?? stepObj.index;
+          if (typeof nested === 'number' && Number.isInteger(nested) && nested >= 0) {
+            return nested;
+          }
+        }
+      }
+      cur = (cur.return as Record<string, unknown> | null) ?? null;
+    }
+  } catch {
+    // 忽略只读读取异常
+  }
+  return null;
+}
+
+function detectLoadOlderBanner(doc: Document): boolean {
+  const buttons = doc.querySelectorAll?.('button') ?? [];
+  for (let i = 0; i < buttons.length; i++) {
+    const btn = buttons[i];
+    if (isExcludedNode(btn)) continue;
+    const txt = (btn.textContent || btn.getAttribute?.('aria-label') || '').trim();
+    if (txt && txt.length <= 64 && LOAD_OLDER_RE.test(txt)) return true;
+  }
+  return false;
+}
+
+export interface AlignedActionRowEntry {
+  row: HTMLElement;
+  turn: ConversationTurnSummary;
+}
+
+/**
+ * 将页面中的回复操作栏与单会话 turnSummaries 精确对齐：
+ * 1. 优先通过只读 React Fiber stepIndex 精准定位；
+ * 2. 常规路径按前置 [data-testid="user-message"] 数量锚定轮次，支持「加载更早消息」尾对齐防错位；
+ * 3. 若单轮因后台回调产生多个回复操作栏，仅保留该轮最后一个操作栏挂载整轮统计，杜绝重复与顺延错位；
+ * 4. 跳过 running 或零数据轮次，待回复结束后再自动呈现。
+ */
+export function alignActionRowsToTurns(params: {
+  actionRows: readonly HTMLElement[];
+  userMessages: readonly HTMLElement[];
+  turnSummaries: readonly ConversationTurnSummary[];
+  hasLoadOlderBanner?: boolean;
+}): AlignedActionRowEntry[] {
+  const { actionRows, userMessages, turnSummaries, hasLoadOlderBanner = false } = params;
+  if (actionRows.length === 0 || turnSummaries.length === 0) return [];
+
+  const validUsers = userMessages.filter((u) => (u.tagName || '').toUpperCase() !== 'BUTTON' && !isExcludedNode(u));
+  const useTailOffset =
+    validUsers.length > 0 && (hasLoadOlderBanner || validUsers.length < turnSummaries.length);
+  const tailOffset = useTailOffset ? Math.max(0, turnSummaries.length - validUsers.length) : 0;
+
+  // 每个 turnIndex 仅保留最后一个操作栏（抗单轮多回复回调）
+  const latestByTurnIndex = new Map<number, AlignedActionRowEntry>();
+
+  for (let rowIdx = 0; rowIdx < actionRows.length; rowIdx++) {
+    const row = actionRows[rowIdx];
+    let matchedTurn: ConversationTurnSummary | null = null;
+
+    // 路径 1：React Fiber stepIndex 精确命中
+    const fiberStep = readFiberStepIndex(row);
+    if (fiberStep !== null) {
+      matchedTurn =
+        turnSummaries.find((t) => fiberStep >= t.startStepIdx && fiberStep <= t.endStepIdx) ?? null;
+    }
+
+    // 路径 2：按文档中位于该操作栏之前的用户消息数锚定
+    if (!matchedTurn && validUsers.length > 0) {
+      let precedingUsers = 0;
+      for (let u = 0; u < validUsers.length; u++) {
+        const cmp = compareDomOrder(validUsers[u], row);
+        if (cmp < 0) precedingUsers++;
+      }
+      if (precedingUsers > 0) {
+        const targetIdx = precedingUsers - 1 + tailOffset;
+        if (targetIdx >= 0 && targetIdx < turnSummaries.length) {
+          matchedTurn = turnSummaries[targetIdx];
+        }
+      }
+    }
+
+    // 路径 3：极端 DOM 改版缺少 user-message 标记时，安全按尾对齐（仅当操作栏数不超轮次数）
+    if (!matchedTurn && validUsers.length === 0 && actionRows.length <= turnSummaries.length) {
+      const idx = turnSummaries.length - actionRows.length + rowIdx;
+      if (idx >= 0 && idx < turnSummaries.length) {
+        matchedTurn = turnSummaries[idx];
+      }
+    }
+
+    if (!matchedTurn) continue;
+    latestByTurnIndex.set(matchedTurn.turnIndex, { row, turn: matchedTurn });
+  }
+
+  const aligned: AlignedActionRowEntry[] = [];
+  for (const entry of latestByTurnIndex.values()) {
+    const { turn } = entry;
+    if (turn.status === 'running') continue;
+    if (turn.totalTokens <= 0 && (turn.wallDurationMs === null || turn.wallDurationMs <= 0)) continue;
+    aligned.push(entry);
+  }
+  aligned.sort((a, b) => a.turn.turnIndex - b.turn.turnIndex);
+  return aligned;
+}
+
+/** 构造行内微标的轻量样式（仅作用于插件自有 [data-agy-prism-turn-stats] 属性节点，绝不触碰宿主容器定位） */
+export function buildTurnStatsBadgeHostCss(
+  palette: Layer2SurfacePalette,
+  motionLevel: PrismMotionLevel
+): string {
+  const mutedColor = palette.isDark ? 'rgba(203, 213, 225, 0.56)' : 'rgba(51, 65, 85, 0.58)';
+  const hoverText = palette.isDark ? 'rgba(241, 245, 249, 0.9)' : 'rgba(15, 23, 42, 0.88)';
+  const hoverBg = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)';
+  const hoverBorder = palette.isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.1)';
+  const sepColor = palette.isDark ? 'rgba(148, 163, 184, 0.34)' : 'rgba(100, 116, 139, 0.38)';
+  const okTone = palette.isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(4, 120, 87, 0.82)';
+  const warnTone = palette.isDark ? 'rgba(251, 191, 36, 0.86)' : 'rgba(154, 74, 6, 0.86)';
+  const subTone = palette.isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.74)';
+  const reduced = motionLevel === 'off';
+
+  return `
+    [${TURN_STATS_BADGE_ATTR}] {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+      padding: 1px 6px 1px 5px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-size: 11.5px;
+      line-height: 1.45;
+      font-variant-numeric: tabular-nums;
+      color: ${mutedColor};
+      cursor: default;
+      user-select: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+      vertical-align: middle;
+      ${reduced ? '' : 'transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, color 150ms ease, opacity 180ms ease;'}
+    }
+    [${TURN_STATS_BADGE_ATTR}]:hover,
+    [${TURN_STATS_BADGE_ATTR}]:focus-visible,
+    [${TURN_STATS_BADGE_ATTR}][data-open="1"] {
+      color: ${hoverText};
+      background-color: ${hoverBg};
+      border-color: ${hoverBorder};
+      outline: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}]:focus-visible {
+      box-shadow: 0 0 0 2px ${palette.accentSoft};
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-lead {
+      color: ${sepColor};
+      margin-right: 2px;
+      pointer-events: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-dot {
+      color: ${sepColor};
+      pointer-events: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-tok {
+      letter-spacing: -0.01em;
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-cache[data-tone="ok"] {
+      color: ${okTone};
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-cache[data-tone="warn"] {
+      color: ${warnTone};
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-sub {
+      color: ${subTone};
+      font-size: 11px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [${TURN_STATS_BADGE_ATTR}] {
+        transition: none !important;
+      }
+    }
+  `;
+}
+
+/** 构造 Shadow DOM 悬停完整明细卡片样式（100% 实底不透明、同心圆角、光学顶高光） */
+export function buildTurnStatsTooltipShadowCss(
+  palette: Layer2SurfacePalette,
+  motionLevel: PrismMotionLevel
+): string {
+  const bg = opaqueColor(palette.panelBg, palette.isDark ? '#14171f' : '#ffffff');
+  const cardBg = opaqueColor(palette.surfaceRaised, palette.isDark ? '#1c202a' : '#f5f6f8');
+  const wellBg = opaqueColor(palette.surfaceWell, palette.isDark ? '#10131a' : '#eceef2');
+  const topHighlight = palette.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.88)';
+  const reduced = motionLevel === 'off';
+
+  return `
+    :host {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      pointer-events: none;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .ts-card {
+      position: fixed;
+      width: 326px;
+      max-width: calc(100vw - 24px);
+      background: ${bg};
+      color: ${palette.text};
+      border: 1px solid ${palette.borderStrong};
+      border-radius: 12px;
+      padding: 12px;
+      box-sizing: border-box;
+      box-shadow: inset 0 1px 0 ${topHighlight}, ${palette.shadow};
+      font-variant-numeric: tabular-nums;
+      pointer-events: auto;
+      opacity: 0;
+      transform: ${reduced ? 'none' : 'translateY(4px) scale(0.985)'};
+      ${reduced ? 'transition: opacity 110ms ease;' : 'transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);'}
+    }
+    .ts-card[data-visible="1"] {
+      opacity: 1;
+      transform: none;
+    }
+    .ts-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ts-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .ts-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: ${palette.text};
+      white-space: nowrap;
+    }
+    .ts-model {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: ${palette.accent};
+      background: ${palette.accentSoft};
+      border-radius: 999px;
+      padding: 1px 7px;
+      max-width: 146px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ts-cost {
+      font-size: 11px;
+      font-weight: 600;
+      color: ${palette.muted};
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .ts-kpi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ts-kpi {
+      background: ${cardBg};
+      border: 1px solid ${palette.border};
+      border-radius: 8px;
+      padding: 8px 9px;
+      min-width: 0;
+    }
+    .ts-kpi-label {
+      font-size: 10.5px;
+      color: ${palette.muted};
+      margin-bottom: 2px;
+    }
+    .ts-kpi-val {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: ${palette.text};
+      letter-spacing: -0.02em;
+    }
+    .ts-kpi-sub {
+      font-size: 10.5px;
+      color: ${palette.muted};
+      margin-top: 3px;
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ts-bar {
+      display: flex;
+      height: 4px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: ${wellBg};
+      margin-bottom: 9px;
+      gap: 1px;
+    }
+    .ts-bar-cache { background: ${palette.ok}; }
+    .ts-bar-input { background: ${palette.accent}; }
+    .ts-bar-out { background: ${palette.warn}; }
+    .ts-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      background: ${cardBg};
+      border: 1px solid ${palette.border};
+    }
+    .ts-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .ts-row-k {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: ${palette.muted};
+    }
+    .ts-swatch {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .ts-row-v {
+      font-weight: 600;
+      color: ${palette.text};
+      white-space: nowrap;
+    }
+    .ts-row-v-dim {
+      font-weight: 400;
+      color: ${palette.muted};
+      margin-left: 4px;
+      font-size: 10.5px;
+    }
+    .ts-sub-box {
+      margin-top: 8px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      background: ${cardBg};
+      border: 1px solid ${palette.border};
+    }
+    .ts-sub-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: ${palette.text};
+      margin-bottom: 5px;
+    }
+    .ts-sub-split {
+      font-size: 10.5px;
+      color: ${palette.muted};
+      margin-bottom: 5px;
+    }
+    .ts-sub-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ts-sub-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 10.5px;
+      color: ${palette.muted};
+    }
+    .ts-sub-role {
+      color: ${palette.text};
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 175px;
+    }
+    .ts-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid ${palette.border};
+      font-size: 10.5px;
+      color: ${palette.muted};
+    }
+    .ts-status-pill {
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .ts-status-err { color: ${palette.danger}; background: ${wellBg}; }
+    .ts-status-warn { color: ${palette.warn}; background: ${wellBg}; }
+    @media (prefers-reduced-motion: reduce) {
+      .ts-card {
+        transform: none !important;
+        transition: opacity 100ms ease !important;
+      }
+    }
+  `;
+}
+
+/** 渲染悬停完整明细卡片 HTML（全部文本严格转义） */
+export function renderTurnStatsTooltipHtml(
+  turn: ConversationTurnSummary,
+  locale?: string | null
+): string {
+  const totalTok = Math.max(1, turn.totalTokens);
+  const cachePctBar = Math.min(100, (turn.cacheReadTokens / totalTok) * 100);
+  const inputPctBar = Math.min(100 - cachePctBar, (turn.inputTokens / totalTok) * 100);
+  const outPctBar = Math.max(0, 100 - cachePctBar - inputPctBar);
+
+  const modelDurStr = formatTurnDuration(turn.modelDurationMs);
+  const toolDurStr = formatTurnDuration(turn.toolAndWaitMs);
+  const durSubParts: string[] = [];
+  if (turn.modelDurationMs !== null) {
+    durSubParts.push(cdpT('模型 {v}', 'Model {v}', { v: modelDurStr }, locale));
+  }
+  if (turn.toolAndWaitMs !== null && turn.toolAndWaitMs > 0) {
+    durSubParts.push(cdpT('工具/等待 {v}', 'Tools/wait {v}', { v: toolDurStr }, locale));
+  }
+  const speedSubParts: string[] = [];
+  if (turn.avgTtftMs !== null && turn.avgTtftMs > 0) {
+    speedSubParts.push(`TTFT ${formatTurnDuration(turn.avgTtftMs)}`);
+  }
+  if (turn.streamingTps !== null && turn.streamingTps > 0) {
+    speedSubParts.push(`${turn.streamingTps} tok/s`);
+  }
+
+  const thinkingNote =
+    turn.thinkingTokens > 0
+      ? cdpT('含思考 {v}', 'incl. {v} think', { v: formatCompactTokens(turn.thinkingTokens) }, locale)
+      : '';
+
+  const subagentSection =
+    turn.subagentCount > 0
+      ? (() => {
+          const items = turn.subagents ?? [];
+          const shown = items.slice(0, 4);
+          const extra = Math.max(0, items.length - shown.length);
+          return `<div class="ts-sub-box">
+            <div class="ts-sub-head">
+              <span>${esc(cdpT('本轮子代理已合并（{n} 个）', 'Merged subagents ({n})', { n: turn.subagentCount }, locale))}</span>
+              <span>${esc(formatCompactTokens(turn.subagentTotalTokens))} tok</span>
+            </div>
+            <div class="ts-sub-split">${esc(
+              cdpT(
+                '主对话 {main}（{mg} 次） + 子代理 {sub}（{sg} 次）',
+                'Main {main} ({mg} req) + Subagents {sub} ({sg} req)',
+                {
+                  main: formatCompactTokens(turn.mainTotalTokens),
+                  mg: turn.mainGenerationCount,
+                  sub: formatCompactTokens(turn.subagentTotalTokens),
+                  sg: turn.subagentGenerationCount
+                },
+                locale
+              )
+            )}</div>
+            ${
+              shown.length > 0
+                ? `<div class="ts-sub-list">${shown
+                    .map(
+                      (s) =>
+                        `<div class="ts-sub-item"><span class="ts-sub-role" title="${esc(s.role)}">${esc(s.role)}</span><span>${esc(formatCompactTokens(s.totalTokens))} · ${esc(shortModelName(s.modelName))}</span></div>`
+                    )
+                    .join('')}${
+                    extra > 0
+                      ? `<div class="ts-sub-item"><span>${esc(cdpT('+{n} 个其余子代理', '+{n} more subagents', { n: extra }, locale))}</span><span></span></div>`
+                      : ''
+                  }</div>`
+                : ''
+            }
+          </div>`;
+        })()
+      : '';
+
+  const statusTag =
+    turn.status === 'error'
+      ? `<span class="ts-status-pill ts-status-err">${esc(cdpT('含异常', 'Error', undefined, locale))}</span>`
+      : turn.status === 'canceled'
+        ? `<span class="ts-status-pill ts-status-warn">${esc(cdpT('已中止', 'Canceled', undefined, locale))}</span>`
+        : turn.inherited
+          ? `<span class="ts-status-pill">${esc(cdpT('继承自父分支', 'Inherited', undefined, locale))}</span>`
+          : '';
+
+  const timeRange =
+    turn.startedAtMs && turn.completedAtMs
+      ? `${formatClock(turn.startedAtMs)} – ${formatClock(turn.completedAtMs)}`
+      : formatClock(turn.completedAtMs ?? turn.startedAtMs);
+
+  return `
+    <div class="ts-head">
+      <div class="ts-head-left">
+        <span class="ts-title">${esc(cdpT('第 {n} 轮对话统计', 'Turn #{n} Summary', { n: turn.turnIndex }, locale))}</span>
+        <span class="ts-model" title="${esc(turn.models.join(' / ') || turn.modelName)}">${esc(shortModelName(turn.modelName))}</span>
+      </div>
+      <span class="ts-cost">${esc(formatCostUsd(turn.estimatedCostUsd))}</span>
+    </div>
+    <div class="ts-kpi-grid">
+      <div class="ts-kpi">
+        <div class="ts-kpi-label">${esc(cdpT('端到端总耗时', 'End-to-End Duration', undefined, locale))}</div>
+        <div class="ts-kpi-val">${esc(formatTurnDuration(turn.wallDurationMs))}</div>
+        <div class="ts-kpi-sub" title="${esc(durSubParts.join(' · '))}">${esc(
+          durSubParts.join(' · ') || cdpT('{n} 次模型调用', '{n} model calls', { n: turn.generationCount }, locale)
+        )}</div>
+      </div>
+      <div class="ts-kpi">
+        <div class="ts-kpi-label">${esc(cdpT('总 Token 消耗', 'Total Tokens', undefined, locale))}</div>
+        <div class="ts-kpi-val">${esc(formatCompactTokens(turn.totalTokens))}</div>
+        <div class="ts-kpi-sub">${esc(
+          cdpT('缓存命中 {pct}% · {n} 次调用', '{pct}% cache · {n} calls', {
+            pct: turn.cacheHitRate.toFixed(1),
+            n: turn.generationCount
+          }, locale)
+        )}</div>
+      </div>
+    </div>
+    <div class="ts-bar" aria-hidden="true">
+      ${cachePctBar > 0 ? `<div class="ts-bar-cache" style="width:${cachePctBar.toFixed(2)}%"></div>` : ''}
+      ${inputPctBar > 0 ? `<div class="ts-bar-input" style="width:${inputPctBar.toFixed(2)}%"></div>` : ''}
+      ${outPctBar > 0 ? `<div class="ts-bar-out" style="width:${outPctBar.toFixed(2)}%"></div>` : ''}
+    </div>
+    <div class="ts-rows">
+      <div class="ts-row">
+        <span class="ts-row-k"><span class="ts-swatch ts-bar-cache"></span>${esc(cdpT('缓存读取', 'Cache Read', undefined, locale))}</span>
+        <span class="ts-row-v">${esc(formatExactTokens(turn.cacheReadTokens))}</span>
+      </div>
+      <div class="ts-row">
+        <span class="ts-row-k"><span class="ts-swatch ts-bar-input"></span>${esc(cdpT('新输入（未缓存）', 'Uncached Input', undefined, locale))}</span>
+        <span class="ts-row-v">${esc(formatExactTokens(turn.inputTokens))}<span class="ts-row-v-dim">${esc(
+          cdpT('总输入 {v}', 'total {v}', { v: formatCompactTokens(turn.totalInputTokens) }, locale)
+        )}</span></span>
+      </div>
+      <div class="ts-row">
+        <span class="ts-row-k"><span class="ts-swatch ts-bar-out"></span>${esc(cdpT('模型输出', 'Output Tokens', undefined, locale))}</span>
+        <span class="ts-row-v">${esc(formatExactTokens(turn.outputTokens))}${
+          thinkingNote ? `<span class="ts-row-v-dim">(${esc(thinkingNote)})</span>` : ''
+        }</span>
+      </div>
+      ${
+        speedSubParts.length > 0
+          ? `<div class="ts-row">
+              <span class="ts-row-k">${esc(cdpT('首字与吐字速率', 'Latency & Speed', undefined, locale))}</span>
+              <span class="ts-row-v">${esc(speedSubParts.join(' · '))}</span>
+            </div>`
+          : ''
+      }
+    </div>
+    ${subagentSection}
+    <div class="ts-foot">
+      <span>${esc(timeRange)}</span>
+      <span>${statusTag || esc(cdpT('{n} 次请求', '{n} reqs', { n: turn.generationCount }, locale))}</span>
+    </div>
+  `;
+}
+
+/**
+ * 回复底栏单轮耗时与 Token 统计控制器：
+ * 订阅 PrismDomBus 与遥测更新，低频去抖同步各轮操作栏微标，并提供可中断、键盘可达的悬停明细浮层。
+ */
+export class TurnStatsBadgeController {
+  private enabled: boolean;
+  private isDarkGetter: () => boolean;
+  private themeMode: PrismThemeMode;
+  private accentPreset?: PrismAccentPreset;
+  private motionLevel: PrismMotionLevel;
+  private readonly domBus: PrismDomBus | null;
+
+  private activeConversationId = '';
+  private turnSummaries: ConversationTurnSummary[] = [];
+  private disposed = false;
+
+  private styleEl: HTMLStyleElement | null = null;
+  private tooltipHost: HTMLDivElement | null = null;
+  private tooltipShadow: ShadowRoot | null = null;
+  private tooltipStyleEl: HTMLStyleElement | null = null;
+  private tooltipCardEl: HTMLDivElement | null = null;
+
+  private readonly hoverIntent: HoverIntentController;
+  private readonly badgeTurnMap = new WeakMap<HTMLElement, ConversationTurnSummary>();
+  private readonly mountedBadges = new Set<HTMLElement>();
+  private openAnchor: HTMLElement | null = null;
+  private openPinned = false;
+  private closeTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubDomBus: (() => void) | null = null;
+  private readonly cleanups: Array<() => void> = [];
+
+  constructor(options: TurnStatsBadgeOptions) {
+    this.enabled = options.enabled;
+    this.isDarkGetter = typeof options.isDark === 'function' ? options.isDark : () => Boolean(options.isDark);
+    this.themeMode = options.themeMode;
+    this.accentPreset = options.accentPreset;
+    this.motionLevel = options.motionLevel ?? 'full';
+    this.domBus = options.domBus ?? null;
+    this.hoverIntent = new HoverIntentController({ enterDelayMs: 140, leaveDelayMs: 180 });
+
+    if (this.enabled) {
+      this.attach();
+    }
+  }
+
+  private resolvePalette(): Layer2SurfacePalette {
+    return resolveLayer2SurfacePalette(this.themeMode, this.isDarkGetter(), this.accentPreset);
+  }
+
+  private attach(): void {
+    if (this.disposed || typeof document === 'undefined') return;
+    this.syncStyles();
+    if (this.domBus && !this.unsubDomBus) {
+      this.unsubDomBus = this.domBus.subscribe((records) => {
+        if (!this.enabled || this.disposed || this.turnSummaries.length === 0) return;
+        for (let i = 0; i < records.length; i++) {
+          const t = records[i].target as Element | null;
+          if (t && t.nodeType === 1) {
+            if (t.id?.startsWith('agy-prism-') || t.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
+            const added = records[i].addedNodes ?? [];
+            const removed = records[i].removedNodes ?? [];
+            if (
+              (added.length > 0 || removed.length > 0) &&
+              Array.from(added).every((n) => n instanceof Element && n.hasAttribute(TURN_STATS_BADGE_ATTR)) &&
+              Array.from(removed).every((n) => n instanceof Element && n.hasAttribute(TURN_STATS_BADGE_ATTR))
+            ) {
+              continue;
+            }
+          }
+          this.scheduleSync(180);
+          return;
+        }
+      });
+    }
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && this.openAnchor) {
+        this.hideTooltip(true);
+      }
+    };
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!this.openAnchor) return;
+      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+      if (path.includes(this.openAnchor) || (this.tooltipHost && path.includes(this.tooltipHost))) {
+        return;
+      }
+      this.hideTooltip(true);
+    };
+    const onScrollOrResize = () => {
+      if (!this.openAnchor) return;
+      if (!this.openAnchor.isConnected) {
+        this.hideTooltip(true);
+        return;
+      }
+      this.positionTooltip(this.openAnchor);
+    };
+
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    this.cleanups.push(
+      () => document.removeEventListener('keydown', onKeyDown, true),
+      () => document.removeEventListener('pointerdown', onPointerDown, true),
+      () => window.removeEventListener('scroll', onScrollOrResize, true),
+      () => window.removeEventListener('resize', onScrollOrResize)
+    );
+  }
+
+  private syncStyles(): void {
+    if (typeof document === 'undefined' || !document.head) return;
+    const palette = this.resolvePalette();
+    if (!this.styleEl || !this.styleEl.isConnected) {
+      const existing = document.getElementById(TURN_STATS_STYLE_ID) as HTMLStyleElement | null;
+      this.styleEl = existing ?? document.createElement('style');
+      this.styleEl.id = TURN_STATS_STYLE_ID;
+      if (!this.styleEl.isConnected) document.head.appendChild(this.styleEl);
+    }
+    this.styleEl.textContent = buildTurnStatsBadgeHostCss(palette, this.motionLevel);
+    if (this.tooltipStyleEl) {
+      this.tooltipStyleEl.textContent = buildTurnStatsTooltipShadowCss(palette, this.motionLevel);
+    }
+  }
+
+  private ensureTooltipHost(): void {
+    if (this.tooltipHost?.isConnected && this.tooltipCardEl) return;
+    if (typeof document === 'undefined' || !document.body) return;
+    document.getElementById(TURN_STATS_TOOLTIP_HOST_ID)?.remove();
+    const host = document.createElement('div');
+    host.id = TURN_STATS_TOOLTIP_HOST_ID;
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = buildTurnStatsTooltipShadowCss(this.resolvePalette(), this.motionLevel);
+    const card = document.createElement('div');
+    card.className = 'ts-card';
+    card.setAttribute('role', 'tooltip');
+    card.addEventListener('mouseenter', () => {
+      this.hoverIntent.cancel();
+      this.cancelScheduledClose();
+    });
+    card.addEventListener('mouseleave', () => {
+      if (!this.openPinned) {
+        this.hoverIntent.leave(() => {
+          if (!this.openPinned) this.hideTooltip(false);
+        });
+      }
+    });
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.body.appendChild(host);
+    this.tooltipHost = host;
+    this.tooltipShadow = shadow;
+    this.tooltipStyleEl = style;
+    this.tooltipCardEl = card;
+  }
+
+  private cancelScheduledClose(): void {
+    if (this.closeTimer !== null) {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = null;
+    }
+  }
+
+  private scheduleClose(delayMs = 180): void {
+    this.cancelScheduledClose();
+    this.closeTimer = setTimeout(() => {
+      this.closeTimer = null;
+      if (!this.openPinned) this.hideTooltip(false);
+    }, delayMs);
+  }
+
+  private showTooltip(anchor: HTMLElement, turn: ConversationTurnSummary, pinned = false): void {
+    if (this.disposed || !this.enabled || !anchor.isConnected) return;
+    this.cancelScheduledClose();
+    this.ensureTooltipHost();
+    if (!this.tooltipCardEl) return;
+
+    if (this.openAnchor && this.openAnchor !== anchor) {
+      this.openAnchor.removeAttribute('data-open');
+      this.openAnchor.setAttribute('aria-expanded', 'false');
+    }
+    this.openAnchor = anchor;
+    this.openPinned = pinned;
+    this.hoverIntent.activate(`turn-${turn.turnIndex}`);
+    anchor.setAttribute('data-open', '1');
+    anchor.setAttribute('aria-expanded', 'true');
+
+    this.tooltipCardEl.innerHTML = renderTurnStatsTooltipHtml(turn);
+    this.positionTooltip(anchor);
+    this.tooltipCardEl.setAttribute('data-visible', '1');
+  }
+
+  private positionTooltip(anchor: HTMLElement): void {
+    if (!this.tooltipCardEl || typeof window === 'undefined') return;
+    const rect = anchor.getBoundingClientRect();
+    const cardW = Math.min(326, window.innerWidth - 24);
+    const estH = this.tooltipCardEl.offsetHeight || 240;
+    const gap = 8;
+
+    let left = rect.left;
+    if (left + cardW > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - cardW - 12);
+    }
+    if (left < 12) left = 12;
+
+    let top = rect.top - estH - gap;
+    if (top < 12) {
+      top = Math.min(window.innerHeight - estH - 12, rect.bottom + gap);
+    }
+    if (top < 12) top = 12;
+
+    this.tooltipCardEl.style.left = `${Math.round(left)}px`;
+    this.tooltipCardEl.style.top = `${Math.round(top)}px`;
+  }
+
+  public hideTooltip(clearPin = true): void {
+    this.cancelScheduledClose();
+    this.hoverIntent.activate('__closed__');
+    if (clearPin) this.openPinned = false;
+    if (this.openAnchor) {
+      this.openAnchor.removeAttribute('data-open');
+      this.openAnchor.setAttribute('aria-expanded', 'false');
+      this.openAnchor = null;
+    }
+    if (this.tooltipCardEl) {
+      this.tooltipCardEl.removeAttribute('data-visible');
+    }
+  }
+
+  private buildBadgeElement(turn: ConversationTurnSummary): HTMLSpanElement {
+    const badge = document.createElement('span');
+    badge.setAttribute(TURN_STATS_BADGE_ATTR, '1');
+    badge.setAttribute('role', 'button');
+    badge.setAttribute('tabindex', '0');
+    badge.setAttribute('aria-expanded', 'false');
+
+    badge.addEventListener('mouseenter', () => {
+      this.cancelScheduledClose();
+      const latestTurn = this.badgeTurnMap.get(badge);
+      if (!latestTurn) return;
+      this.hoverIntent.enter(`turn-${latestTurn.turnIndex}`, () => {
+        const cur = this.badgeTurnMap.get(badge);
+        if (cur && badge.isConnected) this.showTooltip(badge, cur, false);
+      });
+    });
+    badge.addEventListener('mouseleave', () => {
+      if (!this.openPinned) {
+        this.hoverIntent.leave(() => {
+          if (!this.openPinned) this.hideTooltip(false);
+        });
+      }
+    });
+    badge.addEventListener('focus', () => {
+      const latestTurn = this.badgeTurnMap.get(badge);
+      if (latestTurn) this.showTooltip(badge, latestTurn, false);
+    });
+    badge.addEventListener('blur', () => {
+      if (!this.openPinned) this.scheduleClose(140);
+    });
+    badge.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const latestTurn = this.badgeTurnMap.get(badge);
+      if (!latestTurn) return;
+      if (this.openAnchor === badge && this.openPinned) {
+        this.hideTooltip(true);
+      } else {
+        this.showTooltip(badge, latestTurn, true);
+      }
+    });
+    badge.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const latestTurn = this.badgeTurnMap.get(badge);
+        if (!latestTurn) return;
+        if (this.openAnchor === badge && this.openPinned) {
+          this.hideTooltip(true);
+        } else {
+          this.showTooltip(badge, latestTurn, true);
+        }
+      }
+    });
+
+    this.updateBadgeElement(badge, turn);
+    return badge;
+  }
+
+  private updateBadgeElement(badge: HTMLElement, turn: ConversationTurnSummary): void {
+    this.badgeTurnMap.set(badge, turn);
+    const parts = formatTurnInlineBadgeParts(turn);
+    if (badge.getAttribute('data-sig') === parts.signature) return;
+
+    badge.setAttribute('data-sig', parts.signature);
+    badge.setAttribute('data-turn-idx', String(turn.turnIndex));
+    badge.setAttribute('aria-label', parts.ariaLabel);
+
+    badge.textContent = '';
+    const appendSpan = (cls: string, text: string, tone?: string) => {
+      const s = document.createElement('span');
+      s.className = cls;
+      if (tone) s.setAttribute('data-tone', tone);
+      s.textContent = text;
+      badge.appendChild(s);
+    };
+
+    appendSpan('ap-ts-lead', '·');
+    appendSpan('ap-ts-dur', parts.durationText);
+    appendSpan('ap-ts-dot', '·');
+    appendSpan('ap-ts-tok', `${parts.inputText} ${parts.outputText}`);
+    if (parts.cacheText) {
+      appendSpan('ap-ts-dot', '·');
+      appendSpan('ap-ts-cache', parts.cacheText, parts.cacheTone);
+    }
+    if (parts.subagentText) {
+      appendSpan('ap-ts-dot', '·');
+      appendSpan('ap-ts-sub', parts.subagentText);
+    }
+
+    // 若悬停浮层当前正打开在该徽章上，原地同步最新数据
+    if (this.openAnchor === badge && this.tooltipCardEl?.getAttribute('data-visible') === '1') {
+      this.tooltipCardEl.innerHTML = renderTurnStatsTooltipHtml(turn);
+      this.positionTooltip(badge);
+    }
+  }
+
+  /** 更新当前会话轮次汇总数据并按需刷新底栏微标 */
+  public updateData(
+    conversationId: string | null | undefined,
+    turnSummaries: readonly ConversationTurnSummary[] | null | undefined
+  ): void {
+    if (this.disposed) return;
+    const nextCid = (conversationId || '').trim();
+    const nextList = Array.isArray(turnSummaries) ? [...turnSummaries] : [];
+    const switchedConv = nextCid !== this.activeConversationId;
+    this.activeConversationId = nextCid;
+    this.turnSummaries = nextList;
+
+    if (switchedConv) {
+      this.hideTooltip(true);
+      this.clearMountedBadges();
+    }
+    if (!this.enabled || nextList.length === 0) {
+      this.clearMountedBadges();
+      return;
+    }
+    this.syncNow();
+  }
+
+  /** 响应热切主题 / 强调色 / 动效等级变更 */
+  public updateOptions(patch: {
+    enabled?: boolean;
+    isDark?: boolean | (() => boolean);
+    themeMode?: PrismThemeMode;
+    accentPreset?: PrismAccentPreset;
+    motionLevel?: PrismMotionLevel;
+  }): void {
+    if (this.disposed) return;
+    if (patch.isDark !== undefined) {
+      this.isDarkGetter = typeof patch.isDark === 'function' ? patch.isDark : () => Boolean(patch.isDark);
+    }
+    if (patch.themeMode !== undefined) this.themeMode = patch.themeMode;
+    if (patch.accentPreset !== undefined) this.accentPreset = patch.accentPreset;
+    if (patch.motionLevel !== undefined) this.motionLevel = patch.motionLevel;
+    if (patch.enabled !== undefined && patch.enabled !== this.enabled) {
+      this.enabled = patch.enabled;
+      if (!this.enabled) {
+        this.hideTooltip(true);
+        this.clearMountedBadges();
+        this.styleEl?.remove();
+        this.styleEl = null;
+        return;
+      }
+      this.attach();
+    }
+    if (this.enabled) {
+      this.syncStyles();
+      this.syncNow();
+    }
+  }
+
+  /** 热切界面语言后刷新全部已挂载微标与已打开浮层文案 */
+  public refreshLocale(): void {
+    if (!this.enabled || this.disposed) return;
+    for (const badge of this.mountedBadges) {
+      if (!badge.isConnected) continue;
+      badge.removeAttribute('data-sig');
+      const turn = this.badgeTurnMap.get(badge);
+      if (turn) this.updateBadgeElement(badge, turn);
+    }
+  }
+
+  public scheduleSync(delayMs = 160): void {
+    if (!this.enabled || this.disposed || this.syncTimer !== null) return;
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      this.syncNow();
+    }, delayMs);
+  }
+
+  /** 立即扫描并同步全部回复操作栏微标（使用 Read-then-Write 降低回流） */
+  public syncNow(): void {
+    if (!this.enabled || this.disposed || typeof document === 'undefined') return;
+    if (this.turnSummaries.length === 0) {
+      this.clearMountedBadges();
+      return;
+    }
+
+    const runSync = () => {
+      if (!this.enabled || this.disposed) return;
+      const actionRows = discoverResponseActionRows(document);
+      const userMessages = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="user-message"]')
+      );
+      const hasLoadOlder = detectLoadOlderBanner(document);
+      const aligned = alignActionRowsToTurns({
+        actionRows,
+        userMessages,
+        turnSummaries: this.turnSummaries,
+        hasLoadOlderBanner: hasLoadOlder
+      });
+
+      const applyWrites = () => {
+        if (!this.enabled || this.disposed) return;
+        const keepRows = new Set<HTMLElement>(aligned.map((e) => e.row));
+
+        // 清理已不再匹配、过时或从 DOM 脱落的旧微标
+        for (const badge of Array.from(this.mountedBadges)) {
+          const parent = badge.parentElement;
+          if (!badge.isConnected || !parent || !keepRows.has(parent)) {
+            if (this.openAnchor === badge) this.hideTooltip(true);
+            badge.remove();
+            this.mountedBadges.delete(badge);
+          }
+        }
+
+        for (const { row, turn } of aligned) {
+          let badge = row.querySelector<HTMLElement>(`:scope > [${TURN_STATS_BADGE_ATTR}]`);
+          if (!badge) {
+            badge = this.buildBadgeElement(turn);
+            row.appendChild(badge);
+          } else {
+            this.updateBadgeElement(badge, turn);
+          }
+          this.mountedBadges.add(badge);
+        }
+      };
+
+      if (this.domBus) {
+        this.domBus.scheduleWrite(applyWrites);
+      } else {
+        applyWrites();
+      }
+    };
+
+    if (this.domBus) {
+      this.domBus.scheduleRead(runSync);
+    } else {
+      runSync();
+    }
+  }
+
+  private clearMountedBadges(): void {
+    for (const badge of this.mountedBadges) {
+      badge.remove();
+    }
+    this.mountedBadges.clear();
+    if (typeof document !== 'undefined') {
+      for (const orphan of document.querySelectorAll(`[${TURN_STATS_BADGE_ATTR}]`)) {
+        orphan.remove();
+      }
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.enabled = false;
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    this.hideTooltip(true);
+    this.hoverIntent.destroy();
+    this.unsubDomBus?.();
+    this.unsubDomBus = null;
+    while (this.cleanups.length > 0) {
+      try {
+        this.cleanups.pop()?.();
+      } catch { /* ignore */ }
+    }
+    this.clearMountedBadges();
+    this.styleEl?.remove();
+    this.styleEl = null;
+    this.tooltipHost?.remove();
+    this.tooltipHost = null;
+    this.tooltipShadow = null;
+    this.tooltipStyleEl = null;
+    this.tooltipCardEl = null;
+  }
+}
+
+export function buildResponseActionsSelector(): string {
+  return buildHostSelector('responseActions', false);
+}
