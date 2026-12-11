@@ -227,16 +227,34 @@ export class ModelHoldHintController {
       }
     };
 
-    const add = (target: EventTarget, type: string, fn: EventListener, capture = true) => {
-      target.addEventListener(type, fn, capture);
+    const onTransientDismiss = () => {
+      if (this.fallbackHost || this.fallbackShowTimer !== null) {
+        this.dismissTransientHint();
+      }
+    };
+
+    const onPointerDown = (ev: Event) => {
+      if (!this.fallbackHost && this.fallbackShowTimer === null) return;
+      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+      if (this.fallbackHost && path.includes(this.fallbackHost)) return;
+      this.dismissTransientHint();
+    };
+
+    const add = (target: EventTarget, type: string, fn: EventListener, options: boolean | AddEventListenerOptions = true) => {
+      target.addEventListener(type, fn, options);
+      const capture = typeof options === 'boolean' ? options : Boolean(options.capture);
       this.disposers.push(() => target.removeEventListener(type, fn, capture));
     };
 
     add(document, 'pointerover', onPointerOver, true);
     add(document, 'pointerout', onPointerOut, true);
+    add(document, 'pointerdown', onPointerDown, true);
     add(document, 'focusin', onFocusIn, true);
     add(document, 'focusout', onFocusOut, true);
     add(window, 'keydown', onKeyDown, true);
+    add(window, 'scroll', onTransientDismiss, { capture: true, passive: true });
+    add(window, 'wheel', onTransientDismiss, { capture: true, passive: true });
+    add(window, 'blur', onTransientDismiss, false);
 
     if (typeof MutationObserver !== 'undefined' && document.body) {
       this.portalObserver = new MutationObserver(() => {
@@ -245,12 +263,14 @@ export class ModelHoldHintController {
           this.hideFallbackTooltip();
           return;
         }
+        if (this.fallbackHost && (!this.hoveredTrigger || !this.hoveredTrigger.isConnected)) {
+          this.dismissTransientHint();
+        }
         this.scheduleNativeTooltipScan();
       });
       this.portalObserver.observe(document.body, {
         childList: true,
         subtree: true,
-        characterData: true,
         attributes: true,
         attributeFilter: ['data-open', 'data-closed', 'hidden', 'aria-hidden']
       });

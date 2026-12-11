@@ -6108,7 +6108,7 @@ function bootstrapLayer2(): void {
       window,
       'auxclick',
       (ev) => {
-        if (holdGuard.isTriggeredHeld() || (Boolean(openMlabHost) && Boolean(findModelTrigger(ev)))) {
+        if (holdGuard.isTriggeredHeld(performance.now()) || (Boolean(openMlabHost) && Boolean(findModelTrigger(ev)))) {
           swallowEvent(ev);
         }
       },

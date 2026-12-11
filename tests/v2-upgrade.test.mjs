@@ -2869,6 +2869,37 @@ test('长按提速 20%、炫酷棱镜聚能特效与弹出元素选择器后防�
     const moved = g.onPointerMove({ now: 1650, pointerId: 1, clientX: 185, clientY: 616 });
     assert.deepEqual(moved, { cancelled: true, armedSuppress: true });
     assert.equal(g.onClick({ now: 1670, isModelTrigger: true, isInModelLab: false, isModelLabOpen: false }).swallow, true);
+
+    // 4b. 死锁自愈：长按触发后若 pointerup 丢失（如滑出窗口松手），超过 15s 或在页面其他位置开启新点击必须立刻解锁
+    const gTimeout = new ModelHoldGuard(cfg);
+    gTimeout.onPointerDown({
+      now: 1000, pointerId: 5, isPrimary: true, button: 0, hasModifier: false,
+      isModelTrigger: true, isNativeMenuOpen: false, isModelLabOpen: false, isInModelLab: false,
+      isBypassed: false, isEnabled: true, isImeComposing: false, clientX: 150, clientY: 616, triggerRect: rect
+    });
+    assert.equal(gTimeout.onTick(2024).triggered, true);
+    assert.equal(gTimeout.isTriggeredHeld(2500), true);
+    assert.equal(gTimeout.onClick({ now: 18_000, isModelTrigger: false, isInModelLab: false, isModelLabOpen: false }).swallow, false, '超过安全超时后绝不可永久吞掉全页点击');
+    assert.equal(gTimeout.isTriggeredHeld(18_000), false);
+
+    const gNewClick = new ModelHoldGuard(cfg);
+    gNewClick.onPointerDown({
+      now: 1000, pointerId: 6, isPrimary: true, button: 0, hasModifier: false,
+      isModelTrigger: true, isNativeMenuOpen: false, isModelLabOpen: false, isInModelLab: false,
+      isBypassed: false, isEnabled: true, isImeComposing: false, clientX: 150, clientY: 616, triggerRect: rect
+    });
+    assert.equal(gNewClick.onTick(2024).triggered, true);
+    // 丢失原 pointerup，用户直接在正文其他按钮按下并松手，应立刻解除旧锁并完整放行
+    assert.equal(
+      gNewClick.onPointerDown({
+        now: 3000, pointerId: 7, isPrimary: true, button: 0, hasModifier: false,
+        isModelTrigger: false, isNativeMenuOpen: false, isModelLabOpen: false, isInModelLab: false,
+        isBypassed: false, isEnabled: true, isImeComposing: false, clientX: 400, clientY: 200, triggerRect: null
+      }).action,
+      'passthrough'
+    );
+    assert.equal(gNewClick.onMouseUp({ now: 3050, isModelTrigger: false }).swallow, false, '新一次正文点击的 mouseup 不得被旧长按状态吞噬');
+    assert.equal(gNewClick.onClick({ now: 3055, isModelTrigger: false, isInModelLab: false, isModelLabOpen: false }).swallow, false, '新一次正文点击的 click 不得被旧长按状态吞噬');
   }
 
   // 5. 炫酷棱镜聚能特效、物理弹簧缓动、静默收起守卫与构建产物门禁

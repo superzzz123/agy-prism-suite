@@ -3151,6 +3151,9 @@ export class PrismInteractiveFx {
       this.pointerX = nx;
       this.pointerY = ny;
       this.pointerActive = true;
+      if (this.pointerDown && typeof ev.buttons === 'number' && (ev.buttons & 1) === 0) {
+        this.pointerDown = false;
+      }
       this.lastActivityMs = now;
       if (now < this.layoutPauseUntilMs) return;
       if (now - this.lastRectRefreshMs > 2600) {
@@ -3297,7 +3300,8 @@ export class PrismInteractiveFx {
     bind(window, 'pointermove', onPointerMove as EventListener, { passive: true });
     bind(document, 'pointerleave', onPointerLeave as EventListener, { passive: true });
     bind(window, 'pointerdown', onPointerDown as EventListener, { passive: true });
-    bind(window, 'pointerup', onPointerUp as EventListener, { passive: true });
+    bind(window, 'pointerup', onPointerUp as EventListener, { passive: true, capture: true });
+    bind(window, 'pointercancel', onPointerUp as EventListener, { passive: true, capture: true });
     bind(window, 'contextmenu', onContextMenu as EventListener, { passive: true, capture: true });
     bind(window, 'resize', onResize as EventListener, { passive: true });
     bind(window, 'scroll', scheduleRectRefresh as EventListener, { passive: true, capture: true });

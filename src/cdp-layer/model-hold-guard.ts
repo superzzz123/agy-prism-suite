@@ -122,15 +122,28 @@ export class ModelHoldGuard {
   private suppressClickUntilMs = 0;
   private suppressMouseUpUntilMs = 0;
   private suppressAnyNonMlabClickUntilMs = 0;
+  private heldSafetyDeadlineMs = 0;
   private mlabOpenedAtMs = -1;
 
   constructor(private readonly cfg: ModelHoldGuardConfig) {}
+
+  private expireStaleLock(now?: number): void {
+    if (typeof now !== 'number') return;
+    if (
+      (this.phase === 'triggered_held' || this.phase === 'absorbing_release') &&
+      this.heldSafetyDeadlineMs > 0 &&
+      now > this.heldSafetyDeadlineMs
+    ) {
+      this.resetAll();
+    }
+  }
 
   public isPressing(): boolean {
     return this.phase === 'pressing';
   }
 
-  public isTriggeredHeld(): boolean {
+  public isTriggeredHeld(now?: number): boolean {
+    this.expireStaleLock(now);
     return this.phase === 'triggered_held';
   }
 
@@ -151,12 +164,14 @@ export class ModelHoldGuard {
     this.suppressClickUntilMs = 0;
     this.suppressMouseUpUntilMs = 0;
     this.suppressAnyNonMlabClickUntilMs = 0;
+    this.heldSafetyDeadlineMs = 0;
   }
 
   private clearSuppressWindows(): void {
     this.suppressClickUntilMs = 0;
     this.suppressMouseUpUntilMs = 0;
     this.suppressAnyNonMlabClickUntilMs = 0;
+    this.heldSafetyDeadlineMs = 0;
   }
 
   public onMouseDown(input: HoldMouseDownInput): HoldMouseDownDecision {
@@ -177,6 +192,7 @@ export class ModelHoldGuard {
   }
 
   public onPointerDown(input: HoldPointerDownInput): HoldPointerDownDecision {
+    this.expireStaleLock(input.now);
     if (!input.isEnabled || input.isBypassed) {
       return { action: 'passthrough' };
     }
@@ -191,6 +207,7 @@ export class ModelHoldGuard {
       this.activePointerId = input.pointerId;
       this.triggerRect = null;
       this.visualShown = false;
+      this.heldSafetyDeadlineMs = input.now + HELD_SAFETY_LOCK_MS;
       this.suppressMouseUpUntilMs = input.now + HELD_SAFETY_LOCK_MS;
       this.suppressClickUntilMs = input.now + HELD_SAFETY_LOCK_MS;
       const withinDebounce = this.mlabOpenedAtMs >= 0 && input.now - this.mlabOpenedAtMs < this.cfg.openDebounceMs;
@@ -202,6 +219,15 @@ export class ModelHoldGuard {
     }
 
     if (!input.isModelTrigger || input.button !== 0 || input.hasModifier || !input.isPrimary) {
+      // 用户在页面其他位置开启了全新的主指针按压，说明旧长按手势的 pointerup 已经丢失，必须立刻复位防死锁
+      if (input.isPrimary && !input.isModelTrigger) {
+        if (this.phase === 'triggered_held' || this.phase === 'absorbing_release') {
+          this.resetAll();
+        } else if (this.phase === 'idle') {
+          this.suppressMouseUpUntilMs = 0;
+          this.suppressAnyNonMlabClickUntilMs = 0;
+        }
+      }
       return { action: 'passthrough' };
     }
 
@@ -290,16 +316,18 @@ export class ModelHoldGuard {
   }
 
   private markTriggered(now: number): void {
-    // 进入 triggered_held 锁态：只要手指未抬起，click/mouseup 抑制绝不提前过期
+    // 进入 triggered_held 锁态：在安全超时上限内稳定拦截松手后的 click/mouseup，超期自动复位防死锁
     this.phase = 'triggered_held';
     this.visualShown = true;
     this.triggerRect = null;
     this.mlabOpenedAtMs = now;
+    this.heldSafetyDeadlineMs = now + HELD_SAFETY_LOCK_MS;
     this.suppressMouseUpUntilMs = now + HELD_SAFETY_LOCK_MS;
     this.suppressClickUntilMs = now + HELD_SAFETY_LOCK_MS;
   }
 
   public onPointerUp(input: HoldReleaseInput): HoldReleaseDecision {
+    this.expireStaleLock(input.now);
     if (this.phase === 'triggered_held' || this.phase === 'absorbing_release') {
       if (this.activePointerId !== null && typeof input.pointerId === 'number' && input.pointerId !== this.activePointerId) {
         return { cancelHold: false, swallow: false };
@@ -309,6 +337,7 @@ export class ModelHoldGuard {
       this.phase = 'idle';
       this.activePointerId = null;
       this.visualShown = false;
+      this.heldSafetyDeadlineMs = 0;
       this.suppressMouseUpUntilMs = input.now + RELEASE_MOUSEUP_GRACE_MS;
       this.suppressClickUntilMs = input.now + this.cfg.suppressWindowMs;
       if (wasTriggered) {
@@ -339,11 +368,13 @@ export class ModelHoldGuard {
   }
 
   public onMouseUp(input: HoldReleaseInput): HoldReleaseDecision {
+    this.expireStaleLock(input.now);
     if (this.phase === 'triggered_held' || this.phase === 'absorbing_release') {
       const wasTriggered = this.phase === 'triggered_held';
       this.phase = 'idle';
       this.activePointerId = null;
       this.visualShown = false;
+      this.heldSafetyDeadlineMs = 0;
       this.suppressMouseUpUntilMs = 0;
       this.suppressClickUntilMs = input.now + this.cfg.suppressWindowMs;
       if (wasTriggered) {
@@ -373,6 +404,7 @@ export class ModelHoldGuard {
   }
 
   public onClick(input: HoldClickInput): { swallow: boolean } {
+    this.expireStaleLock(input.now);
     // 元素选择器内部所有点击永远无条件放行
     if (input.isInModelLab) {
       return { swallow: false };
@@ -419,6 +451,7 @@ export class ModelHoldGuard {
       this.phase = 'idle';
       this.activePointerId = null;
       this.visualShown = false;
+      this.heldSafetyDeadlineMs = 0;
       this.suppressMouseUpUntilMs = now + RELEASE_MOUSEUP_GRACE_MS;
       this.suppressClickUntilMs = now + this.cfg.suppressWindowMs;
       if (wasTriggered) {
