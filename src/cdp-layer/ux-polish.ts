@@ -36,11 +36,18 @@ export class ImeCompositionGuard {
     target.addEventListener('compositionstart', begin, listenerOpts);
     target.addEventListener('compositionend', end, listenerOpts);
     target.addEventListener('blur', end, listenerOpts);
+    const win = (target as Document | null)?.defaultView;
+    if (win && win !== target && typeof win.addEventListener === 'function') {
+      win.addEventListener('blur', end);
+    }
     return () => {
       detached = true;
       target.removeEventListener('compositionstart', begin, listenerOpts);
       target.removeEventListener('compositionend', end, listenerOpts);
       target.removeEventListener('blur', end, listenerOpts);
+      if (win && win !== target && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('blur', end);
+      }
       this.reset();
     };
   }

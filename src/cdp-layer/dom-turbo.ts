@@ -181,8 +181,12 @@ export class DomTurboController {
   private scroller: HTMLElement | null = null;
   private scrollTarget: EventTarget | null = null;
   private intentUntil = 0;
+  private pointerScrollActive = false;
+  private pointerDragSelecting = false;
   private lowSpecOriginal: string | null | undefined;
   private suppressingScroll = false;
+  private suppressScrollUntil = 0;
+  private suppressScrollTimer: ReturnType<typeof setTimeout> | null = null;
   private lastJumpThemeKey = '';
   private lastNotifiedLocked: boolean | null = null;
   private disposed = false;
@@ -251,18 +255,23 @@ export class DomTurboController {
     const history = new Set(!this.opts.domTurboEnabled || Date.now() < this.cooldownUntil
       || turns.length <= DOM_TURBO_PRESERVE_RECENT_TURNS ? [] : turns.slice(0, -DOM_TURBO_PRESERVE_RECENT_TURNS));
     for (const el of this.marked.keys()) if (!history.has(el)) this.unmarkTurn(el);
+    // 划词拖选期间暂缓对历史轮次新加 content-visibility: auto，避免选区断裂或折叠
+    const deferNewMark = this.pointerDragSelecting || this.hasActiveSelection();
     // 先批量测量未标记轮次高度，再批量写入样式与属性，消除 N 次读写交替强制回流
     const pendingMeasure: Array<{ el: HTMLElement; height: number }> = [];
-    for (const el of history) {
-      if (!this.marked.has(el)) {
-        pendingMeasure.push({ el, height: el.offsetHeight });
+    if (!deferNewMark) {
+      for (const el of history) {
+        if (!this.marked.has(el)) {
+          pendingMeasure.push({ el, height: el.offsetHeight });
+        }
       }
     }
     for (const { el, height } of pendingMeasure) {
       this.marked.set(el, el.style?.containIntrinsicBlockSize || null);
-      if (Number.isFinite(height) && height >= 80 && el.style) el.style.containIntrinsicBlockSize = `auto ${Math.round(height)}px`;
+      if (Number.isFinite(height) && height > 0 && el.style) el.style.containIntrinsicBlockSize = `auto ${Math.round(height)}px`;
     }
     for (const el of history) {
+      if (deferNewMark && !this.marked.has(el)) continue;
       if (el.getAttribute(DOM_TURBO_TURN_ATTR) !== '1') el.setAttribute(DOM_TURBO_TURN_ATTR, '1');
     }
     if (this.folded.size > 0) {
@@ -273,12 +282,13 @@ export class DomTurboController {
     }
     this.syncStyles();
     this.bindScroller(turns.at(-1));
-    if (this.scroller) {
+    if (this.scroller && !this.isUserIntentActive()) {
       const result = this.guard.onContentMutated(this.metrics(false));
       if (result.shouldRestore) this.restoreScrollTop(result.restoreScrollTop!);
     }
     this.notifyLockStateIfChanged();
-    this.renderJump();
+    // 已挂载期间不随 120ms 流式 DOM 变更反复同步重算坐标，消除回流风暴
+    this.renderJump(!this.jumpHost);
   }
   private unmarkTurn(el: HTMLElement): void {
     const original = this.marked.get(el);
@@ -302,6 +312,9 @@ export class DomTurboController {
     this.cancelCooldownAnchorTimers();
     this.userScrolledDuringCooldown = false;
     this.intentUntil = 0;
+    this.pointerScrollActive = false;
+    this.pointerDragSelecting = false;
+    this.clearSuppressScroll();
     this.lastTurns.clear();
     this.guard.reset();
     this.notifyLockStateIfChanged();
@@ -402,46 +415,123 @@ export class DomTurboController {
     for (const event of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
       this.scrollTarget.addEventListener(event, this.onIntent as EventListener, { capture: true, passive: true });
     }
+    const win = this.doc?.defaultView;
+    const pointerReleaseTarget: EventTarget | undefined = win ?? this.doc;
+    if (pointerReleaseTarget && typeof pointerReleaseTarget.addEventListener === 'function') {
+      pointerReleaseTarget.addEventListener('pointermove', this.onPointerMove as EventListener, { capture: true, passive: true });
+      pointerReleaseTarget.addEventListener('pointerup', this.onPointerRelease as EventListener, { capture: true, passive: true });
+      pointerReleaseTarget.addEventListener('pointercancel', this.onPointerRelease as EventListener, { capture: true, passive: true });
+      pointerReleaseTarget.addEventListener('blur', this.onPointerRelease as EventListener);
+    }
     this.guard.onScroll(this.metrics(false));
   }
   private unbindScroller(): void {
     this.scrollTarget?.removeEventListener('scroll', this.onScroll as EventListener);
     for (const event of ['wheel', 'touchmove', 'pointerdown', 'keydown']) this.scrollTarget?.removeEventListener(event, this.onIntent as EventListener, true);
+    const win = this.doc?.defaultView;
+    const pointerReleaseTarget: EventTarget | undefined = win ?? this.doc;
+    if (pointerReleaseTarget && typeof pointerReleaseTarget.removeEventListener === 'function') {
+      pointerReleaseTarget.removeEventListener('pointermove', this.onPointerMove as EventListener, true);
+      pointerReleaseTarget.removeEventListener('pointerup', this.onPointerRelease as EventListener, true);
+      pointerReleaseTarget.removeEventListener('pointercancel', this.onPointerRelease as EventListener, true);
+      pointerReleaseTarget.removeEventListener('blur', this.onPointerRelease as EventListener);
+    }
+    this.clearSuppressScroll();
     this.scrollTarget = null;
     this.scroller = null;
     this.intentUntil = 0;
+    this.pointerScrollActive = false;
+    this.pointerDragSelecting = false;
+  }
+  private hasActiveSelection(): boolean {
+    try {
+      const sel = this.doc?.defaultView?.getSelection?.() ?? (typeof window !== 'undefined' ? window.getSelection?.() : null);
+      return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+    } catch {
+      return false;
+    }
+  }
+  private isUserIntentActive(): boolean {
+    return this.pointerScrollActive || this.pointerDragSelecting || Date.now() < this.intentUntil;
+  }
+  private clearSuppressScroll(): void {
+    this.suppressingScroll = false;
+    this.suppressScrollUntil = 0;
+    if (this.suppressScrollTimer !== null) {
+      clearTimeout(this.suppressScrollTimer);
+      this.suppressScrollTimer = null;
+    }
+  }
+  private beginSuppressScroll(durationMs: number): void {
+    this.clearSuppressScroll();
+    this.suppressingScroll = true;
+    this.suppressScrollUntil = Date.now() + durationMs;
+    this.suppressScrollTimer = setTimeout(() => {
+      this.suppressScrollTimer = null;
+      this.suppressingScroll = false;
+      this.suppressScrollUntil = 0;
+    }, durationMs);
   }
   private metrics(isUserIntent: boolean): ScrollMetrics {
     return { scrollTop: this.scroller!.scrollTop, scrollHeight: this.scroller!.scrollHeight, clientHeight: this.scroller!.clientHeight, isUserIntent };
   }
+  private readonly onPointerMove = (event: Event): void => {
+    if (!this.pointerScrollActive && !this.pointerDragSelecting) return;
+    const pe = event as PointerEvent;
+    // 主按键已释放却遗漏 pointerup 时立刻解除拖动状态，避免永久粘滞
+    if (typeof pe.buttons === 'number' && (pe.buttons & 1) === 0) {
+      this.onPointerRelease();
+      return;
+    }
+    this.intentUntil = Math.max(this.intentUntil, Date.now() + 750);
+  };
+  private readonly onPointerRelease = (): void => {
+    if (!this.pointerScrollActive && !this.pointerDragSelecting) return;
+    this.pointerScrollActive = false;
+    this.pointerDragSelecting = false;
+    // 松手后保留短暂尾帧意图窗口，承接拖选滚屏或拖动滑块的惯性尾帧
+    this.intentUntil = Math.max(this.intentUntil, Date.now() + 250);
+  };
   private readonly onIntent = (event: Event): void => {
     const key = event as KeyboardEvent;
-    if (this.ime.isComposing() || key.isComposing || key.keyCode === 229) return;
     const locked = this.guard.getState().locked;
     if (event.type === 'wheel') {
       const deltaY = (event as WheelEvent).deltaY;
       if (typeof deltaY !== 'number' || !(locked ? deltaY !== 0 : deltaY < 0)) return;
     } else if (event.type === 'keydown') {
+      // 仅键盘滚动意图避让中文输入法组合态，绝不封杀鼠标滚轮与滚动条拖动
+      if (this.ime.isComposing() || key.isComposing || key.keyCode === 229) return;
       const keys = locked ? ['PageUp', 'ArrowUp', 'Home', 'PageDown', 'ArrowDown', 'End', ' '] : ['PageUp', 'ArrowUp', 'Home'];
       if (!keys.includes(key.key) || (event.target as Element | null)?.closest?.('input,textarea,[contenteditable],[data-lexical-editor]')) return;
     } else if (event.type === 'pointerdown') {
       if (!this.scroller) return;
+      const pe = event as PointerEvent;
+      if (typeof pe.button === 'number' && pe.button !== 0) return;
       const rect = this.scroller.getBoundingClientRect();
-      const { clientX, clientY } = event as PointerEvent;
-      // 正文点击不是滚动意图，仅接纳右侧滚动条轨道的拖动起点。
-      if (!(rect.width > 0 && clientX >= rect.right - 18 && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom)) return;
+      const { clientX, clientY } = pe;
+      const onScrollbar = rect.width > 0 && clientX >= rect.right - 22 && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+      if (onScrollbar) {
+        this.pointerScrollActive = true;
+      } else {
+        // 正文左键按下可能是拖选跨屏自动滚屏起点；不提前刷新 intentUntil 干扰点击，但标记拖选态放行拖选期间的自动滚屏
+        const target = event.target as Element | null;
+        if (!target?.closest?.('input,textarea,[contenteditable],[data-lexical-editor],button,a,[role="button"]')) {
+          this.pointerDragSelecting = true;
+        }
+        return;
+      }
     } else if (event.type !== 'touchmove') return;
     if (Date.now() < this.cooldownUntil) {
       this.cancelCooldownAnchorTimers();
       this.userScrolledDuringCooldown = true;
     }
-    this.intentUntil = Date.now() + 350;
+    this.clearSuppressScroll();
+    this.intentUntil = Date.now() + 750;
   };
   private restoreScrollTop(top: number): void {
     if (!this.scroller) return;
-    this.suppressingScroll = true;
+    this.beginSuppressScroll(80);
     this.scroller.scrollTop = top;
-    queueMicrotask(() => { this.suppressingScroll = false; });
   }
   private notifyLockStateIfChanged(): void {
     const state = this.guard.getState();
@@ -451,8 +541,14 @@ export class DomTurboController {
     }
   }
   private readonly onScroll = (): void => {
-    if (!this.scroller || this.suppressingScroll) return;
-    const result = this.guard.onScroll(this.metrics(Date.now() < this.intentUntil));
+    if (!this.scroller) return;
+    if (this.suppressingScroll && Date.now() < this.suppressScrollUntil) {
+      return;
+    }
+    if (this.suppressingScroll) {
+      this.clearSuppressScroll();
+    }
+    const result = this.guard.onScroll(this.metrics(this.isUserIntentActive()));
     if (result.action === 'restore') this.restoreScrollTop(result.restoreScrollTop!);
     this.notifyLockStateIfChanged();
     // jumpHost 为 fixed 定位，已挂载期间正文滚动不改变底部输入框/停靠条位置，避免每帧 10+ 次回流
@@ -467,13 +563,13 @@ export class DomTurboController {
     if (target) {
       const bottomTop = Math.max(0, target.scrollHeight - target.clientHeight);
       const reduced = this.opts.motionLevel === 'off' || !!this.doc?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      this.suppressingScroll = true;
       if (!reduced && typeof target.scrollTo === 'function') {
+        this.beginSuppressScroll(420);
         target.scrollTo({ top: bottomTop, behavior: 'smooth' });
       } else {
+        this.beginSuppressScroll(80);
         target.scrollTop = bottomTop;
       }
-      queueMicrotask(() => { this.suppressingScroll = false; });
     }
     this.notifyLockStateIfChanged();
     this.renderJump();
