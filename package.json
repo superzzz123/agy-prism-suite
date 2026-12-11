@@ -1,6 +1,6 @@
 {
   "name": "agy-prism-suite",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "description": "Compliant all-in-one Antigravity plugin suite: optical prism MCP App, quota & usage dashboard, session search, hooks, and modular tools.",

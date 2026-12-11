@@ -1,7 +1,7 @@
 {
   "name": "agy-prism-suite",
   "displayName": "Agy Prism Suite",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Optical prism Antigravity suite: 5h/7d quota monitor, context water vial, token & cost analytics, cross-session search, and modular workflow tools.",
   "logo": "assets/logo.svg",
   "author": "wangrong",
