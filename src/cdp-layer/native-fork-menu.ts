@@ -652,9 +652,12 @@ export async function probeNativeForkOptions(
         }))
       };
     } finally {
-      await dismissOpenedNativeMenus(openedMenus, kebabBtn, hooks);
-      releaseCloak();
-      hooks?.onProbeEnd?.();
+      try {
+        await dismissOpenedNativeMenus(openedMenus, kebabBtn, hooks);
+      } finally {
+        releaseCloak();
+        hooks?.onProbeEnd?.();
+      }
     }
   });
 }

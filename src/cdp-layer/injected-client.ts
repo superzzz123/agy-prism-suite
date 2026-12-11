@@ -377,6 +377,13 @@ const LEGACY_IDS = [
   'agy-prism-l2-selection-pill', 'agy-prism-l2-quote-preview', 'agy-prism-l2-draft-queue',
   'agy-prism-l2-composer-dock', 'agy-prism-l2-snippets', 'agy-prism-l2-scroll-jump', 'agy-prism-l2-wal-history',
   'agy-prism-l2-dom-turbo-style',
+  'agy-prism-l2-surface-polish',
+  'agy-prism-l2-motion-springs',
+  'agy-prism-l2-ambient-wallpaper',
+  'agy-prism-l2-stream-highlight-style',
+  'agy-prism-l2-fx-canvas',
+  'agy-prism-l2-mascot-chat',
+  'agy-prism-l2-branch-pill',
   TURN_STATS_STYLE_ID,
   TURN_STATS_TOOLTIP_HOST_ID,
   'agy-prism-l2-popover',
@@ -2864,6 +2871,17 @@ function purgeAllLegacyNodes(): void {
   for (const node of document.querySelectorAll(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}]`)) {
     node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
   }
+  for (const node of document.querySelectorAll('[data-agy-prism-turbo-turn]')) {
+    node.removeAttribute('data-agy-prism-turbo-turn');
+    if (node instanceof HTMLElement && node.style) {
+      node.style.removeProperty('contain-intrinsic-block-size');
+    }
+  }
+  for (const node of document.querySelectorAll('[data-agy-prism-turbo-folded]')) {
+    node.removeAttribute('data-agy-prism-turbo-folded');
+  }
+  document.documentElement?.removeAttribute?.('data-agy-prism-low-spec');
+  document.documentElement?.removeAttribute?.('data-agy-prism-fork-probing');
 }
 
 function isTopLevelFrame(): boolean {
@@ -2936,6 +2954,27 @@ function bootstrapLayer2(): void {
 
   const disposers: Array<() => void> = [];
   let disposed = false;
+  // 尽早挂接全局清理入口，防止初始化中途抛错时已注册监听器、观察器或滚动锁脱离管控导致多实例叠加
+  window.__agyPrismLayer2Cleanup = (expectedDocGen?: string) => {
+    // 防止热重载期间旧 WebSocket 迟到的清理指令误杀新版实例
+    if (expectedDocGen && expectedDocGen !== CFG.docGen) return;
+    disposed = true;
+    while (disposers.length > 0) {
+      try {
+        disposers.pop()?.();
+      } catch {
+        // 忽略清理异常
+      }
+    }
+    purgeAllLegacyNodes();
+    for (const el of document.querySelectorAll(`[${LONGPRESS_BOUND_ATTR}]`)) {
+      el.removeAttribute(LONGPRESS_BOUND_ATTR);
+    }
+    for (const el of document.querySelectorAll(`[${MODEL_MENU_EFFORT_ATTR}]`)) {
+      el.remove();
+    }
+    delete window.__agyPrismLayer2Cleanup;
+  };
   let bridgeSequence = 0;
   const postBridge = (payload: Record<string, unknown>) => {
     if (!disposed) window.__agyPrismLayer2Bridge?.(JSON.stringify({ ...payload, docGen: CFG.docGen }));
@@ -7475,6 +7514,7 @@ function bootstrapLayer2(): void {
     });
     if (resolved.isRunning || !isCurrentBlankHomeStage(resolved.isRunning)) {
       homeStudioCtrl.sync(false, null);
+      restoreNativeHomeWelcome();
     } else {
       syncHomeStudioStage(null);
     }
@@ -7675,27 +7715,6 @@ function bootstrapLayer2(): void {
 
   syncComposerAnchors();
   scheduleOwnedTimeout(() => pullTelemetry(false), 120);
-
-  window.__agyPrismLayer2Cleanup = (expectedDocGen?: string) => {
-    // 防止热重载期间旧 WebSocket 迟到的清理指令误杀新版实例
-    if (expectedDocGen && expectedDocGen !== CFG.docGen) return;
-    disposed = true;
-    while (disposers.length > 0) {
-      try {
-        disposers.pop()?.();
-      } catch {
-        // 忽略清理异常
-      }
-    }
-    purgeAllLegacyNodes();
-    for (const el of document.querySelectorAll(`[${LONGPRESS_BOUND_ATTR}]`)) {
-      el.removeAttribute(LONGPRESS_BOUND_ATTR);
-    }
-    for (const el of document.querySelectorAll(`[${MODEL_MENU_EFFORT_ATTR}]`)) {
-      el.remove();
-    }
-    delete window.__agyPrismLayer2Cleanup;
-  };
 }
 
 bootstrapLayer2();

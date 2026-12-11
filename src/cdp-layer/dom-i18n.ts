@@ -49,6 +49,8 @@ const SKIP_TEXT_ANCESTOR_SELECTOR = [
   '[class*="hljs"]',
   '[data-testid*="markdown"]',
   '[data-testid*="message-content"]',
+  '[data-testid="user-message"]',
+  '[data-testid="user-message-bubble"]',
   '[data-testid*="code-block"]',
   '[data-testid*="code-view"]',
   '[data-testid*="file-view"]',
@@ -167,7 +169,18 @@ export class HostDomTranslator {
           ? (rawTarget as Element)
           : (rawTarget as Node).parentElement
         : null;
-    if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
+    if (targetEl && typeof targetEl.closest === 'function') {
+      if (targetEl.closest(SKIP_ATTR_ANCESTOR_SELECTOR)) return;
+      // 在对话正文或编辑区点击、双击选词或划词松手时，若未命中交互按钮，不触发整棵 main 树重扫，避免卡顿与选区干扰
+      const inEditableOrProse = Boolean(
+        targetEl.closest(
+          '.prose, .markdown, .markdown-body, [data-testid*="markdown"], [data-testid*="message-content"], [data-testid="user-message"], [data-testid="user-message-bubble"], [data-testid="agent-response"], textarea, input, [contenteditable="true"], [contenteditable=""], [data-lexical-editor]'
+        )
+      );
+      if (inEditableOrProse && !targetEl.closest('button, [role="button"], [role="tab"], [role="menuitem"], summary')) {
+        return;
+      }
+    }
 
     // 点击设置导航、Tab 或展开按钮后安排一次轻量兜底补扫，覆盖 CSS 显隐/Portal 复用等非 childList 切换场景
     if (this.clickRescanTimer !== null) {
@@ -304,6 +317,7 @@ export class HostDomTranslator {
             if (rec.target) {
               const parent = rec.target.parentElement;
               if (isPluginOwnedNode(parent)) continue;
+              if (parent && typeof parent.closest === 'function' && parent.closest(SKIP_TEXT_ANCESTOR_SELECTOR)) continue;
               if (parent && (this.multiTextElements.has(parent) || this.isPureMultiTextElement(parent))) {
                 this.pendingRoots.add(parent);
               } else {

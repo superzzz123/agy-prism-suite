@@ -1208,6 +1208,10 @@ export class PrismMascotStage {
     document.addEventListener('pointerdown', this.onGlobalPointerDown, true);
     document.addEventListener('click', this.onGlobalOverlayTrigger, true);
     document.addEventListener('keydown', this.onGlobalOverlayTrigger, true);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', this.onWindowDragCancel);
+      window.addEventListener('pointercancel', this.onWindowDragCancel, true);
+    }
     if (typeof MutationObserver !== 'undefined' && document.body) {
       this.overlayBodyObserver = new MutationObserver(() => this.scheduleOverlayStackSync());
       this.overlayBodyObserver.observe(document.body, { childList: true });
@@ -1399,6 +1403,9 @@ export class PrismMascotStage {
   }
 
   private initActors(): void {
+    if (this.draggingActor) {
+      this.finishDrag(true);
+    }
     const mk = (id: number, species: MascotSpecies, x: number, scale: number): PetActor => ({
       id,
       species,
@@ -3040,6 +3047,10 @@ export class PrismMascotStage {
     document.removeEventListener('pointerdown', this.onGlobalPointerDown, true);
     document.removeEventListener('click', this.onGlobalOverlayTrigger, true);
     document.removeEventListener('keydown', this.onGlobalOverlayTrigger, true);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('blur', this.onWindowDragCancel);
+      window.removeEventListener('pointercancel', this.onWindowDragCancel, true);
+    }
     this.chatBtn?.removeEventListener('pointerenter', this.onChatFabPointerProbe);
     this.chatBtn?.removeEventListener('pointermove', this.onChatFabPointerProbe);
     this.hitEls.clear();
@@ -3055,6 +3066,12 @@ export class PrismMascotStage {
     this.hitLayer = null;
     this.chatBtn = null;
   }
+
+  private readonly onWindowDragCancel = () => {
+    if (this.draggingActor) {
+      this.finishDrag(true);
+    }
+  };
 
   private readonly onGlobalOverlayTrigger = () => {
     this.scheduleOverlayStackSync();

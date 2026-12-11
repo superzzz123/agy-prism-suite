@@ -1718,7 +1718,25 @@ export class SidebarSwitcherController {
     const container = rawContainer && /\bgroup\/plugin-row\b/.test(rawContainer.className || '')
       ? rawContainer.parentElement
       : rawContainer;
-    if (!container || !rect || rect.width < 120 || rect.height < 80) { host.style.display = 'none'; return; }
+    let anchorStyle: CSSStyleDeclaration | null = null;
+    if (anchor && typeof window.getComputedStyle === 'function') {
+      try { anchorStyle = window.getComputedStyle(anchor); } catch { anchorStyle = null; }
+    }
+    const anchorHidden = Boolean(
+      anchorStyle && (
+        anchorStyle.display === 'none'
+        || anchorStyle.visibility === 'hidden'
+        || anchorStyle.pointerEvents === 'none'
+        || (anchorStyle.opacity !== '' && Number(anchorStyle.opacity) <= 0.05)
+      )
+    );
+    const outOfViewport = Boolean(
+      rect
+      && typeof window.innerWidth === 'number' && window.innerWidth > 0
+      && typeof window.innerHeight === 'number' && window.innerHeight > 0
+      && (rect.right <= 0 || rect.left >= window.innerWidth || rect.bottom <= 0 || rect.top >= window.innerHeight)
+    );
+    if (!container || !rect || rect.width < 120 || rect.height < 80 || anchorHidden || outOfViewport) { host.style.display = 'none'; return; }
     // Keep the overlay in the sidebar stack and inherit its live theme without touching the virtual list.
     if (host.parentElement !== container) container.appendChild(host);
     const targetZ = String(resolveSidebarTreeZIndex(anchor, container));
@@ -2550,7 +2568,7 @@ export class SidebarSwitcherController {
       }));
       return;
     }
-    if (action === 'cancel-editor') { target.closest('.tree-editor')?.remove(); this.renderSidebarTree(); return; }
+    if (action === 'cancel-editor') { this.composing = false; target.closest('.tree-editor')?.remove(); this.renderSidebarTree(); return; }
     if (action === 'new-session') {
       if (this.selected.size > 0) {
         this.selected.clear();
@@ -3787,6 +3805,8 @@ export class SidebarSwitcherController {
 
   private finishDrag(immediate = false): void {
     this.clearSpringOpen();
+    // HTML5 拖放期间原生会取消指针流并可能漏发 pointerup，结束拖放时同步复位 treePointerActive 防止分区树冻结
+    this.releaseTreePointer(false);
     if (!immediate && !this.drag && this.hideDropTimer !== null) return;
     this.drag = null;
     this.dropHighlight?.removeAttribute('data-drop-active');
