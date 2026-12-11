@@ -9949,7 +9949,7 @@ html[data-prism-layout="aux-pane"] .ps-cli-modal-foot {
 
 .ps-about-meta-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--border);
   background: var(--surface-subtle);
 }

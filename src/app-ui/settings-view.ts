@@ -3630,10 +3630,6 @@ ${capabilities
 </div>
 <div class="ps-about-meta-strip">
   <div class="ps-about-meta-cell">
-    <span class="ps-about-meta-label">${esc(st('set.about.metaAuthor'))}</span>
-    <span class="ps-about-meta-val ps-mono">wangrong</span>
-  </div>
-  <div class="ps-about-meta-cell">
     <span class="ps-about-meta-label">${esc(st('set.about.metaLicense'))}</span>
     <span class="ps-about-meta-val ps-mono">MIT License</span>
   </div>

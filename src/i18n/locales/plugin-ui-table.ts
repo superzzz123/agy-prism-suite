@@ -759,7 +759,6 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["capVisualDesc","21 套双模主题、可选无侵入桌面增强、分区树与桌面宠物","21 套雙模主題、可選無侵入桌面增強、分區樹與桌面寵物","21 light/dark themes, optional desktop polish, folder tree & pets"],
     ["capSafeTitle","合规与隐私边界","合規與隱私邊界","Compliance & privacy"],
     ["capSafeDesc","纯本地只读采样、不接触登录凭据、严格遵循官方插件机制","純本機唯讀取樣、不接觸登入憑證、嚴格遵循官方外掛機制","Local read-only telemetry, zero credential access & official APIs"],
-    ["metaAuthor","作者","作者","Author"],
     ["metaLicense","开源协议","開源協議","License"],
     ["metaInstall","安装方式","安裝方式","Install mode"],
     ["metaArch","合规边界","合規邊界","Compliance"],
