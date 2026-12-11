@@ -175,7 +175,7 @@ test('M8.2 CLI 隔离：六变量剥离、标准参数、沙盒 cwd、硬超时�
         return child;
       }
       assert.deepEqual(args.slice(0, 4), ['--input-format', 'text', '--output-format', 'json']);
-      assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash');
+      assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen-low');
       assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'));
       assert.equal(args[args.indexOf('--effort') + 1], 'low');
       assert.deepEqual(JSON.parse(args[5]).required, ['headline', 'bullets', 'conclusion']);

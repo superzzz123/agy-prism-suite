@@ -763,7 +763,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["impactMascotDesc","无法调用模型实时回答或零 Token 预热，点击桌宠提问将回退为本地静态摘要。","無法呼叫模型即時回答或零 Token 預熱，點擊桌寵提問將回退為本機靜態摘要。","Live model replies and zero-token prewarming are disabled; mascot chat falls back to static local summaries."],
     ["impactThought","思考过程 AI 中文要点摘要","思考過程 AI 要點摘要","AI Thought Summary"],
     ["impactThoughtTag","降级为规则抽取","降級為規則擷取","Rule-based fallback"],
-    ["impactThoughtDesc","无法使用 Flash 模型精炼长思考过程，仅使用本地关键词规则抽取要点。","無法使用 Flash 模型精煉長思考過程，僅使用本機關鍵詞規則擷取要點。","Flash AI distillation is disabled; falls back to local keyword-based extraction."],
+    ["impactThoughtDesc","无法使用 Hydrogen 轻快模型精炼长思考过程，仅使用本地关键词规则抽取要点。","無法使用 Hydrogen 輕快模型精煉長思考過程，僅使用本機關鍵詞規則擷取要點。","Hydrogen AI distillation is disabled; falls back to local keyword-based extraction."],
     ["unaffectedNote","不影响：5h/7d 额度监控、53 周用量大盘、默认模型实验台、agy-fast 提速工具及界面换肤/分区树均可正常使用。","不影響：5h/7d 額度監控、53 週用量大盤、預設模型實驗台、agy-fast 提速工具及介面換膚/分區樹均可正常使用。","Unaffected: 5h/7d quota monitor, 53-week usage analytics, Default Model Lab, agy-fast tools, themes, and sidebar folders all work normally."],
     ["sourceNote","将从 Google 官方发布通道下载匹配本机的 agy 二进制并执行 SHA-512 校验，默认安装至 {path}。","將從 Google 官方發布通道下載符合本機的 agy 二進位檔並執行 SHA-512 校驗，預設安裝至 {path}。","Downloads the official Google agy binary for your platform, verifies SHA-512, and installs to {path}."],
     ["manualCmdLabel","或手动在终端安装（支持代理环境）","或手動在終端安裝（支援代理環境）","Or install manually in terminal"],

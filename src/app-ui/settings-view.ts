@@ -2029,7 +2029,7 @@ export function renderSettingsDesktopSection(
   const mascotIsAuto = mascotModelVal.toLowerCase() === 'auto';
   const mascotPresetHit = mascotIsAuto || AUTO_TITLE_MODEL_PRESETS.some((p) => p.id === mascotModelVal);
   const resolvedMascotModel = resolveCliModelAndEffort(
-    mascotIsAuto ? 'gemini-3.8-flash' : mascotModelVal,
+    mascotIsAuto ? 'gemini-4-hydrogen' : mascotModelVal,
     mascotEffortVal
   );
   const mascotSupportedEfforts = resolvedMascotModel.preset?.supportedEfforts ?? ['low', 'medium', 'high', 'xhigh'];
@@ -2292,7 +2292,7 @@ ${renderPsSettingGridCell({
       draft: mascotModelDraft,
       presetHit: mascotPresetHit,
       customWidth: '140px',
-      customPlaceholder: 'gemini-3.8-flash',
+      customPlaceholder: 'gemini-4-hydrogen',
       customOptionLabel: st('set.mascot.modelCustom'),
       applyLabel: st('set.common.apply'),
       locale,

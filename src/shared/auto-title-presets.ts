@@ -213,8 +213,7 @@ const EFFORT_LABEL_I18N: Record<AutoTitleEffort, readonly [string, string]> = {
 };
 
 const MODEL_DESC_I18N: Record<string, readonly [string, string]> = {
-  'gemini-3.8-flash': ['極速低開銷（推薦預設）', 'Ultra-fast, low overhead (Recommended)'],
-  'gemini-4-hydrogen': ['輕快新一代模型', 'Fast next-gen model'],
+  'gemini-4-hydrogen': ['輕快新一代模型（推薦預設）', 'Fast next-gen model (Recommended)'],
   'gemini-4-argon': ['準確度與速度均衡', 'Balanced accuracy & speed'],
   'gemini-4-carbon': ['複雜多輪語境理解更穩', 'Steady multi-turn context'],
   'gemini-4-neon': ['旗艦級標題提煉品質', 'Flagship title quality'],

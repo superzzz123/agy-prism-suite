@@ -208,10 +208,10 @@ test('新建对话默认模型持久化、全客户端换肤安全门禁与高�
     selectCheapestFastCliModel({
       models: [
         { modelId: 'gemini-4-neon', label: 'Gemini 4 Neon', state: 'available' },
-        { modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'available' }
+        { modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', state: 'available' }
       ]
     }),
-    'gemini-3.8-flash-low'
+    'gemini-4-hydrogen-low'
   );
   const fb = buildLocalFallbackReply({
     kind: 'session_summary',
@@ -2035,21 +2035,21 @@ test('宠物默认模型选择、切换持久化与 agy CLI 结构化输出解�
   }
 
   // 2. 自动选型与指定模型解析（对齐当前 agy CLI 合法带 effort 后缀模型 ID）
-  assert.equal(selectCheapestFastCliModel(null), 'gemini-3.8-flash-low');
+  assert.equal(selectCheapestFastCliModel(null), 'gemini-4-hydrogen-low');
   assert.equal(
     selectCheapestFastCliModel({
       models: [
-        { modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'exhausted' },
-        { modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', state: 'available' }
+        { modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', state: 'exhausted' },
+        { modelId: 'gemini-4-argon', label: 'Gemini 4 Argon', state: 'available' }
       ]
     }),
-    'gemini-4-hydrogen-low'
+    'gemini-4-argon-low'
   );
   assert.equal(
     resolveMascotCliModel('auto', 'low', {
-      models: [{ modelId: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', state: 'available' }]
+      models: [{ modelId: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', state: 'available' }]
     }).cliModel,
-    'gemini-3.8-flash-low'
+    'gemini-4-hydrogen-low'
   );
   assert.deepEqual(
     resolveMascotCliModel('gemini-4-hydrogen', 'high', null),

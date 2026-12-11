@@ -49,7 +49,7 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
   // 1) 在源目录写入完整配置
   settingsMod.saveSettings(srcDir, {
     appearance: { theme: 'tokyo', accentPreset: 'cobalt', motionLevel: 'subtle', compactDensity: true },
-    autoTitle: { enabled: true, model: 'gemini-3.8-flash', customPrompt: '请输出简短中文标题' },
+    autoTitle: { enabled: true, model: 'gemini-4-hydrogen', customPrompt: '请输出简短中文标题' },
     defaultModel: { enabled: true, modelLabel: 'Gemini 4 Neon', effort: 'High', elementSymbol: 'Ne' },
     notifications: {
       radarEnabled: true,

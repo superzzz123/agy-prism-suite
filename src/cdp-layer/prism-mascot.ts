@@ -3654,7 +3654,7 @@ export class PrismMascotStage {
 
     const isAutoModel = this.activeModel.toLowerCase() === 'auto';
     const resolvedModel = resolveCliModelAndEffort(
-      isAutoModel ? 'gemini-3.8-flash' : this.activeModel,
+      isAutoModel ? 'gemini-4-hydrogen' : this.activeModel,
       this.activeEffort
     );
     const effortTag =

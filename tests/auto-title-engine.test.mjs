@@ -50,7 +50,7 @@ test('净室自动命名引擎：开关持久化、预置规则切换、模型/�
     const s0 = initGet.result?.structuredContent?.settings;
     assert.equal(s0.autoTitle.enabled, true);
     assert.equal(s0.modules.autoTitle, true);
-    assert.equal(s0.autoTitle.model, 'gemini-3.8-flash');
+    assert.equal(s0.autoTitle.model, 'gemini-4-hydrogen');
     assert.equal(s0.autoTitle.effort, 'low');
     assert.equal(s0.autoTitle.ruleMode, 'preset');
     assert.equal(s0.autoTitle.rulePreset, 'concise');
@@ -165,9 +165,15 @@ test('净室自动命名引擎：模型思考对齐、多套预置 vs 自定义�
       const modUrl = 'data:text/javascript;base64,' + Buffer.from(res.outputFiles[0].text).toString('base64');
       const m = await import(modUrl);
 
-      // 1. 模型 + 思考等级组合与不支持档位回退
-      assert.equal(m.resolveCliModelAndEffort('gemini-3.8-flash', 'medium').cliModel, 'gemini-3.8-flash-medium');
-      assert.equal(m.resolveCliModelAndEffort('gemini-3.8-flash', 'xhigh').cliModel, 'gemini-3.8-flash-high');
+      // 1. 默认模型置顶为 Hydrogen、已下架 3.8 Flash 自动迁移、思考等级组合与不支持档位回退
+      assert.equal(m.AUTO_TITLE_MODEL_PRESETS[0].id, 'gemini-4-hydrogen');
+      assert.ok(!m.AUTO_TITLE_MODEL_PRESETS.some((p) => p.id === 'gemini-3.8-flash'), '已下架的 gemini-3.8-flash 不应继续出现在模型预设列表');
+      assert.equal(m.resolveCliModelAndEffort('', 'low').cliModel, 'gemini-4-hydrogen-low');
+      assert.equal(m.resolveCliModelAndEffort('gemini-4-hydrogen', 'medium').cliModel, 'gemini-4-hydrogen-medium');
+      assert.equal(m.resolveCliModelAndEffort('gemini-4-hydrogen', 'xhigh').cliModel, 'gemini-4-hydrogen-xhigh');
+      assert.equal(m.resolveCliModelAndEffort('gemini-3.8-flash', 'medium').cliModel, 'gemini-4-hydrogen-medium');
+      assert.equal(m.resolveCliModelAndEffort('gemini-3.8-flash-low', 'high').cliModel, 'gemini-4-hydrogen-high');
+      assert.equal(m.resolveCliModelAndEffort('gemini-4-argon', 'xhigh').cliModel, 'gemini-4-argon-high');
       assert.equal(m.resolveCliModelAndEffort('gemini-4-neon', 'xhigh').cliModel, 'gemini-4-neon-xhigh');
       assert.equal(m.resolveCliModelAndEffort('gpt-oss-120b', 'high').cliModel, 'gpt-oss-120b-medium');
       assert.equal(m.resolveCliModelAndEffort('custom-future-model', 'high').cliModel, 'custom-future-model');
@@ -286,6 +292,13 @@ test('自动命名设置页：展示预置规则候选、切换预置更新示�
         activeSession: { conversationId: 'conv-1', title: '测试会话', turnCount: 2, updatedAtMs: Date.now() },
         complianceChecks: []
       };
+
+      // 0. 旧配置落盘的已下架 gemini-3.8-flash 应通过 mergeSettings 自动迁移至 gemini-4-hydrogen
+      assert.equal(setMod.mergeSettings({}).autoTitle.model, 'gemini-4-hydrogen');
+      assert.equal(setMod.mergeSettings({ autoTitle: { model: 'gemini-3.8-flash' } }).autoTitle.model, 'gemini-4-hydrogen');
+      assert.equal(setMod.mergeSettings({ autoTitle: { model: 'gemini-3.8-flash-low' } }).autoTitle.model, 'gemini-4-hydrogen');
+      assert.equal(setMod.mergeSettings({ layer2Cdp: { mascotModel: 'gemini-3.8-flash' } }).layer2Cdp.mascotModel, 'gemini-4-hydrogen');
+      assert.equal(setMod.mergeSettings({ layer2Cdp: { mascotModel: 'auto' } }).layer2Cdp.mascotModel, 'auto');
 
       // 1. 默认预置模式：渲染全部预置卡片与「极简直述」示例样式参考
       const htmlConcise = viewMod.renderSettingsAutotitleSection({

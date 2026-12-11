@@ -81,9 +81,6 @@ export function selectCheapestFastCliModel(
     .filter((m) => m.state !== 'exhausted')
     .map((m) => `${m.modelId} ${m.label}`.toLowerCase());
 
-  if (available.some((s) => s.includes('3.8-flash') || s.includes('3.8 flash') || s.includes('flash'))) {
-    return resolveCliModelAndEffort('gemini-3.8-flash', effort).cliModel;
-  }
   if (available.some((s) => s.includes('hydrogen'))) {
     return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;
   }
@@ -105,7 +102,7 @@ export function selectCheapestFastCliModel(
   if (available.some((s) => s.includes('opus'))) {
     return resolveCliModelAndEffort('claude-opus-5-5', effort).cliModel;
   }
-  return resolveCliModelAndEffort('gemini-3.8-flash', effort).cliModel;
+  return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;
 }
 
 /** 结合用户配置的宠物模型、思考等级与配额快照，解析最终传给 agy CLI 的精确参数 */

@@ -16,17 +16,18 @@ export const AUTO_TITLE_EFFORT_SPECS: Array<{ id: AutoTitleEffort; label: string
   { id: 'xhigh', label: 'XHigh（极限推导）', shortLabel: 'XHigh' }
 ];
 
+export const DEFAULT_AUTO_TITLE_MODEL_ID = 'gemini-4-hydrogen';
+
+/** 已下架历史模型族自动迁移映射（保障旧版 settings.json 升级后无缝切换至 Hydrogen） */
+const DEPRECATED_MODEL_FAMILY_FALLBACK: Readonly<Record<string, string>> = {
+  'gemini-3.8-flash': DEFAULT_AUTO_TITLE_MODEL_ID
+};
+
 export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
-  {
-    id: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash',
-    desc: '极速低开销（推荐默认）',
-    supportedEfforts: ['low', 'medium', 'high']
-  },
   {
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
-    desc: '轻快新一代模型',
+    desc: '轻快新一代模型（推荐默认）',
     supportedEfforts: ['low', 'medium', 'high', 'xhigh']
   },
   {
@@ -69,14 +70,24 @@ export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
 
 const EFFORT_ORDER: readonly AutoTitleEffort[] = ['low', 'medium', 'high', 'xhigh'];
 
+/** 若传入已下架的旧版默认模型（含带 effort 后缀形式），自动迁移为现行默认模型族 ID */
+export function migrateDeprecatedModelId(model: string): string {
+  const cleaned = model.trim();
+  if (!cleaned) return DEFAULT_AUTO_TITLE_MODEL_ID;
+  const suffixMatch = /^(.*?)-(low|medium|high|xhigh)$/i.exec(cleaned);
+  const rawFamily = (suffixMatch ? suffixMatch[1] : cleaned).toLowerCase();
+  return DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? cleaned;
+}
+
 /** 将用户配置的模型（模型族名或完整 ID）与思考等级解析为本机 agy CLI 精确参数 */
 export function resolveCliModelAndEffort(
   configuredModel: string,
   configuredEffort: AutoTitleEffort
 ): { cliModel: string; effectiveEffort: AutoTitleEffort; displayLabel: string; preset?: AutoTitleModelPreset } {
-  const raw = (configuredModel || 'gemini-3.8-flash').trim();
+  const raw = (configuredModel || DEFAULT_AUTO_TITLE_MODEL_ID).trim();
   const suffixMatch = /^(.*?)-(low|medium|high|xhigh)$/i.exec(raw);
-  const baseFamily = (suffixMatch ? suffixMatch[1] : raw).toLowerCase();
+  const rawFamily = (suffixMatch ? suffixMatch[1] : raw).toLowerCase();
+  const baseFamily = DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? rawFamily;
   const preset = AUTO_TITLE_MODEL_PRESETS.find((p) => p.id === baseFamily);
 
   let effectiveEffort: AutoTitleEffort = configuredEffort;

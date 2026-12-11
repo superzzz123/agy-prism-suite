@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DEFAULT_AUTO_TITLE_MODEL_ID, migrateDeprecatedModelId } from './auto-title-models.js';
 import { DEFAULT_AUTO_TITLE_RULE_PRESET_ID, isAutoTitleRulePresetId } from './auto-title-preset-ids.js';
 import { isAllowedWebhookUrl, redactSecrets } from './security-utils.js';
 import { isPrismThemeMode } from './theme-ids.js';
@@ -33,7 +34,7 @@ import type {
 
 export const DEFAULT_AGY_FAST_REPO = 'https://github.com/INK-Q/agy-fast.git';
 export const DEFAULT_PLUGIN_REPO_URL = 'https://github.com/superzzz123/agy-prism-suite';
-export const DEFAULT_AUTO_TITLE_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_AUTO_TITLE_MODEL = DEFAULT_AUTO_TITLE_MODEL_ID;
 export const DEFAULT_MASCOT_MODEL = 'auto';
 export const DEFAULT_MASCOT_EFFORT: AutoTitleEffort = 'low';
 
@@ -434,7 +435,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
     },
     autoTitle: {
       enabled: autoTitleEnabled,
-      model: normalizeModelId(atRaw.model, DEFAULT_AUTO_TITLE_MODEL),
+      model: migrateDeprecatedModelId(normalizeModelId(atRaw.model, DEFAULT_AUTO_TITLE_MODEL)),
       effort: oneOf(atRaw.effort, AUTO_TITLE_EFFORTS, 'low'),
       respectManualRename: bool(atRaw, 'respectManualRename', d.autoTitle.respectManualRename),
       avoidSiblingDuplicate: bool(atRaw, 'avoidSiblingDuplicate', d.autoTitle.avoidSiblingDuplicate),
@@ -549,7 +550,10 @@ export function mergeSettings(raw: unknown): PluginSettings {
       mascotSpecies: mascotRoster[0],
       mascotDuo: mascotRoster.length >= 2,
       mascotRoster,
-      mascotModel: normalizeModelId(l2.mascotModel, DEFAULT_MASCOT_MODEL, true),
+      mascotModel: (() => {
+        const normalized = normalizeModelId(l2.mascotModel, DEFAULT_MASCOT_MODEL, true);
+        return normalized === DEFAULT_MASCOT_MODEL ? normalized : migrateDeprecatedModelId(normalized);
+      })(),
       mascotEffort: oneOf(l2.mascotEffort, AUTO_TITLE_EFFORTS, 'low'),
       taskProgress: bool(l2, 'taskProgress', d.layer2Cdp.taskProgress),
       unreadBadge: bool(l2, 'unreadBadge', d.layer2Cdp.unreadBadge),

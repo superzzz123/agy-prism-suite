@@ -217,7 +217,7 @@ async function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResu
       const child = spawn(inv.command, [
         ...inv.prefixArgs,
         '--input-format', 'text', '--output-format', 'json', '--json-schema', SCHEMA,
-        '--model', 'gemini-3.8-flash', '--effort', 'low', '--disable-slash-commands', '--sandbox',
+        '--model', 'gemini-4-hydrogen-low', '--effort', 'low', '--disable-slash-commands', '--sandbox',
         '--print-timeout', `${timeoutSec}s`
       ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       timer = setTimeout(() => {
