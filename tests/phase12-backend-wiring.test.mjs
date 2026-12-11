@@ -517,16 +517,26 @@ test('Stage 2A Sidecar：配置热重载、九类桥接回执、跨文档失效�
   assert.match(outsideQuick.payload.error || '', /安全拦截|超出/);
   assert.equal((await dispatch('file_quicklook', { relPath: 'sample.ts', mode: 'invalid' })).payload.ok, false);
 
-  // open_local_file 路径白名单回归：合法 file:// URI 与 ..前缀合法文件放行，symlink#L1 穿透工作区必须拦截
+  // open_local_file 路径解析回归：工作区内外本地绝对路径、file:// URI、..前缀文件与软链均放行，非法协议/相对路径/空字节拒绝
   const dotDotFile = put(work, '..config', 'ok');
   const escapedLink = join(work, 'escape-link.txt');
   symlinkSync(outside, escapedLink);
   const allowedFileUri = sidecar.resolveAuthorizedOpenLocalFile(`${pathToFileURL(file).href}#L2`, [work]);
-  assert.ok(allowedFileUri, '合法 file:// URI + 行号锚点应通过白名单校验');
+  assert.ok(allowedFileUri, '合法 file:// URI + 行号锚点应通过校验');
   assert.equal(allowedFileUri.path, file);
   assert.equal(allowedFileUri.line, 2);
   assert.ok(sidecar.resolveAuthorizedOpenLocalFile(dotDotFile, [work]), '.. 前缀合法文件不应被误杀');
-  assert.equal(sidecar.resolveAuthorizedOpenLocalFile(`${escapedLink}#L1`, [work]), null, '工作区内软链加 #L1 锚点不得绕过白名单');
+  const outsideFile = sidecar.resolveAuthorizedOpenLocalFile(`${outside}#L3`, [work]);
+  assert.ok(outsideFile, '工作区范围之外的本地文件应允许打开');
+  assert.equal(outsideFile.path, outside);
+  assert.equal(outsideFile.line, 3);
+  const escapedResult = sidecar.resolveAuthorizedOpenLocalFile(`${escapedLink}#L1`, [work]);
+  assert.ok(escapedResult, '指向工作区外的软链应允许打开');
+  assert.equal(escapedResult.path, escapedLink);
+  assert.equal(escapedResult.line, 1);
+  assert.equal(sidecar.resolveAuthorizedOpenLocalFile('relative/path.txt'), null, '相对路径应拒绝');
+  assert.equal(sidecar.resolveAuthorizedOpenLocalFile('vscode-remote://ssh-remote+host/tmp/a.txt'), null, '远程 URI 应拒绝');
+  assert.equal(sidecar.resolveAuthorizedOpenLocalFile(`${file}\0bad`), null, '含空字节路径应拒绝');
 
   const taxonomy = await dispatch('session_taxonomy');
   assert.equal(taxonomy.type, 'session_taxonomy_result'); assert.equal(taxonomy.data.action, 'get'); assert.equal(taxonomy.data.sessions.length, 1);

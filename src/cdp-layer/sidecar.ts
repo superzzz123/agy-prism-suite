@@ -1196,21 +1196,27 @@ function resolveBridgeFile(body: Record<string, unknown>, ctx: Layer2BridgeDispa
   return { rootDir, relPath: typeof body.relPath === 'string' ? body.relPath : '' };
 }
 
-/** 校验 open_local_file 路径：先剥离 #L 行号锚点并解析 file:// URI，再严格验证真实落盘路径命中已授权根目录 */
+/** 解析并校验 open_local_file 路径：先剥离 #L 行号锚点并解析 file:// URI，校验为合法本机绝对路径（不限制工作区范围） */
 export function resolveAuthorizedOpenLocalFile(
   rawFilePath: string,
-  allowedRoots: readonly string[]
+  _allowedRoots?: readonly string[]
 ): { path: string; line?: number; col?: number } | null {
   const clean = typeof rawFilePath === 'string' ? rawFilePath.trim() : '';
-  if (!clean || clean.includes('\0') || /^vscode-remote:\/\//i.test(clean)) return null;
+  if (
+    !clean ||
+    clean.includes('\0') ||
+    /^vscode-remote:\/\//i.test(clean) ||
+    !/^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(clean)
+  ) {
+    return null;
+  }
   const parsed = normalizeLocalFilePath(clean);
   const normalizedPath = parsed.path;
   if (
     !normalizedPath ||
     normalizedPath.includes('\0') ||
     /^vscode-remote:\/\//i.test(normalizedPath) ||
-    !isAbsolute(normalizedPath) ||
-    !findMatchingAllowedRoot(normalizedPath, allowedRoots, true)
+    !isAbsolute(normalizedPath)
   ) {
     return null;
   }
@@ -2093,14 +2099,9 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     });
   } else if (body.type === 'open_local_file' && typeof body.filePath === 'string' && body.filePath.trim()) {
     const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
-    const activeCid =
-      typeof body.conversationId === 'string' && isSafeConversationId(body.conversationId.trim())
-        ? body.conversationId.trim()
-        : undefined;
-    const allowedRoots = [...bridgeWorkspaceRoots(ctx, activeCid), storageDir];
-    const parsedFile = resolveAuthorizedOpenLocalFile(body.filePath, allowedRoots);
+    const parsedFile = resolveAuthorizedOpenLocalFile(body.filePath);
     if (!parsedFile) {
-      notifyToast(pickLocaleText(uiLocale, '安全拦截：禁止打开工作区范围之外的本地文件', 'Security block: refusing to open file outside authorized workspaces'));
+      notifyToast(pickLocaleText(uiLocale, '无效的本地文件路径', 'Invalid local file path'));
       return;
     }
     const fileAction =
