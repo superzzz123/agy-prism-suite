@@ -116,6 +116,8 @@ import { PrismDomBus } from './dom-bus.js';
 import { ContextAutoCompactGuard } from './context-guard.js';
 import {
   TURN_STATS_BADGE_ATTR,
+  TURN_STATS_ROW_ATTR,
+  TURN_STATS_ROW_WRAP_ATTR,
   TURN_STATS_STYLE_ID,
   TURN_STATS_TOOLTIP_HOST_ID,
   TurnStatsBadgeController
@@ -2852,6 +2854,12 @@ function purgeAllLegacyNodes(): void {
   }
   for (const badge of document.querySelectorAll(`[${TURN_STATS_BADGE_ATTR}]`)) {
     badge.remove();
+  }
+  for (const row of document.querySelectorAll(`[${TURN_STATS_ROW_ATTR}]`)) {
+    row.removeAttribute(TURN_STATS_ROW_ATTR);
+  }
+  for (const wrap of document.querySelectorAll(`[${TURN_STATS_ROW_WRAP_ATTR}]`)) {
+    wrap.removeAttribute(TURN_STATS_ROW_WRAP_ATTR);
   }
   for (const node of document.querySelectorAll(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}]`)) {
     node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);

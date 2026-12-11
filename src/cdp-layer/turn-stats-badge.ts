@@ -20,6 +20,8 @@ import { resolveLayer2SurfacePalette, type Layer2SurfacePalette } from './prism-
 import { HoverIntentController } from './ux-polish.js';
 
 export const TURN_STATS_BADGE_ATTR = 'data-agy-prism-turn-stats';
+export const TURN_STATS_ROW_ATTR = 'data-agy-prism-turn-row';
+export const TURN_STATS_ROW_WRAP_ATTR = 'data-agy-prism-turn-row-wrap';
 export const TURN_STATS_STYLE_ID = 'agy-prism-l2-turn-stats-style';
 export const TURN_STATS_TOOLTIP_HOST_ID = 'agy-prism-l2-turn-stats-tooltip';
 
@@ -203,7 +205,16 @@ function isExcludedNode(el: Element | null | undefined): boolean {
 }
 
 function containsRelativeTimeNode(root: Element): boolean {
-  const candidates = root.querySelectorAll?.('span, time, div, p') ?? [];
+  // 先检查直属文本节点，避免宿主把「3 分钟前」直接放进文本节点时漏判而误爬外层纵排容器
+  const childNodes = root.childNodes ?? [];
+  for (let i = 0; i < childNodes.length; i++) {
+    const n = childNodes[i];
+    if (n && n.nodeType === 3) {
+      const txt = (n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt && txt.length <= 24 && RELATIVE_TIME_RE.test(txt)) return true;
+    }
+  }
+  const candidates = root.querySelectorAll?.('span, time, div, p, button, a') ?? [];
   for (let i = 0; i < candidates.length; i++) {
     const child = candidates[i];
     if (child.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
@@ -214,6 +225,43 @@ function containsRelativeTimeNode(root: Element): boolean {
     }
   }
   return false;
+}
+
+/** 校验容器自身是否为单行水平排列（拒绝 flex-column 或存在上下堆叠子元素的纵排容器） */
+function isHorizontalActionRow(el: HTMLElement): boolean {
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const cs = window.getComputedStyle(el);
+      const disp = (cs.display || '').toLowerCase();
+      const dir = (cs.flexDirection || '').toLowerCase();
+      if ((disp === 'flex' || disp === 'inline-flex') && dir.startsWith('column')) {
+        return false;
+      }
+      if (disp === 'grid' || disp === 'inline-grid') {
+        return false;
+      }
+    } catch { /* ignore */ }
+  }
+  const kids = Array.from(el.children ?? []).filter(
+    (c) => !c.hasAttribute?.(TURN_STATS_BADGE_ATTR)
+  ) as HTMLElement[];
+  if (kids.length >= 2) {
+    let minCy = Infinity;
+    let maxCy = -Infinity;
+    let measured = 0;
+    for (const k of kids) {
+      const r = typeof k.getBoundingClientRect === 'function' ? k.getBoundingClientRect() : null;
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      const cy = r.top + r.height / 2;
+      if (cy < minCy) minCy = cy;
+      if (cy > maxCy) maxCy = cy;
+      measured++;
+    }
+    if (measured >= 2 && maxCy - minCy >= 16) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isSafeCompactActionRow(el: HTMLElement): boolean {
@@ -242,13 +290,13 @@ function isSafeCompactActionRow(el: HTMLElement): boolean {
   const ownLen = ownBadge ? (ownBadge.textContent || '').length : 0;
   if (plainText.length - ownLen > 120) return false;
   const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
-  if (rect && rect.height > 64) return false;
+  if (rect && rect.height > 56) return false;
   return true;
 }
 
 /**
  * 将命中的原生操作栏或赞/踩按钮归一化到包含「X 分钟前」的紧凑水平父行，
- * 确保统计微标永远贴在时间文本紧邻右侧且不误挂到整条消息外框。
+ * 严格拒绝 flex-column / 纵向堆叠容器，确保统计微标始终与操作栏保持单行并在最右侧对齐。
  */
 export function resolveActionRowMountHost(seed: HTMLElement): HTMLElement | null {
   if (!seed || isExcludedNode(seed)) return null;
@@ -259,18 +307,20 @@ export function resolveActionRowMountHost(seed: HTMLElement): HTMLElement | null
   }
   if (!current || !isSafeCompactActionRow(current)) return null;
 
-  // 若当前行已直接包含相对时间（如「3 分钟前」），直接使用当前行
-  if (containsRelativeTimeNode(current)) return current;
+  // 若当前行已直接包含相对时间（如「3 分钟前」）且自身为水平行，直接使用当前行
+  if (containsRelativeTimeNode(current) && isHorizontalActionRow(current)) {
+    return current;
+  }
 
-  // 否则向上探测至多 2 层，将包裹「按钮组 + 3 分钟前」的同一水平行作为挂载目标
+  // 否则向上探测至多 2 层，仅在遇到同样为单行水平排列且包含「按钮组 + 3 分钟前」的父行时提升
   let probe: HTMLElement | null = current.parentElement;
   for (let depth = 0; depth < 2 && probe; depth++, probe = probe.parentElement) {
-    if (!isSafeCompactActionRow(probe)) break;
+    if (!isSafeCompactActionRow(probe) || !isHorizontalActionRow(probe)) break;
     if (containsRelativeTimeNode(probe)) {
       return probe;
     }
   }
-  return current;
+  return isHorizontalActionRow(current) ? current : null;
 }
 
 function compareDomOrder(a: Element, b: Element): number {
@@ -448,40 +498,67 @@ export function alignActionRowsToTurns(params: {
   return aligned;
 }
 
-/** 构造行内微标的轻量样式（仅作用于插件自有 [data-agy-prism-turn-stats] 属性节点，绝不触碰宿主容器定位） */
+/** 构造单行右对齐光学胶囊微标样式（仅作用于插件自有属性标记，绝不触碰宿主全局定位属性） */
 export function buildTurnStatsBadgeHostCss(
   palette: Layer2SurfacePalette,
   motionLevel: PrismMotionLevel
 ): string {
-  const mutedColor = palette.isDark ? 'rgba(203, 213, 225, 0.56)' : 'rgba(51, 65, 85, 0.58)';
-  const hoverText = palette.isDark ? 'rgba(241, 245, 249, 0.9)' : 'rgba(15, 23, 42, 0.88)';
-  const hoverBg = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)';
-  const hoverBorder = palette.isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.1)';
-  const sepColor = palette.isDark ? 'rgba(148, 163, 184, 0.34)' : 'rgba(100, 116, 139, 0.38)';
-  const okTone = palette.isDark ? 'rgba(52, 211, 153, 0.82)' : 'rgba(4, 120, 87, 0.82)';
-  const warnTone = palette.isDark ? 'rgba(251, 191, 36, 0.86)' : 'rgba(154, 74, 6, 0.86)';
-  const subTone = palette.isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(71, 85, 105, 0.74)';
+  const pillBg = palette.isDark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.032)';
+  const pillBorder = palette.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)';
+  const pillRim = palette.isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.8)';
+  const textColor = palette.isDark ? 'rgba(203, 213, 225, 0.72)' : 'rgba(51, 65, 85, 0.74)';
+  const arrowColor = palette.isDark ? 'rgba(148, 163, 184, 0.56)' : 'rgba(100, 116, 139, 0.62)';
+  const hoverText = palette.isDark ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.92)';
+  const hoverBg = palette.isDark ? 'rgba(255, 255, 255, 0.072)' : 'rgba(15, 23, 42, 0.06)';
+  const hoverBorder = palette.isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 23, 42, 0.14)';
+  const sepColor = palette.isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(100, 116, 139, 0.24)';
+  const okDot = palette.isDark ? '#34d399' : '#059669';
+  const warnDot = palette.isDark ? '#fbbf24' : '#d97706';
+  const neutralDot = palette.isDark ? 'rgba(148, 163, 184, 0.52)' : 'rgba(100, 116, 139, 0.52)';
+  const subBg = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)';
+  const subColor = palette.isDark ? 'rgba(203, 213, 225, 0.78)' : 'rgba(71, 85, 105, 0.82)';
   const reduced = motionLevel === 'off';
 
   return `
+    [${TURN_STATS_ROW_WRAP_ATTR}="1"] {
+      width: 100% !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    [${TURN_STATS_ROW_ATTR}="1"] {
+      display: flex !important;
+      flex-direction: row !important;
+      flex-wrap: nowrap !important;
+      align-items: center !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
     [${TURN_STATS_BADGE_ATTR}] {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      margin-left: 6px;
-      padding: 1px 6px 1px 5px;
+      margin-left: auto !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      gap: 7px;
+      height: 22px;
+      padding: 0 9px;
       border-radius: 999px;
-      border: 1px solid transparent;
-      font-size: 11.5px;
-      line-height: 1.45;
+      background-color: ${pillBg};
+      border: 1px solid ${pillBorder};
+      box-shadow: inset 0 1px 0 ${pillRim};
+      font-size: 11px;
+      line-height: 1;
+      font-weight: 500;
       font-variant-numeric: tabular-nums;
-      color: ${mutedColor};
+      letter-spacing: 0.005em;
+      color: ${textColor};
       cursor: default;
       user-select: none;
       white-space: nowrap;
       flex-shrink: 0;
-      vertical-align: middle;
-      ${reduced ? '' : 'transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, color 150ms ease, opacity 180ms ease;'}
+      max-width: 68%;
+      overflow: hidden;
+      box-sizing: border-box;
+      ${reduced ? '' : 'transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;'}
     }
     [${TURN_STATS_BADGE_ATTR}]:hover,
     [${TURN_STATS_BADGE_ATTR}]:focus-visible,
@@ -489,32 +566,66 @@ export function buildTurnStatsBadgeHostCss(
       color: ${hoverText};
       background-color: ${hoverBg};
       border-color: ${hoverBorder};
+      box-shadow: inset 0 1px 0 ${pillRim}, 0 0 0 2px ${palette.accentSoft};
       outline: none;
     }
-    [${TURN_STATS_BADGE_ATTR}]:focus-visible {
-      box-shadow: 0 0 0 2px ${palette.accentSoft};
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
     }
-    [${TURN_STATS_BADGE_ATTR}] .ap-ts-lead {
-      color: ${sepColor};
-      margin-right: 2px;
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-ico {
+      width: 11px;
+      height: 11px;
+      opacity: 0.65;
+      flex-shrink: 0;
       pointer-events: none;
     }
-    [${TURN_STATS_BADGE_ATTR}] .ap-ts-dot {
-      color: ${sepColor};
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-sep {
+      width: 1px;
+      height: 10px;
+      background-color: ${sepColor};
+      flex-shrink: 0;
       pointer-events: none;
     }
-    [${TURN_STATS_BADGE_ATTR}] .ap-ts-tok {
-      letter-spacing: -0.01em;
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-io {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
     }
-    [${TURN_STATS_BADGE_ATTR}] .ap-ts-cache[data-tone="ok"] {
-      color: ${okTone};
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-metric {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 2px;
     }
-    [${TURN_STATS_BADGE_ATTR}] .ap-ts-cache[data-tone="warn"] {
-      color: ${warnTone};
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-arrow {
+      font-size: 9.5px;
+      color: ${arrowColor};
+      pointer-events: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-ind {
+      width: 5.5px;
+      height: 5.5px;
+      border-radius: 999px;
+      background-color: ${neutralDot};
+      flex-shrink: 0;
+      pointer-events: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-ind[data-tone="ok"] {
+      background-color: ${okDot};
+      box-shadow: 0 0 5px ${palette.isDark ? 'rgba(52, 211, 153, 0.35)' : 'rgba(5, 150, 105, 0.25)'};
+    }
+    [${TURN_STATS_BADGE_ATTR}] .ap-ts-ind[data-tone="warn"] {
+      background-color: ${warnDot};
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-sub {
-      color: ${subTone};
-      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background-color: ${subBg};
+      color: ${subColor};
+      font-size: 10px;
+      line-height: 1.3;
     }
     @media (prefers-reduced-motion: reduce) {
       [${TURN_STATS_BADGE_ATTR}] {
@@ -1112,7 +1223,8 @@ export class TurnStatsBadgeController {
     const estH = this.tooltipCardEl.offsetHeight || 240;
     const gap = 8;
 
-    let left = rect.left;
+    // 微标靠最右侧排列，悬停明细卡片默认与胶囊右边缘严丝合缝对齐
+    let left = rect.right - cardW;
     if (left + cardW > window.innerWidth - 12) {
       left = Math.max(12, window.innerWidth - cardW - 12);
     }
@@ -1210,25 +1322,85 @@ export class TurnStatsBadgeController {
     badge.setAttribute('aria-label', parts.ariaLabel);
 
     badge.textContent = '';
-    const appendSpan = (cls: string, text: string, tone?: string) => {
-      const s = document.createElement('span');
-      s.className = cls;
-      if (tone) s.setAttribute('data-tone', tone);
-      s.textContent = text;
-      badge.appendChild(s);
+
+    const appendSep = () => {
+      const sep = document.createElement('span');
+      sep.className = 'ap-ts-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      badge.appendChild(sep);
     };
 
-    appendSpan('ap-ts-lead', '·');
-    appendSpan('ap-ts-dur', parts.durationText);
-    appendSpan('ap-ts-dot', '·');
-    appendSpan('ap-ts-tok', `${parts.inputText} ${parts.outputText}`);
-    if (parts.cacheText) {
-      appendSpan('ap-ts-dot', '·');
-      appendSpan('ap-ts-cache', parts.cacheText, parts.cacheTone);
+    // 1. 耗时段（精致 11px 线框时钟 + 端到端耗时）
+    const durSeg = document.createElement('span');
+    durSeg.className = 'ap-ts-seg ap-ts-dur';
+    if (typeof document.createElementNS === 'function') {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'ap-ts-ico');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.6');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const circle = document.createElementNS(ns, 'circle');
+      circle.setAttribute('cx', '8');
+      circle.setAttribute('cy', '8');
+      circle.setAttribute('r', '6');
+      const hand = document.createElementNS(ns, 'path');
+      hand.setAttribute('d', 'M8 4.8V8.2L10.3 9.6');
+      svg.appendChild(circle);
+      svg.appendChild(hand);
+      durSeg.appendChild(svg);
     }
+    const durVal = document.createElement('span');
+    durVal.textContent = parts.durationText;
+    durSeg.appendChild(durVal);
+    badge.appendChild(durSeg);
+
+    // 2. 输入/输出分项段（清晰留白间距，箭头弱化突出数字）
+    appendSep();
+    const ioSeg = document.createElement('span');
+    ioSeg.className = 'ap-ts-io';
+    const makeIoMetric = (arrow: string, compactVal: string) => {
+      const wrap = document.createElement('span');
+      wrap.className = 'ap-ts-metric';
+      const a = document.createElement('span');
+      a.className = 'ap-ts-arrow';
+      a.textContent = arrow;
+      const v = document.createElement('span');
+      v.textContent = compactVal;
+      wrap.appendChild(a);
+      wrap.appendChild(v);
+      return wrap;
+    };
+    ioSeg.appendChild(makeIoMetric('↑', formatCompactTokens(turn.totalInputTokens)));
+    ioSeg.appendChild(makeIoMetric('↓', formatCompactTokens(turn.outputTokens)));
+    badge.appendChild(ioSeg);
+
+    // 3. 缓存命中段（柔和语义微圆点 + 温和中性字色）
+    if (parts.cacheText) {
+      appendSep();
+      const cacheSeg = document.createElement('span');
+      cacheSeg.className = 'ap-ts-seg ap-ts-cache';
+      const dot = document.createElement('span');
+      dot.className = 'ap-ts-ind';
+      dot.setAttribute('data-tone', parts.cacheTone);
+      dot.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = parts.cacheText;
+      cacheSeg.appendChild(dot);
+      cacheSeg.appendChild(label);
+      badge.appendChild(cacheSeg);
+    }
+
+    // 4. 若合并了子代理，追加柔和次级微标
     if (parts.subagentText) {
-      appendSpan('ap-ts-dot', '·');
-      appendSpan('ap-ts-sub', parts.subagentText);
+      const sub = document.createElement('span');
+      sub.className = 'ap-ts-sub';
+      sub.textContent = parts.subagentText;
+      badge.appendChild(sub);
     }
 
     // 若悬停浮层当前正打开在该徽章上，原地同步最新数据
@@ -1338,17 +1510,21 @@ export class TurnStatsBadgeController {
         if (!this.enabled || this.disposed) return;
         const keepRows = new Set<HTMLElement>(aligned.map((e) => e.row));
 
-        // 清理已不再匹配、过时或从 DOM 脱落的旧微标
+        // 清理已不再匹配、过时或从 DOM 脱落的旧微标与行标记
         for (const badge of Array.from(this.mountedBadges)) {
           const parent = badge.parentElement;
           if (!badge.isConnected || !parent || !keepRows.has(parent)) {
             if (this.openAnchor === badge) this.hideTooltip(true);
+            if (parent && !keepRows.has(parent)) {
+              this.unmarkRowLayout(parent);
+            }
             badge.remove();
             this.mountedBadges.delete(badge);
           }
         }
 
         for (const { row, turn } of aligned) {
+          this.markRowLayout(row);
           let badge = row.querySelector<HTMLElement>(`:scope > [${TURN_STATS_BADGE_ATTR}]`);
           if (!badge) {
             badge = this.buildBadgeElement(turn);
@@ -1374,14 +1550,45 @@ export class TurnStatsBadgeController {
     }
   }
 
+  private markRowLayout(row: HTMLElement): void {
+    row.setAttribute(TURN_STATS_ROW_ATTR, '1');
+    // 若直接父容器仅包着当前这一条操作栏且宽度未撑满，辅助释放其最大宽度以保证微标贴到最右侧
+    const wrap = row.parentElement;
+    if (!wrap || isExcludedNode(wrap)) return;
+    const tag = (wrap.tagName || '').toUpperCase();
+    if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'ARTICLE' || tag === 'SECTION') return;
+    const tid = wrap.getAttribute?.('data-testid') || '';
+    if (tid === 'agent-response' || tid === 'conversation-view' || tid === 'autoscroll-viewport') return;
+    const siblings = Array.from(wrap.children ?? []).filter((c) => c.nodeType === 1);
+    if (siblings.length === 1 && siblings[0] === row) {
+      wrap.setAttribute(TURN_STATS_ROW_WRAP_ATTR, '1');
+    }
+  }
+
+  private unmarkRowLayout(row: HTMLElement): void {
+    row.removeAttribute(TURN_STATS_ROW_ATTR);
+    const wrap = row.parentElement;
+    if (wrap?.hasAttribute?.(TURN_STATS_ROW_WRAP_ATTR)) {
+      wrap.removeAttribute(TURN_STATS_ROW_WRAP_ATTR);
+    }
+  }
+
   private clearMountedBadges(): void {
     for (const badge of this.mountedBadges) {
+      const parent = badge.parentElement;
+      if (parent) this.unmarkRowLayout(parent);
       badge.remove();
     }
     this.mountedBadges.clear();
     if (typeof document !== 'undefined') {
       for (const orphan of document.querySelectorAll(`[${TURN_STATS_BADGE_ATTR}]`)) {
         orphan.remove();
+      }
+      for (const row of document.querySelectorAll(`[${TURN_STATS_ROW_ATTR}]`)) {
+        row.removeAttribute(TURN_STATS_ROW_ATTR);
+      }
+      for (const wrap of document.querySelectorAll(`[${TURN_STATS_ROW_WRAP_ATTR}]`)) {
+        wrap.removeAttribute(TURN_STATS_ROW_WRAP_ATTR);
       }
     }
   }

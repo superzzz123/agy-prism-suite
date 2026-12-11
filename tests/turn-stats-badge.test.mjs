@@ -497,6 +497,49 @@ test('DOM 操作栏归一化与多轮抗错位对齐（含同轮多回复去重�
   assert.equal(badge.resolveActionRowMountHost(btnGood), outerBar, '从赞按钮 fallback 也应归一化到同一横行');
   assert.ok(msgCard.contains(outerBar));
 
+  // 场景 1b：若父容器内的子元素纵向堆叠（两行 top 差 >= 16px），绝不可误爬到纵排父容器导致换行
+  const stackedRowA = makeNode({
+    tag: 'DIV',
+    attrs: { 'aria-label': '回复操作' },
+    rect: { height: 24, width: 180, top: 100, left: 0 },
+    children: [makeNode({ tag: 'BUTTON', attrs: { 'aria-label': '赞一个' }, rect: { height: 24, width: 24, top: 100, left: 0 } })]
+  });
+  const stackedRowB = makeNode({
+    tag: 'SPAN',
+    text: '3 分钟前',
+    rect: { height: 18, width: 60, top: 130, left: 0 }
+  });
+  makeNode({ tag: 'DIV', rect: { height: 50, width: 220, top: 100, left: 0 }, children: [stackedRowA, stackedRowB] });
+  assert.equal(badge.resolveActionRowMountHost(stackedRowA), stackedRowA, '遇到纵向堆叠父容器时应停留在当前水平操作行');
+
+  // 验证单行右对齐光学胶囊样式契约（margin-left: auto + flex-wrap: nowrap + 无前导孤立点）
+  const hostCss = badge.buildTurnStatsBadgeHostCss(
+    {
+      isDark: true,
+      sidebarBg: '#101218',
+      panelBg: '#14171f',
+      surfaceRaised: '#1c202a',
+      surfaceSelected: '#242936',
+      surfaceWell: '#0f1218',
+      border: 'rgba(255,255,255,0.08)',
+      borderStrong: 'rgba(255,255,255,0.14)',
+      scrim: 'rgba(0,0,0,0.5)',
+      shadow: '0 8px 24px rgba(0,0,0,0.4)',
+      text: '#f1f5f9',
+      muted: '#94a3b8',
+      accent: '#2dd4bf',
+      accentFg: '#04131c',
+      accentSoft: 'rgba(45,212,191,0.16)',
+      ok: '#34d399',
+      warn: '#fbbf24',
+      danger: '#fb7185'
+    },
+    'full'
+  );
+  assert.ok(hostCss.includes('flex-wrap: nowrap !important'), '操作栏必须保持单行不折行');
+  assert.ok(hostCss.includes('margin-left: auto !important'), '微标必须自动推至同一行最右侧');
+  assert.ok(hostCss.includes('.ap-ts-sep'), '分项之间应采用精致细竖线分隔');
+
   // 场景 2：侧边 /btw 面板内的操作栏必须被排除
   const btwBtn = makeNode({ tag: 'BUTTON', attrs: { 'aria-label': 'Good response' } });
   const btwRow = makeNode({ tag: 'DIV', attrs: { 'aria-label': 'Response actions' }, children: [btwBtn] });
