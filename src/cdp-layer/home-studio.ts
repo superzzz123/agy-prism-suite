@@ -790,6 +790,12 @@ export function buildHomeStudioCss(
       gap: 8px;
       flex-wrap: nowrap;
     }
+    /* 低矮窗口改为整卡滚动，避免头尾挤压正文到零高度。 */
+    .hs-shell[data-short="1"] .hs-card { overflow-y: auto; overscroll-behavior: contain; }
+    .hs-shell[data-short="1"] .hs-body-slot { flex: none; overflow: visible; }
+    .hs-shell[data-narrow="1"] .hs-head { flex-wrap: wrap; gap: 5px; }
+    .hs-shell[data-narrow="1"] .hs-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+    .hs-tab, .hs-range-btn { white-space: nowrap; }
     .hs-body-slot {
       flex: 1 1 auto;
       min-height: 0;
@@ -827,7 +833,7 @@ export function buildHomeStudioCss(
       color: ${pal.muted};
       padding: 4px 10px;
       border-radius: 999px;
-      font: 560 11.5px/15px inherit;
+      font: 560 11.5px/15px system-ui, sans-serif;
       cursor: pointer;
       transition: color 140ms ease, background 160ms ease, box-shadow 160ms ease;
     }
@@ -874,7 +880,7 @@ export function buildHomeStudioCss(
       color: ${pal.muted};
       padding: 3px 7px;
       border-radius: 999px;
-      font: 550 10.5px/14px inherit;
+      font: 550 10.5px/14px system-ui, sans-serif;
       cursor: pointer;
       transition: color 120ms ease, background 140ms ease;
     }
@@ -1621,6 +1627,7 @@ export class PrismHomeStudioController {
       this.rangesBoxEl.dataset.hidden = nextTab === 'quotas' || nextTab === 'recent' ? '1' : '0';
     }
     this.renderDynamicContent();
+    if (this.cardEl) this.cardEl.scrollTop = 0;
     if (this.bodySlotEl) this.bodySlotEl.scrollTop = 0;
     if (nextTab === 'quotas') this.opts.onRefreshQuota?.();
     else if (nextTab !== 'recent') void this.ensureStatsLoaded(false);
@@ -1740,6 +1747,7 @@ export class PrismHomeStudioController {
     const metrics = computeHomeStudioLayoutMetrics(anchor, this.viewMode);
     this.shellEl.dataset.hiddenCard = metrics.hideCard ? '1' : '0';
     this.shellEl.dataset.compact = metrics.compact ? '1' : '0';
+    this.shellEl.dataset.short = metrics.cardHeight < 184 ? '1' : '0';
     this.shellEl.dataset.narrow = metrics.narrow ? '1' : '0';
     this.shellEl.dataset.nativeRestored = metrics.hideCard && anchor.hasNativeHomeGreeting ? '1' : '0';
     this.setNativeSuppressed(metrics.suppressNativeHome);
