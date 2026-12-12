@@ -340,3 +340,55 @@ test('c423e8c 提示管理器销毁后无残留定时任务，重复销毁幂等
     delete globalThis.window;
   }
 });
+
+test('e3d22ce 严格模式缺少当前会话时不得用其他会话的用量填充', () => {
+  const service = {
+    desktopDir: dir, cliDir: dir,
+    listDbFiles() { assert.fail('严格模式不应该查询其他会话'); }
+  };
+  for (const size of [0, 1, 64, 4096]) {
+    const preloadedSummaries = new Map(Array.from({ length: size }, (_, i) => ['old-' + i, { parentConversationId:'parent' }]));
+    for (const id of [undefined, '', '  ', 'new-session-1', 'new-session-2']) {
+      assert.equal(analytics.SqliteAnalyticsService.prototype.getActiveSessionMetrics.call(service, id,
+        { strict:true, preloadedSummaries }), null);
+    }
+  }
+});
+
+test('86c0573 本地日历跨夏令时不得重复、漏日或漏掉当日最后一小时', (t) => {
+  const tz = process.env.TZ;
+  t.after(() => { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; });
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  for (const zone of ['America/New_York', 'Europe/Berlin', 'Asia/Shanghai']) {
+    process.env.TZ = zone;
+    for (const date of ['2026-03-09', '2026-03-30', '2026-10-25', '2026-11-01', '2026-11-02']) {
+      const now = new Date(date + 'T23:55:00').getTime();
+      t.mock.timers.setTime(now);
+      const svc = Object.assign(Object.create(analytics.SqliteAnalyticsService.prototype), {
+        richCache: new Map(), readSummariesMap: () => new Map(), flushHistoricalCache() {},
+        listDbFiles: (_, source) => source === 'desktop'
+          ? [{ conversationId:'session', source, filePath:join(dir,'sample.db'), mtimeMs:now }] : [],
+        readHistoricalDb: () => ({ generations:[{ ...generation([1],1), timestampMs:now }] })
+      });
+      const daily = svc.getRichUsageDashboard('today');
+      const where = zone + ' ' + date;
+      assert.equal(daily.todayQuarterSlots.at(-1).requests, 1, where);
+      const detailed = svc.getDetailedUsageBundle().heatmap;
+      const summary = svc.getUsageAnalytics().heatmap;
+      for (const days of [detailed, summary]) {
+        assert.equal(days.length, 371);
+        assert.equal(days.at(-1).date, date);
+        assert.equal(days.at(-1).requests, 1);
+        assert.ok(days.slice(1).every((d,i) => Date.parse(d.date) - Date.parse(days[i].date) === 86400000), where);
+      }
+      assert.ok(detailed.every(d => 'costUsd' in d));
+      assert.ok(summary.every(d => !('costUsd' in d)));
+      const start = new Date(date + 'T00:00:00');
+      start.setDate(start.getDate() - 6);
+      // 恰好处于周窗口边界的请求计入本周，边界前一毫秒的请求不计入。
+      svc.readHistoricalDb = () => ({ generations:[-1, 0].map((n,i) =>
+        ({ ...generation([i],i), timestampMs:start.getTime()+n })) });
+      assert.equal(svc.getRichUsageDashboard('7d').totalRequests, 1, where);
+    }
+  }
+});

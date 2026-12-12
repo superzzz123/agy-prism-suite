@@ -666,6 +666,53 @@ export function buildConversationTurnSummaries(params: {
   return summaries.length > MAX_TURN_SUMMARIES ? summaries.slice(-MAX_TURN_SUMMARIES) : summaries;
 }
 
+type HeatBucket = { tokens: number; requests: number; costUsd: number };
+
+const toDateKey = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// 本地日历的相邻两天可能相差 23 或 25 小时，按日期推算边界。
+function localDay(date: Date, offset = 0): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset);
+}
+
+function calendarDaysAgo(today: Date, date: Date): number {
+  const index = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
+  return index(today) - index(date);
+}
+
+function heatCalendar(end = new Date(), count = 371): Map<string, HeatBucket> {
+  const days = new Map<string, HeatBucket>();
+  for (let i = count - 1; i >= 0; i--) {
+    days.set(toDateKey(localDay(end, -i)), { tokens: 0, requests: 0, costUsd: 0 });
+  }
+  return days;
+}
+
+function toLeveledHeatmap(entries: Array<[string, HeatBucket]>, withCost = true): HeatmapDay[] {
+  const nz = entries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
+  const q25 = nz[Math.floor(nz.length * 0.25)] ?? 1;
+  const q50 = nz[Math.floor(nz.length * 0.5)] ?? 1;
+  const q80 = nz[Math.floor(nz.length * 0.8)] ?? 1;
+  return entries.map(([date, v]) => {
+    let level: 0 | 1 | 2 | 3 | 4 = 0;
+    if (v.tokens > 0) {
+      if (v.tokens >= q80) level = 4;
+      else if (v.tokens >= q50) level = 3;
+      else if (v.tokens >= q25) level = 2;
+      else level = 1;
+    }
+    if (!withCost) return { date, tokens: v.tokens, requests: v.requests, level };
+    return {
+      date,
+      tokens: v.tokens,
+      requests: v.requests,
+      costUsd: Number(v.costUsd.toFixed(4)),
+      level
+    };
+  });
+}
+
 export class SqliteAnalyticsService {
   private readonly dbCache = new Map<string, ParsedConversationDb>();
   private readonly historicalCache = new Map<string, ParsedConversationDb>();
@@ -1778,16 +1825,6 @@ export class SqliteAnalyticsService {
     preferredConversationId?: string,
     options?: { strict?: boolean; preloadedSummaries?: ReturnType<SqliteAnalyticsService['readSummariesMap']> }
   ): SessionMetrics | null {
-    const summaries = options?.preloadedSummaries ?? this.readSummariesMap();
-
-    // 统计每个父会话的子智能体数量
-    const subagentCounts = new Map<string, number>();
-    for (const s of summaries.values()) {
-      if (s.parentConversationId) {
-        subagentCounts.set(s.parentConversationId, (subagentCounts.get(s.parentConversationId) ?? 0) + 1);
-      }
-    }
-
     const strict = Boolean(options?.strict);
     const targetId =
       preferredConversationId !== undefined
@@ -1795,6 +1832,15 @@ export class SqliteAnalyticsService {
         : strict
           ? ''
           : process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || '';
+
+    if (strict && !targetId) return null;
+    const summaries = options?.preloadedSummaries ?? this.readSummariesMap();
+    // 每次只取一个目标，避免为全部历史会话建父子计数表。
+    const childCount = (id: string): number => {
+      let count = 0;
+      for (const row of summaries.values()) if (row.parentConversationId === id) count++;
+      return count;
+    };
 
     if (targetId) {
       if (!isSafeConversationId(targetId)) {
@@ -1809,7 +1855,7 @@ export class SqliteAnalyticsService {
             'desktop',
             parsed,
             summaries.get(targetId),
-            subagentCounts.get(targetId) ?? 0
+            childCount(targetId)
           );
         }
       }
@@ -1822,8 +1868,6 @@ export class SqliteAnalyticsService {
       }
       // 严格模式（如新建会话尚无本地生成记录）：直接返回 null 绝不误读旧会话！
       if (strict) return null;
-    } else if (strict) {
-      return null;
     }
 
     // 未指定且非严格模式时，优先取最近修改的非子代理桌面端会话
@@ -1841,7 +1885,7 @@ export class SqliteAnalyticsService {
       chosen.source,
       parsed,
       summaries.get(chosen.conversationId),
-      subagentCounts.get(chosen.conversationId) ?? 0
+      childCount(chosen.conversationId)
     );
   }
 
@@ -1894,16 +1938,7 @@ export class SqliteAnalyticsService {
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, maxSessions);
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const dayMap = new Map<string, { tokens: number; requests: number; costUsd: number }>();
-    const dayKeys: string[] = [];
-    for (let i = 370; i >= 0; i--) {
-      const d = new Date(today.getTime() - i * 86_400_000);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      dayKeys.push(key);
-      dayMap.set(key, { tokens: 0, requests: 0, costUsd: 0 });
-    }
+    const dayMap = heatCalendar();
 
     let scannedSessions = 0;
     let totalRequests = 0;
@@ -1957,7 +1992,7 @@ export class SqliteAnalyticsService {
 
         const tsMs = g.timestampMs ?? Math.max(0, fallbackMs - (parsed.generations.length - 1 - i) * 15_000);
         const d = new Date(tsMs);
-        const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const dateKey = toDateKey(d);
         const bucket = dayMap.get(dateKey);
         if (bucket) {
           bucket.tokens += reqTokens;
@@ -1994,31 +2029,7 @@ export class SqliteAnalyticsService {
       }
     }
 
-    const nonZeroTokens = dayKeys
-      .map((k) => dayMap.get(k)?.tokens ?? 0)
-      .filter((n) => n > 0)
-      .sort((a, b) => a - b);
-    const p25 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.25)] ?? 1;
-    const p50 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.5)] ?? 1;
-    const p80 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.8)] ?? 1;
-
-    const heatmap: HeatmapDay[] = dayKeys.map((date) => {
-      const b = dayMap.get(date) ?? { tokens: 0, requests: 0, costUsd: 0 };
-      let level: 0 | 1 | 2 | 3 | 4 = 0;
-      if (b.tokens > 0) {
-        if (b.tokens >= p80) level = 4;
-        else if (b.tokens >= p50) level = 3;
-        else if (b.tokens >= p25) level = 2;
-        else level = 1;
-      }
-      return {
-        date,
-        tokens: b.tokens,
-        requests: b.requests,
-        costUsd: Number(b.costUsd.toFixed(4)),
-        level
-      };
-    });
+    const heatmap = toLeveledHeatmap([...dayMap]);
 
     allReqs.sort((a, b) => b.timestampMs - a.timestampMs);
     const totalPrompt = totalInput + totalCache;
@@ -2066,16 +2077,7 @@ export class SqliteAnalyticsService {
     >();
 
     // 初始化近 53 周（371 天）热力图桶
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const dayMap = new Map<string, { tokens: number; requests: number }>();
-    const dayKeys: string[] = [];
-    for (let i = 370; i >= 0; i--) {
-      const d = new Date(today.getTime() - i * 86_400_000);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      dayKeys.push(key);
-      dayMap.set(key, { tokens: 0, requests: 0 });
-    }
+    const dayMap = heatCalendar();
 
     let desktopSessions = 0;
     let cliSessions = 0;
@@ -2103,7 +2105,7 @@ export class SqliteAnalyticsService {
       const summary = summaries.get(file.conversationId);
       const sessionMs = summary?.lastModifiedMs || parsed.lastTimestampMs || file.mtimeMs;
       const d = new Date(sessionMs);
-      const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const dateKey = toDateKey(d);
       const dayBucket = dayMap.get(dateKey);
 
       let sessionTokens = 0;
@@ -2175,26 +2177,7 @@ export class SqliteAnalyticsService {
       }
     }
 
-    // 计算 5 档热力强度
-    const nonZeroTokens = dayKeys
-      .map((k) => dayMap.get(k)?.tokens ?? 0)
-      .filter((n) => n > 0)
-      .sort((a, b) => a - b);
-    const p25 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.25)] ?? 1;
-    const p50 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.5)] ?? 1;
-    const p80 = nonZeroTokens[Math.floor(nonZeroTokens.length * 0.8)] ?? 1;
-
-    const heatmap: HeatmapDay[] = dayKeys.map((date) => {
-      const b = dayMap.get(date) ?? { tokens: 0, requests: 0 };
-      let level: 0 | 1 | 2 | 3 | 4 = 0;
-      if (b.tokens > 0) {
-        if (b.tokens >= p80) level = 4;
-        else if (b.tokens >= p50) level = 3;
-        else if (b.tokens >= p25) level = 2;
-        else level = 1;
-      }
-      return { date, tokens: b.tokens, requests: b.requests, level };
-    });
+    const heatmap = toLeveledHeatmap([...dayMap], false);
 
     const models: ModelUsageRow[] = [...modelAgg.entries()]
       .map(([modelName, agg]) => {
@@ -2256,26 +2239,12 @@ export class SqliteAnalyticsService {
 
     const now = new Date();
     const nowMs = now.getTime();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const rangeStartMs =
-      range === 'today'
-        ? todayStart
-        : range === '7d'
-          ? todayStart - 6 * 86_400_000
-          : range === '30d'
-            ? todayStart - 29 * 86_400_000
-            : 0;
-
-    const toDateKey = (d: Date): string =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-    const endDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const start53w = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate());
-    start53w.setDate(endDay.getDate() - 364 - endDay.getDay());
-    const heatMap53w = new Map<string, { tokens: number; requests: number; costUsd: number }>();
-    for (let cursor = new Date(start53w); cursor <= endDay; cursor.setDate(cursor.getDate() + 1)) {
-      heatMap53w.set(toDateKey(cursor), { tokens: 0, requests: 0, costUsd: 0 });
-    }
+    const endDay = localDay(now);
+    const todayKey = toDateKey(endDay);
+    const rangeStartMs = range === 'today' ? endDay.getTime() : range === '7d' ? localDay(now, -6).getTime()
+      : range === '30d' ? localDay(now, -29).getTime() : 0;
+    // 仪表盘从第 53 周的周日开始，两个旧接口则固定显示 371 天。
+    const heatMap53w = heatCalendar(endDay, 365 + endDay.getDay());
 
     // 今日 24h × 15min 精细热力切片（96 格）
     const todayQuarterSlots: NonNullable<RichUsageDashboardData['todayQuarterSlots']> = [];
@@ -2301,7 +2270,7 @@ export class SqliteAnalyticsService {
       NonNullable<RichUsageDashboardData['weeklyHourMatrix']>[number]
     >();
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      const d = localDay(endDay, -i);
       const key = toDateKey(d);
       weeklyHourMap.set(key, {
         date: key,
@@ -2400,13 +2369,13 @@ export class SqliteAnalyticsService {
     } else if (trendGranularity === 'day') {
       const days = range === '7d' ? 7 : 30;
       for (let i = days - 1; i >= 0; i--) {
-        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+        const d = localDay(endDay, -i);
         const k = toDateKey(d);
         trendMap.set(k, makeTrendEntry(`${d.getMonth() + 1}/${d.getDate()}`));
       }
     } else {
       for (let w = 15; w >= 0; w--) {
-        const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - w * 7);
+        const d = localDay(endDay, -w * 7);
         const k = `W${15 - w}`;
         trendMap.set(k, makeTrendEntry(`${d.getMonth() + 1}/${d.getDate()}`));
       }
@@ -2561,7 +2530,7 @@ export class SqliteAnalyticsService {
         }
         activeDayTokens.set(dKey, (activeDayTokens.get(dKey) ?? 0) + tok);
 
-        if (ts >= todayStart && ts < todayStart + 86_400_000) {
+        if (dKey === todayKey) {
           const qIdx = dObj.getHours() * 4 + Math.floor(dObj.getMinutes() / 15);
           const qSlot = todayQuarterSlots[qIdx];
           if (qSlot) {
@@ -2641,7 +2610,7 @@ export class SqliteAnalyticsService {
         } else if (trendGranularity === 'day') {
           tKey = dKey;
         } else {
-          const daysAgo = Math.floor((endDay.getTime() - new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate()).getTime()) / 86_400_000);
+          const daysAgo = calendarDaysAgo(endDay, dObj);
           const wAgo = Math.floor(daysAgo / 7);
           if (wAgo >= 0 && wAgo < 16) tKey = `W${15 - wAgo}`;
         }
@@ -2729,7 +2698,7 @@ export class SqliteAnalyticsService {
 
     let currentStreakDays = 0;
     for (let i = 0; i < 365; i++) {
-      const d = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - i);
+      const d = localDay(endDay, -i);
       if ((activeDayTokens.get(toDateKey(d)) ?? 0) > 0) {
         currentStreakDays++;
       } else if (i === 0) {
@@ -2762,8 +2731,9 @@ export class SqliteAnalyticsService {
     }
 
     const allNonZeroDates = [...activeDayTokens.entries()].filter(([, v]) => v > 0).map(([k]) => k).sort();
-    const earliestActiveMs = allNonZeroDates.length > 0 ? Date.parse(`${allNonZeroDates[0]}T00:00:00`) : nowMs;
-    const activeSpanDays = Math.ceil((nowMs - earliestActiveMs) / 86_400_000);
+    const activeSpanDays = allNonZeroDates.length
+      ? calendarDaysAgo(endDay, new Date(allNonZeroDates[0] + 'T00:00:00')) + Number(nowMs > endDay.getTime())
+      : 0;
     const heatmapMode: '53w' | 'recent_28d' = activeSpanDays <= 35 && range !== 'all' ? 'recent_28d' : '53w';
 
     const all53wEntries = [...heatMap53w.entries()];
@@ -2771,29 +2741,6 @@ export class SqliteAnalyticsService {
       heatmapMode === 'recent_28d'
         ? all53wEntries.slice(-28)
         : all53wEntries;
-
-    const toLeveledHeatmap = (entries: Array<[string, { tokens: number; requests: number; costUsd: number }]>): HeatmapDay[] => {
-      const nz = entries.map(([, v]) => v.tokens).filter((v) => v > 0).sort((a, b) => a - b);
-      const q25 = nz[Math.floor(nz.length * 0.25)] ?? 1;
-      const q50 = nz[Math.floor(nz.length * 0.5)] ?? 1;
-      const q80 = nz[Math.floor(nz.length * 0.8)] ?? 1;
-      return entries.map(([date, v]) => {
-        let level: 0 | 1 | 2 | 3 | 4 = 0;
-        if (v.tokens > 0) {
-          if (v.tokens >= q80) level = 4;
-          else if (v.tokens >= q50) level = 3;
-          else if (v.tokens >= q25) level = 2;
-          else level = 1;
-        }
-        return {
-          date,
-          tokens: v.tokens,
-          requests: v.requests,
-          costUsd: Number(v.costUsd.toFixed(4)),
-          level
-        };
-      });
-    };
 
     const heatmap: HeatmapDay[] = toLeveledHeatmap(rawHeatEntries);
     const heatmap53w: HeatmapDay[] = toLeveledHeatmap(all53wEntries);
