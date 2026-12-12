@@ -71,7 +71,7 @@ import {
   type FastActionOutputState,
   type SettingsSectionId
 } from './settings-view.js';
-import { renderWorkbenchHeader } from './settings-controls.js';
+import { nextTabIndex, renderWorkbenchHeader } from './settings-controls.js';
 import {
   parseLegacyBenchmarkMarkdown,
   renderFastActionPanelContent
@@ -1552,6 +1552,8 @@ function teardownDynamicWidgets(): void {
 function render(): void {
   if (isGlobalComposing) { deferredBackgroundRender = true; return; }
   // 整页重建前记录当前滚动位置，切换开关或异步刷新后恢复视口不跳变
+  const restoreTopTab = document.activeElement?.classList?.contains?.('ps-tab-btn');
+  const restoreSection = document.activeElement?.classList?.contains?.('ps-nav-item');
   const savedWinScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
   const savedMainScrollTop = (document.querySelector?.('.ps-main') as HTMLElement | null)?.scrollTop ?? 0;
   const savedSidebarScrollTop = (document.querySelector?.('.ps-sidebar') as HTMLElement | null)?.scrollTop ?? 0;
@@ -1674,7 +1676,7 @@ function render(): void {
       syncedAtLabel: uiText('topbar.updated', undefined, '更新于'),
       esc
     })}
-    <div id="tab-content" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
+    <div id="tab-content" role="tabpanel" aria-labelledby="ps-tab-${activeTab}" tabindex="0" class="${activeTab === 'settings' ? 'ps-tab-content-settings' : 'ps-page-wrap'}">${bodyHtml}</div>
     ${cliDialogHtml}
   `;
 
@@ -1734,6 +1736,17 @@ function render(): void {
     if (targetBtn && !targetBtn.disabled) {
       targetBtn.closest<HTMLElement>('.ps-folder-row')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       targetBtn.focus({ preventScroll: true });
+    }
+  }
+  // 全量渲染会替换焦点节点，只恢复此前正操作的导航，弹窗优先。
+  if (!showCliDialog && restoreTopTab) document.querySelector<HTMLElement>('.ps-tab-btn.is-active')?.focus({ preventScroll: true });
+  if (activeTab === 'settings') {
+    const current = document.querySelector?.<HTMLElement>('.ps-nav-item.is-active');
+    const rail = current?.closest?.<HTMLElement>('.ps-nav');
+    if (!showCliDialog && restoreSection) current?.focus({ preventScroll: true });
+    if (current && rail && rail.scrollWidth > rail.clientWidth) {
+      const offset = current.getBoundingClientRect().left - rail.getBoundingClientRect().left;
+      rail.scrollLeft += offset - (rail.clientWidth - current.offsetWidth) / 2;
     }
   }
   if (savedMainScrollTop > 0) {
@@ -1835,7 +1848,7 @@ function bindSettingsJumps(container: ParentNode): void {
         openDesktopDrawerId = isScrollAnchor ? null : targetDrawer;
         render();
         if (isScrollAnchor && targetDrawer) {
-          document.getElementById(targetDrawer)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          document.getElementById(targetDrawer)?.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
         }
         if (targetDrawer === 'settings-folders-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyFoldersTip) void controlTaxonomy('get', {}, 'folders');
         if (targetDrawer === 'settings-autorules-drawer' && taxonomyStore === null && !taxonomyLoading && !taxonomyRulesTip) void controlTaxonomy('get');
@@ -1867,6 +1880,15 @@ function syncSettingsSearchDom(): void {
 }
 
 function bindEvents(data: OverviewPayload): void {
+  // 上下方向留给页面滚动；方向键移动沿用点按流程，保留原有懒加载与配置草稿。
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.ps-tab-btn')];
+  tabs.forEach((tab, index) => tab.addEventListener('keydown', (event) => {
+    if (event.isComposing || isGlobalComposing || event.keyCode === 229 || event.metaKey || event.altKey || event.ctrlKey) return;
+    const target = nextTabIndex(index, tabs.length, event.key);
+    if (target === null) return;
+    event.preventDefault();
+    if (target !== index) tabs[target].click();
+  }));
   // 顶栏跨 Tab 公共交互：页签切换、全局刷新与快捷主题切换
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.tab-btn, .jump-tab-btn')) {
     btn.addEventListener('click', () => {
@@ -2124,7 +2146,12 @@ function bindEvents(data: OverviewPayload): void {
     if (!isGlobalComposing) syncSettingsSearchDom();
   });
   search?.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !isGlobalComposing && !event.isComposing && event.keyCode !== 229) {
+    if (isGlobalComposing || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'ArrowDown' && settingsSearchQuery.trim()) {
+      const first = document.querySelector<HTMLElement>('#settings-search-results .settings-search-jump-btn');
+      if (first) { event.preventDefault(); first.focus(); }
+    }
+    if (event.key === 'Escape') {
       event.preventDefault();
       clearSettingsSearch();
     }

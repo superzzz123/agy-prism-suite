@@ -84,6 +84,18 @@ export function renderSettingsIcon(name: SettingsIconName, size = 15, extraClass
   return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
 }
 
+/** 在同组内循环定位。输入法、组合键和非导航键由调用方或浏览器处理。 */
+export function nextTabIndex(index: number, count: number, key: string): number | null {
+  if (count <= 0 || index < 0 || index >= count) return null;
+  switch (key) {
+    case 'Home': return 0;
+    case 'End': return count - 1;
+    case 'ArrowRight': return (index + 1) % count;
+    case 'ArrowLeft': return (index + count - 1) % count;
+    default: return null;
+  }
+}
+
 export function renderWorkbenchHeader(opts: {
   tabs: ReadonlyArray<{ id: string; label: string }>;
   activeTab: string;
@@ -108,11 +120,11 @@ export function renderWorkbenchHeader(opts: {
   } = opts;
   return `
     <header class="ps-header">
-      <nav class="ps-tabs" aria-label="${esc(navAriaLabel)}">
+      <nav class="ps-tabs" role="tablist" aria-label="${esc(navAriaLabel)}">
         ${tabs
           .map(
             (t) =>
-              `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}">${esc(t.label)}</button>`
+              `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}" id="ps-tab-${esc(t.id)}" role="tab" aria-controls="tab-content" aria-selected="${activeTab === t.id}" tabindex="${activeTab === t.id ? 0 : -1}">${esc(t.label)}</button>`
           )
           .join('')}
       </nav>

@@ -30,3 +30,6 @@
 - **支持形态与语言**：桌面全屏工作台主视口（`1160×780`），以简体中文（`zh-CN`）作为代表语言，双主题自动渲染。
 - **实现映射**：所有生产态设置中心与全局总览组件、模块与 8 个页面表面均在 [design/implementation.json](design/implementation.json) 中绑定到 `src/app-ui/settings-controls.ts`、`src/app-ui/settings-view.ts`、`src/app-ui/usage-overview.ts` 与 `src/app-ui/styles.css`。
 - **宿主品牌栏约定**：Antigravity 插件页顶部已内置 `Prism Suite` 图标与名称，工作台顶栏不重复渲染插件 Logo 与标题，全页签保持固定左右锚点与统一高度（`48px`）。
+
+## 工作台导航与窄窗
+主导航用左右键、Home、End 切换，单一 Tab 停靠点关联内容面板。设置分组在窄窗内横向滚动，重绘后将当前分组移入可见区。保留输入法选词、对话框焦点和减弱动态效果偏好。
