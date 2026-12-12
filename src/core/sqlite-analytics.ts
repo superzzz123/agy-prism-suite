@@ -453,33 +453,46 @@ export function buildConversationTurnSummaries(params: {
     return null;
   });
 
-  // 区间右端点单调不减。重复步骤号可能同时命中多轮，取最左命中以保持原有归属。
-  function matchStep(step: number): TurnBucket | undefined {
+  // 单调谓词首次成立的位置；若始终不成立，返回轮次数。
+  function lowerBound(matches: (i: number) => boolean): number {
     let lo = 0;
     let hi = buckets.length;
     while (lo < hi) {
       const mid = lo + Math.floor((hi - lo) / 2);
-      if (buckets[mid].endStepIdx < step) lo = mid + 1;
-      else hi = mid;
+      if (matches(mid)) hi = mid;
+      else lo = mid + 1;
     }
-    const b = buckets[lo];
-    return b && step >= b.startStepIdx && step <= b.endStepIdx ? b : undefined;
+    return lo;
+  }
+
+  function matchStep(step: number): TurnBucket | undefined {
+    // 重复步骤号可能同时命中多轮，右端点单调不减，取最左命中。
+    const b = buckets[lowerBound((i) => buckets[i].endStepIdx >= step)];
+    return b && step >= b.startStepIdx ? b : undefined;
+  }
+
+  let earliest: number[] | undefined;
+  function matchTime(ts: number): TurnBucket | undefined {
+    // 时间戳可能乱序。按需建立后缀最小值，首个全部超时的后缀之前即最后一个可用轮次。
+    if (!earliest) {
+      earliest = new Array<number>(buckets.length);
+      let min = Infinity;
+      for (let i = buckets.length - 1; i >= 0; i--) {
+        const start = bucketStartTs[i];
+        if (start !== null) min = Math.min(min, start - 1000);
+        earliest[i] = min;
+      }
+    }
+    const limits = earliest;
+    return buckets[lowerBound((i) => limits[i] > ts) - 1];
   }
 
   for (const g of generations) {
-    // 末步优先，其余步骤按原顺序回退。时间戳可能乱序，仍按轮次倒查。
+    // 末步优先，其余步骤按原顺序回退，最后按时间查找。
     const indices = g.stepIndices;
     let matched = indices.length ? matchStep(indices[indices.length - 1]) : undefined;
     for (let i = 0; !matched && i + 1 < indices.length; i++) matched = matchStep(indices[i]);
-    if (!matched && g.timestampMs && g.timestampMs > 0) {
-      for (let i = buckets.length - 1; i >= 0; i--) {
-        const startTs = bucketStartTs[i];
-        if (startTs !== null && g.timestampMs >= startTs - 1000) {
-          matched = buckets[i];
-          break;
-        }
-      }
-    }
+    if (!matched && g.timestampMs && g.timestampMs > 0) matched = matchTime(g.timestampMs);
     (matched ?? buckets[buckets.length - 1]).gens.push(g);
   }
 

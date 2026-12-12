@@ -409,3 +409,20 @@ test('58dac27 同一分区优先复用最后修改的空会话，同一时刻保
     }
   }
 });
+
+test('时间回退按轮次取最后一个合格起点，跨过缓存上限仍保留最近 120 轮', () => {
+  for (const n of [1, 119, 120, 121, 500]) {
+    const stepsMeta = Array.from({ length:n }, (_, idx) => ({ idx, stepType:14, status:3, completedMs:null,
+      createdMs:idx % 7 === 0 ? null : 4000 + (idx * 17 % 31) * 2000 }));
+    const generations = Array.from({ length:90 }, (_, i) =>
+      ({ ...generation([],i), timestampMs:3000 + Math.floor(i / 3) * 2000 + (i % 3) - 1 }));
+    const counts = new Array(n).fill(0);
+    for (const g of generations) {
+      const last = stepsMeta.findLastIndex(s => s.createdMs != null && g.timestampMs >= s.createdMs - 1000);
+      counts[last < 0 ? n - 1 : last]++;
+    }
+    const out = analytics.buildConversationTurnSummaries({ stepsMeta, generations });
+    assert.deepEqual(out.map(s => s.generationCount), counts.slice(-120));
+    assert.equal(out.at(-1).turnIndex, n);
+  }
+});
