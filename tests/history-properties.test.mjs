@@ -55,17 +55,17 @@ test('58dac27 跨项目只有最近 15 秒内未编辑且未改标签或分区�
   const now = 200000;
   t.mock.method(Date, 'now', () => now);
   const conversationId = 'draft-session-1';
-  for (const age of [-1, 0, 14999, 15000, 15001]) for (const tagged of bool) for (const moved of bool) {
+  for (const age of [-1, 0, 14999, 15000, 15001]) for (const tagged of bool) for (const folderId of ['a', 'b', null]) {
     for (const project of ['beta', 'alpha']) for (const change of [{}, { title: '人工标题' }, { stepCount: 1 },
       { preview: '消息' }, { hasChildForks: true }, { lastUserInputStepIndex: 0 }, { notFullyIdle: true }]) {
       records.set('dir', [{ conversationId, projectId: 'alpha', projectKey: 'alpha', folderId: 'a', createdAtMs: now - age }]);
       const row = { conversationId, projectId: 'alpha', title: '', stepCount: 0, ...change };
-      const meta = { tags: tagged ? ['keep'] : [], folderId: moved ? 'b' : 'a' };
+      const meta = { tags: tagged ? ['keep'] : [], folderId };
       const hit = find('dir', new Map([[conversationId, row]]), { folders: [], sessions: { [conversationId]: meta } },
         { activeConversationId: conversationId, resolvedProjectId: project, rawProjectKey: project,
           targetFolderId: 'c', targetFolderProjectKey: project });
-      const eligible = age >= 0 && age <= 15000 && !tagged && !moved && !Object.keys(change).length;
-      assert.equal(Boolean(hit), eligible, JSON.stringify({ age, tagged, moved, change, project }));
+      const eligible = age >= 0 && age <= 15000 && !tagged && folderId === 'a' && !Object.keys(change).length;
+      assert.equal(Boolean(hit), eligible, JSON.stringify({ age, tagged, folderId, change, project }));
       assert.equal(Boolean(hit?.canDiscardOnProjectSwitch), eligible && project === 'beta');
     }
   }
@@ -389,6 +389,23 @@ test('86c0573 本地日历跨夏令时不得重复、漏日或漏掉当日最后
       svc.readHistoricalDb = () => ({ generations:[-1, 0].map((n,i) =>
         ({ ...generation([i],i), timestampMs:start.getTime()+n })) });
       assert.equal(svc.getRichUsageDashboard('7d').totalRequests, 1, where);
+    }
+  }
+});
+
+test('58dac27 同一分区优先复用最后修改的空会话，同一时刻保持原遍历顺序', async () => {
+  const { findReusableEmptyConversation: find } = await load('src/cdp-layer/sidecar', 'findReusableEmptyConversation', 'interface CdpTarget {');
+  for (let n = 0; n < 90; n++) {
+    const rows = Array.from({ length:n }, (_, i) => ({
+      conversationId:'row-' + i, title:'', projectId:i % 3 ? 'alpha' : 'beta',
+      stepCount: i % 5 === 0 ? 1 : 0, lastModifiedMs:(i * n) % 13
+    }));
+    for (const order of [rows, rows.toReversed()]) {
+      const expected = order.filter(r => r.projectId === 'alpha' && !r.stepCount)
+        .sort((a,b) => b.lastModifiedMs - a.lastModifiedMs)[0]?.conversationId ?? null;
+      const actual = find('dir', new Map(order.map(r => [r.conversationId, r])), { sessions:{}, folders:[] },
+        { resolvedProjectId:'alpha', rawProjectKey:'alpha', targetFolderProjectKey:'alpha', folderId:null });
+      assert.equal(actual, expected);
     }
   }
 });

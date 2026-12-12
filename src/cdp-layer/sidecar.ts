@@ -130,7 +130,7 @@ function findReusableEmptyConversation(
   scope: { resolvedProjectId: string; rawProjectKey: string; folderId: string | null; targetFolderProjectKey: string }
 ): string | null {
   const folderById = new Map(store.folders.map((folder) => [folder.id, folder]));
-  const candidates: Array<{ conversationId: string; lastModifiedMs: number }> = [];
+  let newest: SummaryRow | undefined;
   for (const row of summariesMap.values()) {
     const meta = store.sessions[row.conversationId];
     if (!isSummaryEmptyConversation(row)) continue;
@@ -138,12 +138,10 @@ function findReusableEmptyConversation(
     if (rowFolderId !== scope.folderId) continue;
     const folderProjectKey = rowFolderId ? (folderById.get(rowFolderId)?.projectKey ?? '') : '';
     if (!matchesProjectScope(row, folderProjectKey, scope.resolvedProjectId, scope.rawProjectKey, scope.targetFolderProjectKey)) continue;
-    candidates.push({ conversationId: row.conversationId, lastModifiedMs: row.lastModifiedMs });
+    // 只需最大值。同一时间保留先出现的会话，与原稳定排序一致。
+    if (!newest || row.lastModifiedMs > newest.lastModifiedMs) newest = row;
   }
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
-    return candidates[0].conversationId;
-  }
+  if (newest) return newest.conversationId;
 
   // 兜底处理刚创建但尚未落盘到 conversation_summaries.db 的极短窗口（连点防重）
   const now = Date.now();
@@ -236,7 +234,8 @@ function findRelocatableBlankConversation(
     const recentList = recentEmptyCreatedByDir.get(storageDir) ?? [];
     const activeRecent = recentList.find((item) => item.conversationId === activeCid);
     const activeMeta = store.sessions[activeCid];
-    const activeFolderId = activeMeta?.folderId ?? activeRecent?.folderId ?? null;
+    // 已有元数据中的空分区代表用户移出了原分区，不能再取创建时的旧分区。
+    const activeFolderId = (activeMeta ? activeMeta.folderId : activeRecent?.folderId) ?? null;
     const isFreshRecentManaged = Boolean(
       activeRecent &&
       isRecentEmptySession(activeRecent, now) &&
@@ -262,7 +261,7 @@ function findRelocatableBlankConversation(
           );
       if (sameProject) {
         // 同项目原地迁移：允许迁移近期托管空壳，或尚未归属分区/标签的原生空白会话；已有手工分区或标签的历史未发言会话不强行拽走
-        if (isFreshRecentManaged || (!activeFolderId && !hasUserAssignedSessionTags(activeMeta))) {
+        if (isFreshRecentManaged || (!activeFolderId && !activeRecent?.folderId && !hasUserAssignedSessionTags(activeMeta))) {
           return { conversationId: activeCid, sameProject: true, canDiscardOnProjectSwitch: false };
         }
       } else if (isFreshRecentManaged) {
@@ -281,7 +280,7 @@ function findRelocatableBlankConversation(
     if (summary && !isSummaryEmptyConversation(summary)) continue;
     if (!isRecentEmptySession(item, now)) continue;
     if (hasUserAssignedSessionTags(meta)) continue;
-    const currentFolderId = meta?.folderId ?? item.folderId;
+    const currentFolderId = meta ? (meta.folderId ?? null) : item.folderId;
     if (currentFolderId !== item.folderId) continue;
     if (currentFolderId === scope.targetFolderId) continue;
     if (isSameProjectRecord(item, summary) && (!bestSameProject || item.createdAtMs > bestSameProject.createdAtMs)) {
