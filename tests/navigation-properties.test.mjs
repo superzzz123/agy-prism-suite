@@ -2,8 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
-const bundle = await build({ entryPoints: ['src/app-ui/settings-controls.ts'], bundle: true, write: false, format: 'esm' });
-const { nextTabIndex, renderWorkbenchHeader } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+async function loadModule(entry) {
+  const result = await build({ entryPoints: [entry], bundle: true, write: false, platform: 'node', format: 'esm' });
+  return import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+}
+
+const { nextTabIndex, renderWorkbenchHeader } = await loadModule('src/app-ui/settings-controls.ts');
 
 test('页签在任意起点双向可逆，首尾有界，非导航键不触发切换', () => {
   for (let n = 1; n <= 128; n++) {
@@ -34,8 +38,7 @@ test('每种活动页和加载状态恰有一个键盘入口，选中项与可�
 });
 
 test('所有三位十六进制颜色展开后保持色值，混杂列表重复归一化不再变化', async () => {
-  const result = await build({ entryPoints: ['src/shared/aurora-preset-core.ts'], bundle: true, write: false, format: 'esm' });
-  const { normalizeAuroraCustomColors } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const { normalizeAuroraCustomColors } = await loadModule('src/shared/aurora-preset-core.ts');
   for (let n = 0; n < 4096; n++) {
     const digits = n.toString(16).padStart(3, '0');
     const short = n % 2 ? ' #' + digits.toUpperCase() + ' ' : digits;
@@ -49,8 +52,7 @@ test('所有三位十六进制颜色展开后保持色值，混杂列表重复�
 });
 
 test('插件语言的大小写和首尾空格不改变语言映射，归一化结果可再次作为输入', async () => {
-  const result = await build({ entryPoints: ['src/i18n/locale-utils.ts'], bundle: true, write: false, format: 'esm' });
-  const { normalizePluginLocale } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const { normalizePluginLocale } = await loadModule('src/i18n/locale-utils.ts');
   for (const [target, aliases] of Object.entries({
     'zh-CN': ['', 'zh', 'zh-CN', 'zh-Hans', 'zh-SG'],
     'zh-TW': ['zh-Hant', 'zh-Hant-TW', 'zh-MO', 'zh-HK', 'zh-TW'],
@@ -59,6 +61,65 @@ test('插件语言的大小写和首尾空格不改变语言映射，归一化�
     for (const tag of aliases) for (const input of [tag, tag.toUpperCase(), ' ' + tag.toLowerCase() + '\t']) {
       assert.equal(normalizePluginLocale(input), target);
       assert.equal(normalizePluginLocale(normalizePluginLocale(input)), target);
+    }
+  }
+});
+
+test('77262c4、553fbb1：任意组合输入序列在失焦时只执行最后一次刷新，解绑后事件无效', async () => {
+  const { ImeCompositionGuard } = await loadModule('src/cdp-layer/ux-polish.ts');
+  // 枚举五步事件序列，覆盖刷新覆盖、文档与窗口失焦、重复解绑。
+  const actions = ['compositionstart', 'compositionend', 'blur', 'window', 'schedule', 'detach'];
+  for (let sequence = 0; sequence < actions.length ** 5; sequence++) {
+    const target = Object.assign(new EventTarget(), { defaultView: new EventTarget() });
+    const guard = new ImeCompositionGuard();
+    const detach = guard.attach(target);
+    const received = [];
+    const expected = [];
+    let attached = true;
+    let queue = null;
+    for (let i = 0; i < 5; i++) {
+      const action = actions[Math.floor(sequence / actions.length ** i) % actions.length];
+      if (action === 'schedule') {
+        guard.scheduleOrRun(() => received.push(i));
+        if (queue) queue.push(i);
+        else expected.push(i);
+      } else if (action === 'detach') {
+        detach();
+        attached = false;
+        queue = null;
+      } else {
+        if (action === 'window') target.defaultView.dispatchEvent(new Event('blur'));
+        else target.dispatchEvent(new Event(action));
+        if (attached && action === 'compositionstart') queue ??= [];
+        else if (attached) {
+          if (queue?.length) expected.push(queue.at(-1));
+          queue = null;
+        }
+      }
+      assert.equal(guard.isComposing(), queue !== null);
+      assert.deepEqual(received, expected);
+    }
+    detach();
+  }
+});
+
+test('3b8447d：长按丢失抬起事件后，超时或新的正文点击都能解除旧锁', async () => {
+  const { ModelHoldGuard } = await loadModule('src/cdp-layer/model-hold-guard.ts');
+  for (const start of [0, 1000, 1000000]) for (const delay of [420, 800, 1024]) {
+    for (const recovery of ['timeout', 'same-pointer', 'other-pointer']) {
+      const guard = new ModelHoldGuard({ visualDelayMs: 90, triggerMs: delay });
+      const press = { now:start, pointerId:5, button:0, isPrimary:true, hasModifier:false, isModelTrigger:true,
+        isNativeMenuOpen:false, isModelLabOpen:false, isInModelLab:false, isBypassed:false, isEnabled:true,
+        isImeComposing:false, clientX:150, clientY:115, triggerRect:{left:100, top:100, right:220, bottom:132} };
+      assert.equal(guard.onPointerDown(press).action, 'start_hold');
+      const tick = start + delay + 100;
+      assert.equal(guard.onTick(tick).triggered, true);
+      const now = tick + (recovery === 'timeout' ? 16000 : 300);
+      const outside = { ...press, now, pointerId:recovery === 'other-pointer' ? 7 : 5,
+        isModelTrigger:false, clientX:400, clientY:200, triggerRect:null };
+      if (recovery !== 'timeout') guard.onPointerDown(outside);
+      assert.equal(guard.onClick({ ...outside, now:now+100 }).swallow, false);
+      assert.equal(guard.isTriggeredHeld(now+100), false);
     }
   }
 });
