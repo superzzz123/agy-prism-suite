@@ -32,3 +32,33 @@ test('每种活动页和加载状态恰有一个键盘入口，选中项与可�
     assert.ok(entries.find(x => x.includes('tabindex="0"')).includes('data-tab="' + tab.id + '"'));
   }
 });
+
+test('所有三位十六进制颜色展开后保持色值，混杂列表重复归一化不再变化', async () => {
+  const result = await build({ entryPoints: ['src/shared/aurora-preset-core.ts'], bundle: true, write: false, format: 'esm' });
+  const { normalizeAuroraCustomColors } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  for (let n = 0; n < 4096; n++) {
+    const digits = n.toString(16).padStart(3, '0');
+    const short = n % 2 ? ' #' + digits.toUpperCase() + ' ' : digits;
+    const colors = [short, '#123456', '987', '#fff', '123abc', '#432'];
+    const actual = normalizeAuroraCustomColors([null, 'oops!', {}, ...colors.slice(0, n % 6 + 1)]);
+    assert.equal(actual[0], '#' + [...digits].map(c => c + c).join(''));
+    assert.ok(actual.length >= 2 && actual.length <= 5);
+    assert.ok(actual.every(c => /^#[0-9a-f]{6}$/.test(c)));
+    assert.deepEqual(normalizeAuroraCustomColors(actual), actual);
+  }
+});
+
+test('插件语言的大小写和首尾空格不改变语言映射，归一化结果可再次作为输入', async () => {
+  const result = await build({ entryPoints: ['src/i18n/locale-utils.ts'], bundle: true, write: false, format: 'esm' });
+  const { normalizePluginLocale } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  for (const [target, aliases] of Object.entries({
+    'zh-CN': ['', 'zh', 'zh-CN', 'zh-Hans', 'zh-SG'],
+    'zh-TW': ['zh-Hant', 'zh-Hant-TW', 'zh-MO', 'zh-HK', 'zh-TW'],
+    en: ['en', 'en-GB', 'fr', 'es', 'ja-JP'],
+  })) {
+    for (const tag of aliases) for (const input of [tag, tag.toUpperCase(), ' ' + tag.toLowerCase() + '\t']) {
+      assert.equal(normalizePluginLocale(input), target);
+      assert.equal(normalizePluginLocale(normalizePluginLocale(input)), target);
+    }
+  }
+});
