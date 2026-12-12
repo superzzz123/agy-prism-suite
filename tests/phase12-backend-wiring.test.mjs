@@ -1648,11 +1648,14 @@ test('P0-5: 注入脚本具备顶层 Frame 守卫且子 iframe 无法在 mainCon
   assert.equal(crossOriginWin.__AGY_PRISM_L2_CONFIG__, undefined, '跨域异常 iframe 必须 fail-closed');
   assert.equal(crossOriginWin.__p05Booted, undefined);
 
-  const topWin = {};
-  topWin.top = topWin;
-  vm.runInNewContext(scriptSrc, { window: topWin });
-  assert.equal(topWin.__p05Booted, true, '顶层窗口必须正常引导');
-  assert.equal(topWin.__AGY_PRISM_L2_CONFIG__?.docGen, 'secret-doc-gen-p05');
+  // e215fa9 连续切换文档时，每个顶层页面都应独立引导并保留本次文档标识。
+  for (const generation of ['secret-doc-gen-p05', ...Array.from({ length: 16 }, (_, i) => 'fixture-' + i)]) {
+    const topWin = {};
+    topWin.top = topWin;
+    vm.runInNewContext(sidecar.buildInjectSource(DEFAULT_SETTINGS, generation), { window: topWin });
+    assert.equal(topWin.__p05Booted, true, '顶层窗口必须正常引导');
+    assert.equal(topWin.__AGY_PRISM_L2_CONFIG__?.docGen, generation);
+  }
 
   // 2. Sidecar Runtime.bindingCalled 绝不允许子 iframe 在 mainContextId === null 窗口期内抢占并锁死 mainContextId
   const originalWebSocket = globalThis.WebSocket;

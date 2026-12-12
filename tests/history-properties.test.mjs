@@ -305,3 +305,38 @@ test('文件树刷新只移除缺失的直接子项及后代，保留同名前�
     }
   }
 });
+
+test('859d5ad 常用标题分组规则对大小写、数字和不同分隔符保持准确匹配', async () => {
+  const { normalizeTaxonomyStore, upsertAutoRule, evaluateAutoRules } = await load('src/core/session-taxonomy');
+  for (const prefix of ['Work', 'bug', '笔记']) for (const sep of ['-', '_', ' ']) {
+    const { store, rule } = upsertAutoRule(normalizeTaxonomyStore(null), {
+      name: '编号', enabled: true, matchType: 'regex', pattern: '^(' + prefix + ')' + sep + '[0-9]{2}$', addTags: []
+    });
+    for (let n = 0; n < 125; n++) {
+      const hits = evaluateAutoRules(prefix.toUpperCase() + sep + n, 'demo', store).matchedRuleIds;
+      assert.deepEqual(hits, n >= 10 && n < 100 ? [rule.id] : []);
+    }
+  }
+});
+
+test('c423e8c 提示管理器销毁后无残留定时任务，重复销毁幂等', async (t) => {
+  const { HostToastManager } = await load('src/cdp-layer/host-toast');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.window = { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} };
+  try {
+    for (let n = 0; n <= 25; n++) {
+      const manager = new HostToastManager({ isDark: () => false });
+      const seen = [];
+      for (let i = 1; i <= 25; i++) manager.scheduleTimer(() => seen.push(i), i);
+      t.mock.timers.tick(n);
+      assert.equal(manager.pendingTimers.size, 25 - n);
+      manager.destroy();
+      manager.destroy();
+      t.mock.timers.tick(30);
+      assert.deepEqual(seen, Array.from({ length: n }, (_, i) => i + 1));
+      assert.equal(manager.pendingTimers.size, 0);
+    }
+  } finally {
+    delete globalThis.window;
+  }
+});
