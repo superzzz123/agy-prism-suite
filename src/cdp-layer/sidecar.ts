@@ -67,6 +67,12 @@ interface RecentEmptySessionRecord {
 const RECENT_EMPTY_SESSION_TTL_MS = 15_000;
 const recentEmptyCreatedByDir = new Map<string, RecentEmptySessionRecord[]>();
 
+// 系统时间回拨时无法确认会话的新鲜度，不将其作为可迁移或清理的临时空壳。
+function isRecentEmptySession(item: RecentEmptySessionRecord, now: number): boolean {
+  const age = now - item.createdAtMs;
+  return age >= 0 && age <= RECENT_EMPTY_SESSION_TTL_MS;
+}
+
 function isSummaryEmptyConversation(row: SummaryRow): boolean {
   if (row.parentConversationId?.trim()) return false;
   if (row.forkedFromConversationId?.trim() || row.hasChildForks) return false;
@@ -154,7 +160,7 @@ function findReusableEmptyConversation(
     const summary = summariesMap.get(item.conversationId);
     const meta = store.sessions[item.conversationId];
     if (summary && !isSummaryEmptyConversation(summary)) continue;
-    if (!summary && now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
+    if (!summary && !isRecentEmptySession(item, now)) continue;
     fresh.push(item);
     const currentFolderId = meta ? (meta.folderId ?? null) : item.folderId;
     if (currentFolderId !== scope.folderId) continue;
@@ -233,7 +239,7 @@ function findRelocatableBlankConversation(
     const activeFolderId = activeMeta?.folderId ?? activeRecent?.folderId ?? null;
     const isFreshRecentManaged = Boolean(
       activeRecent &&
-      now - activeRecent.createdAtMs <= RECENT_EMPTY_SESSION_TTL_MS &&
+      isRecentEmptySession(activeRecent, now) &&
       (!activeSummary || isSummaryEmptyConversation(activeSummary)) &&
       !hasUserAssignedSessionTags(activeMeta) &&
       activeFolderId === activeRecent.folderId
@@ -273,7 +279,7 @@ function findRelocatableBlankConversation(
     const summary = summariesMap.get(item.conversationId);
     const meta = store.sessions[item.conversationId];
     if (summary && !isSummaryEmptyConversation(summary)) continue;
-    if (now - item.createdAtMs > RECENT_EMPTY_SESSION_TTL_MS) continue;
+    if (!isRecentEmptySession(item, now)) continue;
     if (hasUserAssignedSessionTags(meta)) continue;
     const currentFolderId = meta?.folderId ?? item.folderId;
     if (currentFolderId !== item.folderId) continue;

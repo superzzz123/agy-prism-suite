@@ -399,7 +399,7 @@ export function buildConversationTurnSummaries(params: {
   const forkBase = typeof params.forkBase === 'number' && params.forkBase > 0 ? params.forkBase : 0;
   const sortedSteps = [...(params.stepsMeta ?? [])].sort((a, b) => a.idx - b.idx);
 
-  const userSteps = sortedSteps.filter((s) => s.stepType === USER_INPUT_STEP_TYPE);
+  const userSteps: (ParsedStepMeta | null)[] = sortedSteps.filter((s) => s.stepType === USER_INPUT_STEP_TYPE);
   let maxStepIdx = sortedSteps.length > 0 ? sortedSteps[sortedSteps.length - 1].idx : 0;
   for (const g of generations) {
     for (const si of g.stepIndices) {
@@ -416,32 +416,20 @@ export function buildConversationTurnSummaries(params: {
     gens: DecodedGeneration[];
   }
 
-  const buckets: TurnBucket[] = [];
-  if (userSteps.length > 0) {
-    for (let i = 0; i < userSteps.length; i++) {
-      const startIdx = userSteps[i].idx;
-      const endIdx = i + 1 < userSteps.length ? userSteps[i + 1].idx - 1 : Math.max(maxStepIdx, startIdx);
-      buckets.push({
-        turnIndex: i + 1,
-        startStepIdx: startIdx,
-        endStepIdx: Math.max(startIdx, endIdx),
-        userStep: userSteps[i],
-        steps: [],
-        gens: []
-      });
-    }
-  } else if (generations.length > 0) {
-    const startIdx = sortedSteps[0]?.idx ?? 0;
-    buckets.push({
-      turnIndex: 1,
-      startStepIdx: startIdx,
-      endStepIdx: Math.max(maxStepIdx, startIdx),
-      userStep: null,
+  // 无用户步骤的旧记录仍合并为一轮。
+  if (!userSteps.length && generations.length) userSteps.push(null);
+  const buckets = userSteps.map<TurnBucket>((userStep, i) => {
+    const startStepIdx = userStep?.idx ?? sortedSteps[0]?.idx ?? 0;
+    const next = userSteps[i + 1];
+    return {
+      turnIndex: i + 1,
+      startStepIdx,
+      endStepIdx: Math.max(startStepIdx, next ? next.idx - 1 : maxStepIdx),
+      userStep,
       steps: [],
       gens: []
-    });
-  }
-
+    };
+  });
   if (buckets.length === 0) return [];
 
   // 1. 将 steps 分配进各轮次区间（单指针 O(S + T)）
@@ -465,27 +453,24 @@ export function buildConversationTurnSummaries(params: {
     return null;
   });
 
-  // 2. 将每条 generation 严格归属到唯一轮次（优先 stepIndices，次选时间戳，兜底末轮）
-  for (const g of generations) {
-    let matched: TurnBucket | null = null;
-    if (g.stepIndices.length > 0) {
-      const anchorStep = g.stepIndices[g.stepIndices.length - 1];
-      for (const b of buckets) {
-        if (anchorStep >= b.startStepIdx && anchorStep <= b.endStepIdx) {
-          matched = b;
-          break;
-        }
-      }
-      if (!matched) {
-        for (const si of g.stepIndices) {
-          const hit = buckets.find((b) => si >= b.startStepIdx && si <= b.endStepIdx);
-          if (hit) {
-            matched = hit;
-            break;
-          }
-        }
-      }
+  // 区间右端点单调不减。重复步骤号可能同时命中多轮，取最左命中以保持原有归属。
+  function matchStep(step: number): TurnBucket | undefined {
+    let lo = 0;
+    let hi = buckets.length;
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      if (buckets[mid].endStepIdx < step) lo = mid + 1;
+      else hi = mid;
     }
+    const b = buckets[lo];
+    return b && step >= b.startStepIdx && step <= b.endStepIdx ? b : undefined;
+  }
+
+  for (const g of generations) {
+    // 末步优先，其余步骤按原顺序回退。时间戳可能乱序，仍按轮次倒查。
+    const indices = g.stepIndices;
+    let matched = indices.length ? matchStep(indices[indices.length - 1]) : undefined;
+    for (let i = 0; !matched && i + 1 < indices.length; i++) matched = matchStep(indices[i]);
     if (!matched && g.timestampMs && g.timestampMs > 0) {
       for (let i = buckets.length - 1; i >= 0; i--) {
         const startTs = bucketStartTs[i];
@@ -564,7 +549,6 @@ export function buildConversationTurnSummaries(params: {
     let completedAtMs: number | null = null;
     let lastPlannerStep: ParsedStepMeta | null = null;
     let lastActiveStep: ParsedStepMeta | null = null;
-    let hasUnfinishedAfterPlanner = false;
     let lastCompletedPlannerIdx = -1;
 
     for (const s of activeSteps) {
@@ -580,20 +564,11 @@ export function buildConversationTurnSummaries(params: {
         }
       }
     }
-    for (const s of activeSteps) {
-      if ((s.status === 1 || s.status === 2 || s.status === 8) && s.idx >= lastCompletedPlannerIdx) {
-        hasUnfinishedAfterPlanner = true;
-        break;
-      }
-    }
-
-    const plannerEnd = lastPlannerStep?.completedMs ?? lastPlannerStep?.createdMs ?? null;
-    if (plannerEnd !== null && (completedAtMs === null || plannerEnd > completedAtMs)) {
-      completedAtMs = plannerEnd;
-    }
-    if (completedAtMs === null && lastGenEndTs !== null) {
-      completedAtMs = lastGenEndTs;
-    }
+    const hasUnfinishedAfterPlanner = isLastBucket && activeSteps.some(
+      (s) => s.idx >= lastCompletedPlannerIdx && (s.status === 1 || s.status === 2 || s.status === 8)
+    );
+    // 上面的最大值已经包含所有规划步骤，仅在没有步骤时间时回退到生成时间。
+    completedAtMs ??= lastGenEndTs;
     if (startedAtMs !== null && completedAtMs !== null && completedAtMs < startedAtMs) {
       completedAtMs = startedAtMs;
     }

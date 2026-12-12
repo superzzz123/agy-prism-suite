@@ -1198,6 +1198,24 @@ function hostRowInfo(row: HTMLElement): { conversationId: string; title: string 
   return { conversationId, title: title || conversationId.slice(0, 8) };
 }
 
+/** 只替换本次返回目录的直接子项。先确定移除集合，再统一清理后代，避免每删一项扫描整棵树。 */
+function mergeFileTree(files: Map<string, WorkspaceTreeEntry>, tree: WorkspaceTreeResult): void {
+  const prefix = tree.relDir ? tree.relDir + '/' : '';
+  const incoming = new Set(tree.entries.map((file) => file.relPath));
+  const removed = new Set<string>();
+  for (const path of files.keys()) {
+    if (path.startsWith(prefix) && !path.includes('/', prefix.length) && !incoming.has(path)) removed.add(path);
+  }
+  if (removed.size) {
+    for (const path of files.keys()) {
+      if (!path.startsWith(prefix)) continue;
+      const end = path.indexOf('/', prefix.length);
+      if (removed.has(end < 0 ? path : path.slice(0, end))) files.delete(path);
+    }
+  }
+  for (const file of tree.entries) files.set(file.relPath, file);
+}
+
 /** 极速切换、侧栏微标、贴边抽屉与拖拽投放的独立控制器。@author wangrong */
 export class SidebarSwitcherController {
   private options: SidebarSwitcherOptions;
@@ -1477,16 +1495,7 @@ export class SidebarSwitcherController {
     }
     if (this.data.activeConversationId) this.acknowledgeSession(this.data.activeConversationId);
     if (payload.files) { this.fileEntries.clear(); for (const file of payload.files) this.fileEntries.set(file.relPath, file); }
-    if (payload.fileTree?.ok) {
-      // 同目录回执替换旧条目，其他已展开目录仍保留，删除的目录同时移除后代。
-      const dir = payload.fileTree.relDir;
-      const incoming = new Set(payload.fileTree.entries.map((file) => file.relPath));
-      for (const [path] of this.fileEntries) {
-        const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-        if (parent === dir && !incoming.has(path)) for (const child of [...this.fileEntries.keys()]) if (child === path || child.startsWith(path + '/')) this.fileEntries.delete(child);
-      }
-      for (const file of payload.fileTree.entries) this.fileEntries.set(file.relPath, file);
-    }
+    if (payload.fileTree?.ok) mergeFileTree(this.fileEntries, payload.fileTree);
     const ids = new Set(this.data.sessions?.map((item) => item.conversationId));
     this.selected = new Set([...this.selected].filter((id) => ids.has(id)));
     // 活跃会话变更（如新建会话、切回空白页或外部跳转）时清理旧选区，避免旧会话 aria-selected 与新会话 data-current 双高亮；

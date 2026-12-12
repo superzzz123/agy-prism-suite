@@ -165,7 +165,9 @@ export function computeHomeStudioLayoutMetrics(
   const composerLocalLeft = anchor.composerLeft - anchor.stageLeft;
   const composerCenterX = composerLocalLeft + anchor.composerWidth * 0.5;
   const preferredW = Math.max(anchor.composerWidth, Math.min(668, sw - 56));
-  const cardWidth = Math.round(Math.min(668, Math.max(292, Math.min(preferredW, sw - 40))));
+  // 窗口窄于卡片首选宽度时优先保住可见区域，内容仍可在卡片内滚动。
+  const inset = Math.min(20, Math.floor((sw - 1) / 2));
+  const cardWidth = Math.round(Math.min(sw - 2 * inset, 668, Math.max(292, preferredW)));
   const availH = Math.max(0, anchor.composerTop - anchor.stageTop - MASCOT_CLEARANCE_PX);
 
   const hideCard = availH < 210 || viewMode === 'minimal';
@@ -190,14 +192,14 @@ export function computeHomeStudioLayoutMetrics(
   const topChromeH = narrow ? STUDIO_TOP_CHROME_NARROW_H : STUDIO_TOP_CHROME_H;
   let cardHeight = 0;
   if (!hideCard) {
-    const maxCardAvailH = Math.max(152, availH - topChromeH - 16);
+    const maxCardAvailH = Math.floor(availH - topChromeH - 16);
     const targetCardH = compact ? STUDIO_COMPACT_CARD_H : STUDIO_FIXED_CARD_H;
     cardHeight = Math.round(Math.min(maxCardAvailH, targetCardH));
   }
   const suppressNativeHome = !hideCard;
   const nativeRestored = hideCard && Boolean(anchor.hasNativeHomeGreeting);
   const shellHeight = nativeRestored ? 32 : hideCard ? 64 : topChromeH + cardHeight;
-  const shellLeft = Math.round(Math.max(20, Math.min(sw - cardWidth - 20, composerCenterX - cardWidth * 0.5)));
+  const shellLeft = Math.round(Math.max(inset, Math.min(sw - cardWidth - inset, composerCenterX - cardWidth * 0.5)));
   const topSpace = Math.max(14, Math.min(availH - shellHeight, Math.round((availH - shellHeight) * 0.42)));
   const shellTop = nativeRestored ? 8 : Math.max(12, topSpace);
 
