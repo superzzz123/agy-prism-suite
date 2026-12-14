@@ -1,5 +1,5 @@
 // Antigravity 宿主 DOM 集中式三层弹性选择器真源（primary -> fallback -> structural）
-// 统一管理 v2.34–v2.39+ 宿主前端锚点，避免选择器散落各模块并在宿主发版时快速回归诊断。
+// 统一管理 v2.34–v2.40+ 宿主前端锚点，避免选择器散落各模块并在宿主发版时快速回归诊断。
 // 严格遵循合规红线：仅做只读 DOM 探测，不修改客户端本体，不触碰宿主全局容器定位属性。
 
 export type HostSelectorTier = 'primary' | 'fallback' | 'structural';
@@ -36,6 +36,7 @@ export interface HostCompatSnapshot {
   hasNativeContextIndicator: boolean;
   hasNativeModelIcon: boolean;
   hasPluginRowGroup: boolean;
+  hasNativeScrollTop: boolean;
 }
 
 export const HOST_SELECTORS = {
@@ -122,9 +123,18 @@ export const HOST_SELECTORS = {
   sidebarPluginRow: {
     id: 'sidebarPluginRow',
     sinceVersion: '2.38',
-    notes: 'v2.38/v2.39 左侧栏可折叠 Plugins 区域与 group/plugin-row 横向包裹层',
-    primary: ['[class*="group/plugin-row"]', '[data-testid="sidebar-plugins-section"]'],
-    fallback: ['[data-testid="plugin-row"]', '[data-testid="plugins-section"]'],
+    notes: 'v2.38–v2.40+ 左侧栏可折叠/内联 Plugins 区域与 group/plugin-row 横向包裹层',
+    primary: [
+      '[class*="group/plugin-row"]',
+      '[data-testid="sidebar-plugins-section"]',
+      '[data-testid="sidebar-plugins-item"]'
+    ],
+    fallback: [
+      '[data-testid="plugin-row"]',
+      '[data-testid="plugins-section"]',
+      '[data-testid*="plugins-inline"]',
+      '[data-testid*="plugin-collapse"]'
+    ],
     structural: []
   },
   sidebarPinnedSection: {
@@ -229,7 +239,20 @@ export const HOST_SELECTORS = {
     sinceVersion: '2.34',
     notes: '对话区底部回底悬浮按钮',
     primary: ['.agy-scroll-bottom', '[data-testid="scroll-to-bottom"]'],
-    fallback: ['button[aria-label*="Scroll to bottom" i]'],
+    fallback: ['button[aria-label*="Scroll to bottom" i]', 'button[aria-label*="回到底部"]'],
+    structural: []
+  },
+  scrollTopButton: {
+    id: 'scrollTopButton',
+    sinceVersion: '2.40',
+    notes: 'v2.40 新增对话区悬浮回到顶部按钮',
+    primary: ['.agy-scroll-top', '[data-testid="scroll-to-top"]'],
+    fallback: [
+      'button[aria-label*="Scroll to top" i]',
+      'button[aria-label*="Back to top" i]',
+      'button[aria-label*="回到顶部"]',
+      'button[aria-label*="回到頂部"]'
+    ],
     structural: []
   },
   headerBar: {
@@ -420,6 +443,7 @@ export function probeHostCompatSnapshot(doc: ParentNode | null | undefined): Hos
       return !r || (r.width > 0 && r.height > 0);
     })(),
     hasNativeModelIcon: Boolean(byId.get('modelSelectorIcon')?.matched),
-    hasPluginRowGroup: Boolean(byId.get('sidebarPluginRow')?.matched)
+    hasPluginRowGroup: Boolean(byId.get('sidebarPluginRow')?.matched),
+    hasNativeScrollTop: Boolean(byId.get('scrollTopButton')?.matched)
   };
 }

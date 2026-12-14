@@ -1723,10 +1723,14 @@ export class SidebarSwitcherController {
     this.ensureSidebarResizeObserver(anchor);
     const rect = anchor?.getBoundingClientRect();
     const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement;
-    // 兼容 Antigravity v2.38/v2.39 新增的 group/plugin-row 横向包裹层，防止误把插件行当成整栏挂载容器
-    const container = rawContainer && /\bgroup\/plugin-row\b/.test(rawContainer.className || '')
-      ? rawContainer.parentElement
-      : rawContainer;
+    // 兼容 Antigravity v2.38–v2.40+ 侧栏插件行/内联包裹层，防止误把插件行当成整栏挂载容器
+    const isPluginWrapper = Boolean(
+      rawContainer && (
+        /\bgroup\/plugin-row\b/.test(rawContainer.className || '') ||
+        rawContainer.getAttribute('data-testid') === 'sidebar-plugins-item'
+      )
+    );
+    const container = isPluginWrapper ? rawContainer!.parentElement : rawContainer;
     let anchorStyle: CSSStyleDeclaration | null = null;
     if (anchor && typeof window.getComputedStyle === 'function') {
       try { anchorStyle = window.getComputedStyle(anchor); } catch { anchorStyle = null; }
@@ -3021,9 +3025,11 @@ export class SidebarSwitcherController {
         if (record.target instanceof Element && record.target.closest(`[${SIDEBAR_BADGE_ATTR}], [data-agy-prism-sidebar-status-style], [id^="agy-prism-"]`)) return false;
         // 尚无侧栏时仅作轻量等待，聊天正文的流式子节点变化不能唤醒侧栏同步。
         if (record.target instanceof Element && record.target.closest('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) return false;
-        // 过滤主聊天区高频 style/class 流式动画噪音，仅放行侧栏容器及其祖先的显隐/尺寸类变动。
+        // 过滤主聊天区高频 style/class 流式动画噪音；侧栏容器内兄弟节点（如 v2.40 内联 Plugins 折叠）style/class 变化放行以同步浮层 top 偏移。
         if (record.type === 'attributes' && (record.attributeName === 'style' || record.attributeName === 'class')) {
-          return record.target instanceof Element && !!this.sidebarAnchor && (record.target === this.sidebarAnchor || record.target.contains(this.sidebarAnchor));
+          if (!(record.target instanceof Element) || !this.sidebarAnchor) return false;
+          if (record.target === this.sidebarAnchor || record.target.contains(this.sidebarAnchor)) return true;
+          return Boolean(this.observedSidebar && this.observedSidebar !== document.body && this.observedSidebar.contains(record.target));
         }
         return true;
       });

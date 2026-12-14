@@ -83,6 +83,7 @@ const SKIP_ATTR_ANCESTOR_SELECTOR = [
   '[class*="hljs"]',
   '[data-testid*="code-view"]',
   '[data-testid*="file-view"]',
+  '[data-testid*="diff-view"]',
   '[data-agy-prism-inline-monitor]',
   '[data-agy-prism-model-menu-effort]',
   '[data-agy-prism-hold-hint]',

@@ -113,7 +113,7 @@ import {
   type HomeStudioStatsPayload
 } from './home-studio.js';
 import { PrismDomBus } from './dom-bus.js';
-import { ContextAutoCompactGuard } from './context-guard.js';
+import { ContextAutoCompactGuard, resolveEffectiveContextUsagePercent } from './context-guard.js';
 import {
   TURN_STATS_BADGE_ATTR,
   TURN_STATS_ROW_ATTR,
@@ -3602,7 +3602,7 @@ function bootstrapLayer2(): void {
     if (!el?.closest) return false;
     if (
       el.closest(
-        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
+        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [role="dialog"], dialog[open]'
       )
     ) {
       return false;
@@ -7401,11 +7401,12 @@ function bootstrapLayer2(): void {
     mascotStage?.setTaskRunning(resolved.isRunning);
     interactiveFx.setStreamingTps(telemetry?.session?.streamingTps ?? null);
 
-    // 临界上下文自动 /compact 守卫（默认关闭；仅空闲且无未发送草稿且超冷却窗时安全触发）
+    // 临界上下文自动 /compact 守卫（默认关闭；对齐 CLI v1.5.30 自动压缩上限口径，仅空闲且无未发送草稿且超冷却窗时安全触发）
+    const effectiveCtxPct = resolveEffectiveContextUsagePercent(telemetry?.session, telemetry?.contextXray);
     if (telemetry?.session && convState.conversationId) {
       const guardDecision = contextGuard.evaluate({
         conversationId: convState.conversationId,
-        usagePercent: telemetry.session.contextUsagePercent ?? 0,
+        usagePercent: effectiveCtxPct,
         isRunning: resolved.isRunning,
         compactingInProgress: Boolean(telemetry.session.compactingInProgress),
         hasUnsentDraft: readActiveEditorText().length > 0
@@ -7504,7 +7505,7 @@ function bootstrapLayer2(): void {
           minPoolPct = p;
         }
       }
-      const ctxPct = telemetry?.session?.contextUsagePercent ?? 0;
+      const ctxPct = effectiveCtxPct;
       let nextMood: MascotMoodState = 'idle';
       let note = '';
       if (minPoolPct !== null && minPoolPct <= lowTh) {

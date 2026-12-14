@@ -323,7 +323,8 @@ export function formatUrlHostHint(url: string): string {
 
 const URL_EXCLUDED_SELECTOR = 'aside, nav, header, input, textarea, select, [contenteditable="true"], [data-lexical-editor="true"], '
   + '.surface-composer-card, [data-testid="agent-input-box"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar"], '
-  + '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [id^="agy-prism-"]';
+  + '[role="tablist"], [role="tab"], [data-testid*="browser-tab"], [data-testid*="browser-toolbar"], '
+  + '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open], [id^="agy-prism-"]';
 const URL_CONVERSATION_SELECTOR = '[data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="assistant-message"], '
   + '[data-testid="autoscroll-viewport"], [data-testid="overview-panel"], '
   + '[data-testid="user-message"], [data-testid="user-message-content"], [data-testid="worked-for-collapsible"], [data-testid="step-plan-chip"], '
@@ -1455,6 +1456,11 @@ export class PrismContextMenuController {
       return;
     }
 
+    // 放行内置浏览器标签栏与工具栏，杜绝劫持 v2.40 原生 Mute Tab 标签右键菜单
+    if (target.closest('[role="tablist"], [role="tab"], [data-testid*="browser-tab"], [data-testid*="browser-toolbar"]')) {
+      return;
+    }
+
     // 2. 文件胶囊 [data-uri] / file:// 链接 / 右侧文件树 [role="treeitem"]（跨平台完整文件菜单）
     const fileTarget = extractFileTarget(target, this.cb.resolveWorkspaceRoot?.());
     if (fileTarget) {
@@ -1470,6 +1476,12 @@ export class PrismContextMenuController {
     if (
       target.closest('aside, nav, header, .surface-composer-card, [data-testid="agent-input-box"], [data-testid="sidebar"]')
     ) {
+      return;
+    }
+
+    // 放行直接落在嵌入图片上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单
+    const selectedText = (window.getSelection?.()?.toString() || '').trim();
+    if (!selectedText && (target.tagName === 'IMG' || Boolean(target.closest('img')))) {
       return;
     }
 

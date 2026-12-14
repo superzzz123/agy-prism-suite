@@ -82,3 +82,24 @@ export class ContextAutoCompactGuard {
     else this.lastTriggerByCid.clear();
   }
 }
+
+/** 对齐 CLI v1.5.30 自动压缩上限口径：若 contextXray 已观测到有效压缩上限，取原始窗口与压缩上限占比的较大值驱动预警与守卫 */
+export function resolveEffectiveContextUsagePercent(
+  session: { contextUsagePercent?: number | null } | null | undefined,
+  contextXray?: { ceilingSource?: string; observedCeilingTokens?: number; usagePercent?: number } | null
+): number {
+  const rawPct = typeof session?.contextUsagePercent === 'number' && Number.isFinite(session.contextUsagePercent)
+    ? session.contextUsagePercent
+    : 0;
+  if (
+    contextXray &&
+    contextXray.ceilingSource === 'observed_median' &&
+    typeof contextXray.observedCeilingTokens === 'number' &&
+    contextXray.observedCeilingTokens > 0 &&
+    typeof contextXray.usagePercent === 'number' &&
+    Number.isFinite(contextXray.usagePercent)
+  ) {
+    return Math.max(rawPct, contextXray.usagePercent);
+  }
+  return rawPct;
+}

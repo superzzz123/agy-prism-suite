@@ -27,7 +27,7 @@ function cleanEditorText(editor: HTMLElement): string {
 function isSidePanelElement(el: HTMLElement | null): boolean {
   return Boolean(
     el?.closest(
-      '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
+      '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [role="dialog"], dialog[open]'
     )
   );
 }

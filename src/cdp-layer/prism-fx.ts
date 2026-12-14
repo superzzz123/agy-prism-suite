@@ -553,6 +553,7 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
   '[data-radix-menu-content]',
   '[role="menu"]',
   '[role="listbox"]',
+  'dialog[open]',
   '[data-mention-menu]',
   '[data-testid="slash-command-menu"]',
   '[data-popup]:not([role="tooltip"])',
@@ -2938,7 +2939,7 @@ export function buildFullHostThemeCss(
       box-shadow: none !important;
     }
 
-    /* 兼容 Antigravity v2.37+ 自绘窗口控制栏与 v2.38/v2.39 侧栏插件行色彩衔接 */
+    /* 兼容 Antigravity v2.37+ 自绘窗口控制栏与 v2.38–v2.40+ 侧栏内联插件项色彩衔接 */
     [data-testid="custom-window-controls"],
     .custom-window-controls {
       color: ${t.foreground} !important;
@@ -2947,7 +2948,9 @@ export function buildFullHostThemeCss(
     .custom-window-controls button:hover {
       background-color: ${t.muted} !important;
     }
-    [class*="group/plugin-row"] {
+    [class*="group/plugin-row"],
+    [data-testid="sidebar-plugins-section"],
+    [data-testid="sidebar-plugins-item"] {
       color: ${t.foreground};
     }
 
@@ -2967,7 +2970,9 @@ export function buildFullHostThemeCss(
       color: ${accent.hex} !important;
     }
     .agy-scroll-bottom,
-    [data-testid="scroll-to-bottom"] {
+    [data-testid="scroll-to-bottom"],
+    .agy-scroll-top,
+    [data-testid="scroll-to-top"] {
       background-color: ${t.card} !important;
       color: ${t.foreground} !important;
       border-color: ${t.border} !important;

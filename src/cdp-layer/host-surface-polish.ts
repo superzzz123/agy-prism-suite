@@ -155,7 +155,8 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
     ? `
       button[data-testid="stop-button"],
       button[aria-label*="Stop execution" i],
-      button[aria-label*="停止执行"] {
+      button[aria-label*="停止执行"],
+      button[aria-label*="停止執行"] {
         box-shadow: 0 0 0 1.5px rgba(244, 63, 94, 0.55) !important;
       }
     `
@@ -166,13 +167,15 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       }
       button[data-testid="stop-button"],
       button[aria-label*="Stop execution" i],
-      button[aria-label*="停止执行"] {
+      button[aria-label*="停止执行"],
+      button[aria-label*="停止執行"] {
         position: relative;
         isolation: isolate;
       }
       button[data-testid="stop-button"]::after,
       button[aria-label*="Stop execution" i]::after,
-      button[aria-label*="停止执行"]::after {
+      button[aria-label*="停止执行"]::after,
+      button[aria-label*="停止執行"]::after {
         content: "";
         position: absolute;
         inset: -2px;
@@ -309,7 +312,8 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
     @media (prefers-reduced-motion: reduce) {
       button[data-testid="stop-button"]::after,
       button[aria-label*="Stop execution" i]::after,
-      button[aria-label*="停止执行"]::after {
+      button[aria-label*="停止执行"]::after,
+      button[aria-label*="停止執行"]::after {
         animation: none !important;
       }
     }

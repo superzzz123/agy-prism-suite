@@ -153,6 +153,9 @@ export class ScrollAnchorGuard {
 }
 
 const EXCLUDED = '[id^="agy-prism-"], input, textarea, [contenteditable], [data-lexical-editor], [data-testid="agent-input-box"], .surface-composer-card';
+const NATIVE_SCROLL_BOTTOM_SELECTOR = '.agy-scroll-bottom, [data-testid="scroll-to-bottom"], button[aria-label*="Scroll to bottom" i], button[aria-label*="回到底部"]';
+const NATIVE_SCROLL_TOP_SELECTOR = '.agy-scroll-top, [data-testid="scroll-to-top"], button[aria-label*="Scroll to top" i], button[aria-label*="Back to top" i], button[aria-label*="回到顶部"], button[aria-label*="回到頂部"]';
+const HOST_MODAL_OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';
 const TURN_SELECTOR = '[data-testid="agent-response"], [data-testid="user-message"], main article';
 
 /** 只标记历史消息本身；所有浮层和监听均由本实例负责卸载。@author wangrong */
@@ -415,6 +418,10 @@ export class DomTurboController {
     for (const event of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
       this.scrollTarget.addEventListener(event, this.onIntent as EventListener, { capture: true, passive: true });
     }
+    if (this.doc && typeof this.doc.addEventListener === 'function') {
+      this.doc.addEventListener('pointerdown', this.onNativeScrollControlIntent as EventListener, { capture: true, passive: true });
+      this.doc.addEventListener('click', this.onNativeScrollControlIntent as EventListener, { capture: true, passive: true });
+    }
     const win = this.doc?.defaultView;
     const pointerReleaseTarget: EventTarget | undefined = win ?? this.doc;
     if (pointerReleaseTarget && typeof pointerReleaseTarget.addEventListener === 'function') {
@@ -428,6 +435,10 @@ export class DomTurboController {
   private unbindScroller(): void {
     this.scrollTarget?.removeEventListener('scroll', this.onScroll as EventListener);
     for (const event of ['wheel', 'touchmove', 'pointerdown', 'keydown']) this.scrollTarget?.removeEventListener(event, this.onIntent as EventListener, true);
+    if (this.doc && typeof this.doc.removeEventListener === 'function') {
+      this.doc.removeEventListener('pointerdown', this.onNativeScrollControlIntent as EventListener, true);
+      this.doc.removeEventListener('click', this.onNativeScrollControlIntent as EventListener, true);
+    }
     const win = this.doc?.defaultView;
     const pointerReleaseTarget: EventTarget | undefined = win ?? this.doc;
     if (pointerReleaseTarget && typeof pointerReleaseTarget.removeEventListener === 'function') {
@@ -491,6 +502,28 @@ export class DomTurboController {
     this.pointerDragSelecting = false;
     // 松手后保留短暂尾帧意图窗口，承接拖选滚屏或拖动滑块的惯性尾帧
     this.intentUntil = Math.max(this.intentUntil, Date.now() + 250);
+  };
+  /** 兼容 Antigravity v2.40 原生悬浮回顶/回底按钮：用户点击原生滚动按钮时放行意图并同步锚点守卫，避免强行拽回 */
+  private readonly onNativeScrollControlIntent = (event: Event): void => {
+    if (!this.scroller) return;
+    const rawTarget = event.target as Node | null;
+    const el = rawTarget?.nodeType === 3 ? rawTarget.parentElement : rawTarget as Element | null;
+    if (!el || typeof el.closest !== 'function' || el.closest('[id^="agy-prism-"]')) return;
+    if (el.closest(NATIVE_SCROLL_BOTTOM_SELECTOR)) {
+      this.clearSuppressScroll();
+      this.cancelCooldownAnchorTimers();
+      this.guard.jumpToBottom();
+      this.intentUntil = Math.max(this.intentUntil, Date.now() + 1200);
+      this.renderJump(false);
+      this.notifyLockStateIfChanged();
+      return;
+    }
+    if (el.closest(NATIVE_SCROLL_TOP_SELECTOR)) {
+      this.clearSuppressScroll();
+      this.cancelCooldownAnchorTimers();
+      this.userScrolledDuringCooldown = true;
+      this.intentUntil = Math.max(this.intentUntil, Date.now() + 1200);
+    }
   };
   private readonly onIntent = (event: Event): void => {
     const key = event as KeyboardEvent;
@@ -657,8 +690,15 @@ export class DomTurboController {
         && style.display !== 'none' && style.visibility !== 'hidden'
         && !(style.opacity !== '' && Number(style.opacity) <= 0.05);
     };
+    // 当宿主打开 Settings / Command Palette 等模态弹窗时隐藏自绘回底按钮，杜绝 2147483600 压盖弹窗
+    for (const modal of this.doc.querySelectorAll(HOST_MODAL_OVERLAY_SELECTOR)) {
+      if (!modal.closest('[id^="agy-prism-"]') && visible(modal)) {
+        this.jumpHost.style.display = 'none';
+        return;
+      }
+    }
     // 当宿主原生回底按钮（.agy-scroll-bottom）当前已可见时，主动隐藏自绘回底按钮以消除双回底视觉重叠
-    const nativeScrollBottom = this.doc.querySelector('.agy-scroll-bottom, [data-testid="scroll-to-bottom"]');
+    const nativeScrollBottom = this.doc.querySelector(NATIVE_SCROLL_BOTTOM_SELECTOR);
     if (nativeScrollBottom && !nativeScrollBottom.closest('[id^="agy-prism-"]') && visible(nativeScrollBottom)) {
       this.jumpHost.style.display = 'none';
       return;
@@ -667,6 +707,12 @@ export class DomTurboController {
       this.jumpHost.style.display = '';
     }
     const obstacles: JumpButtonRect[] = [];
+    // 探测 v2.40 原生悬浮回顶按钮并纳入障碍物避让，防止与自绘回底按钮重叠压盖
+    for (const nativeTop of this.doc.querySelectorAll(NATIVE_SCROLL_TOP_SELECTOR)) {
+      if (!nativeTop.closest('[id^="agy-prism-"]') && visible(nativeTop)) {
+        obstacles.push(nativeTop.getBoundingClientRect());
+      }
+    }
     if (dock && visible(dock) && Array.from(dock.children).some(visible)) obstacles.push(dock.getBoundingClientRect());
     const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';
     for (const card of this.doc.querySelectorAll('[data-testid="agent-input-box"], .surface-composer-card, .surface-composer')) {
