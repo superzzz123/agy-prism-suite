@@ -173,6 +173,7 @@ function tryUpstreamSessionStart(
       AGY_PLUGIN_ROOT: vendorDir,
       AGY_FAST_AUTO_UPDATE: 'off',
       AGY_FAST_EDITS_FORMAT: editsFormat,
+      // 前向兼容预留：上游 v0.3.5 session-start.mjs 当前仅解析此环境变量，未用于 resolveHostCompat
       AGY_FAST_TOOL_LOADING: toolLoading
     }
   });

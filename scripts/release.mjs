@@ -28,6 +28,7 @@ import {
   normalizeVersion,
   validateChangelog
 } from './changelog.mjs';
+import { enforceOwnerOnlyMode, shouldIncludeRuntimeEntry } from './runtime-filter.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const defaultRootDir = resolve(__dirname, '..');
@@ -149,16 +150,20 @@ export function packRuntimeRelease({ rootDir = defaultRootDir, outDir = join(roo
     mkdirSync(bundleDir, { recursive: true });
     for (const relFile of RELEASE_RUNTIME_FILES) {
       const src = join(rootDir, relFile);
-      if (existsSync(src)) cpSync(src, join(bundleDir, relFile));
+      if (existsSync(src)) {
+        const dst = join(bundleDir, relFile);
+        cpSync(src, dst);
+        if (relFile === 'mcp_config.json') enforceOwnerOnlyMode(dst);
+      }
     }
-    const shouldIncludePath = (rootSrc) => (srcPath) => {
-      if (srcPath === rootSrc) return true;
-      const name = basename(srcPath);
-      return !name.startsWith('.') && name !== '__pycache__';
-    };
     for (const relDir of RELEASE_RUNTIME_DIRS) {
       const src = join(rootDir, relDir);
-      if (existsSync(src)) cpSync(src, join(bundleDir, relDir), { recursive: true, filter: shouldIncludePath(src) });
+      if (existsSync(src)) {
+        cpSync(src, join(bundleDir, relDir), {
+          recursive: true,
+          filter: (srcPath) => shouldIncludeRuntimeEntry(src, srcPath, { excludeLocalRules: true })
+        });
+      }
     }
 
     const tarName = `${PLUGIN_NAME}-v${targetVer}-runtime.tar.gz`;

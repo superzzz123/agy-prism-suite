@@ -31,10 +31,31 @@ const CLI_SUB_MAP: Record<string, keyof FastSuiteToolsConfig> = {
   outline: 'quickOutline',
   quick_outline: 'quickOutline',
   slice: 'readSlices',
+  slices: 'readSlices',
   read_slices: 'readSlices',
   check: 'runChecks',
+  checks: 'runChecks',
   run_checks: 'runChecks'
 };
+
+/** 校验 agy-fast --cli 子命令（大小写不敏感，覆盖全称与上游复数别名 slices/checks）是否被设置总开关或单工具开关拦截 */
+export function resolveFastCliToolGate(
+  settings: { modules: { fastTools: boolean }; fastSuite: { enabled: boolean; tools: FastSuiteToolsConfig } },
+  sub: string
+): { allowed: boolean; reason?: string } {
+  const normSub = String(sub || '').trim().toLowerCase();
+  if (!normSub || normSub === '--help' || normSub === '-h' || normSub === 'help') {
+    return { allowed: true };
+  }
+  if (!settings.modules.fastTools || !settings.fastSuite.enabled) {
+    return { allowed: false, reason: '[agy-prism-suite/fast] agy-fast 提速引擎已在设置中关闭。' };
+  }
+  const key = Object.hasOwn(CLI_SUB_MAP, normSub) ? CLI_SUB_MAP[normSub] : undefined;
+  if (key && !settings.fastSuite.tools[key]) {
+    return { allowed: false, reason: `[agy-prism-suite/fast] CLI 子命令 ${sub} 对应工具已在设置中关闭。` };
+  }
+  return { allowed: true };
+}
 
 function parseDataDirArg(argv: string[]): { dataDir: string; passthroughArgs: string[] } {
   let explicit: string | undefined;
@@ -85,17 +106,10 @@ function isToolAllowed(dataDir: string, toolName: string): { allowed: boolean; r
 
 function runCliMode(dataDir: string, upstreamPath: string, cliArgs: string[]): void {
   const settings = loadSettings(dataDir);
-  const sub = cliArgs[1] || '';
-  if (sub && sub !== '--help' && sub !== '-h') {
-    if (!settings.modules.fastTools || !settings.fastSuite.enabled) {
-      process.stderr.write('[agy-prism-suite/fast] agy-fast 提速引擎已在设置中关闭。\n');
-      process.exit(2);
-    }
-    const key = CLI_SUB_MAP[sub];
-    if (key && !settings.fastSuite.tools[key]) {
-      process.stderr.write(`[agy-prism-suite/fast] CLI 子命令 ${sub} 对应工具已在设置中关闭。\n`);
-      process.exit(2);
-    }
+  const gate = resolveFastCliToolGate(settings, cliArgs[1] || '');
+  if (!gate.allowed) {
+    process.stderr.write(`${gate.reason}\n`);
+    process.exit(2);
   }
   const res = spawnSync(process.execPath, [upstreamPath, ...cliArgs], {
     stdio: 'inherit',
@@ -271,4 +285,6 @@ function main(): void {
   runMcpProxyMode(dataDir, upstreamPath);
 }
 
-main();
+if (process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART !== '1') {
+  main();
+}

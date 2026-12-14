@@ -384,6 +384,18 @@ export function groupSessionsByLifecycle(
   return { generatedAtMs: nowMs, dormantDays, counts, byProject: [...projects.values()].sort((a, b) => b.total - a.total), items, projectLabels };
 }
 
+/**
+ * 精确判定 DeleteConversation 是否被宿主 Sidecar 安全策略拒绝（CLI v1.5.27+）：
+ * - 识别 HTTP 403、Connect 蛇形/驼峰 `permission_denied`/`PermissionDenied`、`permission denied`、`forbidden`、`not allowed`；
+ * - 不将 CSRF 失效常见的 401/unauthenticated 或普通资源锁 `blocked`、网络超时误判为永久删除策略拒绝。
+ */
+export function isDeletePermissionDenied(status: number | undefined, errorText: string): boolean {
+  if (status === 403) return true;
+  const text = String(errorText || '');
+  if (!text) return false;
+  return /\b(?:permission[_ ]?denied|forbidden|not allowed|HTTP\s+403)\b/i.test(text);
+}
+
 /** 官方会话列表、检索与标注操作。@author wangrong */
 export class SessionSearchService {
   private readonly appDataDir: string;
@@ -398,10 +410,15 @@ export class SessionSearchService {
       typeof rawPageSize === 'number' && Number.isFinite(rawPageSize)
         ? Math.min(100, Math.max(10, Math.trunc(rawPageSize)))
         : 60;
-    const res = await callConversationServiceRpc<ListConversationsResp>('ListConversations', {
-      pageSize,
-      includeArchived: Boolean(options?.includeArchived)
-    });
+    const res = await callConversationServiceRpc<ListConversationsResp>(
+      'ListConversations',
+      {
+        pageSize,
+        includeArchived: Boolean(options?.includeArchived)
+      },
+      5000,
+      this.appDataDir
+    );
 
     if (!res.ok || !res.data?.conversations) {
       return [];
@@ -420,11 +437,16 @@ export class SessionSearchService {
       // 限制最大页数，防止异常服务端持续返回新游标造成死循环或内存膨胀。
       if (++pageCount > maxPages) throw new Error('会话分页超出最大上限，请刷新后重试');
       // 完整读取分页，避免“全部休眠”只归档首页；失败时不返回看似完整的局部统计。
-      const res = await callConversationServiceRpc<ListConversationsResp>('ListConversations', {
-        pageSize: 100,
-        includeArchived: Boolean(options?.includeArchived),
-        ...(pageToken ? { pageToken } : {})
-      });
+      const res = await callConversationServiceRpc<ListConversationsResp>(
+        'ListConversations',
+        {
+          pageSize: 100,
+          includeArchived: Boolean(options?.includeArchived),
+          ...(pageToken ? { pageToken } : {})
+        },
+        5000,
+        this.appDataDir
+      );
       if (!res.ok || !res.data) throw new Error(res.error || '读取会话列表失败');
       for (const conversation of res.data.conversations ?? []) {
         const session = toSessionListItem(conversation);
@@ -639,10 +661,7 @@ export class SessionSearchService {
     );
     if (!res.ok) {
       const errMsg = redactSecrets((res.error || (res.status ? `HTTP ${res.status}` : '未发现可用的本机会话服务')).slice(0, 200));
-      const permissionDenied =
-        res.status === 401 ||
-        res.status === 403 ||
-        /\b(401|403|permission_denied|permission denied|forbidden|unauthorized|not allowed|blocked|sidecar)\b/i.test(errMsg);
+      const permissionDenied = isDeletePermissionDenied(res.status, errMsg);
       return {
         ok: false,
         error: errMsg,
@@ -681,10 +700,15 @@ export class SessionSearchService {
       return { ok: false, error: '未提供需要更新的字段' };
     }
 
-    const res = await callConversationServiceRpc<UpdateConversationResp>('UpdateConversation', {
-      conversationId: cleanId,
-      annotations: payload
-    });
+    const res = await callConversationServiceRpc<UpdateConversationResp>(
+      'UpdateConversation',
+      {
+        conversationId: cleanId,
+        annotations: payload
+      },
+      5000,
+      this.appDataDir
+    );
     if (!res.ok) {
       return { ok: false, error: res.error || `HTTP ${res.status}` };
     }

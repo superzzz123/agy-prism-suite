@@ -581,30 +581,59 @@ test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows
   }
 });
 
-test('Sidecar 删除策略降级归档、mcp_config.json 0600 权限与 agy-fast v0.3.5 桥接对齐', async () => {
-  const { statSync, mkdirSync } = await import('node:fs');
+test('Sidecar 删除策略降级归档、空壳防复活、0600 权限、桥接门控与打包过滤真实行为', async () => {
+  const { statSync, mkdirSync, symlinkSync } = await import('node:fs');
+  const { enforceOwnerOnlyMode, shouldIncludeRuntimeEntry } = await import('../scripts/runtime-filter.mjs');
   const prevNoAutostart = process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
+  const prevBridgeNoAutostart = process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART;
   process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = '1';
+  process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART = '1';
   const [
     { mod: sidecarMod, cleanup: c1 },
     { mod: taxMod, cleanup: c2 },
-    { mod: fastSyncMod, cleanup: c3 }
+    { mod: fastSyncMod, cleanup: c3 },
+    { mod: searchMod, cleanup: c4 },
+    { mod: bridgeMod, cleanup: c5 },
+    { mod: benchViewMod, cleanup: c6 }
   ] = await Promise.all([
     importTs('src/cdp-layer/sidecar.ts'),
     importTs('src/core/session-taxonomy.ts'),
-    importTs('src/core/agy-fast-sync.ts')
+    importTs('src/core/agy-fast-sync.ts'),
+    importTs('src/core/session-search.ts'),
+    importTs('src/mcp/agy-fast-bridge.ts'),
+    importTs('src/app-ui/fast-benchmark-view.ts')
   ]);
   const tmpDir = mkdtempSync(join(tmpdir(), 'agy-sidecar-v240-'));
   try {
-    // 1. delete_conversations 收到 403/permissionDenied 时自动降级归档并清理 taxonomy
+    // 1. isDeletePermissionDenied 精确识别 403 / PermissionDenied，不误判 401 / blocked / sidecar / 404
+    assert.equal(searchMod.isDeletePermissionDenied(403, 'any'), true);
+    assert.equal(searchMod.isDeletePermissionDenied(undefined, 'PermissionDenied: policy'), true);
+    assert.equal(searchMod.isDeletePermissionDenied(undefined, 'permission_denied'), true);
+    assert.equal(searchMod.isDeletePermissionDenied(401, 'unauthenticated csrf mismatch'), false);
+    assert.equal(searchMod.isDeletePermissionDenied(500, 'resource blocked by lock'), false);
+    assert.equal(searchMod.isDeletePermissionDenied(404, 'sidecar target not found'), false);
+
+    // 2. delete_conversations 收到 403/permissionDenied 时自动降级归档、清空官方分组、清理 taxonomy，且归档空白会话不再被复活复用
     let store = taxMod.loadTaxonomyStore(tmpDir);
     const f = taxMod.createFolder(store, { projectKey: 'proj-a', name: 'A' });
     store = taxMod.assignSessionTaxonomy(f.store, 'cid-denied', { folderId: f.folder.id, projectKey: 'proj-a' }).store;
     taxMod.saveTaxonomyStore(tmpDir, store);
 
     const archivedCalls = [];
+    const createdCalls = [];
     const replies = [];
     const toasts = [];
+    const summaryMap = new Map([
+      ['cid-denied', {
+        conversationId: 'cid-denied',
+        projectId: 'proj-a',
+        projectLabel: 'proj-a',
+        title: '',
+        preview: '',
+        stepCount: 0,
+        lastModifiedMs: Date.now()
+      }]
+    ]);
     const ctx = {
       docGen: 'doc-sec',
       mainContextId: 1,
@@ -620,13 +649,17 @@ test('Sidecar 删除策略降级归档、mcp_config.json 0600 权限与 agy-fast
         }
         return 1;
       },
-      analyticsService: { readSummariesMap: () => new Map(), resolveSessionWorkspaceDir: () => '', listRecentWorkspaces: () => [] },
+      analyticsService: { readSummariesMap: () => summaryMap, resolveSessionWorkspaceDir: () => '', listRecentWorkspaces: () => [] },
       searchService: {
         listSessions: async () => [],
-        deleteConversation: async () => ({ ok: false, error: 'HTTP 403 PermissionDenied: sidecar cannot delete', permissionDenied: true }),
+        deleteConversation: async () => ({ ok: false, error: 'HTTP 403 PermissionDenied', permissionDenied: true }),
         updateSessionAnnotations: async (cid, patch) => {
           archivedCalls.push({ cid, patch });
           return { ok: true };
+        },
+        createConversation: async (opts) => {
+          createdCalls.push(opts);
+          return { ok: true, conversationId: 'cid-fresh-new' };
         }
       }
     };
@@ -640,11 +673,21 @@ test('Sidecar 删除策略降级归档、mcp_config.json 0600 权限与 agy-fast
     assert.equal(delReply?.permissionDenied, true);
     assert.deepEqual(delReply?.deletedIds, []);
     assert.deepEqual(delReply?.archivedIds, ['cid-denied']);
-    assert.deepEqual(archivedCalls, [{ cid: 'cid-denied', patch: { archived: true } }]);
+    assert.deepEqual(archivedCalls, [{ cid: 'cid-denied', patch: { archived: true, conversationGroupId: '' } }]);
     assert.equal(Object.hasOwn(taxMod.loadTaxonomyStore(tmpDir).sessions, 'cid-denied'), false);
-    assert.ok(toasts.some((m) => /自动归档|archived/i.test(m)));
+    assert.equal(toasts.length, 0, '删除结果 Toast 由前端单点组合展示，服务端不应重复发送');
 
-    // 2. syncMcpToolLoadingConfig 写回 mcp_config.json 必须强制 0600 权限（POSIX）
+    // 即使 conversation_summaries.db 仍残留 stepCount=0 的 cid-denied 行，新建会话也绝不能复活它
+    await sidecarMod.dispatchLayer2BridgeMessage(
+      { docGen: 'doc-sec', type: 'create_conversation', requestId: 'req-new-1', projectKey: 'proj-a', folderId: null },
+      ctx
+    );
+    const createReply = replies.find((r) => r.requestId === 'req-new-1');
+    assert.equal(createReply?.ok, true);
+    assert.equal(createReply?.conversationId, 'cid-fresh-new', '已归档空壳不得被 findReusableEmptyConversation 复活复用');
+    assert.equal(createdCalls.length, 1);
+
+    // 3. syncMcpToolLoadingConfig 写回与 enforceOwnerOnlyMode 必须强制 0600 权限（POSIX）
     const fakePlugin = join(tmpDir, 'fake-plugin');
     mkdirSync(fakePlugin, { recursive: true });
     const cfgPath = join(fakePlugin, 'mcp_config.json');
@@ -653,22 +696,101 @@ test('Sidecar 删除策略降级归档、mcp_config.json 0600 权限与 agy-fast
     if (process.platform !== 'win32') {
       assert.equal(statSync(cfgPath).mode & 0o777, 0o600, 'mcp_config.json 必须以 0600 权限写入');
     }
-
-    // 3. 源码静态验证：session-start 透传 AGY_FAST_TOOL_LOADING，agy-fast-bridge 覆盖全称 CLI 别名，release/install 过滤点前缀文件
-    const ssSrc = readFileSync(join(rootDir, 'src/hooks/session-start.ts'), 'utf8');
-    const bridgeSrc = readFileSync(join(rootDir, 'src/mcp/agy-fast-bridge.ts'), 'utf8');
-    const relSrc = readFileSync(join(rootDir, 'scripts/release.mjs'), 'utf8');
-    const instSrc = readFileSync(join(rootDir, 'scripts/install.mjs'), 'utf8');
-    assert.match(ssSrc, /AGY_FAST_TOOL_LOADING:\s*toolLoading/);
-    for (const alias of ['batch_search', 'apply_edits', 'quick_outline', 'read_slices', 'run_checks']) {
-      assert.match(bridgeSrc, new RegExp(`\\b${alias}\\s*:`));
+    const copyCfg = join(tmpDir, 'copied-mcp.json');
+    writeFileSync(copyCfg, '{}', { mode: 0o644 });
+    enforceOwnerOnlyMode(copyCfg);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(copyCfg).mode & 0o777, 0o600, 'enforceOwnerOnlyMode 必须收紧权限为 0600');
     }
-    assert.match(relSrc, /filter:\s*shouldIncludePath/);
-    assert.match(instSrc, /filter:\s*shouldIncludePath/);
+
+    // 4. agy-fast-bridge 真实 CLI 门控：覆写 slices/checks/大小写与 help 豁免
+    const disabledSettings = {
+      modules: { fastTools: true },
+      fastSuite: {
+        enabled: true,
+        tools: { batchSearch: true, applyEdits: false, quickOutline: true, readSlices: false, runChecks: false }
+      }
+    };
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'checks').allowed, false);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'CHECK').allowed, false);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'run_checks').allowed, false);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'slices').allowed, false);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'APPLY_EDITS').allowed, false);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'batch_search').allowed, true);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, 'help').allowed, true);
+    assert.equal(bridgeMod.resolveFastCliToolGate(disabledSettings, '--help').allowed, true);
+
+    // 5. runtime-filter 真实文件系统测试：放行带点祖先目录的根路径，拦截隐藏文件/__pycache__/*.tmp/符号链接/发版 AGENTS.local.md
+    const dotParentRoot = join(tmpDir, '.gemini', 'rules');
+    mkdirSync(join(dotParentRoot, '__pycache__'), { recursive: true });
+    const normalFile = join(dotParentRoot, 'AGENTS.md');
+    const localRule = join(dotParentRoot, 'AGENTS.local.md');
+    const dsStore = join(dotParentRoot, '.DS_Store');
+    const tmpResidual = join(dotParentRoot, 'AGENTS.md.123.tmp');
+    const symFile = join(dotParentRoot, 'escape-link.md');
+    writeFileSync(normalFile, '# ok');
+    writeFileSync(localRule, '# private');
+    writeFileSync(dsStore, 'junk');
+    writeFileSync(tmpResidual, 'tmp');
+    if (process.platform !== 'win32') symlinkSync(normalFile, symFile);
+
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, dotParentRoot), true);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, normalFile), true);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, dsStore), false);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, join(dotParentRoot, '__pycache__')), false);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, tmpResidual), false);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, localRule, { excludeLocalRules: true }), false);
+    assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, localRule, { excludeLocalRules: false }), true);
+    if (process.platform !== 'win32') {
+      assert.equal(shouldIncludeRuntimeEntry(dotParentRoot, symFile), false);
+    }
+
+    // 6. fast-benchmark-view 真实渲染 v0.3.5 新增诊断指标
+    const emptyMiss = {
+      activeSlowGap: 0, idleOrWaitGap: 0, planModeSwitch: 0, modelSwitch: 0, errorRetry: 0,
+      asyncWakeupFast: 0, fastReplicaOrPrefixMiss: 0, compactionResets: 0, sustainedCollapseRuns: 0, sustainedCollapseTurns: 0
+    };
+    const metricBase = {
+      sessions: 2, sessionsWithAgyFast: 2, llmTurns: 10, toolTurns: 6, totalToolCalls: 8,
+      singleToolTurnRatio: 0.2, consecutiveSingleChainsExtraTurns: 0,
+      activeTimeSec: 30, llmTimeSec: 20, streamWaitSec: 5, toolExecTimeSec: 5,
+      totalOutputTokens: 1200, effectiveTps: 45,
+      editFileCalls: 0, redundantSameTurnEditFileCalls: 0,
+      runCommandCalls: 2, readonlySearchRunCommandCalls: 0,
+      agyFastToolCalls: { batch_search: 2, apply_edits: 1, read_slices: 0, quick_outline: 1, run_checks: 4 },
+      agyEagerCalls: 4, agyLazyCalls: 0, agyCliCalls: 0,
+      mcpSpillCalls: 0, agyTruncatedCalls: 0, agyMaxResultsCappedCalls: 0,
+      agyErrorCalls: 0, agyVerifyFailedCalls: 0, agyUnpairedResultCalls: 0,
+      agyCorruptedArgCalls: 0, agyCorruptedArgWastedSec: 0, agyCorruptedArgWastedOutTokens: 0,
+      swarmWorkerSessions: 0, swarmWorkerSessionsWithAgyFast: 0,
+      multiMcpTurns: 0, multiSameMcpTurns: 0, multiDiffMcpTurns: 0, multiRunCommandTurns: 0,
+      mediaLoadedCount: 0, multimodalHighCtxTurns: 0, avgContextTokens: 20000, over150kContextRatio: 0,
+      avgCacheHitRate: 0.9, over60sGapRatio: 0, cacheMissAttribution: emptyMiss,
+      runChecksFullModeCalls: 4, runChecksFullModeBuildTestCalls: 3, estimatedThinkingMeanTokens: 640,
+      emptySummaryWithHiddenThinkingRatio: 0.25
+    };
+    const benchHtml = benchViewMod.renderFastActionPanelContent(
+      {
+        action: 'benchmark',
+        status: 'ok',
+        running: false,
+        text: 'ok',
+        recent: 10,
+        generatedAtMs: Date.now(),
+        benchmark: { overall: metricBase, withAgyFast: metricBase, withoutAgyFast: { ...metricBase, sessions: 0 } }
+      },
+      (s) => String(s),
+      () => '12:00',
+      'zh-CN'
+    );
+    assert.match(benchHtml, /full 输出模式 3\/4 次/);
+    assert.match(benchHtml, /估算思考均值 640 tok/);
   } finally {
     if (prevNoAutostart === undefined) delete process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
     else process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = prevNoAutostart;
+    if (prevBridgeNoAutostart === undefined) delete process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART;
+    else process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART = prevBridgeNoAutostart;
     rmSync(tmpDir, { recursive: true, force: true });
-    c1(); c2(); c3();
+    c1(); c2(); c3(); c4(); c5(); c6();
   }
 });

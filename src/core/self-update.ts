@@ -221,7 +221,12 @@ export function parseGitHubReleasesAtom(xml: string, repoInfo: ParsedGitHubRepo)
   return entries;
 }
 
-/** 安全递归复制目录树（规避 Windows 非 ASCII 路径下 cpSync 的已知异常并拒绝符号链接） */
+/** 过滤工作台自更新目录树中的隐藏垃圾、字节码缓存与临时文件（对齐 agy plugin validate） */
+function shouldSkipRuntimeTreeEntry(entryName: string): boolean {
+  return !entryName || entryName.startsWith('.') || entryName === '__pycache__' || entryName.endsWith('.pyc') || entryName.endsWith('.tmp');
+}
+
+/** 安全递归复制目录树（规避 Windows 非 ASCII 路径下 cpSync 的已知异常、过滤隐藏缓存并拒绝符号链接） */
 function copyTreeSafe(src: string, dst: string): void {
   const st = lstatSync(src);
   if (st.isSymbolicLink()) {
@@ -230,6 +235,7 @@ function copyTreeSafe(src: string, dst: string): void {
   if (st.isDirectory()) {
     mkdirSync(dst, { recursive: true });
     for (const entry of readdirSync(src)) {
+      if (shouldSkipRuntimeTreeEntry(entry)) continue;
       copyTreeSafe(join(src, entry), join(dst, entry));
     }
     return;
@@ -1726,7 +1732,11 @@ function swapRuntimeDirectoryAtomically(
     for (const relFile of UPDATE_RUNTIME_FILES) {
       const src = join(sourceRuntimeRoot, relFile);
       if (pathExistsIncludingBrokenSymlink(src)) {
-        copyTreeSafe(src, join(stageDir, relFile));
+        const dst = join(stageDir, relFile);
+        copyTreeSafe(src, dst);
+        if (relFile === 'mcp_config.json') {
+          try { chmodSync(dst, 0o600); } catch { /* Windows 忽略 POSIX 权限位 */ }
+        }
       }
     }
     for (const relDir of UPDATE_RUNTIME_DIRS) {

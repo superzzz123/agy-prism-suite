@@ -6821,25 +6821,58 @@ function bootstrapLayer2(): void {
     if (disposed) return;
     const deleted = result?.deletedIds ?? [];
     const archived = result?.archivedIds ?? [];
+    const failed = result?.failedIds ?? [];
     const removed = [...deleted, ...archived];
-    if (result?.store) {
+    const removedSet = new Set(removed);
+    if (removed.length > 0 && cachedSwitcherData) {
+      const nextSessions = (cachedSwitcherData.sessions ?? []).filter((s) => !removedSet.has(s.conversationId));
+      applySwitcherData({
+        sessions: nextSessions,
+        ...(result?.store ? { taxonomy: result.store } : {})
+      });
+    } else if (result?.store) {
       applySwitcherData({ taxonomy: result.store });
     }
     if (removed.length > 0) {
       const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
-      if (activeCid && removed.includes(activeCid)) {
-        const remaining = (cachedSwitcherData?.sessions ?? []).find((s) => !removed.includes(s.conversationId));
+      if (activeCid && removedSet.has(activeCid)) {
+        const remaining = (cachedSwitcherData?.sessions ?? []).find((s) => !removedSet.has(s.conversationId) && !s.archived);
         if (remaining) switchSession(remaining.conversationId);
       }
-      if (deleted.length > 0) {
-        showHostToast(
-          deleted.length === 1
-            ? cdpT('已永久删除对话', 'Chat permanently deleted')
-            : cdpT(`已永久删除 ${deleted.length} 条对话`, `Permanently deleted ${deleted.length} chats`)
-        );
-      }
       void refreshSwitcher();
-    } else if (result?.error && !result.permissionDenied) {
+    }
+    // 统一在前端按 deleted / archived / failed / permissionDenied 组合输出单条提示，杜绝双弹或漏报
+    if (deleted.length > 0 && archived.length === 0 && failed.length === 0) {
+      showHostToast(
+        deleted.length === 1
+          ? cdpT('已永久删除对话', 'Chat permanently deleted')
+          : cdpT('已永久删除 {n} 条对话', 'Permanently deleted {n} chats', { n: deleted.length })
+      );
+    } else if (result?.permissionDenied && archived.length > 0 && failed.length === 0 && deleted.length === 0) {
+      showHostToast(cdpT(
+        '宿主安全策略禁止插件侧边服务永久删除，已自动归档 {n} 条对话；如需彻底删除请使用原生菜单',
+        'Host policy blocks permanent delete from plugin sidecars; archived {n} chat(s). Use native menu to permanently delete.',
+        { n: archived.length }
+      ));
+    } else if (result?.permissionDenied && archived.length > 0 && failed.length > 0) {
+      showHostToast(cdpT(
+        '宿主策略禁止永久删除：已自动归档 {ok} 条，另有 {fail} 条失败，请在原生菜单执行删除',
+        'Host policy blocks permanent delete: archived {ok}, {fail} failed. Delete via native menu.',
+        { ok: archived.length, fail: failed.length }
+      ));
+    } else if (result?.permissionDenied && archived.length === 0 && deleted.length === 0) {
+      showHostToast(cdpT(
+        '宿主安全策略已禁止插件侧边服务永久删除对话，请在原生菜单（更多原生选项）中执行删除',
+        'Host security policy blocks permanent delete from plugin sidecars; please delete via More Native Options.'
+      ));
+    } else if (failed.length > 0 || (deleted.length > 0 && archived.length > 0)) {
+      const parts: string[] = [];
+      if (deleted.length > 0) parts.push(cdpT('删除 {n} 条', 'deleted {n}', { n: deleted.length }));
+      if (archived.length > 0) parts.push(cdpT('自动归档 {n} 条', 'archived {n}', { n: archived.length }));
+      if (failed.length > 0) parts.push(cdpT('失败 {n} 条', '{n} failed', { n: failed.length }));
+      const suffix = result?.error ? `：${result.error}` : '';
+      showHostToast(`${parts.join('，')}${suffix}`);
+    } else if (result?.error) {
       showHostToast(result.error);
     }
   };

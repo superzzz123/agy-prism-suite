@@ -1,7 +1,7 @@
 // 上游 INK-Q/agy-fast 托管状态查询、版本检测、安全冒烟同步、规则合成与离线基准分析引擎
 // 设计目标：零修改托管 vendor/agy-fast/，支持后续上游发布新版本后一键无冲突同步更新
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import {
   chmodSync,
@@ -13,6 +13,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -109,18 +110,27 @@ function compareSemver(a: string, b: string): number {
 
 function atomicWriteText(targetPath: string, content: string, options?: { mode?: number }): void {
   mkdirSync(dirname(targetPath), { recursive: true });
-  const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  if (typeof options?.mode === 'number') {
-    writeFileSync(tmp, content, { encoding: 'utf8', mode: options.mode });
-    try {
-      chmodSync(tmp, options.mode);
-    } catch {
-      // Windows 忽略 POSIX 权限位
+  const tmp = `${targetPath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    if (typeof options?.mode === 'number') {
+      writeFileSync(tmp, content, { encoding: 'utf8', mode: options.mode, flag: 'wx' });
+      try {
+        chmodSync(tmp, options.mode);
+      } catch {
+        // Windows 忽略 POSIX 权限位
+      }
+    } else {
+      writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
     }
-  } else {
-    writeFileSync(tmp, content, 'utf8');
+    renameSync(tmp, targetPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // 临时文件可能未创建或已移除
+    }
+    throw err;
   }
-  renameSync(tmp, targetPath);
 }
 
 export function readAgyFastUpstreamState(pluginRoot: string): AgyFastUpstreamState {

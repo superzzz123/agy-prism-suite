@@ -28,7 +28,7 @@ import {
   evaluateAndDispatchRadarAlerts,
   scanRadarSnapshot
 } from '../core/radar-service.js';
-import { SessionSearchService } from '../core/session-search.js';
+import { isDeletePermissionDenied, SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService, type SummaryRow } from '../core/sqlite-analytics.js';
 import {
   buildSubagentAttribution,
@@ -65,7 +65,33 @@ interface RecentEmptySessionRecord {
 }
 
 const RECENT_EMPTY_SESSION_TTL_MS = 15_000;
+const MAX_DISCARDED_EMPTY_IDS = 512;
 const recentEmptyCreatedByDir = new Map<string, RecentEmptySessionRecord[]>();
+const discardedEmptyByDir = new Map<string, Set<string>>();
+
+/** 记录已由 Sidecar 归档/废弃的会话 ID，避免因 conversation_summaries.db 缺少 archived 列而在下次新建时“复活”复用 */
+function markArchivedOrDiscardedConversations(storageDir: string, conversationIds: readonly string[]): void {
+  if (!conversationIds.length) return;
+  let set = discardedEmptyByDir.get(storageDir);
+  if (!set) {
+    set = new Set<string>();
+    discardedEmptyByDir.set(storageDir, set);
+  }
+  for (const rawId of conversationIds) {
+    const cid = rawId.trim();
+    if (!cid) continue;
+    set.delete(cid);
+    set.add(cid);
+    if (set.size > MAX_DISCARDED_EMPTY_IDS) {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+  }
+}
+
+function isArchivedOrDiscarded(storageDir: string, conversationId: string): boolean {
+  return discardedEmptyByDir.get(storageDir)?.has(conversationId) ?? false;
+}
 
 // 系统时间回拨时无法确认会话的新鲜度，不将其作为可迁移或清理的临时空壳。
 function isRecentEmptySession(item: RecentEmptySessionRecord, now: number): boolean {
@@ -132,6 +158,7 @@ function findReusableEmptyConversation(
   const folderById = new Map(store.folders.map((folder) => [folder.id, folder]));
   let newest: SummaryRow | undefined;
   for (const row of summariesMap.values()) {
+    if (isArchivedOrDiscarded(storageDir, row.conversationId)) continue;
     const meta = store.sessions[row.conversationId];
     if (!isSummaryEmptyConversation(row)) continue;
     const rowFolderId = meta?.folderId ?? null;
@@ -155,6 +182,7 @@ function findReusableEmptyConversation(
       .filter((v) => v && v !== '__unassigned__')
   );
   for (const item of list) {
+    if (isArchivedOrDiscarded(storageDir, item.conversationId)) continue;
     const summary = summariesMap.get(item.conversationId);
     const meta = store.sessions[item.conversationId];
     if (summary && !isSummaryEmptyConversation(summary)) continue;
@@ -229,7 +257,7 @@ function findRelocatableBlankConversation(
 
   // 1. 优先检查用户当前正停留在的活跃会话是否就是未发过消息的空白会话
   const activeCid = scope.activeConversationId.trim();
-  if (activeCid && isSafeConversationId(activeCid)) {
+  if (activeCid && isSafeConversationId(activeCid) && !isArchivedOrDiscarded(storageDir, activeCid)) {
     const activeSummary = summariesMap.get(activeCid);
     const recentList = recentEmptyCreatedByDir.get(storageDir) ?? [];
     const activeRecent = recentList.find((item) => item.conversationId === activeCid);
@@ -275,6 +303,7 @@ function findRelocatableBlankConversation(
   const list = recentEmptyCreatedByDir.get(storageDir) ?? [];
   let bestSameProject: RecentEmptySessionRecord | null = null;
   for (const item of list) {
+    if (isArchivedOrDiscarded(storageDir, item.conversationId)) continue;
     const summary = summariesMap.get(item.conversationId);
     const meta = store.sessions[item.conversationId];
     if (summary && !isSummaryEmptyConversation(summary)) continue;
@@ -1598,13 +1627,16 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
               const errText = res.error || '';
               const denied =
                 Boolean((res as { permissionDenied?: boolean }).permissionDenied) ||
-                /\b(401|403|permission_denied|permission denied|forbidden|unauthorized|not allowed|blocked|sidecar)\b/i.test(errText);
+                isDeletePermissionDenied(undefined, errText);
               if (denied) {
                 permissionDenied = true;
-                // CLI v1.5.27+ 安全策略禁止插件 Sidecar 调用永久删除时，优雅降级为归档会话而非强行绕过
+                // CLI v1.5.27+ 安全策略禁止插件 Sidecar 调用永久删除时，优雅降级为归档会话并清空官方分组而非强行绕过
                 if (typeof sessionsService.updateSessionAnnotations === 'function') {
                   try {
-                    const archRes = await sessionsService.updateSessionAnnotations(cid, { archived: true });
+                    const archRes = await sessionsService.updateSessionAnnotations(cid, {
+                      archived: true,
+                      conversationGroupId: ''
+                    });
                     if (archRes.ok) {
                       archivedIds.push(cid);
                       continue;
@@ -1626,6 +1658,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         let updatedStore: SessionTaxonomyStore | undefined;
         if (cleanedIds.length > 0) {
           removeRecentEmptyConversations(storageDir, cleanedIds);
+          markArchivedOrDiscardedConversations(storageDir, cleanedIds);
           const latestStore = loadTaxonomyStore(storageDir);
           const cleaned = removeSessionTaxonomy(latestStore, cleanedIds);
           if (cleaned.store !== latestStore) {
@@ -1633,28 +1666,8 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           }
           updatedStore = cleaned.store;
         }
+        // 删除/归档结果的 Toast 统一交由前端 deleteConversations 按组合状态单条提示，杜绝双弹或互相覆盖
         const ok = cleanedIds.length > 0 && failedIds.length === 0;
-        if (permissionDenied && archivedIds.length > 0 && failedIds.length === 0) {
-          toast(pickLocaleText(
-            uiLocale,
-            '宿主安全策略禁止插件侧边服务永久删除，已自动归档 {n} 条对话；如需彻底删除请使用原生菜单',
-            'Host security policy blocks permanent delete from plugin sidecars; archived {n} chat(s) instead. Use native menu to permanently delete.',
-            undefined,
-            { n: archivedIds.length }
-          ));
-        } else if (permissionDenied && failedIds.length > 0) {
-          toast(pickLocaleText(
-            uiLocale,
-            '宿主安全策略已禁止插件侧边服务永久删除对话，请在原生菜单（更多原生选项）中执行删除',
-            'Host security policy blocks permanent delete from plugin sidecars; please delete via More Native Options.'
-          ));
-        } else if (failedIds.length > 0) {
-          toast(pickLocaleText(uiLocale, '部分会话永久删除失败（成功 {ok}/{total}）：{err}', 'Some chats failed to delete ({ok}/{total}): {err}', undefined, {
-            ok: deletedIds.length,
-            total: validIds.length,
-            err: lastError || pickLocaleText(uiLocale, '未知错误', 'Unknown error')
-          }));
-        }
         reply({
           type: 'delete_conversations_result',
           ok,
@@ -1773,13 +1786,17 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           }
           if (relocatable && !relocatable.sameProject && relocatable.canDiscardOnProjectSwitch) {
             // 跨项目切换时仅清理 Prism 15 秒内刚创建且无用户手工资产的临时空壳；
-            // 遵守 CLI v1.5.27+ Sidecar 安全边界，改为归档空壳而不再从 Sidecar 调用永久删除接口
+            // 遵守 CLI v1.5.27+ Sidecar 安全边界，改为归档空壳、清空官方分组并加入废弃排除集防复活复用
             removeRecentEmptyConversations(storageDir, [relocatable.conversationId]);
+            markArchivedOrDiscardedConversations(storageDir, [relocatable.conversationId]);
             const latestStore = loadTaxonomyStore(storageDir);
             const cleaned = removeSessionTaxonomy(latestStore, [relocatable.conversationId]);
             if (cleaned.store !== latestStore) saveTaxonomyStore(storageDir, cleaned.store);
             if (typeof sessionsService.updateSessionAnnotations === 'function') {
-              void sessionsService.updateSessionAnnotations(relocatable.conversationId, { archived: true }).catch(() => {});
+              void sessionsService.updateSessionAnnotations(relocatable.conversationId, {
+                archived: true,
+                conversationGroupId: ''
+              }).catch(() => {});
             }
           }
         }

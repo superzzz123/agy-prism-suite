@@ -927,14 +927,16 @@ startStdioMcpServer({
         const fastPatch = patchObj?.fastSuite && typeof patchObj.fastSuite === 'object' && !Array.isArray(patchObj.fastSuite)
           ? (patchObj.fastSuite as Record<string, unknown>)
           : null;
+        let mcpConfigSynced: boolean | undefined;
         if (fastPatch && (fastPatch.toolLoading === 'eager' || fastPatch.toolLoading === 'lazy')) {
-          syncMcpToolLoadingConfig(pluginRoot, fastPatch.toolLoading as FastToolLoadingMode);
+          mcpConfigSynced = syncMcpToolLoadingConfig(pluginRoot, fastPatch.toolLoading as FastToolLoadingMode);
         }
         return {
           content: [{ type: 'text', text: 'ok' }],
           structuredContent: {
             settings,
             dataDir,
+            ...(mcpConfigSynced !== undefined ? { mcpConfigSynced } : {}),
             ...(action === 'get' || (patchObj && 'fastSuite' in patchObj)
               ? { agyFastUpstream: readAgyFastUpstreamState(pluginRoot) } : {}),
             ...(action === 'get' || (patchObj && 'localization' in patchObj) ? {

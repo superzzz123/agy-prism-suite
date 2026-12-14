@@ -480,6 +480,24 @@ function renderHealthDiagnostics(m: AgyFastBenchmarkMetrics, esc: (s: string) =>
   if (m.multimodalHighCtxTurns > 0) {
     notices.push(t(`高上下文多模态轮次 ${m.multimodalHighCtxTurns} 轮（媒体 ${m.mediaLoadedCount} 个）`, `${m.multimodalHighCtxTurns} high-ctx multimodal turns (${m.mediaLoadedCount} media)`));
   }
+  if (typeof m.runChecksFullModeBuildTestCalls === 'number' && m.runChecksFullModeBuildTestCalls > 0) {
+    const totalFull = typeof m.runChecksFullModeCalls === 'number' && m.runChecksFullModeCalls > 0
+      ? `/${m.runChecksFullModeCalls}`
+      : '';
+    notices.push(t(
+      `构建/测试命令使用 full 输出模式 ${m.runChecksFullModeBuildTestCalls}${totalFull} 次（建议默认 compact）`,
+      `${m.runChecksFullModeBuildTestCalls}${totalFull} build/test run_checks call(s) used full output (prefer compact)`
+    ));
+  }
+  if (typeof m.estimatedThinkingMeanTokens === 'number' && m.estimatedThinkingMeanTokens > 0) {
+    const emptyPct = typeof m.emptySummaryWithHiddenThinkingRatio === 'number' && m.emptySummaryWithHiddenThinkingRatio > 0
+      ? ` · ${t('隐藏思考占比', 'hidden thinking')} ${fmtPct(m.emptySummaryWithHiddenThinkingRatio, 0)}`
+      : '';
+    notices.push(t(
+      `估算思考均值 ${Math.round(m.estimatedThinkingMeanTokens)} tok${emptyPct}`,
+      `Est. thinking mean ${Math.round(m.estimatedThinkingMeanTokens)} tok${emptyPct}`
+    ));
+  }
 
   return `
     <div class="fb-block">
