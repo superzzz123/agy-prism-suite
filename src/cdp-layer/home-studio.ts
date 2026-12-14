@@ -1783,10 +1783,21 @@ export class PrismHomeStudioController {
     const primaryQuota = this.quotaGroups[0];
     if (primaryQuota) {
       const bucket = primaryQuota.primaryBucket ?? primaryQuota.buckets[0] ?? null;
-      const pct = Math.max(0, Math.min(100, Math.round(bucket?.remainingPercent ?? 0)));
-      const tone = pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok';
+      const hasPct = typeof bucket?.remainingPercent === 'number' && Number.isFinite(bucket.remainingPercent);
+      const hasAmt = typeof bucket?.remainingAmount === 'number' && Number.isFinite(bucket.remainingAmount);
+      const pct = hasPct ? Math.max(0, Math.min(100, Math.round(bucket!.remainingPercent!))) : null;
+      const tone = pct !== null
+        ? (pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok')
+        : hasAmt && bucket!.remainingAmount! > 0
+          ? 'is-ok'
+          : 'is-warn';
+      const valLabel = pct !== null
+        ? `${pct}%`
+        : hasAmt
+          ? cdpT(`余 ${bucket!.remainingAmount}`, `${bucket!.remainingAmount} left`)
+          : cdpT('暂不可用', 'N/A');
       pills.push(
-        `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="quotas" title="${escHtml(cdpT('点击查看全部模型配额详情', 'View all model quotas'))}"><span class="hs-ctx-dot ${tone}" aria-hidden="true"></span><span class="hs-ctx-label">${escHtml(shortenModelName(primaryQuota.displayName))} · ${pct}%</span></button>`
+        `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="quotas" title="${escHtml(cdpT('点击查看全部模型配额详情', 'View all model quotas'))}"><span class="hs-ctx-dot ${tone}" aria-hidden="true"></span><span class="hs-ctx-label">${escHtml(shortenModelName(primaryQuota.displayName))} · ${escHtml(valLabel)}</span></button>`
       );
     }
     if (typeof this.workspaceCtx.totalSessions === 'number' && this.workspaceCtx.totalSessions > 0) {
@@ -2051,21 +2062,39 @@ export class PrismHomeStudioController {
           .slice(0, 6)
           .map((g) => {
             const primary = g.primaryBucket ?? g.buckets[0] ?? null;
-            const pct = Math.max(0, Math.min(100, Math.round(primary?.remainingPercent ?? 0)));
-            const tone = pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok';
-            const badge =
-              pct <= 15
-                ? cdpT('偏低', 'Low')
-                : pct <= 35
-                  ? cdpT('偏紧', 'Tight')
-                  : cdpT('充裕', 'Healthy');
+            const hasPct = typeof primary?.remainingPercent === 'number' && Number.isFinite(primary.remainingPercent);
+            const hasAmt = typeof primary?.remainingAmount === 'number' && Number.isFinite(primary.remainingAmount);
+            const pct = hasPct ? Math.max(0, Math.min(100, Math.round(primary!.remainingPercent!))) : null;
+            const tone = pct !== null
+              ? (pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok')
+              : hasAmt && primary!.remainingAmount! > 0
+                ? 'is-ok'
+                : 'is-warn';
+            const badge = pct !== null
+              ? (pct <= 15 ? cdpT('偏低', 'Low') : pct <= 35 ? cdpT('偏紧', 'Tight') : cdpT('充裕', 'Healthy'))
+              : hasAmt
+                ? (primary!.remainingAmount! <= 0 ? cdpT('已耗尽', 'Exhausted') : cdpT('计数', 'Counted'))
+                : cdpT('暂不可用', 'Unavailable');
+            const primaryMetricTxt = pct !== null
+              ? `${badge} · ${pct}%`
+              : hasAmt
+                ? `${badge} · ${cdpT(`剩余 ${primary!.remainingAmount}`, `${primary!.remainingAmount} left`)}`
+                : badge;
+            const trackWidth = pct !== null ? pct : hasAmt && primary!.remainingAmount! > 0 ? 100 : 0;
             const eta = formatResetEta(primary?.resetAtMs, primary?.resetTime);
+            const fmtBucketBrief = (b: typeof g.buckets[number]): string => {
+              const w = b.window === 'weekly' ? cdpT('周', '7d') : b.window;
+              if (typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)) {
+                return `${w} ${Math.round(b.remainingPercent)}%`;
+              }
+              if (typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount)) {
+                return `${w} ${cdpT(`余 ${b.remainingAmount}`, `${b.remainingAmount} left`)}`;
+              }
+              return `${w} --`;
+            };
             const winTags =
               g.buckets.length > 1
-                ? g.buckets
-                    .slice(0, 2)
-                    .map((b) => `${b.window === 'weekly' ? cdpT('周', '7d') : b.window} ${Math.round(b.remainingPercent)}%`)
-                    .join(' · ')
+                ? g.buckets.slice(0, 2).map(fmtBucketBrief).join(' · ')
                 : primary?.window
                   ? `${primary.window === 'weekly' ? cdpT('周窗口', 'Weekly') : primary.window}`
                   : cdpT('配额池', 'Pool');
@@ -2073,9 +2102,9 @@ export class PrismHomeStudioController {
               <div class="hs-quota-card">
                 <div class="hs-q-top">
                   <span class="hs-q-name" title="${escHtml(g.displayName)}">${escHtml(g.displayName)}</span>
-                  <span class="hs-q-pill ${tone}">${escHtml(badge)} · ${pct}%</span>
+                  <span class="hs-q-pill ${tone}">${escHtml(primaryMetricTxt)}</span>
                 </div>
-                <div class="hs-q-track"><div class="hs-q-fill ${tone}" style="width:${pct}%"></div></div>
+                <div class="hs-q-track"><div class="hs-q-fill ${tone}" style="width:${trackWidth}%"></div></div>
                 <div class="hs-q-foot">
                   <span>${escHtml(winTags)}</span>
                   <span>${escHtml(eta ? cdpT(`${eta} 后重置`, `Resets in ${eta}`) : cdpT('实时同步', 'Live'))}</span>

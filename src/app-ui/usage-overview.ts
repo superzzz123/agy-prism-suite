@@ -282,8 +282,20 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
   const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
   const radius = 18;
   const circ = Math.round(2 * Math.PI * radius);
-  const clampedPct = Math.max(0, Math.min(100, Math.round(b.remainingPercent)));
-  const dashOffset = Math.round(circ * (1 - Math.max(0, Math.min(1, b.remainingFraction))));
+  const hasPct = typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)
+    && typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction);
+  const hasAmt = typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount);
+  const clampedPct = hasPct ? Math.max(0, Math.min(100, Math.round(b.remainingPercent!))) : null;
+  const dashOffset = hasPct
+    ? Math.round(circ * (1 - Math.max(0, Math.min(1, b.remainingFraction!))))
+    : hasAmt && b.remainingAmount! > 0
+      ? 0
+      : circ;
+  const ringText = clampedPct !== null
+    ? `${clampedPct}%`
+    : hasAmt
+      ? `${b.remainingAmount}`
+      : '--';
   const tone = quotaTone(b.state);
   const strokeColor = quotaToneColorVar(tone);
   const winLabel = b.window === '5h'
@@ -291,8 +303,14 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
     : b.window === 'weekly'
       ? t('7 天周窗口', '7-Day Window')
       : b.window;
-  const rateText = b.pacePercentPerHour !== null ? `~${b.pacePercentPerHour}%/h` : t('采样累积中', 'Sampling…');
-  const usedPct = Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent)));
+  const rateText = b.pacePercentPerHour !== null
+    ? `~${b.pacePercentPerHour}%/h`
+    : clampedPct === null
+      ? (hasAmt
+          ? t(`剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} remaining`)
+          : t('配额信息暂不可用', 'Quota info unavailable'))
+      : t('采样累积中', 'Sampling…');
+  const usedPct = clampedPct !== null ? Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent!))) : 0;
   const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
   let elapsedPct: number | null = null;
   if (b.window === 'weekly' && typeof b.weeklyPaceExpectedPercent === 'number' && Number.isFinite(b.weeklyPaceExpectedPercent)) {
@@ -308,7 +326,12 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
     b.window === 'weekly' && typeof b.weeklyPaceDeltaPercent === 'number' && Number.isFinite(b.weeklyPaceDeltaPercent)
       ? b.weeklyPaceDeltaPercent
       : null;
-  if (weeklyDelta !== null) {
+  if (clampedPct === null) {
+    paceVerdict = hasAmt
+      ? (b.remainingAmount! <= 0 ? t('计数已耗尽', 'Exhausted') : t(`余 ${b.remainingAmount}`, `${b.remainingAmount} left`))
+      : t('暂不可用', 'Unavailable');
+    paceCls = hasAmt && b.remainingAmount! > 0 ? 'is-ok' : 'is-warning';
+  } else if (weeklyDelta !== null) {
     if (weeklyDelta < -12) {
       paceVerdict = t('消耗快于时间', 'Faster than pace');
       paceCls = 'is-warning';
@@ -342,10 +365,14 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
           ` · ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}% vs 7-day pace`
         )
       : '';
-  const paceTitle = t(
-    `色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}${paceDeltaHint}`,
-    `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}${paceDeltaHint}`
-  );
+  const paceTitle = clampedPct !== null
+    ? t(
+        `色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}${paceDeltaHint}`,
+        `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}${paceDeltaHint}`
+      )
+    : hasAmt
+      ? t(`计数型配额剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} remaining`)
+      : t('配额信息暂不可用', 'Quota info unavailable');
 
   return `
     <div class="ov-quota-win">
@@ -364,7 +391,7 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
             stroke-dashoffset="${dashOffset}"
           />
         </svg>
-        <span class="ov-quota-ring-val ps-mono ps-tabular">${clampedPct}%</span>
+        <span class="ov-quota-ring-val ps-mono ps-tabular">${esc(ringText)}</span>
       </div>
       <div class="ov-quota-win-body">
         <div class="ov-quota-win-row">
@@ -409,9 +436,12 @@ function sortQuotaBuckets(buckets: readonly QuotaBucketItem[]): QuotaBucketItem[
 export function renderOverviewQuotaCard(quota: QuotaSnapshot, esc: (s: string) => string, locale?: string): string {
   const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
   if (quota.groups.length === 0) {
+    const emptyMsg = quota.errorMessage || (quota.account?.byokActive
+      ? t('当前使用个人 Gemini API Key（BYOK），无平台共享配额池', 'Using personal Gemini API key (BYOK); platform shared quota pools do not apply.')
+      : t('暂未读取到共享配额数据，请点击顶栏刷新重试', 'No shared quota data yet. Click Refresh above to retry.'));
     return `
       <section class="ps-card ov-quota-card" aria-label="${esc(t('实时模型配额余量', 'Live model quota'))}">
-        <div class="empty-hint" style="padding:20px 16px;">${esc(quota.errorMessage || t('暂未读取到共享配额数据，请点击顶栏刷新重试', 'No shared quota data yet. Click Refresh above to retry.'))}</div>
+        <div class="empty-hint" style="padding:20px 16px;">${esc(emptyMsg)}</div>
       </section>
     `;
   }

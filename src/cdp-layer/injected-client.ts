@@ -5180,11 +5180,23 @@ function bootstrapLayer2(): void {
       const choices: HostModelChoice[] = hostCtx.modelOptions
         .filter((o) => Boolean(o.label) && !o.disabled)
         .map((o) => {
-          const qi = o.quotaInfo as { remainingFraction?: number } | undefined;
+          const qi = o.quotaInfo as {
+            remainingFraction?: number;
+            remaining_fraction?: number;
+            remainingAmount?: number;
+            remaining_amount?: number;
+            totalAmount?: number;
+            total_amount?: number;
+          } | undefined;
+          const rawFrac = qi?.remainingFraction ?? qi?.remaining_fraction;
+          const rawAmt = qi?.remainingAmount ?? qi?.remaining_amount;
+          const rawTotal = qi?.totalAmount ?? qi?.total_amount;
           const pct =
-            typeof qi?.remainingFraction === 'number'
-              ? Number((Math.max(0, Math.min(1, qi.remainingFraction)) * 100).toFixed(1))
-              : null;
+            typeof rawFrac === 'number' && Number.isFinite(rawFrac)
+              ? Number((Math.max(0, Math.min(1, rawFrac)) * 100).toFixed(1))
+              : typeof rawAmt === 'number' && Number.isFinite(rawAmt) && typeof rawTotal === 'number' && rawTotal > 0
+                ? Number((Math.max(0, Math.min(1, rawAmt / rawTotal)) * 100).toFixed(1))
+                : null;
           return {
             label: String(o.label || ''),
             modelId: o.modelId ? String(o.modelId) : undefined,
@@ -7479,14 +7491,17 @@ function bootstrapLayer2(): void {
       interactiveFx.setHorizonState('idle');
     } else {
       const lowTh = CFG.lowThresholdPercent ?? 20;
-      const minPoolPct = (telemetry?.groups ?? []).reduce((mn, g) => {
+      let minPoolPct: number | null = null;
+      for (const g of telemetry?.groups ?? []) {
         const p = g.primaryBucket?.remainingPercent;
-        return typeof p === 'number' && p < mn ? p : mn;
-      }, 100);
+        if (typeof p === 'number' && Number.isFinite(p) && (minPoolPct === null || p < minPoolPct)) {
+          minPoolPct = p;
+        }
+      }
       const ctxPct = telemetry?.session?.contextUsagePercent ?? 0;
       let nextMood: MascotMoodState = 'idle';
       let note = '';
-      if (minPoolPct <= lowTh) {
+      if (minPoolPct !== null && minPoolPct <= lowTh) {
         nextMood = 'low_quota';
         note = cdpT('⚡ 额度仅剩 {pct}%', '⚡ Quota left {pct}%', { pct: Math.round(minPoolPct) });
       } else if (ctxPct >= 80) {

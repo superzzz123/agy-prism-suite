@@ -1623,7 +1623,14 @@ function pickQuotaWindowBuckets(
     if (matched.length === 0) return null;
     const fam = matched.filter(isFamilyMatch);
     const pool = fam.length > 0 ? fam : matched;
-    pool.sort((a, b) => a.bucket.remainingPercent - b.bucket.remainingPercent);
+    pool.sort((a, b) => {
+      const aPct = typeof a.bucket.remainingPercent === 'number' && Number.isFinite(a.bucket.remainingPercent) ? a.bucket.remainingPercent : Number.POSITIVE_INFINITY;
+      const bPct = typeof b.bucket.remainingPercent === 'number' && Number.isFinite(b.bucket.remainingPercent) ? b.bucket.remainingPercent : Number.POSITIVE_INFINITY;
+      if (aPct !== bPct) return aPct - bPct;
+      const aAmt = typeof a.bucket.remainingAmount === 'number' && Number.isFinite(a.bucket.remainingAmount) ? a.bucket.remainingAmount : Number.POSITIVE_INFINITY;
+      const bAmt = typeof b.bucket.remainingAmount === 'number' && Number.isFinite(b.bucket.remainingAmount) ? b.bucket.remainingAmount : Number.POSITIVE_INFINITY;
+      return aAmt - bAmt;
+    });
     return pool[0].bucket;
   };
 
@@ -1659,7 +1666,31 @@ function renderQuotaWindowStripHtml(
         </div>
       `;
     }
-    const pct = Math.max(0, Math.min(100, b.remainingPercent));
+    const hasPct = typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent);
+    const hasAmt = typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount);
+    if (!hasPct) {
+      const resetTxt = fmtResetInfo(b.resetAtMs, b.resetTime);
+      const countText = hasAmt
+        ? cdpT(`剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} left`)
+        : cdpT('暂不可用', 'N/A');
+      const countCls = hasAmt ? (b.remainingAmount! <= 0 ? 'is-danger' : 'is-ok') : 'mut';
+      const fillWidth = hasAmt && b.remainingAmount! > 0 ? 100 : 0;
+      const toneCol = hasAmt && b.remainingAmount! > 0 ? (isDark ? '#34d399' : '#10b981') : '#94a3b8';
+      const subTxt = hasAmt
+        ? `${cdpT('重置', 'Reset')} ${resetTxt}`
+        : cdpT('配额信息暂不可用', 'Quota info unavailable');
+      return `
+        <div class="cv-qcard" title="${esc(subTxt)}">
+          <div class="cv-qcard-top">
+            <span class="cv-qcard-lbl">${esc(title)} <span class="cv-qbadge">${badge}</span></span>
+            <span class="cv-qcard-pct ${countCls}">${esc(countText)}</span>
+          </div>
+          <div class="cv-qtrack"><div class="cv-qfill" style="width:${fillWidth}%;background:${toneCol};"></div></div>
+          <div class="cv-qcard-reset">${esc(subTxt)}</div>
+        </div>
+      `;
+    }
+    const pct = Math.max(0, Math.min(100, b.remainingPercent!));
     const toneCol = pct <= 20 ? '#f43f5e' : pct <= 45 ? '#f59e0b' : isDark ? '#34d399' : '#10b981';
     const pctCls = pct <= 20 ? 'is-danger' : pct <= 45 ? 'is-warn' : 'is-ok';
     const resetTxt = fmtResetInfo(b.resetAtMs, b.resetTime);

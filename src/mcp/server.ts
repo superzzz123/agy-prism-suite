@@ -126,7 +126,17 @@ function formatQuotaSummaryText(quota: QuotaSnapshot, locale?: string): string {
   }
   const poolText = quota.groups
     .map((g) => {
-      const parts = g.buckets.map((b) => `${b.window} ${b.remainingPercent}%`).join(' / ');
+      const parts = g.buckets
+        .map((b) => {
+          if (typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)) {
+            return `${b.window} ${b.remainingPercent}%`;
+          }
+          if (typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount)) {
+            return `${b.window} ${pickLocaleText(locale, `剩余 ${b.remainingAmount}`, `${b.remainingAmount} remaining`)}${b.amountUnit ? ` ${b.amountUnit}` : ''}`;
+          }
+          return `${b.window} ${pickLocaleText(locale, '暂不可用', 'quota info unavailable')}`;
+        })
+        .join(' / ');
       return `${g.displayName}: ${parts}`;
     })
     .join(pickLocaleText(locale, '；', '; '));

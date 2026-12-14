@@ -300,7 +300,11 @@ interface CdpTarget {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataDir = resolveDataDir();
-const quotaService = new QuotaService(dataDir);
+const quotaService = new QuotaService(dataDir, {
+  onAccountChanged: () => {
+    disposeMascotWarmSession();
+  }
+});
 const analyticsService = new SqliteAnalyticsService(undefined, { cacheDir: dataDir });
 const taskProgressService = new TaskProgressService();
 const searchService = new SessionSearchService();
@@ -2698,12 +2702,20 @@ async function pollRadarAndQuotaAlerts(): Promise<void> {
             (b) =>
               b.state === 'low' ||
               b.state === 'exhausted' ||
-              (Number.isFinite(b.remainingPercent) && b.remainingPercent <= settings.quota.lowThresholdPercent)
+              (typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent) && b.remainingPercent <= settings.quota.lowThresholdPercent)
           )
       );
       if (lowGroups.length > 0) {
         const summary = lowGroups
-          .map((g) => `${g.displayName}: ${g.buckets.map((b) => `${b.window} ${Math.round(b.remainingPercent)}%`).join('/')}`)
+          .map((g) => `${g.displayName}: ${g.buckets.map((b) => {
+            if (typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)) {
+              return `${b.window} ${Math.round(b.remainingPercent)}%`;
+            }
+            if (typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount)) {
+              return `${b.window} ${pickLocaleText(uiLocale, `剩余 ${b.remainingAmount}`, `${b.remainingAmount} left`)}`;
+            }
+            return `${b.window} ${pickLocaleText(uiLocale, '暂不可用', 'N/A')}`;
+          }).join('/')}`)
           .join(pickLocaleText(uiLocale, '；', '; '));
         const res = await dispatchNotification(dataDir, notif, {
           kind: 'lowQuota',

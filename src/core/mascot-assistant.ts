@@ -166,7 +166,16 @@ function buildCompactContext(input: MascotAskInput): string {
   if (input.quota && input.quota.groups.length > 0) {
     const qStr = input.quota.groups
       .slice(0, 3)
-      .map((g) => `${g.displayName}:${Math.round(g.primaryBucket?.remainingPercent ?? 0)}%`)
+      .map((g) => {
+        const b = g.primaryBucket;
+        if (typeof b?.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)) {
+          return `${g.displayName}:${Math.round(b.remainingPercent)}%`;
+        }
+        if (typeof b?.remainingAmount === 'number' && Number.isFinite(b.remainingAmount)) {
+          return `${g.displayName}:剩余${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`;
+        }
+        return `${g.displayName}:暂不可用`;
+      })
       .join(' / ');
     lines.push(`当前额度余量：${qStr}`);
   }
@@ -218,17 +227,29 @@ export function buildLocalFallbackReply(input: MascotAskInput): { reply: string;
         partnerReply: input.duo ? pickLocaleText(loc, '今日首胜等你开启~', 'Waiting for your first win today~') : undefined
       };
     }
-    const qMin = (input.quota?.groups ?? []).reduce((mn, g) => {
+    let qMin: number | null = null;
+    for (const g of input.quota?.groups ?? []) {
       const p = g.primaryBucket?.remainingPercent;
-      return typeof p === 'number' && p < mn ? p : mn;
-    }, 100);
+      if (typeof p === 'number' && Number.isFinite(p) && (qMin === null || p < qMin)) {
+        qMin = p;
+      }
+    }
+    const firstCountBucket = qMin === null
+      ? (input.quota?.groups ?? []).map((g) => g.primaryBucket).find((b) => typeof b?.remainingAmount === 'number' && Number.isFinite(b.remainingAmount))
+      : undefined;
+    const quotaTail =
+      qMin !== null
+        ? pickLocaleText(loc, '，最低额度池剩 {q}%。', '; lowest quota pool at {q}%.', undefined, { q: Math.round(qMin) })
+        : firstCountBucket
+          ? pickLocaleText(loc, '，当前计数配额剩余 {n}。', '; counted quota has {n} remaining.', undefined, { n: firstCountBucket.remainingAmount! })
+          : pickLocaleText(loc, '，额度信息暂不可用。', '; quota info unavailable.');
     return {
       reply: pickLocaleText(
         loc,
-        '今日已调用 {req} 次，消耗 {tok} Token，缓存命中 {hit}% 帮你省下 ${saved}，最低额度池剩 {q}%。',
-        '{req} requests today using {tok} tokens; {hit}% cache hit saved ${saved}; lowest quota pool at {q}%.',
+        '今日已调用 {req} 次，消耗 {tok} Token，缓存命中 {hit}% 帮你省下 ${saved}{quotaTail}',
+        '{req} requests today using {tok} tokens; {hit}% cache hit saved ${saved}{quotaTail}',
         undefined,
-        { req: t.totalRequests, tok: fmtTok(t.totalTokens), hit: t.overallCacheHitRate, saved: t.estimatedCacheSavedUsd.toFixed(2), q: Math.round(qMin) }
+        { req: t.totalRequests, tok: fmtTok(t.totalTokens), hit: t.overallCacheHitRate, saved: t.estimatedCacheSavedUsd.toFixed(2), quotaTail }
       ),
       partnerReply: input.duo
         ? t.overallCacheHitRate >= 75

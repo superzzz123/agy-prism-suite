@@ -509,8 +509,16 @@ export interface QuotaBucketItem {
   displayName: string;
   description: string;
   window: '5h' | 'weekly' | string;
-  remainingFraction: number;
-  remainingPercent: number;
+  /** 剩余比例（0–1）；服务端省略数据或仅提供计数余额时为 null */
+  remainingFraction: number | null;
+  /** 剩余百分比（0–100）；服务端省略数据或仅提供计数余额时为 null */
+  remainingPercent: number | null;
+  /** 计数型配额桶剩余数量（对齐 CLI v1.5.28–1.5.29） */
+  remainingAmount?: number | null;
+  /** 计数型配额桶总量（若服务端提供） */
+  totalAmount?: number | null;
+  /** 计数型配额桶可选单位说明 */
+  amountUnit?: string;
   resetTime: string | null;
   resetAtMs: number | null;
   pacePercentPerHour: number | null;
@@ -537,6 +545,9 @@ export interface ModelQuotaItem {
   tagTitle: string;
   remainingFraction: number | null;
   remainingPercent: number | null;
+  remainingAmount?: number | null;
+  totalAmount?: number | null;
+  amountUnit?: string;
   resetTime: string | null;
   resetAtMs: number | null;
   state: QuotaState;
