@@ -1585,33 +1585,70 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           return;
         }
         const deletedIds: string[] = [];
+        const archivedIds: string[] = [];
         const failedIds: string[] = [];
+        let permissionDenied = false;
         let lastError = '';
         for (const cid of validIds) {
           try {
             const res = await deleteFn(cid);
-            if (res.ok) deletedIds.push(cid);
-            else {
+            if (res.ok) {
+              deletedIds.push(cid);
+            } else {
+              const errText = res.error || '';
+              const denied =
+                Boolean((res as { permissionDenied?: boolean }).permissionDenied) ||
+                /\b(401|403|permission_denied|permission denied|forbidden|unauthorized|not allowed|blocked|sidecar)\b/i.test(errText);
+              if (denied) {
+                permissionDenied = true;
+                // CLI v1.5.27+ 安全策略禁止插件 Sidecar 调用永久删除时，优雅降级为归档会话而非强行绕过
+                if (typeof sessionsService.updateSessionAnnotations === 'function') {
+                  try {
+                    const archRes = await sessionsService.updateSessionAnnotations(cid, { archived: true });
+                    if (archRes.ok) {
+                      archivedIds.push(cid);
+                      continue;
+                    }
+                  } catch {
+                    // 归档同样不可用则走失败提示
+                  }
+                }
+              }
               failedIds.push(cid);
-              lastError = res.error || lastError;
+              lastError = errText || lastError;
             }
           } catch (err) {
             failedIds.push(cid);
             lastError = redactSecrets(err instanceof Error ? err.message : String(err));
           }
         }
+        const cleanedIds = [...deletedIds, ...archivedIds];
         let updatedStore: SessionTaxonomyStore | undefined;
-        if (deletedIds.length > 0) {
-          removeRecentEmptyConversations(storageDir, deletedIds);
+        if (cleanedIds.length > 0) {
+          removeRecentEmptyConversations(storageDir, cleanedIds);
           const latestStore = loadTaxonomyStore(storageDir);
-          const cleaned = removeSessionTaxonomy(latestStore, deletedIds);
+          const cleaned = removeSessionTaxonomy(latestStore, cleanedIds);
           if (cleaned.store !== latestStore) {
             saveTaxonomyStore(storageDir, cleaned.store);
           }
           updatedStore = cleaned.store;
         }
-        const ok = deletedIds.length > 0 && failedIds.length === 0;
-        if (failedIds.length > 0) {
+        const ok = cleanedIds.length > 0 && failedIds.length === 0;
+        if (permissionDenied && archivedIds.length > 0 && failedIds.length === 0) {
+          toast(pickLocaleText(
+            uiLocale,
+            '宿主安全策略禁止插件侧边服务永久删除，已自动归档 {n} 条对话；如需彻底删除请使用原生菜单',
+            'Host security policy blocks permanent delete from plugin sidecars; archived {n} chat(s) instead. Use native menu to permanently delete.',
+            undefined,
+            { n: archivedIds.length }
+          ));
+        } else if (permissionDenied && failedIds.length > 0) {
+          toast(pickLocaleText(
+            uiLocale,
+            '宿主安全策略已禁止插件侧边服务永久删除对话，请在原生菜单（更多原生选项）中执行删除',
+            'Host security policy blocks permanent delete from plugin sidecars; please delete via More Native Options.'
+          ));
+        } else if (failedIds.length > 0) {
           toast(pickLocaleText(uiLocale, '部分会话永久删除失败（成功 {ok}/{total}）：{err}', 'Some chats failed to delete ({ok}/{total}): {err}', undefined, {
             ok: deletedIds.length,
             total: validIds.length,
@@ -1622,7 +1659,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           type: 'delete_conversations_result',
           ok,
           deletedIds,
+          ...(archivedIds.length > 0 ? { archivedIds } : {}),
           failedIds,
+          ...(permissionDenied ? { permissionDenied: true } : {}),
           ...(updatedStore ? { store: updatedStore } : {}),
           ...(lastError && !ok ? { error: lastError } : {})
         });
@@ -1733,13 +1772,14 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             return;
           }
           if (relocatable && !relocatable.sameProject && relocatable.canDiscardOnProjectSwitch) {
-            // 跨项目切换时仅清理 Prism 15 秒内刚创建且无用户手工资产的临时空壳，绝不静默删除已有未发言会话
+            // 跨项目切换时仅清理 Prism 15 秒内刚创建且无用户手工资产的临时空壳；
+            // 遵守 CLI v1.5.27+ Sidecar 安全边界，改为归档空壳而不再从 Sidecar 调用永久删除接口
             removeRecentEmptyConversations(storageDir, [relocatable.conversationId]);
             const latestStore = loadTaxonomyStore(storageDir);
             const cleaned = removeSessionTaxonomy(latestStore, [relocatable.conversationId]);
             if (cleaned.store !== latestStore) saveTaxonomyStore(storageDir, cleaned.store);
-            if (typeof sessionsService.deleteConversation === 'function') {
-              void sessionsService.deleteConversation(relocatable.conversationId).catch(() => {});
+            if (typeof sessionsService.updateSessionAnnotations === 'function') {
+              void sessionsService.updateSessionAnnotations(relocatable.conversationId, { archived: true }).catch(() => {});
             }
           }
         }

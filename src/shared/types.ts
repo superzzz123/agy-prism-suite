@@ -289,6 +289,12 @@ export interface AgyFastBenchmarkMetrics {
   avgCacheHitRate: number;
   over60sGapRatio: number;
   cacheMissAttribution: AgyFastCacheMissAttribution;
+  /** agy-fast v0.3.5+ 新增诊断指标 */
+  runChecksFullModeBuildTestCalls?: number;
+  emptyThinkingSummaryRatio?: number;
+  estimatedThinkingMedianTokens?: number;
+  estimatedThinkingMeanTokens?: number;
+  emptySummaryWithHiddenThinkingRatio?: number;
 }
 
 export interface AgyFastBenchmarkSplitReport {

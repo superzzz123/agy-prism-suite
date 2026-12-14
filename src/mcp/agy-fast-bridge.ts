@@ -25,10 +25,15 @@ const TOOL_KEY_MAP: Record<string, keyof FastSuiteToolsConfig> = {
 
 const CLI_SUB_MAP: Record<string, keyof FastSuiteToolsConfig> = {
   search: 'batchSearch',
+  batch_search: 'batchSearch',
   edit: 'applyEdits',
+  apply_edits: 'applyEdits',
   outline: 'quickOutline',
+  quick_outline: 'quickOutline',
   slice: 'readSlices',
-  check: 'runChecks'
+  read_slices: 'readSlices',
+  check: 'runChecks',
+  run_checks: 'runChecks'
 };
 
 function parseDataDirArg(argv: string[]): { dataDir: string; passthroughArgs: string[] } {

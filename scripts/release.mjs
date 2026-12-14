@@ -151,9 +151,14 @@ export function packRuntimeRelease({ rootDir = defaultRootDir, outDir = join(roo
       const src = join(rootDir, relFile);
       if (existsSync(src)) cpSync(src, join(bundleDir, relFile));
     }
+    const shouldIncludePath = (rootSrc) => (srcPath) => {
+      if (srcPath === rootSrc) return true;
+      const name = basename(srcPath);
+      return !name.startsWith('.') && name !== '__pycache__';
+    };
     for (const relDir of RELEASE_RUNTIME_DIRS) {
       const src = join(rootDir, relDir);
-      if (existsSync(src)) cpSync(src, join(bundleDir, relDir), { recursive: true });
+      if (existsSync(src)) cpSync(src, join(bundleDir, relDir), { recursive: true, filter: shouldIncludePath(src) });
     }
 
     const tarName = `${PLUGIN_NAME}-v${targetVer}-runtime.tar.gz`;

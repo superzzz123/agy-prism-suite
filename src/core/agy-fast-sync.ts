@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -106,10 +107,19 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function atomicWriteText(targetPath: string, content: string): void {
+function atomicWriteText(targetPath: string, content: string, options?: { mode?: number }): void {
   mkdirSync(dirname(targetPath), { recursive: true });
   const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, content, 'utf8');
+  if (typeof options?.mode === 'number') {
+    writeFileSync(tmp, content, { encoding: 'utf8', mode: options.mode });
+    try {
+      chmodSync(tmp, options.mode);
+    } catch {
+      // Windows 忽略 POSIX 权限位
+    }
+  } else {
+    writeFileSync(tmp, content, 'utf8');
+  }
   renameSync(tmp, targetPath);
 }
 
@@ -420,7 +430,8 @@ export function syncMcpToolLoadingConfig(pluginRoot: string, toolLoading: FastTo
       nextTools[toolName] = { eager: isEager };
     }
     fastServer.tools = nextTools;
-    atomicWriteText(cfgPath, `${JSON.stringify(parsed, null, 2)}\n`);
+    // 对齐 CLI v1.5.29 本地凭据安全策略，写回 mcp_config.json 时强制 owner-only 0600 权限
+    atomicWriteText(cfgPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
     return true;
   } catch {
     return false;

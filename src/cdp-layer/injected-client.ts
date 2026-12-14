@@ -202,7 +202,9 @@ interface Layer2BridgeResponses {
   };
   delete_conversations_result: BridgeStatus & {
     deletedIds?: string[];
+    archivedIds?: string[];
     failedIds?: string[];
+    permissionDenied?: boolean;
     store?: SessionTaxonomyStore;
   };
   home_studio_stats_result: { data: HomeStudioStatsPayload };
@@ -6805,22 +6807,26 @@ function bootstrapLayer2(): void {
     );
     if (disposed) return;
     const deleted = result?.deletedIds ?? [];
+    const archived = result?.archivedIds ?? [];
+    const removed = [...deleted, ...archived];
     if (result?.store) {
       applySwitcherData({ taxonomy: result.store });
     }
-    if (deleted.length > 0) {
+    if (removed.length > 0) {
       const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
-      if (activeCid && deleted.includes(activeCid)) {
-        const remaining = (cachedSwitcherData?.sessions ?? []).find((s) => !deleted.includes(s.conversationId));
+      if (activeCid && removed.includes(activeCid)) {
+        const remaining = (cachedSwitcherData?.sessions ?? []).find((s) => !removed.includes(s.conversationId));
         if (remaining) switchSession(remaining.conversationId);
       }
-      showHostToast(
-        deleted.length === 1
-          ? cdpT('已永久删除对话', 'Chat permanently deleted')
-          : cdpT(`已永久删除 ${deleted.length} 条对话`, `Permanently deleted ${deleted.length} chats`)
-      );
+      if (deleted.length > 0) {
+        showHostToast(
+          deleted.length === 1
+            ? cdpT('已永久删除对话', 'Chat permanently deleted')
+            : cdpT(`已永久删除 ${deleted.length} 条对话`, `Permanently deleted ${deleted.length} chats`)
+        );
+      }
       void refreshSwitcher();
-    } else if (result?.error) {
+    } else if (result?.error && !result.permissionDenied) {
       showHostToast(result.error);
     }
   };

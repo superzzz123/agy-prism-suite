@@ -314,10 +314,15 @@ export function copyRuntimeAtomically(rootDir, pluginsDir, targetPath, { force =
       }
     }
 
+    const shouldIncludePath = (rootSrc) => (srcPath) => {
+      if (srcPath === rootSrc) return true;
+      const seg = srcPath.split(/[\\/]/).pop() || '';
+      return !seg.startsWith('.') && seg !== '__pycache__';
+    };
     for (const relDir of RUNTIME_DIRS) {
       const src = join(rootDir, relDir);
       if (existsSync(src)) {
-        cpSync(src, join(stageDir, relDir), { recursive: true });
+        cpSync(src, join(stageDir, relDir), { recursive: true, filter: shouldIncludePath(src) });
       }
     }
 

@@ -154,7 +154,8 @@ function trimToUtf8Bytes(text: string, maxBytes: number): string {
 
 function tryUpstreamSessionStart(
   rawStdin: string,
-  editsFormat: string
+  editsFormat: string,
+  toolLoading: string
 ): { rawOutput: string; injectedBytes: number } | null {
   const vendorDir = resolve(pluginRoot, 'vendor', 'agy-fast');
   const upstreamScript = join(vendorDir, 'dist', 'session-start.mjs');
@@ -171,7 +172,8 @@ function tryUpstreamSessionStart(
       PLUGIN_ROOT: vendorDir,
       AGY_PLUGIN_ROOT: vendorDir,
       AGY_FAST_AUTO_UPDATE: 'off',
-      AGY_FAST_EDITS_FORMAT: editsFormat
+      AGY_FAST_EDITS_FORMAT: editsFormat,
+      AGY_FAST_TOOL_LOADING: toolLoading
     }
   });
   if (res.status !== 0 || !res.stdout?.trim()) return null;
@@ -232,7 +234,7 @@ function main(): void {
   }
 
   // 优先委托托管上游 vendor/agy-fast/dist/session-start.mjs（强制禁用后台静默更新，保留完整宿主探测与快照）
-  const upstream = tryUpstreamSessionStart(raw, settings.fastSuite.editsFormat);
+  const upstream = tryUpstreamSessionStart(raw, settings.fastSuite.editsFormat, settings.fastSuite.toolLoading);
   if (upstream) {
     const upMeta = readAgyFastUpstreamState(pluginRoot);
     appendHookAudit(dataDir, {

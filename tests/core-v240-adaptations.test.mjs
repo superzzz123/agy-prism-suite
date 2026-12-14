@@ -293,3 +293,95 @@ test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows
     c1(); c2(); c3(); c4(); c5();
   }
 });
+
+test('Sidecar 删除策略降级归档、mcp_config.json 0600 权限与 agy-fast v0.3.5 桥接对齐', async () => {
+  const { statSync, mkdirSync } = await import('node:fs');
+  const prevNoAutostart = process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
+  process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = '1';
+  const [
+    { mod: sidecarMod, cleanup: c1 },
+    { mod: taxMod, cleanup: c2 },
+    { mod: fastSyncMod, cleanup: c3 }
+  ] = await Promise.all([
+    importTs('src/cdp-layer/sidecar.ts'),
+    importTs('src/core/session-taxonomy.ts'),
+    importTs('src/core/agy-fast-sync.ts')
+  ]);
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agy-sidecar-v240-'));
+  try {
+    // 1. delete_conversations 收到 403/permissionDenied 时自动降级归档并清理 taxonomy
+    let store = taxMod.loadTaxonomyStore(tmpDir);
+    const f = taxMod.createFolder(store, { projectKey: 'proj-a', name: 'A' });
+    store = taxMod.assignSessionTaxonomy(f.store, 'cid-denied', { folderId: f.folder.id, projectKey: 'proj-a' }).store;
+    taxMod.saveTaxonomyStore(tmpDir, store);
+
+    const archivedCalls = [];
+    const replies = [];
+    const toasts = [];
+    const ctx = {
+      docGen: 'doc-sec',
+      mainContextId: 1,
+      dataDir: tmpDir,
+      getCurrentDocument: () => ({ docGen: 'doc-sec', mainContextId: 1 }),
+      send: (_m, params) => {
+        const expr = String(params?.expression || '');
+        const idx = expr.indexOf('?.(');
+        if (idx >= 0) {
+          const msg = JSON.parse(expr.slice(idx + 3, -1));
+          if (msg.type === 'toast') toasts.push(msg.message);
+          else replies.push(msg);
+        }
+        return 1;
+      },
+      analyticsService: { readSummariesMap: () => new Map(), resolveSessionWorkspaceDir: () => '', listRecentWorkspaces: () => [] },
+      searchService: {
+        listSessions: async () => [],
+        deleteConversation: async () => ({ ok: false, error: 'HTTP 403 PermissionDenied: sidecar cannot delete', permissionDenied: true }),
+        updateSessionAnnotations: async (cid, patch) => {
+          archivedCalls.push({ cid, patch });
+          return { ok: true };
+        }
+      }
+    };
+
+    await sidecarMod.dispatchLayer2BridgeMessage(
+      { docGen: 'doc-sec', type: 'delete_conversations', requestId: 'req-del-1', conversationIds: ['cid-denied'] },
+      ctx
+    );
+    const delReply = replies.find((r) => r.requestId === 'req-del-1');
+    assert.equal(delReply?.ok, true);
+    assert.equal(delReply?.permissionDenied, true);
+    assert.deepEqual(delReply?.deletedIds, []);
+    assert.deepEqual(delReply?.archivedIds, ['cid-denied']);
+    assert.deepEqual(archivedCalls, [{ cid: 'cid-denied', patch: { archived: true } }]);
+    assert.equal(Object.hasOwn(taxMod.loadTaxonomyStore(tmpDir).sessions, 'cid-denied'), false);
+    assert.ok(toasts.some((m) => /自动归档|archived/i.test(m)));
+
+    // 2. syncMcpToolLoadingConfig 写回 mcp_config.json 必须强制 0600 权限（POSIX）
+    const fakePlugin = join(tmpDir, 'fake-plugin');
+    mkdirSync(fakePlugin, { recursive: true });
+    const cfgPath = join(fakePlugin, 'mcp_config.json');
+    writeFileSync(cfgPath, JSON.stringify({ mcpServers: { fast: { command: 'node', args: [] } } }), 'utf8');
+    assert.equal(fastSyncMod.syncMcpToolLoadingConfig(fakePlugin, 'lazy'), true);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(cfgPath).mode & 0o777, 0o600, 'mcp_config.json 必须以 0600 权限写入');
+    }
+
+    // 3. 源码静态验证：session-start 透传 AGY_FAST_TOOL_LOADING，agy-fast-bridge 覆盖全称 CLI 别名，release/install 过滤点前缀文件
+    const ssSrc = readFileSync(join(rootDir, 'src/hooks/session-start.ts'), 'utf8');
+    const bridgeSrc = readFileSync(join(rootDir, 'src/mcp/agy-fast-bridge.ts'), 'utf8');
+    const relSrc = readFileSync(join(rootDir, 'scripts/release.mjs'), 'utf8');
+    const instSrc = readFileSync(join(rootDir, 'scripts/install.mjs'), 'utf8');
+    assert.match(ssSrc, /AGY_FAST_TOOL_LOADING:\s*toolLoading/);
+    for (const alias of ['batch_search', 'apply_edits', 'quick_outline', 'read_slices', 'run_checks']) {
+      assert.match(bridgeSrc, new RegExp(`\\b${alias}\\s*:`));
+    }
+    assert.match(relSrc, /filter:\s*shouldIncludePath/);
+    assert.match(instSrc, /filter:\s*shouldIncludePath/);
+  } finally {
+    if (prevNoAutostart === undefined) delete process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
+    else process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = prevNoAutostart;
+    rmSync(tmpDir, { recursive: true, force: true });
+    c1(); c2(); c3();
+  }
+});
