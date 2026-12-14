@@ -307,129 +307,56 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
     : b.window === 'weekly'
       ? t('7 天周窗口', '7-Day Window')
       : b.window;
+  const unitSuffix = b.amountUnit ? ` ${b.amountUnit}` : '';
   const hasPace = typeof b.pacePercentPerHour === 'number' && Number.isFinite(b.pacePercentPerHour);
   const rateText = hasPace
     ? `~${b.pacePercentPerHour}%/h`
     : clampedPct === null
       ? (hasAmt
-          ? t(`剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} remaining`)
+          ? t(`剩余 ${b.remainingAmount}${unitSuffix}`, `${b.remainingAmount}${unitSuffix} remaining`)
           : t('配额信息暂不可用', 'Quota info unavailable'))
       : t('采样累积中', 'Sampling…');
   const usedPct = clampedPct !== null
     ? Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent!)))
-    : hasAmt && b.remainingAmount! <= 0
-      ? 100
-      : 0;
+    : hasAmt && b.remainingAmount! <= 0 ? 100 : 0;
   const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
   let elapsedPct: number | null = null;
   if (b.window === 'weekly' && typeof b.weeklyPaceExpectedPercent === 'number' && Number.isFinite(b.weeklyPaceExpectedPercent)) {
     elapsedPct = Math.max(0, Math.min(100, Math.round(100 - b.weeklyPaceExpectedPercent)));
   } else if (windowDurationMs > 0 && b.resetAtMs && b.resetAtMs > Date.now()) {
-    const leftMs = b.resetAtMs - Date.now();
-    elapsedPct = Math.max(0, Math.min(100, Math.round(((windowDurationMs - leftMs) / windowDurationMs) * 100)));
+    elapsedPct = Math.max(0, Math.min(100, Math.round(((windowDurationMs - (b.resetAtMs - Date.now())) / windowDurationMs) * 100)));
   }
 
   let paceVerdict = '';
   let paceCls = 'is-ok';
   const weeklyDelta =
     b.window === 'weekly' && typeof b.weeklyPaceDeltaPercent === 'number' && Number.isFinite(b.weeklyPaceDeltaPercent)
-      ? b.weeklyPaceDeltaPercent
-      : null;
+      ? b.weeklyPaceDeltaPercent : null;
   if (clampedPct === null) {
     paceVerdict = hasAmt
-      ? (b.remainingAmount! <= 0
-          ? t('计数已耗尽', 'Exhausted')
-          : t(`余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} left`))
+      ? (b.remainingAmount! <= 0 ? t('计数已耗尽', 'Exhausted') : t(`余 ${b.remainingAmount}${unitSuffix}`, `${b.remainingAmount}${unitSuffix} left`))
       : t('暂不可用', 'Unavailable');
     paceCls = hasAmt ? (b.remainingAmount! <= 0 ? 'is-danger' : 'is-ok') : 'is-warning';
   } else if (weeklyDelta !== null) {
-    if (weeklyDelta < -12) {
-      paceVerdict = t('消耗快于时间', 'Faster than pace');
-      paceCls = 'is-warning';
-    } else if (weeklyDelta > 12) {
-      paceVerdict = t('余量宽裕', 'Plenty left');
-      paceCls = 'is-ok';
-    } else {
-      paceVerdict = t('节奏平稳', 'On pace');
-      paceCls = 'is-ok';
-    }
+    if (weeklyDelta < -12) { paceVerdict = t('消耗快于时间', 'Faster than pace'); paceCls = 'is-warning'; }
+    else paceVerdict = weeklyDelta > 12 ? t('余量宽裕', 'Plenty left') : t('节奏平稳', 'On pace');
   } else if (elapsedPct !== null) {
-    if (usedPct > elapsedPct + 12) {
-      paceVerdict = t('消耗快于时间', 'Faster than pace');
-      paceCls = 'is-warning';
-    } else if (usedPct + 12 < elapsedPct) {
-      paceVerdict = t('余量宽裕', 'Plenty left');
-      paceCls = 'is-ok';
-    } else {
-      paceVerdict = t('节奏平稳', 'On pace');
-      paceCls = 'is-ok';
-    }
+    if (usedPct > elapsedPct + 12) { paceVerdict = t('消耗快于时间', 'Faster than pace'); paceCls = 'is-warning'; }
+    else paceVerdict = usedPct + 12 < elapsedPct ? t('余量宽裕', 'Plenty left') : t('节奏平稳', 'On pace');
   } else if (clampedPct >= 100) {
     paceVerdict = t('满额待用', 'Full quota');
-    paceCls = 'is-ok';
   }
 
-  const paceDeltaHint =
-    weeklyDelta !== null
-      ? t(
-          ` · 相对 7 天匀速 ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}%`,
-          ` · ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}% vs 7-day pace`
-        )
-      : '';
+  const paceDeltaHint = weeklyDelta !== null
+    ? t(` · 相对 7 天匀速 ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}%`, ` · ${weeklyDelta >= 0 ? '+' : ''}${weeklyDelta}% vs 7-day pace`)
+    : '';
   const paceTitle = clampedPct !== null
-    ? t(
-        `色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}${paceDeltaHint}`,
-        `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}${paceDeltaHint}`
-      )
+    ? t(`色条=已消耗 ${usedPct}%${elapsedPct !== null ? ` · 竖线=窗口时间已过 ${elapsedPct}%` : ''}${paceDeltaHint}`, `Bar = ${usedPct}% used${elapsedPct !== null ? ` · Marker = ${elapsedPct}% window elapsed` : ''}${paceDeltaHint}`)
     : hasAmt
-      ? t(`计数型配额剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} remaining`)
+      ? t(`计数型配额剩余 ${b.remainingAmount}${unitSuffix}`, `${b.remainingAmount}${unitSuffix} remaining`)
       : t('配额信息暂不可用', 'Quota info unavailable');
 
-  return `
-    <div class="ov-quota-win">
-      <div class="ov-quota-ring">
-        <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
-          <circle cx="22" cy="22" r="${radius}" fill="none" stroke="var(--ps-border)" stroke-width="3.5" />
-          <circle
-            cx="22"
-            cy="22"
-            r="${radius}"
-            fill="none"
-            stroke="${strokeColor}"
-            stroke-width="3.5"
-            stroke-linecap="round"
-            stroke-dasharray="${circ}"
-            stroke-dashoffset="${dashOffset}"
-          />
-        </svg>
-        <span class="ov-quota-ring-val ps-mono ps-tabular">${esc(ringText)}</span>
-      </div>
-      <div class="ov-quota-win-body">
-        <div class="ov-quota-win-row">
-          <span class="ov-quota-win-lbl">${esc(winLabel)}</span>
-          ${paceVerdict ? `<span class="ov-quota-pace ${paceCls}">${esc(paceVerdict)}</span>` : ''}
-        </div>
-        <div class="ov-quota-win-meta ps-mono ps-tabular">
-          <span class="ov-quota-reset" data-reset-ms="${b.resetAtMs ?? 0}">${esc(fmtQuotaResetText(b.resetAtMs, locale))}</span>
-          <span class="ov-quota-rate">${esc(rateText)}</span>
-        </div>
-        <svg
-          class="ov-quota-bar"
-          width="100%"
-          height="8"
-          viewBox="0 0 100 8"
-          preserveAspectRatio="none"
-          role="img"
-          aria-label="${esc(paceTitle)}"
-        >
-          <title>${esc(paceTitle)}</title>
-          <rect x="0" y="2" width="100" height="4" rx="2" fill="var(--ps-border)" />
-          ${usedPct > 0 ? `<rect x="0" y="2" width="${usedPct}" height="4" rx="2" fill="${strokeColor}" />` : ''}
-          ${elapsedPct !== null ? `<rect x="${Math.max(0, Math.min(98, elapsedPct))}" y="0" width="1.5" height="8" rx="0.75" fill="var(--ps-text-secondary)" />` : ''}
-        </svg>
-      </div>
-    </div>
-  `;
+  return `<div class="ov-quota-win"><div class="ov-quota-ring"><svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="${radius}" fill="none" stroke="var(--ps-border)" stroke-width="3.5" /><circle cx="22" cy="22" r="${radius}" fill="none" stroke="${strokeColor}" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}" /></svg><span class="ov-quota-ring-val ps-mono ps-tabular">${esc(ringText)}</span></div><div class="ov-quota-win-body"><div class="ov-quota-win-row"><span class="ov-quota-win-lbl">${esc(winLabel)}</span>${paceVerdict ? `<span class="ov-quota-pace ${paceCls}">${esc(paceVerdict)}</span>` : ''}</div><div class="ov-quota-win-meta ps-mono ps-tabular"><span class="ov-quota-reset" data-reset-ms="${b.resetAtMs ?? 0}">${esc(fmtQuotaResetText(b.resetAtMs, locale))}</span><span class="ov-quota-rate">${esc(rateText)}</span></div><svg class="ov-quota-bar" width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="${esc(paceTitle)}"><title>${esc(paceTitle)}</title><rect x="0" y="2" width="100" height="4" rx="2" fill="var(--ps-border)" />${usedPct > 0 ? `<rect x="0" y="2" width="${usedPct}" height="4" rx="2" fill="${strokeColor}" />` : ''}${elapsedPct !== null ? `<rect x="${Math.max(0, Math.min(98, elapsedPct))}" y="0" width="1.5" height="8" rx="0.75" fill="var(--ps-text-secondary)" />` : ''}</svg></div></div>`;
 }
 
 function quotaWindowSortRank(windowName: string): number {

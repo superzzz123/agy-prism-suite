@@ -925,16 +925,16 @@ export class ModelLabWidget {
       const hasPct = typeof firstPct === 'number' && Number.isFinite(firstPct);
       const hasAmt = typeof firstAmt === 'number' && Number.isFinite(firstAmt);
       const unitSuffix = firstChoice?.amountUnit ? ` ${firstChoice.amountUnit}` : '';
-      const meterClass = hasPct
-        ? (firstPct <= 25 ? 'is-low' : firstPct <= 55 ? 'is-mid' : 'is-high')
-        : hasAmt && firstAmt <= 0
-          ? 'is-low'
-          : 'is-high';
-      const meterHtml = hasPct
-        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${this.t(`剩余 ${firstPct}%`, `${firstPct}% left`)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${Math.max(firstPct <= 0 ? 0 : 4, Math.min(100, firstPct))}%"></span></span></div>`
+      const meterClass = hasPct ? (firstPct <= 25 ? 'is-low' : firstPct <= 55 ? 'is-mid' : 'is-high') : hasAmt && firstAmt <= 0 ? 'is-low' : 'is-high';
+      const meterText = hasPct
+        ? this.t(`剩余 ${firstPct}%`, `${firstPct}% left`)
         : hasAmt
-          ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${firstAmt <= 0 ? this.t('已耗尽', 'Exhausted') : this.t(`剩余 ${firstAmt}${unitSuffix}`, `${firstAmt}${unitSuffix} left`)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${firstAmt <= 0 ? 0 : 100}%"></span></span></div>`
+          ? (firstAmt <= 0 ? this.t('已耗尽', 'Exhausted') : this.t(`剩余 ${firstAmt}${unitSuffix}`, `${firstAmt}${unitSuffix} left`))
           : '';
+      const meterWidth = hasPct ? Math.max(firstPct <= 0 ? 0 : 4, Math.min(100, firstPct)) : firstAmt! <= 0 ? 0 : 100;
+      const meterHtml = meterText
+        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${meterText}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${meterWidth}%"></span></span></div>`
+        : '';
       extraLine = `<div class="mlab-bio-quota"><span class="mlab-bio-model-line">✦ <strong class="mlab-bio-model-name">${esc(bind.familyLabel)}</strong><span class="mlab-bio-heats">· ${heatsTxt}</span></span>${meterHtml}</div>`;
     } else if (catalyst) {
       extraLine = `<div class="mlab-bio-quota is-cat"><span>⚡ ${this.t('思考催化剂：', 'Catalyst: ')}${esc(getCatalystLabel(el.symbol, this.locale) || catalyst.label)}</span></div>`;

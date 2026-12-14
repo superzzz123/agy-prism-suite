@@ -1723,7 +1723,7 @@ export class SidebarSwitcherController {
     this.observeSidebar(anchor);
     this.ensureSidebarResizeObserver(anchor);
     const rect = anchor?.getBoundingClientRect();
-    const container = this.resolveSidebarContainer(anchor);
+    const container = this.resolveSidebarContainer(anchor, true);
     let anchorStyle: CSSStyleDeclaration | null = null;
     if (anchor && typeof window.getComputedStyle === 'function') {
       try { anchorStyle = window.getComputedStyle(anchor); } catch { anchorStyle = null; }
@@ -3010,15 +3010,18 @@ export class SidebarSwitcherController {
   }
 
   /** 兼容 Antigravity v2.38–v2.40+ 侧栏插件行/内联分组包裹层，向上规避至整栏宿主容器 */
-  private resolveSidebarContainer(anchor: HTMLElement | null): HTMLElement | null {
-    const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement ?? null;
+  private resolveSidebarContainer(anchor: HTMLElement | null, fallbackToParent: boolean): HTMLElement | null {
+    const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? (fallbackToParent ? anchor?.parentElement : anchor) ?? null;
     if (!rawContainer) return null;
     const testId = rawContainer.getAttribute('data-testid') || '';
     const isPluginWrapper =
       /\bgroup\/plugin-row\b/.test(rawContainer.className || '') ||
       testId === 'sidebar-plugins-item' ||
       testId === 'sidebar-plugins-section';
-    return isPluginWrapper ? (rawContainer.parentElement ?? rawContainer) : rawContainer;
+    if (!isPluginWrapper) return rawContainer;
+    const up = rawContainer.parentElement;
+    if (!fallbackToParent && (!up || up === document.body || up === document.documentElement)) return anchor;
+    return up ?? rawContainer;
   }
 
   private scheduleSiblingTransitionRecheck(): void {
@@ -3063,7 +3066,7 @@ export class SidebarSwitcherController {
   // 优先独立侧栏子树，锚点缺失时才临时观察页面；重挂载或模式切换时自动换回新容器。
   private observeSidebar(anchor = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]')): void {
     if (this.disposed || !this.observer || (this.options.sidebarBadgesEnabled === false && !this.treeEnabled())) return;
-    const container = this.resolveSidebarContainer(anchor) ?? anchor;
+    const container = this.resolveSidebarContainer(anchor, false) ?? anchor;
     const target = container && container !== document.body && container !== document.documentElement ? container : document.body;
     if (this.observedSidebar === target && target.isConnected) return;
     this.observer.disconnect(); this.observedSidebar = target;

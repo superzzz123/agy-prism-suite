@@ -499,34 +499,7 @@ function renderHealthDiagnostics(m: AgyFastBenchmarkMetrics, esc: (s: string) =>
     ));
   }
 
-  return `
-    <div class="fb-block">
-      <div class="fb-block-head">
-        <span class="fb-block-title">${t('健康度与延迟卫生诊断', 'Health & latency hygiene')}</span>
-        <span class="fb-block-meta">${m.agyErrorCalls === 0 && m.mcpSpillCalls === 0 ? t('运行健康', 'Healthy') : t('存在可优化项', 'Needs attention')}</span>
-      </div>
-      <div class="fb-health-grid">
-        ${items
-          .map(
-            (it) => `
-          <div class="fb-health-cell is-${it.tone}">
-            <span class="fb-health-label"><i class="fb-status-dot is-${it.tone}" aria-hidden="true"></i>${esc(it.label)}</span>
-            <strong class="fb-health-val mono">${esc(it.value)}</strong>
-          </div>`
-          )
-          .join('')}
-      </div>
-      ${
-        missTags.length > 0
-          ? `<div class="fb-diag-note"><span class="fb-diag-k">${t('缓存失配归因', 'Cache miss causes')}</span><span class="fb-diag-v">${esc(missTags.join(' · '))}</span></div>`
-          : ''
-      }
-      ${
-        notices.length > 0
-          ? `<div class="fb-diag-note is-warn"><span class="fb-diag-k">${t('附加告警', 'Warnings')}</span><span class="fb-diag-v">${esc(notices.join(' · '))}</span></div>`
-          : ''
-      }
-    </div>`;
+  return `<div class="fb-block"><div class="fb-block-head"><span class="fb-block-title">${t('健康度与延迟卫生诊断', 'Health & latency hygiene')}</span><span class="fb-block-meta">${m.agyErrorCalls === 0 && m.mcpSpillCalls === 0 ? t('运行健康', 'Healthy') : t('存在可优化项', 'Needs attention')}</span></div><div class="fb-health-grid">${items.map((it) => `<div class="fb-health-cell is-${it.tone}"><span class="fb-health-label"><i class="fb-status-dot is-${it.tone}" aria-hidden="true"></i>${esc(it.label)}</span><strong class="fb-health-val mono">${esc(it.value)}</strong></div>`).join('')}</div>${missTags.length > 0 ? `<div class="fb-diag-note"><span class="fb-diag-k">${t('缓存失配归因', 'Cache miss causes')}</span><span class="fb-diag-v">${esc(missTags.join(' · '))}</span></div>` : ''}${notices.length > 0 ? `<div class="fb-diag-note is-warn"><span class="fb-diag-k">${t('附加告警', 'Warnings')}</span><span class="fb-diag-v">${esc(notices.join(' · '))}</span></div>` : ''}</div>`;
 }
 
 function renderSplitComparisonTable(report: AgyFastBenchmarkSplitReport, esc: (s: string) => string, locale?: string): string {

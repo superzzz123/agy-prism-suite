@@ -34,9 +34,14 @@ const FORK_CLOAK_STYLE_ATTR = 'data-agy-prism-fork-cloak';
 const FORK_PROBING_ATTR = 'data-agy-prism-fork-probing';
 const FORK_PREEXISTING_ATTR = 'data-agy-prism-fork-preexisting';
 const NATIVE_PORTAL_SELECTOR = '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [data-radix-portal]';
-const FORK_LABEL_RE = /\bfork\b|创建分支|創建分支|建立分支|分支对话|分支對話|分叉/i;
+const FORK_LABEL_RE = /\bfork\b|创建分支|創建分支|建立分支|分支对话|分支對話|分叉|文件夹分支|資料夾分支|worktree\s*中?分支/i;
 const WORKTREE_LABEL_RE = /\bworktree\b|new\s+workspace|工作树|工作樹|新工作区|新工作區/i;
 const SHARED_DIR_LABEL_RE = /shared\s+workspace|current\s+directory|current\s+folder|this\s+folder|共享工作区|共享工作區|当前目录|当前文件夹|目前目錄|目前資料夾|目前资料夹|此目录|此目錄/i;
+
+/** 判断原生菜单文案是否为 Fork 分支操作项（覆盖中英简繁及 v2.40 扁平菜单措辞）。 */
+export function isNativeForkMenuLabel(label: string): boolean {
+  return FORK_LABEL_RE.test(label);
+}
 
 /** 归一化菜单文案用于跨渲染帧的精确/容错匹配。 */
 export function normalizeNativeMenuLabel(raw: string): string {
