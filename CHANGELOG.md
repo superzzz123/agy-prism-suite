@@ -9,6 +9,13 @@
 <!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
 ### 新增
 - **回复底栏单轮耗时与 Token 分项统计**：在 Layer 2 桌面增强层每轮助手回复底部的原生操作栏右侧（紧跟「X 分钟前」）自动挂载轻量分项统计微标（展示端到端总耗时、总输入 `↑` / 总输出 `↓` 与 Prompt 缓存命中率，本轮派发的子代理及递归孙子代理消耗自动合并计入总消耗）；悬停或键盘聚焦弹出 100% 实底光学浮层，完整细拆端到端耗时 vs 纯模型耗时/工具等待、TTFT/TPS、Token 四分项以及主对话与各子代理拆解，切回历史对话或重启后可从本地只读 SQLite 自动回填，并在「偏好设置 → 桌面增强」提供独立开关（`layer2Cdp.turnStats`）。
+- **Antigravity App v2.40.0 & CLI v1.5.27–1.5.30 全链路适配**：
+  - **配额可空与计数型配额桶及账号切换隔离**：对齐 CLI v1.5.28–1.5.29 省略字段语义与计数型余额（`<N> remaining` / 暂不可用），不再将省略比例误判为 `0%` 或 `100%`；收到 `401/403` 或检测到账号/套餐/BYOK 切换时立即清空内存与磁盘配额缓存并释放桌宠常驻预热进程，冷启动盘缓存不再还原旧账号 BYOK/Ultra 标记。
+  - **Layer 2 桌面增强适配 v2.40.0 UI 变更**：`dom-turbo` 探测并避让原生悬浮 `Scroll to top` 按钮与打开中的 Settings/Command Palette 模态弹窗，监听原生回顶/回底按钮点击解除锚点防拽回；侧栏分区树与换肤样式兼容 v2.40 内联 Plugins 项及折叠位移；右键菜单放行内置浏览器标签栏（保留原生 `Mute Tab`）与对话内嵌入图片（保留原生 `Save Image`）；上下文自动 `/compact` 守卫与提醒对齐自动压缩上限口径；Diff 视图属性扫描纳入跳过白名单并补全 v2.39/v2.40 简繁中文词条与 `Fork in Current Folder` 图标识别。
+
+### 修复
+- **Sidecar 删除安全策略降级与打包/权限加固**：对齐 CLI v1.5.27–1.5.29 安全收紧——当 Sidecar 发起 `DeleteConversation` 遭策略拒绝时自动优雅降级为归档会话并提示原生菜单删除，跨项目空壳清理改用归档而非硬删除；改写插件内 `mcp_config.json` 强制落盘 `0600` 权限；打包与复制安装过滤隐藏点前缀文件及 `__pycache__` 避免触发 `validate` 告警；补齐 `agy-fast` v0.3.5 `AGY_FAST_TOOL_LOADING` 透传与全称 `--cli` 别名门控。
+- **模型定价、退役模型迁移、编排器匹配与 Windows 双斜杠路径修复**：补全 `STATIC_MODEL_PRICING` 对 `gemini-4-hydrogen`、`gemini-4-carbon`、`gpt-oss` 与 `gemini-pro-orchestrator-argon` 的准确档位匹配；自动迁移已退役的 `gemini-3.1-flash-lite-preview` 至 `gemini-3.1-flash-lite`；修复 Model Lab 对无括号 `gemini-pro-orchestrator`（Carbon）子变体识别；修复 Windows 双斜杠 `file://C:/...` 路径被误拼为非法 UNC 路径 `\\C:\...` 的缺陷，并增加 `<thought>` 标签防御性剥离。
 
 ## [0.5.3] - 2026-12-11
 

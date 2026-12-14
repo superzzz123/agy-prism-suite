@@ -329,3 +329,42 @@ test('v2.40 DomTurbo 运行时行为：点击原生回底不拽回、避让原�
     cleanup();
   }
 });
+
+test('v2.40 简繁中文新增词条覆盖与 Fork in Current Folder 图标匹配', async () => {
+  const [
+    { mod: cnMod, cleanup: c1 },
+    { mod: twMod, cleanup: c2 },
+    { mod: forkMod, cleanup: c3 }
+  ] = await Promise.all([
+    importTsModule('src/i18n/locales/host-zh-CN.ts'),
+    importTsModule('src/i18n/locales/host-zh-TW.ts'),
+    importTsModule('src/cdp-layer/native-fork-menu.ts')
+  ]);
+  try {
+    const requiredKeys = [
+      'Mute Tab',
+      'Unmute Tab',
+      'Scroll to top',
+      'Scroll to bottom',
+      'Collapse Plugins',
+      'Expand Plugins',
+      'Settings Search',
+      'Fork in Current Folder',
+      'Fork in New Git Worktree',
+      'Save Image',
+      'Move to Project',
+      'Run now',
+      'Starting',
+      'Quota info unavailable'
+    ];
+    for (const key of requiredKeys) {
+      assert.ok(cnMod.HOST_LOCALE_ZH_CN.exact[key], `简体中文词典缺失 v2.40 词条: ${key}`);
+      assert.ok(twMod.HOST_LOCALE_ZH_TW.exact[key], `繁体中文词典缺失 v2.40 词条: ${key}`);
+    }
+    assert.equal(forkMod.pickNativeForkIcon('Fork in Current Folder'), 'folder');
+    assert.equal(forkMod.pickNativeForkIcon('在当前文件夹分支'), 'folder');
+    assert.equal(forkMod.pickNativeForkIcon('Fork in New Git Worktree'), 'diff');
+  } finally {
+    c1(); c2(); c3();
+  }
+});
