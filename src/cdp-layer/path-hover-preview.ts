@@ -3,6 +3,7 @@ import { cdpT } from '../i18n/cdp-i18n.js';
 import { resolveLayer2SurfacePalette } from './prism-fx.js';
 import { HoverIntentController, ImeCompositionGuard } from './ux-polish.js';
 import { opaqueColor } from './l2-utils.js';
+import { parseFileUriToLocalPath } from '../shared/path-key.js';
 
 export const QUOTE_PREVIEW_HOST_ID = 'agy-prism-l2-quote-preview';
 
@@ -81,12 +82,10 @@ export function extractFileUriPathLineMatch(rawUri: string, fallbackText = ''): 
   let decodedPath = '';
   let fragment = '';
   if (/^file:\/\//i.test(input)) {
-    try {
-      const url = new URL(input);
-      if (url.protocol !== 'file:' || (url.hostname && url.hostname.toLowerCase() !== 'localhost')) return null;
-      decodedPath = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:\/)/, '$1');
-      fragment = decodeURIComponent(url.hash || '');
-    } catch { return null; }
+    const parsed = parseFileUriToLocalPath(input);
+    if (!parsed || parsed.isRemoteUnc) return null;
+    decodedPath = parsed.path;
+    fragment = parsed.fragment;
   } else if (/^(?:\/|[A-Za-z]:[\\/])/.test(input) && !input.startsWith('//')) {
     const hashIndex = input.indexOf('#');
     decodedPath = hashIndex >= 0 ? input.slice(0, hashIndex) : input;

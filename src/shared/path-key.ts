@@ -82,6 +82,68 @@ function formatNormalizedUnc(hostRaw: string, tailRaw: readonly string[]): strin
   return joined.toLowerCase();
 }
 
+function normalizeEncodedDriveFileUri(uri: string): string {
+  return uri.replace(/^file:\/\/\/?([A-Za-z])%3a([\\/])/i, 'file:///$1:$2');
+}
+
+export interface ParsedFileUriPath {
+  path: string;
+  fragment: string;
+  isRemoteUnc: boolean;
+}
+
+/**
+ * 统一解析 `file://` URI 为本地路径（兼容标准三斜杠、Windows 双斜杠 `file://C:/...`、编码冒号 `file://C%3A/...`、`localhost` 与 UNC）。
+ * 非法百分比编码或非 `file://` 前缀返回 `null`。
+ */
+export function parseFileUriToLocalPath(
+  rawUri: string,
+  options?: { platform?: string }
+): ParsedFileUriPath | null {
+  const input = typeof rawUri === 'string' ? rawUri.trim() : '';
+  if (!FILE_URI_PREFIX_RE.test(input)) return null;
+  const hashIdx = input.indexOf('#');
+  const rawBody = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+  const rawFrag = hashIdx >= 0 ? input.slice(hashIdx) : '';
+  let decodedBody = rawBody.replace(FILE_URI_PREFIX_RE, '');
+  let fragment = rawFrag;
+  try {
+    decodedBody = decodeURIComponent(decodedBody);
+    if (fragment) fragment = decodeURIComponent(fragment);
+  } catch {
+    return null;
+  }
+  if (/^localhost\//i.test(decodedBody)) {
+    decodedBody = decodedBody.slice('localhost'.length);
+  }
+  const isWin = (options?.platform ?? '').toLowerCase() === 'win32';
+  // 兼容 file:///C:/foo、file://C:/foo、file://C%3A/foo，防止把盘符误拼成 UNC \\C:\foo
+  if (/^\/?[A-Za-z]:[\\/]/.test(decodedBody)) {
+    const winPath = decodedBody.replace(/^\//, '').replace(/\//g, '\\');
+    return { path: winPath, fragment, isRemoteUnc: false };
+  }
+  // 兼容显式 UNC：file://host/share/... 或 file:////host/share/...
+  if (decodedBody.startsWith('//') && /^\/\/[^/\\]+\/[^/\\]+/.test(decodedBody)) {
+    const uncTail = decodedBody.slice(2);
+    return {
+      path: isWin ? `\\\\${uncTail.replace(/\//g, '\\')}` : `//${uncTail.replace(/\\/g, '/')}`,
+      fragment,
+      isRemoteUnc: true
+    };
+  }
+  if (!decodedBody.startsWith('/') && /^[^/\\]+\/[^/\\]+/.test(decodedBody)) {
+    return {
+      path: isWin ? `\\\\${decodedBody.replace(/\//g, '\\')}` : `//${decodedBody.replace(/\\/g, '/')}`,
+      fragment,
+      isRemoteUnc: true
+    };
+  }
+  if (decodedBody.startsWith('/')) {
+    return { path: decodedBody, fragment, isRemoteUnc: false };
+  }
+  return null;
+}
+
 function decodeUriPathSafe(pathname: string): string {
   try {
     return decodeURIComponent(pathname);
@@ -122,7 +184,7 @@ export function normalizeWorkspacePathKey(raw: string): string {
   let fromLocalFileUri = false;
   if (FILE_URI_PREFIX_RE.test(pathText)) {
     try {
-      const parsed = new URL(pathText);
+      const parsed = new URL(normalizeEncodedDriveFileUri(pathText));
       // 拒绝未编码的 query/hash 以及编码路径分隔符，防止静默截断或跨路径分裂
       if (parsed.search || parsed.hash || ENCODED_SLASH_RE.test(parsed.pathname)) {
         return '';
@@ -178,7 +240,7 @@ export function extractPathBasename(raw: string): string {
   let text = stripWindowsExtendedPrefix(trimmed);
   if (FILE_URI_PREFIX_RE.test(text)) {
     try {
-      const parsed = new URL(text);
+      const parsed = new URL(normalizeEncodedDriveFileUri(text));
       if (parsed.search || parsed.hash || ENCODED_SLASH_RE.test(parsed.pathname)) return '';
       const decoded = decodeUriPathSafe(parsed.pathname);
       if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {

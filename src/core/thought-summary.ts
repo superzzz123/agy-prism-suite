@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { resolveAgyCliInvocationAsync } from './agy-cli.js';
 import { isEnglishLocale, normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
+import { stripLeakedThoughtTags } from '../shared/thought-filter.js';
 import type { ThoughtSummaryResult } from '../shared/types.js';
 
 type RunnerResult = { ok: true; raw: string } | { ok: false; error: string };
@@ -85,7 +86,7 @@ function parseSummary(raw: string): Pick<ThoughtSummaryResult, 'headline' | 'bul
     if (obj.status === 'ERROR' || obj.is_error === true) throw new Error('agy CLI 摘要执行失败');
     if ('headline' in obj) break;
     value = obj.structured_output ?? obj.response ?? obj.result;
-    if (typeof value === 'string') value = parseJson(value);
+    if (typeof value === 'string') value = parseJson(stripLeakedThoughtTags(value, true).trim());
   }
   const obj = value as Record<string, unknown> | null;
   if (!obj || typeof obj.headline !== 'string' || !obj.headline.trim()

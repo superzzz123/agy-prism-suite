@@ -27,7 +27,7 @@ import {
   type HostModelChoice
 } from '../app-ui/model-lab.js';
 import { HEAT_SPECS, type HeatLevel } from '../shared/elements-catalog.js';
-import { normalizeWorkspacePathKey, resolveCanonicalAliasFromMap } from '../shared/path-key.js';
+import { normalizeWorkspacePathKey, parseFileUriToLocalPath, resolveCanonicalAliasFromMap } from '../shared/path-key.js';
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/theme-catalog.js';
 import type {
   AutoTitleEffort,
@@ -6226,12 +6226,9 @@ function bootstrapLayer2(): void {
     fillComposer(`\n${chip.content}\n`);
   };
   const normalizeFilePath = (raw: string): string => {
-    if (!raw.startsWith('file://')) return raw.replace(/#L?\d+(?:(?:C|:)\d+)?(?:-L?\d+)?$/i, '');
-    try {
-      const url = new URL(raw);
-      const path = decodeURIComponent(url.pathname);
-      return url.hostname && url.hostname !== 'localhost' ? `//${url.hostname}${path}` : path.replace(/^\/([A-Za-z]:\/)/, '$1');
-    } catch { return raw; }
+    if (!/^file:\/\//i.test(raw)) return raw.replace(/#L?\d+(?:(?:C|:)\d+)?(?:-L?\d+)?$/i, '');
+    const parsed = parseFileUriToLocalPath(raw);
+    return parsed ? parsed.path : raw;
   };
   const previewRequest = async (req: QuickLookOpenRequest): Promise<FileQuickLookPayload | void> => {
     const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || undefined;

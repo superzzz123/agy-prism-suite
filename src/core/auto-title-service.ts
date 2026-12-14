@@ -38,6 +38,7 @@ import {
   type AutoTitleRulePreset
 } from '../shared/auto-title-presets.js';
 import { isSafeConversationId } from '../shared/security-utils.js';
+import { stripLeakedThoughtTags } from '../shared/thought-filter.js';
 import { loadSettings } from '../shared/settings.js';
 import type {
   AutoTitleEffort,
@@ -679,9 +680,7 @@ async function invokeAgyNamingModel(
         if (envelope.structured_output && typeof envelope.structured_output.title === 'string') {
           parsed = envelope.structured_output;
         } else {
-          const body = String(envelope.response ?? envelope.result ?? '')
-            .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
-            .trim();
+          const body = stripLeakedThoughtTags(String(envelope.response ?? envelope.result ?? ''), true).trim();
           const matches = body.match(/\{[^{}]*"title"[^{}]*\}/g);
           const lastJson = matches?.[matches.length - 1] || body.match(/\{[\s\S]*\}/)?.[0];
           if (lastJson) {

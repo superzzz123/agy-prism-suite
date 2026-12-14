@@ -9,6 +9,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, posix, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
+import { parseFileUriToLocalPath } from '../shared/path-key.js';
 import { mapCrossPlatformPath, type PlatformProbeEnv } from './platform-env.js';
 
 export interface InstalledAppEntry {
@@ -201,23 +202,14 @@ export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv
     }
   }
 
+  let isRemoteUnc = false;
   if (/^file:\/\//i.test(s)) {
-    s = s.replace(/^file:\/\//i, '');
-    try {
-      s = decodeURIComponent(s);
-    } catch {
-      // 保留原字符串
-    }
-    if (/^localhost\//i.test(s)) {
-      s = s.slice('localhost'.length);
-    }
-    // 兼容标准三斜杠 file:///C:/foo 与 Windows 双斜杠 file://C:/foo，防止把盘符误拼为 UNC 路径 \\C:\foo
-    if (/^\/?[A-Za-z]:[\\/]/.test(s)) {
-      s = s.replace(/^\//, '').replace(/\//g, '\\');
-    } else if ((probe?.platform ?? process.platform) === 'win32' && !s.startsWith('/') && /^[^/\\]+\/[^/\\]+/.test(s)) {
-      s = `\\\\${s.replace(/\//g, '\\')}`;
-    } else if ((probe?.platform ?? process.platform) === 'win32' && s.startsWith('//')) {
-      s = `\\\\${s.slice(2).replace(/\//g, '\\')}`;
+    const parsed = parseFileUriToLocalPath(s, { platform: probe?.platform ?? process.platform });
+    if (parsed) {
+      s = parsed.path;
+      isRemoteUnc = parsed.isRemoteUnc;
+    } else {
+      s = s.replace(/^file:\/\//i, '');
     }
   }
 
@@ -225,9 +217,9 @@ export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv
   s = mapCrossPlatformPath(s, probe);
   if (s.includes('\0') || s.startsWith('vscode-remote://')) return { path: s, line, col };
 
-  // Windows 绝对盘符/UNC 路径直接保留，POSIX 绝对路径用 posix.normalize 保留跨平台形态，其余路径走本机 resolve
+  // Windows 绝对盘符/UNC 路径直接保留，非 win32 远程 UNC 保留 //host/share 不拼 cwd，POSIX 绝对路径用 posix.normalize 保留跨平台形态
   const normalized =
-    /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\')
+    /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\') || (isRemoteUnc && s.startsWith('//'))
       ? s
       : s.startsWith('/')
         ? posix.normalize(s)

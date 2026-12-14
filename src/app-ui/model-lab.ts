@@ -76,16 +76,21 @@ interface BrewOutcome {
 const HEAT_ORDER: HeatLevel[] = ['low', 'medium', 'high', 'xhigh'];
 const MAX_RECIPE_SLOTS = 6;
 
-/** 解析 Orchestrator 编排器子变体（优先括号文案，其次 modelId/label 关键字，裸 gemini-pro-orchestrator 归属 carbon） */
+const NON_SUBVARIANT_PAREN_RE = /^(?:low|medium|med|high|xhigh|new|preview|beta|fast|thinking|default|legacy|experimental)$/i;
+
+/** 解析 Orchestrator 编排器子变体（优先识别已知子变体关键字，忽略思考档位/状态括号，裸 gemini-pro-orchestrator 归属 carbon） */
 export function resolveOrchestratorSubVariant(choice: Pick<HostModelChoice, 'label' | 'modelId'>): string | undefined {
-  const fromParen = choice.label.match(/\(([^)]+)\)/)?.[1]?.trim().toLowerCase();
-  if (fromParen) return fromParen;
   const joined = `${choice.modelId || ''} ${choice.label}`.toLowerCase();
   if (/\bneon\b|orchestrator[-_]?neon/i.test(joined)) return 'neon';
   if (/\bargon\b|orchestrator[-_]?argon/i.test(joined)) return 'argon';
   if (/\bcarbon\b|orchestrator[-_]?carbon/i.test(joined)) return 'carbon';
   if (/\bhydrogen\b|orchestrator[-_]?hydrogen/i.test(joined)) return 'hydrogen';
-  if (/^gemini-pro-orchestrator$/i.test((choice.modelId || '').trim())) return 'carbon';
+  const parenMatches = choice.label.matchAll(/\(([^)]+)\)/g);
+  for (const m of parenMatches) {
+    const token = m[1]?.trim().toLowerCase();
+    if (token && !NON_SUBVARIANT_PAREN_RE.test(token)) return token;
+  }
+  if (/^gemini-pro-orchestrator(?:-(?:low|medium|high|xhigh))?$/i.test((choice.modelId || '').trim())) return 'carbon';
   return undefined;
 }
 
@@ -1313,7 +1318,7 @@ export class ModelLabWidget {
   private resolveActiveBinding(): { binding: ModelFamilyBinding | null; subHint?: string } {
     const symbols = this.slots.map((s) => s.symbol);
 
-    // 化学组合彩蛋：O（Orchestrator）+ Ne / C / Ar 精准锁定对应编排器变体
+    // 化学组合彩蛋：O（Orchestrator）+ Ne / C / Ar / H 精准锁定对应编排器变体
     if (symbols.includes('O') && this.bindingBySymbol.has('O')) {
       const sub = symbols.includes('Ne')
         ? 'neon'
@@ -1321,7 +1326,9 @@ export class ModelLabWidget {
           ? 'carbon'
           : symbols.includes('Ar')
             ? 'argon'
-            : undefined;
+            : symbols.includes('H')
+              ? 'hydrogen'
+              : undefined;
       return { binding: this.bindingBySymbol.get('O')!, subHint: sub };
     }
 
@@ -1344,23 +1351,24 @@ export class ModelLabWidget {
     desiredHeat: HeatLevel,
     subHint?: string
   ): { choice: HostModelChoice; actualHeat: HeatLevel } {
+    let candidates = binding.variants;
     if (subHint) {
-      const subHit = binding.variants.find(
+      const subPool = binding.variants.filter(
         (v) =>
           v.subVariant === subHint ||
           v.choice.label.toLowerCase().includes(subHint) ||
           (v.choice.modelId || '').toLowerCase().includes(subHint)
       );
-      if (subHit) return { choice: subHit.choice, actualHeat: subHit.heat ?? desiredHeat };
+      if (subPool.length > 0) candidates = subPool;
     }
-    const exact = binding.variants.find((v) => v.heat === desiredHeat);
+    const exact = candidates.find((v) => v.heat === desiredHeat);
     if (exact) return { choice: exact.choice, actualHeat: desiredHeat };
 
     // 若所选模型不支持所求档位（例如不支持 XHigh），就近回退至最接近的可用思考档位
     const wantIdx = HEAT_ORDER.indexOf(desiredHeat);
-    let best = binding.variants[0];
+    let best = candidates[0];
     let bestDist = 99;
-    for (const v of binding.variants) {
+    for (const v of candidates) {
       const idx = v.heat ? HEAT_ORDER.indexOf(v.heat) : 1;
       const dist = Math.abs(idx - wantIdx);
       if (dist < bestDist) {

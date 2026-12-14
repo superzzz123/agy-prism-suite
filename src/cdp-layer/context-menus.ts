@@ -17,6 +17,7 @@ import {
   type NativeForkProbeHooks
 } from './native-fork-menu.js';
 import { cdpT } from '../i18n/cdp-i18n.js';
+import { parseFileUriToLocalPath } from '../shared/path-key.js';
 import type { PrismAccentPreset, PrismThemeMode } from '../shared/types.js';
 
 export interface InstalledAppSummary {
@@ -597,17 +598,10 @@ function parseFileUriString(raw: string, workspaceRoot?: string): ExtractedFileT
   let filePath = body;
   const fileUri = /^file:\/\//i.test(body);
   if (fileUri) {
-    filePath = filePath.replace(/^file:\/\//i, '');
-    try {
-      filePath = decodeURIComponent(filePath);
-    } catch {
-      return null;
-    }
-    if (/^localhost\//i.test(filePath)) filePath = filePath.slice('localhost'.length);
-    else if (!isAbsoluteFilePath(filePath)) filePath = `//${filePath}`;
-    if (/^\/?[A-Za-z]:[\\/]/.test(filePath)) {
-      filePath = filePath.replace(/^\//, '').replace(/\//g, '\\');
-    }
+    const isWinEnv = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
+    const parsed = parseFileUriToLocalPath(body, { platform: isWinEnv ? 'win32' : '' });
+    if (!parsed) return null;
+    filePath = parsed.path;
   }
 
   if (!isSafeFilePath(filePath) || !filePath.replace(/[\\/]/g, '')) return null;

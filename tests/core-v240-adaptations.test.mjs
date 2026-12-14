@@ -460,37 +460,56 @@ test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows
     { mod: modelMod, cleanup: c2 },
     { mod: labMod, cleanup: c3 },
     { mod: fileMod, cleanup: c4 },
-    { mod: mascotMod, cleanup: c5 }
+    { mod: mascotMod, cleanup: c5 },
+    { mod: hoverMod, cleanup: c6 },
+    { mod: summaryMod, cleanup: c7 }
   ] = await Promise.all([
     importTs('src/core/sqlite-analytics.ts'),
     importTs('src/shared/auto-title-models.ts'),
     importTs('src/app-ui/model-lab.ts'),
     importTs('src/core/file-actions.ts'),
-    importTs('src/core/mascot-assistant.ts')
+    importTs('src/core/mascot-assistant.ts'),
+    importTs('src/cdp-layer/path-hover-preview.ts'),
+    importTs('src/core/thought-summary.ts')
   ]);
   try {
-    // 1. STATIC_MODEL_PRICING 覆盖 Hydrogen / Carbon / Orchestrator-Argon / GPT-OSS
+    // 1. STATIC_MODEL_PRICING 覆盖 Hydrogen / Carbon / Orchestrator-Argon / GPT-OSS / OpenAI pro / 带路径 Claude
     assert.equal(sqlMod.resolveStaticModelPricing('gemini-4-hydrogen-high').inputPerM, 0.3);
     assert.equal(sqlMod.resolveStaticModelPricing('gemini-4-carbon-medium').inputPerM, 1.25);
     assert.equal(sqlMod.resolveStaticModelPricing('gemini-pro-orchestrator-argon').inputPerM, 1.25);
     assert.equal(sqlMod.resolveStaticModelPricing('gemini-pro-orchestrator-neon').inputPerM, 1.25);
     assert.equal(sqlMod.resolveStaticModelPricing('gpt-oss-120b-medium').inputPerM, 0.3);
     assert.equal(sqlMod.resolveStaticModelPricing('gemini-3.1-flash-lite').inputPerM, 0.1);
+    assert.equal(sqlMod.resolveStaticModelPricing('o3-pro').inputPerM, 2.5);
+    assert.equal(sqlMod.resolveStaticModelPricing('gpt-5-pro').inputPerM, 2.5);
+    assert.equal(sqlMod.resolveStaticModelPricing('projects/acme/locations/us/models/claude-opus-5-5').inputPerM, 15.0);
+    assert.equal(sqlMod.resolveStaticModelPricing('providers/anthropic/claude-opus-5-5').inputPerM, 15.0);
+    assert.equal(Object.isFrozen(sqlMod.resolveStaticModelPricing('o3-pro')), true);
 
-    // 2. CLI v1.5.29 退役模型 gemini-3.1-flash-lite-preview 自动迁移
+    // 2. CLI v1.5.29 退役模型迁移 + 纯空白回落默认值 + 原型链安全
     assert.equal(modelMod.migrateDeprecatedModelId('gemini-3.1-flash-lite-preview'), 'gemini-3.1-flash-lite');
     assert.equal(modelMod.resolveCliModelAndEffort('gemini-3.1-flash-lite-preview', 'low').cliModel, 'gemini-3.1-flash-lite');
+    assert.equal(modelMod.resolveCliModelAndEffort('   ', 'low').cliModel, `${modelMod.DEFAULT_AUTO_TITLE_MODEL_ID}-low`);
+    assert.equal(modelMod.migrateDeprecatedModelId('constructor'), 'constructor');
+    assert.equal(modelMod.resolveCliModelAndEffort('toString', 'low').cliModel, 'toString');
 
-    // 3. Model Lab Orchestrator 子变体解析（含裸 gemini-pro-orchestrator -> carbon）
+    // 3. Model Lab Orchestrator 子变体解析（含非子变体括号不抢占、带 effort 后缀、裸 ID -> carbon）
     assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon' }), 'neon');
-    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator', modelId: 'gemini-pro-orchestrator' }), 'carbon');
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator (High)', modelId: 'gemini-pro-orchestrator-neon' }), 'neon');
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator (New)', modelId: 'gemini-pro-orchestrator' }), 'carbon');
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator', modelId: 'gemini-pro-orchestrator-high' }), 'carbon');
     assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator', modelId: 'gemini-pro-orchestrator-argon' }), 'argon');
 
-    // 4. Windows 双斜杠 file://C:/... 与 file://localhost/C:/... 不再误拼成非法 UNC \\C:\...
+    // 4. Windows 双斜杠 / 编码冒号 / 非 Windows UNC 统一解析，不误拼 cwd
     const winProbe = { platform: 'win32', isWsl: false, isRemoteSsh: false, wslDistro: null };
+    const macProbe = { platform: 'darwin', isWsl: false, isRemoteSsh: false, wslDistro: null };
     assert.deepEqual(
       fileMod.normalizeLocalFilePath('file://C:/Users/dev/app.ts#L42', winProbe),
       { path: 'C:\\Users\\dev\\app.ts', line: 42, col: undefined }
+    );
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file://C%3A/Users/dev/app.ts#L7', winProbe),
+      { path: 'C:\\Users\\dev\\app.ts', line: 7, col: undefined }
     );
     assert.deepEqual(
       fileMod.normalizeLocalFilePath('file://localhost/C:/Users/dev/app.ts#L10C3', winProbe),
@@ -500,8 +519,16 @@ test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows
       fileMod.normalizeLocalFilePath('file://fileserver/share/readme.md', winProbe),
       { path: '\\\\fileserver\\share\\readme.md', line: undefined, col: undefined }
     );
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file://fileserver/share/readme.md', macProbe),
+      { path: '//fileserver/share/readme.md', line: undefined, col: undefined }
+    );
+    const hoverEncoded = hoverMod.extractFileUriPathLineMatch('file://C%3A/Users/dev/app.ts#L12');
+    assert.equal(hoverEncoded?.path, 'C:\\Users\\dev\\app.ts');
+    assert.equal(hoverEncoded?.line, 12);
+    assert.equal(hoverMod.extractFileUriPathLineMatch('file://fileserver/share/readme.md#L1'), null);
 
-    // 5. 流式与终态防御性剥离泄漏的 <thought> 标签
+    // 5. 流式、终态、parseJsonReply 与 thought-summary 全链路防御性剥离 <thought>
     assert.deepEqual(
       mascotMod.parseMascotStreamText('<thought>内部推理</thought>一切正常！', false, true),
       { reply: '一切正常！' }
@@ -514,8 +541,43 @@ test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows
       mascotMod.parseMascotStreamText('你好呀<tho', false, false),
       { reply: '你好呀' }
     );
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('你好呀<', false, false),
+      { reply: '你好呀' }
+    );
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('你好呀<thought lang="zh', false, false),
+      { reply: '你好呀' }
+    );
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('底层偶发泄漏 <thought> 标签已过滤啦', false, true),
+      { reply: '底层偶发泄漏 <thought> 标签已过滤啦' }
+    );
+    assert.equal(
+      mascotMod.parseJsonReply(JSON.stringify({ response: '<thought>仅思考内容</thought>' })),
+      null,
+      '纯思考块不可经 parseJsonReply 兜底吐回正文'
+    );
+    const tsDir = mkdtempSync(join(tmpdir(), 'agy-ts-thought-'));
+    try {
+      const tsRes = await summaryMod.summarizeThoughtText('测试思考输入文本用于摘要测试，包含完整句子便于提炼。', {
+        dataDir: tsDir,
+        mode: 'flash',
+        runner: async () => ({
+          ok: true,
+          raw: JSON.stringify({
+            response: '<thought>先整理一下要点</thought>{"headline":"结论标题","bullets":["要点一"],"conclusion":"完成摘要"}'
+          })
+        })
+      });
+      assert.equal(tsRes.ok, true);
+      assert.equal(tsRes.mode, 'flash');
+      assert.equal(tsRes.headline, '结论标题');
+    } finally {
+      rmSync(tsDir, { recursive: true, force: true });
+    }
   } finally {
-    c1(); c2(); c3(); c4(); c5();
+    c1(); c2(); c3(); c4(); c5(); c6(); c7();
   }
 });
 

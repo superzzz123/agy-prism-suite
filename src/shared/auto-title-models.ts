@@ -72,13 +72,19 @@ export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
 
 const EFFORT_ORDER: readonly AutoTitleEffort[] = ['low', 'medium', 'high', 'xhigh'];
 
+function lookupDeprecatedFallback(familyKey: string): string | undefined {
+  return Object.hasOwn(DEPRECATED_MODEL_FAMILY_FALLBACK, familyKey)
+    ? DEPRECATED_MODEL_FAMILY_FALLBACK[familyKey]
+    : undefined;
+}
+
 /** 若传入已下架的旧版默认模型（含带 effort 后缀形式），自动迁移为现行默认模型族 ID */
 export function migrateDeprecatedModelId(model: string): string {
   const cleaned = model.trim();
   if (!cleaned) return DEFAULT_AUTO_TITLE_MODEL_ID;
   const suffixMatch = /^(.*?)-(low|medium|high|xhigh)$/i.exec(cleaned);
   const rawFamily = (suffixMatch ? suffixMatch[1] : cleaned).toLowerCase();
-  return DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? cleaned;
+  return lookupDeprecatedFallback(rawFamily) ?? cleaned;
 }
 
 /** 将用户配置的模型（模型族名或完整 ID）与思考等级解析为本机 agy CLI 精确参数 */
@@ -86,10 +92,10 @@ export function resolveCliModelAndEffort(
   configuredModel: string,
   configuredEffort: AutoTitleEffort
 ): { cliModel: string; effectiveEffort: AutoTitleEffort; displayLabel: string; preset?: AutoTitleModelPreset } {
-  const raw = (configuredModel || DEFAULT_AUTO_TITLE_MODEL_ID).trim();
+  const raw = (configuredModel || '').trim() || DEFAULT_AUTO_TITLE_MODEL_ID;
   const suffixMatch = /^(.*?)-(low|medium|high|xhigh)$/i.exec(raw);
   const rawFamily = (suffixMatch ? suffixMatch[1] : raw).toLowerCase();
-  const baseFamily = DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? rawFamily;
+  const baseFamily = lookupDeprecatedFallback(rawFamily) ?? rawFamily;
   const preset = AUTO_TITLE_MODEL_PRESETS.find((p) => p.id === baseFamily);
 
   let effectiveEffort: AutoTitleEffort = configuredEffort;
@@ -118,7 +124,7 @@ export function resolveCliModelAndEffort(
     };
   }
 
-  const migratedRaw = DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? raw;
+  const migratedRaw = lookupDeprecatedFallback(rawFamily) ?? raw;
   return {
     cliModel: migratedRaw,
     effectiveEffort,
