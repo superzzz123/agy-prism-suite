@@ -5189,21 +5189,37 @@ function bootstrapLayer2(): void {
             remaining_amount?: number;
             totalAmount?: number;
             total_amount?: number;
+            amountUnit?: string;
+            unit?: string;
           } | undefined;
           const rawFrac = qi?.remainingFraction ?? qi?.remaining_fraction;
           const rawAmt = qi?.remainingAmount ?? qi?.remaining_amount;
           const rawTotal = qi?.totalAmount ?? qi?.total_amount;
+          const validFrac = typeof rawFrac === 'number' && Number.isFinite(rawFrac) && rawFrac >= 0 ? rawFrac : null;
+          const validAmt = typeof rawAmt === 'number' && Number.isFinite(rawAmt) && rawAmt >= 0 ? rawAmt : null;
+          const validTotal = typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : null;
+          const unitRaw = typeof qi?.amountUnit === 'string' ? qi.amountUnit : typeof qi?.unit === 'string' ? qi.unit : '';
+          const amountUnit = unitRaw.trim() ? unitRaw.trim().slice(0, 32) : undefined;
           const pct =
-            typeof rawFrac === 'number' && Number.isFinite(rawFrac)
-              ? Number((Math.max(0, Math.min(1, rawFrac)) * 100).toFixed(1))
-              : typeof rawAmt === 'number' && Number.isFinite(rawAmt) && typeof rawTotal === 'number' && rawTotal > 0
-                ? Number((Math.max(0, Math.min(1, rawAmt / rawTotal)) * 100).toFixed(1))
+            validFrac !== null
+              ? Number((Math.max(0, Math.min(1, validFrac)) * 100).toFixed(1))
+              : validAmt !== null && validTotal !== null
+                ? Number((Math.max(0, Math.min(1, validAmt / validTotal)) * 100).toFixed(1))
                 : null;
+          const quotaState: 'available' | 'low' | 'exhausted' | 'unknown' =
+            pct !== null
+              ? (pct <= 0.01 ? 'exhausted' : pct <= (CFG.lowThresholdPercent ?? 20) ? 'low' : 'available')
+              : validAmt !== null
+                ? (validAmt <= 0 ? 'exhausted' : 'available')
+                : 'unknown';
           return {
             label: String(o.label || ''),
             modelId: o.modelId ? String(o.modelId) : undefined,
             tagTitle: o.tagTitle ? String(o.tagTitle) : undefined,
-            remainingPercent: pct
+            remainingPercent: pct,
+            ...(validAmt !== null ? { remainingAmount: validAmt } : {}),
+            ...(amountUnit ? { amountUnit } : {}),
+            quotaState
           };
         });
       const currentLbl =
@@ -7499,7 +7515,9 @@ function bootstrapLayer2(): void {
     } else {
       const lowTh = CFG.lowThresholdPercent ?? 20;
       let minPoolPct: number | null = null;
+      let hasExhaustedPool = false;
       for (const g of telemetry?.groups ?? []) {
+        if (g.state === 'exhausted') hasExhaustedPool = true;
         const p = g.primaryBucket?.remainingPercent;
         if (typeof p === 'number' && Number.isFinite(p) && (minPoolPct === null || p < minPoolPct)) {
           minPoolPct = p;
@@ -7511,6 +7529,9 @@ function bootstrapLayer2(): void {
       if (minPoolPct !== null && minPoolPct <= lowTh) {
         nextMood = 'low_quota';
         note = cdpT('⚡ 额度仅剩 {pct}%', '⚡ Quota left {pct}%', { pct: Math.round(minPoolPct) });
+      } else if (hasExhaustedPool) {
+        nextMood = 'low_quota';
+        note = cdpT('⚡ 配额池已耗尽', '⚡ Quota pool exhausted');
       } else if (ctxPct >= 80) {
         nextMood = 'high_ctx';
         note = cdpT('🧪 上下文 {pct}% 建议压缩', '🧪 Context {pct}% — compact soon', { pct: Math.round(ctxPct) });

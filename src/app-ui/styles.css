@@ -6328,6 +6328,7 @@ html.ps-lock-viewport body {
 
 .ov-quota-pace.is-ok { color: var(--ps-ok-text); }
 .ov-quota-pace.is-warning { color: var(--ps-warning); }
+.ov-quota-pace.is-danger { color: var(--ps-danger); }
 
 .ov-quota-win-meta {
   font-size: 11px;

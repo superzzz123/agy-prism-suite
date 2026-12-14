@@ -35,6 +35,9 @@ export interface HostModelChoice {
   modelId?: string;
   tagTitle?: string;
   remainingPercent?: number | null;
+  remainingAmount?: number | null;
+  amountUnit?: string;
+  quotaState?: ModelQuotaItem['state'];
 }
 
 interface ModelFamilyBinding {
@@ -582,15 +585,19 @@ export class ModelLabWidget {
     }
   }
 
-  private lookupQuotaPct(label: string, modelId?: string): number | null {
-    const lowerLbl = label.toLowerCase();
-    const lowerId = (modelId || '').toLowerCase();
+  private lookupQuotaModel(label: string, modelId?: string): ModelQuotaItem | null {
+    const lowerLbl = label.toLowerCase().trim();
+    const lowerId = (modelId || '').toLowerCase().trim();
+    const baseLbl = stripEffortFromLabel(lowerLbl).trim();
     const hit = this.quotaModels.find((m) => {
-      const ml = m.label.toLowerCase();
-      const mi = m.modelId.toLowerCase();
-      return ml === lowerLbl || (lowerId && mi === lowerId) || ml.includes(stripEffortFromLabel(lowerLbl));
+      const ml = m.label.toLowerCase().trim();
+      const mi = m.modelId.toLowerCase().trim();
+      if (lowerId && mi === lowerId) return true;
+      if (ml === lowerLbl) return true;
+      if (!lowerId && baseLbl && stripEffortFromLabel(ml).trim() === baseLbl) return true;
+      return false;
     });
-    return hit ? hit.remainingPercent : null;
+    return hit ?? null;
   }
 
   private rebuildBindings(): void {
@@ -599,15 +606,24 @@ export class ModelLabWidget {
     // 优先使用宿主实时 modelOptions，若在离线 MCP 面板则回退到 quotaModels
     const sourceChoices: HostModelChoice[] =
       this.hostChoices.length > 0
-        ? this.hostChoices.map((c) => ({
-            ...c,
-            remainingPercent: c.remainingPercent ?? this.lookupQuotaPct(c.label, c.modelId)
-          }))
+        ? this.hostChoices.map((c) => {
+            const qm = this.lookupQuotaModel(c.label, c.modelId);
+            return {
+              ...c,
+              remainingPercent: c.remainingPercent ?? qm?.remainingPercent ?? null,
+              remainingAmount: c.remainingAmount ?? qm?.remainingAmount ?? null,
+              amountUnit: c.amountUnit ?? qm?.amountUnit,
+              quotaState: c.quotaState ?? qm?.state
+            };
+          })
         : this.quotaModels.map((m) => ({
             label: m.label,
             modelId: m.modelId,
             tagTitle: m.tagTitle,
-            remainingPercent: m.remainingPercent
+            remainingPercent: m.remainingPercent,
+            remainingAmount: m.remainingAmount ?? null,
+            amountUnit: m.amountUnit,
+            quotaState: m.state
           }));
 
     const assigned = new Set<HostModelChoice>();
@@ -848,8 +864,18 @@ export class ModelLabWidget {
       cell.removeAttribute('title');
       if (bind) {
         cell.classList.add('is-featured', `tone-${bind.tone}`);
-        const firstPct = bind.variants[0]?.choice.remainingPercent;
-        const pctWidth = firstPct !== null && firstPct !== undefined ? Math.max(8, Math.min(100, Math.round(firstPct))) : 100;
+        const firstChoice = bind.variants[0]?.choice;
+        const firstPct = firstChoice?.remainingPercent;
+        const firstAmt = firstChoice?.remainingAmount;
+        const isExhausted =
+          firstChoice?.quotaState === 'exhausted' ||
+          (typeof firstAmt === 'number' && Number.isFinite(firstAmt) && firstAmt <= 0);
+        const pctWidth =
+          firstPct !== null && firstPct !== undefined
+            ? Math.max(firstPct <= 0 ? 0 : 8, Math.min(100, Math.round(firstPct)))
+            : isExhausted
+              ? 0
+              : 100;
         cell.style.setProperty('--quota-pct', `${pctWidth}%`);
         const heats = bind.supportedHeats.length > 0 ? bind.supportedHeats.map((h) => h.toUpperCase()).join('/') : this.t('默认', 'Default');
         cell.setAttribute('aria-label', `${elName} (${sym}) → ${bind.familyLabel} [${heats}]${this.t('（双击秒切）', ' (Double-click to switch)')}`);
@@ -888,12 +914,22 @@ export class ModelLabWidget {
               .map((h) => HEAT_SPECS.find((s) => s.id === h)?.shortLabel || h)
               .join('/')
           : this.t('标准', 'Standard');
-      const firstPct = bind.variants[0]?.choice.remainingPercent;
-      const hasPct = firstPct !== null && firstPct !== undefined;
-      const meterClass = hasPct && firstPct <= 25 ? 'is-low' : hasPct && firstPct <= 55 ? 'is-mid' : 'is-high';
+      const firstChoice = bind.variants[0]?.choice;
+      const firstPct = firstChoice?.remainingPercent;
+      const firstAmt = firstChoice?.remainingAmount;
+      const hasPct = typeof firstPct === 'number' && Number.isFinite(firstPct);
+      const hasAmt = typeof firstAmt === 'number' && Number.isFinite(firstAmt);
+      const unitSuffix = firstChoice?.amountUnit ? ` ${firstChoice.amountUnit}` : '';
+      const meterClass = hasPct
+        ? (firstPct <= 25 ? 'is-low' : firstPct <= 55 ? 'is-mid' : 'is-high')
+        : hasAmt && firstAmt <= 0
+          ? 'is-low'
+          : 'is-high';
       const meterHtml = hasPct
-        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${this.t(`剩余 ${firstPct}%`, `${firstPct}% left`)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${Math.max(4, Math.min(100, firstPct))}%"></span></span></div>`
-        : '';
+        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${this.t(`剩余 ${firstPct}%`, `${firstPct}% left`)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${Math.max(firstPct <= 0 ? 0 : 4, Math.min(100, firstPct))}%"></span></span></div>`
+        : hasAmt
+          ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${firstAmt <= 0 ? this.t('已耗尽', 'Exhausted') : this.t(`剩余 ${firstAmt}${unitSuffix}`, `${firstAmt}${unitSuffix} left`)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${firstAmt <= 0 ? 0 : 100}%"></span></span></div>`
+          : '';
       extraLine = `<div class="mlab-bio-quota"><span class="mlab-bio-model-line">✦ <strong class="mlab-bio-model-name">${esc(bind.familyLabel)}</strong><span class="mlab-bio-heats">· ${heatsTxt}</span></span>${meterHtml}</div>`;
     } else if (catalyst) {
       extraLine = `<div class="mlab-bio-quota is-cat"><span>⚡ ${this.t('思考催化剂：', 'Catalyst: ')}${esc(getCatalystLabel(el.symbol, this.locale) || catalyst.label)}</span></div>`;

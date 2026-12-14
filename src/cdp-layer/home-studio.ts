@@ -1785,16 +1785,19 @@ export class PrismHomeStudioController {
       const bucket = primaryQuota.primaryBucket ?? primaryQuota.buckets[0] ?? null;
       const hasPct = typeof bucket?.remainingPercent === 'number' && Number.isFinite(bucket.remainingPercent);
       const hasAmt = typeof bucket?.remainingAmount === 'number' && Number.isFinite(bucket.remainingAmount);
+      const unitSuffix = bucket?.amountUnit ? ` ${bucket.amountUnit}` : '';
       const pct = hasPct ? Math.max(0, Math.min(100, Math.round(bucket!.remainingPercent!))) : null;
       const tone = pct !== null
         ? (pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok')
-        : hasAmt && bucket!.remainingAmount! > 0
-          ? 'is-ok'
+        : hasAmt
+          ? (bucket!.remainingAmount! <= 0 ? 'is-low' : 'is-ok')
           : 'is-warn';
       const valLabel = pct !== null
         ? `${pct}%`
         : hasAmt
-          ? cdpT(`余 ${bucket!.remainingAmount}`, `${bucket!.remainingAmount} left`)
+          ? (bucket!.remainingAmount! <= 0
+              ? cdpT('已耗尽', 'Exhausted')
+              : cdpT(`余 ${bucket!.remainingAmount}${unitSuffix}`, `${bucket!.remainingAmount}${unitSuffix} left`))
           : cdpT('暂不可用', 'N/A');
       pills.push(
         `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="quotas" title="${escHtml(cdpT('点击查看全部模型配额详情', 'View all model quotas'))}"><span class="hs-ctx-dot ${tone}" aria-hidden="true"></span><span class="hs-ctx-label">${escHtml(shortenModelName(primaryQuota.displayName))} · ${escHtml(valLabel)}</span></button>`
@@ -2064,11 +2067,12 @@ export class PrismHomeStudioController {
             const primary = g.primaryBucket ?? g.buckets[0] ?? null;
             const hasPct = typeof primary?.remainingPercent === 'number' && Number.isFinite(primary.remainingPercent);
             const hasAmt = typeof primary?.remainingAmount === 'number' && Number.isFinite(primary.remainingAmount);
+            const unitSuffix = primary?.amountUnit ? ` ${primary.amountUnit}` : '';
             const pct = hasPct ? Math.max(0, Math.min(100, Math.round(primary!.remainingPercent!))) : null;
             const tone = pct !== null
               ? (pct <= 15 ? 'is-low' : pct <= 35 ? 'is-warn' : 'is-ok')
-              : hasAmt && primary!.remainingAmount! > 0
-                ? 'is-ok'
+              : hasAmt
+                ? (primary!.remainingAmount! <= 0 ? 'is-low' : 'is-ok')
                 : 'is-warn';
             const badge = pct !== null
               ? (pct <= 15 ? cdpT('偏低', 'Low') : pct <= 35 ? cdpT('偏紧', 'Tight') : cdpT('充裕', 'Healthy'))
@@ -2078,7 +2082,9 @@ export class PrismHomeStudioController {
             const primaryMetricTxt = pct !== null
               ? `${badge} · ${pct}%`
               : hasAmt
-                ? `${badge} · ${cdpT(`剩余 ${primary!.remainingAmount}`, `${primary!.remainingAmount} left`)}`
+                ? (primary!.remainingAmount! <= 0
+                    ? badge
+                    : `${badge} · ${cdpT(`剩余 ${primary!.remainingAmount}${unitSuffix}`, `${primary!.remainingAmount}${unitSuffix} left`)}`)
                 : badge;
             const trackWidth = pct !== null ? pct : hasAmt && primary!.remainingAmount! > 0 ? 100 : 0;
             const eta = formatResetEta(primary?.resetAtMs, primary?.resetTime);
@@ -2088,7 +2094,10 @@ export class PrismHomeStudioController {
                 return `${w} ${Math.round(b.remainingPercent)}%`;
               }
               if (typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount)) {
-                return `${w} ${cdpT(`余 ${b.remainingAmount}`, `${b.remainingAmount} left`)}`;
+                const u = b.amountUnit ? ` ${b.amountUnit}` : '';
+                return b.remainingAmount <= 0
+                  ? `${w} ${cdpT('已耗尽', 'Exhausted')}`
+                  : `${w} ${cdpT(`余 ${b.remainingAmount}${u}`, `${b.remainingAmount}${u} left`)}`;
               }
               return `${w} --`;
             };

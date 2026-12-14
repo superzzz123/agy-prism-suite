@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
 import type {
@@ -75,6 +75,7 @@ interface QuotaSampleRecord {
 const CACHE_TTL_MS = 15_000;
 const STALE_THRESHOLD_MS = 180_000;
 const DISK_CACHE_MAX_AGE_MS = 24 * 3_600_000;
+const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60_000;
 const MAX_SAMPLES = 240;
 
 export interface ResolvedQuotaMetrics {
@@ -100,13 +101,13 @@ export function resolveQuotaBucketMetrics(
   raw: RawQuotaValueFields | undefined,
   lowThresholdPct: number
 ): ResolvedQuotaMetrics {
-  const rawFrac = raw?.remainingFraction ?? raw?.remaining_fraction;
+  const rawFrac = readFiniteNonNeg(raw?.remainingFraction ?? raw?.remaining_fraction);
   const remainingAmount = readFiniteNonNeg(raw?.remainingAmount ?? raw?.remaining_amount);
   const totalAmount = readFiniteNonNeg(raw?.totalAmount ?? raw?.total_amount);
   const unitRaw = typeof raw?.amountUnit === 'string' ? raw.amountUnit : typeof raw?.unit === 'string' ? raw.unit : '';
   const amountUnit = unitRaw.trim() ? unitRaw.trim().slice(0, 32) : undefined;
 
-  if (typeof rawFrac === 'number' && Number.isFinite(rawFrac)) {
+  if (rawFrac !== null) {
     const frac = Math.max(0, Math.min(1, rawFrac));
     const pct = Number((frac * 100).toFixed(1));
     return {
@@ -152,7 +153,25 @@ export function resolveQuotaBucketMetrics(
   };
 }
 
-function compareQuotaBucketsForPrimary(a: QuotaBucketItem, b: QuotaBucketItem): number {
+export function quotaStateSeverity(state: QuotaState): number {
+  if (state === 'exhausted') return 0;
+  if (state === 'low') return 1;
+  if (state === 'available') return 2;
+  if (state === 'unknown') return 3;
+  return 4;
+}
+
+export function aggregateQuotaStates(states: readonly QuotaState[]): QuotaState {
+  const known = states.filter((s) => s !== 'unknown');
+  if (known.includes('exhausted')) return 'exhausted';
+  if (known.includes('low')) return 'low';
+  if (known.includes('available')) return 'available';
+  return 'unknown';
+}
+
+export function compareQuotaBucketsForPrimary(a: QuotaBucketItem, b: QuotaBucketItem): number {
+  const sevDiff = quotaStateSeverity(a.state) - quotaStateSeverity(b.state);
+  if (sevDiff !== 0) return sevDiff;
   const aHasPct = typeof a.remainingPercent === 'number' && Number.isFinite(a.remainingPercent);
   const bHasPct = typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent);
   if (aHasPct !== bHasPct) return aHasPct ? -1 : 1;
@@ -331,6 +350,7 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20, nowMs = Date.no
     !Number.isFinite(value.fetchedAtMs) ||
     value.fetchedAtMs! <= 0 ||
     nowMs - value.fetchedAtMs! > DISK_CACHE_MAX_AGE_MS ||
+    value.fetchedAtMs! - nowMs > MAX_FUTURE_CLOCK_SKEW_MS ||
     (rawGroups.length === 0 && rawModels.length === 0)
   ) {
     return null;
@@ -392,7 +412,7 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20, nowMs = Date.no
     }
     const primaryBucket = [...buckets].sort(compareQuotaBucketsForPrimary)[0];
     groups.push({ groupId: text(group.groupId, `group-${idx}`), displayName: text(group.displayName),
-      description: '', buckets, primaryBucket, state: primaryBucket.state });
+      description: '', buckets, primaryBucket, state: aggregateQuotaStates(buckets.map((b) => b.state)) });
   }
   const models: ModelQuotaItem[] = rawModels.filter((m) => m && typeof m === 'object').map((model) => {
     const remainingPercent = finite(model.remainingPercent);
@@ -451,11 +471,29 @@ function clearLatestQuotaCache(dataDir: string): void {
   }
 }
 
-function buildAccountFingerprint(snap: QuotaSnapshot): string {
+function clearQuotaSamplesCache(dataDir: string): void {
+  try {
+    const filePath = join(dataDir, 'quota-samples.json');
+    if (lstatSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+      unlinkSync(filePath);
+    }
+  } catch {
+    // 清理采样缓存失败不影响主流程
+  }
+}
+
+function hashEmailForFingerprint(email: string | undefined): string {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!normalized) return '';
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+function buildAccountFingerprint(snap: QuotaSnapshot, rawEmail?: string): string {
   const acc = snap.account;
   if (!acc) return '';
+  const emailKey = hashEmailForFingerprint(rawEmail) || acc.emailMasked || acc.name || '';
   const parts = [
-    acc.emailMasked || '',
+    emailKey,
     acc.tier || '',
     acc.planName || '',
     acc.ultraMultiplier || '',
@@ -464,12 +502,25 @@ function buildAccountFingerprint(snap: QuotaSnapshot): string {
   return parts.some(Boolean) ? parts.join('|') : '';
 }
 
+function buildLiveAccountFingerprint(userStatus: RawUserStatusResponse['userStatus']): string {
+  if (!userStatus) return '';
+  const tier = userStatus.userTier?.name || userStatus.userTier?.id || '';
+  const planName = userStatus.planStatus?.planInfo?.planName || '';
+  const ultra = detectUltraTierMultiplier(tier, planName, userStatus.planStatus?.planInfo?.teamsTier) || '';
+  const byok = detectByokActive(userStatus) ? 'byok' : '';
+  const emailKey = hashEmailForFingerprint(userStatus.email) || (userStatus.name || '').trim();
+  const parts = [emailKey, tier, planName, ultra, byok];
+  return parts.some(Boolean) ? parts.join('|') : '';
+}
+
 function loadLatestQuotaCache(dataDir: string, lowThresholdPct: number): QuotaSnapshot | null {
   try {
     const filePath = join(dataDir, 'quota-latest.json');
     const info = lstatSync(filePath);
     if (!info.isFile() || info.size > 1024 * 1024) return null;
-    return normalizeQuotaCache(JSON.parse(readFileSync(filePath, 'utf8')), lowThresholdPct);
+    const normalized = normalizeQuotaCache(JSON.parse(readFileSync(filePath, 'utf8')), lowThresholdPct);
+    if (!normalized) clearLatestQuotaCache(dataDir);
+    return normalized;
   } catch {
     return null;
   }
@@ -530,19 +581,30 @@ export class QuotaService {
   private diskSnapshotReusable = false;
   private cachedSamples: QuotaSampleRecord[] | null = null;
   private lastAccountFingerprint = '';
+  private readonly pendingFingerprintBySeq = new Map<number, string>();
   private readonly onAccountChanged?: () => void;
+  private readonly rpcCaller: typeof callLanguageServerRpc;
 
-  constructor(private readonly dataDir: string, options?: { onAccountChanged?: () => void }) {
+  constructor(
+    private readonly dataDir: string,
+    options?: { onAccountChanged?: () => void; rpcCaller?: typeof callLanguageServerRpc }
+  ) {
     this.onAccountChanged = options?.onAccountChanged;
+    this.rpcCaller = options?.rpcCaller ?? callLanguageServerRpc;
   }
 
-  /** 外部或账号登出/切换时显式清空配额缓存与采样状态 */
+  /** 外部或账号登出/切换时显式清空配额缓存与采样状态，并阻断历史在途刷新回写 */
   clearCache(): void {
+    this.refreshSeq += 1;
+    this.inFlight = null;
+    this.inFlightBackground = false;
+    this.pendingFingerprintBySeq.clear();
     this.lastSnapshot = null;
     this.diskSnapshotReusable = false;
     this.lastAccountFingerprint = '';
     this.cachedSamples = [];
     clearLatestQuotaCache(this.dataDir);
+    clearQuotaSamplesCache(this.dataDir);
   }
 
   async getQuota(options?: { forceRefresh?: boolean; lowThresholdPercent?: number; locale?: string }): Promise<QuotaSnapshot> {
@@ -561,7 +623,12 @@ export class QuotaService {
     }
     // 后台刷新期间并发首屏复用盘快照；强刷始终发起或等待前台真实 RPC。
     if (!force && this.diskSnapshotReusable && this.lastSnapshot && this.inFlight) return this.lastSnapshot;
-    if (!force && this.lastSnapshot && nowMs - this.lastSnapshot.fetchedAtMs < CACHE_TTL_MS) {
+    if (
+      !force &&
+      this.lastSnapshot &&
+      nowMs >= this.lastSnapshot.fetchedAtMs &&
+      nowMs - this.lastSnapshot.fetchedAtMs < CACHE_TTL_MS
+    ) {
       return this.lastSnapshot;
     }
 
@@ -573,8 +640,10 @@ export class QuotaService {
 
     const seq = ++this.refreshSeq;
     this.inFlightBackground = background;
-    const task = this.fetchFresh(lowThreshold, background, locale)
+    const task = this.fetchFresh(lowThreshold, background, locale, seq)
       .then((snap) => {
+        const liveFp = this.pendingFingerprintBySeq.get(seq);
+        this.pendingFingerprintBySeq.delete(seq);
         if (seq !== this.refreshSeq) return snap;
         // 鉴权失败（401/403，多见于登出或切换账号）必须立刻清空旧账号内存与磁盘缓存，绝不残留旧池/旧 BYOK 状态
         if (snap.state === 'no_permission') {
@@ -588,10 +657,11 @@ export class QuotaService {
         const hasQuotaData = snap.groups.length > 0 || snap.models.length > 0 || Boolean(snap.account?.byokActive);
         // 仅成功数据态写入内存与磁盘缓存；网络/LS 瞬断时只要存在历史可用快照即平滑降级返回 stale
         if (snap.state !== 'error' && (snap.state !== 'unknown' || hasQuotaData)) {
-          const nextFingerprint = buildAccountFingerprint(snap);
+          const nextFingerprint = liveFp || buildAccountFingerprint(snap);
           if (this.lastAccountFingerprint && nextFingerprint && nextFingerprint !== this.lastAccountFingerprint) {
-            // 检测到账号、套餐档位或 BYOK 模式切换：立刻隔离采样并通知下游清理常驻会话
+            // 检测到账号、套餐档位或 BYOK 模式切换：立刻隔离内存与磁盘采样并通知下游清理常驻会话
             this.cachedSamples = [];
+            clearQuotaSamplesCache(this.dataDir);
             try { this.onAccountChanged?.(); } catch { /* 忽略通知回调异常 */ }
           }
           if (nextFingerprint) this.lastAccountFingerprint = nextFingerprint;
@@ -608,6 +678,7 @@ export class QuotaService {
         return snap;
       })
       .finally(() => {
+        this.pendingFingerprintBySeq.delete(seq);
         if (this.inFlight === task) {
           this.inFlight = null;
           this.inFlightBackground = false;
@@ -619,18 +690,21 @@ export class QuotaService {
     return task;
   }
 
-  private async fetchFresh(lowThresholdPct: number, background = false, locale?: string): Promise<QuotaSnapshot> {
+  private async fetchFresh(lowThresholdPct: number, background = false, locale?: string, seq?: number): Promise<QuotaSnapshot> {
     const nowMs = Date.now();
     const [statusRes, summaryRes] = await Promise.all([
-      callLanguageServerRpc<RawUserStatusResponse>('GetUserStatus', {}, { background }),
-      callLanguageServerRpc<RawQuotaSummaryResponse>('RetrieveUserQuotaSummary', {}, { background })
+      this.rpcCaller<RawUserStatusResponse>('GetUserStatus', {}, { background }),
+      this.rpcCaller<RawQuotaSummaryResponse>('RetrieveUserQuotaSummary', {}, { background })
     ]);
 
     const endpoint = summaryRes.endpoint || statusRes.endpoint;
+    const authFailed =
+      statusRes.status === 401 ||
+      statusRes.status === 403 ||
+      summaryRes.status === 401 ||
+      summaryRes.status === 403;
 
-    if (!statusRes.ok && !summaryRes.ok) {
-      const authFailed = statusRes.status === 401 || statusRes.status === 403 ||
-        summaryRes.status === 401 || summaryRes.status === 403;
+    if (authFailed || (!statusRes.ok && !summaryRes.ok)) {
       return {
         fetchedAtMs: nowMs,
         source: endpoint ? endpoint.source : 'unavailable',
@@ -646,6 +720,22 @@ export class QuotaService {
     }
 
     const userStatus = statusRes.data?.userStatus;
+    const liveFingerprint = buildLiveAccountFingerprint(userStatus);
+    const isCurrentSeq = seq === undefined || seq === this.refreshSeq;
+    if (seq !== undefined && liveFingerprint) {
+      this.pendingFingerprintBySeq.set(seq, liveFingerprint);
+    }
+    const accountSwitchedBeforePace = Boolean(
+      isCurrentSeq &&
+      this.lastAccountFingerprint &&
+      liveFingerprint &&
+      liveFingerprint !== this.lastAccountFingerprint
+    );
+    if (accountSwitchedBeforePace) {
+      // 在计算燃烧率之前先隔离旧账号采样，避免新账号首轮快照混入旧账号 pace/ETA 并写回磁盘
+      this.cachedSamples = [];
+      clearQuotaSamplesCache(this.dataDir);
+    }
     const rawModels = userStatus?.cascadeModelConfigData?.clientModelConfigs ?? [];
     const models: ModelQuotaItem[] = rawModels.map((m) => {
       const resetTime = m.quotaInfo?.resetTime ?? null;
@@ -666,10 +756,10 @@ export class QuotaService {
       };
     });
 
-    // 读取并更新采样历史用于 pace 计算（常驻进程复用内存缓存避免每轮同步读盘）
+    // 读取并更新采样历史用于 pace 计算（常驻进程复用内存缓存避免每轮同步读盘；已过期的并发请求不污染内存/磁盘）
     const samplesPath = join(this.dataDir, 'quota-samples.json');
-    if (this.cachedSamples === null) this.cachedSamples = loadSamples(samplesPath);
-    const samples = this.cachedSamples;
+    if (isCurrentSeq && this.cachedSamples === null) this.cachedSamples = loadSamples(samplesPath);
+    const samples = isCurrentSeq && this.cachedSamples ? this.cachedSamples : [];
     let samplesDirty = false;
 
     const rawGroups = summaryRes.data?.response?.groups ?? [];
@@ -755,25 +845,18 @@ export class QuotaService {
         description: g.description || '',
         buckets,
         primaryBucket,
-        state: primaryBucket ? primaryBucket.state : 'unknown'
+        state: aggregateQuotaStates(buckets.map((b) => b.state))
       };
     });
 
-    if (samplesDirty) {
+    if (samplesDirty && (seq === undefined || seq === this.refreshSeq)) {
       saveSamples(this.dataDir, samples);
     }
 
     // 计算整体状态（与 normalizeQuotaCache 保持严格 round-trip 一致）
-    let overallState: QuotaState = 'unknown';
-    const allStates = groups.map((g) => g.state).filter((s) => s !== 'unknown');
-    if (allStates.includes('exhausted')) overallState = 'exhausted';
-    else if (allStates.includes('low')) overallState = 'low';
-    else if (allStates.includes('available')) overallState = 'available';
-    else if (models.length > 0) {
-      const modelStates = models.map((m) => m.state).filter((s) => s !== 'unknown');
-      if (modelStates.includes('exhausted')) overallState = 'exhausted';
-      else if (modelStates.includes('low')) overallState = 'low';
-      else if (modelStates.includes('available')) overallState = 'available';
+    let overallState: QuotaState = aggregateQuotaStates(groups.map((g) => g.state));
+    if (overallState === 'unknown' && models.length > 0) {
+      overallState = aggregateQuotaStates(models.map((m) => m.state));
     }
 
     return {

@@ -282,19 +282,23 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
   const t = (cn: string, en: string) => pickLocaleText(locale, cn, en);
   const radius = 18;
   const circ = Math.round(2 * Math.PI * radius);
-  const hasPct = typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent)
-    && typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction);
+  const hasPct = typeof b.remainingPercent === 'number' && Number.isFinite(b.remainingPercent);
+  const effFrac = hasPct
+    ? typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction)
+      ? Math.max(0, Math.min(1, b.remainingFraction))
+      : Math.max(0, Math.min(1, b.remainingPercent! / 100))
+    : null;
   const hasAmt = typeof b.remainingAmount === 'number' && Number.isFinite(b.remainingAmount);
   const clampedPct = hasPct ? Math.max(0, Math.min(100, Math.round(b.remainingPercent!))) : null;
-  const dashOffset = hasPct
-    ? Math.round(circ * (1 - Math.max(0, Math.min(1, b.remainingFraction!))))
+  const dashOffset = effFrac !== null
+    ? Math.round(circ * (1 - effFrac))
     : hasAmt && b.remainingAmount! > 0
       ? 0
       : circ;
   const ringText = clampedPct !== null
     ? `${clampedPct}%`
     : hasAmt
-      ? `${b.remainingAmount}`
+      ? fmtNum(b.remainingAmount!)
       : '--';
   const tone = quotaTone(b.state);
   const strokeColor = quotaToneColorVar(tone);
@@ -303,14 +307,19 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
     : b.window === 'weekly'
       ? t('7 天周窗口', '7-Day Window')
       : b.window;
-  const rateText = b.pacePercentPerHour !== null
+  const hasPace = typeof b.pacePercentPerHour === 'number' && Number.isFinite(b.pacePercentPerHour);
+  const rateText = hasPace
     ? `~${b.pacePercentPerHour}%/h`
     : clampedPct === null
       ? (hasAmt
           ? t(`剩余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} remaining`)
           : t('配额信息暂不可用', 'Quota info unavailable'))
       : t('采样累积中', 'Sampling…');
-  const usedPct = clampedPct !== null ? Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent!))) : 0;
+  const usedPct = clampedPct !== null
+    ? Math.max(0, Math.min(100, Math.round(100 - b.remainingPercent!)))
+    : hasAmt && b.remainingAmount! <= 0
+      ? 100
+      : 0;
   const windowDurationMs = b.window === '5h' ? 5 * 3600_000 : b.window === 'weekly' ? 7 * 86400_000 : 0;
   let elapsedPct: number | null = null;
   if (b.window === 'weekly' && typeof b.weeklyPaceExpectedPercent === 'number' && Number.isFinite(b.weeklyPaceExpectedPercent)) {
@@ -328,9 +337,11 @@ function renderQuotaWindowItem(b: QuotaBucketItem, esc: (s: string) => string, l
       : null;
   if (clampedPct === null) {
     paceVerdict = hasAmt
-      ? (b.remainingAmount! <= 0 ? t('计数已耗尽', 'Exhausted') : t(`余 ${b.remainingAmount}`, `${b.remainingAmount} left`))
+      ? (b.remainingAmount! <= 0
+          ? t('计数已耗尽', 'Exhausted')
+          : t(`余 ${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''}`, `${b.remainingAmount}${b.amountUnit ? ` ${b.amountUnit}` : ''} left`))
       : t('暂不可用', 'Unavailable');
-    paceCls = hasAmt && b.remainingAmount! > 0 ? 'is-ok' : 'is-warning';
+    paceCls = hasAmt ? (b.remainingAmount! <= 0 ? 'is-danger' : 'is-ok') : 'is-warning';
   } else if (weeklyDelta !== null) {
     if (weeklyDelta < -12) {
       paceVerdict = t('消耗快于时间', 'Faster than pace');

@@ -134,6 +134,127 @@ test('QuotaService v2.40 / CLI v1.5.28-29：省略字段返回 unknown、计数�
     assert.equal(freshCalls, 1, '超过 24h 的过期缓存不能直接返回');
     assert.equal(res.account.name, 'Fresh');
     assert.ok(readFileSync(cachePath, 'utf8').length > 0);
+
+    // 8. 负数 remainingFraction（哨兵 -1）不得覆盖合法 remainingAmount
+    const negFracFallback = mod.resolveQuotaBucketMetrics({ remainingFraction: -1, remainingAmount: 25, unit: 'req' }, 20);
+    assert.equal(negFracFallback.remainingPercent, null);
+    assert.equal(negFracFallback.remainingAmount, 25);
+    assert.equal(negFracFallback.state, 'available');
+
+    // 9. 未来时间戳（>5分钟漂移）磁盘缓存必须被拒绝并清理，避免锁死刷新
+    writeFileSync(cachePath, JSON.stringify(makeSnap({ fetchedAtMs: Date.now() + 60 * 60_000 })));
+    let futureFreshCalls = 0;
+    const svcFuture = new mod.QuotaService(tmpDir);
+    svcFuture.fetchFresh = async () => {
+      futureFreshCalls++;
+      return makeSnap({ account: { name: 'AfterClockFix', emailMasked: 'cf***@example.com', tier: 'Pro', planName: 'Pro' } });
+    };
+    const afterFuture = await svcFuture.getQuota({ forceRefresh: false });
+    assert.equal(futureFreshCalls, 1, '未来时间戳缓存必须失效并刷新');
+    assert.equal(afterFuture.account.name, 'AfterClockFix');
+
+    // 10. 真实 fetchFresh：单侧 401/403 立即清缓存不降级 stale、计数耗尽优先主桶、同前缀邮箱切号不碰撞且隔离采样、clearCache 阻断在途回写
+    const rpcDir = mkdtempSync(join(tmpdir(), 'agy-quota-rpc-'));
+    try {
+      const resetIso = new Date(Date.now() + 4 * 3_600_000).toISOString();
+      let mode = 'alice';
+      const slowResolvers = [];
+      const rpcCaller = async (method) => {
+        if (mode === 'slow_old') {
+          await new Promise((r) => { slowResolvers.push(r); });
+        }
+        if (mode === 'one_side_403') {
+          if (method === 'GetUserStatus') return { ok: false, status: 403, error: 'Forbidden' };
+          return { ok: true, status: 200, data: { response: { groups: [] } } };
+        }
+        const email = mode === 'alex' ? 'alex@example.com' : 'alice@example.com';
+        if (method === 'GetUserStatus') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              userStatus: {
+                name: mode === 'alex' ? 'Alex' : 'Alice',
+                email,
+                userTier: { name: 'Google AI Pro' },
+                planStatus: { planInfo: { planName: 'Pro' } }
+              }
+            }
+          };
+        }
+        if (mode === 'mixed_exhausted') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              response: {
+                groups: [{
+                  displayName: 'Hybrid Pool',
+                  buckets: [
+                    { bucketId: 'b-7d', displayName: '7d', window: 'weekly', remainingFraction: 0.95, resetTime: resetIso },
+                    { bucketId: 'b-5h', displayName: '5h', window: '5h', remainingAmount: 0, resetTime: resetIso }
+                  ]
+                }]
+              }
+            }
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            response: {
+              groups: [{
+                displayName: 'Gemini Pool',
+                buckets: [{ bucketId: 'b-5h', displayName: '5h', window: '5h', remainingFraction: mode === 'alex' ? 0.4 : 0.9, resetTime: resetIso }]
+              }]
+            }
+          }
+        };
+      };
+
+      let rpcChanges = 0;
+      const rpcSvc = new mod.QuotaService(rpcDir, { onAccountChanged: () => { rpcChanges++; }, rpcCaller });
+      // 先为 Alice 写入一条 30 分钟前的 95% 采样
+      const samplesFile = join(rpcDir, 'quota-samples.json');
+      writeFileSync(samplesFile, JSON.stringify([{ bucketId: 'b-5h', resetTime: resetIso, tsMs: Date.now() - 30 * 60_000, remainingPercent: 95 }]));
+
+      const snapAlice = await rpcSvc.getQuota({ forceRefresh: true });
+      assert.equal(snapAlice.account.emailMasked, 'al***@example.com');
+      assert.ok(snapAlice.groups[0].buckets[0].pacePercentPerHour !== null, 'Alice 同账号应能算出 pace');
+
+      // 切到同掩码前缀、同套餐的 alex@example.com：必须触发切号并隔离旧采样（首轮 pace 为 null，不混用 Alice 采样）
+      mode = 'alex';
+      const snapAlex = await rpcSvc.getQuota({ forceRefresh: true });
+      assert.equal(snapAlex.account.emailMasked, 'al***@example.com');
+      assert.equal(rpcChanges, 1, '同掩码前缀双账号切换必须识别并触发 onAccountChanged');
+      assert.equal(snapAlex.groups[0].buckets[0].pacePercentPerHour, null, '新账号首轮快照绝不能混入旧账号采样 pace');
+
+      // 计数已耗尽桶（0）与 95% 充裕桶共存：主桶、池状态、overallState 全部必须报 exhausted
+      mode = 'mixed_exhausted';
+      const snapMixed = await rpcSvc.getQuota({ forceRefresh: true });
+      assert.equal(snapMixed.groups[0].primaryBucket?.bucketId, 'b-5h');
+      assert.equal(snapMixed.groups[0].state, 'exhausted');
+      assert.equal(snapMixed.state, 'exhausted');
+
+      // 单侧 RPC 返回 403、另一侧返回 200 空数据：必须清缓存返回 no_permission 而非 stale
+      mode = 'one_side_403';
+      const snap403 = await rpcSvc.getQuota({ forceRefresh: true });
+      assert.equal(snap403.state, 'no_permission');
+      assert.equal(existsSync(join(rpcDir, 'quota-latest.json')), false, '单侧 403 必须删除旧磁盘缓存');
+      assert.equal(existsSync(samplesFile), false, '单侧 403 必须同步清理旧采样文件');
+
+      // clearCache() 必须阻断在途旧刷新回写磁盘与内存
+      mode = 'slow_old';
+      const slowPromise = rpcSvc.getQuota({ forceRefresh: true });
+      await new Promise((r) => setTimeout(r, 15));
+      rpcSvc.clearCache();
+      while (slowResolvers.length > 0) slowResolvers.shift()?.();
+      await slowPromise;
+      assert.equal(existsSync(join(rpcDir, 'quota-latest.json')), false, 'clearCache 之后过期的在途请求不能回写磁盘缓存');
+    } finally {
+      rmSync(rpcDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
     cleanup();
@@ -195,6 +316,110 @@ test('usage-overview 与 popover-views 安全渲染可空与计数型配额桶',
     assert.doesNotMatch(html, /NaN|undefined|null%/i, '渲染结果不能包含 NaN 或 null%');
     assert.match(html, /剩余 25/, '计数型桶应显示剩余数量');
     assert.match(html, /配额信息暂不可用|暂不可用/, '缺失桶应提示暂不可用');
+
+    // 验证大数值计数圆环自动缩写、缺失 pacePercentPerHour 不渲染 undefined、计数耗尽展示危险态与 100% 已用条
+    const edgeHtml = overviewMod.renderOverviewQuotaCard({
+      ...snap,
+      groups: [{
+        ...snap.groups[0],
+        buckets: [
+          {
+            bucketId: 'b-big',
+            displayName: '5h',
+            description: '',
+            window: '5h',
+            remainingFraction: null,
+            remainingPercent: null,
+            remainingAmount: 100000,
+            amountUnit: 'req',
+            resetTime: null,
+            resetAtMs: null,
+            pacePercentPerHour: undefined,
+            etaExhaustedMs: null,
+            state: 'available'
+          },
+          {
+            bucketId: 'b-zero',
+            displayName: '7d',
+            description: '',
+            window: 'weekly',
+            remainingFraction: null,
+            remainingPercent: null,
+            remainingAmount: 0,
+            resetTime: null,
+            resetAtMs: null,
+            pacePercentPerHour: null,
+            etaExhaustedMs: null,
+            state: 'exhausted'
+          }
+        ]
+      }]
+    }, esc, 'zh-CN');
+    assert.doesNotMatch(edgeHtml, /NaN|undefined|null%/i);
+    assert.match(edgeHtml, />100K</, '大计数在 44px 圆环内应缩写为 100K');
+    assert.match(edgeHtml, /ov-quota-pace is-danger">计数已耗尽/, '计数耗尽应展示危险态文案');
+    assert.match(edgeHtml, /width="100"/, '计数耗尽时已消耗进度条应为 100%');
+
+    // popover-views 同窗口多池下，已耗尽计数桶必须优先于 95% 充裕池展示
+    const popMixedHtml = popMod.renderPopoverBodyHtml({
+      kind: 'usage',
+      isDark: true,
+      session: null,
+      quotaGroups: [
+        {
+          groupId: 'g-ok',
+          displayName: 'Pool A',
+          description: '',
+          buckets: [{
+            bucketId: 'b-5h-ok',
+            displayName: '5h',
+            description: '',
+            window: '5h',
+            remainingFraction: 0.95,
+            remainingPercent: 95,
+            resetTime: null,
+            resetAtMs: null,
+            pacePercentPerHour: null,
+            etaExhaustedMs: null,
+            state: 'available'
+          }],
+          primaryBucket: null,
+          state: 'available'
+        },
+        {
+          groupId: 'g-zero',
+          displayName: 'Pool B',
+          description: '',
+          buckets: [{
+            bucketId: 'b-5h-zero',
+            displayName: '5h',
+            description: '',
+            window: '5h',
+            remainingFraction: null,
+            remainingPercent: null,
+            remainingAmount: 0,
+            resetTime: null,
+            resetAtMs: null,
+            pacePercentPerHour: null,
+            etaExhaustedMs: null,
+            state: 'exhausted'
+          }],
+          primaryBucket: null,
+          state: 'exhausted'
+        }
+      ],
+      quotaState: 'exhausted',
+      modelLabel: '',
+      vizStyle: 'vial',
+      subTrack: 'hit',
+      trendMode: 'tokens',
+      speedChart: 'tps',
+      heatmapMetric: 'tokens',
+      usageFilter: 'all',
+      usageView: 'summary',
+      compactNotice: ''
+    });
+    assert.match(popMixedHtml, /剩余 0|0 left/, '同窗口下已耗尽计数桶应优先展示');
 
     const byokEmptyHtml = overviewMod.renderOverviewQuotaCard(
       { ...snap, account: { ...snap.account, byokActive: true }, groups: [] },

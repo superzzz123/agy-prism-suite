@@ -1623,7 +1623,11 @@ function pickQuotaWindowBuckets(
     if (matched.length === 0) return null;
     const fam = matched.filter(isFamilyMatch);
     const pool = fam.length > 0 ? fam : matched;
+    const stateSev = (s: QuotaBucketItem['state']): number =>
+      s === 'exhausted' ? 0 : s === 'low' ? 1 : s === 'available' ? 2 : s === 'unknown' ? 3 : 4;
     pool.sort((a, b) => {
+      const sevDiff = stateSev(a.bucket.state) - stateSev(b.bucket.state);
+      if (sevDiff !== 0) return sevDiff;
       const aPct = typeof a.bucket.remainingPercent === 'number' && Number.isFinite(a.bucket.remainingPercent) ? a.bucket.remainingPercent : Number.POSITIVE_INFINITY;
       const bPct = typeof b.bucket.remainingPercent === 'number' && Number.isFinite(b.bucket.remainingPercent) ? b.bucket.remainingPercent : Number.POSITIVE_INFINITY;
       if (aPct !== bPct) return aPct - bPct;
