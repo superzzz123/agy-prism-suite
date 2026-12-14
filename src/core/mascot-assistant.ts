@@ -485,6 +485,19 @@ const PARTNER_LINE_SEP_RE = /(?:\r?\n)+\s*(?:\*{0,2})(?:伙伴|Partner|Buddy)(?:
 const PARTIAL_PARTNER_TAIL_RE = /(?:\r?\n)+\s*(?:\*{1,2}|\*{0,2}(?:伙(?:伴(?:\*{0,2})?)?|Partn?e?r?(?:\*{0,2})?))$/i;
 const LEAD_PREFIX_RE = /^\s*(?:\*{0,2})(?:主宠|回复|Pet|Reply)(?:\*{0,2})\s*[：:]\s*/i;
 const PARTIAL_FENCE_ONLY_RE = /^\s*`{1,3}(?:json|text|markdown)?\s*$/i;
+const THOUGHT_BLOCK_RE = /<thought\b[^>]*>[\s\S]*?<\/thought>/gi;
+const OPEN_THOUGHT_TAIL_RE = /<thought\b[^>]*>[\s\S]*$/i;
+const PARTIAL_THOUGHT_TAG_TAIL_RE = /<\/?t(?:h(?:o(?:u(?:g(?:h(?:t)?)?)?)?)?)?$/i;
+
+/** 防御性剥离 CLI/模型偶发泄漏的 <thought> 思考标签片段 */
+function stripLeakedThoughtTags(rawText: string, isFinal: boolean): string {
+  let out = rawText.replace(THOUGHT_BLOCK_RE, '');
+  out = out.replace(OPEN_THOUGHT_TAIL_RE, '');
+  if (!isFinal) {
+    out = out.replace(PARTIAL_THOUGHT_TAG_TAIL_RE, '');
+  }
+  return out;
+}
 
 /**
  * 解析流式累积文本为主宠回复与可选伙伴接梗：
@@ -496,10 +509,11 @@ export function parseMascotStreamText(
   duo: boolean,
   isFinal = false
 ): { reply: string; partnerReply?: string } {
-  if (!isFinal && PARTIAL_FENCE_ONLY_RE.test(rawText)) {
+  const withoutThought = stripLeakedThoughtTags(rawText, isFinal);
+  if (!isFinal && PARTIAL_FENCE_ONLY_RE.test(withoutThought)) {
     return { reply: '' };
   }
-  const cleaned = rawText
+  const cleaned = withoutThought
     .replace(/^\s*```(?:json|text|markdown)?\s*/i, '')
     .replace(/\s*```\s*$/, '');
   const trimmedStart = cleaned.trimStart();

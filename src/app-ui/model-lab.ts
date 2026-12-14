@@ -73,6 +73,19 @@ interface BrewOutcome {
 const HEAT_ORDER: HeatLevel[] = ['low', 'medium', 'high', 'xhigh'];
 const MAX_RECIPE_SLOTS = 6;
 
+/** 解析 Orchestrator 编排器子变体（优先括号文案，其次 modelId/label 关键字，裸 gemini-pro-orchestrator 归属 carbon） */
+export function resolveOrchestratorSubVariant(choice: Pick<HostModelChoice, 'label' | 'modelId'>): string | undefined {
+  const fromParen = choice.label.match(/\(([^)]+)\)/)?.[1]?.trim().toLowerCase();
+  if (fromParen) return fromParen;
+  const joined = `${choice.modelId || ''} ${choice.label}`.toLowerCase();
+  if (/\bneon\b|orchestrator[-_]?neon/i.test(joined)) return 'neon';
+  if (/\bargon\b|orchestrator[-_]?argon/i.test(joined)) return 'argon';
+  if (/\bcarbon\b|orchestrator[-_]?carbon/i.test(joined)) return 'carbon';
+  if (/\bhydrogen\b|orchestrator[-_]?hydrogen/i.test(joined)) return 'hydrogen';
+  if (/^gemini-pro-orchestrator$/i.test((choice.modelId || '').trim())) return 'carbon';
+  return undefined;
+}
+
 interface CodexStarSpec {
   left: string;
   top: string;
@@ -614,7 +627,7 @@ export class ModelLabWidget {
       const variants = matched.map((choice) => ({
         choice,
         heat: detectHeatFromLabel(choice.label),
-        subVariant: spec.symbol === 'O' ? choice.label.match(/\(([^)]+)\)/)?.[1]?.toLowerCase() : undefined
+        subVariant: spec.symbol === 'O' ? resolveOrchestratorSubVariant(choice) : undefined
       }));
       const supportedHeats = Array.from(
         new Set(variants.map((v) => v.heat).filter((h): h is HeatLevel => h !== null))
@@ -1296,7 +1309,12 @@ export class ModelLabWidget {
     subHint?: string
   ): { choice: HostModelChoice; actualHeat: HeatLevel } {
     if (subHint) {
-      const subHit = binding.variants.find((v) => v.subVariant === subHint || v.choice.label.toLowerCase().includes(subHint));
+      const subHit = binding.variants.find(
+        (v) =>
+          v.subVariant === subHint ||
+          v.choice.label.toLowerCase().includes(subHint) ||
+          (v.choice.modelId || '').toLowerCase().includes(subHint)
+      );
       if (subHit) return { choice: subHit.choice, actualHeat: subHit.heat ?? desiredHeat };
     }
     const exact = binding.variants.find((v) => v.heat === desiredHeat);

@@ -232,11 +232,14 @@ const STATIC_MODEL_PRICING: Array<{
   outputPerM: number;
 }> = [
   { match: /flash[-_\s]?lite/i, inputPerM: 0.1, cacheReadPerM: 0.01, outputPerM: 0.4 },
-  { match: /flash|argon/i, inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 },
-  { match: /pro|neon|ultra/i, inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 },
+  // 编排器优先于 argon 匹配，防止 gemini-pro-orchestrator-argon 被错按轻量化 Argon 档位估算
+  { match: /orchestrator/i, inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 },
+  { match: /flash|argon|hydrogen/i, inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 },
+  { match: /pro|neon|carbon|ultra/i, inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 },
   { match: /opus/i, inputPerM: 15.0, cacheReadPerM: 1.5, outputPerM: 75.0 },
   { match: /sonnet/i, inputPerM: 3.0, cacheReadPerM: 0.3, outputPerM: 15.0 },
   { match: /haiku/i, inputPerM: 0.8, cacheReadPerM: 0.08, outputPerM: 4.0 },
+  { match: /gpt[-_\s]?oss/i, inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 1.2 },
   { match: /gpt-5|o3|o4/i, inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10.0 }
 ];
 
@@ -253,18 +256,28 @@ function inferModelProvider(modelName: string): string {
 const DEFAULT_PRICING_TIER = { inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 };
 const modelPricingCache = new Map<string, { inputPerM: number; cacheReadPerM: number; outputPerM: number }>();
 
-function estimateCostUsd(
-  modelName: string,
-  inputTokens: number,
-  cacheReadTokens: number,
-  outputTokens: number
-): number {
+/** 解析模型对应的静态离线单价档位（美元 / 百万 Token） */
+export function resolveStaticModelPricing(modelName: string): {
+  inputPerM: number;
+  cacheReadPerM: number;
+  outputPerM: number;
+} {
   let tier = modelPricingCache.get(modelName);
   if (!tier) {
     tier = STATIC_MODEL_PRICING.find((p) => p.match.test(modelName)) ?? DEFAULT_PRICING_TIER;
     if (modelPricingCache.size >= 128) modelPricingCache.clear();
     modelPricingCache.set(modelName, tier);
   }
+  return tier;
+}
+
+function estimateCostUsd(
+  modelName: string,
+  inputTokens: number,
+  cacheReadTokens: number,
+  outputTokens: number
+): number {
+  const tier = resolveStaticModelPricing(modelName);
   return (
     (inputTokens * tier.inputPerM +
       cacheReadTokens * tier.cacheReadPerM +

@@ -228,3 +228,68 @@ test('usage-overview 与 popover-views 安全渲染可空与计数型配额桶',
     c2();
   }
 });
+
+test('模型定价、退役迁移映射、Orchestrator 子变体解析、Windows 双斜杠 URI 与 thought 标签剥离', async () => {
+  const [
+    { mod: sqlMod, cleanup: c1 },
+    { mod: modelMod, cleanup: c2 },
+    { mod: labMod, cleanup: c3 },
+    { mod: fileMod, cleanup: c4 },
+    { mod: mascotMod, cleanup: c5 }
+  ] = await Promise.all([
+    importTs('src/core/sqlite-analytics.ts'),
+    importTs('src/shared/auto-title-models.ts'),
+    importTs('src/app-ui/model-lab.ts'),
+    importTs('src/core/file-actions.ts'),
+    importTs('src/core/mascot-assistant.ts')
+  ]);
+  try {
+    // 1. STATIC_MODEL_PRICING 覆盖 Hydrogen / Carbon / Orchestrator-Argon / GPT-OSS
+    assert.equal(sqlMod.resolveStaticModelPricing('gemini-4-hydrogen-high').inputPerM, 0.3);
+    assert.equal(sqlMod.resolveStaticModelPricing('gemini-4-carbon-medium').inputPerM, 1.25);
+    assert.equal(sqlMod.resolveStaticModelPricing('gemini-pro-orchestrator-argon').inputPerM, 1.25);
+    assert.equal(sqlMod.resolveStaticModelPricing('gemini-pro-orchestrator-neon').inputPerM, 1.25);
+    assert.equal(sqlMod.resolveStaticModelPricing('gpt-oss-120b-medium').inputPerM, 0.3);
+    assert.equal(sqlMod.resolveStaticModelPricing('gemini-3.1-flash-lite').inputPerM, 0.1);
+
+    // 2. CLI v1.5.29 退役模型 gemini-3.1-flash-lite-preview 自动迁移
+    assert.equal(modelMod.migrateDeprecatedModelId('gemini-3.1-flash-lite-preview'), 'gemini-3.1-flash-lite');
+    assert.equal(modelMod.resolveCliModelAndEffort('gemini-3.1-flash-lite-preview', 'low').cliModel, 'gemini-3.1-flash-lite');
+
+    // 3. Model Lab Orchestrator 子变体解析（含裸 gemini-pro-orchestrator -> carbon）
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon' }), 'neon');
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator', modelId: 'gemini-pro-orchestrator' }), 'carbon');
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator', modelId: 'gemini-pro-orchestrator-argon' }), 'argon');
+
+    // 4. Windows 双斜杠 file://C:/... 与 file://localhost/C:/... 不再误拼成非法 UNC \\C:\...
+    const winProbe = { platform: 'win32', isWsl: false, isRemoteSsh: false, wslDistro: null };
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file://C:/Users/dev/app.ts#L42', winProbe),
+      { path: 'C:\\Users\\dev\\app.ts', line: 42, col: undefined }
+    );
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file://localhost/C:/Users/dev/app.ts#L10C3', winProbe),
+      { path: 'C:\\Users\\dev\\app.ts', line: 10, col: 3 }
+    );
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file://fileserver/share/readme.md', winProbe),
+      { path: '\\\\fileserver\\share\\readme.md', line: undefined, col: undefined }
+    );
+
+    // 5. 流式与终态防御性剥离泄漏的 <thought> 标签
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('<thought>内部推理</thought>一切正常！', false, true),
+      { reply: '一切正常！' }
+    );
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('<thought>流式思考尚未闭合', false, false),
+      { reply: '' }
+    );
+    assert.deepEqual(
+      mascotMod.parseMascotStreamText('你好呀<tho', false, false),
+      { reply: '你好呀' }
+    );
+  } finally {
+    c1(); c2(); c3(); c4(); c5();
+  }
+});

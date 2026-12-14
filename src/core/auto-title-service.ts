@@ -679,7 +679,9 @@ async function invokeAgyNamingModel(
         if (envelope.structured_output && typeof envelope.structured_output.title === 'string') {
           parsed = envelope.structured_output;
         } else {
-          const body = String(envelope.response ?? envelope.result ?? '').trim();
+          const body = String(envelope.response ?? envelope.result ?? '')
+            .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
+            .trim();
           const matches = body.match(/\{[^{}]*"title"[^{}]*\}/g);
           const lastJson = matches?.[matches.length - 1] || body.match(/\{[\s\S]*\}/)?.[0];
           if (lastJson) {

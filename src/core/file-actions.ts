@@ -208,9 +208,12 @@ export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv
     } catch {
       // 保留原字符串
     }
-    // Windows 盘符路径 file:///C:/foo -> C:\foo，以及标准 UNC URI file://Server/Share/foo -> \\Server\Share\foo
-    if (/^\/[A-Za-z]:\//.test(s)) {
-      s = s.slice(1).replace(/\//g, '\\');
+    if (/^localhost\//i.test(s)) {
+      s = s.slice('localhost'.length);
+    }
+    // 兼容标准三斜杠 file:///C:/foo 与 Windows 双斜杠 file://C:/foo，防止把盘符误拼为 UNC 路径 \\C:\foo
+    if (/^\/?[A-Za-z]:[\\/]/.test(s)) {
+      s = s.replace(/^\//, '').replace(/\//g, '\\');
     } else if ((probe?.platform ?? process.platform) === 'win32' && !s.startsWith('/') && /^[^/\\]+\/[^/\\]+/.test(s)) {
       s = `\\\\${s.replace(/\//g, '\\')}`;
     } else if ((probe?.platform ?? process.platform) === 'win32' && s.startsWith('//')) {

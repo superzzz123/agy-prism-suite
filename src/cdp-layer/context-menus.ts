@@ -604,8 +604,8 @@ function parseFileUriString(raw: string, workspaceRoot?: string): ExtractedFileT
     }
     if (/^localhost\//i.test(filePath)) filePath = filePath.slice('localhost'.length);
     else if (!isAbsoluteFilePath(filePath)) filePath = `//${filePath}`;
-    if (/^\/[A-Za-z]:\//.test(filePath)) {
-      filePath = filePath.slice(1).replace(/\//g, '\\');
+    if (/^\/?[A-Za-z]:[\\/]/.test(filePath)) {
+      filePath = filePath.replace(/^\//, '').replace(/\//g, '\\');
     }
   }
 

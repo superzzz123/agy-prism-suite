@@ -18,9 +18,11 @@ export const AUTO_TITLE_EFFORT_SPECS: Array<{ id: AutoTitleEffort; label: string
 
 export const DEFAULT_AUTO_TITLE_MODEL_ID = 'gemini-4-hydrogen';
 
-/** 已下架历史模型族自动迁移映射（保障旧版 settings.json 升级后无缝切换至 Hydrogen） */
+/** 已下架历史模型族自动迁移映射（保障旧版 settings.json 升级后无缝切换至现行有效模型 ID） */
 const DEPRECATED_MODEL_FAMILY_FALLBACK: Readonly<Record<string, string>> = {
-  'gemini-3.8-flash': DEFAULT_AUTO_TITLE_MODEL_ID
+  'gemini-3.8-flash': DEFAULT_AUTO_TITLE_MODEL_ID,
+  // CLI v1.5.29 起退役 gemini-3.1-flash-lite-preview，直接切换至正式版 gemini-3.1-flash-lite
+  'gemini-3.1-flash-lite-preview': 'gemini-3.1-flash-lite'
 };
 
 export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
@@ -116,9 +118,10 @@ export function resolveCliModelAndEffort(
     };
   }
 
+  const migratedRaw = DEPRECATED_MODEL_FAMILY_FALLBACK[rawFamily] ?? raw;
   return {
-    cliModel: raw,
+    cliModel: migratedRaw,
     effectiveEffort,
-    displayLabel: `${raw} (${effectiveEffort})`
+    displayLabel: `${migratedRaw} (${effectiveEffort})`
   };
 }
