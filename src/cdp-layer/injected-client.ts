@@ -3597,14 +3597,12 @@ function bootstrapLayer2(): void {
     return candidate.parentElement ?? null;
   };
 
+  const EXCLUDED_DRAFT_AND_SUBMIT_ANCESTORS = `[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], ${buildHostSelector('floatingComposer')}, [role="dialog"], dialog[open]`;
+
   const isDraftMainEditorTarget = (target: EventTarget | null): boolean => {
     const el = resolveEventElement(target);
     if (!el?.closest) return false;
-    if (
-      el.closest(
-        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [role="dialog"], dialog[open]'
-      )
-    ) {
+    if (el.closest(EXCLUDED_DRAFT_AND_SUBMIT_ANCESTORS)) {
       return false;
     }
     const { editor } = findMainComposerAndEditor(null);
@@ -3630,11 +3628,7 @@ function bootstrapLayer2(): void {
       'button[data-testid="send-button"], button[data-testid="input-send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="发送"], button[aria-label*="傳送"]'
     );
     if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
-    if (
-      btn.closest(
-        '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"]'
-      )
-    ) {
+    if (btn.closest(EXCLUDED_DRAFT_AND_SUBMIT_ANCESTORS)) {
       return false;
     }
     const { composer } = findMainComposerAndEditor(null);
@@ -7448,7 +7442,9 @@ function bootstrapLayer2(): void {
     interactiveFx.setStreamingTps(telemetry?.session?.streamingTps ?? null);
 
     // 临界上下文自动 /compact 守卫（默认关闭；对齐 CLI v1.5.30 自动压缩上限口径，仅空闲且无未发送草稿且超冷却窗时安全触发）
-    const effectiveCtxPct = resolveEffectiveContextUsagePercent(telemetry?.session, telemetry?.contextXray);
+    const effectiveCtxPct = resolveEffectiveContextUsagePercent(telemetry?.session, telemetry?.contextXray, {
+      contextXrayEnabled: telemetry?.telemetryFlags?.contextXrayEnabled !== false
+    });
     if (telemetry?.session && convState.conversationId) {
       const guardDecision = contextGuard.evaluate({
         conversationId: convState.conversationId,
@@ -7554,6 +7550,7 @@ function bootstrapLayer2(): void {
         }
       }
       const ctxPct = effectiveCtxPct;
+      const rawCtxPct = telemetry?.session?.contextUsagePercent ?? 0;
       let nextMood: MascotMoodState = 'idle';
       let note = '';
       if (minPoolPct !== null && minPoolPct <= lowTh) {
@@ -7564,7 +7561,9 @@ function bootstrapLayer2(): void {
         note = cdpT('⚡ 配额池已耗尽', '⚡ Quota pool exhausted');
       } else if (ctxPct >= 80) {
         nextMood = 'high_ctx';
-        note = cdpT('🧪 上下文 {pct}% 建议压缩', '🧪 Context {pct}% — compact soon', { pct: Math.round(ctxPct) });
+        note = ctxPct - rawCtxPct >= 5
+          ? cdpT('🧪 逼近压缩线 {pct}%（窗口 {raw}%）', '🧪 Near compact limit {pct}% (window {raw}%)', { pct: Math.round(ctxPct), raw: Math.round(rawCtxPct) })
+          : cdpT('🧪 上下文 {pct}% 建议压缩', '🧪 Context {pct}% — compact soon', { pct: Math.round(ctxPct) });
       }
       // 非执行态绝不保留或反复闪烁输入框极光
       interactiveFx.setHorizonState('idle');
@@ -7580,7 +7579,7 @@ function bootstrapLayer2(): void {
       toolName: tp?.recentTimeline?.[0]?.toolName,
       headline: tp?.recentTimeline?.[0]?.label || tp?.headline,
       streamingTps: telemetry?.session?.streamingTps ?? null,
-      contextUsagePercent: telemetry?.session?.contextUsagePercent ?? 0,
+      contextUsagePercent: effectiveCtxPct,
       cacheHitRate: telemetry?.session?.cacheHitRate ?? 0,
       generationCount: telemetry?.session?.generationCount ?? 0,
       isNewChat: !telemetry?.session && convState.isNewChat

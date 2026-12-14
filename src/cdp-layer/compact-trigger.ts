@@ -4,6 +4,7 @@
 // 且宿主 Typeahead 菜单项的点击回调（selectAndClose）绑定在 role="option" 的内层子元素上，直接对外层 click() 不会冒泡向下触发。
 
 import { cdpT } from '../i18n/cdp-i18n.js';
+import { buildHostSelector } from './host-selectors.js';
 import { findLexicalCommand as lookupLexicalCommand, type LexicalEditorElement } from './composer-utils.js';
 
 export interface CompactTriggerResult {
@@ -24,12 +25,10 @@ function cleanEditorText(editor: HTMLElement): string {
   return (editor.textContent || '').replace(/\u200b/g, '').trim();
 }
 
+const EXCLUDED_COMPOSER_ANCESTOR_SELECTOR = `[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], ${buildHostSelector('floatingComposer')}, [role="dialog"], dialog[open]`;
+
 function isSidePanelElement(el: HTMLElement | null): boolean {
-  return Boolean(
-    el?.closest(
-      '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [role="dialog"], dialog[open]'
-    )
-  );
+  return Boolean(el?.closest(EXCLUDED_COMPOSER_ANCESTOR_SELECTOR));
 }
 
 function isElementVisible(el: HTMLElement): boolean {

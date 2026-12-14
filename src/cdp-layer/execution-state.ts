@@ -39,7 +39,7 @@ export interface EffectiveExecutionState {
 }
 
 const SIDE_OR_FLOATING_ANCESTOR_SELECTOR =
-  '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [data-floating-composer="true"], .floating-composer, .agy-floating-composer, [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+  '[data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [data-testid="floating-composer"], [data-floating-composer="true"], .floating-composer, .agy-floating-composer, [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open]';
 
 const PRIMARY_COMPOSER_SELECTOR =
   '.surface-composer-card, [data-testid="agent-input-box"], .surface-composer';

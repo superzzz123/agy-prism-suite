@@ -1250,6 +1250,7 @@ export class SidebarSwitcherController {
   private springOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private springTarget: HTMLDetailsElement | null = null;
   private resizeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private siblingTransitionTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeThrottlePending = false;
   private sidebarViewMode: SidebarViewMode = 'native';
   private viewModeExplicit = false;
@@ -1722,15 +1723,7 @@ export class SidebarSwitcherController {
     this.observeSidebar(anchor);
     this.ensureSidebarResizeObserver(anchor);
     const rect = anchor?.getBoundingClientRect();
-    const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement;
-    // 兼容 Antigravity v2.38–v2.40+ 侧栏插件行/内联包裹层，防止误把插件行当成整栏挂载容器
-    const isPluginWrapper = Boolean(
-      rawContainer && (
-        /\bgroup\/plugin-row\b/.test(rawContainer.className || '') ||
-        rawContainer.getAttribute('data-testid') === 'sidebar-plugins-item'
-      )
-    );
-    const container = isPluginWrapper ? rawContainer!.parentElement : rawContainer;
+    const container = this.resolveSidebarContainer(anchor);
     let anchorStyle: CSSStyleDeclaration | null = null;
     if (anchor && typeof window.getComputedStyle === 'function') {
       try { anchorStyle = window.getComputedStyle(anchor); } catch { anchorStyle = null; }
@@ -3016,23 +3009,50 @@ export class SidebarSwitcherController {
     body.innerHTML = `<div class="tag-filter">${tags}</div><div class="folder-header"><button data-new-parent="" ${this.options.onCreateFolder ? '' : 'disabled'}>${escapeHtml(cdpT('＋ 新建分区', '+ New Folder'))}</button><span class="muted">${escapeHtml(cdpT(`已选 ${this.selected.size} 条`, `${this.selected.size} selected`))}</span></div>${this.folderTreeHtml(tree)}`;
   }
 
+  /** 兼容 Antigravity v2.38–v2.40+ 侧栏插件行/内联分组包裹层，向上规避至整栏宿主容器 */
+  private resolveSidebarContainer(anchor: HTMLElement | null): HTMLElement | null {
+    const rawContainer = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor?.parentElement ?? null;
+    if (!rawContainer) return null;
+    const testId = rawContainer.getAttribute('data-testid') || '';
+    const isPluginWrapper =
+      /\bgroup\/plugin-row\b/.test(rawContainer.className || '') ||
+      testId === 'sidebar-plugins-item' ||
+      testId === 'sidebar-plugins-section';
+    return isPluginWrapper ? (rawContainer.parentElement ?? rawContainer) : rawContainer;
+  }
+
+  private scheduleSiblingTransitionRecheck(): void {
+    if (this.disposed) return;
+    if (this.siblingTransitionTimer !== null) clearTimeout(this.siblingTransitionTimer);
+    // 覆盖 v2.40 内联 Plugins 折叠 CSS 高度过渡结束后的真实 top 坐标，坐标无变化时零 DOM 写入
+    this.siblingTransitionTimer = setTimeout(() => {
+      this.siblingTransitionTimer = null;
+      if (!this.disposed) this.syncSidebarTreeGeometry();
+    }, 220);
+  }
+
   private configureObserver(): void {
     this.observer?.disconnect(); this.observedSidebar = null;
     if ((this.options.sidebarBadgesEnabled === false && !this.treeEnabled()) || this.disposed) { this.observer = null; return; }
     if (!this.observer) this.observer = new MutationObserver((records) => {
       if (this.disposed) return;
+      let siblingAttrChanged = false;
       const relevant = records.some((record) => {
         if (record.target instanceof Element && record.target.closest(`[${SIDEBAR_BADGE_ATTR}], [data-agy-prism-sidebar-status-style], [id^="agy-prism-"]`)) return false;
         // 尚无侧栏时仅作轻量等待，聊天正文的流式子节点变化不能唤醒侧栏同步。
         if (record.target instanceof Element && record.target.closest('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) return false;
-        // 过滤主聊天区高频 style/class 流式动画噪音；侧栏容器内兄弟节点（如 v2.40 内联 Plugins 折叠）style/class 变化放行以同步浮层 top 偏移。
+        // 过滤主聊天区与虚拟列表内部高频 style/class 动画噪音；仅放行锚点之外的侧栏兄弟节点（如 v2.40 内联 Plugins 折叠）以同步浮层 top 偏移。
         if (record.type === 'attributes' && (record.attributeName === 'style' || record.attributeName === 'class')) {
           if (!(record.target instanceof Element) || !this.sidebarAnchor) return false;
           if (record.target === this.sidebarAnchor || record.target.contains(this.sidebarAnchor)) return true;
-          return Boolean(this.observedSidebar && this.observedSidebar !== document.body && this.observedSidebar.contains(record.target));
+          if (this.sidebarAnchor.contains(record.target)) return false;
+          const isSidebarSibling = Boolean(this.observedSidebar && this.observedSidebar !== document.body && this.observedSidebar.contains(record.target));
+          if (isSidebarSibling) siblingAttrChanged = true;
+          return isSidebarSibling;
         }
         return true;
       });
+      if (siblingAttrChanged) this.scheduleSiblingTransitionRecheck();
       if (!relevant || this.syncQueued) return;
       this.syncQueued = true;
       queueMicrotask(() => { this.syncQueued = false; if (!this.disposed) { this.syncSidebarBadges(); this.syncSidebarTreeGeometry(); } });
@@ -3043,7 +3063,7 @@ export class SidebarSwitcherController {
   // 优先独立侧栏子树，锚点缺失时才临时观察页面；重挂载或模式切换时自动换回新容器。
   private observeSidebar(anchor = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]')): void {
     if (this.disposed || !this.observer || (this.options.sidebarBadgesEnabled === false && !this.treeEnabled())) return;
-    const container = anchor?.closest<HTMLElement>(SIDEBAR_CONTAINER_SELECTOR) ?? anchor;
+    const container = this.resolveSidebarContainer(anchor) ?? anchor;
     const target = container && container !== document.body && container !== document.documentElement ? container : document.body;
     if (this.observedSidebar === target && target.isConnected) return;
     this.observer.disconnect(); this.observedSidebar = target;
@@ -3849,6 +3869,7 @@ export class SidebarSwitcherController {
     if (this.nativeCustomizeSyncTimer !== null) { clearTimeout(this.nativeCustomizeSyncTimer); this.nativeCustomizeSyncTimer = null; }
     if (this.nativeCustomizeResyncTimer !== null) { clearTimeout(this.nativeCustomizeResyncTimer); this.nativeCustomizeResyncTimer = null; }
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }
+    if (this.siblingTransitionTimer !== null) { clearTimeout(this.siblingTransitionTimer); this.siblingTransitionTimer = null; }
     this.resizeThrottlePending = false;
     this.clearLocatePulse(); this.observer?.disconnect(); this.observer = null; this.observedSidebar = null; this.finishDrag(true);
     this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null;

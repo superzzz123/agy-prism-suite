@@ -192,7 +192,7 @@ export class HostDomTranslator {
       if (!this.activePack || !document.body) return;
       const scope =
         targetEl && isNodeConnected(targetEl) && typeof targetEl.closest === 'function'
-          ? targetEl.closest('[role="dialog"], [aria-modal="true"], [role="tabpanel"], main') ?? document.body
+          ? targetEl.closest('dialog[open], [role="dialog"], [aria-modal="true"], [role="tabpanel"], main') ?? document.body
           : document.body;
       this.pendingRoots.add(scope);
       this.scheduleFlush(16);

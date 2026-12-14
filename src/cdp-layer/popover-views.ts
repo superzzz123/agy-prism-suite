@@ -10,6 +10,7 @@ import {
   type ContextVizStyle
 } from '../app-ui/context-visuals.js';
 import { cdpT, getCdpLocale } from '../i18n/cdp-i18n.js';
+import { resolveEffectiveContextUsagePercent } from './context-guard.js';
 import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
   CacheTtlStatus,
@@ -1051,6 +1052,8 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const used = s?.contextUsedTokens ?? 0;
   const max = s?.contextMaxTokens ?? 0;
   const pct = s?.contextUsagePercent ?? 0;
+  const effectivePct = resolveEffectiveContextUsagePercent(s, st.contextXray);
+  const nearObservedCeiling = effectivePct - pct >= 5 && effectivePct >= 80 && Boolean(st.contextXray?.observedCeilingTokens);
   const rem = Math.max(0, max - used);
   const freshTok = s?.totalInputTokens ?? 0;
   const cacheTok = s?.totalCacheReadTokens ?? 0;
@@ -1060,7 +1063,7 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
   const cats = s?.categories ?? [];
   const catSum = cats.reduce((acc, c) => acc + c.tokens, 0) || used || 1;
-  const showCompact = max > 0 && pct >= 80;
+  const showCompact = max > 0 && effectivePct >= 80;
 
   const posDeltas = turns.filter((t) => t.deltaTokens > 0).map((t) => t.deltaTokens);
   const avgStepGrow = posDeltas.length > 0 ? posDeltas.reduce((a, b) => a + b, 0) / posDeltas.length : 0;
@@ -1069,11 +1072,13 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const etaTxt =
     max <= 0
       ? ''
-      : used >= safeCap
-        ? cdpT('已超 80% 警戒线', 'Over 80% threshold')
-        : avgStepGrow > 500
-          ? cdpT(`距 ${capTag} 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`, `~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} turns to ${capTag}`)
-          : cdpT(`距 ${capTag} 尚余 ${fmtNum(safeCap - used)}`, `${fmtNum(safeCap - used)} left to ${capTag}`);
+      : nearObservedCeiling
+        ? cdpT(`逼近实测压缩线 ~${fmtNum(st.contextXray!.observedCeilingTokens)}（${Math.round(effectivePct)}%）`, `Near observed compact ceiling ~${fmtNum(st.contextXray!.observedCeilingTokens)} (${Math.round(effectivePct)}%)`)
+        : used >= safeCap
+          ? cdpT('已超 80% 警戒线', 'Over 80% threshold')
+          : avgStepGrow > 500
+            ? cdpT(`距 ${capTag} 约 ~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} 轮`, `~${Math.max(1, Math.floor((safeCap - used) / avgStepGrow))} turns to ${capTag}`)
+            : cdpT(`距 ${capTag} 尚余 ${fmtNum(safeCap - used)}`, `${fmtNum(safeCap - used)} left to ${capTag}`);
 
   const uncachedPromptEq = freshTok + cacheTok;
   const cacheSavePct = uncachedPromptEq > 0 ? Math.round(((cacheTok * 0.9) / uncachedPromptEq) * 100) : 0;
@@ -1087,9 +1092,9 @@ function renderContextPopHtml(st: PopoverRenderState): string {
       ? { cls: '', txt: cdpT('读取中', 'Loading') }
       : s.compactingInProgress
         ? { cls: 'is-warn', txt: cdpT('压缩中…', 'Compacting...') }
-        : pct >= 80
-          ? { cls: 'is-danger', txt: cdpT('临界警戒', 'Critical') }
-          : pct >= 60
+        : effectivePct >= 80
+          ? { cls: 'is-danger', txt: nearObservedCeiling ? cdpT('逼近压缩线', 'Near Compact') : cdpT('临界警戒', 'Critical') }
+          : effectivePct >= 60
             ? { cls: 'is-warn', txt: cdpT('水位偏高', 'Elevated') }
             : { cls: 'is-ok', txt: cdpT('充裕', 'Healthy') };
 

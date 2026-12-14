@@ -239,7 +239,13 @@ export const HOST_SELECTORS = {
     sinceVersion: '2.34',
     notes: '对话区底部回底悬浮按钮',
     primary: ['.agy-scroll-bottom', '[data-testid="scroll-to-bottom"]'],
-    fallback: ['button[aria-label*="Scroll to bottom" i]', 'button[aria-label*="回到底部"]'],
+    fallback: [
+      'button[aria-label*="Scroll to bottom" i]',
+      'button[aria-label*="Back to bottom" i]',
+      'button[aria-label*="回到底部"]',
+      'button[aria-label*="滚动到底部"]',
+      'button[aria-label*="捲動至底部"]'
+    ],
     structural: []
   },
   scrollTopButton: {

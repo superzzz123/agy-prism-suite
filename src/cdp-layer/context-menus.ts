@@ -770,7 +770,7 @@ function extractConversationRowInfo(row: HTMLElement): {
 function isBlockedContextTarget(target: HTMLElement): boolean {
   if (
     target.closest(
-      'textarea, input, select, [contenteditable="true"], [data-lexical-editor="true"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]'
+      'textarea, input, select, [contenteditable="true"], [data-lexical-editor="true"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open]'
     )
   ) {
     return true;
@@ -1450,12 +1450,12 @@ export class PrismContextMenuController {
       return;
     }
 
-    // 放行内置浏览器标签栏与工具栏，杜绝劫持 v2.40 原生 Mute Tab 标签右键菜单
-    if (target.closest('[role="tablist"], [role="tab"], [data-testid*="browser-tab"], [data-testid*="browser-toolbar"]')) {
+    // 明确内置浏览器标签栏与工具栏优先放行，保留 v2.40 原生 Mute Tab 标签右键菜单
+    if (target.closest('[data-testid*="browser-tab"], [data-testid*="browser-toolbar"]')) {
       return;
     }
 
-    // 2. 文件胶囊 [data-uri] / file:// 链接 / 右侧文件树 [role="treeitem"]（跨平台完整文件菜单）
+    // 2. 文件胶囊 [data-uri] / file:// 链接 / 右侧文件树 [role="treeitem"]（跨平台完整文件菜单，优先于泛化 [role="tab"]）
     const fileTarget = extractFileTarget(target, this.cb.resolveWorkspaceRoot?.());
     if (fileTarget) {
       ev.preventDefault();
@@ -1466,6 +1466,11 @@ export class PrismContextMenuController {
       return;
     }
 
+    // 放行不含文件 URI 的通用标签栏（如内置浏览器标签页），保留原生右键能力
+    if (target.closest('[role="tablist"], [role="tab"]')) {
+      return;
+    }
+
     // 排除侧栏/顶栏/输入卡片，仅在对话内容区响应内容右键
     if (
       target.closest('aside, nav, header, .surface-composer-card, [data-testid="agent-input-box"], [data-testid="sidebar"]')
@@ -1473,10 +1478,13 @@ export class PrismContextMenuController {
       return;
     }
 
-    // 放行直接落在嵌入图片上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单
+    // 放行直接落在可保存大图（>=48px）上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单；过滤小头像与内联图标
     const selectedText = (window.getSelection?.()?.toString() || '').trim();
-    if (!selectedText && (target.tagName === 'IMG' || Boolean(target.closest('img')))) {
-      return;
+    const imgEl = !selectedText ? (target.tagName === 'IMG' ? target : target.closest('img')) as HTMLImageElement | null : null;
+    if (imgEl) {
+      const rect = imgEl.getBoundingClientRect?.();
+      const maxEdge = Math.max(rect?.width ?? 0, rect?.height ?? 0, imgEl.naturalWidth || 0, imgEl.naturalHeight || 0);
+      if (maxEdge >= 48) return;
     }
 
     // 3. 右侧对话内容区（代码块 / 划词选区 / 消息空白）

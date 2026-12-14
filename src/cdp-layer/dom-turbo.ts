@@ -1,5 +1,6 @@
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode } from '../shared/types.js';
 import { cdpT } from '../i18n/cdp-i18n.js';
+import { buildHostSelector } from './host-selectors.js';
 import { resolveLayer2SurfacePalette } from './prism-fx.js';
 import { ImeCompositionGuard } from './ux-polish.js';
 import { opaqueColor, resolveHostDark } from './l2-utils.js';
@@ -153,9 +154,11 @@ export class ScrollAnchorGuard {
 }
 
 const EXCLUDED = '[id^="agy-prism-"], input, textarea, [contenteditable], [data-lexical-editor], [data-testid="agent-input-box"], .surface-composer-card';
-const NATIVE_SCROLL_BOTTOM_SELECTOR = '.agy-scroll-bottom, [data-testid="scroll-to-bottom"], button[aria-label*="Scroll to bottom" i], button[aria-label*="回到底部"]';
-const NATIVE_SCROLL_TOP_SELECTOR = '.agy-scroll-top, [data-testid="scroll-to-top"], button[aria-label*="Scroll to top" i], button[aria-label*="Back to top" i], button[aria-label*="回到顶部"], button[aria-label*="回到頂部"]';
-const HOST_MODAL_OVERLAY_SELECTOR = 'dialog[open], [role="dialog"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';
+const NATIVE_SCROLL_BOTTOM_SELECTOR = buildHostSelector('scrollBottomButton');
+const NATIVE_SCROLL_TOP_SELECTOR = buildHostSelector('scrollTopButton');
+const HOST_STRICT_MODAL_SELECTOR = 'dialog[open], [aria-modal="true"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';
+const HOST_MODAL_OVERLAY_SELECTOR = `${HOST_STRICT_MODAL_SELECTOR}, [role="dialog"]`;
+const JUMP_REPOSITION_DEBOUNCE_MS = 40;
 const TURN_SELECTOR = '[data-testid="agent-response"], [data-testid="user-message"], main article';
 
 /** 只标记历史消息本身；所有浮层和监听均由本实例负责卸载。@author wangrong */
@@ -206,7 +209,7 @@ export class DomTurboController {
         if (this.jumpHost && records.some((record) => this.isDockMutation(record))) this.scheduleJumpPosition();
         if (records.some((r) => r.type !== 'attributes' && !this.isOwnedMutation(r))) this.scheduleSync();
       });
-      this.observer.observe(this.doc.body, { childList: true, subtree: true });
+      this.observer.observe(this.doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
     }
     this.doc.defaultView?.addEventListener('resize', this.onResize);
     this.sync();
@@ -658,17 +661,20 @@ export class DomTurboController {
     if (reposition) this.positionJump();
   }
   private isDockMutation(record: MutationRecord): boolean {
-    const selector = '#agy-prism-l2-composer-dock, #agy-prism-l2-mascot-host';
     const element = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
     if (element?.closest?.(`#${DOM_TURBO_JUMP_HOST_ID}`)) return false;
+    if (record.type === 'attributes') {
+      return record.attributeName === 'open' && element?.tagName === 'DIALOG';
+    }
+    const selector = `#agy-prism-l2-composer-dock, #agy-prism-l2-mascot-host, ${HOST_MODAL_OVERLAY_SELECTOR}, ${NATIVE_SCROLL_TOP_SELECTOR}, ${NATIVE_SCROLL_BOTTOM_SELECTOR}`;
     if (element?.closest?.(selector)) return true;
     return [...record.addedNodes, ...record.removedNodes].some((node) => node.nodeType === 1
-      && ((node as Element).matches(selector) || !!(node as Element).querySelector(selector)));
+      && ((node as Element).matches?.(selector) || !!(node as Element).querySelector?.(selector)));
   }
   private scheduleJumpPosition(): void {
     if (this.disposed || !this.jumpHost || this.jumpPositionTimer !== null) return;
-    // 仅合并实际布局事件，不启动持续动画或轮询。
-    this.jumpPositionTimer = setTimeout(() => { this.jumpPositionTimer = null; this.positionJump(); }, 0);
+    // 仅合并实际布局与弹层事件，轻量防抖避免同步布局风暴。
+    this.jumpPositionTimer = setTimeout(() => { this.jumpPositionTimer = null; this.positionJump(); }, JUMP_REPOSITION_DEBOUNCE_MS);
   }
   private positionJump(): void {
     if (this.disposed || !this.jumpHost || !this.doc?.defaultView) return;
@@ -679,27 +685,43 @@ export class DomTurboController {
       this.dockResizeObserver = null;
       this.observedDock = dock;
       if (dock && win.ResizeObserver) {
-        this.dockResizeObserver = new win.ResizeObserver(() => this.positionJump());
+        this.dockResizeObserver = new win.ResizeObserver(() => this.scheduleJumpPosition());
         this.dockResizeObserver.observe(dock);
       }
     }
-    const visible = (element: Element): boolean => {
+    const visibleRect = (element: Element): DOMRect | null => {
+      if ((element as HTMLElement).hidden) return null;
       const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
       const style = win.getComputedStyle(element);
-      return !(element as HTMLElement).hidden && rect.width > 0 && rect.height > 0
-        && style.display !== 'none' && style.visibility !== 'hidden'
-        && !(style.opacity !== '' && Number(style.opacity) <= 0.05);
+      if (style.display === 'none' || style.visibility === 'hidden'
+        || (style.opacity !== '' && Number(style.opacity) <= 0.05)) return null;
+      return rect;
     };
-    // 当宿主打开 Settings / Command Palette 等模态弹窗时隐藏自绘回底按钮，杜绝 2147483600 压盖弹窗
+    const jumpRect = this.jumpHost.getBoundingClientRect?.();
+    // 当宿主打开 Settings / Command Palette 等模态弹窗时隐藏自绘回底按钮，杜绝 2147483600 压盖弹窗；
+    // 对无 aria-modal="true" 的普通 [role="dialog"] 仅在对话框尺寸量级或几何重叠时隐藏，避免误伤小型非模态气泡。
     for (const modal of this.doc.querySelectorAll(HOST_MODAL_OVERLAY_SELECTOR)) {
-      if (!modal.closest('[id^="agy-prism-"]') && visible(modal)) {
+      if (modal.closest('[id^="agy-prism-"]')) continue;
+      const mRect = visibleRect(modal);
+      if (!mRect) continue;
+      const isStrictModal =
+        modal.tagName === 'DIALOG'
+        || modal.getAttribute('aria-modal') === 'true'
+        || Boolean(modal.matches?.('[data-testid*="command-palette"], [data-testid*="settings-dialog"]'));
+      const overlapsJump = Boolean(
+        jumpRect && jumpRect.width > 0 && jumpRect.height > 0
+        && mRect.left < jumpRect.right && mRect.right > jumpRect.left
+        && mRect.top < jumpRect.bottom && mRect.bottom > jumpRect.top
+      );
+      if (isStrictModal || (mRect.width >= 320 && mRect.height >= 220) || overlapsJump) {
         this.jumpHost.style.display = 'none';
         return;
       }
     }
     // 当宿主原生回底按钮（.agy-scroll-bottom）当前已可见时，主动隐藏自绘回底按钮以消除双回底视觉重叠
     const nativeScrollBottom = this.doc.querySelector(NATIVE_SCROLL_BOTTOM_SELECTOR);
-    if (nativeScrollBottom && !nativeScrollBottom.closest('[id^="agy-prism-"]') && visible(nativeScrollBottom)) {
+    if (nativeScrollBottom && !nativeScrollBottom.closest('[id^="agy-prism-"]') && visibleRect(nativeScrollBottom)) {
       this.jumpHost.style.display = 'none';
       return;
     }
@@ -709,14 +731,17 @@ export class DomTurboController {
     const obstacles: JumpButtonRect[] = [];
     // 探测 v2.40 原生悬浮回顶按钮并纳入障碍物避让，防止与自绘回底按钮重叠压盖
     for (const nativeTop of this.doc.querySelectorAll(NATIVE_SCROLL_TOP_SELECTOR)) {
-      if (!nativeTop.closest('[id^="agy-prism-"]') && visible(nativeTop)) {
-        obstacles.push(nativeTop.getBoundingClientRect());
-      }
+      if (nativeTop.closest('[id^="agy-prism-"]')) continue;
+      const topRect = visibleRect(nativeTop);
+      if (topRect) obstacles.push(topRect);
     }
-    if (dock && visible(dock) && Array.from(dock.children).some(visible)) obstacles.push(dock.getBoundingClientRect());
-    const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';
+    const dockRect = dock ? visibleRect(dock) : null;
+    if (dock && dockRect && Array.from(dock.children).some((c) => Boolean(visibleRect(c)))) obstacles.push(dockRect);
+    const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], dialog[open], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';
     for (const card of this.doc.querySelectorAll('[data-testid="agent-input-box"], .surface-composer-card, .surface-composer')) {
-      if (!card.closest(excluded) && visible(card)) obstacles.push(card.getBoundingClientRect());
+      if (card.closest(excluded)) continue;
+      const cardRect = visibleRect(card);
+      if (cardRect) obstacles.push(cardRect);
     }
     const mascot = this.doc.getElementById('agy-prism-l2-mascot-host');
     // 仅在观察目标引用发生变化时重绑属性观察器，避免每次定位都 disconnect + observe 抖动
@@ -743,15 +768,15 @@ export class DomTurboController {
         }
       }
     }
-    if (mascot && visible(mascot) && mascot.getAttribute('data-hidden') !== '1') {
+    const mascotRect = mascot && mascot.getAttribute('data-hidden') !== '1' ? visibleRect(mascot) : null;
+    if (mascot && mascotRect) {
       const style = win.getComputedStyle(mascot);
-      const rect = mascot.getBoundingClientRect();
       const base = computeJumpButtonPosition({ viewportWidth: win.innerWidth, viewportHeight: win.innerHeight,
         scrollerRect: this.scroller?.getBoundingClientRect(), obstacleRects: [] });
       const right = win.innerWidth - base.right;
       const width = this.jumpHost.getBoundingClientRect().width || 120;
       if (!(Number(style.opacity) <= 0.05 && style.opacity !== '') && !style.transform?.includes('-9999')
-        && rect.right > right - width && rect.right - rect.width < right) obstacles.push(rect);
+        && mascotRect.right > right - width && mascotRect.right - mascotRect.width < right) obstacles.push(mascotRect);
     }
     const position = computeJumpButtonPosition({ viewportWidth: win.innerWidth, viewportHeight: win.innerHeight,
       scrollerRect: this.scroller?.getBoundingClientRect(), obstacleRects: obstacles, gapPx: 13 });

@@ -83,23 +83,47 @@ export class ContextAutoCompactGuard {
   }
 }
 
-/** 对齐 CLI v1.5.30 自动压缩上限口径：若 contextXray 已观测到有效压缩上限，取原始窗口与压缩上限占比的较大值驱动预警与守卫 */
+const MIN_OBSERVED_CEILING_TOKENS = 120_000;
+const MIN_OBSERVED_CEILING_RATIO_OF_MAX = 0.35;
+
+function clampPercent(pct: number): number {
+  if (!Number.isFinite(pct)) return 0;
+  return Math.max(0, Math.min(100, pct));
+}
+
+/**
+ * 对齐 CLI v1.5.30 自动压缩上限口径：
+ * - 若启用 contextXray 且实测压缩上限 `observedCeilingTokens` 达到合理自动压缩下限护栏（>= max(120K, contextMaxTokens * 0.35)），
+ *   取原始窗口占比与压缩上限占比的较大值驱动预警与守卫，并 clamp 至 [0, 100]；
+ * - 该下限护栏防止单次低位手动 `/compact` 把 1M 窗口误判为 60K–100K 自动压缩线，避免自动早压正反馈循环。
+ */
 export function resolveEffectiveContextUsagePercent(
-  session: { contextUsagePercent?: number | null } | null | undefined,
-  contextXray?: { ceilingSource?: string; observedCeilingTokens?: number; usagePercent?: number } | null
+  session: { contextUsagePercent?: number | null; contextMaxTokens?: number | null } | null | undefined,
+  contextXray?: { ceilingSource?: string; observedCeilingTokens?: number; usagePercent?: number } | null,
+  options?: { contextXrayEnabled?: boolean }
 ): number {
-  const rawPct = typeof session?.contextUsagePercent === 'number' && Number.isFinite(session.contextUsagePercent)
-    ? session.contextUsagePercent
-    : 0;
+  const rawPct =
+    typeof session?.contextUsagePercent === 'number' && Number.isFinite(session.contextUsagePercent)
+      ? clampPercent(session.contextUsagePercent)
+      : 0;
+  if (options?.contextXrayEnabled === false) return rawPct;
   if (
     contextXray &&
     contextXray.ceilingSource === 'observed_median' &&
     typeof contextXray.observedCeilingTokens === 'number' &&
+    Number.isFinite(contextXray.observedCeilingTokens) &&
     contextXray.observedCeilingTokens > 0 &&
     typeof contextXray.usagePercent === 'number' &&
     Number.isFinite(contextXray.usagePercent)
   ) {
-    return Math.max(rawPct, contextXray.usagePercent);
+    const maxTokens =
+      typeof session?.contextMaxTokens === 'number' && Number.isFinite(session.contextMaxTokens) && session.contextMaxTokens > 0
+        ? session.contextMaxTokens
+        : 0;
+    const minValidCeiling = Math.max(MIN_OBSERVED_CEILING_TOKENS, maxTokens * MIN_OBSERVED_CEILING_RATIO_OF_MAX);
+    if (contextXray.observedCeilingTokens >= minValidCeiling) {
+      return clampPercent(Math.max(rawPct, contextXray.usagePercent));
+    }
   }
   return rawPct;
 }

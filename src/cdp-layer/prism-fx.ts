@@ -629,8 +629,9 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     const r = rectEl.getBoundingClientRect?.();
     if (!r || r.width < 28 || r.height < 22) continue;
 
-    // 过滤纯容器壳（如整屏遮罩或空 div），聚焦真实可见的菜单/弹窗卡片
-    if (!isPluginOverlay && r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96) {
+    // 过滤纯容器壳（如整屏空 div），但保留显式模态 dialog[open] / aria-modal="true" 确保光学特效与桌宠退让
+    const isExplicitModal = el.tagName === 'DIALOG' || el.getAttribute?.('aria-modal') === 'true';
+    if (!isPluginOverlay && !isExplicitModal && r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96) {
       continue;
     }
 
@@ -660,7 +661,7 @@ function resolveSafeOverlayZIndex(composerEl: HTMLElement): number {
 
   let minPortalZ = 2147482360;
   const portals = document.querySelectorAll<HTMLElement>(
-    '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="dialog"]'
+    '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="dialog"], dialog[open]'
   );
   for (let i = 0; i < portals.length; i++) {
     const r = portals[i].getBoundingClientRect();
