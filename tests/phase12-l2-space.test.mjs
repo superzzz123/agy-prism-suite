@@ -1043,7 +1043,7 @@ test('侧栏树管理失败：保留输入可重试，缺少可选回调时动�
   const h = domHarness(t); let refreshes = 0;
   const { controller, root } = treeFixture(h, { onRenameFolder: () => Promise.reject(new Error('Rename failed')), onRequestRefresh: () => { refreshes++; } });
   controller.setProjectScope('all');
-  assert.ok(root.querySelector('.tree-footer'), '新版分区树底部固定 41px 工具栏（设置 + 只看当前分区）');
+  assert.equal(root.querySelector('.tree-footer'), null, '已移除底部重复视图栏，列表自然延伸至宿主设置上方');
   assert.equal(root.querySelector('[data-project-group="uuid-home"]').querySelector('[data-tree-action="create"]').disabled, true);
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="folder-menu"][data-folder-id="sub"]') });
   const menu = root.querySelector('.folder-action-menu');
@@ -1233,7 +1233,7 @@ function treeKey(h, root, key, target = root.activeElement, extra = {}) {
   return h.emit(h.doc, 'keydown', { key, target: root.host, path: [target, root, root.host], ...extra });
 }
 
-test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明避让与新版 49+37 顶栏 + 41 底栏', (t) => {
+test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明避让与新版 49+37 顶栏（无重复底栏）', (t) => {
   const h = domHarness(t); const { root } = treeFixture(h);
   assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
   assert.deepEqual(cssDeclarations(root, '.tree-toolbar'), {
@@ -1250,7 +1250,15 @@ test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明�
   assert.equal(cssRule(root, '.sidebar-tree[data-mode=tree] .tree-toolbar'), 'display:none');
   assert.equal(cssDeclarations(root, '.pt-bar').height, '49px');
   assert.equal(cssDeclarations(root, '.pt-tabs').height, '37px');
-  assert.equal(cssDeclarations(root, '.tree-footer').height, '41px');
+  assert.equal(cssDeclarations(root, '.pt-project-name')['font-size'], '14px');
+  assert.equal(cssDeclarations(root, '.pt-project-name')['font-weight'], '500');
+  assert.equal(cssDeclarations(root, '.pt-project-name')['line-height'], '20px');
+  assert.equal(cssDeclarations(root, '.pt-project-name')['letter-spacing'], '-.1px');
+  assert.equal(cssDeclarations(root, '.pt-brand').width, '19px');
+  assert.equal(cssDeclarations(root, '.pt-brand').height, '19px');
+  assert.equal(root.querySelector('.tree-footer'), null);
+  assert.equal(cssDeclarations(root, '.tree-selection').bottom, '8px');
+  assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-footer\b/);
   assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-hint\b/);
   const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
   assert.equal(segment.display, 'inline-grid'); assert.equal(segment['grid-template-columns'], 'repeat(2,minmax(0,1fr))');
@@ -1344,7 +1352,7 @@ test('旗舰侧栏：原生透明避让、定稿两行顶栏、对称中轴对�
   assert.match(root.querySelector('style').textContent, /--sidebar-bg:#0c1224;/);
   assert.match(cssRule(root, '.sidebar-tree'), /background:transparent/);
   assert.match(cssRule(root, '.tree-toolbar'), /background:transparent;pointer-events:none/);
-  assert.match(cssRule(root, '.tree-panel'), /background:var\(--pt-paper\);.*pointer-events:auto/);
+  assert.match(cssRule(root, '.tree-panel'), /background-color:var\(--pt-paper\);background-image:none;.*pointer-events:auto/);
   assert.doesNotMatch(cssRule(root, '.sidebar-tree'), /border-radius/);
   assert.doesNotMatch(cssRule(root, '.tree-toolbar'), /border-bottom:/);
   controller.setSidebarViewMode('native');
@@ -2549,14 +2557,29 @@ test('原生模式透明透出与分区树浅/深主题纸面层级', (t) => {
   assert.equal(cssDeclarations(root, '.sidebar-tree').background, 'transparent');
   assert.equal(cssDeclarations(root, '.tree-toolbar').background, 'transparent');
   assert.equal(cssDeclarations(root, '.tree-toolbar')['pointer-events'], 'none');
-  assert.equal(cssDeclarations(root, '.tree-panel').background, 'var(--pt-paper)');
+  assert.equal(cssDeclarations(root, '.tree-panel')['background-color'], 'var(--pt-paper)');
+  assert.equal(cssDeclarations(root, '.tree-panel')['background-image'], 'none');
   assert.equal(cssDeclarations(root, '.tree-panel')['pointer-events'], 'auto');
+  assert.equal(cssDeclarations(root, '.tree-header').background, 'transparent');
+  assert.equal(cssDeclarations(root, '.tree-header')['background-image'], 'none');
   assert.equal(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar').background, 'transparent');
-  assert.match(root.querySelector('style').textContent, /--pt-paper:var\(--sidebar, #fdfdfe\);/);
-  assert.match(root.querySelector('style').textContent, /--pt-header-bg:linear-gradient\(165deg,#f5f6fc 0%,#f9fafc 70%\);/);
-  assert.match(root.querySelector('style').textContent, /--pt-footer-bg:#fafbfc;/);
-  controller.updateOptions({ isDark: true });
+  const lightCss = root.querySelector('style').textContent;
+  assert.match(lightCss, /--pt-paper:var\(--sidebar-bg\);/);
+  assert.doesNotMatch(lightCss, /--pt-header-bg:/);
+  assert.doesNotMatch(lightCss, /--pt-footer-bg:/);
+  assert.match(lightCss, /--pt-pop-shadow:0 2px 6px rgb\(18 24 44 \/ 5%\), 0 10px 26px rgb\(18 24 44 \/ 11%\);/);
+  // 浅色加自定义强调色仍保持浅色柔和阴影与统一侧栏底色，不落入深色重阴影
+  controller.updateOptions({ accentPreset: 'cobalt' });
+  const lightAccentCss = root.querySelector('style').textContent;
+  assert.match(lightAccentCss, /--pt-paper:var\(--sidebar-bg\);/);
+  assert.match(lightAccentCss, /--pt-pop-shadow:0 2px 6px rgb\(18 24 44 \/ 5%\), 0 10px 26px rgb\(18 24 44 \/ 11%\);/);
+  // crystal 浅色主题沿用自身 --sidebar-bg 而非硬编码纸色
+  controller.updateOptions({ themeMode: 'crystal', accentPreset: undefined });
   assert.match(root.querySelector('style').textContent, /--pt-paper:var\(--sidebar-bg\);/);
+  controller.updateOptions({ themeMode: 'host', isDark: true });
+  const darkCss = root.querySelector('style').textContent;
+  assert.match(darkCss, /--pt-paper:var\(--sidebar-bg\);/);
+  assert.match(darkCss, /--pt-pop-shadow:0 4px 12px rgba\(0,0,0,0\.36\),0 14px 36px rgba\(0,0,0,0\.48\);/);
 });
 
 test('新版线性文件夹图标与「定位到当前会话」双模式（分区树/原生列表）定位及自动展开', (t) => {
@@ -3831,12 +3854,12 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
   const pop = root.querySelector('.pt-pop');
 
-  // 1. 单项目默认范围、宿主底栏设置去重、隐藏空未分组、空子目录不折叠且隐藏计数与箭头
+  // 1. 单项目默认范围、移除底部重复视图栏、隐藏空未分组、空子目录不折叠且隐藏计数与箭头
   assert.equal(controller.getProjectScope(), 'proj-a');
   assert.equal(root.querySelector('.pt-project-name').textContent, 'alpha-space');
   assert.equal(root.querySelector('.pt-project').querySelector('.pt-count').textContent, '5');
   assert.equal(root.querySelector('[data-ungrouped]'), null, '全部分类且无未分组会话时不显示空未分组');
-  assert.equal(root.querySelector('.pt-settings-label').textContent, '视图', '检测到宿主底部设置按钮时切换为「视图」避免重复');
+  assert.equal(root.querySelector('.tree-footer'), null, '不再渲染底部重复视图栏，仅保留宿主底部设置');
   const emptySub = root.querySelector('[data-folder-node="sub-empty"]');
   assert.equal(emptySub.dataset.empty, 'true');
   assert.equal(emptySub.open, false);
@@ -3848,44 +3871,83 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
   assert.equal(root.querySelector('[data-session="w4"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
 
-  // 3. 底栏「只看「第二区」」进入聚焦按日分组，退出还原原列表与滚动位置
-  const focusFooterBtn = root.querySelector('[data-tree-action="toggle-focus-current"]');
-  assert.equal(focusFooterBtn.hidden, false);
-  assert.equal(focusFooterBtn.textContent, '只看「第二区」');
+  // 3. 项目切换菜单：274px 四列布局（图标/名称/数字/独立勾选列），仅项目行使用四列
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+  assert.equal(pop.hidden, false);
+  assert.equal(pop.dataset.menuKind, 'project');
+  const projectRows = pop.querySelectorAll('.pt-pop-project-row');
+  assert.equal(projectRows.length, 3, '全部项目 + 2 个项目行均采用四列网格');
+  assert.equal(projectRows[0].querySelector('.pt-pop-check').innerHTML, '', '未选中项目也保留独立勾选列');
+  assert.ok(projectRows[1].querySelector('.pt-pop-check').querySelector('svg'), '当前项目勾选列显示对勾');
+  assert.equal(projectRows[1].getAttribute('title'), 'alpha-space');
+  assert.equal(pop.querySelector('[data-pt-op="pick-scope-icon"]').classList.contains('pt-pop-project-row'), false, '操作项不使用四列项目行');
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+
+  // 4. 顶栏「…」首项动态「只看「第二区」」进入聚焦按日分组，吸顶标题栏提供「显示所有分区」，支持按钮/菜单/Esc 退出并还原滚动位置
   const scroller = root.querySelector('.tree-scroll');
   scroller.scrollTop = 64;
-  h.emit(root, 'click', { target: focusFooterBtn });
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  assert.equal(pop.hidden, false);
+  assert.equal(pop.dataset.menuKind, 'options');
+  // 宿主底部已存在可见设置按钮时，不重复显示「打开宿主设置」
+  assert.equal(pop.querySelector('[data-pt-op="open-host-settings"]'), null);
+  assert.equal(pop.querySelectorAll('[data-pt-op="switch-native"]').length, 1, '原生列表只保留一个菜单项');
+  const menuFocusBtn = pop.querySelector('[data-tree-action="toggle-focus-current"]');
+  assert.ok(menuFocusBtn);
+  assert.equal(menuFocusBtn.textContent, '只看「第二区」');
+  h.emit(root, 'click', { target: menuFocusBtn });
   assert.equal(root.querySelector('[data-folder-node="sec-1"]'), null);
   assert.ok(root.querySelector('.pt-byday'));
   assert.ok(root.querySelectorAll('.pt-date').length >= 2);
-  assert.equal(focusFooterBtn.textContent, '显示所有分区');
-  assert.equal(focusFooterBtn.getAttribute('aria-pressed'), 'true');
+  const focusedSection = root.querySelector('[data-folder-node="sec-2"]');
+  assert.equal(focusedSection.dataset.focused, 'true');
+  const stickyExitBtn = focusedSection.querySelector('.pt-focus-exit');
+  assert.ok(stickyExitBtn);
+  assert.equal(stickyExitBtn.textContent, '显示所有分区');
+  // 点击吸顶标题非按钮区域不会误折叠已聚焦分区
+  h.emit(root, 'click', { target: focusedSection.querySelector('summary') });
+  assert.equal(focusedSection.open, true);
   // Esc 退出聚焦并还原滚动位置
-  treeKey(h, root, 'Escape', focusFooterBtn);
+  treeKey(h, root, 'Escape', stickyExitBtn);
   assert.ok(root.querySelector('[data-folder-node="sec-1"]'));
   assert.equal(scroller.scrollTop, 64);
 
-  // 4. 选项菜单：切换合并重复日期、显示时间、隐藏空分区、按标题排序、行间距密度与恢复初始视图
+  // 5. 合并后的「…」选项菜单：行间距分段选择、会话排序子菜单、显示切换与恢复初始视图
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
-  assert.equal(pop.hidden, false);
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="density:tight"]') });
+  assert.equal(root.querySelector('.sidebar-tree').dataset.density, 'tight');
+  assert.equal(pop.hidden, false, '行间距分段点击原地更新高亮便于连续对比');
+  assert.equal(pop.querySelector('[data-pt-op="density:tight"]').getAttribute('aria-pressed'), 'true');
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:merge"]') });
   assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:empty"]') });
   assert.equal(root.querySelector('[data-folder-node="sub-empty"]'), null);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:time"]') });
   assert.equal(root.querySelector('.sidebar-tree').dataset.showTime, 'false');
+  // 进入会话排序子菜单选择按标题排序，再从子菜单验证 ArrowLeft 返回主菜单
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="open-sort-submenu"]') });
+  assert.ok(pop.querySelector('[data-pt-op="sort:title"]'));
+  assert.ok(pop.querySelector('[data-tree-action="toggle-fifo"]'));
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:title"]') });
   assert.equal(pop.hidden, true);
-
-  // 5. 设置菜单：紧凑密度 + 恢复初始视图
-  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-settings-menu"]') });
-  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="density:tight"]') });
-  assert.equal(root.querySelector('.sidebar-tree').dataset.density, 'tight');
-  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-settings-menu"]') });
+  // 再次打开「…」确认摘要显示「按标题」，点击恢复初始视图还原全部状态
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  assert.match(pop.querySelector('[data-pt-op="open-sort-submenu"]').textContent, /按标题/);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="reset-view"]') });
   assert.equal(root.querySelector('.sidebar-tree').dataset.density, '');
   assert.equal(root.querySelector('.sidebar-tree').dataset.showTime, 'true');
   assert.ok(root.querySelector('[data-folder-node="sub-empty"]'));
+
+  // 宿主无可见设置按钮且提供回调时，在「…」底部提供备用「打开宿主设置」入口
+  let openedSettings = 0;
+  hostFooterSettings.remove();
+  controller.updateOptions({ onOpenSettings: () => { openedSettings += 1; } });
+  controller.syncSidebarTreeGeometry();
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  const fallbackSettingsBtn = pop.querySelector('[data-pt-op="open-host-settings"]');
+  assert.ok(fallbackSettingsBtn);
+  h.emit(root, 'click', { target: fallbackSettingsBtn });
+  assert.equal(openedSettings, 1);
 
   // 6. 图标选择器可选预设矢量图标（不硬编码分区中文名）
   h.emit(root, 'click', { target: root.querySelector('[data-folder-node="sec-1"]').querySelector('[data-icon-picker-kind="folder"]') });
@@ -3962,13 +4024,15 @@ test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏�
   assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
   assert.equal(root.querySelector('[data-session="s-old"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
 
-  // 3. 按标题排序时隐藏日期眉标并恢复行尾时间显示
+  // 3. 通过「…」->「会话排序」子菜单按标题排序时隐藏日期眉标并恢复行尾时间显示
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
   assert.equal(pop.querySelector('[data-tree-action="collapse-all"]'), null, '列表模式选项菜单隐藏分区展开/折叠项');
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="open-sort-submenu"]') });
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:title"]') });
   assert.equal(root.querySelectorAll('.pt-date').length, 0);
   assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="open-sort-submenu"]') });
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:default"]') });
   assert.ok(root.querySelectorAll('.pt-date').length >= 2);
 
@@ -3983,14 +4047,18 @@ test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏�
   assert.ok(root.querySelector('.pt-resultline'));
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="clear-filter"]') });
 
-  // 5. 底栏「只看「分区甲」」在列表模式下点击切回分区聚焦视图
-  const focusFooterBtn = root.querySelector('[data-tree-action="toggle-focus-current"]');
-  assert.equal(focusFooterBtn.textContent, '只看「分区甲」');
-  h.emit(root, 'click', { target: focusFooterBtn });
+  // 5. 「…」首项「只看「分区甲」」在列表模式下点击切回分区聚焦视图，吸顶按钮可退出聚焦
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  const focusMenuBtn = pop.querySelector('[data-tree-action="toggle-focus-current"]');
+  assert.equal(focusMenuBtn.textContent, '只看「分区甲」');
+  h.emit(root, 'click', { target: focusMenuBtn });
   assert.equal(controller.getTreeLayoutMode(), 'tree');
-  assert.equal(focusFooterBtn.getAttribute('aria-pressed'), 'true');
   assert.ok(root.querySelector('[data-folder-node="sec-a"]'));
   assert.equal(root.querySelector('[data-folder-node="sec-b"]'), null);
+  const exitBtn = root.querySelector('.pt-focus-exit');
+  assert.ok(exitBtn);
+  h.emit(root, 'click', { target: exitBtn });
+  assert.ok(root.querySelector('[data-folder-node="sec-b"]'));
 
   // 6. 大列表（>50 条）分页步进与定位自动扩容
   h.emit(root, 'click', { target: listTab });
@@ -4008,14 +4076,14 @@ test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏�
   assert.equal(controller.locateCurrentSession(), true);
   assert.ok(root.querySelector('[data-session="bulk-55"]'), '定位超出首屏分页的会话时自动扩容');
 
-  // 7. 切回「分区」页签恢复分区树与折叠按钮；从菜单显式「切换为原生列表」仍可进入宿主原生视图
+  // 7. 切回「分区」页签恢复分区树与折叠按钮；从「…」菜单显式「切换为原生列表」仍可进入宿主原生视图
   h.emit(root, 'click', { target: treeTab });
   assert.equal(controller.getTreeLayoutMode(), 'tree');
   assert.equal(foldBtn.hidden, false);
   assert.ok(root.querySelector('[data-folder-node="sec-a"]'));
-  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-settings-menu"]') });
-  const nativeBtn = pop.querySelector('[data-pt-op="switch-native"]');
-  assert.ok(nativeBtn);
-  h.emit(root, 'click', { target: nativeBtn });
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  const nativeBtns = pop.querySelectorAll('[data-pt-op="switch-native"]');
+  assert.equal(nativeBtns.length, 1);
+  h.emit(root, 'click', { target: nativeBtns[0] });
   assert.equal(controller.getSidebarViewMode(), 'native');
 });
