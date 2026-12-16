@@ -163,3 +163,69 @@ test('2. 首页工作台弹层置顶策略：斜杠菜单与宿主弹层居于�
     globalThis.document = prevDoc;
   }
 });
+
+test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模式避让、亮暗样式与可逆卸载', async () => {
+  const {
+    SCROLL_AFFORDANCE_ATTR,
+    SCROLL_AFFORDANCE_BEFORE_ATTR,
+    SCROLL_AFFORDANCE_MODE_ATTR,
+    buildScrollAffordanceCss,
+    computeScrollOverflowEdge,
+    resolveScrollAffordanceStrategy
+  } = await importTs('src/cdp-layer/scroll-affordance.ts');
+
+  // 3a. 纵向溢出边界与亚像素误差过滤
+  assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 160, scrollHeight: 163 }), '');
+  assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 160, scrollHeight: 320 }), 'bottom');
+  assert.equal(computeScrollOverflowEdge({ scrollTop: 48, clientHeight: 160, scrollHeight: 320 }), 'both');
+  assert.equal(computeScrollOverflowEdge({ scrollTop: 159, clientHeight: 160, scrollHeight: 320 }), 'top');
+  assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 20, scrollHeight: 120 }), '');
+
+  // 3b. 布局策略：块级消息气泡采用 sticky-hint 且在 prism 风格下绝不占用 ::before；contenteditable 不插入 sticky 伪元素
+  assert.deepEqual(
+    resolveScrollAffordanceStrategy({
+      isContentEditable: false,
+      isTextarea: false,
+      display: 'block',
+      flexDirection: 'row',
+      hasBorderY: true,
+      isPrismBubbleHost: false
+    }),
+    { mode: 'sticky-hint', allowBeforePseudo: true, allowFadeMask: false }
+  );
+  assert.deepEqual(
+    resolveScrollAffordanceStrategy({
+      isContentEditable: false,
+      isTextarea: false,
+      display: 'flex',
+      flexDirection: 'column',
+      hasBorderY: true,
+      isPrismBubbleHost: true
+    }),
+    { mode: 'sticky-hint', allowBeforePseudo: false, allowFadeMask: false }
+  );
+  assert.deepEqual(
+    resolveScrollAffordanceStrategy({
+      isContentEditable: true,
+      isTextarea: false,
+      display: 'block',
+      flexDirection: 'row',
+      hasBorderY: false,
+      isPrismBubbleHost: false
+    }),
+    { mode: 'fade-mask', allowBeforePseudo: false, allowFadeMask: true }
+  );
+
+  // 3c. CSS 亮暗双态、减弱动态效果与零宿主全局容器污染
+  const lightCss = buildScrollAffordanceCss(false);
+  const darkCss = buildScrollAffordanceCss(true);
+  assert.match(lightCss, new RegExp(`\\[${SCROLL_AFFORDANCE_MODE_ATTR}="sticky-hint"\\]\\[${SCROLL_AFFORDANCE_ATTR}="bottom"\\]::after`));
+  assert.match(lightCss, new RegExp(`\\[${SCROLL_AFFORDANCE_BEFORE_ATTR}="1"\\]`));
+  assert.match(lightCss, /pointer-events:\s*none;/);
+  assert.match(lightCss, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.notEqual(lightCss, darkCss, '亮暗模式应使用不同对比度的柔和边缘提示色');
+
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.match(clientSrc, /new ScrollAffordanceController\(/);
+  assert.match(clientSrc, /scrollAffordanceCtrl\.dispose\(\)/);
+});

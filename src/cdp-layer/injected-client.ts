@@ -120,6 +120,7 @@ import {
   type HomeStudioStatsPayload
 } from './home-studio.js';
 import { PrismDomBus } from './dom-bus.js';
+import { ScrollAffordanceController } from './scroll-affordance.js';
 import { ContextAutoCompactGuard, resolveEffectiveContextUsagePercent } from './context-guard.js';
 import {
   TURN_STATS_BADGE_ATTR,
@@ -3595,9 +3596,17 @@ function bootstrapLayer2(): void {
   const turnStatsFlushRetry = new TurnStatsFlushRetryScheduler(() => {
     if (!disposed && !lastObservedRunning) pullTelemetry(false);
   });
+  const scrollAffordanceCtrl = new ScrollAffordanceController({
+    enabled: true,
+    isDark: isDarkInit,
+    bubbleStyle: CFG.prismBubbleStyle || 'subtle',
+    domBus
+  });
+  scrollAffordanceCtrl.start();
   disposers.push(() => {
     turnStatsFlushRetry.cancel();
     turnStatsCtrl.dispose();
+    scrollAffordanceCtrl.dispose();
   });
 
   const contextGuard = new ContextAutoCompactGuard({
@@ -7149,6 +7158,11 @@ function bootstrapLayer2(): void {
         if (style) style.textContent = buildInlineBarShadowCss(nextDark);
       }
       hostToast.refreshTheme(nextDark);
+      scrollAffordanceCtrl.updateOptions({
+        enabled: true,
+        isDark: nextDark,
+        bubbleStyle: CFG.prismBubbleStyle || 'subtle'
+      });
       mascotStage?.updateOptions({ isDark: nextDark });
       interactiveFx.updateTheme({
         themeMode: effectiveThemeMode,
