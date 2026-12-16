@@ -66,6 +66,88 @@ export interface TurnStatsBadgeOptions {
   domBus?: PrismDomBus | null;
 }
 
+const DEFAULT_FLUSH_RETRY_DELAYS_MS = [380, 1200, 3000] as const;
+
+function buildTurnSummariesSignature(summaries: readonly ConversationTurnSummary[] | null | undefined): {
+  count: number;
+  lastKey: string;
+} {
+  if (!Array.isArray(summaries) || summaries.length === 0) {
+    return { count: 0, lastKey: '' };
+  }
+  const last = summaries[summaries.length - 1];
+  return {
+    count: summaries.length,
+    lastKey: `${last.turnIndex}:${last.endMs ?? 0}:${last.totalTokens}:${last.subagentCount ?? 0}`
+  };
+}
+
+/**
+ * 适配 Antigravity v2.40.1 / v2.41.1 减写优化导致的单会话 SQLite 延迟落盘：
+ * 回复刚结束时按阶梯延迟（380ms -> 1200ms -> 3000ms）最多补拉 3 次；
+ * 一旦新轮次统计到达、切离会话或进入下一轮运行，立即取消剩余定时器，零常驻开销。
+ * @author wangrong
+ */
+export class TurnStatsFlushRetryScheduler {
+  private timers: ReturnType<typeof setTimeout>[] = [];
+  private pending: { conversationId: string; count: number; lastKey: string } | null = null;
+
+  constructor(
+    private readonly onProbe: () => void,
+    private readonly delaysMs: readonly number[] = DEFAULT_FLUSH_RETRY_DELAYS_MS
+  ) {}
+
+  public arm(
+    conversationId: string | null | undefined,
+    baselineSummaries: readonly ConversationTurnSummary[] | null | undefined
+  ): void {
+    this.cancel();
+    const cid = (conversationId || '').trim();
+    if (!cid || this.delaysMs.length === 0) return;
+    const base = buildTurnSummariesSignature(baselineSummaries);
+    this.pending = { conversationId: cid, count: base.count, lastKey: base.lastKey };
+    for (let i = 0; i < this.delaysMs.length; i += 1) {
+      const delay = this.delaysMs[i];
+      const isLast = i === this.delaysMs.length - 1;
+      const timer = setTimeout(() => {
+        this.timers = this.timers.filter((t) => t !== timer);
+        if (!this.pending || this.pending.conversationId !== cid) return;
+        this.onProbe();
+        if (isLast) this.pending = null;
+      }, delay);
+      this.timers.push(timer);
+    }
+  }
+
+  public notifyTelemetry(
+    conversationId: string | null | undefined,
+    summaries: readonly ConversationTurnSummary[] | null | undefined
+  ): boolean {
+    if (!this.pending) return false;
+    const cid = (conversationId || '').trim();
+    if (!cid || cid !== this.pending.conversationId) {
+      this.cancel();
+      return false;
+    }
+    const cur = buildTurnSummariesSignature(summaries);
+    if (cur.count > this.pending.count || (cur.count > 0 && cur.lastKey !== this.pending.lastKey)) {
+      this.cancel();
+      return true;
+    }
+    return false;
+  }
+
+  public isArmed(): boolean {
+    return this.pending !== null && this.timers.length > 0;
+  }
+
+  public cancel(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    this.pending = null;
+  }
+}
+
 function esc(value: string): string {
   return value
     .replace(/&/g, '&amp;')

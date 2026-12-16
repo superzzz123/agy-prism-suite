@@ -188,3 +188,43 @@ test('P0-3 官方插件主题覆盖层（overlay）探测、自动礼让与暗�
     cleanup();
   }
 });
+
+test('P0-4 v2.40.1/v2.41.1 SQLite 减写延迟落盘：单轮统计微标阶梯重试与命中即停', async () => {
+  const { mod: statsMod, cleanup } = await importTsModule('src/cdp-layer/turn-stats-badge.ts');
+  try {
+    let probes = 0;
+    const sched = new statsMod.TurnStatsFlushRetryScheduler(() => {
+      probes += 1;
+    }, [15, 45, 90]);
+
+    const baseTurn = [{ turnIndex: 1, endMs: 1000, totalTokens: 500, subagentCount: 0 }];
+    sched.arm('conv-a', baseTurn);
+    assert.equal(sched.isArmed(), true);
+
+    // 收到相同数据不取消，等待第 1 次探测
+    assert.equal(sched.notifyTelemetry('conv-a', baseTurn), false);
+    await new Promise((r) => setTimeout(r, 28));
+    assert.equal(probes, 1, '首次延迟后应触发第 1 次探测');
+    assert.equal(sched.isArmed(), true);
+
+    // 新一轮已落盘到达后应立即取消后续 2 次探测
+    const nextTurns = [...baseTurn, { turnIndex: 2, endMs: 2500, totalTokens: 1200, subagentCount: 1 }];
+    assert.equal(sched.notifyTelemetry('conv-a', nextTurns), true);
+    assert.equal(sched.isArmed(), false);
+    await new Promise((r) => setTimeout(r, 85));
+    assert.equal(probes, 1, '命中落盘后不得再触发多余探测');
+
+    // 切换会话时必须立即取消
+    sched.arm('conv-a', nextTurns);
+    sched.notifyTelemetry('conv-b', []);
+    assert.equal(sched.isArmed(), false);
+    sched.cancel();
+
+    const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
+    assert.match(clientSrc, /TurnStatsFlushRetryScheduler/);
+    assert.match(clientSrc, /turnStatsFlushRetry\.arm\(/);
+    assert.match(clientSrc, /turnStatsFlushRetry\.notifyTelemetry\(/);
+  } finally {
+    cleanup();
+  }
+});

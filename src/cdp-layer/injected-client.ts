@@ -125,7 +125,8 @@ import {
   TURN_STATS_ROW_WRAP_ATTR,
   TURN_STATS_STYLE_ID,
   TURN_STATS_TOOLTIP_HOST_ID,
-  TurnStatsBadgeController
+  TurnStatsBadgeController,
+  TurnStatsFlushRetryScheduler
 } from './turn-stats-badge.js';
 import {
   ComposerBranchPillController,
@@ -3567,7 +3568,13 @@ function bootstrapLayer2(): void {
     motionLevel: CFG.motionLevel || 'full',
     domBus
   });
-  disposers.push(() => turnStatsCtrl.dispose());
+  const turnStatsFlushRetry = new TurnStatsFlushRetryScheduler(() => {
+    if (!disposed && !lastObservedRunning) pullTelemetry(false);
+  });
+  disposers.push(() => {
+    turnStatsFlushRetry.cancel();
+    turnStatsCtrl.dispose();
+  });
 
   const contextGuard = new ContextAutoCompactGuard({
     enabled: Boolean(perfCfg.autoCompactGuardEnabled),
@@ -7608,10 +7615,11 @@ function bootstrapLayer2(): void {
       }
       mascotStage?.setMood('celebrate', cdpT('任务大功告成 ✦', 'Task complete ✦'));
       interactiveFx.setHorizonState('success');
-      if (CFG.flags.turnStats !== false) {
-        scheduleOwnedTimeout(() => pullTelemetry(false), 380);
+      if (CFG.flags.turnStats !== false && convState.conversationId) {
+        turnStatsFlushRetry.arm(convState.conversationId, telemetry?.session?.turnSummaries ?? null);
       }
     } else if (resolved.isRunning) {
+      turnStatsFlushRetry.cancel();
       const stepTag = tp && tp.totalSteps > 0 ? `${tp.completedSteps}/${tp.totalSteps} ` : '';
       if (resolved.phase === 'waiting_subagent') {
         mascotStage?.setMood('waiting_subagent', `${stepTag}${cdpT('等子代理回报', 'Waiting on subagent')}`);
@@ -7761,10 +7769,10 @@ function bootstrapLayer2(): void {
     }
 
     syncExecutionVisualState('telemetry');
-    turnStatsCtrl.updateData(
-      telemetry?.session?.conversationId ?? null,
-      telemetry?.session?.turnSummaries ?? null
-    );
+    const latestCid = telemetry?.session?.conversationId ?? null;
+    const latestSummaries = telemetry?.session?.turnSummaries ?? null;
+    turnStatsFlushRetry.notifyTelemetry(latestCid, latestSummaries);
+    turnStatsCtrl.updateData(latestCid, latestSummaries);
 
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
