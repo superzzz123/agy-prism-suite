@@ -84,6 +84,7 @@ import {
 } from './execution-state.js';
 import { HostToastManager, TOAST_HOST_ID } from './host-toast.js';
 import { ModelHoldGuard, type HoldBoundsRect } from './model-hold-guard.js';
+import { ModelSwitchFocusGuard } from './model-focus-guard.js';
 import {
   buildHoldHintHostCss,
   HOLD_HINT_HOST_ID,
@@ -4021,6 +4022,7 @@ function bootstrapLayer2(): void {
         }, 46);
       },
       onModelSwitched: () => {
+        modelFocusGuardRef?.notifyModelSwitched({ menuStillOpen: true });
         window.setTimeout(() => pullTelemetry(true), 120);
       }
     });
@@ -4397,6 +4399,8 @@ function bootstrapLayer2(): void {
   let stopNativeMenuGuard: (() => void) | null = null;
   let modelHoldGuardRef: ModelHoldGuard | null = null;
   let holdHintCtrlRef: ModelHoldHintController | null = null;
+  let modelFocusGuardRef: ModelSwitchFocusGuard | null = null;
+  let mlabDidSwitchModel = false;
 
   const dismissNativeModelMenuSilently = (triggerEl: HTMLElement | null) => {
     const visibleMenu = findVisibleNativeModelMenu();
@@ -4788,6 +4792,9 @@ function bootstrapLayer2(): void {
   };
 
   const closeModelLabPopup = () => {
+    const wasOpen = Boolean(openMlabHost);
+    const wasSwitched = mlabDidSwitchModel;
+    mlabDidSwitchModel = false;
     cleanupGeminiStarFlight();
     stopNativeMenuGuard?.();
     activeMlabWidget?.destroy();
@@ -4799,6 +4806,9 @@ function bootstrapLayer2(): void {
     // 同时清理可能来自旧版热重载残留的孤儿元素选择器节点，杜绝双层叠盖
     for (const stale of document.querySelectorAll(`#${MLAB_HOST_ID}`)) {
       stale.remove();
+    }
+    if (wasOpen) {
+      modelFocusGuardRef?.notifyModelLabClosed(wasSwitched);
     }
   };
 
@@ -5213,6 +5223,7 @@ function bootstrapLayer2(): void {
     shadow.appendChild(mount);
     document.body.appendChild(host);
     openMlabHost = host;
+    mlabDidSwitchModel = false;
     modelHoldGuardRef?.markModelLabOpened(performance.now());
     // 弹出后短窗口内持续守护：绝不允许宿主异步事件把原生模型选择弹框顶出
     armNativeMenuGuard(triggerEl);
@@ -5226,6 +5237,7 @@ function bootstrapLayer2(): void {
           targetEffort: heat
         });
         if (res.ok) {
+          mlabDidSwitchModel = true;
           window.setTimeout(() => pullTelemetry(true), 160);
         }
         return res;
@@ -5947,6 +5959,22 @@ function bootstrapLayer2(): void {
       if (innerBtn && innerBtn !== btn && btn.contains(innerBtn)) return null;
       return btn;
     };
+
+    const modelFocusGuard = new ModelSwitchFocusGuard({
+      domBus,
+      findModelTrigger: () => findLiveModelTrigger(null),
+      findVisibleNativeModelMenu,
+      isNativeModelMenuOpen,
+      isModelLabOpen: () => Boolean(openMlabHost),
+      getComposerEditor: () => findMainComposerAndEditor(null).editor,
+      isEffortBarElement: (el) => Boolean(el?.closest?.(`[${MODEL_MENU_EFFORT_ATTR}]`))
+    });
+    modelFocusGuardRef = modelFocusGuard;
+    modelFocusGuard.start();
+    disposers.push(() => {
+      modelFocusGuard.dispose();
+      if (modelFocusGuardRef === modelFocusGuard) modelFocusGuardRef = null;
+    });
 
     if (CFG.flags.effortSlider && CFG.flags.modelHoldHint !== false) {
       const holdHintCtrl = new ModelHoldHintController({

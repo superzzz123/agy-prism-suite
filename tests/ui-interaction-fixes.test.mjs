@@ -229,3 +229,253 @@ test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模�
   assert.match(clientSrc, /new ScrollAffordanceController\(/);
   assert.match(clientSrc, /scrollAffordanceCtrl\.dispose\(\)/);
 });
+
+test('4. 切换模型焦点滞留修复：切模后释放模型按钮焦点并归还主输入框，拦截键盘误切且保留 Tab 导航', async () => {
+  const {
+    ModelSwitchFocusGuard,
+    shouldBlockModelTriggerKeydown,
+    shouldTransferFocusToComposer
+  } = await importTs('src/cdp-layer/model-focus-guard.ts');
+
+  // 4a. 键盘防误触纯函数矩阵
+  assert.equal(
+    shouldBlockModelTriggerKeydown({
+      key: ' ',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isTriggerFocused: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isWithinReleaseWindow: true,
+      isRecentTabNav: false,
+      wasMouseOrSwitchFocus: true
+    }),
+    'block_and_focus_composer',
+    '刚切换模型后焦点留在按钮上按空格必须拦截并归还主输入框'
+  );
+  assert.equal(
+    shouldBlockModelTriggerKeydown({
+      key: 'Enter',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isTriggerFocused: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isWithinReleaseWindow: false,
+      isRecentTabNav: false,
+      wasMouseOrSwitchFocus: true
+    }),
+    'block_and_focus_composer',
+    '鼠标点选或切换模型残留的非 Tab 焦点按回车必须拦截防止误开/误切模型'
+  );
+  assert.equal(
+    shouldBlockModelTriggerKeydown({
+      key: 'Enter',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isTriggerFocused: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isWithinReleaseWindow: true,
+      isRecentTabNav: true,
+      wasMouseOrSwitchFocus: false
+    }),
+    'passthrough',
+    '用户显式按 Tab 键盘导航至模型按钮后按 Enter 必须放行'
+  );
+  assert.equal(
+    shouldBlockModelTriggerKeydown({
+      key: '/',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      isTriggerFocused: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isWithinReleaseWindow: true,
+      isRecentTabNav: false,
+      wasMouseOrSwitchFocus: true
+    }),
+    'passthrough',
+    '⌘/ 等系统快捷键必须放行'
+  );
+  assert.equal(
+    shouldBlockModelTriggerKeydown({
+      key: 'a',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      isTriggerFocused: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isWithinReleaseWindow: true,
+      isRecentTabNav: false,
+      wasMouseOrSwitchFocus: true
+    }),
+    'focus_composer_only',
+    '模型按钮滞留焦点时输入普通字符应立即把焦点切回主输入框'
+  );
+
+  // 4b. 焦点转移策略：不抢模态框或其他输入框焦点
+  assert.deepEqual(
+    shouldTransferFocusToComposer({
+      activeIsModelTrigger: true,
+      activeIsBodyOrNull: false,
+      hasBlockingModalOrOverlay: false,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isRecentTabNav: false
+    }),
+    { shouldBlurTrigger: true, shouldFocusComposer: true }
+  );
+  assert.deepEqual(
+    shouldTransferFocusToComposer({
+      activeIsModelTrigger: true,
+      activeIsBodyOrNull: false,
+      hasBlockingModalOrOverlay: true,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isRecentTabNav: false
+    }),
+    { shouldBlurTrigger: true, shouldFocusComposer: false }
+  );
+  assert.deepEqual(
+    shouldTransferFocusToComposer({
+      activeIsModelTrigger: false,
+      activeIsBodyOrNull: false,
+      hasBlockingModalOrOverlay: false,
+      isMenuOpen: false,
+      isModelLabOpen: false,
+      isRecentTabNav: false
+    }),
+    { shouldBlurTrigger: false, shouldFocusComposer: false }
+  );
+
+  // 4c. 控制器端到端闭环：模拟原生菜单关闭回焦、思考条切档后关闭菜单、以及滞留焦点敲 Space 拦截
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevHtmlEl = globalThis.HTMLElement;
+  const prevNode = globalThis.Node;
+  const prevElement = globalThis.Element;
+  try {
+    class FakeNode {
+      contains(other) { return other === this; }
+    }
+    class FakeElement extends FakeNode {
+      closest() { return null; }
+      hasAttribute() { return false; }
+      getAttribute() { return null; }
+      getBoundingClientRect() { return { width: 120, height: 32 }; }
+    }
+    class FakeHTMLElement extends FakeElement {
+      constructor(label = '') {
+        super();
+        this.isConnected = true;
+        this.textContent = label;
+        this.blurCount = 0;
+        this.focusCount = 0;
+      }
+      blur() {
+        this.blurCount += 1;
+        if (doc.activeElement === this) doc.activeElement = doc.body;
+      }
+      focus() {
+        this.focusCount += 1;
+        doc.activeElement = this;
+      }
+    }
+
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const addMap = (m, type, fn) => {
+      if (!m.has(type)) m.set(type, new Set());
+      m.get(type).add(fn);
+    };
+    const delMap = (m, type, fn) => m.get(type)?.delete(fn);
+    const emit = (m, type, ev) => {
+      for (const fn of m.get(type) || []) fn(ev);
+    };
+
+    const body = new FakeHTMLElement();
+    const html = new FakeHTMLElement();
+    const trigger = new FakeHTMLElement('Gemini 4 Neon 高');
+    const editor = new FakeHTMLElement();
+    const doc = {
+      body,
+      documentElement: html,
+      activeElement: trigger,
+      querySelectorAll: () => [],
+      addEventListener: (t, fn) => addMap(docListeners, t, fn),
+      removeEventListener: (t, fn) => delMap(docListeners, t, fn)
+    };
+    const win = {
+      addEventListener: (t, fn) => addMap(winListeners, t, fn),
+      removeEventListener: (t, fn) => delMap(winListeners, t, fn)
+    };
+    globalThis.Node = FakeNode;
+    globalThis.Element = FakeElement;
+    globalThis.HTMLElement = FakeHTMLElement;
+    globalThis.document = doc;
+    globalThis.window = win;
+
+    let menuOpen = true;
+    const guard = new ModelSwitchFocusGuard({
+      findModelTrigger: () => trigger,
+      findVisibleNativeModelMenu: () => null,
+      isNativeModelMenuOpen: () => menuOpen,
+      isModelLabOpen: () => false,
+      getComposerEditor: () => editor
+    });
+    guard.start();
+
+    // 菜单展开态切思考档时，绝不提前夺焦
+    guard.notifyModelSwitched({ menuStillOpen: true });
+    assert.equal(doc.activeElement, trigger);
+
+    // 菜单关闭且宿主异步将焦点拉回模型按钮 -> 立即释放并聚焦主输入框
+    menuOpen = false;
+    trigger.textContent = 'Gemini 4 Neon 极高';
+    guard.observeHostModelTransitions();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(doc.activeElement, editor, '切模后应自动把焦点移出模型按钮并聚焦主输入框');
+    assert.ok(trigger.blurCount >= 1);
+
+    // 模拟 Base UI 延迟退场把焦点再次拉回模型按钮，focusin 捕获期立即弹回主输入框
+    doc.activeElement = trigger;
+    emit(docListeners, 'focusin', { target: trigger });
+    assert.equal(doc.activeElement, editor, '保护窗内延迟回焦至模型按钮应立即转回主输入框');
+
+    // 模拟极端竞态下焦点仍在模型按钮且用户敲空格：拦截空格防止重新弹出模型菜单并聚焦输入框
+    doc.activeElement = trigger;
+    let prevented = false;
+    let stopped = false;
+    emit(winListeners, 'keydown', {
+      key: ' ',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      target: trigger,
+      preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; }
+    });
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(doc.activeElement, editor);
+
+    guard.dispose();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.HTMLElement = prevHtmlEl;
+    globalThis.Node = prevNode;
+    globalThis.Element = prevElement;
+  }
+
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.match(clientSrc, /new ModelSwitchFocusGuard\(/);
+  assert.match(clientSrc, /modelFocusGuardRef\?\.notifyModelSwitched\(\{ menuStillOpen: true \}\)/);
+  assert.match(clientSrc, /modelFocusGuardRef\?\.notifyModelLabClosed\(wasSwitched\)/);
+});
