@@ -199,6 +199,26 @@ export interface BranchPillState {
   isDark: boolean;
 }
 
+/** 计算分支/草稿微胶囊的安全屏幕坐标：当原生上下文指示器挂在输入框上沿外侧时优先同行右移或上抬避让。 */
+export function computeBranchPillPosition(
+  composerRect: { left: number; top: number; right: number; width: number },
+  avoidRect?: { left: number; top: number; right: number; bottom: number } | null
+): { left: number; top: number } {
+  const defaultLeft = Math.round(composerRect.left + 12);
+  const defaultTop = Math.max(8, Math.round(composerRect.top - 26));
+  if (!avoidRect) return { left: defaultLeft, top: defaultTop };
+  const overlapsTopEdge =
+    avoidRect.bottom <= composerRect.top + 8 &&
+    avoidRect.bottom >= composerRect.top - 36 &&
+    avoidRect.right > defaultLeft - 4 &&
+    avoidRect.left < defaultLeft + 240;
+  if (!overlapsTopEdge) return { left: defaultLeft, top: defaultTop };
+  if (avoidRect.right + 160 <= composerRect.right) {
+    return { left: Math.round(avoidRect.right + 8), top: defaultTop };
+  }
+  return { left: defaultLeft, top: Math.max(8, Math.round(avoidRect.top - 24)) };
+}
+
 /**
  * 输入框顶部轻量化 Git/Worktree 分支微胶囊 + 未发送草稿一键恢复条（Shadow DOM 隔离，零布局侵入）。
  * @author wangrong
@@ -218,7 +238,11 @@ export class ComposerBranchPillController {
     } = {}
   ) {}
 
-  public update(next: Partial<BranchPillState>, anchorComposer?: HTMLElement | null): void {
+  public update(
+    next: Partial<BranchPillState>,
+    anchorComposer?: HTMLElement | null,
+    avoidRect?: { left: number; top: number; right: number; bottom: number } | null
+  ): void {
     if (this.disposed) return;
     this.state = { ...this.state, ...next };
     const hasBranch = Boolean(this.state.branch.trim());
@@ -242,8 +266,12 @@ export class ComposerBranchPillController {
     if (anchorComposer) {
       const rect = anchorComposer.getBoundingClientRect();
       if (rect.width > 120 && rect.top > 28) {
-        this.host.style.left = `${Math.round(rect.left + 12)}px`;
-        this.host.style.top = `${Math.max(8, Math.round(rect.top - 26))}px`;
+        const pos = computeBranchPillPosition(
+          { left: rect.left, top: rect.top, right: rect.right, width: rect.width },
+          avoidRect
+        );
+        this.host.style.left = `${pos.left}px`;
+        this.host.style.top = `${pos.top}px`;
         this.host.style.display = 'flex';
       } else {
         this.host.style.display = 'none';

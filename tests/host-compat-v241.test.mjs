@@ -74,3 +74,46 @@ test('P0-1 v2.41.1 新对话页展开右侧 Side Panel：舞台水平边界扣�
     cleanSel();
   }
 });
+
+test('P0-2 原生 Context/Quota 指示器（含 v2.41 企业版）：缩放保降档、选择器扩充与顶部胶囊避让', async () => {
+  const { mod: uxMod, cleanup: cleanUx } = await importTsModule('src/cdp-layer/ux-polish.ts');
+  const { mod: selMod, cleanup: cleanSel } = await importTsModule('src/cdp-layer/host-selectors.ts');
+  const { mod: compMod, cleanup: cleanComp } = await importTsModule('src/cdp-layer/composer-enhancements.ts');
+  try {
+    // 1. 缩放宽屏/中屏时原生指示器存在必须保持降档（不再被 ResizeObserver 刷回 full）
+    assert.equal(uxMod.resolveBarDensity(760), 'full');
+    assert.equal(uxMod.resolveBarDensity(760, { nativeIndicatorActive: true }), 'compact');
+    assert.equal(uxMod.resolveBarDensity(520), 'compact');
+    assert.equal(uxMod.resolveBarDensity(520, { nativeIndicatorActive: true }), 'icons');
+    assert.equal(uxMod.resolveBarDensity(320, { nativeIndicatorActive: true }), 'minimal');
+
+    // 2. 企业版 v2.41 context-window-indicator 选择器覆盖
+    const indSel = selMod.buildHostSelector('nativeContextIndicator');
+    assert.match(indSel, /context-window-indicator/);
+    assert.match(indSel, /composer-context-window/);
+
+    // 3. 分支胶囊避让输入框上沿原生指示器（宽裕右移、窄屏上抬）
+    const composerRect = { left: 300, top: 600, right: 900, width: 600 };
+    assert.deepEqual(
+      compMod.computeBranchPillPosition(composerRect, null),
+      { left: 312, top: 574 }
+    );
+    const shiftedRight = compMod.computeBranchPillPosition(composerRect, {
+      left: 306, top: 574, right: 440, bottom: 596
+    });
+    assert.deepEqual(shiftedRight, { left: 448, top: 574 });
+    const shiftedUp = compMod.computeBranchPillPosition(
+      { left: 300, top: 600, right: 560, width: 260 },
+      { left: 306, top: 574, right: 450, bottom: 596 }
+    );
+    assert.deepEqual(shiftedUp, { left: 312, top: 550 });
+
+    // 4. applyBarDensity 内部直接消费 barHost.dataset.nativeIndicator
+    const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
+    assert.match(clientSrc, /const nativeIndicatorActive = barHost\.dataset\.nativeIndicator === '1';\s*const nextDensity = resolveBarDensity\(w, \{ nativeIndicatorActive \}\);/);
+  } finally {
+    cleanUx();
+    cleanSel();
+    cleanComp();
+  }
+});

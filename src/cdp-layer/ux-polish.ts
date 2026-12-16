@@ -4,10 +4,23 @@ import { copyTextFallback } from './l2-utils.js';
 
 export const THOUGHT_SUMMARY_HOST_ID = 'agy-prism-l2-thought-summary';
 
-export function resolveBarDensity(width: number): 'full' | 'compact' | 'icons' | 'minimal' {
-  if (!Number.isFinite(width) || width < 340) return 'minimal';
-  if (width < 440) return 'icons';
-  return width < 560 ? 'compact' : 'full';
+export function resolveBarDensity(
+  width: number,
+  opts?: { nativeIndicatorActive?: boolean }
+): 'full' | 'compact' | 'icons' | 'minimal' {
+  const base: 'full' | 'compact' | 'icons' | 'minimal' =
+    !Number.isFinite(width) || width < 340
+      ? 'minimal'
+      : width < 440
+        ? 'icons'
+        : width < 560
+          ? 'compact'
+          : 'full';
+  if (!opts?.nativeIndicatorActive) return base;
+  // 宿主启用原生 Context/Quota 指示器时始终主动降档，避免缩放或分栏时覆写回 full 造成底栏挤压
+  if (base === 'full') return 'compact';
+  if (base === 'compact') return 'icons';
+  return base;
 }
 
 /** 组合输入期间只保留最新刷新任务，避免打断候选词和宿主编辑状态。@author wangrong */

@@ -17,6 +17,7 @@ import {
 import { resolveContextTone } from '../app-ui/flask-vial.js';
 import {
   buildHostSelector,
+  findNativeComposerIndicatorRect,
   hasNativeComposerIndicator,
   isFloatingComposerElement,
   queryAllHostSelector
@@ -3799,6 +3800,10 @@ function bootstrapLayer2(): void {
       draftStore.clearDraft(cid);
       leftDraftConversations.delete(cid);
     }
+    const needPill = Boolean(branch.trim() || check.preview?.trim());
+    const avoidRect = needPill && lastBranchAnchor
+      ? findNativeComposerIndicatorRect(lastBranchAnchor.parentElement || lastBranchAnchor)
+      : null;
     branchPillCtrl.update(
       {
         branch,
@@ -3806,7 +3811,8 @@ function bootstrapLayer2(): void {
         draftPreview: check.preview,
         isDark: resolveIsDark(activeThemeMode)
       },
-      lastBranchAnchor
+      lastBranchAnchor,
+      avoidRect
     );
   };
 
@@ -5441,7 +5447,8 @@ function bootstrapLayer2(): void {
     // 离屏或布局过渡帧可能返回 0 宽度，须回退到窗口宽度避免宽屏底栏误塌缩为 minimal。
     const rectW = composerEl?.getBoundingClientRect().width ?? 0;
     const w = typeof knownWidth === 'number' && knownWidth > 0 ? knownWidth : rectW > 0 ? rectW : window.innerWidth;
-    const nextDensity = resolveBarDensity(w);
+    const nativeIndicatorActive = barHost.dataset.nativeIndicator === '1';
+    const nextDensity = resolveBarDensity(w, { nativeIndicatorActive });
     if (inner.dataset.density !== nextDensity) {
       inner.dataset.density = nextDensity;
     }
@@ -5781,12 +5788,6 @@ function bootstrapLayer2(): void {
       }
       barHost.dataset.nativeIndicator = nativeIndicatorActive ? '1' : '0';
       applyBarDensity(barHost, composer);
-      if (nativeIndicatorActive) {
-        const innerBar = barHost.shadowRoot?.querySelector<HTMLElement>('.bar');
-        if (innerBar && innerBar.getAttribute('data-density') === 'full') {
-          innerBar.setAttribute('data-density', 'compact');
-        }
-      }
       updateInlineMonitorVisual(barHost);
     }
 

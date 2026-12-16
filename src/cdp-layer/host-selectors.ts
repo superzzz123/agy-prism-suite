@@ -216,13 +216,20 @@ export const HOST_SELECTORS = {
   nativeContextIndicator: {
     id: 'nativeContextIndicator',
     sinceVersion: '2.38',
-    notes: 'v2.38 个人计划可选开启的官方原生上下文与额度指示器',
+    notes: 'v2.38 个人计划与 v2.41 企业版 Appearance 可选开启的官方原生上下文/额度指示器',
     primary: [
       '[data-testid="context-usage-indicator"]',
+      '[data-testid="context-window-indicator"]',
       '[data-testid="composer-context-indicator"]',
+      '[data-testid="composer-context-window"]',
       '[data-testid="quota-usage-indicator"]'
     ],
-    fallback: ['[data-testid="context-meter"]', '[data-testid="composer-quota-pill"]'],
+    fallback: [
+      '[data-testid="context-meter"]',
+      '[data-testid="context-window-usage"]',
+      '[data-testid="composer-quota-pill"]',
+      '[aria-label*="Context window" i]'
+    ],
     structural: []
   },
   nativeVoiceButton: {
@@ -396,14 +403,33 @@ export function isFloatingComposerElement(el: Element | null | undefined): boole
   }
 }
 
-/** 探测输入框内是否启用了 Antigravity v2.38 官方原生上下文/额度指示器 */
+/** 获取输入框区域可见的官方原生上下文/额度指示器矩形（排除插件自身注入节点，无或不可见返回 null） */
+export function findNativeComposerIndicatorRect(
+  composerEl: ParentNode | null | undefined
+): { left: number; top: number; right: number; bottom: number; width: number; height: number } | null {
+  if (!composerEl) return null;
+  const candidates = queryAllHostSelector<HTMLElement>(composerEl, 'nativeContextIndicator', false);
+  for (const el of candidates) {
+    if (el.closest?.('[data-agy-prism-inline-bar], [id^="agy-prism-"]')) continue;
+    const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (!rect) return { left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 };
+    if (rect.width > 0 && rect.height > 0) {
+      return {
+        left: rect.left,
+        top: rect.top,
+        right: typeof rect.right === 'number' ? rect.right : rect.left + rect.width,
+        bottom: typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height,
+        width: rect.width,
+        height: rect.height
+      };
+    }
+  }
+  return null;
+}
+
+/** 探测输入框内是否启用了 Antigravity v2.38+ / v2.41 企业版官方原生上下文/额度指示器 */
 export function hasNativeComposerIndicator(composerEl: ParentNode | null | undefined): boolean {
-  if (!composerEl) return false;
-  const hit = queryHostSelector<HTMLElement>(composerEl, 'nativeContextIndicator', false);
-  if (!hit) return false;
-  const rect = typeof hit.element.getBoundingClientRect === 'function' ? hit.element.getBoundingClientRect() : null;
-  if (!rect) return true;
-  return rect.width > 0 && rect.height > 0;
+  return findNativeComposerIndicatorRect(composerEl) !== null;
 }
 
 /** 探测 v2.39 Forked from 顶栏占用的额外顶部安全底边（无横幅返回 null） */
