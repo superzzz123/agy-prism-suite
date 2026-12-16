@@ -2,7 +2,12 @@ import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode, ProjectFolder
 import { UUID_PROJECT_KEY_RE, isPathLikeProjectKey, normalizeUuidProjectKey, normalizeWorkspacePathKey } from '../shared/path-key.js';
 import { cdpT, getCdpLocale, isCdpEnglish } from '../i18n/cdp-i18n.js';
 import { queryHostSelector } from './host-selectors.js';
-import { resolveLayer2SurfacePalette, type Layer2SurfacePalette } from './prism-fx.js';
+import {
+  buildNativeSidebarRowCss,
+  resolveLayer2SurfacePalette,
+  resolveNativeSidebarPalette,
+  type Layer2SurfacePalette
+} from './prism-fx.js';
 import { escapeHtml, estimatePreviewTokens, resolveSpaceTheme, QUICK_PREVIEW_HOST_ID } from './quick-preview.js';
 import type { QuickLookOpenRequest, QuickLookThemeOverride } from './quick-preview.js';
 
@@ -11,8 +16,17 @@ export const EDGE_DOCK_HOST_ID = 'agy-prism-l2-edge-dock';
 export const DROPZONE_HOST_ID = 'agy-prism-l2-drag-dropzone';
 export const SIDEBAR_BADGE_ATTR = 'data-agy-prism-sidebar-badge';
 export const SIDEBAR_ACTIVE_ATTR = 'data-agy-prism-sidebar-active';
+export const SIDEBAR_MANAGED_ATTR = 'data-agy-prism-sidebar-managed';
+export const SIDEBAR_STATE_ATTR = 'data-agy-prism-sidebar-state';
+export const SIDEBAR_COMPACT_ATTR = 'data-agy-prism-sidebar-compact';
+export const NATIVE_TIME_ATTR = 'data-agy-prism-native-time';
+export const NATIVE_TIME_HIDDEN_ATTR = 'data-agy-prism-native-time-hidden';
+export const NATIVE_UNREAD_HIDDEN_ATTR = 'data-agy-prism-native-unread-hidden';
 export const SIDEBAR_LOCATE_PULSE_ATTR = 'data-agy-prism-locate-pulse';
 export const SIDEBAR_TREE_HOST_ID = 'agy-prism-l2-sidebar-tree';
+export const NATIVE_ROW_TOOLTIP_HOST_ID = 'agy-prism-l2-native-row-tip';
+const NATIVE_ROW_TOOLTIP_SR_ID = 'agy-prism-l2-native-row-tip-sr';
+const NATIVE_ROW_TIP_DELAY_MS = 480;
 export const SIDEBAR_TREE_BASE_Z_INDEX = 25;
 export const SIDEBAR_TREE_MAX_Z_INDEX = 45;
 export const SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX = 95;
@@ -55,12 +69,13 @@ export interface SidebarHeaderClearance {
   toolbarHeight: number;
   padLeft: number;
   padRight: number;
-  compactTier: 'full' | 'icon' | 'tight';
+  compactTier: 'full' | 'short' | 'icon' | 'tight';
 }
 
 /**
- * 动态探测侧栏顶部宿主 section-header 的左右占用区间，确保插件「列表/分区」切换胶囊
+ * 动态探测侧栏顶部宿主 section-header 的左右占用区间，确保插件「原生列表 / 分区」页签与定位按钮
  * 永不遮挡宿主左侧分组标题与右侧原生操作按钮（含新建项目与自定义侧边栏分组/排序按钮）。
+ * 中段空间不足时按 full（原生列表）→ short（列表）→ icon → tight 逐级收缩。
  * @author wangrong
  */
 export function resolveSidebarHeaderClearance(
@@ -69,11 +84,12 @@ export function resolveSidebarHeaderClearance(
 ): SidebarHeaderClearance {
   const rect = anchorRect ?? anchor?.getBoundingClientRect?.();
   if (!rect || !Number.isFinite(rect.width) || rect.width <= 0) {
-    return { toolbarHeight: 29, padLeft: 64, padRight: 60, compactTier: 'full' };
+    return { toolbarHeight: 29, padLeft: 64, padRight: 52, compactTier: 'full' };
   }
   let toolbarHeight = 29;
-  let desiredLeft = 64;
-  let padRight = 60;
+  const baseLeft = rect.width <= 355 ? 55 : 64;
+  let desiredLeft = baseLeft;
+  let padRight = rect.width <= 355 ? 46 : 52;
 
   // 定位当前位于侧栏顶部的宿主 section-header（兼容 Projects / Conversations / Pinned / 自定义分组 / Status）
   const headers = typeof anchor?.querySelectorAll === 'function'
@@ -94,7 +110,7 @@ export function resolveSidebarHeaderClearance(
   if (topHeader) {
     const hr = topHeader.getBoundingClientRect?.();
     if (hr && hr.height >= 20 && hr.height <= 40) {
-      toolbarHeight = Math.max(29, Math.min(40, Math.ceil(hr.height) + 2));
+      toolbarHeight = Math.max(29, Math.min(40, Math.round(hr.height)));
     }
     const titleEl = typeof topHeader.querySelector === 'function'
       ? (topHeader.querySelector<HTMLElement>('h2')?.querySelector<HTMLElement>('button')
@@ -103,7 +119,7 @@ export function resolveSidebarHeaderClearance(
       : null;
     const tr = titleEl?.getBoundingClientRect?.();
     if (tr && tr.width > 0 && tr.right > rect.left) {
-      desiredLeft = Math.max(64, Math.ceil(tr.right - rect.left) + 6);
+      desiredLeft = Math.max(baseLeft, Math.ceil(tr.right - rect.left) + 8);
     }
     const actionEls = typeof topHeader.querySelectorAll === 'function'
       ? [...topHeader.querySelectorAll<HTMLElement>(SIDEBAR_NATIVE_HEADER_ACTIONS_SELECTOR)]
@@ -118,17 +134,21 @@ export function resolveSidebarHeaderClearance(
       }
     }
     if (Number.isFinite(minActionLeft)) {
-      padRight = Math.max(60, Math.ceil(rect.right - minActionLeft) + 6);
+      padRight = Math.max(38, Math.ceil(rect.right - minActionLeft) + 4);
     }
   }
 
-  // 根据剩余中段安全通道自适应压缩切换器，永远优先保全右侧原生分组/排序按钮不被挤压覆盖。
-  const fullGroupWidth = 136;
+  // 根据剩余中段安全通道自适应压缩页签（原生列表 → 列表 → 仅图标 → 紧凑图标），永远优先保全右侧原生按钮。
+  const fullGroupWidth = isCdpEnglish() ? 204 : 176;
+  const shortGroupWidth = 136;
   const iconGroupWidth = 82;
   const tightGroupWidth = 68;
   const availableMid = rect.width - desiredLeft - padRight;
   if (availableMid >= fullGroupWidth) {
     return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'full' };
+  }
+  if (availableMid >= shortGroupWidth) {
+    return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'short' };
   }
   if (availableMid >= iconGroupWidth) {
     return { toolbarHeight, padLeft: desiredLeft, padRight, compactTier: 'icon' };
@@ -249,6 +269,17 @@ export function resolveSidebarWidthTier(widthPx: number): SidebarWidthTier {
   if (widthPx < 380) return 'md';
   if (widthPx < 430) return 'lg';
   return 'xl';
+}
+
+/** 原生会话列表基于容器宽度的对齐与缩进档位（355px 收紧，220px 极窄再收紧）。 */
+export type NativeSidebarLayoutTier = 'wide' | 'narrow' | 'xs';
+
+/** 解析原生列表布局档位：>355px 标准间距，<=355px 收紧，<=220px 极窄模式。 */
+export function resolveNativeSidebarLayoutTier(widthPx: number): NativeSidebarLayoutTier {
+  if (!Number.isFinite(widthPx) || widthPx <= 0) return 'wide';
+  if (widthPx <= 220) return 'xs';
+  if (widthPx <= 355) return 'narrow';
+  return 'wide';
 }
 
 /** 查询中的筛选前缀和普通关键词。@author wangrong */
@@ -1160,6 +1191,11 @@ const SPACE_ICON_PATHS = {
   ptReset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>',
   ptClock: '<circle cx="12" cy="12" r="9"></circle><path d="M12 6v6l4 2"></path>',
   ptTray: '<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" fill="currentColor" fill-opacity=".07"></path><path d="M3.5 13h4.5l1.4 2.2h5.2L16 13h4.5"></path>',
+  ntWave: '<path d="M3 11v2m4-7v12m5-15v18m5-14v10m4-7v4" stroke-width="2.45"></path>',
+  ntApproval: '<path d="m4 12 5 5 11-11"></path><circle cx="12" cy="12" r="10"></circle>',
+  ntInput: '<path d="M8 10h8m-8 4h5M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"></path>',
+  ntIssue: '<circle cx="12" cy="12" r="9"></circle><path d="M12 7.5v5m0 4h.01" stroke-width="2"></path>',
+  ntPause: '<circle cx="12" cy="12" r="9"></circle><path d="M9.5 9v6m5-6v6"></path>',
 };
 
 /** 分区可选内置矢量图标（不按中文名称硬编码，供图标选择器与用户自定义选用）。@author wangrong */
@@ -1320,6 +1356,7 @@ function sidebarCss(
   const dropzoneCss = `.dropzone{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px;max-width:96vw;transition:transform 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms cubic-bezier(0.2, 0, 0, 1)}.dropzone button{display:flex;align-items:center;gap:8px;padding:14px;white-space:nowrap;border-radius:8px;background:var(--raised)}.dropzone button span{text-align:left}.dropzone small{display:block;font-size:10px;color:var(--muted)}.dropzone>.muted{grid-column:1/-1}.dropzone[data-closing=true]{opacity:0;transform:translateY(14px)}.ghost{position:absolute;left:0;top:0;border:1px solid var(--accent);background:var(--panel);border-radius:8px;padding:6px 12px;pointer-events:none;transform:translateY(-150%)}
     @media(max-width:480px){.dropzone{gap:3px;padding:6px}.dropzone button{font-size:10px;padding:10px 6px}}`;
   // 新版分区树样式限定在 SIDEBAR_TREE_HOST_ID 内：保留 native 模式透明避让顶栏，tree 模式与宿主侧栏统一底色。
+  const nativePal = resolveNativeSidebarPalette(themeMode, theme.isDark, accentPreset, theme);
   const useDefaultLightPalette = !theme.isDark && !accentPreset && (themeMode === 'host' || themeMode === 'crystal');
   const isNeutralLight = !theme.isDark && (themeMode === 'host' || themeMode === 'crystal');
   // 统一侧栏背景来源：面板直接沿用 --sidebar-bg（宿主优先 --sidebar，Prism 主题使用各自 sidebarBg），顶栏与滚动区透出同一底色。
@@ -1425,6 +1462,20 @@ function sidebarCss(
       --pt-readout-bg:${theme.isDark ? '#1e2230' : '#303448'};
       --pt-readout-fg:#ffffff;
       --pt-ease:cubic-bezier(.22,1,.36,1);
+      --nt-ink:${nativePal.ink};
+      --nt-muted:${nativePal.muted};
+      --nt-icon:${nativePal.icon};
+      --nt-line:${nativePal.line};
+      --nt-accent:${nativePal.accent};
+      --nt-tab-line:${nativePal.tabLine};
+      --nt-hover:${nativePal.hoverBg};
+      --nt-focus-ring:${nativePal.focusRing};
+      --nt-pop-bg:${nativePal.popBg};
+      --nt-pop-bd:${nativePal.popBorder};
+      --nt-pop-shadow:${nativePal.popShadow};
+      --nt-running:${nativePal.running};
+      --nt-waiting:${nativePal.waiting};
+      --nt-issue:${nativePal.issue};
       color-scheme:${theme.isDark ? 'dark' : 'light'};
     }
     .sidebar-tree{position:relative;height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;pointer-events:none;container:sidebar-tree / inline-size;font:13px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--pt-ink);-webkit-font-smoothing:antialiased}
@@ -1432,25 +1483,46 @@ function sidebarCss(
     :where(.tree-panel) button{cursor:pointer;display:flex;align-items:center;justify-content:center;white-space:nowrap;gap:6px;user-select:none;-webkit-user-select:none;transition:background .14s ease,color .14s ease,box-shadow .14s ease}
     :where(.tree-panel) :is(button,input,summary):focus-visible{outline:2px solid var(--pt-focus-ring);outline-offset:-2px}
     :where(.tree-panel) button:disabled{color:var(--pt-light);opacity:.6;cursor:default;background:transparent}
-    /* native 模式保留透明避让胶囊，绝不拦截宿主左右原生控件与虚拟列表 */
-    .tree-toolbar{position:relative;height:var(--toolbar-height,29px);min-height:var(--toolbar-height,29px);padding:1px var(--toolbar-pad-right,60px) 6px var(--toolbar-pad-left,64px);display:flex;align-items:center;justify-content:flex-start;gap:4px;background:transparent;pointer-events:none}
-    .tree-mode-group{display:inline-flex;align-items:center;gap:4px;flex:none;pointer-events:auto}
-    .tree-toolbar button{padding:0 6px;line-height:1;font-size:11px;border:0;background:transparent}
-    .tree-toolbar [role=tablist]{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:2px;flex:none;height:22px;background:var(--ap-seg-track);border:0;padding:2px;border-radius:999px;pointer-events:auto}
-    .tree-toolbar [role=tab]{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:46px;padding:0 8px;border:0;border-radius:999px;font-size:11px;font-weight:500;line-height:1;color:var(--ap-label-2);white-space:nowrap;transition:background 140ms var(--ap-spring),color 140ms ease,box-shadow 140ms ease}
-    .tree-toolbar [role=tab] .view-tab-ico{opacity:.78;transition:opacity 120ms ease}
-    .tree-toolbar [role=tab]:hover{color:var(--text)}
-    .tree-toolbar [role=tab]:hover .view-tab-ico{opacity:1}
-    .tree-toolbar [aria-selected=true]{background:var(--ap-seg-thumb);color:var(--text);font-weight:600;box-shadow:var(--ap-seg-shadow)}
-    .tree-toolbar [aria-selected=true] .view-tab-ico{opacity:1}
-    .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--ap-label-2);pointer-events:auto;transition:background 120ms ease,color 120ms ease,transform 120ms var(--ap-spring)}
-    .tree-toolbar .tree-locate-btn:hover{color:var(--pt-accent);background:var(--ap-hover)}
-    .tree-toolbar .tree-locate-btn:active{transform:scale(0.92)}
+    /* native 模式保留透明避让顶栏：「原生列表 / 分区」图标文字页签 + 2px 激活底线 + 右靠定位按钮，零遮挡宿主左右原生操作 */
+    .tree-toolbar{--nt-edge:18px;--nt-right:18px;position:relative;height:var(--toolbar-height,29px);min-height:var(--toolbar-height,29px);padding:0 var(--toolbar-pad-right,52px) 0 var(--toolbar-pad-left,64px);display:flex;align-items:stretch;justify-content:space-between;gap:6px;background:transparent;pointer-events:none}
+    .tree-toolbar::after{content:'';position:absolute;height:1px;bottom:0;left:var(--nt-edge);right:var(--nt-right);background:var(--nt-line);pointer-events:none}
+    .tree-mode-group{display:flex;align-items:stretch;justify-content:space-between;gap:8px;flex:1;min-width:0;pointer-events:none}
+    .tree-toolbar button{padding:0;line-height:1;font-size:12.5px;border:0;border-radius:0;background:transparent;cursor:pointer}
+    .tree-toolbar [role=tablist]{display:inline-flex;align-items:stretch;gap:18px;flex:none;height:100%;background:transparent;border:0;padding:0;border-radius:0;pointer-events:auto}
+    .tree-toolbar [role=tab]{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:100%;min-width:24px;padding:0;border:0;border-radius:0;background:transparent;font-size:12.5px;font-weight:500;line-height:1;color:var(--nt-icon);white-space:nowrap;transition:color 120ms ease}
+    .tree-toolbar [role=tab] .view-tab-ico{opacity:1;flex:none}
+    .tree-toolbar [role=tab]:hover{color:var(--nt-accent)}
+    .tree-toolbar [role=tab]:focus-visible,.tree-toolbar .tree-locate-btn:focus-visible{outline:2px solid var(--nt-focus-ring);outline-offset:-2px;border-radius:6px}
+    .tree-toolbar [role=tab][aria-selected=true]{background:transparent;color:var(--nt-accent);font-weight:600;box-shadow:none}
+    .tree-toolbar [role=tab][aria-selected=true]::after{content:'';position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:2px;background:var(--nt-tab-line);z-index:1}
+    .tree-toolbar .tab-label-short{display:none}
+    .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;align-self:center;margin-left:auto;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--nt-icon);pointer-events:auto;flex:none;transition:background-color 120ms ease,color 120ms ease}
+    .tree-toolbar .tree-locate-btn:hover{color:var(--nt-ink);background:var(--nt-hover)}
+    .tree-toolbar .tree-locate-btn:active{transform:scale(0.94)}
+    .sidebar-tree[data-toolbar-compact=short] .tree-toolbar .tab-label-full{display:none}
+    .sidebar-tree[data-toolbar-compact=short] .tree-toolbar .tab-label-short{display:inline}
+    .sidebar-tree[data-toolbar-compact=short] .tree-toolbar [role=tablist]{gap:14px}
     .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab] span,.sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab] span{display:none}
-    .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab]{min-width:24px;padding:0 5px}
-    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab]{min-width:20px;padding:0 3px}
-    .sidebar-tree[data-toolbar-compact=tight] .tree-mode-group{gap:2px}
-    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar .tree-locate-btn{width:20px;height:20px}
+    .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tablist]{gap:8px}
+    .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab]{width:26px;min-width:26px;padding:0}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tablist]{gap:4px}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab]{width:22px;min-width:22px;padding:0}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-mode-group{gap:4px}
+    .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar .tree-locate-btn{width:24px;height:24px}
+    @container sidebar-tree (max-width: 355px){
+      .tree-toolbar{--nt-edge:14px;--nt-right:14px}
+      .tree-toolbar [role=tablist]{gap:15px}
+    }
+    @container sidebar-tree (max-width: 285px){
+      .tree-toolbar [role=tab] span{display:none}
+      .tree-toolbar [role=tablist]{gap:8px}
+      .tree-toolbar [role=tab]{width:26px;min-width:26px}
+    }
+    @container sidebar-tree (max-width: 220px){
+      .tree-toolbar{--nt-edge:11px;--nt-right:11px}
+      .tree-toolbar [role=tablist]{gap:3px}
+      .tree-toolbar .tree-locate-btn{width:24px;height:24px}
+    }
     .sidebar-tree[data-mode=native]{background:transparent}
     .sidebar-tree[data-mode=native] .tree-toolbar{background:transparent;pointer-events:none}
     .sidebar-tree[data-mode=native] .tree-panel{display:none}
@@ -1849,6 +1921,23 @@ function sidebarCss(
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
     @media(hover:none){.tree-actions .pt-focus-btn{opacity:1;pointer-events:auto}.tree-session .pt-right.pt-repeat{opacity:1}}
     @keyframes locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--pt-accent) 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,var(--pt-accent) 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
+  const nativeTipCss = `:host{--nt-ink:${nativePal.ink};--nt-muted:${nativePal.muted};--nt-icon:${nativePal.icon};--nt-accent:${nativePal.accent};--nt-pop-bg:${nativePal.popBg};--nt-pop-bd:${nativePal.popBorder};--nt-pop-shadow:${nativePal.popShadow};--nt-running:${nativePal.running};--nt-waiting:${nativePal.waiting};--nt-issue:${nativePal.issue};font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;color-scheme:${nativePal.isDark ? 'dark' : 'light'}}
+    .native-row-tip{position:fixed;z-index:1;background:var(--nt-pop-bg);color:var(--nt-ink);box-shadow:var(--nt-pop-shadow);border-radius:10px;border:1px solid var(--nt-pop-bd);pointer-events:none;min-width:min(195px,calc(100vw - 20px));max-width:min(315px,calc(var(--tip-max-w,340px) - 20px));width:max-content;padding:10px 12px;line-height:1.5;overflow-wrap:anywhere}
+    .native-row-tip strong{font-size:12.5px;font-weight:500;display:block;color:var(--nt-ink);margin-bottom:4px}
+    .native-row-tip .path,.native-row-tip .detail,.native-row-tip .tags{display:flex;align-items:center}
+    .native-row-tip .path{font-size:12px;color:var(--nt-ink);gap:6px;margin-top:0}
+    .native-row-tip .path span{min-width:0;white-space:normal}
+    .native-row-tip .path svg{color:var(--nt-icon);flex:none}
+    .native-row-tip .detail{font-size:11.5px;color:var(--nt-muted);flex-wrap:wrap;gap:3px 7px;margin-top:4px}
+    .native-row-tip .detail:first-child{margin-top:0}
+    .native-row-tip[data-has-path="true"] .detail,.native-row-tip[data-has-path="true"] .tags{padding-left:20px}
+    .native-row-tip .split{display:inline-block;width:2px;height:2px;background:currentColor;opacity:.65;border-radius:50%;flex:none}
+    .native-row-tip .state-unread{color:var(--nt-accent);font-weight:500}
+    .native-row-tip .state-running{color:var(--nt-running);font-weight:500}
+    .native-row-tip .state-waiting{color:var(--nt-waiting);font-weight:500}
+    .native-row-tip .state-error{color:var(--nt-issue);font-weight:500}
+    .native-row-tip .tags{flex-wrap:wrap;gap:4px;margin-top:5px}
+    .native-row-tip .tip-tag{display:inline-block;font-size:10.5px;line-height:15px;padding:0 5px;border-radius:5px;color:var(--nt-muted);background:color-mix(in srgb,var(--nt-ink) 6%,transparent);border:1px solid color-mix(in srgb,var(--nt-ink) 9%,transparent);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`;
   const motionCss = `@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
     ${motion === 'off' ? '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}' : ''}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}`;
@@ -1857,8 +1946,113 @@ function sidebarCss(
   if (!hostId || hostId === EDGE_DOCK_HOST_ID) parts.push(hostId ? statusCss : '', folderSharedCss, edgeCss);
   if (!hostId || hostId === DROPZONE_HOST_ID) parts.push(dropzoneCss);
   if (!hostId || hostId === SIDEBAR_TREE_HOST_ID) parts.push(hostId ? statusCss : '', hostId ? folderSharedCss : '', treeCss);
+  if (hostId === NATIVE_ROW_TOOLTIP_HOST_ID) parts.push(nativeTipCss);
   parts.push(motionCss);
   return parts.filter(Boolean).join('\n');
+}
+
+const NATIVE_RELATIVE_TIME_RE = /^(?:\d+\s*(?:s|sec|m|min|h|hr|d|w|wk|mo|y|yr|秒|分|分钟|分鐘|小时|小時|天|日|周|週|月|年)(?:\s*(?:ago|前))?|just now|刚刚|剛剛|yesterday|昨天|\d{1,2}:\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)$/i;
+const NATIVE_UNREAD_DOT_SIZE_CLASS_RE = /(?:^|\s)(?:w|h|size)-(?:1\.5|2|2\.5|\[(?:[4-9]|1[0-2])px\])(?:\s|$)/;
+const NATIVE_UNREAD_DOT_COLOR_CLASS_RE = /\bbg-(?:blue|sky|indigo|primary|accent|violet|cyan|brand)/i;
+
+function isLiveNativeState(state: RadarSessionState): boolean {
+  return state === 'running'
+    || state === 'waiting_approval'
+    || state === 'waiting_input'
+    || state === 'error'
+    || state === 'stalled';
+}
+
+function nativeLiveGlyph(state: RadarSessionState): keyof typeof SPACE_ICON_PATHS | null {
+  if (state === 'running') return 'ntWave';
+  if (state === 'waiting_approval') return 'ntApproval';
+  if (state === 'waiting_input') return 'ntInput';
+  if (state === 'error') return 'ntIssue';
+  if (state === 'stalled') return 'ntPause';
+  return null;
+}
+
+function isInsideManagedBadge(node: Element | null | undefined): boolean {
+  return Boolean(node && typeof node.closest === 'function' && node.closest(`[${SIDEBAR_BADGE_ATTR}]`));
+}
+
+function findNativeTitleNode(row: HTMLElement): HTMLElement | null {
+  const explicit = row.querySelector<HTMLElement>('[data-testid="conversation-title"]');
+  if (explicit && !isInsideManagedBadge(explicit)) return explicit;
+  for (const cand of row.querySelectorAll<HTMLElement>('a[href*="/c/"] span.truncate, a[href*="/c/"] p.truncate, span.truncate, p.truncate')) {
+    if (isInsideManagedBadge(cand) || cand.closest?.('button')) continue;
+    return cand;
+  }
+  const link = row.querySelector<HTMLElement>('a[href*="/c/"]');
+  return link && !isInsideManagedBadge(link) ? link : null;
+}
+
+function findNativeTimeNode(row: HTMLElement, titleNode: HTMLElement | null): HTMLElement | null {
+  for (const cand of row.querySelectorAll<HTMLElement>('time, [data-testid*="time"]')) {
+    if (isInsideManagedBadge(cand)) continue;
+    return cand;
+  }
+  for (const cand of row.querySelectorAll<HTMLElement>('span, div, p')) {
+    if (isInsideManagedBadge(cand) || cand.closest?.('button')) continue;
+    if (titleNode && (cand === titleNode || titleNode.contains(cand) || cand.contains(titleNode))) continue;
+    if (cand.children && cand.children.length > 0) continue;
+    const text = (cand.textContent ?? '').trim();
+    if (text && text.length <= 16 && NATIVE_RELATIVE_TIME_RE.test(text)) return cand;
+  }
+  return null;
+}
+
+function findNativeUnreadDot(row: HTMLElement, titleNode: HTMLElement | null, timeNode: HTMLElement | null): HTMLElement | null {
+  for (const cand of row.querySelectorAll<HTMLElement>('[data-testid*="unread"], [data-unread-dot], [aria-label*="unread"], [aria-label*="Unread"], [aria-label*="未读"], [aria-label*="未讀"]')) {
+    if (isInsideManagedBadge(cand) || cand.closest?.('button')) continue;
+    if (cand === timeNode || (timeNode && (timeNode.contains(cand) || cand.contains(timeNode)))) continue;
+    if (titleNode && (cand === titleNode || cand.contains(titleNode))) continue;
+    return cand;
+  }
+  for (const cand of row.querySelectorAll<HTMLElement>('span, div, i')) {
+    if (isInsideManagedBadge(cand) || cand.closest?.('button')) continue;
+    if (cand === timeNode || (timeNode && (timeNode.contains(cand) || cand.contains(timeNode)))) continue;
+    if (titleNode && (cand === titleNode || titleNode.contains(cand) || cand.contains(titleNode))) continue;
+    if ((cand.children && cand.children.length > 0) || (cand.textContent ?? '').trim().length > 0) continue;
+    const cls = typeof cand.className === 'string' ? cand.className : '';
+    const inlineStyle = cand.getAttribute?.('style') ?? '';
+    const isRoundClass = /\brounded-full\b/.test(cls) || /border-radius\s*:\s*(?:50%|999)/i.test(inlineStyle);
+    const rect = cand.getBoundingClientRect?.();
+    const hasRectSize = Boolean(rect && rect.width >= 4 && rect.width <= 12 && rect.height >= 4 && rect.height <= 12 && Math.abs(rect.width - rect.height) <= 2);
+    const hasClassSize = NATIVE_UNREAD_DOT_SIZE_CLASS_RE.test(cls);
+    const hasInlineSize = /(?:^|;)\s*width\s*:\s*(?:[4-9]|1[0-2])px/i.test(inlineStyle) && /(?:^|;)\s*height\s*:\s*(?:[4-9]|1[0-2])px/i.test(inlineStyle);
+    if (!isRoundClass || !(hasRectSize || hasClassSize || hasInlineSize)) continue;
+    const afterTitle = !titleNode || typeof titleNode.compareDocumentPosition !== 'function'
+      || Boolean(titleNode.compareDocumentPosition(cand) & 4);
+    if (afterTitle || NATIVE_UNREAD_DOT_COLOR_CLASS_RE.test(cls)) return cand;
+  }
+  return null;
+}
+
+function findNativeActionSlot(row: HTMLElement): HTMLElement | null {
+  return row.querySelector<HTMLElement>('button[data-testid="conversation-kebab"], button[aria-haspopup="menu"]');
+}
+
+function hasVisibleHostTooltipOrMenu(): boolean {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+  for (const node of document.querySelectorAll<HTMLElement>('[role="tooltip"], [role="menu"], [data-testid="customize-sidebar-menu"]')) {
+    if (node.id?.startsWith('agy-prism-') || node.closest?.('[id^="agy-prism-"]')) continue;
+    if (node.hidden || node.getAttribute('aria-hidden') === 'true' || node.getAttribute('data-state') === 'closed') continue;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(node);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05) continue;
+      } catch { /* 忽略样式读取失败 */ }
+    }
+    const r = node.getBoundingClientRect?.();
+    if (!r || (r.width === 0 && r.height === 0)) {
+      // 在无真实布局的测试 DOM 中，若明确挂载了未隐藏的宿主 tooltip 且有文本内容，也予以礼让。
+      if (node.getAttribute('role') === 'tooltip' && (node.textContent ?? '').trim().length > 0) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function hostRowInfo(row: HTMLElement): { conversationId: string; title: string } | null {
@@ -1867,7 +2061,7 @@ function hostRowInfo(row: HTMLElement): { conversationId: string; title: string 
   const match = (link?.getAttribute('href') ?? '').match(/\/c\/([a-zA-Z0-9_-]+)/);
   const conversationId = match?.[1] ?? row.getAttribute('data-cascade-id') ?? row.getAttribute('data-conversation-id');
   if (!conversationId) return null;
-  const titleNode = row.querySelector<HTMLElement>('[data-testid="conversation-title"], span.truncate, p.truncate') || link;
+  const titleNode = findNativeTitleNode(row) || link;
   const title = (titleNode?.textContent ?? row.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
   return { conversationId, title: title || conversationId.slice(0, 8) };
 }
@@ -1898,8 +2092,24 @@ export class SidebarSwitcherController {
   private readonly hostCleanups = new Map<string, Array<() => void>>();
   private readonly cleanups: Array<() => void> = [];
   private readonly badges = new Map<HTMLElement, { badge: HTMLElement; signature: string }>();
+  private readonly managedRows = new Map<HTMLElement, {
+    conversationId: string;
+    timeNode: HTMLElement | null;
+    unreadDot: HTMLElement | null;
+    signature: string;
+  }>();
   private readonly activeRows = new Set<HTMLElement>();
   private badgeStyle: HTMLStyleElement | null = null;
+  private nativeLayoutTier: NativeSidebarLayoutTier = 'wide';
+  private nativeTipTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeTipRow: HTMLElement | null = null;
+  private nativeTipTitleEl: HTMLElement | null = null;
+  private nativeTipConversationId = '';
+  private nativeTipDescribedEl: HTMLElement | null = null;
+  private nativeTipPrevDescribedBy: string | null = null;
+  private nativeTipSrNode: HTMLElement | null = null;
+  private lastInputWasKeyboard = false;
+  private readonly savedNativeTitles = new Map<HTMLElement, string>();
   private observer: MutationObserver | null = null;
   private observedSidebar: HTMLElement | null = null;
   private syncQueued = false;
@@ -1939,6 +2149,7 @@ export class SidebarSwitcherController {
   private lastTreeHtml = '';
   private dataLoaded = false;
   private sidebarAnchor: HTMLElement | null = null;
+  private lastSidebarRect: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private sidebarWidthTier: SidebarWidthTier = 'xl';
   private projectOpen = new Map<string, boolean>();
@@ -2016,16 +2227,22 @@ export class SidebarSwitcherController {
     this.listen(document, 'keydown', (event) => this.onKey(event as KeyboardEvent), true);
     this.listen(document, 'pointerdown', (event) => this.onOutside(event), true);
     this.listen(document, 'click', (event) => this.onHostNativeCustomizeClick(event as MouseEvent), { capture: true, passive: true });
+    this.listen(document, 'contextmenu', () => this.hideNativeRowTooltip(), { capture: true, passive: true });
+    this.listen(document, 'pointerover', (event) => this.onNativeRowPointerOver(event as PointerEvent), { passive: true });
+    this.listen(document, 'pointerout', (event) => this.onNativeRowPointerOut(event as PointerEvent), { passive: true });
+    this.listen(document, 'focusin', (event) => this.onNativeRowFocusIn(event as FocusEvent), { passive: true });
+    this.listen(document, 'focusout', (event) => this.onNativeRowFocusOut(event as FocusEvent), { passive: true });
     this.listen(document, 'dragover', (event) => this.onDragOver(event as DragEvent));
     this.listen(document, 'dragleave', (event) => this.onDragLeave(event as DragEvent));
     this.listen(document, 'drop', (event) => this.onDrop(event as DragEvent));
     this.listen(document, 'dragend', () => this.finishDrag());
     this.listen(document, 'pointerup', () => this.releaseTreePointer(true), true);
     this.listen(document, 'pointercancel', () => this.releaseTreePointer(), true);
-    this.listen(window, 'blur', () => { this.composing = false; this.releaseTreePointer(); this.finishDrag(); });
+    this.listen(window, 'blur', () => { this.composing = false; this.releaseTreePointer(); this.finishDrag(); this.hideNativeRowTooltip(); });
     // Leading+Trailing 50ms 节流：首次 resize 立即同步更新几何，连续拖拽窗口合并尾帧避免高频强回流。
     this.listen(window, 'resize', () => {
       if (this.resizeThrottleTimer === null) {
+        this.hideNativeRowTooltip();
         this.closeHeaderMenu(false);
         this.closeProjectStatusMenu(false);
         this.closeFolderActionMenu(false);
@@ -2035,6 +2252,7 @@ export class SidebarSwitcherController {
           this.resizeThrottleTimer = null;
           if (!this.disposed && this.resizeThrottlePending) {
             this.resizeThrottlePending = false;
+            this.hideNativeRowTooltip();
             this.closeHeaderMenu(false);
             this.closeProjectStatusMenu(false);
             this.closeFolderActionMenu(false);
@@ -2047,11 +2265,15 @@ export class SidebarSwitcherController {
       }
     });
     this.listen(document, 'scroll', (event) => {
+      if (this.nativeTipRow || this.nativeTipTimer !== null) this.hideNativeRowTooltip();
       if (!this.treeEnabled() || !this.hosts.has(SIDEBAR_TREE_HOST_ID)) return;
       const target = event.target;
       // 右侧对话滚动无需重新找锚点或测量；只有页面和包含侧栏的祖先会改变浮层位置。
       if (target === document || target === document.documentElement || target === document.body
         || (target instanceof Node && this.sidebarAnchor && target.contains(this.sidebarAnchor))) this.syncSidebarTreeGeometry();
+    }, { capture: true, passive: true });
+    this.listen(document, 'wheel', () => {
+      if (this.nativeTipRow || this.nativeTipTimer !== null) this.hideNativeRowTooltip();
     }, { capture: true, passive: true });
     this.setData(options.initialData ?? {});
     this.configureObserver();
@@ -2066,7 +2288,15 @@ export class SidebarSwitcherController {
   private mount(id: string, positioning: string, html: string): HTMLElement {
     const existing = this.hosts.get(id); if (existing) return existing;
     const host = document.createElement('div'); host.id = id;
-    const layer = id === QUICK_SWITCHER_HOST_ID ? 2147483630 : id === DROPZONE_HOST_ID ? 2147483640 : id === SIDEBAR_TREE_HOST_ID ? SIDEBAR_TREE_BASE_Z_INDEX : 2147483605;
+    const layer = id === QUICK_SWITCHER_HOST_ID
+      ? 2147483630
+      : id === DROPZONE_HOST_ID
+        ? 2147483640
+        : id === NATIVE_ROW_TOOLTIP_HOST_ID
+          ? 2147483615
+          : id === SIDEBAR_TREE_HOST_ID
+            ? SIDEBAR_TREE_BASE_Z_INDEX
+            : 2147483605;
     host.style.cssText = `position:fixed;z-index:${layer};${positioning}`;
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style></style>${html}`;
@@ -2277,6 +2507,7 @@ export class SidebarSwitcherController {
     if (this.options.quickSwitcherEnabled === false) this.closeSwitcher();
     if (!this.options.edgeDockEnabled) { this.edgeOpen = false; this.removeHost(EDGE_DOCK_HOST_ID); }
     if (this.options.dragDropEnabled === false) this.finishDrag(true);
+    if (this.options.sidebarBadgesEnabled === false) this.hideNativeRowTooltip();
     if (getCdpLocale() !== this.lastLocale) {
       this.configureObserver();
       this.refreshLocale();
@@ -2445,6 +2676,7 @@ export class SidebarSwitcherController {
     this.closeQuickMove(false);
     this.closeIconPicker(false);
     this.hideReadout();
+    this.hideNativeRowTooltip();
     try { window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode); } catch { /* 存储失败不影响当前视图。 */ }
     this.finishDrag(true); this.syncSidebarTreeGeometry(); this.renderSidebarTree();
     if (prevMode !== 'tree' && mode === 'tree' && this.options.onRequestRefresh) this.run(() => this.options.onRequestRefresh!());
@@ -2455,7 +2687,7 @@ export class SidebarSwitcherController {
   private ensureSidebarTree(): HTMLElement | undefined {
     if (this.disposed || !this.treeEnabled()) {
       if (this.options.sidebarBadgesEnabled === false) {
-        this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null;
+        this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null; this.lastSidebarRect = null;
       }
       if (this.hosts.has(SIDEBAR_TREE_HOST_ID)) { this.finishDrag(true); this.composing = false; this.removeHost(SIDEBAR_TREE_HOST_ID); }
       return undefined;
@@ -2467,7 +2699,7 @@ export class SidebarSwitcherController {
       SIDEBAR_TREE_HOST_ID,
       'display:none;pointer-events:none;',
       `<section class="sidebar-tree" aria-label="${escapeHtml(cdpT('项目会话', 'Project chats'))}">`
-        + `<div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('对话列表视图', 'Chat list view'))}"><button role="tab" data-view-mode="native" title="${escapeHtml(cdpT('切换为原生对话列表', 'Switch to native chat list'))}">${spaceIcon('list', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('列表', 'List'))}</span></button><button role="tab" data-view-mode="tree" title="${escapeHtml(cdpT('切换为多级分区树视图', 'Switch to folder tree view'))}">${spaceIcon('folderTree', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}">${spaceIcon('locate', 13)}</button></div></div>`
+        + `<div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('切换会话视图', 'Switch chat view'))}"><button type="button" role="tab" data-view-mode="native" aria-label="${escapeHtml(cdpT('原生列表', 'Native List'))}" title="${escapeHtml(cdpT('原生列表', 'Native List'))}">${ptIcon('ptList', 15, 'view-tab-ico')}<span class="tab-label-full">${escapeHtml(cdpT('原生列表', 'Native List'))}</span><span class="tab-label-short">${escapeHtml(cdpT('列表', 'List'))}</span></button><button type="button" role="tab" data-view-mode="tree" aria-label="${escapeHtml(cdpT('分区', 'Folders'))}" title="${escapeHtml(cdpT('分区', 'Folders'))}">${ptIcon('ptTree', 15, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button type="button" class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位当前会话', 'Locate current chat'))}">${ptIcon('ptLocate', 16)}</button></div></div>`
         + `<div class="tree-panel">`
         + `<div class="tree-header">`
         + `<div class="pt-bar">`
@@ -2517,12 +2749,21 @@ export class SidebarSwitcherController {
 
   private applySidebarWidthTier(widthPx: number): SidebarWidthTier {
     const tier = resolveSidebarWidthTier(widthPx);
+    const nativeTier = resolveNativeSidebarLayoutTier(widthPx);
+    const nativeTierChanged = nativeTier !== this.nativeLayoutTier;
     this.sidebarWidthTier = tier;
+    this.nativeLayoutTier = nativeTier;
     const treeSection = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot?.querySelector<HTMLElement>('.sidebar-tree');
     if (treeSection && treeSection.dataset.widthTier !== tier) treeSection.dataset.widthTier = tier;
+    if (treeSection && treeSection.dataset.nativeLayout !== nativeTier) treeSection.dataset.nativeLayout = nativeTier;
+    for (const row of this.managedRows.keys()) {
+      if (row.getAttribute(SIDEBAR_COMPACT_ATTR) !== nativeTier) row.setAttribute(SIDEBAR_COMPACT_ATTR, nativeTier);
+    }
     for (const entry of this.badges.values()) {
       if (entry.badge.dataset.widthTier !== tier) entry.badge.dataset.widthTier = tier;
+      if (entry.badge.dataset.nativeLayout !== nativeTier) entry.badge.dataset.nativeLayout = nativeTier;
     }
+    if (nativeTierChanged && (this.nativeTipRow || this.nativeTipTimer !== null)) this.hideNativeRowTooltip();
     return tier;
   }
 
@@ -2565,7 +2806,8 @@ export class SidebarSwitcherController {
       && typeof window.innerHeight === 'number' && window.innerHeight > 0
       && (rect.right <= 0 || rect.left >= window.innerWidth || rect.bottom <= 0 || rect.top >= window.innerHeight)
     );
-    if (!container || !rect || rect.width < 120 || rect.height < 80 || anchorHidden || outOfViewport) { host.style.display = 'none'; return; }
+    if (!container || !rect || rect.width < 120 || rect.height < 80 || anchorHidden || outOfViewport) { this.lastSidebarRect = null; host.style.display = 'none'; return; }
+    this.lastSidebarRect = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
     // Keep the overlay in the sidebar stack and inherit its live theme without touching the virtual list.
     if (host.parentElement !== container) container.appendChild(host);
     const targetZ = String(resolveSidebarTreeZIndex(anchor, container));
@@ -5339,6 +5581,7 @@ export class SidebarSwitcherController {
     this.locatePulseRow = row;
     if (isNative) {
       const theme = this.currentTheme();
+      const np = resolveNativeSidebarPalette(this.options.themeMode ?? 'host', theme.isDark, this.options.accentPreset, theme);
       if (!this.badgeStyle) {
         this.badgeStyle = document.createElement('style');
         this.badgeStyle.setAttribute('data-agy-prism-sidebar-status-style', '');
@@ -5346,8 +5589,8 @@ export class SidebarSwitcherController {
       }
       if (!this.badgeStyle.textContent?.includes(SIDEBAR_LOCATE_PULSE_ATTR)) {
         this.badgeStyle.textContent = (this.badgeStyle.textContent || '')
-          + `[${SIDEBAR_LOCATE_PULSE_ATTR}="1"]{outline:2px solid ${theme.accent}!important;outline-offset:-1px!important;border-radius:6px!important;animation:agy-prism-sidebar-locate-pulse 1.25s ease-out}`
-          + `@keyframes agy-prism-sidebar-locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,${theme.accent} 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,${theme.accent} 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
+          + `[${SIDEBAR_LOCATE_PULSE_ATTR}="1"]{outline:2px solid ${np.accent}!important;outline-offset:-2px!important;border-radius:7px!important;animation:agy-prism-sidebar-locate-pulse 1.25s ease-out}`
+          + `@keyframes agy-prism-sidebar-locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,${np.accent} 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,${np.accent} 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
       }
       row.setAttribute(SIDEBAR_LOCATE_PULSE_ATTR, '1');
     } else {
@@ -5765,6 +6008,277 @@ export class SidebarSwitcherController {
     });
   }
 
+  private restoreSavedNativeTitles(): void {
+    for (const [el, prev] of this.savedNativeTitles) {
+      if (el.isConnected && !el.hasAttribute('title')) el.setAttribute('title', prev);
+    }
+    this.savedNativeTitles.clear();
+  }
+
+  private suppressNativeTitle(el: HTMLElement | null): void {
+    if (!el || this.savedNativeTitles.has(el)) return;
+    const prev = el.getAttribute?.('title');
+    if (prev !== null && prev !== undefined && prev !== '') {
+      this.savedNativeTitles.set(el, prev);
+      el.removeAttribute('title');
+    }
+  }
+
+  hideNativeRowTooltip(): void {
+    if (this.nativeTipTimer !== null) {
+      clearTimeout(this.nativeTipTimer);
+      this.nativeTipTimer = null;
+    }
+    this.nativeTipRow = null;
+    this.nativeTipTitleEl = null;
+    this.nativeTipConversationId = '';
+    if (this.nativeTipDescribedEl) {
+      if (this.nativeTipPrevDescribedBy) this.nativeTipDescribedEl.setAttribute('aria-describedby', this.nativeTipPrevDescribedBy);
+      else this.nativeTipDescribedEl.removeAttribute('aria-describedby');
+      this.nativeTipDescribedEl = null;
+      this.nativeTipPrevDescribedBy = null;
+    }
+    if (this.nativeTipSrNode) {
+      this.nativeTipSrNode.remove();
+      this.nativeTipSrNode = null;
+    }
+    this.restoreSavedNativeTitles();
+    if (this.hosts.has(NATIVE_ROW_TOOLTIP_HOST_ID)) this.removeHost(NATIVE_ROW_TOOLTIP_HOST_ID);
+  }
+
+  private isNativeModeActive(): boolean {
+    return !this.treeEnabled() || this.sidebarViewMode === 'native';
+  }
+
+  private resolveNativeTipTrigger(target: EventTarget | null, requireTitleZone: boolean): { row: HTMLElement; titleEl: HTMLElement | null } | null {
+    if (this.disposed || this.options.sidebarBadgesEnabled === false || !this.isNativeModeActive()) return null;
+    const el = target instanceof Element ? target : null;
+    if (!el || typeof el.closest !== 'function') return null;
+    if (el.closest('[id^="agy-prism-"], [data-agy-prism-sidebar-badge]')) return null;
+    const row = el.closest<HTMLElement>('[data-testid="conversation-row-sidebar"]');
+    if (!row) return null;
+    // 排除行内操作按钮（如更多/菜单按钮），保留原生快捷操作优先。
+    const btn = el.closest('button');
+    if (btn && btn !== row && !btn.querySelector('[data-testid="conversation-title"]')) return null;
+    const titleEl = findNativeTitleNode(row);
+    if (requireTitleZone) {
+      if (titleEl) {
+        if (el !== titleEl && !titleEl.contains(el)) return null;
+      } else {
+        const timeEl = findNativeTimeNode(row, null);
+        if (timeEl && (el === timeEl || timeEl.contains(el))) return null;
+      }
+    }
+    return { row, titleEl };
+  }
+
+  private onNativeRowPointerOver(event: PointerEvent): void {
+    if (event.pointerType === 'touch') return;
+    const hit = this.resolveNativeTipTrigger(event.target, true);
+    if (!hit) {
+      if (this.nativeTipRow || this.nativeTipTimer !== null) {
+        const el = event.target instanceof Element ? event.target : null;
+        const zone = this.nativeTipTitleEl ?? this.nativeTipRow;
+        if (!el || !zone || !zone.contains(el)) this.hideNativeRowTooltip();
+      }
+      return;
+    }
+    if (this.nativeTipRow === hit.row && this.nativeTipTitleEl === hit.titleEl && (this.nativeTipTimer !== null || this.hosts.has(NATIVE_ROW_TOOLTIP_HOST_ID))) {
+      return;
+    }
+    this.scheduleNativeRowTooltip(hit.row, hit.titleEl);
+  }
+
+  private onNativeRowPointerOut(event: PointerEvent): void {
+    if (!this.nativeTipRow && this.nativeTipTimer === null) return;
+    const zone = this.nativeTipTitleEl ?? this.nativeTipRow;
+    const related = event.relatedTarget;
+    if (zone && related instanceof Node && zone.contains(related)) return;
+    this.hideNativeRowTooltip();
+  }
+
+  private onNativeRowFocusIn(event: FocusEvent): void {
+    const hit = this.resolveNativeTipTrigger(event.target, false);
+    if (!hit) {
+      if (this.nativeTipRow || this.nativeTipTimer !== null) this.hideNativeRowTooltip();
+      return;
+    }
+    const el = event.target instanceof Element ? event.target : null;
+    let focusVisible = this.lastInputWasKeyboard;
+    if (!focusVisible && el && typeof el.matches === 'function') {
+      try { focusVisible = el.matches(':focus-visible'); } catch { /* 忽略测试 DOM 不支持 :focus-visible */ }
+    }
+    if (!focusVisible) return;
+    this.scheduleNativeRowTooltip(hit.row, hit.titleEl);
+  }
+
+  private onNativeRowFocusOut(event: FocusEvent): void {
+    if (!this.nativeTipRow && this.nativeTipTimer === null) return;
+    const related = event.relatedTarget;
+    if (this.nativeTipRow && related instanceof Node && this.nativeTipRow.contains(related)) return;
+    this.hideNativeRowTooltip();
+  }
+
+  private scheduleNativeRowTooltip(row: HTMLElement, titleEl: HTMLElement | null): void {
+    this.hideNativeRowTooltip();
+    const info = hostRowInfo(row);
+    if (!info) return;
+    const session = this.findSession(info.conversationId);
+    if (!session) return;
+    this.nativeTipRow = row;
+    this.nativeTipTitleEl = titleEl;
+    this.nativeTipConversationId = info.conversationId;
+    // 悬停期间暂存宿主原生 title，避免浏览器原生黄框与紧凑浮层双层重叠；离开/卸载时 100% 还原。
+    this.suppressNativeTitle(titleEl);
+    this.suppressNativeTitle(row.querySelector<HTMLElement>('a[href*="/c/"]'));
+    this.suppressNativeTitle(row);
+    this.nativeTipTimer = setTimeout(() => {
+      this.nativeTipTimer = null;
+      this.showNativeRowTooltip(row, titleEl);
+    }, NATIVE_ROW_TIP_DELAY_MS);
+  }
+
+  private showNativeRowTooltip(row: HTMLElement, titleEl: HTMLElement | null): void {
+    if (this.disposed || this.options.sidebarBadgesEnabled === false || !this.isNativeModeActive() || !row.isConnected) {
+      this.hideNativeRowTooltip();
+      return;
+    }
+    if (hasVisibleHostTooltipOrMenu()) {
+      this.hideNativeRowTooltip();
+      return;
+    }
+    const info = hostRowInfo(row);
+    if (!info || info.conversationId !== this.nativeTipConversationId) {
+      this.hideNativeRowTooltip();
+      return;
+    }
+    const session = this.findSession(info.conversationId);
+    if (!session) {
+      this.hideNativeRowTooltip();
+      return;
+    }
+    const now = Date.now();
+    const theme = this.currentTheme();
+    const visual = resolveSessionStatusVisual(session.state, theme);
+    const hasValidTime = validSessionTime(session.updatedAtMs);
+    const timeDisplay = hasValidTime ? formatSessionTimeDisplay(session.updatedAtMs, now) : null;
+    const nativeTimeNode = findNativeTimeNode(row, titleEl);
+    const nativeTimeText = (nativeTimeNode?.textContent ?? '').trim();
+    const relTimeText = timeDisplay && timeDisplay.text !== '—' ? timeDisplay.text : nativeTimeText;
+    const bucketLabel = timeDisplay ? timeDisplay.shortLabel : '';
+    const folderPath = this.options.taxonomyEnabled !== false && session.folderPath
+      ? session.folderPath.split('/').filter(Boolean).join(' / ')
+      : '';
+    const tags = this.options.taxonomyEnabled !== false && session.tags?.length
+      ? session.tags.map((tag) => this.tagName(tag)).filter(Boolean)
+      : [];
+    const truncated = Boolean(
+      titleEl
+      && typeof titleEl.scrollWidth === 'number'
+      && typeof titleEl.clientWidth === 'number'
+      && titleEl.clientWidth > 0
+      && titleEl.scrollWidth > titleEl.clientWidth + 1
+    );
+    const titleBlock = truncated ? `<strong>${escapeHtml(session.title)}</strong>` : '';
+    const pathBlock = folderPath ? `<div class="path">${ptIcon('ptFolder', 14)}<span>${escapeHtml(folderPath)}</span></div>` : '';
+    const stateCls = `state-${visual.kind}`;
+    const detailParts = [
+      `<span class="${stateCls}" data-tip-state="${visual.state}">${escapeHtml(visual.shortLabel)}</span>`,
+      relTimeText ? `<span data-tip-time="">${escapeHtml(relTimeText)}</span>` : '',
+      bucketLabel ? `<span data-tip-bucket="${timeDisplay!.bucket}">${escapeHtml(bucketLabel)}</span>` : ''
+    ].filter(Boolean);
+    const detailBlock = detailParts.length ? `<div class="detail">${detailParts.join('<span class="split" aria-hidden="true"></span>')}</div>` : '';
+    const tagsBlock = tags.length
+      ? `<div class="tags">${tags.map((tag) => `<span class="tip-tag">${escapeHtml(tag)}</span>`).join('')}</div>`
+      : '';
+    if (!titleBlock && !pathBlock && !detailBlock && !tagsBlock) {
+      this.hideNativeRowTooltip();
+      return;
+    }
+
+    const host = this.mount(
+      NATIVE_ROW_TOOLTIP_HOST_ID,
+      'inset:0;pointer-events:none;',
+      `<div class="native-row-tip" role="tooltip" data-has-path="${Boolean(folderPath)}"></div>`
+    );
+    const tip = host.shadowRoot!.querySelector<HTMLElement>('.native-row-tip')!;
+    tip.dataset.hasPath = String(Boolean(folderPath));
+    tip.innerHTML = `${titleBlock}${pathBlock}${detailBlock}${tagsBlock}`;
+
+    const rowRect = row.getBoundingClientRect?.();
+    const titleRect = (titleEl ?? row).getBoundingClientRect?.();
+    const anchorEl = this.sidebarAnchor?.isConnected
+      ? this.sidebarAnchor
+      : queryHostSelector<HTMLElement>(document, 'sidebarContainer', false)?.element ?? null;
+    const sideRect = anchorEl?.getBoundingClientRect?.();
+    const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+    const minLeft = sideRect && sideRect.width > 0 ? Math.max(8, sideRect.left + 8) : 8;
+    const maxRight = sideRect && sideRect.width > 0 ? Math.min(vw - 8, sideRect.right - 10) : vw - 10;
+    const maxBottom = sideRect && sideRect.height > 0 ? Math.min(vh - 7, sideRect.bottom - 7) : vh - 7;
+    if (sideRect && sideRect.width > 0 && typeof tip.style?.setProperty === 'function') {
+      tip.style.setProperty('--tip-max-w', `${Math.round(sideRect.width)}px`);
+    }
+    const tipW = tip.offsetWidth || 220;
+    const tipH = tip.offsetHeight || (folderPath ? 64 : 40);
+    const rawLeft = titleRect && titleRect.width > 0 ? titleRect.left - 3 : (rowRect ? rowRect.left + 40 : minLeft);
+    const clampedLeft = Math.max(minLeft, Math.min(Math.max(minLeft, maxRight - tipW), Math.round(rawLeft)));
+    const below = rowRect ? Math.round(rowRect.bottom + 4) : 12;
+    const above = rowRect ? Math.round(rowRect.top - tipH - 4) : 12;
+    const finalTop = below + tipH <= maxBottom ? below : Math.max(6, above);
+    tip.style.left = `${clampedLeft}px`;
+    tip.style.top = `${finalTop}px`;
+
+    // 同步同文档可读的无障碍描述节点（关闭或卸载时立即清理，不残留 DOM）。
+    const srText = [
+      truncated ? session.title : '',
+      folderPath,
+      this.statusTooltip(visual, session),
+      relTimeText,
+      bucketLabel,
+      ...tags
+    ].filter(Boolean).join(' · ');
+    const describedTarget = row.querySelector<HTMLElement>('a[href*="/c/"]') ?? row;
+    if (!this.nativeTipSrNode) {
+      this.nativeTipSrNode = document.createElement('span');
+      this.nativeTipSrNode.id = NATIVE_ROW_TOOLTIP_SR_ID;
+      this.nativeTipSrNode.setAttribute('role', 'tooltip');
+      this.nativeTipSrNode.style.cssText = 'position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none;';
+      document.body.appendChild(this.nativeTipSrNode);
+    }
+    this.nativeTipSrNode.textContent = srText;
+    if (this.nativeTipDescribedEl !== describedTarget) {
+      if (this.nativeTipDescribedEl) {
+        if (this.nativeTipPrevDescribedBy) this.nativeTipDescribedEl.setAttribute('aria-describedby', this.nativeTipPrevDescribedBy);
+        else this.nativeTipDescribedEl.removeAttribute('aria-describedby');
+      }
+      this.nativeTipDescribedEl = describedTarget;
+      this.nativeTipPrevDescribedBy = describedTarget.getAttribute('aria-describedby');
+      describedTarget.setAttribute('aria-describedby', NATIVE_ROW_TOOLTIP_SR_ID);
+    }
+  }
+
+  private cleanupManagedRow(row: HTMLElement, disconnectForMutation: () => void): void {
+    const staleBadge = this.badges.get(row);
+    if (staleBadge) {
+      disconnectForMutation();
+      staleBadge.badge.remove();
+      this.badges.delete(row);
+    }
+    const managed = this.managedRows.get(row);
+    if (managed) {
+      disconnectForMutation();
+      row.removeAttribute(SIDEBAR_MANAGED_ATTR);
+      row.removeAttribute(SIDEBAR_STATE_ATTR);
+      row.removeAttribute(SIDEBAR_COMPACT_ATTR);
+      managed.timeNode?.removeAttribute(NATIVE_TIME_ATTR);
+      managed.timeNode?.removeAttribute(NATIVE_TIME_HIDDEN_ATTR);
+      managed.unreadDot?.removeAttribute(NATIVE_UNREAD_HIDDEN_ATTR);
+      this.managedRows.delete(row);
+    }
+    if (this.nativeTipRow === row) this.hideNativeRowTooltip();
+  }
+
   syncSidebarBadges(): void {
     if (this.disposed) return;
     let observerDisconnected = false;
@@ -5777,107 +6291,200 @@ export class SidebarSwitcherController {
       }
     };
     try {
-      const rows = this.options.sidebarBadgesEnabled === false ? [] : [...document.querySelectorAll<HTMLElement>('[data-testid="conversation-row-sidebar"]')];
-    const live = new Set(rows);
-    for (const [row, entry] of this.badges) if (!live.has(row) || !row.isConnected) { disconnectForMutation(); entry.badge.remove(); this.badges.delete(row); }
-    for (const row of this.activeRows) if (!live.has(row) || !row.isConnected) { disconnectForMutation(); row.removeAttribute(SIDEBAR_ACTIVE_ATTR); this.activeRows.delete(row); }
-    const sessions = new Map(this.sessions().map((session) => [session.conversationId, session]));
-    const theme = this.currentTheme();
-    const themeKey = `${theme.isDark ? 1 : 0}|${theme.accent}|${theme.text}|${theme.muted}|${theme.border}`;
-    const now = Date.now();
-    const reducedMotion = this.options.motionLevel === 'off' || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (!rows.length && !this.treeEnabled() && this.options.sidebarBadgesEnabled === false) {
-      this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null;
-    }
-    // 复用 ResizeObserver/几何同步维护的宽度档位，不在无行或已绑定锚点时重复触发同步布局测量。
-    const widthTier = rows.length && !this.sidebarAnchor?.isConnected
-      ? this.syncSidebarWidthTier(null, rows[0])
-      : this.sidebarWidthTier;
-    for (const row of rows) {
-      const info = hostRowInfo(row);
-      // 虚拟行复用时立即转移当前标记，即使会话快照暂未到达也不保留旧行高亮。
-      if (info && info.conversationId === this.data.activeConversationId) {
-        if (row.getAttribute(SIDEBAR_ACTIVE_ATTR) !== '1') { disconnectForMutation(); row.setAttribute(SIDEBAR_ACTIVE_ATTR, '1'); }
-        this.activeRows.add(row);
-      } else {
-        if (row.hasAttribute(SIDEBAR_ACTIVE_ATTR)) { disconnectForMutation(); row.removeAttribute(SIDEBAR_ACTIVE_ATTR); }
-        this.activeRows.delete(row);
+      const enabled = this.options.sidebarBadgesEnabled !== false;
+      const rows = enabled ? [...document.querySelectorAll<HTMLElement>('[data-testid="conversation-row-sidebar"]')] : [];
+      const liveRows = new Set(rows);
+      for (const row of [...this.managedRows.keys()]) {
+        if (!liveRows.has(row) || !row.isConnected) this.cleanupManagedRow(row, disconnectForMutation);
       }
-      if (!info) {
-        const stale = this.badges.get(row);
-        if (stale) { disconnectForMutation(); stale.badge.remove(); this.badges.delete(row); }
-        continue;
+      for (const [row, entry] of [...this.badges.entries()]) {
+        if (!liveRows.has(row) || !row.isConnected) { disconnectForMutation(); entry.badge.remove(); this.badges.delete(row); }
       }
-      const session = sessions.get(info.conversationId);
-      if (!session) {
-        const stale = this.badges.get(row);
-        if (stale) { disconnectForMutation(); stale.badge.remove(); this.badges.delete(row); }
-        continue;
+      for (const row of [...this.activeRows]) {
+        if (!liveRows.has(row) || !row.isConnected) { disconnectForMutation(); row.removeAttribute(SIDEBAR_ACTIVE_ATTR); this.activeRows.delete(row); }
       }
-      const visual = resolveSessionStatusVisual(session.state, theme);
-      const statusTip = this.statusTooltip(visual, session);
-      const display = formatSessionTimeDisplay(session.updatedAtMs, now);
-      const timeColor = resolveSessionTimeColor(display.bucket, theme);
-      const tags = session.tags.slice(0, 2).map((tag) => this.tagName(tag));
-      const folderPath = this.options.taxonomyEnabled !== false ? session.folderPath : '';
-      const time = row.querySelector('time, [data-testid*="time"]');
-      const signature = `${info.conversationId}\0${getCdpLocale()}\0${visual.state}\0${statusTip}\0${visual.dotColor}\0${display.bucket}\0${display.shortLabel}\0${timeColor}\0${folderPath}\0${tags.join(',')}\0${themeKey}\0${reducedMotion ? 1 : 0}`;
-      const existing = this.badges.get(row);
-      if (existing?.signature === signature && existing.badge.isConnected
-        && (time ? existing.badge.nextSibling === time : existing.badge.parentNode === row && !existing.badge.nextSibling)) {
-        if (existing.badge.dataset.widthTier !== widthTier) { disconnectForMutation(); existing.badge.dataset.widthTier = widthTier; }
-        continue;
+      if (!enabled && (this.nativeTipRow || this.nativeTipTimer !== null)) this.hideNativeRowTooltip();
+      const sessions = new Map(this.sessions().map((session) => [session.conversationId, session]));
+      const theme = this.currentTheme();
+      const themeMode = this.options.themeMode ?? 'host';
+      const accentPreset = this.options.accentPreset;
+      const np = resolveNativeSidebarPalette(themeMode, theme.isDark, accentPreset, theme);
+      const themeKey = `${themeMode}|${theme.isDark ? 1 : 0}|${accentPreset ?? ''}|${theme.accent}|${np.activeBg}|${np.activeFg}|${np.marker}`;
+      const reducedMotion = this.options.motionLevel === 'off' || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (!rows.length && !this.treeEnabled() && !enabled) {
+        this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null; this.lastSidebarRect = null;
       }
-      disconnectForMutation();
-      this.badges.get(row)?.badge.remove();
-      const capsule = document.createElement('span'); capsule.setAttribute(SIDEBAR_BADGE_ATTR, '1');
-      capsule.dataset.widthTier = widthTier;
-      capsule.style.cssText = `display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;${time ? 'margin-inline-end' : 'margin-inline-start'}:6px;vertical-align:middle;pointer-events:none;`;
-      capsule.setAttribute('aria-label', [statusTip, display.groupLabel, folderPath, ...tags].filter(Boolean).join(' · '));
-      const state = document.createElement('span'); state.setAttribute('data-sidebar-status', ''); state.dataset.state = visual.state; state.dataset.kind = visual.kind;
-      state.title = statusTip;
-      state.style.cssText = `${statusVariables(visual)}display:inline-flex;align-items:center;gap:3px;flex:none;font-size:10px;line-height:14px;padding:0 5px;border-radius:999px;border:1px solid ${visual.pillBorder};background:${visual.pillBg};color:${visual.pillText};${visual.kind === 'read' ? 'opacity:.82;' : ''}white-space:nowrap;`;
-      const dot = document.createElement('span'); dot.className = 'dot status-dot'; dot.dataset.state = visual.state; dot.dataset.hollow = String(visual.hollow); dot.dataset.pulse = String(visual.pulse);
-      dot.style.cssText = `box-sizing:border-box;display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:${visual.hollow ? 'transparent' : visual.dotColor};border:${visual.hollow ? `1.5px solid ${visual.dotColor}` : '0'};box-shadow:${visual.hollow ? 'none' : `0 0 0 2px ${visual.haloColor}`};animation:${visual.pulse && !reducedMotion ? 'agy-prism-sidebar-status-pulse 2s ease-in-out infinite' : 'none'};`;
-      const stateText = document.createElement('span'); stateText.setAttribute('data-sidebar-status-text', ''); stateText.textContent = visual.shortLabel;
-      state.appendChild(dot); state.appendChild(stateText); capsule.appendChild(state);
-      const timeBadge = document.createElement('span'); timeBadge.dataset.sidebarTimeBucket = display.bucket; timeBadge.textContent = display.shortLabel;
-      timeBadge.style.cssText = `display:inline-block;flex:none;font-size:10px;line-height:14px;padding:0 4px;border-radius:999px;color:${timeColor};border:1px solid color-mix(in srgb, ${timeColor} 20%, transparent);background:color-mix(in srgb, ${timeColor} 7%, transparent);white-space:nowrap;`;
-      capsule.appendChild(timeBadge);
-      if (folderPath) {
-        const label = document.createElement('span'); label.setAttribute('data-sidebar-folder', ''); label.textContent = folderPath.split('/').at(-1)!; label.title = folderPath;
-        label.style.cssText = `display:inline-block;background:color-mix(in srgb,${theme.accent} 12%,transparent);border:1px solid color-mix(in srgb,${theme.accent} 24%,transparent);padding:1px 5px;max-width:54px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:13px;border-radius:6px;`;
-        capsule.appendChild(label);
-      }
-      for (const tag of tags) {
-        const label = document.createElement('span'); label.setAttribute('data-sidebar-tag', ''); label.textContent = tag;
-        label.style.cssText = 'display:inline-block;font-size:10px;line-height:13px;max-width:64px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:1px solid currentColor;border-radius:6px;padding:0 3px;';
-        capsule.appendChild(label);
-      }
-      // 微标贴近原生时间节点，仅插入自有节点，不修改宿主布局样式。
-      if (time?.parentNode) time.parentNode.insertBefore(capsule, time); else row.appendChild(capsule);
-      this.badges.set(row, { badge: capsule, signature });
-    }
-    // 当前态与微标共用严格限域的自有样式，按宽度档位渐进隐藏次要信息保护标题，全部停用后立即卸载。
-    if (this.badges.size || this.activeRows.size) {
-      const b = `[${SIDEBAR_BADGE_ATTR}]`;
-      const tierCss = `${b}[data-width-tier="xs"] [data-sidebar-status]{padding:0!important;border-color:transparent!important;background:transparent!important}`
-        + `${b}[data-width-tier="xs"] [data-sidebar-status-text],${b}[data-width-tier="xs"] [data-sidebar-time-bucket],${b}[data-width-tier="xs"] [data-sidebar-folder],${b}[data-width-tier="xs"] [data-sidebar-tag],`
-        + `${b}[data-width-tier="sm"] [data-sidebar-time-bucket],${b}[data-width-tier="sm"] [data-sidebar-folder],${b}[data-width-tier="sm"] [data-sidebar-tag],`
-        + `${b}[data-width-tier="md"] [data-sidebar-folder],${b}[data-width-tier="md"] [data-sidebar-tag],`
-        + `${b}[data-width-tier="lg"] [data-sidebar-tag]{display:none!important}`;
-      const css = `[data-testid="conversation-row-sidebar"]{border-radius:8px!important;transition:background-color 120ms cubic-bezier(0.22,1,0.36,1),box-shadow 120ms ease!important}[data-testid="conversation-row-sidebar"]:hover,[data-testid="conversation-row-sidebar"]:focus-within{background:color-mix(in srgb,${theme.accent} ${theme.isDark ? 19 : 12}%,${theme.isDark ? '#141a26' : '#f8fbff'})!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${theme.isDark ? 42 : 32}%,transparent)!important}[${SIDEBAR_ACTIVE_ATTR}="1"]{background:linear-gradient(90deg,color-mix(in srgb,${theme.accent} ${theme.isDark ? 28 : 19}%,${theme.isDark ? '#131a28' : '#f5faff'}) 0%,color-mix(in srgb,${theme.accent} ${theme.isDark ? 15 : 9}%,transparent) 100%)!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${theme.isDark ? 56 : 42}%,transparent)!important;border-radius:8px!important}[${SIDEBAR_ACTIVE_ATTR}="1"]:hover{background:linear-gradient(90deg,color-mix(in srgb,${theme.accent} ${theme.isDark ? 34 : 23}%,${theme.isDark ? '#162033' : '#eff6ff'}) 0%,color-mix(in srgb,${theme.accent} ${theme.isDark ? 20 : 13}%,transparent) 100%)!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${theme.isDark ? 68 : 52}%,transparent)!important}[${SIDEBAR_LOCATE_PULSE_ATTR}="1"]{outline:2px solid ${theme.accent}!important;outline-offset:-1px!important;border-radius:8px!important;animation:agy-prism-sidebar-locate-pulse 1.25s ease-out}${tierCss}@keyframes agy-prism-sidebar-status-pulse{0%,100%{box-shadow:0 0 0 0 var(--status-halo)}50%{box-shadow:0 0 0 3px var(--status-halo)}}@keyframes agy-prism-sidebar-locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,${theme.accent} 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,${theme.accent} 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}@media(prefers-reduced-motion:reduce){[${SIDEBAR_BADGE_ATTR}] .status-dot,[${SIDEBAR_LOCATE_PULSE_ATTR}="1"]{animation:none!important}[data-testid="conversation-row-sidebar"]{transition:none!important}}`;
-      if (!this.badgeStyle) {
+      // 复用 ResizeObserver/几何同步维护的宽度档位，不在无行或已绑定锚点时重复触发同步布局测量。
+      const widthTier = rows.length && !this.sidebarAnchor?.isConnected
+        ? this.syncSidebarWidthTier(null, rows[0])
+        : this.sidebarWidthTier;
+      const nativeTier = this.nativeLayoutTier;
+
+      let sampleRow: HTMLElement | null = null;
+      let sampleTitle: HTMLElement | null = null;
+
+      for (const row of rows) {
+        const info = hostRowInfo(row);
+        // 虚拟行复用时立即转移当前标记并取消旧行提示，即使快照未到达也不保留旧高亮或旧浮层。
+        if (this.nativeTipRow === row && info?.conversationId !== this.nativeTipConversationId) {
+          this.hideNativeRowTooltip();
+        }
+        const isActive = Boolean(info && info.conversationId === this.data.activeConversationId);
+        if (isActive) {
+          if (row.getAttribute(SIDEBAR_ACTIVE_ATTR) !== '1') { disconnectForMutation(); row.setAttribute(SIDEBAR_ACTIVE_ATTR, '1'); }
+          this.activeRows.add(row);
+        } else {
+          if (row.hasAttribute(SIDEBAR_ACTIVE_ATTR)) { disconnectForMutation(); row.removeAttribute(SIDEBAR_ACTIVE_ATTR); }
+          this.activeRows.delete(row);
+        }
+        if (!info) {
+          this.cleanupManagedRow(row, disconnectForMutation);
+          continue;
+        }
+        const session = sessions.get(info.conversationId);
+        if (!session) {
+          this.cleanupManagedRow(row, disconnectForMutation);
+          continue;
+        }
+        const visual = resolveSessionStatusVisual(session.state, theme);
+        const live = isLiveNativeState(visual.state);
+        const unread = visual.state === 'unread_done';
+        const titleNode = findNativeTitleNode(row);
+        if (!sampleRow) { sampleRow = row; sampleTitle = titleNode; }
+        const timeNode = findNativeTimeNode(row, titleNode);
+        const unreadDot = findNativeUnreadDot(row, titleNode, timeNode);
+        const hideTime = live && Boolean(timeNode);
+        const hideUnread = Boolean(unreadDot) && (unread || live || isActive);
+        const statusTip = this.statusTooltip(visual, session);
+        const signature = `${info.conversationId}\0${getCdpLocale()}\0${visual.state}\0${isActive ? 1 : 0}\0${live ? visual.shortLabel : ''}\0${statusTip}\0${hideTime ? 1 : 0}\0${hideUnread ? 1 : 0}\0${themeKey}\0${reducedMotion ? 1 : 0}`;
+        const managed = this.managedRows.get(row);
+        const existingBadge = this.badges.get(row);
+        const badgeStillValid = live
+          ? Boolean(existingBadge?.badge.isConnected && (timeNode ? existingBadge.badge.nextSibling === timeNode : existingBadge.badge.parentNode === row))
+          : !existingBadge;
+        if (managed?.signature === signature && managed.timeNode === timeNode && managed.unreadDot === unreadDot && badgeStillValid) {
+          if (row.getAttribute(SIDEBAR_COMPACT_ATTR) !== nativeTier) { disconnectForMutation(); row.setAttribute(SIDEBAR_COMPACT_ATTR, nativeTier); }
+          if (existingBadge) {
+            if (existingBadge.badge.dataset.widthTier !== widthTier) { disconnectForMutation(); existingBadge.badge.dataset.widthTier = widthTier; }
+            if (existingBadge.badge.dataset.nativeLayout !== nativeTier) { disconnectForMutation(); existingBadge.badge.dataset.nativeLayout = nativeTier; }
+          }
+          continue;
+        }
         disconnectForMutation();
-        this.badgeStyle = document.createElement('style'); this.badgeStyle.setAttribute('data-agy-prism-sidebar-status-style', '');
-        document.body.appendChild(this.badgeStyle);
+        if (managed) {
+          if (managed.timeNode && managed.timeNode !== timeNode) {
+            managed.timeNode.removeAttribute(NATIVE_TIME_ATTR);
+            managed.timeNode.removeAttribute(NATIVE_TIME_HIDDEN_ATTR);
+          }
+          if (managed.unreadDot && managed.unreadDot !== unreadDot) {
+            managed.unreadDot.removeAttribute(NATIVE_UNREAD_HIDDEN_ATTR);
+          }
+        }
+        row.setAttribute(SIDEBAR_MANAGED_ATTR, '1');
+        row.setAttribute(SIDEBAR_STATE_ATTR, visual.state);
+        row.setAttribute(SIDEBAR_COMPACT_ATTR, nativeTier);
+        if (timeNode) {
+          timeNode.setAttribute(NATIVE_TIME_ATTR, '1');
+          if (hideTime) timeNode.setAttribute(NATIVE_TIME_HIDDEN_ATTR, '1');
+          else timeNode.removeAttribute(NATIVE_TIME_HIDDEN_ATTR);
+        }
+        if (unreadDot) {
+          if (hideUnread) unreadDot.setAttribute(NATIVE_UNREAD_HIDDEN_ATTR, '1');
+          else unreadDot.removeAttribute(NATIVE_UNREAD_HIDDEN_ATTR);
+        }
+        this.badges.get(row)?.badge.remove();
+        this.badges.delete(row);
+        // 仅在运行中/待批准/待输入/异常/停滞 5 种实时状态临时用「图标 + 短文字」替代时间；
+        // 普通已读与未读完成不插常驻胶囊，保持原生时间与清爽扫描密度。
+        if (live) {
+          const glyph = nativeLiveGlyph(visual.state);
+          const tail = document.createElement('span');
+          tail.setAttribute(SIDEBAR_BADGE_ATTR, '1');
+          tail.setAttribute('data-sidebar-live', '1');
+          tail.dataset.state = visual.state;
+          tail.dataset.kind = visual.kind;
+          tail.dataset.widthTier = widthTier;
+          tail.dataset.nativeLayout = nativeTier;
+          tail.setAttribute('aria-label', statusTip);
+          tail.style.cssText = `display:inline-flex;align-items:center;justify-content:flex-end;gap:${nativeTier === 'xs' ? 2 : nativeTier === 'narrow' ? 4 : 5}px;flex:0 0 auto;font-size:11.5px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none;`;
+          if (glyph) tail.innerHTML = ptIcon(glyph, 13, 'agy-live-ico');
+          const text = document.createElement('span');
+          text.setAttribute('data-sidebar-status-text', '');
+          text.textContent = visual.shortLabel;
+          tail.appendChild(text);
+          const actionSlot = !timeNode ? findNativeActionSlot(row) : null;
+          if (timeNode?.parentNode) timeNode.parentNode.insertBefore(tail, timeNode);
+          else if (actionSlot?.parentNode) actionSlot.parentNode.insertBefore(tail, actionSlot);
+          else row.appendChild(tail);
+          this.badges.set(row, { badge: tail, signature });
+        }
+        this.managedRows.set(row, { conversationId: info.conversationId, timeNode, unreadDot, signature });
       }
-      if (this.badgeStyle.textContent !== css) { disconnectForMutation(); this.badgeStyle.textContent = css; }
-    } else if (this.badgeStyle) {
-      disconnectForMutation();
-      this.badgeStyle.remove();
-      this.badgeStyle = null;
-    }
+
+      if (this.managedRows.size || this.badges.size || this.activeRows.size) {
+        // 结合宿主实际左侧缩进只读校准标记中轴（绝不改 row.style）；无真实几何时回退定稿 16/14/12px。
+        let markXWide = 16;
+        let markXNarrow = 14;
+        let markXXs = 12;
+        if (sampleRow) {
+          const rRect = sampleRow.getBoundingClientRect?.();
+          const sRect = this.sidebarAnchor?.isConnected && this.lastSidebarRect
+            ? this.lastSidebarRect
+            : null;
+          if (rRect && rRect.width > 0 && sRect && sRect.width > 0) {
+            const rowInset = Math.max(0, Math.min(32, Math.round(rRect.left - sRect.left)));
+            const tRect = sampleTitle?.getBoundingClientRect?.();
+            const titleInRow = tRect && tRect.width > 0 ? Math.round(tRect.left - rRect.left) : 0;
+            const clampMark = (axis: number) => {
+              let x = Math.max(6, axis - rowInset);
+              if (titleInRow > 0 && x + 6 > titleInRow) x = Math.max(5, titleInRow - 7);
+              return x;
+            };
+            markXWide = clampMark(26);
+            markXNarrow = clampMark(22);
+            markXXs = clampMark(18);
+          }
+        }
+        const r = '[data-testid="conversation-row-sidebar"]';
+        const b = `[${SIDEBAR_BADGE_ATTR}="1"]`;
+        const baseUnifiedCss = buildNativeSidebarRowCss({
+          themeMode,
+          isDark: theme.isDark,
+          accentPreset,
+          palette: theme,
+          activeAttr: SIDEBAR_ACTIVE_ATTR,
+          locatePulseAttr: SIDEBAR_LOCATE_PULSE_ATTR
+        });
+        const managedCss = `:where(${r}[${SIDEBAR_MANAGED_ATTR}="1"],${r}[${SIDEBAR_ACTIVE_ATTR}="1"]){position:relative}`
+          + `${r}[${SIDEBAR_MANAGED_ATTR}="1"] [data-testid="conversation-title"],${r}[${SIDEBAR_MANAGED_ATTR}="1"] span.truncate,${r}[${SIDEBAR_MANAGED_ATTR}="1"] p.truncate{font-size:13px;line-height:20px;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`
+          + `${r}[${SIDEBAR_STATE_ATTR}="unread_done"] [data-testid="conversation-title"],${r}[${SIDEBAR_STATE_ATTR}="unread_done"] span.truncate,${r}[${SIDEBAR_STATE_ATTR}="unread_done"] p.truncate{font-weight:600!important}`
+          + `${r}[${SIDEBAR_ACTIVE_ATTR}="1"] [data-testid="conversation-title"],${r}[${SIDEBAR_ACTIVE_ATTR}="1"] span.truncate,${r}[${SIDEBAR_ACTIVE_ATTR}="1"] p.truncate{font-weight:500!important;color:${np.activeFg}!important}`
+          + `${r}[${SIDEBAR_MANAGED_ATTR}="1"] [${NATIVE_TIME_ATTR}="1"]{font-size:11.5px;line-height:18px;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;color:${np.muted}}`
+          + `[${NATIVE_TIME_HIDDEN_ATTR}="1"],[${NATIVE_UNREAD_HIDDEN_ATTR}="1"]{display:none!important}`
+          + `${r}[${SIDEBAR_STATE_ATTR}="unread_done"]:not([${SIDEBAR_ACTIVE_ATTR}="1"]):not([aria-current="page"]):not([aria-current="true"])::before{content:"";position:absolute;left:${markXWide - 3}px;top:0;bottom:0;margin-block:auto;width:6px;height:6px;border-radius:50%;background:${np.accent};pointer-events:none}`
+          + `${r}[${SIDEBAR_ACTIVE_ATTR}="1"]::before,${r}[aria-current="page"]::before,${r}[aria-current="true"]::before{content:"";position:absolute;left:${markXWide - 1.5}px;top:0;bottom:0;margin-block:auto;width:3px;height:13px;border-radius:3px;background:${np.marker};pointer-events:none}`
+          + `${r}[${SIDEBAR_COMPACT_ATTR}="narrow"][${SIDEBAR_STATE_ATTR}="unread_done"]:not([${SIDEBAR_ACTIVE_ATTR}="1"]):not([aria-current="page"]):not([aria-current="true"])::before{left:${markXNarrow - 3}px}`
+          + `${r}[${SIDEBAR_COMPACT_ATTR}="narrow"][${SIDEBAR_ACTIVE_ATTR}="1"]::before,${r}[${SIDEBAR_COMPACT_ATTR}="narrow"][aria-current="page"]::before,${r}[${SIDEBAR_COMPACT_ATTR}="narrow"][aria-current="true"]::before{left:${markXNarrow - 1.5}px}`
+          + `${r}[${SIDEBAR_COMPACT_ATTR}="xs"][${SIDEBAR_STATE_ATTR}="unread_done"]:not([${SIDEBAR_ACTIVE_ATTR}="1"]):not([aria-current="page"]):not([aria-current="true"])::before{left:${markXXs - 3}px}`
+          + `${r}[${SIDEBAR_COMPACT_ATTR}="xs"][${SIDEBAR_ACTIVE_ATTR}="1"]::before,${r}[${SIDEBAR_COMPACT_ATTR}="xs"][aria-current="page"]::before,${r}[${SIDEBAR_COMPACT_ATTR}="xs"][aria-current="true"]::before{left:${markXXs - 1.5}px}`
+          + `${b}[data-sidebar-live="1"]{margin-inline-start:2px;flex-shrink:0}`
+          + `${b}[data-sidebar-live="1"][data-native-layout="narrow"],${b}[data-sidebar-live="1"][data-native-layout="xs"]{margin-inline-start:0}`
+          + `${b}[data-state="running"]{color:${np.running}!important}`
+          + `${b}[data-state="waiting_approval"],${b}[data-state="waiting_input"]{color:${np.waiting}!important}`
+          + `${b}[data-state="error"],${b}[data-state="stalled"]{color:${np.issue}!important}`
+          + `${b}[data-native-layout="xs"] svg,${b}[data-width-tier="xs"] svg{display:none!important}`;
+        const css = `${baseUnifiedCss}\n${managedCss}`;
+        if (!this.badgeStyle) {
+          disconnectForMutation();
+          this.badgeStyle = document.createElement('style'); this.badgeStyle.setAttribute('data-agy-prism-sidebar-status-style', '');
+          document.body.appendChild(this.badgeStyle);
+        }
+        if (this.badgeStyle.textContent !== css) { disconnectForMutation(); this.badgeStyle.textContent = css; }
+      } else if (this.badgeStyle) {
+        disconnectForMutation();
+        this.badgeStyle.remove();
+        this.badgeStyle = null;
+      }
     } finally {
       if (observerDisconnected || !this.observedSidebar?.isConnected) this.observeSidebar();
     }
@@ -5988,7 +6595,18 @@ export class SidebarSwitcherController {
       this.onHeaderMenuOp(data.ptOp);
       return;
     }
-    if (data.viewMode === 'native' || data.viewMode === 'tree') { this.setSidebarViewMode(data.viewMode); return; }
+    if (data.viewMode === 'native' || data.viewMode === 'tree') {
+      // 从按日平铺列表进入原生模式后，点击原生顶栏「分区」应直接看到分区树视图。
+      if (data.viewMode === 'tree' && this.treeLayoutMode !== 'tree') {
+        this.treeLayoutMode = 'tree';
+        this.focusedFolder = null;
+        this.focusOrigin = null;
+        this.saveSidebarPrefs();
+        this.lastTreeHtml = '';
+      }
+      this.setSidebarViewMode(data.viewMode);
+      return;
+    }
     if (hostId === SIDEBAR_TREE_HOST_ID && (data.layoutMode === 'tree' || data.layoutMode === 'list')) {
       event.preventDefault(); event.stopPropagation();
       this.setTreeLayoutMode(data.layoutMode);
@@ -6305,6 +6923,7 @@ export class SidebarSwitcherController {
 
   private onKey(ev: KeyboardEvent): void {
     if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key === 'Process' || this.composing) return;
+    this.lastInputWasKeyboard = true;
     const isMac = this.options.isMac ?? /Mac|iPhone|iPad/.test(navigator.platform);
     if (matchQuickSwitcherShortcut(ev, this.options.quickSwitcherShortcut ?? 'mod+shift+k', isMac)) {
       if (this.options.quickSwitcherEnabled !== false) { ev.preventDefault(); ev.stopPropagation(); this.toggleSwitcher(); } return;
@@ -6355,6 +6974,7 @@ export class SidebarSwitcherController {
     if (ev.key === 'Escape') {
       const treeEditor = tree && ev.composedPath().includes(tree) && tree.shadowRoot?.querySelector('.tree-editor');
       this.hideReadout();
+      this.hideNativeRowTooltip();
       if (this.drag) { ev.preventDefault(); this.finishDrag(); }
       else if (this.hosts.has(QUICK_SWITCHER_HOST_ID)) { ev.preventDefault(); ev.stopPropagation(); this.closeSwitcher(); }
       else if (this.quickMoveState) { ev.preventDefault(); ev.stopPropagation(); this.closeQuickMove(true); }
@@ -6519,6 +7139,8 @@ export class SidebarSwitcherController {
   }
 
   private onOutside(event: Event): void {
+    this.lastInputWasKeyboard = false;
+    this.hideNativeRowTooltip();
     const path = event.composedPath();
     const switcher = this.hosts.get(QUICK_SWITCHER_HOST_ID);
     if (switcher && !path.includes(switcher)) this.closeSwitcher();
@@ -6831,12 +7453,21 @@ export class SidebarSwitcherController {
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }
     if (this.siblingTransitionTimer !== null) { clearTimeout(this.siblingTransitionTimer); this.siblingTransitionTimer = null; }
     this.resizeThrottlePending = false;
-    this.clearLocatePulse(); this.observer?.disconnect(); this.observer = null; this.observedSidebar = null; this.finishDrag(true);
-    this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null;
+    this.clearLocatePulse(); this.hideNativeRowTooltip(); this.observer?.disconnect(); this.observer = null; this.observedSidebar = null; this.finishDrag(true);
+    this.resizeObserver?.disconnect(); this.resizeObserver = null; this.sidebarAnchor = null; this.lastSidebarRect = null;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.closeSwitcher();
     for (const id of [...this.hosts.keys()]) this.removeHost(id);
     for (const entry of this.badges.values()) entry.badge.remove();
+    for (const [row, managed] of this.managedRows) {
+      row.removeAttribute(SIDEBAR_MANAGED_ATTR);
+      row.removeAttribute(SIDEBAR_STATE_ATTR);
+      row.removeAttribute(SIDEBAR_COMPACT_ATTR);
+      managed.timeNode?.removeAttribute(NATIVE_TIME_ATTR);
+      managed.timeNode?.removeAttribute(NATIVE_TIME_HIDDEN_ATTR);
+      managed.unreadDot?.removeAttribute(NATIVE_UNREAD_HIDDEN_ATTR);
+    }
+    this.managedRows.clear();
     for (const row of this.activeRows) row.removeAttribute(SIDEBAR_ACTIVE_ATTR);
     this.activeRows.clear();
     this.badgeStyle?.remove(); this.badgeStyle = null;

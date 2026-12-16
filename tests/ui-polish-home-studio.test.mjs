@@ -97,6 +97,9 @@ test('1. 弹出菜单退让防穿透与清晰高对比选中高亮门禁', async
   );
   assert.doesNotMatch(clientSrc, /inset (?:2\.5|3)px 0 0 /, '原生菜单/补全项/侧栏行不应再叠加左侧竖直强调条');
   assert.doesNotMatch(polishSrc, /inset (?:2\.5|3)px 0 0 |conversation-row-sidebar"\]\[aria-current="page"\]::before/, '精修层侧栏行不应再叠加左侧竖直强调条');
+  assert.doesNotMatch(polishSrc, /conversation-row-sidebar"\]:hover|conversation-row-sidebar"\]\[aria-current="page"\]/, '精修层不得与统一样式重复覆盖原生会话行背景与描边');
+  assert.match(polishSrc, /conversation-row-sidebar"\]\[data-subagent="true"\]::after/, '精修层应保留原生侧栏子代理轻标识');
+  assert.match(clientSrc, /buildNativeSidebarRowCss\(/, 'injected-client 原生会话行样式应复用 prism-fx 统一真源');
   assert.match(fxSrc, /scanVisibleOverlayPortals/, 'PrismInteractiveFx 应具备活跃弹层扫描与退让机制');
   assert.match(fxSrc, /\[data-mention-menu\]/, '弹层扫描应识别斜杠/提及补全菜单以防光学层与桌宠穿透');
   assert.match(fxSrc, /if \(!overlaySuppressed && this\.pointerOpacity > 0\.02 && this\.cachedRects\.length > 0\)/, '弹层打开时禁止透画背后侧栏卡片边框');

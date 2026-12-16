@@ -93,6 +93,7 @@ import {
 } from './model-hold-hint.js';
 import {
   buildFullHostThemeCss,
+  buildNativeSidebarRowCss,
   COMPOSER_AURORA_HOST_ID,
   CONVERSATION_AURORA_HOST_ID,
   detectHostPluginThemeOverlay,
@@ -387,7 +388,7 @@ const LEGACY_IDS = [
   SIDEBAR_TREE_HOST_ID,
   'agy-prism-l2-ctx-menu', 'agy-prism-l2-rename-dialog',
   'agy-prism-l2-quick-preview', 'agy-prism-l2-quick-switcher', 'agy-prism-l2-edge-dock',
-  'agy-prism-l2-sidebar-hover-card', 'agy-prism-l2-drag-dropzone', 'agy-prism-l2-quote-tray',
+  'agy-prism-l2-sidebar-hover-card', 'agy-prism-l2-native-row-tip', 'agy-prism-l2-drag-dropzone', 'agy-prism-l2-quote-tray',
   'agy-prism-l2-selection-pill', 'agy-prism-l2-quote-preview', 'agy-prism-l2-draft-queue',
   'agy-prism-l2-composer-dock', 'agy-prism-l2-snippets', 'agy-prism-l2-scroll-jump', 'agy-prism-l2-wal-history',
   'agy-prism-l2-dom-turbo-style',
@@ -1139,32 +1140,7 @@ function buildHostSafeCss(
     background-color: ${menuDangerBg} !important;
     box-shadow: inset 0 0 0 1px ${menuDangerRing} !important;
   }
-  /* 原生侧边栏对话行统一高对比悬停/聚焦/选中态（兜底覆盖极暗原生底色，无左侧竖条、不改变行几何布局） */
-  [data-testid="conversation-row-sidebar"] {
-    border-radius: 8px !important;
-    transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease !important;
-  }
-  [data-testid="conversation-row-sidebar"]:hover,
-  [data-testid="conversation-row-sidebar"]:focus-within {
-    background-color: ${isDark ? `rgba(${accentRgb}, 0.20)` : `rgba(${accentRgb}, 0.12)`} !important;
-    box-shadow: inset 0 0 0 1px ${menuHoverRing} !important;
-  }
-  [data-testid="conversation-row-sidebar"][aria-current="page"],
-  [data-testid="conversation-row-sidebar"][data-active="true"],
-  [data-testid="conversation-row-sidebar"][aria-selected="true"],
-  [data-testid="conversation-row-sidebar"][data-selected="true"],
-  [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"] {
-    background-color: ${isDark ? `rgba(${accentRgb}, 0.26)` : `rgba(${accentRgb}, 0.16)`} !important;
-    box-shadow: inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.56)` : `rgba(${accentRgb}, 0.42)`} !important;
-  }
-  [data-testid="conversation-row-sidebar"][aria-current="page"]:hover,
-  [data-testid="conversation-row-sidebar"][data-active="true"]:hover,
-  [data-testid="conversation-row-sidebar"][aria-selected="true"]:hover,
-  [data-testid="conversation-row-sidebar"][data-selected="true"]:hover,
-  [data-testid="conversation-row-sidebar"][data-agy-prism-sidebar-active="1"]:hover {
-    background-color: ${isDark ? `rgba(${accentRgb}, 0.32)` : `rgba(${accentRgb}, 0.21)`} !important;
-    box-shadow: inset 0 0 0 1px ${isDark ? `rgba(${accentRgb}, 0.68)` : `rgba(${accentRgb}, 0.52)`} !important;
-  }
+  ${buildNativeSidebarRowCss({ themeMode, isDark, accentPreset })}
   /* 新建对话光学工作台展开期间对宿主原生欢迎语与引导列表做零重排可逆隐藏（收起/离场立即移除属性还原） */
   [${HOME_STUDIO_NATIVE_HIDDEN_ATTR}="1"] {
     visibility: hidden !important;
@@ -2914,6 +2890,23 @@ function purgeAllLegacyNodes(): void {
   }
   for (const node of document.querySelectorAll('[data-agy-prism-turbo-folded]')) {
     node.removeAttribute('data-agy-prism-turbo-folded');
+  }
+  for (const node of document.querySelectorAll('[data-agy-prism-sidebar-badge], [data-agy-prism-sidebar-status-style]')) {
+    node.remove();
+  }
+  for (const attr of [
+    'data-agy-prism-sidebar-active',
+    'data-agy-prism-sidebar-managed',
+    'data-agy-prism-sidebar-state',
+    'data-agy-prism-sidebar-compact',
+    'data-agy-prism-locate-pulse',
+    'data-agy-prism-native-time',
+    'data-agy-prism-native-time-hidden',
+    'data-agy-prism-native-unread-hidden'
+  ]) {
+    for (const node of document.querySelectorAll(`[${attr}]`)) {
+      node.removeAttribute(attr);
+    }
   }
   document.documentElement?.removeAttribute?.('data-agy-prism-low-spec');
   document.documentElement?.removeAttribute?.('data-agy-prism-fork-probing');

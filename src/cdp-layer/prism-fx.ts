@@ -3007,6 +3007,236 @@ export function resolveLayer2SurfacePalette(
   };
 }
 
+/** 原生会话列表与分区树共享的侧栏视觉色板（分别传入 Shadow DOM 顶栏/提示与宿主原生行）。 */
+export interface NativeSidebarPalette {
+  isDark: boolean;
+  useDefaultLight: boolean;
+  isNeutralLight: boolean;
+  paper: string;
+  ink: string;
+  muted: string;
+  icon: string;
+  line: string;
+  accent: string;
+  tabLine: string;
+  activeBg: string;
+  activeHoverBg: string;
+  activeFg: string;
+  activeTime: string;
+  marker: string;
+  hoverBg: string;
+  focusRing: string;
+  running: string;
+  waiting: string;
+  issue: string;
+  popBg: string;
+  popBorder: string;
+  popShadow: string;
+}
+
+/** 统一计算原生侧栏、页签顶栏与悬停提示色板，随宿主、Prism 主题、自定义强调色与深浅态自适应。 */
+export function resolveNativeSidebarPalette(
+  themeMode: PrismThemeMode = 'host',
+  isDark = false,
+  accentPreset?: PrismAccentPreset,
+  overridePalette?: Layer2SurfacePalette
+): NativeSidebarPalette {
+  const pal = overridePalette ?? resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
+  const effectiveDark = pal.isDark;
+  const useDefaultLight = !effectiveDark && !accentPreset && (themeMode === 'host' || themeMode === 'crystal');
+  const useDefaultDark = effectiveDark && !accentPreset && themeMode === 'host';
+  const isNeutralLight = !effectiveDark && (themeMode === 'host' || themeMode === 'crystal');
+
+  if (useDefaultLight) {
+    return {
+      isDark: false,
+      useDefaultLight: true,
+      isNeutralLight: true,
+      paper: themeMode === 'host' ? 'var(--sidebar, #f4f4f5)' : pal.sidebarBg,
+      ink: '#24252d',
+      muted: '#646773',
+      icon: '#525764',
+      line: '#dedfe3',
+      accent: '#4555c7',
+      tabLine: '#5966d6',
+      activeBg: '#e5eaff',
+      activeHoverBg: '#dee5ff',
+      activeFg: '#3547af',
+      activeTime: '#505f9c',
+      marker: '#5965d0',
+      hoverBg: 'rgba(18, 24, 44, 0.052)',
+      focusRing: '#4555c7',
+      running: '#03664f',
+      waiting: '#8b4e00',
+      issue: '#a5273b',
+      popBg: '#ffffff',
+      popBorder: 'rgba(18, 24, 44, 0.10)',
+      popShadow: '0 2px 6px rgb(18 24 44 / 5%), 0 10px 26px rgb(18 24 44 / 11%)'
+    };
+  }
+
+  if (useDefaultDark) {
+    return {
+      isDark: true,
+      useDefaultLight: false,
+      isNeutralLight: false,
+      paper: 'var(--sidebar, #202126)',
+      ink: 'var(--foreground, #e4e6ed)',
+      muted: 'var(--secondary-foreground, #abb0bf)',
+      icon: '#bdc1ce',
+      line: 'rgba(228, 230, 237, 0.12)',
+      accent: '#b0bcff',
+      tabLine: '#94a4ff',
+      activeBg: 'rgba(100, 144, 255, 0.24)',
+      activeHoverBg: 'rgba(106, 150, 255, 0.31)',
+      activeFg: '#d3dbff',
+      activeTime: '#b6c3ee',
+      marker: '#99aeff',
+      hoverBg: 'rgba(255, 255, 255, 0.058)',
+      focusRing: '#b0bcff',
+      running: '#61dcbc',
+      waiting: '#f4bd74',
+      issue: '#ff99a2',
+      popBg: '#2c2e36',
+      popBorder: 'rgba(228, 230, 237, 0.12)',
+      popShadow: '0 3px 9px rgba(0, 0, 0, 0.24), 0 10px 24px rgba(0, 0, 0, 0.38)'
+    };
+  }
+
+  const accent = pal.accent;
+  return {
+    isDark: effectiveDark,
+    useDefaultLight: false,
+    isNeutralLight,
+    paper: themeMode === 'host' ? `var(--sidebar, ${pal.sidebarBg})` : pal.sidebarBg,
+    ink: isNeutralLight ? '#24252d' : (themeMode === 'host' ? `var(--foreground, ${pal.text})` : pal.text),
+    muted: isNeutralLight ? '#646773' : (themeMode === 'host' ? `var(--secondary-foreground, ${pal.muted})` : pal.muted),
+    icon: isNeutralLight
+      ? '#525764'
+      : (effectiveDark ? `color-mix(in srgb, ${pal.text} 74%, ${pal.sidebarBg})` : `color-mix(in srgb, ${pal.text} 68%, ${pal.sidebarBg})`),
+    line: effectiveDark ? `color-mix(in srgb, ${pal.text} 12%, transparent)` : 'rgba(18, 24, 44, 0.095)',
+    accent,
+    tabLine: accent,
+    activeBg: effectiveDark
+      ? `color-mix(in srgb, ${accent} 22%, transparent)`
+      : `color-mix(in srgb, ${accent} 13%, transparent)`,
+    activeHoverBg: effectiveDark
+      ? `color-mix(in srgb, ${accent} 30%, transparent)`
+      : `color-mix(in srgb, ${accent} 19%, transparent)`,
+    activeFg: effectiveDark
+      ? `color-mix(in srgb, ${accent} 44%, #ffffff)`
+      : `color-mix(in srgb, ${accent} 82%, #111827)`,
+    activeTime: effectiveDark
+      ? `color-mix(in srgb, ${accent} 32%, ${pal.muted})`
+      : `color-mix(in srgb, ${accent} 60%, ${pal.muted})`,
+    marker: effectiveDark ? `color-mix(in srgb, ${accent} 78%, #ffffff)` : accent,
+    hoverBg: effectiveDark ? 'rgba(255, 255, 255, 0.062)' : 'rgba(18, 24, 44, 0.052)',
+    focusRing: accent,
+    running: effectiveDark ? '#61dcbc' : '#03664f',
+    waiting: effectiveDark ? '#f4bd74' : '#8b4e00',
+    issue: effectiveDark ? '#ff99a2' : '#a5273b',
+    popBg: effectiveDark ? pal.panelBg : '#ffffff',
+    popBorder: effectiveDark ? pal.border : 'rgba(18, 24, 44, 0.10)',
+    popShadow: effectiveDark
+      ? '0 3px 9px rgba(0, 0, 0, 0.24), 0 10px 24px rgba(0, 0, 0, 0.38)'
+      : '0 2px 6px rgb(18 24 44 / 5%), 0 10px 26px rgb(18 24 44 / 11%)'
+  };
+}
+
+export interface NativeSidebarRowCssOptions {
+  themeMode?: PrismThemeMode;
+  isDark: boolean;
+  accentPreset?: PrismAccentPreset;
+  palette?: Layer2SurfacePalette;
+  activeAttr?: string;
+  locatePulseAttr?: string;
+}
+
+/**
+ * 原生会话行统一视觉样式真源（仅作用于 [data-testid="conversation-row-sidebar"]）：
+ * - 统一当前、悬停、焦点与短时定位脉冲规则，彻底消除三处样式渐变/描边互盖；
+ * - 严禁写入 position !important / transform / z-index / 固定行高，保护宿主虚拟滚动与原生交互。
+ */
+export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): string {
+  const p = resolveNativeSidebarPalette(opts.themeMode ?? 'host', opts.isDark, opts.accentPreset, opts.palette);
+  const activeAttr = opts.activeAttr ?? 'data-agy-prism-sidebar-active';
+  const locatePulseAttr = opts.locatePulseAttr ?? 'data-agy-prism-locate-pulse';
+  const row = '[data-testid="conversation-row-sidebar"]';
+  const activeSelectors = [
+    `${row}[aria-current="page"]`,
+    `${row}[aria-current="true"]`,
+    `${row}[data-active="true"]`,
+    `${row}[aria-selected="true"]`,
+    `${row}[data-selected="true"]`,
+    `${row}[${activeAttr}="1"]`
+  ];
+  const activeSel = activeSelectors.join(',\n');
+  const activeHoverSel = activeSelectors.map((s) => `${s}:hover`).join(',\n');
+  const activeTitleSel = activeSelectors
+    .map((s) => `${s} [data-testid="conversation-title"], ${s} > a, ${s} span.truncate, ${s} p.truncate`)
+    .join(',\n');
+  const activeTimeSel = activeSelectors
+    .map((s) => `${s} time, ${s} [data-testid*="time"], ${s} [data-agy-prism-native-time="1"]`)
+    .join(',\n');
+
+  return `
+  /* 原生会话行统一平实视觉（无渐变、无描边、无阴影；当前 / 悬停 / 键盘焦点分层清晰） */
+  ${row} {
+    border-radius: 7px !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    border-color: transparent !important;
+    transition: background-color 120ms ease, color 120ms ease !important;
+  }
+  ${row}:hover {
+    background-color: ${p.hoverBg} !important;
+    background-image: none !important;
+    box-shadow: none !important;
+  }
+  ${row}:focus-visible,
+  ${row} > a:focus-visible,
+  ${row} > button:focus-visible {
+    outline: 2px solid ${p.focusRing} !important;
+    outline-offset: -2px !important;
+    border-radius: 7px !important;
+  }
+  ${activeSel} {
+    background-color: ${p.activeBg} !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    border-color: transparent !important;
+    color: ${p.activeFg} !important;
+  }
+  ${activeTitleSel} {
+    color: ${p.activeFg} !important;
+    font-weight: 500 !important;
+  }
+  ${activeTimeSel} {
+    color: ${p.activeTime} !important;
+  }
+  ${activeHoverSel} {
+    background-color: ${p.activeHoverBg} !important;
+    background-image: none !important;
+    box-shadow: none !important;
+  }
+  ${row}[${locatePulseAttr}="1"],
+  [${locatePulseAttr}="1"] {
+    outline: 2px solid ${p.accent} !important;
+    outline-offset: -2px !important;
+    border-radius: 7px !important;
+    animation: agy-prism-sidebar-locate-pulse 1.25s ease-out;
+  }
+  @keyframes agy-prism-sidebar-locate-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, ${p.accent} 55%, transparent); }
+    40% { box-shadow: 0 0 0 4px color-mix(in srgb, ${p.accent} 32%, transparent); }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    ${row} { transition: none !important; }
+    [${locatePulseAttr}="1"] { animation: none !important; }
+  }`;
+}
+
 /** 宿主官方插件主题覆盖层（v2.38+ overlay / preview）探测结果。@author wangrong */
 export interface HostPluginThemeOverlayState {
   active: boolean;

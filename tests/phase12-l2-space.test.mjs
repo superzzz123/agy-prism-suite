@@ -648,14 +648,20 @@ test('Sidebar：真实快捷键、实时筛选、IME 延后刷新、方向键/En
   assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); assert.equal(h.doc.body.querySelectorAll('[id]').length, 0);
 });
 
-test('Sidebar：宿主链接/属性识别、微标复用、虚拟行回收、悬停无悬浮简介与完整卸载', async (t) => {
+test('Sidebar：宿主链接/属性识别、实时尾标复用、虚拟行回收、无旧悬浮简介与完整卸载', async (t) => {
   const h = domHarness(t); const row = sidebarRow(h, 'a'); const plain = sidebarRow(h, 'b', false);
   const store = taxonomy({ folders: [folder('工作')], tags: [{ id: 'tag', name: '中文标签', createdAtMs: 1 }] });
   const controller = new sidebar.SidebarSwitcherController({ initialData: { taxonomy: store, sessions: [session('a', { folderId: '工作', tags: ['tag', '二', '三'], state: 'running', preview: '<img src=x>' }), session('b', { state: 'error' })] } });
   h.cleanup.push(() => controller.dispose());
   const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
-  assert.equal(badge.getAttribute(sidebar.SIDEBAR_BADGE_ATTR), '1'); assert.equal(badge.children.length, 5);
-  assert.equal(row.style.cssText, 'color:red;'); assert.equal(plain.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`).children.length, 2);
+  assert.equal(badge.getAttribute(sidebar.SIDEBAR_BADGE_ATTR), '1');
+  assert.equal(badge.getAttribute('data-sidebar-live'), '1');
+  assert.equal(badge.querySelector('[data-sidebar-status-text]').textContent, '运行中');
+  assert.equal(badge.querySelector('[data-sidebar-time-bucket]'), null);
+  assert.equal(badge.querySelector('[data-sidebar-folder]'), null);
+  assert.equal(badge.querySelector('[data-sidebar-tag]'), null);
+  assert.equal(row.style.cssText, 'color:red;');
+  assert.equal(plain.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`).querySelector('[data-sidebar-status-text]').textContent, '异常');
   controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
   h.emit(h.doc, 'pointerover', { target: row, relatedTarget: null });
   h.tick(1000);
@@ -920,9 +926,11 @@ test('侧栏树视图：无分区原生、有分区首次引导、显式切换�
   assert.equal(controller.getSidebarViewMode(), 'tree'); assert.equal(host.style.pointerEvents, 'none'); assert.equal(h.storage.size, 0);
   h.emit(root, 'click', { target: root.querySelector('[data-view-mode="native"]') });
   assert.equal(controller.getSidebarViewMode(), 'native'); assert.equal(h.storage.get(sidebar.SIDEBAR_VIEW_MODE_STORAGE_KEY), 'native');
-  assert.equal(root.querySelector('[role="tablist"]').textContent, '列表分区'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); assert.equal(host.style.height, '29px');
+  assert.equal(root.querySelector('[data-view-mode="native"]').getAttribute('aria-label'), '原生列表');
+  assert.equal(root.querySelector('[data-view-mode="tree"]').getAttribute('aria-label'), '分区');
+  assert.equal(root.querySelectorAll('.tree-hint').length, 0); assert.equal(host.style.height, '29px');
   controller.setData({ taxonomy: taxonomy({ folders: [folder('f'), folder('g')] }) }); assert.equal(controller.getSidebarViewMode(), 'native');
-  assert.equal(root.querySelector('[role="tablist"]').textContent, '列表分区'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); controller.dispose();
+  assert.equal(root.querySelector('[data-view-mode="native"]').getAttribute('aria-label'), '原生列表'); assert.equal(root.querySelectorAll('.tree-hint').length, 0); controller.dispose();
   const restored = new sidebar.SidebarSwitcherController({ defaultSidebarViewMode: 'tree', initialData: { taxonomy: taxonomy({ folders: [folder('f')] }) } });
   h.cleanup.push(() => restored.dispose()); assert.equal(restored.getSidebarViewMode(), 'native');
   restored.setSidebarViewMode('tree'); assert.equal(h.storage.get(sidebar.SIDEBAR_VIEW_MODE_STORAGE_KEY), 'tree');
@@ -984,19 +992,44 @@ test('侧栏树过滤：IME 不销毁输入、实时目录过滤、清空恢复�
   assert.equal(body.scrollTop, 123);
 });
 
-test('原生行微标：data-cascade-id 识别、链接优先、分区末级胶囊、回收和分类关闭清理', (t) => {
+test('原生行微标：data-cascade-id 识别、链接优先、去常驻胶囊、回收与悬停路径跟分类开关同步', (t) => {
   const h = domHarness(t); const { anchor, controller, data } = treeFixture(h, { sidebarBadgesEnabled: true, defaultSidebarViewMode: 'native' });
-  const row = anchor.querySelector('[data-testid="conversation-row-sidebar"]'); const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
-  const capsule = badge.querySelector('[data-sidebar-folder]'); assert.equal(capsule.textContent, '即可');
-  assert.match(capsule.style.cssText, /max-width:54px;overflow:hidden;text-overflow:ellipsis/); assert.match(badge.getAttribute('aria-label'), /开发\/即可/);
-  assert.equal(badge.children.length, 5); controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
-  row.querySelector('a').setAttribute('href', '/c/plain'); controller.syncSidebarBadges(); assert.equal(row.querySelector('[data-sidebar-folder]'), null);
+  const row = anchor.querySelector('[data-testid="conversation-row-sidebar"]');
+  const titleEl = row.querySelector('[data-testid="conversation-title"]');
+  // 普通已读行不再插入常驻分区/标签/已读胶囊，仅打托管状态属性
+  assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_MANAGED_ATTR), '1');
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
+  // 悬停标题 480ms 后显示完整分区路径「开发 / 即可」
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  const tip = () => h.root(sidebar.NATIVE_ROW_TOOLTIP_HOST_ID)?.querySelector('.native-row-tip');
+  assert.ok(tip());
+  assert.equal(tip().querySelector('.path').textContent, '开发 / 即可');
+  // 虚拟行改绑无分区会话 plain：即时隐藏旧提示且再次悬停省略分区行
+  row.querySelector('a').setAttribute('href', '/c/plain'); controller.syncSidebarBadges();
+  assert.equal(tip(), undefined);
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.equal(tip().querySelector('.path'), null);
+  // 链接优先于 data-cascade-id，无链接时回退 data-cascade-id
   row.querySelector('a').removeAttribute('href'); row.setAttribute('data-cascade-id', 'b'); row.setAttribute('data-conversation-id', 'plain');
-  controller.syncSidebarBadges(); assert.ok(row.querySelector('[data-sidebar-folder]'));
-  row.removeAttribute('data-cascade-id'); controller.syncSidebarBadges(); assert.equal(row.querySelector('[data-sidebar-folder]'), null);
-  row.setAttribute('data-cascade-id', 'a'); controller.setData({ taxonomy: data.taxonomy }); assert.ok(row.querySelector('[data-sidebar-folder]'));
-  controller.updateOptions({ taxonomyEnabled: false }); assert.equal(row.querySelector('[data-sidebar-folder]'), null); assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
-  controller.dispose(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); assert.equal(row.querySelector('a').getAttribute('draggable'), 'false');
+  controller.syncSidebarBadges();
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.equal(tip().querySelector('.path').textContent, '开发 / 即可');
+  row.removeAttribute('data-cascade-id'); controller.syncSidebarBadges();
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_MANAGED_ATTR), '1');
+  row.setAttribute('data-cascade-id', 'a'); controller.setData({ taxonomy: data.taxonomy });
+  controller.updateOptions({ taxonomyEnabled: false });
+  assert.equal(h.root(sidebar.SIDEBAR_TREE_HOST_ID), undefined);
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.equal(tip().querySelector('.path'), null);
+  controller.dispose();
+  assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(row.hasAttribute(sidebar.SIDEBAR_MANAGED_ATTR), false);
+  assert.equal(row.querySelector('a').getAttribute('draggable'), 'false');
 });
 
 test('侧栏树管理：项目与子目录创建、内联重命名及二次删除、刷新回调与 IME 保护', async (t) => {
@@ -1233,13 +1266,14 @@ function treeKey(h, root, key, target = root.activeElement, extra = {}) {
   return h.emit(h.doc, 'keydown', { key, target: root.host, path: [target, root, root.host], ...extra });
 }
 
-test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明避让与新版 49+37 顶栏（无重复底栏）', (t) => {
+test('顶部页签切换零漂移回归：统一盒模型、原生透明页签顶栏、2px 激活短线与右靠定位按钮', (t) => {
   const h = domHarness(t); const { root } = treeFixture(h);
   assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
   assert.deepEqual(cssDeclarations(root, '.tree-toolbar'), {
+    '--nt-edge': '18px', '--nt-right': '18px',
     position: 'relative', height: 'var(--toolbar-height,29px)', 'min-height': 'var(--toolbar-height,29px)',
-    padding: '1px var(--toolbar-pad-right,60px) 6px var(--toolbar-pad-left,64px)', display: 'flex',
-    'align-items': 'center', 'justify-content': 'flex-start', gap: '4px',
+    padding: '0 var(--toolbar-pad-right,52px) 0 var(--toolbar-pad-left,64px)', display: 'flex',
+    'align-items': 'stretch', 'justify-content': 'space-between', gap: '6px',
     background: 'transparent', 'pointer-events': 'none',
   });
   assert.deepEqual(cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar'), {
@@ -1260,10 +1294,16 @@ test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明�
   assert.equal(cssDeclarations(root, '.tree-selection').bottom, '8px');
   assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-footer\b/);
   assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-hint\b/);
-  const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
-  assert.equal(segment.display, 'inline-grid'); assert.equal(segment['grid-template-columns'], 'repeat(2,minmax(0,1fr))');
-  assert.equal(segment.flex, 'none'); assert.equal(segment.height, '22px');
-  assert.equal(segment['border-radius'], '999px'); assert.equal(segment['pointer-events'], 'auto');
+  const tablist = cssDeclarations(root, '.tree-toolbar [role=tablist]');
+  assert.equal(tablist.display, 'inline-flex'); assert.equal(tablist.gap, '18px');
+  assert.equal(tablist.background, 'transparent'); assert.equal(tablist['border-radius'], '0');
+  assert.equal(tablist['pointer-events'], 'auto');
+  const activeBar = cssDeclarations(root, '.tree-toolbar [role=tab][aria-selected=true]::after');
+  assert.equal(activeBar.height, '2px'); assert.equal(activeBar.background, 'var(--nt-tab-line)');
+  const locateBtnCss = cssDeclarations(root, '.tree-toolbar .tree-locate-btn');
+  assert.equal(locateBtnCss['margin-left'], 'auto'); assert.equal(locateBtnCss['pointer-events'], 'auto');
+  const modeGroupCss = cssDeclarations(root, '.tree-mode-group');
+  assert.equal(modeGroupCss['pointer-events'], 'none', '中段空白区域保持透传不拦截宿主事件');
   const toggleBtn = root.querySelector('[data-tree-action="toggle-filter"]');
   assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(toggleBtn.getAttribute('aria-controls'), 'tree-filter');
@@ -1272,7 +1312,7 @@ test('左侧切换胶囊零漂移回归：统一盒模型、原生 29px 透明�
   }
 });
 
-test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区保持双 Tab 恒定并完整清理', (t) => {
+test('顶部页签切换零漂移回归：切换模式及增删 0/1/12 个分区保持双 Tab 恒定并完整清理', (t) => {
   const h = domHarness(t); const anchor = nativeSidebar(h); const nativeHtml = anchor.innerHTML; const nativeStyle = anchor.style.cssText;
   const controller = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'native',
     initialData: { activeProject: 'prism', sessions: [session('a')], taxonomy: taxonomy() } });
@@ -1287,9 +1327,11 @@ test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区
         controller.setData({ taxonomy: taxonomy({ folders: Array.from({ length: count }, (_, index) => folder(`分区${index}`)) }) });
         const tablist = root.querySelector('[role="tablist"]'); const tabs = tablist.querySelectorAll('[role="tab"]');
         assert.equal(controller.getSidebarViewMode(), mode); assert.equal(root.querySelector('.sidebar-tree').dataset.mode, mode);
-        assert.equal(tablist.getAttribute('aria-label'), '对话列表视图'); assert.deepEqual(tablist.childNodes, tabs);
-        assert.deepEqual(tabs.map((tab) => tab.textContent), ['列表', '分区']);
-        assert.equal(tabs[0].textContent.length, tabs[1].textContent.length, '双切换标签字数必须一致');
+        assert.equal(tablist.getAttribute('aria-label'), '切换会话视图'); assert.deepEqual(tablist.childNodes, tabs);
+        assert.equal(tabs[0].getAttribute('aria-label'), '原生列表');
+        assert.equal(tabs[0].querySelector('.tab-label-full').textContent, '原生列表');
+        assert.equal(tabs[0].querySelector('.tab-label-short').textContent, '列表');
+        assert.equal(tabs[1].getAttribute('aria-label'), '分区');
         assert.ok(tabs.every((tab) => tab.querySelector('svg.view-tab-ico')), '每个切换标签应配语义线性图标');
         assert.equal(root.querySelectorAll('.tree-hint').length, 0);
         // 选中态是唯一允许变化的属性，文本与子节点不随模式和分区数量变化。
@@ -1309,44 +1351,28 @@ test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区
   h.tick(1000); h.emit(h.win, 'resize'); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
 });
 
-test('左侧切换胶囊零漂移回归：解析 CSS 验证 256–456px 全宽区间与宿主三按钮避让', (t) => {
+test('顶部页签切换零漂移回归：解析 CSS 验证 256–456px 全宽区间四级压缩与宿主右侧按钮避让', (t) => {
   const h = domHarness(t); const { controller, root } = treeFixture(h);
   const toolbar = cssDeclarations(root, '.tree-toolbar'); const native = cssDeclarations(root, '.sidebar-tree[data-mode=native] .tree-toolbar');
-  const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
-  const tabButton = { ...cssDeclarations(root, 'button,select'), ...cssDeclarations(root, '.tree-toolbar button'), ...cssDeclarations(root, '.tree-toolbar [role=tab]') };
-  // 模拟 DOM 没有字体布局，胶囊宽度使用任务给定的 88px 基准，其余盒模型尺寸从渲染 CSS 解析（兼容 CSS 变量默认值）。
   const parseCssPx = (value) => {
     const varFallback = /var\([^,]+,\s*([0-9.]+)px\)/.exec(value);
     return varFallback ? parseFloat(varFallback[1]) : parseFloat(value);
   };
-  const capsuleWidth = 88;
-  const capsuleHeight = Math.max(parseCssPx(segment.height), parseCssPx(tabButton.height) + 2 * parseCssPx(segment.padding));
-  assert.equal(capsuleHeight, 22);
-  const geometry = (mode, sidebarWidth) => {
-    const style = { ...toolbar, ...(mode === 'native' ? native : {}) };
-    const [top, right, bottom, left] = style.padding.split(' ').map(parseCssPx);
-    const height = Math.max(parseCssPx(style.height), parseCssPx(style['min-height']));
-    assert.equal(style['justify-content'], 'flex-start'); assert.equal(style['align-items'], 'center');
-    assert.equal(style['pointer-events'], 'none');
-    assert.ok(sidebarWidth - left - right >= capsuleWidth);
-    return { x: left, y: top + (height - top - bottom - capsuleHeight) / 2, w: capsuleWidth, h: capsuleHeight, rightClearance: right };
-  };
-  // 端点与每半像素采样共同验证最窄边界和小数尺寸，双模式下胶囊零漂移、中轴精准对齐 12px 且永不触碰宿主右侧两按钮。
-  for (let width = 256; width <= 456; width += 0.5) {
-    const nativeRect = geometry('native', width); const treeRect = geometry('tree', width);
-    assert.deepEqual(nativeRect, { x: 64, y: 1, w: 88, h: 22, rightClearance: 60 });
-    assert.equal(nativeRect.y + nativeRect.h / 2, 12, '切换分段控件垂直中轴必须精准对齐宿主原生 12px 标题中轴');
-    assert.deepEqual(Object.fromEntries(Object.keys(nativeRect).map((key) => [key, treeRect[key] - nativeRect[key]])), { x: 0, y: 0, w: 0, h: 0, rightClearance: 0 });
-    const capsuleRight = nativeRect.x + nativeRect.w;
-    const displayOptionsLeft = width - 58;
-    assert.ok(nativeRect.x > 55.64, '胶囊必须避开宿主“项目”的右沿');
-    assert.equal(capsuleRight, 152); assert.ok(capsuleRight < displayOptionsLeft, '胶囊必须位于宿主右侧两按钮之前');
-    assert.ok(width - nativeRect.rightClearance <= displayOptionsLeft, '右侧避让留白必须覆盖宿主原生新建项目与自定义侧边栏按钮');
+  const style = { ...toolbar, ...native };
+  const [top, right, bottom, left] = style.padding.split(' ').map(parseCssPx);
+  assert.deepEqual([top, right, bottom, left], [0, 52, 0, 64]);
+  assert.equal(style['justify-content'], 'space-between');
+  assert.equal(style['pointer-events'], 'none');
+  // 256–456px 全区间校验中段可用宽度均覆盖对应压缩档位，永不覆盖右侧原生按钮
+  for (let width = 256; width <= 456; width += 2) {
+    const c = sidebar.resolveSidebarHeaderClearance(null, { left: 0, right: width, top: 0, width, height: 600 });
+    const required = { full: 176, short: 136, icon: 82, tight: 68 }[c.compactTier];
+    assert.ok(c.padLeft + required <= width - c.padRight, `width=${width} tier=${c.compactTier} 不应侵入右侧按钮`);
   }
   controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
 });
 
-test('旗舰侧栏：原生透明避让、定稿两行顶栏、对称中轴对齐、矢量图标与相对时间', (t) => {
+test('旗舰侧栏：原生透明避让、定稿页签顶栏与两行树顶栏、对称中轴对齐、矢量图标与相对时间', (t) => {
   const h = domHarness(t); const { controller, root, data, anchor } = treeFixture(h, { themeMode: 'aurora' });
   const nativeHtml = anchor.innerHTML;
   assert.match(root.querySelector('style').textContent, /--sidebar-bg:#0c1224;/);
@@ -1360,9 +1386,10 @@ test('旗舰侧栏：原生透明避让、定稿两行顶栏、对称中轴对�
   assert.match(cssRule(root, '.sidebar-tree[data-mode=native]'), /background:transparent/);
   const native = cssRule(root, '.sidebar-tree[data-mode=native] .tree-toolbar');
   assert.equal(native, 'background:transparent;pointer-events:none');
-  const segment = cssRule(root, '.tree-toolbar [role=tablist]');
-  for (const property of ['display:inline-grid', 'grid-template-columns:repeat(2,minmax(0,1fr))', 'height:22px', 'padding:2px', 'border-radius:999px', 'pointer-events:auto']) assert.ok(segment.includes(property), property);
-  assert.match(cssRule(root, '.tree-toolbar [aria-selected=true]'), /background:var\(--ap-seg-thumb\).*color:var\(--text\).*font-weight:600/);
+  const tablist = cssRule(root, '.tree-toolbar [role=tablist]');
+  for (const property of ['display:inline-flex', 'align-items:stretch', 'gap:18px', 'background:transparent', 'pointer-events:auto']) assert.ok(tablist.includes(property), property);
+  assert.match(cssRule(root, '.tree-toolbar [role=tab][aria-selected=true]'), /color:var\(--nt-accent\).*font-weight:600/);
+  assert.match(cssRule(root, '.tree-toolbar [role=tab][aria-selected=true]::after'), /height:2px.*background:var\(--nt-tab-line\)/);
   controller.setSidebarViewMode('tree');
   assert.equal(root.querySelector('[data-tree-action="toggle-filter"]').querySelector('svg').getAttribute('width'), '17');
   assert.equal(root.querySelector('[data-pt-fold="true"]').querySelector('svg').getAttribute('width'), '16');
@@ -1706,31 +1733,55 @@ for (const ending of ['dragend', 'drop', 'blur', 'escape', 'disable', 'dispose']
   });
 }
 
-test('旗舰微标：已读空心环与时间胶囊、时间前插入、主题热更新和行复用', (t) => {
+test('旗舰原生行：普通无胶囊、未读去重圆点、实时态替换时间并结束后恢复、主题热更新与行复用', (t) => {
   const h = domHarness(t); const row = sidebarRow(h, 'a');
   const timeBox = h.doc.createElement('span'); const time = h.doc.createElement('time'); time.textContent = '7h'; timeBox.appendChild(time); row.appendChild(timeBox);
+  const hostUnreadDot = h.doc.createElement('span'); hostUnreadDot.className = 'w-2 h-2 rounded-full bg-blue-500'; row.appendChild(hostUnreadDot);
   const store = taxonomy({ folders: [folder('f', null, { name: '工作分区' })] });
   const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, themeMode: 'aurora', initialData: { taxonomy: store, sessions: [session('a')] } });
   h.cleanup.push(() => controller.dispose()); const badgeNode = () => row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
-  assert.equal(badgeNode().querySelector('[data-sidebar-status]').textContent, '已读');
-  assert.equal(badgeNode().querySelector('.status-dot').dataset.hollow, 'true');
-  assert.equal(badgeNode().querySelector('[data-sidebar-time-bucket]').textContent, '较久');
-  controller.setData({ sessions: [session('a', { folderId: 'f' })] });
-  let badge = badgeNode(); assert.equal(badge.querySelector('[data-sidebar-status]').dataset.state, 'idle'); assert.equal(badge.nextSibling, time); assert.equal(badge.parentNode, timeBox);
-  assert.match(badge.style.cssText, /margin-inline-end:6px/); assert.doesNotMatch(badge.style.cssText, /margin-inline-start/);
-  let capsule = badge.querySelector('[data-sidebar-folder]'); const theme = preview.resolveSpaceTheme('aurora', true);
-  for (const property of [`background:color-mix(in srgb,${theme.accent} 12%,transparent)`, `border:1px solid color-mix(in srgb,${theme.accent} 24%,transparent)`, 'max-width:54px', 'padding:1px 5px', 'line-height:13px']) assert.ok(capsule.style.cssText.includes(property));
-  controller.updateOptions({ accentPreset: 'iris' }); capsule = badgeNode().querySelector('[data-sidebar-folder]'); assert.ok(capsule.style.cssText.includes(resolveLayer2SurfacePalette('aurora', true, 'iris').accent));
-  time.remove(); controller.syncSidebarBadges(); badge = badgeNode(); assert.equal(badge.parentNode, row); assert.equal(badge.nextSibling, null); assert.match(badge.style.cssText, /margin-inline-start:6px/);
-  const replacement = h.doc.createElement('span'); replacement.setAttribute('data-testid', 'relative-time'); timeBox.appendChild(replacement); controller.syncSidebarBadges(); assert.equal(badgeNode().nextSibling, replacement);
-  for (const state of ['running', 'waiting_approval', 'waiting_input', 'stalled', 'error', 'unread_done']) {
-    controller.setData({ sessions: [session('a', { state })] }); const dot = badgeNode().querySelector('.status-dot'); assert.equal(dot.dataset.state, state);
-    const pal = resolveLayer2SurfacePalette('aurora', true, 'iris'); const color = state === 'running' ? pal.ok : state.startsWith('waiting') ? pal.warn : ['stalled', 'error'].includes(state) ? pal.danger : pal.accent;
-    assert.ok(dot.style.cssText.includes(`background:${color};`));
+  // 普通已读行不插胶囊，保留原生时间，宿主未读点未误隐藏
+  assert.equal(badgeNode(), null);
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
+  assert.equal(time.getAttribute(sidebar.NATIVE_TIME_ATTR), '1');
+  assert.equal(time.hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  // 未读完成：左侧圆点 + 加粗由状态样式接管，隐藏宿主重复未读点，保留宿主原生时间
+  controller.setData({ sessions: [session('a', { state: 'unread_done', folderId: 'f' })] });
+  assert.equal(badgeNode(), null);
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'unread_done');
+  assert.equal(time.hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  assert.equal(hostUnreadDot.getAttribute(sidebar.NATIVE_UNREAD_HIDDEN_ATTR), '1');
+  // 5 种实时状态：插入单一图标 + 短文字尾标，临时隐藏原生时间；主题强调色热更新同步写入样式表
+  for (const [state, label] of [['running', '运行中'], ['waiting_approval', '待批准'], ['waiting_input', '待输入'], ['error', '异常'], ['stalled', '停滞']]) {
+    controller.setData({ sessions: [session('a', { state })] });
+    const badge = badgeNode();
+    assert.ok(badge);
+    assert.equal(badge.dataset.state, state);
+    assert.equal(badge.querySelector('[data-sidebar-status-text]').textContent, label);
+    assert.ok(badge.querySelector('svg.agy-live-ico'));
+    assert.equal(badge.nextSibling, time);
+    assert.equal(badge.parentNode, timeBox);
+    assert.equal(time.getAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), '1');
   }
-  controller.setData({ sessions: [session('a', { tags: ['标签'] })] }); assert.equal(badgeNode().querySelector('.status-dot').dataset.hollow, 'true'); assert.equal(badgeNode().children.length, 3);
-  controller.setData({ sessions: [session('a')] }); assert.equal(badgeNode().children.length, 2);
-  controller.setData({ sessions: [] }); assert.equal(badgeNode(), null); assert.equal(row.style.cssText, 'color:red;'); assert.equal(h.timers.size, 0);
+  // 强调色热更新生效；移除时间节点后实时尾标仍挂于 row 尾，新时间节点出现后重新紧贴其前
+  controller.updateOptions({ accentPreset: 'iris' });
+  assert.ok(h.doc.querySelector('[data-agy-prism-sidebar-status-style]').textContent.includes(resolveLayer2SurfacePalette('aurora', true, 'iris').accent));
+  time.remove(); controller.syncSidebarBadges();
+  assert.equal(badgeNode().parentNode, row); assert.equal(badgeNode().nextSibling, null);
+  const replacement = h.doc.createElement('span'); replacement.setAttribute('data-testid', 'relative-time'); replacement.textContent = '2m';
+  timeBox.appendChild(replacement); controller.syncSidebarBadges();
+  assert.equal(badgeNode().nextSibling, replacement);
+  assert.equal(replacement.getAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), '1');
+  // 实时态结束后恢复宿主时间显示并移除尾标；空快照清空托管属性
+  controller.setData({ sessions: [session('a', { state: 'idle', tags: ['标签'] })] });
+  assert.equal(badgeNode(), null);
+  assert.equal(replacement.hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  controller.setData({ sessions: [] });
+  assert.equal(badgeNode(), null);
+  assert.equal(row.hasAttribute(sidebar.SIDEBAR_MANAGED_ATTR), false);
+  assert.equal(replacement.hasAttribute(sidebar.NATIVE_TIME_ATTR), false);
+  assert.equal(hostUnreadDot.hasAttribute(sidebar.NATIVE_UNREAD_HIDDEN_ATTR), false);
+  assert.equal(row.style.cssText, 'color:red;'); assert.equal(h.timers.size, 0);
 });
 
 test('旗舰切换面板：全屏遮罩点击关闭、Esc 键帽、主按钮以及水位条三段边界', (t) => {
@@ -2098,72 +2149,98 @@ test('#132 树快筛：状态与时间菜单多选、文本交集、清空、Esc
   assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0); h.tick(1000); assert.equal(h.timers.size, 0);
 });
 
-test('#132 原生微标：全部状态与四档时间同源、已读无分区仍显示、最多两标签和主题更新', (t) => {
+test('#132 原生行状态与悬停详情：七态单一标记、展开实时算四档时间与分区标签、主题更新与零残留', (t) => {
   const h = domHarness(t); const clock = sessionClock(t); const buckets = ['recent', 'today', 'week', 'older'];
   const originals = new Map(); const rows = new Map(statusCases.map(([state]) => {
     const row = sidebarRow(h, state); row.style = Object.freeze({ cssText: 'color:red;' });
-    const time = h.doc.createElement('time'); time.textContent = '宿主时间'; row.appendChild(time);
+    const time = h.doc.createElement('time'); time.textContent = '36m'; row.appendChild(time);
     originals.set(state, { html: row.innerHTML, time, link: row.querySelector('a') }); return [state, row];
   }));
-  const missing = sidebarRow(h, 'unknown'); const store = taxonomy({ folders: [folder('f', null, { name: '末级分区' })] });
+  const missing = sidebarRow(h, 'unknown'); const store = taxonomy({ folders: [folder('root', null, { name: '版本' }), folder('f', 'root', { name: '末级分区' })] });
   const items = statusCases.map(([state], index) => session(state, { state, updatedAtMs: clock[buckets[index % 4]],
-    ...(state === 'idle' ? {} : { folderId: 'f', tags: ['一', '二', '三'] }) }));
+    ...(state === 'idle' ? {} : { folderId: 'f', tags: ['一', '二'] }) }));
   const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, initialData: { sessions: items, taxonomy: store } });
   h.cleanup.push(() => controller.dispose());
   for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
-    controller.updateOptions({ themeMode, isDark, accentPreset }); const pal = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
-    for (const [index, [state, kind, label, hollow, pulse]] of statusCases.entries()) {
-      const row = rows.get(state); const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
-      const status = badge.querySelector('[data-sidebar-status]'); const dot = status.querySelector('.status-dot');
-      const visual = resolveSessionStatusVisual(state, pal); const bucket = buckets[index % 4];
-      assert.equal(status.dataset.state, state); assert.equal(status.dataset.kind, kind); assert.equal(status.textContent, label);
-      assert.equal(dot.dataset.state, state); assert.equal(dot.dataset.hollow, String(hollow)); assert.equal(dot.dataset.pulse, String(pulse));
-      assert.ok(dot.style.cssText.includes('width:7px;height:7px;')); assert.ok(status.style.cssText.includes(`color:${visual.pillText};`));
-      assert.ok(status.style.cssText.includes(`background:${visual.pillBg};`)); assert.ok(status.style.cssText.includes(`border:1px solid ${visual.pillBorder};`));
-      if (hollow) assert.ok(dot.style.cssText.includes(`background:transparent;border:1.5px solid ${pal.muted};box-shadow:none;`));
-      else assert.ok(dot.style.cssText.includes(`background:${visual.dotColor};`));
-      assert.ok(dot.style.cssText.includes(`animation:${pulse ? 'agy-prism-sidebar-status-pulse 2s ease-in-out infinite' : 'none'};`));
-      const time = badge.querySelector('[data-sidebar-time-bucket]'); assert.equal(time.dataset.sidebarTimeBucket, bucket);
-      assert.equal(time.textContent, { recent: '近期', today: '今天', week: '本周', older: '较久' }[bucket]);
-      assert.ok(time.style.cssText.includes(`color:${resolveSessionTimeColor(bucket, pal)};`));
-      assert.equal(badge.nextSibling, originals.get(state).time); assert.equal(row.querySelector('a'), originals.get(state).link);
-      assert.equal(row.style.cssText, 'color:red;'); assert.equal(badge.children.length, state === 'idle' ? 2 : 5);
-      if (state !== 'idle') assert.deepEqual(badge.children.slice(2).map((node) => node.textContent), ['末级分区', '一', '二']);
-      controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
+    controller.updateOptions({ themeMode, isDark, accentPreset });
+    for (const [index, [state, kind, label]] of statusCases.entries()) {
+      const row = rows.get(state);
+      const isLive = ['running', 'waiting_approval', 'waiting_input', 'error', 'stalled'].includes(state);
+      const badge = row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`);
+      assert.equal(row.getAttribute(sidebar.SIDEBAR_STATE_ATTR), state);
+      assert.equal(row.querySelector('a'), originals.get(state).link);
+      assert.equal(row.style.cssText, 'color:red;');
+      if (isLive) {
+        assert.ok(badge);
+        assert.equal(badge.dataset.state, state);
+        assert.equal(badge.dataset.kind, kind);
+        assert.equal(badge.querySelector('[data-sidebar-status-text]').textContent, label);
+        assert.equal(badge.nextSibling, originals.get(state).time);
+        assert.equal(originals.get(state).time.getAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), '1');
+        controller.syncSidebarBadges(); assert.equal(row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), badge);
+      } else {
+        assert.equal(badge, null);
+        assert.equal(originals.get(state).time.hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+      }
+      // 悬停标题 480ms 后校验完整路径、状态、时间分组与标签
+      const titleEl = row.querySelector('[data-testid="conversation-title"]');
+      h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+      h.tick(480);
+      const tip = h.root(sidebar.NATIVE_ROW_TOOLTIP_HOST_ID)?.querySelector('.native-row-tip');
+      assert.ok(tip);
+      const bucket = buckets[index % 4];
+      assert.equal(tip.querySelector('[data-tip-state]').textContent, label);
+      assert.equal(tip.querySelector('[data-tip-bucket]').dataset.tipBucket, bucket);
+      assert.equal(tip.querySelector('[data-tip-bucket]').textContent, { recent: '近期', today: '今天', week: '本周', older: '较久' }[bucket]);
+      if (state === 'idle') {
+        assert.equal(tip.querySelector('.path'), null);
+        assert.equal(tip.querySelector('.tags'), null);
+      } else {
+        assert.equal(tip.querySelector('.path').textContent, '版本 / 末级分区');
+        assert.deepEqual(tip.querySelectorAll('.tip-tag').map((el) => el.textContent), ['一', '二']);
+      }
+      h.emit(h.doc, 'pointerout', { target: titleEl, relatedTarget: h.doc.body });
+      assert.equal(h.root(sidebar.NATIVE_ROW_TOOLTIP_HOST_ID), undefined);
     }
   }
   assert.equal(missing.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(missing.hasAttribute(sidebar.SIDEBAR_MANAGED_ATTR), false);
   assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
   const css = h.doc.querySelector('[data-agy-prism-sidebar-status-style]').textContent;
-  assert.match(css, /@media\(prefers-reduced-motion:reduce\)/); assert.match(css, /animation:none!important/);
-  controller.updateOptions({ motionLevel: 'off' }); assert.match(rows.get('running').querySelector('.status-dot').style.cssText, /animation:none;/);
-  h.win.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' });
-  controller.updateOptions({ motionLevel: 'full' }); assert.match(rows.get('running').querySelector('.status-dot').style.cssText, /animation:none;/);
-  const recycled = rows.get('idle'); recycled.querySelector('a').setAttribute('href', '/c/unknown'); controller.syncSidebarBadges();
-  assert.equal(recycled.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null); recycled.querySelector('a').setAttribute('href', '/c/idle');
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/); assert.match(css, /animation: none !important/);
+  const recycled = rows.get('running'); recycled.querySelector('a').setAttribute('href', '/c/unknown'); controller.syncSidebarBadges();
+  assert.equal(recycled.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(originals.get('running').time.hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  recycled.querySelector('a').setAttribute('href', '/c/running');
   controller.dispose();
   for (const [state, row] of rows) assert.equal(row.innerHTML, originals.get(state).html);
   assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
 });
 
-test('#132 原生微标：相同快照复用，跨时间档或状态变更立即刷新，未匹配时无空节点', (t) => {
+test('#132 原生微标：实时尾标复用，跨时间档展开取最新值，状态变更恢复原生时间与关闭零残留', (t) => {
   const h = domHarness(t); const clock = sessionClock(t); const row = sidebarRow(h, 'a'); const nativeHtml = row.innerHTML;
+  const titleEl = row.querySelector('[data-testid="conversation-title"]');
   const updatedAtMs = clock.now - 120 * 60_000;
   const controller = new sidebar.SidebarSwitcherController({ sidebarTreeEnabled: false, initialData: { sessions: [session('a', { state: 'running', updatedAtMs })] } });
   h.cleanup.push(() => controller.dispose());
   const badge = () => row.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`); let previous = badge();
-  controller.setData({}); assert.equal(badge(), previous); assert.equal(badge().querySelector('[data-sidebar-time-bucket]').textContent, '近期');
-  for (const [now, bucket, label] of [[clock.now + 1, 'today', '今天'], [new Date(2026, 10, 29, 15).getTime(), 'week', '本周'], [new Date(2026, 11, 5, 15).getTime(), 'older', '较久']]) {
-    clock.now = now; controller.syncSidebarBadges(); assert.notEqual(badge(), previous);
-    assert.equal(badge().querySelector('[data-sidebar-time-bucket]').dataset.sidebarTimeBucket, bucket);
-    assert.equal(badge().querySelector('[data-sidebar-time-bucket]').textContent, label); previous = badge();
-    controller.setData({}); assert.equal(badge(), previous);
+  controller.setData({}); assert.equal(badge(), previous);
+  // 跨时间档推进时钟后展开提示，实时取最新时间分组
+  for (const [now, bucket, label] of [[clock.now, 'recent', '近期'], [clock.now + 1, 'today', '今天'], [new Date(2026, 10, 29, 15).getTime(), 'week', '本周'], [new Date(2026, 11, 5, 15).getTime(), 'older', '较久']]) {
+    clock.now = now;
+    h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+    h.tick(480);
+    const tip = h.root(sidebar.NATIVE_ROW_TOOLTIP_HOST_ID)?.querySelector('.native-row-tip');
+    assert.equal(tip.querySelector('[data-tip-bucket]').dataset.tipBucket, bucket);
+    assert.equal(tip.querySelector('[data-tip-bucket]').textContent, label);
+    h.emit(h.doc, 'pointerout', { target: titleEl, relatedTarget: h.doc.body });
   }
-  controller.setData({ sessions: [session('a', { state: 'idle', updatedAtMs })] }); assert.notEqual(badge(), previous);
-  assert.equal(badge().querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(badge().querySelector('.status-dot').dataset.hollow, 'true');
+  controller.setData({ sessions: [session('a', { state: 'idle', updatedAtMs })] });
+  assert.equal(badge(), null);
+  assert.equal(row.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
   controller.setData({ sessions: [] }); assert.equal(badge(), null); assert.equal(row.innerHTML, nativeHtml);
   assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
-  controller.setData({ sessions: [session('a')] }); assert.ok(badge()); controller.updateOptions({ sidebarBadgesEnabled: false });
+  controller.setData({ sessions: [session('a', { state: 'running' })] }); assert.ok(badge()); controller.updateOptions({ sidebarBadgesEnabled: false });
   assert.equal(row.innerHTML, nativeHtml); assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
 });
 
@@ -2177,14 +2254,16 @@ for (const canSwitch of [false, true]) {
     controller.setData({ sessions: items, taxonomy: { ...data.taxonomy, sessions: { a: { conversationId: 'a', updatedAtMs: clock.now + 60_000 } } } });
     controller.openSwitcher(); controller.toggleEdgeDock(true);
     const row = root.querySelector('[data-session="a"]'); row.focus();
-    assert.equal(row.dataset.state, 'unread_done'); assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '未读');
+    const nativeRow = anchor.querySelector('[data-testid="conversation-row-sidebar"]');
+    assert.equal(row.dataset.state, 'unread_done'); assert.equal(nativeRow.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'unread_done');
     h.emit(root, 'click', { target: row.querySelector('.title') });
     assert.deepEqual(receipts, [['a', clock.recent]]); assert.deepEqual(switches, canSwitch ? ['a'] : []);
     assert.equal(JSON.stringify(items), snapshot); assert.equal(items[0].state, 'unread_done'); assert.notEqual(controller.data.sessions, items);
     assert.notEqual(controller.data.sessions[0], items[0]); assert.equal(controller.data.sessions[1], items[1]);
     assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle'); assert.equal(root.querySelector('[data-session="a"]').dataset.statusKind, 'read');
     assert.equal(root.activeElement, root.querySelector('[data-session="a"]'));
-    assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(anchor.querySelector('.status-dot').dataset.hollow, 'true');
+    assert.equal(nativeRow.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
+    assert.equal(anchor.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
     assert.equal(h.root(sidebar.EDGE_DOCK_HOST_ID).querySelector('[data-session="a"]').querySelector('.status-pill').textContent, '已读');
     const switcher = h.root(sidebar.QUICK_SWITCHER_HOST_ID);
     if (canSwitch) assert.equal(switcher, undefined); else assert.equal(switcher.querySelector('[data-session="a"]').dataset.state, 'idle');
@@ -2201,7 +2280,8 @@ test('#132 活跃会话：setData 自动确认新快照，缺少时间戳不伪�
   controller.setData({ activeConversationId: '', sessions: items }); assert.deepEqual(receipts, []);
   controller.openSwitcher(); controller.setData({ activeConversationId: 'a' });
   assert.deepEqual(receipts, [['a', clock.recent]]); assert.equal(controller.data.sessions[0].state, 'idle'); assert.equal(items[0].state, 'unread_done');
-  assert.equal(anchor.querySelector('[data-sidebar-status]').textContent, '已读'); assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle');
+  assert.equal(anchor.querySelector('[data-testid="conversation-row-sidebar"]').getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
+  assert.equal(root.querySelector('[data-session="a"]').dataset.state, 'idle');
   assert.equal(h.root(sidebar.QUICK_SWITCHER_HOST_ID).querySelector('[data-session="a"]').dataset.state, 'idle');
   assert.equal(h.root(sidebar.EDGE_DOCK_HOST_ID).querySelector('[data-session="a"]').dataset.state, 'idle');
   controller.setData({}); assert.equal(receipts.length, 1);
@@ -2303,14 +2383,20 @@ test('#149 原生当前态：虚拟行转移、无微标仍高亮、主题热更
   const active = () => h.doc.querySelectorAll(`[${attr}="1"]`);
   const style = () => h.doc.querySelector('[data-agy-prism-sidebar-status-style]');
   assert.deepEqual(active(), [first]); const sheet = style();
-  for (const [themeMode, isDark, accentPreset] of [['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
-    controller.updateOptions({ themeMode, isDark, accentPreset }); const theme = resolveLayer2SurfacePalette(themeMode, isDark, accentPreset);
+  for (const [themeMode, isDark, accentPreset] of [['host', false, undefined], ['crystal', false, 'cobalt'], ['aurora', true, 'iris']]) {
+    controller.updateOptions({ themeMode, isDark, accentPreset });
     assert.equal(style(), sheet); assert.equal(h.doc.querySelectorAll('[data-agy-prism-sidebar-status-style]').length, 1);
-    assert.ok(sheet.textContent.includes(`[${attr}="1"]{background:linear-gradient(90deg,color-mix(in srgb,${theme.accent} ${isDark ? 28 : 19}%,`));
-    assert.ok(sheet.textContent.includes(`box-shadow:inset 0 0 0 1px color-mix(in srgb,${theme.accent} ${isDark ? 56 : 42}%,transparent)!important`));
-    assert.doesNotMatch(sheet.textContent, /inset (?:2\.5|3)px 0 0 /);
-    assert.ok(sheet.textContent.includes('[data-testid="conversation-row-sidebar"]:hover,[data-testid="conversation-row-sidebar"]:focus-within{'));
-    assert.doesNotMatch(sheet.textContent, /position:|transform:|z-index:|backdrop-filter/);
+    assert.doesNotMatch(sheet.textContent, /linear-gradient|radial-gradient|inset 0 0 0 1px/);
+    assert.doesNotMatch(sheet.textContent, /transform:|z-index:|backdrop-filter/);
+    assert.ok(sheet.textContent.includes('background-image: none !important;'));
+    assert.ok(sheet.textContent.includes('box-shadow: none !important;'));
+    assert.ok(sheet.textContent.includes('[data-testid="conversation-row-sidebar"]:hover {'));
+    assert.ok(sheet.textContent.includes('[data-testid="conversation-row-sidebar"]:focus-visible,'));
+    if (!isDark && !accentPreset) {
+      assert.ok(sheet.textContent.includes('background-color: #e5eaff !important;'));
+      assert.ok(sheet.textContent.includes('color: #3547af !important;'));
+      assert.ok(sheet.textContent.includes('background:#5965d0;'));
+    }
   }
   controller.setData({ activeConversationId: 'b' }); assert.deepEqual(active(), [second]); assert.equal(first.hasAttribute(attr), false);
   controller.setData({ activeConversationId: 'a', sessions: [] }); assert.deepEqual(active(), [first]); assert.equal(style(), sheet);
@@ -2490,7 +2576,7 @@ test('#149 scroll：右侧滚动零查询零测量，页面及侧栏祖先才同
   controller.dispose(); assert.equal(h.listenerCount(), 0); assert.equal(h.timers.size, 0);
 });
 
-test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依次显示时间、所属分区与标签', (t) => {
+test('侧栏渐进响应式：分区树五档与原生列表 355/356px 及 220px 临界收紧各自生效', (t) => {
   assert.equal(sidebar.resolveSidebarWidthTier(190), 'xs');
   assert.equal(sidebar.resolveSidebarWidthTier(219), 'xs');
   assert.equal(sidebar.resolveSidebarWidthTier(220), 'sm');
@@ -2500,6 +2586,11 @@ test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依�
   assert.equal(sidebar.resolveSidebarWidthTier(380), 'lg');
   assert.equal(sidebar.resolveSidebarWidthTier(429), 'lg');
   assert.equal(sidebar.resolveSidebarWidthTier(430), 'xl');
+  assert.equal(sidebar.resolveNativeSidebarLayoutTier(220), 'xs');
+  assert.equal(sidebar.resolveNativeSidebarLayoutTier(221), 'narrow');
+  assert.equal(sidebar.resolveNativeSidebarLayoutTier(355), 'narrow');
+  assert.equal(sidebar.resolveNativeSidebarLayoutTier(356), 'wide');
+  assert.equal(sidebar.resolveNativeSidebarLayoutTier(425), 'wide');
 
   const h = domHarness(t);
   const anchor = nativeSidebar(h);
@@ -2508,7 +2599,7 @@ test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依�
   const store = taxonomy({ folders: [folder('f', null, { name: '工作分区' })] });
   const controller = new sidebar.SidebarSwitcherController({
     themeMode: 'aurora',
-    initialData: { taxonomy: store, sessions: [session('a', { folderId: 'f', tags: ['紧急'] })] }
+    initialData: { taxonomy: store, sessions: [session('a', { state: 'running', folderId: 'f', tags: ['紧急'] })] }
   });
   h.cleanup.push(() => controller.dispose());
   const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
@@ -2516,31 +2607,31 @@ test('侧栏渐进响应式：窄宽只保标题与状态，随宽度递增依�
   const badgeCss = () => h.doc.body.querySelector('[data-agy-prism-sidebar-status-style]')?.textContent || '';
   const treeCss = root.querySelector('style').textContent;
 
-  // 原生微标随 ResizeObserver 实时切换宽度档位
-  for (const [width, tier] of [[200, 'xs'], [260, 'sm'], [340, 'md'], [400, 'lg'], [456, 'xl']]) {
+  // 原生行与分区树随 ResizeObserver 实时切换各自宽度档位
+  for (const [width, tier, nativeTier] of [[200, 'xs', 'xs'], [260, 'sm', 'narrow'], [355, 'md', 'narrow'], [356, 'md', 'wide'], [425, 'lg', 'wide'], [456, 'xl', 'wide']]) {
     anchor.rect = { ...anchor.rect, width, right: anchor.rect.left + width };
     h.resizeObservers[0].callback();
     assert.equal(badge().dataset.widthTier, tier);
+    assert.equal(badge().dataset.nativeLayout, nativeTier);
+    assert.equal(row.getAttribute(sidebar.SIDEBAR_COMPACT_ATTR), nativeTier);
     assert.equal(root.querySelector('.sidebar-tree').dataset.widthTier, tier);
+    assert.equal(root.querySelector('.sidebar-tree').dataset.nativeLayout, nativeTier);
   }
 
-  // 验证 CSS 显隐优先级：xs 隐藏文字/时间/分区/标签；sm 保留状态隐藏时间/分区/标签；md 保留状态+时间隐藏分区/标签；lg 保留状态+时间+分区隐藏标签
+  // 验证原生行样式表：无常驻胶囊，极窄隐藏实时状态图标保文字与标题，355px 收紧左侧标记横坐标
   const css = badgeCss();
-  assert.match(css, /\[data-width-tier="xs"\] \[data-sidebar-status-text\]/);
-  assert.match(css, /\[data-width-tier="sm"\] \[data-sidebar-time-bucket\]/);
-  assert.match(css, /\[data-width-tier="sm"\] \[data-sidebar-folder\]/);
-  assert.match(css, /\[data-width-tier="md"\] \[data-sidebar-folder\]/);
-  assert.doesNotMatch(css, /\[data-width-tier="md"\] \[data-sidebar-time-bucket\]/);
-  assert.match(css, /\[data-width-tier="lg"\] \[data-sidebar-tag\]/);
-  assert.doesNotMatch(css, /\[data-width-tier="lg"\] \[data-sidebar-folder\]/);
+  assert.match(css, /\[data-agy-prism-sidebar-compact="narrow"\]/);
+  assert.match(css, /\[data-agy-prism-sidebar-compact="xs"\]/);
+  assert.match(css, /\[data-native-layout="xs"\] svg/);
+  assert.equal(badge().querySelector('[data-sidebar-tag]'), null);
+  assert.equal(badge().querySelector('[data-sidebar-folder]'), null);
+  assert.ok(badge().querySelector('[data-sidebar-status-text]'));
 
-  // 分区树使用命名 CSS Container Queries + data-width-tier 双保险
+  // 分区树继续使用命名 CSS Container Queries + data-width-tier 双保险
   assert.match(treeCss, /container:sidebar-tree \/ inline-size/);
   assert.match(treeCss, /@container sidebar-tree \(max-width: 219px\)/);
   assert.match(treeCss, /@container sidebar-tree \(min-width: 220px\) and \(max-width: 299px\)/);
   assert.match(treeCss, /@container sidebar-tree \(min-width: 300px\) and \(max-width: 379px\)/);
-  assert.ok(badge().querySelector('[data-sidebar-status-text]'));
-  assert.ok(badge().querySelector('[data-sidebar-tag]'));
 });
 
 test('原生模式透明透出与分区树浅/深主题纸面层级', (t) => {
@@ -3421,24 +3512,30 @@ test('新版侧栏分组/排序兼容：动态避让左右原生按钮、窄栏�
   header.appendChild(customizeBtn);
   anchor.prepend(header);
 
-  // 1. 宽侧栏 + 短标题：完整模式，不碰左侧标题也不碰右侧双按钮
+  // 1. 320px 侧栏 + 短标题：完整模式（「原生列表 / 分区」+ 定位按钮），不碰左侧标题也不碰右侧双按钮
   anchor.rect = { left: 14.5, top: 82.25, width: 320, height: 610.5, right: 334.5, bottom: 692.75 };
   const wide = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
   assert.equal(wide.compactTier, 'full');
   assert.equal(wide.toolbarHeight, 29);
-  assert.equal(wide.padLeft, 64);
-  assert.equal(wide.padRight, 66);
+  assert.equal(wide.padLeft, 58);
+  assert.equal(wide.padRight, 64);
 
-  // 2. 长标题 Projects (Archived) + 中等侧栏 300px：自动切换 icon 档且严格保护右侧按钮
+  // 1b. 中段不足 176px 但 >= 136px：先缩为「列表 / 分区」（short 档）
   anchor.rect = { left: 14.5, top: 82.25, width: 300, height: 610.5, right: 314.5, bottom: 692.75 };
   header.rect = { left: 14.5, top: 82.25, width: 300, height: 24, right: 314.5, bottom: 106.25 };
-  titleBtn.rect = { left: 26, top: 84, width: 120, height: 20, right: 146, bottom: 104 };
+  titleBtn.rect = { left: 26, top: 84, width: 72, height: 20, right: 98, bottom: 104 };
   addBtn.rect = { left: 254.5, top: 84, width: 20, height: 20, right: 274.5, bottom: 104 };
   customizeBtn.rect = { left: 278.5, top: 84, width: 20, height: 20, right: 298.5, bottom: 104 };
+  const shortTier = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
+  assert.equal(shortTier.compactTier, 'short');
+  assert.ok(shortTier.padLeft + 136 <= anchor.rect.width - shortTier.padRight, 'short 档不应侵入右侧原生按钮安全区');
+
+  // 2. 长标题 Projects (Archived) + 中等侧栏 300px：自动切换 icon 档且严格保护右侧按钮
+  titleBtn.rect = { left: 26, top: 84, width: 120, height: 20, right: 146, bottom: 104 };
   const medium = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
   assert.equal(medium.compactTier, 'icon');
-  assert.equal(medium.padLeft, 138);
-  assert.equal(medium.padRight, 66);
+  assert.equal(medium.padLeft, 140);
+  assert.equal(medium.padRight, 64);
   assert.ok(medium.padLeft + 82 <= anchor.rect.width - medium.padRight, 'icon 档不应侵入右侧原生按钮安全区');
 
   // 3. 窄侧栏 230px + 长标题 Conversations：降级 tight 档，右侧原生分组/排序按钮绝不退让
@@ -3449,7 +3546,7 @@ test('新版侧栏分组/排序兼容：动态避让左右原生按钮、窄栏�
   customizeBtn.rect = { left: 208.5, top: 84, width: 20, height: 20, right: 228.5, bottom: 104 };
   const narrow = sidebar.resolveSidebarHeaderClearance(anchor, anchor.rect);
   assert.equal(narrow.compactTier, 'tight');
-  assert.equal(narrow.padRight, 66);
+  assert.equal(narrow.padRight, 64);
   assert.ok(narrow.padLeft + 68 <= anchor.rect.width - narrow.padRight, 'tight 档必须优先保住右侧原生按钮完全可点');
 
   // 4. 控制器同步几何应把动态 CSS 变量与压缩档位写入 Shadow DOM .sidebar-tree
@@ -3464,7 +3561,7 @@ test('新版侧栏分组/排序兼容：动态避让左右原生按钮、窄栏�
   assert.equal(root.host.style.pointerEvents, 'none');
   assert.equal(section.dataset.toolbarCompact, 'tight');
   assert.equal(section.style['--toolbar-height'], '29px');
-  assert.equal(section.style['--toolbar-pad-right'], '66px');
+  assert.equal(section.style['--toolbar-pad-right'], '64px');
   assert.equal(section.style['--toolbar-pad-left'], `${narrow.padLeft}px`);
 
   // 5. 多分组累加粘性 section-header (z-60) 应安全抬升至 61（<= 95），同时仍忽略普通 fixed z-50 弹窗
@@ -4086,4 +4183,234 @@ test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏�
   assert.equal(nativeBtns.length, 1);
   h.emit(root, 'click', { target: nativeBtns[0] });
   assert.equal(controller.getSidebarViewMode(), 'native');
+});
+
+test('原生列表交互与去重：单一标记、未读与当前短线优先、无时间留空、虚拟行复用与从按日列表返回分区树', (t) => {
+  const h = domHarness(t);
+  const clock = sessionClock(t);
+  const anchor = nativeSidebar(h);
+  anchor.innerHTML = '';
+  const makeRow = (id, title, { timeText = '', withUnreadDot = false, withKebab = false } = {}) => {
+    const row = h.doc.createElement('div');
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    row.setAttribute('data-cascade-id', id);
+    row.style = Object.freeze({ cssText: 'color:red;' });
+    const link = h.doc.createElement('a');
+    link.setAttribute('href', `/c/${id}`);
+    const span = h.doc.createElement('span');
+    span.setAttribute('data-testid', 'conversation-title');
+    span.textContent = title;
+    link.appendChild(span);
+    row.appendChild(link);
+    if (withUnreadDot) {
+      const dot = h.doc.createElement('span');
+      dot.className = 'w-2 h-2 rounded-full bg-blue-500';
+      row.appendChild(dot);
+    }
+    if (timeText) {
+      const time = h.doc.createElement('time');
+      time.textContent = timeText;
+      row.appendChild(time);
+    }
+    if (withKebab) {
+      const kebab = h.doc.createElement('button');
+      kebab.setAttribute('data-testid', 'conversation-kebab');
+      row.appendChild(kebab);
+    }
+    anchor.appendChild(row);
+    return row;
+  };
+
+  const unreadRow = makeRow('u1', '分区树开发交接与实现', { withUnreadDot: true });
+  const readNoTimeRow = makeRow('nt1', 'Untitled Conversation');
+  const activeUnreadRow = makeRow('au1', '前端下拉框适配修改', { timeText: '51m', withUnreadDot: true });
+  const liveRow = makeRow('r1', 'acx-operation 临时打包与提测', { timeText: '36m', withKebab: true });
+  const store = taxonomy({
+    folders: [folder('root', null, { projectKey: 'proj-a', name: '版本' }), folder('sub', 'root', { projectKey: 'proj-a', name: '认款优化' })]
+  });
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: true,
+    defaultSidebarViewMode: 'tree',
+    themeMode: 'host',
+    isDark: false,
+    initialData: {
+      activeProject: 'proj-a',
+      activeConversationId: 'au1',
+      projectLabels: { 'proj-a': 'home-repo' },
+      taxonomy: store,
+      sessions: [
+        session('u1', { title: '分区树开发交接与实现', projectKey: 'proj-a', state: 'unread_done', updatedAtMs: undefined }),
+        session('nt1', { title: 'Untitled Conversation', projectKey: 'proj-a', state: 'idle', updatedAtMs: undefined }),
+        session('au1', { title: '前端下拉框适配修改', projectKey: 'proj-a', state: 'unread_done', updatedAtMs: clock.recent, folderId: 'sub' }),
+        session('r1', { title: 'acx-operation 临时打包与提测', projectKey: 'proj-a', state: 'running', updatedAtMs: clock.recent, folderId: 'sub' })
+      ]
+    }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+
+  // 1. 分区树 → 按日列表 → 原生列表 → 原生顶栏点击「分区」：必须回到分区树（而非按日列表）
+  h.emit(root, 'click', { target: root.querySelector('[data-layout-mode="list"]') });
+  assert.equal(controller.getTreeLayoutMode(), 'list');
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  h.emit(root, 'click', { target: root.querySelector('.pt-pop').querySelector('[data-pt-op="switch-native"]') });
+  assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(controller.getTreeLayoutMode(), 'list');
+  h.emit(root, 'click', { target: root.querySelector('.tree-toolbar').querySelector('[data-view-mode="tree"]') });
+  assert.equal(controller.getSidebarViewMode(), 'tree');
+  assert.equal(controller.getTreeLayoutMode(), 'tree', '从按日列表进入原生列表后点「分区」必须回到分区树');
+  assert.ok(root.querySelector('[data-folder-node="root"]'));
+
+  // 2. 切回原生列表核验单行唯一标记与时间规则
+  controller.setSidebarViewMode('native');
+  assert.equal(unreadRow.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null, '未读完成不插右侧胶囊');
+  assert.equal(unreadRow.querySelector('.rounded-full').getAttribute(sidebar.NATIVE_UNREAD_HIDDEN_ATTR), '1', '宿主重复未读圆点必须隐藏');
+  assert.equal(readNoTimeRow.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null, '无时间普通行留空且不补假时间');
+  assert.equal(readNoTimeRow.querySelector('time'), null);
+  // 当前会话与未读重合：active 属性优先（短线优先于圆点）且隐藏宿主未读点
+  assert.equal(activeUnreadRow.getAttribute(sidebar.SIDEBAR_ACTIVE_ATTR), '1');
+  assert.equal(activeUnreadRow.querySelector('.rounded-full').getAttribute(sidebar.NATIVE_UNREAD_HIDDEN_ATTR), '1');
+  assert.equal(activeUnreadRow.querySelector('time').hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  const styleText = h.doc.querySelector('[data-agy-prism-sidebar-status-style]').textContent;
+  assert.match(styleText, /background-color: #e5eaff !important;/);
+  assert.match(styleText, /color: #3547af !important;/);
+  assert.match(styleText, /background:#5965d0;/);
+  assert.doesNotMatch(styleText, /linear-gradient|radial-gradient|inset 0 0 0 1px/);
+
+  // 3. 实时态替代宿主时间，结束后恢复宿主时间；虚拟行复用彻底清理旧实时尾标
+  assert.equal(liveRow.querySelector('time').getAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), '1');
+  assert.equal(liveRow.querySelector('[data-sidebar-status-text]').textContent, '运行中');
+  controller.setData({
+    sessions: controller.data.sessions.map((s) => (s.conversationId === 'r1' ? { ...s, state: 'idle' } : s))
+  });
+  assert.equal(liveRow.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(liveRow.querySelector('time').hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+
+  // 4. 切回 running 后测试虚拟行复用（DOM 复用为另一个普通会话 nt1）
+  controller.setData({
+    sessions: controller.data.sessions.map((s) => (s.conversationId === 'r1' ? { ...s, state: 'waiting_approval' } : s))
+  });
+  assert.equal(liveRow.querySelector('[data-sidebar-status-text]').textContent, '待批准');
+  liveRow.querySelector('a').setAttribute('href', '/c/nt1');
+  liveRow.setAttribute('data-cascade-id', 'nt1');
+  controller.syncSidebarBadges();
+  assert.equal(liveRow.querySelector(`[${sidebar.SIDEBAR_BADGE_ATTR}]`), null);
+  assert.equal(liveRow.querySelector('time').hasAttribute(sidebar.NATIVE_TIME_HIDDEN_ATTR), false);
+  assert.equal(liveRow.getAttribute(sidebar.SIDEBAR_STATE_ATTR), 'idle');
+
+  // 5. 关闭侧栏增强后所有托管属性、隐藏属性和样式表完全还原
+  controller.updateOptions({ sidebarBadgesEnabled: false });
+  assert.equal(h.doc.querySelector('[data-agy-prism-sidebar-status-style]'), null);
+  for (const r of [unreadRow, readNoTimeRow, activeUnreadRow, liveRow]) {
+    assert.equal(r.hasAttribute(sidebar.SIDEBAR_MANAGED_ATTR), false);
+    assert.equal(r.hasAttribute(sidebar.SIDEBAR_ACTIVE_ATTR), false);
+    assert.equal(r.hasAttribute(sidebar.SIDEBAR_STATE_ATTR), false);
+    assert.equal(r.querySelector(`[${sidebar.NATIVE_TIME_HIDDEN_ATTR}]`), null);
+    assert.equal(r.querySelector(`[${sidebar.NATIVE_UNREAD_HIDDEN_ATTR}]`), null);
+    assert.equal(r.style.cssText, 'color:red;');
+  }
+});
+
+test('原生列表悬停与聚焦提示：480ms 延迟、完整路径与截断全文、宿主 tooltip 让位、即时取消与原生 title 还原', (t) => {
+  const h = domHarness(t);
+  const clock = sessionClock(t);
+  const anchor = nativeSidebar(h);
+  const row = anchor.querySelector('[data-testid="conversation-row-sidebar"]');
+  const link = row.querySelector('a');
+  link.setAttribute('href', '/c/a');
+  const titleEl = row.querySelector('[data-testid="conversation-title"]');
+  titleEl.textContent = 'ac9-45-1 分支检出与 SQL 基线检查超长截断标题';
+  titleEl.setAttribute('title', '宿主原title');
+  titleEl.scrollWidth = 320;
+  titleEl.clientWidth = 180;
+  row.rect = { left: 24, top: 200, right: 400, bottom: 230, width: 376, height: 30 };
+  titleEl.rect = { left: 68, top: 205, right: 248, bottom: 225, width: 180, height: 20 };
+
+  const store = taxonomy({
+    folders: [folder('root', null, { projectKey: 'p1', name: '版本' }), folder('sub', 'root', { projectKey: 'p1', name: '认款优化' })],
+    tags: [{ id: 't1', name: '高优', createdAtMs: 1 }]
+  });
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: true,
+    defaultSidebarViewMode: 'native',
+    initialData: {
+      activeProject: 'p1',
+      taxonomy: store,
+      sessions: [
+        session('a', { title: 'ac9-45-1 分支检出与 SQL 基线检查超长截断标题', projectKey: 'p1', folderId: 'sub', tags: ['t1'], state: 'idle', updatedAtMs: clock.now - 36 * 60_000 })
+      ]
+    }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const tipHost = () => h.root(sidebar.NATIVE_ROW_TOOLTIP_HOST_ID);
+
+  // 1. 479ms 内快速划过不显示，离开立即清零计时器并还原宿主 title
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  assert.equal(titleEl.hasAttribute('title'), false, '悬停期间临时抑止浏览器原生 title 防双浮层');
+  h.tick(479);
+  assert.equal(tipHost(), undefined);
+  h.emit(h.doc, 'pointerout', { target: titleEl, relatedTarget: h.doc.body });
+  assert.equal(h.timers.size, 0);
+  assert.equal(titleEl.getAttribute('title'), '宿主原title');
+
+  // 2. 满 480ms 展开紧凑提示：含截断全文、完整路径、状态、实时相对时间、时间分组与标签，并绑定无障碍 aria-describedby
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  let tip = tipHost().querySelector('.native-row-tip');
+  assert.ok(tip);
+  assert.equal(tip.querySelector('strong').textContent, 'ac9-45-1 分支检出与 SQL 基线检查超长截断标题');
+  assert.equal(tip.querySelector('.path').textContent, '版本 / 认款优化');
+  assert.equal(tip.querySelector('[data-tip-state]').textContent, '已读');
+  assert.equal(tip.querySelector('[data-tip-time]').textContent, '36m');
+  assert.equal(tip.querySelector('[data-tip-bucket]').textContent, '近期');
+  assert.equal(tip.querySelector('.tip-tag').textContent, '高优');
+  assert.equal(link.getAttribute('aria-describedby'), 'agy-prism-l2-native-row-tip-sr');
+  assert.ok(h.doc.querySelector('#agy-prism-l2-native-row-tip-sr'));
+
+  // 3. Esc、滚动、右键菜单、切换视图均立即取消提示并还原无障碍与原生 title
+  h.emit(h.doc, 'keydown', { key: 'Escape', target: h.doc.body, path: [h.doc.body] });
+  assert.equal(tipHost(), undefined);
+  assert.equal(link.hasAttribute('aria-describedby'), false);
+  assert.equal(h.doc.querySelector('#agy-prism-l2-native-row-tip-sr'), null);
+  assert.equal(titleEl.getAttribute('title'), '宿主原title');
+
+  // 4. 键盘聚焦触发提示，滚动立即取消
+  h.emit(h.doc, 'keydown', { key: 'Tab', target: h.doc.body, path: [h.doc.body] });
+  h.emit(h.doc, 'focusin', { target: link });
+  h.tick(480);
+  assert.ok(tipHost());
+  h.emit(h.doc, 'scroll', { target: anchor });
+  assert.equal(tipHost(), undefined);
+
+  // 5. 右键菜单打开立即取消提示
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.ok(tipHost());
+  h.emit(h.doc, 'contextmenu', { target: titleEl });
+  assert.equal(tipHost(), undefined);
+
+  // 6. 存在可见宿主原生 [role="tooltip"] 时自动让位，避免双浮层
+  const hostTooltip = h.doc.createElement('div');
+  hostTooltip.setAttribute('role', 'tooltip');
+  hostTooltip.textContent = '宿主自带提示';
+  h.doc.body.appendChild(hostTooltip);
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.equal(tipHost(), undefined, '宿主已有可见 tooltip 时应自动让位');
+  hostTooltip.remove();
+
+  // 7. 切到分区树视图时立即隐藏且不再响应原生行悬停
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.ok(tipHost());
+  controller.setSidebarViewMode('tree');
+  assert.equal(tipHost(), undefined);
+  h.emit(h.doc, 'pointerover', { target: titleEl, pointerType: 'mouse' });
+  h.tick(480);
+  assert.equal(tipHost(), undefined);
+
+  controller.dispose();
+  assert.equal(titleEl.getAttribute('title'), '宿主原title');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
 });
