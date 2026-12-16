@@ -4,12 +4,19 @@ import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { normalizeUuidProjectKey } from '../shared/path-key.js';
 import { assertSafeRegexPattern } from '../shared/security-utils.js';
-import type { ProjectFolderNode, SessionMetaOverride, SessionTagDef, SessionTaxonomyStore, TaxonomyAutoRule } from '../shared/types.js';
+import type { ProjectFolderNode, ProjectStyleOverride, SessionMetaOverride, SessionTagDef, SessionTaxonomyStore, TaxonomyAutoRule } from '../shared/types.js';
 
 const MAX_FOLDER_DEPTH = 32;
 
 function clean(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
+}
+
+function cleanIcon(value: unknown): string | undefined {
+  const s = clean(value);
+  if (!s) return undefined;
+  // 限制最大 16 个代码单元，足以容纳多码点 ZWJ Emoji 序列并防止异常超长输入污染界面。
+  return s.length > 16 ? s.slice(0, 16) : s;
 }
 
 function cleanProjectKey(value: unknown): string {
@@ -83,8 +90,9 @@ function normalizeStore(raw: unknown): SessionTaxonomyStore {
     const projectKey = cleanProjectKey(item.projectKey);
     if (!id || !clean(item.name) || !projectKey || folderIds.has(id)) continue;
     folderIds.add(id);
+    const icon = cleanIcon(item.icon);
     store.folders.push({ id, name: clean(item.name), projectKey, parentId: clean(item.parentId) || null,
-      color: clean(item.color) || undefined, collapsed: item.collapsed === true, sortOrder: number(item.sortOrder),
+      color: clean(item.color) || undefined, ...(icon ? { icon } : {}), collapsed: item.collapsed === true, sortOrder: number(item.sortOrder),
       createdAtMs: number(item.createdAtMs), updatedAtMs: number(item.updatedAtMs) });
   }
   const folders = new Map(store.folders.map((item) => [item.id, item]));
@@ -163,6 +171,16 @@ function normalizeStore(raw: unknown): SessionTaxonomyStore {
   }
   store.orderMap = Object.fromEntries(Object.entries(record(source.orderMap)).filter(([key]) => key === '' || folders.has(key)).map(([key, value]) =>
     [key, strings(value).filter((id) => Object.hasOwn(store.sessions, id) && (store.sessions[id].folderId ?? '') === key)]));
+  const normalizedProjectStyles: Record<string, ProjectStyleOverride> = {};
+  for (const [rawKey, value] of Object.entries(record(source.projectStyles))) {
+    const key = cleanProjectKey(rawKey);
+    if (!key || FORBIDDEN_RECORD_KEYS.has(key) || Object.hasOwn(normalizedProjectStyles, key)) continue;
+    const item = record(value);
+    const icon = cleanIcon(item.icon);
+    const color = clean(item.color) || undefined;
+    if (icon || color) normalizedProjectStyles[key] = { ...(icon ? { icon } : {}), ...(color ? { color } : {}) };
+  }
+  if (Object.keys(normalizedProjectStyles).length) store.projectStyles = normalizedProjectStyles;
   return store;
 }
 
@@ -229,7 +247,7 @@ export function saveTaxonomyStore(dataDir: string, store: SessionTaxonomyStore):
 
 export function createFolder(
   store: SessionTaxonomyStore,
-  input: { projectKey: string; parentId?: string | null; name: string; color?: string; sortOrder?: number },
+  input: { projectKey: string; parentId?: string | null; name: string; color?: string; icon?: string; sortOrder?: number },
   equivalentProjectKeys?: readonly string[]
 ): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
   const projectKey = normalizeUuidProjectKey(required(input.projectKey, '项目标识'));
@@ -243,6 +261,7 @@ export function createFolder(
     }
   }
   const now = Date.now();
+  const icon = cleanIcon(input.icon);
   const isSibling = (item: ProjectFolderNode) =>
     allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId;
   // 未显式指定 sortOrder 时，新增分区默认排在同级首位（sortOrder = 0），其余已有兄弟保持相对次序顺延为 1, 2, 3...
@@ -256,6 +275,7 @@ export function createFolder(
       parentId,
       name: required(input.name, '目录名称'),
       color: clean(input.color) || undefined,
+      ...(icon ? { icon } : {}),
       sortOrder: 0,
       createdAtMs: now,
       updatedAtMs: now
@@ -273,15 +293,58 @@ export function createFolder(
     .filter(isSibling)
     .reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
   const folder: ProjectFolderNode = { id: randomUUID(), projectKey, parentId, name: required(input.name, '目录名称'),
-    color: clean(input.color) || undefined, sortOrder: number(input.sortOrder, nextOrder),
+    color: clean(input.color) || undefined, ...(icon ? { icon } : {}), sortOrder: number(input.sortOrder, nextOrder),
     createdAtMs: now, updatedAtMs: now };
   return { store: changed(store, { folders: [...store.folders, folder] }), folder };
 }
 
-export function renameFolder(store: SessionTaxonomyStore, folderId: string, name: string, color?: string): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
+export function renameFolder(
+  store: SessionTaxonomyStore,
+  folderId: string,
+  name: string,
+  color?: string,
+  icon?: string
+): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
   const previous = folderById(store, folderId);
-  const folder = { ...previous, name: required(name, '目录名称'), updatedAtMs: Date.now(), ...(color === undefined ? {} : { color: clean(color) || undefined }) };
-  return { store: changed(store, { folders: store.folders.map((item) => item.id === folderId ? folder : item) }), folder };
+  const next: ProjectFolderNode = {
+    ...previous,
+    name: required(name, '目录名称'),
+    updatedAtMs: Date.now(),
+    ...(color === undefined ? {} : { color: clean(color) || undefined }),
+  };
+  if (icon !== undefined) {
+    const cleanedIcon = cleanIcon(icon);
+    if (cleanedIcon) next.icon = cleanedIcon;
+    else delete next.icon;
+  }
+  return { store: changed(store, { folders: store.folders.map((item) => item.id === folderId ? next : item) }), folder: next };
+}
+
+/** 设置或清除项目的自定义图标（Emoji）与标签色。 */
+export function setProjectStyle(
+  store: SessionTaxonomyStore,
+  projectKey: string,
+  style: { icon?: string; color?: string }
+): { store: SessionTaxonomyStore; projectKey: string; style: ProjectStyleOverride | null } {
+  const key = normalizeUuidProjectKey(required(projectKey, '项目标识'));
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    throw new Error('invalid_project_key');
+  }
+  const current = Object.hasOwn(store.projectStyles ?? {}, key) ? (store.projectStyles?.[key] ?? {}) : {};
+  const nextIcon = style.icon !== undefined ? cleanIcon(style.icon) : current.icon;
+  const nextColor = style.color !== undefined ? (clean(style.color) || undefined) : current.color;
+  const nextStyles: Record<string, ProjectStyleOverride> = { ...(store.projectStyles ?? {}) };
+  let saved: ProjectStyleOverride | null = null;
+  if (nextIcon || nextColor) {
+    saved = { ...(nextIcon ? { icon: nextIcon } : {}), ...(nextColor ? { color: nextColor } : {}) };
+    nextStyles[key] = saved;
+  } else {
+    delete nextStyles[key];
+  }
+  const hasAny = Object.keys(nextStyles).length > 0;
+  const nextStore = changed(store, { projectStyles: hasAny ? nextStyles : undefined });
+  if (!hasAny) delete nextStore.projectStyles;
+  return { store: nextStore, projectKey: key, style: saved };
 }
 
 export function moveFolder(

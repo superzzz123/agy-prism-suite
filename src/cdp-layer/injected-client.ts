@@ -6955,7 +6955,8 @@ function bootstrapLayer2(): void {
       onNewSession: createSessionInScope,
       onDeleteConversations: deleteConversations,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
-      onRenameFolder: async ({ folderId, name, color }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onRenameFolder: async ({ folderId, name, color, icon }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}), ...(icon !== undefined ? { icon } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
       onOpenSessionContextMenu: ({ conversationId, title, selectedConversationIds, selectedTitles, clientX, clientY }) => {
@@ -6971,14 +6972,14 @@ function bootstrapLayer2(): void {
           clientY
         );
       },
-      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
-        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
+      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, color, icon, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
+        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, color, icon, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
       },
       onOpenUngroupedContextMenu: ({ projectKey, projectLabel, clientX, clientY }) => {
         ctxMenuCtrl?.openUngroupedContextMenuAt({ projectKey, projectLabel }, clientX, clientY);
       },
-      onOpenProjectContextMenu: ({ projectKey, projectLabel, clientX, clientY }) => {
-        ctxMenuCtrl?.openProjectContextMenuAt({ projectKey, projectLabel }, clientX, clientY);
+      onOpenProjectContextMenu: ({ projectKey, projectLabel, color, icon, clientX, clientY }) => {
+        ctxMenuCtrl?.openProjectContextMenuAt({ projectKey, projectLabel, color, icon }, clientX, clientY);
       },
       onRequestRefresh: async () => { await refreshSwitcher(); },
       onOpenFile: (req) => openQuickLook(joinWorkspaceFile(req.rootDir, req.relPath), req.line, req.mode === 'diff' ? 'diff' : 'source'),
@@ -7207,7 +7208,9 @@ function bootstrapLayer2(): void {
       interceptDocumentContextMenu: CFG.flags.contextMenuBtw !== false,
       onNewSession: createSessionInScope,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
-      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (!res) return false; await refreshSwitcher(); return true; },
+      onRenameFolder: async ({ folderId, name, color, icon }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}), ...(icon !== undefined ? { icon } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onOpenIconPicker: ({ kind, projectKey, folderId, clientX, clientY }) => { sidebarSwitcherCtrl?.openIconPicker({ kind, projectKey, folderId, clientX, clientY }); },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
       onToggleProjectFolders: ({ projectKey, expand }) => { toggleProjectFoldersInTree(projectKey, expand); },

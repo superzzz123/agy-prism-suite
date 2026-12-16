@@ -3408,3 +3408,74 @@ test('P0-5: injected-client 在子 iframe 中拒绝引导并立即清除残留�
   assert.equal(h.timers.size, 0, '子 iframe 不得注册任何定时器');
   assert.equal(h.requests.length, 0, '子 iframe 不得向特权桥接发起任何请求');
 });
+
+test('思源融合右键菜单：项目与分区顶部 Finder 7 色圆点条、更改图标 / Emoji 入口及客户端 set_project_style 接线', async (t) => {
+  const renamed = [];
+  const projectStyled = [];
+  const iconPickers = [];
+  const hMenu = liveMenuHarness(t, {
+    onRenameFolder: (p) => renamed.push(p),
+    onUpdateProjectStyle: (p) => projectStyled.push(p),
+    onOpenIconPicker: (p) => iconPickers.push(p),
+  });
+
+  // 1. 分区右键菜单：顶部渲染 7 色 + 重置圆点，原含 Emoji 时选红同步清空 icon，并可触发更改图标 / Emoji
+  hMenu.menu.openFolderContextMenuAt({
+    folderId: 'f1', folderName: '线上排查', projectKey: 'proj-1', color: '#007AFF', icon: '🌐',
+  }, 50, 80);
+  const folderHtml = hMenu.menu.openMenuHost.shadowRoot.innerHTML;
+  assert.match(folderHtml, /class="color-strip"/);
+  assert.equal([...folderHtml.matchAll(/data-swatch-idx="/g)].length, 8);
+  assert.match(folderHtml, /更改图标 \/ Emoji…/);
+  // 模拟点击第 3 号色点（索引 3 为 #FF3B30 红）
+  const menuEl1 = hMenu.menu.openMenuHost.shadowRoot.querySelector('.menu');
+  const strip1 = new ElementNode('div', { 'data-swatch-entry': '0' });
+  const redDot = new ElementNode('button', { 'data-swatch-idx': '3' });
+  strip1.append(redDot);
+  menuEl1.dispatchEvent({ type: 'click', target: redDot });
+  assert.deepEqual(renamed.at(-1), { folderId: 'f1', name: '线上排查', projectKey: 'proj-1', color: '#FF3B30', icon: '' });
+
+  hMenu.menu.openFolderContextMenuAt({ folderId: 'f1', folderName: '线上排查', projectKey: 'proj-1' }, 50, 80);
+  clickRenderedMenu(hMenu.menu, '更改图标 / Emoji…');
+  assert.deepEqual(iconPickers.at(-1), { kind: 'folder', projectKey: 'proj-1', folderId: 'f1', clientX: 50, clientY: 80 });
+
+  // 2. 项目右键菜单：顶部渲染 7 色条与更改图标入口，点击靛紫圆点（索引 5 为 #5856D6）回调 onUpdateProjectStyle
+  hMenu.menu.openProjectContextMenuAt({ projectKey: 'proj-1', projectLabel: 'home-repo', icon: '💼' }, 60, 90);
+  const projHtml = hMenu.menu.openMenuHost.shadowRoot.innerHTML;
+  assert.match(projHtml, /class="color-strip"/);
+  assert.match(projHtml, /更改图标 \/ Emoji…/);
+  const menuEl2 = hMenu.menu.openMenuHost.shadowRoot.querySelector('.menu');
+  const strip2 = new ElementNode('div', { 'data-swatch-entry': '0' });
+  const indigoDot = new ElementNode('button', { 'data-swatch-idx': '5' });
+  strip2.append(indigoDot);
+  menuEl2.dispatchEvent({ type: 'click', target: indigoDot });
+  assert.deepEqual(projectStyled.at(-1), { projectKey: 'proj-1', color: '#5856D6', icon: '' });
+
+  hMenu.menu.openProjectContextMenuAt({ projectKey: 'proj-1', projectLabel: 'home-repo' }, 60, 90);
+  clickRenderedMenu(hMenu.menu, '更改图标 / Emoji…');
+  assert.deepEqual(iconPickers.at(-1), { kind: 'project', projectKey: 'proj-1', clientX: 60, clientY: 90 });
+
+  // 3. injected-client 接线校验：onUpdateProjectStyle 与 onRenameFolder(icon) 精准桥接 session_taxonomy
+  const h = await clientHarness(t);
+  const switcherOpts = h.options('SidebarSwitcherController');
+  const stylePending = switcherOpts.onUpdateProjectStyle({ projectKey: 'proj-1', icon: '🚀', color: '#FF9500' });
+  const styleReq = h.lastRequest('session_taxonomy');
+  assert.equal(styleReq.action, 'set_project_style');
+  assert.equal(styleReq.projectKey, 'proj-1');
+  assert.equal(styleReq.icon, '🚀');
+  assert.equal(styleReq.color, '#FF9500');
+  await h.respond(styleReq, { data: { ok: true } });
+  await h.respond(h.lastRequest('list_switcher_sessions'), { data: { ok: true, rootDir: '/work' } });
+  await stylePending;
+
+  const renamePending = switcherOpts.onRenameFolder({ folderId: 'f1', name: '线上排查', projectKey: 'proj-1', icon: '🌐' });
+  const renameReq = h.lastRequest('session_taxonomy');
+  assert.equal(renameReq.action, 'rename_folder');
+  assert.equal(renameReq.folderId, 'f1');
+  assert.equal(renameReq.icon, '🌐');
+  await h.respond(renameReq, { data: { ok: true } });
+  await h.respond(h.lastRequest('list_switcher_sessions'), { data: { ok: true, rootDir: '/work' } });
+  await renamePending;
+  h.cleanup();
+  hMenu.menu.destroy();
+});

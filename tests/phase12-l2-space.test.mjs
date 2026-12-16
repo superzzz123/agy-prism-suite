@@ -1026,7 +1026,7 @@ test('侧栏树管理：项目与子目录创建、内联重命名及二次删�
   openMenu('sub');
   clickMenu('[data-tree-action="delete"][data-folder-id="sub"]'); form = root.querySelector('.tree-editor'); h.emit(root, 'submit', { target: form }); await flush();
   assert.deepEqual(deleted, [{ folderId: 'sub', projectKey: 'home-repo' }]); assert.equal(refreshed, 4);
-  controller.setSidebarViewMode('native'); click('[data-view-mode="tree"]'); h.emit(root, 'click', { target: root.querySelector('.tree-footer').querySelector('[data-tree-action="create"]') }); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.ok(root.querySelector('.new-folder'));
+  controller.setSidebarViewMode('native'); click('[data-view-mode="tree"]'); h.emit(root, 'click', { target: root.querySelector('[data-project-group="uuid-home"]').querySelector('[data-tree-action="create"]') }); assert.equal(controller.getSidebarViewMode(), 'tree'); assert.ok(root.querySelector('.new-folder'));
   // Esc 关闭内联编辑表单，且从原生切回分区树触发一次刷新。
   assert.equal(refreshed, 5);
   assert.equal(h.emit(h.doc, 'keydown', { key: 'Escape', target: h.doc.body, path: [h.doc.body] }).defaultPrevented, false);
@@ -1038,7 +1038,8 @@ test('侧栏树管理：项目与子目录创建、内联重命名及二次删�
 test('侧栏树管理失败：保留输入可重试，缺少可选回调时动作禁用', async (t) => {
   const h = domHarness(t); let refreshes = 0;
   const { root } = treeFixture(h, { onRenameFolder: () => Promise.reject(new Error('Rename failed')), onRequestRefresh: () => { refreshes++; } });
-  assert.equal(root.querySelector('.tree-footer').querySelector('[data-tree-action="create"]').disabled, true);
+  assert.equal(root.querySelector('.tree-footer'), null, '底部新建分区悬浮栏已彻底移除，改为收拢至项目行与右键菜单');
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').querySelector('[data-tree-action="create"]').disabled, true);
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="folder-menu"][data-folder-id="sub"]') });
   const menu = root.querySelector('.folder-action-menu');
   assert.equal(menu.querySelector('[data-tree-action="delete"]').disabled, true);
@@ -1225,7 +1226,7 @@ function treeKey(h, root, key, target = root.activeElement, extra = {}) {
   return h.emit(h.doc, 'keydown', { key, target: root.host, path: [target, root, root.host], ...extra });
 }
 
-test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题与 Apple 分段胶囊和底部悬浮工具栏', (t) => {
+test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题、60px 单行全合一工具栏与零底栏', (t) => {
   const h = domHarness(t); const { root } = treeFixture(h);
   assert.equal(cssRule(root, '*'), 'box-sizing:border-box');
   assert.deepEqual(cssDeclarations(root, '.tree-toolbar'), {
@@ -1239,8 +1240,9 @@ test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题与 Appl
   });
   assert.equal(cssRule(root, '.sidebar-tree[data-mode=native]'), 'background:transparent');
   assert.equal(cssRule(root, '.sidebar-tree[data-mode=native] .tree-panel'), 'display:none');
-  assert.equal(root.querySelector('.tree-toolbar')?.querySelector('.tree-footer'), null, '新建分区与折叠工具应位于底部悬浮操作栏，禁止占压宿主右侧原生分组/排序按钮');
-  assert.ok(root.querySelector('.tree-panel')?.querySelector('.tree-footer'), '分区面板底部应渲染 Apple Notes 悬浮操作栏');
+  assert.equal(root.querySelector('.tree-footer'), null, '底部不再渲染新建分区悬浮栏，列表可一拉到底');
+  assert.ok(root.querySelector('.tree-panel')?.querySelector('.tree-slim-bar'), '顶栏下方应渲染 30px 单行全合一工具条');
+  assert.equal(cssDeclarations(root, '.tree-slim-bar').height, '30px');
   assert.equal(root.querySelector('.tree-title'), null, '顶栏左侧 0..60px 透明透出宿主原生「项目」标题，不再重复自绘标题');
   assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-hint\b/);
   const segment = cssDeclarations(root, '.tree-toolbar [role=tablist]');
@@ -1248,12 +1250,11 @@ test('左侧切换胶囊零漂移回归：统一盒模型、脱流标题与 Appl
   assert.equal(segment.flex, 'none'); assert.equal(segment.height, '22px');
   assert.equal(segment['border-radius'], '999px'); assert.equal(segment['pointer-events'], 'auto');
   const toggleBtn = root.querySelector('[data-tree-action="toggle-filter"]');
-  const createBtn = root.querySelector('.tree-footer').querySelector('[data-tree-action="create"]');
   assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
-  assert.equal(toggleBtn.getAttribute('aria-controls'), 'tree-quick-filters');
-  assert.equal(createBtn.getAttribute('data-new-parent'), '');
-  assert.ok(toggleBtn.querySelector('svg'));
-  assert.ok(createBtn.querySelector('svg'));
+  assert.equal(toggleBtn.getAttribute('aria-controls'), 'tree-filter');
+  for (const act of ['expand-all', 'collapse-all', 'toggle-fifo', 'toggle-filter']) {
+    assert.ok(root.querySelector('.slim-tools').querySelector(`[data-tree-action="${act}"]`)?.querySelector('svg'), `工具栏缺少 ${act} 图标`);
+  }
 });
 
 test('左侧切换胶囊零漂移回归：切换模式及增删 0/1/12 个分区保持双 Tab 恒定并完整清理', (t) => {
@@ -1349,8 +1350,9 @@ test('旗舰侧栏：Apple 分段胶囊、原生三按钮避让、统一 SVG 动
   assert.match(cssRule(root, '.tree-toolbar [aria-selected=true]'), /background:var\(--ap-seg-thumb\).*color:var\(--text\).*font-weight:600/);
   controller.setSidebarViewMode('tree');
   assert.equal(root.querySelector('[data-tree-action="toggle-filter"]').querySelector('svg').getAttribute('width'), '13');
-  assert.equal(root.querySelector('.tree-footer').querySelector('[data-tree-action="create"]').querySelector('svg').getAttribute('width'), '15');
-  assert.match(cssRule(root, '.tree-scroll summary'), /position:relative;padding:0 34px 0 6px;min-height:29px/);
+  assert.equal(root.querySelector('[data-tree-action="expand-all"]').querySelector('svg').getAttribute('width'), '13');
+  assert.equal(root.querySelector('[data-tree-action="collapse-all"]').querySelector('svg').getAttribute('width'), '13');
+  assert.match(cssRule(root, '.tree-scroll summary'), /position:relative;padding:0 34px 0 6px;min-height:28px/);
   const count = cssRule(root, '.count');
   for (const property of ['position:absolute', 'right:8px', 'top:50%', 'transform:translateY(-50%)', 'min-width:20px', 'text-align:right', 'font-size:11px', 'opacity:0.72']) assert.ok(count.includes(property));
   const actions = cssRule(root, '.tree-actions');
@@ -1469,26 +1471,26 @@ test('#125 树形缩进：Apple Outline View 16px 阶梯缩进（去铁丝竖线
   }
 });
 
-test('Spotlight 搜索槽：常驻可见、高级筛选折展、斜杠聚焦、空清除钮隐藏、非空锁定展开和两级 Esc', (t) => {
+test('按需 Spotlight 搜索抽屉：默认隐藏节省顶高、点 🔍 或按 / 滑出、非空锁定和两级 Esc', (t) => {
   const h = domHarness(t); const { root } = treeFixture(h);
   const filter = root.querySelector('.tree-filter'); const quickFilters = root.querySelector('.tree-quick-filters');
   const input = root.querySelector('[data-tree-search]');
   const toggle = root.querySelector('[data-tree-action="toggle-filter"]'); const clear = root.querySelector('[data-tree-action="clear-filter"]');
-  assert.equal(filter.hidden, false); assert.equal(quickFilters.hidden, true); assert.equal(clear.hidden, true); assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(filter.hidden, true); assert.equal(quickFilters.hidden, true); assert.equal(clear.hidden, true); assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   h.emit(root, 'click', { target: toggle.querySelector('svg') });
-  assert.equal(quickFilters.hidden, false); assert.equal(root.activeElement, input); assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  h.emit(root, 'click', { target: toggle }); assert.equal(quickFilters.hidden, true);
+  assert.equal(filter.hidden, false); assert.equal(quickFilters.hidden, false); assert.equal(root.activeElement, input); assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  h.emit(root, 'click', { target: toggle }); assert.equal(filter.hidden, true); assert.equal(quickFilters.hidden, true);
   const summary = root.querySelector('summary'); summary.focus();
-  assert.equal(treeKey(h, root, '/').defaultPrevented, true); assert.equal(root.activeElement, input);
+  assert.equal(treeKey(h, root, '/').defaultPrevented, true); assert.equal(filter.hidden, false); assert.equal(root.activeElement, input);
   input.value = '会话 b'; h.emit(root, 'input', { target: input });
   assert.equal(clear.hidden, false); assert.equal(root.querySelectorAll('[data-session]').length, 1);
-  h.emit(root, 'click', { target: toggle }); assert.equal(quickFilters.hidden, false); assert.equal(root.activeElement, input);
+  h.emit(root, 'click', { target: toggle }); assert.equal(filter.hidden, false); assert.equal(quickFilters.hidden, false); assert.equal(root.activeElement, input);
   assert.equal(treeKey(h, root, 'Escape', input, { isComposing: true }).defaultPrevented, false); assert.equal(input.value, '会话 b');
   assert.equal(treeKey(h, root, 'Escape', input).defaultPrevented, true);
-  assert.equal(input.value, ''); assert.equal(clear.hidden, true); assert.equal(quickFilters.hidden, false); assert.equal(root.querySelectorAll('[data-session]').length, 5);
-  treeKey(h, root, 'Escape', input); assert.equal(quickFilters.hidden, true); assert.equal(filter.hidden, false); assert.equal(root.activeElement, toggle);
-  assert.equal(h.emit(h.doc, 'keydown', { key: '/', target: h.doc.body }).defaultPrevented, false); assert.equal(quickFilters.hidden, true);
-  assert.match(cssRule(root, '.tree-filter'), /height:29px.*background:var\(--ap-search-bg\)/);
+  assert.equal(input.value, ''); assert.equal(clear.hidden, true); assert.equal(filter.hidden, false); assert.equal(quickFilters.hidden, false); assert.equal(root.querySelectorAll('[data-session]').length, 5);
+  treeKey(h, root, 'Escape', input); assert.equal(quickFilters.hidden, true); assert.equal(filter.hidden, true); assert.equal(root.activeElement, toggle);
+  assert.equal(h.emit(h.doc, 'keydown', { key: '/', target: h.doc.body }).defaultPrevented, false); assert.equal(filter.hidden, true); assert.equal(quickFilters.hidden, true);
+  assert.match(cssRule(root, '.tree-filter'), /height:28px.*background:var\(--ap-search-bg\)/);
   assert.equal(filter.querySelector('svg').getAttribute('width'), '13');
 });
 
@@ -2032,30 +2034,20 @@ test('#132 行视觉：树、切换器与 Edge 共用七态、四档时间，窄
   assert.equal(h.timers.size, 0);
 });
 
-test('#132 眉标：每个直属列表按原顺序分段、共轴导引线、键盘跳过和拖拽排序', async (t) => {
+test('#132 思源纯净会话流：彻底移除时间分隔线、保留行尾时间戳、键盘直达与拖拽排序', async (t) => {
   const h = domHarness(t); const clock = sessionClock(t); const drops = [];
   const { controller, root, data } = treeFixture(h, { onDropAction: (action) => { drops.push(action); }, motionLevel: 'off' });
   const buckets = ['recent', 'older', 'recent', 'today', 'week']; const ids = ['a', 'b', 'c', 'd', 'e'];
   const items = ids.map((id, index) => session(id, { projectKey: 'uuid-home', folderId: 'sub', updatedAtMs: clock[buckets[index]] }));
   items.push(session('parent', { projectKey: 'uuid-home', folderId: 'root', updatedAtMs: clock.week }), session('plain', { projectKey: 'uuid-home', updatedAtMs: clock.older }));
   controller.setData({ sessions: items, taxonomy: { ...data.taxonomy, orderMap: { sub: ids } } });
-  const sub = root.querySelector('[data-folder-node="sub"]'); const dividers = sub.querySelectorAll('.tree-time-divider');
-  assert.deepEqual(dividers.map((node) => node.dataset.timeBucket), buckets);
-  assert.deepEqual(dividers.map((node) => node.querySelector('.divider-label').textContent), ['近期', '较久远', '近期', '今天', '本周']);
+  const sub = root.querySelector('[data-folder-node="sub"]');
+  assert.equal(root.querySelectorAll('.tree-time-divider').length, 0, '已彻底移除近期/今天/本周时间分隔线');
   assert.deepEqual(sub.children.filter((node) => node.hasAttribute('data-session')).map((node) => node.dataset.session), ids);
-  for (const divider of root.querySelectorAll('.tree-time-divider')) {
-    assert.equal(divider.getAttribute('role'), 'presentation'); assert.equal(divider.getAttribute('aria-hidden'), 'true');
-    for (const attr of ['tabindex', 'data-session', 'data-drop-kind', 'draggable']) assert.equal(divider.hasAttribute(attr), false);
-    assert.equal(divider.children.length, 3); assert.equal(divider.querySelector('button'), null);
-    assert.equal(divider.nextSibling.dataset.session !== undefined, true);
-  }
-  assert.equal(root.querySelector('[data-folder-node="root"]').querySelector('.tree-time-divider').dataset.timeBucket, 'week');
-  assert.equal(root.querySelector('[data-ungrouped]').querySelector('.tree-time-divider').dataset.timeBucket, 'older');
-  assert.equal(root.querySelector('[data-folder-node="empty"]').querySelector('.tree-time-divider'), null);
-  const divider = cssDeclarations(root, '.tree-time-divider');
-  assert.equal(divider.height, '18px'); assert.equal(divider['margin-left'], '16px'); assert.equal(divider.width, 'calc(100% - 16px)');
-  assert.equal(divider['pointer-events'], 'none'); assert.equal(divider['user-select'], 'none');
-  assert.doesNotMatch(root.querySelector('style').textContent, /\.tree-time-divider::before/);
+  assert.deepEqual(
+    ids.map((id) => root.querySelector(`[data-session="${id}"]`).querySelector('.session-time').dataset.timeBucket),
+    buckets
+  );
   sub.querySelector('summary').focus();
   for (const id of ids) { treeKey(h, root, 'ArrowDown'); assert.equal(root.activeElement.dataset.session, id); }
   for (const id of [...ids].reverse().slice(1)) { treeKey(h, root, 'ArrowUp'); assert.equal(root.activeElement.dataset.session, id); }
@@ -2098,7 +2090,7 @@ test('#132 树快筛：双行显隐、状态时间切换、文本交集、清空
   for (const extra of [{ isComposing: true }, { keyCode: 229 }]) assert.equal(treeKey(h, root, 'Escape', input, extra).defaultPrevented, false);
   treeKey(h, root, 'Escape', input); assert.equal(input.value, ''); assert.equal(clear.hidden, true); assert.equal(filters.hidden, false);
   assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 0); assert.equal(ids().length, 5);
-  treeKey(h, root, 'Escape', input); assert.equal(filters.hidden, true); assert.equal(root.querySelector('.tree-filter').hidden, false); assert.equal(root.activeElement, toggle);
+  treeKey(h, root, 'Escape', input); assert.equal(filters.hidden, true); assert.equal(root.querySelector('.tree-filter').hidden, true); assert.equal(root.activeElement, toggle);
   h.emit(root, 'click', { target: toggle }); click('[data-tree-status-filter="idle"]'); click('[data-tree-time-filter="older"]');
   input.value = 'plain'; h.emit(root, 'input', { target: input }); h.emit(root, 'click', { target: clear });
   assert.equal(input.value, ''); assert.equal(filters.querySelectorAll('[aria-pressed="true"]').length, 0); assert.equal(filters.hidden, false);
@@ -3223,19 +3215,20 @@ test('侧栏分区分页：每分区默认展示前 10 条、点击查看更多�
 
   const manyPager1 = manyNode().querySelector('[data-folder-pager="folder:many"]');
   assert.ok(manyPager1, '超长分区应渲染分页条');
-  assert.match(manyPager1.querySelector('[data-tree-action="folder-show-more"]').textContent, /查看更多（剩余 15）/);
+  assert.match(manyPager1.querySelector('[data-tree-action="folder-show-more"]').textContent, /展开其余 15 条/);
   assert.ok(manyPager1.querySelector('[data-tree-action="folder-show-all"]'), '剩余超过 10 条时应提供全部展开按钮');
   assert.equal(manyPager1.querySelector('.pager-progress').textContent, '10/25');
-  const treeStyleText = root.querySelector('style')?.textContent || '';
-  assert.match(treeStyleText, /\.tree-folder-pager \.pager-more-btn\{[^}]*background:color-mix\(in srgb,var\(--text\) 3(?:\.5)?%,transparent\)/, '查看更多按钮默认背景应保持极浅通透，避免深蓝实底过重');
-  assert.doesNotMatch(treeStyleText, /\.tree-folder-pager \.pager-more-btn\{[^}]*var\(--raised\)/, '查看更多按钮默认态不应再垫实底 var(--raised)');
+  const pagerMoreDecl = cssDeclarations(root, '.tree-folder-pager .pager-more-btn');
+  assert.equal(pagerMoreDecl.border, '0', '分页链接应彻底去掉方框边框');
+  assert.equal(pagerMoreDecl.background, 'transparent', '分页链接默认态应保持透明无底框');
+  assert.equal(pagerMoreDecl.color, 'var(--ap-label-3)', '分页链接默认色应淡化为极浅灰');
 
-  // 2. 点击「查看更多」步进展示到 20 条，且不影响未分组分页
+  // 2. 点击「展开其余」步进展示到 20 条，且不影响未分组分页
   h.emit(root, 'click', { target: manyPager1.querySelector('[data-tree-action="folder-show-more"]') });
   assert.equal(manyNode().querySelectorAll('[data-session]').length, 20);
   assert.equal(ungroupedNode().querySelectorAll('[data-session]').length, 10, '其他分区独立分页互不干扰');
   const manyPager2 = manyNode().querySelector('[data-folder-pager="folder:many"]');
-  assert.match(manyPager2.querySelector('[data-tree-action="folder-show-more"]').textContent, /查看更多（剩余 5）/);
+  assert.match(manyPager2.querySelector('[data-tree-action="folder-show-more"]').textContent, /展开其余 5 条/);
   assert.equal(manyPager2.querySelector('[data-tree-action="folder-show-all"]'), null, '剩余 <=10 条时不再重复显示全部按钮');
   assert.ok(manyPager2.querySelector('[data-tree-action="folder-collapse-more"]'), '展开超 10 条后应提供收起按钮');
   assert.equal(manyPager2.querySelector('.pager-progress').textContent, '20/25');
@@ -3548,7 +3541,7 @@ test('新版侧栏分组/排序联动：分区模式下点选原生分组/排序
   assert.equal(h.timers.size, 0);
 });
 
-test('Apple HIG 方案 A 智能微磁贴：全部首位、四态计数与筛选、按需全标已读及单行紧凑模式', (t) => {
+test('瘦身 2 号 60px 单行全合一顶栏：彩点状态筛选、按需未读清理条与四工具图标', (t) => {
   const h = domHarness(t);
   const acked = [];
   const { controller, root, data } = treeFixture(h, {
@@ -3567,7 +3560,7 @@ test('Apple HIG 方案 A 智能微磁贴：全部首位、四态计数与筛选�
     taxonomy: data.taxonomy,
   });
   const tiles = () => root.querySelectorAll('.smart-tile');
-  // 1. 严格按 全部 → 运行中 → 待处理 → 未读 顺序排列与实时计数
+  // 1. 严格按 全部 → 运行中 → 待处理 → 未读 顺序排列与实时计数；搜索槽与未读清理条默认均隐藏零占位
   assert.deepEqual(
     tiles().map((el) => [el.dataset.smartTile, el.querySelector('.smart-tile-label').textContent, el.querySelector('.smart-tile-num').textContent, el.getAttribute('aria-pressed')]),
     [
@@ -3577,32 +3570,33 @@ test('Apple HIG 方案 A 智能微磁贴：全部首位、四态计数与筛选�
       ['unread_done', '未读', '2', 'false'],
     ]
   );
+  const unreadBar = root.querySelector('.tree-unread-bar');
   const clearUnread = root.querySelector('[data-tree-action="clear-unread"]');
-  assert.equal(clearUnread.hidden, false, '存在未读对话时应按需显露「全标已读」按钮');
+  assert.equal(root.querySelector('#tree-filter').hidden, true, '默认不展开搜索槽以保持 60px 紧凑顶高');
+  assert.equal(unreadBar.hidden, true, '非未读筛选且搜索未展开时，未读提示条零占位隐藏');
 
-  // 2. 点击「待处理」匹配 waiting_input + error，且不擅自弹出高级筛选抽屉
+  // 2. 点击「待处理」匹配 waiting_input + error，且不擅自弹出搜索与高级筛选抽屉
   h.emit(root, 'click', { target: root.querySelector('[data-smart-tile="pending"]') });
   assert.equal(root.querySelector('[data-smart-tile="pending"]').getAttribute('aria-pressed'), 'true');
   assert.equal(root.querySelector('[data-smart-tile="all"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(root.querySelector('#tree-filter').hidden, true);
   assert.equal(root.querySelector('.tree-quick-filters').hidden, true);
   assert.deepEqual(root.querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['e1', 'w1']);
 
-  // 3. 点击「全部」重置回全量视图
-  h.emit(root, 'click', { target: root.querySelector('[data-smart-tile="all"]') });
-  assert.equal(root.querySelector('[data-smart-tile="all"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(root.querySelectorAll('[data-session]').length, 6);
-
-  // 4. 点击「全标已读」后未读归零且按钮自动隐藏
+  // 3. 点击蓝点「未读」筛选时，按需露出轻量未读清理条与「全标已读」按钮
+  h.emit(root, 'click', { target: root.querySelector('[data-smart-tile="unread_done"]') });
+  assert.equal(unreadBar.hidden, false, '进入未读筛选且存在未读时应露出按需清理条');
+  assert.equal(clearUnread.hidden, false);
   h.emit(root, 'click', { target: clearUnread });
   assert.equal(acked.length, 2);
   assert.equal(root.querySelector('[data-smart-tile="unread_done"]').querySelector('.smart-tile-num').textContent, '0');
-  assert.equal(clearUnread.hidden, true, '未读归零后「全标已读」按钮应自动隐藏');
+  assert.equal(unreadBar.hidden, true, '未读归零后清理条自动收起');
+  assert.equal(clearUnread.hidden, true);
 
-  // 5. 切换紧凑单行药丸模式 & 极窄容器自动压缩规则
-  const toggleTiles = root.querySelector('[data-tree-action="toggle-tiles"]');
-  h.emit(root, 'click', { target: toggleTiles });
-  assert.equal(root.querySelector('.sidebar-tree').dataset.tilesCompact, 'true');
-  assert.equal(toggleTiles.getAttribute('aria-pressed'), 'true');
+  // 4. 点击「全部」重置回全量视图，验证窄容器规则与未分组收件箱图标
+  h.emit(root, 'click', { target: root.querySelector('[data-smart-tile="all"]') });
+  assert.equal(root.querySelector('[data-smart-tile="all"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(root.querySelectorAll('[data-session]').length, 6);
   assert.match(root.querySelector('style').textContent, /@container sidebar-tree \(max-width: 255px\)/);
   assert.ok(root.querySelector('.ungrouped-icon'), '未分组应渲染中性灰收件箱图标');
 });
@@ -3615,20 +3609,21 @@ test('Apple HIG Finder 7 色菜单与新建/重命名选色透传持久化', asy
     onCreateFolder: (payload) => { created.push(payload); return true; },
     onRenameFolder: (payload) => { renamed.push(payload); return true; },
   });
-  // 1. 打开 sub 的 Finder 7 色菜单，核验 7 色圆点 + 重置点，点击红色标签即时乐观换色并透传 color
+  // 1. 打开 sub 的 Finder 7 色菜单，核验 7 色圆点 + 重置点与更改图标菜单项，点击红色标签即时乐观换色并透传 color
   const moreBtn = root.querySelector('[data-folder-node="sub"]').querySelector('[data-tree-action="folder-menu"]');
   h.emit(root, 'click', { target: moreBtn });
   const menu = root.querySelector('.folder-action-menu');
   assert.ok(menu);
   assert.equal(menu.querySelectorAll('[data-folder-color-pick]').length, sidebar.APPLE_FOLDER_COLORS.length + 1);
+  assert.ok(menu.querySelector('[data-tree-action="pick-folder-icon"]'), '分区更多菜单应提供更改图标 / Emoji 入口');
   h.emit(root, 'click', { target: menu.querySelector('[data-folder-color-pick="#FF3B30"]') });
   await flush();
   assert.equal(root.querySelector('.folder-action-menu'), null);
   assert.deepEqual(renamed.at(-1), { folderId: 'sub', name: '即可', projectKey: 'home-repo', color: '#FF3B30' });
   assert.equal(root.querySelector('[data-folder-node="sub"]').querySelector('.folder-icons').getAttribute('style'), 'color:#FF3B30');
 
-  // 2. 在底部悬浮栏新建分区并点选紫色圆点，验证透传 color
-  h.emit(root, 'click', { target: root.querySelector('.tree-footer').querySelector('[data-tree-action="create"]') });
+  // 2. 从项目行加号新建分区并点选紫色圆点，验证透传 color
+  h.emit(root, 'click', { target: root.querySelector('[data-project-group="uuid-home"]').querySelector('[data-tree-action="create"]') });
   const form = root.querySelector('.tree-editor');
   form.querySelector('input').value = '紫色需求';
   h.emit(root, 'click', { target: form.querySelector('[data-editor-color="#AF52DE"]') });
@@ -3695,6 +3690,95 @@ test('Apple HIG Quick Move 快速归档：悬停归档钮、⌘⇧M 快捷键、
   assert.ok(root.querySelector('.quick-move-pop'));
   treeKey(h, root, 'Escape', root.querySelector('[data-quick-move-input]'));
   assert.equal(root.querySelector('.quick-move-pop'), null);
+  controller.dispose();
+  assert.equal(h.listenerCount(), 0);
+});
+
+test('思源纯净树流与 Emoji / 颜色选择器：项目默认稳态配色、图标点击防误折叠、中英文搜索与持久化', async (t) => {
+  const h = domHarness(t);
+  const renamed = [];
+  const projectStyled = [];
+  const { controller, root } = treeFixture(h, {
+    onRenameFolder: (payload) => { renamed.push(payload); return true; },
+    onUpdateProjectStyle: (payload) => { projectStyled.push(payload); return true; },
+  });
+
+  // 1. 项目头具备稳定默认配色与立体图标，多项目通过极淡分隔线隔断
+  assert.equal(sidebar.resolveDefaultProjectColor('uuid-home'), sidebar.resolveDefaultProjectColor('uuid-home'));
+  assert.match(sidebar.resolveDefaultProjectColor('uuid-home'), /^#[0-9A-F]{6}$/i);
+  assert.match(root.querySelector('style').textContent, /\.project-group \+ \.project-group\{[^}]*border-top:1px solid/);
+  const projGroup = root.querySelector('[data-project-group="uuid-home"]');
+  const projTrigger = projGroup.querySelector('[data-icon-picker-kind="project"]');
+  assert.ok(projTrigger.querySelector('svg.project-cube-ico'), '未设 Emoji 时项目应展示彩色立体图标');
+  assert.equal(projGroup.open, true);
+
+  // 2. 单击项目图标弹出思源风选择器，且绝不误折叠项目 <details>
+  h.emit(root, 'click', { target: projTrigger.querySelector('svg') });
+  assert.equal(projGroup.open, true, '点击项目图标打开选择器时不得折叠项目');
+  let pop = root.querySelector('.icon-picker-pop');
+  assert.ok(pop);
+  const searchInput = pop.querySelector('[data-icon-picker-search]');
+  assert.equal(root.activeElement, searchInput);
+
+  // 3. 中英文实时搜索过滤 Emoji（保留输入框焦点），选定 💼 后乐观渲染并透传 onUpdateProjectStyle
+  searchInput.value = '工作';
+  h.emit(root, 'input', { target: searchInput });
+  const matchedBtns = pop.querySelectorAll('[data-ip-emoji]');
+  assert.ok(matchedBtns.length >= 1 && matchedBtns.length < 20);
+  assert.ok(matchedBtns.some((btn) => btn.dataset.ipEmoji === '💼'));
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-emoji="💼"]') });
+  await flush();
+  assert.equal(root.querySelector('.icon-picker-pop'), null);
+  assert.deepEqual(projectStyled.at(-1), { projectKey: 'uuid-home', icon: '💼' });
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').querySelector('.project-emoji-icon').textContent, '💼');
+
+  // 4. 单击分区图标弹出选择器（不误折叠分区），搜索英文 "bug" 选定 🐛 后乐观刷新并透传 onRenameFolder
+  const folderNode = root.querySelector('[data-folder-node="sub"]');
+  assert.equal(folderNode.open, true);
+  h.emit(root, 'click', { target: folderNode.querySelector('[data-icon-picker-kind="folder"]') });
+  assert.equal(folderNode.open, true, '点击分区图标打开选择器时不得折叠分区');
+  pop = root.querySelector('.icon-picker-pop');
+  const folderSearch = pop.querySelector('[data-icon-picker-search]');
+  folderSearch.value = 'bug';
+  h.emit(root, 'input', { target: folderSearch });
+  assert.ok(pop.querySelector('[data-ip-emoji="🐛"]'));
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-emoji="🐛"]') });
+  await flush();
+  assert.deepEqual(renamed.at(-1), { folderId: 'sub', name: '即可', projectKey: 'home-repo', icon: '🐛' });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').querySelector('.folder-emoji-icon').textContent, '🐛');
+
+  // 5. 切到颜色标签页点击绿色：同步清空 Emoji 切回绿色双层文件夹，并透传 color + icon:''
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="sub"]').querySelector('[data-icon-picker-kind="folder"]') });
+  pop = root.querySelector('.icon-picker-pop');
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-tab="color"]') });
+  assert.equal(pop.querySelectorAll('[data-ip-color]').length, sidebar.APPLE_FOLDER_COLORS.length);
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-color="#34C759"]') });
+  await flush();
+  assert.deepEqual(renamed.at(-1), { folderId: 'sub', name: '即可', projectKey: 'home-repo', color: '#34C759', icon: '' });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').querySelector('.folder-icons').getAttribute('style'), 'color:#34C759');
+
+  // 6. 随机表情 + 恢复默认按钮 + Esc 与外部点击关闭
+  controller.openIconPicker({ kind: 'project', projectKey: 'uuid-home', clientX: 80, clientY: 120 });
+  pop = root.querySelector('.icon-picker-pop');
+  assert.ok(pop);
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-action="random"]') });
+  await flush();
+  assert.ok(projectStyled.at(-1).icon && projectStyled.at(-1).icon !== '💼');
+
+  controller.openIconPicker({ kind: 'project', projectKey: 'uuid-home', clientX: 80, clientY: 120 });
+  pop = root.querySelector('.icon-picker-pop');
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-action="clear"]') });
+  await flush();
+  assert.deepEqual(projectStyled.at(-1), { projectKey: 'uuid-home', icon: '', color: '' });
+  assert.ok(root.querySelector('[data-project-group="uuid-home"]').querySelector('svg.project-cube-ico'));
+
+  controller.openIconPicker({ kind: 'project', projectKey: 'uuid-home', clientX: 80, clientY: 120 });
+  treeKey(h, root, 'Escape', root.querySelector('.icon-picker-pop'));
+  assert.equal(root.querySelector('.icon-picker-pop'), null);
+
+  controller.openIconPicker({ kind: 'project', projectKey: 'uuid-home', clientX: 80, clientY: 120 });
+  h.emit(h.doc, 'pointerdown', { target: h.doc.body, path: [h.doc.body] });
+  assert.equal(root.querySelector('.icon-picker-pop'), null);
   controller.dispose();
   assert.equal(h.listenerCount(), 0);
 });

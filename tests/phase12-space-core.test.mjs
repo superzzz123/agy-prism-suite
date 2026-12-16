@@ -15,8 +15,9 @@ async function importTs(path) {
 }
 const taxonomy = await importTs('src/core/session-taxonomy.ts');
 const { extractQuickLookSymbols, parseCsvPreview, buildFileQuickLook } = await importTs('src/core/file-preview-service.ts');
-const { loadTaxonomyStore, saveTaxonomyStore, createFolder, renameFolder, moveFolder, reorderFolders, compareFolders, deleteFolder, upsertTag, deleteTag,
+const { loadTaxonomyStore, saveTaxonomyStore, createFolder, renameFolder, setProjectStyle, moveFolder, reorderFolders, compareFolders, deleteFolder, upsertTag, deleteTag,
   assignSessionTaxonomy, reorderSessionsInFolder, upsertAutoRule, deleteAutoRule, evaluateAutoRules, buildOfficialSyncAnnotations } = taxonomy;
+const { controlTaxonomy } = await importTs('src/core/control-actions.ts');
 
 function fixture(t) {
   const temp = mkdtempSync(join(tmpdir(), 'prism-phase12-'));
@@ -641,4 +642,42 @@ test('M12 嵌套子仓库 Git 差异、暂存变更与 clean 工作区最近提�
   put(outer.root, 'lanes/untracked.txt', 'hello\n');
   const untracked = await buildFileQuickLook(outer.root, 'lanes/untracked.txt', { includeDiff: true });
   assert.deepEqual(untracked.gitDiff, { available: true, changed: false, addedLines: 0, removedLines: 0, unifiedDiff: '' });
+});
+
+test('M12 分区自定义 Emoji 图标与项目样式 projectStyles 持久化、清洗及控制动作落盘', async (t) => {
+  const { temp } = fixture(t);
+  const dataDir = join(temp, 'tax-icons');
+
+  // 1. createFolder / renameFolder 持久化多码点 Emoji、清洗控制字符并支持空串清除
+  const created = createFolder(freeze(empty()), { projectKey: 'proj-1', name: '线上排查', color: '#007AFF', icon: '🌐\u0007' });
+  assert.equal(created.folder.icon, '🌐');
+  const updated = renameFolder(freeze(created.store), created.folder.id, '线上排查', '#34C759', '🗄️');
+  assert.equal(updated.folder.icon, '🗄️');
+  assert.equal(updated.folder.color, '#34C759');
+  const cleared = renameFolder(freeze(updated.store), created.folder.id, '线上排查', '', '');
+  assert.equal(cleared.folder.icon, undefined);
+  assert.equal(cleared.folder.color, undefined);
+
+  // 2. setProjectStyle 设置、更新、清空与防原型污染键
+  const styled1 = setProjectStyle(freeze(updated.store), 'proj-1', { icon: '💼', color: '#5856D6' });
+  assert.deepEqual(styled1.style, { icon: '💼', color: '#5856D6' });
+  saveTaxonomyStore(dataDir, styled1.store);
+  const reloaded = loadTaxonomyStore(dataDir);
+  assert.equal(reloaded.folders[0].icon, '🗄️');
+  assert.deepEqual(reloaded.projectStyles?.['proj-1'], { icon: '💼', color: '#5856D6' });
+
+  const styledCleared = setProjectStyle(freeze(reloaded), 'proj-1', { icon: '', color: '' });
+  assert.equal(styledCleared.style, null);
+  assert.equal(styledCleared.store.projectStyles, undefined);
+  assert.throws(() => setProjectStyle(freeze(reloaded), '__proto__', { icon: '🚀' }), /invalid_project_key/);
+
+  // 3. control-actions 端到端验证 set_project_style 与 rename_folder(icon)
+  const stubSessions = { updateSessionAnnotations: async () => ({ ok: true }) };
+  const res1 = await controlTaxonomy(dataDir, { action: 'set_project_style', projectKey: 'proj-2', icon: '🚀', color: '#FF9500' }, stubSessions);
+  assert.equal(res1.ok, true);
+  assert.deepEqual(loadTaxonomyStore(dataDir).projectStyles?.['proj-2'], { icon: '🚀', color: '#FF9500' });
+
+  const res2 = await controlTaxonomy(dataDir, { action: 'rename_folder', folderId: created.folder.id, name: '新名', icon: '⚡' }, stubSessions);
+  assert.equal(res2.ok, true);
+  assert.equal(loadTaxonomyStore(dataDir).folders.find((f) => f.id === created.folder.id)?.icon, '⚡');
 });

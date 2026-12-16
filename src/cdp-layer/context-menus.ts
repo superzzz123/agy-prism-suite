@@ -6,7 +6,7 @@
 // 4. Shift + 右键直接放行原生菜单；输入框 / 原生 Portal 菜单 / 本插件浮层全部放行。
 
 import { extractThoughtTarget, HoverIntentController } from './ux-polish.js';
-import { SIDEBAR_TREE_HOST_ID } from './sidebar-switcher.js';
+import { APPLE_FOLDER_COLORS, SIDEBAR_TREE_HOST_ID } from './sidebar-switcher.js';
 import { resolveLayer2SurfacePalette } from './prism-fx.js';
 import { copyTextFallback } from './l2-utils.js';
 import {
@@ -48,8 +48,10 @@ export interface ContextMenuCallbacks {
   interceptDocumentContextMenu?: boolean;
   onBeforeOpenMenu?: () => void;
   onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void;
-  onCreateFolder?: (payload: { name: string; projectKey: string; parentId: string | null }) => void;
-  onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string }) => void;
+  onCreateFolder?: (payload: { name: string; projectKey: string; parentId: string | null; color?: string; icon?: string }) => void;
+  onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string; color?: string; icon?: string }) => void;
+  onUpdateProjectStyle?: (payload: { projectKey: string; icon?: string; color?: string }) => void;
+  onOpenIconPicker?: (payload: { kind: 'project' | 'folder'; projectKey: string; folderId?: string; clientX: number; clientY: number }) => void;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void;
   onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void;
   onToggleProjectFolders?: (payload: { projectKey: string; expand: boolean }) => void;
@@ -112,6 +114,8 @@ interface MenuEntry {
   danger?: boolean;
   disabled?: boolean;
   divider?: boolean;
+  /** Finder 风格 7 色标签圆点条（用于项目与分区右键顶部即时换色） */
+  colorSwatches?: Array<{ color: string; label: string; active: boolean; reset?: boolean; run: () => void }>;
   submenu?: MenuEntry[];
   /** 展开二级菜单时按需异步解析真实菜单项（如直接复用宿主原生 Fork 子菜单） */
   loadSubmenu?: () => Promise<MenuEntry[]>;
@@ -166,7 +170,8 @@ const MENU_ICON_PATHS = {
   up: 'M8 14V3 M3 8l5-5 5 5',
   down: 'M8 2v11 M3 8l5 5 5-5',
   top: 'M2 2h12 M8 14V5 M4 9l4-4 4 4',
-  bottom: 'M2 14h12 M8 2v9 M4 7l4 4 4-4'
+  bottom: 'M2 14h12 M8 2v9 M4 7l4 4 4-4',
+  smile: 'M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Z M5.6 9.5c.6 1 1.5 1.5 2.4 1.5s1.8-.5 2.4-1.5 M6 6.4h.01 M10 6.4h.01'
 } as const;
 type MenuIconName = keyof typeof MENU_ICON_PATHS;
 
@@ -193,6 +198,15 @@ function sanitizeCssColor(value?: string): string {
 /** 主菜单与子菜单复用槽位渲染，勾选提示仍保留原数据契约。 */
 function renderMenuEntry(entry: MenuEntry, index: number, indexAttr: 'idx' | 'sidx'): string {
   if (entry.divider) return '<hr />';
+  if (entry.colorSwatches?.length) {
+    const dots = entry.colorSwatches.map((swatch, sIdx) => {
+      const safe = swatch.color ? sanitizeCssColor(swatch.color) : '';
+      const styleAttr = safe ? `style="background:${safe};color:${safe}"` : '';
+      const cls = swatch.reset ? 'swatch-dot swatch-reset' : 'swatch-dot';
+      return `<button type="button" class="${cls}" data-swatch-idx="${sIdx}" aria-pressed="${swatch.active}" aria-label="${escHtml(swatch.label)}" title="${escHtml(swatch.label)}" ${styleAttr}>${swatch.reset ? '×' : ''}</button>`;
+    }).join('');
+    return `<div class="color-strip" role="group" aria-label="${escHtml(entry.label || '')}" data-swatch-entry="${index}">${dots}</div>`;
+  }
   const hasSub = Boolean(entry.submenu?.length || entry.loadSubmenu);
   const checked = entry.checked || entry.hint === '✓';
   const dotColor = sanitizeCssColor(entry.dotColor);
@@ -505,6 +519,40 @@ export function buildMenuCss(themeMode: PrismThemeMode, isDark: boolean, accentP
       border: none;
       border-top: 1px solid ${pal.border};
       margin: 4px 6px;
+    }
+    .color-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px 6px;
+    }
+    .swatch-dot {
+      width: 15px;
+      height: 15px;
+      min-width: 15px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      cursor: pointer;
+      transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 110ms ease;
+    }
+    .swatch-dot:hover { transform: scale(1.18); }
+    .swatch-dot[aria-pressed="true"] {
+      box-shadow: 0 0 0 2px ${pal.panelBg}, 0 0 0 3.6px currentColor;
+    }
+    .swatch-reset {
+      background: transparent;
+      border: 1.5px dashed ${pal.muted};
+      color: ${pal.muted};
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      line-height: 1;
+    }
+    .swatch-reset[aria-pressed="true"] {
+      box-shadow: 0 0 0 2px ${pal.panelBg}, 0 0 0 3.4px ${pal.accent};
     }
     .rename-box {
       position: fixed;
@@ -1037,9 +1085,9 @@ export class PrismContextMenuController {
       title: info.title || cid.slice(0, 8), kebabBtn }, clientX, clientY), clientX, clientY);
   }
 
-  /** 文件夹操作支持直接在此分区新建会话、同级排序，并复用内联输入框维护子分区与重命名。 */
+  /** 文件夹操作支持顶部 Finder 7 色标签、更改图标/Emoji、新建会话、子分区、重命名、同级排序与删除。 */
   openFolderContextMenuAt(
-    info: { folderId: string; folderName: string; projectKey: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
+    info: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
     clientX: number,
     clientY: number
   ): void {
@@ -1048,6 +1096,43 @@ export class PrismContextMenuController {
     if (!folderId) return;
     this.cb.onBeforeOpenMenu?.();
     const entries: MenuEntry[] = [];
+    if (this.cb.onRenameFolder) {
+      const currentColor = (info.color ?? '').toLowerCase();
+      const hasIcon = Boolean(info.icon?.trim());
+      entries.push(
+        {
+          label: cdpT('分区标签色', 'Folder tag color'),
+          colorSwatches: [
+            ...APPLE_FOLDER_COLORS.map((item) => ({
+              color: item.hex,
+              label: cdpT(`设为${item.zh}标签`, `Set ${item.en} tag`),
+              active: !hasIcon && currentColor === item.hex.toLowerCase(),
+              run: () => this.cb.onRenameFolder?.({
+                folderId,
+                name: info.folderName,
+                projectKey: info.projectKey,
+                color: item.hex,
+                ...(hasIcon ? { icon: '' } : {}),
+              }),
+            })),
+            {
+              color: '',
+              label: cdpT('恢复默认颜色', 'Reset color'),
+              active: !hasIcon && !currentColor,
+              reset: true,
+              run: () => this.cb.onRenameFolder?.({
+                folderId,
+                name: info.folderName,
+                projectKey: info.projectKey,
+                color: '',
+                ...(hasIcon ? { icon: '' } : {}),
+              }),
+            },
+          ],
+        },
+        { divider: true }
+      );
+    }
     if (this.cb.onNewSession) {
       entries.push(
         { icon: 'chat', label: cdpT('在此分区新建会话', 'New Chat in Folder'), run: () => this.cb.onNewSession?.({ projectKey: info.projectKey, folderId, folderName: info.folderName }) },
@@ -1058,7 +1143,16 @@ export class PrismContextMenuController {
       { icon: 'plus', label: cdpT('新建子分区', 'New Subfolder'), run: () => this.openInlineInputDialog({
         title: cdpT('新建子分区', 'New Subfolder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
         onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey: info.projectKey, parentId: folderId })
-      }) },
+      }) }
+    );
+    if (this.cb.onOpenIconPicker) {
+      entries.push({
+        icon: 'smile',
+        label: cdpT('更改图标 / Emoji…', 'Change Icon / Emoji…'),
+        run: () => this.cb.onOpenIconPicker?.({ kind: 'folder', projectKey: info.projectKey, folderId, clientX, clientY }),
+      });
+    }
+    entries.push(
       { icon: 'edit', label: cdpT('重命名分区', 'Rename Folder'), run: () => this.openInlineInputDialog({
         title: cdpT('重命名分区', 'Rename Folder'), placeholder: cdpT('输入名称', 'Enter name'), initialValue: info.folderName, confirmLabel: cdpT('保存', 'Save'), x: clientX, y: clientY,
         onConfirm: (name) => { if (name !== info.folderName) this.cb.onRenameFolder?.({ folderId, name, projectKey: info.projectKey }); }
@@ -1121,24 +1215,71 @@ export class PrismContextMenuController {
     this.renderMenu(entries, clientX, clientY);
   }
 
-  /** 项目头菜单支持新建会话、新建分区及展开/折叠全部分区。 */
-  openProjectContextMenuAt(info: { projectKey: string; projectLabel: string }, clientX: number, clientY: number): void {
+  /** 项目头菜单收拢顶部 Finder 7 色标签、更改图标/Emoji、新建会话、新建分区及展开/折叠全部分区。 */
+  openProjectContextMenuAt(info: { projectKey: string; projectLabel: string; color?: string; icon?: string }, clientX: number, clientY: number): void {
     const projectKey = info.projectKey;
     if (!projectKey.trim()) return;
     this.cb.onBeforeOpenMenu?.();
     const entries: MenuEntry[] = [];
+    const taxEnabled = this.cb.taxonomyEnabled?.() !== false;
+    if (taxEnabled && this.cb.onUpdateProjectStyle) {
+      const currentColor = (info.color ?? '').toLowerCase();
+      const hasIcon = Boolean(info.icon?.trim());
+      entries.push(
+        {
+          label: cdpT('项目图标颜色', 'Project icon color'),
+          colorSwatches: [
+            ...APPLE_FOLDER_COLORS.map((item) => ({
+              color: item.hex,
+              label: cdpT(`设为${item.zh}图标`, `Set ${item.en} icon color`),
+              active: !hasIcon && currentColor === item.hex.toLowerCase(),
+              run: () => this.cb.onUpdateProjectStyle?.({
+                projectKey,
+                color: item.hex,
+                ...(hasIcon ? { icon: '' } : {}),
+              }),
+            })),
+            {
+              color: '',
+              label: cdpT('恢复默认颜色', 'Reset color'),
+              active: !hasIcon && !currentColor,
+              reset: true,
+              run: () => this.cb.onUpdateProjectStyle?.({
+                projectKey,
+                color: '',
+                ...(hasIcon ? { icon: '' } : {}),
+              }),
+            },
+          ],
+        },
+        { divider: true }
+      );
+    }
     if (this.cb.onNewSession) {
       entries.push({ icon: 'chat', label: cdpT('在此项目新建会话', 'New Chat in Project'), run: () => this.cb.onNewSession?.({ projectKey, folderId: null }) });
     }
-    if (this.cb.taxonomyEnabled?.() !== false) entries.push(
-      { icon: 'plus', label: cdpT('在此项目下新建分区', 'New Folder in Project'), run: () => this.openInlineInputDialog({
-        title: cdpT('新建分区', 'New Folder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
-        onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey, parentId: null })
-      }) },
-      { divider: true },
-      { icon: 'down', label: cdpT('展开全部分区', 'Expand All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: true }) },
-      { icon: 'up', label: cdpT('折叠全部分区', 'Collapse All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: false }) }
-    );
+    if (taxEnabled) {
+      entries.push({
+        icon: 'plus',
+        label: cdpT('在此项目下新建分区', 'New Folder in Project'),
+        run: () => this.openInlineInputDialog({
+          title: cdpT('新建分区', 'New Folder'), placeholder: cdpT('输入名称', 'Enter name'), confirmLabel: cdpT('创建', 'Create'), x: clientX, y: clientY,
+          onConfirm: (name) => this.cb.onCreateFolder?.({ name, projectKey, parentId: null })
+        })
+      });
+      if (this.cb.onOpenIconPicker) {
+        entries.push({
+          icon: 'smile',
+          label: cdpT('更改图标 / Emoji…', 'Change Icon / Emoji…'),
+          run: () => this.cb.onOpenIconPicker?.({ kind: 'project', projectKey, clientX, clientY }),
+        });
+      }
+      entries.push(
+        { divider: true },
+        { icon: 'down', label: cdpT('展开全部分区', 'Expand All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: true }) },
+        { icon: 'up', label: cdpT('折叠全部分区', 'Collapse All Folders'), run: () => this.cb.onToggleProjectFolders?.({ projectKey, expand: false }) }
+      );
+    }
     this.renderMenu(entries, clientX, clientY);
   }
 
@@ -1417,6 +1558,18 @@ export class PrismContextMenuController {
     });
 
     menuEl.addEventListener('click', (ev) => {
+      const swatchBtn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-swatch-idx]');
+      if (swatchBtn) {
+        const strip = swatchBtn.closest<HTMLElement>('[data-swatch-entry]');
+        const entryIdx = strip ? Number(strip.dataset.swatchEntry) : -1;
+        const swatchIdx = Number(swatchBtn.dataset.swatchIdx);
+        const swatch = entries[entryIdx]?.colorSwatches?.[swatchIdx];
+        if (swatch) {
+          this.closeMenu();
+          swatch.run();
+        }
+        return;
+      }
       const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-idx]');
       if (!btn || btn.disabled) return;
       const idx = Number(btn.dataset.idx);

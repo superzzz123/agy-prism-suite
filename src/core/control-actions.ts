@@ -14,6 +14,7 @@ import {
   reorderFolders,
   reorderSessionsInFolder,
   saveTaxonomyStore,
+  setProjectStyle,
   upsertAutoRule,
   upsertTag
 } from './session-taxonomy.js';
@@ -43,7 +44,7 @@ export async function controlTaxonomy(
 ): Promise<Record<string, unknown>> {
   validateInput(args, {
     action: 'string', projectKey: 'string', parentId: 'nullableString', folderId: 'nullableString', name: 'string',
-    color: 'string', sortOrder: 'number', id: 'string', description: 'string', tagIdOrName: 'string', conversationId: 'string',
+    color: 'string', icon: 'string', sortOrder: 'number', id: 'string', description: 'string', tagIdOrName: 'string', conversationId: 'string',
     tags: 'strings', folderKey: 'string', orderedConversationIds: 'strings', orderedFolderIds: 'strings', rule: 'object', ruleId: 'string'
   });
   const action = args.action ?? 'get';
@@ -56,9 +57,10 @@ export async function controlTaxonomy(
     case 'get': return { ok: true, action, store };
     case 'create_folder': result = createFolder(store, {
       projectKey: str('projectKey'), name: str('name'),
-      parentId: args.parentId as string | null | undefined, color: opt('color'), sortOrder: args.sortOrder as number | undefined
+      parentId: args.parentId as string | null | undefined, color: opt('color'), icon: opt('icon'), sortOrder: args.sortOrder as number | undefined
     }, options?.equivalentProjectKeys); break;
-    case 'rename_folder': result = renameFolder(store, str('folderId'), str('name'), opt('color')); break;
+    case 'rename_folder': result = renameFolder(store, str('folderId'), str('name'), opt('color'), opt('icon')); break;
+    case 'set_project_style': result = setProjectStyle(store, str('projectKey'), { color: opt('color'), icon: opt('icon') }); break;
     case 'move_folder': result = moveFolder(store, str('folderId'), args.parentId as string | null ?? null, args.sortOrder as number | undefined, options?.equivalentProjectKeys); break;
     case 'delete_folder': {
       const deleted = deleteFolder(store, str('folderId')); result = deleted; affected = deleted.movedSessionIds; break;

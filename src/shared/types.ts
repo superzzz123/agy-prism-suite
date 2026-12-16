@@ -1582,7 +1582,12 @@ export interface StorageCleanResult {
 /** 项目内的多级目录节点。 */
 export interface ProjectFolderNode {
   id: string; projectKey: string; parentId: string | null; name: string;
-  color?: string; collapsed?: boolean; sortOrder: number; createdAtMs: number; updatedAtMs: number;
+  color?: string; icon?: string; collapsed?: boolean; sortOrder: number; createdAtMs: number; updatedAtMs: number;
+}
+
+/** 项目级视觉外观覆盖（自定义 Emoji 图标与配色）。 */
+export interface ProjectStyleOverride {
+  icon?: string; color?: string;
 }
 
 /** 会话标签定义。 */
@@ -1605,6 +1610,7 @@ export interface SessionMetaOverride {
 export interface SessionTaxonomyStore {
   version: number; updatedAtMs: number; folders: ProjectFolderNode[]; tags: SessionTagDef[];
   autoRules: TaxonomyAutoRule[]; sessions: Record<string, SessionMetaOverride>; orderMap: Record<string, string[]>;
+  projectStyles?: Record<string, ProjectStyleOverride>;
 }
 
 /** 文件快览可用模式。 */
