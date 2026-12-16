@@ -3902,3 +3902,120 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   assert.equal(controller.getProjectScope(), 'proj-a');
   assert.ok(root.querySelector('[data-session="w2"]'));
 });
+
+test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏折叠钮、支持筛选排序分页定位，原生列表从菜单进入', (t) => {
+  const h = domHarness(t);
+  nativeSidebar(h);
+  const clock = sessionClock(t);
+  const store = taxonomy({
+    folders: [
+      folder('sec-a', null, { projectKey: 'proj-a', name: '分区甲', sortOrder: 0 }),
+      folder('sec-b', null, { projectKey: 'proj-a', name: '分区乙', sortOrder: 1 }),
+    ]
+  });
+  const baseSessions = [
+    session('s-run', { title: '进行中的排查', projectKey: 'proj-a', folderId: 'sec-b', state: 'running', updatedAtMs: clock.today - 3_600_000 }),
+    session('s-t1', { title: '今日较新会话', projectKey: 'proj-a', folderId: 'sec-a', updatedAtMs: clock.recent }),
+    session('s-t2', { title: '今日较早会话', projectKey: 'proj-a', folderId: 'sec-b', updatedAtMs: clock.today }),
+    session('s-y1', { title: '昨日会话一', projectKey: 'proj-a', folderId: 'sec-a', updatedAtMs: new Date(2026, 10, 27, 12).getTime() }),
+    session('s-old', { title: '更早历史会话', projectKey: 'proj-a', folderId: 'sec-b', updatedAtMs: clock.older }),
+  ];
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: {
+      activeProject: 'proj-a',
+      activeConversationId: 's-t1',
+      projectLabels: { 'proj-a': 'alpha-space' },
+      taxonomy: store,
+      sessions: baseSessions,
+    }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  const treeTab = root.querySelector('[data-layout-mode="tree"]');
+  const listTab = root.querySelector('[data-layout-mode="list"]');
+  const foldBtn = root.querySelector('[data-pt-fold="true"]');
+  const pop = root.querySelector('.pt-pop');
+
+  // 1. 点击顶栏「列表」页签：停留在面板内，不跳转到宿主原生列表
+  assert.equal(controller.getSidebarViewMode(), 'tree');
+  assert.equal(controller.getTreeLayoutMode(), 'tree');
+  assert.equal(foldBtn.hidden, false);
+  h.emit(root, 'click', { target: listTab });
+  assert.equal(controller.getSidebarViewMode(), 'tree', '点击列表页签不得跳出到宿主原生列表');
+  assert.equal(controller.getTreeLayoutMode(), 'list');
+  assert.equal(listTab.getAttribute('aria-selected'), 'true');
+  assert.equal(listTab.getAttribute('aria-pressed'), 'true');
+  assert.equal(treeTab.getAttribute('aria-selected'), 'false');
+  assert.equal(foldBtn.hidden, true, '列表视图隐藏全部折叠按钮');
+  assert.ok(root.querySelector('.pt-alt'));
+  assert.equal(root.querySelector('details'), null, '列表视图平铺展示，不渲染分区折叠容器');
+
+  // 2. 按日分组与排序：运行中居「今天」首位，非今日行尾重复日期自动弱隐
+  const dateHeaders = root.querySelectorAll('.pt-date').map((el) => el.textContent);
+  assert.equal(dateHeaders[0], '今天');
+  assert.ok(dateHeaders.includes('昨天'));
+  const orderedIds = root.querySelectorAll('.tree-session').map((el) => el.dataset.session);
+  assert.deepEqual(orderedIds, ['s-run', 's-t1', 's-t2', 's-y1', 's-old']);
+  assert.equal(root.querySelector('[data-session="s-t1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  assert.equal(root.querySelector('[data-session="s-old"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+
+  // 3. 按标题排序时隐藏日期眉标并恢复行尾时间显示
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  assert.equal(pop.querySelector('[data-tree-action="collapse-all"]'), null, '列表模式选项菜单隐藏分区展开/折叠项');
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:title"]') });
+  assert.equal(root.querySelectorAll('.pt-date').length, 0);
+  assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:default"]') });
+  assert.ok(root.querySelectorAll('.pt-date').length >= 2);
+
+  // 4. 运行中筛选与搜索在列表模式内正常工作
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-running"]') });
+  assert.deepEqual(root.querySelectorAll('.tree-session').map((el) => el.dataset.session), ['s-run']);
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-running"]') });
+  const searchInput = root.querySelector('[data-tree-search]');
+  searchInput.value = '昨日';
+  h.emit(root, 'input', { target: searchInput });
+  assert.deepEqual(root.querySelectorAll('.tree-session').map((el) => el.dataset.session), ['s-y1']);
+  assert.ok(root.querySelector('.pt-resultline'));
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="clear-filter"]') });
+
+  // 5. 底栏「只看「分区甲」」在列表模式下点击切回分区聚焦视图
+  const focusFooterBtn = root.querySelector('[data-tree-action="toggle-focus-current"]');
+  assert.equal(focusFooterBtn.textContent, '只看「分区甲」');
+  h.emit(root, 'click', { target: focusFooterBtn });
+  assert.equal(controller.getTreeLayoutMode(), 'tree');
+  assert.equal(focusFooterBtn.getAttribute('aria-pressed'), 'true');
+  assert.ok(root.querySelector('[data-folder-node="sec-a"]'));
+  assert.equal(root.querySelector('[data-folder-node="sec-b"]'), null);
+
+  // 6. 大列表（>50 条）分页步进与定位自动扩容
+  h.emit(root, 'click', { target: listTab });
+  const manySessions = Array.from({ length: 58 }, (_, idx) => session(`bulk-${idx}`, {
+    title: `批量会话 ${idx}`,
+    projectKey: 'proj-a',
+    folderId: 'sec-a',
+    updatedAtMs: clock.today - idx * 60_000,
+  }));
+  controller.setData({ activeConversationId: 'bulk-55', sessions: manySessions });
+  assert.equal(root.querySelectorAll('.tree-session').length, sidebar.DEFAULT_FLAT_LIST_PAGE_SIZE);
+  const pagerBtn = root.querySelector('[data-tree-action="folder-show-more"]');
+  assert.ok(pagerBtn);
+  assert.equal(pagerBtn.dataset.pageStep, String(sidebar.DEFAULT_FLAT_LIST_PAGE_SIZE));
+  assert.equal(controller.locateCurrentSession(), true);
+  assert.ok(root.querySelector('[data-session="bulk-55"]'), '定位超出首屏分页的会话时自动扩容');
+
+  // 7. 切回「分区」页签恢复分区树与折叠按钮；从菜单显式「切换为原生列表」仍可进入宿主原生视图
+  h.emit(root, 'click', { target: treeTab });
+  assert.equal(controller.getTreeLayoutMode(), 'tree');
+  assert.equal(foldBtn.hidden, false);
+  assert.ok(root.querySelector('[data-folder-node="sec-a"]'));
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-settings-menu"]') });
+  const nativeBtn = pop.querySelector('[data-pt-op="switch-native"]');
+  assert.ok(nativeBtn);
+  h.emit(root, 'click', { target: nativeBtn });
+  assert.equal(controller.getSidebarViewMode(), 'native');
+});
