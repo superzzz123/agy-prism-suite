@@ -386,6 +386,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['appearance.motionLevel', st('set.home.motion'), st('set.search.motionMeta'), 'motion animation 动效强度 动效'],
     ['appearance.vialAnimation', st('set.app.vial'), st('set.search.vialMeta'), 'vial animation ripple 水瓶流体特效 水瓶 涟漪'],
     ['appearance.compactDensity', st('set.app.compact'), st('set.app.compactDesc'), 'compact density 紧凑排版密度 紧凑'],
+    ['appearance.hideAccountIdentity', st('set.app.hideAccountIdentity'), st('set.app.hideAccountIdentityDesc'), 'hide name email privacy 隐藏 邮箱 隐私 录屏'],
     ['localization.enabled', st('set.search.locEnabled'), st('set.search.locEnabledMeta'), 'language translation 界面翻译 汉化'],
     ['localization.translateHostUi', st('set.app.hostUi'), st('set.search.desktopRequired'), 'host language 翻译主界面 汉化'],
     ['localization.translatePluginUi', st('set.app.pluginUi'), st('set.app.pluginUiDesc'), 'plugin language 翻译插件面板 汉化'],
@@ -1461,7 +1462,19 @@ ${renderPsSettingGridCell({
                 }),
                 esc
               })}
-</div>`
+</div>`,
+            renderPsSettingRow({
+              label: st('set.app.hideAccountIdentity'),
+              meta: st('set.app.hideAccountIdentityDesc'),
+              borderTop: true,
+              actionHtml: renderPsSwitch({
+                key: 'appearance.hideAccountIdentity',
+                label: st('set.app.hideAccountIdentity'),
+                checked: Boolean(s.appearance.hideAccountIdentity),
+                esc
+              }),
+              esc
+            })
           ].join('')
         )}
 </div>

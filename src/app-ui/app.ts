@@ -1283,6 +1283,7 @@ function renderOverviewTab(data: OverviewPayload): string {
     loadingAnalytics,
     state: usageUiState,
     locale,
+    hideAccountIdentity: data.settings.appearance.hideAccountIdentity === true,
     esc
   });
   const withPulse = auxPulse ? html.replace('<div class="ov-shell">', `<div class="ov-shell">${auxPulse}`) : html;

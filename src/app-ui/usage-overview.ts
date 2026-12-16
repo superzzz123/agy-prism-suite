@@ -52,6 +52,7 @@ export interface UsageDashboardRenderInput {
   state: UsageDashboardUiState;
   esc: (s: string) => string;
   locale?: string;
+  hideAccountIdentity?: boolean;
 }
 
 const SERIES_COLORS = [
@@ -698,18 +699,7 @@ function buildInteractiveChartHtml(
     })
     .join('');
 
-  const chartHtml = `
-    <div class="ud-chart-stage" data-ud-chart="1" data-vb-w="${w}" data-vb-h="${h}">
-      <svg class="ud-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(t('用量趋势分布图', 'Usage trend chart'))}">
-        ${gridSvg}
-        <rect class="ud-hover-band" x="0" y="${padT}" width="${Math.max(12, slotW).toFixed(1)}" height="${plotH}" rx="4" fill="var(--ps-border)" opacity="0.45" style="display:none;pointer-events:none;" />
-        ${seriesSvg}
-        ${xAxisSvg}
-        ${hitRectsSvg}
-      </svg>
-      <div class="ud-chart-tooltip" style="display:none;" role="status" aria-live="off"></div>
-    </div>
-  `;
+  const chartHtml = `<div class="ud-chart-stage" data-ud-chart="1" data-vb-w="${w}" data-vb-h="${h}"><svg class="ud-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(t('用量趋势分布图', 'Usage trend chart'))}">${gridSvg}<rect class="ud-hover-band" x="0" y="${padT}" width="${Math.max(12, slotW).toFixed(1)}" height="${plotH}" rx="4" fill="var(--ps-border)" opacity="0.45" style="display:none;pointer-events:none;" />${seriesSvg}${xAxisSvg}${hitRectsSvg}</svg><div class="ud-chart-tooltip" style="display:none;" role="status" aria-live="off"></div></div>`;
 
   return { chartHtml, seriesColors, peakLabel };
 }
@@ -800,32 +790,7 @@ export function renderOverviewTrendCard(opts: {
                     const isTopTps = canHighlight && maxTps > 0 && row.avgTps !== null && row.avgTps === maxTps;
                     const isTopCache = canHighlight && maxCache > 0 && row.cacheHitRate === maxCache;
                     const speedText = row.avgTps !== null ? `${Math.round(row.avgTps)} tok/s` : '—';
-                    return `
-                      <button type="button" class="ov-model-row${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}" data-series-pick="${esc(row.key)}" role="listitem" title="${esc(t(`点击按「${row.label}」筛选趋势与明细`, `Filter trend & logs by ${row.label}`))}">
-                        <div class="ov-model-top">
-                          <span class="ov-model-name">
-                            <span class="ov-swatch" style="background:${col};"></span>
-                            <span class="ov-model-label">${esc(row.label)}</span>
-                          </span>
-                          <span class="ov-model-val ps-mono ps-tabular">
-                            <strong>${esc(mainVal)}</strong>
-                            <span class="ov-model-share">${sharePct}%</span>
-                          </span>
-                        </div>
-                        <div class="ov-model-bar" aria-hidden="true">
-                          <div class="ov-model-bar-fill" style="width:${sharePct}%;background:${col};"></div>
-                        </div>
-                        <div class="ov-model-metrics ps-mono ps-tabular">
-                          <span class="${isTopReq ? 'ov-metric-top' : ''}">${fmtNum(row.requests)} ${t('请求', 'req')}</span>
-                          <span>·</span>
-                          <span class="${isTopCost ? 'ov-metric-top' : ''}">${fmtCost(row.costUsd)}</span>
-                          <span>·</span>
-                          <span class="${isTopTps ? 'ov-metric-top' : ''}">${speedText}</span>
-                          <span>·</span>
-                          <span class="${isTopCache ? 'ov-metric-top' : ''}">${t('命中', 'Hit')} ${row.cacheHitRate.toFixed(1)}%</span>
-                        </div>
-                      </button>
-                    `;
+                    return `<button type="button" class="ov-model-row${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}" data-series-pick="${esc(row.key)}" role="listitem" title="${esc(t(`点击按「${row.label}」筛选趋势与明细`, `Filter trend & logs by ${row.label}`))}"><div class="ov-model-top"><span class="ov-model-name"><span class="ov-swatch" style="background:${col};"></span><span class="ov-model-label">${esc(row.label)}</span></span><span class="ov-model-val ps-mono ps-tabular"><strong>${esc(mainVal)}</strong><span class="ov-model-share">${sharePct}%</span></span></div><div class="ov-model-bar" aria-hidden="true"><div class="ov-model-bar-fill" style="width:${sharePct}%;background:${col};"></div></div><div class="ov-model-metrics ps-mono ps-tabular"><span class="${isTopReq ? 'ov-metric-top' : ''}">${fmtNum(row.requests)} ${t('请求', 'req')}</span><span>·</span><span class="${isTopCost ? 'ov-metric-top' : ''}">${fmtCost(row.costUsd)}</span><span>·</span><span class="${isTopTps ? 'ov-metric-top' : ''}">${speedText}</span><span>·</span><span class="${isTopCache ? 'ov-metric-top' : ''}">${t('命中', 'Hit')} ${row.cacheHitRate.toFixed(1)}%</span></div></button>`;
                   })
                   .join('')
               : `<div class="empty-hint" style="padding:32px 8px;">${t('暂无模型拆分数据', 'No model breakdown data')}</div>`
@@ -1264,78 +1229,9 @@ export function renderUsageOverviewSection(input: UsageDashboardRenderInput): st
     rich?.recentRequests ?? bundle?.recentRequests ?? [];
 
   const planLabel = resolveAccountPlanLabel(quota);
-  const emailMasked = quota.account?.emailMasked || '';
+  const emailMasked = input.hideAccountIdentity ? '' : (quota.account?.emailMasked || '');
 
-  return `
-    <div class="ov-shell">
-      <div class="ov-control-strip">
-        <div class="ov-control-left">
-          ${emailMasked ? `<span class="ov-account-email ps-mono">${esc(emailMasked)}</span>` : ''}
-          ${
-            planLabel
-              ? `<span class="ov-plan-pill" title="${esc(t('当前登录账号订阅计划', 'Active account subscription plan'))}">${renderSettingsIcon('sparkles', 11)}<span>${esc(planLabel)}</span></span>`
-              : ''
-          }
-          <button type="button" class="ps-btn ps-btn-secondary jump-tab-btn" data-jump-tab="quota">
-            ${renderSettingsIcon('sliders-horizontal', 13, 'ps-ico-muted')}
-            <span>${t('默认模型', 'Default Model')}</span>
-          </button>
-        </div>
-        <div class="ov-control-right">
-          <span class="ov-coverage ps-mono ps-tabular">${esc(coverageText)}</span>
-          ${renderPsSegmented(rangeChoices, state.range, esc)}
-        </div>
-      </div>
-
-      ${renderOverviewQuotaCard(quota, esc, locale)}
-
-      ${renderOverviewKpiStrip(
-        {
-          totalTokens,
-          tokInput,
-          tokOutput,
-          tokCache,
-          totalRequests,
-          desktopReqs,
-          cliReqs,
-          failedRequests,
-          totalCost,
-          unpricedRequests,
-          cacheSaved,
-          overallCache,
-          avgTps,
-          peakTps,
-          avgTtft,
-          timedSpeedCount
-        },
-        esc,
-        locale
-      )}
-
-      ${renderOverviewTrendCard({
-        buckets,
-        dimRows,
-        totalMetricValue,
-        state,
-        esc,
-        locale
-      })}
-
-      ${renderOverviewHeatmapCard(heat53wDays, state.heatMetric, esc, locale)}
-
-      ${renderOverviewActivityCard({
-        totalRequests,
-        tokInput,
-        tokOutput,
-        tokCache,
-        rawLogs,
-        dimRows,
-        state,
-        esc,
-        locale
-      })}
-    </div>
-  `;
+  return `<div class="ov-shell"><div class="ov-control-strip"><div class="ov-control-left">${emailMasked ? `<span class="ov-account-email ps-mono">${esc(emailMasked)}</span>` : ''}${planLabel ? `<span class="ov-plan-pill" title="${esc(t('当前登录账号订阅计划', 'Active account subscription plan'))}">${renderSettingsIcon('sparkles', 11)}<span>${esc(planLabel)}</span></span>` : ''}<button type="button" class="ps-btn ps-btn-secondary jump-tab-btn" data-jump-tab="quota">${renderSettingsIcon('sliders-horizontal', 13, 'ps-ico-muted')}<span>${t('默认模型', 'Default Model')}</span></button></div><div class="ov-control-right"><span class="ov-coverage ps-mono ps-tabular">${esc(coverageText)}</span>${renderPsSegmented(rangeChoices, state.range, esc)}</div></div>${renderOverviewQuotaCard(quota, esc, locale)}${renderOverviewKpiStrip({ totalTokens, tokInput, tokOutput, tokCache, totalRequests, desktopReqs, cliReqs, failedRequests, totalCost, unpricedRequests, cacheSaved, overallCache, avgTps, peakTps, avgTtft, timedSpeedCount }, esc, locale)}${renderOverviewTrendCard({ buckets, dimRows, totalMetricValue, state, esc, locale })}${renderOverviewHeatmapCard(heat53wDays, state.heatMetric, esc, locale)}${renderOverviewActivityCard({ totalRequests, tokInput, tokOutput, tokCache, rawLogs, dimRows, state, esc, locale })}</div>`;
 }
 
 /** 绑定交互式堆叠图悬停气泡与列高亮 */
@@ -1379,11 +1275,7 @@ export function bindUsageChartInteractions(root: HTMLElement, esc: (s: string) =
                   )
                   .join('')
               : `<div class="ud-tip-row"><span class="ud-tip-lbl">${t('该时段无调用', 'No calls in this period')}</span></div>`;
-          html = `
-            <div class="ud-tip-head ps-mono">${esc(parsed.title)}</div>
-            ${rowsHtml}
-            <div class="ud-tip-foot"><span>${t('合计', 'Total')}</span><strong class="ps-mono">${esc(parsed.totalText)} · ${t(`${parsed.requests} 个请求`, `${parsed.requests} req`)}</strong></div>
-          `;
+          html = `<div class="ud-tip-head ps-mono">${esc(parsed.title)}</div>${rowsHtml}<div class="ud-tip-foot"><span>${t('合计', 'Total')}</span><strong class="ps-mono">${esc(parsed.totalText)} · ${t(`${parsed.requests} 个请求`, `${parsed.requests} req`)}</strong></div>`;
           parsedCache.set(hit, html);
         }
         // 先读几何尺寸再写 DOM，消除写后读引发的强制同步布局

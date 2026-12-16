@@ -53,7 +53,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     wallpaperOpacity: 16,
     auroraStrokeWidth: 2,
     vialAnimation: true,
-    compactDensity: false
+    compactDensity: false,
+    hideAccountIdentity: false
   },
   modules: {
     quotaMonitor: true,
@@ -424,7 +425,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
       ),
       auroraStrokeWidth: clampHalfStep(app.auroraStrokeWidth, d.appearance.auroraStrokeWidth, 1, 4),
       vialAnimation: bool(app, 'vialAnimation', d.appearance.vialAnimation),
-      compactDensity: bool(app, 'compactDensity', d.appearance.compactDensity)
+      compactDensity: bool(app, 'compactDensity', d.appearance.compactDensity),
+      hideAccountIdentity: bool(app, 'hideAccountIdentity', d.appearance.hideAccountIdentity)
     },
     modules: {
       quotaMonitor: bool(mod, 'quotaMonitor', d.modules.quotaMonitor),

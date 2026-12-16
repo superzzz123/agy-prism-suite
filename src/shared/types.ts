@@ -443,6 +443,8 @@ export interface PluginSettings {
     auroraStrokeWidth: number;
     vialAnimation: boolean;
     compactDensity: boolean;
+    /** 对齐 Antigravity v2.38+ 隐私模式：录屏/共享屏幕时隐藏总览与配额快照中的账号邮箱与姓名 */
+    hideAccountIdentity: boolean;
   };
   modules: {
     quotaMonitor: boolean;

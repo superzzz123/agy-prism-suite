@@ -567,6 +567,20 @@ function resolvePreferredWorkspaceDir(conversationId?: string): string {
   return analyticsService.listRecentWorkspaces(1)[0]?.path || cwd;
 }
 
+/** 根据账号隐私开关剥离配额快照中的姓名与邮箱标识（保留订阅等级与配额数值，不修改源缓存对象）。 */
+export function applyQuotaAccountPrivacy(snapshot: QuotaSnapshot, hideAccountIdentity: boolean): QuotaSnapshot {
+  if (!hideAccountIdentity) return snapshot;
+  if (!snapshot.account?.name && !snapshot.account?.emailMasked) return snapshot;
+  return {
+    ...snapshot,
+    account: {
+      ...snapshot.account,
+      name: '',
+      emailMasked: ''
+    }
+  };
+}
+
 /** 停用时保留非空快照契约，并在进入服务前阻断所有配额 RPC。 */
 function getQuotaForSettings(settings: PluginSettings, forceRefresh = false): Promise<QuotaSnapshot> {
   if (settings.modules.quotaMonitor === false) {
@@ -577,11 +591,12 @@ function getQuotaForSettings(settings: PluginSettings, forceRefresh = false): Pr
       groups: [], models: [], nextResetAtMs: null
     });
   }
+  const hideIdentity = settings.appearance.hideAccountIdentity === true;
   return quotaService.getQuota({
     forceRefresh,
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     locale: resolvePluginUiLocale(settings.localization)
-  });
+  }).then((snap) => applyQuotaAccountPrivacy(snap, hideIdentity));
 }
 
 type OverviewOptions = { forceRefresh?: boolean; conversationId?: string; activeTab?: string; includeDiagnostics?: boolean };

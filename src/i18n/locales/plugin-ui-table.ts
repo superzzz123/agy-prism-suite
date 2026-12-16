@@ -353,6 +353,8 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["vialDesc","涟漪与互动","Ripples & interaction"],
     ["compact","紧凑排版","Compact density"],
     ["compactDesc","收窄间距，同屏更多","Tighter spacing"],
+    ["hideAccountIdentity","隐藏账号邮箱","隱藏帳號郵箱","Hide account email"],
+    ["hideAccountIdentityDesc","录屏或共享时隐藏总览账号","錄影或共享時隱藏總覽帳號","Hide email when screen sharing"],
     ["langSection","语言与翻译","Language & translation"],
     ["localeTitle","{name} ({code}) · {count} 条词条","{name} ({code}) · {count} entries"],
     ["i18nToggle","界面翻译","UI translation"],
