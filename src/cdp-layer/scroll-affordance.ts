@@ -14,7 +14,7 @@ export const SCROLL_AFFORDANCE_BEFORE_ATTR = 'data-agy-prism-scroll-before';
 export const SCROLL_AFFORDANCE_ROLE_ATTR = 'data-agy-prism-scroll-role';
 
 export type ScrollOverflowEdge = '' | 'top' | 'bottom' | 'both';
-export type ScrollAffordanceMode = 'sticky-hint' | 'fade-mask' | 'scrollbar-only';
+export type ScrollAffordanceMode = 'sticky-hint' | 'inset-hint' | 'scrollbar-only';
 export type ScrollAffordanceRole = 'composer' | 'user-message';
 
 export interface ScrollOverflowMetrics {
@@ -22,21 +22,26 @@ export interface ScrollOverflowMetrics {
   clientHeight: number;
   scrollHeight: number;
   thresholdPx?: number;
+  paddingTop?: number;
+  paddingBottom?: number;
 }
 
 export interface ScrollAffordanceStrategyInput {
+  role?: ScrollAffordanceRole;
   isContentEditable: boolean;
   isTextarea: boolean;
   display: string;
   flexDirection: string;
   hasBorderY: boolean;
+  hasBoxShadow?: boolean;
+  isComposerCardRoot?: boolean;
   isPrismBubbleHost: boolean;
 }
 
 export interface ScrollAffordanceStrategy {
   mode: ScrollAffordanceMode;
   allowBeforePseudo: boolean;
-  allowFadeMask: boolean;
+  allowInsetHint: boolean;
 }
 
 export interface ScrollAffordanceOptions {
@@ -54,33 +59,44 @@ const EXCLUDED_ANCESTOR_SELECTOR =
   '[id^="agy-prism-"], [data-agy-prism-inline-bar], [data-agy-prism-inline-monitor], [role="menu"], [role="listbox"], [role="dialog"], pre';
 const SCROLLABLE_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/i;
 
-/** 计算容器在顶部与底部方向是否仍有被隐藏的可滚动内容（过滤亚像素舍入误差）。 */
+/** 计算容器在顶部与底部方向是否仍有被隐藏的可滚动内容（过滤亚像素舍入误差与首尾内边距余量）。 */
 export function computeScrollOverflowEdge(metrics: ScrollOverflowMetrics): ScrollOverflowEdge {
-  const threshold = Math.max(2, metrics.thresholdPx ?? 4);
+  const threshold = Math.max(4, metrics.thresholdPx ?? 6);
   const { scrollTop, clientHeight, scrollHeight } = metrics;
   if (!Number.isFinite(scrollTop) || !Number.isFinite(clientHeight) || !Number.isFinite(scrollHeight)) {
     return '';
   }
-  if (clientHeight < 24 || scrollHeight - clientHeight <= threshold) {
+  const padTop = Number.isFinite(metrics.paddingTop) ? Math.max(0, metrics.paddingTop as number) : 0;
+  const padBottom = Number.isFinite(metrics.paddingBottom) ? Math.max(0, metrics.paddingBottom as number) : 0;
+  const topTolerance = Math.max(4, Math.min(16, Math.ceil(padTop) + 4));
+  const bottomTolerance = Math.max(4, Math.min(16, Math.ceil(padBottom) + 4));
+  const minOverflow = Math.max(threshold, Math.min(16, Math.ceil(padTop + padBottom) + 4));
+  if (clientHeight < 24 || scrollHeight - clientHeight <= minOverflow) {
     return '';
   }
-  const canUp = scrollTop > 3;
-  const canDown = scrollTop + clientHeight < scrollHeight - 3;
+  const canUp = scrollTop > topTolerance;
+  const canDown = scrollHeight - (scrollTop + clientHeight) > bottomTolerance;
   if (canUp && canDown) return 'both';
   if (canUp) return 'top';
   if (canDown) return 'bottom';
   return '';
 }
 
-/** 结合宿主容器布局与编辑态选择零冲突的溢出提示渲染模式。 */
+/**
+ * 结合宿主容器角色、布局与编辑态选择零冲突且绝不虚化文字的溢出提示模式：
+ * 1. 主输入框与富文本/文本框编辑区禁用 mask-image 渐隐，避免底部/顶部正在阅读或输入的文字被虚化发灰；
+ * 2. 无边框无原生投影的编辑/非垂直流容器使用位于文字下方的极浅 inset-hint 内沿微影，否则退回 scrollbar-only；
+ * 3. 用户已发送消息等垂直流只读块容器继续使用 sticky-hint 柔和弧影 + 微箭头，并在 prism 气泡下避让 ::before。
+ */
 export function resolveScrollAffordanceStrategy(
   input: ScrollAffordanceStrategyInput
 ): ScrollAffordanceStrategy {
-  if (input.isContentEditable || input.isTextarea) {
+  const canUseInsetHint = !input.hasBorderY && !input.hasBoxShadow && !input.isComposerCardRoot;
+  if (input.role === 'composer' || input.isContentEditable || input.isTextarea) {
     return {
-      mode: 'fade-mask',
+      mode: canUseInsetHint ? 'inset-hint' : 'scrollbar-only',
       allowBeforePseudo: false,
-      allowFadeMask: !input.hasBorderY
+      allowInsetHint: canUseInsetHint
     };
   }
   const disp = (input.display || '').toLowerCase();
@@ -93,13 +109,13 @@ export function resolveScrollAffordanceStrategy(
     return {
       mode: 'sticky-hint',
       allowBeforePseudo: !input.isPrismBubbleHost,
-      allowFadeMask: !input.hasBorderY
+      allowInsetHint: false
     };
   }
   return {
-    mode: 'fade-mask',
+    mode: canUseInsetHint ? 'inset-hint' : 'scrollbar-only',
     allowBeforePseudo: false,
-    allowFadeMask: !input.hasBorderY
+    allowInsetHint: canUseInsetHint
   };
 }
 
@@ -109,11 +125,13 @@ function buildChevronSvgDataUri(direction: 'up' | 'down', strokeColor: string): 
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-/** 构建克制柔和的可滚动隐藏内容提示 CSS（浅色/深色双态自适应，无硬边色块，尊重减弱动态效果）。 */
+/** 构建克制柔和的可滚动隐藏内容提示 CSS（浅色/深色双态自适应，零文字虚化，尊重减弱动态效果）。 */
 export function buildScrollAffordanceCss(isDark: boolean): string {
   const shadowSoft = isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(15, 23, 42, 0.085)';
   const shadowTail = isDark ? 'rgba(0, 0, 0, 0.14)' : 'rgba(15, 23, 42, 0.032)';
   const edgeLine = isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(100, 116, 139, 0.20)';
+  const insetEdgeLine = isDark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(100, 116, 139, 0.14)';
+  const insetShadow = isDark ? 'rgba(0, 0, 0, 0.32)' : 'rgba(15, 23, 42, 0.085)';
   const chevronColor = isDark ? 'rgba(226, 232, 240, 0.56)' : 'rgba(71, 85, 105, 0.48)';
   const thumbBg = isDark ? 'rgba(203, 213, 225, 0.22)' : 'rgba(71, 85, 105, 0.19)';
   const thumbHoverBg = isDark ? 'rgba(226, 232, 240, 0.40)' : 'rgba(51, 65, 85, 0.36)';
@@ -141,18 +159,19 @@ export function buildScrollAffordanceCss(isDark: boolean): string {
       background-color: ${thumbHoverBg};
     }
 
-    /* 无边框内层文本滚动容器（如输入框编辑区与无边框消息内层）：边缘极浅柔和渐隐，透出还有隐藏内容 */
-    [${SCROLL_AFFORDANCE_ATTR}="bottom"][${SCROLL_AFFORDANCE_MODE_ATTR}="fade-mask"] {
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), rgba(0, 0, 0, 0.30) 100%);
-      mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), rgba(0, 0, 0, 0.30) 100%);
+    /* 主输入框编辑区与非垂直流内层滚动容器：仅在背景层绘制极浅内沿景深，文字保持 100% 锐利零虚化 */
+    [${SCROLL_AFFORDANCE_ATTR}="bottom"][${SCROLL_AFFORDANCE_MODE_ATTR}="inset-hint"] {
+      box-shadow: inset 0 -1px 0 ${insetEdgeLine}, inset 0 -10px 10px -10px ${insetShadow};
     }
-    [${SCROLL_AFFORDANCE_ATTR}="top"][${SCROLL_AFFORDANCE_MODE_ATTR}="fade-mask"] {
-      -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.30) 0%, #000 18px, #000 100%);
-      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.30) 0%, #000 18px, #000 100%);
+    [${SCROLL_AFFORDANCE_ATTR}="top"][${SCROLL_AFFORDANCE_MODE_ATTR}="inset-hint"] {
+      box-shadow: inset 0 1px 0 ${insetEdgeLine}, inset 0 10px 10px -10px ${insetShadow};
     }
-    [${SCROLL_AFFORDANCE_ATTR}="both"][${SCROLL_AFFORDANCE_MODE_ATTR}="fade-mask"] {
-      -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.30) 0%, #000 16px, #000 calc(100% - 16px), rgba(0, 0, 0, 0.30) 100%);
-      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.30) 0%, #000 16px, #000 calc(100% - 16px), rgba(0, 0, 0, 0.30) 100%);
+    [${SCROLL_AFFORDANCE_ATTR}="both"][${SCROLL_AFFORDANCE_MODE_ATTR}="inset-hint"] {
+      box-shadow:
+        inset 0 1px 0 ${insetEdgeLine},
+        inset 0 10px 10px -10px ${insetShadow},
+        inset 0 -1px 0 ${insetEdgeLine},
+        inset 0 -10px 10px -10px ${insetShadow};
     }
 
     /* 块级/纵向滚动容器（含用户消息框与外层滚动盒）：sticky 柔和边缘弧影 + 居中极淡方向微指示，零占位、不拦截点击 */
@@ -224,6 +243,7 @@ export class ScrollAffordanceController {
   private pendingScrollTargets = new Set<HTMLElement>();
   private scrollRaf: number | null = null;
   private readonly tracked = new Map<HTMLElement, ScrollAffordanceRole>();
+  private readonly hostShadowCache = new WeakMap<HTMLElement, boolean>();
   private readonly disposers: Array<() => void> = [];
   private disposed = false;
 
@@ -260,6 +280,28 @@ export class ScrollAffordanceController {
       }
     };
 
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (this.disposed || !this.opts.enabled) return;
+      if (
+        ev.key !== 'ArrowUp' &&
+        ev.key !== 'ArrowDown' &&
+        ev.key !== 'PageUp' &&
+        ev.key !== 'PageDown' &&
+        ev.key !== 'Home' &&
+        ev.key !== 'End' &&
+        ev.key !== 'Enter' &&
+        ev.key !== 'Backspace' &&
+        ev.key !== 'Delete'
+      ) {
+        return;
+      }
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(COMPOSER_ROOT_SELECTOR)) {
+        this.scheduleScan(50);
+      }
+    };
+
     const onResize = () => {
       if (!this.disposed && this.opts.enabled) {
         this.scheduleScan(140);
@@ -268,10 +310,12 @@ export class ScrollAffordanceController {
 
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     document.addEventListener('input', onInput, { capture: true, passive: true });
+    document.addEventListener('keyup', onKeyUp, { capture: true, passive: true });
     window.addEventListener('resize', onResize, { passive: true });
     this.disposers.push(() => {
       document.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('input', onInput, true);
+      document.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('resize', onResize);
     });
 
@@ -518,34 +562,50 @@ export class ScrollAffordanceController {
       this.clearElementAttributes(el);
       return;
     }
+    const cs = window.getComputedStyle(el);
+    const paddingTop = Number.parseFloat(cs.paddingTop || '0') || 0;
+    const paddingBottom = Number.parseFloat(cs.paddingBottom || '0') || 0;
     const edge = computeScrollOverflowEdge({
       scrollTop: el.scrollTop,
       clientHeight: el.clientHeight,
-      scrollHeight: el.scrollHeight
+      scrollHeight: el.scrollHeight,
+      paddingTop,
+      paddingBottom
     });
     if (!edge) {
       this.clearElementAttributes(el);
       return;
     }
-    const cs = window.getComputedStyle(el);
     const borderTop = Number.parseFloat(cs.borderTopWidth || '0') || 0;
     const borderBottom = Number.parseFloat(cs.borderBottomWidth || '0') || 0;
+    const isAlreadyInsetHint = el.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR) === 'inset-hint';
+    let hasNativeBoxShadow: boolean;
+    if (isAlreadyInsetHint) {
+      hasNativeBoxShadow = this.hostShadowCache.get(el) ?? false;
+    } else {
+      hasNativeBoxShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
+      this.hostShadowCache.set(el, hasNativeBoxShadow);
+    }
+    const isComposerCardRoot = el.matches(COMPOSER_ROOT_SELECTOR);
     const isPrismBubbleHost =
       this.opts.bubbleStyle === 'prism' && el.getAttribute('data-testid') === 'user-message-bubble';
     const strategy = resolveScrollAffordanceStrategy({
+      role,
       isContentEditable: el.isContentEditable || el.getAttribute('contenteditable') === 'true',
       isTextarea: el.tagName === 'TEXTAREA',
       display: cs.display || 'block',
       flexDirection: cs.flexDirection || 'row',
       hasBorderY: borderTop > 0 || borderBottom > 0,
+      hasBoxShadow: hasNativeBoxShadow,
+      isComposerCardRoot,
       isPrismBubbleHost
     });
 
     const finalMode: ScrollAffordanceMode =
       strategy.mode === 'sticky-hint'
         ? 'sticky-hint'
-        : strategy.allowFadeMask
-          ? 'fade-mask'
+        : strategy.allowInsetHint
+          ? 'inset-hint'
           : 'scrollbar-only';
 
     if (el.getAttribute(SCROLL_AFFORDANCE_ATTR) !== edge) {

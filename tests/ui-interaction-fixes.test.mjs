@@ -164,7 +164,7 @@ test('2. 首页工作台弹层置顶策略：斜杠菜单与宿主弹层居于�
   }
 });
 
-test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模式避让、亮暗样式与可逆卸载', async () => {
+test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模式避让、零文字虚化、亮暗样式与可逆卸载', async () => {
   const {
     SCROLL_AFFORDANCE_ATTR,
     SCROLL_AFFORDANCE_BEFORE_ATTR,
@@ -174,16 +174,27 @@ test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模�
     resolveScrollAffordanceStrategy
   } = await importTs('src/cdp-layer/scroll-affordance.ts');
 
-  // 3a. 纵向溢出边界与亚像素误差过滤
+  // 3a. 纵向溢出边界、亚像素误差过滤与首尾内边距容差（防止底部 padding 误判成还有隐藏内容）
   assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 160, scrollHeight: 163 }), '');
   assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 160, scrollHeight: 320 }), 'bottom');
   assert.equal(computeScrollOverflowEdge({ scrollTop: 48, clientHeight: 160, scrollHeight: 320 }), 'both');
   assert.equal(computeScrollOverflowEdge({ scrollTop: 159, clientHeight: 160, scrollHeight: 320 }), 'top');
   assert.equal(computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 20, scrollHeight: 120 }), '');
+  assert.equal(
+    computeScrollOverflowEdge({ scrollTop: 150, clientHeight: 160, scrollHeight: 320, paddingTop: 8, paddingBottom: 10 }),
+    'top',
+    '光标滚至最后一行仅剩底部 padding 未滚出时，不得误判底部仍有隐藏内容'
+  );
+  assert.equal(
+    computeScrollOverflowEdge({ scrollTop: 0, clientHeight: 160, scrollHeight: 172, paddingTop: 6, paddingBottom: 8 }),
+    '',
+    '仅由首尾内边距导致的微小总高溢出不得误判为可滚动'
+  );
 
-  // 3b. 布局策略：块级消息气泡采用 sticky-hint 且在 prism 风格下绝不占用 ::before；contenteditable 不插入 sticky 伪元素
+  // 3b. 布局策略：用户消息气泡采用 sticky-hint 且 prism 避让 ::before；主输入框与编辑区绝不使用 mask-image 虚化文字
   assert.deepEqual(
     resolveScrollAffordanceStrategy({
+      role: 'user-message',
       isContentEditable: false,
       isTextarea: false,
       display: 'block',
@@ -191,10 +202,11 @@ test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模�
       hasBorderY: true,
       isPrismBubbleHost: false
     }),
-    { mode: 'sticky-hint', allowBeforePseudo: true, allowFadeMask: false }
+    { mode: 'sticky-hint', allowBeforePseudo: true, allowInsetHint: false }
   );
   assert.deepEqual(
     resolveScrollAffordanceStrategy({
+      role: 'user-message',
       isContentEditable: false,
       isTextarea: false,
       display: 'flex',
@@ -202,23 +214,44 @@ test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模�
       hasBorderY: true,
       isPrismBubbleHost: true
     }),
-    { mode: 'sticky-hint', allowBeforePseudo: false, allowFadeMask: false }
+    { mode: 'sticky-hint', allowBeforePseudo: false, allowInsetHint: false }
   );
   assert.deepEqual(
     resolveScrollAffordanceStrategy({
+      role: 'composer',
       isContentEditable: true,
       isTextarea: false,
       display: 'block',
       flexDirection: 'row',
       hasBorderY: false,
+      hasBoxShadow: false,
+      isComposerCardRoot: false,
       isPrismBubbleHost: false
     }),
-    { mode: 'fade-mask', allowBeforePseudo: false, allowFadeMask: true }
+    { mode: 'inset-hint', allowBeforePseudo: false, allowInsetHint: true }
+  );
+  assert.deepEqual(
+    resolveScrollAffordanceStrategy({
+      role: 'composer',
+      isContentEditable: false,
+      isTextarea: false,
+      display: 'flex',
+      flexDirection: 'column',
+      hasBorderY: false,
+      hasBoxShadow: true,
+      isComposerCardRoot: true,
+      isPrismBubbleHost: false
+    }),
+    { mode: 'scrollbar-only', allowBeforePseudo: false, allowInsetHint: false },
+    '主输入框外层卡片或自带阴影容器必须退回 scrollbar-only，绝不覆盖聚焦边框投影'
   );
 
-  // 3c. CSS 亮暗双态、减弱动态效果与零宿主全局容器污染
+  // 3c. CSS 亮暗双态、零 mask-image 文字虚化、减弱动态效果与零宿主全局容器污染
   const lightCss = buildScrollAffordanceCss(false);
   const darkCss = buildScrollAffordanceCss(true);
+  assert.doesNotMatch(lightCss, /mask-image/i, '绝不可对输入框或消息区施加 mask-image 导致文字被虚化');
+  assert.doesNotMatch(darkCss, /mask-image/i, '暗色模式同样禁止对输入框或消息区施加 mask-image');
+  assert.match(lightCss, new RegExp(`\\[${SCROLL_AFFORDANCE_ATTR}="bottom"\\]\\[${SCROLL_AFFORDANCE_MODE_ATTR}="inset-hint"\\]`));
   assert.match(lightCss, new RegExp(`\\[${SCROLL_AFFORDANCE_MODE_ATTR}="sticky-hint"\\]\\[${SCROLL_AFFORDANCE_ATTR}="bottom"\\]::after`));
   assert.match(lightCss, new RegExp(`\\[${SCROLL_AFFORDANCE_BEFORE_ATTR}="1"\\]`));
   assert.match(lightCss, /pointer-events:\s*none;/);
@@ -228,6 +261,133 @@ test('3. 可滚动输入与消息内容框溢出浅提示：边界判定、模�
   const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
   assert.match(clientSrc, /new ScrollAffordanceController\(/);
   assert.match(clientSrc, /scrollAffordanceCtrl\.dispose\(\)/);
+
+  // 3d. 控制器二次扫描幂等校验：主输入框启用 inset-hint 后，下次扫描读到自身 inset box-shadow 绝不得震荡降级
+  const { ScrollAffordanceController } = await importTs('src/cdp-layer/scroll-affordance.ts');
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevHtmlEl = globalThis.HTMLElement;
+  try {
+    class MockEl {
+      constructor(opts = {}) {
+        this.tagName = (opts.tag || 'DIV').toUpperCase();
+        this.isConnected = true;
+        this.isContentEditable = Boolean(opts.contentEditable);
+        this.scrollTop = opts.scrollTop ?? 0;
+        this.clientHeight = opts.clientHeight ?? 140;
+        this.scrollHeight = opts.scrollHeight ?? 320;
+        this.attrs = new Map(Object.entries(opts.attrs || {}));
+        this.children = [];
+        this.parent = null;
+      }
+      append(child) {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+      setAttribute(k, v) { this.attrs.set(k, String(v)); }
+      hasAttribute(k) { return this.attrs.has(k); }
+      removeAttribute(k) { this.attrs.delete(k); }
+      contains(other) {
+        if (other === this) return true;
+        return this.children.some((c) => c.contains(other));
+      }
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '[data-testid="agent-input-box"]') return this.getAttribute('data-testid') === 'agent-input-box';
+          if (s === '[data-lexical-editor]') return this.hasAttribute('data-lexical-editor');
+          if (s === '[contenteditable="true"]') return this.getAttribute('contenteditable') === 'true';
+          if (s === 'div') return this.tagName === 'DIV';
+          return false;
+        });
+      }
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parent;
+        }
+        return null;
+      }
+      querySelector(sel) {
+        for (const c of this.children) {
+          if (c.matches(sel)) return c;
+          const nested = c.querySelector(sel);
+          if (nested) return nested;
+        }
+        return null;
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const c of node.children) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      remove() { this.isConnected = false; }
+    }
+
+    const composerRoot = new MockEl({ attrs: { 'data-testid': 'agent-input-box' }, clientHeight: 180, scrollHeight: 180 });
+    const editorEl = composerRoot.append(
+      new MockEl({
+        contentEditable: true,
+        attrs: { 'data-lexical-editor': 'true', contenteditable: 'true' },
+        scrollTop: 170,
+        clientHeight: 140,
+        scrollHeight: 320
+      })
+    );
+    const head = { appendChild(node) { node.isConnected = true; } };
+    const doc = {
+      head,
+      createElement: () => new MockEl({ tag: 'STYLE' }),
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelectorAll: (sel) => (sel.includes('agent-input-box') ? [composerRoot] : [])
+    };
+    globalThis.HTMLElement = MockEl;
+    globalThis.document = doc;
+    globalThis.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getComputedStyle: (el) => ({
+        display: 'block',
+        flexDirection: 'row',
+        visibility: 'visible',
+        overflowY: el === editorEl ? 'auto' : 'visible',
+        paddingTop: '8px',
+        paddingBottom: '10px',
+        borderTopWidth: '0px',
+        borderBottomWidth: '0px',
+        boxShadow: el.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR) === 'inset-hint' ? 'inset 0 1px 0 rgba(0,0,0,0.1)' : 'none'
+      })
+    };
+
+    const ctrl = new ScrollAffordanceController({ enabled: true, isDark: false });
+    ctrl.start();
+    // 滚到底部仅剩 10px paddingBottom 未滚出：只应显示 top，且采用 inset-hint
+    assert.equal(editorEl.getAttribute(SCROLL_AFFORDANCE_ATTR), 'top');
+    assert.equal(editorEl.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR), 'inset-hint');
+
+    // 二次扫描时 computedStyle 已含 inset-hint 自身阴影，必须保持 inset-hint 幂等不震荡
+    ctrl.scan();
+    assert.equal(editorEl.getAttribute(SCROLL_AFFORDANCE_ATTR), 'top');
+    assert.equal(editorEl.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR), 'inset-hint');
+
+    ctrl.dispose();
+    assert.equal(editorEl.hasAttribute(SCROLL_AFFORDANCE_ATTR), false, '卸载后必须完全清除提示属性');
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.HTMLElement = prevHtmlEl;
+  }
 });
 
 test('4. 切换模型焦点滞留修复：切模后释放模型按钮焦点并归还主输入框，拦截键盘误切且保留 Tab 导航', async () => {
