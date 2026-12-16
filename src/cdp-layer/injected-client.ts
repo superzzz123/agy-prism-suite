@@ -6955,7 +6955,7 @@ function bootstrapLayer2(): void {
       onNewSession: createSessionInScope,
       onDeleteConversations: deleteConversations,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
-      onRenameFolder: async ({ folderId, name }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name }); if (!res) return false; await refreshSwitcher(); return true; },
+      onRenameFolder: async ({ folderId, name, color }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
       onOpenSessionContextMenu: ({ conversationId, title, selectedConversationIds, selectedTitles, clientX, clientY }) => {

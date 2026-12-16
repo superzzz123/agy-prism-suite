@@ -354,8 +354,8 @@ export interface SidebarSwitcherOptions {
   onAddQuoteChip?: (chip: QuoteChipItem) => void;
   onSessionAction?: (action: { conversationId: string; pinned?: boolean; starred?: boolean; archived?: boolean }) => void | Promise<void>;
   onDropAction?: (action: SidebarDropAction) => void | Promise<void>;
-  onCreateFolder?: (folder: { name: string; projectKey: string; parentId: string | null }) => void | boolean | Promise<void | boolean>;
-  onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string }) => void | boolean | Promise<void | boolean>;
+  onCreateFolder?: (folder: { name: string; projectKey: string; parentId: string | null; color?: string }) => void | boolean | Promise<void | boolean>;
+  onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string; color?: string }) => void | boolean | Promise<void | boolean>;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void | boolean | Promise<void | boolean>;
   onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void | boolean | Promise<void | boolean>;
   onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void | Promise<void>;
@@ -378,7 +378,7 @@ export interface SidebarSwitcherOptions {
 }
 
 const STATE_ALIASES: Record<string, string> = {
-  运行中: 'running', 運行中: 'running', 等待: 'waiting', 待处理: 'waiting', 待處理: 'waiting', 报错: 'error', 報錯: 'error',
+  运行中: 'running', 運行中: 'running', 等待: 'waiting', 待处理: 'waiting', 待處理: 'waiting', pending: 'pending', 报错: 'error', 報錯: 'error',
   停滞: 'stalled', 停滯: 'stalled', 异常停滞: 'issue', 異常停滯: 'issue', issue: 'issue',
   未读: 'unread_done', 未讀: 'unread_done', unread: 'unread_done', 空闲: 'idle', 空閒: 'idle', 需关注: 'attention', 需關注: 'attention', attention: 'attention',
   等待批准: 'waiting_approval', 等待输入: 'waiting_input', 等待輸入: 'waiting_input', 待批准: 'waiting_approval', 待输入: 'waiting_input', 待輸入: 'waiting_input',
@@ -514,7 +514,7 @@ export function parseQuickSwitcherQuery(raw: string): ParsedQuickSwitcherQuery {
       const token = normalized(entry.slice(3));
       const state = Object.hasOwn(STATE_ALIASES, token) ? STATE_ALIASES[token] : token;
       if (Object.hasOwn(TIME_ALIASES, token)) result.times.push(TIME_ALIASES[token]);
-      else if (state === 'waiting' || state === 'issue' || state === 'attention' || state === 'forked' || state === 'worktree' || Object.hasOwn(STATE_PRIORITY, state)) result.states.push(state);
+      else if (state === 'waiting' || state === 'pending' || state === 'issue' || state === 'attention' || state === 'forked' || state === 'worktree' || Object.hasOwn(STATE_PRIORITY, state)) result.states.push(state);
       else result.keywords.push(normalized(entry));
     }
     else result.keywords.push(normalized(entry));
@@ -606,6 +606,7 @@ export function filterAndRankSessions(
       && parsed.tags.every((item) => item === 'starred' ? session.starred : item === 'pinned' ? session.pinned : tagNames.includes(item))
       && parsed.folders.every((item) => item === 'ungrouped' ? !session.folderId : normalized(session.folderPath).includes(item) || normalized(session.folderId ?? '') === item)
       && parsed.states.every((item) => item === 'waiting' ? session.state === 'waiting_input' || session.state === 'waiting_approval'
+        : item === 'pending' ? session.state === 'waiting_input' || session.state === 'waiting_approval' || session.state === 'error' || session.state === 'stalled'
         : item === 'issue' ? session.state === 'error' || session.state === 'stalled'
         : item === 'attention' ? session.state !== 'idle'
         : item === 'forked' ? Boolean(session.forkedFromConversationId)
@@ -948,20 +949,40 @@ export function resolveDragDropAction(
 }
 
 // 图标仅使用内置路径，统一线宽、视觉重心与尺寸，避免引入外部资源或混用 Unicode 符号导致不齐。
+// Apple Finder 风格 7 色标签调色板（新建分区与文件夹毛玻璃菜单一键换色共用）。
+export const APPLE_FOLDER_COLORS: ReadonlyArray<{ hex: string; zh: string; en: string }> = [
+  { hex: '#007AFF', zh: '蓝', en: 'Blue' },
+  { hex: '#34C759', zh: '绿', en: 'Green' },
+  { hex: '#FF9500', zh: '橙', en: 'Orange' },
+  { hex: '#FF3B30', zh: '红', en: 'Red' },
+  { hex: '#AF52DE', zh: '紫', en: 'Purple' },
+  { hex: '#5856D6', zh: '靛', en: 'Indigo' },
+  { hex: '#8E8E93', zh: '灰', en: 'Gray' },
+];
+
 const SPACE_ICON_PATHS = {
-  search: '<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 5 5"></path>',
-  chevron: '<path d="m9 5 7 7-7 7"></path>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>',
+  chevron: '<path d="m9 6 6 6-6 6"></path>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"></path>',
   folderTree: '<path d="M5 4v12a2 2 0 0 0 2 2h3M5 9h5M13 6h6v4h-6zM13 15h6v4h-6z"></path>',
-  folder: '<path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h3.2a2 2 0 0 1 1.54.73l.82 1.02A1.5 1.5 0 0 0 12.73 6.3H18a2.5 2.5 0 0 1 2.5 2.5v8.7A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-11Z" fill="currentColor" fill-opacity="0.16"></path><path d="M3.5 9.6h17" opacity="0.42"></path>',
-  folderOpen: '<path d="M4 19.5A2 2 0 0 1 2.2 17.5V6.2A2.2 2.2 0 0 1 4.4 4h4.1a2 2 0 0 1 1.56.75l.94 1.17a1.5 1.5 0 0 0 1.17.58H17.8A2.2 2.2 0 0 1 20 8.7v1.3" opacity="0.72"></path><path d="M2.6 18.2 4.3 11.7A2.2 2.2 0 0 1 6.43 10h13.3a1.8 1.8 0 0 1 1.74 2.25l-1.5 5.8A2.2 2.2 0 0 1 17.84 19.7H4.2a1.65 1.65 0 0 1-1.6-1.5Z" fill="currentColor" fill-opacity="0.18"></path>',
-  folderPlus: '<path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h3.2a2 2 0 0 1 1.54.73l.82 1.02A1.5 1.5 0 0 0 12.73 6.3H18a2.5 2.5 0 0 1 2.5 2.5v8.7A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-11Z" fill="currentColor" fill-opacity="0.10"></path><path d="M12 10.5v5.5M9.25 13.25h5.5"></path>',
-  locate: '<line x1="2" x2="5" y1="12" y2="12"></line><line x1="19" x2="22" y1="12" y2="12"></line><line x1="12" x2="12" y1="2" y2="5"></line><line x1="12" x2="12" y1="19" y2="22"></line><circle cx="12" cy="12" r="7"></circle><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"></circle>',
-  chatPlus: '<path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16H9.8L6 19.2V16a2 2 0 0 1-1.5-2V6.5ZM12 7.5v5M9.5 10h5"></path>',
-  plus: '<path d="M12 5.5v13M5.5 12h13"></path>',
+  folder: '<path d="M2.5 7.2A2.7 2.7 0 0 1 5.2 4.5h3.7c.8 0 1.5.36 2 .98l.95 1.15c.26.31.64.49 1.05.49h5.9A2.7 2.7 0 0 1 21.5 9.8v7.5a2.7 2.7 0 0 1-2.7 2.7H5.2a2.7 2.7 0 0 1-2.7-2.7V7.2Z" fill="currentColor" fill-opacity="0.16" stroke="none"></path><path d="M2.5 10a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2v7.3a2.7 2.7 0 0 1-2.7 2.7H5.2a2.7 2.7 0 0 1-2.7-2.7V10Z" fill="currentColor" fill-opacity="0.90" stroke="none"></path>',
+  folderOpen: '<path d="M2.5 7.2A2.7 2.7 0 0 1 5.2 4.5h3.7c.8 0 1.5.36 2 .98l.95 1.15c.26.31.64.49 1.05.49h5.9A2.7 2.7 0 0 1 21.5 9.8v1.2H2.5V7.2Z" fill="currentColor" fill-opacity="0.18" stroke="none"></path><path d="M2.3 11.4A2 2 0 0 1 4.26 9.8h15.48a2 2 0 0 1 1.96 2.38l-1.1 5.65A2.7 2.7 0 0 1 17.95 20H6.05a2.7 2.7 0 0 1-2.65-2.17l-1.1-5.65Z" fill="currentColor" fill-opacity="0.92" stroke="none"></path>',
+  tray: '<path d="M5 4.5A2.5 2.5 0 0 0 2.5 7v10A2.5 2.5 0 0 0 5 19.5h14a2.5 2.5 0 0 0 2.5-2.5V7A2.5 2.5 0 0 0 19 4.5H5Zm-.5 8.5V7c0-.3.2-.5.5-.5h14c.3 0 .5.2.5.5v6h-4.2a1 1 0 0 0-.88.53l-.55 1.02a1.5 1.5 0 0 1-1.32.78h-1.1a1.5 1.5 0 0 1-1.32-.78l-.55-1.02A1 1 0 0 0 8.7 13H4.5Z" fill="currentColor" stroke="none"></path>',
+  bolt: '<path d="M13.5 2.5 5 13.5h6l-1 8 9-11h-6l.5-8Z" fill="currentColor" stroke="none"></path>',
+  alertCircle: '<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm-.9 4.8a.9.9 0 0 1 1.8 0v4.8a.9.9 0 0 1-1.8 0V7.8Zm.9 9a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z" fill="currentColor" stroke="none"></path>',
+  chatBubble: '<path d="M12 3.5c-4.7 0-8.5 3.3-8.5 7.4 0 2.3 1.2 4.3 3.1 5.7-.2 1.4-.9 2.7-1.6 3.5 1.8-.1 3.6-.7 4.9-1.5.7.1 1.4.2 2.1.2 4.7 0 8.5-3.3 8.5-7.4S16.7 3.5 12 3.5Z" fill="currentColor" stroke="none"></path>',
+  trayTile: '<path d="M4.5 6A2.5 2.5 0 0 1 7 3.5h10A2.5 2.5 0 0 1 19.5 6v12a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 18V6Zm3 7.5v2.8c0 .7.5 1.2 1.2 1.2h6.6c.7 0 1.2-.5 1.2-1.2v-2.8H14l-1 1.5h-2l-1-1.5H7.5Z" fill="currentColor" stroke="none"></path>',
+  folderPlus: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l1.7 1.9h7.5A2.5 2.5 0 0 1 21 9.4v7.6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17V7.5Z" fill="currentColor" fill-opacity="0.12"></path><path d="M12 10.5v5M9.5 13h5"></path>',
+  folderMove: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l1.7 1.9h7.5A2.5 2.5 0 0 1 21 9.4v7.6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17V7.5Z"></path><path d="M9.5 13h5m-2-2 2 2-2 2"></path>',
+  locate: '<line x1="2.5" x2="5.3" y1="12" y2="12"></line><line x1="18.7" x2="21.5" y1="12" y2="12"></line><line x1="12" x2="12" y1="2.5" y2="5.3"></line><line x1="12" x2="12" y1="18.7" y2="21.5"></line><circle cx="12" cy="12" r="6.5"></circle><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"></circle>',
+  chatPlus: '<path d="M12 20h7a2 2 0 0 0 2-2v-7"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L11 15l-4 1 1-4 8.5-8.5Z"></path>',
+  ellipsisCircle: '<circle cx="12" cy="12" r="9"></circle><circle cx="8.5" cy="12" r="1.1" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"></circle><circle cx="15.5" cy="12" r="1.1" fill="currentColor" stroke="none"></circle>',
+  sliders: '<path d="M4 7h16M7 12h10M10 17h4"></path>',
+  tileGrid: '<rect x="3.5" y="4" width="7" height="7" rx="2"></rect><rect x="13.5" y="4" width="7" height="7" rx="2"></rect><rect x="3.5" y="13.5" width="7" height="6.5" rx="2"></rect><rect x="13.5" y="13.5" width="7" height="6.5" rx="2"></rect>',
+  plus: '<path d="M12 5v14M5 12h14"></path>',
   edit: '<path d="M16.4 4.6a2.1 2.1 0 0 1 3 3L8.2 18.8 4.5 19.5l.7-3.7Z"></path>',
   close: '<path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"></path>',
-  pin: '<path d="m8 3 8 0-1 6 4 4v2H5v-2l4-4-1-6Zm4 12v7"></path>',
+  pin: '<path d="m9 4 6 0-1 6 3 3v2H7v-2l3-3-1-6Zm3 11v5"></path>',
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"></path>',
   handoff: '<path d="M9 5H4v15h12v-5M9 10h12m-4-4 4 4-4 4"></path>',
   archive: '<path d="M3 3h18v5H3zM5 8v13h14V8m-10 5h6"></path>',
@@ -969,18 +990,21 @@ const SPACE_ICON_PATHS = {
   export: '<path d="M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 13h8m-8 4h6"></path>',
   arrowUp: '<path d="m18 15-6-6-6 6"></path>',
   arrowDown: '<path d="m6 9 6 6 6-6"></path>',
-  expandAll: '<path d="m7 9 5-5 5 5M7 15l5 5 5-5"></path>',
-  collapseAll: '<path d="m7 4 5 5 5-5M7 20l5-5 5 5"></path>',
+  expandAll: '<path d="m7 9 5-4.5L17 9M7 15l5 4.5L17 15"></path>',
+  collapseAll: '<path d="M5 12h14M8 5.5 12 9.2 16 5.5M8 18.5 12 14.8 16 18.5"></path>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"></path>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"></path>',
 };
 
 function spaceIcon(name: keyof typeof SPACE_ICON_PATHS, size: number, className = ''): string {
-  return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SPACE_ICON_PATHS[name]}</svg>`;
+  return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SPACE_ICON_PATHS[name]}</svg>`;
 }
 
-function folderIcons(color = 'var(--accent)'): string {
-  return `${spaceIcon('chevron', 12, 'tree-chevron')}<span class="folder-icons" style="color:${color}">${spaceIcon('folder', 14, 'folder-closed')}${spaceIcon('folderOpen', 14, 'folder-open')}</span>`;
+function folderIcons(color = 'var(--accent)', isUngrouped = false): string {
+  if (isUngrouped) {
+    return `${spaceIcon('chevron', 11, 'tree-chevron')}<span class="folder-icons ungrouped-icon">${spaceIcon('tray', 15, 'folder-tray')}</span>`;
+  }
+  return `${spaceIcon('chevron', 11, 'tree-chevron')}<span class="folder-icons" style="color:${color}">${spaceIcon('folder', 16, 'folder-closed')}${spaceIcon('folderOpen', 16, 'folder-open')}</span>`;
 }
 
 function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostId?: string): string {
@@ -1037,144 +1061,277 @@ function sidebarCss(theme: Layer2SurfacePalette, motion: PrismMotionLevel, hostI
       --well:var(--sidebar-bg);
       --border:color-mix(in srgb,var(--text) 12%,transparent);
       --border-strong:color-mix(in srgb,var(--text) 22%,transparent);
+      --ap-blue:${theme.isDark ? '#0A84FF' : '#007AFF'};
+      --ap-green:${theme.isDark ? '#30D158' : '#34C759'};
+      --ap-orange:${theme.isDark ? '#FF9F0A' : '#FF9500'};
+      --ap-red:${theme.isDark ? '#FF453A' : '#FF3B30'};
+      --ap-gray:${theme.isDark ? '#8E8E93' : '#636366'};
+      --ap-tile-bg:${theme.isDark ? 'rgba(255,255,255,0.075)' : 'rgba(255,255,255,0.82)'};
+      --ap-tile-bd:${theme.isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.065)'};
+      --ap-tile-shadow:${theme.isDark ? '0 1px 3px rgba(0,0,0,0.24),inset 0 1px 0 rgba(255,255,255,0.08)' : '0 1px 2px rgba(0,0,0,0.045),inset 0 1px 0 rgba(255,255,255,0.92)'};
+      --ap-glass:${theme.isDark ? '#28282c' : '#ffffff'};
+      --ap-glass-bd:${theme.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.09)'};
+      --ap-glass-spec:${theme.isDark ? 'inset 0 1px 0 rgba(255,255,255,0.14)' : 'inset 0 1px 0 rgba(255,255,255,0.98)'};
+      --ap-search-bg:${theme.isDark ? 'rgba(118,118,128,0.24)' : 'rgba(118,118,128,0.12)'};
+      --ap-hover:${theme.isDark ? 'rgba(255,255,255,0.068)' : 'rgba(0,0,0,0.052)'};
+      --ap-seg-track:${theme.isDark ? 'rgba(118,118,128,0.24)' : 'rgba(118,118,128,0.13)'};
+      --ap-seg-thumb:${theme.isDark ? 'rgba(255,255,255,0.16)' : '#ffffff'};
+      --ap-seg-shadow:${theme.isDark ? '0 1px 3px rgba(0,0,0,0.36)' : '0 1px 3px rgba(0,0,0,0.12)'};
+      --ap-label-2:${theme.isDark ? 'rgba(255,255,255,0.56)' : 'rgba(0,0,0,0.52)'};
+      --ap-label-3:${theme.isDark ? 'rgba(255,255,255,0.36)' : 'rgba(0,0,0,0.34)'};
+      --ap-pop-shadow:${theme.isDark ? '0 18px 44px rgba(0,0,0,0.54)' : '0 16px 38px rgba(0,0,0,0.16)'};
+      --ap-spring:cubic-bezier(0.22,1,0.36,1);
       color-scheme:inherit;
     }
-    .sidebar-tree{height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;pointer-events:none;container:sidebar-tree / inline-size}
+    .sidebar-tree{position:relative;height:100%;display:flex;flex-direction:column;background:transparent;overflow:hidden;pointer-events:none;container:sidebar-tree / inline-size;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",system-ui,sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
     .tree-toolbar{position:relative;height:var(--toolbar-height,29px);min-height:var(--toolbar-height,29px);padding:1px var(--toolbar-pad-right,60px) 6px var(--toolbar-pad-left,64px);display:flex;align-items:center;justify-content:flex-start;gap:4px;background:transparent;pointer-events:none}
     .tree-mode-group{display:inline-flex;align-items:center;gap:4px;flex:none;pointer-events:auto}
-    .tree-toolbar button{padding:0 6px;line-height:1;font-size:11px;border:0;background:transparent}.tree-toolbar [role=tablist]{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:2px;flex:none;height:22px;background:color-mix(in srgb,var(--well) 86%,var(--text) ${theme.isDark ? '6%' : '4%'});border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '82%' : '76%'},transparent);padding:1px;border-radius:7px;pointer-events:auto}.tree-toolbar [role=tab]{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:46px;padding:0 6px;border:1px solid transparent;border-radius:5px;font-size:11px;font-weight:500;line-height:1;color:var(--muted);white-space:nowrap;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1),box-shadow 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab] .view-tab-ico{opacity:.78;transition:opacity 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar [role=tab]:hover{color:var(--text);background:color-mix(in srgb,var(--text) ${theme.isDark ? '7%' : '5%'},transparent)}.tree-toolbar [role=tab]:hover .view-tab-ico{opacity:1}.tree-toolbar [aria-selected=true]{background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'};border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '44%' : '36%'},transparent);color:var(--accent);font-weight:500;box-shadow:${theme.isDark ? '0 1px 2px rgba(0,0,0,.38)' : '0 1px 2px rgba(15,23,42,.10)'}}.tree-toolbar [aria-selected=true] .view-tab-ico{opacity:1}
-    .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:1px solid color-mix(in srgb,var(--border-strong) ${theme.isDark ? '72%' : '68%'},transparent);border-radius:6px;background:color-mix(in srgb,var(--well) 84%,var(--text) ${theme.isDark ? '5%' : '3%'});color:var(--muted);pointer-events:auto;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1)}.tree-toolbar .tree-locate-btn:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:${theme.isDark ? 'var(--raised)' : 'var(--panel)'}}
+    .tree-toolbar button{padding:0 6px;line-height:1;font-size:11px;border:0;background:transparent}
+    .tree-toolbar [role=tablist]{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:2px;flex:none;height:22px;background:var(--ap-seg-track);border:0;padding:2px;border-radius:999px;pointer-events:auto}
+    .tree-toolbar [role=tab]{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:46px;padding:0 8px;border:0;border-radius:999px;font-size:11px;font-weight:500;line-height:1;color:var(--ap-label-2);white-space:nowrap;transition:background 140ms var(--ap-spring),color 140ms ease,box-shadow 140ms ease}
+    .tree-toolbar [role=tab] .view-tab-ico{opacity:.78;transition:opacity 120ms ease}
+    .tree-toolbar [role=tab]:hover{color:var(--text)}
+    .tree-toolbar [role=tab]:hover .view-tab-ico{opacity:1}
+    .tree-toolbar [aria-selected=true]{background:var(--ap-seg-thumb);color:var(--text);font-weight:600;box-shadow:var(--ap-seg-shadow)}
+    .tree-toolbar [aria-selected=true] .view-tab-ico{opacity:1}
+    .tree-toolbar .tree-locate-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:999px;background:transparent;color:var(--ap-label-2);pointer-events:auto;transition:background 120ms ease,color 120ms ease,transform 120ms var(--ap-spring)}
+    .tree-toolbar .tree-locate-btn:hover{color:var(--ap-blue);background:var(--ap-hover)}
+    .tree-toolbar .tree-locate-btn:active{transform:scale(0.92)}
     .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab] span,.sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab] span{display:none}
     .sidebar-tree[data-toolbar-compact=icon] .tree-toolbar [role=tab]{min-width:24px;padding:0 5px}
     .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar [role=tab]{min-width:20px;padding:0 3px}
     .sidebar-tree[data-toolbar-compact=tight] .tree-mode-group{gap:2px}
     .sidebar-tree[data-toolbar-compact=tight] .tree-toolbar .tree-locate-btn{width:20px;height:20px}
-    .tree-tools{display:flex;align-items:center;gap:4px;flex:none}.tree-tools button{display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted)}.tree-tools button:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
-    .sidebar-tree[data-mode=native]{background:transparent}.sidebar-tree[data-mode=native] .tree-toolbar{background:transparent;pointer-events:none}.sidebar-tree[data-mode=native] .tree-tools{display:none}.sidebar-tree[data-mode=native] .tree-panel{display:none}
-    .tree-panel{display:flex;flex:1;flex-direction:column;min-height:0;background:var(--sidebar-bg);pointer-events:auto}.tree-filter{display:flex;align-items:center;gap:4px;height:28px;min-height:28px;margin:2px 6px 5px;padding:0 6px;border-radius:7px;background:var(--raised);border:1px solid var(--border);color:var(--muted)}.tree-filter input{flex:1;width:0;padding:2px 4px;font-size:11px;background:transparent;border:0;color:var(--text)}.tree-filter button{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;background:transparent;border:0;color:var(--muted)}.tree-filter button:hover{color:var(--text)}
-    .tree-quick-filters{display:flex;flex-direction:column;gap:4px;padding:0 6px 5px;flex:none}.tree-quick-filters>div{display:flex;gap:4px;min-width:0}.tree-quick-filters button{min-width:0;padding:0 6px;font-size:10px;line-height:17px;border-radius:999px;white-space:nowrap;background:transparent;color:var(--muted)}.tree-quick-filters button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
-    .tree-fold-bar{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:2px 6px 4px;flex:none}
-    .tree-fold-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0;flex:1}
-    .tree-fold-actions button{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border:1px solid color-mix(in srgb,var(--border) 72%,transparent);border-radius:5px;background:transparent;color:var(--muted);font-size:10px;line-height:1;white-space:nowrap}
-    .tree-fold-actions button:hover{color:var(--text);border-color:var(--border-strong);background:color-mix(in srgb,var(--text) 6%,transparent)}
-    .sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=expand-all] span,.sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=collapse-all] span,.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=expand-all] span,.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=collapse-all] span{display:none}
-    .sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=expand-all],.sidebar-tree[data-width-tier=xs] .tree-fold-actions [data-tree-action=collapse-all],.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=expand-all],.sidebar-tree[data-width-tier=sm] .tree-fold-actions [data-tree-action=collapse-all]{padding:0 4px}
-    @container sidebar-tree (max-width: 299px){.tree-fold-actions [data-tree-action=expand-all] span,.tree-fold-actions [data-tree-action=collapse-all] span{display:none}.tree-fold-actions [data-tree-action=expand-all],.tree-fold-actions [data-tree-action=collapse-all]{padding:0 4px}}
-    .tree-selection{display:flex;flex-direction:column;gap:4px;margin:0 6px 5px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--accent) ${theme.isDark ? '12%,var(--raised)' : '8%,var(--panel)'});border:1px solid color-mix(in srgb,var(--accent) 34%,var(--border));color:var(--text);font-size:11px;flex:none}
-    .tree-selection-row{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:wrap}
-    .tree-selection-count{font-weight:600;color:var(--accent);white-space:nowrap}
+    .sidebar-tree[data-mode=native]{background:transparent}.sidebar-tree[data-mode=native] .tree-toolbar{background:transparent;pointer-events:none}.sidebar-tree[data-mode=native] .tree-panel{display:none}
+    .tree-panel{position:relative;display:flex;flex:1;flex-direction:column;min-height:0;background:var(--sidebar-bg);pointer-events:auto}
+    /* Spotlight 常驻搜索槽与按需操作 */
+    .tree-filter{display:flex;align-items:center;gap:4px;height:29px;min-height:29px;margin:4px 10px 7px;padding:0 6px 0 9px;border-radius:9px;background:var(--ap-search-bg);border:1px solid transparent;color:var(--ap-label-2);flex:none;transition:background 150ms ease,box-shadow 150ms ease,border-color 150ms ease}
+    .tree-filter:focus-within{background:var(--ap-glass);border-color:color-mix(in srgb,var(--ap-blue) 45%,transparent);box-shadow:0 0 0 2.5px color-mix(in srgb,var(--ap-blue) 22%,transparent);color:var(--ap-blue)}
+    .tree-filter input{flex:1;width:0;min-width:0;padding:2px 3px;font-size:12px;background:transparent;border:0;color:var(--text);outline:none}
+    .tree-filter input::placeholder{color:var(--ap-label-2)}
+    .tree-filter input:focus-visible{outline:none}
+    .tree-filter button{display:inline-flex;align-items:center;justify-content:center;height:20px;min-width:20px;padding:0;background:transparent;border:0;border-radius:6px;color:var(--ap-label-2);flex:none;transition:background 120ms ease,color 120ms ease}
+    .tree-filter button:hover{background:var(--ap-hover);color:var(--text)}
+    .tree-filter button[aria-expanded=true],.tree-filter button[aria-pressed=true]{background:color-mix(in srgb,var(--ap-blue) 14%,transparent);color:var(--ap-blue)}
+    .tree-filter .tree-clear-unread-btn{height:19px;padding:0 6px;border-radius:999px;font-size:10px;font-weight:600;color:var(--ap-blue);background:color-mix(in srgb,var(--ap-blue) 12%,transparent);white-space:nowrap}
+    .tree-filter .tree-clear-unread-btn:hover{background:color-mix(in srgb,var(--ap-blue) 20%,transparent);color:var(--ap-blue)}
+    .tree-quick-filters{display:flex;flex-direction:column;gap:4px;padding:0 10px 7px;flex:none}.tree-quick-filters>div{display:flex;gap:4px;min-width:0;flex-wrap:wrap}.tree-quick-filters button{min-width:0;padding:1px 8px;font-size:10.5px;line-height:17px;border-radius:999px;white-space:nowrap;border:1px solid var(--ap-tile-bd);background:var(--ap-tile-bg);color:var(--ap-label-2);transition:background 120ms ease,color 120ms ease,border-color 120ms ease}.tree-quick-filters button:hover{color:var(--text);background:var(--ap-hover)}.tree-quick-filters button[aria-pressed=true]{background:color-mix(in srgb,var(--ap-blue) 15%,transparent);border-color:color-mix(in srgb,var(--ap-blue) 45%,transparent);color:var(--ap-blue);font-weight:600}
+    /* 方案 A：68px · 2x2 横排 Apple 智能微磁贴（全部置顶通透态，语义过滤实心翻转态） */
+    .tree-smart-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0 10px 8px;flex:none}
+    .smart-tile{height:31px;padding:0 9px 0 7px;border-radius:9.5px;background:var(--ap-tile-bg);border:1px solid var(--ap-tile-bd);box-shadow:var(--ap-tile-shadow);display:flex;align-items:center;gap:6px;text-align:left;min-width:0;transition:transform 140ms var(--ap-spring),background 150ms ease,border-color 150ms ease,box-shadow 150ms ease}
+    .smart-tile:hover{transform:translateY(-1px)}
+    .smart-tile:active{transform:scale(0.97)}
+    .smart-tile-ico{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#ffffff;flex:none;transition:background 150ms ease,color 150ms ease}
+    .smart-tile[data-smart-tile=all] .smart-tile-ico{background:var(--ap-gray)}
+    .smart-tile[data-smart-tile=running] .smart-tile-ico{background:var(--ap-green)}
+    .smart-tile[data-smart-tile=pending] .smart-tile-ico{background:var(--ap-orange)}
+    .smart-tile[data-smart-tile=unread_done] .smart-tile-ico{background:var(--ap-blue)}
+    .smart-tile-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:580;color:var(--ap-label-2);transition:color 140ms ease}
+    .smart-tile-num{flex:none;font-family:ui-rounded,"SF Pro Rounded",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;font-size:13.5px;font-weight:700;line-height:1;color:var(--text);font-variant-numeric:tabular-nums;transition:color 140ms ease}
+    .smart-tile[data-smart-tile=all][aria-pressed=true]{background:${theme.isDark ? 'rgba(255,255,255,0.15)' : 'var(--ap-glass)'};border-color:${theme.isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.18)'};box-shadow:${theme.isDark ? '0 2px 9px rgba(0,0,0,0.32),inset 0 1px 0 rgba(255,255,255,0.16)' : '0 2px 7px rgba(0,0,0,0.07),var(--ap-glass-spec)'}}
+    .smart-tile[data-smart-tile=all][aria-pressed=true] .smart-tile-label,.smart-tile[data-smart-tile=all][aria-pressed=true] .smart-tile-num{color:var(--text);font-weight:650}
+    .smart-tile[data-smart-tile=all][aria-pressed=true] .smart-tile-ico{background:${theme.isDark ? '#ffffff' : 'var(--text)'};color:${theme.isDark ? '#1c1c1f' : '#ffffff'}}
+    .smart-tile[data-smart-tile=running][aria-pressed=true]{background:var(--ap-green);border-color:transparent;box-shadow:0 3px 12px rgba(52,199,89,0.30)}
+    .smart-tile[data-smart-tile=running][aria-pressed=true] .smart-tile-ico{background:#ffffff;color:var(--ap-green)}
+    .smart-tile[data-smart-tile=pending][aria-pressed=true]{background:var(--ap-orange);border-color:transparent;box-shadow:0 3px 12px rgba(255,149,0,0.30)}
+    .smart-tile[data-smart-tile=pending][aria-pressed=true] .smart-tile-ico{background:#ffffff;color:var(--ap-orange)}
+    .smart-tile[data-smart-tile=unread_done][aria-pressed=true]{background:var(--ap-blue);border-color:transparent;box-shadow:0 3px 12px rgba(0,122,255,0.30)}
+    .smart-tile[data-smart-tile=unread_done][aria-pressed=true] .smart-tile-ico{background:#ffffff;color:var(--ap-blue)}
+    .smart-tile:not([data-smart-tile=all])[aria-pressed=true] .smart-tile-label,.smart-tile:not([data-smart-tile=all])[aria-pressed=true] .smart-tile-num{color:#ffffff}
+    .sidebar-tree[data-tiles-compact=true] .tree-smart-tiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+    .sidebar-tree[data-tiles-compact=true] .smart-tile{height:25px;padding:0 4px;border-radius:999px;justify-content:center;gap:4px}
+    .sidebar-tree[data-tiles-compact=true] .smart-tile-ico{width:14px;height:14px}
+    .sidebar-tree[data-tiles-compact=true] .smart-tile-ico svg{width:9px;height:9px}
+    .sidebar-tree[data-tiles-compact=true] .smart-tile-label{display:none}
+    .sidebar-tree[data-tiles-compact=true] .smart-tile-num{font-size:11.5px}
+    /* Apple Notes 悬浮底栏 + 多选原位变形操作岛 */
+    .tree-footer{position:absolute;left:10px;right:10px;bottom:10px;z-index:12;height:38px;padding:0 8px 0 10px;border-radius:12px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);box-shadow:0 8px 24px ${theme.isDark ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.12)'},var(--ap-glass-spec);display:flex;align-items:center;justify-content:space-between;gap:6px;transition:opacity 160ms ease,transform 180ms var(--ap-spring)}
+    .sidebar-tree[data-multi-select=true] .tree-footer{opacity:0;pointer-events:none;transform:translateY(4px)}
+    .tree-footer-new{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:12px;font-weight:560;white-space:nowrap;min-width:0;transition:background 120ms ease,color 120ms ease}
+    .tree-footer-new:hover{background:var(--ap-hover);color:var(--ap-blue)}
+    .tree-footer-tools{display:inline-flex;align-items:center;gap:3px;flex:none}
+    .tree-footer-tools button{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:24px;min-width:24px;padding:0 6px;border:0;border-radius:7px;background:transparent;color:var(--ap-label-2);font-size:10.5px;font-weight:550;line-height:1;white-space:nowrap;transition:background 120ms ease,color 120ms ease}
+    .tree-footer-tools button:hover{background:var(--ap-hover);color:var(--text)}
+    .tree-footer-tools button[aria-pressed=true]{background:color-mix(in srgb,var(--ap-blue) 16%,transparent);color:var(--ap-blue);font-weight:600}
+    .tree-selection{position:absolute;left:10px;right:10px;bottom:10px;z-index:16;display:flex;flex-direction:column;gap:6px;margin:0;padding:8px 10px;border-radius:13px;background:var(--ap-glass);border:1px solid color-mix(in srgb,var(--ap-blue) 42%,var(--ap-glass-bd));box-shadow:0 12px 32px ${theme.isDark ? 'rgba(0,0,0,0.44)' : 'rgba(0,0,0,0.18)'},var(--ap-glass-spec);color:var(--text);font-size:11px;animation:arrive 140ms var(--ap-spring)}
+    .tree-selection-row{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:wrap}
+    .tree-selection-count{font-weight:650;color:var(--ap-blue);white-space:nowrap;font-size:11.5px}
     .tree-selection-spacer{flex:1;min-width:4px}
-    .tree-selection select{flex:1;min-width:96px;max-width:100%;height:22px;padding:0 5px;font-size:11px;border-radius:5px;background:var(--panel);border:1px solid var(--border-strong);color:var(--text)}
-    .tree-selection button{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 6px;font-size:10px;border-radius:5px;white-space:nowrap}
-    .tree-selection button.batch-primary{background:var(--accent);color:var(--accent-fg);border-color:transparent;font-weight:600}
-    .tree-selection button.batch-danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 38%,var(--border));background:color-mix(in srgb,var(--danger) 10%,transparent)}
-    .tree-selection button.batch-danger:hover{background:color-mix(in srgb,var(--danger) 18%,transparent);color:var(--danger)}
-    .tree-delete-confirm{display:flex;flex-direction:column;gap:5px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--danger) 28%,var(--border));font-size:10.5px;color:var(--text)}
+    .tree-selection select{flex:1;min-width:96px;max-width:100%;height:24px;padding:0 6px;font-size:11px;border-radius:7px;background:var(--ap-search-bg);border:1px solid var(--ap-tile-bd);color:var(--text)}
+    .tree-selection button{display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 8px;font-size:10.5px;border-radius:7px;white-space:nowrap;border:1px solid var(--ap-tile-bd);background:var(--ap-tile-bg);color:var(--text)}
+    .tree-selection button:hover{background:var(--ap-hover)}
+    .tree-selection button.batch-primary{background:var(--ap-blue);color:#ffffff;border-color:transparent;font-weight:600}
+    .tree-selection button.batch-primary:hover{filter:brightness(1.06);color:#ffffff}
+    .tree-selection button.batch-danger{color:var(--ap-red);border-color:color-mix(in srgb,var(--ap-red) 34%,transparent);background:color-mix(in srgb,var(--ap-red) 10%,transparent)}
+    .tree-selection button.batch-danger:hover{background:var(--ap-red);color:#ffffff;border-color:transparent}
+    .tree-delete-confirm{display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--ap-red) 28%,var(--border));font-size:10.5px;color:var(--text)}
     .tree-delete-confirm-actions{display:flex;justify-content:flex-end;gap:4px}
-    .tree-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:2px 5px 5px}
-    .tree-scroll summary{display:flex;align-items:center;gap:5px;position:relative;padding:3px 34px 3px 4px;min-height:26px;border:1px solid transparent;border-radius:6px;user-select:none;-webkit-user-select:none;transition:background 120ms cubic-bezier(0.22,1,0.36,1),border-color 120ms ease,box-shadow 120ms ease,color 120ms ease}.tree-scroll summary:hover,.tree-scroll summary:focus-visible,.tree-scroll summary:focus-within{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '20%' : '12%'},var(--raised));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '48%' : '36%'},transparent);box-shadow:inset 0 1px 0 ${theme.isDark ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.72)'};color:var(--text)}.tree-scroll summary:hover>.tree-chevron,.tree-scroll summary:focus-within>.tree-chevron{color:var(--accent)}.tree-scroll .folder-name,.tree-scroll .project-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.project-group{margin:2px 0 5px}.project-name{font-weight:600}
-    /* 项目行预留右侧操作区 52px，多选胶囊采用素净透明未选 + 柔和浅底实边实心小勾框选中，克制耐看。 */
-    .tree-scroll .project-group>summary{padding-right:52px;gap:4px}
+    /* macOS Outline View 树体：项目 Section Header + 16px 阶梯缩进（无垂直铁丝竖线） */
+    .tree-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:2px 8px 66px}
+    .sidebar-tree[data-multi-select=true] .tree-scroll{padding-bottom:112px}
+    .tree-scroll summary{display:flex;align-items:center;gap:6px;position:relative;padding:0 34px 0 6px;min-height:29px;border:1px solid transparent;border-radius:8px;font-size:12.5px;user-select:none;-webkit-user-select:none;transition:background 120ms var(--ap-spring),color 120ms ease}
+    .tree-scroll summary:hover,.tree-scroll summary:focus-visible,.tree-scroll summary:focus-within{background:var(--ap-hover);color:var(--text)}
+    .tree-scroll summary:hover>.tree-chevron,.tree-scroll summary:focus-within>.tree-chevron{color:var(--text)}
+    .tree-scroll .folder-name,.tree-scroll .project-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .tree-scroll .folder-name{font-weight:530}
+    .tree-scroll .ungrouped-icon{color:var(--ap-label-2);opacity:.86}
+    .project-group{margin:4px 0 8px}
+    .project-name{font-size:11px;font-weight:640;letter-spacing:0.01em;color:var(--ap-label-2)}
+    .tree-scroll .project-group>summary:hover .project-name,.tree-scroll .project-group>summary:focus-within .project-name{color:var(--text)}
+    /* 项目行预留右侧操作区 52px，状态筛选默认静默降噪、悬停或激活时显露。 */
+    .tree-scroll .project-group>summary{min-height:24px;padding-top:2px;padding-bottom:2px;padding-left:6px;padding-right:52px;gap:4px;border-radius:7px}
     .tree-scroll .project-group>summary>.project-name{min-width:32px}
-    .tree-scroll .project-group[data-project-status-filter]:not([data-project-status-filter=""])>summary>.count{color:var(--accent);opacity:1;font-weight:600}
-    .project-status-filters{display:inline-flex;align-items:center;gap:3px;flex:none;margin-left:auto}
+    .tree-scroll .project-group[data-project-status-filter]:not([data-project-status-filter=""])>summary>.count{color:var(--ap-blue);opacity:1;font-weight:600}
+    .project-status-filters{display:inline-flex;align-items:center;gap:3px;flex:none;margin-left:auto;transition:opacity 140ms ease,max-width 160ms var(--ap-spring)}
+    .project-status-filters[data-has-active=false]{max-width:0;overflow:hidden;opacity:0;pointer-events:none}
+    .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true]{max-width:220px;overflow:visible;opacity:1;pointer-events:auto}
     .psf-chip{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 5px;border-radius:6px;border:1px solid color-mix(in srgb,var(--border) ${theme.isDark ? '80%' : '88%'},transparent);background:transparent;font-size:10px;line-height:1;font-weight:500;color:var(--muted);white-space:nowrap;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1),opacity 120ms cubic-bezier(0.2, 0, 0, 1),box-shadow 120ms cubic-bezier(0.2, 0, 0, 1)}
     .psf-chip[data-has-count=false][aria-pressed=false]{opacity:.62;border-color:color-mix(in srgb,var(--border) 58%,transparent)}
     .psf-chip[data-has-count=true][aria-pressed=false]{opacity:1;color:color-mix(in srgb,var(--text) 84%,var(--muted))}
-    .psf-chip[aria-pressed=false]:hover{opacity:1;color:var(--text);border-color:var(--border-strong);background:color-mix(in srgb,var(--text) ${theme.isDark ? '7%' : '4%'},transparent)}
+    .psf-chip[aria-pressed=false]:hover{opacity:1;color:var(--text);border-color:var(--border-strong);background:var(--ap-hover)}
     .psf-chip[aria-pressed=true]{opacity:1;font-weight:600;color:var(--pill-text,var(--accent));background:color-mix(in srgb,var(--status-color,var(--accent)) ${theme.isDark ? '19%' : '11%'},var(--panel));border-color:color-mix(in srgb,var(--status-color,var(--accent)) ${theme.isDark ? '58%' : '50%'},transparent);box-shadow:${theme.isDark ? '0 1px 2px rgba(0,0,0,.28)' : '0 1px 2px rgba(15,23,42,.06)'}}
     .psf-chip[data-state=idle][aria-pressed=true]{color:var(--text);background:color-mix(in srgb,var(--muted) ${theme.isDark ? '22%' : '13%'},var(--panel));border-color:color-mix(in srgb,var(--muted) ${theme.isDark ? '62%' : '54%'},transparent)}
     .psf-chip[aria-pressed=true]:hover{background:color-mix(in srgb,var(--status-color,var(--accent)) ${theme.isDark ? '25%' : '16%'},var(--panel));border-color:color-mix(in srgb,var(--status-color,var(--accent)) ${theme.isDark ? '72%' : '62%'},transparent)}
     .psf-chip[data-state=idle][aria-pressed=true]:hover{background:color-mix(in srgb,var(--muted) ${theme.isDark ? '28%' : '18%'},var(--panel))}
     .psf-check-badge{display:inline-flex;align-items:center;justify-content:center;width:11px;height:11px;border-radius:3px;flex:none;background:var(--status-color,var(--accent));color:${theme.isDark ? '#0f172a' : '#ffffff'}}
-    .psf-chip[data-state=unread_done] .psf-check-badge,.psf-chip[data-other-multi=true] .psf-check-badge{background:var(--accent);color:var(--accent-fg)}
-    .psf-chip[data-state=error] .psf-check-badge{background:var(--danger);color:#ffffff}
+    .psf-chip[data-state=unread_done] .psf-check-badge,.psf-chip[data-other-multi=true] .psf-check-badge{background:var(--ap-blue);color:#ffffff}
+    .psf-chip[data-state=error] .psf-check-badge{background:var(--ap-red);color:#ffffff}
     .psf-chip[data-state=idle] .psf-check-badge{background:${theme.isDark ? '#94a3b8' : '#64748b'};color:${theme.isDark ? '#0f172a' : '#ffffff'}}
     .psf-clear-btn{width:18px;padding:0;justify-content:center;border-color:transparent;color:var(--muted)}
-    .psf-clear-btn:hover{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 30%,transparent);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+    .psf-clear-btn:hover{color:var(--ap-red);border-color:color-mix(in srgb,var(--ap-red) 30%,transparent);background:color-mix(in srgb,var(--ap-red) 10%,transparent)}
     .psf-dot{width:5.5px;height:5.5px;border-radius:50%;flex:none;background:var(--status-color,var(--muted))}
     .psf-dot[data-hollow=true]{background:transparent!important;border:1.4px solid var(--status-color,var(--muted));box-shadow:none}
     .psf-dot[data-pulse=true]{box-shadow:0 0 0 1.5px var(--status-halo);animation:status-pulse 2s ease-in-out infinite}
-    .psf-dot-attention{background:linear-gradient(135deg,var(--accent),var(--ok))}
+    .psf-dot-attention{background:linear-gradient(135deg,var(--ap-blue),var(--ap-green))}
     .psf-num{font-size:10px;line-height:1;opacity:.88}
     .psf-chip[aria-pressed=true] .psf-num{opacity:1}
     .psf-more-btn{min-width:19px;padding:0 3px;justify-content:center;gap:2px}
     .psf-more-btn[data-other-active=true],.psf-more-btn[data-alert-kind=waiting],.psf-more-btn[data-alert-kind=error]{padding:0 4px 0 5px}
-    .psf-more-btn[data-alert-kind=waiting][aria-pressed=false]{opacity:1;color:${theme.isDark ? 'var(--warn)' : '#92400e'}}
-    .psf-more-btn[data-alert-kind=error][aria-pressed=false]{opacity:1;color:${theme.isDark ? 'var(--danger)' : '#be123c'}}
+    .psf-more-btn[data-alert-kind=waiting][aria-pressed=false]{opacity:1;color:${theme.isDark ? 'var(--ap-orange)' : '#b45309'}}
+    .psf-more-btn[data-alert-kind=error][aria-pressed=false]{opacity:1;color:${theme.isDark ? 'var(--ap-red)' : '#be123c'}}
     .psf-more-btn .psf-caret{opacity:.76;transition:transform 120ms cubic-bezier(0.2, 0, 0, 1)}
     .psf-more-btn[aria-expanded=true] .psf-caret{transform:rotate(180deg);opacity:1}
-    .project-filter-empty{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 6px 4px 20px;padding:4px 8px;border-radius:6px;background:color-mix(in srgb,var(--raised) 70%,transparent);color:var(--muted);font-size:11px}
-    .project-filter-empty button{flex:none;padding:1px 6px;font-size:10px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--accent)}
-    .project-filter-empty button:hover{background:var(--accent-soft);border-color:var(--accent)}
-    .project-status-menu{position:fixed;z-index:20;min-width:190px;max-width:236px;padding:4px;background:var(--panel);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:1px;animation:arrive 120ms cubic-bezier(0.2, 0, 0, 1)}
-    .psf-menu-header{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 4px 8px;font-size:10px;color:var(--muted);user-select:none}
-    .psf-menu-clear-link{padding:1px 5px;border:0;border-radius:4px;background:transparent;color:var(--accent);font-size:10px;line-height:1.2}
-    .psf-menu-clear-link:hover{background:var(--accent-soft);color:var(--accent)}
-    .psf-menu-item{display:flex;align-items:center;gap:6px;width:100%;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font-size:11px;text-align:left;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),color 120ms cubic-bezier(0.2, 0, 0, 1)}
-    .psf-menu-item:hover,.psf-menu-item:focus-visible{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '20%' : '12%'},var(--raised));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) ${theme.isDark ? '42%' : '32%'},transparent);color:var(--text)}
-    .psf-menu-item[aria-checked=true]{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '14%' : '8%'},transparent);color:var(--text);font-weight:600}
-    .psf-menu-item[data-empty=true]:not([aria-checked=true]){color:var(--muted);opacity:.72}
-    .psf-menu-box{width:13px;height:13px;border-radius:3.5px;border:1.3px solid color-mix(in srgb,var(--border-strong) 92%,transparent);display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;color:transparent;transition:background 120ms cubic-bezier(0.2, 0, 0, 1),border-color 120ms cubic-bezier(0.2, 0, 0, 1)}
-    .psf-menu-item[aria-checked=true] .psf-menu-box{border-color:var(--status-color,var(--accent));background:var(--status-color,var(--accent));color:${theme.isDark ? '#0f172a' : '#ffffff'}}
+    .project-filter-empty{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 6px 4px 16px;padding:5px 9px;border-radius:8px;background:var(--ap-tile-bg);border:1px solid var(--ap-tile-bd);color:var(--ap-label-2);font-size:11px}
+    .project-filter-empty button{flex:none;padding:2px 8px;font-size:10.5px;border-radius:999px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);color:var(--ap-blue);font-weight:560}
+    .project-filter-empty button:hover{background:color-mix(in srgb,var(--ap-blue) 12%,transparent)}
+    .project-status-menu{position:fixed;z-index:30;min-width:196px;max-width:240px;padding:5px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);border-radius:12px;box-shadow:var(--ap-pop-shadow),var(--ap-glass-spec);display:flex;flex-direction:column;gap:1px;animation:arrive 140ms var(--ap-spring)}
+    .psf-menu-header{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 4px 8px;font-size:10px;color:var(--ap-label-2);user-select:none}
+    .psf-menu-clear-link{padding:1px 5px;border:0;border-radius:4px;background:transparent;color:var(--ap-blue);font-size:10px;line-height:1.2}
+    .psf-menu-clear-link:hover{background:color-mix(in srgb,var(--ap-blue) 12%,transparent);color:var(--ap-blue)}
+    .psf-menu-item{display:flex;align-items:center;gap:6px;width:100%;height:26px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:11.5px;text-align:left;transition:background 120ms ease,color 120ms ease}
+    .psf-menu-item:hover,.psf-menu-item:focus-visible{background:var(--ap-hover);color:var(--text)}
+    .psf-menu-item[aria-checked=true]{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '18%' : '10%'},transparent);color:var(--text);font-weight:600}
+    .psf-menu-item[data-empty=true]:not([aria-checked=true]){color:var(--ap-label-2);opacity:.72}
+    .psf-menu-box{width:13px;height:13px;border-radius:3.5px;border:1.3px solid color-mix(in srgb,var(--border-strong) 92%,transparent);display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;color:transparent;transition:background 120ms ease,border-color 120ms ease}
+    .psf-menu-item[aria-checked=true] .psf-menu-box{border-color:var(--status-color,var(--ap-blue));background:var(--status-color,var(--ap-blue));color:#ffffff}
     .psf-menu-item[data-state=error][aria-checked=true] .psf-menu-box{color:#ffffff}
-    .psf-menu-item[data-project-status-preset][aria-checked=true] .psf-menu-box{border-color:var(--accent);background:var(--accent);color:var(--accent-fg)}
+    .psf-menu-item[data-project-status-preset][aria-checked=true] .psf-menu-box{border-color:var(--ap-blue);background:var(--ap-blue);color:#ffffff}
     .psf-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .psf-menu-count{flex:none;font-size:10px;color:var(--muted);min-width:14px;text-align:right}
-    .psf-menu-item[aria-checked=true] .psf-menu-count{color:var(--accent)}
+    .psf-menu-count{flex:none;font-size:10.5px;color:var(--ap-label-2);min-width:14px;text-align:right}
+    .psf-menu-item[aria-checked=true] .psf-menu-count{color:var(--ap-blue)}
     .psf-menu-sep{height:1px;margin:3px 6px;background:var(--border)}
-    /* 分支与直属会话共用父级箭头的十像素中轴，宽度扣除缩进以免向右溢出。 */
-    .tree-scroll .folder,.tree-scroll .ungrouped{margin:1px 0 1px 10px;padding-left:10px;border-left:1px solid color-mix(in srgb,var(--border) 78%,transparent)}
-    .tree-scroll .folder:hover,.tree-scroll .ungrouped:hover{border-left-color:color-mix(in srgb,var(--border-strong) 88%,transparent)}
-    .tree-actions{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;background:var(--sidebar-bg);padding-left:10px;border-radius:0 6px 6px 0;opacity:0;pointer-events:none;transition:opacity 120ms cubic-bezier(0.2, 0, 0, 1)}summary:hover>.tree-actions,summary:focus-within>.tree-actions{opacity:1;pointer-events:auto}summary:hover>.tree-actions,summary:focus-within>.tree-actions{background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--accent) ${theme.isDark ? '20%' : '12%'},var(--raised)) 12px)}summary[data-has-actions=true]:hover>.count,summary[data-has-actions=true]:focus-within>.count{opacity:0}.tree-actions button{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;min-width:20px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted)}.tree-actions button:hover{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '26%' : '16%'},transparent);color:var(--text)}.tree-actions button[data-tree-action=delete]:hover{color:var(--danger);background:color-mix(in srgb,var(--danger) 16%,transparent)}
-    /* 当前会话覆盖柔和多选态，以整行底色与 1px 描边区分层级（不叠加左侧竖条）。 */
-    .tree-session{position:relative;padding:4px 6px;margin:1px 0;border-radius:6px;background:transparent;border-color:transparent;box-shadow:none;transition:background 120ms cubic-bezier(0.22,1,0.36,1),border-color 120ms ease,box-shadow 120ms ease,color 120ms ease}.tree-session:hover{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '18%' : '11%'},var(--raised));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '42%' : '32%'},transparent);color:var(--text)}
-    .tree-session[aria-selected=true]{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '22%' : '14%'},var(--selected));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '48%' : '38%'},transparent);color:var(--text)}.tree-session[aria-selected=true]:hover{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '28%' : '18%'},var(--selected));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '58%' : '46%'},transparent);color:var(--text)}
-    .sidebar-tree[data-multi-select=true] .tree-session[aria-selected=true]{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '24%,var(--selected)' : '15%,var(--panel)'});border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '54%' : '42%'},transparent)}
-    .sidebar-tree[data-multi-select=true] .tree-session[aria-selected=true]:hover{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '30%,var(--selected)' : '20%,var(--panel)'});color:var(--text)}
-    .tree-session[data-current=true]{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) ${theme.isDark ? '28%,var(--selected)' : '19%,var(--panel)'}) 0%,color-mix(in srgb,var(--accent) ${theme.isDark ? '16%,var(--selected)' : '10%,var(--panel)'}) 100%);border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '58%' : '46%'},transparent);box-shadow:inset 0 1px 0 ${theme.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.72)'};color:var(--text)}
-    .tree-session[data-current=true] .title{font-weight:620;color:${theme.isDark ? '#f8fafc' : 'var(--text)'}}.tree-session[data-current=true]:hover{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) ${theme.isDark ? '34%,var(--selected)' : '24%,var(--panel)'}) 0%,color-mix(in srgb,var(--accent) ${theme.isDark ? '20%,var(--selected)' : '14%,var(--panel)'}) 100%);border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '68%' : '54%'},transparent);color:var(--text)}
+    /* 无左侧铁丝竖线，一级分区左对齐，子分区阶梯 16px 缩进 */
+    .tree-scroll .folder,.tree-scroll .ungrouped{margin:1px 0;padding-left:0;border-left:0}
+    .tree-scroll .folder .folder{margin:1px 0;padding-left:16px;border-left:0}
+    .tree-actions{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;background:transparent;padding-left:8px;border-radius:0 8px 8px 0;opacity:0;pointer-events:none;transition:opacity 120ms ease}summary:hover>.tree-actions,summary:focus-within>.tree-actions{opacity:1;pointer-events:auto}summary[data-has-actions=true]:hover>.count,summary[data-has-actions=true]:focus-within>.count{opacity:0}.tree-actions button{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;min-width:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ap-label-2);transition:background 120ms ease,color 120ms ease}.tree-actions button:hover{background:color-mix(in srgb,var(--ap-blue) 15%,transparent);color:var(--ap-blue)}.tree-actions button[data-tree-action=delete]:hover{color:var(--ap-red);background:color-mix(in srgb,var(--ap-red) 15%,transparent)}
+    /* Apple Mail 零噪音会话行 + Apple System Blue 当前打开实心胶囊 */
+    .tree-session{position:relative;min-height:29px;padding:0 8px;margin:1px 0;border-radius:8px;background:transparent;border-color:transparent;box-shadow:none;font-size:12.5px;transition:background 120ms var(--ap-spring),color 120ms ease,box-shadow 140ms ease}.tree-session:hover{background:var(--ap-hover);border-color:transparent;color:var(--text)}
+    .tree-session[aria-selected=true]{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '22%' : '13%'},transparent);border-color:transparent;color:var(--text)}.tree-session[aria-selected=true]:hover{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '28%' : '18%'},transparent);border-color:transparent;color:var(--text)}
+    .sidebar-tree[data-multi-select=true] .tree-session[aria-selected=true]{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '24%' : '15%'},transparent);border-color:color-mix(in srgb,var(--ap-blue) 40%,transparent)}
+    .sidebar-tree[data-multi-select=true] .tree-session[aria-selected=true]:hover{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '30%' : '20%'},transparent);color:var(--text)}
+    .tree-session[data-current=true]{background:var(--ap-blue);border-color:transparent;box-shadow:0 2px 9px color-mix(in srgb,var(--ap-blue) 30%,transparent),inset 0 1px 0 rgba(255,255,255,0.24);color:#ffffff}
+    .tree-session[data-current=true] .title{font-weight:600;color:#ffffff}
+    .tree-session[data-current=true]:hover{background:color-mix(in srgb,var(--ap-blue) 92%,#ffffff);border-color:transparent;color:#ffffff}
+    .tree-session[data-current=true] .session-time{color:rgba(255,255,255,0.82)!important}
+    .tree-session[data-current=true] .status-dot{background:#ffffff!important;border-color:#ffffff!important;box-shadow:0 0 0 2px rgba(255,255,255,0.28)}
+    .tree-session[data-current=true] .status-pill{background:rgba(255,255,255,0.22);border-color:transparent;color:#ffffff}
+    .tree-session[data-current=true] .fork-glyph,.tree-session[data-current=true] .btw-glyph,.tree-session[data-current=true] .fork-wt-chip,.tree-session[data-current=true] .fork-toggle-btn,.tree-session[data-current=true] .tag,.tree-session[data-current=true] .session-mark{color:#ffffff;background:rgba(255,255,255,0.20);border-color:transparent}
     .tree-session[data-locate-pulse=true]{animation:locate-pulse 1.25s ease-out}
-    .tree-session:focus{outline:none}.tree-session:focus-visible{outline:1.5px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:-1px}
-    .tree-session .row-title{gap:4px;min-width:0;overflow:hidden}.tree-session .tag{font-size:10px;line-height:12px;padding:0 3px;max-width:48px;min-width:0;overflow:hidden;text-overflow:ellipsis}.tree-session .session-mark{color:var(--muted);font-size:10px;flex:none}.session-time{flex:none;font-size:10px;color:var(--muted);margin-left:2px;white-space:nowrap}
-    .fork-glyph{flex:none;font-size:10px;line-height:1;color:var(--accent);opacity:.85;margin-right:1px}
-    .btw-glyph{flex:none;font-size:9px;line-height:12px;padding:0 3px;border-radius:3px;background:color-mix(in srgb,var(--accent) 14%,var(--raised));color:var(--accent);font-weight:600;margin-right:2px}
-    .tree-fold-bar button[aria-pressed=true]{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 44%,transparent);background:color-mix(in srgb,var(--accent) 12%,var(--raised))}
-    .fork-wt-chip{flex:none;font-size:9.5px;line-height:13px;padding:0 4px;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,var(--raised));color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 26%,transparent)}
-    .fork-toggle-btn{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;line-height:13px;padding:0 4px;border-radius:4px;border:1px solid var(--border);background:var(--raised);color:var(--muted);cursor:pointer}
-    .fork-toggle-btn:hover{border-color:var(--accent);color:var(--accent)}
-    .tree-fork-children{position:relative;margin-left:16px;padding-left:8px;border-left:1px solid color-mix(in srgb,var(--accent) 28%,var(--border))}
-    .tree-fork-children>.tree-session{position:relative;width:100%;margin-left:0;padding:3px 6px 3px 6px}
-    .tree-fork-children>.tree-session::before{content:'';position:absolute;left:-8px;top:50%;width:7px;height:1px;background:color-mix(in srgb,var(--accent) 32%,var(--border));pointer-events:none}
-    .tree-session[data-status-kind=read] .status-pill{opacity:.78}
-    /* 分区树按容器宽度的渐进展示：窄宽只保标题与状态，拉宽依次释放时间、标记与标签。 */
+    .tree-session:focus{outline:none}.tree-session:focus-visible{outline:1.5px solid color-mix(in srgb,var(--ap-blue) 75%,transparent);outline-offset:-1px}
+    .tree-session .row-title{gap:4px;min-width:0;overflow:hidden}
+    .tree-session .status-dot{margin-right:2px}
+    .tree-session[data-status-kind=read] .status-dot{opacity:0;visibility:hidden}
+    .tree-session[data-status-kind=read] .status-pill,.tree-session[data-status-kind=unread] .status-pill{display:none}
+    .tree-session[data-status-kind=unread] .status-dot{background:var(--ap-blue);box-shadow:none}
+    .tree-session:not([data-status-kind=read]):not([data-status-kind=unread]) .status-pill{border-color:transparent;padding:1px 6px;font-weight:600;border-radius:999px}
+    .tree-session:not([data-status-kind=read]):not([data-status-kind=unread]) .session-time{display:none}
+    .tree-session .session-quick-move{display:none;align-items:center;justify-content:center;width:20px;height:20px;border-radius:5px;color:inherit;opacity:.78;flex:none;cursor:pointer;transition:background 120ms ease,opacity 120ms ease}
+    .tree-session .session-quick-move:hover{opacity:1;background:${theme.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'}}
+    .tree-session[data-current=true] .session-quick-move:hover{background:rgba(255,255,255,0.22)}
+    .tree-session:hover .session-quick-move{display:inline-flex}
+    .tree-session:hover .session-time{display:none}
+    .tree-session .tag{font-size:10px;line-height:13px;padding:0 4px;max-width:48px;min-width:0;overflow:hidden;text-overflow:ellipsis;border-color:transparent;background:var(--ap-search-bg)}
+    .tree-session .session-mark{color:var(--ap-label-3);font-size:10px;flex:none}
+    .session-time{flex:none;font-size:11px;color:var(--ap-label-3);margin-left:2px;white-space:nowrap}
+    .fork-glyph{flex:none;font-size:10px;line-height:1;color:var(--ap-blue);opacity:.85;margin-right:1px}
+    .btw-glyph{flex:none;font-size:9px;line-height:13px;padding:0 4px;border-radius:4px;background:color-mix(in srgb,var(--ap-blue) 14%,transparent);color:var(--ap-blue);font-weight:600;margin-right:2px}
+    .fork-wt-chip{flex:none;font-size:9.5px;line-height:14px;padding:0 5px;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:5px;background:var(--ap-search-bg);color:var(--ap-label-2);border:0}
+    .fork-toggle-btn{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;line-height:14px;padding:0 5px;border-radius:5px;border:0;background:var(--ap-search-bg);color:var(--ap-label-2);cursor:pointer}
+    .fork-toggle-btn:hover{background:color-mix(in srgb,var(--ap-blue) 14%,transparent);color:var(--ap-blue)}
+    .tree-fork-children{position:relative;margin-left:16px;padding-left:8px;border-left:1.5px solid var(--border)}
+    .tree-fork-children>.tree-session{position:relative;width:100%;margin-left:0;padding:0 8px}
+    /* 分区树按容器宽度的渐进展示：窄宽自动收缩微磁贴与次要元信息，保护标题空间。 */
     .sidebar-tree[data-width-tier=xs] .tree-session .status-pill,.sidebar-tree[data-width-tier=xs] .tree-session .session-time,.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip{display:none}
-    .sidebar-tree[data-width-tier=xs] .psf-chip .psf-label{display:none}
+    .sidebar-tree[data-width-tier=xs] .psf-chip .psf-label,.sidebar-tree[data-width-tier=xs] .tree-footer-new span,.sidebar-tree[data-width-tier=xs] .tree-footer-tools [data-tree-action=toggle-fifo] span{display:none}
     .sidebar-tree[data-width-tier=xs] .psf-chip{padding:0 4px}
     .sidebar-tree[data-width-tier=sm] .tree-session .session-time,.sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag,.sidebar-tree[data-width-tier=sm] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=md] .tree-session .session-mark,.sidebar-tree[data-width-tier=md] .tree-session .tag{display:none}
-    @container sidebar-tree (max-width: 219px){.tree-session .status-pill,.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label{display:none}.psf-chip{padding:0 4px}}
+    @container sidebar-tree (max-width: 255px){.tree-smart-tiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.smart-tile{height:25px;padding:0 4px;border-radius:999px;justify-content:center;gap:4px}.smart-tile-ico{width:14px;height:14px}.smart-tile-ico svg{width:9px;height:9px}.smart-tile-label{display:none}.smart-tile-num{font-size:11.5px}.tree-filter .tree-clear-unread-btn{padding:0 5px;font-size:9.5px}.tree-scroll .folder .folder{padding-left:11px}.tree-scroll .folder>.tree-session,.tree-scroll .ungrouped>.tree-session,.tree-time-divider,.tree-folder-pager{margin-left:11px;width:calc(100% - 11px)}}
+    @container sidebar-tree (max-width: 219px){.tree-session .status-pill,.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label,.tree-footer-new span{display:none}.psf-chip{padding:0 4px}}
     @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-time,.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
     @container sidebar-tree (max-width: 245px){.psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}.psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 4px}}
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
-    .tree-scroll .folder>.tree-session,.tree-scroll .ungrouped>.tree-session{position:relative;margin-left:20px;width:calc(100% - 20px);padding:4px 6px 4px 8px}
-    .tree-scroll .folder>.tree-session::before,.tree-scroll .ungrouped>.tree-session::before{content:'';position:absolute;left:-10px;top:-1px;bottom:-1px;width:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
-    .tree-scroll .folder:hover>.tree-session::before,.tree-scroll .ungrouped:hover>.tree-session::before{background:color-mix(in srgb,var(--border-strong) 82%,transparent)}
-    .tree-time-divider{position:relative;display:flex;align-items:center;gap:5px;height:18px;margin-left:20px;width:calc(100% - 20px);padding:0 6px 0 8px;font-size:10px;pointer-events:none;user-select:none}
-    .tree-time-divider::before{content:'';position:absolute;left:-10px;top:-1px;bottom:-1px;width:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
-    .tree-scroll .folder:hover>.tree-time-divider::before,.tree-scroll .ungrouped:hover>.tree-time-divider::before{background:color-mix(in srgb,var(--border-strong) 82%,transparent)}
-    .divider-dot{width:3px;height:3px;border-radius:50%;background:currentColor;flex:none}.divider-label{white-space:nowrap;flex:none}.divider-rule{height:1px;flex:1;min-width:0;background:color-mix(in srgb,currentColor 18%,transparent)}
-    .tree-editor{padding:4px;display:flex;gap:3px;flex-wrap:wrap;background:var(--raised);border-radius:6px;max-width:100%;min-width:0}.tree-editor input{padding:3px 5px;flex:1;min-width:60px;width:0}.tree-editor button{padding:1px 4px;font-size:10px}.tree-editor p{width:100%;font-size:11px;margin:0}.tree-panel>.status{min-height:0;padding:0 6px;font-size:10px}.tree-panel>.status:empty{display:none}
-    .tree-scroll .project-group>.tree-editor,.tree-scroll .folder>.tree-editor{margin:2px 0 2px 10px;width:calc(100% - 10px)}
-    .tree-folder-pager{position:relative;display:flex;align-items:center;gap:4px;margin:2px 0 3px 20px;width:calc(100% - 20px);padding:2px 4px 2px 6px}
-    .tree-folder-pager::before{content:'';position:absolute;left:-10px;top:-1px;bottom:50%;width:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
-    .tree-folder-pager::after{content:'';position:absolute;left:-10px;top:50%;width:8px;height:1px;background:color-mix(in srgb,var(--border) 72%,transparent);pointer-events:none}
-    .tree-folder-pager .pager-more-btn{flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;border:1px solid color-mix(in srgb,var(--border) ${theme.isDark ? '72%' : '80%'},transparent);background:color-mix(in srgb,var(--text) ${theme.isDark ? '3.5%' : '3%'},transparent);color:color-mix(in srgb,var(--accent) ${theme.isDark ? '78%' : '86%'},var(--muted));font-size:10.5px;font-weight:520;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background 120ms cubic-bezier(0.22,1,0.36,1),border-color 120ms ease,color 120ms ease}
-    .tree-folder-pager .pager-more-btn:hover,.tree-folder-pager .pager-more-btn:focus-visible{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '10%' : '7%'},transparent);border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '34%' : '28%'},var(--border));color:${theme.isDark ? '#e2e8f0' : 'var(--accent)'}}
-    .tree-folder-pager .pager-sub-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 6px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:10px;line-height:1;white-space:nowrap;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}
-    .tree-folder-pager .pager-sub-btn:hover,.tree-folder-pager .pager-sub-btn:focus-visible{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '14%' : '9%'},var(--raised));border-color:color-mix(in srgb,var(--accent) 42%,transparent);color:var(--text)}
-    .tree-folder-pager .pager-progress{flex:none;font-size:10px;color:var(--muted);opacity:.78;white-space:nowrap;font-variant-numeric:tabular-nums}
-    @keyframes locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 55%,transparent)}40%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 36%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
+    .tree-scroll .folder>.tree-session,.tree-scroll .ungrouped>.tree-session{position:relative;margin-left:16px;width:calc(100% - 16px);padding:0 8px}
+    .tree-time-divider{position:relative;display:flex;align-items:center;gap:5px;height:18px;margin-left:16px;width:calc(100% - 16px);padding:0 8px 0 6px;font-size:10px;opacity:.76;pointer-events:none;user-select:none}
+    .divider-dot{width:3px;height:3px;border-radius:50%;background:currentColor;flex:none}.divider-label{white-space:nowrap;flex:none}.divider-rule{height:1px;flex:1;min-width:0;background:color-mix(in srgb,currentColor 16%,transparent)}
+    /* 原地新建/重命名微卡片（带 Finder 7 色圆点） */
+    .tree-editor{padding:8px;display:flex;flex-direction:column;gap:7px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);border-radius:11px;box-shadow:0 6px 20px ${theme.isDark ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.10)'},var(--ap-glass-spec);max-width:100%;min-width:0;animation:arrive 130ms var(--ap-spring)}
+    .tree-editor input{padding:5px 8px;width:100%;min-width:60px;font-size:12px;border-radius:7px;background:var(--ap-search-bg);border:1px solid transparent;color:var(--text)}
+    .tree-editor input:focus{background:var(--panel);border-color:color-mix(in srgb,var(--ap-blue) 55%,transparent);outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--ap-blue) 22%,transparent)}
+    .tree-editor p{width:100%;font-size:11px;line-height:1.45;margin:0;color:var(--ap-label-2)}
+    .tree-editor-colors{display:flex;align-items:center;gap:7px;padding:1px 2px}
+    .tree-color-dot{width:15px;height:15px;min-width:15px;padding:0;border-radius:50%;border:0;cursor:pointer;transition:transform 120ms var(--ap-spring),box-shadow 120ms ease}
+    .tree-color-dot:hover{transform:scale(1.18)}
+    .tree-color-dot[aria-pressed=true]{box-shadow:0 0 0 2px var(--ap-glass),0 0 0 3.6px currentColor}
+    .tree-color-dot-reset{background:transparent;border:1.5px dashed var(--ap-label-3);color:var(--ap-label-2);display:inline-flex;align-items:center;justify-content:center;font-size:9px;line-height:1}
+    .tree-editor-actions{display:flex;align-items:center;justify-content:flex-end;gap:5px}
+    .tree-editor-actions button{height:24px;padding:0 10px;border-radius:7px;font-size:11px;font-weight:560;border:1px solid var(--ap-tile-bd);background:var(--ap-tile-bg);color:var(--text)}
+    .tree-editor-actions button[type=submit]{background:var(--ap-blue);border-color:transparent;color:#ffffff}
+    .tree-editor[data-editor=delete] .tree-editor-actions button[type=submit]{background:var(--ap-red);color:#ffffff}
+    .tree-panel>.status{min-height:0;padding:0 10px;font-size:10px;position:absolute;left:0;right:0;bottom:52px;pointer-events:none;text-align:center}.tree-panel>.status:empty{display:none}
+    .tree-scroll .project-group>.tree-editor,.tree-scroll .folder>.tree-editor{margin:4px 0 6px 12px;width:calc(100% - 12px)}
+    .tree-folder-pager{position:relative;display:flex;align-items:center;gap:4px;margin:2px 0 3px 16px;width:calc(100% - 16px);padding:2px 4px 2px 6px}
+    .tree-folder-pager .pager-more-btn{flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border-radius:7px;border:1px solid color-mix(in srgb,var(--border) ${theme.isDark ? '72%' : '80%'},transparent);background:color-mix(in srgb,var(--text) ${theme.isDark ? '3.5%' : '3%'},transparent);color:var(--ap-blue);font-size:11px;font-weight:540;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background 120ms var(--ap-spring),border-color 120ms ease,color 120ms ease}
+    .tree-folder-pager .pager-more-btn:hover,.tree-folder-pager .pager-more-btn:focus-visible{background:color-mix(in srgb,var(--ap-blue) ${theme.isDark ? '14%' : '8%'},transparent);border-color:color-mix(in srgb,var(--ap-blue) 34%,transparent);color:var(--ap-blue)}
+    .tree-folder-pager .pager-sub-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 7px;border-radius:7px;border:1px solid var(--ap-tile-bd);background:transparent;color:var(--ap-label-2);font-size:10.5px;line-height:1;white-space:nowrap;transition:background 120ms ease,color 120ms ease}
+    .tree-folder-pager .pager-sub-btn:hover,.tree-folder-pager .pager-sub-btn:focus-visible{background:var(--ap-hover);color:var(--text)}
+    .tree-folder-pager .pager-progress{flex:none;font-size:10px;color:var(--ap-label-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+    /* Finder 7 色毛玻璃菜单 */
+    .folder-action-menu{position:fixed;z-index:35;width:198px;padding:6px;border-radius:12px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);box-shadow:var(--ap-pop-shadow),var(--ap-glass-spec);display:flex;flex-direction:column;gap:1px;animation:apPopIn 140ms var(--ap-spring);pointer-events:auto}
+    .folder-color-strip{display:flex;align-items:center;justify-content:space-between;padding:4px 5px 6px}
+    .folder-menu-sep{height:1px;margin:3px 6px;background:var(--border)}
+    .folder-menu-item{width:100%;height:26px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;transition:background 100ms ease,color 100ms ease}
+    .folder-menu-item:hover:not(:disabled),.folder-menu-item:focus-visible:not(:disabled){background:var(--ap-blue);color:#ffffff;outline:none}
+    .folder-menu-item:hover:not(:disabled) .folder-menu-kbd,.folder-menu-item:focus-visible:not(:disabled) .folder-menu-kbd{color:rgba(255,255,255,0.82)}
+    .folder-menu-item.danger{color:var(--ap-red)}
+    .folder-menu-item.danger:hover:not(:disabled),.folder-menu-item.danger:focus-visible:not(:disabled){background:var(--ap-red);color:#ffffff}
+    .folder-menu-kbd{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;color:var(--ap-label-3)}
+    /* Spotlight 风格 Quick Move 快速归档浮窗 */
+    .quick-move-pop{position:absolute;left:10px;right:10px;top:40px;z-index:38;padding:8px;border-radius:13px;background:var(--ap-glass);border:1px solid var(--ap-glass-bd);box-shadow:var(--ap-pop-shadow),var(--ap-glass-spec);display:flex;flex-direction:column;gap:5px;animation:apPopIn 140ms var(--ap-spring);pointer-events:auto}
+    .qm-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px;font-size:11px;font-weight:600;color:var(--ap-label-2)}
+    .qm-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .qm-input{width:100%;height:29px;padding:0 9px;border-radius:8px;border:1px solid transparent;background:var(--ap-search-bg);color:var(--text);font-size:12px}
+    .qm-input:focus{background:var(--panel);border-color:color-mix(in srgb,var(--ap-blue) 50%,transparent);outline:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--ap-blue) 22%,transparent)}
+    .qm-list{max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:1px}
+    .qm-item{width:100%;height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:12px;display:flex;align-items:center;gap:7px;text-align:left;transition:background 100ms ease,color 100ms ease}
+    .qm-item:hover,.qm-item[aria-selected=true]{background:var(--ap-blue);color:#ffffff}
+    .qm-item:hover .qm-item-ico,.qm-item[aria-selected=true] .qm-item-ico,.qm-item:hover .qm-item-tag,.qm-item[aria-selected=true] .qm-item-tag{color:#ffffff!important}
+    .qm-item-ico{display:inline-flex;align-items:center;flex:none}
+    .qm-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .qm-item-tag{font-size:10px;color:var(--ap-label-3);flex:none}
+    .qm-empty{padding:10px 8px;font-size:11.5px;color:var(--ap-label-2);text-align:center}
+    @keyframes apPopIn{from{opacity:0;transform:scale(0.96) translateY(-4px)}to{opacity:1;transform:none}}
+    @keyframes locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ap-blue) 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,var(--ap-blue) 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
   const motionCss = `@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
     ${motion === 'off' ? '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}' : ''}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}`;
@@ -1284,6 +1441,11 @@ export class SidebarSwitcherController {
   private projectStatusMenuProjectKey: string | null = null;
   private projectStatusMenuAnchorRect: { left: number; right: number; top: number; bottom: number } | null = null;
   private lastProjectStatusMenuHtml = '';
+  private smartTilesCompact = false;
+  private lastSmartTilesHtml = '';
+  private folderActionMenuState: { folderId: string; anchorRect: { left: number; right: number; top: number; bottom: number } | null } | null = null;
+  private lastFolderActionMenuHtml = '';
+  private quickMoveState: { conversationIds: string[]; projectKey: string; title: string; currentFolderId: string | null; query: string; activeIndex: number } | null = null;
 
   constructor(options: SidebarSwitcherOptions = {}) {
     this.options = options;
@@ -1306,12 +1468,14 @@ export class SidebarSwitcherController {
     this.listen(window, 'resize', () => {
       if (this.resizeThrottleTimer === null) {
         this.closeProjectStatusMenu(false);
+        this.closeFolderActionMenu(false);
         this.syncSidebarTreeGeometry();
         this.resizeThrottleTimer = setTimeout(() => {
           this.resizeThrottleTimer = null;
           if (!this.disposed && this.resizeThrottlePending) {
             this.resizeThrottlePending = false;
             this.closeProjectStatusMenu(false);
+            this.closeFolderActionMenu(false);
             this.syncSidebarTreeGeometry();
           }
         }, 50);
@@ -1354,7 +1518,10 @@ export class SidebarSwitcherController {
       }, true, id);
       this.listen(root, 'contextmenu', (event) => this.onTreeContextMenu(event as MouseEvent), false, id);
       const scrollBox = root.querySelector('.tree-scroll');
-      if (scrollBox) this.listen(scrollBox, 'scroll', () => { if (this.projectStatusMenuProjectKey) this.closeProjectStatusMenu(false); }, { passive: true }, id);
+      if (scrollBox) this.listen(scrollBox, 'scroll', () => {
+        if (this.projectStatusMenuProjectKey) this.closeProjectStatusMenu(false);
+        if (this.folderActionMenuState) this.closeFolderActionMenu(false);
+      }, { passive: true }, id);
     }
     this.listen(root, 'input', (event) => this.onInput(event), false, id);
     this.listen(root, 'submit', (event) => this.onCreateFolder(event), false, id);
@@ -1378,6 +1545,8 @@ export class SidebarSwitcherController {
       if (this.treePointerReleaseTimer !== null) clearTimeout(this.treePointerReleaseTimer);
       this.treePointerReleaseTimer = null; this.treePointerActive = false; this.treeRenderPending = false; this.lastTreeHtml = '';
       this.projectStatusMenuProjectKey = null; this.projectStatusMenuAnchorRect = null; this.lastProjectStatusMenuHtml = '';
+      this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.lastSmartTilesHtml = '';
+      this.quickMoveState = null;
     }
     for (const cleanup of this.hostCleanups.get(id) ?? []) cleanup();
     this.hostCleanups.delete(id); this.hosts.get(id)?.remove(); this.hosts.delete(id);
@@ -1599,7 +1768,10 @@ export class SidebarSwitcherController {
       ? `<span class="fork-toggle-btn" role="button" tabindex="-1" data-fork-toggle="${escapeHtml(session.conversationId)}" aria-expanded="${!forkMeta?.collapsed}" title="${escapeHtml(forkMeta?.collapsed ? cdpT(`展开 ${childCount} 个子分支`, `Expand ${childCount} fork(s)`) : cdpT(`折叠 ${childCount} 个子分支`, `Collapse ${childCount} fork(s)`))}">⑂${forkMeta?.collapsed ? `+${childCount}` : `−${childCount}`}</span>`
       : '';
     const forkAttrs = `${forkParentId ? ` data-fork-parent="${escapeHtml(forkParentId)}"` : ''}${forkMeta?.nested ? ' data-fork-nested="true"' : ''}`;
-    if (compact) return `<button class="session-row tree-session" ${status}${forkAttrs} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" data-drop-kind="reorder" draggable="${draggable}" aria-pressed="${selected}" aria-selected="${selected}" data-current="${session.conversationId === this.data.activeConversationId}" ${session.conversationId === this.data.activeConversationId ? 'aria-current="true"' : ''}><span class="row-title">${dot}${forkGlyph}<span class="title">${escapeHtml(session.title)}</span>${forkToggle}${wtChip}${pill}<span class="session-mark">${session.pinned ? '⌃' : ''}${session.starred ? '☆' : ''}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
+    const quickMoveBtn = compact
+      ? `<span class="session-quick-move" role="button" tabindex="-1" data-tree-action="quick-move" data-session-id="${escapeHtml(session.conversationId)}" aria-label="${escapeHtml(cdpT('快速归档到分区', 'Quick move to folder'))}" title="${escapeHtml(cdpT('快速归档到分区 (⌘⇧M)', 'Quick move to folder (⌘⇧M)'))}">${spaceIcon('folderMove', 13)}</span>`
+      : '';
+    if (compact) return `<button class="session-row tree-session" ${status}${forkAttrs} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" data-drop-kind="reorder" draggable="${draggable}" aria-pressed="${selected}" aria-selected="${selected}" data-current="${session.conversationId === this.data.activeConversationId}" ${session.conversationId === this.data.activeConversationId ? 'aria-current="true"' : ''}><span class="row-title">${dot}${forkGlyph}<span class="title">${escapeHtml(session.title)}</span>${forkToggle}${wtChip}${pill}<span class="session-mark">${session.pinned ? '⌃' : ''}${session.starred ? '☆' : ''}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}${quickMoveBtn}</span></button>`;
     return `<button class="session-row" ${status}${forkAttrs} data-session="${escapeHtml(session.conversationId)}" data-folder="${escapeHtml(session.folderId ?? '')}" data-project="${escapeHtml(session.projectKey)}" ${index !== undefined ? `id="switcher-option-${index}" data-index="${index}" role="option"` : 'data-drop-kind="reorder"'} draggable="${draggable}" aria-selected="${selected}"><span class="row-title">${dot}${forkGlyph}<span class="title">${escapeHtml(session.title)}</span>${wtChip}${pill}${session.pinned ? '⌃' : session.starred ? '☆' : ''}</span><span class="row-meta"><span class="folder-path">${escapeHtml(session.folderPath || cdpT('未分组', 'Ungrouped'))}</span>${this.tagHtml(session.tags.slice(0, 2), draggable)}${timestamp}</span></button>`;
   }
 
@@ -1647,6 +1819,8 @@ export class SidebarSwitcherController {
     const prevMode = this.sidebarViewMode;
     this.sidebarViewMode = mode; this.viewModeExplicit = true;
     this.closeProjectStatusMenu(false);
+    this.closeFolderActionMenu(false);
+    this.closeQuickMove(false);
     try { window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode); } catch { /* 存储失败不影响当前视图。 */ }
     this.finishDrag(true); this.syncSidebarTreeGeometry(); this.renderSidebarTree();
     if (prevMode !== 'tree' && mode === 'tree' && this.options.onRequestRefresh) this.run(() => this.options.onRequestRefresh!());
@@ -1663,7 +1837,7 @@ export class SidebarSwitcherController {
       return undefined;
     }
     if (!this.viewModeExplicit && !this.treeAutoGuided && this.taxonomy()?.folders.length) { this.sidebarViewMode = 'tree'; this.treeAutoGuided = true; }
-    // 顶栏双模式保持透明穿透，透出宿主原生标题与右侧操作按钮（创建新项目 / 自定义侧边栏分组与排序）；分区专属搜索与新建收拢在分区面板顶栏。
+    // 顶栏双模式保持透明穿透，透出宿主原生标题与右侧操作按钮（创建新项目 / 自定义侧边栏分组与排序）；面板内采用 Spotlight 常驻搜索槽 + 方案 A 2x2 智能微磁贴 + Apple Notes 底部悬浮操作栏。
     const statusChips = [
       ['running', cdpT('运行中', 'Running')],
       ['waiting', cdpT('待输入', 'Input')],
@@ -1676,7 +1850,7 @@ export class SidebarSwitcherController {
       ['week', cdpT('本周', 'This Week')],
       ['older', cdpT('较久远', 'Earlier')]
     ];
-    return this.mount(SIDEBAR_TREE_HOST_ID, 'display:none;pointer-events:none;', `<section class="sidebar-tree" aria-label="${escapeHtml(cdpT('对话分区', 'Chat folders'))}"><div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('对话列表视图', 'Chat list view'))}"><button role="tab" data-view-mode="native" title="${escapeHtml(cdpT('切换为原生对话列表', 'Switch to native chat list'))}">${spaceIcon('list', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('列表', 'List'))}</span></button><button role="tab" data-view-mode="tree" title="${escapeHtml(cdpT('切换为多级分区树视图', 'Switch to folder tree view'))}">${spaceIcon('folderTree', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}">${spaceIcon('locate', 13)}</button></div></div><div class="tree-panel"><div class="tree-fold-bar"><div class="tree-tools"><button data-tree-action="toggle-filter" aria-label="${escapeHtml(cdpT('展开搜索', 'Show search'))}" title="${escapeHtml(cdpT('展开搜索', 'Show search'))}" aria-expanded="false" aria-controls="tree-filter">${spaceIcon('search', 14)}</button><button data-tree-action="create" data-new-parent="" aria-label="${escapeHtml(cdpT('新建分区', 'New folder'))}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}">${spaceIcon('folderPlus', 14)}</button></div><div class="tree-fold-actions"><button type="button" data-tree-action="expand-all" aria-label="${escapeHtml(cdpT('全部展开', 'Expand all'))}" title="${escapeHtml(cdpT('展开所有项目与分区', 'Expand all projects & folders'))}">${spaceIcon('expandAll', 11)}<span>${escapeHtml(cdpT('全部展开', 'Expand'))}</span></button><button type="button" data-tree-action="collapse-all" aria-label="${escapeHtml(cdpT('全部折叠', 'Collapse all'))}" title="${escapeHtml(cdpT('折叠所有项目与分区', 'Collapse all projects & folders'))}">${spaceIcon('collapseAll', 11)}<span>${escapeHtml(cdpT('全部折叠', 'Collapse'))}</span></button><button type="button" data-tree-action="toggle-fifo" aria-pressed="false" aria-label="${escapeHtml(cdpT('固定排序防跳动', 'Stable FIFO order'))}" title="${escapeHtml(cdpT('锁定会话顺序，防止并发对话高频回复时列表跳动', 'Lock session order (FIFO) to prevent list jumping during concurrent replies'))}"><span>${escapeHtml(cdpT('防跳动', 'FIFO'))}</span></button><button type="button" data-tree-action="clear-unread" aria-label="${escapeHtml(cdpT('清除已读红点', 'Clear unread done'))}" title="${escapeHtml(cdpT('一键标记所有「刚完成」会话为已读', 'Mark all unread completed chats as read'))}"><span>${escapeHtml(cdpT('清已读', 'Read'))}</span></button></div></div><div id="tree-filter" class="tree-filter" hidden>${spaceIcon('search', 13)}<input data-tree-search aria-label="${escapeHtml(cdpT('过滤项目、分区和会话', 'Filter projects, folders, and chats'))}" placeholder="${escapeHtml(cdpT('过滤分区与会话', 'Filter folders & chats'))}"><button data-tree-action="clear-filter" aria-label="${escapeHtml(cdpT('清空过滤', 'Clear filter'))}" hidden>${spaceIcon('close', 12)}</button></div><div class="tree-quick-filters" hidden><div aria-label="${escapeHtml(cdpT('状态快筛', 'Status filter'))}">${statusChips.map(([value, label]) => `<button data-tree-status-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div><div aria-label="${escapeHtml(cdpT('时间快筛', 'Time filter'))}">${timeChips.map(([value, label]) => `<button data-tree-time-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div></div><div class="tree-selection" hidden></div><div class="tree-scroll" tabindex="-1"></div><div class="status" role="status"></div></div></section>`);
+    return this.mount(SIDEBAR_TREE_HOST_ID, 'display:none;pointer-events:none;', `<section class="sidebar-tree" aria-label="${escapeHtml(cdpT('对话分区', 'Chat folders'))}"><div class="tree-toolbar"><div class="tree-mode-group"><div role="tablist" aria-label="${escapeHtml(cdpT('对话列表视图', 'Chat list view'))}"><button role="tab" data-view-mode="native" title="${escapeHtml(cdpT('切换为原生对话列表', 'Switch to native chat list'))}">${spaceIcon('list', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('列表', 'List'))}</span></button><button role="tab" data-view-mode="tree" title="${escapeHtml(cdpT('切换为多级分区树视图', 'Switch to folder tree view'))}">${spaceIcon('folderTree', 11, 'view-tab-ico')}<span>${escapeHtml(cdpT('分区', 'Folders'))}</span></button></div><button class="tree-locate-btn" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位到当前会话', 'Locate current chat'))}">${spaceIcon('locate', 13)}</button></div></div><div class="tree-panel"><div id="tree-filter" class="tree-filter">${spaceIcon('search', 13)}<input data-tree-search aria-label="${escapeHtml(cdpT('过滤项目、分区和会话', 'Filter projects, folders, and chats'))}" placeholder="${escapeHtml(cdpT('搜索分区与对话', 'Search folders & chats'))}"><button type="button" data-tree-action="clear-filter" aria-label="${escapeHtml(cdpT('清空过滤', 'Clear filter'))}" title="${escapeHtml(cdpT('清空过滤', 'Clear filter'))}" hidden>${spaceIcon('close', 12)}</button><button type="button" class="tree-clear-unread-btn" data-tree-action="clear-unread" aria-label="${escapeHtml(cdpT('全部标为已读', 'Mark all as read'))}" title="${escapeHtml(cdpT('一键标记所有未读完成对话为已读', 'Mark all unread completed chats as read'))}" hidden><span>${escapeHtml(cdpT('全标已读', 'Read all'))}</span></button><button type="button" data-tree-action="toggle-filter" aria-label="${escapeHtml(cdpT('展开高级筛选', 'Show filters'))}" title="${escapeHtml(cdpT('展开状态与时间筛选', 'Toggle status & time filters'))}" aria-expanded="false" aria-controls="tree-quick-filters">${spaceIcon('sliders', 13)}</button><button type="button" data-tree-action="toggle-tiles" aria-pressed="false" aria-label="${escapeHtml(cdpT('切换磁贴紧凑模式', 'Toggle compact tiles'))}" title="${escapeHtml(cdpT('折叠/展开顶部状态磁贴', 'Compact / expand status tiles'))}">${spaceIcon('tileGrid', 13)}</button></div><div id="tree-quick-filters" class="tree-quick-filters" hidden><div aria-label="${escapeHtml(cdpT('状态快筛', 'Status filter'))}">${statusChips.map(([value, label]) => `<button type="button" data-tree-status-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div><div aria-label="${escapeHtml(cdpT('时间快筛', 'Time filter'))}">${timeChips.map(([value, label]) => `<button type="button" data-tree-time-filter="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div></div><div class="tree-smart-tiles" role="group" aria-label="${escapeHtml(cdpT('会话状态统计与快筛', 'Session status overview & quick filter'))}"></div><div class="tree-scroll" tabindex="-1"></div><div class="tree-selection" hidden></div><div class="tree-footer" role="toolbar" aria-label="${escapeHtml(cdpT('分区底部操作栏', 'Folder actions toolbar'))}"><button type="button" class="tree-footer-new" data-tree-action="create" data-new-parent="" aria-label="${escapeHtml(cdpT('新建分区', 'New folder'))}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}">${spaceIcon('folderPlus', 15)}<span>${escapeHtml(cdpT('新建分区', 'New Folder'))}</span></button><div class="tree-footer-tools"><button type="button" data-tree-action="toggle-fifo" aria-pressed="false" aria-label="${escapeHtml(cdpT('固定排序防跳动', 'Stable FIFO order'))}" title="${escapeHtml(cdpT('锁定会话顺序，防止并发对话高频回复时列表跳动', 'Lock session order (FIFO) to prevent list jumping during concurrent replies'))}"><span>${escapeHtml(cdpT('防跳动', 'FIFO'))}</span></button><button type="button" data-tree-action="expand-all" aria-label="${escapeHtml(cdpT('全部展开', 'Expand all'))}" title="${escapeHtml(cdpT('展开所有项目与分区', 'Expand all projects & folders'))}">${spaceIcon('expandAll', 13)}</button><button type="button" data-tree-action="collapse-all" aria-label="${escapeHtml(cdpT('全部折叠', 'Collapse all'))}" title="${escapeHtml(cdpT('折叠所有项目与分区', 'Collapse all projects & folders'))}">${spaceIcon('collapseAll', 13)}</button></div></div><div class="status" role="status"></div></div></section>`);
   }
 
   private ensureSidebarResizeObserver(anchor: HTMLElement | null): void {
@@ -2016,12 +2190,13 @@ export class SidebarSwitcherController {
       const active = button.dataset.viewMode === this.sidebarViewMode;
       button.setAttribute('aria-selected', String(active));
     }
-    const create = root.querySelector('[data-tree-action="create"]')!;
-    if (this.options.onCreateFolder) create.removeAttribute('disabled'); else create.setAttribute('disabled', '');
+    const create = root.querySelector('.tree-footer')?.querySelector('[data-tree-action="create"]') ?? root.querySelector('[data-tree-action="create"]');
+    if (create) { if (this.options.onCreateFolder) create.removeAttribute('disabled'); else create.setAttribute('disabled', ''); }
     this.paintTreeSelection();
     const input = root.querySelector<HTMLInputElement>('[data-tree-search]')!;
     if (input.value !== this.treeQuery) input.value = this.treeQuery;
     this.paintTreeFilter();
+    this.renderSmartTiles();
     // 分类回执不能销毁正在输入或等待提交的内联表单；提交完成再用最新快照刷新。
     if (root.querySelector('.tree-editor')) return;
     if (this.drag || this.treePointerActive || this.treePointerReleaseTimer !== null) { this.treeRenderPending = true; return; }
@@ -2053,7 +2228,7 @@ export class SidebarSwitcherController {
       const countTip = hasActiveFilter
         ? ` title="${escapeHtml(cdpT(`已筛选（${filterSummary}）：${filteredTree.totalSessionCount} / 共 ${counts.total} 条`, `Filtered (${filterSummary}): ${filteredTree.totalSessionCount} / ${counts.total}`))}"`
         : '';
-      return `<details class="project-group" data-project-group="${key}" data-project-status-filter="${filterAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true">${spaceIcon('chevron', 12, 'tree-chevron')}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span>${statusFilters}<span class="count"${countTip}>${filteredTree.totalSessionCount}</span><span class="tree-actions"><button data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span></summary>${bodyHtml}</details>`;
+      return `<details class="project-group" data-project-group="${key}" data-project-status-filter="${filterAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true">${spaceIcon('chevron', 11, 'tree-chevron')}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span>${statusFilters}<span class="count"${countTip}>${filteredTree.totalSessionCount}</span><span class="tree-actions"><button data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span></summary>${bodyHtml}</details>`;
     }).join('') || (this.dataLoaded || this.treeFilterQuery() ? `<p class="empty">${escapeHtml(cdpT('没有匹配的项目或会话', 'No matching projects or chats'))}</p>` : `<p class="empty">${escapeHtml(cdpT('正在加载分区…', 'Loading folders...'))}</p>`);
     if (nextHtml !== this.lastTreeHtml) {
       body.innerHTML = nextHtml;
@@ -2061,6 +2236,312 @@ export class SidebarSwitcherController {
       body.scrollTop = scrollTop;
     }
     this.renderProjectStatusMenu(groups, countsByProject);
+    this.renderFolderActionMenu();
+    this.renderQuickMovePopover();
+  }
+
+  /** 渲染方案 A（68px · 2x2 横排微磁贴）：严格按 全部 → 运行中 → 待处理 → 未读 顺序排列，并同步按需显隐「全标已读」。 */
+  private renderSmartTiles(): void {
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    const container = root?.querySelector<HTMLElement>('.tree-smart-tiles');
+    const section = root?.querySelector<HTMLElement>('.sidebar-tree');
+    if (!root || !container || !section) return;
+    section.dataset.tilesCompact = String(this.smartTilesCompact);
+    const toggleBtn = root.querySelector<HTMLElement>('[data-tree-action="toggle-tiles"]');
+    if (toggleBtn) toggleBtn.setAttribute('aria-pressed', String(this.smartTilesCompact));
+    const allSessions = this.sessions();
+    let running = 0;
+    let pending = 0;
+    let unread = 0;
+    for (const s of allSessions) {
+      if (s.state === 'running') running += 1;
+      else if (s.state === 'waiting_input' || s.state === 'waiting_approval' || s.state === 'error' || s.state === 'stalled') pending += 1;
+      else if (s.state === 'unread_done') unread += 1;
+    }
+    const clearUnreadBtn = root.querySelector<HTMLElement>('[data-tree-action="clear-unread"]');
+    if (clearUnreadBtn) {
+      clearUnreadBtn.hidden = unread === 0;
+      clearUnreadBtn.title = cdpT(`一键标记 ${unread} 条未读完成对话为已读`, `Mark ${unread} unread completed chats as read`);
+    }
+    const active = this.treeStatusFilter;
+    const tiles: Array<{ key: 'all' | 'running' | 'pending' | 'unread_done'; label: string; count: number; icon: keyof typeof SPACE_ICON_PATHS; pressed: boolean; tip: string }> = [
+      { key: 'all', label: cdpT('全部', 'All'), count: allSessions.length, icon: 'trayTile', pressed: !active, tip: cdpT(`全部对话（${allSessions.length}）· 点击重置状态筛选`, `All chats (${allSessions.length}) · Click to show all`) },
+      { key: 'running', label: cdpT('运行中', 'Running'), count: running, icon: 'bolt', pressed: active === 'running', tip: cdpT(`运行中（${running}）· 点击筛选正在生成的对话`, `Running (${running}) · Filter active chats`) },
+      { key: 'pending', label: cdpT('待处理', 'Pending'), count: pending, icon: 'alertCircle', pressed: active === 'pending', tip: cdpT(`待处理（${pending}）· 含待输入、待批准与异常对话`, `Pending (${pending}) · Waiting input, approval, or error`) },
+      { key: 'unread_done', label: cdpT('未读', 'Unread'), count: unread, icon: 'chatBubble', pressed: active === 'unread_done', tip: cdpT(`未读完成（${unread}）· 点击筛选刚完成未查看对话`, `Unread (${unread}) · Filter unread completed chats`) },
+    ];
+    const html = tiles.map((tile) =>
+      `<button type="button" class="smart-tile" data-smart-tile="${tile.key}" aria-pressed="${tile.pressed}" aria-label="${escapeHtml(tile.tip)}" title="${escapeHtml(tile.tip)}"><span class="smart-tile-ico" aria-hidden="true">${spaceIcon(tile.icon, 11)}</span><span class="smart-tile-label">${escapeHtml(tile.label)}</span><span class="smart-tile-num">${tile.count}</span></button>`
+    ).join('');
+    if (html !== this.lastSmartTilesHtml) {
+      container.innerHTML = html;
+      this.lastSmartTilesHtml = html;
+    }
+  }
+
+  /** 打开或切换分区 Finder 7 色毛玻璃菜单（原地弹出，不重建树节点）。 */
+  private toggleFolderActionMenu(folderId: string, trigger: HTMLElement): void {
+    if (this.folderActionMenuState?.folderId === folderId) {
+      this.closeFolderActionMenu(false);
+      return;
+    }
+    this.closeProjectStatusMenu(false);
+    this.closeQuickMove(false);
+    this.closeFolderActionMenu(false);
+    const rect = trigger.getBoundingClientRect?.();
+    this.folderActionMenuState = {
+      folderId,
+      anchorRect: rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : null,
+    };
+    trigger.setAttribute('aria-expanded', 'true');
+    this.lastFolderActionMenuHtml = '';
+    this.renderFolderActionMenu();
+  }
+
+  private closeFolderActionMenu(restoreFocus = false): void {
+    const openId = this.folderActionMenuState?.folderId;
+    if (!openId) return;
+    this.folderActionMenuState = null;
+    this.lastFolderActionMenuHtml = '';
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    root?.querySelector('.folder-action-menu')?.remove();
+    const trigger = [...(root?.querySelectorAll<HTMLElement>('[data-tree-action="folder-menu"]') ?? [])]
+      .find((el) => el.dataset.folderId === openId);
+    trigger?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger?.focus();
+  }
+
+  private renderFolderActionMenu(): void {
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    const section = root?.querySelector<HTMLElement>('.sidebar-tree');
+    if (!root || !section) return;
+    const state = this.folderActionMenuState;
+    if (!state || this.sidebarViewMode !== 'tree') {
+      root.querySelector('.folder-action-menu')?.remove();
+      this.folderActionMenuState = null;
+      this.lastFolderActionMenuHtml = '';
+      return;
+    }
+    const folder = this.taxonomy()?.folders.find((item) => item.id === state.folderId);
+    if (!folder) { this.closeFolderActionMenu(false); return; }
+    const id = escapeHtml(folder.id);
+    const currentColor = (folder.color ?? '').toLowerCase();
+    const siblingInfo = this.siblingFolderIdsFor(folder.id);
+    const siblingIndex = siblingInfo ? siblingInfo.siblingIds.indexOf(folder.id) : -1;
+    const siblingTotal = siblingInfo?.siblingIds.length ?? 0;
+    const canReorder = Boolean(this.options.onReorderFolders || this.options.onDropAction) && siblingTotal > 1;
+    const colorDots = APPLE_FOLDER_COLORS.map((item) => {
+      const active = currentColor === item.hex.toLowerCase();
+      const label = escapeHtml(cdpT(`设为${item.zh}标签`, `Set ${item.en} tag`));
+      return `<button type="button" class="tree-color-dot" data-folder-color-pick="${item.hex}" data-folder-id="${id}" aria-pressed="${active}" aria-label="${label}" title="${label}" style="background:${item.hex};color:${item.hex}"></button>`;
+    }).join('');
+    const resetDot = `<button type="button" class="tree-color-dot tree-color-dot-reset" data-folder-color-pick="" data-folder-id="${id}" aria-pressed="${!currentColor}" aria-label="${escapeHtml(cdpT('恢复默认颜色', 'Reset folder color'))}" title="${escapeHtml(cdpT('恢复默认颜色', 'Reset color'))}">×</button>`;
+    const reorderItems = canReorder
+      ? `<div class="folder-menu-sep" role="separator"></div>`
+        + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="move-folder-up" data-folder-id="${id}" ${siblingIndex > 0 ? '' : 'disabled'}><span>${escapeHtml(cdpT('上移分区', 'Move Up'))}</span><span class="folder-menu-kbd">⌥↑</span></button>`
+        + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="move-folder-down" data-folder-id="${id}" ${siblingIndex >= 0 && siblingIndex < siblingTotal - 1 ? '' : 'disabled'}><span>${escapeHtml(cdpT('下移分区', 'Move Down'))}</span><span class="folder-menu-kbd">⌥↓</span></button>`
+      : '';
+    const menuHtml = `<div class="folder-color-strip" role="group" aria-label="${escapeHtml(cdpT('选择分区标签色', 'Folder tag color'))}">${colorDots}${resetDot}</div>`
+      + `<div class="folder-menu-sep" role="separator"></div>`
+      + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="new-session" data-folder-id="${id}" data-project="${escapeHtml(folder.projectKey)}" data-folder-name="${escapeHtml(folder.name)}" ${this.options.onNewSession ? '' : 'disabled'}><span>${escapeHtml(cdpT('在此分区新建对话', 'New Chat Here'))}</span></button>`
+      + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="create" data-folder-id="${id}" ${this.options.onCreateFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('新建子分区', 'New Subfolder'))}</span></button>`
+      + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="rename" data-folder-id="${id}" ${this.options.onRenameFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('重命名分区', 'Rename'))}</span><span class="folder-menu-kbd">F2</span></button>`
+      + reorderItems
+      + `<div class="folder-menu-sep" role="separator"></div>`
+      + `<button type="button" class="folder-menu-item danger" role="menuitem" data-tree-action="delete" data-folder-id="${id}" ${this.options.onDeleteFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('删除分区', 'Delete Folder'))}</span></button>`;
+    let menu = root.querySelector<HTMLElement>('.folder-action-menu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.className = 'folder-action-menu';
+      menu.setAttribute('role', 'menu');
+      section.appendChild(menu);
+      this.lastFolderActionMenuHtml = '';
+    }
+    menu.dataset.folderId = folder.id;
+    menu.setAttribute('aria-label', cdpT(`${folder.name} 操作菜单`, `${folder.name} actions`));
+    if (menuHtml !== this.lastFolderActionMenuHtml) {
+      menu.innerHTML = menuHtml;
+      this.lastFolderActionMenuHtml = menuHtml;
+    }
+    const liveTrigger = [...root.querySelectorAll<HTMLElement>('[data-tree-action="folder-menu"]')].find((el) => el.dataset.folderId === folder.id);
+    const rect = liveTrigger?.getBoundingClientRect?.() ?? state.anchorRect;
+    if (rect) {
+      state.anchorRect = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      const menuW = 198;
+      const menuH = canReorder ? 236 : 178;
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1200;
+      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
+      const left = Math.max(8, Math.min(rect.right - menuW, vw - menuW - 8));
+      const openAbove = rect.bottom + 4 + menuH > vh - 8 && rect.top - 4 - menuH >= 8;
+      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.min(vh - menuH - 8, rect.bottom + 4);
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    }
+  }
+
+  /** 通过 Finder 7 色条即时持久化分区颜色并乐观刷新界面。 */
+  private applyFolderColor(folderId: string, color: string): void {
+    const folder = this.taxonomy()?.folders.find((item) => item.id === folderId);
+    this.closeFolderActionMenu(false);
+    if (!folder || !this.options.onRenameFolder) return;
+    if (this.data.taxonomy) {
+      this.data = {
+        ...this.data,
+        taxonomy: {
+          ...this.data.taxonomy,
+          folders: this.data.taxonomy.folders.map((item) => item.id === folderId ? { ...item, color: color || undefined } : item),
+        },
+      };
+      this.lastTreeHtml = '';
+      this.renderSidebarTree();
+    }
+    this.run(async () => {
+      const outcome = await this.options.onRenameFolder!({ folderId: folder.id, name: folder.name, projectKey: folder.projectKey, color });
+      if (!this.disposed && outcome !== true) await this.options.onRequestRefresh?.();
+    });
+  }
+
+  /** 打开 Spotlight 风格 Quick Move 快速归档浮窗（支持单条会话或同项目多选批量归档）。 */
+  openQuickMove(conversationIds: string[]): boolean {
+    if (this.disposed || !conversationIds.length) return false;
+    const all = this.sessions();
+    const picked = conversationIds
+      .map((id) => all.find((item) => item.conversationId === id))
+      .filter((item): item is RankedSwitcherSession => Boolean(item));
+    if (!picked.length) return false;
+    const canonical = this.canonicalProject();
+    const projectKeys = new Set(picked.map((item) => canonical(item.projectKey)).filter(Boolean));
+    if (projectKeys.size !== 1) {
+      this.status(cdpT('快速归档仅支持同一项目内的对话', 'Quick move requires chats from the same project'));
+      return false;
+    }
+    const [projectKey] = [...projectKeys];
+    const currentFolderId = picked.length === 1 ? (picked[0].folderId ?? null) : null;
+    const title = picked.length === 1
+      ? cdpT(`移动「${picked[0].title}」至分区`, `Move "${picked[0].title}" to folder`)
+      : cdpT(`移动 ${picked.length} 条对话至分区`, `Move ${picked.length} chats to folder`);
+    this.closeProjectStatusMenu(false);
+    this.closeFolderActionMenu(false);
+    this.quickMoveState = {
+      conversationIds: picked.map((item) => item.conversationId),
+      projectKey,
+      title,
+      currentFolderId,
+      query: '',
+      activeIndex: 0,
+    };
+    this.renderQuickMovePopover(true);
+    return true;
+  }
+
+  private openQuickMoveFromContext(): boolean {
+    if (this.sidebarViewMode !== 'tree') return false;
+    if (this.selected.size > 1) return this.openQuickMove([...this.selected]);
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    const focusedSession = (root?.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('[data-session]')?.dataset.session;
+    const singleSelected = this.selected.size === 1 ? [...this.selected][0] : '';
+    const targetId = focusedSession || singleSelected || this.resolveActiveConversationId();
+    if (!targetId) {
+      this.status(cdpT('请先选中或打开一条对话再快速归档', 'Select or open a chat first to quick move'));
+      return false;
+    }
+    return this.openQuickMove([targetId]);
+  }
+
+  private quickMoveCandidates(): Array<{ id: string | null; label: string; color: string; projectKey: string; isCurrent: boolean }> {
+    const state = this.quickMoveState;
+    if (!state) return [];
+    const canonical = this.canonicalProject();
+    const folders = (this.taxonomy()?.folders ?? []).filter((f) => canonical(f.projectKey) === state.projectKey);
+    const byParent = new Map<string, ProjectFolderNode[]>();
+    for (const f of folders) {
+      const parent = f.parentId && folders.some((item) => item.id === f.parentId) ? f.parentId : '';
+      const list = byParent.get(parent);
+      if (list) list.push(f);
+      else byParent.set(parent, [f]);
+    }
+    const all: Array<{ id: string | null; label: string; color: string; projectKey: string; isCurrent: boolean }> = [];
+    const walk = (parentId: string, prefix: string) => {
+      const children = (byParent.get(parentId) ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+      for (const child of children) {
+        const label = prefix ? `${prefix} / ${child.name}` : child.name;
+        const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(child.color ?? '') ? child.color! : 'var(--ap-blue)';
+        all.push({ id: child.id, label, color, projectKey: child.projectKey, isCurrent: state.currentFolderId === child.id });
+        walk(child.id, label);
+      }
+    };
+    walk('', '');
+    all.push({ id: null, label: cdpT('未分组', 'Ungrouped'), color: 'var(--ap-label-2)', projectKey: state.projectKey, isCurrent: state.currentFolderId === null });
+    const q = state.query.trim().toLowerCase();
+    return q ? all.filter((item) => item.label.toLowerCase().includes(q)) : all;
+  }
+
+  private renderQuickMovePopover(focusInput = false): void {
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    const panel = root?.querySelector<HTMLElement>('.tree-panel');
+    if (!root || !panel) return;
+    const state = this.quickMoveState;
+    if (!state || this.sidebarViewMode !== 'tree') {
+      root.querySelector('.quick-move-pop')?.remove();
+      return;
+    }
+    const candidates = this.quickMoveCandidates();
+    if (candidates.length) state.activeIndex = Math.max(0, Math.min(state.activeIndex, candidates.length - 1));
+    else state.activeIndex = 0;
+    let pop = root.querySelector<HTMLElement>('.quick-move-pop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.className = 'quick-move-pop';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', state.title);
+      pop.innerHTML = `<div class="qm-head"><span class="qm-title"></span><kbd>Esc</kbd></div><input class="qm-input" data-quick-move-input placeholder="${escapeHtml(cdpT('输入目标分区名称…', 'Filter target folders...'))}" aria-label="${escapeHtml(cdpT('搜索目标分区', 'Filter target folders'))}"><div class="qm-list" role="listbox"></div>`;
+      panel.appendChild(pop);
+    }
+    pop.querySelector('.qm-title')!.textContent = state.title;
+    const input = pop.querySelector<HTMLInputElement>('[data-quick-move-input]')!;
+    if (input.value !== state.query) input.value = state.query;
+    const list = pop.querySelector<HTMLElement>('.qm-list')!;
+    list.innerHTML = candidates.length
+      ? candidates.map((item, idx) => {
+          const ico = item.id === null ? spaceIcon('tray', 14) : spaceIcon('folder', 14);
+          return `<button type="button" class="qm-item" role="option" data-quick-move-folder="${escapeHtml(item.id ?? '')}" data-qm-index="${idx}" aria-selected="${idx === state.activeIndex}"><span class="qm-item-ico" style="color:${item.color}">${ico}</span><span class="qm-item-name">${escapeHtml(item.label)}</span>${item.isCurrent ? `<span class="qm-item-tag">${escapeHtml(cdpT('当前', 'Current'))}</span>` : ''}</button>`;
+        }).join('')
+      : `<div class="qm-empty">${escapeHtml(cdpT('没有匹配的分区', 'No matching folders'))}</div>`;
+    if (focusInput) input.focus();
+  }
+
+  private closeQuickMove(restoreFocus = false): void {
+    if (!this.quickMoveState) return;
+    const targetSessionId = this.quickMoveState.conversationIds[0];
+    this.quickMoveState = null;
+    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+    root?.querySelector('.quick-move-pop')?.remove();
+    if (restoreFocus && targetSessionId) {
+      [...(root?.querySelectorAll<HTMLElement>('[data-session]') ?? [])].find((el) => el.dataset.session === targetSessionId)?.focus();
+    }
+  }
+
+  private commitQuickMove(folderId: string | null): void {
+    const state = this.quickMoveState;
+    if (!state) return;
+    const targetFolder = folderId ? this.taxonomy()?.folders.find((f) => f.id === folderId) : undefined;
+    const projectKey = targetFolder?.projectKey ?? state.projectKey;
+    const targetName = targetFolder?.name ?? cdpT('未分组', 'Ungrouped');
+    const ids = [...state.conversationIds];
+    this.closeQuickMove(false);
+    if (this.selected.size > 1) {
+      this.selected.clear();
+      this.selectionAnchor = null;
+      this.batchDeleteConfirmOpen = false;
+      this.paintTreeSelection();
+    }
+    this.status(cdpT(`已归档至「${targetName}」`, `Moved to "${targetName}"`));
+    if (this.options.onDropAction) {
+      this.run(async () => {
+        await this.options.onDropAction!({ type: 'move_sessions', conversationIds: ids, folderId, projectKey });
+        if (!this.disposed) await this.options.onRequestRefresh?.();
+      });
+    }
   }
 
   private releaseTreePointer(afterClick = false): void {
@@ -2101,30 +2582,26 @@ export class SidebarSwitcherController {
     const output: string[] = [];
     const canReorder = Boolean(this.options.onReorderFolders || this.options.onDropAction);
     const draggableFolder = this.options.dragDropEnabled !== false && canReorder;
-    const stack: Array<{ node: ProjectFolderTreeNode; index: number; total: number } | string> = group.tree.roots
-      .map((node, index, list) => ({ node, index, total: list.length }))
-      .reverse();
+    const stack: Array<ProjectFolderTreeNode | string> = [...group.tree.roots].reverse();
     while (stack.length) {
-      const item = stack.pop()!;
-      if (typeof item === 'string') { output.push(item); continue; }
-      const { node: entry, index, total } = item;
+      const entry = stack.pop()!;
+      if (typeof entry === 'string') { output.push(entry); continue; }
       const id = escapeHtml(entry.id);
       const parentAttr = escapeHtml(entry.parentId ?? '');
       const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(entry.color ?? '') ? entry.color : 'var(--accent)';
       const open = !this.closedFolders.has(entry.id);
-      const action = (kind: string, label: string, symbol: string, enabled: boolean, extraAttrs = '') => `<button data-tree-action="${kind}" data-folder-id="${id}"${extraAttrs} aria-label="${escapeHtml(label)} ${escapeHtml(entry.name)}" title="${escapeHtml(label)}" ${enabled ? '' : 'disabled'}>${symbol}</button>`;
-      const sortButtons = total > 1 && canReorder
-        ? `${action('move-folder-up', cdpT('上移分区', 'Move folder up'), spaceIcon('arrowUp', 12), index > 0)}${action('move-folder-down', cdpT('下移分区', 'Move folder down'), spaceIcon('arrowDown', 12), index < total - 1)}`
-        : '';
-      output.push(`<details class="folder" data-folder-node="${id}" data-parent-id="${parentAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="${id}" data-parent-id="${parentAttr}" data-project="${escapeHtml(group.projectKey)}" draggable="${draggableFolder}">${folderIcons(color)}<span class="folder-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span><span class="count">${entry.totalSessionCount}</span><span class="tree-actions">${sortButtons}${action('new-session', cdpT('在此分区新建会话', 'New chat in this folder'), spaceIcon('chatPlus', 13), !!this.options.onNewSession, ` data-project="${escapeHtml(group.projectKey)}" data-folder-name="${escapeHtml(entry.name)}"`)}${action('create', cdpT('新建子分区', 'New subfolder'), spaceIcon('plus', 13), !!this.options.onCreateFolder)}${action('rename', cdpT('重命名分区', 'Rename folder'), spaceIcon('edit', 13), !!this.options.onRenameFolder)}${action('delete', cdpT('删除分区', 'Delete folder'), spaceIcon('close', 13), !!this.options.onDeleteFolder)}</span></summary>`);
+      const menuOpen = this.folderActionMenuState?.folderId === entry.id;
+      const newChatBtn = `<button type="button" data-tree-action="new-session" data-folder-id="${id}" data-project="${escapeHtml(group.projectKey)}" data-folder-name="${escapeHtml(entry.name)}" aria-label="${escapeHtml(cdpT(`在此分区新建会话 ${entry.name}`, `New chat in ${entry.name}`))}" title="${escapeHtml(cdpT('在此分区新建对话', 'New chat here'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button>`;
+      const moreBtn = `<button type="button" data-tree-action="folder-menu" data-folder-id="${id}" aria-haspopup="menu" aria-expanded="${menuOpen}" aria-label="${escapeHtml(cdpT(`更多分区操作与标签色 ${entry.name}`, `Folder actions & tag color for ${entry.name}`))}" title="${escapeHtml(cdpT('更多操作与标签色', 'More actions & color'))}">${spaceIcon('ellipsisCircle', 14)}</button>`;
+      output.push(`<details class="folder" data-folder-node="${id}" data-parent-id="${parentAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="${id}" data-parent-id="${parentAttr}" data-project="${escapeHtml(group.projectKey)}" draggable="${draggableFolder}">${folderIcons(color)}<span class="folder-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span><span class="count">${entry.totalSessionCount}</span><span class="tree-actions">${newChatBtn}${moreBtn}</span></summary>`);
       output.push(this.treeSessionsHtml(entry.sessions, `folder:${entry.id}`));
-      stack.push('</details>', ...entry.children.map((child, childIndex, list) => ({ node: child, index: childIndex, total: list.length })).reverse());
+      stack.push('</details>', ...[...entry.children].reverse());
     }
     const key = escapeHtml(group.projectKey);
     if (!hideEmptyUngrouped || group.tree.ungrouped.length > 0 || group.tree.roots.length === 0) {
       const open = !this.ungroupedClosed.has(group.projectKey);
       const ungroupedNewAria = escapeHtml(cdpT(`在 ${group.label} 未分组新建会话`, `New ungrouped chat in ${group.label}`));
-      output.push(`<details class="ungrouped" data-ungrouped="${key}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="" data-project="${key}">${folderIcons()}<span class="folder-name">${escapeHtml(cdpT('未分组', 'Ungrouped'))}</span><span class="count">${group.tree.ungrouped.length}</span><span class="tree-actions"><button data-tree-action="new-session" data-project="${key}" aria-label="${ungroupedNewAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button></span></summary>${this.treeSessionsHtml(group.tree.ungrouped, `ungrouped:${group.projectKey}`)}</details>`);
+      output.push(`<details class="ungrouped" data-ungrouped="${key}" data-rendered-open="${open}" ${open ? 'open' : ''}><summary tabindex="0" data-has-actions="true" data-drop-kind="folder" data-folder="" data-project="${key}">${folderIcons(undefined, true)}<span class="folder-name">${escapeHtml(cdpT('未分组', 'Ungrouped'))}</span><span class="count">${group.tree.ungrouped.length}</span><span class="tree-actions"><button type="button" data-tree-action="new-session" data-project="${key}" aria-label="${ungroupedNewAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button></span></summary>${this.treeSessionsHtml(group.tree.ungrouped, `ungrouped:${group.projectKey}`)}</details>`);
     }
     return output.join('');
   }
@@ -2341,7 +2818,7 @@ export class SidebarSwitcherController {
     if (event.shiftKey) return;
     const target = event.target as Element;
     if (target.closest('input,textarea')) return;
-    if (target.closest('.project-status-menu')) { event.preventDefault(); event.stopPropagation(); return; }
+    if (target.closest('.project-status-menu,.folder-action-menu,.quick-move-pop')) { event.preventDefault(); event.stopPropagation(); return; }
     const item = target.closest<HTMLElement>('[data-session]');
     if (item) {
       const session = this.findSession(item.dataset.session!);
@@ -2428,7 +2905,7 @@ export class SidebarSwitcherController {
     if (!details || !folder) return;
     const form = this.treeEditor(details, 'delete', folder.projectKey);
     form.dataset.folderId = folder.id;
-    form.innerHTML = `<p>${escapeHtml(cdpT('删除分区仅将会话移回未分组，不删除对话。', 'Deleting this folder only moves its chats back to Ungrouped; chats are not deleted.'))}</p><button type="submit">${escapeHtml(cdpT('确认删除', 'Delete'))}</button><button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button>`;
+    form.innerHTML = `<p>${escapeHtml(cdpT('删除分区仅将会话移回未分组，不删除对话。', 'Deleting this folder only moves its chats back to Ungrouped; chats are not deleted.'))}</p><div class="tree-editor-actions"><button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button><button type="submit">${escapeHtml(cdpT('确认删除', 'Delete'))}</button></div>`;
   }
 
   setAllFoldersOpen(projectKey: string, open: boolean): void {
@@ -2478,6 +2955,22 @@ export class SidebarSwitcherController {
 
   private onTreeAction(target: HTMLElement): void {
     const action = target.dataset.treeAction;
+    if (action === 'toggle-tiles') {
+      this.smartTilesCompact = !this.smartTilesCompact;
+      this.renderSmartTiles();
+      return;
+    }
+    if (action === 'folder-menu') {
+      const folderId = target.dataset.folderId;
+      if (folderId) this.toggleFolderActionMenu(folderId, target);
+      return;
+    }
+    if (action === 'quick-move') {
+      const sessionId = target.dataset.sessionId;
+      if (sessionId) this.openQuickMove([sessionId]);
+      return;
+    }
+    if (target.closest('.folder-action-menu')) this.closeFolderActionMenu(false);
     if (action === 'expand-all') { this.setAllTreeNodesOpen(true); return; }
     if (action === 'collapse-all') { this.setAllTreeNodesOpen(false); return; }
     if (action === 'folder-show-more' || action === 'folder-show-all' || action === 'folder-collapse-more') {
@@ -2523,6 +3016,8 @@ export class SidebarSwitcherController {
           )
         };
         this.lastTreeHtml = '';
+        this.lastSmartTilesHtml = '';
+        this.syncSidebarBadges();
         this.renderSidebarTree();
       }
       return;
@@ -2601,7 +3096,7 @@ export class SidebarSwitcherController {
       return;
     }
     if (action !== 'rename' && action !== 'delete') return;
-    if (action === 'rename') { this.showRenameFolder(target.closest('details')!); return; }
+    if (action === 'rename') { this.openRenameFolderEditor(folder.id); return; }
     this.openDeleteFolderConfirm(folder.id);
   }
 
@@ -2650,21 +3145,19 @@ export class SidebarSwitcherController {
 
   private paintTreeFilter(): void {
     const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot; if (!root) return;
-    if (this.treeFilterQuery()) this.treeFilterOpen = true;
-    root.querySelector<HTMLElement>('.tree-filter')!.hidden = !this.treeFilterOpen;
     root.querySelector<HTMLElement>('.tree-quick-filters')!.hidden = !this.treeFilterOpen;
     root.querySelector<HTMLElement>('[data-tree-action="clear-filter"]')!.hidden = !this.treeFilterQuery();
     for (const chip of root.querySelectorAll<HTMLElement>('[data-tree-status-filter]')) chip.setAttribute('aria-pressed', String(chip.dataset.treeStatusFilter === this.treeStatusFilter));
     for (const chip of root.querySelectorAll<HTMLElement>('[data-tree-time-filter]')) chip.setAttribute('aria-pressed', String(chip.dataset.treeTimeFilter === this.treeTimeFilter));
     const button = root.querySelector('[data-tree-action="toggle-filter"]')!;
     button.setAttribute('aria-expanded', String(this.treeFilterOpen));
-    const filterLabel = this.treeFilterOpen ? cdpT('收起搜索', 'Hide search') : cdpT('展开搜索', 'Show search');
+    const filterLabel = this.treeFilterOpen ? cdpT('收起高级筛选', 'Hide filters') : cdpT('展开高级筛选', 'Show filters');
     button.setAttribute('aria-label', filterLabel);
     button.setAttribute('title', filterLabel);
   }
 
   private setTreeFilterOpen(open: boolean): void {
-    this.treeFilterOpen = open || !!this.treeFilterQuery(); this.paintTreeFilter();
+    this.treeFilterOpen = open || (this.treeFilterOpen && !!this.treeFilterQuery()); this.paintTreeFilter();
     const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
     if (this.treeFilterOpen) root?.querySelector<HTMLInputElement>('[data-tree-search]')?.focus();
     else root?.querySelector<HTMLElement>('[data-tree-action="toggle-filter"]')?.focus();
@@ -2676,8 +3169,11 @@ export class SidebarSwitcherController {
   }
 
   private clearTreeFilter(): void {
+    const keepOpen = this.treeFilterOpen;
     this.treeQuery = ''; this.treeStatusFilter = ''; this.treeTimeFilter = '';
-    this.renderSidebarTree(); this.setTreeFilterOpen(true);
+    this.renderSidebarTree();
+    if (keepOpen) this.setTreeFilterOpen(true);
+    else this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot?.querySelector<HTMLInputElement>('[data-tree-search]')?.focus();
   }
 
   private resolveActiveConversationId(): string {
@@ -2907,12 +3403,23 @@ export class SidebarSwitcherController {
     return true;
   }
 
+  private editorColorPickerHtml(currentColor = ''): string {
+    const cur = currentColor.toLowerCase();
+    return `<div class="tree-editor-colors" role="group" aria-label="${escapeHtml(cdpT('分区标签色', 'Folder tag color'))}">${APPLE_FOLDER_COLORS.map((item) => {
+      const pressed = cur === item.hex.toLowerCase();
+      const label = escapeHtml(cdpT(`${item.zh}标签`, `${item.en} tag`));
+      return `<button type="button" class="tree-color-dot" data-editor-color="${item.hex}" aria-pressed="${pressed}" aria-label="${label}" title="${label}" style="background:${item.hex};color:${item.hex}"></button>`;
+    }).join('')}</div>`;
+  }
+
   private showRenameFolder(details: Element): void {
     if (!this.options.onRenameFolder) return;
     const folder = this.taxonomy()?.folders.find((item) => item.id === details.getAttribute('data-folder-node'));
     if (!folder) return;
     const form = this.treeEditor(details, 'rename', folder.projectKey); form.dataset.folderId = folder.id;
-    form.innerHTML = `<input name="folder-name" aria-label="${escapeHtml(cdpT('分区新名称', 'New folder name'))}" maxlength="80" required><button type="submit">${escapeHtml(cdpT('保存', 'Save'))}</button><button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button>`;
+    form.dataset.selectedColor = folder.color ?? '';
+    form.dataset.colorChanged = 'false';
+    form.innerHTML = `<input name="folder-name" aria-label="${escapeHtml(cdpT('分区新名称', 'New folder name'))}" maxlength="80" required>${this.editorColorPickerHtml(folder.color ?? '')}<div class="tree-editor-actions"><button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button><button type="submit">${escapeHtml(cdpT('保存', 'Save'))}</button></div>`;
     const input = form.querySelector<HTMLInputElement>('input')!; input.value = folder.name; input.focus(); input.select();
   }
 
@@ -3250,16 +3757,55 @@ export class SidebarSwitcherController {
   private onClick(event: MouseEvent, hostId: string): void {
     const element = event.target as Element;
     if (hostId === QUICK_SWITCHER_HOST_ID && element.classList.contains('switcher-backdrop')) { this.closeSwitcher(); return; }
-    if (hostId === SIDEBAR_TREE_HOST_ID && event.button === 0 && !element.closest('button,input,textarea')) {
-      const details = element.closest('summary')?.parentElement as HTMLDetailsElement | null;
-      if (details?.matches('details[data-folder-node],details[data-project-group],details[data-ungrouped]')) {
-        event.preventDefault(); this.setDetailsOpen(details, !details.open); return;
+    if (hostId === SIDEBAR_TREE_HOST_ID) {
+      const quickMoveTrigger = element.closest<HTMLElement>('[data-tree-action="quick-move"]');
+      if (quickMoveTrigger?.dataset.sessionId) {
+        event.preventDefault(); event.stopPropagation();
+        this.openQuickMove([quickMoveTrigger.dataset.sessionId]);
+        return;
+      }
+      if (event.button === 0 && !element.closest('button,input,textarea')) {
+        const details = element.closest('summary')?.parentElement as HTMLDetailsElement | null;
+        if (details?.matches('details[data-folder-node],details[data-project-group],details[data-ungrouped]')) {
+          event.preventDefault(); this.setDetailsOpen(details, !details.open); return;
+        }
       }
     }
     const target = (event.target as Element).closest<HTMLElement>('button'); if (!target) return;
     if (target.hasAttribute('disabled') || event.button > 0) return;
     const data = target.dataset;
     if (data.viewMode === 'native' || data.viewMode === 'tree') { this.setSidebarViewMode(data.viewMode); return; }
+    if (hostId === SIDEBAR_TREE_HOST_ID && data.smartTile) {
+      event.preventDefault(); event.stopPropagation();
+      const tile = data.smartTile;
+      this.treeStatusFilter = tile === 'all' ? '' : (this.treeStatusFilter === tile ? '' : tile);
+      this.renderSidebarTree();
+      return;
+    }
+    if (hostId === SIDEBAR_TREE_HOST_ID && 'folderColorPick' in data && data.folderId) {
+      event.preventDefault(); event.stopPropagation();
+      this.applyFolderColor(data.folderId, data.folderColorPick ?? '');
+      return;
+    }
+    if (hostId === SIDEBAR_TREE_HOST_ID && 'quickMoveFolder' in data) {
+      event.preventDefault(); event.stopPropagation();
+      this.commitQuickMove(data.quickMoveFolder ? data.quickMoveFolder : null);
+      return;
+    }
+    if (hostId === SIDEBAR_TREE_HOST_ID && 'editorColor' in data) {
+      event.preventDefault(); event.stopPropagation();
+      const form = target.closest<HTMLFormElement>('.tree-editor');
+      if (form) {
+        const picked = data.editorColor ?? '';
+        const nextColor = form.dataset.selectedColor === picked ? '' : picked;
+        form.dataset.selectedColor = nextColor;
+        form.dataset.colorChanged = 'true';
+        for (const dot of form.querySelectorAll<HTMLElement>('[data-editor-color]')) {
+          dot.setAttribute('aria-pressed', String(dot.dataset.editorColor === nextColor && Boolean(nextColor)));
+        }
+      }
+      return;
+    }
     if (data.treeAction) { event.preventDefault(); event.stopPropagation(); this.onTreeAction(target); return; }
     if (hostId === SIDEBAR_TREE_HOST_ID) {
       const forkToggleEl = (event.target as Element).closest<HTMLElement>('[data-fork-toggle]');
@@ -3377,6 +3923,14 @@ export class SidebarSwitcherController {
   private onInput(event: Event): void {
     if (this.composing || (event as InputEvent).isComposing) return;
     const input = event.target as HTMLInputElement;
+    if ('quickMoveInput' in input.dataset) {
+      if (this.quickMoveState) {
+        this.quickMoveState.query = input.value;
+        this.quickMoveState.activeIndex = 0;
+        this.renderQuickMovePopover(false);
+      }
+      return;
+    }
     if ('treeSearch' in input.dataset) { this.treeQuery = input.value; this.renderSidebarTree(); }
     else if ('search' in input.dataset) { this.query = input.value; this.activeIndex = 0; this.ranked = []; this.renderSwitcher(); }
     else this.renderSwitcher();
@@ -3395,8 +3949,13 @@ export class SidebarSwitcherController {
       .find((node) => parentId ? node.dataset.folderNode === parentId : node.dataset.projectGroup === canonicalGroupKey) ?? body;
     const form = hostId === SIDEBAR_TREE_HOST_ID ? this.treeEditor(container, 'create', projectKey) : document.createElement('form');
     form.classList.add('new-folder'); form.dataset.parent = parentId ?? ''; form.dataset.project = projectKey;
-    form.innerHTML = `<input name="folder-name" aria-label="${escapeHtml(cdpT('新分区名称', 'New folder name'))}" placeholder="${escapeHtml(cdpT('输入分区名称', 'Enter folder name'))}" maxlength="80" required><button type="submit">${escapeHtml(cdpT('创建', 'Create'))}</button>` + (hostId === SIDEBAR_TREE_HOST_ID ? `<button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button>` : '');
-    if (hostId !== SIDEBAR_TREE_HOST_ID) body.prepend(form);
+    form.dataset.selectedColor = ''; form.dataset.colorChanged = 'false';
+    if (hostId === SIDEBAR_TREE_HOST_ID) {
+      form.innerHTML = `<input name="folder-name" aria-label="${escapeHtml(cdpT('新分区名称', 'New folder name'))}" placeholder="${escapeHtml(cdpT('输入分区名称', 'Enter folder name'))}" maxlength="80" required>${this.editorColorPickerHtml()}<div class="tree-editor-actions"><button type="button" data-tree-action="cancel-editor">${escapeHtml(cdpT('取消', 'Cancel'))}</button><button type="submit">${escapeHtml(cdpT('创建', 'Create'))}</button></div>`;
+    } else {
+      form.innerHTML = `<input name="folder-name" aria-label="${escapeHtml(cdpT('新分区名称', 'New folder name'))}" placeholder="${escapeHtml(cdpT('输入分区名称', 'Enter folder name'))}" maxlength="80" required><button type="submit">${escapeHtml(cdpT('创建', 'Create'))}</button>`;
+      body.prepend(form);
+    }
     form.querySelector('input')?.focus();
   }
 
@@ -3408,13 +3967,14 @@ export class SidebarSwitcherController {
     if (form.dataset.editor !== 'delete' && (!name || name.length > 80)) return;
     const parentId = form.dataset.parent || null;
     const projectKey = form.dataset.project ?? this.data.activeProject ?? '';
+    const colorExtra = form.dataset.colorChanged === 'true' ? { color: form.dataset.selectedColor ?? '' } : {};
     form.dataset.pending = 'true';
     this.run(async () => {
       try {
         let outcome: void | boolean;
-        if (form.dataset.editor === 'rename') outcome = await this.options.onRenameFolder?.({ folderId: form.dataset.folderId!, name: name!, projectKey });
+        if (form.dataset.editor === 'rename') outcome = await this.options.onRenameFolder?.({ folderId: form.dataset.folderId!, name: name!, projectKey, ...colorExtra });
         else if (form.dataset.editor === 'delete') outcome = await this.options.onDeleteFolder?.({ folderId: form.dataset.folderId!, projectKey });
-        else outcome = await this.options.onCreateFolder?.({ name: name!, parentId, projectKey });
+        else outcome = await this.options.onCreateFolder?.({ name: name!, parentId, projectKey, ...colorExtra });
         // 回调明确返回 false 表示后端失败，保留表单与用户输入以便修正重试
         if (outcome === false) return;
         if (!this.disposed) {
@@ -3463,18 +4023,47 @@ export class SidebarSwitcherController {
 
   private onKey(ev: KeyboardEvent): void {
     if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key === 'Process' || this.composing) return;
-    if (matchQuickSwitcherShortcut(ev, this.options.quickSwitcherShortcut ?? 'mod+shift+k', this.options.isMac ?? /Mac|iPhone|iPad/.test(navigator.platform))) {
+    const isMac = this.options.isMac ?? /Mac|iPhone|iPad/.test(navigator.platform);
+    if (matchQuickSwitcherShortcut(ev, this.options.quickSwitcherShortcut ?? 'mod+shift+k', isMac)) {
       if (this.options.quickSwitcherEnabled !== false) { ev.preventDefault(); ev.stopPropagation(); this.toggleSwitcher(); } return;
     }
-    if (ev.composedPath().some((node) => node instanceof HTMLElement && node.id === QUICK_PREVIEW_HOST_ID)) return;
     const tree = this.hosts.get(SIDEBAR_TREE_HOST_ID);
+    const isQuickMoveKey = (isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)
+      && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'm';
+    if (this.sidebarViewMode === 'tree' && tree && isQuickMoveKey) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (this.quickMoveState) this.closeQuickMove(true);
+      else this.openQuickMoveFromContext();
+      return;
+    }
+    if (ev.composedPath().some((node) => node instanceof HTMLElement && node.id === QUICK_PREVIEW_HOST_ID)) return;
+    if (this.quickMoveState && tree) {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this.closeQuickMove(true); return; }
+      const candidates = this.quickMoveCandidates();
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault(); ev.stopPropagation();
+        if (candidates.length) {
+          this.quickMoveState.activeIndex = (this.quickMoveState.activeIndex + (ev.key === 'ArrowDown' ? 1 : -1) + candidates.length) % candidates.length;
+          this.renderQuickMovePopover(false);
+        }
+        return;
+      }
+      if (ev.key === 'Enter') {
+        ev.preventDefault(); ev.stopPropagation();
+        const picked = candidates[this.quickMoveState.activeIndex];
+        if (picked) this.commitQuickMove(picked.id);
+        return;
+      }
+    }
     if (ev.key === 'Escape') {
       const treeEditor = tree && ev.composedPath().includes(tree) && tree.shadowRoot?.querySelector('.tree-editor');
       if (this.drag) { ev.preventDefault(); this.finishDrag(); }
       else if (this.hosts.has(QUICK_SWITCHER_HOST_ID)) { ev.preventDefault(); ev.stopPropagation(); this.closeSwitcher(); }
+      else if (this.quickMoveState) { ev.preventDefault(); ev.stopPropagation(); this.closeQuickMove(true); }
+      else if (this.folderActionMenuState) { ev.preventDefault(); ev.stopPropagation(); this.closeFolderActionMenu(true); }
       else if (treeEditor) { ev.preventDefault(); ev.stopPropagation(); treeEditor.remove(); this.renderSidebarTree(); }
       else if (this.projectStatusMenuProjectKey) { ev.preventDefault(); ev.stopPropagation(); this.closeProjectStatusMenu(true); }
-      else if (this.treeFilterOpen && ev.composedPath().includes(this.hosts.get(SIDEBAR_TREE_HOST_ID)!)) {
+      else if ((this.treeFilterOpen || this.treeFilterQuery()) && tree && ev.composedPath().includes(tree)) {
         ev.preventDefault(); ev.stopPropagation();
         if (this.treeFilterQuery()) this.clearTreeFilter();
         else this.setTreeFilterOpen(false);
@@ -3523,6 +4112,21 @@ export class SidebarSwitcherController {
     const origin = event.composedPath().find((node) => node instanceof HTMLElement && root.contains(node)) as HTMLElement | undefined;
     const target = origin ?? focused;
     if (target?.closest('input,textarea,select,form,[contenteditable="true"]')) return;
+    if (this.folderActionMenuState) {
+      const menu = root.querySelector<HTMLElement>('.folder-action-menu');
+      const items = [...(menu?.querySelectorAll<HTMLElement>('.folder-menu-item') ?? [])].filter((el) => !el.hasAttribute('disabled'));
+      if (event.key === 'Tab') { this.closeFolderActionMenu(false); return; }
+      if (items.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {
+        event.preventDefault(); event.stopPropagation();
+        const curIndex = focused ? items.indexOf(focused) : -1;
+        const nextIndex = event.key === 'Home' ? 0
+          : event.key === 'End' ? items.length - 1
+          : event.key === 'ArrowDown' ? (curIndex < 0 ? 0 : (curIndex + 1) % items.length)
+          : (curIndex <= 0 ? items.length - 1 : curIndex - 1);
+        items[nextIndex]?.focus();
+        return;
+      }
+    }
     if (this.projectStatusMenuProjectKey) {
       const menu = root.querySelector<HTMLElement>('.project-status-menu');
       const items = [...(menu?.querySelectorAll<HTMLElement>('.psf-menu-item') ?? [])];
@@ -3589,6 +4193,16 @@ export class SidebarSwitcherController {
       const insideMenuOrTrigger = path.some((node) => node instanceof HTMLElement
         && (node.classList.contains('project-status-menu') || node.hasAttribute('data-project-status-more')));
       if (!insideMenuOrTrigger) this.closeProjectStatusMenu(false);
+    }
+    if (this.folderActionMenuState) {
+      const insideFolderMenu = path.some((node) => node instanceof HTMLElement
+        && (node.classList.contains('folder-action-menu') || node.dataset.treeAction === 'folder-menu'));
+      if (!insideFolderMenu) this.closeFolderActionMenu(false);
+    }
+    if (this.quickMoveState) {
+      const insideQuickMove = path.some((node) => node instanceof HTMLElement
+        && (node.classList.contains('quick-move-pop') || node.dataset.treeAction === 'quick-move'));
+      if (!insideQuickMove) this.closeQuickMove(false);
     }
   }
 
@@ -3887,6 +4501,8 @@ export class SidebarSwitcherController {
     this.projectOpen.clear(); this.ungroupedClosed.clear(); this.treeQuery = ''; this.treeFilterOpen = false; this.treeStatusFilter = ''; this.treeTimeFilter = '';
     this.projectStatusFilters.clear(); this.projectStatusOpenStates.clear();
     this.projectStatusMenuProjectKey = null; this.projectStatusMenuAnchorRect = null; this.lastProjectStatusMenuHtml = '';
+    this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.quickMoveState = null;
+    this.smartTilesCompact = false; this.lastSmartTilesHtml = '';
     this.treeFilterOpenState = null; this.lastTreeHtml = ''; this.treePointerActive = false;
     this.query = ''; this.tagFilter = ''; this.selectionAnchor = null; this.treeRenderPending = false; this.edgeOpen = false;
     this.ranked = []; this.data = { sessions: [] };
