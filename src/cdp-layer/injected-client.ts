@@ -460,18 +460,31 @@ function writePref(key: string, value: string): void {
   }
 }
 
+function readThemeClasses(el: Element | null | undefined): string[] {
+  if (!el?.classList || typeof el.classList.contains !== 'function') return [];
+  const out: string[] = [];
+  for (const cls of ['theme-dark', 'theme-light', 'dark', 'light']) {
+    if (el.classList.contains(cls)) out.push(cls);
+  }
+  return out;
+}
+
 function detectHostIsDark(): boolean {
   const body = document.body;
   const html = document.documentElement;
-  const htmlStyle = getComputedStyle(html);
-  const bodyStyle = body ? getComputedStyle(body) : null;
+  const htmlStyle = typeof getComputedStyle === 'function' ? getComputedStyle(html) : null;
+  const bodyStyle = body && typeof getComputedStyle === 'function' ? getComputedStyle(body) : null;
+  const bgVar =
+    htmlStyle && typeof htmlStyle.getPropertyValue === 'function'
+      ? htmlStyle.getPropertyValue('--background') || ''
+      : '';
   return resolveHostColorDarkness({
-    bodyClasses: body ? Array.from(body.classList) : [],
-    htmlClasses: Array.from(html.classList),
+    bodyClasses: readThemeClasses(body),
+    htmlClasses: readThemeClasses(html),
     htmlDataTheme: html.getAttribute('data-theme'),
-    colorScheme: htmlStyle.colorScheme || '',
+    colorScheme: htmlStyle?.colorScheme || '',
     computedBgColor: bodyStyle?.backgroundColor || '',
-    computedBgVar: htmlStyle.getPropertyValue('--background') || '',
+    computedBgVar: bgVar,
     pluginOverlay: detectHostPluginThemeOverlay(document)
   });
 }
@@ -7259,21 +7272,15 @@ function bootstrapLayer2(): void {
     }
   };
 
-  // 监听器全程保留：宿主模式跟随深浅变化，非宿主模式在检测到官方插件主题覆盖层（v2.38+ overlay）时自动礼让并在退出后自动还原。
-  let hostThemeSyncTimer: number | null = null;
-  const scheduleHostThemeSync = () => {
+  // 监听器全程保留：宿主模式即时同步深浅变化，非宿主模式在检测到官方插件主题覆盖层（v2.38+ overlay）时自动礼让并在退出后自动还原。
+  const syncHostDarkTheme = () => {
     if (disposed || applyingPrismTheme) return;
-    if (hostThemeSyncTimer !== null) window.clearTimeout(hostThemeSyncTimer);
-    hostThemeSyncTimer = window.setTimeout(() => {
-      hostThemeSyncTimer = null;
-      if (disposed || applyingPrismTheme) return;
-      const overlayNow = detectHostPluginThemeOverlay(document).active;
-      if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow) {
-        syncLayer2ThemeState();
-      }
-    }, 60);
+    const overlayNow = detectHostPluginThemeOverlay(document).active;
+    if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow) {
+      syncLayer2ThemeState();
+    }
   };
-  const themeObs = new MutationObserver(scheduleHostThemeSync);
+  const themeObs = new MutationObserver(syncHostDarkTheme);
   const rootThemeAttrs = ['class', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview'];
   if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: rootThemeAttrs });
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [...rootThemeAttrs, 'style'] });
@@ -7284,7 +7291,7 @@ function bootstrapLayer2(): void {
       const nodes = [...Array.from(rec.addedNodes), ...Array.from(rec.removedNodes)];
       for (const node of nodes) {
         if (node instanceof Element && node.tagName === 'STYLE' && !(node.id || '').startsWith('agy-prism-')) {
-          scheduleHostThemeSync();
+          syncHostDarkTheme();
           return;
         }
       }
@@ -7292,15 +7299,11 @@ function bootstrapLayer2(): void {
   });
   if (document.head) headThemeObs.observe(document.head, { childList: true });
   const schemeMql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  schemeMql?.addEventListener?.('change', scheduleHostThemeSync);
+  schemeMql?.addEventListener?.('change', syncHostDarkTheme);
   disposers.push(() => {
-    if (hostThemeSyncTimer !== null) {
-      window.clearTimeout(hostThemeSyncTimer);
-      hostThemeSyncTimer = null;
-    }
     themeObs.disconnect();
     headThemeObs.disconnect();
-    schemeMql?.removeEventListener?.('change', scheduleHostThemeSync);
+    schemeMql?.removeEventListener?.('change', syncHostDarkTheme);
   });
 
   // 5. Shadow DOM 隔离的右键菜单（双区增强关闭时，仍保留侧边栏分区树显式右键菜单）

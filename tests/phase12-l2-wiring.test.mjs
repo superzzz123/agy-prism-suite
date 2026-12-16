@@ -548,6 +548,7 @@ async function clientHarness(t, config = {}, configKey = '__AGY_PRISM_L2_CONFIG_
     isDarkPrismTheme: '(mode) => mode === "dark" || h.themes.isDarkPrismTheme(mode)',
     isLightPrismTheme: '(mode) => mode === "light" || h.themes.isLightPrismTheme(mode)',
     syncHostBodyThemeClass: 'h.fx.syncHostBodyThemeClass', resolveAccentPalette: 'h.fx.resolveAccentPalette',
+    detectHostPluginThemeOverlay: 'h.fx.detectHostPluginThemeOverlay', resolveHostColorDarkness: 'h.fx.resolveHostColorDarkness',
     resolveLayer2SurfacePalette: 'h.fx.resolveLayer2SurfacePalette', resolveOpaquePopupBg: 'h.fx.resolveOpaquePopupBg',
     buildFullHostThemeCss: 'h.fx.buildFullHostThemeCss',
     extractCleanMessageMarkdown: '(node) => h.menus.extractCleanMessageMarkdown(node)',
