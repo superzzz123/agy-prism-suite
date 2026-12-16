@@ -32,6 +32,20 @@ export interface HostToastAnchor {
   maxWidth: number;
 }
 
+export interface HostToastAction {
+  label: string;
+  primary?: boolean;
+  closeOnClick?: boolean;
+  onClick: () => void;
+}
+
+export interface HostToastShowOptions {
+  tone?: HostToastTone;
+  groupKey?: string | null;
+  durationMs?: number;
+  actions?: readonly HostToastAction[];
+}
+
 export interface HostToastOptions {
   isDark: () => boolean;
   accentPreset?: PrismAccentPreset;
@@ -423,6 +437,45 @@ function buildToastShadowCss(isDark: boolean, accentPreset?: PrismAccentPreset, 
     .toast-close:focus-visible {
       box-shadow: 0 0 0 2px ${accent.hex};
     }
+
+    .toast-actions {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 2px;
+    }
+
+    .toast-action {
+      appearance: none;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid ${borderBase};
+      background: ${closeHoverBg};
+      color: ${fg};
+      font: 600 11px/1 inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .toast-action.is-primary {
+      border-color: rgba(${accent.rgb}, 0.50);
+      background: rgba(${accent.rgb}, ${isDark ? '0.24' : '0.14'});
+      color: ${isDark ? '#f8fafc' : accent.hex};
+    }
+
+    .toast-action:hover,
+    .toast-action:focus-visible {
+      border-color: rgba(${accent.rgb}, 0.65);
+      background: rgba(${accent.rgb}, ${isDark ? '0.32' : '0.20'});
+      outline: none;
+    }
+
+    .toast-action:focus-visible {
+      box-shadow: 0 0 0 2px ${accent.hex};
+    }
   `;
 }
 
@@ -678,7 +731,7 @@ export class HostToastManager {
     }, removeDelay);
   }
 
-  public show(message: string): void {
+  public show(message: string, showOpts?: HostToastShowOptions): void {
     if (this.destroyed) return;
     const cleaned = message.trim();
     if (!cleaned) return;
@@ -686,9 +739,44 @@ export class HostToastManager {
     if (!this.stackEl) return;
 
     this.syncPosition();
-    const tone = classifyToastTone(cleaned);
-    const groupKey = resolveToastGroupKey(cleaned);
-    const durationMs = resolveToastDurationMs(cleaned, tone);
+    const tone = showOpts?.tone ?? classifyToastTone(cleaned);
+    const groupKey = showOpts?.groupKey !== undefined ? showOpts.groupKey : resolveToastGroupKey(cleaned);
+    const durationMs =
+      typeof showOpts?.durationMs === 'number' && Number.isFinite(showOpts.durationMs) && showOpts.durationMs > 0
+        ? Math.max(2000, Math.min(20_000, Math.round(showOpts.durationMs)))
+        : resolveToastDurationMs(cleaned, tone);
+    const actions = Array.isArray(showOpts?.actions) ? showOpts.actions.slice(0, 2) : [];
+    const announcementText =
+      actions.length > 0
+        ? `${cleaned} ${cdpT('（含快捷操作）', '(Actions available)')}`
+        : cleaned;
+
+    const bindActionButtons = (targetItem: HTMLDivElement, entryId: number) => {
+      targetItem.querySelector('.toast-actions')?.remove();
+      if (actions.length === 0) return;
+      const closeBtn = targetItem.querySelector('.toast-close');
+      const wrap = document.createElement('span');
+      wrap.className = 'toast-actions';
+      for (const act of actions) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `toast-action${act.primary ? ' is-primary' : ''}`;
+        btn.textContent = act.label;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          try {
+            act.onClick();
+          } finally {
+            if (act.closeOnClick !== false) {
+              this.dismiss(entryId, true);
+            }
+          }
+        });
+        wrap.appendChild(btn);
+      }
+      if (closeBtn) targetItem.insertBefore(wrap, closeBtn);
+      else targetItem.appendChild(wrap);
+    };
 
     // 若同组通知仍在展示（如「正在使用 AI 生成标题…」->「AI 已更新标题：…」），原地平滑升级
     const existing = groupKey ? this.entries.find((e) => !e.closing && e.groupKey === groupKey) : undefined;
@@ -700,9 +788,10 @@ export class HostToastManager {
       const msgEl = existing.el.querySelector<HTMLElement>('.toast-msg');
       if (iconEl) iconEl.innerHTML = this.renderIconMarkup(tone);
       if (msgEl) msgEl.textContent = cleaned;
+      bindActionButtons(existing.el, existing.id);
       this.openStack();
       this.armTimer(existing, durationMs);
-      this.announce(cleaned);
+      this.announce(announcementText);
       return;
     }
 
@@ -738,6 +827,8 @@ export class HostToastManager {
       previousFocus: prevFocus
     };
 
+    bindActionButtons(item, entry.id);
+
     item.addEventListener('pointerenter', () => this.pauseEntry(entry));
     item.addEventListener('pointerleave', () => this.resumeEntry(entry));
     item.addEventListener('focusin', () => this.pauseEntry(entry));
@@ -753,7 +844,7 @@ export class HostToastManager {
     this.stackEl.appendChild(item);
     this.openStack();
     this.armTimer(entry, durationMs);
-    this.announce(cleaned);
+    this.announce(announcementText);
   }
 
   public destroy(): void {

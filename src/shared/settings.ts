@@ -153,7 +153,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   },
   updates: {
     channel: 'release',
-    repoUrl: DEFAULT_PLUGIN_REPO_URL
+    repoUrl: DEFAULT_PLUGIN_REPO_URL,
+    autoCheck: true,
+    dismissedVersion: ''
   },
   agyCli: {
     installPromptDeferred: false,
@@ -526,7 +528,12 @@ export function mergeSettings(raw: unknown): PluginSettings {
     },
     updates: {
       channel: (updRaw.channel === 'main' ? 'main' : 'release') as PluginUpdateChannel,
-      repoUrl: normalizePluginRepoUrl(updRaw.repoUrl)
+      repoUrl: normalizePluginRepoUrl(updRaw.repoUrl),
+      autoCheck: bool(updRaw, 'autoCheck', d.updates.autoCheck),
+      dismissedVersion:
+        typeof updRaw.dismissedVersion === 'string'
+          ? updRaw.dismissedVersion.trim().slice(0, 64)
+          : d.updates.dismissedVersion
     },
     agyCli: {
       installPromptDeferred: bool(agyCliRaw, 'installPromptDeferred', d.agyCli.installPromptDeferred),

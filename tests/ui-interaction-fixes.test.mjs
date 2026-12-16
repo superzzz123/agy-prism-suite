@@ -479,3 +479,178 @@ test('4. 切换模型焦点滞留修复：切模后释放模型按钮焦点并�
   assert.match(clientSrc, /modelFocusGuardRef\?\.notifyModelSwitched\(\{ menuStillOpen: true \}\)/);
   assert.match(clientSrc, /modelFocusGuardRef\?\.notifyModelLabClosed\(wasSwitched\)/);
 });
+
+test('5. 插件自动更新检查与多端温和提示：6小时节流缓存、关闭零联网、忽略版本与三端接线验证', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+
+  const {
+    AUTO_UPDATE_CHECK_INTERVAL_MS,
+    checkPluginUpdateIfDue,
+    clearCachedPluginUpdateCheck,
+    isPluginUpdateDismissed,
+    readCachedPluginUpdateCheck,
+    readPluginUpdateState,
+    resolvePluginUpdateIdentity,
+    shouldRunAutoPluginUpdateCheck
+  } = await importTs('src/core/self-update.ts');
+  const { mergeSettings } = await importTs('src/shared/settings.ts');
+
+  // 5a. 设置默认值与归一化
+  const defSettings = mergeSettings({});
+  assert.equal(defSettings.updates.autoCheck, true, '默认应开启插件自动更新检查');
+  assert.equal(defSettings.updates.dismissedVersion, '');
+  const customSettings = mergeSettings({ updates: { autoCheck: false, dismissedVersion: '0.5.4' } });
+  assert.equal(customSettings.updates.autoCheck, false);
+  assert.equal(customSettings.updates.dismissedVersion, '0.5.4');
+
+  // 5b. 节流与退避纯函数校验
+  const t0 = 1_780_000_000_000;
+  assert.equal(
+    shouldRunAutoPluginUpdateCheck({ enabled: false, lastCheckedAtMs: null, lastFailedAtMs: null, nowMs: t0 }),
+    false,
+    '关闭自动检查开关时绝不发起自动检查'
+  );
+  assert.equal(
+    shouldRunAutoPluginUpdateCheck({ enabled: true, lastCheckedAtMs: null, lastFailedAtMs: null, nowMs: t0 }),
+    true
+  );
+  assert.equal(
+    shouldRunAutoPluginUpdateCheck({
+      enabled: true,
+      lastCheckedAtMs: t0 - 60_000,
+      lastFailedAtMs: null,
+      nowMs: t0
+    }),
+    false,
+    '6 小时节流窗内不得重复联网'
+  );
+  assert.equal(
+    shouldRunAutoPluginUpdateCheck({
+      enabled: true,
+      lastCheckedAtMs: t0 - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
+      lastFailedAtMs: null,
+      nowMs: t0
+    }),
+    true,
+    '超过 6 小时应允许重新检查'
+  );
+  assert.equal(
+    shouldRunAutoPluginUpdateCheck({
+      enabled: true,
+      lastCheckedAtMs: null,
+      lastFailedAtMs: t0 - 10 * 60_000,
+      nowMs: t0
+    }),
+    false,
+    '检查失败后 1 小时退避期内不应反复重试'
+  );
+
+  // 5c. 端到端缓存复用、忽略版本与新版本重新唤醒提示
+  const tmp = mkdtempSync(join(tmpdir(), 'agy-prism-autoupdate-'));
+  const pluginDir = join(tmp, 'plugin');
+  const dataDir = join(tmp, 'data');
+  try {
+    mkdirSync(join(pluginDir, 'dist'), { recursive: true });
+    writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'agy-prism-suite', version: '0.5.3' }), 'utf8');
+    writeFileSync(join(pluginDir, 'package.json'), JSON.stringify({ name: 'agy-prism-suite', version: '0.5.3' }), 'utf8');
+    writeFileSync(join(pluginDir, 'dist', 'build-meta.json'), JSON.stringify({ version: '0.5.3', commit: 'aaaa111' }), 'utf8');
+
+    let fetchCount = 0;
+    const mockFetch = async (url) => {
+      fetchCount += 1;
+      if (String(url).includes('/releases?per_page=10')) {
+        return new Response(
+          JSON.stringify([
+            {
+              tag_name: 'v0.5.4',
+              name: 'v0.5.4 交互体验优化',
+              published_at: '2026-12-16T08:00:00Z',
+              html_url: 'https://github.com/superzzz123/agy-prism-suite/releases/tag/v0.5.4',
+              body: '### 优化\n- 修复输入框白块与焦点滞留\n- 新增更新提醒',
+              assets: []
+            }
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    // 开关关闭时：绝不发起网络请求
+    const offRes = await checkPluginUpdateIfDue(pluginDir, dataDir, {
+      settings: mergeSettings({ updates: { autoCheck: false } }),
+      nowMs: t0,
+      deps: { fetchImpl: mockFetch }
+    });
+    assert.equal(offRes.checked, false);
+    assert.equal(fetchCount, 0);
+    assert.equal(offRes.notice, null);
+
+    // 首次到期检查：发起网络请求、持久化缓存并返回 notice
+    const first = await checkPluginUpdateIfDue(pluginDir, dataDir, {
+      settings: mergeSettings({ updates: { autoCheck: true } }),
+      nowMs: t0,
+      deps: { fetchImpl: mockFetch }
+    });
+    assert.equal(first.checked, true);
+    assert.equal(first.fromCache, false);
+    assert.equal(fetchCount, 1);
+    assert.ok(first.notice, '发现 v0.5.4 时应生成轻量 notice');
+    assert.equal(first.notice.versionId, '0.5.4');
+    assert.equal(first.notice.currentVersion, '0.5.3');
+    assert.equal(resolvePluginUpdateIdentity(first.result), '0.5.4');
+
+    // 本地只读缓存命中
+    const localState = readPluginUpdateState(pluginDir, defSettings);
+    const cached = readCachedPluginUpdateCheck(dataDir, localState);
+    assert.ok(cached && cached.hasUpdate && cached.latestVersion === '0.5.4');
+
+    // 10 分钟后再次调用：直接复用缓存，零网络请求
+    const second = await checkPluginUpdateIfDue(pluginDir, dataDir, {
+      settings: mergeSettings({ updates: { autoCheck: true } }),
+      nowMs: t0 + 10 * 60_000,
+      deps: { fetchImpl: mockFetch }
+    });
+    assert.equal(second.checked, false);
+    assert.equal(second.fromCache, true);
+    assert.equal(fetchCount, 1);
+    assert.equal(second.notice?.versionId, '0.5.4');
+
+    // 用户忽略 v0.5.4 后不再提示
+    assert.equal(isPluginUpdateDismissed(first.result, '0.5.4'), true);
+    assert.equal(isPluginUpdateDismissed(first.result, 'v0.5.4'), true);
+    const dismissed = await checkPluginUpdateIfDue(pluginDir, dataDir, {
+      settings: mergeSettings({ updates: { autoCheck: true, dismissedVersion: '0.5.4' } }),
+      nowMs: t0 + 20 * 60_000,
+      deps: { fetchImpl: mockFetch }
+    });
+    assert.equal(dismissed.notice, null, '已忽略的目标版本不应再弹出提示');
+
+    // 清理缓存后本地只读返回 null
+    clearCachedPluginUpdateCheck(dataDir);
+    assert.equal(readCachedPluginUpdateCheck(dataDir, localState), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // 5d. 三端 UI 与桥接静态接线检查
+  const serverSrc = readFileSync(join(ROOT, 'src/mcp/server.ts'), 'utf8');
+  const appSrc = readFileSync(join(ROOT, 'src/app-ui/app.ts'), 'utf8');
+  const settingsViewSrc = readFileSync(join(ROOT, 'src/app-ui/settings-view.ts'), 'utf8');
+  const toastSrc = readFileSync(join(ROOT, 'src/cdp-layer/host-toast.ts'), 'utf8');
+  const homeStudioSrc = readFileSync(join(ROOT, 'src/cdp-layer/home-studio.ts'), 'utf8');
+  const sidecarSrc = readFileSync(join(ROOT, 'src/cdp-layer/sidecar.ts'), 'utf8');
+  const clientSrc = readFileSync(join(ROOT, 'src/cdp-layer/injected-client.ts'), 'utf8');
+
+  assert.match(serverSrc, /'set_auto_check',\s*'dismiss_update'/);
+  assert.match(serverSrc, /readCachedPluginUpdateCheck/);
+  assert.match(appSrc, /hydrateOverviewPluginUpdate/);
+  assert.match(appSrc, /plugin-update-banner/);
+  assert.match(settingsViewSrc, /id="plugin-auto-check-toggle"/);
+  assert.match(toastSrc, /export interface HostToastShowOptions/);
+  assert.match(homeStudioSrc, /data-open-plugin-update="1"/);
+  assert.match(sidecarSrc, /pollPluginUpdateCheck/);
+  assert.match(sidecarSrc, /case 'dismiss_plugin_update':/);
+  assert.match(clientSrc, /action\.type === 'plugin_update_available'/);
+});

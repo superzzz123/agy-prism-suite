@@ -7,6 +7,7 @@
 
 import { cdpT, isCdpEnglish } from '../i18n/cdp-i18n.js';
 import type {
+  PluginUpdateNotice,
   PrismAccentPreset,
   PrismAmbientIntensity,
   PrismCornerStyle,
@@ -62,6 +63,7 @@ export interface HomeStudioWorkspaceContext {
   totalSessions?: number;
   activeModelName?: string;
   recentSessions?: HomeStudioRecentSession[];
+  pluginUpdate?: PluginUpdateNotice | null;
 }
 
 /** 判断当前路由是否应展示新建空白对话光学工作台的输入信号。@author wangrong */
@@ -129,6 +131,7 @@ export interface HomeStudioOptions {
   onRequestStats: (range: HomeStudioRange) => Promise<HomeStudioStatsPayload | null>;
   onRefreshQuota?: () => void;
   onSwitchSession?: (conversationId: string) => void;
+  onOpenPluginUpdate?: (notice: PluginUpdateNotice) => void;
   /** 共享 DOM 观察总线，用于在新建空白页活跃期间即时感知宿主弹层挂载与卸载。 */
   domBus?: PrismDomBus | null;
   /** 当工作台卡片展开/收起或离场需要同步隐藏或还原宿主原生欢迎区时触发。 */
@@ -916,6 +919,11 @@ export function buildHomeStudioCss(
       border-color: rgba(${accent.rgb}, 0.48);
       background: ${pal.isDark ? `rgba(${accent.rgb}, 0.14)` : `rgba(${accent.rgb}, 0.09)`};
       outline: none;
+    }
+    .hs-ctx-pill.is-update {
+      border-color: rgba(${accent.rgb}, ${pal.isDark ? '0.42' : '0.36'});
+      background: ${pal.isDark ? `rgba(${accent.rgb}, 0.14)` : `rgba(${accent.rgb}, 0.08)`};
+      color: ${pal.text};
     }
     .hs-ctx-dot {
       width: 6px;
@@ -2073,6 +2081,10 @@ export class PrismHomeStudioController {
       const cid = sessionBtn?.dataset.openSession;
       if (cid) {
         this.opts.onSwitchSession?.(cid);
+        return;
+      }
+      if (target?.closest?.('[data-open-plugin-update]') && this.workspaceCtx.pluginUpdate) {
+        this.opts.onOpenPluginUpdate?.(this.workspaceCtx.pluginUpdate);
       }
     });
   }
@@ -2204,6 +2216,18 @@ export class PrismHomeStudioController {
     if (typeof this.workspaceCtx.totalSessions === 'number' && this.workspaceCtx.totalSessions > 0) {
       pills.push(
         `<button type="button" class="hs-ctx-pill is-btn" data-goto-tab="recent" title="${escHtml(cdpT('查看最近会话并快速续聊', 'View recent chats'))}"><span class="hs-ctx-label">${escHtml(cdpT(`本地 ${this.workspaceCtx.totalSessions} 个会话`, `${this.workspaceCtx.totalSessions} local chats`))}</span></button>`
+      );
+    }
+    const upd = this.workspaceCtx.pluginUpdate;
+    if (upd && upd.latestVersion) {
+      const verLabel = upd.latestVersion.startsWith('v') || upd.latestVersion.startsWith('main@')
+        ? upd.latestVersion
+        : `v${upd.latestVersion}`;
+      const tipTitle = upd.highlights.length > 0
+        ? cdpT(`发现 Agy Prism Suite 新版本 ${verLabel}（当前 v${upd.currentVersion}）：${upd.highlights[0]}`, `Update available ${verLabel} (current v${upd.currentVersion}): ${upd.highlights[0]}`)
+        : cdpT(`发现 Agy Prism Suite 新版本 ${verLabel}（当前 v${upd.currentVersion}），点击查看详情`, `Agy Prism Suite ${verLabel} available (current v${upd.currentVersion}). Click to view.`);
+      pills.push(
+        `<button type="button" class="hs-ctx-pill is-btn is-update" data-open-plugin-update="1" title="${escHtml(tipTitle)}"><span class="hs-ctx-dot is-ok" aria-hidden="true"></span><span class="hs-ctx-label">${escHtml(cdpT(`新版本 ${verLabel}`, `Update ${verLabel}`))}</span></button>`
       );
     }
     this.ctxStripEl.innerHTML = pills.join('');

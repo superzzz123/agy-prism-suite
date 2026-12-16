@@ -71,6 +71,25 @@ export interface AgyCliSettings {
 export interface PluginUpdateSettings {
   channel: PluginUpdateChannel;
   repoUrl: string;
+  /** 是否开启定期自动检查插件新版本并给出温和提示（绝不静默下载或覆盖本地文件） */
+  autoCheck: boolean;
+  /** 用户已选择「忽略此版本」的目标版本标识（发布更新版本后会自动重新提示） */
+  dismissedVersion: string;
+}
+
+/** 用于宿主 Toast、首页工作台胶囊与看板横幅的轻量新版本提示摘要。 */
+export interface PluginUpdateNotice {
+  channel: PluginUpdateChannel;
+  versionId: string;
+  currentVersion: string;
+  latestVersion: string;
+  latestTag: string;
+  latestCommit?: string;
+  aheadCount: number;
+  releaseUrl: string;
+  canOneClickUpdate: boolean;
+  checkedAtMs: number;
+  highlights: string[];
 }
 
 export interface PluginUpdateEntry {
@@ -1488,6 +1507,7 @@ export interface OverviewPayload {
   layer2Status?: Layer2StatusInfo;
   agyFastUpstream?: AgyFastUpstreamState;
   pluginUpdateState?: PluginUpdateState;
+  pluginUpdateCachedCheck?: PluginUpdateCheckResult | null;
   localizationInfo?: LocalizationOverviewInfo;
   activeCustomLocalePack?: LocalePack | null;
   complianceChecks: Array<{

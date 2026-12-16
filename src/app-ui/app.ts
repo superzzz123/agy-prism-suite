@@ -148,6 +148,7 @@ let pluginUpdateTip = '';
 let repoUrlCopied = false;
 let repoUrlCopyTimer: number | null = null;
 let pluginUpdateReqSeq = 0;
+let pluginUpdateAutoCheckTriggered = false;
 let agyCliInstalling = false;
 let agyCliChecking = false;
 let agyCliCmdCopied = false;
@@ -522,6 +523,69 @@ function updateAppearancePatch(patch: Partial<Pick<PluginSettings['appearance'],
   return pending;
 }
 
+function resolveUpdateVersionId(check: PluginUpdateCheckResult | null | undefined): string {
+  if (!check || !check.ok || !check.hasUpdate) return '';
+  if (check.channel === 'main') {
+    const sha = (check.latestCommit || '').trim().slice(0, 7);
+    if (sha) return `main@${sha}`;
+    return (check.latestVersion || check.latestTag || 'main').trim();
+  }
+  return (check.latestVersion || check.latestTag || '').trim().replace(/^v/i, '');
+}
+
+function isPendingPluginUpdate(
+  check: PluginUpdateCheckResult | null | undefined,
+  data: OverviewPayload | null | undefined
+): boolean {
+  if (!check || !check.ok || !check.hasUpdate) return false;
+  const dismissed = (data?.settings.updates?.dismissedVersion || '').trim();
+  if (!dismissed) return true;
+  const verId = resolveUpdateVersionId(check);
+  if (!verId) return false;
+  if (dismissed === verId) return false;
+  if (check.channel === 'release' && dismissed.replace(/^v/i, '') === verId.replace(/^v/i, '')) return false;
+  return true;
+}
+
+function formatUpdateVersionBadge(check: PluginUpdateCheckResult): string {
+  const raw = (check.latestVersion || check.latestTag || '').trim();
+  if (!raw) return '';
+  return raw.startsWith('v') || raw.startsWith('main@') ? raw : `v${raw}`;
+}
+
+function hydrateOverviewPluginUpdate(payload: OverviewPayload): void {
+  const cached = payload.pluginUpdateCachedCheck;
+  if (cached && cached.ok && cached.channel === (payload.settings.updates?.channel || 'release')) {
+    if (!pluginUpdateCheck || cached.checkedAtMs >= pluginUpdateCheck.checkedAtMs) {
+      pluginUpdateCheck = cached;
+    }
+  }
+  if (pluginUpdateAutoCheckTriggered) return;
+  if (payload.settings.updates?.autoCheck === false) return;
+  pluginUpdateAutoCheckTriggered = true;
+  window.setTimeout(() => {
+    if (pluginUpdateChecking || pluginUpdateApplying) return;
+    if (overview?.settings.updates?.autoCheck === false) return;
+    void (async () => {
+      try {
+        const res = await callAppTool<{
+          ok?: boolean;
+          result?: PluginUpdateCheckResult | null;
+        }>('app_plugin_update', {
+          action: 'check_update',
+          auto: true
+        });
+        if (res?.ok && res.result?.ok) {
+          pluginUpdateCheck = res.result;
+          renderWhenIdle();
+        }
+      } catch {
+        // 自动检查失败静默容错，绝不弹错打扰用户
+      }
+    })();
+  }, 600);
+}
+
 function hydrateOverviewAnalytics(payload: OverviewPayload): void {
   const richUsage = payload.richUsage;
   if (payload.settings.modules.usageDashboard === false || !richUsage || richUsage.range !== usageRange) return;
@@ -670,6 +734,7 @@ async function refreshOverview(
       overview = { ...data, settings: preserveOptimisticAppearance(data.settings, appearanceVersion) };
       syncModuleGates();
       hydrateOverviewAnalytics(overview);
+      hydrateOverviewPluginUpdate(overview);
       if (data.activeCustomLocalePack) {
         registerLocalePack(data.activeCustomLocalePack);
       }
@@ -1598,14 +1663,34 @@ function render(): void {
   root.classList.toggle('is-quota-shell', isQuotaTab);
   document.documentElement?.classList?.toggle('ps-lock-viewport', isQuotaTab);
 
-  const tabs: Array<{ id: DashboardTabId; label: string }> = [
+  const hasPendingUpdate = isPendingPluginUpdate(pluginUpdateCheck, overview);
+  const tabs: Array<{ id: DashboardTabId; label: string; dot?: boolean }> = [
     { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
     { id: 'quota', label: uiText('tab.defaultModel', undefined, '默认模型') },
-    { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置') }
+    { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置'), dot: hasPendingUpdate }
   ];
 
+  const updateBannerHtml =
+    hasPendingUpdate && pluginUpdateCheck && activeTab === 'overview'
+      ? `
+        <div id="plugin-update-banner" class="ps-update-banner" role="status">
+          <div class="ps-update-banner-copy">
+            <span class="ps-update-banner-title">
+              <span class="ps-update-banner-dot" aria-hidden="true"></span>
+              <span>${esc(uiText('set.update.bannerTitle', { latest: formatUpdateVersionBadge(pluginUpdateCheck) }, `发现 Agy Prism Suite 新版本 ${formatUpdateVersionBadge(pluginUpdateCheck)}`))}</span>
+            </span>
+            <span class="ps-update-banner-meta">${esc(uiText('set.update.bannerMeta', { cur: pluginUpdateCheck.currentVersion }, `当前运行 v${pluginUpdateCheck.currentVersion}，前往「偏好设置 → 关于」查看完整更新内容或一键升级`))}</span>
+          </div>
+          <div class="ps-update-banner-actions">
+            <button type="button" id="plugin-update-banner-open" class="ps-btn ps-btn-primary ps-btn-xs">${esc(uiText('set.update.bannerAction', undefined, '查看更新'))}</button>
+            <button type="button" id="plugin-update-banner-dismiss" class="ps-btn ps-btn-ghost ps-btn-xs">${esc(uiText('set.update.bannerDismiss', undefined, '忽略此版'))}</button>
+          </div>
+        </div>
+      `
+      : '';
+
   let bodyHtml = '';
-  if (activeTab === 'overview') bodyHtml = renderOverviewTab(overview);
+  if (activeTab === 'overview') bodyHtml = `${updateBannerHtml}${renderOverviewTab(overview)}`;
   else if (activeTab === 'quota') bodyHtml = renderQuotaTab(overview);
   else {
     bodyHtml = renderSettingsView({
@@ -3610,6 +3695,50 @@ function bindEvents(data: OverviewPayload): void {
   document.getElementById('plugin-confirm-force-update-btn')?.addEventListener('click', () => {
     void runPluginUpdateApply(true);
   });
+
+  document.getElementById('plugin-auto-check-toggle')?.addEventListener('change', async (ev) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    const nextEnabled = Boolean(input.checked);
+    const appearanceVersion = appearanceRequestSeq;
+    try {
+      const res = await callAppTool<{ ok: boolean; settings?: PluginSettings }>('app_plugin_update', {
+        action: 'set_auto_check',
+        autoCheck: nextEnabled
+      });
+      if (res?.ok && res.settings && overview) {
+        overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+      }
+    } catch {
+      input.checked = !nextEnabled;
+    }
+    renderWhenIdle();
+  });
+
+  document.getElementById('plugin-update-banner-open')?.addEventListener('click', () => {
+    activeTab = 'settings';
+    settingsSection = 'about';
+    settingsSearchQuery = '';
+    render();
+    document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  document.getElementById('plugin-update-banner-dismiss')?.addEventListener('click', async () => {
+    const verId = resolveUpdateVersionId(pluginUpdateCheck);
+    if (!verId) return;
+    const appearanceVersion = appearanceRequestSeq;
+    try {
+      const res = await callAppTool<{ ok: boolean; settings?: PluginSettings }>('app_plugin_update', {
+        action: 'dismiss_update',
+        dismissedVersion: verId
+      });
+      if (res?.ok && res.settings && overview) {
+        overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+      }
+    } catch {
+      // 忽略瞬态失败
+    }
+    renderWhenIdle();
+  });
 }
 
 app.ontoolinput = () => {
@@ -3629,6 +3758,7 @@ app.ontoolresult = (result) => {
   overview = { ...payload, settings: preserveOptimisticAppearance(payload.settings, null) };
   syncModuleGates();
   hydrateOverviewAnalytics(overview);
+  hydrateOverviewPluginUpdate(overview);
   const req = payload.activeTab;
   if (req === 'hooks' || req === 'diagnostics') {
     activeTab = 'settings';

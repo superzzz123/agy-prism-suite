@@ -97,7 +97,7 @@ export function nextTabIndex(index: number, count: number, key: string): number 
 }
 
 export function renderWorkbenchHeader(opts: {
-  tabs: ReadonlyArray<{ id: string; label: string }>;
+  tabs: ReadonlyArray<{ id: string; label: string; dot?: boolean }>;
   activeTab: string;
   syncedAt: string;
   themeLabelText: string;
@@ -124,7 +124,7 @@ export function renderWorkbenchHeader(opts: {
         ${tabs
           .map(
             (t) =>
-              `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}" id="ps-tab-${esc(t.id)}" role="tab" aria-controls="tab-content" aria-selected="${activeTab === t.id}" tabindex="${activeTab === t.id ? 0 : -1}">${esc(t.label)}</button>`
+              `<button type="button" class="ps-tab-btn tab-btn${activeTab === t.id ? ' is-active' : ''}" data-tab="${esc(t.id)}" id="ps-tab-${esc(t.id)}" role="tab" aria-controls="tab-content" aria-selected="${activeTab === t.id}" tabindex="${activeTab === t.id ? 0 : -1}"><span>${esc(t.label)}</span>${t.dot ? '<span class="ps-tab-dot" aria-hidden="true"></span>' : ''}</button>`
           )
           .join('')}
       </nav>

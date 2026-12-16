@@ -652,6 +652,16 @@ export function renderSettingsSidebar(
   const version = `v${data.pluginVersion || '0.3.0'}`;
   const repoUrl = data.pluginUpdateState?.repoUrl || data.settings.updates?.repoUrl || 'https://github.com/superzzz123/agy-prism-suite';
   const hasUpdate = Boolean(ctx?.pluginUpdateCheck?.ok && ctx.pluginUpdateCheck.hasUpdate);
+  const dismissedVer = (data.settings.updates?.dismissedVersion || '').trim();
+  const latestVerId = ctx?.pluginUpdateCheck?.channel === 'main'
+    ? (ctx.pluginUpdateCheck.latestCommit ? `main@${ctx.pluginUpdateCheck.latestCommit.slice(0, 7)}` : ctx.pluginUpdateCheck.latestVersion)
+    : (ctx?.pluginUpdateCheck?.latestVersion || '').replace(/^v/i, '');
+  const showUpdateDot = Boolean(
+    hasUpdate &&
+      (!dismissedVer ||
+        (dismissedVer !== latestVerId &&
+          dismissedVer.replace(/^v/i, '') !== latestVerId.replace(/^v/i, '')))
+  );
   const updateBusy = Boolean(ctx?.pluginUpdateChecking || ctx?.pluginUpdateApplying);
   const st = (key: string) => settingsText(ctx, key, '', {}, data);
   // 运行诊断统一由概览页「运行状态」卡片进入，不再在左侧栏增加单独菜单。
@@ -672,7 +682,7 @@ export function renderSettingsSidebar(
     { id: 'fast', label: st('set.search.fast'), icon: 'zap' },
     { id: 'core', label: st('set.search.core'), icon: 'activity' },
     { id: 'backup', label: st('set.search.backup'), icon: 'download' },
-    { id: 'about', label: st('set.search.about'), icon: 'info', dividerBefore: true, dot: hasUpdate ? 'ok' : undefined }
+    { id: 'about', label: st('set.search.about'), icon: 'info', dividerBefore: true, dot: showUpdateDot ? 'ok' : undefined }
   ];
 
   return `
@@ -705,7 +715,7 @@ ${item.badge ? `<span class="ps-nav-badge ps-mono ps-tabular">${esc(item.badge)}
 <div class="ps-sidebar-foot-top ps-mono">
 <span>Agy Prism Suite</span>
 <span class="ps-sidebar-ver-wrap">
-${hasUpdate ? renderPsStatusDot('ok', st('set.update.badgeAvailable'), esc) : ''}
+${showUpdateDot ? renderPsStatusDot('ok', st('set.update.badgeAvailable'), esc) : ''}
 <span>${esc(version)}</span>
 </span>
 </div>
@@ -3883,6 +3893,21 @@ ${entriesHtml}
     }
   }
 
+  const autoCheckEnabled = data.settings.updates?.autoCheck !== false;
+  const autoCheckRowHtml = renderPsSettingRow({
+    label: st('set.update.autoCheckTitle'),
+    meta: st('set.update.autoCheckMeta'),
+    borderTop: true,
+    actionHtml: renderPsSwitch({
+      label: st('set.update.autoCheckTitle'),
+      checked: autoCheckEnabled,
+      disabled: busy,
+      extraAttr: ' id="plugin-auto-check-toggle"',
+      esc
+    }),
+    esc
+  });
+
   const repoRowHtml = includeRepoRow
     ? renderPsSettingRow({
         label: st('set.update.repoTitle'),
@@ -3950,6 +3975,7 @@ ${showForceInTopActions ? renderPsActionButton({
       esc
     })}
 ${panelBlocks.length > 0 ? `<section id="plugin-update-panel" class="ps-update-panel">${panelBlocks.join('')}</section>` : ''}
+${autoCheckRowHtml}
 ${repoRowHtml}
 ${showUpdateTip ? `<div id="plugin-update-tip" class="ps-update-tip">${esc(pluginUpdateTip || '')}</div>` : ''}
 `

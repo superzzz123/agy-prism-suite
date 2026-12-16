@@ -52,8 +52,9 @@ import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
-import { loadSettings, resolveDataDir } from '../shared/settings.js';
-import type { AutoTitleEffort, ConversationRunState, FileQuickLookMode, Layer2StatusInfo, MascotSpecies, PluginSettings, QuoteChipItem, RadarSessionState, SessionListItem, SessionMetaOverride, SessionTaxonomyStore } from '../shared/types.js';
+import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
+import { checkPluginUpdateIfDue } from '../core/self-update.js';
+import type { AutoTitleEffort, ConversationRunState, FileQuickLookMode, Layer2StatusInfo, MascotSpecies, PluginSettings, PluginUpdateNotice, QuoteChipItem, RadarSessionState, SessionListItem, SessionMetaOverride, SessionTaxonomyStore } from '../shared/types.js';
 import { formatManualLaunchCommand, resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
 
 interface RecentEmptySessionRecord {
@@ -372,6 +373,75 @@ let lastLowQuotaNotifyMs = 0;
 let quickRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let mascotQueriesInFlight = 0;
 let mascotPrewarmAllowed = false;
+let updateCheckInFlight = false;
+let latestPluginUpdateNotice: PluginUpdateNotice | null = null;
+let lastToastedUpdateVersionId = '';
+let initialUpdateCheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+function resolvePluginRootDir(): string {
+  const candidates = [resolve(__dirname, '..'), resolve(__dirname, '../..'), process.cwd()];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'plugin.json'))) return dir;
+  }
+  return resolve(__dirname, '..');
+}
+
+function broadcastPluginUpdateNotice(notice: PluginUpdateNotice | null, notifyToast: boolean): void {
+  for (const session of activeSessions.values()) {
+    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+    const payload = {
+      type: 'plugin_update_available',
+      docGen: session.docGen,
+      notice,
+      notifyToast
+    };
+    try {
+      session.send('Runtime.evaluate', {
+        expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify(payload)})`,
+        ...ctxArg,
+        silent: true
+      });
+    } catch {
+      // 单窗口发送失败不影响其余窗口
+    }
+  }
+}
+
+async function pollPluginUpdateCheck(): Promise<void> {
+  if (updateCheckInFlight || exiting) return;
+  updateCheckInFlight = true;
+  try {
+    const settings = loadSettings(dataDir);
+    if (settings.updates?.autoCheck === false) {
+      if (latestPluginUpdateNotice) {
+        latestPluginUpdateNotice = null;
+        broadcastPluginUpdateNotice(null, false);
+      }
+      return;
+    }
+    const outcome = await checkPluginUpdateIfDue(resolvePluginRootDir(), dataDir, {
+      settings,
+      force: false
+    });
+    const nextNotice = outcome.notice;
+    const prevVer = latestPluginUpdateNotice?.versionId || '';
+    const nextVer = nextNotice?.versionId || '';
+    latestPluginUpdateNotice = nextNotice;
+    if (nextNotice && activeSessions.size > 0) {
+      const shouldToast = Boolean(nextVer && nextVer !== lastToastedUpdateVersionId);
+      if (shouldToast) lastToastedUpdateVersionId = nextVer;
+      if (shouldToast || prevVer !== nextVer) {
+        broadcastPluginUpdateNotice(nextNotice, shouldToast);
+      }
+    } else if (!nextNotice && prevVer) {
+      broadcastPluginUpdateNotice(null, false);
+    }
+  } catch {
+    // 后台更新检查异常静默忽略，绝不影响 Sidecar 主循环
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
 
 function resolveClientBundlePath(): string {
   const adjacent = resolve(__dirname, 'cdp-client.js');
@@ -973,6 +1043,30 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       true,
       uiLocale
     );
+    if (latestPluginUpdateNotice) {
+      const cachedNotice = latestPluginUpdateNotice;
+      const shouldToastNow = Boolean(cachedNotice.versionId && cachedNotice.versionId !== lastToastedUpdateVersionId);
+      if (shouldToastNow) lastToastedUpdateVersionId = cachedNotice.versionId;
+      setTimeout(() => {
+        const curSession = activeSessions.get(target.id);
+        if (!curSession || curSession.docGen !== docGen || !latestPluginUpdateNotice) return;
+        const ctxArg = curSession.mainContextId !== null ? { contextId: curSession.mainContextId } : {};
+        try {
+          curSession.send('Runtime.evaluate', {
+            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+              type: 'plugin_update_available',
+              docGen: curSession.docGen,
+              notice: latestPluginUpdateNotice,
+              notifyToast: shouldToastNow
+            })})`,
+            ...ctxArg,
+            silent: true
+          });
+        } catch {
+          // 忽略新窗口瞬时未就绪异常
+        }
+      }, 1200).unref?.();
+    }
     if (latestSettings.layer2Cdp.mascot && latestSettings.layer2Cdp.mascotPrewarm) {
       // 窗口连接后后台零 Token 预热常驻流式 agy Worker，消除首次快聊 ~5s 冷启动
       try {
@@ -1861,6 +1955,15 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         });
         return;
       }
+      case 'dismiss_plugin_update': {
+        const verId = typeof body.versionId === 'string' ? body.versionId.trim().slice(0, 64) : '';
+        if (verId) {
+          saveSettings(storageDir, { updates: { dismissedVersion: verId } });
+        }
+        latestPluginUpdateNotice = null;
+        broadcastPluginUpdateNotice(null, false);
+        return;
+      }
       case 'home_studio_stats': {
         const rawRange = typeof body.range === 'string' ? body.range : '30d';
         const range = rawRange === '7d' || rawRange === '30d' || rawRange === 'all' ? rawRange : '30d';
@@ -2658,6 +2761,8 @@ function gracefulExit(reason = 'signal'): void {
   stopTaxonomyWatcher?.(); stopTaxonomyWatcher = null;
   if (quickRetryTimer) clearTimeout(quickRetryTimer);
   quickRetryTimer = null;
+  if (initialUpdateCheckTimer) clearTimeout(initialUpdateCheckTimer);
+  initialUpdateCheckTimer = null;
   disposeMascotWarmSession();
   detachAll();
   setTimeout(() => process.exit(0), 140).unref?.();
@@ -2818,6 +2923,11 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
     } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
   });
   void pollLoop();
+  initialUpdateCheckTimer = setTimeout(() => {
+    initialUpdateCheckTimer = null;
+    void pollPluginUpdateCheck();
+  }, 8000);
+  initialUpdateCheckTimer.unref?.();
   bgIntervals.push(
     setInterval(() => {
       void pollLoop();
@@ -2830,7 +2940,10 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
     }, 1200),
     setInterval(() => {
       void pollRadarAndQuotaAlerts();
-    }, 30_000)
+    }, 30_000),
+    setInterval(() => {
+      void pollPluginUpdateCheck();
+    }, 30 * 60_000)
   );
 
 }

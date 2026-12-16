@@ -39,6 +39,7 @@ import type {
   ModelQuotaItem,
   PerformanceSettings,
   PluginSettings,
+  PluginUpdateNotice,
   PrismAccentPreset,
   PrismAuroraColorPreset,
   PrismThemeMode,
@@ -239,6 +240,7 @@ type Layer2Action = Record<string, unknown> & {
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
+  | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
 
 // 并行控制器尚未声明主题字段时仍保持结构兼容，构造选项继续按各自契约检查。
@@ -3335,6 +3337,9 @@ function bootstrapLayer2(): void {
     onSwitchSession: (conversationId) => {
       switchSession(conversationId);
     },
+    onOpenPluginUpdate: (notice) => {
+      void openPluginUpdateDestination(notice);
+    },
     onNativeOverlayStateChange: (suppress) => {
       const composer = findMainComposerAndEditor(null).composer;
       applyNativeHomeSuppression(suppress, composer);
@@ -3359,6 +3364,53 @@ function bootstrapLayer2(): void {
     homeStudioCtrl.dispose();
     restoreNativeHomeWelcome();
   });
+
+  let latestPluginUpdateNotice: PluginUpdateNotice | null = null;
+  let lastToastedUpdateVersionId = '';
+
+  const openPluginUpdateDestination = async (notice: PluginUpdateNotice) => {
+    const verLabel =
+      notice.latestVersion.startsWith('v') || notice.latestVersion.startsWith('main@')
+        ? notice.latestVersion
+        : `v${notice.latestVersion}`;
+    if (notice.releaseUrl) {
+      await openUrlInDefaultBrowser(
+        notice.releaseUrl,
+        null,
+        cdpT(
+          '已打开 {ver} 更新详情；也可在 Prism 面板「偏好设置 → 关于」中一键升级',
+          'Opened {ver} release notes. You can also update in Prism Preferences → About.',
+          { ver: verLabel }
+        )
+      );
+      return;
+    }
+    showHostToast(
+      cdpT(
+        '发现新版本 {ver}，请前往 Prism 面板「偏好设置 → 关于」一键升级',
+        'Update {ver} available. Open Prism Preferences → About to update.',
+        { ver: verLabel }
+      )
+    );
+  };
+
+  const dismissPluginUpdateNotice = (versionId: string) => {
+    latestPluginUpdateNotice = null;
+    syncHomeStudioWorkspaceContext();
+    if (typeof window.__agyPrismLayer2Bridge === 'function' && versionId) {
+      try {
+        window.__agyPrismLayer2Bridge(
+          JSON.stringify({
+            docGen: CFG.docGen,
+            type: 'dismiss_plugin_update',
+            versionId
+          })
+        );
+      } catch {
+        // 忽略桥接瞬态异常
+      }
+    }
+  };
 
   /** 从主窗口顶部标题栏提取面包屑中的工作区名、会话标题与顶栏底边高度。 */
   const extractConversationHeaderInfo = (): { workspaceName: string; headerTitle: string; headerBottom: number } => {
@@ -3457,7 +3509,8 @@ function bootstrapLayer2(): void {
       branch,
       totalSessions: sessions.length,
       activeModelName,
-      recentSessions
+      recentSessions,
+      pluginUpdate: latestPluginUpdateNotice
     });
   };
 
@@ -7435,6 +7488,46 @@ function bootstrapLayer2(): void {
     if (action.type === 'localization_updated') {
       syncLayer2LocalizationState(action.localization, action.customLocalePack);
       return { ok: true, message: 'localization_updated' };
+    }
+    if (action.type === 'plugin_update_available') {
+      const nextNotice = (action.notice as PluginUpdateNotice | null | undefined) ?? null;
+      latestPluginUpdateNotice = nextNotice;
+      syncHomeStudioWorkspaceContext();
+      if (nextNotice && action.notifyToast && lastToastedUpdateVersionId !== nextNotice.versionId) {
+        lastToastedUpdateVersionId = nextNotice.versionId;
+        const verLabel =
+          nextNotice.latestVersion.startsWith('v') || nextNotice.latestVersion.startsWith('main@')
+            ? nextNotice.latestVersion
+            : `v${nextNotice.latestVersion}`;
+        hostToast.show(
+          cdpT(
+            'Agy Prism Suite 发现新版本 {latest}（当前 v{cur}）',
+            'Agy Prism Suite {latest} available (current v{cur})',
+            { latest: verLabel, cur: nextNotice.currentVersion }
+          ),
+          {
+            tone: 'info',
+            groupKey: 'plugin-update',
+            durationMs: 10_000,
+            actions: [
+              {
+                label: cdpT('查看更新', 'View'),
+                primary: true,
+                onClick: () => {
+                  void openPluginUpdateDestination(nextNotice);
+                }
+              },
+              {
+                label: cdpT('忽略此版', 'Ignore'),
+                onClick: () => {
+                  dismissPluginUpdateNotice(nextNotice.versionId);
+                }
+              }
+            ]
+          }
+        );
+      }
+      return { ok: true, message: 'plugin_update_notified' };
     }
     if (action.type === 'taxonomy_updated') {
       if (action.taxonomy) {

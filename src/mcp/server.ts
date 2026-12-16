@@ -61,8 +61,12 @@ import { copyTextToSystemClipboard, executeLocalFileAction, isAllowedRepoExterna
 import {
   applyPluginUpdate,
   checkPluginUpdate,
+  checkPluginUpdateIfDue,
+  clearCachedPluginUpdateCheck,
+  readCachedPluginUpdateCheck,
   readInstalledPluginVersion,
-  readPluginUpdateState
+  readPluginUpdateState,
+  saveCachedPluginUpdateCheck
 } from '../core/self-update.js';
 import {
   loadSettings,
@@ -475,12 +479,15 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_plugin_update',
     title: 'Plugin Self-Update & Repo Links',
-    description: '内部视图工具：读取本机插件版本与安装形态、手动检查 GitHub 远端更新与更新内容、执行一键安全更新或强制覆盖更新、切换更新渠道或安全打开官方 GitHub 仓库链接。',
+    description: '内部视图工具：读取本机插件版本与安装形态、手动或按节流策略检查 GitHub 远端更新与更新内容、执行一键安全更新或强制覆盖更新、切换更新渠道/自动检查开关/忽略指定版本或安全打开官方 GitHub 仓库链接。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['status', 'check_update', 'apply_update', 'set_channel', 'open_url', 'copy_url'] },
+        action: { type: 'string', enum: ['status', 'check_update', 'apply_update', 'set_channel', 'set_auto_check', 'dismiss_update', 'open_url', 'copy_url'] },
         channel: { type: 'string', enum: ['release', 'main'] },
+        auto: { type: 'boolean' },
+        autoCheck: { type: 'boolean' },
+        dismissedVersion: { type: 'string' },
         force: { type: 'boolean' },
         url: { type: 'string' }
       },
@@ -682,7 +689,11 @@ async function buildOverviewFresh(
     hookAudits: readRecentHookAudits(dataDir, 25),
     layer2Status: readLayer2Status(settings.layer2Cdp.enabled, uiLocale),
     agyFastUpstream: readAgyFastUpstreamState(pluginRoot),
-    pluginUpdateState: readPluginUpdateState(pluginRoot, settings),
+    ...(() => {
+      const pluginUpdateState = readPluginUpdateState(pluginRoot, settings);
+      const pluginUpdateCachedCheck = readCachedPluginUpdateCheck(dataDir, pluginUpdateState);
+      return { pluginUpdateState, pluginUpdateCachedCheck };
+    })(),
     localizationInfo: buildLocalizationOverviewInfo(dataDir),
     activeCustomLocalePack: settings.localization.enabled
       ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
@@ -1208,19 +1219,62 @@ startStdioMcpServer({
         }
         if (action === 'set_channel') {
           const nextChannel: PluginUpdateChannel = args.channel === 'main' ? 'main' : 'release';
-          const updated = saveSettings(dataDir, { updates: { channel: nextChannel } });
+          const updated = saveSettings(dataDir, { updates: { channel: nextChannel, dismissedVersion: '' } });
           lastPluginUpdateCheck = null;
+          clearCachedPluginUpdateCheck(dataDir);
           const state = readPluginUpdateState(pluginRoot, updated);
           return {
             content: [{ type: 'text', text: `channel=${nextChannel}` }],
             structuredContent: { ok: true, channel: nextChannel, settings: updated, state }
           };
         }
+        if (action === 'set_auto_check') {
+          const nextAutoCheck = args.autoCheck !== false;
+          const updated = saveSettings(dataDir, { updates: { autoCheck: nextAutoCheck } });
+          return {
+            content: [{ type: 'text', text: `autoCheck=${nextAutoCheck}` }],
+            structuredContent: { ok: true, autoCheck: nextAutoCheck, settings: updated }
+          };
+        }
+        if (action === 'dismiss_update') {
+          const ver = typeof args.dismissedVersion === 'string' ? args.dismissedVersion.trim().slice(0, 64) : '';
+          const updated = saveSettings(dataDir, { updates: { dismissedVersion: ver } });
+          return {
+            content: [{ type: 'text', text: `dismissed=${ver || 'none'}` }],
+            structuredContent: { ok: true, dismissedVersion: ver, settings: updated }
+          };
+        }
         if (action === 'check_update') {
+          if (args.auto === true) {
+            const outcome = await checkPluginUpdateIfDue(pluginRoot, dataDir, {
+              settings,
+              force: false
+            });
+            if (outcome.result?.ok) lastPluginUpdateCheck = outcome.result;
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: outcome.result?.ok
+                    ? (outcome.result.hasUpdate ? `update:${outcome.result.latestVersion}` : `latest:${outcome.result.currentVersion}`)
+                    : 'auto_check_skipped'
+                }
+              ],
+              structuredContent: {
+                ok: true,
+                auto: true,
+                checked: outcome.checked,
+                fromCache: outcome.fromCache,
+                result: outcome.result,
+                notice: outcome.notice
+              }
+            };
+          }
           const res = await checkPluginUpdate(pluginRoot, {
             channel: requestedChannel,
             settings
           });
+          saveCachedPluginUpdateCheck(dataDir, res);
           if (res.ok) lastPluginUpdateCheck = res;
           return {
             content: [{ type: 'text', text: res.ok ? (res.hasUpdate ? `update:${res.latestVersion}` : `latest:${res.currentVersion}`) : (res.error || 'check_failed') }],
@@ -1247,7 +1301,10 @@ startStdioMcpServer({
             settings,
             checkSnapshot: reusableCheck
           });
-          if (res.ok) lastPluginUpdateCheck = null;
+          if (res.ok) {
+            lastPluginUpdateCheck = null;
+            clearCachedPluginUpdateCheck(dataDir);
+          }
           return {
             content: [{ type: 'text', text: res.ok ? res.message : (res.error || 'update_failed') }],
             structuredContent: res,

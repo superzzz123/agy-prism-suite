@@ -35,6 +35,7 @@ import type {
   PluginUpdateChannel,
   PluginUpdateCheckResult,
   PluginUpdateEntry,
+  PluginUpdateNotice,
   PluginUpdateState
 } from '../shared/types.js';
 
@@ -2219,4 +2220,274 @@ async function applyPluginUpdateInternal(
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));
   }
+}
+
+export const UPDATE_CHECK_CACHE_FILE = 'plugin-update-cache.json';
+/** 自动更新检查默认最小间隔（6 小时），兼顾及时性与 GitHub API 限流友好 */
+export const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** 自动检查网络异常时的退避时长（1 小时），避免离线或受限网络下频繁重试 */
+export const AUTO_UPDATE_ERROR_BACKOFF_MS = 60 * 60 * 1000;
+
+interface PersistedUpdateCheckCache {
+  schemaVersion: 1;
+  savedAtMs: number;
+  lastFailedAtMs?: number;
+  result?: PluginUpdateCheckResult;
+}
+
+/** 生成用于去重与「忽略此版本」比对的稳定版本标识。 */
+export function resolvePluginUpdateIdentity(
+  res: Pick<PluginUpdateCheckResult, 'channel' | 'latestVersion' | 'latestTag' | 'latestCommit'>
+): string {
+  if (res.channel === 'main') {
+    const sha = (res.latestCommit || '').trim().slice(0, 7);
+    if (sha) return `main@${sha}`;
+    return (res.latestVersion || res.latestTag || 'main').trim();
+  }
+  const ver = normalizeVersionStr(res.latestVersion || res.latestTag || '');
+  return ver || (res.latestTag || '').trim();
+}
+
+/** 判定某次检查发现的新版本是否已被用户显式忽略。 */
+export function isPluginUpdateDismissed(
+  res: PluginUpdateCheckResult | null | undefined,
+  dismissedVersion?: string
+): boolean {
+  const dismissed = String(dismissedVersion || '').trim();
+  if (!res || !res.ok || !res.hasUpdate || !dismissed) return false;
+  const id = resolvePluginUpdateIdentity(res);
+  if (!id) return false;
+  if (dismissed === id) return true;
+  if (res.channel === 'release' && normalizeVersionStr(dismissed) === normalizeVersionStr(id)) return true;
+  return false;
+}
+
+/** 将成功的更新检查结果提炼为可供 Toast/首页胶囊/看板横幅消费的轻量提示摘要。 */
+export function toPluginUpdateNotice(
+  res: PluginUpdateCheckResult | null | undefined,
+  dismissedVersion?: string
+): PluginUpdateNotice | null {
+  if (!res || !res.ok || !res.hasUpdate) return null;
+  if (isPluginUpdateDismissed(res, dismissedVersion)) return null;
+  const versionId = resolvePluginUpdateIdentity(res);
+  if (!versionId) return null;
+  const highlights: string[] = [];
+  for (const entry of res.entries || []) {
+    for (const h of entry.highlights || []) {
+      const cleaned = String(h || '').trim();
+      if (cleaned) highlights.push(cleaned);
+      if (highlights.length >= 4) break;
+    }
+    if (highlights.length >= 4) break;
+  }
+  return {
+    channel: res.channel,
+    versionId,
+    currentVersion: res.currentVersion,
+    latestVersion: res.latestVersion,
+    latestTag: res.latestTag,
+    ...(res.latestCommit ? { latestCommit: res.latestCommit } : {}),
+    aheadCount: res.aheadCount,
+    releaseUrl: res.releaseUrl || `${res.repoUrl}/releases`,
+    canOneClickUpdate: Boolean(res.canOneClickUpdate),
+    checkedAtMs: res.checkedAtMs,
+    highlights
+  };
+}
+
+function readPersistedUpdateCacheRaw(dataDir: string): PersistedUpdateCheckCache | null {
+  const filePath = join(dataDir, UPDATE_CHECK_CACHE_FILE);
+  try {
+    if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as PersistedUpdateCheckCache;
+    if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedUpdateCacheRaw(dataDir: string, payload: PersistedUpdateCheckCache): void {
+  const filePath = join(dataDir, UPDATE_CHECK_CACHE_FILE);
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    if (existsSync(filePath) && lstatSync(filePath).isSymbolicLink()) return;
+    const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, filePath);
+  } catch {
+    // 缓存写入异常绝不影响主流程
+  }
+}
+
+function isCachedResultMatchingCurrent(
+  cached: PluginUpdateCheckResult | undefined,
+  currentState: PluginUpdateState
+): cached is PluginUpdateCheckResult {
+  if (!cached || !cached.ok) return false;
+  if (cached.channel !== currentState.channel) return false;
+  if (cached.repoUrl !== currentState.repoUrl) return false;
+  if (normalizeVersionStr(cached.currentVersion) !== normalizeVersionStr(currentState.currentVersion)) return false;
+  if (currentState.currentCommit && cached.currentCommit && cached.currentCommit !== currentState.currentCommit) {
+    return false;
+  }
+  return true;
+}
+
+/** 纯本地只读加载与当前版本及渠道一致的最近一次更新检查缓存（绝不发起网络请求）。 */
+export function readCachedPluginUpdateCheck(
+  dataDir: string,
+  currentState: PluginUpdateState
+): PluginUpdateCheckResult | null {
+  const raw = readPersistedUpdateCacheRaw(dataDir);
+  if (!raw || !isCachedResultMatchingCurrent(raw.result, currentState)) return null;
+  return raw.result;
+}
+
+/** 将最新检查结果持久化至插件数据目录，供多端复用与节流。 */
+export function saveCachedPluginUpdateCheck(
+  dataDir: string,
+  res: PluginUpdateCheckResult,
+  nowMs = Date.now()
+): void {
+  const prev = readPersistedUpdateCacheRaw(dataDir);
+  if (res.ok) {
+    writePersistedUpdateCacheRaw(dataDir, {
+      schemaVersion: 1,
+      savedAtMs: nowMs,
+      result: res
+    });
+    return;
+  }
+  writePersistedUpdateCacheRaw(dataDir, {
+    schemaVersion: 1,
+    savedAtMs: prev?.savedAtMs ?? nowMs,
+    lastFailedAtMs: nowMs,
+    ...(prev?.result ? { result: prev.result } : {})
+  });
+}
+
+/** 清理已持久化的更新检查缓存（例如执行升级或切换渠道后调用）。 */
+export function clearCachedPluginUpdateCheck(dataDir: string): void {
+  const filePath = join(dataDir, UPDATE_CHECK_CACHE_FILE);
+  try {
+    if (existsSync(filePath) && !lstatSync(filePath).isSymbolicLink()) {
+      unlinkSync(filePath);
+    }
+  } catch {
+    // 忽略清理异常
+  }
+}
+
+/** 判断当前时刻是否到期执行一次自动更新检查（纯函数，处理时钟回拨与错误退避）。 */
+export function shouldRunAutoPluginUpdateCheck(input: {
+  enabled: boolean;
+  lastCheckedAtMs: number | null;
+  lastFailedAtMs: number | null;
+  nowMs?: number;
+  intervalMs?: number;
+  errorBackoffMs?: number;
+}): boolean {
+  if (!input.enabled) return false;
+  const now = input.nowMs ?? Date.now();
+  const interval = Math.max(60_000, input.intervalMs ?? AUTO_UPDATE_CHECK_INTERVAL_MS);
+  const backoff = Math.max(60_000, input.errorBackoffMs ?? AUTO_UPDATE_ERROR_BACKOFF_MS);
+  if (
+    typeof input.lastFailedAtMs === 'number' &&
+    Number.isFinite(input.lastFailedAtMs) &&
+    now >= input.lastFailedAtMs &&
+    now - input.lastFailedAtMs < backoff
+  ) {
+    return false;
+  }
+  if (
+    typeof input.lastCheckedAtMs === 'number' &&
+    Number.isFinite(input.lastCheckedAtMs) &&
+    now >= input.lastCheckedAtMs &&
+    now - input.lastCheckedAtMs < interval
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export interface AutoUpdateCheckOutcome {
+  checked: boolean;
+  fromCache: boolean;
+  result: PluginUpdateCheckResult | null;
+  notice: PluginUpdateNotice | null;
+}
+
+/**
+ * 节流式自动更新检查：
+ * - 严格尊重 settings.updates.autoCheck 开关（关闭时零联网）；
+ * - 6 小时内命中同版本缓存直接复用，零网络请求；
+ * - 绝不静默下载或覆盖文件，仅返回检查结果与轻量新版本提示摘要。
+ */
+export async function checkPluginUpdateIfDue(
+  pluginRoot: string,
+  dataDir: string,
+  options?: {
+    settings?: PluginSettings;
+    force?: boolean;
+    nowMs?: number;
+    intervalMs?: number;
+    errorBackoffMs?: number;
+    deps?: SelfUpdateRuntimeDeps;
+  }
+): Promise<AutoUpdateCheckOutcome> {
+  const settings = options?.settings;
+  const enabled = settings?.updates?.autoCheck !== false;
+  const dismissedVersion = settings?.updates?.dismissedVersion || '';
+  const nowMs = options?.nowMs ?? Date.now();
+  const local = readPluginUpdateState(pluginRoot, settings);
+  const rawCache = readPersistedUpdateCacheRaw(dataDir);
+  const matchedCached = rawCache && isCachedResultMatchingCurrent(rawCache.result, local) ? rawCache.result : null;
+
+  if (!options?.force && !enabled) {
+    return {
+      checked: false,
+      fromCache: Boolean(matchedCached),
+      result: matchedCached,
+      notice: toPluginUpdateNotice(matchedCached, dismissedVersion)
+    };
+  }
+
+  const due =
+    Boolean(options?.force) ||
+    shouldRunAutoPluginUpdateCheck({
+      enabled,
+      lastCheckedAtMs: matchedCached?.checkedAtMs ?? null,
+      lastFailedAtMs: rawCache?.lastFailedAtMs ?? null,
+      nowMs,
+      intervalMs: options?.intervalMs,
+      errorBackoffMs: options?.errorBackoffMs
+    });
+
+  if (!due) {
+    return {
+      checked: false,
+      fromCache: Boolean(matchedCached),
+      result: matchedCached,
+      notice: toPluginUpdateNotice(matchedCached, dismissedVersion)
+    };
+  }
+
+  const fresh = await checkPluginUpdate(pluginRoot, {
+    channel: local.channel,
+    settings,
+    deps: options?.deps
+  });
+  const normalizedFresh: PluginUpdateCheckResult =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? { ...fresh, checkedAtMs: options.nowMs }
+      : fresh;
+  saveCachedPluginUpdateCheck(dataDir, normalizedFresh, nowMs);
+  const effective = normalizedFresh.ok ? normalizedFresh : matchedCached;
+  return {
+    checked: true,
+    fromCache: !normalizedFresh.ok && Boolean(matchedCached),
+    result: effective,
+    notice: toPluginUpdateNotice(effective, dismissedVersion)
+  };
 }
