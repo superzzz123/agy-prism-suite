@@ -432,6 +432,43 @@ export function hasNativeComposerIndicator(composerEl: ParentNode | null | undef
   return findNativeComposerIndicatorRect(composerEl) !== null;
 }
 
+const HOST_QUOTA_REFRESH_TESTID_RE = /(?:refresh[-_]?(?:quota|plan|usage|credits|models)|(?:quota|plan|usage|credits)[-_]?refresh)/i;
+const HOST_QUOTA_REFRESH_LABEL_RE =
+  /(?:refresh\s+(?:plan(?:\s+and\s+quota)?|quota|usage|credits|models)|刷新(?:套餐|计划|方案|配额|额度|用量|模型)|重新整理(?:方案|配額|額度|用量|模型))/i;
+const HOST_PLAIN_REFRESH_LABEL_RE = /^(?:refresh|刷新|重新整理)$/i;
+const HOST_QUOTA_CONTEXT_SELECTOR =
+  '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="model-selector"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+
+/**
+ * 识别 Antigravity v2.41.1 新增的宿主手动刷新套餐/配额控件（零布局读取、严格排除插件自身按钮），
+ * 用于在用户点击原生刷新后主动穿透 15s 缓存同步 Prism Suite 配额监控。
+ */
+export function isHostQuotaRefreshControl(target: Element | null | undefined): boolean {
+  if (!target || typeof target.closest !== 'function') return false;
+  if (target.closest('[id^="agy-prism-"], [data-agy-prism-inline-bar], [data-agy-prism-model-effort]')) return false;
+  const btn = target.closest<HTMLElement>('button, [role="button"]');
+  if (!btn) return false;
+  if (btn.closest('[id^="agy-prism-"], [data-agy-prism-inline-bar], [data-agy-prism-model-effort]')) return false;
+  const testId = (btn.getAttribute('data-testid') || '').trim();
+  if (testId && HOST_QUOTA_REFRESH_TESTID_RE.test(testId)) return true;
+  const aria = (btn.getAttribute('aria-label') || '').trim();
+  const title = (btn.getAttribute('title') || '').trim();
+  const rawText = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+  const shortText = rawText.length <= 48 ? rawText : '';
+  const combined = `${aria} ${title} ${shortText}`.trim();
+  if (!combined) return false;
+  if (HOST_QUOTA_REFRESH_LABEL_RE.test(combined)) return true;
+  if (
+    (HOST_PLAIN_REFRESH_LABEL_RE.test(aria) ||
+      HOST_PLAIN_REFRESH_LABEL_RE.test(title) ||
+      HOST_PLAIN_REFRESH_LABEL_RE.test(shortText)) &&
+    Boolean(btn.closest(HOST_QUOTA_CONTEXT_SELECTOR))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** 探测 v2.39 Forked from 顶栏占用的额外顶部安全底边（无横幅返回 null） */
 export function detectForkedBannerBottom(doc: ParentNode | null | undefined): number | null {
   if (!doc) return null;

@@ -767,7 +767,7 @@ export class ModelMenuEffortIntegrator {
     for (const tok of familyTokens) {
       if (lower.includes(tok)) hitCount++;
     }
-    const hasUsageFooter = /view\s+usage|查看用量|查看使用|用量统计/i.test(text);
+    const hasUsageFooter = /view\s+usage|查看用量|查看使用|用量统计|檢視用量|檢視使用|refresh\s+(?:plan|quota)/i.test(text);
     const hasModelHeader = /(?:^|\s)(?:模型|models?)(?:\s|$)/i.test(text.slice(0, 40));
 
     return hitCount >= 2 || (hitCount >= 1 && (hasUsageFooter || hasModelHeader));
@@ -776,20 +776,26 @@ export class ModelMenuEffortIntegrator {
   private findUsageFooterDirectChild(menuEl: HTMLElement): HTMLElement | null {
     const walker = document.createTreeWalker(menuEl, NodeFilter.SHOW_TEXT);
     let node: Node | null = walker.nextNode();
+    let fallbackChild: HTMLElement | null = null;
     while (node) {
       const val = (node.nodeValue || '').trim();
-      if (/^(?:View Usage|查看用量|查看使用情况|用量统计)$/i.test(val)) {
+      const isPrimaryUsage = /^(?:View Usage|查看用量|查看使用情况|用量统计|檢視用量|檢視使用情況)$/i.test(val);
+      const isSecondaryFooter =
+        !isPrimaryUsage &&
+        /^(?:Refresh\s+(?:plan|quota)|Refresh\s+plan\s+and\s+quota|Upgrade(?:\s+plan)?|刷新(?:套餐|计划|配额|额度)|重新整理(?:方案|配額|額度))$/i.test(val);
+      if (isPrimaryUsage || isSecondaryFooter) {
         let cur = node.parentElement;
         while (cur && cur.parentElement && cur.parentElement !== menuEl) {
           cur = cur.parentElement;
         }
         if (cur && cur.parentElement === menuEl) {
-          return cur;
+          if (isPrimaryUsage) return cur;
+          if (!fallbackChild) fallbackChild = cur;
         }
       }
       node = walker.nextNode();
     }
-    return null;
+    return fallbackChild;
   }
 
   private findBestMenuContainer(portal: HTMLElement): HTMLElement | null {

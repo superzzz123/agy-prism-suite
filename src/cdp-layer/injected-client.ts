@@ -20,6 +20,7 @@ import {
   findNativeComposerIndicatorRect,
   hasNativeComposerIndicator,
   isFloatingComposerElement,
+  isHostQuotaRefreshControl,
   queryAllHostSelector
 } from './host-selectors.js';
 import {
@@ -5909,6 +5910,9 @@ function bootstrapLayer2(): void {
         }
       }
       if (!btn || btn.closest('[data-testid="subagent-tab-conversation"]')) return null;
+      // 放行嵌套在模型触发器内部的独立子按钮（如 v2.41.1 新增的配额/模型刷新图标），杜绝长按误拦
+      const innerBtn = startEl?.closest<HTMLElement>('button, [role="button"]') ?? null;
+      if (innerBtn && innerBtn !== btn && btn.contains(innerBtn)) return null;
       return btn;
     };
 
@@ -7885,6 +7889,35 @@ function bootstrapLayer2(): void {
   });
   disposers.push(() => {
     if (winResizeTimer !== null) window.clearTimeout(winResizeTimer);
+  });
+
+  // 联动 Antigravity v2.41.1 宿主手动刷新套餐/配额按钮（被动点击委托，零轮询，2s 节流后穿透缓存拉取最新配额）
+  let lastHostQuotaSyncAtMs = 0;
+  let hostQuotaSyncTimer1: number | null = null;
+  let hostQuotaSyncTimer2: number | null = null;
+  const onHostQuotaRefreshClick = (ev: Event) => {
+    if (disposed || !statusTelemetryEnabled) return;
+    const rawTarget = ev.target;
+    const targetEl = rawTarget instanceof Element ? rawTarget : rawTarget instanceof Node ? rawTarget.parentElement : null;
+    if (!isHostQuotaRefreshControl(targetEl)) return;
+    const now = Date.now();
+    if (now - lastHostQuotaSyncAtMs < 2000) return;
+    lastHostQuotaSyncAtMs = now;
+    if (hostQuotaSyncTimer1 !== null) window.clearTimeout(hostQuotaSyncTimer1);
+    if (hostQuotaSyncTimer2 !== null) window.clearTimeout(hostQuotaSyncTimer2);
+    hostQuotaSyncTimer1 = window.setTimeout(() => {
+      hostQuotaSyncTimer1 = null;
+      if (!disposed) pullTelemetry(true);
+    }, 650);
+    hostQuotaSyncTimer2 = window.setTimeout(() => {
+      hostQuotaSyncTimer2 = null;
+      if (!disposed) pullTelemetry(true);
+    }, 2200);
+  };
+  addListener(document, 'click', onHostQuotaRefreshClick, { capture: false, passive: true });
+  disposers.push(() => {
+    if (hostQuotaSyncTimer1 !== null) { window.clearTimeout(hostQuotaSyncTimer1); hostQuotaSyncTimer1 = null; }
+    if (hostQuotaSyncTimer2 !== null) { window.clearTimeout(hostQuotaSyncTimer2); hostQuotaSyncTimer2 = null; }
   });
 
   syncComposerAnchors();

@@ -228,3 +228,39 @@ test('P0-4 v2.40.1/v2.41.1 SQLite 减写延迟落盘：单轮统计微标阶梯�
     cleanup();
   }
 });
+
+test('P1-1 v2.41.1 手动刷新套餐/配额控件识别、长按守卫子按钮放行与模型页脚槽位加固', async () => {
+  const { mod: selMod, cleanup } = await importTsModule('src/cdp-layer/host-selectors.ts');
+  try {
+    const mkBtn = ({ testid = '', aria = '', title = '', text = '', inContext = false, inPrism = false } = {}) => {
+      const btn = {
+        tagName: 'BUTTON',
+        textContent: text,
+        getAttribute: (k) => (k === 'data-testid' ? testid : k === 'aria-label' ? aria : k === 'title' ? title : null),
+        closest(sel) {
+          if (sel.includes('agy-prism')) return inPrism ? {} : null;
+          if (sel.includes('button')) return btn;
+          if (sel.includes('quota') || sel.includes('portal')) return inContext ? {} : null;
+          return null;
+        }
+      };
+      return btn;
+    };
+
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ testid: 'refresh-quota-button' })), true);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ aria: 'Refresh plan and quota' })), true);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ text: '刷新套餐' })), true);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ text: 'Refresh', inContext: true })), true);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ text: 'Refresh', inContext: false })), false, '非配额/设置区的普通刷新按钮不得误触发');
+    assert.equal(selMod.isHostQuotaRefreshControl(mkBtn({ aria: 'Refresh quota', inPrism: true })), false, '必须排除插件自身按钮防循环触发');
+
+    const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
+    assert.match(clientSrc, /isHostQuotaRefreshControl/);
+    assert.match(clientSrc, /innerBtn && innerBtn !== btn && btn\.contains\(innerBtn\)/);
+    const barSrc = readFileSync(join(rootDir, 'src/cdp-layer/codex-effort-bar.ts'), 'utf8');
+    assert.match(barSrc, /檢視用量/);
+    assert.match(barSrc, /Refresh\\s\+\(\?:plan\|quota\)/);
+  } finally {
+    cleanup();
+  }
+});
