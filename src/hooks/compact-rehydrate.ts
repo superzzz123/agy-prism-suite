@@ -18,6 +18,7 @@ import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
 export interface PreInvocationInput {
   conversationId?: string;
+  rootConversationId?: string;
   transcriptPath?: string;
   workspacePaths?: string[];
   cwd?: string;
@@ -144,6 +145,10 @@ export function runCompactRehydrate(
   }
 
   const cid = input.conversationId?.trim() || '';
+  const rootCid = input.rootConversationId?.trim() || '';
+  if (cid && rootCid && cid !== rootCid) {
+    return { injected: false, reason: 'subagent_skipped' };
+  }
   const transcriptPath =
     input.transcriptPath?.trim() ||
     (cid ? join(appDataDir, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl') : '');

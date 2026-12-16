@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,14 +13,22 @@ const pluginRoot = resolve(__dirname, '..');
 
 interface HookInput {
   conversationId?: string;
+  rootConversationId?: string;
   workspacePaths?: string[];
   cwd?: string;
+}
+
+/** 识别子代理启动上下文（rootConversationId 与自身 conversationId 不同），对齐官方规范跳过重复快照注入。 */
+export function isSubagentSessionStart(input: HookInput): boolean {
+  const cid = (input.conversationId || '').trim();
+  const rootCid = (input.rootConversationId || '').trim();
+  return Boolean(cid && rootCid && cid !== rootCid);
 }
 
 const MAX_BYTES = 1500;
 const SCAN_DEADLINE_MS = 240;
 const SKIP_DIRS = new Set([
-  '.git', 'node_modules', 'dist', 'build', 'target', '.next', '.nuxt', '.venv', 'venv',
+  '.git', '.jj', 'node_modules', 'dist', 'build', 'target', '.next', '.nuxt', '.venv', 'venv',
   '__pycache__', '.cache', 'Library', 'Desktop', 'Documents', 'Downloads', 'Pictures',
   'Movies', 'Music', 'AppData', 'Windows', 'System32', '.ssh', '.aws', '.gnupg'
 ]);
@@ -228,6 +236,11 @@ function main(): void {
     return;
   }
 
+  if (isSubagentSessionStart(input)) {
+    process.stdout.write('{}\n');
+    return;
+  }
+
   const cwd = input.cwd || input.workspacePaths?.[0];
   if (!cwd || !existsSync(cwd)) {
     process.stdout.write('{}\n');
@@ -278,8 +291,29 @@ function main(): void {
   );
 }
 
-try {
-  main();
-} catch {
-  process.stdout.write('{}\n');
+function isExecutedDirectly(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const normalizeForCompare = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const toReal = (p: string): string => {
+    const fn = process.platform === 'win32' && typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
+    return fn(p);
+  };
+  try {
+    return normalizeForCompare(toReal(resolve(entry))) === normalizeForCompare(toReal(fileURLToPath(import.meta.url)));
+  } catch {
+    try {
+      return normalizeForCompare(resolve(entry)) === normalizeForCompare(resolve(fileURLToPath(import.meta.url)));
+    } catch {
+      return false;
+    }
+  }
+}
+
+if (isExecutedDirectly()) {
+  try {
+    main();
+  } catch {
+    process.stdout.write('{}\n');
+  }
 }

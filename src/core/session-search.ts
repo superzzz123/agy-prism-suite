@@ -427,15 +427,27 @@ export class SessionSearchService {
     return enrichSessionsWithLocalProjects(res.data.conversations.map(toSessionListItem), this.appDataDir).enriched;
   }
 
-  async listGroupedSessions(options?: { includeArchived?: boolean; dormantDays?: number }): Promise<GroupedSessionsResult> {
+  async listGroupedSessions(options?: {
+    includeArchived?: boolean;
+    dormantDays?: number;
+    maxPages?: number;
+  }): Promise<GroupedSessionsResult> {
     const sessions = new Map<string, SessionListItem>();
     const seenTokens = new Set<string>();
-    const maxPages = 50;
+    // 兼容 Antigravity v2.35+ 无限本地会话历史：默认支持到 200 页（20,000 条），超限时优雅截断而非整页报错
+    const maxPages =
+      typeof options?.maxPages === 'number' && Number.isFinite(options.maxPages) && options.maxPages >= 1
+        ? Math.min(500, Math.floor(options.maxPages))
+        : 200;
     let pageToken = '';
     let pageCount = 0;
+    let truncated = false;
     do {
-      // 限制最大页数，防止异常服务端持续返回新游标造成死循环或内存膨胀。
-      if (++pageCount > maxPages) throw new Error('会话分页超出最大上限，请刷新后重试');
+      if (pageCount >= maxPages) {
+        truncated = true;
+        break;
+      }
+      pageCount += 1;
       // 完整读取分页，避免“全部休眠”只归档首页；失败时不返回看似完整的局部统计。
       const res = await callConversationServiceRpc<ListConversationsResp>(
         'ListConversations',
@@ -467,6 +479,9 @@ export class SessionSearchService {
     if (recentWorkspaces.length > 0) {
       grouped.recentWorkspaces = recentWorkspaces;
     }
+    if (truncated) {
+      grouped.truncated = true;
+    }
     return grouped;
   }
 
@@ -496,15 +511,14 @@ export class SessionSearchService {
 
   async searchSessions(
     query: string,
-    options?: { includeArchived?: boolean; limit?: number }
+    options?: { includeArchived?: boolean; limit?: number; maxPages?: number }
   ): Promise<{ sessions: SessionListItem[]; hits: SearchHit[] }> {
-    const sessions = await this.listSessions({
-      includeArchived: options?.includeArchived,
-      pageSize: 80
-    });
-
     const trimmed = query.trim();
     if (!trimmed) {
+      const sessions = await this.listSessions({
+        includeArchived: options?.includeArchived,
+        pageSize: 80
+      });
       return { sessions, hits: [] };
     }
 
@@ -512,99 +526,137 @@ export class SessionSearchService {
     const qRegex = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     const rawLimit = typeof options?.limit === 'number' && Number.isFinite(options.limit) ? Math.floor(options.limit) : 40;
     const limit = Math.min(80, Math.max(5, rawLimit));
+    const maxPages =
+      typeof options?.maxPages === 'number' && Number.isFinite(options.maxPages) && options.maxPages >= 1
+        ? Math.min(20, Math.floor(options.maxPages))
+        : 10;
+    const deadlineMs = Date.now() + 3000;
     const hits: SearchHit[] = [];
+    const sessions: SessionListItem[] = [];
+    const seenIds = new Set<string>();
+    const seenTokens = new Set<string>();
+    let pageToken = '';
+    let pageCount = 0;
 
-    for (const sess of sessions) {
-      if (hits.length >= limit) break;
-
-      // 1. 先检查标题命中
-      if (qRegex.test(sess.title)) {
-        hits.push({
-          conversationId: sess.conversationId,
-          title: sess.title,
-          lastModifiedMs: sess.lastModifiedMs,
-          role: 'title',
-          turnIndex: 0,
-          snippet: redactSecrets(sess.title),
-          pinned: sess.pinned,
-          starred: sess.starred,
-          archived: sess.archived
-        });
-        if (hits.length >= limit) break;
-      }
-
-      if (!isSafeConversationId(sess.conversationId)) continue;
-
-      // 2. 只读按尾部字节上限扫描 transcript.jsonl 正文（防大文件 OOM，返回片段强制脱敏）
-      const transcriptPath = join(
-        this.appDataDir,
-        'brain',
-        sess.conversationId,
-        '.system_generated',
-        'logs',
-        'transcript.jsonl'
+    do {
+      if (pageCount >= maxPages || (pageCount > 0 && Date.now() > deadlineMs)) break;
+      pageCount += 1;
+      const res = await callConversationServiceRpc<ListConversationsResp>(
+        'ListConversations',
+        {
+          pageSize: 100,
+          includeArchived: Boolean(options?.includeArchived),
+          ...(pageToken ? { pageToken } : {})
+        },
+        4000,
+        this.appDataDir
       );
-      const tail = readFileTailUtf8(transcriptPath, 4_000_000);
-      if (!tail || !tail.content) continue;
+      if (!res.ok || !res.data?.conversations) break;
+      const pageSessions = enrichSessionsWithLocalProjects(
+        res.data.conversations.map(toSessionListItem),
+        this.appDataDir
+      ).enriched;
 
-      try {
-        const raw = tail.content;
-        // 单次忽略大小写正则预检，避免为 4MB 文本分配整份 .toLowerCase() 副本
-        if (!qRegex.test(raw)) continue;
+      for (const sess of pageSessions) {
+        if (!sess.conversationId || seenIds.has(sess.conversationId)) continue;
+        seenIds.add(sess.conversationId);
+        if (sessions.length < 160) sessions.push(sess);
+        if (hits.length >= limit) continue;
 
-        const lines = raw.split('\n');
-        let turnIndex = 0;
-        let sessionHitCount = 0;
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const maybeUserTurn = line.includes('USER_INPUT');
-          if (!qRegex.test(line)) {
-            if (maybeUserTurn) turnIndex++;
-            continue;
-          }
-          try {
-            const rec = JSON.parse(line) as Record<string, unknown>;
-            const type = String(rec.type ?? '');
-            let role: 'user' | 'assistant' | null = null;
-            let content = '';
-
-            if (type.includes('USER_INPUT')) {
-              turnIndex++;
-              role = 'user';
-              content = stripSystemTags(String(rec.content ?? rec.text ?? JSON.stringify(rec.user_input ?? '')));
-            } else if (type.includes('PLANNER_RESPONSE') || type.includes('RESPONSE')) {
-              role = 'assistant';
-              content = stripSystemTags(String(rec.content ?? rec.text ?? JSON.stringify(rec.response ?? '')));
-            } else {
-              // 兜底匹配工具或输出片段
-              role = 'assistant';
-              content = stripSystemTags(line.slice(0, 1200));
-            }
-
-            const snippet = extractSnippet(redactSecrets(content), qLower);
-            if (snippet && role) {
-              hits.push({
-                conversationId: sess.conversationId,
-                title: sess.title,
-                lastModifiedMs: sess.lastModifiedMs,
-                role,
-                turnIndex,
-                snippet,
-                pinned: sess.pinned,
-                starred: sess.starred,
-                archived: sess.archived
-              });
-              sessionHitCount++;
-              if (sessionHitCount >= 3 || hits.length >= limit) break;
-            }
-          } catch {
-            // 忽略单行解析异常
-          }
+        // 1. 先检查标题命中
+        if (qRegex.test(sess.title)) {
+          hits.push({
+            conversationId: sess.conversationId,
+            title: sess.title,
+            lastModifiedMs: sess.lastModifiedMs,
+            role: 'title',
+            turnIndex: 0,
+            snippet: redactSecrets(sess.title),
+            pinned: sess.pinned,
+            starred: sess.starred,
+            archived: sess.archived
+          });
+          if (hits.length >= limit) continue;
         }
-      } catch {
-        // 忽略单个无法读取的日志
+
+        if (!isSafeConversationId(sess.conversationId)) continue;
+
+        // 2. 只读按尾部字节上限扫描 transcript.jsonl 正文（防大文件 OOM，返回片段强制脱敏）
+        const transcriptPath = join(
+          this.appDataDir,
+          'brain',
+          sess.conversationId,
+          '.system_generated',
+          'logs',
+          'transcript.jsonl'
+        );
+        const tail = readFileTailUtf8(transcriptPath, 4_000_000);
+        if (!tail || !tail.content) continue;
+
+        try {
+          const raw = tail.content;
+          // 单次忽略大小写正则预检，避免为 4MB 文本分配整份 .toLowerCase() 副本
+          if (!qRegex.test(raw)) continue;
+
+          const lines = raw.split('\n');
+          let turnIndex = 0;
+          let sessionHitCount = 0;
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const maybeUserTurn = line.includes('USER_INPUT');
+            if (!qRegex.test(line)) {
+              if (maybeUserTurn) turnIndex++;
+              continue;
+            }
+            try {
+              const rec = JSON.parse(line) as Record<string, unknown>;
+              const type = String(rec.type ?? '');
+              let role: 'user' | 'assistant' | null = null;
+              let content = '';
+
+              if (type.includes('USER_INPUT')) {
+                turnIndex++;
+                role = 'user';
+                content = stripSystemTags(String(rec.content ?? rec.text ?? JSON.stringify(rec.user_input ?? '')));
+              } else if (type.includes('PLANNER_RESPONSE') || type.includes('RESPONSE')) {
+                role = 'assistant';
+                content = stripSystemTags(String(rec.content ?? rec.text ?? JSON.stringify(rec.response ?? '')));
+              } else {
+                // 兜底匹配工具或输出片段
+                role = 'assistant';
+                content = stripSystemTags(line.slice(0, 1200));
+              }
+
+              const snippet = extractSnippet(redactSecrets(content), qLower);
+              if (snippet && role) {
+                hits.push({
+                  conversationId: sess.conversationId,
+                  title: sess.title,
+                  lastModifiedMs: sess.lastModifiedMs,
+                  role,
+                  turnIndex,
+                  snippet,
+                  pinned: sess.pinned,
+                  starred: sess.starred,
+                  archived: sess.archived
+                });
+                sessionHitCount++;
+                if (sessionHitCount >= 3 || hits.length >= limit) break;
+              }
+            } catch {
+              // 忽略单行解析异常
+            }
+          }
+        } catch {
+          // 忽略单个无法读取的日志
+        }
       }
-    }
+
+      if (hits.length >= limit) break;
+      pageToken = res.data.nextPageToken || '';
+      if (!pageToken || seenTokens.has(pageToken)) break;
+      seenTokens.add(pageToken);
+    } while (pageToken);
 
     return { sessions, hits };
   }

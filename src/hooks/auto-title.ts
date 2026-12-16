@@ -13,6 +13,7 @@ import { loadSettings, resolveDataDir } from '../shared/settings.js';
 interface StopHookPayload {
   hookEventName?: string;
   conversationId?: string;
+  rootConversationId?: string;
   transcriptPath?: string;
   artifactDirectoryPath?: string;
   terminationReason?: string;
@@ -25,6 +26,13 @@ interface StopHookPayload {
 }
 
 const SKIP_TITLE_REASONS = new Set(['USER_CANCELED', 'ERROR', 'TERMINAL_CUSTOM_HOOK']);
+
+/** 利用 Antigravity v2.38+ / CLI 1.5.22+ 注入的 rootConversationId 在入口零开销拦截子代理，避免无谓 spawn 与 RPC。 */
+export function isSubagentStopPayload(payload: StopHookPayload): boolean {
+  const cid = (payload.conversationId || '').trim();
+  const rootCid = (payload.rootConversationId || '').trim();
+  return Boolean(cid && rootCid && cid !== rootCid);
+}
 
 /** 识别 Antigravity 自动生成 Commit Message 的临时会话（trajectoryType === 23），避免自动命名与通知误触发 */
 export function isEphemeralCommitMessageSession(payload: StopHookPayload): boolean {
@@ -116,6 +124,7 @@ function dispatchStopHook(): void {
     payload.continuationActive === true ||
     payload.fullyIdle === false ||
     isEphemeralCommitMessageSession(payload) ||
+    isSubagentStopPayload(payload) ||
     !payload.conversationId
   ) {
     process.stdout.write('{}\n');

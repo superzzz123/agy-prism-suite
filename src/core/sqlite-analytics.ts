@@ -742,9 +742,13 @@ function toLeveledHeatmap(entries: Array<[string, HeatBucket]>, withCost = true)
   });
 }
 
+const DEFAULT_HISTORICAL_CACHE_CAPACITY = 1500;
+const MAX_HISTORICAL_CACHE_CAPACITY = 8000;
+
 export class SqliteAnalyticsService {
   private readonly dbCache = new Map<string, ParsedConversationDb>();
   private readonly historicalCache = new Map<string, ParsedConversationDb>();
+  private historicalCacheCapacity = DEFAULT_HISTORICAL_CACHE_CAPACITY;
   private readonly fileListCache = new Map<string, { atMs: number; directoryStamp: string; files: ConversationDbFile[] }>();
   private summariesCache: { stamp: string; rows: Map<string, SummaryRow> } | null = null;
   private btwParentsCache: { stamp: string; map: Map<string, string> } | null = null;
@@ -775,7 +779,7 @@ export class SqliteAnalyticsService {
       const entries: unknown = JSON.parse(readFileSync(fd, 'utf8'));
       if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return;
       let skippedLegacyEntries = false;
-      for (const [filePath, raw] of Object.entries(entries).slice(-1500)) {
+      for (const [filePath, raw] of Object.entries(entries).slice(-MAX_HISTORICAL_CACHE_CAPACITY)) {
         const entry = raw as HistoricalCacheEntry;
         if (!entry || entry.v !== HISTORICAL_INDEX_SCHEMA_VERSION) {
           skippedLegacyEntries = true;
@@ -799,6 +803,12 @@ export class SqliteAnalyticsService {
             ...(typeof dedupKeys[idx] === 'string' && /^[0-9a-f]{8,32}$/.test(dedupKeys[idx]) ? { dedupKey: dedupKeys[idx] } : {})
           }))
         });
+      }
+      if (this.historicalCache.size > this.historicalCacheCapacity) {
+        this.historicalCacheCapacity = Math.min(
+          MAX_HISTORICAL_CACHE_CAPACITY,
+          Math.max(DEFAULT_HISTORICAL_CACHE_CAPACITY, this.historicalCache.size + 256)
+        );
       }
       if (skippedLegacyEntries) this.indexDirty = true;
     } catch {
@@ -841,6 +851,16 @@ export class SqliteAnalyticsService {
     }
   }
 
+  /** 兼容 Antigravity v2.35+ 无限本地会话历史：扫描量超出默认 1500 时自适应扩容（上限 8000），避免反复冷读颠簸。 */
+  private ensureHistoricalCacheCapacity(requiredCount: number): void {
+    if (requiredCount > this.historicalCacheCapacity) {
+      this.historicalCacheCapacity = Math.min(
+        MAX_HISTORICAL_CACHE_CAPACITY,
+        Math.max(this.historicalCacheCapacity, requiredCount + 256)
+      );
+    }
+  }
+
   private readHistoricalDb(filePath: string): ParsedConversationDb | null {
     const fingerprint = readDbFingerprint(filePath);
     if (!fingerprint) return null;
@@ -854,7 +874,9 @@ export class SqliteAnalyticsService {
     if (parsed && readDbFingerprint(filePath)?.stamp === parsed.stamp) {
       this.historicalCache.delete(filePath);
       this.historicalCache.set(filePath, parsed);
-      if (this.historicalCache.size > 1500) this.historicalCache.delete(this.historicalCache.keys().next().value!);
+      if (this.historicalCache.size > this.historicalCacheCapacity) {
+        this.historicalCache.delete(this.historicalCache.keys().next().value!);
+      }
       this.indexDirty = true;
     }
     return parsed;
@@ -1929,6 +1951,7 @@ export class SqliteAnalyticsService {
     ]
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, maxSessions);
+    this.ensureHistoricalCacheCapacity?.(allFiles.length);
 
     let totalTokens = 0;
     let scannedSessions = 0;
@@ -1966,6 +1989,7 @@ export class SqliteAnalyticsService {
     ]
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, maxSessions);
+    this.ensureHistoricalCacheCapacity?.(allFiles.length);
 
     const dayMap = heatCalendar();
 
@@ -2092,6 +2116,7 @@ export class SqliteAnalyticsService {
     ]
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, maxSessions);
+    this.ensureHistoricalCacheCapacity?.(allFiles.length);
 
     const modelAgg = new Map<
       string,
@@ -2253,6 +2278,7 @@ export class SqliteAnalyticsService {
       ...this.listDbFiles(this.desktopDir, 'desktop'),
       ...this.listDbFiles(this.cliDir, 'cli')
     ].sort((a, b) => b.mtimeMs - a.mtimeMs);
+    this.ensureHistoricalCacheCapacity?.(allFiles.length);
 
     // 文件列表短缓存不代替内容指纹：已有库及 WAL 的修改即时使聚合结果失效。
     const signature = `${this.summariesCache?.stamp ?? ''}|${allFiles.map((file) => {

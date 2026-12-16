@@ -1108,6 +1108,8 @@ export interface GroupedSessionsResult {
   items: GroupedSessionEntry[];
   projectPaths?: Record<string, string>;
   recentWorkspaces?: Array<{ name: string; path: string }>;
+  /** 仅当超大规模历史（>20,000 条）触发安全上限截断时为 true */
+  truncated?: boolean;
 }
 
 export interface SearchHit {

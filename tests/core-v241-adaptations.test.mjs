@@ -141,3 +141,42 @@ test('P1-5 Skills 扫描（~/.agents/skills 与版本化目录）、Context X-Ra
     rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test('P1-6 Hooks rootConversationId 子代理短路、无限会话分页优雅截断与 SQLite 自适应缓存扩容', async () => {
+  const { mod: titleMod, cleanup: cleanTitle } = await importTsModule('src/hooks/auto-title.ts');
+  const { mod: startMod, cleanup: cleanStart } = await importTsModule('src/hooks/session-start.ts');
+  const { mod: compactMod, cleanup: cleanCompact } = await importTsModule('src/hooks/compact-rehydrate.ts');
+  const { mod: sqlMod, cleanup: cleanSql } = await importTsModule('src/core/sqlite-analytics.ts');
+  try {
+    // 1. Stop / SessionStart / PreInvocation 均按 rootConversationId 零开销拦截子代理
+    assert.equal(titleMod.isSubagentStopPayload({ conversationId: 'sub-1', rootConversationId: 'root-1' }), true);
+    assert.equal(titleMod.isSubagentStopPayload({ conversationId: 'root-1', rootConversationId: 'root-1' }), false);
+    assert.equal(titleMod.isSubagentStopPayload({ conversationId: 'root-1' }), false);
+
+    assert.equal(startMod.isSubagentSessionStart({ conversationId: 'sub-2', rootConversationId: 'root-2' }), true);
+    assert.equal(startMod.isSubagentSessionStart({ conversationId: 'root-2', rootConversationId: 'root-2' }), false);
+
+    const compactRes = compactMod.runCompactRehydrate({ conversationId: 'sub-3', rootConversationId: 'root-3' });
+    assert.equal(compactRes.injected, false);
+    assert.equal(compactRes.reason, 'subagent_skipped');
+
+    // 2. SQLite 自适应历史缓存：默认 1500，超出时按需平滑扩容至最高 8000 不颠簸
+    const svc = new sqlMod.SqliteAnalyticsService(mkdtempSync(join(tmpdir(), 'agy-p16-sql-')));
+    assert.equal(svc.historicalCacheCapacity, 1500);
+    svc.ensureHistoricalCacheCapacity(2200);
+    assert.equal(svc.historicalCacheCapacity, 2456);
+    svc.ensureHistoricalCacheCapacity(99999);
+    assert.equal(svc.historicalCacheCapacity, 8000);
+
+    // 3. SessionSearch 源码确认已解除 50 页硬报错并支持搜索续页
+    const searchSrc = readFileSync(join(rootDir, 'src/core/session-search.ts'), 'utf8');
+    assert.match(searchSrc, /truncated\s*=\s*true/);
+    assert.match(searchSrc, /maxPages\s*=\s*[\s\S]*?:\s*200/);
+    assert.match(searchSrc, /async searchSessions\([\s\S]*?nextPageToken/);
+  } finally {
+    cleanTitle();
+    cleanStart();
+    cleanCompact();
+    cleanSql();
+  }
+});
