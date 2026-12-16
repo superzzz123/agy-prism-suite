@@ -80,3 +80,64 @@ test('P1-4 账号隐私隐藏开关：设置归一化、总览页立即隐藏邮
     cleanSv();
   }
 });
+
+test('P1-5 Skills 扫描（~/.agents/skills 与版本化目录）、Context X-Ray 防碰撞及 ~/ 展开', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { mod: pathMod, cleanup: cleanPath } = await importTsModule('src/shared/path-key.ts');
+  const { mod: docMod, cleanup: cleanDoc } = await importTsModule('src/core/conflict-doctor.ts');
+  const { mod: xrayMod, cleanup: cleanXray } = await importTsModule('src/core/context-xray.ts');
+  const sandbox = mkdtempSync(join(tmpdir(), 'agy-p15-skills-'));
+  try {
+    // 1. expandHomePrefix：精确展开 ~、~/、~\，绝不误改 ~otheruser
+    assert.equal(pathMod.expandHomePrefix('~', '/Users/demo'), '/Users/demo');
+    assert.equal(pathMod.expandHomePrefix('~/work/repo', '/Users/demo'), '/Users/demo/work/repo');
+    assert.equal(pathMod.expandHomePrefix('~\\work\\repo', 'C:\\Users\\demo'), 'C:\\Users\\demo\\work\\repo');
+    assert.equal(pathMod.expandHomePrefix('~other/repo', '/Users/demo'), '~other/repo');
+
+    // 2. 版本挑选：stable 优先，其次最高 SemVer
+    assert.equal(docMod.selectActiveSkillVersionDir(['1.0.0', '2.1.0', 'stable']), 'stable');
+    assert.equal(docMod.selectActiveSkillVersionDir(['1.2.0-beta.1', '1.2.0', '1.1.9']), '1.2.0');
+    assert.equal(docMod.selectActiveSkillVersionDir(['v0.9.0', 'v1.10.2', 'v1.2.0']), 'v1.10.2');
+
+    // 3. conflict-doctor 同时扫描 ~/.gemini/config/skills（优先）与 ~/.agents/skills，并正确识别 <pkg>/<ver>/SKILL.md
+    const fakeHome = join(sandbox, 'home');
+    const pluginRoot = join(fakeHome, '.gemini', 'config', 'plugins', 'agy-prism-suite');
+    const geminiSkillShared = join(fakeHome, '.gemini', 'config', 'skills', 'shared-skill');
+    const agentsSkillShared = join(fakeHome, '.agents', 'skills', 'shared-skill');
+    const agentsSkillUnique = join(fakeHome, '.agents', 'skills', 'agents-only');
+    const versionedV1 = join(fakeHome, '.agents', 'skills', 'ver-pack', '1.0.0');
+    const versionedV2 = join(fakeHome, '.agents', 'skills', 'ver-pack', '2.0.0');
+    for (const d of [pluginRoot, geminiSkillShared, agentsSkillShared, agentsSkillUnique, versionedV1, versionedV2]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(geminiSkillShared, 'SKILL.md'), 'A'.repeat(120));
+    writeFileSync(join(agentsSkillShared, 'SKILL.md'), 'B'.repeat(999));
+    writeFileSync(join(agentsSkillUnique, 'SKILL.md'), 'C'.repeat(200));
+    writeFileSync(join(versionedV1, 'SKILL.md'), 'D'.repeat(400));
+    writeFileSync(join(versionedV2, 'SKILL.md'), 'E'.repeat(160));
+
+    const report = docMod.runConflictDoctor(pluginRoot, { homeDir: fakeHome });
+    const names = report.skillFootprint.topSkills.map((s) => s.name);
+    assert.ok(names.includes('shared-skill'), '应扫描 ~/.gemini/config/skills');
+    assert.ok(names.includes('agents-only'), '应扫描 ~/.agents/skills');
+    assert.ok(names.includes('ver-pack@2.0.0'), '版本化技能目录应只计入最高版本 2.0.0');
+    assert.ok(!names.includes('ver-pack@1.0.0'), '不得把旧版本重复计入预算');
+    assert.equal(
+      report.skillFootprint.totalBytes,
+      120 + 200 + 160,
+      '同名技能 ~/.gemini 覆盖 ~/.agents，且版本化技能仅计生效版字节'
+    );
+
+    // 4. Context X-Ray 区分不同包相同版本号的 <pkg>/<ver>/SKILL.md，避免键名碰撞
+    const idA = xrayMod.resolveSkillIdentityFromPath('/Users/demo/.agents/skills/pkg-a/1.0.0/SKILL.md');
+    const idB = xrayMod.resolveSkillIdentityFromPath('/Users/demo/.agents/skills/pkg-b/1.0.0/SKILL.md');
+    assert.deepEqual(idA, { skillName: 'pkg-a', shortPath: 'pkg-a/1.0.0/SKILL.md' });
+    assert.deepEqual(idB, { skillName: 'pkg-b', shortPath: 'pkg-b/1.0.0/SKILL.md' });
+    assert.notEqual(idA.shortPath, idB.shortPath);
+  } finally {
+    cleanPath();
+    cleanDoc();
+    cleanXray();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

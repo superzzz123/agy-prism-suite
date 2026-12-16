@@ -14,8 +14,10 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { expandHomePrefix } from '../shared/path-key.js';
 import type { McpToolDefinition, McpToolResult } from './protocol.js';
 
 const execFileAsync = promisify(execFile);
@@ -309,7 +311,7 @@ function isWithinDir(baseRealDir: string, candidateRealPath: string): boolean {
 }
 
 function assertSafeCwd(cwdArg: unknown): string {
-  const raw = typeof cwdArg === 'string' ? cwdArg.trim() : '';
+  const raw = typeof cwdArg === 'string' ? expandHomePrefix(cwdArg.trim(), homedir()) : '';
   if (!raw || raw.includes('\0')) {
     throw new Error('必须提供存在的绝对路径 cwd');
   }

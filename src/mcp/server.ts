@@ -48,6 +48,7 @@ import {
 } from '../core/locale-loader.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import { readRecentHookAudits } from '../shared/audit.js';
+import { expandHomePrefix } from '../shared/path-key.js';
 import { isPrismInternalWorkerEnv, isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import {
   exportConfigBackup,
@@ -1341,7 +1342,7 @@ startStdioMcpServer({
         const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
         let workspaceDir: string | undefined;
         if (typeof args.workspaceDir === 'string' && args.workspaceDir.trim()) {
-          const rawCandidate = resolve(args.workspaceDir.trim());
+          const rawCandidate = resolve(expandHomePrefix(args.workspaceDir.trim(), homedir()));
           let realCandidate: string | null = null;
           try {
             if (existsSync(rawCandidate)) realCandidate = realpathSync(rawCandidate);

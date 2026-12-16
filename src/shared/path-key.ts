@@ -10,6 +10,23 @@ const WINDOWS_EXTENDED_UNC_RE = /^\\\\\?\\UNC\\/i;
 const WINDOWS_EXTENDED_DRIVE_RE = /^\\\\\?\\([A-Za-z]:(?:[\\/]|$))/;
 const ENCODED_SLASH_RE = /%2f|%5c/i;
 
+/**
+ * 展开配置与路径参数中的用户主目录前缀（`~`、`~/...`、`~\...`），对齐 Antigravity v2.41.1 / CLI 1.5.30 规范。
+ * 严格不改写 `~user/...` 或非开头波浪号，避免误伤普通路径。
+ */
+export function expandHomePrefix(rawPath: string, homeDir: string): string {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed || !homeDir) return trimmed;
+  if (trimmed === '~') return homeDir;
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const cleanHome = homeDir.replace(/[\\/]+$/, '');
+    const sep = trimmed[1];
+    return `${cleanHome}${sep}${trimmed.slice(2)}`;
+  }
+  return trimmed;
+}
+
 /** 对 UUID 统一转为小写；非 UUID 仅返回 trim 后原文。 */
 export function normalizeUuidProjectKey(raw: string): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';

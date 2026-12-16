@@ -313,6 +313,37 @@ function toShortSafeFile(filePath: string): string {
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
+/**
+ * 解析技能文件路径的标准名称与防碰撞短路径：
+ * 兼容 CLI 1.5.21 版本化技能目录 `.../skills/<package>/<version>/SKILL.md`，保留 3 段键名防止跨包同版本号碰撞。
+ */
+export function resolveSkillIdentityFromPath(filePath: string): { skillName: string; shortPath: string } | null {
+  const norm = filePath.replace(/\\/g, '/');
+  const versioned = /(?:^|\/)skills\/([^/]+)\/([^/]+)\/SKILL\.md$/i.exec(norm);
+  if (versioned) {
+    return {
+      skillName: versioned[1],
+      shortPath: `${versioned[1]}/${versioned[2]}/SKILL.md`
+    };
+  }
+  const direct = /(?:^|\/)skills\/([^/]+)\/SKILL\.md$/i.exec(norm);
+  if (direct) {
+    return {
+      skillName: direct[1],
+      shortPath: `${direct[1]}/SKILL.md`
+    };
+  }
+  const nested = /(?:^|\/)skills\/([^/]+)\//i.exec(norm);
+  if (nested || /SKILL\.md$/i.test(norm)) {
+    const shortPath = toShortSafeFile(norm);
+    return {
+      skillName: nested?.[1] || shortPath.split('/')[0] || basename(norm),
+      shortPath
+    };
+  }
+  return null;
+}
+
 function estimateTruncatedExtraBytes(rawText: string): number {
   let extra = 0;
   const rx = /<truncated\s+(\d+)\s+bytes>/gi;
@@ -509,10 +540,9 @@ export function buildContextXrayReport(
       const perPathBytes = Math.round(stepBytes / Math.max(1, paths.length));
 
       for (const p of paths) {
-        const skillMatch = /[\\/]skills[\\/]([^\\/]+)[\\/]/i.exec(p);
-        if (/SKILL\.md$/i.test(p) || skillMatch) {
-          const shortPath = toShortSafeFile(p);
-          const skillName = skillMatch?.[1] || shortPath.split('/')[0] || basename(p);
+        const skillId = resolveSkillIdentityFromPath(p);
+        if (skillId) {
+          const { shortPath, skillName } = skillId;
           const existing = skillMap.get(shortPath);
           if (!existing) {
             skillMap.set(shortPath, {

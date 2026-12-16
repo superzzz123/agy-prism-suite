@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
+import { expandHomePrefix } from '../shared/path-key.js';
 import { readFileTailUtf8, redactSecrets } from '../shared/security-utils.js';
 import type {
   ConflictDoctorReport,
@@ -324,23 +325,90 @@ const KNOWN_OVERLAP_PATTERNS: Array<{
   }
 ];
 
+const SEMVER_DIR_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+
+/** 按 CLI 1.5.21 版本化技能目录规则挑选唯一生效版本：优先 stable，其次最高 SemVer，最后字典序降序。 */
+export function selectActiveSkillVersionDir(versions: readonly string[]): string | null {
+  if (versions.length === 0) return null;
+  if (versions.includes('stable')) return 'stable';
+  const parsed: Array<{ raw: string; maj: number; min: number; pat: number; pre: string }> = [];
+  for (const v of versions) {
+    const m = SEMVER_DIR_RE.exec(v);
+    if (m) {
+      parsed.push({
+        raw: v,
+        maj: Number(m[1]),
+        min: Number(m[2]),
+        pat: Number(m[3]),
+        pre: m[4] || ''
+      });
+    }
+  }
+  if (parsed.length > 0) {
+    parsed.sort((a, b) => {
+      if (b.maj !== a.maj) return b.maj - a.maj;
+      if (b.min !== a.min) return b.min - a.min;
+      if (b.pat !== a.pat) return b.pat - a.pat;
+      if (!a.pre && b.pre) return -1;
+      if (a.pre && !b.pre) return 1;
+      return b.pre.localeCompare(a.pre);
+    });
+    return parsed[0].raw;
+  }
+  return [...versions].sort((a, b) => b.localeCompare(a))[0] ?? null;
+}
+
 function scanSkillsDir(
   dir: string,
   scope: 'global' | 'workspace',
   namePrefix = ''
-): Array<{ name: string; bytes: number; scope: 'global' | 'workspace' }> {
+): Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }> {
   if (!dir || !existsSync(dir)) return [];
-  const out: Array<{ name: string; bytes: number; scope: 'global' | 'workspace' }> = [];
+  const out: Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }> = [];
   try {
     for (const entry of readdirSync(dir)) {
-      const skillMd = join(dir, entry, 'SKILL.md');
-      if (!existsSync(skillMd)) continue;
+      if (entry.startsWith('.')) continue;
+      const entryDir = join(dir, entry);
+      const skillMd = join(entryDir, 'SKILL.md');
+      if (existsSync(skillMd)) {
+        try {
+          const lst = lstatSync(skillMd);
+          if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          out.push({ name: namePrefix ? `${namePrefix}/${entry}` : entry, baseName: entry, bytes: lst.size, scope });
+        } catch {
+          // 忽略不可读文件
+        }
+        continue;
+      }
+      // 兼容 CLI 1.5.21 版本化技能目录 <package>/<version>/SKILL.md（仅扫一层且仅计入唯一生效版本）
       try {
-        const lst = lstatSync(skillMd);
-        if (lst.isSymbolicLink() || !lst.isFile()) continue;
-        out.push({ name: namePrefix ? `${namePrefix}/${entry}` : entry, bytes: lst.size, scope });
+        const dirSt = lstatSync(entryDir);
+        if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) continue;
+        const versionCandidates: Array<{ ver: string; bytes: number }> = [];
+        for (const sub of readdirSync(entryDir)) {
+          if (sub.startsWith('.')) continue;
+          const verSkillMd = join(entryDir, sub, 'SKILL.md');
+          if (!existsSync(verSkillMd)) continue;
+          try {
+            const lst = lstatSync(verSkillMd);
+            if (lst.isSymbolicLink() || !lst.isFile()) continue;
+            versionCandidates.push({ ver: sub, bytes: lst.size });
+          } catch {
+            // 忽略不可读版本文件
+          }
+        }
+        const chosenVer = selectActiveSkillVersionDir(versionCandidates.map((c) => c.ver));
+        const chosen = chosenVer ? versionCandidates.find((c) => c.ver === chosenVer) : null;
+        if (chosen) {
+          out.push({
+            name: namePrefix ? `${namePrefix}/${entry}@${chosen.ver}` : `${entry}@${chosen.ver}`,
+            baseName: entry,
+            bytes: chosen.bytes,
+            scope
+          });
+        }
       } catch {
-        // 忽略不可读文件
+        // 忽略目录异常
       }
     }
   } catch {
@@ -353,6 +421,7 @@ export interface ConflictDoctorOptions {
   pluginsDir?: string;
   configPath?: string;
   globalSkillsDir?: string;
+  agentsSkillsDir?: string;
   workspaceDir?: string;
   cliDir?: string;
   appDataDir?: string;
@@ -487,11 +556,15 @@ export function runConflictDoctor(
   pluginRoot: string,
   options?: ConflictDoctorOptions
 ): ConflictDoctorReport {
-  const home = options?.homeDir || homedir();
+  const sysHome = homedir();
+  const home = options?.homeDir ? expandHomePrefix(options.homeDir, sysHome) : sysHome;
   const nowMs = options?.nowMs ?? Date.now();
-  const pluginsDir = options?.pluginsDir || join(home, '.gemini', 'config', 'plugins');
-  const globalSkillsDir = options?.globalSkillsDir || join(home, '.gemini', 'config', 'skills');
-  const desktopBrainRoot = options?.desktopBrainRoot || join(home, '.gemini', 'antigravity', 'brain');
+  const pluginsDir = options?.pluginsDir ? expandHomePrefix(options.pluginsDir, home) : join(home, '.gemini', 'config', 'plugins');
+  const globalSkillsDir = options?.globalSkillsDir ? expandHomePrefix(options.globalSkillsDir, home) : join(home, '.gemini', 'config', 'skills');
+  const agentsSkillsDir = options?.agentsSkillsDir ? expandHomePrefix(options.agentsSkillsDir, home) : join(home, '.agents', 'skills');
+  const workspaceDir = options?.workspaceDir ? expandHomePrefix(options.workspaceDir, home) : undefined;
+  const configPath = options?.configPath ? expandHomePrefix(options.configPath, home) : undefined;
+  const desktopBrainRoot = options?.desktopBrainRoot ? expandHomePrefix(options.desktopBrainRoot, home) : join(home, '.gemini', 'antigravity', 'brain');
   let selfRealPath = '';
   try {
     selfRealPath = realpathSync(pluginRoot);
@@ -502,7 +575,7 @@ export function runConflictDoctor(
   const conflicts: PluginConflictItem[] = [];
   const pluginSkills: Array<{ name: string; bytes: number; scope: 'global' | 'workspace' }> = [];
   const rawPluginAgents: Array<{ pluginName: string; names: string[]; totalBytes: number }> = [];
-  const disabledIds = readDisabledPluginIds(pluginsDir, options?.configPath);
+  const disabledIds = readDisabledPluginIds(pluginsDir, configPath);
   let installedPluginsCount = 0;
 
   if (existsSync(pluginsDir)) {
@@ -593,10 +666,17 @@ export function runConflictDoctor(
     }
   }
 
+  // 遵循 Antigravity v2.36 优先级：全局 ~/.gemini/config/skills 同名覆盖 ~/.agents/skills，避免重复计入自定义预算
+  const primaryGlobalSkills = scanSkillsDir(globalSkillsDir, 'global');
+  const primaryGlobalNames = new Set(primaryGlobalSkills.map((s) => s.baseName.toLowerCase()));
+  const secondaryAgentsSkills = scanSkillsDir(agentsSkillsDir, 'global').filter(
+    (s) => !primaryGlobalNames.has(s.baseName.toLowerCase())
+  );
   const skills = [
-    ...scanSkillsDir(globalSkillsDir, 'global'),
+    ...primaryGlobalSkills,
+    ...secondaryAgentsSkills,
     ...pluginSkills,
-    ...(options?.workspaceDir ? scanSkillsDir(join(options.workspaceDir, '.agents', 'skills'), 'workspace') : [])
+    ...(workspaceDir ? scanSkillsDir(join(workspaceDir, '.agents', 'skills'), 'workspace') : [])
   ].sort((a, b) => b.bytes - a.bytes);
 
   const totalBytes = skills.reduce((acc, s) => acc + s.bytes, 0);

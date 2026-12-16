@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DEFAULT_AUTO_TITLE_MODEL_ID, migrateDeprecatedModelId } from './auto-title-models.js';
 import { DEFAULT_AUTO_TITLE_RULE_PRESET_ID, isAutoTitleRulePresetId } from './auto-title-preset-ids.js';
 import { isAllowedWebhookUrl, redactSecrets } from './security-utils.js';
+import { expandHomePrefix } from './path-key.js';
 import { isPrismThemeMode } from './theme-ids.js';
 import {
   DEFAULT_AURORA_CUSTOM_COLORS,
@@ -193,15 +194,16 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 };
 
 export function resolveDataDir(explicitDir?: string): string {
+  const home = homedir();
   const fromArg = explicitDir?.trim();
   if (fromArg && !fromArg.includes('${PLUGIN_DATA}')) {
-    return fromArg;
+    return expandHomePrefix(fromArg, home);
   }
   const fromEnv = process.env.PLUGIN_DATA?.trim();
   if (fromEnv && !fromEnv.includes('${PLUGIN_DATA}')) {
-    return fromEnv;
+    return expandHomePrefix(fromEnv, home);
   }
-  return join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-prism-suite');
+  return join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-prism-suite');
 }
 
 function asRecord(val: unknown): Record<string, unknown> {
