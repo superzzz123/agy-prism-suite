@@ -117,3 +117,74 @@ test('P0-2 原生 Context/Quota 指示器（含 v2.41 企业版）：缩放保�
     cleanComp();
   }
 });
+
+test('P0-3 官方插件主题覆盖层（overlay）探测、自动礼让与暗亮亮度兜底', async () => {
+  const { mod: fxMod, cleanup } = await importTsModule('src/cdp-layer/prism-fx.ts');
+  try {
+    // 1. 透明背景不得误判成纯黑，十六进制与 rgb 亮度准确计算
+    assert.equal(fxMod.parseCssColorLuminance('rgba(0, 0, 0, 0)'), null);
+    assert.equal(fxMod.parseCssColorLuminance('transparent'), null);
+    assert.ok(fxMod.parseCssColorLuminance('#f8fafc') > 200);
+    assert.ok(fxMod.parseCssColorLuminance('#0b0f17') < 30);
+
+    // 2. 探测宿主 <head> 内的插件主题覆盖层，同时忽略 agy-prism-* 自身样式
+    const fakeDoc = {
+      documentElement: { getAttribute: () => null },
+      body: { getAttribute: () => null },
+      head: {
+        children: [
+          { tagName: 'STYLE', id: 'agy-prism-l2-style', textContent: ':root { --background: #111; }', hasAttribute: () => false, getAttribute: () => null },
+          { tagName: 'STYLE', id: 'plugin-theme-overlay', textContent: ':root { --background: #f5f7fb; }', hasAttribute: () => false, getAttribute: () => null }
+        ]
+      }
+    };
+    const detected = fxMod.detectHostPluginThemeOverlay(fakeDoc);
+    assert.deepEqual(detected, { active: true, mode: 'light' });
+
+    // 3. 仅有 Prism 自身样式时不得误判为宿主覆盖层
+    const onlyPrismDoc = {
+      documentElement: { getAttribute: () => null },
+      body: { getAttribute: () => null },
+      head: {
+        children: [
+          { tagName: 'STYLE', id: 'agy-prism-l2-style', textContent: ':root { --background: #111; }', hasAttribute: () => false, getAttribute: () => null }
+        ]
+      }
+    };
+    assert.deepEqual(fxMod.detectHostPluginThemeOverlay(onlyPrismDoc), { active: false, mode: null });
+
+    // 4. 覆盖层只改变量不改 body.theme-dark 类时，按覆盖层亮度正确判为浅色防反色
+    assert.equal(
+      fxMod.resolveHostColorDarkness({
+        bodyClasses: ['theme-dark'],
+        computedBgVar: '#f8fafc',
+        pluginOverlay: { active: true, mode: null }
+      }),
+      false
+    );
+    // 覆盖层显式声明 light 模式时优先采用
+    assert.equal(
+      fxMod.resolveHostColorDarkness({
+        bodyClasses: ['theme-dark'],
+        pluginOverlay: { active: true, mode: 'light' }
+      }),
+      false
+    );
+    // 无覆盖层时维持原有 body 类优先级
+    assert.equal(
+      fxMod.resolveHostColorDarkness({
+        bodyClasses: ['theme-dark'],
+        computedBgColor: 'rgba(0, 0, 0, 0)',
+        pluginOverlay: { active: false, mode: null }
+      }),
+      true
+    );
+
+    // 5. injected-client 已接入 headThemeObs 并在检测到覆盖层时礼让为 host 通道
+    const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
+    assert.match(clientSrc, /detectHostPluginThemeOverlay/);
+    assert.match(clientSrc, /headThemeObs\.observe\(document\.head, \{ childList: true \}\)/);
+  } finally {
+    cleanup();
+  }
+});

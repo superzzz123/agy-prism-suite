@@ -92,9 +92,11 @@ import {
   buildFullHostThemeCss,
   COMPOSER_AURORA_HOST_ID,
   CONVERSATION_AURORA_HOST_ID,
+  detectHostPluginThemeOverlay,
   findPrimaryConversationView,
   PrismInteractiveFx,
   resolveAccentPalette,
+  resolveHostColorDarkness,
   resolveLayer2SurfacePalette,
   resolveOpaquePopupBg,
   syncHostBodyThemeClass
@@ -453,18 +455,17 @@ function writePref(key: string, value: string): void {
 function detectHostIsDark(): boolean {
   const body = document.body;
   const html = document.documentElement;
-  if (body?.classList.contains('theme-dark')) return true;
-  if (body?.classList.contains('theme-light')) return false;
-  if (body?.classList.contains('dark') || html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
-  if (html.classList.contains('light') || html.getAttribute('data-theme') === 'light') return false;
-  const scheme = getComputedStyle(html).colorScheme || '';
-  if (scheme === 'dark') return true;
-  if (scheme === 'light') return false;
-  const bg = body ? getComputedStyle(body).backgroundColor || '' : '';
-  const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (!m) return true;
-  const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
-  return lum < 135;
+  const htmlStyle = getComputedStyle(html);
+  const bodyStyle = body ? getComputedStyle(body) : null;
+  return resolveHostColorDarkness({
+    bodyClasses: body ? Array.from(body.classList) : [],
+    htmlClasses: Array.from(html.classList),
+    htmlDataTheme: html.getAttribute('data-theme'),
+    colorScheme: htmlStyle.colorScheme || '',
+    computedBgColor: bodyStyle?.backgroundColor || '',
+    computedBgVar: htmlStyle.getPropertyValue('--background') || '',
+    pluginOverlay: detectHostPluginThemeOverlay(document)
+  });
 }
 
 function resolveIsDark(mode: PluginSettings['appearance']['theme']): boolean {
@@ -3129,11 +3130,14 @@ function bootstrapLayer2(): void {
     stageResizeObserver = null;
   });
 
-  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原）
-  let restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
+  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原；检测到宿主插件主题覆盖层时自动礼让）
+  let hostOverlayYielded = activeThemeMode !== 'host' && CFG.flags.theme && detectHostPluginThemeOverlay(document).active;
+  let applyingPrismTheme = false;
+  const effectiveInitThemeMode: PrismThemeMode = hostOverlayYielded ? 'host' : activeThemeMode;
+  let restoreBodyTheme = syncHostBodyThemeClass(effectiveInitThemeMode, CFG.flags.theme);
   disposers.push(() => restoreBodyTheme());
 
-  const isDarkInit = resolveIsDark(activeThemeMode);
+  const isDarkInit = resolveIsDark(effectiveInitThemeMode);
   const styleEl = document.createElement('style');
   styleEl.id = STYLE_ID;
   const voiceHideCss = CFG.flags.hideVoiceButton
@@ -3141,7 +3145,7 @@ function bootstrapLayer2(): void {
     : '';
   const polishCss = buildCompactLayoutCss(Boolean(CFG.flags.compactLayout)) + LONG_CONTENT_FOLD_CSS
     + '\n.agy-prism-tool-folded:not(details) { max-height: 32px; overflow: hidden; }' + voiceHideCss;
-  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, CFG.themeMode, CFG.accentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, effectiveInitThemeMode, CFG.accentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
@@ -7050,15 +7054,26 @@ function bootstrapLayer2(): void {
     CFG.themeMode = activeThemeMode;
     CFG.accentPreset = activeAccentPreset;
     const applyCoreThemeUpdate = () => {
-      // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主时不会继承插件的深浅类。
-      if (themeChanged || force) {
-        restoreBodyTheme();
-        restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
+      const overlayActive = activeThemeMode !== 'host' && Boolean(CFG.flags.theme) && detectHostPluginThemeOverlay(document).active;
+      const overlayYieldChanged = overlayActive !== hostOverlayYielded;
+      hostOverlayYielded = overlayActive;
+      const effectiveThemeMode: PrismThemeMode = overlayActive ? 'host' : activeThemeMode;
+
+      // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主或礼让官方插件主题覆盖层时不残留旧暗亮类。
+      if (themeChanged || overlayYieldChanged || force) {
+        applyingPrismTheme = true;
+        try {
+          restoreBodyTheme();
+          restoreBodyTheme = syncHostBodyThemeClass(effectiveThemeMode, CFG.flags.theme);
+        } finally {
+          applyingPrismTheme = false;
+        }
       }
-      const nextDark = resolveIsDark(activeThemeMode);
+      const nextDark = resolveIsDark(effectiveThemeMode);
       if (
         !force &&
         !themeChanged &&
+        !overlayYieldChanged &&
         !accentChanged &&
         !cornerChanged &&
         !ambientChanged &&
@@ -7072,7 +7087,7 @@ function bootstrapLayer2(): void {
         return;
       }
       lastThemeDark = nextDark;
-      styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, activeThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+      styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, effectiveThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
       refreshSurfacePolish(nextDark);
       streamInkCtrl.updateOptions({
         enabled: CFG.streamInkFade !== false,
@@ -7086,7 +7101,7 @@ function bootstrapLayer2(): void {
         isDark: nextDark
       });
       homeStudioCtrl.updateAppearance({
-        themeMode: activeThemeMode,
+        themeMode: effectiveThemeMode,
         isDark: nextDark,
         accentPreset: activeAccentPreset,
         cornerStyle: CFG.cornerStyle,
@@ -7101,17 +7116,17 @@ function bootstrapLayer2(): void {
       hostToast.refreshTheme(nextDark);
       mascotStage?.updateOptions({ isDark: nextDark });
       interactiveFx.updateTheme({
-        themeMode: activeThemeMode,
+        themeMode: effectiveThemeMode,
         accentPreset: activeAccentPreset,
         ...(CFG.auroraStrokeWidth !== undefined ? { auroraStrokeWidth: CFG.auroraStrokeWidth } : {})
       });
-      const themeOptions = { themeMode: activeThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
+      const themeOptions = { themeMode: effectiveThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
       syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(turnStatsCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
-      ctxMenuCtrl?.updateTheme({ themeMode: activeThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
+      ctxMenuCtrl?.updateTheme({ themeMode: effectiveThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
       if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
     };
     if (themeChanged) {
@@ -7121,16 +7136,48 @@ function bootstrapLayer2(): void {
     }
   };
 
-  // 监听器全程保留，回调只在宿主模式生效，动态切回宿主也能继续跟随。
-  const syncHostDarkTheme = () => { if (activeThemeMode === 'host') syncLayer2ThemeState(); };
-  const themeObs = new MutationObserver(syncHostDarkTheme);
-  if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
-  themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
+  // 监听器全程保留：宿主模式跟随深浅变化，非宿主模式在检测到官方插件主题覆盖层（v2.38+ overlay）时自动礼让并在退出后自动还原。
+  let hostThemeSyncTimer: number | null = null;
+  const scheduleHostThemeSync = () => {
+    if (disposed || applyingPrismTheme) return;
+    if (hostThemeSyncTimer !== null) window.clearTimeout(hostThemeSyncTimer);
+    hostThemeSyncTimer = window.setTimeout(() => {
+      hostThemeSyncTimer = null;
+      if (disposed || applyingPrismTheme) return;
+      const overlayNow = detectHostPluginThemeOverlay(document).active;
+      if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow) {
+        syncLayer2ThemeState();
+      }
+    }, 60);
+  };
+  const themeObs = new MutationObserver(scheduleHostThemeSync);
+  const rootThemeAttrs = ['class', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview'];
+  if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: rootThemeAttrs });
+  themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [...rootThemeAttrs, 'style'] });
+  const headThemeObs = new MutationObserver((records) => {
+    if (disposed || applyingPrismTheme) return;
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i];
+      const nodes = [...Array.from(rec.addedNodes), ...Array.from(rec.removedNodes)];
+      for (const node of nodes) {
+        if (node instanceof Element && node.tagName === 'STYLE' && !(node.id || '').startsWith('agy-prism-')) {
+          scheduleHostThemeSync();
+          return;
+        }
+      }
+    }
+  });
+  if (document.head) headThemeObs.observe(document.head, { childList: true });
   const schemeMql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  schemeMql?.addEventListener?.('change', syncHostDarkTheme);
+  schemeMql?.addEventListener?.('change', scheduleHostThemeSync);
   disposers.push(() => {
+    if (hostThemeSyncTimer !== null) {
+      window.clearTimeout(hostThemeSyncTimer);
+      hostThemeSyncTimer = null;
+    }
     themeObs.disconnect();
-    schemeMql?.removeEventListener?.('change', syncHostDarkTheme);
+    headThemeObs.disconnect();
+    schemeMql?.removeEventListener?.('change', scheduleHostThemeSync);
   });
 
   // 5. Shadow DOM 隔离的右键菜单（双区增强关闭时，仍保留侧边栏分区树显式右键菜单）

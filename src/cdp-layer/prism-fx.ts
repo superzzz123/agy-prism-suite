@@ -2935,6 +2935,132 @@ export function resolveLayer2SurfacePalette(
   };
 }
 
+/** 宿主官方插件主题覆盖层（v2.38+ overlay / preview）探测结果。@author wangrong */
+export interface HostPluginThemeOverlayState {
+  active: boolean;
+  mode: 'dark' | 'light' | null;
+}
+
+/** 解析 #rgb/#rrggbb/#rrggbbaa 或 rgb()/rgba() 颜色亮度（透明色返回 null，避免 rgba(0,0,0,0) 被误判成纯黑）。 */
+export function parseCssColorLuminance(raw: string | null | undefined): number | null {
+  const s = (raw || '').trim();
+  if (!s || s === 'transparent') return null;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      const r = parseInt(h[0] + h[0], 16);
+      const g = parseInt(h[1] + h[1], 16);
+      const b = parseInt(h[2] + h[2], 16);
+      return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+    if (h.length === 8 && parseInt(h.slice(6, 8), 16) < 16) return null;
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d*(?:\.\d+)?))?\s*\)$/i.exec(s);
+  if (!rgb) return null;
+  if (rgb[4] !== undefined && Number(rgb[4]) <= 0.05) return null;
+  return 0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3]);
+}
+
+function inferThemeModeFromCssText(cssText: string): 'dark' | 'light' | null {
+  const scheme = /color-scheme\s*:\s*(dark|light)\b/i.exec(cssText);
+  if (scheme) return scheme[1].toLowerCase() as 'dark' | 'light';
+  const bgVar = /--background\s*:\s*([^;!}]+)/i.exec(cssText);
+  if (bgVar) {
+    const lum = parseCssColorLuminance(bgVar[1]);
+    if (lum !== null) return lum < 135 ? 'dark' : 'light';
+  }
+  return null;
+}
+
+/**
+ * 只读探测 Antigravity v2.38+ 官方插件主题覆盖层（overlay / preview）：
+ * 仅扫描根属性与 <head> 直接子 <style>（严格排除 agy-prism-* 自身节点），零重排、零全树遍历。
+ */
+export function detectHostPluginThemeOverlay(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): HostPluginThemeOverlayState {
+  if (!doc) return { active: false, mode: null };
+  const roots = [doc.documentElement, doc.body].filter(Boolean) as Element[];
+  for (const root of roots) {
+    for (const attr of ['data-plugin-theme', 'data-theme-overlay', 'data-theme-preview']) {
+      const val = (root.getAttribute?.(attr) || '').trim().toLowerCase();
+      if (val && val !== 'none' && val !== 'false' && val !== '0' && val !== 'off') {
+        const modeAttr = (root.getAttribute?.('data-plugin-theme-mode') || root.getAttribute?.('data-theme-overlay-mode') || '').trim().toLowerCase();
+        const mode = modeAttr === 'dark' || modeAttr === 'light' ? modeAttr : null;
+        return { active: true, mode };
+      }
+    }
+  }
+  const head = doc.head;
+  if (head && head.children) {
+    for (let i = 0; i < head.children.length; i += 1) {
+      const node = head.children[i] as Element | undefined;
+      if (!node || node.tagName !== 'STYLE') continue;
+      const id = (node.id || '').toLowerCase();
+      if (id.startsWith('agy-prism-') || node.hasAttribute?.('data-agy-prism-style')) continue;
+      const overlayAttr = (
+        node.getAttribute?.('data-plugin-theme') ||
+        node.getAttribute?.('data-theme-overlay') ||
+        node.getAttribute?.('data-theme-preview') ||
+        ''
+      ).trim().toLowerCase();
+      const idMatches = /(?:plugin[-_]?theme|theme[-_]?overlay|theme[-_]?preview)/i.test(id);
+      if (idMatches || (overlayAttr && overlayAttr !== 'false' && overlayAttr !== '0')) {
+        const modeAttr = (node.getAttribute?.('data-mode') || node.getAttribute?.('data-theme-mode') || '').trim().toLowerCase();
+        const text = node.textContent || '';
+        const mode =
+          modeAttr === 'dark' || modeAttr === 'light'
+            ? modeAttr
+            : inferThemeModeFromCssText(text);
+        return { active: true, mode };
+      }
+    }
+  }
+  return { active: false, mode: null };
+}
+
+/** 结合宿主类名、插件主题覆盖层与计算背景亮度判定当前实际暗亮态，防止覆盖层只改变量不改类导致浮层反色。 */
+export function resolveHostColorDarkness(input: {
+  bodyClasses?: readonly string[];
+  htmlClasses?: readonly string[];
+  htmlDataTheme?: string | null;
+  colorScheme?: string | null;
+  computedBgColor?: string | null;
+  computedBgVar?: string | null;
+  pluginOverlay?: HostPluginThemeOverlayState | null;
+}): boolean {
+  const overlay = input.pluginOverlay;
+  if (overlay?.active) {
+    if (overlay.mode === 'dark') return true;
+    if (overlay.mode === 'light') return false;
+    const varLum = parseCssColorLuminance(input.computedBgVar);
+    if (varLum !== null) return varLum < 135;
+    const bgLum = parseCssColorLuminance(input.computedBgColor);
+    if (bgLum !== null) return bgLum < 135;
+  }
+
+  const bodySet = new Set(input.bodyClasses ?? []);
+  const htmlSet = new Set(input.htmlClasses ?? []);
+  const dataTheme = (input.htmlDataTheme || '').trim().toLowerCase();
+  if (bodySet.has('theme-dark')) return true;
+  if (bodySet.has('theme-light')) return false;
+  if (bodySet.has('dark') || htmlSet.has('dark') || dataTheme === 'dark') return true;
+  if (htmlSet.has('light') || dataTheme === 'light') return false;
+
+  const scheme = (input.colorScheme || '').trim().toLowerCase();
+  if (scheme === 'dark') return true;
+  if (scheme === 'light') return false;
+
+  const varLum = parseCssColorLuminance(input.computedBgVar);
+  if (varLum !== null) return varLum < 135;
+  const bgLum = parseCssColorLuminance(input.computedBgColor);
+  if (bgLum !== null) return bgLum < 135;
+  return true;
+}
+
 export function syncHostBodyThemeClass(themeMode: PrismThemeMode, enableHostTheme: boolean): () => void {
   const htmlEl = document.documentElement;
   const bodyEl = document.body;
