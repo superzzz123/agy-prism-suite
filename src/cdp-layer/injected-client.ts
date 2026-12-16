@@ -18,7 +18,8 @@ import { resolveContextTone } from '../app-ui/flask-vial.js';
 import {
   buildHostSelector,
   hasNativeComposerIndicator,
-  isFloatingComposerElement
+  isFloatingComposerElement,
+  queryAllHostSelector
 } from './host-selectors.js';
 import {
   ModelLabWidget,
@@ -108,6 +109,7 @@ import {
   collectNativeHomeWelcomeTargets,
   isBlankNewConversationStage,
   isUntitledConversationTitle,
+  resolveHomeStageHorizontalBounds,
   type HomeStageAnchorRect,
   type HomeStudioRecentSession,
   type HomeStudioStatsPayload
@@ -3113,6 +3115,18 @@ function bootstrapLayer2(): void {
   let usageView: UsageDetailView = 'requests';
 
   const observedComposers = new WeakSet<HTMLElement>();
+  const observedStageContainers = new WeakSet<HTMLElement>();
+  let stageResizeObserver: ResizeObserver | null = null;
+  let stageResizeDebounce: number | null = null;
+  let lastObservedStageWidth = 0;
+  disposers.push(() => {
+    if (stageResizeDebounce !== null) {
+      window.clearTimeout(stageResizeDebounce);
+      stageResizeDebounce = null;
+    }
+    stageResizeObserver?.disconnect();
+    stageResizeObserver = null;
+  });
 
   // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原）
   let restoreBodyTheme = syncHostBodyThemeClass(activeThemeMode, CFG.flags.theme);
@@ -3422,28 +3436,29 @@ function bootstrapLayer2(): void {
     const cr = primaryComposer.getBoundingClientRect();
     if (cr.width < 220 || cr.height < 28 || cr.bottom <= 0 || cr.top >= window.innerHeight) return null;
     const convView = findPrimaryConversationView();
-    let stageLeft = 0;
-    let stageTop = 0;
-    let stageWidth = window.innerWidth;
-    let stageHeight = window.innerHeight;
-    if (convView && convView.contains(primaryComposer)) {
-      const vr = convView.getBoundingClientRect();
-      if (vr.width >= 260 && vr.height >= 220) {
-        stageLeft = vr.left;
-        stageTop = vr.top;
-        stageWidth = vr.width;
-        stageHeight = vr.height;
-      }
-    } else {
-      const sidebar = document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], aside');
-      if (sidebar) {
-        const sr = sidebar.getBoundingClientRect();
-        if (sr.width > 40 && sr.right < cr.left + 8 && sr.right < window.innerWidth * 0.6) {
-          stageLeft = sr.right;
-          stageWidth = Math.max(0, window.innerWidth - stageLeft);
-        }
+    const validConvView = convView && convView.contains(primaryComposer) ? convView.getBoundingClientRect() : null;
+    const sidebar = validConvView ? null : document.querySelector<HTMLElement>('[data-testid="conversation-list-sidebar"], aside');
+    const leftSidebarRect = sidebar ? sidebar.getBoundingClientRect() : null;
+    const rightSidePanelRects: Array<{ left: number; width: number; height: number }> = [];
+    for (const panelEl of queryAllHostSelector<HTMLElement>(document, 'sidePanelContainer', false)) {
+      if (!panelEl.isConnected || panelEl.contains(primaryComposer)) continue;
+      if (panelEl.closest('[data-testid="conversation-list-sidebar"], aside')) continue;
+      const pcs = window.getComputedStyle(panelEl);
+      if (pcs.display === 'none' || pcs.visibility === 'hidden' || Number.parseFloat(pcs.opacity || '1') <= 0.05) continue;
+      const pr = panelEl.getBoundingClientRect();
+      if (pr.width >= 160 && pr.height >= 160) {
+        rightSidePanelRects.push({ left: pr.left, width: pr.width, height: pr.height });
       }
     }
+    const { stageLeft, stageWidth } = resolveHomeStageHorizontalBounds({
+      viewportWidth: window.innerWidth,
+      composerRect: { left: cr.left, right: cr.right },
+      convViewRect: validConvView ? { left: validConvView.left, width: validConvView.width, height: validConvView.height } : null,
+      leftSidebarRect: leftSidebarRect ? { right: leftSidebarRect.right, width: leftSidebarRect.width } : null,
+      rightSidePanelRects
+    });
+    let stageTop = validConvView && validConvView.width >= 260 && validConvView.height >= 220 ? validConvView.top : 0;
+    let stageHeight = validConvView && validConvView.width >= 260 && validConvView.height >= 220 ? validConvView.height : window.innerHeight;
     // 顶部避开窗口栏与面包屑标题栏（如 home-repo / Untitled Conversation）
     const headerInfo = extractConversationHeaderInfo();
     const minTop = Math.max(42, Math.min(72, headerInfo.headerBottom));
@@ -5773,6 +5788,35 @@ function bootstrapLayer2(): void {
         }
       }
       updateInlineMonitorVisual(barHost);
+    }
+
+    // 监听主舞台容器尺寸变化（单实例复用 ResizeObserver）：宽屏下展开右侧 Side Panel 时居中输入框宽度不变仅水平左移，借此零轮询同步工作台坐标
+    const stageTarget =
+      findPrimaryConversationView() ||
+      primaryComposer?.closest<HTMLElement>('[data-testid="aux-pane-split"], main') ||
+      null;
+    if (stageTarget && typeof ResizeObserver !== 'undefined' && !observedStageContainers.has(stageTarget)) {
+      observedStageContainers.add(stageTarget);
+      if (!stageResizeObserver) {
+        stageResizeObserver = new ResizeObserver((entries) => {
+          const w = entries[0]?.contentRect?.width ?? 0;
+          if (w > 0 && Math.abs(w - lastObservedStageWidth) < 8) return;
+          if (w > 0 && lastObservedStageWidth > 0 && Math.abs(w - lastObservedStageWidth) >= 20) {
+            interactiveFx.pauseForLayoutShift(480);
+          }
+          if (w > 0) lastObservedStageWidth = w;
+          if (stageResizeDebounce !== null) window.clearTimeout(stageResizeDebounce);
+          stageResizeDebounce = window.setTimeout(() => {
+            stageResizeDebounce = null;
+            if (disposed) return;
+            const liveComposer = findMainComposerAndEditor(null).composer;
+            mascotStage?.syncAnchor(liveComposer);
+            hostToast.syncPosition();
+            syncHomeStudioStage(liveComposer);
+          }, 110);
+        });
+      }
+      stageResizeObserver.observe(stageTarget);
     }
 
     mascotStage?.syncAnchor(primaryComposer);

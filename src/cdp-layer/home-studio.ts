@@ -161,6 +161,55 @@ export interface HomeStudioLayoutMetrics {
   shellTop: number;
 }
 
+/** 计算新对话舞台水平边界时的只读几何输入。@author wangrong */
+export interface HomeStageHorizontalBoundsInput {
+  viewportWidth: number;
+  composerRect: { left: number; right: number };
+  convViewRect?: { left: number; width: number; height: number } | null;
+  leftSidebarRect?: { right: number; width: number } | null;
+  rightSidePanelRects?: ReadonlyArray<{ left: number; width: number; height: number }>;
+}
+
+/**
+ * 统一计算新对话光学工作台的水平可用范围：
+ * 1. 优先采用主对话舞台容器边界，无容器时按视口扣减左侧栏；
+ * 2. 兼容 v2.41 新对话页右上角直接展开右侧 Side Panel：扣减位于输入框右侧的可见侧栏，防止工作台错位覆盖侧栏内容。
+ */
+export function resolveHomeStageHorizontalBounds(
+  input: HomeStageHorizontalBoundsInput
+): { stageLeft: number; stageWidth: number } {
+  const vw = Math.max(0, input.viewportWidth);
+  let stageLeft = 0;
+  let stageRight = vw;
+
+  const cv = input.convViewRect;
+  if (cv && cv.width >= 260 && cv.height >= 220) {
+    stageLeft = cv.left;
+    stageRight = cv.left + cv.width;
+  } else {
+    const sb = input.leftSidebarRect;
+    if (sb && sb.width > 40 && sb.right < input.composerRect.left + 8 && sb.right < vw * 0.6) {
+      stageLeft = sb.right;
+    }
+  }
+
+  const panels = input.rightSidePanelRects;
+  if (panels && panels.length > 0) {
+    for (let i = 0; i < panels.length; i += 1) {
+      const p = panels[i];
+      if (p.width < 160 || p.height < 160) continue;
+      if (p.left < input.composerRect.right - 16) continue;
+      if (p.left <= stageLeft + 180 || p.left >= stageRight - 8) continue;
+      stageRight = Math.min(stageRight, p.left);
+    }
+  }
+
+  return {
+    stageLeft,
+    stageWidth: Math.max(0, stageRight - stageLeft)
+  };
+}
+
 /** 计算工作台与卡片的恒定几何尺寸，确保在四个内容标签间切换时宽高与纵坐标零抖动。 */
 export function computeHomeStudioLayoutMetrics(
   anchor: HomeStageAnchorRect,

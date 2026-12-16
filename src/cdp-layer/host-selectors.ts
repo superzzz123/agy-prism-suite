@@ -104,6 +104,22 @@ export const HOST_SELECTORS = {
     fallback: [],
     structural: []
   },
+  sidePanelContainer: {
+    id: 'sidePanelContainer',
+    sinceVersion: '2.41',
+    notes: 'v2.41 新对话页右上角可直接展开的右侧辅助栏（Overview / Files / Browser / Side Question 等），用于空白页工作台扣减右侧宽度防遮挡',
+    primary: [
+      '[data-side-panel-focus-scope="true"]',
+      '[data-testid="side-question-panel"]',
+      '[data-testid="overview-panel"]'
+    ],
+    fallback: [
+      '[data-testid="aux-pane"]',
+      '[data-testid="side-panel"]',
+      '[data-testid="right-side-panel"]'
+    ],
+    structural: []
+  },
   sidebarContainer: {
     id: 'sidebarContainer',
     sinceVersion: '2.34',
