@@ -943,11 +943,15 @@ function buildHostSafeCss(
   const menuHoverFg = isDark ? '#f8fafc' : '#0f172a';
   const menuDangerBg = isDark ? 'rgba(244, 63, 94, 0.22)' : 'rgba(225, 29, 72, 0.12)';
   const menuDangerRing = isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.34)';
+  const visiblePopupGuard =
+    ':not(:empty):not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-state="closed"]):not([data-starting-style]):not([data-ending-style]):not([data-arrow]):not([data-focus-guard]):not(:has(> :only-child:empty)):not(:has(> :only-child > :only-child:empty))';
+  const genericPortalDivContentGuard =
+    ':not(:has([role="tooltip"])):has([role="menu"], [role="listbox"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="dialog"], button, input, textarea, a, li)';
   const pressGlow = `
   [data-agy-prism-pressing="1"] {
     box-shadow: 0 0 0 1.5px rgba(${accentRgb}, 0.42) !important;
   }
-  /* 模型选择弹框与原生菜单浮层强制 100% 不透明实底，完全遮挡背后对话与输入内容（绝不触碰定位/变换属性） */
+  /* 模型选择弹框与原生菜单浮层强制 100% 不透明实底，完全遮挡背后对话与输入内容（绝不触碰定位/变换属性，并跳过空壳/隐藏/过渡锚点防止偶现白块） */
   [data-base-ui-portal],
   [data-floating-ui-portal],
   [data-radix-popper-content-wrapper],
@@ -958,53 +962,67 @@ function buildHostSafeCss(
     --popover: ${opaquePopupBg} !important;
     --card: ${opaquePopupBg} !important;
   }
-  [data-base-ui-portal] [role="menu"],
-  [data-base-ui-portal] [role="listbox"],
-  [data-base-ui-portal] [role="dialog"],
-  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
-  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
-  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > div:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]),
-  [data-base-ui-portal] [data-popup]:not([role="tooltip"]),
-  [data-floating-ui-portal] [role="menu"],
-  [data-floating-ui-portal] [role="listbox"],
-  [data-floating-ui-portal] [role="dialog"],
-  [data-radix-popper-content-wrapper] [role="menu"],
-  [data-radix-popper-content-wrapper] [role="listbox"],
-  [data-radix-popper-content-wrapper] [data-state="open"]:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]),
-  [data-radix-portal] [role="menu"],
-  [data-radix-portal] [role="listbox"],
-  [data-radix-portal] [role="dialog"],
-  [data-radix-menu-content],
-  [data-mention-menu],
-  [data-testid="slash-command-menu"],
-  body > [role="menu"],
-  body > [role="listbox"],
-  .context-view .monaco-menu-container,
-  [data-testid*="model-selector"][role="menu"],
-  [data-testid*="model-selector"][role="listbox"],
-  [data-testid*="model-selector"][role="dialog"],
-  [data-testid="model-selector-menu"],
-  [data-testid="model-selector-popover"] {
+  [data-base-ui-portal] [role="menu"]${visiblePopupGuard},
+  [data-base-ui-portal] [role="listbox"]${visiblePopupGuard},
+  [data-base-ui-portal] [role="dialog"]${visiblePopupGuard},
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > div:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"])${visiblePopupGuard}${genericPortalDivContentGuard},
+  [data-base-ui-portal] [data-popup]:not([role="tooltip"])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-floating-ui-portal] [role="menu"]${visiblePopupGuard},
+  [data-floating-ui-portal] [role="listbox"]${visiblePopupGuard},
+  [data-floating-ui-portal] [role="dialog"]${visiblePopupGuard},
+  [data-radix-popper-content-wrapper] [role="menu"]${visiblePopupGuard},
+  [data-radix-popper-content-wrapper] [role="listbox"]${visiblePopupGuard},
+  [data-radix-popper-content-wrapper] [data-state="open"]:not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-radix-portal] [role="menu"]${visiblePopupGuard},
+  [data-radix-portal] [role="listbox"]${visiblePopupGuard},
+  [data-radix-portal] [role="dialog"]${visiblePopupGuard},
+  [data-radix-menu-content]${visiblePopupGuard},
+  [data-mention-menu]${visiblePopupGuard},
+  [data-testid="slash-command-menu"]${visiblePopupGuard},
+  body > [role="menu"]${visiblePopupGuard},
+  body > [role="listbox"]${visiblePopupGuard},
+  .context-view .monaco-menu-container${visiblePopupGuard},
+  [data-testid*="model-selector"][role="menu"]${visiblePopupGuard},
+  [data-testid*="model-selector"][role="listbox"]${visiblePopupGuard},
+  [data-testid*="model-selector"][role="dialog"]${visiblePopupGuard},
+  [data-testid="model-selector-menu"]${visiblePopupGuard},
+  [data-testid="model-selector-popover"]${visiblePopupGuard} {
     --glass: ${opaquePopupBg} !important;
     --popover: ${opaquePopupBg} !important;
     background-color: ${opaquePopupBg} !important;
     background-image: none !important;
   }
-  [data-base-ui-portal] [role="menu"]:not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [role="listbox"]:not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled]):not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled]):not([data-starting-style]):not([data-ending-style]),
-  [data-base-ui-portal] [data-popup]:not([role="tooltip"]):not([data-starting-style]):not([data-ending-style]),
-  [data-floating-ui-portal] [role="menu"],
-  [data-floating-ui-portal] [role="listbox"],
-  [data-radix-popper-content-wrapper] [role="menu"],
-  [data-radix-popper-content-wrapper] [role="listbox"],
-  [data-radix-menu-content],
-  [data-mention-menu],
-  [data-testid="slash-command-menu"],
-  [data-testid="model-selector-menu"],
-  [data-testid="model-selector-popover"] {
+  [data-base-ui-portal] [role="menu"]${visiblePopupGuard},
+  [data-base-ui-portal] [role="listbox"]${visiblePopupGuard},
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [data-open]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-base-ui-portal] [data-side]:not([role="menu"]):not([role="listbox"]):not([role="dialog"]) > [tabindex]:not([role="tooltip"]):not([role="menuitem"]):not([role="menuitemcheckbox"]):not([role="menuitemradio"]):not([role="option"]):not([role="separator"]):not([role="group"]):not([aria-disabled="true"]):not([data-disabled])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-base-ui-portal] [data-popup]:not([role="tooltip"])${visiblePopupGuard}:not(:has([role="tooltip"])),
+  [data-floating-ui-portal] [role="menu"]${visiblePopupGuard},
+  [data-floating-ui-portal] [role="listbox"]${visiblePopupGuard},
+  [data-radix-popper-content-wrapper] [role="menu"]${visiblePopupGuard},
+  [data-radix-popper-content-wrapper] [role="listbox"]${visiblePopupGuard},
+  [data-radix-menu-content]${visiblePopupGuard},
+  [data-mention-menu]${visiblePopupGuard},
+  [data-testid="slash-command-menu"]${visiblePopupGuard},
+  [data-testid="model-selector-menu"]${visiblePopupGuard},
+  [data-testid="model-selector-popover"]${visiblePopupGuard} {
     opacity: 1 !important;
+  }
+  /* 彻底消隐输入框斜杠/提及补全及空 Portal 在筛选无结果或切换瞬间残留的空白占位方块 */
+  [data-mention-menu]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [data-testid="slash-command-menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [data-testid*="typeahead"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [id^="typeahead-menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [data-base-ui-portal] [role="listbox"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [data-base-ui-portal] [role="menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
+  [data-base-ui-portal] [data-popup]:not([role="tooltip"]):is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)) {
+    background-color: transparent !important;
+    background-image: none !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    pointer-events: none !important;
   }
   /* 宿主原生菜单与选项列表（含斜杠/技能/@提及 Typeahead）高对比选中/悬停/展开高亮（清晰强调底色 + 1px 细描边，无左侧竖条、零重排） */
   [role="menu"] [role="menuitem"],
