@@ -264,3 +264,43 @@ test('P1-1 v2.41.1 手动刷新套餐/配额控件识别、长按守卫子按钮
     cleanup();
   }
 });
+
+test('P1-3 v2.41.1 内联交互组件保护、插件卡片链接放行与低开销模态弹窗属性观察', async () => {
+  const { mod: ctxMod, cleanup: cleanCtx } = await importTsModule('src/cdp-layer/context-menus.ts');
+  const { mod: turboMod, cleanup: cleanTurbo } = await importTsModule('src/cdp-layer/dom-turbo.ts');
+  try {
+    // 1. 插件卡片与内联交互组件内的链接不得被 linkInterceptor 劫持
+    const mkLinkNode = (wrapperSelectorHit) => ({
+      nodeType: 1,
+      tagName: 'A',
+      getAttribute: (k) => (k === 'href' ? 'https://antigravity.google/plugins/example' : null),
+      closest(sel) {
+        if (sel === 'a[href]') return this;
+        if (sel.includes('plugin-card') && wrapperSelectorHit === 'plugin-card') return {};
+        if (sel.includes('inline-widget') && wrapperSelectorHit === 'inline-widget') return {};
+        if (sel.includes('conversation-view') && wrapperSelectorHit === 'conversation-view') return {};
+        return null;
+      }
+    });
+    assert.equal(ctxMod.extractConversationUrlAtPoint(mkLinkNode('plugin-card'), 10, 10, {}), null, '插件卡片链接须交由宿主弹窗打开');
+    assert.equal(ctxMod.extractConversationUrlAtPoint(mkLinkNode('inline-widget'), 10, 10, {}), null, '内联交互组件链接须放行');
+    assert.equal(
+      ctxMod.extractConversationUrlAtPoint(mkLinkNode('conversation-view'), 10, 10, {}),
+      'https://antigravity.google/plugins/example',
+      '普通对话链接保持正常拦截'
+    );
+
+    // 2. DomTurbo 历史折叠保护内联交互组件，且观察器包含 aria-modal/data-open/hidden 低频开关属性
+    const turboSrc = readFileSync(join(rootDir, 'src/cdp-layer/dom-turbo.ts'), 'utf8');
+    assert.match(turboSrc, /attributeFilter:\s*\['open',\s*'aria-modal',\s*'data-open',\s*'hidden'\]/);
+    assert.match(turboSrc, /INLINE_WIDGET_PROTECTED_SELECTOR/);
+    assert.ok(typeof turboMod.DomTurboController === 'function');
+
+    // 3. 右键菜单放行内联交互组件（保留 Add to Chat 等原生交互）
+    const ctxSrc = readFileSync(join(rootDir, 'src/cdp-layer/context-menus.ts'), 'utf8');
+    assert.match(ctxSrc, /inline-widget[\s\S]*agent-embed/);
+  } finally {
+    cleanCtx();
+    cleanTurbo();
+  }
+});

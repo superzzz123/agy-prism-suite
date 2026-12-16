@@ -353,7 +353,9 @@ test('v2.40 DomTurbo 事件驱动运行时：MutationObserver 自动避让原生
     const bodyObserver = observerRecordsCbs[0];
     assert.ok(bodyObserver, '应注册根 MutationObserver');
     assert.equal(bodyObserver.observedOpts?.attributes, true, '必须监听 dialog open 属性变更');
-    assert.deepEqual(bodyObserver.observedOpts?.attributeFilter, ['open']);
+    assert.ok(bodyObserver.observedOpts?.attributeFilter?.includes('open'), 'attributeFilter 必须包含 open');
+    assert.ok(!bodyObserver.observedOpts?.attributeFilter?.includes('style'), '严禁在 document.body 根观察器监听高频 style 属性');
+    assert.ok(!bodyObserver.observedOpts?.attributeFilter?.includes('class'), '严禁在 document.body 根观察器监听高频 class 属性');
 
     // 上滚锁定并挂载 jumpHost
     for (const fn of scrollerListeners.get('wheel') || []) fn({ type: 'wheel', deltaY: -120 });

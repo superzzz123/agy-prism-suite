@@ -325,6 +325,8 @@ export function formatUrlHostHint(url: string): string {
 const URL_EXCLUDED_SELECTOR = 'aside, nav, header, input, textarea, select, [contenteditable="true"], [data-lexical-editor="true"], '
   + '.surface-composer-card, [data-testid="agent-input-box"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar"], '
   + '[role="tablist"], [role="tab"], [data-testid*="browser-tab"], [data-testid*="browser-toolbar"], '
+  + 'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="agent-embed"], '
+  + '[data-testid*="plugin-card"], [data-testid*="plugin-link"], [data-testid*="marketplace-card"], plugin-card, '
   + '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open], [id^="agy-prism-"]';
 const URL_CONVERSATION_SELECTOR = '[data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="assistant-message"], '
   + '[data-testid="autoscroll-viewport"], [data-testid="overview-panel"], '
@@ -770,7 +772,8 @@ function extractConversationRowInfo(row: HTMLElement): {
 function isBlockedContextTarget(target: HTMLElement): boolean {
   if (
     target.closest(
-      'textarea, input, select, [contenteditable="true"], [data-lexical-editor="true"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open]'
+      'textarea, input, select, [contenteditable="true"], [data-lexical-editor="true"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open], '
+      + 'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="agent-embed"]'
     )
   ) {
     return true;

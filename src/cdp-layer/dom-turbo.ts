@@ -154,6 +154,8 @@ export class ScrollAnchorGuard {
 }
 
 const EXCLUDED = '[id^="agy-prism-"], input, textarea, [contenteditable], [data-lexical-editor], [data-testid="agent-input-box"], .surface-composer-card';
+const INLINE_WIDGET_PROTECTED_SELECTOR =
+  'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="inline-app"], [data-testid*="agent-embed"], [data-testid*="plugin-card"]';
 const NATIVE_SCROLL_BOTTOM_SELECTOR = buildHostSelector('scrollBottomButton');
 const NATIVE_SCROLL_TOP_SELECTOR = buildHostSelector('scrollTopButton');
 const HOST_STRICT_MODAL_SELECTOR = 'dialog[open], [aria-modal="true"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';
@@ -209,7 +211,12 @@ export class DomTurboController {
         if (this.jumpHost && records.some((record) => this.isDockMutation(record))) this.scheduleJumpPosition();
         if (records.some((r) => r.type !== 'attributes' && !this.isOwnedMutation(r))) this.scheduleSync();
       });
-      this.observer.observe(this.doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+      this.observer.observe(this.doc.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open', 'aria-modal', 'data-open', 'hidden']
+      });
     }
     this.doc.defaultView?.addEventListener('resize', this.onResize);
     this.sync();
@@ -379,6 +386,10 @@ export class DomTurboController {
       const cards = turn.querySelectorAll<HTMLElement>('details, pre, [data-testid*="tool"], [data-testid*="thinking"], [data-testid*="card"], [data-testid="worked-for-collapsible"]');
       for (const card of cards) {
         if (this.folded.has(card) || card.closest(EXCLUDED)) continue;
+        // 保护 v2.41 对话内联交互式 Widget / MCP App / 插件卡片不被历史卡片批量折叠误伤
+        if (card.matches?.(INLINE_WIDGET_PROTECTED_SELECTOR) || card.closest?.(INLINE_WIDGET_PROTECTED_SELECTOR) || card.querySelector?.(INLINE_WIDGET_PROTECTED_SELECTOR)) {
+          continue;
+        }
         const details = card.tagName === 'DETAILS';
         if (!details && card.scrollHeight <= 240 && (card.textContent?.length ?? 0) <= 800) continue;
         this.folded.set(card, { open: details ? (card as HTMLDetailsElement).open : undefined, attr: card.getAttribute(DOM_TURBO_FOLD_ATTR) });
@@ -664,7 +675,9 @@ export class DomTurboController {
     const element = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
     if (element?.closest?.(`#${DOM_TURBO_JUMP_HOST_ID}`)) return false;
     if (record.type === 'attributes') {
-      return record.attributeName === 'open' && element?.tagName === 'DIALOG';
+      if (!element) return false;
+      if (element.tagName === 'DIALOG') return true;
+      return Boolean(element.matches?.(HOST_MODAL_OVERLAY_SELECTOR) || element.closest?.(HOST_MODAL_OVERLAY_SELECTOR));
     }
     const selector = `#agy-prism-l2-composer-dock, #agy-prism-l2-mascot-host, ${HOST_MODAL_OVERLAY_SELECTOR}, ${NATIVE_SCROLL_TOP_SELECTOR}, ${NATIVE_SCROLL_BOTTOM_SELECTOR}`;
     if (element?.closest?.(selector)) return true;
