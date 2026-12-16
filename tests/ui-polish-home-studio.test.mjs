@@ -433,15 +433,26 @@ test('5. 新建对话工作台避让斜杠/提及菜单与低层级宿主弹层�
 
   const stageRect = { left: 440, top: 120, right: 1108, bottom: 590 };
 
-  // 5a. 斜杠命令 Typeahead 菜单与工作台底边重叠（复现截图场景）必须立即退让隐匿并降层
-  const slashOverlapLow = computeHomeStudioOverlayAvoidance(stageRect, {
+  // 5a. 斜杠命令 Typeahead 菜单与工作台底边重叠：
+  //     - 若被全局容器封死且无法安全抬升（canElevate=false），兜底隐匿卡片避免挡住菜单；
+  //     - 若可安全抬升或本身具备正根层级（如 z-index: 50），优先让斜杠菜单居上而保留卡片可见不隐藏。
+  const slashOverlapUnliftable = computeHomeStudioOverlayAvoidance(stageRect, {
     hasActiveOverlay: true,
     minOverlayZ: null,
     hasZeroOrAutoOverlay: true,
     overlayRects: [{ left: 390, top: 530, right: 1140, bottom: 790 }],
-    hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: null, isTypeahead: true }]
+    hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: null, isTypeahead: true, canElevate: false }]
   });
-  assert.deepEqual(slashOverlapLow, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+  assert.deepEqual(slashOverlapUnliftable, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+
+  const slashOverlapLiftable = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: null,
+    hasZeroOrAutoOverlay: true,
+    overlayRects: [{ left: 390, top: 530, right: 1140, bottom: 790 }],
+    hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: null, isTypeahead: true, canElevate: true }]
+  });
+  assert.deepEqual(slashOverlapLiftable, { zIndex: 1, overlapsOverlay: true, shouldYieldHide: false });
 
   const slashOverlapHigh = computeHomeStudioOverlayAvoidance(stageRect, {
     hasActiveOverlay: true,
@@ -450,9 +461,9 @@ test('5. 新建对话工作台避让斜杠/提及菜单与低层级宿主弹层�
     overlayRects: [{ left: 390, top: 530, right: 1140, bottom: 790 }],
     hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: 50, isTypeahead: true }]
   });
-  assert.deepEqual(slashOverlapHigh, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+  assert.deepEqual(slashOverlapHigh, { zIndex: 2, overlapsOverlay: true, shouldYieldHide: false });
 
-  // 5b. 根层 z-index <= 2 的非 Typeahead 宿主下拉框（如工作区/分支切换条）重叠也必须退让
+  // 5b. 根层 z-index = 2 的宿主下拉框重叠时，将工作台降至 zIndex = 1 让弹层居上且不隐藏卡片
   const lowDropdown = computeHomeStudioOverlayAvoidance(stageRect, {
     hasActiveOverlay: true,
     minOverlayZ: 2,
@@ -460,7 +471,7 @@ test('5. 新建对话工作台避让斜杠/提及菜单与低层级宿主弹层�
     overlayRects: [{ left: 460, top: 500, right: 680, bottom: 660 }],
     hostOverlays: [{ left: 460, top: 500, right: 680, bottom: 660, rootZ: 2, isTypeahead: false }]
   });
-  assert.deepEqual(lowDropdown, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+  assert.deepEqual(lowDropdown, { zIndex: 1, overlapsOverlay: true, shouldYieldHide: false });
 
   // 5c. 处于更高根层级（z-index: 50）的普通宿主弹框重叠时仅禁点击热区、不闪烁隐匿
   const highModal = computeHomeStudioOverlayAvoidance(stageRect, {
@@ -588,8 +599,10 @@ test('5. 新建对话工作台避让斜杠/提及菜单与低层级宿主弹层�
     assert.equal(scan.hostOverlays[0].rootZ, null);
     assert.equal(scan.hostOverlays[0].top, 530);
 
+    assert.equal(scan.hostOverlays[0].canElevate, true, '非全局定位隔离祖先应允许临时抬升使斜杠菜单居上');
+    assert.equal(scan.hostOverlays[0].liftTarget, isolatedAncestor);
     const avoidance = computeHomeStudioOverlayAvoidance(stageRect, scan);
-    assert.deepEqual(avoidance, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+    assert.deepEqual(avoidance, { zIndex: 1, overlapsOverlay: true, shouldYieldHide: false });
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

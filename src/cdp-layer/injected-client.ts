@@ -109,6 +109,7 @@ import { AmbientWallpaperController } from './ambient-wallpaper.js';
 import {
   HOME_STUDIO_HOST_ID,
   HOME_STUDIO_NATIVE_HIDDEN_ATTR,
+  HOME_STUDIO_OVERLAY_RAISE_ATTR,
   PrismHomeStudioController,
   collectNativeHomeWelcomeTargets,
   isBlankNewConversationStage,
@@ -1165,6 +1166,10 @@ function buildHostSafeCss(
     visibility: hidden !important;
     opacity: 0 !important;
     pointer-events: none !important;
+  }
+  /* 与工作台卡片重叠的低层级非全局宿主弹层临时抬升至工作台上层，保留卡片可见不闪烁隐匿 */
+  [${HOME_STUDIO_OVERLAY_RAISE_ATTR}="1"] {
+    z-index: 40 !important;
   }
   .mlab-fly-drop {
     position: fixed; width: 26px; height: 26px; border-radius: 6px;

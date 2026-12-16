@@ -535,6 +535,12 @@ export interface VisibleHostOverlayEntry {
   rootZ: number | null;
   /** 是否属于输入框斜杠命令 / @提及 / Lexical Typeahead 补全浮层 */
   isTypeahead: boolean;
+  /** 命中的宿主弹层元素引用（用于按需临时抬升层叠，不触碰全局容器） */
+  element?: HTMLElement;
+  /** 可安全施加 z-index 抬升的非全局层叠根节点；若被全局容器封死或无法响应 z-index 则为 null */
+  liftTarget?: HTMLElement | null;
+  /** 是否允许通过抬升宿主非全局弹层层级使其居于工作台之上而无需隐藏卡片 */
+  canElevate?: boolean;
 }
 
 /** 可见弹出层扫描结果（供特效层、桌宠层与新建对话工作台统一退让，防止遮挡宿主菜单/模型选择器）。@author wangrong */
@@ -622,6 +628,55 @@ function createsIsolatedStackingContext(cs: CSSStyleDeclaration | null | undefin
   const viewTransitionName = (cs as unknown as Record<string, string | undefined>).viewTransitionName;
   if (viewTransitionName && viewTransitionName !== 'none') return true;
   return false;
+}
+
+const PROTECTED_LIFT_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ASIDE', 'HEADER', 'NAV']);
+const PROTECTED_LIFT_SELECTOR =
+  '#root, #app, [data-testid="conversation-view"], [data-testid="conversation-list-sidebar"]';
+
+function isProtectedOverlayLiftNode(el: HTMLElement): boolean {
+  const tag = el.tagName?.toUpperCase?.() || '';
+  if (PROTECTED_LIFT_TAGS.has(tag)) return true;
+  if (el.id === 'root' || el.id === 'app' || (el.id && el.id.startsWith('agy-prism-'))) return true;
+  try {
+    if (typeof el.matches === 'function' && el.matches(PROTECTED_LIFT_SELECTOR)) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 定位可将宿主弹层安全抬升至新建对话工作台之上的最高非全局层叠节点：
+ * 1. 严禁触碰 html/body/main/aside/header/nav/#root/#app/conversation-view/sidebar 等全局容器；
+ * 2. 绝不改写目标 position/transform，仅接受本身已支持 z-index 生效的定位节点或 flex/grid 子项。
+ */
+export function resolveOverlayLiftTarget(el: HTMLElement): HTMLElement | null {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
+  let topStackNode: HTMLElement = el;
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const cs = window.getComputedStyle(cur);
+    const z = Number.parseInt(cs?.zIndex ?? '', 10);
+    const createsContext = Number.isFinite(z) || createsIsolatedStackingContext(cs);
+    if (createsContext) {
+      topStackNode = cur;
+    }
+    cur = cur.parentElement;
+  }
+  if (isProtectedOverlayLiftNode(topStackNode)) return null;
+  const targetCs = window.getComputedStyle(topStackNode);
+  if (!targetCs) return null;
+  const pos = targetCs.position || 'static';
+  if (pos !== 'static') return topStackNode;
+  const parentEl = topStackNode.parentElement;
+  if (parentEl && parentEl !== document.documentElement) {
+    const parentDisplay = window.getComputedStyle(parentEl)?.display || '';
+    if (/\b(?:flex|inline-flex|grid|inline-grid)\b/.test(parentDisplay)) {
+      return topStackNode;
+    }
+  }
+  return null;
 }
 
 /** 计算节点在根层叠上下文（document.body 直接子层）中的实际比较 z-index。 */
@@ -730,13 +785,17 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     result.hasActiveOverlay = true;
     result.overlayRects.push(rect);
     const rootZ = resolveRootStackingZIndex(el);
+    const liftTarget = resolveOverlayLiftTarget(el);
     result.hostOverlays.push({
       left: rect.left,
       top: rect.top,
       right: rect.right,
       bottom: rect.bottom,
       rootZ,
-      isTypeahead
+      isTypeahead,
+      element: el,
+      liftTarget,
+      canElevate: Boolean(liftTarget)
     });
     if (rootZ !== null && rootZ > 0) {
       result.minOverlayZ = result.minOverlayZ === null ? rootZ : Math.min(result.minOverlayZ, rootZ);
@@ -756,6 +815,16 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
       el.id === 'agy-prism-l2-mascot-chat';
     if (isPluginOverlay && !includePlugin) continue;
     if (el.getAttribute?.('role') === 'tooltip' || el.closest?.('[role="tooltip"]')) continue;
+    if (
+      !isPluginOverlay &&
+      (el.hasAttribute?.('hidden') ||
+        el.hasAttribute?.('data-closed') ||
+        el.hasAttribute?.('data-ending-style') ||
+        el.getAttribute?.('aria-hidden') === 'true' ||
+        el.getAttribute?.('data-state') === 'closed')
+    ) {
+      continue;
+    }
 
     // Shadow DOM 宿主（如自建右键菜单容器）自身可能无宽高，检查其 Shadow 内首个可见浮层节点
     let rectEl: HTMLElement = el;
@@ -772,8 +841,11 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     const r = rectEl.getBoundingClientRect?.();
     if (!r || r.width < 28 || r.height < 22) continue;
 
-    // 过滤纯容器壳（如整屏空 div），但保留显式模态 dialog[open] / aria-modal="true" 确保光学特效与桌宠退让
+    // 过滤纯容器壳（如整屏空 div 或无任何子节点的空占位盒），保留显式模态 dialog[open] / aria-modal="true"
     const isExplicitModal = el.tagName === 'DIALOG' || el.getAttribute?.('aria-modal') === 'true';
+    if (!isPluginOverlay && !isExplicitModal && el.childNodes && el.childNodes.length === 0) {
+      continue;
+    }
     if (!isPluginOverlay && !isExplicitModal && r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96) {
       continue;
     }

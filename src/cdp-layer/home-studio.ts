@@ -29,6 +29,7 @@ type AccentPalette = ReturnType<typeof resolveAccentPalette>;
 
 export const HOME_STUDIO_HOST_ID = 'agy-prism-l2-home-stage';
 export const HOME_STUDIO_NATIVE_HIDDEN_ATTR = 'data-agy-prism-home-native-hidden';
+export const HOME_STUDIO_OVERLAY_RAISE_ATTR = 'data-agy-prism-overlay-above-stage';
 const HOME_STUDIO_MODE_STORAGE_KEY = 'agy-prism-home-studio-mode';
 const HOME_STUDIO_TAB_STORAGE_KEY = 'agy-prism-home-studio-tab';
 const HOME_STUDIO_RANGE_STORAGE_KEY = 'agy-prism-home-studio-range';
@@ -296,10 +297,12 @@ function rectsOverlap(a: HomeStudioViewportRect, b: HomeStudioViewportRect, pad:
 }
 
 /**
- * 计算新建对话光学工作台面对宿主可见弹层（斜杠命令、提及补全、下拉菜单、对话框）时的安全层叠与退让决策：
+ * 计算新建对话光学工作台面对宿主可见弹层（斜杠命令、提及补全、下拉菜单、对话框）时的安全层叠决策：
  * 1. 仅对与工作台占位区产生空间重叠的宿主弹层响应，不误伤侧边栏或远端浮层；
- * 2. 若重叠弹层是输入框斜杠/提及 Typeahead 菜单，或其根层叠 z-index 为 auto/0/<=2（可能被 z-index:2 舞台压盖），立即平滑退让隐匿并降层；
- * 3. 若重叠弹层处于更高根层级（z-index > 2 且非 Typeahead），仅关闭工作台热区防止拦截点击，保持稳定不无故闪烁。
+ * 2. 优先让宿主弹层居于上层、保持工作台卡片可见（仅关闭底层卡片热区防拦截点击），不再一遇斜杠/补全菜单就隐藏卡片；
+ *    - 当弹层本身处于有效正层级（rootZ >= 1）时，将工作台降至低于弹层的 z-index（<= min(2, rootZ - 1)），弹层天然置顶；
+ *    - 当弹层处于 auto/0 层但存在可安全抬升的非全局层叠目标（canElevate=true）时，由控制器临时抬升弹层层级并保持工作台卡片可见；
+ * 3. 仅在弹层处于 auto/0 层且被全局容器封死无法安全抬升（canElevate!==true）时，才启用隐匿兜底避免挡住宿主弹层。
  */
 export function computeHomeStudioOverlayAvoidance(
   stageRect: HomeStudioViewportRect | null,
@@ -317,22 +320,37 @@ export function computeHomeStudioOverlayAvoidance(
   if (Array.isArray(hostEntries)) {
     let overlapsOverlay = false;
     let shouldYieldHide = false;
-    let minOverlappingZ: number | null = null;
+    let hasElevatedLowOverlay = false;
+    let minPositiveZ: number | null = null;
     for (let i = 0; i < hostEntries.length; i += 1) {
       const ov = hostEntries[i];
       if (!rectsOverlap(stageRect, ov, safePad)) continue;
       overlapsOverlay = true;
-      if (ov.isTypeahead || ov.rootZ === null || ov.rootZ <= 2) {
+      const alreadyElevated = Boolean(ov.liftTarget?.hasAttribute?.(HOME_STUDIO_OVERLAY_RAISE_ATTR));
+      if (alreadyElevated) {
+        hasElevatedLowOverlay = true;
+      } else if (ov.rootZ !== null && ov.rootZ > 0) {
+        if (minPositiveZ === null || ov.rootZ < minPositiveZ) {
+          minPositiveZ = ov.rootZ;
+        }
+      } else if (ov.canElevate) {
+        hasElevatedLowOverlay = true;
+      } else {
+        // 极端情况：弹层在 auto/0 层且被全局容器封死无法抬升，兜底隐匿卡片以防遮挡菜单
         shouldYieldHide = true;
-      } else if (minOverlappingZ === null || ov.rootZ < minOverlappingZ) {
-        minOverlappingZ = ov.rootZ;
       }
     }
     if (!overlapsOverlay) {
       return { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false };
     }
-    const zIndex = shouldYieldHide ? 0 : minOverlappingZ !== null ? Math.min(2, minOverlappingZ - 1) : 2;
-    return { zIndex: Math.max(0, zIndex), overlapsOverlay: true, shouldYieldHide };
+    if (shouldYieldHide) {
+      return { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true };
+    }
+    let zIndex = minPositiveZ !== null ? Math.min(2, minPositiveZ - 1) : 1;
+    if (hasElevatedLowOverlay) {
+      zIndex = Math.min(zIndex, 1);
+    }
+    return { zIndex: Math.max(0, zIndex), overlapsOverlay: true, shouldYieldHide: false };
   }
 
   let overlapsOverlay = false;
@@ -345,14 +363,41 @@ export function computeHomeStudioOverlayAvoidance(
   if (!overlapsOverlay) {
     return { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false };
   }
-  const lowOrAuto =
-    overlayScan.hasZeroOrAutoOverlay ||
-    (overlayScan.minOverlayZ !== null && overlayScan.minOverlayZ <= 2);
+  const hasPositiveOnly = !overlayScan.hasZeroOrAutoOverlay && overlayScan.minOverlayZ !== null && overlayScan.minOverlayZ > 0;
+  if (hasPositiveOnly) {
+    return {
+      zIndex: Math.max(0, Math.min(2, overlayScan.minOverlayZ! - 1)),
+      overlapsOverlay: true,
+      shouldYieldHide: false
+    };
+  }
   return {
-    zIndex: lowOrAuto ? 0 : 2,
+    zIndex: 0,
     overlapsOverlay: true,
-    shouldYieldHide: lowOrAuto
+    shouldYieldHide: true
   };
+}
+
+/** 收集与工作台重叠且需临时抬升层叠的宿主非全局弹层节点（含已抬升节点的幂等保活，离场即时还原）。 */
+export function collectHomeStudioOverlayLiftTargets(
+  stageRect: HomeStudioViewportRect | null,
+  overlayScan: Pick<VisibleOverlayScanResult, 'hasActiveOverlay' | 'hostOverlays'>,
+  pad = 12
+): HTMLElement[] {
+  if (!stageRect || !overlayScan.hasActiveOverlay || !Array.isArray(overlayScan.hostOverlays)) {
+    return [];
+  }
+  const safePad = Math.max(0, pad);
+  const targets = new Set<HTMLElement>();
+  for (let i = 0; i < overlayScan.hostOverlays.length; i += 1) {
+    const ov = overlayScan.hostOverlays[i];
+    if (!rectsOverlap(stageRect, ov, safePad)) continue;
+    const alreadyElevated = Boolean(ov.liftTarget?.hasAttribute?.(HOME_STUDIO_OVERLAY_RAISE_ATTR));
+    if ((ov.rootZ === null || ov.rootZ <= 0 || alreadyElevated) && ov.canElevate && ov.liftTarget) {
+      targets.add(ov.liftTarget);
+    }
+  }
+  return [...targets];
 }
 
 const PROTECTED_HOME_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ASIDE', 'HEADER', 'NAV', 'SCRIPT', 'STYLE']);
@@ -1533,6 +1578,7 @@ export class PrismHomeStudioController {
   private lastHostZIndex = '2';
   private overlayBehind = false;
   private overlayYieldHidden = false;
+  private readonly elevatedOverlayNodes = new Set<HTMLElement>();
   private overlaySyncRaf: number | null = null;
   private overlayRecheckTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubDomBus: (() => void) | null = null;
@@ -1651,9 +1697,46 @@ export class PrismHomeStudioController {
     return this.active && this.nativeSuppressed;
   }
 
+  private clearElevatedOverlays(): void {
+    for (const node of this.elevatedOverlayNodes) {
+      try {
+        node.removeAttribute(HOME_STUDIO_OVERLAY_RAISE_ATTR);
+      } catch {
+        // 忽略已卸载节点异常
+      }
+    }
+    this.elevatedOverlayNodes.clear();
+  }
+
+  private syncElevatedOverlays(nextTargets: readonly HTMLElement[]): void {
+    const nextSet = new Set(nextTargets);
+    for (const prev of Array.from(this.elevatedOverlayNodes)) {
+      if (!nextSet.has(prev) || !prev.isConnected) {
+        try {
+          prev.removeAttribute(HOME_STUDIO_OVERLAY_RAISE_ATTR);
+        } catch {
+          // 忽略已卸载节点异常
+        }
+        this.elevatedOverlayNodes.delete(prev);
+      }
+    }
+    for (const target of nextSet) {
+      if (!target.isConnected) continue;
+      if (!this.elevatedOverlayNodes.has(target)) {
+        try {
+          target.setAttribute(HOME_STUDIO_OVERLAY_RAISE_ATTR, '1');
+          this.elevatedOverlayNodes.add(target);
+        } catch {
+          // 忽略受限节点异常
+        }
+      }
+    }
+  }
+
   /** 离开空白页时停靠卸载 DOM（保留统计内存缓存以便秒开）。 */
   public park(): void {
     this.detachOverlayWatchers();
+    this.clearElevatedOverlays();
     this.setNativeSuppressed(false);
     this.stageViewportRect = null;
     this.lastHostZIndex = '2';
@@ -1765,12 +1848,16 @@ export class PrismHomeStudioController {
 
   /**
    * 实时扫描宿主可见弹出菜单（斜杠命令、提及列表、工作区/模型下拉框、模态框），
-   * 在与工作台卡片产生重叠时自动降层或平滑隐匿，杜绝挡住宿主输入补全与菜单选项。
+   * 优先将重叠弹层保持在工作台卡片上层而不隐藏卡片，同时关闭工作台热区防止拦截点击。
    */
   public syncOverlayAvoidance(): void {
     if (!this.active || this.disposed || !this.host || !this.shellEl) return;
     const scan = scanVisibleOverlayPortals({ includePluginOverlays: false });
     const decision = computeHomeStudioOverlayAvoidance(this.stageViewportRect, scan);
+    const liftTargets = decision.shouldYieldHide
+      ? []
+      : collectHomeStudioOverlayLiftTargets(this.stageViewportRect, scan);
+    this.syncElevatedOverlays(liftTargets);
     const nextZ = String(decision.zIndex);
     if (nextZ !== this.lastHostZIndex) {
       this.lastHostZIndex = nextZ;
@@ -1822,7 +1909,15 @@ export class PrismHomeStudioController {
 
     shadow.appendChild(styleEl);
     shadow.appendChild(shell);
-    document.body.appendChild(host);
+    // 优先挂在宿主顶层 Portal 之前，使同层叠下的宿主弹层天然位于工作台卡片上层
+    const firstPortal = document.body.querySelector<HTMLElement>(
+      ':scope > [data-base-ui-portal], :scope > [data-radix-portal], :scope > [data-floating-ui-portal], :scope > [data-radix-popper-content-wrapper]'
+    );
+    if (firstPortal && firstPortal.parentElement === document.body) {
+      document.body.insertBefore(host, firstPortal);
+    } else {
+      document.body.appendChild(host);
+    }
 
     this.host = host;
     this.shadow = shadow;
