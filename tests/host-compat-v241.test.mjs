@@ -304,3 +304,33 @@ test('P1-3 v2.41.1 内联交互组件保护、插件卡片链接放行与低开�
     cleanTurbo();
   }
 });
+
+test('P1-2 v2.41.1 及 v2.38–v2.40 简繁宿主汉化词条完整对齐', async () => {
+  const { mod: regMod, cleanup } = await importTsModule('src/i18n/registry.ts');
+  try {
+    const zhCN = regMod.getLocalePack('zh-CN');
+    const zhTW = regMod.getLocalePack('zh-TW');
+    const pairs = [
+      ['Refresh plan and quota', '刷新套餐与配额', '重新整理方案與配額'],
+      ['Plan updated', '套餐已更新', '方案已更新'],
+      ['Reveal', '在文件管理器中显示', '在檔案管理員中顯示'],
+      ['Continue with Google Drive', '使用 Google 云端硬盘继续', '使用 Google 雲端硬碟繼續'],
+      ['MCP Store', 'MCP 商店', 'MCP 商店'],
+      ['Allowed by organization', '组织已允许', '組織已允許'],
+      ['Blocked by organization', '已被组织禁用', '已被組織停用'],
+      ['Context window indicator', '上下文窗口指示器', '上下文視窗指示器'],
+      ['Open Browser', '打开内置浏览器', '開啟內建瀏覽器'],
+      ['Hide name and email', '隐藏姓名和邮箱', '隱藏姓名與電子郵件'],
+      ['Hide snow', '隐藏雪花', '隱藏雪花'],
+      ['Theme overlay', '主题覆盖层', '主題覆蓋層'],
+      ['Add to Chat', '添加到对话', '加入對話'],
+      ['Refresh quota and credits data', '刷新配额与积分数据', '重新整理配額與點數資料']
+    ];
+    for (const [enText, expectCn, expectTw] of pairs) {
+      assert.equal(regMod.translateHostText(enText, zhCN), expectCn, `zh-CN 缺失或不一致: ${enText}`);
+      assert.equal(regMod.translateHostText(enText, zhTW), expectTw, `zh-TW 缺失或不一致: ${enText}`);
+    }
+  } finally {
+    cleanup();
+  }
+});
