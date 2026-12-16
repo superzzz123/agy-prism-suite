@@ -2222,6 +2222,8 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
         lastSeenTitle: prev?.lastSeenTitle || '',
         lastFingerprint: '',
         lastUserTurns: prev?.lastUserTurns || 0,
+        // 显式解锁时允许该会话重新自动命名一次；锁定时保留原有 autoRenamed 标记
+        autoRenamed: nextLocked ? prev?.autoRenamed : false,
         updatedAtMs: Date.now()
       });
       notifyToast(

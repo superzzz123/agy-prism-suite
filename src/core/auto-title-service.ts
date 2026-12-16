@@ -68,6 +68,8 @@ export interface ThreadTitleState {
   pendingTitle?: string;
   lastFingerprint: string;
   lastUserTurns: number;
+  /** 是否已完成过至少一次自动重命名（与手动 locked 解耦，关闭 renameOnce 后可恢复多轮跟随） */
+  autoRenamed?: boolean;
   updatedAtMs: number;
 }
 
@@ -193,6 +195,13 @@ export function loadThreadState(dataDir: string, cid: string): ThreadTitleState 
 
 export function saveThreadState(dataDir: string, state: ThreadTitleState): void {
   atomicWriteJson(threadStatePath(dataDir, state.conversationId), state);
+}
+
+/** 判断会话是否已完成过自动重命名；兼容旧版状态文件（无 autoRenamed 字段但已有稳定标题与指纹） */
+export function hasThreadAutoRenamed(state: ThreadTitleState | null | undefined): boolean {
+  if (!state) return false;
+  if (typeof state.autoRenamed === 'boolean') return state.autoRenamed;
+  return Boolean(state.lastSeenTitle && state.lastFingerprint);
 }
 
 export function loadAutoTitleUsageStats(dataDir: string): AutoTitleUsageStats {
@@ -758,11 +767,23 @@ export async function runAutoTitleWorker(options: {
     }
 
     const currentTitle = (conv.annotations?.title || conv.state?.summary || '').trim();
-    const prevState = loadThreadState(dataDir, conversationId);
+    let prevState = loadThreadState(dataDir, conversationId);
 
     if (!previewOnly && !forceApply && prevState) {
       if (prevState.locked) {
         return { ok: true, status: 'locked', title: currentTitle };
+      }
+      // 崩溃恢复：上次 UpdateConversation 已写回成功但在落盘终态前中断时，补齐 autoRenamed 状态
+      if (prevState.pendingTitle && currentTitle && currentTitle === prevState.pendingTitle) {
+        const recovered: ThreadTitleState = {
+          ...prevState,
+          lastSeenTitle: currentTitle,
+          autoRenamed: true,
+          updatedAtMs: Date.now()
+        };
+        delete recovered.pendingTitle;
+        saveThreadState(dataDir, recovered);
+        prevState = recovered;
       }
       if (
         autoCfg.respectManualRename &&
@@ -780,6 +801,9 @@ export async function runAutoTitleWorker(options: {
           summary: `检测到手动标题「${currentTitle}」，已自动锁定保护`
         });
         return { ok: true, status: 'auto_locked', title: currentTitle };
+      }
+      if (autoCfg.renameOnce && hasThreadAutoRenamed(prevState)) {
+        return { ok: true, status: 'renamed_once', title: currentTitle || prevState.lastSeenTitle };
       }
     }
 
@@ -909,6 +933,7 @@ export async function runAutoTitleWorker(options: {
           lastSeenTitle: currentTitle,
           lastFingerprint: fingerprint,
           lastUserTurns: userTurns.length,
+          autoRenamed: hasThreadAutoRenamed(prevState),
           updatedAtMs: Date.now()
         });
       }
@@ -1044,6 +1069,7 @@ export async function runAutoTitleWorker(options: {
           lastSeenTitle: latestTitle,
           lastFingerprint: fingerprint,
           lastUserTurns: userTurns.length,
+          ...(prevState?.autoRenamed !== undefined ? { autoRenamed: prevState.autoRenamed } : {}),
           updatedAtMs: Date.now()
         });
         return {
@@ -1068,6 +1094,7 @@ export async function runAutoTitleWorker(options: {
       pendingTitle: validTitle,
       lastFingerprint: prevState?.lastFingerprint ?? '',
       lastUserTurns: prevState?.lastUserTurns ?? 0,
+      ...(prevState?.autoRenamed !== undefined ? { autoRenamed: prevState.autoRenamed } : {}),
       updatedAtMs: Date.now()
     });
 
@@ -1103,6 +1130,7 @@ export async function runAutoTitleWorker(options: {
       lastSeenTitle: validTitle,
       lastFingerprint: fingerprint,
       lastUserTurns: userTurns.length,
+      autoRenamed: true,
       updatedAtMs: Date.now()
     });
 

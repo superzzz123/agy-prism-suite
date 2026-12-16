@@ -193,6 +193,8 @@ export interface AutoTitleSettings {
   enabled: boolean;
   model: string;
   effort: AutoTitleEffort;
+  /** 首次自动重命名成功后固定标题，后续对话不再自动修改（仍支持手动重命名或强制重新应用） */
+  renameOnce: boolean;
   respectManualRename: boolean;
   avoidSiblingDuplicate: boolean;
   ruleMode: AutoTitleRuleMode;

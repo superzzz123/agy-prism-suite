@@ -463,6 +463,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   add('desktop', 'taxonomyRules', st('set.rules.title'), st('set.search.rulesMeta'), '分区 文件夹 树 标签 folder tree tags auto rules', false, '', 'settings-autorules-drawer');
   for (const [id, labelKey, metaKey, extra] of [
     ['enabled', 'set.home.modAtAria', 'set.search.atEnabledMeta', '开启自动命名 auto title rename'],
+    ['renameOnce', 'set.at.renameOnce', 'set.at.renameOnceDesc', '仅自动命名一次 首次 固定 锁定 不再重命名 auto title rename once lock first'],
     ['respectManualRename', 'set.at.protectManual', 'set.at.protectManualDesc', '手动改名保护 auto title lock protect'],
     ['avoidSiblingDuplicate', 'set.at.dedupe', 'set.at.dedupeDesc', '同项目标题去重 auto title duplicate'],
     ['model', 'set.search.atModel', 'set.search.atModelMeta', '命名模型与思考等级 auto title model effort'],
@@ -2569,7 +2570,18 @@ ${agyCliMissing ? `<div class="ps-update-warn ps-cli-inline-warn" role="alert"><
 ${renderPsSectionLabel(st('set.at.strategySection'), undefined, esc)}
 ${renderPsPanelCard(
           [
-            `<div class="ps-grid-2-flush">
+            renderPsSettingRow({
+              label: st('set.at.renameOnce'),
+              meta: st('set.at.renameOnceDesc'),
+              actionHtml: renderPsSwitch({
+                key: 'autoTitle.renameOnce',
+                label: st('set.at.renameOnce'),
+                checked: at.renameOnce,
+                esc
+              }),
+              esc
+            }),
+            `<div class="ps-grid-2-flush has-top">
 ${renderPsSettingGridCell({
                 label: st('set.at.protectManual'),
                 meta: st('set.at.protectManualDesc'),

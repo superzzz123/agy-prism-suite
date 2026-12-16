@@ -444,6 +444,8 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["subtitleUsage","{model} · 累计 {total} 次（改名 {renamed} / 保持 {kept} / 异常 {errors}）","{model} · {total} runs ({renamed} renamed / {kept} kept / {errors} errors)"],
     ["subtitleEffort","{model} · 思考强度 {effort}","{model} · Effort {effort}"],
     ["strategySection","命名策略与模型","Strategy & model"],
+    ["renameOnce","仅自动命名一次","Rename once only"],
+    ["renameOnceDesc","首次自动重命名后固定标题，后续对话不再自动修改（仍可手动改名或重新应用）","Keep the title fixed after the first auto-rename (manual rename or re-apply still works)"],
     ["protectManual","手动改名保护","Protect manual titles"],
     ["protectManualDesc","保留手动修改的标题","Keep titles renamed manually"],
     ["dedupe","同项目标题去重","Avoid duplicate titles"],

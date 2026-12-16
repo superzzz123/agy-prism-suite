@@ -3,7 +3,12 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadThreadState, runAutoTitleWorker } from '../core/auto-title-service.js';
+import {
+  hasThreadAutoRenamed,
+  loadThreadState,
+  runAutoTitleWorker,
+  type ThreadTitleState
+} from '../core/auto-title-service.js';
 import { dispatchNotification, isNotificationEventEnabled, type NotifyEventKind } from '../core/notifier.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { appendHookAudit } from '../shared/audit.js';
@@ -32,6 +37,17 @@ export function isSubagentStopPayload(payload: StopHookPayload): boolean {
   const cid = (payload.conversationId || '').trim();
   const rootCid = (payload.rootConversationId || '').trim();
   return Boolean(cid && rootCid && cid !== rootCid);
+}
+
+/** 入口零开销短路判断：会话已手动锁定，或开启「仅自动命名一次」且已完成首次改名时，无需再派生自动命名任务 */
+export function shouldSkipAutoTitleForState(
+  autoTitleCfg: { renameOnce?: boolean },
+  prevState: ThreadTitleState | null | undefined
+): boolean {
+  if (!prevState) return false;
+  if (prevState.locked) return true;
+  if (autoTitleCfg.renameOnce && hasThreadAutoRenamed(prevState)) return true;
+  return false;
 }
 
 /** 识别 Antigravity 自动生成 Commit Message 的临时会话（trajectoryType === 23），避免自动命名与通知误触发 */
@@ -137,7 +153,10 @@ function dispatchStopHook(): void {
     process.stdout.write('{}\n');
     return;
   }
-  const runTitle = wantTitle && desktopOk && (!payload.terminationReason || !SKIP_TITLE_REASONS.has(payload.terminationReason));
+  let runTitle = wantTitle && desktopOk && (!payload.terminationReason || !SKIP_TITLE_REASONS.has(payload.terminationReason));
+  if (runTitle && shouldSkipAutoTitleForState(settings.autoTitle, loadThreadState(dataDir, payload.conversationId))) {
+    runTitle = false;
+  }
   const candidateKind: NotifyEventKind | '' =
     wantNotify && payload.terminationReason !== 'USER_CANCELED'
       ? payload.terminationReason === 'ERROR' || Boolean(payload.error)

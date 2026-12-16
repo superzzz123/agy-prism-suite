@@ -50,6 +50,7 @@ test('净室自动命名引擎：开关持久化、预置规则切换、模型/�
     const s0 = initGet.result?.structuredContent?.settings;
     assert.equal(s0.autoTitle.enabled, true);
     assert.equal(s0.modules.autoTitle, true);
+    assert.equal(s0.autoTitle.renameOnce, true);
     assert.equal(s0.autoTitle.model, 'gemini-4-hydrogen');
     assert.equal(s0.autoTitle.effort, 'low');
     assert.equal(s0.autoTitle.ruleMode, 'preset');
@@ -91,6 +92,48 @@ test('净室自动命名引擎：开关持久化、预置规则切换、模型/�
     assert.equal(s1.autoTitle.customPrompt, customRule);
     assert.equal(s1.autoTitle.respectManualRename, false);
     assert.equal(s1.autoTitle.avoidSiblingDuplicate, true, '未改动的子开关应保留');
+    assert.equal(s1.autoTitle.renameOnce, true, '未改动的仅自动命名一次开关应保持默认开启');
+
+    // 3.5 关闭/开启 renameOnce 应正确持久化
+    const updOnceOff = await call('tools/call', {
+      name: 'app_settings',
+      arguments: { action: 'update', patch: { autoTitle: { renameOnce: false } } }
+    });
+    assert.equal(updOnceOff.result?.structuredContent?.settings?.autoTitle?.renameOnce, false);
+    const updOnceOn = await call('tools/call', {
+      name: 'app_settings',
+      arguments: { action: 'update', patch: { autoTitle: { renameOnce: true } } }
+    });
+    assert.equal(updOnceOn.result?.structuredContent?.settings?.autoTitle?.renameOnce, true);
+
+    // 3.6 app_title_control lock 保留 autoRenamed，unlock 重置 autoRenamed=false 以允许再次自动命名一次
+    const { mkdirSync: mkd, writeFileSync: wf, readFileSync: rf } = await import('node:fs');
+    const threadDir = join(dataDir, 'title-threads');
+    mkd(threadDir, { recursive: true });
+    const threadFile = join(threadDir, 'conv-unlock-once.json');
+    wf(threadFile, JSON.stringify({
+      conversationId: 'conv-unlock-once',
+      locked: false,
+      lastSeenTitle: '已固定标题',
+      lastFingerprint: 'fp-old',
+      lastUserTurns: 2,
+      autoRenamed: true,
+      updatedAtMs: Date.now()
+    }));
+    await call('tools/call', {
+      name: 'app_title_control',
+      arguments: { action: 'lock', conversationId: 'conv-unlock-once' }
+    });
+    const afterLock = JSON.parse(rf(threadFile, 'utf8'));
+    assert.equal(afterLock.locked, true);
+    assert.equal(afterLock.autoRenamed, true);
+    await call('tools/call', {
+      name: 'app_title_control',
+      arguments: { action: 'unlock', conversationId: 'conv-unlock-once' }
+    });
+    const afterUnlock = JSON.parse(rf(threadFile, 'utf8'));
+    assert.equal(afterUnlock.locked, false);
+    assert.equal(afterUnlock.autoRenamed, false);
 
     // 4. 切回预置规则时应保留已填写的 customPrompt 方便后续切换回来
     const updBackPreset = await call('tools/call', {
@@ -308,12 +351,17 @@ test('自动命名设置页：展示预置规则候选、切换预置更新示�
         esc,
         fmtTime: () => '12:00'
       });
+      assert.ok(htmlConcise.includes('data-toggle-key="autoTitle.renameOnce"'));
+      assert.ok(htmlConcise.includes('仅自动命名一次'));
       assert.ok(htmlConcise.includes('预置 · 极简直述'));
       assert.ok(htmlConcise.includes('示例样式参考 · 极简直述'));
       assert.ok(htmlConcise.includes('优化自动命名规则与预置设置'));
       assert.ok(htmlConcise.includes('data-rule-preset="topic-first"'));
       assert.ok(htmlConcise.includes('data-rule-preset="tag-lite"'));
       assert.ok(htmlConcise.includes('id="auto-title-prompt-fork-preset"'));
+
+      const searchHits = viewMod.searchSettingsItems(baseData, '仅自动命名一次');
+      assert.ok(searchHits.some((item) => item.id === 'autoTitle.renameOnce'), '设置搜索应命中仅自动命名一次开关');
 
       // 2. 切换为「轻量标签」预置后，示例样式参考同步切换
       const dataTag = {
@@ -354,4 +402,153 @@ test('自动命名设置页：展示预置规则候选、切换预置更新示�
     { cwd: rootDir, encoding: 'utf8', timeout: 15_000 }
   );
   assert.ok(out.includes('AUTO_TITLE_UI_OK'));
+});
+
+test('净室自动命名引擎：仅自动命名一次状态判定、旧版存量兼容、崩溃恢复与 Stop Hook 入口短路', async () => {
+  const out = execFileSync(
+    'node',
+    [
+      '--input-type=module',
+      '-e',
+      `
+      import assert from 'node:assert/strict';
+      import http from 'node:http';
+      import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+      import { tmpdir } from 'node:os';
+      import { join } from 'node:path';
+      import { build } from 'esbuild';
+
+      const [svcBundle, hookBundle, setBundle] = await Promise.all([
+        build({
+          entryPoints: [${JSON.stringify(join(rootDir, 'src/core/auto-title-service.ts'))}],
+          bundle: true, write: false, platform: 'node', format: 'esm', external: ['node:sqlite']
+        }),
+        build({
+          entryPoints: [${JSON.stringify(join(rootDir, 'src/hooks/auto-title.ts'))}],
+          bundle: true, write: false, platform: 'node', format: 'esm', external: ['node:sqlite']
+        }),
+        build({
+          entryPoints: [${JSON.stringify(join(rootDir, 'src/shared/settings.ts'))}],
+          bundle: true, write: false, platform: 'node', format: 'esm'
+        })
+      ]);
+      const svc = await import('data:text/javascript;base64,' + Buffer.from(svcBundle.outputFiles[0].text).toString('base64'));
+      const hook = await import('data:text/javascript;base64,' + Buffer.from(hookBundle.outputFiles[0].text).toString('base64'));
+      const setMod = await import('data:text/javascript;base64,' + Buffer.from(setBundle.outputFiles[0].text).toString('base64'));
+
+      // 1. 纯函数状态判定与旧版兼容
+      assert.equal(svc.hasThreadAutoRenamed(null), false);
+      assert.equal(svc.hasThreadAutoRenamed({ conversationId: 'c1', locked: false, lastSeenTitle: '已命名', lastFingerprint: 'fp1', lastUserTurns: 1, autoRenamed: true, updatedAtMs: 1 }), true);
+      assert.equal(svc.hasThreadAutoRenamed({ conversationId: 'c2', locked: false, lastSeenTitle: '保持原标题', lastFingerprint: 'fp1', lastUserTurns: 1, autoRenamed: false, updatedAtMs: 1 }), false);
+      assert.equal(svc.hasThreadAutoRenamed({ conversationId: 'c3', locked: false, lastSeenTitle: '历史存量标题', lastFingerprint: 'fp-old', lastUserTurns: 2, updatedAtMs: 1 }), true);
+      assert.equal(svc.hasThreadAutoRenamed({ conversationId: 'c4', locked: false, lastSeenTitle: '写入中', pendingTitle: '待写', lastFingerprint: '', lastUserTurns: 0, updatedAtMs: 1 }), false);
+
+      // 2. Stop Hook 入口零开销短路判定
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: true }, null), false);
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: true }, { conversationId: 'c1', locked: true, lastSeenTitle: '手动锁', lastFingerprint: '', lastUserTurns: 1, updatedAtMs: 1 }), true);
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: true }, { conversationId: 'c1', locked: false, lastSeenTitle: '已命名', lastFingerprint: 'fp1', lastUserTurns: 1, autoRenamed: true, updatedAtMs: 1 }), true);
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: true }, { conversationId: 'c2', locked: false, lastSeenTitle: '首轮keep', lastFingerprint: 'fp1', lastUserTurns: 1, autoRenamed: false, updatedAtMs: 1 }), false);
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: true }, { conversationId: 'c3', locked: false, lastSeenTitle: '旧存量', lastFingerprint: 'fp-old', lastUserTurns: 3, updatedAtMs: 1 }), true);
+      assert.equal(hook.shouldSkipAutoTitleForState({ renameOnce: false }, { conversationId: 'c1', locked: false, lastSeenTitle: '已命名', lastFingerprint: 'fp1', lastUserTurns: 1, autoRenamed: true, updatedAtMs: 1 }), false);
+
+      // 3. Worker 级闭环验证（本地 Mock ConversationService，不调用外部模型）
+      const dataDir = mkdtempSync(join(tmpdir(), 'agy-prism-once-'));
+      const titlesByCid = new Map([
+        ['conv-once-1', '首次自动命名的标题'],
+        ['conv-legacy-1', '旧版存量自动标题'],
+        ['conv-crash-1', '崩溃前已写回的新标题']
+      ]);
+      const server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}');
+          const cid = parsed.conversationId || '';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            conversation: {
+              id: cid,
+              annotations: { title: titlesByCid.get(cid) || '' },
+              metadata: {}
+            }
+          }));
+        });
+      });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      const addr = server.address();
+      const prevLs = process.env.ANTIGRAVITY_LS_ADDRESS;
+      const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+      process.env.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:' + addr.port;
+      process.env.ANTIGRAVITY_CSRF_TOKEN = 'test-csrf';
+
+      try {
+        setMod.saveSettings(dataDir, { autoTitle: { enabled: true, renameOnce: true } });
+
+        // 3a. 已 autoRenamed=true 的会话直接返回 renamed_once
+        svc.saveThreadState(dataDir, {
+          conversationId: 'conv-once-1',
+          locked: false,
+          lastSeenTitle: '首次自动命名的标题',
+          lastFingerprint: 'fp-1',
+          lastUserTurns: 1,
+          autoRenamed: true,
+          updatedAtMs: Date.now()
+        });
+        const rOnce = await svc.runAutoTitleWorker({ dataDir, conversationId: 'conv-once-1' });
+        assert.equal(rOnce.ok, true);
+        assert.equal(rOnce.status, 'renamed_once');
+        assert.equal(rOnce.title, '首次自动命名的标题');
+
+        // 3b. 旧版存量会话（无 autoRenamed 字段，但已有 lastSeenTitle 与 lastFingerprint）也直接返回 renamed_once
+        svc.saveThreadState(dataDir, {
+          conversationId: 'conv-legacy-1',
+          locked: false,
+          lastSeenTitle: '旧版存量自动标题',
+          lastFingerprint: 'fp-legacy',
+          lastUserTurns: 4,
+          updatedAtMs: Date.now()
+        });
+        const rLegacy = await svc.runAutoTitleWorker({ dataDir, conversationId: 'conv-legacy-1' });
+        assert.equal(rLegacy.ok, true);
+        assert.equal(rLegacy.status, 'renamed_once');
+
+        // 3c. 崩溃恢复：pendingTitle 已写回成功但终态未落盘时，自动补齐 autoRenamed=true 并返回 renamed_once
+        svc.saveThreadState(dataDir, {
+          conversationId: 'conv-crash-1',
+          locked: false,
+          lastSeenTitle: '旧标题',
+          pendingTitle: '崩溃前已写回的新标题',
+          lastFingerprint: '',
+          lastUserTurns: 0,
+          updatedAtMs: Date.now()
+        });
+        const rCrash = await svc.runAutoTitleWorker({ dataDir, conversationId: 'conv-crash-1' });
+        assert.equal(rCrash.ok, true);
+        assert.equal(rCrash.status, 'renamed_once');
+        const recoveredState = svc.loadThreadState(dataDir, 'conv-crash-1');
+        assert.equal(recoveredState.autoRenamed, true);
+        assert.equal(recoveredState.pendingTitle, undefined);
+        assert.equal(recoveredState.lastSeenTitle, '崩溃前已写回的新标题');
+
+        // 3d. 若用户主动把标题手动改掉，且 respectManualRename=true，则优先触发 auto_locked 保护手动标题
+        titlesByCid.set('conv-once-1', '用户手动改过的新标题');
+        const rManual = await svc.runAutoTitleWorker({ dataDir, conversationId: 'conv-once-1' });
+        assert.equal(rManual.ok, true);
+        assert.equal(rManual.status, 'auto_locked');
+        assert.equal(svc.loadThreadState(dataDir, 'conv-once-1').locked, true);
+
+        console.log('AUTO_TITLE_ONCE_OK');
+      } finally {
+        if (prevLs === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+        else process.env.ANTIGRAVITY_LS_ADDRESS = prevLs;
+        if (prevCsrf === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+        else process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
+        server.close();
+        rmSync(dataDir, { recursive: true, force: true });
+      }
+      `
+    ],
+    { cwd: rootDir, encoding: 'utf8', timeout: 15_000 }
+  );
+  assert.ok(out.includes('AUTO_TITLE_ONCE_OK'));
 });

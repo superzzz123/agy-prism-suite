@@ -1076,6 +1076,8 @@ startStdioMcpServer({
             lastSeenTitle: prev?.lastSeenTitle || '',
             lastFingerprint: '',
             lastUserTurns: prev?.lastUserTurns || 0,
+            // 显式解锁时允许该会话重新自动命名一次；锁定时保留原有 autoRenamed 标记
+            autoRenamed: action === 'unlock' ? false : prev?.autoRenamed,
             updatedAtMs: Date.now()
           });
           return {
