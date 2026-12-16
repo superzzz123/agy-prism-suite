@@ -3261,6 +3261,10 @@ function bootstrapLayer2(): void {
       hiddenNativeHomeNodes.add(target);
     }
   };
+  // 统一 DOM 观察总线提前初始化，供新建对话工作台弹层避让与回复底栏统计共享单一 MutationObserver
+  const domBus = new PrismDomBus(document.body);
+  disposers.push(() => domBus.dispose());
+
   const homeStudioCtrl = new PrismHomeStudioController({
     themeMode: CFG.themeMode,
     isDark: isDarkInit,
@@ -3269,6 +3273,7 @@ function bootstrapLayer2(): void {
     ambientIntensity: CFG.ambientIntensity,
     motionLevel: CFG.motionLevel || 'full',
     enabled: Boolean(CFG.flags.theme !== false),
+    domBus,
     onRequestStats: async (range) => {
       const res = await requestBridge<Layer2BridgeResponses['home_studio_stats_result']>(
         'home_studio_stats',
@@ -3533,10 +3538,7 @@ function bootstrapLayer2(): void {
     }
   };
 
-  // 1.18 统一 DOM 观察总线、回复底栏单轮耗时统计、临界自动压缩守卫与草稿/分支微胶囊
-  const domBus = new PrismDomBus(document.body);
-  disposers.push(() => domBus.dispose());
-
+  // 1.18 回复底栏单轮耗时统计、临界自动压缩守卫与草稿/分支微胶囊
   const turnStatsCtrl = new TurnStatsBadgeController({
     enabled: CFG.flags.turnStats !== false,
     isDark: () => resolveIsDark(activeThemeMode),

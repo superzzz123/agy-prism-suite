@@ -415,5 +415,183 @@ test('4. 新建对话空白页光学 Studio 工作台：无背景画布与切 Ta
   const distSidecar = readFileSync(join(ROOT, 'dist/cdp-sidecar.mjs'), 'utf8');
   assert.ok(distClient.includes('agy-prism-l2-home-stage'), 'dist/cdp-client.js 应打包新建对话光学工作台');
   assert.ok(distClient.includes('data-agy-prism-home-native-hidden'), 'dist/cdp-client.js 应打包原生欢迎区零重排可逆隐藏逻辑');
+  assert.ok(distClient.includes('data-overlay-yield'), 'dist/cdp-client.js 应打包新建对话工作台弹层退让隐匿样式');
   assert.ok(distSidecar.includes('home_studio_stats_result'), 'dist/cdp-sidecar.mjs 应打包侧车统计桥接');
+});
+
+test('5. 新建对话工作台避让斜杠/提及菜单与低层级宿主弹层回归门禁', async () => {
+  const {
+    buildHomeStudioCss,
+    computeHomeStudioOverlayAvoidance
+  } = await importTs('src/cdp-layer/home-studio.ts');
+  const {
+    resolveAccentPalette,
+    resolveLayer2SurfacePalette,
+    resolveRootStackingZIndex,
+    scanVisibleOverlayPortals
+  } = await importTs('src/cdp-layer/prism-fx.ts');
+
+  const stageRect = { left: 440, top: 120, right: 1108, bottom: 590 };
+
+  // 5a. 斜杠命令 Typeahead 菜单与工作台底边重叠（复现截图场景）必须立即退让隐匿并降层
+  const slashOverlapLow = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: null,
+    hasZeroOrAutoOverlay: true,
+    overlayRects: [{ left: 390, top: 530, right: 1140, bottom: 790 }],
+    hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: null, isTypeahead: true }]
+  });
+  assert.deepEqual(slashOverlapLow, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+
+  const slashOverlapHigh = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: 50,
+    hasZeroOrAutoOverlay: false,
+    overlayRects: [{ left: 390, top: 530, right: 1140, bottom: 790 }],
+    hostOverlays: [{ left: 390, top: 530, right: 1140, bottom: 790, rootZ: 50, isTypeahead: true }]
+  });
+  assert.deepEqual(slashOverlapHigh, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+
+  // 5b. 根层 z-index <= 2 的非 Typeahead 宿主下拉框（如工作区/分支切换条）重叠也必须退让
+  const lowDropdown = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: 2,
+    hasZeroOrAutoOverlay: false,
+    overlayRects: [{ left: 460, top: 500, right: 680, bottom: 660 }],
+    hostOverlays: [{ left: 460, top: 500, right: 680, bottom: 660, rootZ: 2, isTypeahead: false }]
+  });
+  assert.deepEqual(lowDropdown, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+
+  // 5c. 处于更高根层级（z-index: 50）的普通宿主弹框重叠时仅禁点击热区、不闪烁隐匿
+  const highModal = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: 50,
+    hasZeroOrAutoOverlay: false,
+    overlayRects: [{ left: 460, top: 500, right: 760, bottom: 720 }],
+    hostOverlays: [{ left: 460, top: 500, right: 760, bottom: 720, rootZ: 50, isTypeahead: false }]
+  });
+  assert.deepEqual(highModal, { zIndex: 2, overlapsOverlay: true, shouldYieldHide: false });
+
+  // 5d. 侧边栏等不与工作台重叠的远端弹层不得误触退让
+  const sidebarMenu = computeHomeStudioOverlayAvoidance(stageRect, {
+    hasActiveOverlay: true,
+    minOverlayZ: null,
+    hasZeroOrAutoOverlay: true,
+    overlayRects: [{ left: 16, top: 180, right: 240, bottom: 420 }],
+    hostOverlays: [{ left: 16, top: 180, right: 240, bottom: 420, rootZ: null, isTypeahead: false }]
+  });
+  assert.deepEqual(sidebarMenu, { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false });
+
+  // 5e. CSS 退让与无障碍门禁
+  const studioCss = buildHomeStudioCss(
+    resolveLayer2SurfacePalette('obsidian', true, 'prism'),
+    resolveAccentPalette('prism', true),
+    'balanced',
+    0.7
+  );
+  assert.match(studioCss, /\.hs-shell\[data-overlay-behind="1"\]/, '工作台应支持重叠时关闭交互热区');
+  assert.match(studioCss, /\.hs-shell\[data-overlay-yield="1"\][\s\S]*opacity:\s*0\s*!important;[\s\S]*visibility:\s*hidden\s*!important;/, '工作台应支持重叠低层/斜杠菜单时平滑隐匿');
+  assert.match(studioCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.hs-shell\[data-overlay-yield="1"\]\s*\{\s*transform:\s*none\s*!important;/, '减弱动态效果下退让隐匿不得带位移');
+
+  // 5f. 模拟宿主 DOM 验证 resolveRootStackingZIndex 层叠上下文封印与孤立 Typeahead 兜底扫描
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  try {
+    const body = { tagName: 'BODY', parentElement: null };
+    const html = { tagName: 'HTML', parentElement: null };
+    const styleMap = new Map();
+    const makeNode = (opts = {}) => ({
+      tagName: (opts.tag || 'DIV').toUpperCase(),
+      id: opts.id || '',
+      role: opts.role || '',
+      testid: opts.testid || '',
+      ariaSelected: opts.ariaSelected || '',
+      parentElement: opts.parent || body,
+      children: [],
+      rect: opts.rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      getAttribute(name) {
+        if (name === 'role') return this.role || null;
+        if (name === 'data-testid') return this.testid || null;
+        if (name === 'aria-selected') return this.ariaSelected || null;
+        return null;
+      },
+      getBoundingClientRect() { return this.rect; },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (s === '#root') return this.id === 'root';
+          if (s === '[id^="typeahead-item-"]') return this.id.startsWith('typeahead-item-');
+          if (s === '[role="listbox"]') return this.role === 'listbox';
+          if (s === '[role="menu"]') return this.role === 'menu';
+          return false;
+        });
+      },
+      closest() { return null; },
+      contains(other) {
+        for (let cur = other; cur; cur = cur.parentElement) if (cur === this) return true;
+        return false;
+      },
+      querySelector() { return null; }
+    });
+
+    const isolatedAncestor = makeNode({ id: 'conv-stage', parent: body });
+    const slashPanel = makeNode({
+      parent: isolatedAncestor,
+      rect: { left: 390, top: 530, right: 1140, bottom: 790, width: 750, height: 260 }
+    });
+    const slashOpt = makeNode({
+      id: 'typeahead-item-0',
+      role: 'option',
+      ariaSelected: 'true',
+      parent: slashPanel,
+      rect: { left: 398, top: 538, right: 1132, bottom: 572, width: 734, height: 34 }
+    });
+    const freeAncestor = makeNode({ id: 'plain-wrap', parent: body });
+    const freePortal = makeNode({ parent: freeAncestor });
+
+    styleMap.set(isolatedAncestor, { zIndex: 'auto', isolation: 'isolate', position: 'relative' });
+    styleMap.set(slashPanel, { zIndex: '50', position: 'absolute', display: 'block', visibility: 'visible', opacity: '1' });
+    styleMap.set(slashOpt, { zIndex: 'auto', position: 'static', display: 'block', visibility: 'visible', opacity: '1' });
+    styleMap.set(freeAncestor, { zIndex: 'auto', position: 'relative' });
+    styleMap.set(freePortal, { zIndex: '50', position: 'fixed' });
+
+    globalThis.window = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      getComputedStyle: (el) => styleMap.get(el) || { zIndex: 'auto', position: 'static', display: 'block', visibility: 'visible', opacity: '1' }
+    };
+    globalThis.document = {
+      body,
+      documentElement: html,
+      querySelectorAll(sel) {
+        if (sel.includes('typeahead-item-')) return [slashOpt];
+        return [];
+      }
+    };
+
+    assert.equal(
+      resolveRootStackingZIndex(slashPanel),
+      null,
+      '祖先存在 isolation: isolate 且 z-index: auto 时，内层 z-index: 50 必须被判定为根层 auto/null'
+    );
+    assert.equal(
+      resolveRootStackingZIndex(freePortal),
+      50,
+      '普通 position: relative; z-index: auto 祖先不应截断内层 z-index: 50'
+    );
+
+    const scan = scanVisibleOverlayPortals({ includePluginOverlays: false });
+    assert.equal(scan.hasActiveOverlay, true, '无标准 listbox 外壳的 typeahead-item-* 斜杠菜单必须被兜底扫到');
+    assert.equal(scan.hasZeroOrAutoOverlay, true, '被 isolation 祖先封死的斜杠菜单必须标记 hasZeroOrAutoOverlay');
+    assert.equal(scan.hostOverlays.length, 1);
+    assert.equal(scan.hostOverlays[0].isTypeahead, true);
+    assert.equal(scan.hostOverlays[0].rootZ, null);
+    assert.equal(scan.hostOverlays[0].top, 530);
+
+    const avoidance = computeHomeStudioOverlayAvoidance(stageRect, scan);
+    assert.deepEqual(avoidance, { zIndex: 0, overlapsOverlay: true, shouldYieldHide: true });
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
 });

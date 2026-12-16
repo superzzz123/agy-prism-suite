@@ -525,7 +525,19 @@ function measureComposerFrameGeometry(innerEl: HTMLElement): ComposerFrameGeomet
   };
 }
 
-/** 可见弹出层扫描结果（供特效层与桌宠层统一退让，防止遮挡宿主菜单/模型选择器）。@author wangrong */
+/** 单个可见宿主原生弹层的几何与根层叠信息（供工作台与桌宠精准避让）。@author wangrong */
+export interface VisibleHostOverlayEntry {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  /** 该弹层在根层叠上下文中的有效数值 z-index（auto/0 或被低层级祖先层叠上下文封死时为 null） */
+  rootZ: number | null;
+  /** 是否属于输入框斜杠命令 / @提及 / Lexical Typeahead 补全浮层 */
+  isTypeahead: boolean;
+}
+
+/** 可见弹出层扫描结果（供特效层、桌宠层与新建对话工作台统一退让，防止遮挡宿主菜单/模型选择器）。@author wangrong */
 export interface VisibleOverlayScanResult {
   hasActiveOverlay: boolean;
   /** 所有可见宿主/插件弹层在根层叠上下文中对应的最小数值 z-index（未命中有效正数时为 null） */
@@ -533,6 +545,8 @@ export interface VisibleOverlayScanResult {
   /** 是否存在处在根层叠上下文 auto/0 层（无正数 z-index）的可见弹层 */
   hasZeroOrAutoOverlay: boolean;
   overlayRects: Array<{ left: number; top: number; right: number; bottom: number }>;
+  /** 仅包含宿主原生可见弹层的条目列表（含各自根层叠 z-index 与 Typeahead 标记） */
+  hostOverlays: VisibleHostOverlayEntry[];
 }
 
 const OVERLAY_PANEL_SCAN_SELECTOR = [
@@ -553,9 +567,12 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
   '[data-radix-menu-content]',
   '[role="menu"]',
   '[role="listbox"]',
+  '[role="dialog"][aria-modal="true"]',
   'dialog[open]',
   '[data-mention-menu]',
   '[data-testid="slash-command-menu"]',
+  '[data-testid*="typeahead"]',
+  '[id^="typeahead-menu"]',
   '[data-popup]:not([role="tooltip"])',
   '[data-testid="model-selector-menu"]',
   '[data-testid="model-selector-popover"]',
@@ -566,32 +583,133 @@ const OVERLAY_PANEL_SCAN_SELECTOR = [
   '#agy-prism-l2-mascot-chat'
 ].join(', ');
 
+const TYPEAHEAD_CONTAINER_SELECTOR =
+  '[data-mention-menu], [data-testid="slash-command-menu"], [data-testid*="typeahead"], [id^="typeahead-menu"]';
+const TYPEAHEAD_OPTION_FALLBACK_SELECTOR =
+  '[id^="typeahead-item-"], [data-testid="slash-command-menu"] [role="option"], [data-mention-menu] [role="option"], [data-testid*="typeahead"] [role="option"]';
+const GENERIC_ACTIVE_OPTION_FALLBACK_SELECTOR =
+  '[role="option"][aria-selected="true"]:not([data-testid="menu-category-row"]):not([data-testid*="question-option"])';
+const GENERIC_OPTION_EXCLUDED_ANCESTOR =
+  '[data-agy-prism-mascot="1"], [data-agy-prism-home-studio="1"], [data-testid="conversation-list-sidebar"], aside, [data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]';
+const TYPEAHEAD_BOUNDARY_SELECTOR =
+  '#root, #app, [data-testid="conversation-view"], [data-testid="agent-input-box"], .surface-composer-card';
+
+/** 判断祖先节点在 z-index 为 auto 时是否仍会创建独立的 CSS 层叠上下文（封死内层 z-index）。 */
+function createsIsolatedStackingContext(cs: CSSStyleDeclaration | null | undefined): boolean {
+  if (!cs) return false;
+  if (cs.isolation === 'isolate') return true;
+  if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+  if (cs.transform && cs.transform !== 'none') return true;
+  if (cs.filter && cs.filter !== 'none') return true;
+  const backdrop = cs.backdropFilter || (cs as unknown as Record<string, string | undefined>).webkitBackdropFilter;
+  if (backdrop && backdrop !== 'none') return true;
+  if (cs.perspective && cs.perspective !== 'none') return true;
+  if (cs.clipPath && cs.clipPath !== 'none') return true;
+  if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') return true;
+  if (cs.opacity) {
+    const op = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(op) && op < 1) return true;
+  }
+  if (cs.contain && /\b(?:layout|paint|strict|content)\b/.test(cs.contain)) return true;
+  const containerType = (cs as unknown as Record<string, string | undefined>).containerType;
+  if (containerType && /\b(?:size|inline-size)\b/.test(containerType)) return true;
+  if (
+    cs.willChange &&
+    /\b(?:transform|opacity|filter|isolation|z-index|perspective|clip-path|backdrop-filter)\b/.test(cs.willChange)
+  ) {
+    return true;
+  }
+  const viewTransitionName = (cs as unknown as Record<string, string | undefined>).viewTransitionName;
+  if (viewTransitionName && viewTransitionName !== 'none') return true;
+  return false;
+}
+
 /** 计算节点在根层叠上下文（document.body 直接子层）中的实际比较 z-index。 */
-function resolveRootStackingZIndex(el: HTMLElement): number | null {
+export function resolveRootStackingZIndex(el: HTMLElement): number | null {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
   let rootZ: number | null = null;
   let cur: HTMLElement | null = el;
   while (cur && cur !== document.body && cur !== document.documentElement) {
-    const raw = window.getComputedStyle(cur)?.zIndex ?? '';
+    const cs = window.getComputedStyle(cur);
+    const raw = cs?.zIndex ?? '';
     const z = Number.parseInt(raw, 10);
     if (Number.isFinite(z)) {
       rootZ = z;
+    } else if (cur !== el && createsIsolatedStackingContext(cs)) {
+      // 祖先在 z-index: auto 下建立了新层叠上下文，内层 z-index 已被封印，根层等效为 auto/0
+      rootZ = null;
     }
     cur = cur.parentElement;
   }
   return rootZ;
 }
 
+function isTypeaheadOverlayNode(el: HTMLElement): boolean {
+  try {
+    if (typeof el.matches === 'function' && el.matches(TYPEAHEAD_CONTAINER_SELECTOR)) return true;
+    if (typeof el.querySelector === 'function' && el.querySelector('[id^="typeahead-item-"]')) return true;
+  } catch {
+    // 忽略受限 DOM 环境匹配异常
+  }
+  return false;
+}
+
+function findEnclosingTypeaheadPanel(opt: HTMLElement): HTMLElement | null {
+  let cur: HTMLElement | null = opt.parentElement;
+  let depth = 0;
+  let bestPosPanel: HTMLElement | null = null;
+  while (cur && depth < 6) {
+    if (cur === document.body || cur === document.documentElement) break;
+    const tag = cur.tagName?.toUpperCase?.() || '';
+    if (tag === 'MAIN' || tag === 'ASIDE' || tag === 'HTML' || tag === 'BODY') break;
+    try {
+      if (typeof cur.matches === 'function' && cur.matches(TYPEAHEAD_BOUNDARY_SELECTOR)) break;
+    } catch {
+      break;
+    }
+    const cs = window.getComputedStyle(cur);
+    const r = cur.getBoundingClientRect?.();
+    if (
+      cs &&
+      cs.display !== 'none' &&
+      cs.visibility !== 'hidden' &&
+      Number.parseFloat(cs.opacity || '1') > 0.02 &&
+      r &&
+      r.width >= 28 &&
+      r.height >= 22 &&
+      !(r.width >= window.innerWidth * 0.96 && r.height >= window.innerHeight * 0.96)
+    ) {
+      const role = cur.getAttribute?.('role');
+      let isExplicit = role === 'listbox' || role === 'menu';
+      if (!isExplicit) {
+        try {
+          isExplicit = typeof cur.matches === 'function' && cur.matches(TYPEAHEAD_CONTAINER_SELECTOR);
+        } catch {
+          isExplicit = false;
+        }
+      }
+      if (isExplicit) return cur;
+      if (!bestPosPanel && (cs.position === 'fixed' || cs.position === 'absolute')) {
+        bestPosPanel = cur;
+      }
+    }
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return bestPosPanel;
+}
+
 /**
- * 扫描当前视口内所有可见的宿主弹出菜单、模型/思考强度选择器、对话框与插件弹层。
- * 排除 tooltip 与插件桌宠自身节点；用于让鼠标光学层和桌宠自动退让至菜单之后。
+ * 扫描当前视口内所有可见的宿主弹出菜单、斜杠/提及 Typeahead 补全列表、模型/思考强度选择器、对话框与插件弹层。
+ * 排除 tooltip 与插件桌宠/工作台自身节点；用于让鼠标光学层、桌宠与新建对话工作台自动退让。
  */
 export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: boolean }): VisibleOverlayScanResult {
   const result: VisibleOverlayScanResult = {
     hasActiveOverlay: false,
     minOverlayZ: null,
     hasZeroOrAutoOverlay: false,
-    overlayRects: []
+    overlayRects: [],
+    hostOverlays: []
   };
   if (
     typeof document === 'undefined' ||
@@ -602,10 +720,35 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
     return result;
   }
   const includePlugin = options?.includePluginOverlays !== false;
+  const scannedHostEls: HTMLElement[] = [];
+
+  const recordHostOverlay = (
+    el: HTMLElement,
+    rect: { left: number; top: number; right: number; bottom: number },
+    isTypeahead: boolean
+  ) => {
+    result.hasActiveOverlay = true;
+    result.overlayRects.push(rect);
+    const rootZ = resolveRootStackingZIndex(el);
+    result.hostOverlays.push({
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      rootZ,
+      isTypeahead
+    });
+    if (rootZ !== null && rootZ > 0) {
+      result.minOverlayZ = result.minOverlayZ === null ? rootZ : Math.min(result.minOverlayZ, rootZ);
+    } else {
+      result.hasZeroOrAutoOverlay = true;
+    }
+  };
+
   const nodes = document.querySelectorAll<HTMLElement>(OVERLAY_PANEL_SCAN_SELECTOR);
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
-    if (el.closest?.('[data-agy-prism-mascot="1"]')) continue;
+    if (el.closest?.('[data-agy-prism-mascot="1"], [data-agy-prism-home-studio="1"]')) continue;
     const isPluginOverlay =
       el.id === 'agy-prism-l2-ctx-menu' ||
       el.id === 'agy-prism-l2-popover-host' ||
@@ -635,15 +778,80 @@ export function scanVisibleOverlayPortals(options?: { includePluginOverlays?: bo
       continue;
     }
 
-    result.hasActiveOverlay = true;
-    result.overlayRects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
-    if (!isPluginOverlay) {
-      const rootZ = resolveRootStackingZIndex(el);
-      if (rootZ !== null && rootZ > 0) {
-        result.minOverlayZ = result.minOverlayZ === null ? rootZ : Math.min(result.minOverlayZ, rootZ);
-      } else {
-        result.hasZeroOrAutoOverlay = true;
+    const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    if (isPluginOverlay) {
+      result.hasActiveOverlay = true;
+      result.overlayRects.push(rect);
+    } else {
+      scannedHostEls.push(el);
+      recordHostOverlay(el, rect, isTypeaheadOverlayNode(el));
+    }
+  }
+
+  // 兜底探测无标准 listbox/mention-menu 外壳的 Lexical 斜杠/提及 Typeahead 弹出列表
+  const fallbackOptions = document.querySelectorAll<HTMLElement>(TYPEAHEAD_OPTION_FALLBACK_SELECTOR);
+  let orphanFirstEl: HTMLElement | null = null;
+  let orphanMinLeft = Number.POSITIVE_INFINITY;
+  let orphanMinTop = Number.POSITIVE_INFINITY;
+  let orphanMaxRight = Number.NEGATIVE_INFINITY;
+  let orphanMaxBottom = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < fallbackOptions.length; i++) {
+    const opt = fallbackOptions[i];
+    if (opt.closest?.('[data-agy-prism-mascot="1"], [data-agy-prism-home-studio="1"]')) continue;
+    if (scannedHostEls.some((box) => box === opt || Boolean(box.contains?.(opt)))) continue;
+    const cs = window.getComputedStyle(opt);
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.02) {
+      continue;
+    }
+    const or = opt.getBoundingClientRect?.();
+    if (!or || or.width < 24 || or.height < 14) continue;
+
+    const panel = findEnclosingTypeaheadPanel(opt);
+    if (panel) {
+      if (!scannedHostEls.includes(panel)) {
+        scannedHostEls.push(panel);
+        const pr = panel.getBoundingClientRect();
+        recordHostOverlay(panel, { left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom }, true);
       }
+      continue;
+    }
+
+    if (!orphanFirstEl) orphanFirstEl = opt;
+    if (or.left < orphanMinLeft) orphanMinLeft = or.left;
+    if (or.top < orphanMinTop) orphanMinTop = or.top;
+    if (or.right > orphanMaxRight) orphanMaxRight = or.right;
+    if (or.bottom > orphanMaxBottom) orphanMaxBottom = or.bottom;
+  }
+  if (orphanFirstEl && orphanMaxRight > orphanMinLeft && orphanMaxBottom > orphanMinTop) {
+    recordHostOverlay(
+      orphanFirstEl,
+      {
+        left: orphanMinLeft - 8,
+        top: orphanMinTop - 8,
+        right: orphanMaxRight + 8,
+        bottom: orphanMaxBottom + 8
+      },
+      true
+    );
+  }
+
+  // 兜底探测无 typeahead-* ID 且无标准 listbox 外壳、但通过定位浮层承载活跃 role="option" 的斜杠/命令/下拉面板
+  const genericActiveOpts = document.querySelectorAll<HTMLElement>(GENERIC_ACTIVE_OPTION_FALLBACK_SELECTOR);
+  for (let i = 0; i < genericActiveOpts.length; i++) {
+    const opt = genericActiveOpts[i];
+    if (opt.closest?.(GENERIC_OPTION_EXCLUDED_ANCESTOR)) continue;
+    if (scannedHostEls.some((box) => box === opt || Boolean(box.contains?.(opt)))) continue;
+    const cs = window.getComputedStyle(opt);
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity || '1') <= 0.02) {
+      continue;
+    }
+    const or = opt.getBoundingClientRect?.();
+    if (!or || or.width < 24 || or.height < 14) continue;
+    const panel = findEnclosingTypeaheadPanel(opt);
+    if (panel && !scannedHostEls.includes(panel)) {
+      scannedHostEls.push(panel);
+      const pr = panel.getBoundingClientRect();
+      recordHostOverlay(panel, { left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom }, true);
     }
   }
   return result;

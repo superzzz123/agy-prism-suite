@@ -19,8 +19,11 @@ import {
   resolveAccentPalette,
   resolveCornerRadiusTokens,
   resolveLayer2SurfacePalette,
-  type Layer2SurfacePalette
+  scanVisibleOverlayPortals,
+  type Layer2SurfacePalette,
+  type VisibleOverlayScanResult
 } from './prism-fx.js';
+import type { PrismDomBus } from './dom-bus.js';
 
 type AccentPalette = ReturnType<typeof resolveAccentPalette>;
 
@@ -125,6 +128,8 @@ export interface HomeStudioOptions {
   onRequestStats: (range: HomeStudioRange) => Promise<HomeStudioStatsPayload | null>;
   onRefreshQuota?: () => void;
   onSwitchSession?: (conversationId: string) => void;
+  /** 共享 DOM 观察总线，用于在新建空白页活跃期间即时感知宿主弹层挂载与卸载。 */
+  domBus?: PrismDomBus | null;
   /** 当工作台卡片展开/收起或离场需要同步隐藏或还原宿主原生欢迎区时触发。 */
   onNativeOverlayStateChange?: (suppressNative: boolean) => void;
 }
@@ -214,6 +219,90 @@ export function computeHomeStudioLayoutMetrics(
     shellHeight,
     shellLeft,
     shellTop
+  };
+}
+
+/** 新建对话工作台在视口坐标系中的稳定占位矩形。@author wangrong */
+export interface HomeStudioViewportRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 工作台面对宿主弹层时的层叠降级与避让决策。@author wangrong */
+export interface HomeStudioOverlayAvoidance {
+  zIndex: number;
+  overlapsOverlay: boolean;
+  shouldYieldHide: boolean;
+}
+
+function rectsOverlap(a: HomeStudioViewportRect, b: HomeStudioViewportRect, pad: number): boolean {
+  return (
+    a.right + pad > b.left &&
+    a.left - pad < b.right &&
+    a.bottom + pad > b.top &&
+    a.top - pad < b.bottom
+  );
+}
+
+/**
+ * 计算新建对话光学工作台面对宿主可见弹层（斜杠命令、提及补全、下拉菜单、对话框）时的安全层叠与退让决策：
+ * 1. 仅对与工作台占位区产生空间重叠的宿主弹层响应，不误伤侧边栏或远端浮层；
+ * 2. 若重叠弹层是输入框斜杠/提及 Typeahead 菜单，或其根层叠 z-index 为 auto/0/<=2（可能被 z-index:2 舞台压盖），立即平滑退让隐匿并降层；
+ * 3. 若重叠弹层处于更高根层级（z-index > 2 且非 Typeahead），仅关闭工作台热区防止拦截点击，保持稳定不无故闪烁。
+ */
+export function computeHomeStudioOverlayAvoidance(
+  stageRect: HomeStudioViewportRect | null,
+  overlayScan: Pick<
+    VisibleOverlayScanResult,
+    'hasActiveOverlay' | 'minOverlayZ' | 'hasZeroOrAutoOverlay' | 'overlayRects'
+  > & { hostOverlays?: VisibleOverlayScanResult['hostOverlays'] },
+  pad = 12
+): HomeStudioOverlayAvoidance {
+  if (!stageRect || !overlayScan.hasActiveOverlay) {
+    return { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false };
+  }
+  const safePad = Math.max(0, pad);
+  const hostEntries = overlayScan.hostOverlays;
+  if (Array.isArray(hostEntries)) {
+    let overlapsOverlay = false;
+    let shouldYieldHide = false;
+    let minOverlappingZ: number | null = null;
+    for (let i = 0; i < hostEntries.length; i += 1) {
+      const ov = hostEntries[i];
+      if (!rectsOverlap(stageRect, ov, safePad)) continue;
+      overlapsOverlay = true;
+      if (ov.isTypeahead || ov.rootZ === null || ov.rootZ <= 2) {
+        shouldYieldHide = true;
+      } else if (minOverlappingZ === null || ov.rootZ < minOverlappingZ) {
+        minOverlappingZ = ov.rootZ;
+      }
+    }
+    if (!overlapsOverlay) {
+      return { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false };
+    }
+    const zIndex = shouldYieldHide ? 0 : minOverlappingZ !== null ? Math.min(2, minOverlappingZ - 1) : 2;
+    return { zIndex: Math.max(0, zIndex), overlapsOverlay: true, shouldYieldHide };
+  }
+
+  let overlapsOverlay = false;
+  for (let i = 0; i < overlayScan.overlayRects.length; i += 1) {
+    if (rectsOverlap(stageRect, overlayScan.overlayRects[i], safePad)) {
+      overlapsOverlay = true;
+      break;
+    }
+  }
+  if (!overlapsOverlay) {
+    return { zIndex: 2, overlapsOverlay: false, shouldYieldHide: false };
+  }
+  const lowOrAuto =
+    overlayScan.hasZeroOrAutoOverlay ||
+    (overlayScan.minOverlayZ !== null && overlayScan.minOverlayZ <= 2);
+  return {
+    zIndex: lowOrAuto ? 0 : 2,
+    overlapsOverlay: true,
+    shouldYieldHide: lowOrAuto
   };
 }
 
@@ -585,6 +674,21 @@ export function buildHomeStudioCss(
     .hs-shell.is-entering {
       opacity: 0;
       transform: translate3d(0, 10px, 0);
+    }
+    .hs-shell[data-overlay-behind="1"],
+    .hs-shell[data-overlay-behind="1"] .hs-card,
+    .hs-shell[data-overlay-behind="1"] button,
+    .hs-shell[data-overlay-behind="1"] .hs-ctx-pill,
+    .hs-shell[data-overlay-behind="1"] .hs-recent-item {
+      pointer-events: none !important;
+    }
+    /* 当宿主斜杠命令/提及菜单或低层级弹窗与工作台区域重叠时，平滑清场退让且不还原宿主原生欢迎区 */
+    .hs-shell[data-overlay-yield="1"] {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+      transform: translate3d(0, -6px, 0) !important;
+      transition: opacity 75ms ease-out, transform 90ms ease-out, visibility 0s linear 75ms;
     }
     .hs-shell[data-hidden-card="1"] .hs-card {
       display: none;
@@ -1345,6 +1449,7 @@ export function buildHomeStudioCss(
 
     @media (prefers-reduced-motion: reduce) {
       .hs-shell, .hs-tab, .hs-cell, .hs-bar-fill, .hs-q-fill, .hs-m-bar-fill, .hs-recent-item, .hs-ctx-pill { transition: none !important; }
+      .hs-shell[data-overlay-yield="1"] { transform: none !important; }
       .hs-refresh-btn.is-loading svg { animation: none !important; }
     }
   `;
@@ -1375,6 +1480,14 @@ export class PrismHomeStudioController {
   private disposed = false;
   private reducedMotion = false;
   private anchor: HomeStageAnchorRect | null = null;
+  private stageViewportRect: HomeStudioViewportRect | null = null;
+  private lastHostZIndex = '2';
+  private overlayBehind = false;
+  private overlayYieldHidden = false;
+  private overlaySyncRaf: number | null = null;
+  private overlayRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubDomBus: (() => void) | null = null;
+  private overlayWatchersAttached = false;
   private viewMode: HomeStudioViewMode;
   private activeTab: HomeStudioTab;
   private activeRange: HomeStudioRange;
@@ -1421,6 +1534,7 @@ export class PrismHomeStudioController {
     this.anchor = anchor;
     this.active = true;
     this.ensureMounted();
+    this.attachOverlayWatchers();
     this.applyStageGeometry(anchor);
 
     if (!wasActive) {
@@ -1490,7 +1604,12 @@ export class PrismHomeStudioController {
 
   /** 离开空白页时停靠卸载 DOM（保留统计内存缓存以便秒开）。 */
   public park(): void {
+    this.detachOverlayWatchers();
     this.setNativeSuppressed(false);
+    this.stageViewportRect = null;
+    this.lastHostZIndex = '2';
+    this.overlayBehind = false;
+    this.overlayYieldHidden = false;
     if (!this.active && !this.host) return;
     this.active = false;
     this.host?.remove();
@@ -1505,6 +1624,117 @@ export class PrismHomeStudioController {
     this.modeBtnEl = null;
     this.refreshBtnEl = null;
     this.rangesBoxEl = null;
+  }
+
+  private readonly onOverlayInteraction = (): void => {
+    if (!this.active || this.disposed) return;
+    this.scheduleOverlaySync();
+    if (this.overlayRecheckTimer !== null) {
+      clearTimeout(this.overlayRecheckTimer);
+    }
+    this.overlayRecheckTimer = setTimeout(() => {
+      this.overlayRecheckTimer = null;
+      if (this.active && !this.disposed) this.syncOverlayAvoidance();
+    }, 70);
+  };
+
+  private isPurePluginMutation(records: MutationRecord[]): boolean {
+    const isPluginNode = (node: Node | null | undefined): boolean => {
+      const id = (node as { id?: unknown } | null)?.id;
+      return typeof id === 'string' && id.startsWith('agy-prism-');
+    };
+    for (let i = 0; i < records.length; i += 1) {
+      const rec = records[i];
+      if (isPluginNode(rec.target)) continue;
+      const added = rec.addedNodes;
+      const removed = rec.removedNodes;
+      if (
+        (added.length > 0 || removed.length > 0) &&
+        Array.from(added).every(isPluginNode) &&
+        Array.from(removed).every(isPluginNode)
+      ) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  private attachOverlayWatchers(): void {
+    if (this.overlayWatchersAttached || this.disposed) return;
+    this.overlayWatchersAttached = true;
+    if (this.opts.domBus && !this.unsubDomBus) {
+      this.unsubDomBus = this.opts.domBus.subscribe((records) => {
+        if (!this.active || this.disposed) return;
+        if (this.isPurePluginMutation(records)) return;
+        this.scheduleOverlaySync();
+      });
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', this.onOverlayInteraction, true);
+      document.addEventListener('keyup', this.onOverlayInteraction, true);
+      document.addEventListener('input', this.onOverlayInteraction, true);
+      document.addEventListener('pointerdown', this.onOverlayInteraction, true);
+      document.addEventListener('click', this.onOverlayInteraction, true);
+    }
+  }
+
+  private detachOverlayWatchers(): void {
+    if (this.overlaySyncRaf !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(this.overlaySyncRaf);
+      this.overlaySyncRaf = null;
+    }
+    if (this.overlayRecheckTimer !== null) {
+      clearTimeout(this.overlayRecheckTimer);
+      this.overlayRecheckTimer = null;
+    }
+    if (this.unsubDomBus) {
+      this.unsubDomBus();
+      this.unsubDomBus = null;
+    }
+    if (this.overlayWatchersAttached && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', this.onOverlayInteraction, true);
+      document.removeEventListener('keyup', this.onOverlayInteraction, true);
+      document.removeEventListener('input', this.onOverlayInteraction, true);
+      document.removeEventListener('pointerdown', this.onOverlayInteraction, true);
+      document.removeEventListener('click', this.onOverlayInteraction, true);
+    }
+    this.overlayWatchersAttached = false;
+  }
+
+  private scheduleOverlaySync(): void {
+    if (!this.active || this.disposed || this.overlaySyncRaf !== null) return;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      this.overlaySyncRaf = window.requestAnimationFrame(() => {
+        this.overlaySyncRaf = null;
+        if (this.active && !this.disposed) this.syncOverlayAvoidance();
+      });
+    } else {
+      this.syncOverlayAvoidance();
+    }
+  }
+
+  /**
+   * 实时扫描宿主可见弹出菜单（斜杠命令、提及列表、工作区/模型下拉框、模态框），
+   * 在与工作台卡片产生重叠时自动降层或平滑隐匿，杜绝挡住宿主输入补全与菜单选项。
+   */
+  public syncOverlayAvoidance(): void {
+    if (!this.active || this.disposed || !this.host || !this.shellEl) return;
+    const scan = scanVisibleOverlayPortals({ includePluginOverlays: false });
+    const decision = computeHomeStudioOverlayAvoidance(this.stageViewportRect, scan);
+    const nextZ = String(decision.zIndex);
+    if (nextZ !== this.lastHostZIndex) {
+      this.lastHostZIndex = nextZ;
+      this.host.style.zIndex = nextZ;
+    }
+    if (decision.overlapsOverlay !== this.overlayBehind) {
+      this.overlayBehind = decision.overlapsOverlay;
+      this.shellEl.dataset.overlayBehind = decision.overlapsOverlay ? '1' : '0';
+    }
+    if (decision.shouldYieldHide !== this.overlayYieldHidden) {
+      this.overlayYieldHidden = decision.shouldYieldHide;
+      this.shellEl.dataset.overlayYield = decision.shouldYieldHide ? '1' : '0';
+    }
   }
 
   public dispose(): void {
@@ -1753,9 +1983,19 @@ export class PrismHomeStudioController {
     this.setNativeSuppressed(metrics.suppressNativeHome);
 
     if (!metrics.visible) {
+      this.stageViewportRect = null;
       this.shellEl.style.display = 'none';
+      this.syncOverlayAvoidance();
       return;
     }
+    const viewLeft = Math.round(anchor.stageLeft) + metrics.shellLeft;
+    const viewTop = Math.round(anchor.stageTop) + metrics.shellTop;
+    let nextRect: HomeStudioViewportRect = {
+      left: viewLeft,
+      top: viewTop,
+      right: viewLeft + metrics.cardWidth,
+      bottom: viewTop + metrics.shellHeight
+    };
     this.shellEl.style.display = 'flex';
     this.shellEl.style.width = `${metrics.cardWidth}px`;
     this.shellEl.style.left = `${metrics.shellLeft}px`;
@@ -1763,6 +2003,20 @@ export class PrismHomeStudioController {
     if (this.cardEl && metrics.cardHeight > 0) {
       this.cardEl.style.height = `${metrics.cardHeight}px`;
     }
+    // 仅在未处于隐匿避让态时合并实际 DOM 边界，防止语境胶囊换行撑高导致底边少算，且退让期尺寸稳定零抖动
+    if (!this.overlayYieldHidden && typeof this.shellEl.getBoundingClientRect === 'function') {
+      const dr = this.shellEl.getBoundingClientRect();
+      if (dr.width > 0 && dr.height > 0) {
+        nextRect = {
+          left: Math.min(nextRect.left, dr.left),
+          top: Math.min(nextRect.top, dr.top),
+          right: Math.max(nextRect.right, dr.right),
+          bottom: Math.max(nextRect.bottom, dr.bottom)
+        };
+      }
+    }
+    this.stageViewportRect = nextRect;
+    this.syncOverlayAvoidance();
   }
 
   private renderContextStrip(): void {
