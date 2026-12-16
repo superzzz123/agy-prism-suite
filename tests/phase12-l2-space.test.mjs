@@ -4414,3 +4414,101 @@ test('原生列表悬停与聚焦提示：480ms 延迟、完整路径与截断�
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('图标选择器布局防重叠、Top Layer 托管与 496 精选 Emoji 扩展库', async (t) => {
+  const h = domHarness(t);
+  const renamed = [];
+  const { controller, root } = treeFixture(h, {
+    onRenameFolder: (payload) => { renamed.push(payload); return true; },
+  });
+
+  // 1. 扩充后的 Emoji 词库具备 10 个分类、400+ 去重表情、每组 8 列整行对齐且关键词齐全
+  assert.equal(sidebar.CURATED_EMOJI_GROUPS.length, 10);
+  const allEmojis = sidebar.CURATED_EMOJI_GROUPS.flatMap((g) => g.items);
+  assert.ok(allEmojis.length >= 400, `期望至少 400 个精选 Emoji，实际为 ${allEmojis.length}`);
+  const seen = new Set();
+  for (const g of sidebar.CURATED_EMOJI_GROUPS) {
+    assert.ok(g.icon, `分类 ${g.id} 应具备导航图标`);
+    assert.equal(g.items.length % 8, 0, `分类 ${g.id} 数量应为 8 的倍数避免尾行参差`);
+    for (const item of g.items) {
+      assert.equal(seen.has(item.emoji), false, `发现重复 Emoji: ${item.emoji}`);
+      seen.add(item.emoji);
+      assert.ok(item.keywords.trim().length > 0, `Emoji ${item.emoji} 缺少检索关键词`);
+    }
+  }
+
+  // 2. 样式防重叠：预设矢量图标 2 列网格 + inline-flex 单行不换行 + Top Layer 重置
+  const styleText = root.querySelector('style').textContent;
+  assert.match(styleText, /\.icon-picker-pop\{[^}]*inset:auto;margin:0;/);
+  assert.match(styleText, /\.ip-vector-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\);/);
+  assert.match(styleText, /\.ip-vector-btn\{display:inline-flex;align-items:center;[^}]*min-width:0;[^}]*white-space:nowrap;/);
+
+  // 3. 打开分区图标选择器：展示 10 分类快捷导航栏 + 2 列预设矢量图标，支持分类跳转与搜索自动隐藏分类条
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="sub"]').querySelector('[data-icon-picker-kind="folder"]') });
+  const pop = root.querySelector('.icon-picker-pop');
+  assert.ok(pop);
+  const catBtns = pop.querySelectorAll('[data-ip-cat]');
+  assert.equal(catBtns.length, sidebar.CURATED_EMOJI_GROUPS.length);
+  assert.equal(catBtns[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(pop.querySelectorAll('.ip-vector-btn').length, sidebar.BUILTIN_FOLDER_SVG_ICONS.length);
+  assert.ok(pop.querySelector('.ip-vector-btn')?.querySelector('.ip-vector-label'));
+
+  const scrollBox = pop.querySelector('.ip-scroll');
+  const natureGroup = scrollBox.querySelector('[data-ip-group="nature"]');
+  assert.ok(natureGroup);
+  natureGroup.offsetTop = 640;
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-cat="nature"]') });
+  assert.equal(pop.querySelector('[data-ip-cat="nature"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(pop.querySelector('[data-ip-cat="common"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(scrollBox.scrollTop, 638);
+
+  // 4. 搜索时自动隐藏分类条，并支持直接粘贴词库外任意 Emoji（含 ZWJ/国旗）一键应用
+  assert.equal(sidebar.extractCustomEmojiCandidate('🫧'), '🫧');
+  assert.equal(sidebar.extractCustomEmojiCandidate('🧑‍🚀'), '🧑‍🚀');
+  assert.equal(sidebar.extractCustomEmojiCandidate('🇨🇳'), '🇨🇳');
+  assert.equal(sidebar.extractCustomEmojiCandidate('bug'), '');
+  assert.equal(sidebar.extractCustomEmojiCandidate('hello 😀'), '');
+
+  const searchInput = pop.querySelector('[data-icon-picker-search]');
+  searchInput.value = '🫧';
+  h.emit(root, 'input', { target: searchInput });
+  assert.equal(pop.querySelector('.ip-cat-bar').hidden, true);
+  const customBtn = pop.querySelector('.ip-custom-btn[data-ip-emoji="🫧"]');
+  assert.ok(customBtn, '粘贴词库外 Emoji 应展示快捷直接使用按钮');
+  h.emit(root, 'click', { target: customBtn });
+  await flush();
+  assert.deepEqual(renamed.at(-1), { folderId: 'sub', name: '即可', projectKey: 'home-repo', icon: '🫧' });
+
+  // 5. 最近使用持久化：重新打开后「最近使用」分组展示 🫧，且模拟原生 Popover API 时正常调用 showPopover/hidePopover
+  let showCalls = 0;
+  let hideCalls = 0;
+  const origCreate = h.doc.createElement.bind(h.doc);
+  h.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'div') {
+      el.showPopover = () => { showCalls += 1; el._popoverOpen = true; };
+      el.hidePopover = () => { hideCalls += 1; el._popoverOpen = false; };
+      const origMatches = el.matches.bind(el);
+      el.matches = (sel) => (sel === ':popover-open' ? Boolean(el._popoverOpen) : origMatches(sel));
+    }
+    return el;
+  };
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="sub"]').querySelector('[data-icon-picker-kind="folder"]') });
+  const pop2 = root.querySelector('.icon-picker-pop');
+  assert.equal(showCalls, 1);
+  assert.equal(pop2.getAttribute('popover'), 'manual');
+  const recentGroup = pop2.querySelector('[data-ip-group="recent"]');
+  assert.ok(recentGroup?.querySelector('[data-ip-emoji="🫧"]'), '应展示最近使用的 🫧');
+
+  // 搜索框回车应用自定义 Emoji 并触发 hidePopover 关闭
+  const search2 = pop2.querySelector('[data-icon-picker-search]');
+  search2.value = '🧑‍🚀';
+  h.emit(root, 'input', { target: search2 });
+  treeKey(h, root, 'Enter', search2);
+  await flush();
+  assert.equal(hideCalls, 1);
+  assert.deepEqual(renamed.at(-1), { folderId: 'sub', name: '即可', projectKey: 'home-repo', icon: '🧑‍🚀' });
+
+  controller.dispose();
+  assert.equal(h.listenerCount(), 0);
+});

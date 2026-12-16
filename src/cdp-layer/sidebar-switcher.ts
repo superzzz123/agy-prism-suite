@@ -32,6 +32,8 @@ export const SIDEBAR_TREE_MAX_Z_INDEX = 45;
 export const SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX = 95;
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
 export const SIDEBAR_PREFS_STORAGE_KEY = 'agy_prism_l2_sidebar_prefs_v1';
+export const SIDEBAR_RECENT_EMOJIS_STORAGE_KEY = 'agy_prism_l2_recent_emojis_v1';
+const MAX_RECENT_EMOJIS = 8;
 export const DEFAULT_FOLDER_PAGE_SIZE = 10;
 export const DEFAULT_FLAT_LIST_PAGE_SIZE = 50;
 
@@ -1029,15 +1031,29 @@ export interface CuratedEmojiGroup {
   id: string;
   zh: string;
   en: string;
+  icon?: string;
   items: ReadonlyArray<CuratedEmojiOption>;
 }
 
-/** 高频研发、办公与知识管理精选 Emoji 图标库（支持中英文关键词实时搜索）。@author wangrong */
+/** 识别用户直接输入或粘贴的单个自定义 Emoji（含 ZWJ / 国旗 / 键帽序列）。@author wangrong */
+export function extractCustomEmojiCandidate(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 24) return '';
+  if (!/\p{Extended_Pictographic}|(?:\p{Regional_Indicator}{2})|\u20e3/u.test(trimmed)) return '';
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const segs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(trimmed)].map((s) => s.segment);
+    return segs.length === 1 ? segs[0] : '';
+  }
+  return [...trimmed].length <= 4 ? trimmed : '';
+}
+
+/** 496 个全场景精选 Emoji 图标库（10 分类，每组 8 列整行对齐，支持中英文关键词实时搜索与自定义粘贴）。@author wangrong */
 export const CURATED_EMOJI_GROUPS: ReadonlyArray<CuratedEmojiGroup> = [
   {
     id: 'common',
     zh: '高频工作',
     en: 'Frequent',
+    icon: '⚡',
     items: [
       { emoji: '✨', keywords: 'ai spark star 灵感 智能 编程' },
       { emoji: '💼', keywords: 'work briefcase job 工作 项目 业务' },
@@ -1061,6 +1077,7 @@ export const CURATED_EMOJI_GROUPS: ReadonlyArray<CuratedEmojiGroup> = [
     id: 'dev',
     zh: '研发系统',
     en: 'Engineering',
+    icon: '💻',
     items: [
       { emoji: '💻', keywords: 'laptop code dev 开发 代码 电脑' },
       { emoji: '⚙️', keywords: 'gear config setting 配置 设置 系统' },
@@ -1078,16 +1095,49 @@ export const CURATED_EMOJI_GROUPS: ReadonlyArray<CuratedEmojiGroup> = [
       { emoji: '📁', keywords: 'folder dir 目录 文件夹 分区' },
       { emoji: '🗂️', keywords: 'index archive group 分类 索引 整理' },
       { emoji: '💾', keywords: 'save cache disk 缓存 备份 磁盘' },
+      { emoji: '🖥️', keywords: 'desktop monitor screen 桌面 显示器 终端' },
+      { emoji: '⌨️', keywords: 'keyboard type cli shortcut 键盘 命令行 快捷键' },
+      { emoji: '🖱️', keywords: 'mouse click ui cursor 鼠标 点击 交互' },
+      { emoji: '🖨️', keywords: 'printer output export 打印 导出 报表' },
+      { emoji: '💿', keywords: 'cd image iso media 镜像 光盘 介质' },
+      { emoji: '🧮', keywords: 'abacus compute calc math 计算 算法 算力' },
+      { emoji: '🔁', keywords: 'repeat loop retry ci 循环 重试 流水线' },
+      { emoji: '🔄', keywords: 'refresh sync reload 刷新 同步 轮询' },
+      { emoji: '🔗', keywords: 'link url webhook chain 链接 关联 回调' },
+      { emoji: '🧲', keywords: 'magnet attract hook 吸引 钩子 捕获' },
+      { emoji: '🔧', keywords: 'wrench fix patch repair 修复 调试 补丁' },
+      { emoji: '🔨', keywords: 'hammer build refactor 构建 改造 敲定' },
+      { emoji: '🪛', keywords: 'screwdriver tune tweak 微调 螺丝刀 装配' },
+      { emoji: '🔩', keywords: 'bolt nut hardware 硬件 零件 底层' },
+      { emoji: '🧰', keywords: 'toolbox kit sdk utils 工具箱 套件 脚手架' },
+      { emoji: '🔬', keywords: 'microscope trace profile 剖析 显微镜 诊断' },
+      { emoji: '🔭', keywords: 'telescope observe monitor 观测 探索 巡检' },
+      { emoji: '🧬', keywords: 'dna genome pipeline 基因 链路 演化' },
+      { emoji: '🧫', keywords: 'petri sandbox staging 沙盒 预发 培育' },
+      { emoji: '🌡️', keywords: 'thermometer load heat 负载 温度 压力' },
+      { emoji: '⚖️', keywords: 'scale balance rule policy 平衡 规则 权重' },
+      { emoji: '📐', keywords: 'ruler spec layout align 规范 尺寸 对齐' },
+      { emoji: '🛰️', keywords: 'satellite edge cloud 卫星 边缘 遥测' },
+      { emoji: '🛸', keywords: 'ufo beta preview lab 未知 先行 实验室' },
+      { emoji: '📶', keywords: 'signal latency qos 信号 延迟 带宽' },
+      { emoji: '📱', keywords: 'mobile app ios android 移动 手机 端侧' },
+      { emoji: '☎️', keywords: 'phone call oncall support 电话 值班 热线' },
+      { emoji: '🔋', keywords: 'battery power energy quota 电量 续航 额度' },
+      { emoji: '🕹️', keywords: 'joystick control debug 操控 摇杆 模拟' },
+      { emoji: '🎛️', keywords: 'knobs panel control 控制台 调参 仪表' },
+      { emoji: '📟', keywords: 'pager oncall alert 寻呼 值班 告警' },
+      { emoji: '📻', keywords: 'radio broadcast pubsub 广播 订阅 频道' },
     ],
   },
   {
     id: 'biz',
-    zh: '业务协作',
+    zh: '办公协作',
     en: 'Business',
+    icon: '📁',
     items: [
       { emoji: '💳', keywords: 'pay billing charge 计费 支付 扣费' },
       { emoji: '💰', keywords: 'money fund settle 资金 结算 账单' },
-      { emoji: '📈', keywords: 'trend growth kpi 增长 趋势 监控' },
+      { emoji: '📈', keywords: 'trend growth kpi 增长 趋势 指标' },
       { emoji: '🧾', keywords: 'invoice bill order 账单 发票 订单' },
       { emoji: '💬', keywords: 'chat message im 对话 沟通 群聊' },
       { emoji: '📣', keywords: 'notice announce 公告 汇报 通知' },
@@ -1101,12 +1151,61 @@ export const CURATED_EMOJI_GROUPS: ReadonlyArray<CuratedEmojiGroup> = [
       { emoji: '✉️', keywords: 'mail email inbox 邮件 邮箱 收件' },
       { emoji: '🔔', keywords: 'alert bell notify 通知 提醒 告警' },
       { emoji: '🎓', keywords: 'learn study guide 学习 教程 调研' },
+      { emoji: '📂', keywords: 'open folder workspace 目录 打开 空间' },
+      { emoji: '📆', keywords: 'date sprint milestone 迭代 里程碑 日期' },
+      { emoji: '🗓️', keywords: 'planner roadmap quarter 规划 路线图 排班' },
+      { emoji: '📇', keywords: 'contacts directory index 通讯录 名片 索引' },
+      { emoji: '📉', keywords: 'decline cost drop 降本 下降 波动' },
+      { emoji: '📄', keywords: 'page doc file spec 文档 页面 方案' },
+      { emoji: '📃', keywords: 'contract scroll license 合同 协议 条款' },
+      { emoji: '📑', keywords: 'tabs summary outline 摘要 大纲 书签页' },
+      { emoji: '🗒️', keywords: 'notepad minutes meeting 纪要 便签 备忘' },
+      { emoji: '📰', keywords: 'news digest weekly 日报 周报 资讯' },
+      { emoji: '📓', keywords: 'notebook journal log 日志 手册 笔记本' },
+      { emoji: '📔', keywords: 'manual handbook sop 手册 流程 指南' },
+      { emoji: '📒', keywords: 'ledger account audit 台账 账本 审计' },
+      { emoji: '📕', keywords: 'redbook rule spec 红皮书 规范 必读' },
+      { emoji: '📗', keywords: 'greenbook guide onboarding 入门 指南 绿皮书' },
+      { emoji: '📘', keywords: 'bluebook api manual 蓝皮书 参考 文档' },
+      { emoji: '📙', keywords: 'orangebook playbook 剧本 排障 演练' },
+      { emoji: '🗃️', keywords: 'archive box records 归档 档案 历史' },
+      { emoji: '🗳️', keywords: 'vote poll decision 投票 决策 评审' },
+      { emoji: '📎', keywords: 'paperclip attach file 附件 关联 夹子' },
+      { emoji: '🖇️', keywords: 'clips bundle group 组合 附件 绑定' },
+      { emoji: '✂️', keywords: 'scissors cut trim split 裁剪 拆分 精简' },
+      { emoji: '🗑️', keywords: 'trash clean cleanup 清理 回收 废弃' },
+      { emoji: '📏', keywords: 'measure metric sla 尺子 度量 标准' },
+      { emoji: '✏️', keywords: 'pencil edit write 编辑 撰写 修改' },
+      { emoji: '✒️', keywords: 'nib sign approve 签字 审批 落款' },
+      { emoji: '🖋️', keywords: 'fountain pen author 写作 专栏 定稿' },
+      { emoji: '🖊️', keywords: 'pen review comment 批注 评论 审阅' },
+      { emoji: '🔑', keywords: 'key access secret 钥匙 秘钥 权限' },
+      { emoji: '🗝️', keywords: 'oldkey legacy vault 遗留 密钥 保险库' },
+      { emoji: '🔒', keywords: 'locked private freeze 锁定 私有 冻结' },
+      { emoji: '🔓', keywords: 'unlocked open public 解锁 公开 放行' },
+      { emoji: '🪙', keywords: 'coin credit token quota 积分 额度 代币' },
+      { emoji: '💵', keywords: 'dollar usd budget 美元 预算 费用' },
+      { emoji: '💴', keywords: 'yen rmb cny cost 人民币 成本 报价' },
+      { emoji: '💶', keywords: 'euro eur billing 欧元 跨境 计价' },
+      { emoji: '💷', keywords: 'pound gbp finance 英镑 财务 汇率' },
+      { emoji: '🏦', keywords: 'bank treasury settle 银行 对公 清算' },
+      { emoji: '💹', keywords: 'market stock revenue 营收 行情 收益' },
+      { emoji: '🛒', keywords: 'cart mall order buy 商城 采购 下单' },
+      { emoji: '📧', keywords: 'email send smtp 邮件 发送 抄送' },
+      { emoji: '📨', keywords: 'incoming reply message 收信 回复 来信' },
+      { emoji: '📩', keywords: 'download receive inbox 接收 通知 投递' },
+      { emoji: '📤', keywords: 'outbox publish upload 发件 上传 推送' },
+      { emoji: '📥', keywords: 'inbox triage collect 收件箱 分诊 收集' },
+      { emoji: '📮', keywords: 'postbox feedback submit 反馈 投递 邮箱' },
+      { emoji: '📢', keywords: 'loudspeaker broadcast 广播 宣贯 通知' },
+      { emoji: '🔕', keywords: 'mute quiet silent 静音 免打扰 忽略' },
     ],
   },
   {
     id: 'mood',
     zh: '标记灵感',
     en: 'Markers',
+    icon: '💡',
     items: [
       { emoji: '💡', keywords: 'idea tip light 想法 方案 创意' },
       { emoji: '⭐', keywords: 'star favorite 标星 精选 重要' },
@@ -1124,6 +1223,406 @@ export const CURATED_EMOJI_GROUPS: ReadonlyArray<CuratedEmojiGroup> = [
       { emoji: '🧭', keywords: 'compass nav guide 导航 路线 规划' },
       { emoji: '🪐', keywords: 'space universe 空间 沙盒 探索' },
       { emoji: '🧸', keywords: 'pet sidecar cute 个人 趣味 周边' },
+      { emoji: '🌟', keywords: 'glow star highlight 亮点 推荐 闪耀' },
+      { emoji: '💫', keywords: 'dizzy magic orbit 魔力 流星 动态' },
+      { emoji: '🎊', keywords: 'confetti celebrate 彩带 庆功 上线' },
+      { emoji: '🎈', keywords: 'balloon light event 气球 活动 轻松' },
+      { emoji: '🎁', keywords: 'gift bonus reward 礼物 福利 彩蛋' },
+      { emoji: '🎀', keywords: 'ribbon wrap polish 蝴蝶结 精装 装饰' },
+      { emoji: '🪄', keywords: 'wand magic auto 魔法 自动 生成' },
+      { emoji: '🔮', keywords: 'crystal predict forecast 预测 水晶球 展望' },
+      { emoji: '🥇', keywords: 'gold first p0 top 第一 优先 金牌' },
+      { emoji: '🥈', keywords: 'silver second p1 第二 次优 银牌' },
+      { emoji: '🥉', keywords: 'bronze third p2 第三 备选 铜牌' },
+      { emoji: '🏅', keywords: 'medal honor badge 勋章 荣誉 认证' },
+      { emoji: '🎖️', keywords: 'military merit award 功勋 里程碑 致敬' },
+      { emoji: '👑', keywords: 'crown vip king master 皇冠 主分支 顶级' },
+      { emoji: '🕯️', keywords: 'candle focus night 专注 夜间 烛光' },
+      { emoji: '🏮', keywords: 'lantern festival warm 灯笼 节日 暖色' },
+    ],
+  },
+  {
+    id: 'smileys',
+    zh: '表情人物',
+    en: 'Smileys',
+    icon: '😀',
+    items: [
+      { emoji: '😀', keywords: 'grin smile happy 开心 微笑 笑脸' },
+      { emoji: '😃', keywords: 'smiley joy glad 愉快 高兴 笑' },
+      { emoji: '😄', keywords: 'smile laugh happy 大笑 快乐 喜悦' },
+      { emoji: '😁', keywords: 'beaming grin teeth 露齿笑 得意 开心' },
+      { emoji: '😆', keywords: 'laughing haha funny 哈哈 爆笑 爽朗' },
+      { emoji: '😅', keywords: 'sweat smile relief 尴尬 苦笑 汗颜' },
+      { emoji: '😂', keywords: 'joy tears lol 笑哭 破涕为笑 搞笑' },
+      { emoji: '🤣', keywords: 'rofl laugh funny 笑翻 狂笑 爆笑' },
+      { emoji: '😊', keywords: 'blush warm smile 微笑 温和 友善' },
+      { emoji: '😇', keywords: 'angel innocent good 天使 乖巧 善良' },
+      { emoji: '🙂', keywords: 'slight smile ok 微笑 礼貌 淡定' },
+      { emoji: '🙃', keywords: 'upside down ironic 倒笑 无奈 调侃' },
+      { emoji: '😉', keywords: 'wink hint playful 眨眼 暗示 俏皮' },
+      { emoji: '😌', keywords: 'relieved calm peace 安心 放松 舒心' },
+      { emoji: '😍', keywords: 'heart eyes love 喜爱 花痴 惊艳' },
+      { emoji: '🥰', keywords: 'smiling hearts adore 喜欢 温暖 宠爱' },
+      { emoji: '😘', keywords: 'kiss thank love 飞吻 感谢 亲切' },
+      { emoji: '😋', keywords: 'yum delicious tasty 馋 美味 享受' },
+      { emoji: '😛', keywords: 'tongue playful joke 吐舌 调皮 玩笑' },
+      { emoji: '😜', keywords: 'wink tongue crazy 鬼脸 顽皮 搞怪' },
+      { emoji: '🤪', keywords: 'zany goofy wild 疯癫 滑稽 放飞' },
+      { emoji: '🤨', keywords: 'raised eyebrow doubt 挑眉 怀疑 审视' },
+      { emoji: '🧐', keywords: 'monocle inspect audit 仔细 审查 探究' },
+      { emoji: '🤓', keywords: 'nerd geek study 极客 书呆子 钻研' },
+      { emoji: '😎', keywords: 'cool sunglasses pro 酷 墨镜 大佬' },
+      { emoji: '🥸', keywords: 'disguise incognito mask 伪装 匿名 隐藏' },
+      { emoji: '🤩', keywords: 'star struck wow amazing 星星眼 惊叹 崇拜' },
+      { emoji: '🥳', keywords: 'party celebrate hooray 派对 庆祝 狂欢' },
+      { emoji: '😏', keywords: 'smirk confident clever 坏笑 自信 机智' },
+      { emoji: '😒', keywords: 'unamused meh bored 无语 嫌弃 郁闷' },
+      { emoji: '😔', keywords: 'pensive sad down 失落 叹气 沉思' },
+      { emoji: '😟', keywords: 'worried concern anxious 担心 忧虑 焦虑' },
+      { emoji: '😕', keywords: 'confused unsure puzzle 困惑 疑惑 不解' },
+      { emoji: '🙁', keywords: 'frown unhappy sad 皱眉 不开心 遗憾' },
+      { emoji: '😣', keywords: 'persevere struggle hard 咬牙 坚持 痛苦' },
+      { emoji: '😖', keywords: 'confounded frustrated 纠结 难受 崩溃' },
+      { emoji: '😫', keywords: 'tired exhausted weary 累 疲惫 崩溃' },
+      { emoji: '😩', keywords: 'weary sigh tired 叹气 疲倦 无力' },
+      { emoji: '🥺', keywords: 'pleading puppy eyes 委屈 拜托 可怜' },
+      { emoji: '😢', keywords: 'cry tear sad 流泪 难过 伤心' },
+      { emoji: '😭', keywords: 'sob loud cry 大哭 破防 泪目' },
+      { emoji: '😤', keywords: 'triumph huff steam 哼 得意 傲娇' },
+      { emoji: '😠', keywords: 'angry mad upset 生气 愤怒 不满' },
+      { emoji: '😡', keywords: 'rage furious error 暴怒 怒火 抓狂' },
+      { emoji: '🤯', keywords: 'mind blown shocked 炸裂 震惊 醍醐灌顶' },
+      { emoji: '😳', keywords: 'flushed shy oops 脸红 尴尬 吃惊' },
+      { emoji: '🥵', keywords: 'hot overload burn 过热 燥热 高温' },
+      { emoji: '🥶', keywords: 'cold freeze chill 冰冷 冻结 冷静' },
+      { emoji: '😱', keywords: 'scream panic horror 惊恐 吓死 意外' },
+      { emoji: '😨', keywords: 'fearful nervous scared 害怕 紧张 忐忑' },
+      { emoji: '🤔', keywords: 'thinking hmm ponder 思考 琢磨 考虑' },
+      { emoji: '🫣', keywords: 'peeking shy watch 偷看 捂眼 害羞' },
+      { emoji: '🫡', keywords: 'salute respect yes sir 致敬 收到 敬礼' },
+      { emoji: '🤫', keywords: 'shush quiet secret 嘘 保密 安静' },
+      { emoji: '🤭', keywords: 'giggle oops cover 偷笑 捂嘴 哎呀' },
+      { emoji: '🥱', keywords: 'yawn sleepy boring 哈欠 犯困 无聊' },
+      { emoji: '😴', keywords: 'sleep zzz idle rest 睡觉 休眠 挂机' },
+      { emoji: '😵', keywords: 'dizzy crash stun 晕 眩晕 宕机' },
+      { emoji: '🤐', keywords: 'zipper mouth mute 闭嘴 封口 保密' },
+      { emoji: '🤒', keywords: 'sick fever ill 生病 异常 故障' },
+      { emoji: '😷', keywords: 'mask isolate safe 口罩 隔离 防护' },
+      { emoji: '🤠', keywords: 'cowboy wild pioneer 牛仔 开拓 侠客' },
+      { emoji: '🤡', keywords: 'clown joke funny 小丑 整活 搞笑' },
+      { emoji: '👻', keywords: 'ghost stealth phantom 幽灵 隐身 灵异' },
+      { emoji: '💀', keywords: 'skull dead fatal 骷髅 崩溃 致命' },
+      { emoji: '👽', keywords: 'alien weird outer 外星人 奇特 探索' },
+      { emoji: '👾', keywords: 'monster retro game 像素 怪兽 游戏' },
+      { emoji: '🤝', keywords: 'handshake deal collab 合作 握手 达成' },
+      { emoji: '👍', keywords: 'thumbs up ok approve 点赞 同意 很好' },
+      { emoji: '👎', keywords: 'thumbs down reject 反对 驳回 不行' },
+      { emoji: '👏', keywords: 'clap bravo applause 鼓掌 称赞 厉害' },
+      { emoji: '🙌', keywords: 'hands celebrate yay 欢呼 万岁 太棒了' },
+      { emoji: '🫶', keywords: 'heart hands care 比心 感谢 暖心' },
+      { emoji: '🙏', keywords: 'pray please thanks 拜托 感谢 祈祷' },
+      { emoji: '💪', keywords: 'muscle strong power 加油 力量 硬核' },
+      { emoji: '👀', keywords: 'eyes watch review 关注 查看 围观' },
+      { emoji: '👤', keywords: 'user profile account 用户 个人 账号' },
+      { emoji: '🧑‍💻', keywords: 'developer coder engineer 程序员 研发 工程师' },
+      { emoji: '🧑‍🎨', keywords: 'designer artist ui 设计师 美术 创意' },
+      { emoji: '🧑‍🔬', keywords: 'scientist researcher qa 研究员 科学家 评测' },
+    ],
+  },
+  {
+    id: 'nature',
+    zh: '自然动物',
+    en: 'Nature',
+    icon: '🌿',
+    items: [
+      { emoji: '🌱', keywords: 'seedling sprout init 嫩芽 孵化 起步' },
+      { emoji: '🍀', keywords: 'clover lucky four leaf 幸运 四叶草 顺利' },
+      { emoji: '🎍', keywords: 'bamboo zen clean 竹子 节节高 清新' },
+      { emoji: '🎋', keywords: 'tanabata wish tree 许愿 竹枝 祈愿' },
+      { emoji: '🍃', keywords: 'leaf wind fresh 绿叶 轻量 清风' },
+      { emoji: '🍂', keywords: 'fallen leaf autumn 落叶 秋天 沉淀' },
+      { emoji: '🍁', keywords: 'maple leaf canada 枫叶 红叶 金秋' },
+      { emoji: '🌾', keywords: 'rice harvest grain 稻穗 丰收 收获' },
+      { emoji: '🌺', keywords: 'hibiscus flower bloom 扶桑 花朵 绽放' },
+      { emoji: '🌻', keywords: 'sunflower sunny bright 向日葵 阳光 积极' },
+      { emoji: '🌼', keywords: 'blossom daisy fresh 雏菊 小花 清新' },
+      { emoji: '🌷', keywords: 'tulip spring elegant 郁金香 春天 优雅' },
+      { emoji: '🥀', keywords: 'wilted deprecated old 枯萎 过期 废弃' },
+      { emoji: '🌹', keywords: 'rose classic romance 玫瑰 经典 浪漫' },
+      { emoji: '🪷', keywords: 'lotus calm zen 莲花 静心 纯净' },
+      { emoji: '🌸', keywords: 'cherry blossom sakura 樱花 春日 粉色' },
+      { emoji: '💐', keywords: 'bouquet thanks honor 花束 致谢 祝贺' },
+      { emoji: '🌲', keywords: 'evergreen pine tree 松树 常青 稳定' },
+      { emoji: '🌳', keywords: 'tree forest growth 大树 森林 成长' },
+      { emoji: '🌵', keywords: 'cactus resilient dry 仙人掌 顽强 抗压' },
+      { emoji: '☀️', keywords: 'sun bright clear day 太阳 晴朗 白天' },
+      { emoji: '🌤️', keywords: 'partly sunny mild 晴转多云 温和 舒爽' },
+      { emoji: '⛅', keywords: 'cloud sun hybrid 云朵 多云 混合云' },
+      { emoji: '🌧️', keywords: 'rain cloud drizzle 下雨 阴雨 冷静' },
+      { emoji: '⛈️', keywords: 'storm thunder alert 雷暴 风暴 强告警' },
+      { emoji: '🌩️', keywords: 'lightning cloud strike 闪电 雷击 突发' },
+      { emoji: '❄️', keywords: 'snowflake cold freeze 雪花 冻结 缓存' },
+      { emoji: '☃️', keywords: 'snowman winter fun 雪人 冬天 趣味' },
+      { emoji: '🌊', keywords: 'wave flow stream sea 海浪 流量 潮流' },
+      { emoji: '💧', keywords: 'droplet water pure 水滴 精简 纯净' },
+      { emoji: '🌙', keywords: 'moon night dark mode 月亮 夜间 深色' },
+      { emoji: '☄️', keywords: 'comet fast impact 彗星 冲击 飞速' },
+      { emoji: '🌍', keywords: 'earth world global 地球 全球 国际' },
+      { emoji: '🐶', keywords: 'dog puppy loyal 狗 小狗 忠诚' },
+      { emoji: '🐱', keywords: 'cat kitty meow 猫 猫咪 萌宠' },
+      { emoji: '🐭', keywords: 'mouse small quick 鼠 小巧 敏捷' },
+      { emoji: '🐹', keywords: 'hamster cute stash 仓鼠 囤货 可爱' },
+      { emoji: '🐰', keywords: 'rabbit bunny fast 兔子 敏捷 可爱' },
+      { emoji: '🦊', keywords: 'fox clever agile 狐狸 机敏 灵巧' },
+      { emoji: '🐻', keywords: 'bear steady strong 熊 稳重 憨厚' },
+      { emoji: '🐼', keywords: 'panda cute china 熊猫 国宝 萌' },
+      { emoji: '🐨', keywords: 'koala chill relaxed 考拉 悠闲 佛系' },
+      { emoji: '🐯', keywords: 'tiger bold power 老虎 猛虎 强力' },
+      { emoji: '🦁', keywords: 'lion brave leader 狮子 领袖 霸气' },
+      { emoji: '🐮', keywords: 'cow steady solid 牛 稳健 踏实' },
+      { emoji: '🐷', keywords: 'pig cute fun 猪 可爱 轻松' },
+      { emoji: '🐸', keywords: 'frog leap jump 青蛙 跳跃 敏捷' },
+      { emoji: '🐵', keywords: 'monkey playful smart 猴子 机灵 活泼' },
+      { emoji: '🐔', keywords: 'chicken early morning 鸡 早起 晨会' },
+      { emoji: '🐧', keywords: 'penguin linux oss 企鹅 开源 系统' },
+      { emoji: '🐦', keywords: 'bird tweet swift 小鸟 轻快 消息' },
+      { emoji: '🦅', keywords: 'eagle vision sharp 雄鹰 洞察 俯瞰' },
+      { emoji: '🦉', keywords: 'owl wise night 猫头鹰 智慧 夜猫' },
+      { emoji: '🦆', keywords: 'duck debug rubber 鸭子 橡皮鸭 排查' },
+      { emoji: '🐝', keywords: 'bee busy hive worker 蜜蜂 勤劳 集群' },
+      { emoji: '🦋', keywords: 'butterfly transform 蝴蝶 蜕变 美化' },
+      { emoji: '🐞', keywords: 'ladybug bug beetle 瓢虫 捉虫 测试' },
+      { emoji: '🐢', keywords: 'turtle slow steady 乌龟 慢查询 稳定' },
+      { emoji: '🐍', keywords: 'snake python script 蛇 脚本 语言' },
+      { emoji: '🐙', keywords: 'octopus multi async 章鱼 并发 多线程' },
+      { emoji: '🐳', keywords: 'whale docker container 鲸鱼 容器 集群' },
+      { emoji: '🐬', keywords: 'dolphin smart mysql 海豚 聪明 数据库' },
+      { emoji: '🦈', keywords: 'shark sharp fast 鲨鱼 抓包 犀利' },
+      { emoji: '🦄', keywords: 'unicorn startup rare 独角兽 稀有 创新' },
+    ],
+  },
+  {
+    id: 'food',
+    zh: '饮食生活',
+    en: 'Food',
+    icon: '☕',
+    items: [
+      { emoji: '☕', keywords: 'coffee java break 咖啡 提神 休息' },
+      { emoji: '🍵', keywords: 'tea green calm 茶 绿茶 静思' },
+      { emoji: '🧋', keywords: 'boba milk tea 奶茶 快乐水 下午茶' },
+      { emoji: '🧃', keywords: 'juice box fresh 果汁 饮品 清爽' },
+      { emoji: '🍺', keywords: 'beer brew homebrew 啤酒 酿造 聚会' },
+      { emoji: '🍻', keywords: 'cheers team celebrate 干杯 团建 庆祝' },
+      { emoji: '🥂', keywords: 'champagne toast launch 香槟 庆功 举杯' },
+      { emoji: '🍷', keywords: 'wine evening relax 红酒 晚间 优雅' },
+      { emoji: '🥃', keywords: 'whiskey amber classic 威士忌 醇厚 经典' },
+      { emoji: '🍸', keywords: 'cocktail mix blend 鸡尾酒 调制 融合' },
+      { emoji: '🍹', keywords: 'tropical drink chill 热带 饮品 度假' },
+      { emoji: '🧊', keywords: 'ice cube cool cold 冰块 冷静 冻结' },
+      { emoji: '🍎', keywords: 'apple macos fruit 苹果 水果 桌面' },
+      { emoji: '🍐', keywords: 'pear fresh fruit 梨 清脆 水果' },
+      { emoji: '🍊', keywords: 'orange citrus warm 橘子 橙子 活力' },
+      { emoji: '🍋', keywords: 'lemon fresh sour 柠檬 清新 酸爽' },
+      { emoji: '🍌', keywords: 'banana nano energy 香蕉 能量 水果' },
+      { emoji: '🍉', keywords: 'watermelon summer fun 西瓜 夏天 吃瓜' },
+      { emoji: '🍇', keywords: 'grapes cluster purple 葡萄 紫色 集群' },
+      { emoji: '🍓', keywords: 'strawberry sweet red 草莓 甜美 红色' },
+      { emoji: '🫐', keywords: 'blueberry berry blue 蓝莓 蓝色 精致' },
+      { emoji: '🍒', keywords: 'cherry pick git 樱桃 摘取 精选' },
+      { emoji: '🍑', keywords: 'peach soft pink 桃子 柔和 粉色' },
+      { emoji: '🥭', keywords: 'mango tropical sweet 芒果 热带 鲜亮' },
+      { emoji: '🍍', keywords: 'pineapple bright fun 菠萝 亮黄 热带' },
+      { emoji: '🥥', keywords: 'coconut clean shell 椰子 清爽 外壳' },
+      { emoji: '🥝', keywords: 'kiwi green fresh 猕猴桃 绿色 清新' },
+      { emoji: '🍅', keywords: 'tomato pomodoro focus 番茄 专注 计时' },
+      { emoji: '🥑', keywords: 'avocado health green 牛油果 健康 轻食' },
+      { emoji: '🥐', keywords: 'croissant morning bake 可颂 早餐 烘焙' },
+      { emoji: '🍞', keywords: 'bread toast basic 面包 吐司 日常' },
+      { emoji: '🧀', keywords: 'cheese rich snack 奶酪 芝士 零食' },
+      { emoji: '🍕', keywords: 'pizza team slice 披萨 团队 加餐' },
+      { emoji: '🍔', keywords: 'burger menu fast 汉堡 菜单 快餐' },
+      { emoji: '🍟', keywords: 'fries snack casual 薯条 零食 轻松' },
+      { emoji: '🌭', keywords: 'hotdog quick bite 热狗 快餐 简餐' },
+      { emoji: '🌮', keywords: 'taco spicy wrap 塔可 卷饼 风味' },
+      { emoji: '🍜', keywords: 'ramen noodles warm 拉面 面条 宵夜' },
+      { emoji: '🍣', keywords: 'sushi craft neat 寿司 精致 匠心' },
+      { emoji: '🍱', keywords: 'bento box layout 便当 盒饭 布局' },
+      { emoji: '🥟', keywords: 'dumpling warm home 饺子 团圆 美食' },
+      { emoji: '🍰', keywords: 'cake slice treat 蛋糕 甜点 奖励' },
+      { emoji: '🎂', keywords: 'birthday milestone 生日 周年 纪念' },
+      { emoji: '🧁', keywords: 'cupcake sweet small 纸杯蛋糕 甜品 精致' },
+      { emoji: '🍩', keywords: 'donut ring snack 甜甜圈 圆环 零食' },
+      { emoji: '🍪', keywords: 'cookie web session 饼干 缓存 会话' },
+      { emoji: '🍫', keywords: 'chocolate energy bar 巧克力 能量 补给' },
+      { emoji: '🍯', keywords: 'honey pot sweet 蜂蜜 蜜罐 甜润' },
+    ],
+  },
+  {
+    id: 'activities',
+    zh: '创意娱乐',
+    en: 'Activities',
+    icon: '🎮',
+    items: [
+      { emoji: '🖌️', keywords: 'paintbrush style theme 画笔 样式 绘制' },
+      { emoji: '🖍️', keywords: 'crayon sketch draft 蜡笔 草图 涂鸦' },
+      { emoji: '🎭', keywords: 'theater persona role 戏剧 角色 面具' },
+      { emoji: '🎬', keywords: 'clapper video demo 视频 演示 录制' },
+      { emoji: '🎤', keywords: 'mic speech voice talk 麦克风 语音 演讲' },
+      { emoji: '🎧', keywords: 'headphone audio focus 耳机 音频 专注' },
+      { emoji: '🎼', keywords: 'score music compose 乐谱 编排 节奏' },
+      { emoji: '🎹', keywords: 'piano keys synth 钢琴 键盘 合成' },
+      { emoji: '🥁', keywords: 'drum beat rhythm 鼓点 节奏 推进' },
+      { emoji: '🎸', keywords: 'guitar rock solo 吉他 摇滚 激情' },
+      { emoji: '🎻', keywords: 'violin classic string 小提琴 古典 弦乐' },
+      { emoji: '🎷', keywords: 'saxophone jazz smooth 萨克斯 爵士 流畅' },
+      { emoji: '🎺', keywords: 'trumpet announce fanfare 小号 号角 宣告' },
+      { emoji: '📷', keywords: 'camera photo capture 相机 拍照 截图' },
+      { emoji: '📸', keywords: 'snapshot screenshot 抓拍 截屏 快照' },
+      { emoji: '🎥', keywords: 'movie record stream 摄像 录像 直播' },
+      { emoji: '🎞️', keywords: 'film frames replay 胶片 回放 帧' },
+      { emoji: '📺', keywords: 'tv screen dashboard 电视 大屏 看板' },
+      { emoji: '🎲', keywords: 'dice random sample 骰子 随机 抽样' },
+      { emoji: '♟️', keywords: 'chess strategy plan 棋局 策略 博弈' },
+      { emoji: '🎳', keywords: 'bowling strike clean 保龄球 全中 击破' },
+      { emoji: '🎮', keywords: 'gamepad play game 手柄 游戏 互动' },
+      { emoji: '🎰', keywords: 'slot jackpot luck 抽奖 概率 运气' },
+      { emoji: '⚽', keywords: 'soccer football sport 足球 运动 团队' },
+      { emoji: '🏀', keywords: 'basketball dunk sport 篮球 投篮 运动' },
+      { emoji: '🏈', keywords: 'football sprint tackle 橄榄球 冲刺 推进' },
+      { emoji: '⚾', keywords: 'baseball pitch hit 棒球 击球 节奏' },
+      { emoji: '🎾', keywords: 'tennis rally fast 网球 对打 敏捷' },
+      { emoji: '🏐', keywords: 'volleyball relay team 排球 接力 配合' },
+      { emoji: '🏓', keywords: 'pingpong echo latency 乒乓 回声 往返' },
+      { emoji: '🏸', keywords: 'badminton agile sport 羽毛球 轻盈 运动' },
+      { emoji: '🥊', keywords: 'boxing fight challenge 拳击 攻坚 对抗' },
+      { emoji: '🏋️', keywords: 'lift heavy benchmark 举重 压测 负重' },
+      { emoji: '🚴', keywords: 'cycling sprint pace 骑行 迭代 节奏' },
+      { emoji: '🏊', keywords: 'swim flow smooth 游泳 顺畅 泳道' },
+      { emoji: '⛷️', keywords: 'ski fast glide 滑雪 滑行 疾驰' },
+      { emoji: '🧗', keywords: 'climb summit goal 攀岩 登顶 突破' },
+      { emoji: '🧘', keywords: 'meditate zen calm 冥想 禅意 专注' },
+      { emoji: '🎡', keywords: 'ferris wheel cycle 摩天轮 轮转 视野' },
+      { emoji: '🎢', keywords: 'rollercoaster spike 过山车 波动 峰值' },
+    ],
+  },
+  {
+    id: 'travel',
+    zh: '地点出行',
+    en: 'Travel',
+    icon: '🗺️',
+    items: [
+      { emoji: '🏡', keywords: 'garden house cozy 小屋 个人 温馨' },
+      { emoji: '🏬', keywords: 'store mall center 商场 中心 平台' },
+      { emoji: '🏭', keywords: 'factory build worker 工厂 产线 生成' },
+      { emoji: '🏛️', keywords: 'museum classic pillar 殿堂 架构 经典' },
+      { emoji: '🏰', keywords: 'castle fortress guard 城堡 堡垒 守护' },
+      { emoji: '🏯', keywords: 'japanese castle tower 城楼 塔楼 基地' },
+      { emoji: '🗼', keywords: 'tower beacon signal 铁塔 信号 地标' },
+      { emoji: '🗽', keywords: 'liberty statue icon 雕像 地标 自由' },
+      { emoji: '🏟️', keywords: 'stadium arena large 体育场 竞技 压测' },
+      { emoji: '🏥', keywords: 'hospital health triage 医院 健康 诊断' },
+      { emoji: '🏫', keywords: 'school academy train 学校 学院 培训' },
+      { emoji: '🏪', keywords: 'shop 24h always on 便利店 全天候 服务' },
+      { emoji: '🏨', keywords: 'hotel stay trip 酒店 差旅 驻场' },
+      { emoji: '⛺', keywords: 'tent camp base 帐篷 营地 临时' },
+      { emoji: '🏕️', keywords: 'camping outdoor base 露营 户外 基地' },
+      { emoji: '🏖️', keywords: 'beach vacation relax 海滩 休假 放松' },
+      { emoji: '🏝️', keywords: 'island isolated sandbox 孤岛 隔离 独立' },
+      { emoji: '🏜️', keywords: 'desert dry sparse 沙漠 荒漠 稀疏' },
+      { emoji: '🏔️', keywords: 'snow mountain peak 雪山 高峰 挑战' },
+      { emoji: '⛰️', keywords: 'mountain climb stable 山峰 稳固 攀登' },
+      { emoji: '🌋', keywords: 'volcano erupt alert 火山 爆发 危机' },
+      { emoji: '🗻', keywords: 'fuji mountain zen 富士山 静谧 标志' },
+      { emoji: '🚗', keywords: 'car drive commute 汽车 出行 通勤' },
+      { emoji: '🚕', keywords: 'taxi dispatch ride 出租 调度 快车' },
+      { emoji: '🚙', keywords: 'suv utility travel 越野 实用 远行' },
+      { emoji: '🚌', keywords: 'bus event queue batch 公交 总线 批处理' },
+      { emoji: '🏎️', keywords: 'racecar turbo perf 赛车 极速 性能' },
+      { emoji: '🚑', keywords: 'ambulance hotfix rescue 救护 抢修 急救' },
+      { emoji: '🚒', keywords: 'firetruck incident fix 消防 救火 止损' },
+      { emoji: '🚓', keywords: 'police patrol audit 警车 巡检 稽核' },
+      { emoji: '🚲', keywords: 'bike light eco green 自行车 轻量 环保' },
+      { emoji: '🛵', keywords: 'scooter nimble fast 摩托 灵活 快捷' },
+      { emoji: '🚂', keywords: 'train engine pipeline 火车 引擎 列车' },
+      { emoji: '🚄', keywords: 'bullet train express 高铁 专线 疾速' },
+      { emoji: '🚇', keywords: 'metro tunnel subway 地铁 通道 专线' },
+      { emoji: '✈️', keywords: 'airplane deploy flight 飞机 跨区 远程' },
+      { emoji: '🚁', keywords: 'helicopter overview 直升机 俯瞰 机动' },
+      { emoji: '⛵', keywords: 'sailboat cruise sail 帆船 启航 探索' },
+      { emoji: '🚢', keywords: 'ship release cargo 轮船 交付 发货' },
+      { emoji: '🗺️', keywords: 'map architecture atlas 地图 全景 拓扑' },
+    ],
+  },
+  {
+    id: 'symbols',
+    zh: '符号色标',
+    en: 'Symbols',
+    icon: '🔴',
+    items: [
+      { emoji: '🧡', keywords: 'orange heart warm 橙心 温暖 关注' },
+      { emoji: '💛', keywords: 'yellow heart bright 黄心 活力 喜爱' },
+      { emoji: '💚', keywords: 'green heart healthy 绿心 健康 环保' },
+      { emoji: '💙', keywords: 'blue heart trust 蓝心 信任 冷静' },
+      { emoji: '💜', keywords: 'purple heart creative 紫心 灵感 独特' },
+      { emoji: '🖤', keywords: 'black heart dark 黑心 极简 暗黑' },
+      { emoji: '🤍', keywords: 'white heart pure 白心 纯净 留白' },
+      { emoji: '🤎', keywords: 'brown heart earth 棕心 大地 沉稳' },
+      { emoji: '💔', keywords: 'broken heart fail 碎心 失败 断开' },
+      { emoji: '💕', keywords: 'two hearts pair 双心 结对 亲密' },
+      { emoji: '💞', keywords: 'revolving hearts sync 旋转心 联动 共鸣' },
+      { emoji: '💓', keywords: 'heartbeat pulse alive 心跳 探活 健康' },
+      { emoji: '💗', keywords: 'growing heart boost 递增 增强 喜爱' },
+      { emoji: '💖', keywords: 'sparkling heart shine 闪耀 精选 心动' },
+      { emoji: '💘', keywords: 'arrow heart hit 命中 精准 击中' },
+      { emoji: '💝', keywords: 'ribbon heart gift 礼盒 心意 专属' },
+      { emoji: '🔴', keywords: 'red dot p0 error high 红点 紧急 高优' },
+      { emoji: '🟠', keywords: 'orange dot p1 warn 橙点 警告 中优' },
+      { emoji: '🟡', keywords: 'yellow dot pending 黄点 待定 关注' },
+      { emoji: '🟢', keywords: 'green dot ok online 绿点 正常 在线' },
+      { emoji: '🔵', keywords: 'blue dot info active 蓝点 信息 进行中' },
+      { emoji: '🟣', keywords: 'purple dot feature 紫点 特性 专题' },
+      { emoji: '⚫', keywords: 'black dot closed 暗点 归档 关闭' },
+      { emoji: '⚪', keywords: 'white dot blank empty 白点 空置 待分配' },
+      { emoji: '🟤', keywords: 'brown dot legacy 棕点 历史 沉淀' },
+      { emoji: '🟥', keywords: 'red square block 红块 阻断 严重' },
+      { emoji: '🟧', keywords: 'orange square tag 橙块 标记 提醒' },
+      { emoji: '🟨', keywords: 'yellow square note 黄块 备忘 提示' },
+      { emoji: '🟩', keywords: 'green square pass 绿块 通过 达标' },
+      { emoji: '🟦', keywords: 'blue square module 蓝块 模块 基准' },
+      { emoji: '🟪', keywords: 'purple square lab 紫块 实验 方案' },
+      { emoji: '⬛', keywords: 'black square dark 黑块 深色 禁用' },
+      { emoji: '⬜', keywords: 'white square light 白块 浅色 占位' },
+      { emoji: '🔶', keywords: 'orange diamond key 橙菱形 重点 节点' },
+      { emoji: '🔷', keywords: 'blue diamond node 蓝菱形 关键 节点' },
+      { emoji: '🔸', keywords: 'small orange dot 小橙菱 子项 分支' },
+      { emoji: '🔹', keywords: 'small blue dot 小蓝菱 子项 条目' },
+      { emoji: '🔺', keywords: 'red triangle up 红三角 上升 提示' },
+      { emoji: '🔻', keywords: 'red triangle down 倒三角 下降 警示' },
+      { emoji: '💥', keywords: 'boom crash impact 爆炸 崩溃 冲击' },
+      { emoji: '💢', keywords: 'anger conflict clash 冲突 报错 暴躁' },
+      { emoji: '💨', keywords: 'dash fast speed 疾风 极速 逃逸' },
+      { emoji: '💦', keywords: 'sweat effort hard 汗水 努力 奔波' },
+      { emoji: '💤', keywords: 'zzz sleep idle 休眠 待机 静默' },
+      { emoji: '💭', keywords: 'thought bubble idea 想法 思考 气泡' },
+      { emoji: '☑️', keywords: 'checkbox done tick 勾选 已选 完成' },
+      { emoji: '✔️', keywords: 'check mark pass 对勾 确认 通过' },
+      { emoji: '❌', keywords: 'cross error cancel 叉号 错误 取消' },
+      { emoji: '➕', keywords: 'plus add new 加号 新增 添加' },
+      { emoji: '➖', keywords: 'minus remove sub 减号 移除 精简' },
+      { emoji: '♾️', keywords: 'infinity loop forever 无限 持续 永续' },
+      { emoji: '❓', keywords: 'question help faq 问号 疑问 帮助' },
+      { emoji: '❗', keywords: 'exclamation notice 感叹号 重要 注意' },
+      { emoji: '⚠️', keywords: 'warning caution risk 警告 风险 注意' },
+      { emoji: '🚫', keywords: 'prohibited block ban 禁止 拦截 禁用' },
+      { emoji: '⛔', keywords: 'no entry stop block 禁入 停止 阻断' },
+      { emoji: '♻️', keywords: 'recycle refactor loop 回收 重构 复用' },
+      { emoji: '🔰', keywords: 'beginner newbie start 新手 入门 引导' },
+      { emoji: '🆕', keywords: 'new fresh feature 新增 特性 最新' },
+      { emoji: '🆓', keywords: 'free open trial 免费 开放 试用' },
+      { emoji: '🆙', keywords: 'up upgrade level 升级 提升 上移' },
+      { emoji: '🆗', keywords: 'ok ready good 好的 就绪 没问题' },
+      { emoji: '🚩', keywords: 'flag milestone mark 红旗 里程碑 标记' },
+      { emoji: '🏁', keywords: 'checkered finish done 终点 冲线 完结' },
     ],
   },
 ];
@@ -1851,39 +2350,52 @@ function sidebarCss(
     .folder-menu-item.danger{color:var(--pt-danger)}
     .folder-menu-item.danger:hover:not(:disabled),.folder-menu-item.danger:focus-visible:not(:disabled){background:color-mix(in srgb,var(--pt-danger) 12%,transparent);color:var(--pt-danger)}
     .folder-menu-kbd{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;color:var(--pt-light)}
-    .icon-picker-pop{position:fixed;z-index:40;width:248px;padding:8px;border-radius:12px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:7px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
-    .ip-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+    .icon-picker-pop{position:fixed;inset:auto;margin:0;z-index:40;overflow:visible;width:min(304px,calc(100vw - 16px));padding:9px;border-radius:12px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:7px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
+    .icon-picker-pop::backdrop{display:none}
+    .ip-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none}
     .ip-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--ap-seg-track)}
-    .ip-tab{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--pt-muted);font-size:11px;font-weight:560}
+    .ip-tab{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 9px;border:0;border-radius:6px;background:transparent;color:var(--pt-muted);font-size:11.5px;font-weight:560;line-height:1;white-space:nowrap}
     .ip-tab:hover{color:var(--pt-ink)}
     .ip-tab[aria-selected=true]{background:var(--ap-seg-thumb);color:var(--pt-ink);font-weight:640;box-shadow:var(--ap-seg-shadow)}
     .ip-tools{display:inline-flex;align-items:center;gap:2px}
     .ip-tool-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--pt-muted)}
     .ip-tool-btn:hover{background:var(--pt-hover);color:var(--pt-ink)}
     .ip-tool-btn[data-ip-action=clear]:hover{color:var(--pt-danger);background:color-mix(in srgb,var(--pt-danger) 12%,transparent)}
-    .ip-search{width:100%;height:28px;padding:0 9px;border-radius:8px;border:1px solid transparent;background:var(--pt-hover);color:var(--pt-ink);font-size:11.5px}
+    .ip-search{width:100%;min-width:0;height:29px;padding:0 10px;border-radius:8px;border:1px solid transparent;background:var(--pt-hover);color:var(--pt-ink);font-size:12px;line-height:1.2}
     .ip-search:focus{background:var(--pt-paper);border-color:var(--pt-find-bd);outline:none;box-shadow:0 0 0 2px var(--pt-find-ring)}
-    .ip-scroll{max-height:206px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:7px;padding-right:2px}
+    .ip-cat-bar{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:2px;padding:2px;border-radius:8px;background:var(--pt-hover);flex:none}
+    .ip-cat-btn{display:inline-flex;align-items:center;justify-content:center;width:100%;min-width:0;height:24px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--pt-muted);font-size:13px;line-height:1;opacity:.76;transition:background 120ms ease,opacity 120ms ease}
+    .ip-cat-btn:hover{background:var(--pt-paper);color:var(--pt-ink);opacity:1}
+    .ip-cat-btn[aria-pressed=true]{background:var(--ap-seg-thumb);color:var(--pt-ink);opacity:1;box-shadow:var(--ap-seg-shadow)}
+    .ip-scroll{position:relative;max-height:256px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;display:flex;flex-direction:column;gap:8px;padding-right:2px}
     .ip-group{display:flex;flex-direction:column;gap:4px}
-    .ip-group-title{font-size:10px;font-weight:600;color:var(--pt-muted);padding:0 2px}
+    .ip-group-title{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;font-weight:600;color:var(--pt-muted);padding:0 2px;line-height:1.3}
+    .ip-group-count{font-size:10px;font-weight:500;color:var(--pt-light)}
     .ip-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:2px}
-    .ip-vector-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
-    .ip-vector-btn{height:28px;padding:0 6px;border-radius:6px;border:1px solid var(--pt-line);background:var(--pt-paper);color:var(--pt-ink);font-size:11px;gap:4px}
-    .ip-vector-btn:hover{background:var(--pt-hover)}
+    .ip-vector-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+    .ip-vector-btn{display:inline-flex;align-items:center;justify-content:flex-start;gap:6px;width:100%;min-width:0;height:28px;padding:0 9px;border-radius:7px;border:1px solid var(--pt-line);background:var(--pt-paper);color:var(--pt-ink);font-size:11.5px;line-height:1;white-space:nowrap;overflow:hidden}
+    .ip-vector-btn:hover{background:var(--pt-hover);color:var(--pt-ink)}
     .ip-vector-btn[aria-pressed=true]{background:var(--pt-active-bg);border-color:var(--pt-accent);color:var(--pt-active-fg)}
-    .ip-emoji-btn{height:27px;width:100%;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
-    .ip-emoji-btn:hover{background:var(--pt-hover);transform:scale(1.12)}
+    .ip-vector-ico{display:inline-flex;align-items:center;justify-content:center;flex:none}
+    .ip-vector-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ip-emoji-btn{height:30px;width:100%;min-width:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--pt-ink);font-size:16.5px;line-height:1;display:inline-flex;align-items:center;justify-content:center;transition:background 100ms ease,transform 100ms var(--pt-ease)}
+    .ip-emoji-btn:hover{background:var(--pt-hover);color:var(--pt-ink);transform:scale(1.12)}
     .ip-emoji-btn[aria-pressed=true]{background:var(--pt-active-bg);border-color:var(--pt-accent)}
-    .ip-empty{padding:16px 8px;text-align:center;font-size:11.5px;color:var(--pt-muted)}
+    .ip-custom-btn{display:inline-flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;min-width:0;height:32px;padding:0 10px;border-radius:8px;border:1px dashed var(--pt-accent);background:var(--pt-active-bg);color:var(--pt-active-fg);font-size:12px;font-weight:550;line-height:1;white-space:nowrap;overflow:hidden}
+    .ip-custom-btn:hover{background:var(--pt-active-hover);color:var(--pt-active-fg)}
+    .ip-custom-glyph{font-size:16px;line-height:1;flex:none}
+    .ip-custom-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ip-empty{padding:18px 8px;text-align:center;font-size:11.5px;color:var(--pt-muted);line-height:1.5}
     .ip-color-panel{display:flex;flex-direction:column;gap:8px;padding:2px 2px 4px}
-    .ip-color-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-    .ip-color-chip{display:flex;align-items:center;gap:5px;height:28px;padding:0 7px;border-radius:8px;border:1px solid var(--pt-line);background:var(--pt-paper);color:var(--pt-ink);font-size:11px;font-weight:540}
-    .ip-color-chip:hover{background:var(--pt-hover)}
-    .ip-color-chip[aria-pressed=true]{border-color:var(--pt-accent);background:var(--pt-active-bg);font-weight:640}
+    .ip-color-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    .ip-color-chip{display:flex;align-items:center;gap:5px;min-width:0;height:28px;padding:0 7px;border-radius:8px;border:1px solid var(--pt-line);background:var(--pt-paper);color:var(--pt-ink);font-size:11px;font-weight:540;line-height:1;white-space:nowrap;overflow:hidden}
+    .ip-color-chip:hover{background:var(--pt-hover);color:var(--pt-ink)}
+    .ip-color-chip[aria-pressed=true]{border-color:var(--pt-accent);background:var(--pt-active-bg);color:var(--pt-active-fg);font-weight:640}
+    .ip-color-chip>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .ip-color-swatch{width:11px;height:11px;border-radius:50%;flex:none}
-    .ip-color-reset{width:100%;height:26px;border-radius:7px;border:1px solid var(--pt-line);background:transparent;color:var(--pt-muted);font-size:11px;font-weight:540}
+    .ip-color-reset{display:inline-flex;align-items:center;justify-content:center;width:100%;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--pt-line);background:transparent;color:var(--pt-muted);font-size:11.5px;font-weight:540;white-space:nowrap}
     .ip-color-reset:hover{background:var(--pt-hover);color:var(--pt-ink)}
-    .ip-hint{font-size:10px;line-height:1.4;color:var(--pt-light);margin:0;padding:0 2px}
+    .ip-hint{font-size:10.5px;line-height:1.45;color:var(--pt-light);margin:0;padding:0 2px}
     .quick-move-pop{position:absolute;left:10px;right:10px;top:52px;z-index:38;padding:8px;border-radius:12px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:5px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
     .qm-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px;font-size:11px;font-weight:600;color:var(--pt-muted)}
     .qm-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2213,8 +2725,11 @@ export class SidebarSwitcherController {
     currentColor: string;
     tab: 'emoji' | 'color';
     query: string;
+    activeCategory: string;
     anchorRect: { left: number; right: number; top: number; bottom: number } | null;
   } | null = null;
+  private iconPickerScrollCleanup: (() => void) | null = null;
+  private recentEmojis: string[] = [];
 
   constructor(options: SidebarSwitcherOptions = {}) {
     this.options = options;
@@ -2224,6 +2739,7 @@ export class SidebarSwitcherController {
     if (stored === 'native' || stored === 'tree') { this.sidebarViewMode = stored; this.viewModeExplicit = true; }
     else if (options.defaultSidebarViewMode) { this.sidebarViewMode = options.defaultSidebarViewMode; this.viewModeExplicit = true; }
     this.loadSidebarPrefs();
+    this.loadRecentEmojis();
     this.listen(document, 'keydown', (event) => this.onKey(event as KeyboardEvent), true);
     this.listen(document, 'pointerdown', (event) => this.onOutside(event), true);
     this.listen(document, 'click', (event) => this.onHostNativeCustomizeClick(event as MouseEvent), { capture: true, passive: true });
@@ -2350,6 +2866,7 @@ export class SidebarSwitcherController {
       this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.lastSmartTilesHtml = '';
       this.headerMenuKind = null; this.optionsSubmenu = null; this.headerMenuAnchor = null; this.lastHeaderSig = '';
       this.quickMoveState = null; this.iconPickerState = null;
+      this.iconPickerScrollCleanup?.(); this.iconPickerScrollCleanup = null;
     }
     for (const cleanup of this.hostCleanups.get(id) ?? []) cleanup();
     this.hostCleanups.delete(id); this.hosts.get(id)?.remove(); this.hosts.delete(id);
@@ -2881,6 +3398,35 @@ export class SidebarSwitcherController {
       if (typeof parsed.showEmptyFolders === 'boolean') this.showEmptyFolders = parsed.showEmptyFolders;
       if (parsed.density === '' || parsed.density === 'tight' || parsed.density === 'spacious') this.treeDensity = parsed.density;
     } catch { /* 忽略本地存储读取异常 */ }
+  }
+
+  private loadRecentEmojis(): void {
+    try {
+      const raw = window.localStorage.getItem(SIDEBAR_RECENT_EMOJIS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const item of parsed) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        if (!clean || clean.startsWith('svg:') || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= MAX_RECENT_EMOJIS) break;
+      }
+      this.recentEmojis = out;
+    } catch { /* 忽略本地存储读取异常 */ }
+  }
+
+  private recordRecentEmoji(emoji: string): void {
+    const clean = emoji.trim();
+    if (!clean || clean.startsWith('svg:')) return;
+    this.recentEmojis = [clean, ...this.recentEmojis.filter((e) => e !== clean)].slice(0, MAX_RECENT_EMOJIS);
+    try {
+      window.localStorage.setItem(SIDEBAR_RECENT_EMOJIS_STORAGE_KEY, JSON.stringify(this.recentEmojis));
+    } catch { /* 忽略本地存储写入异常 */ }
   }
 
   private saveSidebarPrefs(): void {
@@ -4296,9 +4842,21 @@ export class SidebarSwitcherController {
       currentColor,
       tab: target.initialTab ?? 'emoji',
       query: '',
+      activeCategory: CURATED_EMOJI_GROUPS[0]?.id ?? 'common',
       anchorRect,
     };
     this.renderIconPicker(true);
+  }
+
+  private removeIconPickerEl(root: ShadowRoot | null | undefined): void {
+    this.iconPickerScrollCleanup?.();
+    this.iconPickerScrollCleanup = null;
+    const pop = root?.querySelector<HTMLElement>('.icon-picker-pop');
+    if (!pop) return;
+    try {
+      (pop as HTMLElement & { hidePopover?: () => void }).hidePopover?.();
+    } catch { /* 忽略顶层弹层关闭异常 */ }
+    pop.remove();
   }
 
   private closeIconPicker(restoreFocus = false): void {
@@ -4306,13 +4864,22 @@ export class SidebarSwitcherController {
     const prev = this.iconPickerState;
     this.iconPickerState = null;
     const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
-    root?.querySelector('.icon-picker-pop')?.remove();
+    this.removeIconPickerEl(root);
     if (restoreFocus && root) {
       const selector = prev.kind === 'folder' && prev.folderId
         ? [...root.querySelectorAll<HTMLElement>('[data-icon-picker-kind="folder"]')].find((el) => el.dataset.folderId === prev.folderId)
         : [...root.querySelectorAll<HTMLElement>('[data-icon-picker-kind="project"]')].find((el) => el.dataset.project === prev.projectKey);
       selector?.closest<HTMLElement>('summary')?.focus();
     }
+  }
+
+  private iconPickerCategoryBarHtml(activeCategory: string, hidden = false): string {
+    const btns = CURATED_EMOJI_GROUPS.map((group) => {
+      const label = isCdpEnglish() ? group.en : group.zh;
+      const glyph = group.icon ?? group.items[0]?.emoji ?? '✨';
+      return `<button type="button" class="ip-cat-btn" data-ip-cat="${escapeHtml(group.id)}" aria-pressed="${activeCategory === group.id}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${escapeHtml(glyph)}</button>`;
+    }).join('');
+    return `<div class="ip-cat-bar" role="group" aria-label="${escapeHtml(cdpT('表情分类导航', 'Emoji categories'))}"${hidden ? ' hidden' : ''}>${btns}</div>`;
   }
 
   private iconPickerEmojiScrollHtml(query: string, currentIcon: string, kind: 'project' | 'folder' = 'folder'): string {
@@ -4326,12 +4893,17 @@ export class SidebarSwitcherController {
           })
         : [...BUILTIN_FOLDER_SVG_ICONS];
       if (matchedVectors.length) {
-        vectorGroupHtml = `<div class="ip-group"><div class="ip-group-title">${escapeHtml(cdpT('预设矢量图标', 'Preset Vector Icons'))}</div><div class="ip-vector-grid">${matchedVectors.map((item) => {
+        vectorGroupHtml = `<div class="ip-group" data-ip-group="vector"><div class="ip-group-title"><span>${escapeHtml(cdpT('预设矢量图标', 'Preset Vector Icons'))}</span></div><div class="ip-vector-grid">${matchedVectors.map((item) => {
           const label = isCdpEnglish() ? item.en : item.zh;
-          return `<button type="button" class="ip-vector-btn" data-ip-vector="${escapeHtml(item.key)}" aria-pressed="${currentIcon === item.key}" title="${escapeHtml(label)}">${ptIcon(item.iconName, 14)}<span>${escapeHtml(label)}</span></button>`;
+          return `<button type="button" class="ip-vector-btn" data-ip-vector="${escapeHtml(item.key)}" aria-pressed="${currentIcon === item.key}" title="${escapeHtml(label)}"><span class="ip-vector-ico" style="color:${item.defaultColor}">${ptIcon(item.iconName, 14)}</span><span class="ip-vector-label">${escapeHtml(label)}</span></button>`;
         }).join('')}</div></div>`;
       }
     }
+    let recentGroupHtml = '';
+    if (!terms.length && this.recentEmojis.length > 0) {
+      recentGroupHtml = `<div class="ip-group" data-ip-group="recent"><div class="ip-group-title"><span>${escapeHtml(cdpT('最近使用', 'Recent'))}</span><span class="ip-group-count">${this.recentEmojis.length}</span></div><div class="ip-grid">${this.recentEmojis.map((emoji) => `<button type="button" class="ip-emoji-btn" data-ip-emoji="${escapeHtml(emoji)}" aria-pressed="${currentIcon === emoji}" aria-label="${escapeHtml(emoji)}" title="${escapeHtml(emoji)}">${escapeHtml(emoji)}</button>`).join('')}</div></div>`;
+    }
+    const matchedEmojiSet = new Set<string>();
     const groupsHtml = CURATED_EMOJI_GROUPS.map((group) => {
       const matched = terms.length
         ? group.items.filter((item) => {
@@ -4340,10 +4912,17 @@ export class SidebarSwitcherController {
           })
         : group.items;
       if (!matched.length) return '';
+      for (const item of matched) matchedEmojiSet.add(item.emoji);
       const label = isCdpEnglish() ? group.en : group.zh;
-      return `<div class="ip-group"><div class="ip-group-title">${escapeHtml(label)}</div><div class="ip-grid">${matched.map((item) => `<button type="button" class="ip-emoji-btn" data-ip-emoji="${escapeHtml(item.emoji)}" aria-pressed="${currentIcon === item.emoji}" aria-label="${escapeHtml(item.emoji)}" title="${escapeHtml(item.keywords)}">${escapeHtml(item.emoji)}</button>`).join('')}</div></div>`;
+      return `<div class="ip-group" data-ip-group="${escapeHtml(group.id)}"><div class="ip-group-title"><span>${escapeHtml(label)}</span><span class="ip-group-count">${matched.length}</span></div><div class="ip-grid">${matched.map((item) => `<button type="button" class="ip-emoji-btn" data-ip-emoji="${escapeHtml(item.emoji)}" aria-pressed="${currentIcon === item.emoji}" aria-label="${escapeHtml(item.emoji)}" title="${escapeHtml(item.keywords)}">${escapeHtml(item.emoji)}</button>`).join('')}</div></div>`;
     }).filter(Boolean).join('');
-    return (vectorGroupHtml + groupsHtml) || `<div class="ip-empty">${escapeHtml(cdpT('没有匹配的表情，试试「开发 / 线上 / bug / 账单」', 'No matching emoji. Try "code", "bug", or "work".'))}</div>`;
+    let customGroupHtml = '';
+    const customEmoji = terms.length ? extractCustomEmojiCandidate(query) : '';
+    if (customEmoji && !matchedEmojiSet.has(customEmoji)) {
+      const useText = cdpT(`直接使用「${customEmoji}」作为图标`, `Use "${customEmoji}" as icon`);
+      customGroupHtml = `<div class="ip-group" data-ip-group="custom"><div class="ip-group-title"><span>${escapeHtml(cdpT('自定义表情', 'Custom Emoji'))}</span></div><button type="button" class="ip-custom-btn" data-ip-emoji="${escapeHtml(customEmoji)}" aria-label="${escapeHtml(useText)}" title="${escapeHtml(useText)}"><span class="ip-custom-glyph" aria-hidden="true">${escapeHtml(customEmoji)}</span><span class="ip-custom-label">${escapeHtml(useText)}</span></button></div>`;
+    }
+    return (customGroupHtml + vectorGroupHtml + recentGroupHtml + groupsHtml) || `<div class="ip-empty">${escapeHtml(cdpT('没有匹配的表情，可试试「开发 / 动物 / 咖啡 / 红点」或直接粘贴任意 Emoji', 'No matching emoji. Try "code", "cat", "coffee", or paste any emoji.'))}</div>`;
   }
 
   private renderIconPicker(focusSearch = false): void {
@@ -4352,7 +4931,7 @@ export class SidebarSwitcherController {
     if (!root || !section) return;
     const state = this.iconPickerState;
     if (!state || this.sidebarViewMode !== 'tree') {
-      root.querySelector('.icon-picker-pop')?.remove();
+      this.removeIconPickerEl(root);
       this.iconPickerState = null;
       return;
     }
@@ -4367,25 +4946,62 @@ export class SidebarSwitcherController {
     }
     const existingTab = pop.dataset.ipActiveTab;
     if (isNew || existingTab !== state.tab) {
+      this.iconPickerScrollCleanup?.();
+      this.iconPickerScrollCleanup = null;
       pop.dataset.ipActiveTab = state.tab;
       const bodyHtml = state.tab === 'emoji'
-        ? `<input class="ip-search" data-icon-picker-search value="${escapeHtml(state.query)}" placeholder="${escapeHtml(cdpT('搜索表情，如 研发 / 线上 / bug…', 'Search emoji (code, bug, work)...'))}" aria-label="${escapeHtml(cdpT('搜索表情图标', 'Search emoji icons'))}"><div class="ip-scroll">${this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind)}</div>`
+        ? `<input class="ip-search" data-icon-picker-search value="${escapeHtml(state.query)}" placeholder="${escapeHtml(cdpT('搜索或粘贴任意表情，如 研发 / 猫 / 咖啡…', 'Search or paste any emoji (code, cat, coffee)...'))}" aria-label="${escapeHtml(cdpT('搜索表情图标', 'Search emoji icons'))}">${this.iconPickerCategoryBarHtml(state.activeCategory, Boolean(state.query.trim()))}<div class="ip-scroll">${this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind)}</div>`
         : `<div class="ip-color-panel"><div class="ip-color-grid">${APPLE_FOLDER_COLORS.map((c) => {
             const active = (!state.currentIcon || state.currentIcon.startsWith('svg:')) && state.currentColor.toLowerCase() === c.hex.toLowerCase();
             const cname = isCdpEnglish() ? c.en : c.zh;
             return `<button type="button" class="ip-color-chip" data-ip-color="${c.hex}" aria-pressed="${active}"><span class="ip-color-swatch" style="background:${c.hex}"></span><span>${escapeHtml(cname)}</span></button>`;
           }).join('')}</div><button type="button" class="ip-color-reset" data-ip-action="clear">${escapeHtml(cdpT('恢复默认图标与颜色', 'Reset to default icon & color'))}</button><p class="ip-hint">${escapeHtml(cdpT('选择纯色图标会自动替换当前 Emoji，随时可切回表情页重选。', 'Picking a color switches back to the tinted vector icon.'))}</p></div>`;
       pop.innerHTML = `<div class="ip-head"><div class="ip-tabs" role="tablist"><button type="button" class="ip-tab" role="tab" data-ip-tab="emoji" aria-selected="${state.tab === 'emoji'}">${spaceIcon('smile', 12)}<span>${escapeHtml(cdpT('表情', 'Emoji'))}</span></button><button type="button" class="ip-tab" role="tab" data-ip-tab="color" aria-selected="${state.tab === 'color'}">${spaceIcon('palette', 12)}<span>${escapeHtml(cdpT('颜色', 'Color'))}</span></button></div><div class="ip-tools"><button type="button" class="ip-tool-btn" data-ip-action="random" aria-label="${escapeHtml(cdpT('随机表情', 'Random emoji'))}" title="${escapeHtml(cdpT('随机挑一个表情', 'Random emoji'))}">${spaceIcon('shuffle', 12)}</button><button type="button" class="ip-tool-btn" data-ip-action="clear" aria-label="${escapeHtml(cdpT('恢复默认图标', 'Reset to default'))}" title="${escapeHtml(cdpT('清除自定义并恢复默认图标', 'Clear custom icon & color'))}">${spaceIcon('trash', 12)}</button></div></div>${bodyHtml}`;
+      if (state.tab === 'emoji') {
+        const scrollEl = pop.querySelector<HTMLElement>('.ip-scroll');
+        if (scrollEl && typeof scrollEl.addEventListener === 'function') {
+          const onIpScroll = () => {
+            if (!this.iconPickerState || this.iconPickerState.query.trim()) return;
+            const threshold = scrollEl.scrollTop + 18;
+            let activeId = CURATED_EMOJI_GROUPS[0]?.id ?? 'common';
+            for (const grp of scrollEl.querySelectorAll<HTMLElement>('[data-ip-group]')) {
+              const gid = grp.dataset.ipGroup;
+              if (!gid || gid === 'vector' || gid === 'recent' || gid === 'custom') continue;
+              if (grp.offsetTop <= threshold) activeId = gid;
+            }
+            if (this.iconPickerState.activeCategory !== activeId) {
+              this.iconPickerState.activeCategory = activeId;
+              for (const btn of pop!.querySelectorAll<HTMLElement>('[data-ip-cat]')) {
+                btn.setAttribute('aria-pressed', String(btn.dataset.ipCat === activeId));
+              }
+            }
+          };
+          scrollEl.addEventListener('scroll', onIpScroll, { passive: true });
+          this.iconPickerScrollCleanup = () => scrollEl.removeEventListener('scroll', onIpScroll);
+        }
+      }
     } else if (state.tab === 'emoji') {
+      const catBar = pop.querySelector<HTMLElement>('.ip-cat-bar');
+      if (catBar) catBar.hidden = Boolean(state.query.trim());
       const scroll = pop.querySelector<HTMLElement>('.ip-scroll');
       if (scroll) scroll.innerHTML = this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind);
     }
+    // 使用浏览器原生 Top Layer（popover="manual"）托管浮层，彻底避免侧栏右缘分隔线/拖拽条穿透图标选择器。
+    const topLayerPop = pop as HTMLElement & { showPopover?: () => void };
+    if (typeof topLayerPop.showPopover === 'function') {
+      if (!pop.hasAttribute('popover')) pop.setAttribute('popover', 'manual');
+      let alreadyOpen = false;
+      try { alreadyOpen = typeof pop.matches === 'function' && pop.matches(':popover-open'); } catch { alreadyOpen = false; }
+      if (!alreadyOpen) {
+        try { topLayerPop.showPopover(); } catch { pop.removeAttribute('popover'); }
+      }
+    }
     const rect = state.anchorRect;
     if (rect) {
-      const popW = 248;
-      const popH = state.tab === 'emoji' ? 292 : 178;
       const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1200;
       const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
+      const popW = Math.min(304, Math.max(220, vw - 16));
+      const popH = state.tab === 'emoji' ? 384 : 232;
       const left = Math.max(8, Math.min(rect.left, vw - popW - 8));
       const openAbove = rect.bottom + 6 + popH > vh - 8 && rect.top - 6 - popH >= 8;
       const top = openAbove ? Math.max(8, rect.top - popH - 6) : Math.min(vh - popH - 8, rect.bottom + 6);
@@ -6619,6 +7235,24 @@ export class SidebarSwitcherController {
         this.renderIconPicker(data.ipTab === 'emoji');
         return;
       }
+      if (data.ipCat) {
+        event.preventDefault(); event.stopPropagation();
+        this.iconPickerState.activeCategory = data.ipCat;
+        const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+        const pop = root?.querySelector<HTMLElement>('.icon-picker-pop');
+        if (pop) {
+          for (const btn of pop.querySelectorAll<HTMLElement>('[data-ip-cat]')) {
+            btn.setAttribute('aria-pressed', String(btn.dataset.ipCat === data.ipCat));
+          }
+          const scroll = pop.querySelector<HTMLElement>('.ip-scroll');
+          const groupEl = scroll?.querySelector<HTMLElement>(`[data-ip-group="${data.ipCat}"]`);
+          if (scroll && groupEl) {
+            if (typeof groupEl.offsetTop === 'number') scroll.scrollTop = Math.max(0, groupEl.offsetTop - 2);
+            else groupEl.scrollIntoView?.({ block: 'start' });
+          }
+        }
+        return;
+      }
       if (data.ipVector && this.iconPickerState.kind === 'folder' && this.iconPickerState.folderId) {
         event.preventDefault(); event.stopPropagation();
         this.applyFolderStyle(this.iconPickerState.folderId, { icon: data.ipVector });
@@ -6626,6 +7260,7 @@ export class SidebarSwitcherController {
       }
       if (data.ipEmoji) {
         event.preventDefault(); event.stopPropagation();
+        this.recordRecentEmoji(data.ipEmoji);
         if (this.iconPickerState.kind === 'folder' && this.iconPickerState.folderId) {
           this.applyFolderStyle(this.iconPickerState.folderId, { icon: data.ipEmoji });
         } else {
@@ -6964,6 +7599,26 @@ export class SidebarSwitcherController {
       return;
     }
     if (ev.key === 'Enter' && this.sidebarViewMode === 'tree' && tree && ev.composedPath().includes(tree)) {
+      const originIconSearch = ev.composedPath().find((node) => node instanceof HTMLElement && node.tagName === 'INPUT' && 'iconPickerSearch' in node.dataset);
+      if (originIconSearch && this.iconPickerState) {
+        const pop = tree.shadowRoot?.querySelector<HTMLElement>('.icon-picker-pop');
+        const firstChoice = pop?.querySelector<HTMLElement>('.ip-custom-btn')
+          ?? pop?.querySelector<HTMLElement>('[data-ip-vector],[data-ip-emoji]');
+        if (firstChoice) {
+          ev.preventDefault(); ev.stopPropagation();
+          if (firstChoice.dataset.ipEmoji) {
+            this.recordRecentEmoji(firstChoice.dataset.ipEmoji);
+            if (this.iconPickerState.kind === 'folder' && this.iconPickerState.folderId) {
+              this.applyFolderStyle(this.iconPickerState.folderId, { icon: firstChoice.dataset.ipEmoji });
+            } else {
+              this.applyProjectStyle(this.iconPickerState.projectKey, { icon: firstChoice.dataset.ipEmoji });
+            }
+          } else if (firstChoice.dataset.ipVector && this.iconPickerState.kind === 'folder' && this.iconPickerState.folderId) {
+            this.applyFolderStyle(this.iconPickerState.folderId, { icon: firstChoice.dataset.ipVector });
+          }
+        }
+        return;
+      }
       const originInput = ev.composedPath().find((node) => node instanceof HTMLElement && node.tagName === 'INPUT' && 'treeSearch' in node.dataset);
       if (originInput) {
         const firstRow = tree.shadowRoot?.querySelector('.tree-scroll')?.querySelector<HTMLElement>('.tree-session');
@@ -7479,6 +8134,7 @@ export class SidebarSwitcherController {
     this.projectStatusFilters.clear(); this.projectStatusOpenStates.clear();
     this.projectStatusMenuProjectKey = null; this.projectStatusMenuAnchorRect = null; this.lastProjectStatusMenuHtml = '';
     this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.quickMoveState = null;
+    this.iconPickerScrollCleanup?.(); this.iconPickerScrollCleanup = null;
     this.iconPickerState = null; this.lastSmartTilesHtml = '';
     this.treeFilterOpenState = null; this.lastTreeHtml = ''; this.treePointerActive = false;
     this.query = ''; this.tagFilter = ''; this.selectionAnchor = null; this.treeRenderPending = false; this.edgeOpen = false;
