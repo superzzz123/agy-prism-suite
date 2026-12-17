@@ -832,6 +832,15 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<Plugi
     applyAppearanceAttributes(overview.settings);
     activeModelLab?.setAnimated(res.settings.appearance.vialAnimation && res.settings.appearance.motionLevel !== 'off');
     renderWhenIdle();
+    if (
+      appearance &&
+      typeof appearance === 'object' &&
+      (appearance as { hideAccountIdentity?: unknown }).hideAccountIdentity === false &&
+      !overview.quota?.account?.emailMasked &&
+      overview.settings.modules.quotaMonitor !== false
+    ) {
+      void refreshOverview(false, undefined, { background: true });
+    }
     if (activeTab === 'overview' && res.settings.modules.usageDashboard !== false) void ensureAnalyticsLoaded(false);
     return res.settings;
   }
@@ -2205,6 +2214,35 @@ function bindEvents(data: OverviewPayload): void {
     });
 
     bindUsageChartInteractions(root, esc, resolveUiLocale(data));
+    const scrollBehav: ScrollBehavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    document.getElementById('plugin-update-banner-open')?.addEventListener('click', () => {
+      activeTab = 'settings';
+      settingsSection = 'about';
+      settingsSearchQuery = '';
+      render();
+      document.getElementById('settings-update-section')?.scrollIntoView({ behavior: scrollBehav, block: 'start' });
+    });
+    document.getElementById('plugin-update-banner-dismiss')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget as HTMLButtonElement | null;
+      const verId = resolveUpdateVersionId(pluginUpdateCheck);
+      if (!verId || btn?.disabled) return;
+      if (btn) btn.disabled = true;
+      const appearanceVersion = appearanceRequestSeq;
+      try {
+        const res = await callAppTool<{ ok: boolean; settings?: PluginSettings }>('app_plugin_update', {
+          action: 'dismiss_update',
+          dismissedVersion: verId
+        });
+        if (res?.ok && res.settings && overview) {
+          overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+        }
+      } catch {
+        // 忽略瞬态失败
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      renderWhenIdle();
+    });
     return;
   }
 
@@ -3683,7 +3721,8 @@ function bindEvents(data: OverviewPayload): void {
     pluginUpdateForceConfirmOpen = true;
     pluginUpdateTip = '';
     render();
-    document.getElementById('plugin-force-update-confirm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const scrollBehav: ScrollBehavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    document.getElementById('plugin-force-update-confirm')?.scrollIntoView({ behavior: scrollBehav, block: 'nearest' });
   });
 
   document.getElementById('plugin-cancel-force-update-btn')?.addEventListener('click', () => {
@@ -3707,35 +3746,11 @@ function bindEvents(data: OverviewPayload): void {
       });
       if (res?.ok && res.settings && overview) {
         overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
+      } else {
+        input.checked = !nextEnabled;
       }
     } catch {
       input.checked = !nextEnabled;
-    }
-    renderWhenIdle();
-  });
-
-  document.getElementById('plugin-update-banner-open')?.addEventListener('click', () => {
-    activeTab = 'settings';
-    settingsSection = 'about';
-    settingsSearchQuery = '';
-    render();
-    document.getElementById('settings-update-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
-
-  document.getElementById('plugin-update-banner-dismiss')?.addEventListener('click', async () => {
-    const verId = resolveUpdateVersionId(pluginUpdateCheck);
-    if (!verId) return;
-    const appearanceVersion = appearanceRequestSeq;
-    try {
-      const res = await callAppTool<{ ok: boolean; settings?: PluginSettings }>('app_plugin_update', {
-        action: 'dismiss_update',
-        dismissedVersion: verId
-      });
-      if (res?.ok && res.settings && overview) {
-        overview.settings = preserveOptimisticAppearance(res.settings, appearanceVersion);
-      }
-    } catch {
-      // 忽略瞬态失败
     }
     renderWhenIdle();
   });

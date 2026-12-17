@@ -90,7 +90,8 @@ export function resolveOrchestratorSubVariant(choice: Pick<HostModelChoice, 'lab
     const token = m[1]?.trim().toLowerCase();
     if (token && !NON_SUBVARIANT_PAREN_RE.test(token)) return token;
   }
-  if (/^gemini-pro-orchestrator(?:-(?:low|medium|high|xhigh))?$/i.test((choice.modelId || '').trim())) return 'carbon';
+  if (/^gemini[-_]pro[-_]orchestrator(?:[-_](?:low|medium|high|extra(?:[-_]?high)?|xhigh))?$/i.test((choice.modelId || '').trim())) return 'carbon';
+  if (/^gemini\s+pro\s+orchestrator(?:\s*\([^)]+\))?$/i.test(choice.label.trim())) return 'carbon';
   return undefined;
 }
 
@@ -182,8 +183,8 @@ export function renderGeminiStarDepthSvg(className = 'gfly-depth-svg', fill = '#
 }
 
 function detectHeatFromLabel(label: string): HeatLevel | null {
-  if (/\bxhigh\b|extra\s*high|\bextra\b|\bmax\b/i.test(label)) return 'xhigh';
-  if (/(?<!extra\s)\bhigh\b/i.test(label)) return 'high';
+  if (/\bxhigh\b|extra[\s_-]*high|\bextra\b|\bmax\b/i.test(label)) return 'xhigh';
+  if (/(?<!extra[\s_-]+)\bhigh\b/i.test(label)) return 'high';
   if (/\bmedium\b|\bmed\b/i.test(label)) return 'medium';
   if (/\blow\b|minimal/i.test(label)) return 'low';
   return null;
@@ -192,7 +193,7 @@ function detectHeatFromLabel(label: string): HeatLevel | null {
 function stripEffortFromLabel(label: string): string {
   return label
     .replace(/\((?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max)\)/gi, '')
-    .replace(/\b(?:extra(?:\s*high)?|xhigh|high|medium|low|max)\b/gi, '')
+    .replace(/\b(?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -805,10 +806,14 @@ export class ModelLabWidget {
         const isExhausted =
           firstChoice?.quotaState === 'exhausted' ||
           (typeof firstAmt === 'number' && Number.isFinite(firstAmt) && firstAmt <= 0);
+        const isUnavailable =
+          firstChoice?.quotaState === 'unknown' ||
+          firstChoice?.quotaState === 'error' ||
+          firstChoice?.quotaState === 'stale';
         const pctWidth =
           firstPct !== null && firstPct !== undefined
             ? Math.max(firstPct <= 0 ? 0 : 8, Math.min(100, Math.round(firstPct)))
-            : isExhausted
+            : isExhausted || isUnavailable
               ? 0
               : 100;
         cell.style.setProperty('--quota-pct', `${pctWidth}%`);
@@ -854,18 +859,35 @@ export class ModelLabWidget {
       const firstAmt = firstChoice?.remainingAmount;
       const hasPct = typeof firstPct === 'number' && Number.isFinite(firstPct);
       const hasAmt = typeof firstAmt === 'number' && Number.isFinite(firstAmt);
+      const firstState = firstChoice?.quotaState;
+      const isExhausted = firstState === 'exhausted' || (hasAmt && firstAmt <= 0);
+      const isUnavailable = !hasPct && !hasAmt && (firstState === 'unknown' || firstState === 'error' || firstState === 'stale');
       const unitSuffix = firstChoice?.amountUnit ? ` ${firstChoice.amountUnit}` : '';
-      const meterClass = hasPct ? (firstPct <= 25 ? 'is-low' : firstPct <= 55 ? 'is-mid' : 'is-high') : hasAmt && firstAmt <= 0 ? 'is-low' : 'is-high';
+      const meterClass = hasPct
+        ? (firstPct <= 25 ? 'is-low' : firstPct <= 55 ? 'is-mid' : 'is-high')
+        : isExhausted
+          ? 'is-low'
+          : isUnavailable
+            ? 'is-mid'
+            : 'is-high';
       const meterText = hasPct
         ? this.t(`剩余 ${firstPct}%`, `${firstPct}% left`)
         : hasAmt
           ? (firstAmt <= 0 ? this.t('已耗尽', 'Exhausted') : this.t(`剩余 ${firstAmt}${unitSuffix}`, `${firstAmt}${unitSuffix} left`))
-          : '';
-      const meterWidth = hasPct ? Math.max(firstPct <= 0 ? 0 : 4, Math.min(100, firstPct)) : firstAmt! <= 0 ? 0 : 100;
+          : isExhausted
+            ? this.t('已耗尽', 'Exhausted')
+            : isUnavailable
+              ? this.t('暂不可用', 'Unavailable')
+              : '';
+      const meterWidth = hasPct
+        ? Math.max(firstPct <= 0 ? 0 : 4, Math.min(100, firstPct))
+        : isExhausted || isUnavailable
+          ? 0
+          : 100;
       const meterHtml = meterText
-        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${meterText}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${meterWidth}%"></span></span></div>`
+        ? `<div class="mlab-bio-quota-group ${meterClass}"><span class="mlab-bio-pct">${esc(meterText)}</span><span class="mlab-bio-meter" aria-hidden="true"><span class="mlab-bio-meter-fill" style="width:${meterWidth}%"></span></span></div>`
         : '';
-      extraLine = `<div class="mlab-bio-quota"><span class="mlab-bio-model-line">✦ <strong class="mlab-bio-model-name">${esc(bind.familyLabel)}</strong><span class="mlab-bio-heats">· ${heatsTxt}</span></span>${meterHtml}</div>`;
+      extraLine = `<div class="mlab-bio-quota"><span class="mlab-bio-model-line">✦ <strong class="mlab-bio-model-name">${esc(bind.familyLabel)}</strong><span class="mlab-bio-heats">· ${esc(heatsTxt)}</span></span>${meterHtml}</div>`;
     } else if (catalyst) {
       extraLine = `<div class="mlab-bio-quota is-cat"><span>⚡ ${this.t('思考催化剂：', 'Catalyst: ')}${esc(getCatalystLabel(el.symbol, this.locale) || catalyst.label)}</span></div>`;
     }
@@ -1672,7 +1694,7 @@ export class ModelLabWidget {
     const heatName = HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat;
     const sub = customSub || this.t(`思考等级：${heatName}`, `Thinking effort: ${heatName}`);
 
-    this.toastEl.innerHTML = `<div class="mlab-toast-badge tone-${outcome.tone}">${outcome.symbol}</div><div class="mlab-toast-copy"><div class="mlab-toast-name">${esc(outcome.name)}</div><div class="mlab-toast-sub">${esc(sub)}</div></div>`;
+    this.toastEl.innerHTML = `<div class="mlab-toast-badge tone-${outcome.tone}">${esc(outcome.symbol)}</div><div class="mlab-toast-copy"><div class="mlab-toast-name">${esc(outcome.name)}</div><div class="mlab-toast-sub">${esc(sub)}</div></div>`;
     this.toastEl.hidden = false;
     this.toastEl.classList.add('is-visible');
     window.setTimeout(() => {

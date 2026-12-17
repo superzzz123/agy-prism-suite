@@ -5,7 +5,7 @@
   <p><em>A compliant, dual-layer all-in-one optical prism workbench, quota/burn/context telemetry suite, Phase 12 workspace &amp; input toolkit, workflow guardrails, and coding acceleration bridge for Google Antigravity.</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.4.1-0ea5e9.svg?style=flat-square" alt="Version: v0.4.1" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.5.3-0ea5e9.svg?style=flat-square" alt="Version: v0.5.3" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
@@ -89,7 +89,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | **零出站推理载荷篡改** | 绝不拦截、注入或篡改 `SendUserCascadeMessage` 等出站模型请求及 `checkpointConfig` 参数。自动命名与宠物问答均通过官方 `agy` CLI 沙盒执行。 | `npm run test:compliance` |
 | **本地数据严格只读与脱敏** | 历史用量、速度统计、热力图与烧额体检均通过 Node.js 原生 `node:sqlite` 只读解析；`PreInvocation`、`PreToolUse`、草稿保险箱、配置脱敏导出与磁盘清理均内置路径牢笼、白名单、符号链接防护与密钥自动脱敏。 | 949 项测试 + 静态扫描 |
 | **双层解耦，Layer 2 默认关闭** | 桌面增强层（Layer 2 Sidecar）默认关闭，全部组件运行于 Shadow DOM 物理隔离层，不生成额外 `.app` 启动器；自动温和重启内置防死循环熔断器，关闭或运行 `npm run cdp:remove` 后零残留且零影响 Layer 1。 | `npm run validate` |
-| **MIT 宽松协议与用户显式触发更新** | 本项目核心代码全部从零独立原创实现，采用 **MIT License**，静态门禁自动拦截 GPL-3.0 协议源码混入；无任何后台静默联网检查或静默覆写，自更新与上游同步均须用户显式点击触发且强制核验 SHA-256。 | `tests/compliance-gate.test.mjs` |
+| **MIT 宽松协议与用户显式触发更新** | 本项目核心代码全部从零独立原创实现，采用 **MIT License**，静态门禁自动拦截 GPL-3.0 协议源码混入；默认仅每 6 小时轻量只读检测远端版本号并可在设置中一键关闭零联网，绝不静默下载或覆盖文件，所有自更新与上游同步均须用户显式点击触发且强制核验 SHA-256。 | `tests/compliance-gate.test.mjs` |
 
 ---
 
@@ -194,7 +194,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
   - 对话停止后在后台异步无阻塞运行（Windows 全链路 `windowsHide: true` 零黑窗），支持独立命名模型、4 档思考强度（`low` / `medium` / `high` / `xhigh`）、**6 套预置命名风格规则**与**完全自定义提示词**，内置手动改名自动锁定、并发文件锁、同项目兄弟会话去重与独立账本；
   - 支持任务完成、报错、等待审批、卡顿或低配额时发送系统通知、提示音及单向脱敏 **Webhook 提醒（飞书 / 企业微信 / 钉钉 / Slack / Discord / 通用）**。
 
-#### 4. 5 合 1 编码提速套件（托管上游 `INK-Q/agy-fast v0.3.3`）
+#### 4. 5 合 1 编码提速套件（托管上游 `INK-Q/agy-fast v0.3.5`）
 - 以 MIT 协议隔离托管 [`INK-Q/agy-fast`](https://github.com/INK-Q/agy-fast) 于 `vendor/agy-fast/`，注册急加载 MCP 服务 `agy-prism-suite_fast`：`batch_search`、`apply_edits`、`quick_outline`、`read_slices`、`run_checks`。
 - 偏好设置提供**总开关 + 6 项独立开关（5 工具 + 启动快照）+ 急/懒加载切换 + 编辑格式兼容策略**；内置多维**可视化提速基准大盘**（缓存命中环、耗时拆解、工具分布、健康诊断、开启前后效果对比表）与手动原子上游同步链路（`npm run sync:agy-fast:check` / `npm run sync:agy-fast`）。
 
@@ -306,7 +306,7 @@ flowchart LR
 
   subgraph L1["Layer 1 · 严格官方核心层（默认启用）"]
     MCP["dist/mcp-server.mjs<br/>MCP App 工作台 + Burn Audit / 诊断 / 备份 / 自更新"]
-    FAST["dist/agy-fast-bridge.mjs<br/>托管 agy-fast v0.3.3 5合1 急加载工具"]
+    FAST["dist/agy-fast-bridge.mjs<br/>托管 agy-fast v0.3.5 5合1 急加载工具"]
     HOOKS["四合一官方 Hooks<br/>SessionStart / PreInvocation / PreToolUse / Stop"]
     HUD["dist/cli-statusline.mjs<br/><20ms 光学 CLI StatusLine HUD"]
     DATA[("${PLUGIN_DATA}<br/>settings / backups / wal / locales / audit")]
@@ -339,7 +339,7 @@ flowchart LR
 
 ```text
 agy-prism-suite/
-├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.4.0）
+├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.5.3）
 ├── mcp_config.json                # MCP Servers 注册配置（prism + fast 急加载）
 ├── hooks.json                     # 四合一官方 Hooks 配置（SessionStart / PreInvocation / PreToolUse / Stop）
 ├── CHANGELOG.md                   # 版本更新日志单一事实源（供一键检查更新与 GitHub Releases 消费）
@@ -352,7 +352,7 @@ agy-prism-suite/
 │   └── VIDEO_STORYBOARD_FLOW.md   # Google Flow (Veo) 简介视频分镜脚本与 Prompt
 ├── rules/AGENTS.md                # 插件规则与上游 agy-fast 同步标记块
 ├── sidecars/prism-ui/sidecar.json # Layer 2 可选桌面体验增强 Sidecar 声明
-├── vendor/agy-fast/               # MIT 协议隔离托管的 INK-Q/agy-fast v0.3.3 上游产物与元数据
+├── vendor/agy-fast/               # MIT 协议隔离托管的 INK-Q/agy-fast v0.3.5 上游产物与元数据
 ├── scripts/
 │   ├── build.mjs                  # esbuild 零运行时依赖构建（Node ESM + 单文件 HTML + IIFE + build-meta）
 │   ├── install.mjs                # 跨平台统一安装脚本（软链/junction/原子复制 + 热刷新）

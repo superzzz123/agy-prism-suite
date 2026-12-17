@@ -7268,6 +7268,17 @@ html.ps-lock-viewport body {
   filter: brightness(1.06);
 }
 
+.ps-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ps-text-secondary);
+}
+
+.ps-btn-ghost:hover:not(:disabled) {
+  background: var(--ps-surface-hover);
+  color: var(--ps-text);
+}
+
 .ps-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;

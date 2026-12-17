@@ -813,4 +813,21 @@ test('5. 插件自动更新检查与多端温和提示：6小时节流缓存、�
   assert.match(sidecarSrc, /pollPluginUpdateCheck/);
   assert.match(sidecarSrc, /case 'dismiss_plugin_update':/);
   assert.match(clientSrc, /action\.type === 'plugin_update_available'/);
+
+  // 5e. 防止更新横幅按钮被错绑到 settings 分支导致总览页死绑定，且 .ps-btn-ghost 样式与搜索索引完备
+  const overviewBranchStart = appSrc.indexOf("if (activeTab === 'overview') {");
+  const quotaBranchStart = appSrc.indexOf("if (activeTab === 'quota') {");
+  assert.ok(overviewBranchStart > 0 && quotaBranchStart > overviewBranchStart);
+  const overviewBranch = appSrc.slice(overviewBranchStart, quotaBranchStart);
+  assert.match(overviewBranch, /plugin-update-banner-open/, '总览页横幅打开按钮必须在 overview 分支绑定');
+  assert.match(overviewBranch, /plugin-update-banner-dismiss/, '总览页横幅忽略按钮必须在 overview 分支绑定');
+  const cssSrc = readFileSync(join(ROOT, 'src/app-ui/styles.css'), 'utf8');
+  assert.match(cssSrc, /\.ps-btn-ghost\s*\{/, 'styles.css 必须定义 .ps-btn-ghost 样式');
+  assert.match(settingsViewSrc, /updates\.autoCheck/, '设置搜索索引应包含 updates.autoCheck');
+
+  // 5f. Model Lab 悬停详情卡对 amountUnit 严格转义防 DOM XSS，且支持裸标签 Gemini Pro Orchestrator
+  const { resolveOrchestratorSubVariant } = await importTs('src/app-ui/model-lab.ts');
+  assert.equal(resolveOrchestratorSubVariant({ label: 'Gemini Pro Orchestrator' }), 'carbon');
+  const mlabSrc = readFileSync(join(ROOT, 'src/app-ui/model-lab.ts'), 'utf8');
+  assert.match(mlabSrc, /class="mlab-bio-pct">\$\{esc\(meterText\)\}/, 'Model Lab 计数配额文案必须经 esc() 转义防 XSS');
 });

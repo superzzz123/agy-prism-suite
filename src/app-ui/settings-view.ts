@@ -504,6 +504,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   add('about', 'about.intro', st('set.search.aboutIntroTitle'), st('set.search.aboutIntroMeta'), '关于 介绍 插件 开源 协议 架构 版本 about intro overview license mit agy prism suite', false, '', 'settings-about-intro-section');
   add('about', 'updates.github', st('set.search.githubTitle'), st('set.search.githubMeta'), 'github 开源 仓库 源码 链接 反馈 地址 release issues repo open source link url', false, '', 'settings-github-section');
   add('about', 'updates.check', st('set.search.updateTitle'), st('set.search.updateMeta'), '更新 检查更新 一键更新 强制更新 覆盖 本地修改 版本 升级 日志 update check force overwrite upgrade release changelog version', false, '', 'settings-update-section');
+  add('about', 'updates.autoCheck', st('set.update.autoCheck'), st('set.update.autoCheckDesc'), '自动检查更新 后台提醒 autoCheck update notify banner toast', false, '', 'settings-update-section');
   return items;
 }
 
@@ -655,10 +656,11 @@ export function renderSettingsSidebar(
   const hasUpdate = Boolean(ctx?.pluginUpdateCheck?.ok && ctx.pluginUpdateCheck.hasUpdate);
   const dismissedVer = (data.settings.updates?.dismissedVersion || '').trim();
   const latestVerId = ctx?.pluginUpdateCheck?.channel === 'main'
-    ? (ctx.pluginUpdateCheck.latestCommit ? `main@${ctx.pluginUpdateCheck.latestCommit.slice(0, 7)}` : ctx.pluginUpdateCheck.latestVersion)
-    : (ctx?.pluginUpdateCheck?.latestVersion || '').replace(/^v/i, '');
+    ? (ctx.pluginUpdateCheck.latestCommit ? `main@${ctx.pluginUpdateCheck.latestCommit.trim().slice(0, 7)}` : (ctx.pluginUpdateCheck.latestVersion || ctx.pluginUpdateCheck.latestTag || '').trim())
+    : (ctx?.pluginUpdateCheck?.latestVersion || ctx?.pluginUpdateCheck?.latestTag || '').trim().replace(/^v/i, '');
   const showUpdateDot = Boolean(
     hasUpdate &&
+      latestVerId &&
       (!dismissedVer ||
         (dismissedVer !== latestVerId &&
           dismissedVer.replace(/^v/i, '') !== latestVerId.replace(/^v/i, '')))

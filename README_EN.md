@@ -5,7 +5,7 @@
   <p><em>合规、双层解耦的 Google Antigravity 全能光学工作台、安全护栏与提速插件套件</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.4.1-0ea5e9.svg?style=flat-square" alt="Version: v0.4.1" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.5.3-0ea5e9.svg?style=flat-square" alt="Version: v0.5.3" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
@@ -89,7 +89,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | **Zero Outbound Payload Tampering** | Never intercepts or alters `SendUserCascadeMessage` payloads or `checkpointConfig` fields. Background auto-titling and mascot quick Q&A run strictly through the official sandboxed `agy` CLI. | `npm run test:compliance` |
 | **Read-Only Storage & Secret Redaction** | Usage analytics and Burn Audit read local databases strictly read-only via Node.js built-in `node:sqlite`. Hooks, Draft Vault, sanitized backups, and Storage Cleaner enforce workspace path cages, allowlists, symlink blocking, and automatic secret redaction. | 949 Tests + Static Scan |
 | **Dual-Layer Decoupling (Layer 2 Off by Default)** | The optional desktop UI layer (Layer 2 Sidecar) is **disabled by default**, physically isolated in Shadow DOM, and creates no wrapper `.app`. Gentle relaunch includes a loop-breaker fuse; disabling or running `npm run cdp:remove` leaves zero residue and zero impact on Layer 1. | `npm run validate` |
-| **Permissive MIT & Explicit User-Triggered Updates** | All core modules are written independently from scratch under **MIT License**, with automated static scans blocking GPL-3.0 contamination. Zero silent background update checks or silent overwrites; self-updates and upstream syncs are strictly user-initiated and SHA-256 verified. | `tests/compliance-gate.test.mjs` |
+| **Permissive MIT & Explicit User-Triggered Updates** | All core modules are written independently from scratch under **MIT License**, with automated static scans blocking GPL-3.0 contamination. By default, only lightweight read-only version checks run every 6 hours (can be toggled off for zero network traffic); zero silent downloads or overwrites — all self-updates and upstream syncs are strictly user-initiated and SHA-256 verified. | `tests/compliance-gate.test.mjs` |
 
 ---
 
