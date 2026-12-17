@@ -501,6 +501,14 @@ export function collectNativeHomeWelcomeTargets(
     const sib = siblings[i] as HTMLElement | undefined;
     if (!sib || sib === welcomeRoot || targets.has(sib)) continue;
     if (isProtectedNativeHomeNode(sib, convView, primaryComposer)) continue;
+    // 保护 Antigravity v2.41.2 官方 Theme Plugins 壁纸图层（wallpapers.home）不被展开工作台时误隐藏
+    if (
+      sib.tagName === 'IMG' ||
+      sib.matches?.('[data-testid*="wallpaper"], [data-wallpaper], [class*="wallpaper"]') ||
+      sib.querySelector?.('[data-testid*="wallpaper"], [data-wallpaper], [class*="wallpaper"]')
+    ) {
+      continue;
+    }
     const rect = sib.getBoundingClientRect?.();
     if (rect && rect.height > 0) {
       if (headerBottom > 0 && rect.bottom <= headerBottom + 4) continue;

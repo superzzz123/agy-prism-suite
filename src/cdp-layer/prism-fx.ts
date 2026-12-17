@@ -3241,6 +3241,7 @@ export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): stri
 export interface HostPluginThemeOverlayState {
   active: boolean;
   mode: 'dark' | 'light' | null;
+  hasWallpaper?: boolean;
 }
 
 /** 解析 #rgb/#rrggbb/#rrggbbaa 或 rgb()/rgba() 颜色亮度（透明色返回 null，避免 rgba(0,0,0,0) 被误判成纯黑）。 */
@@ -3280,19 +3281,30 @@ function inferThemeModeFromCssText(cssText: string): 'dark' | 'light' | null {
 }
 
 /**
- * 只读探测 Antigravity v2.38+ 官方插件主题覆盖层（overlay / preview）：
- * 仅扫描根属性与 <head> 直接子 <style>（严格排除 agy-prism-* 自身节点），零重排、零全树遍历。
+ * 只读探测 Antigravity v2.38–v2.41.2 官方插件主题覆盖层（overlay / preview）及官方 Theme Plugins 壁纸：
+ * 仅扫描根属性、<head> 直接子 <style>（严格排除 agy-prism-* 自身节点）与轻量壁纸锚点，零重排、零全树遍历。
  */
 export function detectHostPluginThemeOverlay(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): HostPluginThemeOverlayState {
   if (!doc) return { active: false, mode: null };
+  const detectHostWallpaper = (): boolean => {
+    if (typeof doc.querySelector !== 'function') return false;
+    try {
+      const el = doc.querySelector(
+        '[data-testid*="wallpaper"]:not([id^="agy-prism-"]), [data-wallpaper]:not([id^="agy-prism-"]), img[class*="wallpaper"]:not([id^="agy-prism-"]), img[src^="data:image/svg+xml"][class*="object-cover"]:not([id^="agy-prism-"])'
+      );
+      return Boolean(el && !el.closest?.('[id^="agy-prism-"]'));
+    } catch {
+      return false;
+    }
+  };
   const roots = [doc.documentElement, doc.body].filter(Boolean) as Element[];
   for (const root of roots) {
-    for (const attr of ['data-plugin-theme', 'data-theme-overlay', 'data-theme-preview']) {
+    for (const attr of ['data-plugin-theme', 'data-theme-overlay', 'data-theme-preview', 'data-wallpaper']) {
       const val = (root.getAttribute?.(attr) || '').trim().toLowerCase();
       if (val && val !== 'none' && val !== 'false' && val !== '0' && val !== 'off') {
         const modeAttr = (root.getAttribute?.('data-plugin-theme-mode') || root.getAttribute?.('data-theme-overlay-mode') || '').trim().toLowerCase();
         const mode = modeAttr === 'dark' || modeAttr === 'light' ? modeAttr : null;
-        return { active: true, mode };
+        return { active: true, mode, ...(attr === 'data-wallpaper' || detectHostWallpaper() ? { hasWallpaper: true } : {}) };
       }
     }
   }
@@ -3309,17 +3321,26 @@ export function detectHostPluginThemeOverlay(doc: Document | null | undefined = 
         node.getAttribute?.('data-theme-preview') ||
         ''
       ).trim().toLowerCase();
+      const text = node.textContent || '';
       const idMatches = /(?:plugin[-_]?theme|theme[-_]?overlay|theme[-_]?preview)/i.test(id);
-      if (idMatches || (overlayAttr && overlayAttr !== 'false' && overlayAttr !== '0')) {
+      const isOfficialThemeSeedStyle =
+        !idMatches &&
+        text.length > 0 &&
+        text.length < 48_000 &&
+        /--home-glow\s*:/.test(text) &&
+        /--background\s*:/.test(text);
+      if (idMatches || isOfficialThemeSeedStyle || (overlayAttr && overlayAttr !== 'false' && overlayAttr !== '0')) {
         const modeAttr = (node.getAttribute?.('data-mode') || node.getAttribute?.('data-theme-mode') || '').trim().toLowerCase();
-        const text = node.textContent || '';
         const mode =
           modeAttr === 'dark' || modeAttr === 'light'
             ? modeAttr
             : inferThemeModeFromCssText(text);
-        return { active: true, mode };
+        return { active: true, mode, ...(detectHostWallpaper() ? { hasWallpaper: true } : {}) };
       }
     }
+  }
+  if (detectHostWallpaper()) {
+    return { active: true, mode: null, hasWallpaper: true };
   }
   return { active: false, mode: null };
 }

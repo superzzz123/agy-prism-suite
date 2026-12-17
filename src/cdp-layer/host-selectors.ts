@@ -434,14 +434,18 @@ export function hasNativeComposerIndicator(composerEl: ParentNode | null | undef
 
 const HOST_QUOTA_REFRESH_TESTID_RE = /(?:refresh[-_]?(?:quota|plan|usage|credits|models)|(?:quota|plan|usage|credits)[-_]?refresh)/i;
 const HOST_QUOTA_REFRESH_LABEL_RE =
-  /(?:refresh\s+(?:plan(?:\s+and\s+quota)?|quota|usage|credits|models)|刷新(?:套餐|计划|方案|配额|额度|用量|模型)|重新整理(?:方案|配額|額度|用量|模型))/i;
+  /(?:refresh\s+(?:plan(?:\s+and\s+quota)?|quota|usage|credits|models|billing|subscription|status)|刷新(?:套餐|计划|方案|配额|额度|用量|模型|积分)|重新整理(?:方案|配額|額度|用量|模型|點數))/i;
 const HOST_PLAIN_REFRESH_LABEL_RE = /^(?:refresh|刷新|重新整理)$/i;
-const HOST_QUOTA_CONTEXT_SELECTOR =
-  '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="model-selector"], [data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+const HOST_QUOTA_STRICT_CONTEXT_SELECTOR =
+  '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="usage"], [data-testid*="billing"], [data-testid*="model-selector"], [role="alert"], [role="status"], [data-testid*="notification"], [data-testid*="banner"]';
+const HOST_QUOTA_GENERIC_CONTEXT_SELECTOR =
+  '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+const HOST_QUOTA_GENERIC_TEXT_RE =
+  /(?:quota|plan|usage|credits|account|billing|subscription|配额|套餐|用量|方案|額度|點數|账户|帳戶)/i;
 
 /**
  * 识别 Antigravity v2.41.1 新增的宿主手动刷新套餐/配额控件（零布局读取、严格排除插件自身按钮），
- * 用于在用户点击原生刷新后主动穿透 15s 缓存同步 Prism Suite 配额监控。
+ * 用于在用户点击原生刷新后主动绕过 15s 缓存同步 Prism Suite 配额监控。
  */
 export function isHostQuotaRefreshControl(target: Element | null | undefined): boolean {
   if (!target || typeof target.closest !== 'function') return false;
@@ -459,12 +463,17 @@ export function isHostQuotaRefreshControl(target: Element | null | undefined): b
   if (!combined) return false;
   if (HOST_QUOTA_REFRESH_LABEL_RE.test(combined)) return true;
   if (
-    (HOST_PLAIN_REFRESH_LABEL_RE.test(aria) ||
-      HOST_PLAIN_REFRESH_LABEL_RE.test(title) ||
-      HOST_PLAIN_REFRESH_LABEL_RE.test(shortText)) &&
-    Boolean(btn.closest(HOST_QUOTA_CONTEXT_SELECTOR))
+    HOST_PLAIN_REFRESH_LABEL_RE.test(aria) ||
+    HOST_PLAIN_REFRESH_LABEL_RE.test(title) ||
+    HOST_PLAIN_REFRESH_LABEL_RE.test(shortText)
   ) {
-    return true;
+    if (btn.closest(HOST_QUOTA_STRICT_CONTEXT_SELECTOR)) return true;
+    const genericHost = btn.closest<HTMLElement>(HOST_QUOTA_GENERIC_CONTEXT_SELECTOR);
+    if (genericHost) {
+      const hostText = (genericHost.textContent || '').slice(0, 600);
+      // 仅当泛化弹窗/菜单包含配额或套餐语义（或无文本测试桩）时放行，避免普通 MCP/文件刷新按钮误触发
+      if (!hostText || HOST_QUOTA_GENERIC_TEXT_RE.test(hostText)) return true;
+    }
   }
   return false;
 }

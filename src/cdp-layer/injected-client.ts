@@ -7185,7 +7185,8 @@ function bootstrapLayer2(): void {
     CFG.themeMode = activeThemeMode;
     CFG.accentPreset = activeAccentPreset;
     const applyCoreThemeUpdate = () => {
-      const overlayActive = activeThemeMode !== 'host' && Boolean(CFG.flags.theme) && detectHostPluginThemeOverlay(document).active;
+      const hostOverlay = detectHostPluginThemeOverlay(document);
+      const overlayActive = activeThemeMode !== 'host' && Boolean(CFG.flags.theme) && hostOverlay.active;
       const overlayYieldChanged = overlayActive !== hostOverlayYielded;
       hostOverlayYielded = overlayActive;
       const effectiveThemeMode: PrismThemeMode = overlayActive ? 'host' : activeThemeMode;
@@ -7227,7 +7228,7 @@ function bootstrapLayer2(): void {
       });
       bindLatestAgentResponseForInk();
       wallpaperCtrl.updateOptions({
-        preset: CFG.wallpaperPreset || 'none',
+        preset: hostOverlay.hasWallpaper ? 'none' : CFG.wallpaperPreset || 'none',
         opacityPercent: CFG.wallpaperOpacity ?? 16,
         isDark: nextDark
       });
@@ -7281,13 +7282,21 @@ function bootstrapLayer2(): void {
     }
   };
   const themeObs = new MutationObserver(syncHostDarkTheme);
-  const rootThemeAttrs = ['class', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview'];
+  const rootThemeAttrs = ['class', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview', 'data-wallpaper'];
   if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: rootThemeAttrs });
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [...rootThemeAttrs, 'style'] });
   const headThemeObs = new MutationObserver((records) => {
     if (disposed || applyingPrismTheme) return;
     for (let i = 0; i < records.length; i += 1) {
       const rec = records[i];
+      if (rec.type === 'characterData' || rec.type === 'attributes') {
+        const targetEl = rec.target instanceof Element ? rec.target : rec.target.parentElement;
+        if (targetEl && targetEl.tagName === 'STYLE' && !(targetEl.id || '').startsWith('agy-prism-')) {
+          syncHostDarkTheme();
+          return;
+        }
+        continue;
+      }
       const nodes = [...Array.from(rec.addedNodes), ...Array.from(rec.removedNodes)];
       for (const node of nodes) {
         if (node instanceof Element && node.tagName === 'STYLE' && !(node.id || '').startsWith('agy-prism-')) {
@@ -8071,7 +8080,7 @@ function bootstrapLayer2(): void {
       if (!disposed) pullTelemetry(true);
     }, 2200);
   };
-  addListener(document, 'click', onHostQuotaRefreshClick, { capture: false, passive: true });
+  addListener(document, 'click', onHostQuotaRefreshClick, { capture: true, passive: true });
   disposers.push(() => {
     if (hostQuotaSyncTimer1 !== null) { window.clearTimeout(hostQuotaSyncTimer1); hostQuotaSyncTimer1 = null; }
     if (hostQuotaSyncTimer2 !== null) { window.clearTimeout(hostQuotaSyncTimer2); hostQuotaSyncTimer2 = null; }

@@ -155,7 +155,7 @@ export class ScrollAnchorGuard {
 
 const EXCLUDED = '[id^="agy-prism-"], input, textarea, [contenteditable], [data-lexical-editor], [data-testid="agent-input-box"], .surface-composer-card';
 const INLINE_WIDGET_PROTECTED_SELECTOR =
-  'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="inline-app"], [data-testid*="agent-embed"], [data-testid*="plugin-card"]';
+  'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="inline-app"], [data-testid*="agent-embed"], [data-testid*="plugin-card"], [data-testid*="elicitation"], [data-testid*="ask-question"], [data-testid*="question-card"], [data-testid*="tool-approval"]';
 const NATIVE_SCROLL_BOTTOM_SELECTOR = buildHostSelector('scrollBottomButton');
 const NATIVE_SCROLL_TOP_SELECTOR = buildHostSelector('scrollTopButton');
 const HOST_STRICT_MODAL_SELECTOR = 'dialog[open], [aria-modal="true"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';
@@ -219,6 +219,9 @@ export class DomTurboController {
       });
     }
     this.doc.defaultView?.addEventListener('resize', this.onResize);
+    if (typeof this.doc.addEventListener === 'function') {
+      this.doc.addEventListener('click', this.onFoldedCardClick as EventListener, { capture: true, passive: true });
+    }
     this.sync();
   }
   private isOwnedMutation(record: MutationRecord): boolean {
@@ -386,8 +389,12 @@ export class DomTurboController {
       const cards = turn.querySelectorAll<HTMLElement>('details, pre, [data-testid*="tool"], [data-testid*="thinking"], [data-testid*="card"], [data-testid="worked-for-collapsible"]');
       for (const card of cards) {
         if (this.folded.has(card) || card.closest(EXCLUDED)) continue;
-        // 保护 v2.41 对话内联交互式 Widget / MCP App / 插件卡片不被历史卡片批量折叠误伤
-        if (card.matches?.(INLINE_WIDGET_PROTECTED_SELECTOR) || card.closest?.(INLINE_WIDGET_PROTECTED_SELECTOR) || card.querySelector?.(INLINE_WIDGET_PROTECTED_SELECTOR)) {
+        // 保护 v2.41 对话内联交互式 Widget / MCP App / 插件卡片 / MCP 询问表单不被历史卡片批量折叠误伤
+        if (
+          card.matches?.(INLINE_WIDGET_PROTECTED_SELECTOR) ||
+          card.closest?.(INLINE_WIDGET_PROTECTED_SELECTOR) ||
+          card.querySelector?.(`${INLINE_WIDGET_PROTECTED_SELECTOR}, select, [role="radio"]`)
+        ) {
           continue;
         }
         const details = card.tagName === 'DETAILS';
@@ -500,6 +507,16 @@ export class DomTurboController {
   private metrics(isUserIntent: boolean): ScrollMetrics {
     return { scrollTop: this.scroller!.scrollTop, scrollHeight: this.scroller!.scrollHeight, clientHeight: this.scroller!.clientHeight, isUserIntent };
   }
+  /** 用户手动点击已折叠的历史卡片（如 Worked for / thinking / details）时立即解除 44px 裁切锁死 */
+  private readonly onFoldedCardClick = (event: Event): void => {
+    if (this.disposed || this.folded.size === 0) return;
+    const raw = event.target as Node | null;
+    const el = raw?.nodeType === 3 ? raw.parentElement : raw as Element | null;
+    const foldedCard = el?.closest?.<HTMLElement>(`[${DOM_TURBO_FOLD_ATTR}="1"]`);
+    if (foldedCard && this.folded.has(foldedCard)) {
+      this.restoreCard(foldedCard);
+    }
+  };
   private readonly onPointerMove = (event: Event): void => {
     if (!this.pointerScrollActive && !this.pointerDragSelecting) return;
     const pe = event as PointerEvent;
@@ -827,6 +844,9 @@ export class DomTurboController {
     this.unbindIme?.();
     this.unbindIme = null;
     this.doc?.defaultView?.removeEventListener('resize', this.onResize);
+    if (this.doc && typeof this.doc.removeEventListener === 'function') {
+      this.doc.removeEventListener('click', this.onFoldedCardClick as EventListener, true);
+    }
     this.expandAllHistoryCards();
     this.unmarkAllTurns();
     this.restoreLowSpec();

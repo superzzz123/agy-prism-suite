@@ -983,6 +983,17 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     connectingTargets.delete(target.id);
     if (activeSessions.get(target.id)?.ws === ws) {
       activeSessions.delete(target.id);
+      if (activeSessions.size === 0 && !exiting) {
+        const curSettings = loadSettings(dataDir);
+        const curLocale = resolvePluginUiLocale(curSettings.localization);
+        writeStatus(
+          'waiting_cdp_port',
+          pickLocaleText(curLocale, '与 Antigravity 主窗口连接已断开，正在尝试重新连接…', 'Disconnected from Antigravity window; reconnecting…'),
+          true,
+          curLocale
+        );
+        scheduleQuickRetry(1500);
+      }
     }
   };
 
@@ -2328,6 +2339,44 @@ function scheduleQuickRetry(delayMs = 1500): void {
   }, delayMs);
 }
 
+export interface ManagedAdminPolicyState {
+  found: boolean;
+  path?: string;
+  browserDisabled: boolean;
+}
+
+/** 只读探测 Antigravity CLI 1.5.32+ MDM 企业策略文件（admin_settings.json），识别浏览器禁用避免盲目重启熔断 */
+export function readManagedAdminPolicy(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): ManagedAdminPolicyState {
+  const candidates: string[] = [];
+  if (platform === 'darwin') {
+    candidates.push('/Library/Application Support/Antigravity/admin_settings.json');
+  } else if (platform === 'win32') {
+    const programData = (env.ProgramData || env.PROGRAMDATA || 'C:\\ProgramData').trim();
+    candidates.push(join(programData, 'Antigravity', 'admin_settings.json'));
+  } else {
+    candidates.push('/etc/antigravity/admin_settings.json');
+  }
+  for (const p of candidates) {
+    if (!existsSync(p)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as {
+        browserControls?: { browserEnabled?: unknown };
+      };
+      return {
+        found: true,
+        path: p,
+        browserDisabled: parsed?.browserControls?.browserEnabled === false
+      };
+    } catch {
+      return { found: true, path: p, browserDisabled: false };
+    }
+  }
+  return { found: false, browserDisabled: false };
+}
+
 async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort: number | null): Promise<void> {
   if (activeSessions.size > 0) return;
   const uiLocale = resolvePluginUiLocale(settings.localization);
@@ -2335,6 +2384,20 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
   // 无头远端和 WSL 不拥有本地桌面进程，必须在进入重启逻辑前返回，且只做纯内存文案构造避免 3s 热路径重复磁盘扫描。
   if (runtime.runtimeKind === 'remote-ssh' || runtime.isWsl2) {
     writeStatus('waiting_cdp_port', formatCdpGuidance(runtime, uiLocale), true, uiLocale);
+    return;
+  }
+  const adminPolicy = readManagedAdminPolicy();
+  if (adminPolicy.browserDisabled) {
+    writeStatus(
+      'waiting_cdp_port',
+      pickLocaleText(
+        uiLocale,
+        '检测到企业策略（admin_settings.json）已禁用浏览器控制，已跳过自动重启以避免重复拉起',
+        'Managed enterprise policy (admin_settings.json) disables browser controls; skipping automatic relaunch.'
+      ),
+      true,
+      uiLocale
+    );
     return;
   }
   const allowAutoRelaunch =
@@ -2905,6 +2968,7 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
   recordSidecarLifecycleEvent('start', 'sidecar_boot');
   process.on('SIGTERM', () => gracefulExit('SIGTERM'));
   process.on('SIGINT', () => gracefulExit('SIGINT'));
+  process.on('SIGHUP', () => gracefulExit('SIGHUP'));
   process.on('uncaughtException', (err) => {
     recordSidecarLifecycleEvent('error', `uncaughtException: ${err instanceof Error ? err.message : String(err)}`);
     gracefulExit('uncaughtException');

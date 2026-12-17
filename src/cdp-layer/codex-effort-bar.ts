@@ -767,7 +767,7 @@ export class ModelMenuEffortIntegrator {
     for (const tok of familyTokens) {
       if (lower.includes(tok)) hitCount++;
     }
-    const hasUsageFooter = /view\s+usage|查看用量|查看使用|用量统计|檢視用量|檢視使用|refresh\s+(?:plan|quota)/i.test(text);
+    const hasUsageFooter = /view\s+usage|select\s+plan|查看用量|查看使用|用量统计|选择套餐|檢視用量|檢視使用|選擇方案|refresh\s+(?:plan|quota)/i.test(text);
     const hasModelHeader = /(?:^|\s)(?:模型|models?)(?:\s|$)/i.test(text.slice(0, 40));
 
     return hitCount >= 2 || (hitCount >= 1 && (hasUsageFooter || hasModelHeader));
@@ -782,7 +782,7 @@ export class ModelMenuEffortIntegrator {
       const isPrimaryUsage = /^(?:View Usage|查看用量|查看使用情况|用量统计|檢視用量|檢視使用情況)$/i.test(val);
       const isSecondaryFooter =
         !isPrimaryUsage &&
-        /^(?:Refresh\s+(?:plan|quota)|Refresh\s+plan\s+and\s+quota|Upgrade(?:\s+plan)?|刷新(?:套餐|计划|配额|额度)|重新整理(?:方案|配額|額度))$/i.test(val);
+        /^(?:Refresh\s+(?:plan|quota)|Refresh\s+plan\s+and\s+quota|Select\s+plan|Upgrade(?:\s+plan)?|刷新(?:套餐|计划|配额|额度)|选择套餐|重新整理(?:方案|配額|額度)|選擇方案)$/i.test(val);
       if (isPrimaryUsage || isSecondaryFooter) {
         let cur = node.parentElement;
         while (cur && cur.parentElement && cur.parentElement !== menuEl) {
