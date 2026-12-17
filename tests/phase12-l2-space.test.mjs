@@ -3965,9 +3965,9 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   h.emit(root, 'click', { target: emptySub.querySelector('summary') });
   assert.equal(emptySub.open, false, '空子目录点击不应展开空白区域');
 
-  // 2. 相邻重复日期自动弱隐（w2 与 w3 同为昨天 -> w3 带 pt-repeat，w4 为较早不重复）
+  // 2. 默认不合并重复日期（每条对话直接显示日期），手动开启「合并重复日期」后相邻重复日期弱隐
   assert.equal(root.querySelector('[data-session="w2"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
-  assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
   assert.equal(root.querySelector('[data-session="w4"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
 
   // 3. 项目切换菜单：274px 四列布局（图标/名称/数字/独立勾选列），仅项目行使用四列
@@ -4018,7 +4018,9 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   assert.equal(pop.hidden, false, '行间距分段点击原地更新高亮便于连续对比');
   assert.equal(pop.querySelector('[data-pt-op="density:tight"]').getAttribute('aria-pressed'), 'true');
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:merge"]') });
-  assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  assert.equal(root.querySelector('[data-session="w2"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  assert.equal(root.querySelector('[data-session="w4"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:empty"]') });
   assert.equal(root.querySelector('[data-folder-node="sub-empty"]'), null);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:time"]') });
@@ -4035,6 +4037,7 @@ test('定稿分区树交互：聚焦按日分组、重复日期合并、空子�
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="reset-view"]') });
   assert.equal(root.querySelector('.sidebar-tree').dataset.density, '');
   assert.equal(root.querySelector('.sidebar-tree').dataset.showTime, 'true');
+  assert.equal(root.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
   assert.ok(root.querySelector('[data-folder-node="sub-empty"]'));
 
   // 宿主无可见设置按钮且提供回调时，在「…」底部提供备用「打开宿主设置」入口
@@ -4113,19 +4116,23 @@ test('分区树顶栏「列表」页签：面板内按日平铺展示、隐藏�
   assert.ok(root.querySelector('.pt-alt'));
   assert.equal(root.querySelector('details'), null, '列表视图平铺展示，不渲染分区折叠容器');
 
-  // 2. 按日分组与排序：运行中居「今天」首位，非今日行尾重复日期自动弱隐
+  // 2. 按日分组与排序：运行中居「今天」首位；默认不隐藏行尾日期，开启合并重复日期后非今日行尾重复日期弱隐
   const dateHeaders = root.querySelectorAll('.pt-date').map((el) => el.textContent);
   assert.equal(dateHeaders[0], '今天');
   assert.ok(dateHeaders.includes('昨天'));
   const orderedIds = root.querySelectorAll('.tree-session').map((el) => el.dataset.session);
   assert.deepEqual(orderedIds, ['s-run', 's-t1', 's-t2', 's-y1', 's-old']);
   assert.equal(root.querySelector('[data-session="s-t1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
-  assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
-  assert.equal(root.querySelector('[data-session="s-old"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  assert.equal(root.querySelector('[data-session="s-old"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
 
-  // 3. 通过「…」->「会话排序」子菜单按标题排序时隐藏日期眉标并恢复行尾时间显示
+  // 3. 通过「…」开启合并重复日期后弱隐非今日日期；切换按标题排序时隐藏日期眉标并恢复行尾时间显示
   h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
   assert.equal(pop.querySelector('[data-tree-action="collapse-all"]'), null, '列表模式选项菜单隐藏分区展开/折叠项');
+  h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="toggle:merge"]') });
+  assert.equal(root.querySelector('[data-session="s-t1"]').querySelector('.pt-right').classList.contains('pt-repeat'), false);
+  assert.equal(root.querySelector('[data-session="s-y1"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  assert.equal(root.querySelector('[data-session="s-old"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="open-sort-submenu"]') });
   h.emit(root, 'click', { target: pop.querySelector('[data-pt-op="sort:title"]') });
   assert.equal(root.querySelectorAll('.pt-date').length, 0);
@@ -4911,4 +4918,49 @@ test('侧栏回归：批量移动别名分区与刷新、Windows 路径退出聚
   controller.dispose();
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
+});
+
+test('合并重复日期默认取消勾选：旧缓存未显式勾选时不沿用 true，手动勾选后持久生效', (t) => {
+  const h = domHarness(t);
+  nativeSidebar(h);
+  const clock = sessionClock(t);
+  const data = {
+    activeProject: 'proj-a',
+    activeConversationId: 'w1',
+    projectLabels: { 'proj-a': 'alpha-space' },
+    taxonomy: taxonomy({ folders: [folder('sec-1', null, { projectKey: 'proj-a', name: '分区一', sortOrder: 0 })] }),
+    sessions: [
+      session('w1', { title: '今日对话', projectKey: 'proj-a', folderId: 'sec-1', updatedAtMs: clock.recent }),
+      session('w2', { title: '昨日甲', projectKey: 'proj-a', folderId: 'sec-1', updatedAtMs: clock.week }),
+      session('w3', { title: '昨日乙', projectKey: 'proj-a', folderId: 'sec-1', updatedAtMs: clock.week - 60_000 })
+    ]
+  };
+
+  // 1. 历史版本未显式切换、仅随其他偏好保存的 mergeRepeatDates: true，升级后保持默认关闭
+  h.win.localStorage.setItem(sidebar.SIDEBAR_PREFS_STORAGE_KEY, JSON.stringify({
+    layoutMode: 'tree',
+    sortMode: 'default',
+    showTime: true,
+    mergeRepeatDates: true,
+    showEmptyFolders: true,
+    density: 'tight'
+  }));
+  const first = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'tree', initialData: data });
+  const firstRoot = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.equal(firstRoot.querySelector('.sidebar-tree').dataset.density, 'tight', '其他已保存偏好应继续保留');
+  assert.equal(firstRoot.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), false, '历史隐式 true 不应继续隐藏日期');
+
+  // 2. 用户在新版本显式勾选「合并重复日期」后写入显式标记，重新挂载应保持开启
+  h.emit(firstRoot, 'click', { target: firstRoot.querySelector('[data-tree-action="toggle-options-menu"]') });
+  h.emit(firstRoot, 'click', { target: firstRoot.querySelector('.pt-pop').querySelector('[data-pt-op="toggle:merge"]') });
+  assert.equal(firstRoot.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true);
+  const saved = JSON.parse(h.win.localStorage.getItem(sidebar.SIDEBAR_PREFS_STORAGE_KEY));
+  assert.equal(saved.mergeRepeatDates, true);
+  assert.equal(saved.mergeRepeatDatesExplicit, true);
+  first.dispose();
+
+  const second = new sidebar.SidebarSwitcherController({ sidebarBadgesEnabled: false, defaultSidebarViewMode: 'tree', initialData: data });
+  h.cleanup.push(() => second.dispose());
+  const secondRoot = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.equal(secondRoot.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true, '显式开启后的偏好应在重启后生效');
 });

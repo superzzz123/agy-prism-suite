@@ -2783,7 +2783,8 @@ export class SidebarSwitcherController {
   private treeLayoutMode: SidebarTreeLayoutMode = 'tree';
   private treeSortMode: SidebarTreeSortMode = 'default';
   private showTime = true;
-  private mergeRepeatDates = true;
+  private mergeRepeatDates = false;
+  private mergeRepeatDatesExplicit = false;
   private showEmptyFolders = true;
   private treeDensity: SidebarTreeDensity = '';
   private treeStatusFilters = new Set<ProjectQuickStatusKey>();
@@ -3801,7 +3802,14 @@ export class SidebarSwitcherController {
       if (parsed.layoutMode === 'tree' || parsed.layoutMode === 'list') this.treeLayoutMode = parsed.layoutMode;
       if (parsed.sortMode === 'default' || parsed.sortMode === 'recent' || parsed.sortMode === 'title') this.treeSortMode = parsed.sortMode;
       if (typeof parsed.showTime === 'boolean') this.showTime = parsed.showTime;
-      if (typeof parsed.mergeRepeatDates === 'boolean') this.mergeRepeatDates = parsed.mergeRepeatDates;
+      if (typeof parsed.mergeRepeatDates === 'boolean') {
+        // 历史版本默认开启合并重复日期，修改其他视图偏好时会把旧默认值 true 写入本地存储；
+        // 仅在旧存储显式关闭，或新版本手动切换过该项时沿用存储值。
+        if (!parsed.mergeRepeatDates || parsed.mergeRepeatDatesExplicit === true) {
+          this.mergeRepeatDates = parsed.mergeRepeatDates;
+        }
+      }
+      if (parsed.mergeRepeatDatesExplicit === true) this.mergeRepeatDatesExplicit = true;
       if (typeof parsed.showEmptyFolders === 'boolean') this.showEmptyFolders = parsed.showEmptyFolders;
       if (parsed.density === '' || parsed.density === 'tight' || parsed.density === 'spacious') this.treeDensity = parsed.density;
     } catch { /* 忽略本地存储读取异常 */ }
@@ -3843,6 +3851,7 @@ export class SidebarSwitcherController {
         sortMode: this.treeSortMode,
         showTime: this.showTime,
         mergeRepeatDates: this.mergeRepeatDates,
+        mergeRepeatDatesExplicit: this.mergeRepeatDatesExplicit,
         showEmptyFolders: this.showEmptyFolders,
         density: this.treeDensity
       }));
@@ -4205,7 +4214,8 @@ export class SidebarSwitcherController {
     this.treeLayoutMode = 'tree';
     this.treeSortMode = 'default';
     this.showTime = true;
-    this.mergeRepeatDates = true;
+    this.mergeRepeatDates = false;
+    this.mergeRepeatDatesExplicit = false;
     this.showEmptyFolders = true;
     this.treeDensity = '';
     this.fifoStableOrder = false;
@@ -5076,6 +5086,7 @@ export class SidebarSwitcherController {
         this.saveSidebarPrefs();
       } else if (value === 'merge') {
         this.mergeRepeatDates = !this.mergeRepeatDates;
+        this.mergeRepeatDatesExplicit = true;
         this.saveSidebarPrefs();
       } else if (value === 'empty') {
         this.showEmptyFolders = !this.showEmptyFolders;
@@ -6172,7 +6183,7 @@ export class SidebarSwitcherController {
         }
       }
       const parentTitle = session.forkedFromConversationId ? titleById.get(session.forkedFromConversationId) : undefined;
-      // 按日分组时，非今日（昨天/2天前/MM/DD）已由上方日期眉标交代，默认弱隐行尾重复日期，悬停/聚焦/当前行仍显露。
+      // 按日分组时，非今日（昨天/2天前/MM/DD）已由上方日期眉标交代；开启「合并重复日期」时弱隐行尾重复日期，悬停/聚焦/当前行仍显露。
       const hideDate = groupByDay && !isLive && isRepeatableDateDisplay(display);
       chunks.push(this.rowHtml(session, this.selected.has(session.conversationId), undefined, true, { parentTitle }, { repeatDate: hideDate, keywords }));
     }
