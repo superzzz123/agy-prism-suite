@@ -1387,11 +1387,13 @@ test('#68 首屏预拉：300ms 合并缓存、原生 rfd Fiber 和后端项目�
     projectLabels: { p: '后端新名称', backend: '后端项目' } } });
   const data = h.instances.get('SidebarSwitcherController').data;
   assert.deepEqual(data.projectLabels, { cached: '缓存项目', p: '后端新名称', host: '宿主项目', scroll: '滚动容器', boundary: '三十层内', backend: '后端项目' });
+  assert.deepEqual(data.hostProjects, ['host', 'scroll'], '应同步提取宿主侧栏活跃项目键用于透出 0 会话新项目');
   assert.equal(data.activeConversationId, 'conversation-a'); assert.equal({}.polluted, undefined);
   assert.equal(sidebar.__reactFiber$rfd.memoizedProps.items, items);
   sidebar.remove(); scroll.remove();
   await h.win.__agyPrismLayer2RunAction({ type: 'switcher_sessions_result', data: { ok: true, taxonomy: taxonomyStore() } });
   assert.deepEqual(h.instances.get('SidebarSwitcherController').data.projectLabels, data.projectLabels);
+  assert.deepEqual(h.instances.get('SidebarSwitcherController').data.hostProjects, ['host', 'scroll'], '侧栏暂未命中 Fiber 时应保留已有宿主活跃项目列表');
   h.flush(300); assert.equal(h.requests.filter((r) => r.type === 'list_switcher_sessions').length, 1);
 });
 

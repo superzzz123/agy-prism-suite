@@ -4964,3 +4964,141 @@ test('合并重复日期默认取消勾选：旧缓存未显式勾选时不沿�
   const secondRoot = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
   assert.equal(secondRoot.querySelector('[data-session="w3"]').querySelector('.pt-right').classList.contains('pt-repeat'), true, '显式开启后的偏好应在重启后生效');
 });
+
+test('插件侧栏支持直接添加项目：顶栏按钮/项目菜单/空态触发原生按钮、新增 0 会话项目即时透出并自动切至新项目', async (t) => {
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const clock = sessionClock(t);
+
+  // 宿主原生侧栏顶栏包含 sidebar-add-project-button（在 tree 模式下被浮层遮盖，但 DOM 仍可被插件直调）
+  const header = h.doc.createElement('div');
+  header.setAttribute('data-testid', 'section-header');
+  const addBtn = h.doc.createElement('button');
+  addBtn.setAttribute('data-testid', 'sidebar-add-project-button');
+  let nativeAddClicks = 0;
+  addBtn.click = () => { nativeAddClicks += 1; };
+  header.appendChild(addBtn);
+  anchor.prepend(header);
+
+  const uuidA = 'aaaaaaaa-1111-4222-8333-444444444444';
+  const uuidNew = 'bbbbbbbb-1111-4222-8333-555555555555';
+  const fiberItems = [{ id: `header-${uuidA}`, projectId: uuidA, label: 'alpha-space' }];
+  anchor.__reactFiber$test = { memoizedProps: { items: fiberItems }, return: null };
+
+  const toasts = [];
+  let refreshCount = 0;
+  const createdSessions = [];
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: {
+      activeProject: uuidA,
+      activeConversationId: 's1',
+      projectLabels: { [uuidA]: 'alpha-space' },
+      hostProjects: [uuidA],
+      taxonomy: taxonomy({ folders: [folder('f1', null, { projectKey: uuidA, name: '分区一' })] }),
+      sessions: [session('s1', { title: '已有会话', projectKey: uuidA, folderId: 'f1', updatedAtMs: clock.recent })]
+    },
+    onNewSession: (payload) => { createdSessions.push(payload); },
+    onCreateFolder: () => true,
+    onRequestRefresh: () => { refreshCount += 1; },
+    onShowToast: (msg) => { toasts.push(msg); }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  const pop = root.querySelector('.pt-pop');
+
+  // 1. 顶栏直达「添加项目」按钮：停留在分区树模式直接触发宿主新建项目按钮，无需切回原生列表
+  const topAddBtn = root.querySelector('.pt-actions').querySelector('[data-tree-action="add-project"]');
+  assert.ok(topAddBtn, '顶栏右侧操作区应提供「添加项目」按钮');
+  h.emit(root, 'click', { target: topAddBtn });
+  assert.equal(nativeAddClicks, 1, '点击顶栏按钮应直接触发宿主 sidebar-add-project-button');
+  assert.equal(controller.getSidebarViewMode(), 'tree', '宿主按钮可用时应保持在分区树模式，不强切原生列表');
+
+  // 2. 模拟用户在弹窗/系统目录选择器中新增一个 0 会话、0 分区的空项目，经 window focus 回流后即时透出并切至新项目
+  fiberItems.push({ id: `header-${uuidNew}`, projectId: uuidNew, label: 'new-empty-app' });
+  h.emit(h.win, 'focus', {});
+  await flush();
+  assert.equal(controller.getProjectScope(), uuidNew, '单项目视图下新增项目后应自动切到新项目');
+  assert.equal(root.querySelector('.pt-project-name').textContent, 'new-empty-app');
+  assert.equal(root.querySelector('.pt-project').querySelector('.pt-count').textContent, '0');
+  assert.ok(root.querySelector('.pt-empty-project'), '0 会话空项目应提供快捷新建会话/新建分区入口');
+  assert.equal(toasts.filter((m) => m.includes('new-empty-app')).length, 1, '新增项目成功提示应仅弹出一次');
+  assert.ok(refreshCount >= 1, '检测到新项目后应同步刷新上层缓存');
+
+  // 点击空项目快捷「新建会话」按钮，projectKey 指向新建空项目 UUID
+  const emptyNewChatBtn = root.querySelector('.pt-empty-project').querySelector('[data-tree-action="new-session"]');
+  assert.ok(emptyNewChatBtn);
+  h.emit(root, 'click', { target: emptyNewChatBtn });
+  assert.equal(createdSessions.at(-1)?.projectKey, uuidNew);
+
+  // 3. 项目下拉菜单在单项目与「全部项目」范围下均始终提供「添加项目」项，且点击关闭菜单并触发原生按钮
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+  assert.equal(pop.hidden, false);
+  const menuAddBtn = pop.querySelector('[data-pt-op="add-project"]');
+  assert.ok(menuAddBtn, '项目下拉菜单应包含「添加项目」操作');
+  assert.equal(menuAddBtn.classList.contains('pt-pop-project-row'), false);
+  h.emit(root, 'click', { target: menuAddBtn });
+  assert.equal(pop.hidden, true, '点击菜单「添加项目」后应关闭菜单');
+  assert.equal(nativeAddClicks, 2);
+
+  controller.setProjectScope('all');
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+  assert.ok(pop.querySelector('[data-pt-op="add-project"]'), '「全部项目」模式下下拉菜单也应保留「添加项目」');
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+
+  // 4. buildSidebarProjectGroups 在无筛选时保留 0 会话 hostProjects，搜索筛选时自动过滤空项目
+  const groupsNoFilter = buildSidebarProjectGroups([], [], {
+    hostProjects: [uuidNew],
+    projectLabels: { [uuidNew]: 'new-empty-app' }
+  });
+  assert.equal(groupsNoFilter.length, 1);
+  assert.equal(groupsNoFilter[0].projectKey, uuidNew);
+  assert.equal(groupsNoFilter[0].label, 'new-empty-app');
+  const groupsWithFilter = buildSidebarProjectGroups([], [], {
+    hostProjects: [uuidNew],
+    projectLabels: { [uuidNew]: 'new-empty-app' },
+    filterQuery: 'nonexistent'
+  });
+  assert.equal(groupsWithFilter.length, 0, '搜索过滤态下无匹配会话的空项目不应干扰结果');
+
+  // 5. fallback 按钮命中（无 data-testid 时按 aria-label 命中）与内联表单自动让位
+  addBtn.remove();
+  const fallbackBtn = h.doc.createElement('button');
+  fallbackBtn.setAttribute('aria-label', '新建项目');
+  let fallbackClicks = 0;
+  fallbackBtn.click = () => {
+    fallbackClicks += 1;
+    const inlineInput = h.doc.createElement('input');
+    anchor.appendChild(inlineInput);
+    h.doc.activeElement = inlineInput;
+  };
+  header.appendChild(fallbackBtn);
+  assert.equal(controller.triggerAddProject(), true);
+  assert.equal(fallbackClicks, 1, '无 data-testid 时应回退命中中文 aria-label 按钮');
+  h.tick(90);
+  assert.equal(controller.getSidebarViewMode(), 'native', '若宿主在原生侧栏内展开内联输入框，应自动让位至原生列表避免被遮挡');
+
+  // 6. 宿主侧栏彻底无可用新建项目按钮时：自动切至原生列表并给出明确提示，不留死按钮
+  fallbackBtn.remove();
+  controller.setSidebarViewMode('tree');
+  const prevToastCount = toasts.length;
+  assert.equal(controller.triggerAddProject(), false);
+  assert.equal(controller.getSidebarViewMode(), 'native');
+  assert.equal(toasts.length, prevToastCount + 1);
+  assert.match(toasts.at(-1), /添加项目/);
+
+  // 7. 无项目无会话空态提供可点击「添加项目」按钮，且卸载彻底清空全部计时器与监听
+  controller.setSidebarViewMode('tree');
+  controller.setData({ sessions: [], hostProjects: [], activeProject: '', taxonomy: taxonomy() });
+  let customAddCalls = 0;
+  controller.updateOptions({ onAddProject: () => { customAddCalls += 1; return true; } });
+  const emptyAddBtn = root.querySelector('.tree-scroll').querySelector('[data-tree-action="add-project"]');
+  assert.ok(emptyAddBtn, '空态应提供「添加项目」快捷入口');
+  h.emit(root, 'click', { target: emptyAddBtn });
+  assert.equal(customAddCalls, 1);
+
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
+});

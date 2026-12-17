@@ -2,6 +2,8 @@
 // 统一管理 v2.34–v2.40+ 宿主前端锚点，避免选择器散落各模块并在宿主发版时快速回归诊断。
 // 严格遵循合规红线：仅做只读 DOM 探测，不修改客户端本体，不触碰宿主全局容器定位属性。
 
+import { UUID_PROJECT_KEY_RE, isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
+
 export type HostSelectorTier = 'primary' | 'fallback' | 'structural';
 
 export interface HostSelectorSpec {
@@ -194,7 +196,28 @@ export const HOST_SELECTORS = {
     sinceVersion: '2.38',
     notes: '侧栏顶部新建项目触发按钮（位于 customize-sidebar-button 左侧）',
     primary: ['[data-testid="sidebar-add-project-button"]'],
-    fallback: [],
+    fallback: [
+      'button[aria-label="New Project"]',
+      'button[aria-label="Add Project"]',
+      'button[aria-label="Add project"]',
+      'button[aria-label="Create New Project"]',
+      'button[aria-label="新建项目"]',
+      'button[aria-label="添加项目"]',
+      'button[aria-label="新增项目"]',
+      'button[aria-label="新建專案"]',
+      'button[aria-label="添加專案"]',
+      'button[aria-label="新增專案"]',
+      'button[title="New Project"]',
+      'button[title="Add Project"]',
+      'button[title="Add project"]',
+      'button[title="Create New Project"]',
+      'button[title="新建项目"]',
+      'button[title="添加项目"]',
+      'button[title="新增项目"]',
+      'button[title="新建專案"]',
+      'button[title="添加專案"]',
+      'button[title="新增專案"]'
+    ],
     structural: []
   },
   customWindowControls: {
@@ -540,4 +563,98 @@ export function probeHostCompatSnapshot(doc: ParentNode | null | undefined): Hos
     hasPluginRowGroup: Boolean(byId.get('sidebarPluginRow')?.matched),
     hasNativeScrollTop: Boolean(byId.get('scrollTopButton')?.matched)
   };
+}
+
+const NON_PROJECT_HEADER_ID_RE =
+  /^(?:(?:__unassigned__|unassigned|no[-_]?project|ungrouped|pinned|starred|archived|working|inbox|recent|today|yesterday|older|this[-_]?week|last[-_]?7[-_]?days|running|waiting|idle|error|stalled)$|(?:status|date|time|group)[-_:])/i;
+const FORBIDDEN_HOST_PROJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** 从宿主原生侧栏虚拟列表只读提取的项目标题与活跃项目键集合。 */
+export interface ExtractedHostSidebarProjects {
+  labels: Record<string, string>;
+  projectKeys: string[];
+}
+
+/**
+ * 只读提取宿主原生侧栏虚拟列表中的项目标题与活跃项目键（不依赖当前视口是否渲染分组头），
+ * 支持透出新建且尚无会话的 0 会话项目，同时排除时间/状态/置顶/未归属等非项目分组头。
+ */
+export function extractHostSidebarProjects(
+  doc: ParentNode | null | undefined = typeof document !== 'undefined' ? document : null
+): ExtractedHostSidebarProjects {
+  const labels: Record<string, string> = Object.create(null);
+  const projectKeys: string[] = [];
+  const seenKeys = new Set<string>();
+  if (!doc || typeof doc.querySelectorAll !== 'function') return { labels, projectKeys };
+
+  const seeds = new Set<HTMLElement>();
+  for (const container of doc.querySelectorAll<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]')) {
+    seeds.add(container);
+    const row = container.querySelector<HTMLElement>('[data-testid="conversation-row-sidebar"]');
+    if (row) seeds.add(row);
+    // 所有项目折叠或仅有 0 会话空项目时无对话行 DOM，补采一个非插件子元素以触达虚拟列表 Fiber。
+    if (!row && typeof container.querySelectorAll === 'function') {
+      for (const candidate of container.querySelectorAll<HTMLElement>('[data-index], [role="listitem"], [data-testid*="project"], button')) {
+        if (!candidate.closest?.('[id^="agy-prism-"]')) {
+          seeds.add(candidate);
+          break;
+        }
+      }
+    }
+  }
+  if (seeds.size === 0 && typeof doc.querySelector === 'function') {
+    const fallbackRow = doc.querySelector<HTMLElement>('[data-testid="conversation-row-sidebar"]');
+    if (fallbackRow) seeds.add(fallbackRow);
+  }
+
+  for (const element of seeds) {
+    const fiberKey = Object.keys(element).find((name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'));
+    let fiber = fiberKey ? (element as unknown as Record<string, unknown>)[fiberKey] as Record<string, unknown> | null : null;
+    for (let depth = 0; fiber && depth < 30; depth++) {
+      const items = (fiber.memoizedProps as { items?: unknown } | undefined)?.items;
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const itemType = typeof rec.type === 'string' ? rec.type.toLowerCase() : '';
+          if (itemType === 'conversation' || itemType === 'session' || itemType === 'item' || itemType === 'row') continue;
+          const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
+          // 排除带普通 id（非 header- 前缀）的行项，避免把会话标题误写入项目名映射。
+          if (rawId && !rawId.startsWith('header-')) continue;
+          const explicitProjectId = typeof rec.projectId === 'string' ? rec.projectId.trim() : '';
+          const rawKey = explicitProjectId || (rawId.startsWith('header-') ? rawId.slice(7).trim() : '');
+          if (!rawKey || FORBIDDEN_HOST_PROJECT_KEYS.has(rawKey)) continue;
+          const id = normalizeUuidProjectKey(rawKey);
+          if (!id || FORBIDDEN_HOST_PROJECT_KEYS.has(id)) continue;
+          const label = (
+            typeof rec.label === 'string'
+              ? rec.label
+              : typeof rec.name === 'string'
+                ? rec.name
+                : typeof rec.title === 'string'
+                  ? rec.title
+                  : ''
+          ).trim();
+          if (label) {
+            labels[rawKey] = label;
+            if (id !== rawKey) labels[id] = label;
+          }
+          const isExplicitProjectType =
+            itemType === 'project'
+            || itemType === 'project-header'
+            || itemType === 'project_header'
+            || itemType === 'workspace';
+          const isRealProject =
+            !NON_PROJECT_HEADER_ID_RE.test(id)
+            && (UUID_PROJECT_KEY_RE.test(id) || Boolean(explicitProjectId) || isExplicitProjectType || isPathLikeProjectKey(id));
+          if (isRealProject && !seenKeys.has(id)) {
+            seenKeys.add(id);
+            projectKeys.push(id);
+          }
+        }
+      }
+      fiber = fiber.return as Record<string, unknown> | null;
+    }
+  }
+  return { labels, projectKeys };
 }

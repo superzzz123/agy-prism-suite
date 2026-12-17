@@ -1,7 +1,8 @@
 import type { PrismAccentPreset, PrismMotionLevel, PrismThemeMode, ProjectFolderNode, QuickSwitcherShortcut, QuoteChipItem, RadarSessionState, SessionTaxonomyStore, WorkspaceTreeEntry, WorkspaceTreeResult } from '../shared/types.js';
 import { UUID_PROJECT_KEY_RE, isPathLikeProjectKey, normalizeUuidProjectKey, normalizeWorkspacePathKey } from '../shared/path-key.js';
 import { cdpT, getCdpLocale, isCdpEnglish } from '../i18n/cdp-i18n.js';
-import { queryHostSelector } from './host-selectors.js';
+import { HOST_SELECTORS, extractHostSidebarProjects, queryHostSelector, type ExtractedHostSidebarProjects } from './host-selectors.js';
+export { extractHostSidebarProjects, type ExtractedHostSidebarProjects };
 import {
   buildNativeSidebarRowCss,
   resolveLayer2SurfacePalette,
@@ -185,6 +186,8 @@ export function isNativeSidebarCustomizeSelection(target: EventTarget | null | u
   if (tid === 'filter-sort-by' || tid === 'customize-group-by' || tid === 'customize-advanced-trigger') return false;
   return true;
 }
+
+const FORBIDDEN_PROJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * 动态探测侧栏分区树浮层的安全 z-index：
@@ -383,7 +386,7 @@ export interface SidebarSwitcherThemeOverride extends QuickLookThemeOverride {}
 export interface SidebarSwitcherDataPayload {
   sessions?: readonly SwitcherSessionItem[]; taxonomy?: SessionTaxonomyStore | null; activeProject?: string; rootDir?: string;
   files?: readonly WorkspaceTreeEntry[]; fileTree?: WorkspaceTreeResult; projectLabels?: Record<string, string>;
-  projectAliases?: Record<string, string>; activeConversationId?: string;
+  projectAliases?: Record<string, string>; hostProjects?: readonly string[]; activeConversationId?: string;
 }
 
 /** 所有业务写入通过回调交给上层，控制器只管理界面状态。@author wangrong */
@@ -437,6 +440,7 @@ export interface SidebarSwitcherOptions {
   onOpenFile?: (request: QuickLookOpenRequest) => void | Promise<void>;
   onRequestFiles?: (request: { rootDir: string; relDir: string }) => void | Promise<void>;
   onOpenSettings?: () => void | Promise<void>;
+  onAddProject?: () => boolean | void | Promise<boolean | void>;
   onShowToast?: (message: string) => void;
 }
 
@@ -738,7 +742,7 @@ export function buildProjectFolderTree(
 
 /** 聚合项目别名并按查询裁剪目录树，计数始终只包含可见结果。@author wangrong */
 export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[], sessions: readonly SwitcherSessionItem[], options: {
-  taxonomy?: SessionTaxonomyStore | null; activeProject?: string; projectLabels?: Record<string, string>; projectAliases?: Record<string, string>; filterQuery?: string;
+  taxonomy?: SessionTaxonomyStore | null; activeProject?: string; projectLabels?: Record<string, string>; projectAliases?: Record<string, string>; hostProjects?: readonly string[]; filterQuery?: string;
 } = {}): SidebarProjectGroup[] {
   const labels = inferProjectLabels(sessions, options.projectLabels);
   const canonical = projectKeyResolver(sessions, labels, options.projectAliases);
@@ -747,6 +751,12 @@ export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[],
   for (const folder of folders) { const key = canonical(folder.projectKey); const items = projectFolders.get(key) ?? []; items.push(folder); projectFolders.set(key, items); }
   for (const session of sessions) { const key = canonical(sessionProjectKey(session)); const items = projectSessions.get(key) ?? []; items.push(session); projectSessions.set(key, items); }
   const keys = new Set([...projectFolders.keys(), ...projectSessions.keys()]);
+  for (const rawHostProject of options.hostProjects ?? []) {
+    const clean = typeof rawHostProject === 'string' ? rawHostProject.trim() : '';
+    if (!clean) continue;
+    const key = canonical(clean);
+    if (key) keys.add(key);
+  }
   if (options.activeProject) keys.add(canonical(options.activeProject));
   const query = options.filterQuery?.trim() ?? '';
   let matching: Set<string> | null = null;
@@ -1708,6 +1718,7 @@ const SPACE_ICON_PATHS = {
   ptWork: '<rect x="2.3" y="6.6" width="19.4" height="14" rx="3" fill="currentColor" fill-opacity=".09"></rect><path d="M8 6.4V5c0-1.25 1-2 2.2-2h3.6C15 3 16 3.75 16 5v1.4M2.5 11.2c5.2 2.6 13.8 2.6 19 0M12 12.9v2.2"></path>',
   ptIncident: '<path d="M3 11.8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5V17.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-5.7Z" fill="currentColor" fill-opacity=".06"></path><path d="M3 12h4.4l2.6-4.1 3.8 8.2 2.6-4.1H21"></path>',
   ptFolder: '<path d="M2.3 6A2 2 0 0 1 4.4 4h5l2.3 2.5h7.9c1.2 0 2.1.8 2.1 2v9.2c0 1.2-.9 2.1-2.1 2.1H4.4a2.1 2.1 0 0 1-2.1-2.1Z" fill="currentColor" fill-opacity=".09"></path>',
+  ptFolderPlus: '<path d="M2.3 6A2 2 0 0 1 4.4 4h5l2.3 2.5h7.9c1.2 0 2.1.8 2.1 2v9.2c0 1.2-.9 2.1-2.1 2.1H4.4a2.1 2.1 0 0 1-2.1-2.1Z" fill="currentColor" fill-opacity=".09"></path><path d="M12 10.5v5.4M9.3 13.2h5.4"></path>',
   ptFolderOpen: '<path d="M2.4 17.8V6.3c0-1.3.8-2.2 2-2.2h5.1l2.4 2.6h6.5c1.5 0 2 .7 2 2v1.1"></path><path d="M2.45 17.7 5 10.9c.22-.63.7-1.05 1.5-1.05h14.3c1.1 0 1.65.77 1.3 1.8l-2.32 6.8a2.1 2.1 0 0 1-2 1.43H4.2c-1.28 0-2.17-.96-1.75-2.18Z" fill="currentColor" fill-opacity=".14"></path>',
   ptFocus: '<path d="M8.8 4H5.5A1.5 1.5 0 0 0 4 5.5v3.3M15.2 4h3.3A1.5 1.5 0 0 1 20 5.5v3.3M20 15.2v3.3a1.5 1.5 0 0 1-1.5 1.5h-3.3M8.8 20H5.5A1.5 1.5 0 0 1 4 18.5v-3.3"></path><circle cx="12" cy="12" r="2.6"></circle>',
   ptBack: '<path d="M3 12h18M10 5l-7 7 7 7"></path>',
@@ -2290,6 +2301,8 @@ function sidebarCss(
     .tree-folder-pager:hover .pager-progress,.tree-folder-pager:focus-within .pager-progress{display:inline}
     /* 空态与高亮词 */
     .pt-empty{height:100%;min-height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--pt-muted);font-size:13px;padding:20px}
+    .pt-empty.pt-empty-project{height:auto;min-height:112px;padding:22px 16px 16px}
+    .pt-empty-actions{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
     .pt-empty svg{margin-bottom:4px;opacity:.75}
     .tree-panel mark{color:var(--pt-mark-fg);border-radius:3px;background:var(--pt-mark-bg);padding:0 1px}
     /* 统一弹出菜单 .pt-pop：项目菜单 274px 四列齐排，选项菜单含行间距分段选择 */
@@ -2459,7 +2472,7 @@ function sidebarCss(
     .sidebar-tree[data-width-tier=xs] .tree-session .pt-right:not(.running):not(.pt-status-live),.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip,.sidebar-tree[data-width-tier=xs] .psf-chip .psf-label{display:none}
     .sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag,.sidebar-tree[data-width-tier=sm] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=md] .tree-session .session-mark,.sidebar-tree[data-width-tier=md] .tree-session .tag{display:none}
-    @container sidebar-tree (max-width: 219px){.tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label{display:none}.psf-chip{padding:0 4px}}
+    @container sidebar-tree (max-width: 219px){.tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label,.pt-actions [data-tree-action="add-project"]{display:none}.psf-chip{padding:0 4px}}
     @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
     @container sidebar-tree (max-width: 245px){.psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}.psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 4px}}
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
@@ -2762,6 +2775,10 @@ export class SidebarSwitcherController {
   private locateSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeCustomizeSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeCustomizeResyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private addProjectInlineCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private addProjectFocusResyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAddProject: { beforeKeys: Set<string>; expiresAtMs: number } | null = null;
+  private lastHostProjectsSig = '';
   private locatePulseRow: HTMLElement | null = null;
   private treeFilterOpenState: {
     closedFolders: Set<string>;
@@ -2853,6 +2870,7 @@ export class SidebarSwitcherController {
     this.listen(document, 'pointerup', () => this.releaseTreePointer(true), true);
     this.listen(document, 'pointercancel', () => this.releaseTreePointer(), true);
     this.listen(window, 'blur', () => { this.composing = false; this.releaseTreePointer(); this.finishDrag(); this.hideNativeRowTooltip(); });
+    this.listen(window, 'focus', () => this.onHostWindowFocus());
     // Leading+Trailing 50ms 节流：首次 resize 立即同步更新几何，连续拖拽窗口合并尾帧避免高频强回流。
     this.listen(window, 'resize', () => {
       if (this.resizeThrottleTimer === null) {
@@ -3331,6 +3349,9 @@ export class SidebarSwitcherController {
     const rootDir = payload.rootDir ?? payload.fileTree?.rootDir ?? this.data.rootDir;
     if (rootDir !== this.data.rootDir) { this.fileEntries.clear(); this.openFiles.clear(); }
     this.data = { ...this.data, ...payload, rootDir };
+    if (Array.isArray(payload.hostProjects)) {
+      this.lastHostProjectsSig = this.buildHostProjectsSignature(payload.hostProjects, this.data.projectLabels ?? {});
+    }
     const nextActiveId = (this.data.activeConversationId ?? '').trim();
     const activeChanged = Object.hasOwn(payload, 'activeConversationId') && nextActiveId !== prevActiveId;
     if (Array.isArray(payload.sessions)) this.dataLoaded = true;
@@ -3424,6 +3445,13 @@ export class SidebarSwitcherController {
     this.syncSidebarBadges();
     if (!this.composing) this.renderSwitcher();
     this.ensureEdge(); this.renderEdge(); this.syncSidebarTreeGeometry(); this.renderSidebarTree();
+    if (this.pendingAddProject && (Array.isArray(payload.hostProjects) || Array.isArray(payload.sessions))) {
+      const candidateKeys = [
+        ...(this.data.hostProjects ?? []),
+        ...(this.data.sessions ?? []).map((item) => sessionProjectKey(item)).filter(Boolean)
+      ];
+      this.resolvePendingAddProject(candidateKeys, this.data.projectLabels ?? {});
+    }
   }
 
   updateOptions(opts: Partial<SidebarSwitcherOptions>): void {
@@ -3630,6 +3658,7 @@ export class SidebarSwitcherController {
         + `<div class="pt-bar">`
         + `<button type="button" class="pt-project" data-tree-action="toggle-project-menu" aria-haspopup="true" aria-expanded="false" title="${escapeHtml(cdpT('选择项目', 'Select project'))}"><span class="pt-brand-wrap">${projectBrandSvg(19, 19)}</span><span class="pt-project-name"></span><span class="pt-count">0</span>${ptIcon('ptDown', 14, 'pt-v')}</button>`
         + `<div class="pt-actions">`
+        + `<button type="button" class="pt-icon" data-tree-action="add-project" aria-label="${escapeHtml(cdpT('添加项目', 'Add Project'))}" title="${escapeHtml(cdpT('添加项目', 'Add Project'))}">${ptIcon('ptFolderPlus', 17)}</button>`
         + `<button type="button" class="pt-icon" data-tree-action="toggle-filter" aria-label="${escapeHtml(cdpT('搜索会话', 'Search chats'))}" title="${escapeHtml(cdpT(`搜索会话  ${modHint}`, `Search chats  ${modHint}`))}" aria-expanded="false" aria-controls="tree-filter">${ptIcon('ptSearch', 17)}</button>`
         + `<button type="button" class="pt-icon" data-tree-action="locate-current" aria-label="${escapeHtml(cdpT('定位当前会话', 'Locate current chat'))}" title="${escapeHtml(cdpT('定位当前会话', 'Locate current chat'))}">${ptIcon('ptLocate', 17)}</button>`
         + `<button type="button" class="pt-icon" data-tree-action="toggle-options-menu" aria-label="${escapeHtml(cdpT('视图选项', 'View options'))}" title="${escapeHtml(cdpT('视图选项', 'View options'))}" aria-haspopup="true" aria-expanded="false">${ptIcon('ptMore', 17)}</button>`
@@ -3792,6 +3821,280 @@ export class SidebarSwitcherController {
       if (r && r.width > 0 && r.height > 0 && r.top >= rect.bottom - 8) return el;
     }
     return null;
+  }
+
+  /** 定位宿主原生侧栏中的「新建/添加项目」按钮（即使当前被分区树浮层覆盖仍可精准命中）。 */
+  private findHostAddProjectButton(): HTMLElement | null {
+    const anchor = this.sidebarAnchor?.isConnected
+      ? this.sidebarAnchor
+      : queryHostSelector<HTMLElement>(document, 'sidebarContainer', false)?.element ?? null;
+    const container = this.resolveSidebarContainer(anchor, true);
+    const isUsable = (el: HTMLElement): boolean => {
+      if (el.closest?.('[id^="agy-prism-"]')) return false;
+      if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('hidden')) return false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+        } catch {
+          // 忽略受限样式读取异常
+        }
+      }
+      return true;
+    };
+    const pickFrom = (scope: ParentNode | null, primaryOnly = false): HTMLElement | null => {
+      if (!scope || typeof scope.querySelectorAll !== 'function') return null;
+      const spec = HOST_SELECTORS.sidebarAddProjectButton;
+      const selectors = primaryOnly ? spec.primary : [...spec.primary, ...spec.fallback];
+      const candidates: HTMLElement[] = [];
+      const seen = new Set<Element>();
+      for (const selector of selectors) {
+        let list: NodeListOf<HTMLElement> | HTMLElement[] = [];
+        try {
+          list = scope.querySelectorAll<HTMLElement>(selector);
+        } catch {
+          continue;
+        }
+        for (const el of list) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          if (isUsable(el)) candidates.push(el);
+        }
+      }
+      if (!candidates.length) return null;
+      return candidates.find((el) => Boolean(el.closest?.(SIDEBAR_SECTION_HEADER_SELECTOR))) ?? candidates[0];
+    };
+    return pickFrom(anchor, false)
+      ?? (container && container !== anchor ? pickFrom(container, false) : null)
+      ?? pickFrom(document, true);
+  }
+
+  private hasVisibleNativeSidebarInlineInput(anchor: HTMLElement | null): boolean {
+    if (!anchor || typeof anchor.querySelectorAll !== 'function') return false;
+    const portalGuard = '[role="dialog"], [aria-modal="true"], dialog[open], [data-base-ui-portal], [data-radix-portal], [data-floating-ui-portal], [id^="agy-prism-"]';
+    for (const field of anchor.querySelectorAll<HTMLElement>('input, textarea, [contenteditable="true"]')) {
+      if (field.closest?.(portalGuard)) continue;
+      if (field.hasAttribute('hidden') || field.getAttribute('type') === 'hidden') continue;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(field);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+        } catch {
+          // 忽略受限样式读取异常
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private buildHostProjectsSignature(projectKeys: readonly string[], labels: Record<string, string>): string {
+    if (!projectKeys.length) return '';
+    return projectKeys.map((k) => `${k}=${labels[k] ?? ''}`).join('\0');
+  }
+
+  private collectKnownProjectKeysForAddDiff(): Set<string> {
+    const canonical = this.canonicalProject();
+    const known = new Set<string>();
+    for (const g of this.buildGroups('')) {
+      if (g.projectKey) known.add(canonical(g.projectKey));
+    }
+    const live = extractHostSidebarProjects();
+    for (const k of live.projectKeys) {
+      const ck = canonical(k);
+      if (ck) known.add(ck);
+    }
+    for (const k of this.data.hostProjects ?? []) {
+      const ck = canonical(k);
+      if (ck) known.add(ck);
+    }
+    return known;
+  }
+
+  private beginPendingAddProjectWatch(beforeKeys: Set<string>, checkInlineInput: boolean, hadInlineInputBefore: boolean): void {
+    this.pendingAddProject = { beforeKeys, expiresAtMs: Date.now() + 120_000 };
+    if (this.addProjectInlineCheckTimer !== null) {
+      clearTimeout(this.addProjectInlineCheckTimer);
+      this.addProjectInlineCheckTimer = null;
+    }
+    if (!checkInlineInput) return;
+    this.addProjectInlineCheckTimer = setTimeout(() => {
+      this.addProjectInlineCheckTimer = null;
+      if (this.disposed || this.sidebarViewMode !== 'tree') return;
+      const anchor = this.sidebarAnchor?.isConnected
+        ? this.sidebarAnchor
+        : queryHostSelector<HTMLElement>(document, 'sidebarContainer', false)?.element ?? null;
+      if (!anchor) return;
+      const portalGuard = '[role="dialog"], [aria-modal="true"], dialog[open], [data-base-ui-portal], [data-radix-portal], [data-floating-ui-portal], [id^="agy-prism-"]';
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeInlineInAnchor = Boolean(
+        activeEl
+        && typeof anchor.contains === 'function'
+        && anchor.contains(activeEl)
+        && !activeEl.closest?.(portalGuard)
+        && typeof activeEl.matches === 'function'
+        && activeEl.matches('input, textarea, [contenteditable="true"]')
+      );
+      const appearedInlineInput = !hadInlineInputBefore && this.hasVisibleNativeSidebarInlineInput(anchor);
+      if (activeInlineInAnchor || appearedInlineInput) {
+        this.setSidebarViewMode('native');
+        if (activeInlineInAnchor && activeEl?.isConnected) {
+          try { activeEl.focus(); } catch { /* 忽略焦点恢复异常 */ }
+        }
+        this.notifyLocateMessage(
+          cdpT('已切至原生列表以填写新项目，完成后可随时点「分区」切回', 'Switched to Native List to finish adding the project; click Folders anytime to return')
+        );
+      }
+    }, 80);
+  }
+
+  private resolvePendingAddProject(candidateKeys: readonly string[], labels: Record<string, string>): boolean {
+    if (!this.pendingAddProject) return false;
+    if (Date.now() > this.pendingAddProject.expiresAtMs) {
+      this.pendingAddProject = null;
+      return false;
+    }
+    const canonical = this.canonicalProject();
+    const addedRaw = candidateKeys.find((k) => {
+      const ck = canonical(k);
+      return Boolean(ck) && !this.pendingAddProject!.beforeKeys.has(ck);
+    });
+    if (!addedRaw) return false;
+    this.pendingAddProject = null;
+    const addedKey = canonical(addedRaw);
+    const mergedLabels = { ...this.projectLabels(), ...labels };
+    const addedLabel = labels[addedRaw] || resolveProjectDisplayName(addedKey, mergedLabels);
+    if (this.sidebarViewMode === 'tree') {
+      if (this.getProjectScope() !== 'all') {
+        this.setProjectScope(addedKey);
+      } else {
+        this.projectOpen.set(addedKey, true);
+        this.lastTreeHtml = '';
+        this.renderSidebarTree();
+      }
+    }
+    this.notifyLocateMessage(cdpT(`已添加项目「${addedLabel}」`, `Added project "${addedLabel}"`));
+    return true;
+  }
+
+  private schedulePendingAddProjectResync(delayMs: number): void {
+    if (this.disposed || !this.pendingAddProject) return;
+    if (Date.now() > this.pendingAddProject.expiresAtMs) {
+      this.pendingAddProject = null;
+      return;
+    }
+    if (this.addProjectFocusResyncTimer !== null) clearTimeout(this.addProjectFocusResyncTimer);
+    this.addProjectFocusResyncTimer = setTimeout(() => {
+      this.addProjectFocusResyncTimer = null;
+      if (!this.disposed) this.syncHostProjectsFromDom();
+    }, delayMs);
+  }
+
+  private onHostWindowFocus(): void {
+    if (this.disposed || !this.pendingAddProject) return;
+    if (Date.now() > this.pendingAddProject.expiresAtMs) {
+      this.pendingAddProject = null;
+      return;
+    }
+    this.syncHostProjectsFromDom();
+    this.schedulePendingAddProjectResync(350);
+  }
+
+  private syncHostProjectsFromDom(): void {
+    if (this.disposed) return;
+    if (this.pendingAddProject && Date.now() > this.pendingAddProject.expiresAtMs) {
+      this.pendingAddProject = null;
+    }
+    const live = extractHostSidebarProjects();
+    if (!live.projectKeys.length) return;
+    const sig = this.buildHostProjectsSignature(live.projectKeys, live.labels);
+    const sigChanged = sig !== this.lastHostProjectsSig;
+    if (!sigChanged && !this.pendingAddProject) return;
+
+    const mergedLabels: Record<string, string> = { ...(this.data.projectLabels ?? {}) };
+    const aliases = this.data.projectAliases;
+    const normalizedAliasPaths = aliases
+      ? new Set(Object.keys(aliases).map((k) => normalizeWorkspacePathKey(k)).filter(Boolean))
+      : null;
+    for (const [key, label] of Object.entries(live.labels)) {
+      if (!label || FORBIDDEN_PROJECT_KEYS.has(key)) continue;
+      if (aliases && Object.hasOwn(aliases, key)) continue;
+      const norm = normalizedAliasPaths ? normalizeWorkspacePathKey(key) : '';
+      if (norm && normalizedAliasPaths?.has(norm)) continue;
+      mergedLabels[key] = label;
+    }
+
+    if (sigChanged) {
+      this.lastHostProjectsSig = sig;
+      this.data = {
+        ...this.data,
+        hostProjects: live.projectKeys,
+        projectLabels: mergedLabels
+      };
+      this.lastTreeHtml = '';
+      this.renderSidebarTree();
+    }
+
+    const resolvedPending = this.resolvePendingAddProject(live.projectKeys, mergedLabels);
+    if ((sigChanged || resolvedPending) && this.options.onRequestRefresh) {
+      this.run(() => this.options.onRequestRefresh!());
+    }
+  }
+
+  /** 在插件分区树视图中直接触发宿主「添加项目」流程，并在新项目落地后自动透出并切换。 */
+  triggerAddProject(): boolean {
+    if (this.disposed) return false;
+    this.closeHeaderMenu(false);
+    this.closeProjectStatusMenu(false);
+    this.closeFolderActionMenu(false);
+    this.closeQuickMove(false);
+    this.closeIconPicker(false);
+    const beforeKeys = this.collectKnownProjectKeysForAddDiff();
+    const anchor = this.sidebarAnchor?.isConnected
+      ? this.sidebarAnchor
+      : queryHostSelector<HTMLElement>(document, 'sidebarContainer', false)?.element ?? null;
+    const hadInlineInputBefore = this.hasVisibleNativeSidebarInlineInput(anchor);
+
+    if (this.options.onAddProject) {
+      try {
+        const res = this.options.onAddProject();
+        if (res && typeof (res as Promise<unknown>).then === 'function') {
+          this.beginPendingAddProjectWatch(beforeKeys, false, hadInlineInputBefore);
+          this.run(async () => {
+            const ok = await (res as Promise<boolean | void>);
+            if (ok === false && !this.disposed) {
+              this.pendingAddProject = null;
+            }
+          });
+          return true;
+        }
+        if (res !== false) {
+          this.beginPendingAddProjectWatch(beforeKeys, false, hadInlineInputBefore);
+          return true;
+        }
+      } catch {
+        this.status(cdpT('操作未完成，请重试', 'Action failed. Please try again.'));
+        return false;
+      }
+    }
+
+    const nativeBtn = this.findHostAddProjectButton();
+    if (nativeBtn && typeof nativeBtn.click === 'function') {
+      nativeBtn.click();
+      this.beginPendingAddProjectWatch(beforeKeys, true, hadInlineInputBefore);
+      return true;
+    }
+
+    if (this.sidebarViewMode !== 'native') {
+      this.setSidebarViewMode('native');
+    }
+    this.notifyLocateMessage(
+      cdpT(
+        '当前宿主原生侧栏未显示「添加项目」按钮，已切至原生列表，请先切换为「项目」分组后添加',
+        'Host Add Project button is not available in the current native view; switched to Native List so you can group by Projects and add one'
+      )
+    );
+    return false;
   }
 
   private loadSidebarPrefs(): void {
@@ -4056,11 +4359,21 @@ export class SidebarSwitcherController {
     readout.style.top = `${Math.round(r.bottom + h < p.bottom - 6 ? r.bottom - p.top + 3 : Math.max(4, r.top - p.top - h - 3))}px`;
   }
 
+  private buildGroups(filterQuery = ''): SidebarProjectGroup[] {
+    const taxonomy = this.taxonomy();
+    return buildSidebarProjectGroups(taxonomy?.folders ?? [], this.data.sessions ?? [], {
+      taxonomy,
+      activeProject: this.data.activeProject,
+      projectLabels: this.projectLabels(),
+      projectAliases: this.data.projectAliases,
+      hostProjects: this.data.hostProjects,
+      filterQuery
+    });
+  }
+
   /** 返回当前分区树生效的项目范围（规范项目键或 'all'）。 */
   getProjectScope(): string {
-    const allGroups = buildSidebarProjectGroups(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
-    });
+    const allGroups = this.buildGroups('');
     return this.resolveEffectiveProjectScope(allGroups);
   }
 
@@ -4541,11 +4854,7 @@ export class SidebarSwitcherController {
     const body = root.querySelector<HTMLElement>('.tree-scroll')!;
     const prevScrollTop = body.scrollTop;
     const filterRestoredScroll = this.syncTreeFilterOpenState(prevScrollTop);
-    const taxonomy = this.taxonomy();
-    const labels = this.projectLabels();
-    const rawGroups = buildSidebarProjectGroups(taxonomy?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy, activeProject: this.data.activeProject, projectLabels: labels, projectAliases: this.data.projectAliases, filterQuery: ''
-    });
+    const rawGroups = this.buildGroups('');
     const effectiveScope = this.resolveEffectiveProjectScope(rawGroups);
     const isSingleProject = effectiveScope !== 'all';
     const scopedRawGroups = isSingleProject
@@ -4570,11 +4879,7 @@ export class SidebarSwitcherController {
       if (!focusExists) { this.focusedFolder = null; this.focusOrigin = null; }
     }
 
-    const baseGroups = queryFilterText
-      ? buildSidebarProjectGroups(taxonomy?.folders ?? [], this.data.sessions ?? [], {
-          taxonomy, activeProject: this.data.activeProject, projectLabels: labels, projectAliases: this.data.projectAliases, filterQuery: queryFilterText
-        })
-      : rawGroups;
+    const baseGroups = queryFilterText ? this.buildGroups(queryFilterText) : rawGroups;
     const scopedGroups = this.focusedFolder
       ? baseGroups.filter((g) => g.projectKey === this.focusedFolder!.projectKey)
       : (isSingleProject ? baseGroups.filter((g) => g.projectKey === effectiveScope) : baseGroups);
@@ -4633,6 +4938,28 @@ export class SidebarSwitcherController {
           ? `<div class="project-filter-empty"><span>${escapeHtml(cdpT(`暂无「${this.projectStatusFiltersSummary(projSelected)}」会话`, `No "${this.projectStatusFiltersSummary(projSelected)}" chats`))}</span><button type="button" data-project-status-clear="${escapeHtml(group.projectKey)}">${escapeHtml(cdpT('显示全部', 'Show all'))}</button></div>`
           : this.sidebarFolderHtml(filteredGroup, hasAnyStatusFilter || Boolean(queryFilterText), keywords, rawGroup);
         if (html) groupChunks.push(html);
+        if (
+          isSingleProject
+          && !this.focusedFolder
+          && !hasAnyStatusFilter
+          && !queryFilterText
+          && displayTree.roots.length === 0
+          && displayTree.ungrouped.length === 0
+          && (this.options.onNewSession || this.options.onCreateFolder)
+        ) {
+          const scopeKeyAttr = escapeHtml(group.projectKey);
+          const actionButtons = [
+            this.options.onNewSession
+              ? `<button type="button" data-tree-action="new-session" data-project="${scopeKeyAttr}">${escapeHtml(cdpT('新建会话', 'New Chat'))}</button>`
+              : '',
+            this.options.onCreateFolder
+              ? `<button type="button" data-tree-action="create" data-new-parent="" data-project="${scopeKeyAttr}">${escapeHtml(cdpT('新建分区', 'New Folder'))}</button>`
+              : ''
+          ].filter(Boolean).join('');
+          groupChunks.push(
+            `<div class="pt-empty pt-empty-project"><span>${escapeHtml(cdpT('当前项目暂无会话或分区', 'No chats or folders in this project yet'))}</span><div class="pt-empty-actions">${actionButtons}</div></div>`
+          );
+        }
       } else {
         const key = escapeHtml(group.projectKey);
         const filterAttr = PROJECT_STATUS_ORDER.filter((item) => projSelected.has(item)).join(',');
@@ -4676,7 +5003,9 @@ export class SidebarSwitcherController {
       ? `<p class="empty">${escapeHtml(cdpT('正在加载分区…', 'Loading folders...'))}</p>`
       : hasGlobalFilter
         ? `<div class="pt-empty">${ptIcon(this.treeQuery.trim() ? 'ptSearch' : 'ptFilter', 24)}<span>${escapeHtml(this.treeQuery.trim() ? cdpT('没有匹配的会话', 'No matching chats') : cdpT('没有符合条件的会话', 'No matching chats'))}</span><button type="button" data-tree-action="clear-filter">${escapeHtml(cdpT('清除筛选', 'Clear filter'))}</button></div>`
-        : `<p class="empty">${escapeHtml(cdpT('没有匹配的项目或会话', 'No matching projects or chats'))}</p>`;
+        : isSingleProject && useFlatList
+          ? `<div class="pt-empty">${ptIcon('ptFolder', 24)}<span>${escapeHtml(cdpT('当前项目暂无会话', 'No chats in this project yet'))}</span>${this.options.onNewSession ? `<button type="button" data-tree-action="new-session" data-project="${escapeHtml(effectiveScope)}">${escapeHtml(cdpT('新建会话', 'New Chat'))}</button>` : ''}</div>`
+          : `<div class="pt-empty">${ptIcon('ptFolderPlus', 24)}<span>${escapeHtml(cdpT('没有匹配的项目或会话', 'No matching projects or chats'))}</span><button type="button" data-tree-action="add-project">${escapeHtml(cdpT('添加项目', 'Add Project'))}</button></div>`;
 
     const nextHtml = groupChunks.length ? `${summaryBar}${groupChunks.join('')}` : emptyHtml;
     body.dataset.activeScopeProject = isSingleProject ? effectiveScope : '';
@@ -4834,9 +5163,7 @@ export class SidebarSwitcherController {
     this.headerMenuKind = kind;
     this.optionsSubmenu = null;
     this.headerMenuAnchor = trigger;
-    const rawGroups = buildSidebarProjectGroups(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
-    });
+    const rawGroups = this.buildGroups('');
     const effectiveScope = this.resolveEffectiveProjectScope(rawGroups);
     const scopedRawGroups = effectiveScope === 'all' ? rawGroups : rawGroups.filter((g) => g.projectKey === effectiveScope);
     const scopeCounts = this.aggregateStatusCounts(scopedRawGroups);
@@ -4890,7 +5217,8 @@ export class SidebarSwitcherController {
               ? `<span style="width:15px;text-align:center;flex:none">${escapeHtml(st.icon)}</span>`
               : ptIcon('ptFolder', 15);
             return projectRow(`scope:${g.projectKey}`, g.label, effectiveScope === g.projectKey, g.totalSessionCount, ico);
-          }).join('');
+          }).join('')
+        + `<hr>${item('add-project', cdpT('添加项目', 'Add Project'), false, '', ptIcon('ptFolderPlus', 15))}`;
       const extraActions: string[] = [];
       if (effectiveScope !== 'all' && this.options.onCreateFolder) {
         extraActions.push(item('create-root-folder', cdpT('新建分区', 'New Folder'), false, '', spaceIcon('plus', 15)));
@@ -5055,9 +5383,7 @@ export class SidebarSwitcherController {
     }
     if (op === 'open-sort-submenu' || op === 'close-sort-submenu') {
       this.optionsSubmenu = op === 'open-sort-submenu' ? 'sort' : null;
-      const rawGroups = buildSidebarProjectGroups(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], {
-        taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
-      });
+      const rawGroups = this.buildGroups('');
       const effectiveScope = this.resolveEffectiveProjectScope(rawGroups);
       const scopedRawGroups = effectiveScope === 'all' ? rawGroups : rawGroups.filter((g) => g.projectKey === effectiveScope);
       const scopeCounts = this.aggregateStatusCounts(scopedRawGroups);
@@ -5146,6 +5472,10 @@ export class SidebarSwitcherController {
           anchorRect: rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : null
         });
       }
+      return;
+    }
+    if (op === 'add-project') {
+      this.triggerAddProject();
       return;
     }
     if (op === 'open-host-settings') {
@@ -6523,9 +6853,7 @@ export class SidebarSwitcherController {
         this.exitFolderFocus();
         return;
       }
-      const rawGroups = buildSidebarProjectGroups(this.taxonomy()?.folders ?? [], this.data.sessions ?? [], {
-        taxonomy: this.taxonomy(), activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
-      });
+      const rawGroups = this.buildGroups('');
       const effectiveScope = this.resolveEffectiveProjectScope(rawGroups);
       const focusTarget = this.resolveCurrentSessionFocusTarget(rawGroups, effectiveScope);
       if (focusTarget) this.toggleFolderFocus(focusTarget.projectKey, focusTarget.folderId);
@@ -6610,6 +6938,7 @@ export class SidebarSwitcherController {
       this.clearUnreadInScope();
       return;
     }
+    if (action === 'add-project') { this.triggerAddProject(); return; }
     if (action === 'locate-current') { this.locateCurrentSession(); return; }
     if (action === 'toggle-filter') { this.setTreeFilterOpen(!this.treeFilterOpen); return; }
     if (action === 'clear-filter') { this.clearTreeFilter(); return; }
@@ -6929,9 +7258,7 @@ export class SidebarSwitcherController {
     const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
     if (!root) return false;
     const taxonomy = this.taxonomy();
-    const groups = buildSidebarProjectGroups(taxonomy?.folders ?? [], this.data.sessions ?? [], {
-      taxonomy, activeProject: this.data.activeProject, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases, filterQuery: ''
-    });
+    const groups = this.buildGroups('');
     let matchedGroupKey: string | null = null;
     let matchedFolderId: string | null = null;
     let matchedSessions: RankedSwitcherSession[] = [];
@@ -7271,7 +7598,7 @@ export class SidebarSwitcherController {
       if (siblingAttrChanged) this.scheduleSiblingTransitionRecheck();
       if (!relevant || this.syncQueued) return;
       this.syncQueued = true;
-      queueMicrotask(() => { this.syncQueued = false; if (!this.disposed) { this.syncSidebarBadges(); this.syncSidebarTreeGeometry(); } });
+      queueMicrotask(() => { this.syncQueued = false; if (!this.disposed) { this.syncSidebarBadges(); this.syncSidebarTreeGeometry(); this.syncHostProjectsFromDom(); } });
     });
     this.observeSidebar();
   }
@@ -8299,6 +8626,12 @@ export class SidebarSwitcherController {
       }
       return;
     }
+    if (this.pendingAddProject && ev.key === 'Enter') {
+      const targetEl = ev.target as Element | null;
+      if (!targetEl || typeof targetEl.closest !== 'function' || !targetEl.closest('[id^="agy-prism-"]')) {
+        this.schedulePendingAddProjectResync(250);
+      }
+    }
     if (matchQuickSwitcherShortcut(ev, this.options.quickSwitcherShortcut ?? 'mod+shift+k', isMac)) {
       if (this.options.quickSwitcherEnabled !== false) { ev.preventDefault(); ev.stopPropagation(); this.toggleSwitcher(); } return;
     }
@@ -8571,6 +8904,12 @@ export class SidebarSwitcherController {
    */
   private onHostNativeCustomizeClick(event: MouseEvent): void {
     if (this.disposed || event.button !== 0 || !this.treeEnabled()) return;
+    if (this.pendingAddProject) {
+      const targetEl = event.target as Element | null;
+      if (!targetEl || typeof targetEl.closest !== 'function' || !targetEl.closest('[id^="agy-prism-"]')) {
+        this.schedulePendingAddProjectResync(250);
+      }
+    }
     if (!isNativeSidebarCustomizeSelection(event.target)) return;
     const wasTreeMode = this.sidebarViewMode === 'tree';
     if (this.nativeCustomizeSyncTimer !== null) clearTimeout(this.nativeCustomizeSyncTimer);
@@ -8864,6 +9203,10 @@ export class SidebarSwitcherController {
     if (this.locateSettleTimer !== null) { clearTimeout(this.locateSettleTimer); this.locateSettleTimer = null; }
     if (this.nativeCustomizeSyncTimer !== null) { clearTimeout(this.nativeCustomizeSyncTimer); this.nativeCustomizeSyncTimer = null; }
     if (this.nativeCustomizeResyncTimer !== null) { clearTimeout(this.nativeCustomizeResyncTimer); this.nativeCustomizeResyncTimer = null; }
+    if (this.addProjectInlineCheckTimer !== null) { clearTimeout(this.addProjectInlineCheckTimer); this.addProjectInlineCheckTimer = null; }
+    if (this.addProjectFocusResyncTimer !== null) { clearTimeout(this.addProjectFocusResyncTimer); this.addProjectFocusResyncTimer = null; }
+    this.pendingAddProject = null;
+    this.lastHostProjectsSig = '';
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }
     if (this.siblingTransitionTimer !== null) { clearTimeout(this.siblingTransitionTimer); this.siblingTransitionTimer = null; }
     this.resizeThrottlePending = false;

@@ -45,6 +45,8 @@ function createFakeEl({ testid = '', className = '', tag = 'DIV', textContent = 
         if (mTest) return testid === mTest[1];
         const mClsContains = /^\[class\*="([^"]+)"\]$/.exec(s);
         if (mClsContains) return className.includes(mClsContains[1]);
+        const mTagAttr = /^([a-z]+)\[([^=\]]+)="([^"]+)"\]$/i.exec(s);
+        if (mTagAttr) return tag.toLowerCase() === mTagAttr[1].toLowerCase() && attrMap.get(mTagAttr[2]) === mTagAttr[3];
         const mAttr = /^\[([^=\]]+)="([^"]+)"\]$/.exec(s);
         if (mAttr) return attrMap.get(mAttr[1]) === mAttr[2];
         const mAttrOnly = /^\[([^=\]]+)\]$/.exec(s);
@@ -168,6 +170,44 @@ test('v2.39 侧栏原生分组/排序选择器真源与简繁中文词条完整�
     assert.ok(HOST_SELECTORS.sidebarCustomizeButton?.primary.includes('[data-testid="customize-sidebar-button"]'));
     assert.ok(HOST_SELECTORS.sidebarCustomizeMenu?.primary.includes('[data-testid="customize-sidebar-menu"]'));
     assert.ok(HOST_SELECTORS.sidebarAddProjectButton?.primary.includes('[data-testid="sidebar-add-project-button"]'));
+    assert.ok(HOST_SELECTORS.sidebarAddProjectButton?.fallback.includes('button[aria-label="New Project"]'));
+    assert.ok(HOST_SELECTORS.sidebarAddProjectButton?.fallback.includes('button[aria-label="新建项目"]'));
+
+    // fallback 选择器在无 data-testid 时平稳命中中英文按钮
+    const fallbackDoc = createFakeEl({ tag: 'DIV' });
+    const zhBtn = createFakeEl({ tag: 'BUTTON', attrs: { 'aria-label': '新建项目' } });
+    zhBtn.parentElement = fallbackDoc;
+    fallbackDoc.children.push(zhBtn);
+    const hitFallback = selectorsMod.mod.queryHostSelector(fallbackDoc, 'sidebarAddProjectButton', false);
+    assert.equal(hitFallback?.tier, 'fallback');
+    assert.equal(hitFallback?.element, zhBtn);
+
+    // extractHostSidebarProjects 透出 0 会话真实项目，排除会话行、原型键与非项目分组头
+    const sidebarDoc = createFakeEl({ tag: 'BODY' });
+    const listBox = createFakeEl({ tag: 'DIV', testid: 'conversation-list-sidebar' });
+    const headerRow = createFakeEl({ tag: 'BUTTON' });
+    const uuidNew = '11111111-2222-4333-8444-555555555555';
+    headerRow.__reactFiber$test = {
+      memoizedProps: {
+        items: [
+          { id: `header-${uuidNew}`, projectId: uuidNew, label: 'new-empty-app' },
+          { id: 'header-pinned', label: 'Pinned' },
+          { id: 'header-today', label: 'Today' },
+          { id: 'header-working', label: 'Working' },
+          { id: 'header-__unassigned__', label: 'No Project' },
+          { id: 'conv-1', projectId: uuidNew, label: 'Should ignore conversation row' },
+          { id: 'header-__proto__', label: 'evil' }
+        ]
+      },
+      return: null
+    };
+    headerRow.parentElement = listBox;
+    listBox.children.push(headerRow);
+    listBox.parentElement = sidebarDoc;
+    sidebarDoc.children.push(listBox);
+    const extracted = selectorsMod.mod.extractHostSidebarProjects(sidebarDoc);
+    assert.equal(extracted.labels[uuidNew], 'new-empty-app');
+    assert.deepEqual(extracted.projectKeys, [uuidNew], '仅应将真实项目键纳入活跃项目列表，排除 Pinned/Today/Working/No Project');
 
     const requiredKeys = [
       'Customize Sidebar', 'Group By', 'Sort By', 'Archived Only', 'Inbox Mode',

@@ -17,6 +17,7 @@ import {
 import { resolveContextTone } from '../app-ui/flask-vial.js';
 import {
   buildHostSelector,
+  extractHostSidebarProjects,
   findNativeComposerIndicatorRect,
   hasNativeComposerIndicator,
   isFloatingComposerElement,
@@ -416,38 +417,7 @@ const LEGACY_IDS = [
 
 /** 只读提取原生虚拟列表的项目标题，不依赖当前视口是否渲染了分组头。 */
 function extractHostProjectLabelsFromSidebar(): Record<string, string> {
-  const labels: Record<string, string> = Object.create(null);
-  const seeds = new Set<HTMLElement>();
-  for (const container of document.querySelectorAll<HTMLElement>('[data-testid="conversation-list-sidebar"], [data-sidebar-scroll-container="true"]')) {
-    seeds.add(container);
-    const row = container.querySelector<HTMLElement>('[data-testid="conversation-row-sidebar"]');
-    if (row) seeds.add(row);
-  }
-  if (seeds.size === 0) {
-    const fallbackRow = document.querySelector<HTMLElement>('[data-testid="conversation-row-sidebar"]');
-    if (fallbackRow) seeds.add(fallbackRow);
-  }
-  for (const element of seeds) {
-    const key = Object.keys(element).find((name) => name.startsWith('__reactFiber$'));
-    let fiber = key ? (element as unknown as Record<string, unknown>)[key] as Record<string, unknown> | null : null;
-    for (let depth = 0; fiber && depth < 30; depth++) {
-      const items = (fiber.memoizedProps as { items?: unknown } | undefined)?.items;
-      if (Array.isArray(items)) for (const item of items) {
-        if (!item || typeof item !== 'object') continue;
-        // 排除带普通 id（非 header- 前缀）或显式会话类型的行项，避免把会话标题误写入项目名映射。
-        const itemType = typeof item.type === 'string' ? item.type.toLowerCase() : '';
-        if (itemType === 'conversation' || itemType === 'session' || itemType === 'item' || itemType === 'row') continue;
-        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
-        if (rawId && !rawId.startsWith('header-')) continue;
-        const id = typeof item.projectId === 'string' ? item.projectId.trim()
-          : rawId.startsWith('header-') ? rawId.slice(7).trim() : '';
-        const label = typeof item.label === 'string' ? item.label.trim() : '';
-        if (id && label && !['__proto__', 'constructor', 'prototype'].includes(id)) labels[id] = label;
-      }
-      fiber = fiber.return as Record<string, unknown> | null;
-    }
-  }
-  return labels;
+  return extractHostSidebarProjects().labels;
 }
 
 function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -6491,9 +6461,12 @@ function bootstrapLayer2(): void {
       const activeConversationId = convState.isNewChat
         ? undefined
         : (convState.conversationId || telemetry?.session?.conversationId || snapshot.activeConversationId || undefined);
+      const hostSidebar = extractHostSidebarProjects();
+      const hostProjects = hostSidebar.projectKeys.length > 0 ? hostSidebar.projectKeys : snapshot.hostProjects;
       return {
         ...snapshot,
-        projectLabels: { ...extractHostProjectLabelsFromSidebar(), ...snapshot.projectLabels },
+        projectLabels: { ...hostSidebar.labels, ...snapshot.projectLabels },
+        ...(hostProjects?.length ? { hostProjects } : {}),
         activeConversationId
       };
     } catch {
@@ -6506,7 +6479,8 @@ function bootstrapLayer2(): void {
       if (!storage || typeof storage.setItem !== 'function') return;
       const sessions = Array.isArray(data.sessions) ? data.sessions : [];
       const folders = data.taxonomy?.folders ?? [];
-      if (sessions.length === 0 && folders.length === 0) {
+      const hostProjects = Array.isArray(data.hostProjects) ? data.hostProjects : [];
+      if (sessions.length === 0 && folders.length === 0 && hostProjects.length === 0) {
         storage.removeItem?.(SIDEBAR_SNAPSHOT_STORAGE_KEY);
         return;
       }
@@ -6535,6 +6509,7 @@ function bootstrapLayer2(): void {
           ...(data.activeProject ? { activeProject: data.activeProject } : {}),
           ...(data.projectLabels ? { projectLabels: data.projectLabels } : {}),
           ...(data.projectAliases ? { projectAliases: data.projectAliases } : {}),
+          ...(hostProjects.length ? { hostProjects } : {}),
           ...(data.rootDir ? { rootDir: data.rootDir } : {}),
           ...(data.activeConversationId ? { activeConversationId: data.activeConversationId } : {})
         };
@@ -6597,9 +6572,16 @@ function bootstrapLayer2(): void {
       : (detectedConversationId || data.activeConversationId || cachedSwitcherData?.activeConversationId || undefined);
     // 服务端下发的 projectAliases 为全量权威映射：收到新映射时整体替换而非浅合并，避免撤回的共享目录别名永久滞留。
     const nextProjectAliases = data.projectAliases !== undefined ? { ...data.projectAliases } : cachedSwitcherData?.projectAliases;
+    const hostSidebar = extractHostSidebarProjects();
+    const nextHostProjects =
+      data.hostProjects !== undefined
+        ? [...data.hostProjects]
+        : hostSidebar.projectKeys.length > 0
+          ? hostSidebar.projectKeys
+          : cachedSwitcherData?.hostProjects;
     const rawNextLabels: Record<string, string> = {
       ...cachedSwitcherData?.projectLabels,
-      ...extractHostProjectLabelsFromSidebar(),
+      ...hostSidebar.labels,
       ...data.projectLabels
     };
     // 若历史路径已归并进最新 projectAliases，按精确键与归一化路径键一并清理，防止尾斜杠/大小写变体残留诱发误判。
@@ -6623,6 +6605,7 @@ function bootstrapLayer2(): void {
       ...data,
       projectLabels: rawNextLabels,
       ...(nextProjectAliases !== undefined ? { projectAliases: nextProjectAliases } : {}),
+      ...(nextHostProjects !== undefined ? { hostProjects: nextHostProjects } : {}),
       activeConversationId
     };
     cachedSwitcherData = { ...cachedSwitcherData, ...nextData };
