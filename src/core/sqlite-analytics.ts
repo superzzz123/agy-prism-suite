@@ -237,22 +237,22 @@ const STATIC_MODEL_PRICING: ReadonlyArray<{
   tier: StaticPricingTier;
 }> = [
   { match: /flash[-_\s]?lite/i, tier: Object.freeze({ inputPerM: 0.1, cacheReadPerM: 0.01, outputPerM: 0.4 }) },
-  { match: /\bopus\b/i, tier: Object.freeze({ inputPerM: 15.0, cacheReadPerM: 1.5, outputPerM: 75.0 }) },
-  { match: /\bsonnet\b/i, tier: Object.freeze({ inputPerM: 3.0, cacheReadPerM: 0.3, outputPerM: 15.0 }) },
-  { match: /\bhaiku\b/i, tier: Object.freeze({ inputPerM: 0.8, cacheReadPerM: 0.08, outputPerM: 4.0 }) },
+  { match: /(?<![a-z0-9])opus(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 15.0, cacheReadPerM: 1.5, outputPerM: 75.0 }) },
+  { match: /(?<![a-z0-9])sonnet(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 3.0, cacheReadPerM: 0.3, outputPerM: 15.0 }) },
+  { match: /(?<![a-z0-9])haiku(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 0.8, cacheReadPerM: 0.08, outputPerM: 4.0 }) },
   { match: /gpt[-_\s]?oss/i, tier: Object.freeze({ inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 1.2 }) },
-  { match: /\b(?:gpt-5|o3|o4)\b/i, tier: Object.freeze({ inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10.0 }) },
+  { match: /(?<![a-z0-9])(?:gpt[-_]?5|o3|o4)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10.0 }) },
   // 编排器优先于 argon 匹配，防止 gemini-pro-orchestrator-argon 被错按轻量化 Argon 档位估算
   { match: /orchestrator/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) },
-  { match: /\b(?:flash|argon|hydrogen)\b/i, tier: Object.freeze({ inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 }) },
-  { match: /\b(?:pro|neon|carbon|ultra)\b/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) }
+  { match: /(?<![a-z0-9])(?:flash|argon|hydrogen)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 }) },
+  { match: /(?<![a-z0-9])(?:pro|neon|carbon|ultra)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) }
 ];
 
 function inferModelProvider(modelName: string): string {
   const m = (modelName || '').toLowerCase();
-  if (m.includes('gemini') || m.includes('gemma')) return 'Google';
-  if (m.includes('claude')) return 'Anthropic';
-  if (m.includes('gpt') || m.includes('o1') || m.includes('o3') || m.includes('o4')) return 'OpenAI';
+  if (m.includes('claude') || /(?<![a-z0-9])(?:opus|sonnet|haiku)(?![a-z0-9])/.test(m)) return 'Anthropic';
+  if (m.includes('gemini') || m.includes('gemma') || /(?<![a-z0-9])(?:neon|carbon|argon|hydrogen|orchestrator)(?![a-z0-9])/.test(m)) return 'Google';
+  if (m.includes('gpt') || /(?<![a-z0-9])(?:o1|o3|o4)(?![a-z0-9])/.test(m)) return 'OpenAI';
   if (m.includes('deepseek')) return 'DeepSeek';
   if (m.includes('qwen')) return 'Qwen';
   return '本地会话';

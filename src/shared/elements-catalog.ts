@@ -16,7 +16,7 @@ export const HEAT_SPECS: HeatSpec[] = [
   { id: 'low', label: 'Low', shortLabel: 'Low', desc: '极速低延迟响应', matchRegex: /\blow\b|minimal/i },
   { id: 'medium', label: 'Medium', shortLabel: 'Med', desc: '均衡日常思考', matchRegex: /\bmedium\b|\bmed\b/i },
   { id: 'high', label: 'High', shortLabel: 'High', desc: '深度复杂推理', matchRegex: /(?<!extra\s)\bhigh\b/i },
-  { id: 'xhigh', label: 'Extra High', shortLabel: 'XHigh', desc: '极限架构与深度推导', matchRegex: /extra\s*high|\bxhigh\b|\bmax\b/i }
+  { id: 'xhigh', label: 'Extra High', shortLabel: 'XHigh', desc: '极限架构与深度推导', matchRegex: /extra\s*high|\bextra\b|\bxhigh\b|\bmax\b/i }
 ];
 
 export interface ElementInfo {

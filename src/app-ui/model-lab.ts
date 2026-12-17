@@ -76,7 +76,7 @@ interface BrewOutcome {
 const HEAT_ORDER: HeatLevel[] = ['low', 'medium', 'high', 'xhigh'];
 const MAX_RECIPE_SLOTS = 6;
 
-const NON_SUBVARIANT_PAREN_RE = /^(?:low|medium|med|high|xhigh|new|preview|beta|fast|thinking|default|legacy|experimental)$/i;
+const NON_SUBVARIANT_PAREN_RE = /^(?:low|medium|med|high|extra(?:\s+high)?|xhigh|max|new|preview|beta|fast|thinking|default|legacy|experimental)$/i;
 
 /** 解析 Orchestrator 编排器子变体（优先识别已知子变体关键字，忽略思考档位/状态括号，裸 gemini-pro-orchestrator 归属 carbon） */
 export function resolveOrchestratorSubVariant(choice: Pick<HostModelChoice, 'label' | 'modelId'>): string | undefined {
@@ -182,7 +182,7 @@ export function renderGeminiStarDepthSvg(className = 'gfly-depth-svg', fill = '#
 }
 
 function detectHeatFromLabel(label: string): HeatLevel | null {
-  if (/\bxhigh\b|extra\s*high|\bmax\b/i.test(label)) return 'xhigh';
+  if (/\bxhigh\b|extra\s*high|\bextra\b|\bmax\b/i.test(label)) return 'xhigh';
   if (/(?<!extra\s)\bhigh\b/i.test(label)) return 'high';
   if (/\bmedium\b|\bmed\b/i.test(label)) return 'medium';
   if (/\blow\b|minimal/i.test(label)) return 'low';
@@ -191,8 +191,8 @@ function detectHeatFromLabel(label: string): HeatLevel | null {
 
 function stripEffortFromLabel(label: string): string {
   return label
-    .replace(/\((?:extra\s*high|xhigh|high|medium|med|low|minimal|max)\)/gi, '')
-    .replace(/\b(?:extra\s*high|xhigh|high|medium|low)\b/gi, '')
+    .replace(/\((?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max)\)/gi, '')
+    .replace(/\b(?:extra(?:\s*high)?|xhigh|high|medium|low|max)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 }

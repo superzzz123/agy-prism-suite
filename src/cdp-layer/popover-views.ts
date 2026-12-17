@@ -1617,9 +1617,14 @@ function pickQuotaWindowBuckets(
   const hintLower = (modelHint || '').toLowerCase();
   const isFamilyMatch = (item: { bucket: QuotaBucketItem; groupName: string }): boolean => {
     const text = `${item.groupName} ${item.bucket.bucketId} ${item.bucket.displayName}`.toLowerCase();
-    if (hintLower.includes('claude') && text.includes('claude')) return true;
-    if (hintLower.includes('gemini') && text.includes('gemini')) return true;
-    if (hintLower.includes('gpt') && text.includes('gpt')) return true;
+    const isClaudeHint = /(?<![a-z0-9])(?:claude|opus|sonnet|haiku)(?![a-z0-9])/.test(hintLower);
+    const isGptHint = /(?<![a-z0-9])(?:gpt|oss|o3|o4)(?![a-z0-9])/.test(hintLower);
+    const isGeminiHint =
+      /(?<![a-z0-9])(?:gemini|neon|carbon|argon|hydrogen|flash)(?![a-z0-9])/.test(hintLower) ||
+      (/(?<![a-z0-9])orchestrator(?![a-z0-9])/.test(hintLower) && !isClaudeHint && !isGptHint);
+    if (isClaudeHint && text.includes('claude')) return true;
+    if (isGeminiHint && text.includes('gemini')) return true;
+    if (isGptHint && text.includes('gpt')) return true;
     return false;
   };
 

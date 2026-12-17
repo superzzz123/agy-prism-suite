@@ -81,26 +81,28 @@ export function selectCheapestFastCliModel(
   const available = models
     .filter((m) => m.state !== 'exhausted')
     .map((m) => `${m.modelId} ${m.label}`.toLowerCase());
+  // 排除编排器组合项，防止 gemini-pro-orchestrator-argon 在个人套餐下误命中独立模型 gemini-4-argon
+  const standalone = available.filter((s) => !s.includes('orchestrator'));
 
-  if (available.some((s) => s.includes('hydrogen'))) {
+  if (standalone.some((s) => s.includes('hydrogen'))) {
     return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;
   }
-  if (available.some((s) => s.includes('argon'))) {
+  if (standalone.some((s) => s.includes('argon'))) {
     return resolveCliModelAndEffort('gemini-4-argon', effort).cliModel;
   }
-  if (available.some((s) => s.includes('sonnet'))) {
+  if (standalone.some((s) => s.includes('sonnet'))) {
     return resolveCliModelAndEffort('claude-sonnet-5-5', effort).cliModel;
   }
-  if (available.some((s) => s.includes('gpt-oss') || s.includes('120b'))) {
+  if (standalone.some((s) => s.includes('gpt-oss') || s.includes('120b'))) {
     return resolveCliModelAndEffort('gpt-oss-120b', effort).cliModel;
   }
-  if (available.some((s) => s.includes('carbon'))) {
+  if (standalone.some((s) => s.includes('carbon'))) {
     return resolveCliModelAndEffort('gemini-4-carbon', effort).cliModel;
   }
-  if (available.some((s) => s.includes('neon'))) {
+  if (standalone.some((s) => s.includes('neon'))) {
     return resolveCliModelAndEffort('gemini-4-neon', effort).cliModel;
   }
-  if (available.some((s) => s.includes('opus'))) {
+  if (standalone.some((s) => s.includes('opus'))) {
     return resolveCliModelAndEffort('claude-opus-5-5', effort).cliModel;
   }
   return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;

@@ -801,7 +801,7 @@ function findVisibleNativeModelMenu(): HTMLElement | null {
     if (rect.width < 180 || rect.height < 120) continue;
     const text = (el.textContent || '').toLowerCase();
     // 仅匹配真实模型家族名，绝不用泛词 model/模型，杜绝把「选择模型 ⌘/」等提示气泡误判为下拉菜单
-    if (/gemini|claude|gpt|sonnet|opus|flash/.test(text)) {
+    if (/gemini|claude|gpt|sonnet|opus|flash|orchestrator|neon|carbon|argon|hydrogen/.test(text)) {
       return el;
     }
   }
@@ -861,9 +861,9 @@ function applyHostModelSwitch(
     const currentBase = (
       options.targetLabel ||
       ctx.selectedModel?.label ||
-      (triggerEl?.textContent || '').replace(/Extra High|High|Medium|Low|∨/gi, '').trim()
+      (triggerEl?.textContent || '').replace(/Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low|∨/gi, '').trim()
     )
-      .replace(/\(.*?\)|Extra High|High|Medium|Low/gi, '')
+      .replace(/\(.*?\)|Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low/gi, '')
       .trim();
 
     const baseWords = currentBase
@@ -882,7 +882,7 @@ function applyHostModelSwitch(
       }
       if (effortSpec.matchRegex.test(label)) {
         score += 25;
-      } else if (options.targetEffort === 'xhigh' && /\(extra\)|extra\s*high|xhigh/i.test(label)) {
+      } else if (options.targetEffort === 'xhigh' && /\(extra\)|extra\s*high|\bextra\b|\bxhigh\b/i.test(label)) {
         score += 25;
       }
       if (score > bestScore) {

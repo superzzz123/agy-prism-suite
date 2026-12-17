@@ -91,7 +91,7 @@ export const CODEX_COMPACT_STARS: readonly MiniStarSpec[] = [
 export function detectHeatLevelFromLabel(label: string): HeatLevel | null {
   const s = String(label || '').trim();
   if (!s) return null;
-  if (/\bxhigh\b|extra\s*high|\bmax\b|极高|超高/i.test(s)) return 'xhigh';
+  if (/\bxhigh\b|extra\s*high|\bextra\b|\bmax\b|极高|超高/i.test(s)) return 'xhigh';
   if (/(?<!extra\s)\bhigh\b|(?<![极超])高(?:\s*$|\s*[)）])/i.test(s)) return 'high';
   if (/\bmedium\b|\bmed\b|(?:\s|[（(])中(?:\s*$|\s*[)）])/i.test(s)) return 'medium';
   if (/\blow\b|minimal|(?:\s|[（(])低(?:\s*$|\s*[)）])/i.test(s)) return 'low';
@@ -100,8 +100,8 @@ export function detectHeatLevelFromLabel(label: string): HeatLevel | null {
 
 export function normalizeModelFamilyKey(label: string): string {
   return String(label || '')
-    .replace(/\((?:extra\s*high|xhigh|high|medium|med|low|minimal|max|极高|超高|高|中|低)\)/gi, '')
-    .replace(/\b(?:extra\s*high|xhigh|high|medium|med|low|minimal|max)\b/gi, '')
+    .replace(/\((?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max|极高|超高|高|中|低)\)/gi, '')
+    .replace(/\b(?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max)\b/gi, '')
     .replace(/(?:极高|超高)\s*$/g, '')
     .replace(/\s+(?:高|中|低)\s*$/g, '')
     .replace(/\s+/g, ' ')
