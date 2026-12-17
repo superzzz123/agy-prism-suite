@@ -15,6 +15,7 @@ import {
   reorderSessionsInFolder,
   saveTaxonomyStore,
   setFolderPrompt,
+  setFoldersCollapsed,
   setProjectStyle,
   upsertAutoRule,
   upsertTag
@@ -45,7 +46,8 @@ export async function controlTaxonomy(
 ): Promise<Record<string, unknown>> {
   validateInput(args, {
     action: 'string', projectKey: 'string', parentId: 'nullableString', folderId: 'nullableString', name: 'string',
-    color: 'string', icon: 'string', customPrompt: 'string', sortOrder: 'number', id: 'string', description: 'string', tagIdOrName: 'string', conversationId: 'string',
+    color: 'string', icon: 'string', customPrompt: 'string', collapsed: 'boolean', collapsedById: 'object',
+    sortOrder: 'number', id: 'string', description: 'string', tagIdOrName: 'string', conversationId: 'string',
     tags: 'strings', folderKey: 'string', orderedConversationIds: 'strings', orderedFolderIds: 'strings', rule: 'object', ruleId: 'string'
   });
   const action = args.action ?? 'get';
@@ -63,6 +65,27 @@ export async function controlTaxonomy(
     }, options?.equivalentProjectKeys); break;
     case 'rename_folder': result = renameFolder(store, str('folderId'), str('name'), opt('color'), opt('icon')); break;
     case 'set_folder_prompt': result = setFolderPrompt(store, str('folderId'), opt('customPrompt') ?? ''); break;
+    case 'set_folders_collapsed': {
+      const updates: Record<string, boolean> = Object.create(null);
+      if (args.collapsedById !== undefined) {
+        const entries = Object.entries(args.collapsedById as Record<string, unknown>);
+        if (entries.length > 2000) throw new Error('collapsedById 超过最大长度限制');
+        for (const [key, value] of entries) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+          if (typeof value !== 'boolean') throw new Error('参数类型无效：collapsedById');
+          updates[key] = value;
+        }
+      }
+      if (typeof args.folderId === 'string' && args.folderId.trim() && typeof args.collapsed === 'boolean') {
+        updates[args.folderId.trim()] = args.collapsed;
+      }
+      const collapsedRes = setFoldersCollapsed(store, updates);
+      if (collapsedRes.changedIds.length === 0) {
+        return { ok: true, action, store, changedIds: [] };
+      }
+      result = collapsedRes;
+      break;
+    }
     case 'set_project_style': result = setProjectStyle(store, str('projectKey'), { color: opt('color'), icon: opt('icon') }); break;
     case 'move_folder': result = moveFolder(store, str('folderId'), args.parentId as string | null ?? null, args.sortOrder as number | undefined, options?.equivalentProjectKeys); break;
     case 'delete_folder': {

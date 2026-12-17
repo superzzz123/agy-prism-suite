@@ -1692,17 +1692,19 @@ function springFixture(h, options = {}) {
   return { ...fixture, transfer, close, start, over };
 }
 
-test('旗舰拖拽：持续悬停 450ms 才展开，重复事件不延期、同步偏好、换目标重新计时', (t) => {
+test('旗舰拖拽：持续悬停 450ms 仅临时预览展开，重复事件不延期、结束后还原折叠态、换目标重新计时', (t) => {
   const h = domHarness(t); const { controller, root, close, start, over } = springFixture(h);
   let target = close('empty'); start(); assert.equal(over(target).defaultPrevented, true);
   h.tick(300); over(target); h.tick(149); assert.equal(target.open, false); assert.equal(h.timers.size, 1);
   h.tick(1); assert.equal(target.open, true); assert.equal(target.dataset.renderedOpen, 'true'); assert.equal(h.timers.size, 0);
-  h.emit(h.doc, 'dragend'); controller.setData({}); assert.equal(root.querySelector('[data-folder-node="empty"]').open, true);
-  target = close('empty'); const other = close('root'); start(); over(target); h.tick(200);
+  assert.equal(controller.closedFolders.has('empty'), true, '临时弹簧预览不得改写用户折叠偏好');
+  h.emit(h.doc, 'dragend'); assert.equal(target.open, false, '拖拽结束后应自动还原原折叠态');
+  controller.setData({}); assert.equal(root.querySelector('[data-folder-node="empty"]').open, false);
+  target = root.querySelector('[data-folder-node="empty"]'); const other = close('root'); start(); over(target); h.tick(200);
   assert.equal(over(other, true).defaultPrevented, true); assert.equal(h.timers.size, 1);
   h.tick(250); assert.equal(target.open, false); assert.equal(other.open, false);
   h.tick(199); assert.equal(other.open, false); h.tick(1); assert.equal(other.open, true); assert.equal(h.timers.size, 0);
-  h.emit(h.doc, 'dragend'); assert.equal(h.timers.size, 0);
+  h.emit(h.doc, 'dragend'); assert.equal(other.open, false); assert.equal(h.timers.size, 0);
 });
 
 test('旗舰拖拽：同目录图标间移动保留计时，移出影子树和无效目标立即撤销', (t) => {
@@ -4631,5 +4633,135 @@ test('侧栏 999+ 计数格式化与分区专属提示词标识/多行编辑弹�
   assert.ok(root.querySelector('[data-folder-node="child"]')?.querySelector('summary')?.querySelector('.folder-prompt-badge'), '保存后子分区应立即出现提示词微标');
 
   controller.dispose();
+  assert.equal(h.listenerCount(), 0);
+});
+
+test('分区折叠态固定与持久化：重注/换端口恢复、筛选聚焦交叉防丢、退出筛选/编辑/恢复视图不擅自展开', async (t) => {
+  const h = domHarness(t);
+  const persistedBatches = [];
+  const { controller, root, data } = treeFixture(h, {
+    onRenameFolder: () => true,
+    onSetFoldersCollapsed: (batch) => { persistedBatches.push(batch); return true; }
+  });
+  controller.setProjectScope('all');
+
+  // 1. 手动折叠 root、sub、未分组与当前项目，并展开非活跃项目 other；立即写入 localStorage 并经防抖同步给后端
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="sub"]').querySelector('summary') });
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="root"]').querySelector('summary') });
+  h.emit(root, 'click', { target: root.querySelector('[data-ungrouped="uuid-home"]').querySelector('summary') });
+  h.emit(root, 'click', { target: root.querySelector('[data-project-group="uuid-home"]').querySelector('summary') });
+  h.emit(root, 'click', { target: root.querySelector('[data-project-group="other"]').querySelector('summary') });
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false);
+  assert.equal(root.querySelector('[data-ungrouped="uuid-home"]').open, false);
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').open, false);
+  assert.equal(root.querySelector('[data-project-group="other"]').open, true);
+  const savedRaw = h.storage.get(sidebar.SIDEBAR_FOLD_STATE_STORAGE_KEY);
+  assert.ok(savedRaw, '手动折叠应立即同步写入 localStorage');
+  const saved = JSON.parse(savedRaw);
+  assert.ok(saved.closedFolders.includes('root') && saved.closedFolders.includes('sub'));
+  assert.ok(saved.ungroupedClosed.includes('uuid-home'));
+  assert.equal(saved.projectOpen['uuid-home'], false);
+  assert.equal(saved.projectOpen.other, true);
+  h.tick(60);
+  assert.deepEqual(persistedBatches.at(-1), { sub: true, root: true }, '连续折叠应合并批量落盘');
+
+  // 2. 筛选期间（临时全展开）进入「只看此分区」再退出：不得丢失筛选前的折叠态
+  controller.setData({
+    sessions: data.sessions.map((s) => (s.conversationId === 'a' ? { ...s, state: 'running' } : s))
+  });
+  controller.setProjectScope('uuid-home');
+  const runningBtn = root.querySelector('[data-tree-action="toggle-running"]');
+  h.emit(root, 'click', { target: runningBtn });
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, true, '筛选期临时展开命中分区');
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, true);
+  // 筛选临时展开绝不能污染 localStorage
+  const duringFilterSaved = JSON.parse(h.storage.get(sidebar.SIDEBAR_FOLD_STATE_STORAGE_KEY));
+  assert.ok(duringFilterSaved.closedFolders.includes('root') && duringFilterSaved.closedFolders.includes('sub'));
+  const focusBtn = root.querySelector('[data-folder-node="root"]').querySelector('[data-tree-action="focus-folder"]');
+  h.emit(root, 'click', { target: focusBtn });
+  assert.equal(root.querySelector('[data-folder-node="root"]').dataset.focused, 'true');
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, true);
+  h.emit(root, 'click', { target: root.querySelector('.pt-focus-exit') });
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false, '筛选转聚焦再退出后原折叠分区必须保持折叠');
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false, '筛选转聚焦再退出后子分区也必须保持折叠');
+
+  // 3. 筛选期间切换活跃会话后退出筛选：不得自动展开该会话所在分区
+  h.emit(root, 'click', { target: runningBtn });
+  controller.setData({ activeConversationId: 'a' });
+  h.emit(root, 'click', { target: runningBtn });
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false, '退出筛选不应因活跃会话变化而擅自展开');
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+
+  // 4. 在折叠分区上打开内联重命名编辑器并按 Esc 取消：原分区必须回到折叠态
+  const batchCountBeforeEdit = persistedBatches.length;
+  controller.openRenameFolderEditor('root');
+  assert.ok(root.querySelector('.tree-editor'));
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, true, '编辑期间临时展示表单');
+  treeKey(h, root, 'Escape', root.querySelector('.tree-editor').querySelector('input'));
+  assert.equal(root.querySelector('.tree-editor'), null);
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false, '取消编辑后必须恢复折叠态');
+  h.tick(60);
+  assert.equal(persistedBatches.length, batchCountBeforeEdit, '临时打开内联表单不应写盘修改折叠态');
+
+  // 5. 「恢复初始视图」仅重置密度/筛选，不清空用户手动折叠状态
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  h.emit(root, 'click', { target: root.querySelector('.pt-pop').querySelector('[data-pt-op="reset-view"]') });
+  assert.equal(root.querySelector('[data-folder-node="root"]').open, false, '恢复初始视图不得展开已折叠分区');
+  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
+
+  // 6. 模拟 Sidecar 热重启 / 重注（同源 localStorage 保留，但后端快照里 collapsed 仍为 false）：重启后立即恢复全部折叠态
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  const reloaded = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: structuredClone(data)
+  });
+  h.cleanup.push(() => reloaded.dispose());
+  reloaded.setProjectScope('all');
+  const reloadedRoot = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.equal(reloadedRoot.querySelector('[data-folder-node="root"]').open, false, '重注后 root 必须保持折叠');
+  assert.equal(reloadedRoot.querySelector('[data-folder-node="sub"]').open, false, '重注后 sub 必须保持折叠');
+  assert.equal(reloadedRoot.querySelector('[data-ungrouped="uuid-home"]').open, false, '重注后未分组必须保持折叠');
+  assert.equal(reloadedRoot.querySelector('[data-project-group="uuid-home"]').open, false, '重注后已折叠项目组必须保持折叠');
+  assert.equal(reloadedRoot.querySelector('[data-project-group="other"]').open, true, '重注后已展开项目组必须保持展开');
+  reloaded.dispose();
+
+  // 7. 模拟 Antigravity 换新 Hub 端口（localStorage 完全为空），仅依靠磁盘 session-taxonomy.json 的 folder.collapsed 恢复
+  h.storage.clear();
+  const diskData = structuredClone(data);
+  diskData.taxonomy.folders = diskData.taxonomy.folders.map((f) => (
+    f.id === 'root' || f.id === 'sub' ? { ...f, collapsed: true } : { ...f, collapsed: false }
+  ));
+  const freshOrigin = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: diskData
+  });
+  h.cleanup.push(() => freshOrigin.dispose());
+  const freshRoot = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  assert.equal(freshRoot.querySelector('[data-folder-node="root"]').open, false, '跨端口新源必须从 folder.collapsed 恢复折叠');
+  assert.equal(freshRoot.querySelector('[data-folder-node="sub"]').open, false);
+  assert.equal(freshRoot.querySelector('[data-folder-node="empty"]').open, true);
+
+  // 8. 一键全部折叠/展开应立即批量持久化，dispose 前未发出的防抖改动也会立即 flush
+  const batchSyncs = [];
+  freshOrigin.updateOptions({ onSetFoldersCollapsed: (batch) => { batchSyncs.push(batch); } });
+  freshOrigin.setAllTreeNodesOpen(false);
+  assert.equal(batchSyncs.length, 1);
+  assert.equal(batchSyncs[0].empty, true);
+  assert.equal(batchSyncs[0].root, true);
+  freshOrigin.setAllTreeNodesOpen(true);
+  assert.equal(batchSyncs.length, 2);
+  assert.equal(batchSyncs[1].empty, false);
+  assert.equal(batchSyncs[1].root, false);
+  // 单点折叠后不等 50ms 防抖直接 dispose -> 应立即 flush
+  h.emit(freshRoot, 'click', { target: freshRoot.querySelector('[data-folder-node="empty"]').querySelector('summary') });
+  assert.equal(batchSyncs.length, 2);
+  freshOrigin.dispose();
+  assert.equal(batchSyncs.length, 3, 'dispose 前应 flush 挂起的折叠同步');
+  assert.deepEqual(batchSyncs[2], { empty: true });
+  assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });

@@ -33,6 +33,7 @@ export const SIDEBAR_TREE_MAX_Z_INDEX = 45;
 export const SIDEBAR_TREE_STICKY_HEADER_MAX_Z_INDEX = 95;
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = 'agy_prism_l2_sidebar_view_mode_v1';
 export const SIDEBAR_PREFS_STORAGE_KEY = 'agy_prism_l2_sidebar_prefs_v1';
+export const SIDEBAR_FOLD_STATE_STORAGE_KEY = 'agy_prism_l2_sidebar_fold_state_v1';
 export const SIDEBAR_RECENT_EMOJIS_STORAGE_KEY = 'agy_prism_l2_recent_emojis_v1';
 const MAX_RECENT_EMOJIS = 8;
 export const DEFAULT_FOLDER_PAGE_SIZE = 10;
@@ -402,6 +403,7 @@ export interface SidebarSwitcherOptions {
   onCreateFolder?: (folder: { name: string; projectKey: string; parentId: string | null; color?: string; icon?: string }) => void | boolean | Promise<void | boolean>;
   onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string; color?: string; icon?: string }) => void | boolean | Promise<void | boolean>;
   onSetFolderPrompt?: (payload: { folderId: string; projectKey: string; customPrompt: string }) => void | boolean | Promise<void | boolean>;
+  onSetFoldersCollapsed?: (collapsedById: Record<string, boolean>) => void | boolean | Promise<void | boolean>;
   onGenerateFolderPrompt?: (payload: {
     folderId: string;
     projectKey: string;
@@ -2720,6 +2722,9 @@ export class SidebarSwitcherController {
   private hideDropTimer: ReturnType<typeof setTimeout> | null = null;
   private springOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private springTarget: HTMLDetailsElement | null = null;
+  private springOpenedNodes = new Set<HTMLDetailsElement>();
+  private pendingCollapsedSync = new Map<string, boolean>();
+  private collapsedSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   private siblingTransitionTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeThrottlePending = false;
@@ -2764,9 +2769,6 @@ export class SidebarSwitcherController {
   private focusOrigin: {
     projectScope: string | null;
     projectScopeExplicit: boolean;
-    closedFolders: Set<string>;
-    projectOpen: Map<string, boolean>;
-    ungroupedClosed: Set<string>;
     scrollTop: number;
     activeId: string;
   } | null = null;
@@ -2824,6 +2826,7 @@ export class SidebarSwitcherController {
     if (stored === 'native' || stored === 'tree') { this.sidebarViewMode = stored; this.viewModeExplicit = true; }
     else if (options.defaultSidebarViewMode) { this.sidebarViewMode = options.defaultSidebarViewMode; this.viewModeExplicit = true; }
     this.loadSidebarPrefs();
+    this.loadSidebarFoldState();
     this.loadRecentEmojis();
     this.listen(document, 'keydown', (event) => this.onKey(event as KeyboardEvent), true);
     this.listen(document, 'pointerdown', (event) => this.onOutside(event), true);
@@ -3321,12 +3324,23 @@ export class SidebarSwitcherController {
     const nextActiveId = (this.data.activeConversationId ?? '').trim();
     const activeChanged = Object.hasOwn(payload, 'activeConversationId') && nextActiveId !== prevActiveId;
     if (Array.isArray(payload.sessions)) this.dataLoaded = true;
+    let foldKeysMigrated = false;
     if (payload.projectLabels || payload.projectAliases || payload.sessions) {
       const canonical = this.canonicalProject();
       // 官方项目标识补齐时迁移旧名称；筛选前的偏好也必须迁移，避免清空筛选后丢失折叠态。
       const migrateOpen = (state: Map<string, boolean>) => new Map([...state].map(([key, open]) => [canonical(key), state.get(canonical(key)) ?? open]));
-      this.projectOpen = migrateOpen(this.projectOpen);
-      this.ungroupedClosed = new Set([...this.ungroupedClosed].map(canonical));
+      const nextProjectOpen = migrateOpen(this.projectOpen);
+      const nextUngroupedClosed = new Set([...this.ungroupedClosed].map(canonical));
+      if (
+        nextProjectOpen.size !== this.projectOpen.size
+        || [...nextProjectOpen.entries()].some(([k, v]) => this.projectOpen.get(k) !== v)
+        || nextUngroupedClosed.size !== this.ungroupedClosed.size
+        || [...nextUngroupedClosed].some((k) => !this.ungroupedClosed.has(k))
+      ) {
+        foldKeysMigrated = true;
+      }
+      this.projectOpen = nextProjectOpen;
+      this.ungroupedClosed = nextUngroupedClosed;
       const nextStatusFilters = new Map<string, Set<ProjectQuickStatusKey>>();
       for (const [key, filterSet] of this.projectStatusFilters) {
         const targetKey = canonical(key);
@@ -3382,12 +3396,21 @@ export class SidebarSwitcherController {
       this.batchDeleteConfirmOpen = false;
       this.selectionAnchor = nextActiveId || null;
     }
+    let foldStateHydrated = false;
+    const baseClosedFolders = this.treeFilterOpenState?.closedFolders ?? this.closedFolders;
+    const canonicalProjectKey = this.canonicalProject();
     for (const folder of this.data.taxonomy?.folders ?? []) {
       if (!this.knownFolders.has(folder.id)) {
         this.knownFolders.add(folder.id);
-        if (folder.collapsed) (this.treeFilterOpenState?.closedFolders ?? this.closedFolders).add(folder.id);
+        if (folder.collapsed) {
+          baseClosedFolders.add(folder.id);
+          const statusSnap = this.projectStatusOpenStates.get(canonicalProjectKey(folder.projectKey));
+          if (statusSnap) statusSnap.closedFolders.add(folder.id);
+          foldStateHydrated = true;
+        }
       }
     }
+    if (foldStateHydrated || foldKeysMigrated) this.saveSidebarFoldState();
     this.syncSidebarBadges();
     if (!this.composing) this.renderSwitcher();
     this.ensureEdge(); this.renderEdge(); this.syncSidebarTreeGeometry(); this.renderSidebarTree();
@@ -3817,6 +3840,165 @@ export class SidebarSwitcherController {
     } catch { /* 忽略本地存储写入异常 */ }
   }
 
+  private loadSidebarFoldState(): void {
+    try {
+      const raw = window.localStorage.getItem(SIDEBAR_FOLD_STATE_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+      if (Array.isArray(parsed.closedFolders)) {
+        for (const item of parsed.closedFolders.slice(0, 2000)) {
+          if (typeof item === 'string' && item.trim() && !forbidden.has(item.trim())) {
+            const id = item.trim();
+            this.closedFolders.add(id);
+            this.knownFolders.add(id);
+          }
+        }
+      }
+      if (Array.isArray(parsed.knownFolders)) {
+        for (const item of parsed.knownFolders.slice(0, 4000)) {
+          if (typeof item === 'string' && item.trim() && !forbidden.has(item.trim())) {
+            this.knownFolders.add(item.trim());
+          }
+        }
+      }
+      if (Array.isArray(parsed.ungroupedClosed)) {
+        for (const item of parsed.ungroupedClosed.slice(0, 500)) {
+          if (typeof item === 'string' && item.trim() && !forbidden.has(item.trim())) {
+            this.ungroupedClosed.add(item.trim());
+          }
+        }
+      }
+      if (parsed.projectOpen && typeof parsed.projectOpen === 'object' && !Array.isArray(parsed.projectOpen)) {
+        for (const [key, value] of Object.entries(parsed.projectOpen as Record<string, unknown>).slice(0, 500)) {
+          const cleanKey = key.trim();
+          if (cleanKey && !forbidden.has(cleanKey) && typeof value === 'boolean') {
+            this.projectOpen.set(cleanKey, value);
+          }
+        }
+      }
+    } catch { /* 忽略本地存储读取异常 */ }
+  }
+
+  /** 计算剔除临时筛选覆盖后的用户权威折叠基态，确保临时筛选展开绝不污染持久化记录。 */
+  private getAuthoritativeFoldState(): {
+    closedFolders: Set<string>;
+    ungroupedClosed: Set<string>;
+    projectOpen: Map<string, boolean>;
+  } {
+    const base = this.treeFilterOpenState ?? {
+      closedFolders: this.closedFolders,
+      ungroupedClosed: this.ungroupedClosed,
+      projectOpen: this.projectOpen
+    };
+    const closedFolders = new Set(base.closedFolders);
+    const ungroupedClosed = new Set(base.ungroupedClosed);
+    const projectOpen = new Map(base.projectOpen);
+    if (this.projectStatusOpenStates.size > 0) {
+      const canonical = this.canonicalProject();
+      const folders = this.taxonomy()?.folders ?? [];
+      for (const [projectKey, snap] of this.projectStatusOpenStates) {
+        if (snap.projectOpen === undefined) projectOpen.delete(projectKey);
+        else projectOpen.set(projectKey, snap.projectOpen);
+        if (snap.ungroupedClosed) ungroupedClosed.add(projectKey);
+        else ungroupedClosed.delete(projectKey);
+        for (const folder of folders) {
+          if (canonical(folder.projectKey) !== projectKey) continue;
+          if (snap.closedFolders.has(folder.id)) closedFolders.add(folder.id);
+          else closedFolders.delete(folder.id);
+        }
+      }
+    }
+    return { closedFolders, ungroupedClosed, projectOpen };
+  }
+
+  private saveSidebarFoldState(): void {
+    try {
+      const state = this.getAuthoritativeFoldState();
+      const folders = this.data.taxonomy?.folders;
+      const canPrune = Boolean(this.dataLoaded && Array.isArray(folders) && folders.length > 0);
+      const validIds = canPrune ? new Set(folders!.map((f) => f.id)) : null;
+      const closedList = [...state.closedFolders]
+        .filter((id) => !validIds || validIds.has(id))
+        .slice(0, 2000);
+      const knownList = [...this.knownFolders]
+        .filter((id) => !validIds || validIds.has(id))
+        .slice(0, 4000);
+      const projectOpenObj: Record<string, boolean> = {};
+      let projCount = 0;
+      for (const [k, v] of state.projectOpen) {
+        if (projCount >= 500) break;
+        projectOpenObj[k] = v;
+        projCount += 1;
+      }
+      window.localStorage.setItem(SIDEBAR_FOLD_STATE_STORAGE_KEY, JSON.stringify({
+        version: 1,
+        updatedAtMs: Date.now(),
+        closedFolders: closedList,
+        knownFolders: knownList,
+        ungroupedClosed: [...state.ungroupedClosed].slice(0, 500),
+        projectOpen: projectOpenObj
+      }));
+    } catch { /* 忽略本地存储写入异常 */ }
+  }
+
+  private isTemporaryFilterFoldContext(projectKey?: string): boolean {
+    if (this.treeFilterOpenState !== null) return true;
+    if (projectKey) {
+      const canonicalKey = this.canonicalProject()(projectKey);
+      if (this.projectStatusOpenStates.has(canonicalKey)) return true;
+    }
+    return false;
+  }
+
+  private schedulePersistFoldersCollapsed(updates: Record<string, boolean>, immediate = false): void {
+    const entries = Object.entries(updates);
+    if (!entries.length) return;
+    if (this.data.taxonomy?.folders?.length) {
+      const updateMap = new Map(entries);
+      let anyDiff = false;
+      const nextFolders = this.data.taxonomy.folders.map((item) => {
+        const nextCollapsed = updateMap.get(item.id);
+        if (nextCollapsed === undefined || Boolean(item.collapsed) === nextCollapsed) return item;
+        anyDiff = true;
+        return { ...item, collapsed: nextCollapsed };
+      });
+      if (anyDiff) {
+        this.data = { ...this.data, taxonomy: { ...this.data.taxonomy, folders: nextFolders } };
+      }
+    }
+    if (!this.options.onSetFoldersCollapsed) return;
+    for (const [id, collapsed] of entries) {
+      this.pendingCollapsedSync.set(id, collapsed);
+    }
+    if (immediate) {
+      this.flushPendingCollapsedSync();
+      return;
+    }
+    if (this.collapsedSyncTimer !== null) clearTimeout(this.collapsedSyncTimer);
+    this.collapsedSyncTimer = setTimeout(() => {
+      this.collapsedSyncTimer = null;
+      this.flushPendingCollapsedSync();
+    }, 50);
+  }
+
+  private flushPendingCollapsedSync(): void {
+    if (this.collapsedSyncTimer !== null) {
+      clearTimeout(this.collapsedSyncTimer);
+      this.collapsedSyncTimer = null;
+    }
+    if (this.pendingCollapsedSync.size === 0 || !this.options.onSetFoldersCollapsed) {
+      this.pendingCollapsedSync.clear();
+      return;
+    }
+    const payload = Object.fromEntries(this.pendingCollapsedSync);
+    this.pendingCollapsedSync.clear();
+    try {
+      void Promise.resolve(this.options.onSetFoldersCollapsed(payload)).catch(() => { /* 后台持久化失败已由本地存储兜底 */ });
+    } catch { /* 忽略同步异常 */ }
+  }
+
   private applyTreePanelAttributes(section?: HTMLElement | null): void {
     const target = section ?? this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot?.querySelector<HTMLElement>('.sidebar-tree');
     if (!target) return;
@@ -3926,13 +4108,17 @@ export class SidebarSwitcherController {
     }
     const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
     const scrollBox = root?.querySelector<HTMLElement>('.tree-scroll');
+    // 若当前处于筛选临时展开态，先还原用户真实折叠态，避免临时清空的 closedFolders 覆盖原折叠偏好。
+    if (this.treeFilterOpenState) {
+      this.closedFolders = this.treeFilterOpenState.closedFolders;
+      this.projectOpen = this.treeFilterOpenState.projectOpen;
+      this.ungroupedClosed = this.treeFilterOpenState.ungroupedClosed;
+      this.treeFilterOpenState = null;
+    }
     if (!this.focusOrigin) {
       this.focusOrigin = {
         projectScope: this.projectScope,
         projectScopeExplicit: this.projectScopeExplicit,
-        closedFolders: new Set(this.closedFolders),
-        projectOpen: new Map(this.projectOpen),
-        ungroupedClosed: new Set(this.ungroupedClosed),
         scrollTop: scrollBox?.scrollTop ?? 0,
         activeId: this.resolveActiveConversationId()
       };
@@ -3942,15 +4128,12 @@ export class SidebarSwitcherController {
     this.treeStatusFilters.clear();
     this.treeTimeFilter = '';
     this.treeFilterOpen = false;
-    this.treeFilterOpenState = null;
     if (this.treeLayoutMode !== 'tree') {
       this.treeLayoutMode = 'tree';
       this.saveSidebarPrefs();
     }
+    // 聚焦视图渲染层已通过 isFocusedHere/isFocusedUngrouped 展示目标分区，不改写用户的持久折叠状态。
     this.focusedFolder = { projectKey: key, folderId };
-    this.projectOpen.set(key, true);
-    if (folderId) this.closedFolders.delete(folderId);
-    else this.ungroupedClosed.delete(key);
     this.lastTreeHtml = '';
     this.renderSidebarTree();
     if (scrollBox) scrollBox.scrollTop = 0;
@@ -3965,12 +4148,6 @@ export class SidebarSwitcherController {
     if (prev) {
       this.projectScope = prev.projectScope;
       this.projectScopeExplicit = prev.projectScopeExplicit;
-      this.closedFolders = new Set(prev.closedFolders);
-      this.projectOpen = new Map(prev.projectOpen);
-      this.ungroupedClosed = new Set(prev.ungroupedClosed);
-      if (currentActiveId && currentActiveId !== prev.activeId) {
-        this.ensureSessionAncestorsExpanded(currentActiveId);
-      }
     }
     this.lastTreeHtml = '';
     this.renderSidebarTree();
@@ -3983,26 +4160,6 @@ export class SidebarSwitcherController {
     } else if (targetFolder) {
       const sel = targetFolder.folderId ? `[data-folder-node="${targetFolder.folderId}"]` : `[data-ungrouped="${targetFolder.projectKey}"]`;
       root?.querySelector<HTMLElement>(sel)?.scrollIntoView?.({ block: 'nearest' });
-    }
-  }
-
-  private ensureSessionAncestorsExpanded(conversationId: string): void {
-    const session = this.findSession(conversationId);
-    if (!session) return;
-    const canonical = this.canonicalProject();
-    const projKey = canonical(session.projectKey);
-    this.projectOpen.set(projKey, true);
-    if (session.folderId) {
-      const byId = new Map((this.taxonomy()?.folders ?? []).map((f) => [f.id, f]));
-      let cur: string | null = session.folderId;
-      const seen = new Set<string>();
-      while (cur && !seen.has(cur)) {
-        seen.add(cur);
-        this.closedFolders.delete(cur);
-        cur = byId.get(cur)?.parentId ?? null;
-      }
-    } else {
-      this.ungroupedClosed.delete(projKey);
     }
   }
 
@@ -4046,6 +4203,8 @@ export class SidebarSwitcherController {
     this.focusOrigin = null;
     this.projectScope = null;
     this.projectScopeExplicit = false;
+    // 恢复初始视图仅重置布局/排序/筛选，先还原筛选临时覆盖并保留用户手动设置的分区折叠状态。
+    const authoritative = this.getAuthoritativeFoldState();
     this.treeQuery = '';
     this.treeStatusFilter = '';
     this.treeStatusFilters.clear();
@@ -4054,8 +4213,9 @@ export class SidebarSwitcherController {
     this.treeFilterOpenState = null;
     this.projectStatusFilters.clear();
     this.projectStatusOpenStates.clear();
-    this.closedFolders.clear();
-    this.ungroupedClosed.clear();
+    this.closedFolders = authoritative.closedFolders;
+    this.ungroupedClosed = authoritative.ungroupedClosed;
+    this.projectOpen = authoritative.projectOpen;
     this.folderVisibleLimits.clear();
     this.collapsedForkParents.clear();
     this.saveSidebarPrefs();
@@ -5586,29 +5746,26 @@ export class SidebarSwitcherController {
       this.treeFilterOpenState = null;
       const currentActiveId = this.resolveActiveConversationId();
       const activeChanged = Boolean(currentActiveId && currentActiveId !== saved.activeId);
-      if (activeChanged) {
-        this.ensureSessionAncestorsExpanded(currentActiveId);
-        if (this.focusedFolder) {
-          const activeSession = this.findSession(currentActiveId);
-          const canonical = this.canonicalProject();
-          const inSameProject = activeSession && canonical(activeSession.projectKey) === this.focusedFolder.projectKey;
-          let inFocusedFolder = false;
-          if (inSameProject && activeSession) {
-            if (this.focusedFolder.folderId === null) {
-              inFocusedFolder = !activeSession.folderId;
-            } else {
-              const byId = new Map((this.taxonomy()?.folders ?? []).map((f) => [f.id, f]));
-              let cur = activeSession.folderId;
-              const seen = new Set<string>();
-              while (cur && !seen.has(cur)) {
-                if (cur === this.focusedFolder.folderId) { inFocusedFolder = true; break; }
-                seen.add(cur);
-                cur = byId.get(cur)?.parentId ?? null;
-              }
+      if (activeChanged && this.focusedFolder) {
+        const activeSession = this.findSession(currentActiveId);
+        const canonical = this.canonicalProject();
+        const inSameProject = activeSession && canonical(activeSession.projectKey) === this.focusedFolder.projectKey;
+        let inFocusedFolder = false;
+        if (inSameProject && activeSession) {
+          if (this.focusedFolder.folderId === null) {
+            inFocusedFolder = !activeSession.folderId;
+          } else {
+            const byId = new Map((this.taxonomy()?.folders ?? []).map((f) => [f.id, f]));
+            let cur = activeSession.folderId;
+            const seen = new Set<string>();
+            while (cur && !seen.has(cur)) {
+              if (cur === this.focusedFolder.folderId) { inFocusedFolder = true; break; }
+              seen.add(cur);
+              cur = byId.get(cur)?.parentId ?? null;
             }
           }
-          if (!inFocusedFolder) this.focusedFolder = null;
         }
+        if (!inFocusedFolder) this.focusedFolder = null;
       }
       // 退出全局筛选后，仍激活项目行状态快筛的项目继续保持展开，并先补存原折叠态以防后续清除时丢失。
       if (this.projectStatusFilters.size) {
@@ -6229,12 +6386,23 @@ export class SidebarSwitcherController {
     if (this.disposed) return;
     const canonical = this.canonicalProject();
     const key = canonical(projectKey);
+    const shouldPersist = !this.isTemporaryFilterFoldContext(key);
+    const collapsedUpdates: Record<string, boolean> = {};
     this.projectOpen.set(key, open);
     if (open) this.ungroupedClosed.delete(key); else this.ungroupedClosed.add(key);
     for (const folder of this.taxonomy()?.folders ?? []) {
       if (canonical(folder.projectKey) !== key) continue;
       if (open) this.closedFolders.delete(folder.id); else this.closedFolders.add(folder.id);
+      if (shouldPersist) {
+        this.knownFolders.add(folder.id);
+        collapsedUpdates[folder.id] = !open;
+      }
     }
+    if (shouldPersist) {
+      this.saveSidebarFoldState();
+      this.schedulePersistFoldersCollapsed(collapsedUpdates, true);
+    }
+    this.lastTreeHtml = '';
     this.renderSidebarTree();
   }
 
@@ -6243,6 +6411,8 @@ export class SidebarSwitcherController {
     if (this.disposed) return;
     const canonical = this.canonicalProject();
     const projectKeys = new Set<string>();
+    const collapsedUpdates: Record<string, boolean> = {};
+    const allowGlobalPersist = !this.treeFilterOpenState;
     for (const session of this.sessions()) {
       const key = canonical(session.projectKey);
       if (key) projectKeys.add(key);
@@ -6252,6 +6422,10 @@ export class SidebarSwitcherController {
       if (key) projectKeys.add(key);
       if (open) this.closedFolders.delete(folder.id);
       else this.closedFolders.add(folder.id);
+      if (allowGlobalPersist && !this.projectStatusOpenStates.has(key)) {
+        this.knownFolders.add(folder.id);
+        collapsedUpdates[folder.id] = !open;
+      }
     }
     for (const key of projectKeys) {
       this.projectOpen.set(key, open);
@@ -6265,6 +6439,10 @@ export class SidebarSwitcherController {
       for (const s of this.sessions()) {
         if (s.childForkIds?.length) this.collapsedForkParents.add(s.conversationId);
       }
+    }
+    if (allowGlobalPersist) {
+      this.saveSidebarFoldState();
+      this.schedulePersistFoldersCollapsed(collapsedUpdates, true);
     }
     this.lastTreeHtml = '';
     this.renderSidebarTree();
@@ -6785,6 +6963,7 @@ export class SidebarSwitcherController {
         this.restoreProjectOpenState(matchedGroupKey);
       }
     }
+    const locateOpenedFolders: Record<string, boolean> = {};
     this.projectOpen.set(matchedGroupKey, true);
     if (matchedFolderId) {
       const folderById = new Map((taxonomy?.folders ?? []).map((item) => [item.id, item]));
@@ -6792,11 +6971,20 @@ export class SidebarSwitcherController {
       const seen = new Set<string>();
       while (curId && !seen.has(curId)) {
         seen.add(curId);
-        this.closedFolders.delete(curId);
+        if (this.closedFolders.delete(curId)) {
+          locateOpenedFolders[curId] = false;
+        }
+        this.knownFolders.add(curId);
         curId = folderById.get(curId)?.parentId ?? null;
       }
     } else {
       this.ungroupedClosed.delete(matchedGroupKey);
+    }
+    if (!this.isTemporaryFilterFoldContext(matchedGroupKey)) {
+      this.saveSidebarFoldState();
+      if (Object.keys(locateOpenedFolders).length > 0) {
+        this.schedulePersistFoldersCollapsed(locateOpenedFolders);
+      }
     }
     // 若当前会话落在分页隐藏区间，定位时自动扩容页数，并展开所属父分支，确保定位 100% 命中。
     if (this.treeLayoutMode === 'list') {
@@ -6873,9 +7061,14 @@ export class SidebarSwitcherController {
     this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot?.querySelector('.tree-editor')?.remove();
     const form = document.createElement('form'); form.className = 'tree-editor'; form.dataset.editor = action; form.dataset.project = projectKey;
     const summary = container.querySelector('summary');
-    // 外部菜单也能打开折叠后代的表单，逐级展开并记住偏好，避免表单获得隐藏焦点。
+    // 外部菜单也能打开折叠后代的表单：仅临时展开 DOM 节点以显示表单，绝不改写用户持久化的折叠偏好。
     for (let node: Element | null = container; node; node = node.parentElement) {
-      if (node.tagName === 'DETAILS') this.setDetailsOpen(node as HTMLDetailsElement, true);
+      if (node.tagName === 'DETAILS') {
+        const details = node as HTMLDetailsElement;
+        details.open = true;
+        details.dataset.renderedOpen = 'true';
+        this.lastTreeHtml = '';
+      }
     }
     if (container.tagName === 'DETAILS' && summary) container.insertBefore(form, summary.nextSibling);
     else container.prepend(form);
@@ -6909,7 +7102,8 @@ export class SidebarSwitcherController {
       const entry = stack.pop()!;
       if (typeof entry === 'string') { output.push(entry); continue; }
       const parentAttr = escapeHtml(entry.parentId ?? '');
-      output.push(`<details class="folder" data-folder-node="${escapeHtml(entry.id)}" data-parent-id="${parentAttr}" ${this.closedFolders.has(entry.id) ? '' : 'open'}><summary data-drop-kind="folder" data-folder="${escapeHtml(entry.id)}" data-parent-id="${parentAttr}" data-project="${escapeHtml(entry.projectKey)}" draggable="${draggableFolder}">${folderIcons()}${escapeHtml(entry.name)} <span class="count">${formatCompactCount(entry.totalSessionCount)}</span></summary>`);
+      const isOpen = !this.closedFolders.has(entry.id);
+      output.push(`<details class="folder" data-folder-node="${escapeHtml(entry.id)}" data-parent-id="${parentAttr}" data-rendered-open="${isOpen}" ${isOpen ? 'open' : ''}><summary data-drop-kind="folder" data-folder="${escapeHtml(entry.id)}" data-parent-id="${parentAttr}" data-project="${escapeHtml(entry.projectKey)}" draggable="${draggableFolder}">${folderIcons()}${escapeHtml(entry.name)} <span class="count">${formatCompactCount(entry.totalSessionCount)}</span></summary>`);
       output.push(entry.sessions.filter((session) => this.matchesTag(session)).map((session) => this.rowHtml(session, this.selected.has(session.conversationId))).join(''));
       output.push(`<button data-new-parent="${escapeHtml(entry.id)}" aria-label="${escapeHtml(cdpT(`在 ${entry.name} 内新建分区`, `New subfolder in ${entry.name}`))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${escapeHtml(cdpT('＋ 子分区', '+ Subfolder'))}</button>`);
       stack.push('</details>', ...[...entry.children].reverse());
@@ -7991,13 +8185,29 @@ export class SidebarSwitcherController {
   }
 
   private rememberOpen(details: HTMLDetailsElement): void {
-    if ('projectGroup' in details.dataset) this.projectOpen.set(details.dataset.projectGroup!, details.open);
+    let shouldSaveStorage = false;
+    if ('projectGroup' in details.dataset) {
+      const projectKey = details.dataset.projectGroup!;
+      this.projectOpen.set(projectKey, details.open);
+      if (!this.isTemporaryFilterFoldContext(projectKey)) shouldSaveStorage = true;
+    }
     if ('ungrouped' in details.dataset) {
-      if (details.open) this.ungroupedClosed.delete(details.dataset.ungrouped!); else this.ungroupedClosed.add(details.dataset.ungrouped!);
+      const projectKey = details.dataset.ungrouped!;
+      if (details.open) this.ungroupedClosed.delete(projectKey); else this.ungroupedClosed.add(projectKey);
+      if (!this.isTemporaryFilterFoldContext(projectKey)) shouldSaveStorage = true;
     }
     if (details.dataset.folderNode) {
-      if (details.open) this.closedFolders.delete(details.dataset.folderNode); else this.closedFolders.add(details.dataset.folderNode);
+      const folderId = details.dataset.folderNode;
+      if (details.open) this.closedFolders.delete(folderId); else this.closedFolders.add(folderId);
+      const folderProject = details.querySelector<HTMLElement>(':scope > summary')?.dataset.project
+        ?? this.taxonomy()?.folders.find((item) => item.id === folderId)?.projectKey;
+      if (!this.isTemporaryFilterFoldContext(folderProject)) {
+        this.knownFolders.add(folderId);
+        shouldSaveStorage = true;
+        this.schedulePersistFoldersCollapsed({ [folderId]: !details.open });
+      }
     }
+    if (shouldSaveStorage) this.saveSidebarFoldState();
     if (details.dataset.fileDir) {
       const path = details.dataset.fileDir;
       const wasOpen = this.openFiles.has(path);
@@ -8494,13 +8704,14 @@ export class SidebarSwitcherController {
     this.clearSpringOpen();
     if (!folder) return;
     this.springTarget = folder;
-    // 只在持续悬停同一折叠目录时展开；反复 dragover 不延后截止时间。
+    // 拖拽悬停仅作临时弹簧预览，绝不改写 closedFolders；拖拽结束后自动还原用户原折叠状态。
     this.springOpenTimer = setTimeout(() => {
       this.springOpenTimer = null; this.springTarget = null;
       if (this.disposed || !this.drag || !folder.isConnected) return;
       folder.open = true;
-      if (folder.dataset.folderNode) this.closedFolders.delete(folder.dataset.folderNode);
       folder.dataset.renderedOpen = 'true';
+      this.springOpenedNodes.add(folder);
+      this.lastTreeHtml = '';
     }, 450);
   }
 
@@ -8540,6 +8751,22 @@ export class SidebarSwitcherController {
 
   private finishDrag(immediate = false): void {
     this.clearSpringOpen();
+    if (this.springOpenedNodes.size > 0) {
+      let restored = false;
+      for (const node of this.springOpenedNodes) {
+        const fid = node.dataset.folderNode;
+        if (node.isConnected && fid && this.closedFolders.has(fid)) {
+          node.open = false;
+          node.dataset.renderedOpen = 'false';
+          restored = true;
+        }
+      }
+      this.springOpenedNodes.clear();
+      if (restored) {
+        this.lastTreeHtml = '';
+        this.syncFoldButtonState();
+      }
+    }
     // HTML5 拖放期间原生会取消指针流并可能漏发 pointerup，结束拖放时同步复位 treePointerActive 防止分区树冻结
     this.releaseTreePointer(false);
     if (!immediate && !this.drag && this.hideDropTimer !== null) return;
@@ -8564,7 +8791,10 @@ export class SidebarSwitcherController {
 
   dispose(): void {
     if (this.disposed) return;
+    this.flushPendingCollapsedSync();
     this.disposed = true;
+    this.springOpenedNodes.clear();
+    this.pendingCollapsedSync.clear();
     if (this.locateSettleTimer !== null) { clearTimeout(this.locateSettleTimer); this.locateSettleTimer = null; }
     if (this.nativeCustomizeSyncTimer !== null) { clearTimeout(this.nativeCustomizeSyncTimer); this.nativeCustomizeSyncTimer = null; }
     if (this.nativeCustomizeResyncTimer !== null) { clearTimeout(this.nativeCustomizeResyncTimer); this.nativeCustomizeResyncTimer = null; }

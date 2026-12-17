@@ -293,6 +293,7 @@ export function createFolder(
       color: clean(input.color) || undefined,
       ...(icon ? { icon } : {}),
       ...(customPrompt ? { customPrompt } : {}),
+      collapsed: false,
       sortOrder: 0,
       createdAtMs: now,
       updatedAtMs: now
@@ -310,7 +311,7 @@ export function createFolder(
     .filter(isSibling)
     .reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
   const folder: ProjectFolderNode = { id: randomUUID(), projectKey, parentId, name: required(input.name, '目录名称'),
-    color: clean(input.color) || undefined, ...(icon ? { icon } : {}), ...(customPrompt ? { customPrompt } : {}), sortOrder: number(input.sortOrder, nextOrder),
+    color: clean(input.color) || undefined, ...(icon ? { icon } : {}), ...(customPrompt ? { customPrompt } : {}), collapsed: false, sortOrder: number(input.sortOrder, nextOrder),
     createdAtMs: now, updatedAtMs: now };
   return { store: changed(store, { folders: [...store.folders, folder] }), folder };
 }
@@ -355,6 +356,30 @@ export function setFolderPrompt(
     store: changed(store, { folders: store.folders.map((item) => (item.id === folderId ? next : item)) }),
     folder: next
   };
+}
+
+/** 批量更新分区折叠/展开状态（无实际变化时不修改 store，避免无意义的写盘与广播）。 */
+export function setFoldersCollapsed(
+  store: SessionTaxonomyStore,
+  collapsedById: Record<string, boolean>
+): { store: SessionTaxonomyStore; changedIds: string[] } {
+  const updates = new Map<string, boolean>();
+  for (const [rawId, val] of Object.entries(collapsedById ?? {})) {
+    const id = clean(rawId);
+    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+    if (typeof val !== 'boolean') continue;
+    updates.set(id, val);
+  }
+  if (updates.size === 0) return { store, changedIds: [] };
+  const changedIds: string[] = [];
+  const nextFolders = store.folders.map((item) => {
+    const target = updates.get(item.id);
+    if (target === undefined || Boolean(item.collapsed) === target) return item;
+    changedIds.push(item.id);
+    return { ...item, collapsed: target };
+  });
+  if (changedIds.length === 0) return { store, changedIds: [] };
+  return { store: changed(store, { folders: nextFolders }), changedIds };
 }
 
 /** 设置或清除项目的自定义图标（Emoji）与标签色。 */

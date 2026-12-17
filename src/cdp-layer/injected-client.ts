@@ -7113,6 +7113,20 @@ function bootstrapLayer2(): void {
         showHostToast(customPrompt.trim() ? cdpT('已保存分区提示词', 'Saved folder prompt') : cdpT('已清空分区提示词', 'Cleared folder prompt'));
         return true;
       },
+      onSetFoldersCollapsed: async (collapsedById) => {
+        if (!uxCfg.taxonomyEnabled || !collapsedById || Object.keys(collapsedById).length === 0) return false;
+        const result = await requestBridge<Layer2BridgeResponses['session_taxonomy_result']>(
+          'session_taxonomy',
+          { action: 'set_folders_collapsed', collapsedById },
+          'session_taxonomy_result'
+        );
+        if (disposed || !result?.data?.ok) return false;
+        if (result.data.store && cachedSwitcherData) {
+          cachedSwitcherData = { ...cachedSwitcherData, taxonomy: result.data.store };
+          persistSidebarSnapshot(cachedSwitcherData);
+        }
+        return true;
+      },
       onGenerateFolderPrompt: async ({ folderId, conversationIds }) => {
         const res = await requestBridge<Layer2BridgeResponses['generate_folder_prompt_result']>(
           'generate_folder_prompt',
