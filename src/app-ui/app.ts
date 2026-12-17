@@ -92,7 +92,7 @@ import {
 
 type DashboardTabId = 'overview' | 'quota' | 'settings';
 
-const app = new App({ name: 'Agy Prism Suite', version: '0.5.3' }, {});
+const app = new App({ name: 'Agy Prism Suite', version: '0.6.0' }, {});
 
 let overview: OverviewPayload | null = null;
 let analyticsData:

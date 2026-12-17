@@ -5,7 +5,7 @@
   <p><em>A compliant, dual-layer all-in-one optical prism workbench, quota/burn/context telemetry suite, Phase 12 workspace &amp; input toolkit, workflow guardrails, and coding acceleration bridge for Google Antigravity.</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.5.3-0ea5e9.svg?style=flat-square" alt="Version: v0.5.3" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.6.0-0ea5e9.svg?style=flat-square" alt="Version: v0.6.0" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
@@ -339,7 +339,7 @@ flowchart LR
 
 ```text
 agy-prism-suite/
-├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.5.3）
+├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.6.0）
 ├── mcp_config.json                # MCP Servers 注册配置（prism + fast 急加载）
 ├── hooks.json                     # 四合一官方 Hooks 配置（SessionStart / PreInvocation / PreToolUse / Stop）
 ├── CHANGELOG.md                   # 版本更新日志单一事实源（供一键检查更新与 GitHub Releases 消费）
