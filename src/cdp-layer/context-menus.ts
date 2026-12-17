@@ -50,6 +50,7 @@ export interface ContextMenuCallbacks {
   onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void;
   onCreateFolder?: (payload: { name: string; projectKey: string; parentId: string | null; color?: string; icon?: string }) => void;
   onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string; color?: string; icon?: string }) => void;
+  onEditFolderPrompt?: (payload: { folderId: string; folderName: string; projectKey: string; customPrompt?: string }) => void;
   onUpdateProjectStyle?: (payload: { projectKey: string; icon?: string; color?: string }) => void;
   onOpenIconPicker?: (payload: { kind: 'project' | 'folder'; projectKey: string; folderId?: string; clientX: number; clientY: number }) => void;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void;
@@ -1085,9 +1086,9 @@ export class PrismContextMenuController {
       title: info.title || cid.slice(0, 8), kebabBtn }, clientX, clientY), clientX, clientY);
   }
 
-  /** 文件夹操作支持顶部 Finder 7 色标签、更改图标/Emoji、新建会话、子分区、重命名、同级排序与删除。 */
+  /** 文件夹操作支持顶部 Finder 7 色标签、更改图标/Emoji、设置分区提示词、新建会话、子分区、重命名、同级排序与删除。 */
   openFolderContextMenuAt(
-    info: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
+    info: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; customPrompt?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
     clientX: number,
     clientY: number
   ): void {
@@ -1150,6 +1151,20 @@ export class PrismContextMenuController {
         icon: 'smile',
         label: cdpT('更改图标 / Emoji…', 'Change Icon / Emoji…'),
         run: () => this.cb.onOpenIconPicker?.({ kind: 'folder', projectKey: info.projectKey, folderId, clientX, clientY }),
+      });
+    }
+    if (this.cb.onEditFolderPrompt) {
+      const hasPrompt = Boolean(info.customPrompt?.trim());
+      entries.push({
+        icon: 'sparkles',
+        label: hasPrompt ? cdpT('编辑分区提示词…', 'Edit Folder Prompt…') : cdpT('设置分区提示词…', 'Set Folder Prompt…'),
+        ...(hasPrompt ? { hint: cdpT('已设置', 'Set') } : {}),
+        run: () => this.cb.onEditFolderPrompt?.({
+          folderId,
+          folderName: info.folderName,
+          projectKey: info.projectKey,
+          ...(info.customPrompt ? { customPrompt: info.customPrompt } : {}),
+        }),
       });
     }
     entries.push(

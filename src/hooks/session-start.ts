@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAgyFastUpstreamState } from '../core/agy-fast-sync.js';
+import { evaluateFolderPromptInjection, type InjectedSystemMessageStep } from '../core/folder-prompt.js';
 import { appendHookAudit } from '../shared/audit.js';
 import { isStandaloneScratchPath } from '../shared/path-key.js';
 import { isPrismInternalWorkerEnv } from '../shared/security-utils.js';
@@ -164,9 +165,10 @@ function trimToUtf8Bytes(text: string, maxBytes: number): string {
 function tryUpstreamSessionStart(
   rawStdin: string,
   editsFormat: string,
-  toolLoading: string
-): { rawOutput: string; injectedBytes: number } | null {
-  const vendorDir = resolve(pluginRoot, 'vendor', 'agy-fast');
+  toolLoading: string,
+  resolvedPluginRoot: string = pluginRoot
+): { steps: InjectedSystemMessageStep[]; injectedBytes: number } | null {
+  const vendorDir = resolve(resolvedPluginRoot, 'vendor', 'agy-fast');
   const upstreamScript = join(vendorDir, 'dist', 'session-start.mjs');
   if (!existsSync(upstreamScript)) return null;
 
@@ -192,23 +194,113 @@ function tryUpstreamSessionStart(
     const parsed = JSON.parse(res.stdout) as {
       injectSteps?: Array<{ systemMessage?: { systemMessage?: string; metadata?: Record<string, unknown> } }>;
     };
-    const sysMsg = parsed?.injectSteps?.[0]?.systemMessage;
-    const msg = sysMsg?.systemMessage || '';
-    if (!msg) return null;
-    const injectedBytes = Buffer.byteLength(msg, 'utf8');
-    if (sysMsg && !sysMsg.metadata?.user_markdown) {
-      sysMsg.metadata = {
-        ...(sysMsg.metadata ?? {}),
-        user_markdown: `> **Prism Suite 启动快照已就绪**（${(injectedBytes / 1024).toFixed(1)} KB 工作区与 Git 脉络，已注入对话上下文）`
-      };
+    const steps: InjectedSystemMessageStep[] = [];
+    let injectedBytes = 0;
+    for (const rawStep of parsed?.injectSteps ?? []) {
+      const sysMsg = rawStep?.systemMessage;
+      const msg = sysMsg?.systemMessage || '';
+      if (!msg) continue;
+      const bytes = Buffer.byteLength(msg, 'utf8');
+      injectedBytes += bytes;
+      const metadata = sysMsg?.metadata?.user_markdown
+        ? sysMsg.metadata
+        : {
+            ...(sysMsg?.metadata ?? {}),
+            user_markdown: `> **Prism Suite 启动快照已就绪**（${(bytes / 1024).toFixed(1)} KB 工作区与 Git 脉络，已注入对话上下文）`
+          };
+      steps.push({ systemMessage: { systemMessage: msg, metadata } });
     }
-    return {
-      rawOutput: `${JSON.stringify(parsed)}\n`,
-      injectedBytes
-    };
+    if (steps.length === 0) return null;
+    return { steps, injectedBytes };
   } catch {
     return null;
   }
+}
+
+/** 执行 SessionStart 钩子核心逻辑（导出供单测验证启动快照与分区提示词协同注入）。 */
+export function runSessionStartHook(
+  rawStdin: string,
+  options?: { dataDir?: string; pluginRoot?: string; nowMs?: number }
+): { injectSteps: InjectedSystemMessageStep[] } {
+  if (!rawStdin.trim()) return { injectSteps: [] };
+
+  let input: HookInput = {};
+  try {
+    input = JSON.parse(rawStdin) as HookInput;
+  } catch {
+    return { injectSteps: [] };
+  }
+
+  if (isSubagentSessionStart(input)) {
+    return { injectSteps: [] };
+  }
+
+  const dataDir = options?.dataDir || resolveDataDir();
+  const resolvedPluginRoot = options?.pluginRoot || pluginRoot;
+  const settings = loadSettings(dataDir);
+  const injectSteps: InjectedSystemMessageStep[] = [];
+
+  // 1. 可选工作区启动快照（保持独立开关与 CLI v1.5.31 scratch 隔离目录短路）
+  if (settings.modules.fastTools && settings.fastSuite.enabled && settings.fastSuite.sessionSnapshot) {
+    const workspaceCandidate = input.workspacePaths?.find((p) => Boolean(p && !isStandaloneScratchPath(p)));
+    const fallbackCwd = input.cwd && !isStandaloneScratchPath(input.cwd) ? input.cwd : undefined;
+    const cwd = workspaceCandidate || fallbackCwd;
+    if (cwd && existsSync(cwd)) {
+      const upstream = tryUpstreamSessionStart(
+        rawStdin,
+        settings.fastSuite.editsFormat,
+        settings.fastSuite.toolLoading,
+        resolvedPluginRoot
+      );
+      if (upstream) {
+        const upMeta = readAgyFastUpstreamState(resolvedPluginRoot);
+        appendHookAudit(dataDir, {
+          tsMs: options?.nowMs ?? Date.now(),
+          hook: 'session-start',
+          conversationId: input.conversationId || '',
+          status: 'applied',
+          summary: `注入上游 agy-fast(${upMeta.version}) 启动快照 (${upstream.injectedBytes}B)`,
+          detail: cwd
+        });
+        injectSteps.push(...upstream.steps);
+      } else {
+        const parts = [`[agy-prism-suite startup snapshot] Workspace: ${cwd}`];
+        const git = safeGitSummary(cwd);
+        if (git) parts.push(git);
+        const manifests = detectManifests(cwd);
+        if (manifests) parts.push(manifests);
+        const tree = scanTwoLevelTree(cwd);
+        if (tree) parts.push(tree);
+
+        const message = trimToUtf8Bytes(parts.join('\n'), MAX_BYTES);
+        const bytes = Buffer.byteLength(message, 'utf8');
+        appendHookAudit(dataDir, {
+          tsMs: options?.nowMs ?? Date.now(),
+          hook: 'session-start',
+          conversationId: input.conversationId || '',
+          status: 'applied',
+          summary: `注入内置工作区启动快照 (${bytes}B)`,
+          detail: cwd
+        });
+        const userMarkdown = `> **Prism Suite 启动快照已注入** · \`${basename(cwd)}\`（${(bytes / 1024).toFixed(1)} KB）`;
+        injectSteps.push({ systemMessage: { systemMessage: message, metadata: { user_markdown: userMarkdown } } });
+      }
+    }
+  }
+
+  // 2. 分区专属提示词（独立于 fastSuite.sessionSnapshot 与工作区路径，子分区自动按父到子拼接）
+  const folderPrompt = evaluateFolderPromptInjection({
+    conversationId: input.conversationId,
+    rootConversationId: input.rootConversationId,
+    dataDir,
+    source: 'session-start',
+    nowMs: options?.nowMs
+  });
+  if (folderPrompt.injected && folderPrompt.step) {
+    injectSteps.push(folderPrompt.step);
+  }
+
+  return { injectSteps };
 }
 
 function main(): void {
@@ -216,83 +308,13 @@ function main(): void {
     process.stdout.write('{}\n');
     return;
   }
-  const dataDir = resolveDataDir();
-  const settings = loadSettings(dataDir);
-  if (!settings.modules.fastTools || !settings.fastSuite.enabled || !settings.fastSuite.sessionSnapshot) {
-    process.stdout.write('{}\n');
-    return;
-  }
-
   const raw = readStdinSafe();
-  if (!raw.trim()) {
+  const { injectSteps } = runSessionStartHook(raw);
+  if (injectSteps.length === 0) {
     process.stdout.write('{}\n');
     return;
   }
-
-  let input: HookInput = {};
-  try {
-    input = JSON.parse(raw) as HookInput;
-  } catch {
-    process.stdout.write('{}\n');
-    return;
-  }
-
-  if (isSubagentSessionStart(input)) {
-    process.stdout.write('{}\n');
-    return;
-  }
-
-  // 优先采用真实工作区；CLI 1.5.31+ 无工作区对话默认 cwd 为会话隔离 scratch/，直接零开销短路避免注入脏快照
-  const workspaceCandidate = input.workspacePaths?.find((p) => Boolean(p && !isStandaloneScratchPath(p)));
-  const fallbackCwd = input.cwd && !isStandaloneScratchPath(input.cwd) ? input.cwd : undefined;
-  const cwd = workspaceCandidate || fallbackCwd;
-  if (!cwd || !existsSync(cwd)) {
-    process.stdout.write('{}\n');
-    return;
-  }
-
-  // 优先委托托管上游 vendor/agy-fast/dist/session-start.mjs（强制禁用后台静默更新，保留完整宿主探测与快照）
-  const upstream = tryUpstreamSessionStart(raw, settings.fastSuite.editsFormat, settings.fastSuite.toolLoading);
-  if (upstream) {
-    const upMeta = readAgyFastUpstreamState(pluginRoot);
-    appendHookAudit(dataDir, {
-      tsMs: Date.now(),
-      hook: 'session-start',
-      conversationId: input.conversationId || '',
-      status: 'applied',
-      summary: `注入上游 agy-fast(${upMeta.version}) 启动快照 (${upstream.injectedBytes}B)`,
-      detail: cwd
-    });
-    process.stdout.write(upstream.rawOutput);
-    return;
-  }
-
-  // 兜底：若上游脚本暂未同步，使用内置轻量快照确保永不空窗
-  const parts = [`[agy-prism-suite startup snapshot] Workspace: ${cwd}`];
-  const git = safeGitSummary(cwd);
-  if (git) parts.push(git);
-  const manifests = detectManifests(cwd);
-  if (manifests) parts.push(manifests);
-  const tree = scanTwoLevelTree(cwd);
-  if (tree) parts.push(tree);
-
-  const message = trimToUtf8Bytes(parts.join('\n'), MAX_BYTES);
-  appendHookAudit(dataDir, {
-    tsMs: Date.now(),
-    hook: 'session-start',
-    conversationId: input.conversationId || '',
-    status: 'applied',
-    summary: `注入内置工作区启动快照 (${Buffer.byteLength(message, 'utf8')}B)`,
-    detail: cwd
-  });
-
-  const bytes = Buffer.byteLength(message, 'utf8');
-  const userMarkdown = `> **Prism Suite 启动快照已注入** · \`${basename(cwd)}\`（${(bytes / 1024).toFixed(1)} KB）`;
-  process.stdout.write(
-    `${JSON.stringify({
-      injectSteps: [{ systemMessage: { systemMessage: message, metadata: { user_markdown: userMarkdown } } }]
-    })}\n`
-  );
+  process.stdout.write(`${JSON.stringify({ injectSteps })}\n`);
 }
 
 function isExecutedDirectly(): boolean {

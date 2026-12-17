@@ -4,6 +4,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConversationForkRecord } from '../core/fork-lineage.js';
+import {
+  evaluateFolderPromptInjection,
+  type FolderPromptInjectionResult,
+  type InjectedSystemMessageStep
+} from '../core/folder-prompt.js';
 import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { appendHookAudit } from '../shared/audit.js';
 import { isStandaloneScratchPath } from '../shared/path-key.js';
@@ -20,6 +25,8 @@ import { loadSettings, resolveDataDir } from '../shared/settings.js';
 export interface PreInvocationInput {
   conversationId?: string;
   rootConversationId?: string;
+  invocationNum?: number;
+  initialNumSteps?: number;
   transcriptPath?: string;
   workspacePaths?: string[];
   cwd?: string;
@@ -396,6 +403,49 @@ function isExecutedDirectly(): boolean {
   }
 }
 
+/**
+ * 统一执行 PreInvocation 钩子（压缩恢复 + 分区提示词兜底与压缩后补注）：
+ * - invocationNum > 0（同轮工具回调循环内）仅在刚触发压缩时重注分区提示词，平时零额外 I/O；
+ * - invocationNum 为 0 或缺省（每轮用户发言起点）自动补注事后拖入/切换/更新后的分区提示词。
+ */
+export function runPreInvocationHook(
+  input: PreInvocationInput,
+  options?: CompactRehydrateRunOptions
+): {
+  injectSteps: InjectedSystemMessageStep[];
+  compactResult: CompactRehydrateResult;
+  folderPromptResult: FolderPromptInjectionResult | null;
+} {
+  const injectSteps: InjectedSystemMessageStep[] = [];
+  const compactResult = runCompactRehydrate(input, options);
+  if (compactResult.injected && compactResult.payload) {
+    injectSteps.push({
+      systemMessage: {
+        systemMessage: compactResult.payload,
+        ...(compactResult.userMarkdown ? { metadata: { user_markdown: compactResult.userMarkdown } } : {})
+      }
+    });
+  }
+
+  const isTurnStart = input.invocationNum === undefined || input.invocationNum === 0;
+  let folderPromptResult: FolderPromptInjectionResult | null = null;
+  if (compactResult.injected || isTurnStart) {
+    folderPromptResult = evaluateFolderPromptInjection({
+      conversationId: input.conversationId,
+      rootConversationId: input.rootConversationId,
+      dataDir: options?.dataDir,
+      source: 'pre-invocation',
+      forceReinject: compactResult.injected,
+      nowMs: options?.nowMs
+    });
+    if (folderPromptResult.injected && folderPromptResult.step) {
+      injectSteps.push(folderPromptResult.step);
+    }
+  }
+
+  return { injectSteps, compactResult, folderPromptResult };
+}
+
 function main(): void {
   if (process.env.PRISM_MASCOT_WORKER === '1' || process.env.PRISM_TITLE_WORKER === '1' || isPrismInternalWorkerEnv()) {
     process.stdout.write('{}\n');
@@ -413,23 +463,12 @@ function main(): void {
     process.stdout.write('{}\n');
     return;
   }
-  const res = runCompactRehydrate(input);
-  if (!res.injected || !res.payload) {
+  const { injectSteps } = runPreInvocationHook(input);
+  if (injectSteps.length === 0) {
     process.stdout.write('{}\n');
     return;
   }
-  process.stdout.write(
-    `${JSON.stringify({
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: res.payload,
-            ...(res.userMarkdown ? { metadata: { user_markdown: res.userMarkdown } } : {})
-          }
-        }
-      ]
-    })}\n`
-  );
+  process.stdout.write(`${JSON.stringify({ injectSteps })}\n`);
 }
 
 if (isExecutedDirectly()) {

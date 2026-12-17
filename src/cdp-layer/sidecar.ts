@@ -1240,6 +1240,7 @@ export interface Layer2BridgeDispatchContext {
   send: (method: string, params?: Record<string, unknown>) => number;
   dataDir?: string;
   searchService?: Pick<SessionSearchService, 'listSessions' | 'updateSessionAnnotations' | 'createConversation'> & {
+    listAllSessions?: SessionSearchService['listAllSessions'];
     deleteConversation?: SessionSearchService['deleteConversation'];
   };
   analyticsService?: SqliteAnalyticsService;
@@ -1400,6 +1401,12 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
     const payload = { ...message, docGen: ctx.docGen, ...(typeof body.requestId === 'string' ? { requestId: body.requestId } : {}) };
     ctx.send('Runtime.evaluate', { expression: 'window.__agyPrismLayer2RunAction?.(' + JSON.stringify(payload) + ')', contextId: ctx.mainContextId, silent: true });
   };
+  const fetchOfficialSessions = async (includeArchived: boolean): Promise<SessionListItem[]> => {
+    if (typeof sessionsService.listAllSessions === 'function') {
+      return sessionsService.listAllSessions({ includeArchived }).catch(() => []);
+    }
+    return sessionsService.listSessions({ includeArchived, pageSize: 100 }).catch(() => []);
+  };
   const toast = (message: string) => reply({ type: 'toast', message });
   try {
     switch (body.type) {
@@ -1422,7 +1429,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         const data = await controlTaxonomy(storageDir, normalizedArgs, sessionsService, { equivalentProjectKeys });
         const store = data.store as SessionTaxonomyStore;
         const sessions: BridgeSession[] = data.action === 'get'
-          ? (await sessionsService.listSessions({ includeArchived: true, pageSize: 100 }).catch(() => [])).map((item) => ({ ...item })) : [];
+          ? (await fetchOfficialSessions(true)).map((item) => ({ ...item })) : [];
         for (const item of sessions) {
           if (Object.hasOwn(store.sessions, item.conversationId)) applyTaxonomyOverride(item, store.sessions[item.conversationId]);
           else if (item.conversationGroupId !== undefined) item.folderId = item.conversationGroupId;
@@ -1446,7 +1453,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           skipFiles: 'boolean',
           activeConversationId: 'string'
         });
-        const official = await sessionsService.listSessions({ includeArchived: body.includeArchived === true, pageSize: 100 }).catch(() => []);
+        const official = await fetchOfficialSessions(body.includeArchived === true);
         const taxonomy = loadTaxonomyStore(storageDir);
         const latestSettings = loadSettings(storageDir);
         const activeCid = typeof body.activeConversationId === 'string' ? body.activeConversationId.trim() : '';

@@ -1607,7 +1607,10 @@ export interface StorageCleanResult {
 /** 项目内的多级目录节点。 */
 export interface ProjectFolderNode {
   id: string; projectKey: string; parentId: string | null; name: string;
-  color?: string; icon?: string; collapsed?: boolean; sortOrder: number; createdAtMs: number; updatedAtMs: number;
+  color?: string; icon?: string;
+  /** 分区专属提示词（新建或移入该分区的对话会自动作为 systemMessage 注入，子分区按父到子拼接生效） */
+  customPrompt?: string;
+  collapsed?: boolean; sortOrder: number; createdAtMs: number; updatedAtMs: number;
 }
 
 /** 项目级视觉外观覆盖（自定义 Emoji 图标与配色）。 */

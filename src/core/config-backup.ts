@@ -91,6 +91,13 @@ function sanitizeTaxonomyForShare(store: SessionTaxonomyStore, strippedFields: s
       folder.name = safeName;
       folderRedacted = true;
     }
+    if (folder.customPrompt) {
+      const safePrompt = redactSecrets(folder.customPrompt);
+      if (safePrompt !== folder.customPrompt) {
+        folder.customPrompt = safePrompt;
+        folderRedacted = true;
+      }
+    }
   }
   for (const rule of cloned.autoRules) {
     if (rule.projectKey) {

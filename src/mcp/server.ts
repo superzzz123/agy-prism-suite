@@ -453,10 +453,11 @@ const TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: {type: 'string', enum: ['get', 'create_folder', 'rename_folder', 'move_folder', 'delete_folder', 'reorder_folders', 'upsert_tag', 'delete_tag', 'assign', 'reorder', 'upsert_rule', 'delete_rule']},
+        action: {type: 'string', enum: ['get', 'create_folder', 'rename_folder', 'set_folder_prompt', 'move_folder', 'delete_folder', 'reorder_folders', 'upsert_tag', 'delete_tag', 'assign', 'reorder', 'upsert_rule', 'delete_rule']},
         projectKey: {type: 'string'},
         name: {type: 'string'},
         color: {type: 'string'},
+        customPrompt: {type: 'string'},
         id: {type: 'string'},
         description: {type: 'string'},
         tagIdOrName: {type: 'string'},

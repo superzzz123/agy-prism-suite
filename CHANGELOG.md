@@ -8,6 +8,7 @@
 
 <!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
 ### 新增
+- **分区专属提示词（多级继承 + 双 Hook 静默注入）**：支持在分区右键菜单、分区操作菜单或名称旁提示词微标处打开多行编辑弹窗，为每个业务分区配置专属提示词（最长 4,000 字符，嵌套子分区按父到子自动拼接生效并在编辑窗展示继承链）；通过官方 `SessionStart` 与 `PreInvocation` 双保险注入为隐藏 `systemMessage`（不占用输入框、首轮注入后零缓存损耗），覆盖新建会话、事后拖入/切换分区、更新提示词及 `/compact` 压缩后自动重注，并纳入配置备份与脱敏导出。
 - **Antigravity App v2.41.2 & CLI v1.5.31–1.5.32 专项适配**：
   - **模型思考档与编排器识别**：全链路支持第四档思考等级裸词 `Extra` / `(Extra)`（Model Lab、原生下拉思考条与模型切换同步归并至 `xhigh`），补齐 `Orchestrator` 子变体配额族归属与下拉探测，修复桌宠选模在个人套餐下误把 `Orchestrator (Argon)` 当作独立模型的问题，静态定价兼容下划线风格模型枚举。
   - **Hooks、SQLite、路径解码与诊断增强**：`session-start` / `compact-rehydrate` 自动短路并排除 CLI v1.5.31 无工作区对话默认的 `scratch/` 隔离目录，后台自动命名子进程改用 `tmpdir()` 工作目录；SQLite 与任务雷达步数/时间改取摘要与单会话库最大值防止索引延迟更新遮蔽最新进度；`file://` URI 解码兼容含 `#`/`?`/`%XX` 的路径；冲突诊断新增官方 Theme Plugins（`themes/*.json`）与 `skills.json` / `plugins.json`（含 `~/`、`inherits`、`entries`）扫描。
@@ -22,6 +23,7 @@
   - **Layer 2 桌面增强适配 v2.40.0 UI 变更**：`dom-turbo` 探测并避让原生悬浮 `Scroll to top` 按钮与打开中的 Settings/Command Palette 模态弹窗，监听原生回顶/回底按钮点击解除锚点防拽回；侧栏分区树与换肤样式兼容 v2.40 内联 Plugins 项及折叠位移；右键菜单放行内置浏览器标签栏（保留原生 `Mute Tab`）与对话内嵌入图片（保留原生 `Save Image`）；上下文自动 `/compact` 守卫与提醒对齐自动压缩上限口径；Diff 视图属性扫描纳入跳过白名单并补全 v2.39/v2.40 简繁中文词条与 `Fork in Current Folder` 图标识别。
 
 ### 修复
+- **侧栏项目/分区会话计数截断与 `999+` 统一展示**：为 `SessionSearchService` 新增带短时缓存与变更失效的翻页全量拉取 `listAllSessions`（上限 50 页 / 5,000 条），修复侧栏项目下拉与分区树仅拉取第 1 页导致全部项目卡在 100 条、老项目遗漏的问题，同步扩充冷启动快照缓存容量；侧栏顶栏、项目下拉、分区行、未分组与状态筛选统一改为 999 及以下正常显示、超过 999 显示 `999+`（悬停查看精确总数）。
 - **Sidecar 删除安全策略降级与打包/权限加固**：对齐 CLI v1.5.27–1.5.29 安全收紧——当 Sidecar 发起 `DeleteConversation` 遭策略拒绝时自动优雅降级为归档会话并提示原生菜单删除，跨项目空壳清理改用归档而非硬删除；改写插件内 `mcp_config.json` 强制落盘 `0600` 权限；打包与复制安装过滤隐藏点前缀文件及 `__pycache__` 避免触发 `validate` 告警；补齐 `agy-fast` v0.3.5 `AGY_FAST_TOOL_LOADING` 透传与全称 `--cli` 别名门控。
 - **模型定价、退役模型迁移、编排器匹配与 Windows 双斜杠路径修复**：补全 `STATIC_MODEL_PRICING` 对 `gemini-4-hydrogen`、`gemini-4-carbon`、`gpt-oss` 与 `gemini-pro-orchestrator-argon` 的准确档位匹配；自动迁移已退役的 `gemini-3.1-flash-lite-preview` 至 `gemini-3.1-flash-lite`；修复 Model Lab 对无括号 `gemini-pro-orchestrator`（Carbon）子变体识别；修复 Windows 双斜杠 `file://C:/...` 路径被误拼为非法 UNC 路径 `\\C:\...` 的缺陷，并增加 `<thought>` 标签防御性剥离。
 

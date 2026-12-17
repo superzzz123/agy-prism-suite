@@ -4512,3 +4512,95 @@ test('图标选择器布局防重叠、Top Layer 托管与 496 精选 Emoji 扩�
   controller.dispose();
   assert.equal(h.listenerCount(), 0);
 });
+
+test('侧栏 999+ 计数格式化与分区专属提示词标识/多行编辑弹窗实机 DOM 交互', async (t) => {
+  const h = domHarness(t);
+  const savedPrompts = [];
+  let shouldFailSave = false;
+
+  const { controller, root } = treeFixture(h, {
+    onSetFolderPrompt: async (payload) => {
+      savedPrompts.push(payload);
+      return !shouldFailSave;
+    }
+  });
+
+  const sessions = [
+    ...Array.from({ length: 1002 }, (_, i) =>
+      session(`h-f-${i}`, { workspace: 'home-repo', projectKey: 'home-repo', folderId: 'parent', updatedAtMs: 10000 - i })
+    ),
+    ...Array.from({ length: 3 }, (_, i) =>
+      session(`h-u-${i}`, { workspace: 'home-repo', projectKey: 'home-repo', updatedAtMs: 500 - i })
+    ),
+    ...Array.from({ length: 25 }, (_, i) =>
+      session(`m-${i}`, { workspace: 'misc', projectKey: 'misc', updatedAtMs: 400 - i })
+    )
+  ];
+  const store = taxonomy({
+    folders: [
+      folder('parent', null, { projectKey: 'home-repo', name: '个人插件', customPrompt: '父分区规则：保持简洁' }),
+      folder('child', 'parent', { projectKey: 'home-repo', name: 'agy-prism-suite插件' })
+    ]
+  });
+
+  controller.setData({
+    sessions,
+    taxonomy: store,
+    activeProject: 'home-repo',
+    projectLabels: { 'home-repo': 'home-repo', misc: '杂项' }
+  });
+  assert.ok(root);
+
+  // 1. 顶栏项目计数、分区计数与未分组计数：>999 显示 999+，<=999 正常显示
+  const headerCount = root.querySelector('.pt-project')?.querySelector('.pt-count');
+  assert.equal(headerCount?.textContent, '999+');
+  assert.match(headerCount?.title ?? '', /1005/);
+  const parentNode = root.querySelector('[data-folder-node="parent"]');
+  const parentSummary = parentNode?.querySelector('summary');
+  assert.equal(parentSummary?.querySelector('.count')?.textContent, '999+');
+  const ungroupedSummary = root.querySelector('[data-ungrouped="home-repo"]')?.querySelector('summary');
+  assert.equal(ungroupedSummary?.querySelector('.count')?.textContent, '3');
+
+  // 2. 项目下拉菜单：全部项目与 home-repo 均为 999+，杂项为 25
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-project-menu"]') });
+  const pop = root.querySelector('.pt-pop');
+  assert.equal(pop.querySelector('[data-pt-op="scope:all"]')?.querySelector('.pt-pop-num')?.textContent, '999+');
+  assert.equal(pop.querySelector('[data-pt-op="scope:home-repo"]')?.querySelector('.pt-pop-num')?.textContent, '999+');
+  assert.equal(pop.querySelector('[data-pt-op="scope:misc"]')?.querySelector('.pt-pop-num')?.textContent, '25');
+
+  // 3. 有提示词的父分区展示微标，无提示词的子分区不展示微标
+  assert.ok(parentSummary?.querySelector('.folder-prompt-badge'));
+  assert.equal(root.querySelector('[data-folder-node="child"]')?.querySelector('summary')?.querySelector('.folder-prompt-badge'), null);
+
+  // 4. 打开子分区提示词弹窗：展示父分区继承预览，保存失败时保留输入并显示内联错误，重试成功后关闭并立即亮起微标
+  const findModalHost = () => h.doc.body.children.find((el) => el.id === sidebar.FOLDER_PROMPT_HOST_ID) ?? null;
+  controller.openFolderPromptModal('child');
+  const modalHost = findModalHost();
+  assert.ok(modalHost, '应挂载分区提示词编辑弹窗');
+  const modalRoot = modalHost.shadowRoot;
+  assert.match(modalRoot.querySelector('.fp-inherited')?.textContent ?? '', /父分区规则：保持简洁/);
+  const textarea = modalRoot.querySelector('[data-folder-prompt-input]');
+  textarea.value = '专门开发 agy-prism-suite 插件';
+  h.emit(modalRoot, 'input', { target: textarea });
+  assert.equal(modalRoot.querySelector('[data-fp-counter]')?.textContent, `${textarea.value.length} / 4000`);
+
+  shouldFailSave = true;
+  h.emit(modalRoot, 'click', { target: modalRoot.querySelector('[data-fp-action="save"]') });
+  await flush();
+  assert.equal(modalRoot.querySelector('[data-fp-error]')?.hidden, false, '保存失败应在弹窗内显示报错');
+  assert.equal(textarea.value, '专门开发 agy-prism-suite 插件', '保存失败必须保留用户输入');
+
+  shouldFailSave = false;
+  h.emit(modalRoot, 'click', { target: modalRoot.querySelector('[data-fp-action="save"]') });
+  await flush();
+  assert.equal(findModalHost(), null, '保存成功后应自动关闭弹窗');
+  assert.deepEqual(savedPrompts.at(-1), {
+    folderId: 'child',
+    projectKey: 'home-repo',
+    customPrompt: '专门开发 agy-prism-suite 插件'
+  });
+  assert.ok(root.querySelector('[data-folder-node="child"]')?.querySelector('summary')?.querySelector('.folder-prompt-badge'), '保存后子分区应立即出现提示词微标');
+
+  controller.dispose();
+  assert.equal(h.listenerCount(), 0);
+});

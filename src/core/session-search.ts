@@ -399,9 +399,15 @@ export function isDeletePermissionDenied(status: number | undefined, errorText: 
 /** 官方会话列表、检索与标注操作。@author wangrong */
 export class SessionSearchService {
   private readonly appDataDir: string;
+  private readonly allSessionsCache = new Map<string, { fetchedAtMs: number; items: SessionListItem[] }>();
+  private readonly allSessionsInFlight = new Map<string, Promise<SessionListItem[]>>();
 
   constructor(appDataDir?: string) {
     this.appDataDir = appDataDir || process.env.ANTIGRAVITY_APP_DATA_DIR || join(homedir(), '.gemini', 'antigravity');
+  }
+
+  private invalidateAllSessionsCache(): void {
+    this.allSessionsCache.clear();
   }
 
   async listSessions(options?: { includeArchived?: boolean; pageSize?: number }): Promise<SessionListItem[]> {
@@ -425,6 +431,97 @@ export class SessionSearchService {
     }
 
     return enrichSessionsWithLocalProjects(res.data.conversations.map(toSessionListItem), this.appDataDir).enriched;
+  }
+
+  /**
+   * 按 nextPageToken 翻页拉取全量本地会话（默认上限 50 页 / 5,000 条），附带短时内存缓存与并发去重，
+   * 解决侧栏项目计数与分区树被单页 100 条截断的问题。
+   */
+  async listAllSessions(options?: {
+    includeArchived?: boolean;
+    maxPages?: number;
+    forceRefresh?: boolean;
+    cacheTtlMs?: number;
+  }): Promise<SessionListItem[]> {
+    const includeArchived = Boolean(options?.includeArchived);
+    const maxPages =
+      typeof options?.maxPages === 'number' && Number.isFinite(options.maxPages) && options.maxPages >= 1
+        ? Math.min(200, Math.floor(options.maxPages))
+        : 50;
+    const cacheTtlMs =
+      typeof options?.cacheTtlMs === 'number' && Number.isFinite(options.cacheTtlMs) && options.cacheTtlMs >= 0
+        ? options.cacheTtlMs
+        : 2500;
+    const cacheKey = `${includeArchived ? 'all' : 'active'}:${maxPages}`;
+
+    if (!options?.forceRefresh && cacheTtlMs > 0) {
+      const cached = this.allSessionsCache.get(cacheKey);
+      if (cached && Date.now() - cached.fetchedAtMs < cacheTtlMs) {
+        return cached.items.map((item) => ({ ...item }));
+      }
+      const inFlight = this.allSessionsInFlight.get(cacheKey);
+      if (inFlight) {
+        const shared = await inFlight;
+        return shared.map((item) => ({ ...item }));
+      }
+    }
+
+    const fetchPromise = (async (): Promise<SessionListItem[]> => {
+      const sessions = new Map<string, SessionListItem>();
+      const seenTokens = new Set<string>();
+      let pageToken = '';
+      let pageCount = 0;
+      let rpcFailed = false;
+
+      do {
+        if (pageCount >= maxPages) break;
+        pageCount += 1;
+        const res = await callConversationServiceRpc<ListConversationsResp>(
+          'ListConversations',
+          {
+            pageSize: 100,
+            includeArchived,
+            ...(pageToken ? { pageToken } : {})
+          },
+          5000,
+          this.appDataDir
+        );
+        if (!res.ok || !res.data) {
+          rpcFailed = true;
+          break;
+        }
+        for (const conversation of res.data.conversations ?? []) {
+          const session = toSessionListItem(conversation);
+          if (session.conversationId && (includeArchived || !session.archived)) {
+            sessions.set(session.conversationId, session);
+          }
+        }
+        pageToken = res.data.nextPageToken || '';
+        if (!pageToken || seenTokens.has(pageToken)) break;
+        seenTokens.add(pageToken);
+      } while (pageToken);
+
+      if (sessions.size === 0) {
+        return [];
+      }
+      const enriched = enrichSessionsWithLocalProjects([...sessions.values()], this.appDataDir).enriched;
+      if (!rpcFailed && cacheTtlMs > 0) {
+        this.allSessionsCache.set(cacheKey, { fetchedAtMs: Date.now(), items: enriched });
+      }
+      return enriched;
+    })();
+
+    if (!options?.forceRefresh && cacheTtlMs > 0) {
+      this.allSessionsInFlight.set(cacheKey, fetchPromise);
+    }
+    try {
+      const items = await fetchPromise;
+      return items.map((item) => ({ ...item }));
+    } finally {
+      if (this.allSessionsInFlight.get(cacheKey) === fetchPromise) {
+        this.allSessionsInFlight.delete(cacheKey);
+      }
+    }
   }
 
   async listGroupedSessions(options?: {
@@ -692,6 +789,7 @@ export class SessionSearchService {
     if (typeof conversationId !== 'string' || !conversationId.trim()) {
       return { ok: false, error: '创建响应缺少 conversationId' };
     }
+    this.invalidateAllSessionsCache();
     return {
       ok: true,
       conversationId,
@@ -720,6 +818,7 @@ export class SessionSearchService {
         ...(permissionDenied ? { permissionDenied: true } : {})
       };
     }
+    this.invalidateAllSessionsCache();
     return { ok: true };
   }
 
@@ -764,6 +863,7 @@ export class SessionSearchService {
     if (!res.ok) {
       return { ok: false, error: res.error || `HTTP ${res.status}` };
     }
+    this.invalidateAllSessionsCache();
     return { ok: true, conversation: res.data?.conversation };
   }
 }

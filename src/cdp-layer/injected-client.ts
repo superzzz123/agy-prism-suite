@@ -6475,33 +6475,42 @@ function bootstrapLayer2(): void {
         storage.removeItem?.(SIDEBAR_SNAPSHOT_STORAGE_KEY);
         return;
       }
-      const compactSessions = sessions.slice(0, 120).map((item) => ({
-        conversationId: item.conversationId,
-        title: item.title,
-        projectKey: item.projectKey,
-        projectId: item.projectId,
-        workspace: item.workspace,
-        folderId: item.folderId,
-        tags: item.tags,
-        pinned: item.pinned,
-        starred: item.starred,
-        state: item.state,
-        headline: item.headline,
-        updatedAtMs: item.updatedAtMs,
-        lastModifiedMs: item.lastModifiedMs,
-        activeSubagentCount: item.activeSubagentCount,
-        thinkingActive: item.thinkingActive
-      }));
-      const snapshot: SidebarSwitcherDataPayload = {
-        sessions: compactSessions,
-        ...(data.taxonomy ? { taxonomy: data.taxonomy } : {}),
-        ...(data.activeProject ? { activeProject: data.activeProject } : {}),
-        ...(data.projectLabels ? { projectLabels: data.projectLabels } : {}),
-        ...(data.projectAliases ? { projectAliases: data.projectAliases } : {}),
-        ...(data.rootDir ? { rootDir: data.rootDir } : {}),
-        ...(data.activeConversationId ? { activeConversationId: data.activeConversationId } : {})
+      const buildCompact = (limit: number) =>
+        sessions.slice(0, limit).map((item) => ({
+          conversationId: item.conversationId,
+          title: item.title,
+          projectKey: item.projectKey,
+          projectId: item.projectId,
+          workspace: item.workspace,
+          folderId: item.folderId,
+          tags: item.tags,
+          pinned: item.pinned,
+          starred: item.starred,
+          state: item.state,
+          headline: typeof item.headline === 'string' && item.headline.length > 64 ? item.headline.slice(0, 64) : item.headline,
+          updatedAtMs: item.updatedAtMs,
+          lastModifiedMs: item.lastModifiedMs,
+          activeSubagentCount: item.activeSubagentCount,
+          thinkingActive: item.thinkingActive
+        }));
+      const saveWithLimit = (limit: number) => {
+        const snapshot: SidebarSwitcherDataPayload = {
+          sessions: buildCompact(limit),
+          ...(data.taxonomy ? { taxonomy: data.taxonomy } : {}),
+          ...(data.activeProject ? { activeProject: data.activeProject } : {}),
+          ...(data.projectLabels ? { projectLabels: data.projectLabels } : {}),
+          ...(data.projectAliases ? { projectAliases: data.projectAliases } : {}),
+          ...(data.rootDir ? { rootDir: data.rootDir } : {}),
+          ...(data.activeConversationId ? { activeConversationId: data.activeConversationId } : {})
+        };
+        storage.setItem(SIDEBAR_SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAtMs: Date.now(), data: snapshot }));
       };
-      storage.setItem(SIDEBAR_SNAPSHOT_STORAGE_KEY, JSON.stringify({ savedAtMs: Date.now(), data: snapshot }));
+      try {
+        saveWithLimit(1200);
+      } catch {
+        // sessionStorage 空间紧张时回退到 120 条轻量快照
+        saveWithLimit(120);
+      }
     } catch { /* 存储受限或超限时静默降级，不影响主流程。 */ }
   }
   function resolveActiveSessionWorktree(): { worktreePath: string; mainRepoPath: string; branch?: string } | null {
@@ -6967,16 +6976,30 @@ function bootstrapLayer2(): void {
         switchSession(result.conversationId);
         void refreshSwitcher();
         scheduleHomeStudioSync(180);
+        const activeStore = result.store ?? cachedSwitcherData?.taxonomy;
+        const targetFolderId = result.folderId ?? payload.folderId ?? null;
+        let folderHasPrompt = false;
+        if (targetFolderId && activeStore?.folders?.length) {
+          const byId = new Map(activeStore.folders.map((f) => [f.id, f]));
+          const seen = new Set<string>();
+          let cur = byId.get(targetFolderId);
+          while (cur && !seen.has(cur.id)) {
+            seen.add(cur.id);
+            if (cur.customPrompt?.trim()) { folderHasPrompt = true; break; }
+            cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+          }
+        }
+        const promptSuffix = folderHasPrompt ? cdpT('（已关联分区提示词）', ' (folder prompt active)') : '';
         if (result.relocated) {
           showHostToast(payload.folderName
-            ? cdpT('已将当前空白会话移至「{name}」', 'Moved current blank session to "{name}"', { name: payload.folderName })
+            ? cdpT('已将当前空白会话移至「{name}」', 'Moved current blank session to "{name}"', { name: payload.folderName }) + promptSuffix
             : cdpT('已将当前空白会话移至未分组', 'Moved current blank session to Ungrouped'));
         } else if (result.reused) {
           showHostToast(payload.folderName
-            ? cdpT('「{name}」已有空白会话，已直接切换', 'Switched to existing blank session in "{name}"', { name: payload.folderName })
+            ? cdpT('「{name}」已有空白会话，已直接切换', 'Switched to existing blank session in "{name}"', { name: payload.folderName }) + promptSuffix
             : cdpT('已有空白会话，已直接切换', 'Switched to existing blank session'));
         } else if (payload.folderName) {
-          showHostToast(cdpT('已在「{name}」新建会话', 'Created new session in "{name}"', { name: payload.folderName }));
+          showHostToast(cdpT('已在「{name}」新建会话', 'Created new session in "{name}"', { name: payload.folderName }) + promptSuffix);
         }
       } else {
         showHostToast(result?.error || cdpT('新建会话未完成，请重试', 'Failed to create session, please retry'));
@@ -7075,6 +7098,13 @@ function bootstrapLayer2(): void {
       onDeleteConversations: deleteConversations,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
       onRenameFolder: async ({ folderId, name, color, icon }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}), ...(icon !== undefined ? { icon } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onSetFolderPrompt: async ({ folderId, customPrompt }) => {
+        const res = await mutateTaxonomy({ action: 'set_folder_prompt', folderId, customPrompt });
+        if (!res) return false;
+        await refreshSwitcher();
+        showHostToast(customPrompt.trim() ? cdpT('已保存分区提示词', 'Saved folder prompt') : cdpT('已清空分区提示词', 'Cleared folder prompt'));
+        return true;
+      },
       onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
@@ -7091,8 +7121,8 @@ function bootstrapLayer2(): void {
           clientY
         );
       },
-      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, color, icon, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
-        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, color, icon, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
+      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
+        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
       },
       onOpenUngroupedContextMenu: ({ projectKey, projectLabel, clientX, clientY }) => {
         ctxMenuCtrl?.openUngroupedContextMenuAt({ projectKey, projectLabel }, clientX, clientY);
@@ -7332,6 +7362,7 @@ function bootstrapLayer2(): void {
       onNewSession: createSessionInScope,
       onCreateFolder: async (folder) => { const res = await mutateTaxonomy({ action: 'create_folder', ...folder }); if (!res) return false; await refreshSwitcher(); return true; },
       onRenameFolder: async ({ folderId, name, color, icon }) => { const res = await mutateTaxonomy({ action: 'rename_folder', folderId, name, ...(color !== undefined ? { color } : {}), ...(icon !== undefined ? { icon } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
+      onEditFolderPrompt: ({ folderId }) => { sidebarSwitcherCtrl?.openFolderPromptModal(folderId); },
       onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onOpenIconPicker: ({ kind, projectKey, folderId, clientX, clientY }) => { sidebarSwitcherCtrl?.openIconPicker({ kind, projectKey, folderId, clientX, clientY }); },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
