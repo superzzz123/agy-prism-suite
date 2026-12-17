@@ -9,7 +9,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, posix, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
-import { parseFileUriToLocalPath } from '../shared/path-key.js';
+import { decodeUriComponentLenient, parseFileUriToLocalPath } from '../shared/path-key.js';
 import { mapCrossPlatformPath, type PlatformProbeEnv } from './platform-env.js';
 
 export interface InstalledAppEntry {
@@ -209,7 +209,7 @@ export function normalizeLocalFilePath(rawPath: string, probe?: PlatformProbeEnv
       s = parsed.path;
       isRemoteUnc = parsed.isRemoteUnc;
     } else {
-      s = s.replace(/^file:\/\//i, '');
+      s = decodeUriComponentLenient(s.replace(/^file:\/\//i, ''));
     }
   }
 

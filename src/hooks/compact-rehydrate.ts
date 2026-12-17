@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { readConversationForkRecord } from '../core/fork-lineage.js';
 import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { appendHookAudit } from '../shared/audit.js';
+import { isStandaloneScratchPath } from '../shared/path-key.js';
 import {
   isPrismInternalWorkerEnv,
   isSafeWorkspaceFile,
@@ -257,7 +258,7 @@ export function runCompactRehydrate(
   const workspaceRoots = [
     ...(input.workspacePaths ?? []),
     ...(input.cwd ? [input.cwd] : [])
-  ].filter(Boolean);
+  ].filter((p): p is string => Boolean(p && !isStandaloneScratchPath(p)));
 
   const userRequests: string[] = [];
   const recentExchanges: string[] = [];

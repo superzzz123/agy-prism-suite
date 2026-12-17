@@ -863,7 +863,7 @@ export function scanRadarSnapshot(
       stalledThresholdSec,
       acknowledgedAtMs: persist.acknowledgedDoneTsByCid[f.conversationId],
       acknowledgedStepCount: persist.acknowledgedStepCountByCid[f.conversationId],
-      stepCount: summary?.stepCount,
+      stepCount: Math.max(summary?.stepCount ?? 0, metrics?.stepCount ?? 0) || undefined,
       runState: authoritativeRunState,
       summaryNotFullyIdle: summary?.notFullyIdle,
       summaryKilled: summary?.killed,

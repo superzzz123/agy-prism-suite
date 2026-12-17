@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAgyFastUpstreamState } from '../core/agy-fast-sync.js';
 import { appendHookAudit } from '../shared/audit.js';
+import { isStandaloneScratchPath } from '../shared/path-key.js';
 import { isPrismInternalWorkerEnv } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
@@ -241,7 +242,10 @@ function main(): void {
     return;
   }
 
-  const cwd = input.cwd || input.workspacePaths?.[0];
+  // 优先采用真实工作区；CLI 1.5.31+ 无工作区对话默认 cwd 为会话隔离 scratch/，直接零开销短路避免注入脏快照
+  const workspaceCandidate = input.workspacePaths?.find((p) => Boolean(p && !isStandaloneScratchPath(p)));
+  const fallbackCwd = input.cwd && !isStandaloneScratchPath(input.cwd) ? input.cwd : undefined;
+  const cwd = workspaceCandidate || fallbackCwd;
   if (!cwd || !existsSync(cwd)) {
     process.stdout.write('{}\n');
     return;

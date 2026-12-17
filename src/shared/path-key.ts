@@ -109,9 +109,32 @@ export interface ParsedFileUriPath {
   isRemoteUnc: boolean;
 }
 
+/** 判断路径是否为 Antigravity CLI 1.5.31+ 无工作区对话（standalone）的会话隔离 scratch 目录 */
+export function isStandaloneScratchPath(rawPath: string | null | undefined): boolean {
+  const s = String(rawPath || '').trim();
+  if (!s) return false;
+  const norm = s.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /(?:^|\/)\.gemini\/antigravity[^/]*\/brain\/[^/]+\/scratch(?:\/.*)?$/i.test(norm);
+}
+
+/** 宽容解码 URI 百分号序列：仅还原合法 `%XX` 字节串，保留孤立或非法 `%` 字面量防抛错。 */
+export function decodeUriComponentLenient(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
 /**
- * 统一解析 `file://` URI 为本地路径（兼容标准三斜杠、Windows 双斜杠 `file://C:/...`、编码冒号 `file://C%3A/...`、`localhost` 与 UNC）。
- * 非法百分比编码或非 `file://` 前缀返回 `null`。
+ * 统一解析 `file://` URI 为本地路径（兼容标准三斜杠、Windows 双斜杠 `file://C:/...`、编码冒号 `file://C%3A/...`、`localhost` 与 UNC，
+ * 并妥善处理路径中字面 `#`/`?` 与 `%23`/`%3F`/`%25` 百分号编码）。
  */
 export function parseFileUriToLocalPath(
   rawUri: string,
@@ -119,17 +142,18 @@ export function parseFileUriToLocalPath(
 ): ParsedFileUriPath | null {
   const input = typeof rawUri === 'string' ? rawUri.trim() : '';
   if (!FILE_URI_PREFIX_RE.test(input)) return null;
-  const hashIdx = input.indexOf('#');
-  const rawBody = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
-  const rawFrag = hashIdx >= 0 ? input.slice(hashIdx) : '';
-  let decodedBody = rawBody.replace(FILE_URI_PREFIX_RE, '');
-  let fragment = rawFrag;
-  try {
-    decodedBody = decodeURIComponent(decodedBody);
-    if (fragment) fragment = decodeURIComponent(fragment);
-  } catch {
-    return null;
+  // 仅当末尾 `#` 后不含路径分隔符时视为锚点片段，避免误截断 `file:///.../C#/SKILL.md` 中的字面 `#`
+  const lastHash = input.lastIndexOf('#');
+  const hasTrailingFragment = lastHash >= 0 && !/[\\/]/.test(input.slice(lastHash + 1));
+  let rawBody = hasTrailingFragment ? input.slice(0, lastHash) : input;
+  const rawFrag = hasTrailingFragment ? input.slice(lastHash) : '';
+  // 若尾部带有查询参数（`?` 后不含路径分隔符），剥离查询串；编码的 `%3F` 保持为路径字符
+  const lastQuery = rawBody.lastIndexOf('?');
+  if (lastQuery >= 0 && !/[\\/]/.test(rawBody.slice(lastQuery + 1))) {
+    rawBody = rawBody.slice(0, lastQuery);
   }
+  let decodedBody = decodeUriComponentLenient(rawBody.replace(FILE_URI_PREFIX_RE, ''));
+  const fragment = rawFrag ? decodeUriComponentLenient(rawFrag) : '';
   if (/^localhost\//i.test(decodedBody)) {
     decodedBody = decodedBody.slice('localhost'.length);
   }

@@ -1330,7 +1330,7 @@ export interface RadarSnapshot {
 export interface PluginConflictItem {
   pluginName: string;
   severity: 'warn' | 'info';
-  category: 'mcp_overlap' | 'hook_overlap' | 'cdp_overlap';
+  category: 'mcp_overlap' | 'hook_overlap' | 'cdp_overlap' | 'theme_overlap';
   summary: string;
 }
 
@@ -1391,6 +1391,7 @@ export interface PluginAgentFootprintSummary {
 export interface ConflictDoctorReport {
   scannedAtMs: number;
   installedPluginsCount: number;
+  themePluginCount?: number;
   conflicts: PluginConflictItem[];
   skillFootprint: SkillFootprintSummary;
   agentFootprint?: PluginAgentFootprintSummary;

@@ -417,6 +417,292 @@ function scanSkillsDir(
   return out;
 }
 
+/** 轻量去注释/去尾逗号解析 JSONC（兼容官方 skills.json / plugins.json / themes/*.json） */
+function parseJsoncSafe(raw: string): unknown {
+  let out = '';
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  const withoutTrailingCommas = out.replace(/,\s*([}\]])/g, '$1');
+  return JSON.parse(withoutTrailingCommas);
+}
+
+interface DiscoveryManifestItem {
+  path?: string;
+  include_only?: string[];
+  exclude?: string[];
+}
+
+interface DiscoveryManifestDoc {
+  inherits?: DiscoveryManifestItem[];
+  entries?: DiscoveryManifestItem[];
+  exclude?: string[];
+}
+
+function resolveManifestEntryPath(rawPath: string, manifestDir: string, homeDir: string, fallbackBaseDir?: string): string {
+  const expanded = expandHomePrefix(rawPath.trim(), homeDir);
+  if (!expanded) return '';
+  if (expanded.startsWith('/') || /^[A-Za-z]:[\\/]/.test(expanded)) return expanded;
+  const primary = resolve(manifestDir, expanded);
+  if (existsSync(primary)) return primary;
+  if (fallbackBaseDir) {
+    const fallback = resolve(fallbackBaseDir, expanded);
+    if (existsSync(fallback)) return fallback;
+  }
+  return primary;
+}
+
+function matchesManifestFilter(itemName: string, fullDirPath: string, patterns: readonly string[]): boolean {
+  if (patterns.length === 0) return false;
+  const normDir = fullDirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  for (const patRaw of patterns) {
+    const pat = String(patRaw || '').trim();
+    if (!pat) continue;
+    if (pat.includes('/')) {
+      const normPat = pat.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (normDir.endsWith(normPat)) return true;
+    } else if (itemName === pat) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 扫描官方发现清单（skills.json）中的 entries 与 inherits（支持 ~/ 展开与防循环继承），补全外部挂载 Skills */
+function scanSkillsFromManifest(
+  manifestPath: string,
+  scope: 'global' | 'workspace',
+  homeDir: string,
+  fallbackBaseDir?: string,
+  visited = new Set<string>(),
+  depth = 0
+): { items: Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }>; excludes: string[] } {
+  if (depth > 4 || !manifestPath || !existsSync(manifestPath)) return { items: [], excludes: [] };
+  let realManifest = manifestPath;
+  try {
+    realManifest = realpathSync(manifestPath);
+  } catch {
+    // 保留原路径
+  }
+  if (visited.has(realManifest)) return { items: [], excludes: [] };
+  visited.add(realManifest);
+
+  let doc: DiscoveryManifestDoc;
+  try {
+    const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return { items: [], excludes: [] };
+    doc = parsed as DiscoveryManifestDoc;
+  } catch {
+    return { items: [], excludes: [] };
+  }
+
+  const manifestDir = dirname(manifestPath);
+  // 按官方规则：位于 .agents/ 下的清单，其相对路径从 .agents/ 的父目录起算
+  const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
+    ? dirname(manifestDir)
+    : manifestDir;
+  const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
+  const items: Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }> = [];
+
+  if (Array.isArray(doc.inherits)) {
+    for (const inh of doc.inherits) {
+      if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
+      const target = resolveManifestEntryPath(inh.path, relBase, homeDir, fallbackBaseDir);
+      const child = scanSkillsFromManifest(target, scope, homeDir, fallbackBaseDir, visited, depth + 1);
+      const inc = Array.isArray(inh.include_only) ? inh.include_only.filter((x): x is string => typeof x === 'string') : [];
+      const exc = Array.isArray(inh.exclude) ? inh.exclude.filter((x): x is string => typeof x === 'string') : [];
+      for (const s of child.items) {
+        if (inc.length > 0 && !matchesManifestFilter(s.baseName, s.name, inc)) continue;
+        if (matchesManifestFilter(s.baseName, s.name, exc) || matchesManifestFilter(s.baseName, s.name, topExcludes)) continue;
+        items.push(s);
+      }
+    }
+  }
+
+  if (Array.isArray(doc.entries)) {
+    for (const ent of doc.entries) {
+      if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
+      const target = resolveManifestEntryPath(ent.path, relBase, homeDir, fallbackBaseDir);
+      if (!target || !existsSync(target)) continue;
+      const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
+      const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
+
+      const singleSkillMd = join(target, 'SKILL.md');
+      if (existsSync(singleSkillMd)) {
+        try {
+          const lst = lstatSync(singleSkillMd);
+          if (!lst.isSymbolicLink() && lst.isFile()) {
+            const bName = basename(target);
+            if ((inc.length === 0 || matchesManifestFilter(bName, target, inc)) &&
+                !matchesManifestFilter(bName, target, exc) &&
+                !matchesManifestFilter(bName, target, topExcludes)) {
+              items.push({ name: bName, baseName: bName, bytes: lst.size, scope });
+            }
+          }
+        } catch {
+          // 忽略不可读文件
+        }
+        continue;
+      }
+
+      const scanned = scanSkillsDir(target, scope);
+      for (const s of scanned) {
+        const entryFull = join(target, s.baseName);
+        if (inc.length > 0 && !matchesManifestFilter(s.baseName, entryFull, inc)) continue;
+        if (matchesManifestFilter(s.baseName, entryFull, exc) || matchesManifestFilter(s.baseName, entryFull, topExcludes)) continue;
+        items.push(s);
+      }
+      // 支持 include_only 显式指向深层嵌套路径（如 database/migrate-schema）
+      for (const rel of inc) {
+        if (!rel.includes('/') || rel.startsWith('/') || rel.includes('..')) continue;
+        const nestedDir = join(target, rel);
+        const nestedMd = join(nestedDir, 'SKILL.md');
+        if (!existsSync(nestedMd)) continue;
+        try {
+          const lst = lstatSync(nestedMd);
+          if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          const bName = basename(nestedDir);
+          if (matchesManifestFilter(bName, nestedDir, exc) || matchesManifestFilter(bName, nestedDir, topExcludes)) continue;
+          if (!items.some((x) => x.baseName === bName)) {
+            items.push({ name: rel, baseName: bName, bytes: lst.size, scope });
+          }
+        } catch {
+          // 忽略不可读文件
+        }
+      }
+    }
+  }
+
+  return { items, excludes: topExcludes };
+}
+
+/** 扫描插件目录下官方 Theme Plugins 声明文件（themes/*.json）数量 */
+function countPluginThemeFiles(pluginDir: string): number {
+  const themesDir = join(pluginDir, 'themes');
+  if (!existsSync(themesDir)) return 0;
+  try {
+    const st = lstatSync(themesDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return 0;
+    let count = 0;
+    for (const file of readdirSync(themesDir)) {
+      if (file.startsWith('.') || extname(file).toLowerCase() !== '.json') continue;
+      try {
+        const fst = lstatSync(join(themesDir, file));
+        if (!fst.isSymbolicLink() && fst.isFile()) count++;
+      } catch {
+        // 忽略单个文件异常
+      }
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+/** 从 plugins.json 收集外部挂载的插件目录（支持 ~/ 展开与 inherits 防循环） */
+function collectExternalPluginDirs(
+  manifestPath: string,
+  homeDir: string,
+  visited = new Set<string>(),
+  depth = 0
+): Array<{ name: string; dir: string }> {
+  if (depth > 4 || !manifestPath || !existsSync(manifestPath)) return [];
+  let realManifest = manifestPath;
+  try {
+    realManifest = realpathSync(manifestPath);
+  } catch {
+    // 保留原路径
+  }
+  if (visited.has(realManifest)) return [];
+  visited.add(realManifest);
+
+  let doc: DiscoveryManifestDoc;
+  try {
+    const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return [];
+    doc = parsed as DiscoveryManifestDoc;
+  } catch {
+    return [];
+  }
+
+  const manifestDir = dirname(manifestPath);
+  const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
+    ? dirname(manifestDir)
+    : manifestDir;
+  const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
+  const out: Array<{ name: string; dir: string }> = [];
+
+  if (Array.isArray(doc.inherits)) {
+    for (const inh of doc.inherits) {
+      if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
+      const target = resolveManifestEntryPath(inh.path, relBase, homeDir);
+      out.push(...collectExternalPluginDirs(target, homeDir, visited, depth + 1));
+    }
+  }
+  if (Array.isArray(doc.entries)) {
+    for (const ent of doc.entries) {
+      if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
+      const target = resolveManifestEntryPath(ent.path, relBase, homeDir);
+      if (!target || !existsSync(target)) continue;
+      const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
+      const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
+      if (existsSync(join(target, 'plugin.json'))) {
+        const name = basename(target);
+        if ((inc.length === 0 || matchesManifestFilter(name, target, inc)) &&
+            !matchesManifestFilter(name, target, exc) &&
+            !matchesManifestFilter(name, target, topExcludes)) {
+          out.push({ name, dir: target });
+        }
+        continue;
+      }
+      try {
+        for (const sub of readdirSync(target)) {
+          if (sub.startsWith('.')) continue;
+          const subDir = join(target, sub);
+          try {
+            if (!statSync(subDir).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          if (inc.length > 0 && !matchesManifestFilter(sub, subDir, inc)) continue;
+          if (matchesManifestFilter(sub, subDir, exc) || matchesManifestFilter(sub, subDir, topExcludes)) continue;
+          out.push({ name: sub, dir: subDir });
+        }
+      } catch {
+        // 忽略目录不可读
+      }
+    }
+  }
+  return out;
+}
+
 export interface ConflictDoctorOptions {
   pluginsDir?: string;
   configPath?: string;
@@ -577,106 +863,163 @@ export function runConflictDoctor(
   const rawPluginAgents: Array<{ pluginName: string; names: string[]; totalBytes: number }> = [];
   const disabledIds = readDisabledPluginIds(pluginsDir, configPath);
   let installedPluginsCount = 0;
+  let themePluginCount = 0;
+
+  const pluginCandidates: Array<{ name: string; dir: string }> = [];
+  const seenPluginRealDirs = new Set<string>();
+  const pushPluginCandidate = (name: string, dir: string): void => {
+    try {
+      if (!statSync(dir).isDirectory()) return;
+    } catch {
+      return;
+    }
+    let dirReal = dir;
+    try {
+      dirReal = realpathSync(dir);
+    } catch {
+      // 保留原路径
+    }
+    if (seenPluginRealDirs.has(dirReal)) return;
+    seenPluginRealDirs.add(dirReal);
+    pluginCandidates.push({ name, dir });
+  };
 
   if (existsSync(pluginsDir)) {
     try {
-      const entries = readdirSync(pluginsDir);
-      for (const name of entries) {
+      for (const name of readdirSync(pluginsDir)) {
         if (name.startsWith('.')) continue;
-        const dir = join(pluginsDir, name);
-        try {
-          if (!statSync(dir).isDirectory()) continue;
-        } catch {
-          continue;
-        }
-
-        let dirRealPath = dir;
-        try {
-          dirRealPath = realpathSync(dir);
-        } catch {
-          // 保留原路径
-        }
-        let manifestName = name;
-        let disabled = disabledIds.has(name);
-        const manifestPath = join(dir, 'plugin.json');
-        if (existsSync(manifestPath)) {
-          try {
-            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { name?: string; disabled?: boolean };
-            if (typeof manifest.name === 'string' && manifest.name.trim()) manifestName = manifest.name.trim();
-            if (manifest.disabled === true) disabled = true;
-          } catch {
-            // 忽略解析异常
-          }
-        }
-        if (disabled || disabledIds.has(manifestName)) continue;
-        installedPluginsCount++;
-
-        // 统计已启用插件自带的 skills/ 与 agents/ 占用，避免漏算上下文基线
-        pluginSkills.push(...scanSkillsDir(join(dir, 'skills'), 'global', manifestName));
-        const agentScan = scanPluginAgentsDir(join(dir, 'agents'));
-        if (agentScan.names.length > 0) {
-          rawPluginAgents.push({ pluginName: manifestName, names: agentScan.names, totalBytes: agentScan.totalBytes });
-        }
-
-        if (manifestName === 'agy-prism-suite' || dirRealPath === selfRealPath) continue;
-
-        let matchedKnown = false;
-        for (const rule of KNOWN_OVERLAP_PATTERNS) {
-          if (rule.match.test(name) || rule.match.test(manifestName)) {
-            conflicts.push({
-              pluginName: name,
-              severity: rule.severity,
-              category: rule.category,
-              summary: pickLocaleText(options?.locale, rule.summaryZh, rule.summaryEn)
-            });
-            matchedKnown = true;
-            break;
-          }
-        }
-
-        // 若非已知名称，轻量检查其 mcp_config.json 是否引用同名 agy-fast 桥接或工具声明
-        if (!matchedKnown) {
-          const mcpPath = join(dir, 'mcp_config.json');
-          if (existsSync(mcpPath)) {
-            try {
-              const txt = readFileSync(mcpPath, 'utf8');
-              if (
-                /(?:agy-fast|fast-bridge)/i.test(txt) ||
-                (txt.includes('batch_search') && txt.includes('apply_edits'))
-              ) {
-                conflicts.push({
-                  pluginName: name,
-                  severity: 'info',
-                  category: 'mcp_overlap',
-                  summary: pickLocaleText(
-                    options?.locale,
-                    '该插件包含与 agy-fast 相似的工具服务配置，留意工具列表重复开销',
-                    'This plugin declares tools similar to agy-fast; watch for duplicate tool-list overhead.'
-                  )
-                });
-              }
-            } catch {
-              // 忽略解析异常
-            }
-          }
-        }
+        pushPluginCandidate(name, join(pluginsDir, name));
       }
     } catch {
       // 忽略目录不可读
     }
   }
+  // 补扫全局 ~/.gemini/config/plugins.json 中通过 entries/inherits 挂载的外部插件目录
+  for (const ext of collectExternalPluginDirs(join(dirname(pluginsDir), 'plugins.json'), home)) {
+    pushPluginCandidate(ext.name, ext.dir);
+  }
 
-  // 遵循 Antigravity v2.36 优先级：全局 ~/.gemini/config/skills 同名覆盖 ~/.agents/skills，避免重复计入自定义预算
+  for (const { name, dir } of pluginCandidates) {
+    let dirRealPath = dir;
+    try {
+      dirRealPath = realpathSync(dir);
+    } catch {
+      // 保留原路径
+    }
+    let manifestName = name;
+    let disabled = disabledIds.has(name);
+    const manifestPath = join(dir, 'plugin.json');
+    if (existsSync(manifestPath)) {
+      try {
+        const manifest = parseJsoncSafe(readFileSync(manifestPath, 'utf8')) as { name?: string; disabled?: boolean };
+        if (typeof manifest.name === 'string' && manifest.name.trim()) manifestName = manifest.name.trim();
+        if (manifest.disabled === true) disabled = true;
+      } catch {
+        // 忽略解析异常
+      }
+    }
+    if (disabled || disabledIds.has(manifestName)) continue;
+    installedPluginsCount++;
+
+    // 统计已启用插件自带的 skills/、agents/ 与新版官方 Theme Plugins（themes/*.json）
+    pluginSkills.push(...scanSkillsDir(join(dir, 'skills'), 'global', manifestName));
+    const agentScan = scanPluginAgentsDir(join(dir, 'agents'));
+    if (agentScan.names.length > 0) {
+      rawPluginAgents.push({ pluginName: manifestName, names: agentScan.names, totalBytes: agentScan.totalBytes });
+    }
+    const themeFilesCount = countPluginThemeFiles(dir);
+    if (themeFilesCount > 0) {
+      themePluginCount++;
+    }
+
+    if (manifestName === 'agy-prism-suite' || dirRealPath === selfRealPath) continue;
+
+    if (themeFilesCount > 0) {
+      conflicts.push({
+        pluginName: name,
+        severity: 'info',
+        category: 'theme_overlap',
+        summary: pickLocaleText(
+          options?.locale,
+          `该插件包含 ${themeFilesCount} 套官方主题配置（themes/*.json）：Prism 在检测到宿主主题覆盖层或官方壁纸时会自动礼让，亦可在外观设置切至「跟随宿主」`,
+          `This plugin ships ${themeFilesCount} official theme preset(s) (themes/*.json): Prism yields automatically when host theme overlays or wallpapers are active, or switch appearance to Follow Host.`
+        )
+      });
+    }
+
+    let matchedKnown = false;
+    for (const rule of KNOWN_OVERLAP_PATTERNS) {
+      if (rule.match.test(name) || rule.match.test(manifestName)) {
+        conflicts.push({
+          pluginName: name,
+          severity: rule.severity,
+          category: rule.category,
+          summary: pickLocaleText(options?.locale, rule.summaryZh, rule.summaryEn)
+        });
+        matchedKnown = true;
+        break;
+      }
+    }
+
+    // 若非已知名称，轻量检查其 mcp_config.json 是否引用同名 agy-fast 桥接或工具声明
+    if (!matchedKnown) {
+      const mcpPath = join(dir, 'mcp_config.json');
+      if (existsSync(mcpPath)) {
+        try {
+          const txt = readFileSync(mcpPath, 'utf8');
+          if (
+            /(?:agy-fast|fast-bridge)/i.test(txt) ||
+            (txt.includes('batch_search') && txt.includes('apply_edits'))
+          ) {
+            conflicts.push({
+              pluginName: name,
+              severity: 'info',
+              category: 'mcp_overlap',
+              summary: pickLocaleText(
+                options?.locale,
+                '该插件包含与 agy-fast 相似的工具服务配置，留意工具列表重复开销',
+                'This plugin declares tools similar to agy-fast; watch for duplicate tool-list overhead.'
+              )
+            });
+          }
+        } catch {
+          // 忽略解析异常
+        }
+      }
+    }
+  }
+
+  // 遵循 Antigravity 发现优先级：全局 ~/.gemini/config/skills（含 skills.json 外部清单）同名覆盖 ~/.agents/skills
   const primaryGlobalSkills = scanSkillsDir(globalSkillsDir, 'global');
-  const primaryGlobalNames = new Set(primaryGlobalSkills.map((s) => s.baseName.toLowerCase()));
+  const globalManifestScan = scanSkillsFromManifest(join(dirname(globalSkillsDir), 'skills.json'), 'global', home);
+  const seenGlobalNames = new Set(primaryGlobalSkills.map((s) => s.baseName.toLowerCase()));
+  const manifestGlobalSkills = globalManifestScan.items.filter((s) => {
+    const key = s.baseName.toLowerCase();
+    if (seenGlobalNames.has(key)) return false;
+    seenGlobalNames.add(key);
+    return true;
+  });
   const secondaryAgentsSkills = scanSkillsDir(agentsSkillsDir, 'global').filter(
-    (s) => !primaryGlobalNames.has(s.baseName.toLowerCase())
+    (s) => !seenGlobalNames.has(s.baseName.toLowerCase())
   );
+  const workspaceDirSkills = workspaceDir ? scanSkillsDir(join(workspaceDir, '.agents', 'skills'), 'workspace') : [];
+  const workspaceManifestScan = workspaceDir
+    ? scanSkillsFromManifest(join(workspaceDir, '.agents', 'skills.json'), 'workspace', home, workspaceDir)
+    : { items: [], excludes: [] };
+  const seenWorkspaceNames = new Set(workspaceDirSkills.map((s) => s.baseName.toLowerCase()));
+  const workspaceManifestSkills = workspaceManifestScan.items.filter((s) => {
+    const key = s.baseName.toLowerCase();
+    if (seenWorkspaceNames.has(key)) return false;
+    seenWorkspaceNames.add(key);
+    return true;
+  });
   const skills = [
     ...primaryGlobalSkills,
+    ...manifestGlobalSkills,
     ...secondaryAgentsSkills,
     ...pluginSkills,
-    ...(workspaceDir ? scanSkillsDir(join(workspaceDir, '.agents', 'skills'), 'workspace') : [])
+    ...workspaceDirSkills,
+    ...workspaceManifestSkills
   ].sort((a, b) => b.bytes - a.bytes);
 
   const totalBytes = skills.reduce((acc, s) => acc + s.bytes, 0);
@@ -743,6 +1086,7 @@ export function runConflictDoctor(
   return {
     scannedAtMs: nowMs,
     installedPluginsCount,
+    themePluginCount,
     conflicts,
     skillFootprint,
     agentFootprint,

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -209,6 +209,7 @@ function dispatchStopHook(): void {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
+    cwd: tmpdir(),
     env: workerEnv
   });
   child.on('error', () => {
