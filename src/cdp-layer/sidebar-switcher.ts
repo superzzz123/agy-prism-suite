@@ -402,6 +402,19 @@ export interface SidebarSwitcherOptions {
   onCreateFolder?: (folder: { name: string; projectKey: string; parentId: string | null; color?: string; icon?: string }) => void | boolean | Promise<void | boolean>;
   onRenameFolder?: (payload: { folderId: string; name: string; projectKey: string; color?: string; icon?: string }) => void | boolean | Promise<void | boolean>;
   onSetFolderPrompt?: (payload: { folderId: string; projectKey: string; customPrompt: string }) => void | boolean | Promise<void | boolean>;
+  onGenerateFolderPrompt?: (payload: {
+    folderId: string;
+    projectKey: string;
+    conversationIds: string[];
+  }) => Promise<{
+    ok: boolean;
+    mode?: 'flash' | 'offline';
+    prompt?: string;
+    sampledCount?: number;
+    totalMatchingCount?: number;
+    fallbackReason?: string;
+    error?: string;
+  } | null>;
   onUpdateProjectStyle?: (payload: { projectKey: string; icon?: string; color?: string }) => void | boolean | Promise<void | boolean>;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void | boolean | Promise<void | boolean>;
   onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void | boolean | Promise<void | boolean>;
@@ -2481,13 +2494,24 @@ function sidebarCss(
     .fp-inherited-list{display:flex;flex-direction:column;gap:5px;max-height:104px;overflow-y:auto}
     .fp-inherited-item{font-size:12px;line-height:1.45;color:${theme.text};white-space:pre-wrap;word-break:break-word}
     .fp-inherited-name{font-weight:600;color:${theme.accent};margin-right:4px}
+    .fp-label-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
     .fp-label{font-size:12px;font-weight:600;color:${theme.text}}
+    .fp-ai-btn{height:26px;padding:0 10px;border-radius:7px;border:1px solid color-mix(in srgb,${theme.accent} 34%,${theme.borderStrong});background:color-mix(in srgb,${theme.accent} 10%,transparent);color:${theme.accent};font:500 12px/1 -apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background 120ms ease,border-color 120ms ease}
+    .fp-ai-btn:hover:not(:disabled){background:color-mix(in srgb,${theme.accent} 18%,transparent);border-color:${theme.accent};color:${theme.accent}}
+    .fp-ai-btn:focus-visible{outline:2px solid ${theme.accent};outline-offset:1px}
+    .fp-ai-btn:disabled{opacity:.52;cursor:not-allowed}
+    .fp-ai-btn[aria-busy="true"] svg{animation:fp-pulse 1.1s ease-in-out infinite}
+    @keyframes fp-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1.08)}}
     .fp-textarea{width:100%;min-height:132px;max-height:280px;resize:vertical;box-sizing:border-box;padding:10px 12px;border-radius:9px;border:1px solid ${theme.borderStrong};background:${theme.surfaceRaised};color:${theme.text};font:400 13px/1.55 -apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;outline:none;transition:border-color 120ms ease,box-shadow 120ms ease}
     .fp-textarea:focus{border-color:${theme.accent};box-shadow:0 0 0 2px color-mix(in srgb,${theme.accent} 20%,transparent)}
     .fp-textarea::placeholder{color:${theme.muted};opacity:.78}
     .fp-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11.5px;color:${theme.muted}}
     .fp-counter{flex:none;font-variant-numeric:tabular-nums}
     .fp-counter[data-near-limit="true"]{color:${theme.warn};font-weight:600}
+    .fp-notice{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;font-size:12px;line-height:1.4;color:${theme.text};background:color-mix(in srgb,${theme.accent} 9%,${theme.surfaceRaised});border:1px solid color-mix(in srgb,${theme.accent} 24%,${theme.border})}
+    .fp-notice-text{min-width:0;flex:1}
+    .fp-notice-undo{flex:none;height:22px;padding:0 8px;border-radius:6px;border:1px solid ${theme.borderStrong};background:transparent;color:${theme.accent};font-size:11.5px;font-weight:500;cursor:pointer}
+    .fp-notice-undo:hover{background:${theme.surfaceRaised}}
     .fp-error{padding:7px 10px;border-radius:8px;font-size:12px;line-height:1.4;color:${theme.danger};background:color-mix(in srgb,${theme.danger} 10%,transparent);border:1px solid color-mix(in srgb,${theme.danger} 28%,transparent)}
     .fp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px 14px;border-top:1px solid ${theme.border}}
     .fp-foot-right{display:flex;align-items:center;gap:8px;margin-left:auto}
@@ -2781,7 +2805,15 @@ export class SidebarSwitcherController {
   } | null = null;
   private iconPickerScrollCleanup: (() => void) | null = null;
   private recentEmojis: string[] = [];
-  private folderPromptState: { folderId: string; projectKey: string; hadSavedPrompt: boolean; saving: boolean } | null = null;
+  private folderPromptState: {
+    folderId: string;
+    projectKey: string;
+    hadSavedPrompt: boolean;
+    saving: boolean;
+    generating: boolean;
+    generateSeq: number;
+    previousDraft: string | null;
+  } | null = null;
   private folderPromptFocus: HTMLElement | null = null;
 
   constructor(options: SidebarSwitcherOptions = {}) {
@@ -3022,6 +3054,10 @@ export class SidebarSwitcherController {
       ? `<div class="fp-inherited"><div class="fp-inherited-title">${escapeHtml(cdpT('继承自父分区（按父到子自动拼接在最前）', 'Inherited from parent folders (prepended in order)'))}</div><div class="fp-inherited-list">${inheritedParents.map((p) => `<div class="fp-inherited-item"><span class="fp-inherited-name">${escapeHtml(p.name)}：</span>${escapeHtml(p.customPrompt!.trim())}</div>`).join('')}</div></div>`
       : '';
 
+    const aiDraftBtnHtml = this.options.onGenerateFolderPrompt
+      ? `<button type="button" class="fp-ai-btn" data-fp-action="generate" title="${escapeHtml(cdpT('一键分析本分区已有会话内容，提炼简洁的分区提示词草稿', 'Analyze existing chats in this folder to draft a concise folder prompt'))}">${spaceIcon('spark', 12)}<span>${escapeHtml(cdpT('AI 提炼', 'AI Draft'))}</span></button>`
+      : '';
+
     const html = `<div class="fp-backdrop" data-fp-backdrop="true">`
       + `<section class="fp-dialog" role="dialog" aria-modal="true" aria-labelledby="fp-title">`
       + `<header class="fp-head">`
@@ -3031,9 +3067,10 @@ export class SidebarSwitcherController {
       + `</header>`
       + `<div class="fp-body">`
       + inheritedHtml
-      + `<label class="fp-label" for="fp-textarea">${escapeHtml(cdpT('当前分区提示词', 'Prompt for this folder'))}</label>`
-      + `<textarea id="fp-textarea" class="fp-textarea" data-folder-prompt-input="true" rows="6" maxlength="${maxChars}" placeholder="${escapeHtml(cdpT('例如：本分区专门开发 agy-prism-suite 插件，仓库位于 repos/personal/agy-prism-suite，修改后请跑 npm test 和 npm run build。', 'e.g. This folder is dedicated to developing agy-prism-suite under repos/personal/agy-prism-suite.'))}">${escapeHtml(initialPrompt)}</textarea>`
+      + `<div class="fp-label-row"><label class="fp-label" for="fp-textarea">${escapeHtml(cdpT('当前分区提示词', 'Prompt for this folder'))}</label>${aiDraftBtnHtml}</div>`
+      + `<textarea id="fp-textarea" class="fp-textarea" data-folder-prompt-input="true" rows="6" maxlength="${maxChars}" placeholder="${escapeHtml(cdpT('输入该分区的业务背景、常用目录、技术栈或工作约定。\n例如：本分区负责核心业务模块，改动后先运行单元测试再总结影响范围。', 'Describe this folder’s domain context, key paths, stack, or conventions.\ne.g. Focused on a specific module; run unit tests before summarizing changes.'))}">${escapeHtml(initialPrompt)}</textarea>`
       + `<div class="fp-meta"><span>${escapeHtml(cdpT('该分区新建或移入的对话会自动作为系统上下文注入，不占用输入框', 'Automatically injected as system context for new or moved chats in this folder'))}</span><span class="fp-counter" data-fp-counter="true" data-near-limit="${initialPrompt.length >= 3600}">${initialPrompt.length} / ${maxChars}</span></div>`
+      + `<div class="fp-notice" data-fp-notice="true" role="status" hidden><span class="fp-notice-text" data-fp-notice-text="true"></span><button type="button" class="fp-notice-undo" data-fp-action="restore-draft" hidden>${escapeHtml(cdpT('还原原内容', 'Restore'))}</button></div>`
       + `<div class="fp-error" data-fp-error="true" role="alert" hidden></div>`
       + `</div>`
       + `<footer class="fp-foot">`
@@ -3049,7 +3086,10 @@ export class SidebarSwitcherController {
       folderId: folder.id,
       projectKey: folder.projectKey,
       hadSavedPrompt: Boolean(initialPrompt.trim()),
-      saving: false
+      saving: false,
+      generating: false,
+      generateSeq: 0,
+      previousDraft: null
     };
     const host = this.mount(FOLDER_PROMPT_HOST_ID, 'inset:0;', html);
     const textarea = host.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-folder-prompt-input]');
@@ -3090,10 +3130,123 @@ export class SidebarSwitcherController {
     }
   }
 
+  private collectFolderSubtreeSessionIds(folderId: string): string[] {
+    const folders = this.taxonomy()?.folders ?? [];
+    const childrenByParent = new Map<string, string[]>();
+    for (const f of folders) {
+      if (!f.parentId) continue;
+      const list = childrenByParent.get(f.parentId);
+      if (list) list.push(f.id);
+      else childrenByParent.set(f.parentId, [f.id]);
+    }
+    const subtree = new Set<string>();
+    const stack = [folderId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (subtree.has(id)) continue;
+      subtree.add(id);
+      for (const childId of childrenByParent.get(id) ?? []) {
+        if (!subtree.has(childId)) stack.push(childId);
+      }
+    }
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const taxSessions = this.taxonomy()?.sessions ?? {};
+    for (const s of this.sessions()) {
+      const assigned = Object.hasOwn(taxSessions, s.conversationId) ? taxSessions[s.conversationId]?.folderId : s.folderId;
+      if (assigned && subtree.has(assigned) && !seen.has(s.conversationId)) {
+        seen.add(s.conversationId);
+        ids.push(s.conversationId);
+      }
+    }
+    for (const [cid, meta] of Object.entries(taxSessions)) {
+      if (meta?.folderId && subtree.has(meta.folderId) && !seen.has(cid)) {
+        seen.add(cid);
+        ids.push(cid);
+      }
+    }
+    return ids.slice(0, 60);
+  }
+
+  private async triggerFolderPromptAiDraft(): Promise<void> {
+    const state = this.folderPromptState;
+    const root = this.hosts.get(FOLDER_PROMPT_HOST_ID)?.shadowRoot;
+    if (!state || state.saving || state.generating || !root || !this.options.onGenerateFolderPrompt) return;
+
+    const textarea = root.querySelector<HTMLTextAreaElement>('[data-folder-prompt-input]');
+    const genBtn = root.querySelector<HTMLButtonElement>('[data-fp-action="generate"]');
+    const saveBtn = root.querySelector<HTMLButtonElement>('[data-fp-action="save"]');
+    const clearBtn = root.querySelector<HTMLButtonElement>('[data-fp-action="clear"]');
+    const errBox = root.querySelector<HTMLElement>('[data-fp-error]');
+    const noticeBox = root.querySelector<HTMLElement>('[data-fp-notice]');
+    const noticeText = root.querySelector<HTMLElement>('[data-fp-notice-text]');
+    const undoBtn = root.querySelector<HTMLButtonElement>('[data-fp-action="restore-draft"]');
+    const genLabel = genBtn?.querySelector('span');
+    const origGenLabel = genLabel?.textContent ?? cdpT('AI 提炼', 'AI Draft');
+
+    const seq = ++state.generateSeq;
+    state.generating = true;
+    genBtn?.setAttribute('disabled', '');
+    genBtn?.setAttribute('aria-busy', 'true');
+    saveBtn?.setAttribute('disabled', '');
+    clearBtn?.setAttribute('disabled', '');
+    if (genLabel) genLabel.textContent = cdpT('提炼中…', 'Drafting…');
+    if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+    if (noticeBox) noticeBox.hidden = true;
+
+    try {
+      const conversationIds = this.collectFolderSubtreeSessionIds(state.folderId);
+      const res = await this.options.onGenerateFolderPrompt({
+        folderId: state.folderId,
+        projectKey: state.projectKey,
+        conversationIds
+      });
+      if (this.disposed || this.folderPromptState !== state || state.generateSeq !== seq) return;
+      if (!res?.ok || !res.prompt?.trim()) {
+        throw new Error(res?.error || cdpT('AI 提炼未生成内容，请重试', 'AI extraction returned empty draft, please retry'));
+      }
+      const nextPrompt = res.prompt.trim().slice(0, 4000);
+      const currentValue = textarea?.value ?? '';
+      if (currentValue.trim() && currentValue.trim() !== nextPrompt) {
+        state.previousDraft = currentValue;
+      } else {
+        state.previousDraft = null;
+      }
+      if (textarea) {
+        textarea.value = nextPrompt;
+        this.updateFolderPromptModalCounter(textarea);
+        textarea.focus();
+      }
+      if (noticeBox && noticeText) {
+        const sampled = res.sampledCount ?? 0;
+        noticeText.textContent = res.mode === 'flash'
+          ? cdpT(`已由 AI 提炼本分区 ${sampled} 条会话生成草稿（尚未保存）`, `AI drafted from ${sampled} chat(s) in this folder (unsaved)`)
+          : cdpT(`已基于本分区 ${sampled} 条会话本地提炼草稿（未检测到 agy CLI 或超时，尚未保存）`, `Drafted locally from ${sampled} chat(s) (agy CLI unavailable or timed out, unsaved)`);
+        if (undoBtn) undoBtn.hidden = state.previousDraft === null;
+        noticeBox.hidden = false;
+      }
+    } catch (err) {
+      if (this.disposed || this.folderPromptState !== state || state.generateSeq !== seq) return;
+      if (errBox) {
+        errBox.textContent = err instanceof Error && err.message ? err.message : cdpT('AI 提炼失败，请稍后重试', 'AI extraction failed, please retry');
+        errBox.hidden = false;
+      }
+    } finally {
+      if (!this.disposed && this.folderPromptState === state && state.generateSeq === seq) {
+        state.generating = false;
+        genBtn?.removeAttribute('disabled');
+        genBtn?.removeAttribute('aria-busy');
+        saveBtn?.removeAttribute('disabled');
+        clearBtn?.removeAttribute('disabled');
+        if (genLabel) genLabel.textContent = origGenLabel;
+      }
+    }
+  }
+
   private async submitFolderPromptModal(overrideValue?: string): Promise<void> {
     const state = this.folderPromptState;
     const root = this.hosts.get(FOLDER_PROMPT_HOST_ID)?.shadowRoot;
-    if (!state || state.saving || !root) return;
+    if (!state || state.saving || state.generating || !root) return;
     const textarea = root.querySelector<HTMLTextAreaElement>('[data-folder-prompt-input]');
     const rawValue = overrideValue !== undefined ? overrideValue : (textarea?.value ?? '');
     const cleaned = rawValue
@@ -7425,6 +7578,20 @@ export class SidebarSwitcherController {
       const fpAction = btn.dataset.fpAction;
       if (fpAction === 'close') {
         if (!this.folderPromptState?.saving) this.closeFolderPromptModal(true);
+      } else if (fpAction === 'generate') {
+        void this.triggerFolderPromptAiDraft();
+      } else if (fpAction === 'restore-draft') {
+        const state = this.folderPromptState;
+        const modalRoot = this.hosts.get(FOLDER_PROMPT_HOST_ID)?.shadowRoot;
+        const textarea = modalRoot?.querySelector<HTMLTextAreaElement>('[data-folder-prompt-input]');
+        if (state && state.previousDraft !== null && textarea) {
+          textarea.value = state.previousDraft;
+          state.previousDraft = null;
+          this.updateFolderPromptModalCounter(textarea);
+          const noticeBox = modalRoot?.querySelector<HTMLElement>('[data-fp-notice]');
+          if (noticeBox) noticeBox.hidden = true;
+          textarea.focus();
+        }
       } else if (fpAction === 'save') {
         void this.submitFolderPromptModal();
       } else if (fpAction === 'clear') {

@@ -409,6 +409,9 @@ test('UI 静态门禁：右键菜单、分区操作菜单、侧栏标识与弹�
   assert.ok(switcherSrc.includes('openFolderPromptModal('));
   assert.ok(switcherSrc.includes('class="folder-prompt-badge"'));
   assert.ok(switcherSrc.includes('data-tree-action="edit-prompt"'));
+  assert.ok(switcherSrc.includes('data-fp-action="generate"'));
+  assert.ok(switcherSrc.includes('data-fp-action="restore-draft"'));
+  assert.equal(switcherSrc.includes('本分区专门开发 agy-prism-suite 插件'), false, '弹窗占位文案应保持通用，不硬编码特定项目');
   assert.ok(switcherSrc.includes('formatCompactCount(projCount)'));
   assert.ok(switcherSrc.includes('formatCompactCount(count)'));
   assert.ok(switcherSrc.includes('formatCompactCount(displayCount)'));
@@ -418,6 +421,112 @@ test('UI 静态门禁：右键菜单、分区操作菜单、侧栏标识与弹�
   assert.ok(menuSrc.includes('设置分区提示词…'));
   assert.ok(menuSrc.includes('编辑分区提示词…'));
   assert.ok(clientSrc.includes("action: 'set_folder_prompt'"));
+  assert.ok(clientSrc.includes("'generate_folder_prompt'"));
   assert.ok(clientSrc.includes('sidebarSwitcherCtrl?.openFolderPromptModal(folderId)'));
   assert.ok(mcpSrc.includes("'set_folder_prompt'"));
+});
+
+test('一键 AI 提炼分区提示词：脱敏采样、父分区上下文去重、空分区提示与离线规则降级', async () => {
+  const taxMod = await importTs('src/core/session-taxonomy.ts');
+  const genMod = await importTs('src/core/folder-prompt-generator.ts');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-fp-gen-data-'));
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-fp-gen-app-'));
+  try {
+    let store = { version: 1, updatedAtMs: 0, folders: [], tags: [], autoRules: [], sessions: {}, orderMap: {} };
+    const parent = taxMod.mod.createFolder(store, {
+      projectKey: 'proj-work',
+      name: '后端服务',
+      customPrompt: '所有改动需遵守只读优先原则。'
+    });
+    store = parent.store;
+    const target = taxMod.mod.createFolder(store, {
+      projectKey: 'proj-work',
+      parentId: parent.folder.id,
+      name: '结算中心'
+    });
+    store = target.store;
+    const emptyFolder = taxMod.mod.createFolder(store, {
+      projectKey: 'proj-work',
+      name: '空分区'
+    });
+    store = emptyFolder.store;
+
+    const cid1 = 'dddddddd-1111-4111-8111-111111111111';
+    const cid2 = 'eeeeeeee-2222-4222-8222-222222222222';
+    store = taxMod.mod.assignSessionTaxonomy(store, cid1, { projectKey: 'proj-work', folderId: target.folder.id }).store;
+    store = taxMod.mod.assignSessionTaxonomy(store, cid2, { projectKey: 'proj-work', folderId: target.folder.id }).store;
+    taxMod.mod.saveTaxonomyStore(dataDir, store);
+
+    const logDir1 = join(appDataDir, 'brain', cid1, '.system_generated', 'logs');
+    mkdirSync(logDir1, { recursive: true });
+    writeFileSync(
+      join(logDir1, 'transcript.jsonl'),
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: '排查日账单导出超时，Token 是 ghp_1234567890abcdef1234567890abcdef1234' }),
+        JSON.stringify({ type: 'USER_INPUT', content: '修完后跑一下 mvn test 验证结算单测' })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const summariesByCid = new Map([
+      [cid1, { conversationId: cid1, title: '修复日账单导出超时', lastModifiedMs: 2000, workspacePaths: ['/work/billing-service'] }],
+      [cid2, { conversationId: cid2, title: '核对优惠券锁定余额逻辑', lastModifiedMs: 1000, workspacePaths: ['/work/billing-service'] }]
+    ]);
+
+    // 1. 空分区给出明确友好提示
+    const emptyRes = await genMod.mod.generateFolderPromptFromSessions({
+      folderId: emptyFolder.folder.id,
+      dataDir,
+      appDataDir,
+      summariesByCid
+    });
+    assert.equal(emptyRes.ok, false);
+    assert.match(emptyRes.error, /暂无可供提炼/);
+
+    // 2. AI 提炼：输入已脱敏、透传父分区提示词，且结构化输出干净
+    let capturedPrompt = '';
+    const aiRes = await genMod.mod.generateFolderPromptFromSessions({
+      folderId: target.folder.id,
+      dataDir,
+      appDataDir,
+      summariesByCid,
+      runner: async (prompt) => {
+        capturedPrompt = prompt;
+        return {
+          ok: true,
+          raw: JSON.stringify({
+            structured_output: {
+              prompt: '本分区聚焦结算中心（billing-service），重点处理日账单导出、优惠券锁定与余额核对；改动后请运行 mvn test 校验单测。'
+            }
+          })
+        };
+      }
+    });
+    assert.equal(aiRes.ok, true);
+    assert.equal(aiRes.mode, 'flash');
+    assert.equal(aiRes.sampledCount, 2);
+    assert.equal(aiRes.redacted, true);
+    assert.ok(!capturedPrompt.includes('ghp_1234567890abcdef'), '发往 AI 的样本必须先脱敏');
+    assert.ok(capturedPrompt.includes('只读优先原则'), '应透传父分区提示词避免重复');
+    assert.match(aiRes.prompt, /结算中心/);
+
+    // 3. CLI 异常时自动降级本地规则提炼
+    const offlineRes = await genMod.mod.generateFolderPromptFromSessions({
+      folderId: target.folder.id,
+      dataDir,
+      appDataDir,
+      summariesByCid,
+      runner: async () => ({ ok: false, error: '未检测到本机 agy CLI' })
+    });
+    assert.equal(offlineRes.ok, true);
+    assert.equal(offlineRes.mode, 'offline');
+    assert.equal(offlineRes.sampledCount, 2);
+    assert.match(offlineRes.prompt, /结算中心/);
+    assert.match(offlineRes.prompt, /修复日账单导出超时/);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(appDataDir, { recursive: true, force: true });
+    taxMod.cleanup();
+    genMod.cleanup();
+  }
 });

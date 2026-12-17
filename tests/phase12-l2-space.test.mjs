@@ -4516,12 +4516,23 @@ test('图标选择器布局防重叠、Top Layer 托管与 496 精选 Emoji 扩�
 test('侧栏 999+ 计数格式化与分区专属提示词标识/多行编辑弹窗实机 DOM 交互', async (t) => {
   const h = domHarness(t);
   const savedPrompts = [];
+  const generatedCalls = [];
   let shouldFailSave = false;
 
   const { controller, root } = treeFixture(h, {
     onSetFolderPrompt: async (payload) => {
       savedPrompts.push(payload);
       return !shouldFailSave;
+    },
+    onGenerateFolderPrompt: async (payload) => {
+      generatedCalls.push(payload);
+      return {
+        ok: true,
+        mode: 'flash',
+        prompt: 'AI 提炼草稿：本分区聚焦核心模块迭代与回归测试。',
+        sampledCount: 4,
+        totalMatchingCount: 4
+      };
     }
   });
 
@@ -4580,6 +4591,24 @@ test('侧栏 999+ 计数格式化与分区专属提示词标识/多行编辑弹�
   const modalRoot = modalHost.shadowRoot;
   assert.match(modalRoot.querySelector('.fp-inherited')?.textContent ?? '', /父分区规则：保持简洁/);
   const textarea = modalRoot.querySelector('[data-folder-prompt-input]');
+  assert.equal((textarea.getAttribute('placeholder') ?? '').includes('agy-prism-suite'), false, '占位文案应为通用提示');
+  textarea.value = '手工初稿内容';
+  h.emit(modalRoot, 'input', { target: textarea });
+
+  // 4.1 一键 AI 提炼：填充草稿、展示状态条与还原按钮，可一键还原原内容
+  const aiBtn = modalRoot.querySelector('[data-fp-action="generate"]');
+  assert.ok(aiBtn, '应展示一键 AI 提炼按钮');
+  h.emit(modalRoot, 'click', { target: aiBtn });
+  await flush();
+  assert.equal(generatedCalls.length, 1);
+  assert.equal(generatedCalls[0].folderId, 'child');
+  assert.equal(textarea.value, 'AI 提炼草稿：本分区聚焦核心模块迭代与回归测试。');
+  assert.equal(modalRoot.querySelector('[data-fp-notice]')?.hidden, false);
+  const undoBtn = modalRoot.querySelector('[data-fp-action="restore-draft"]');
+  assert.equal(undoBtn?.hidden, false, '覆盖已有内容时应提供还原按钮');
+  h.emit(modalRoot, 'click', { target: undoBtn });
+  assert.equal(textarea.value, '手工初稿内容', '点击还原应恢复覆盖前的原文');
+
   textarea.value = '专门开发 agy-prism-suite 插件';
   h.emit(modalRoot, 'input', { target: textarea });
   assert.equal(modalRoot.querySelector('[data-fp-counter]')?.textContent, `${textarea.value.length} / 4000`);

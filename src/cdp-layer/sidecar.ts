@@ -37,6 +37,7 @@ import {
 } from '../core/subagent-graph.js';
 import { TaskProgressService } from '../core/task-progress.js';
 import { summarizeThoughtText } from '../core/thought-summary.js';
+import { generateFolderPromptFromSessions } from '../core/folder-prompt-generator.js';
 import { buildFileQuickLook } from '../core/file-preview-service.js';
 import { appendAntigravityIgnoreEntry } from '../core/ignore-generator.js';
 import { listWorkspaceTree } from '../core/workspace-tree.js';
@@ -1443,6 +1444,20 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         data.projectAliases = afterIndex.projectAliases;
         reply({ type: 'session_taxonomy_result', data }); return;
       }
+      case 'generate_folder_prompt': {
+        validateInput(body, { folderId: 'string', conversationIds: 'strings' }, ['folderId']);
+        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const summaries = analytics.readSummariesMap();
+        const result = await generateFolderPromptFromSessions({
+          folderId: (body.folderId as string).trim(),
+          dataDir: storageDir,
+          summariesByCid: summaries,
+          candidateConversationIds: Array.isArray(body.conversationIds) ? (body.conversationIds as string[]) : undefined,
+          locale: uiLocale
+        });
+        reply({ type: 'generate_folder_prompt_result', ...result });
+        return;
+      }
       case 'list_switcher_sessions': {
         validateInput(body, {
           includeArchived: 'boolean',
@@ -2038,6 +2053,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
     switch (body.type) {
       case 'file_quicklook': reply({ type: 'file_quicklook_result', payload: failed }); break;
       case 'session_taxonomy': reply({ type: 'session_taxonomy_result', data: { ...failed, projectLabels: taxonomyProjectLabels } }); break;
+      case 'generate_folder_prompt': reply({ type: 'generate_folder_prompt_result', ...failed }); break;
       case 'list_switcher_sessions': reply({ type: 'switcher_sessions_result', data: failed }); break;
       case 'ack_radar_session': reply({ type: 'ack_radar_session_result', ...failed }); break;
       case 'add_antigravity_ignore': toast(error); reply({ type: 'add_antigravity_ignore_result', result: failed }); break;

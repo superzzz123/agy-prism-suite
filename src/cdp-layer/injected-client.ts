@@ -219,6 +219,14 @@ interface Layer2BridgeResponses {
     permissionDenied?: boolean;
     store?: SessionTaxonomyStore;
   };
+  generate_folder_prompt_result: BridgeStatus & {
+    mode?: 'flash' | 'offline';
+    prompt?: string;
+    sampledCount?: number;
+    totalMatchingCount?: number;
+    redacted?: boolean;
+    fallbackReason?: string;
+  };
   home_studio_stats_result: { data: HomeStudioStatsPayload };
 }
 type Layer2BridgeResponse = { [K in keyof Layer2BridgeResponses]: { type: K } & Layer2BridgeResponses[K] }[keyof Layer2BridgeResponses];
@@ -7105,6 +7113,15 @@ function bootstrapLayer2(): void {
         showHostToast(customPrompt.trim() ? cdpT('已保存分区提示词', 'Saved folder prompt') : cdpT('已清空分区提示词', 'Cleared folder prompt'));
         return true;
       },
+      onGenerateFolderPrompt: async ({ folderId, conversationIds }) => {
+        const res = await requestBridge<Layer2BridgeResponses['generate_folder_prompt_result']>(
+          'generate_folder_prompt',
+          { folderId, conversationIds },
+          'generate_folder_prompt_result',
+          35_000
+        );
+        return res ?? { ok: false, error: cdpT('AI 提炼超时或服务暂不可用，请重试', 'AI draft timed out or unavailable, please retry') };
+      },
       onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
@@ -7586,6 +7603,7 @@ function bootstrapLayer2(): void {
       case 'session_action_result':
       case 'create_conversation_result':
       case 'delete_conversations_result':
+      case 'generate_folder_prompt_result':
       case 'home_studio_stats_result': {
         const pending = action.requestId ? pendingBridgeRequests.get(action.requestId) : undefined;
         if (pending?.expectedTypes.has(action.type)) {
