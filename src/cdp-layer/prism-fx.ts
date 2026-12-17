@@ -688,7 +688,17 @@ export function resolveRootStackingZIndex(el: HTMLElement): number | null {
     const cs = window.getComputedStyle(cur);
     const raw = cs?.zIndex ?? '';
     const z = Number.parseInt(raw, 10);
-    if (Number.isFinite(z)) {
+    const pos = (cs?.position || '').trim().toLowerCase();
+    const isExplicitStatic = pos === 'static';
+    const isFlexOrGridChild =
+      isExplicitStatic &&
+      Boolean(
+        cur.parentElement &&
+          cur.parentElement !== document.documentElement &&
+          /\b(?:flex|inline-flex|grid|inline-grid)\b/.test(window.getComputedStyle(cur.parentElement)?.display || '')
+      );
+    const zApplies = !isExplicitStatic || isFlexOrGridChild;
+    if (Number.isFinite(z) && zApplies) {
       rootZ = z;
     } else if (cur !== el && createsIsolatedStackingContext(cs)) {
       // 祖先在 z-index: auto 下建立了新层叠上下文，内层 z-index 已被封印，根层等效为 auto/0
@@ -3172,6 +3182,8 @@ export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): stri
   ];
   const activeSel = activeSelectors.join(',\n');
   const activeHoverSel = activeSelectors.map((s) => `${s}:hover`).join(',\n');
+  const activeNoPulseSel = activeSelectors.map((s) => `${s}:not([${locatePulseAttr}="1"])`).join(',\n');
+  const activeNoPulseHoverSel = activeSelectors.map((s) => `${s}:not([${locatePulseAttr}="1"]):hover`).join(',\n');
   const activeTitleSel = activeSelectors
     .map((s) => `${s} [data-testid="conversation-title"], ${s} > a, ${s} span.truncate, ${s} p.truncate`)
     .join(',\n');
@@ -3180,18 +3192,22 @@ export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): stri
     .join(',\n');
 
   return `
-  /* 原生会话行统一平实视觉（无渐变、无描边、无阴影；当前 / 悬停 / 键盘焦点分层清晰） */
+  /* 原生会话行统一平实视觉（无渐变、无描边、无阴影；当前 / 悬停 / 键盘焦点分层清晰；放行定位脉冲阴影动效） */
   ${row} {
     border-radius: 7px !important;
     background-image: none !important;
-    box-shadow: none !important;
     border-color: transparent !important;
     transition: background-color 120ms ease, color 120ms ease !important;
+  }
+  ${row}:not([${locatePulseAttr}="1"]),
+  ${row}:not([${locatePulseAttr}="1"]):hover,
+  ${activeNoPulseSel},
+  ${activeNoPulseHoverSel} {
+    box-shadow: none !important;
   }
   ${row}:hover {
     background-color: ${p.hoverBg} !important;
     background-image: none !important;
-    box-shadow: none !important;
   }
   ${row}:focus-visible,
   ${row} > a:focus-visible,
@@ -3203,7 +3219,6 @@ export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): stri
   ${activeSel} {
     background-color: ${p.activeBg} !important;
     background-image: none !important;
-    box-shadow: none !important;
     border-color: transparent !important;
     color: ${p.activeFg} !important;
   }
@@ -3217,7 +3232,6 @@ export function buildNativeSidebarRowCss(opts: NativeSidebarRowCssOptions): stri
   ${activeHoverSel} {
     background-color: ${p.activeHoverBg} !important;
     background-image: none !important;
-    box-shadow: none !important;
   }
   ${row}[${locatePulseAttr}="1"],
   [${locatePulseAttr}="1"] {
@@ -3263,15 +3277,33 @@ export function parseCssColorLuminance(raw: string | null | undefined): number |
     const b = parseInt(h.slice(4, 6), 16);
     return 0.299 * r + 0.587 * g + 0.114 * b;
   }
-  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d*(?:\.\d+)?))?\s*\)$/i.exec(s);
+  const rgb =
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*(?:,|\/)\s*(\d*(?:\.\d+)?)(%?))?\s*\)$/i.exec(
+      s
+    );
   if (!rgb) return null;
-  if (rgb[4] !== undefined && Number(rgb[4]) <= 0.05) return null;
+  if (rgb[4] !== undefined && rgb[4] !== '') {
+    const alpha = rgb[5] === '%' ? Number(rgb[4]) / 100 : Number(rgb[4]);
+    if (Number.isFinite(alpha) && alpha <= 0.05) return null;
+  }
   return 0.299 * Number(rgb[1]) + 0.587 * Number(rgb[2]) + 0.114 * Number(rgb[3]);
 }
 
 function inferThemeModeFromCssText(cssText: string): 'dark' | 'light' | null {
-  const scheme = /color-scheme\s*:\s*(dark|light)\b/i.exec(cssText);
-  if (scheme) return scheme[1].toLowerCase() as 'dark' | 'light';
+  const scheme = /color-scheme\s*:\s*([^;!}]+)/i.exec(cssText);
+  if (scheme) {
+    const val = scheme[1].toLowerCase();
+    const hasDark = /\bdark\b/.test(val);
+    const hasLight = /\blight\b/.test(val);
+    if (hasDark && !hasLight) return 'dark';
+    if (hasLight && !hasDark) return 'light';
+    if (hasDark && hasLight) return null;
+  }
+  // 同时包含浅色 :root 与 .dark / [data-theme="dark"] / prefers-color-scheme: dark 块的双模样式表不可盲取首个 --background
+  const hasDualBlocks =
+    /:root\b/i.test(cssText) &&
+    /(?:\.dark\b|\.theme-dark\b|\[data-theme\s*=\s*["']?dark["']?\]|prefers-color-scheme\s*:\s*dark)/i.test(cssText);
+  if (hasDualBlocks) return null;
   const bgVar = /--background\s*:\s*([^;!}]+)/i.exec(cssText);
   if (bgVar) {
     const lum = parseCssColorLuminance(bgVar[1]);
@@ -3287,12 +3319,22 @@ function inferThemeModeFromCssText(cssText: string): 'dark' | 'light' | null {
 export function detectHostPluginThemeOverlay(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): HostPluginThemeOverlayState {
   if (!doc) return { active: false, mode: null };
   const detectHostWallpaper = (): boolean => {
-    if (typeof doc.querySelector !== 'function') return false;
+    const sel =
+      '[data-testid*="wallpaper"]:not([id^="agy-prism-"]), [data-wallpaper]:not([id^="agy-prism-"]), img[class*="wallpaper"]:not([id^="agy-prism-"]), img[src^="data:image/svg+xml"][class*="object-cover"]:not([id^="agy-prism-"])';
     try {
-      const el = doc.querySelector(
-        '[data-testid*="wallpaper"]:not([id^="agy-prism-"]), [data-wallpaper]:not([id^="agy-prism-"]), img[class*="wallpaper"]:not([id^="agy-prism-"]), img[src^="data:image/svg+xml"][class*="object-cover"]:not([id^="agy-prism-"])'
-      );
-      return Boolean(el && !el.closest?.('[id^="agy-prism-"]'));
+      if (typeof doc.querySelectorAll === 'function') {
+        const list = doc.querySelectorAll(sel);
+        for (let i = 0; i < list.length; i += 1) {
+          const el = list[i];
+          if (el && !el.closest?.('[id^="agy-prism-"]')) return true;
+        }
+        return false;
+      }
+      if (typeof doc.querySelector === 'function') {
+        const el = doc.querySelector(sel);
+        return Boolean(el && !el.closest?.('[id^="agy-prism-"]'));
+      }
+      return false;
     } catch {
       return false;
     }

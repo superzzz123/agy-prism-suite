@@ -1055,25 +1055,36 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       true,
       uiLocale
     );
-    if (latestPluginUpdateNotice) {
-      const cachedNotice = latestPluginUpdateNotice;
-      const shouldToastNow = Boolean(cachedNotice.versionId && cachedNotice.versionId !== lastToastedUpdateVersionId);
-      if (shouldToastNow) lastToastedUpdateVersionId = cachedNotice.versionId;
+    if (latestPluginUpdateNotice && latestSettings.updates?.autoCheck !== false) {
       setTimeout(() => {
         const curSession = activeSessions.get(target.id);
-        if (!curSession || curSession.docGen !== docGen || !latestPluginUpdateNotice) return;
+        const curSettings = loadSettings(dataDir);
+        const notice = latestPluginUpdateNotice;
+        if (
+          !curSession ||
+          curSession.docGen !== docGen ||
+          !notice ||
+          curSettings.updates?.autoCheck === false ||
+          (curSettings.updates?.dismissedVersion && curSettings.updates.dismissedVersion === notice.versionId)
+        ) {
+          return;
+        }
+        const shouldToastNow = Boolean(notice.versionId && notice.versionId !== lastToastedUpdateVersionId);
         const ctxArg = curSession.mainContextId !== null ? { contextId: curSession.mainContextId } : {};
         try {
-          curSession.send('Runtime.evaluate', {
+          const sentId = curSession.send('Runtime.evaluate', {
             expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
               type: 'plugin_update_available',
               docGen: curSession.docGen,
-              notice: latestPluginUpdateNotice,
+              notice,
               notifyToast: shouldToastNow
             })})`,
             ...ctxArg,
             silent: true
           });
+          if (sentId >= 0 && shouldToastNow) {
+            lastToastedUpdateVersionId = notice.versionId;
+          }
         } catch {
           // 忽略新窗口瞬时未就绪异常
         }
@@ -2390,7 +2401,7 @@ export function readManagedAdminPolicy(
   if (platform === 'darwin') {
     candidates.push('/Library/Application Support/Antigravity/admin_settings.json');
   } else if (platform === 'win32') {
-    const programData = (env.ProgramData || env.PROGRAMDATA || 'C:\\ProgramData').trim();
+    const programData = env.ProgramData?.trim() || env.PROGRAMDATA?.trim() || 'C:\\ProgramData';
     candidates.push(join(programData, 'Antigravity', 'admin_settings.json'));
   } else {
     candidates.push('/etc/antigravity/admin_settings.json');
@@ -2422,20 +2433,6 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
     writeStatus('waiting_cdp_port', formatCdpGuidance(runtime, uiLocale), true, uiLocale);
     return;
   }
-  const adminPolicy = readManagedAdminPolicy();
-  if (adminPolicy.browserDisabled) {
-    writeStatus(
-      'waiting_cdp_port',
-      pickLocaleText(
-        uiLocale,
-        '检测到企业策略（admin_settings.json）已禁用浏览器控制，已跳过自动重启以避免重复拉起',
-        'Managed enterprise policy (admin_settings.json) disables browser controls; skipping automatic relaunch.'
-      ),
-      true,
-      uiLocale
-    );
-    return;
-  }
   const allowAutoRelaunch =
     settings.layer2Cdp.autoRelaunchCdp &&
     (process.platform === 'darwin' || process.platform === 'win32') &&
@@ -2456,6 +2453,21 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
           'No debug port detected (enable Auto Gentle Relaunch in Preferences, or relaunch manually under Preferences → Diagnostics).'
         );
     writeStatus('waiting_cdp_port', msg, true, uiLocale);
+    return;
+  }
+
+  const adminPolicy = readManagedAdminPolicy();
+  if (adminPolicy.browserDisabled) {
+    writeStatus(
+      'waiting_cdp_port',
+      pickLocaleText(
+        uiLocale,
+        '检测到企业策略（admin_settings.json）已禁用浏览器控制，已跳过自动重启以避免重复拉起',
+        'Managed enterprise policy (admin_settings.json) disables browser controls; skipping automatic relaunch.'
+      ),
+      true,
+      uiLocale
+    );
     return;
   }
 
@@ -2495,6 +2507,14 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
 function syncSettings(): { settings: PluginSettings; structuralChanged: boolean } {
   const settings = loadSettings(dataDir);
   const uiLocale = resolvePluginUiLocale(settings.localization);
+  if (
+    latestPluginUpdateNotice &&
+    (settings.updates?.autoCheck === false ||
+      (settings.updates?.dismissedVersion && settings.updates.dismissedVersion === latestPluginUpdateNotice.versionId))
+  ) {
+    latestPluginUpdateNotice = null;
+    broadcastPluginUpdateNotice(null, false);
+  }
   const allowPrewarm = settings.layer2Cdp.enabled && settings.layer2Cdp.mascot && settings.layer2Cdp.mascotPrewarm;
   // 仅配置关闭时清理，纯主题切换保留已预热的 Worker 和当前文档。
   if (mascotPrewarmAllowed && !allowPrewarm) disposeMascotWarmSession();

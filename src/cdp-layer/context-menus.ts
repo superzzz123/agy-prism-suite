@@ -1649,12 +1649,18 @@ export class PrismContextMenuController {
       return;
     }
 
-    // 放行直接落在可保存大图（>=48px）上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单；过滤小头像与内联图标
-    const selectedText = (window.getSelection?.()?.toString() || '').trim();
-    const imgEl = !selectedText ? (target.tagName === 'IMG' ? target : target.closest('img')) as HTMLImageElement | null : null;
-    if (imgEl) {
-      const rect = imgEl.getBoundingClientRect?.();
-      const maxEdge = Math.max(rect?.width ?? 0, rect?.height ?? 0, imgEl.naturalWidth || 0, imgEl.naturalHeight || 0);
+    // 放行直接落在可保存大图（渲染尺寸 >=48px）上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单；
+    // 过滤高分屏小头像/内联图标（有渲染尺寸时以渲染尺寸为准），且不受页面其他位置无关划词选区干扰
+    const sel = window.getSelection?.() ?? null;
+    const selectedText = (sel?.toString() || '').trim();
+    const rawImgEl = (target.tagName === 'IMG' ? target : target.closest('img')) as HTMLImageElement | null;
+    const imgCoveredBySelection = Boolean(rawImgEl && selectedText && sel?.containsNode?.(rawImgEl, true));
+    if (rawImgEl && !imgCoveredBySelection) {
+      const rect = rawImgEl.getBoundingClientRect?.();
+      const hasRenderedRect = Boolean(rect && (rect.width > 0 || rect.height > 0));
+      const maxEdge = hasRenderedRect
+        ? Math.max(rect!.width, rect!.height)
+        : Math.max(rawImgEl.naturalWidth || 0, rawImgEl.naturalHeight || 0);
       if (maxEdge >= 48) return;
     }
 

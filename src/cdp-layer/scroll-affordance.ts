@@ -32,6 +32,7 @@ export interface ScrollAffordanceStrategyInput {
   isTextarea: boolean;
   display: string;
   flexDirection: string;
+  hasFlexGap?: boolean;
   hasBorderY: boolean;
   hasBoxShadow?: boolean;
   isComposerCardRoot?: boolean;
@@ -101,10 +102,11 @@ export function resolveScrollAffordanceStrategy(
   }
   const disp = (input.display || '').toLowerCase();
   const dir = (input.flexDirection || '').toLowerCase();
+  const isFlexColumn = (disp === 'flex' || disp === 'inline-flex') && dir.startsWith('column');
   const verticalFlow =
     disp === 'block' ||
     disp === 'flow-root' ||
-    ((disp === 'flex' || disp === 'inline-flex') && dir.startsWith('column'));
+    (isFlexColumn && !input.hasFlexGap);
   if (verticalFlow) {
     return {
       mode: 'sticky-hint',
@@ -179,6 +181,9 @@ export function buildScrollAffordanceCss(isDark: boolean): string {
     [${SCROLL_AFFORDANCE_MODE_ATTR}="sticky-hint"][${SCROLL_AFFORDANCE_ATTR}="both"]::after {
       content: "";
       display: block;
+      flex: 0 0 auto;
+      align-self: stretch;
+      width: 100%;
       position: sticky;
       bottom: 0;
       left: 0;
@@ -202,6 +207,9 @@ export function buildScrollAffordanceCss(isDark: boolean): string {
     [${SCROLL_AFFORDANCE_MODE_ATTR}="sticky-hint"][${SCROLL_AFFORDANCE_BEFORE_ATTR}="1"][${SCROLL_AFFORDANCE_ATTR}="both"]::before {
       content: "";
       display: block;
+      flex: 0 0 auto;
+      align-self: stretch;
+      width: 100%;
       position: sticky;
       top: 0;
       left: 0;
@@ -245,6 +253,7 @@ export class ScrollAffordanceController {
   private readonly tracked = new Map<HTMLElement, ScrollAffordanceRole>();
   private readonly hostShadowCache = new WeakMap<HTMLElement, boolean>();
   private readonly disposers: Array<() => void> = [];
+  private started = false;
   private disposed = false;
 
   constructor(opts: ScrollAffordanceOptions) {
@@ -252,8 +261,9 @@ export class ScrollAffordanceController {
   }
 
   public start(): void {
-    if (this.disposed || typeof document === 'undefined') return;
+    if (this.disposed || this.started || typeof document === 'undefined') return;
     if (!this.opts.enabled) return;
+    this.started = true;
     this.ensureStyle();
 
     const onScroll = (ev: Event) => {
@@ -282,6 +292,7 @@ export class ScrollAffordanceController {
 
     const onKeyUp = (ev: KeyboardEvent) => {
       if (this.disposed || !this.opts.enabled) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (
         ev.key !== 'ArrowUp' &&
         ev.key !== 'ArrowDown' &&
@@ -331,62 +342,27 @@ export class ScrollAffordanceController {
     }
 
     if (this.opts.domBus) {
-      this.unsubDomBus = this.opts.domBus.subscribe(() => {
-        if (!this.disposed && this.opts.enabled) {
-          this.scheduleScan(180);
+      this.unsubDomBus = this.opts.domBus.subscribe((records) => {
+        if (this.disposed || !this.opts.enabled) return;
+        let relevant = false;
+        for (let i = 0; i < records.length; i += 1) {
+          const rec = records[i];
+          const target = rec.target instanceof Element ? rec.target : rec.target.parentElement;
+          if (!target) continue;
+          if (target.closest?.('[id^="agy-prism-"], [data-testid="agent-response"]')) continue;
+          if (rec.type === 'attributes' && rec.attributeName?.startsWith('data-agy-prism-scroll-')) continue;
+          relevant = true;
+          break;
         }
+        if (relevant) this.scheduleScan(180);
       });
     }
 
     this.scan();
   }
 
-  public updateOptions(next: Partial<ScrollAffordanceOptions>): void {
-    if (this.disposed) return;
-    const prevBubble = this.opts.bubbleStyle;
-    const prevDark = this.opts.isDark;
-    const prevEnabled = this.opts.enabled;
-    this.opts = { ...this.opts, ...next };
-    if (!this.opts.enabled) {
-      this.clearAllAttributes();
-      this.styleEl?.remove();
-      this.styleEl = null;
-      return;
-    }
-    if (!prevEnabled || prevDark !== this.opts.isDark || !this.styleEl?.isConnected) {
-      this.ensureStyle();
-    }
-    if (prevBubble !== this.opts.bubbleStyle || !prevEnabled) {
-      this.scheduleScan(40);
-    }
-  }
-
-  public scan(): void {
-    if (this.disposed || !this.opts.enabled || typeof document === 'undefined') return;
-    this.pruneDisconnected();
-
-    const activeFound = new Map<HTMLElement, ScrollAffordanceRole>();
-    this.collectFromRoots(USER_MESSAGE_ROOT_SELECTOR, 'user-message', activeFound);
-    this.collectFromRoots(COMPOSER_ROOT_SELECTOR, 'composer', activeFound);
-
-    for (const [el, role] of activeFound) {
-      this.trackElement(el, role);
-      this.refreshElement(el, role);
-    }
-
-    for (const [el, role] of Array.from(this.tracked.entries())) {
-      if (!activeFound.has(el)) {
-        this.refreshElement(el, role);
-        if (!el.hasAttribute(SCROLL_AFFORDANCE_ATTR)) {
-          this.untrackElement(el);
-        }
-      }
-    }
-  }
-
-  public dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
+  private detachRuntime(): void {
+    this.started = false;
     if (this.scanTimer !== null) {
       clearTimeout(this.scanTimer);
       this.scanTimer = null;
@@ -411,6 +387,55 @@ export class ScrollAffordanceController {
     this.tracked.clear();
     this.styleEl?.remove();
     this.styleEl = null;
+  }
+
+  public updateOptions(next: Partial<ScrollAffordanceOptions>): void {
+    if (this.disposed) return;
+    const prevBubble = this.opts.bubbleStyle;
+    const prevDark = this.opts.isDark;
+    const prevEnabled = this.opts.enabled;
+    this.opts = { ...this.opts, ...next };
+    if (!this.opts.enabled) {
+      this.detachRuntime();
+      return;
+    }
+    if (!this.started) {
+      this.start();
+      return;
+    }
+    if (!prevEnabled || prevDark !== this.opts.isDark || !this.styleEl?.isConnected) {
+      this.ensureStyle();
+    }
+    if (prevBubble !== this.opts.bubbleStyle || !prevEnabled) {
+      this.scheduleScan(40);
+    }
+  }
+
+  public scan(): void {
+    if (this.disposed || !this.opts.enabled || typeof document === 'undefined') return;
+    this.pruneDisconnected();
+
+    const activeFound = new Map<HTMLElement, ScrollAffordanceRole>();
+    this.collectFromRoots(USER_MESSAGE_ROOT_SELECTOR, 'user-message', activeFound);
+    this.collectFromRoots(COMPOSER_ROOT_SELECTOR, 'composer', activeFound);
+
+    const refreshList: Array<{ el: HTMLElement; role: ScrollAffordanceRole; isActive: boolean }> = [];
+    for (const [el, role] of activeFound) {
+      this.trackElement(el, role);
+      refreshList.push({ el, role, isActive: true });
+    }
+    for (const [el, role] of Array.from(this.tracked.entries())) {
+      if (!activeFound.has(el)) {
+        refreshList.push({ el, role, isActive: false });
+      }
+    }
+    this.refreshBatch(refreshList);
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.detachRuntime();
     if (typeof document !== 'undefined') {
       document.getElementById(SCROLL_AFFORDANCE_STYLE_ID)?.remove();
     }
@@ -442,27 +467,27 @@ export class ScrollAffordanceController {
   private queueTargetRefresh(el: HTMLElement): void {
     this.pendingScrollTargets.add(el);
     if (this.scrollRaf !== null) return;
+    const flushBatch = () => {
+      const batch = Array.from(this.pendingScrollTargets);
+      this.pendingScrollTargets.clear();
+      const items: Array<{ el: HTMLElement; role: ScrollAffordanceRole; isActive: boolean }> = [];
+      for (const node of batch) {
+        if (!node.isConnected) {
+          this.untrackElement(node);
+          continue;
+        }
+        const role = this.tracked.get(node);
+        if (role) items.push({ el: node, role, isActive: true });
+      }
+      if (items.length > 0) this.refreshBatch(items);
+    };
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       this.scrollRaf = window.requestAnimationFrame(() => {
         this.scrollRaf = null;
-        const batch = Array.from(this.pendingScrollTargets);
-        this.pendingScrollTargets.clear();
-        for (const node of batch) {
-          if (!node.isConnected) {
-            this.untrackElement(node);
-            continue;
-          }
-          const role = this.tracked.get(node);
-          if (role) this.refreshElement(node, role);
-        }
+        flushBatch();
       });
     } else {
-      const batch = Array.from(this.pendingScrollTargets);
-      this.pendingScrollTargets.clear();
-      for (const node of batch) {
-        const role = this.tracked.get(node);
-        if (role && node.isConnected) this.refreshElement(node, role);
-      }
+      flushBatch();
     }
   }
 
@@ -551,18 +576,28 @@ export class ScrollAffordanceController {
   private pruneDisconnected(): void {
     for (const el of Array.from(this.tracked.keys())) {
       if (!el.isConnected) {
-        this.tracked.delete(el);
+        this.untrackElement(el);
       }
     }
   }
 
-  private refreshElement(el: HTMLElement, role: ScrollAffordanceRole): void {
-    if (!el.isConnected) return;
-    if (!this.isEligibleScroller(el, role)) {
-      this.clearElementAttributes(el);
-      return;
+  private readRefreshPlan(
+    el: HTMLElement,
+    role: ScrollAffordanceRole
+  ): { el: HTMLElement; edge: ScrollOverflowEdge; finalMode: ScrollAffordanceMode; allowBeforePseudo: boolean; role: ScrollAffordanceRole } | null {
+    if (!el.isConnected) return null;
+    if (el.closest(EXCLUDED_ANCESTOR_SELECTOR)) return null;
+    if (el.scrollHeight - el.clientHeight <= 4 || el.clientHeight < 24) return null;
+    if (role === 'composer') {
+      const hasEditor =
+        el.matches('[data-lexical-editor], [contenteditable="true"], textarea') ||
+        Boolean(el.querySelector('[data-lexical-editor], [contenteditable="true"], textarea'));
+      if (!hasEditor) return null;
     }
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
     const cs = window.getComputedStyle(el);
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return null;
+    if (!SCROLLABLE_OVERFLOW_RE.test(cs.overflowY || '')) return null;
     const paddingTop = Number.parseFloat(cs.paddingTop || '0') || 0;
     const paddingBottom = Number.parseFloat(cs.paddingBottom || '0') || 0;
     const edge = computeScrollOverflowEdge({
@@ -572,10 +607,7 @@ export class ScrollAffordanceController {
       paddingTop,
       paddingBottom
     });
-    if (!edge) {
-      this.clearElementAttributes(el);
-      return;
-    }
+    if (!edge) return null;
     const borderTop = Number.parseFloat(cs.borderTopWidth || '0') || 0;
     const borderBottom = Number.parseFloat(cs.borderBottomWidth || '0') || 0;
     const isAlreadyInsetHint = el.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR) === 'inset-hint';
@@ -586,6 +618,7 @@ export class ScrollAffordanceController {
       hasNativeBoxShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
       this.hostShadowCache.set(el, hasNativeBoxShadow);
     }
+    const rowGapPx = Number.parseFloat(cs.rowGap || cs.gap || '0') || 0;
     const isComposerCardRoot = el.matches(COMPOSER_ROOT_SELECTOR);
     const isPrismBubbleHost =
       this.opts.bubbleStyle === 'prism' && el.getAttribute('data-testid') === 'user-message-bubble';
@@ -595,34 +628,50 @@ export class ScrollAffordanceController {
       isTextarea: el.tagName === 'TEXTAREA',
       display: cs.display || 'block',
       flexDirection: cs.flexDirection || 'row',
+      hasFlexGap: rowGapPx > 0,
       hasBorderY: borderTop > 0 || borderBottom > 0,
       hasBoxShadow: hasNativeBoxShadow,
       isComposerCardRoot,
       isPrismBubbleHost
     });
-
     const finalMode: ScrollAffordanceMode =
       strategy.mode === 'sticky-hint'
         ? 'sticky-hint'
         : strategy.allowInsetHint
           ? 'inset-hint'
           : 'scrollbar-only';
+    return { el, edge, finalMode, allowBeforePseudo: strategy.allowBeforePseudo, role };
+  }
 
-    if (el.getAttribute(SCROLL_AFFORDANCE_ATTR) !== edge) {
-      el.setAttribute(SCROLL_AFFORDANCE_ATTR, edge);
-    }
-    if (el.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR) !== finalMode) {
-      el.setAttribute(SCROLL_AFFORDANCE_MODE_ATTR, finalMode);
-    }
-    if (el.getAttribute(SCROLL_AFFORDANCE_ROLE_ATTR) !== role) {
-      el.setAttribute(SCROLL_AFFORDANCE_ROLE_ATTR, role);
-    }
-    if (finalMode === 'sticky-hint' && strategy.allowBeforePseudo) {
-      if (el.getAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR) !== '1') {
-        el.setAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR, '1');
+  /** 先统一读布局/样式、再统一写属性，消除 N 次读写交替强制回流。 */
+  private refreshBatch(items: ReadonlyArray<{ el: HTMLElement; role: ScrollAffordanceRole; isActive: boolean }>): void {
+    const plans = items.map((item) => ({
+      el: item.el,
+      isActive: item.isActive,
+      plan: this.readRefreshPlan(item.el, item.role)
+    }));
+    for (const { el, isActive, plan } of plans) {
+      if (!plan) {
+        if (!isActive) this.untrackElement(el);
+        else this.clearElementAttributes(el);
+        continue;
       }
-    } else if (el.hasAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR)) {
-      el.removeAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR);
+      if (el.getAttribute(SCROLL_AFFORDANCE_ATTR) !== plan.edge) {
+        el.setAttribute(SCROLL_AFFORDANCE_ATTR, plan.edge);
+      }
+      if (el.getAttribute(SCROLL_AFFORDANCE_MODE_ATTR) !== plan.finalMode) {
+        el.setAttribute(SCROLL_AFFORDANCE_MODE_ATTR, plan.finalMode);
+      }
+      if (el.getAttribute(SCROLL_AFFORDANCE_ROLE_ATTR) !== plan.role) {
+        el.setAttribute(SCROLL_AFFORDANCE_ROLE_ATTR, plan.role);
+      }
+      if (plan.finalMode === 'sticky-hint' && plan.allowBeforePseudo) {
+        if (el.getAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR) !== '1') {
+          el.setAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR, '1');
+        }
+      } else if (el.hasAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR)) {
+        el.removeAttribute(SCROLL_AFFORDANCE_BEFORE_ATTR);
+      }
     }
   }
 

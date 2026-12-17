@@ -970,8 +970,9 @@ function buildHostSafeCss(
   const menuHoverFg = isDark ? '#f8fafc' : '#0f172a';
   const menuDangerBg = isDark ? 'rgba(244, 63, 94, 0.22)' : 'rgba(225, 29, 72, 0.12)';
   const menuDangerRing = isDark ? 'rgba(251, 113, 133, 0.48)' : 'rgba(225, 29, 72, 0.34)';
+  const emptyLeafShellSelector = ':is(div, span, ul, ol, section):empty';
   const visiblePopupGuard =
-    ':not(:empty):not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-state="closed"]):not([data-starting-style]):not([data-ending-style]):not([data-arrow]):not([data-focus-guard]):not(:has(> :only-child:empty)):not(:has(> :only-child > :only-child:empty))';
+    `:not(:empty):not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-state="closed"]):not([data-starting-style]):not([data-ending-style]):not([data-arrow]):not([data-focus-guard]):not(:has(> :only-child${emptyLeafShellSelector})):not(:has(> :only-child > :only-child${emptyLeafShellSelector}))`;
   const genericPortalDivContentGuard =
     ':not(:has([role="tooltip"])):has([role="menu"], [role="listbox"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="dialog"], button, input, textarea, a, li)';
   const pressGlow = `
@@ -1037,19 +1038,24 @@ function buildHostSafeCss(
   [data-testid="model-selector-popover"]${visiblePopupGuard} {
     opacity: 1 !important;
   }
-  /* 彻底消隐输入框斜杠/提及补全及空 Portal 在筛选无结果或切换瞬间残留的空白占位方块 */
-  [data-mention-menu]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [data-testid="slash-command-menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [data-testid*="typeahead"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [id^="typeahead-menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [data-base-ui-portal] [role="listbox"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [data-base-ui-portal] [role="menu"]:is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)),
-  [data-base-ui-portal] [data-popup]:not([role="tooltip"]):is(:empty, :has(> :only-child:empty), :has(> :only-child > :only-child:empty)) {
+  /* 彻底消隐输入框斜杠/提及补全及空菜单/列表在筛选无结果或切换瞬间残留的空白占位方块（仅针对空容器元素，绝不误伤单子项 input/img/canvas/iframe） */
+  [data-mention-menu]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})),
+  [data-testid="slash-command-menu"]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})),
+  [data-testid*="typeahead"]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})),
+  [id^="typeahead-menu"]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})),
+  [data-base-ui-portal] [role="listbox"]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})),
+  [data-base-ui-portal] [role="menu"]:is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})) {
     background-color: transparent !important;
     background-image: none !important;
     border-color: transparent !important;
     box-shadow: none !important;
     pointer-events: none !important;
+  }
+  [data-base-ui-portal] [data-popup]:not([role="tooltip"]):is(:empty, :has(> :only-child${emptyLeafShellSelector}), :has(> :only-child > :only-child${emptyLeafShellSelector})) {
+    background-color: transparent !important;
+    background-image: none !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
   }
   /* 宿主原生菜单与选项列表（含斜杠/技能/@提及 Typeahead）高对比选中/悬停/展开高亮（清晰强调底色 + 1px 细描边，无左侧竖条、零重排） */
   [role="menu"] [role="menuitem"],
@@ -2903,6 +2909,9 @@ function purgeAllLegacyNodes(): void {
   for (const node of document.querySelectorAll(`[${HOME_STUDIO_NATIVE_HIDDEN_ATTR}]`)) {
     node.removeAttribute(HOME_STUDIO_NATIVE_HIDDEN_ATTR);
   }
+  for (const node of document.querySelectorAll(`[${HOME_STUDIO_OVERLAY_RAISE_ATTR}]`)) {
+    node.removeAttribute(HOME_STUDIO_OVERLAY_RAISE_ATTR);
+  }
   for (const node of document.querySelectorAll('[data-agy-prism-turbo-turn]')) {
     node.removeAttribute('data-agy-prism-turbo-turn');
     if (node instanceof HTMLElement && node.style) {
@@ -3160,7 +3169,7 @@ function bootstrapLayer2(): void {
   let usageView: UsageDetailView = 'requests';
 
   const observedComposers = new WeakSet<HTMLElement>();
-  const observedStageContainers = new WeakSet<HTMLElement>();
+  let observedStageTarget: HTMLElement | null = null;
   let stageResizeObserver: ResizeObserver | null = null;
   let stageResizeDebounce: number | null = null;
   let lastObservedStageWidth = 0;
@@ -3171,10 +3180,13 @@ function bootstrapLayer2(): void {
     }
     stageResizeObserver?.disconnect();
     stageResizeObserver = null;
+    observedStageTarget = null;
   });
 
-  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原；检测到宿主插件主题覆盖层时自动礼让）
-  let hostOverlayYielded = activeThemeMode !== 'host' && CFG.flags.theme && detectHostPluginThemeOverlay(document).active;
+  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原；检测到宿主插件主题覆盖层或官方壁纸时自动礼让）
+  const initHostOverlay = detectHostPluginThemeOverlay(document);
+  let hostOverlayYielded = activeThemeMode !== 'host' && CFG.flags.theme && initHostOverlay.active;
+  let hostWallpaperYielded = Boolean(initHostOverlay.hasWallpaper);
   let applyingPrismTheme = false;
   const effectiveInitThemeMode: PrismThemeMode = hostOverlayYielded ? 'host' : activeThemeMode;
   let restoreBodyTheme = syncHostBodyThemeClass(effectiveInitThemeMode, CFG.flags.theme);
@@ -3271,7 +3283,7 @@ function bootstrapLayer2(): void {
   });
 
   const wallpaperCtrl = new AmbientWallpaperController({
-    preset: CFG.wallpaperPreset || 'none',
+    preset: hostWallpaperYielded ? 'none' : CFG.wallpaperPreset || 'none',
     opacityPercent: CFG.wallpaperOpacity ?? 16,
     isDark: isDarkInit
   });
@@ -4073,8 +4085,8 @@ function bootstrapLayer2(): void {
         if (!liveTrigger || liveTrigger.getAttribute('aria-expanded') === 'true') return;
         bypassModelHoldUntil = performance.now() + 340;
         liveTrigger.click();
-        window.setTimeout(() => {
-          if (!liveTrigger.isConnected || liveTrigger.getAttribute('aria-expanded') === 'true') return;
+        scheduleOwnedTimeout(() => {
+          if (disposed || !liveTrigger.isConnected || liveTrigger.getAttribute('aria-expanded') === 'true') return;
           const reopenedHost = document.querySelector<HTMLElement>(`[${MODEL_MENU_EFFORT_ATTR}]`);
           if (reopenedHost && reopenedHost.getBoundingClientRect().height > 10) return;
           bypassModelHoldUntil = performance.now() + 260;
@@ -4090,7 +4102,7 @@ function bootstrapLayer2(): void {
       },
       onModelSwitched: () => {
         modelFocusGuardRef?.notifyModelSwitched({ menuStillOpen: true });
-        window.setTimeout(() => pullTelemetry(true), 120);
+        scheduleOwnedTimeout(() => pullTelemetry(true), 120);
       }
     });
     modelMenuEffort.start();
@@ -4383,6 +4395,7 @@ function bootstrapLayer2(): void {
   };
 
   const resetSessionTelemetryImmediately = () => {
+    turnStatsFlushRetry.cancel();
     if (telemetry) {
       telemetry = {
         ...telemetry,
@@ -4418,6 +4431,7 @@ function bootstrapLayer2(): void {
   };
 
   const pullTelemetry = (forceRefresh = false) => {
+    if (disposed) return;
     if (typeof window.__agyPrismLayer2Bridge === 'function') {
       try {
         const st = detectCurrentConversationState();
@@ -5305,7 +5319,7 @@ function bootstrapLayer2(): void {
         });
         if (res.ok) {
           mlabDidSwitchModel = true;
-          window.setTimeout(() => pullTelemetry(true), 160);
+          scheduleOwnedTimeout(() => pullTelemetry(true), 160);
         }
         return res;
       },
@@ -5914,33 +5928,42 @@ function bootstrapLayer2(): void {
       updateInlineMonitorVisual(barHost);
     }
 
-    // 监听主舞台容器尺寸变化（单实例复用 ResizeObserver）：宽屏下展开右侧 Side Panel 时居中输入框宽度不变仅水平左移，借此零轮询同步工作台坐标
+    // 监听主舞台容器尺寸变化（单实例复用 ResizeObserver，切换舞台时主动 unobserve 旧节点防止泄漏）：宽屏下展开右侧 Side Panel 时居中输入框宽度不变仅水平左移，借此零轮询同步工作台坐标
     const stageTarget =
       findPrimaryConversationView() ||
       primaryComposer?.closest<HTMLElement>('[data-testid="aux-pane-split"], main') ||
       null;
-    if (stageTarget && typeof ResizeObserver !== 'undefined' && !observedStageContainers.has(stageTarget)) {
-      observedStageContainers.add(stageTarget);
-      if (!stageResizeObserver) {
-        stageResizeObserver = new ResizeObserver((entries) => {
-          const w = entries[0]?.contentRect?.width ?? 0;
-          if (w > 0 && Math.abs(w - lastObservedStageWidth) < 8) return;
-          if (w > 0 && lastObservedStageWidth > 0 && Math.abs(w - lastObservedStageWidth) >= 20) {
-            interactiveFx.pauseForLayoutShift(480);
-          }
-          if (w > 0) lastObservedStageWidth = w;
-          if (stageResizeDebounce !== null) window.clearTimeout(stageResizeDebounce);
-          stageResizeDebounce = window.setTimeout(() => {
-            stageResizeDebounce = null;
-            if (disposed) return;
-            const liveComposer = findMainComposerAndEditor(null).composer;
-            mascotStage?.syncAnchor(liveComposer);
-            hostToast.syncPosition();
-            syncHomeStudioStage(liveComposer);
-          }, 110);
-        });
+    if (typeof ResizeObserver !== 'undefined' && stageTarget !== observedStageTarget) {
+      if (observedStageTarget) {
+        try {
+          stageResizeObserver?.unobserve(observedStageTarget);
+        } catch {
+          // 忽略已卸载节点异常
+        }
       }
-      stageResizeObserver.observe(stageTarget);
+      observedStageTarget = stageTarget;
+      if (stageTarget) {
+        if (!stageResizeObserver) {
+          stageResizeObserver = new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect?.width ?? 0;
+            if (w > 0 && Math.abs(w - lastObservedStageWidth) < 8) return;
+            if (w > 0 && lastObservedStageWidth > 0 && Math.abs(w - lastObservedStageWidth) >= 20) {
+              interactiveFx.pauseForLayoutShift(480);
+            }
+            if (w > 0) lastObservedStageWidth = w;
+            if (stageResizeDebounce !== null) window.clearTimeout(stageResizeDebounce);
+            stageResizeDebounce = window.setTimeout(() => {
+              stageResizeDebounce = null;
+              if (disposed) return;
+              const liveComposer = findMainComposerAndEditor(null).composer;
+              mascotStage?.syncAnchor(liveComposer);
+              hostToast.syncPosition();
+              syncHomeStudioStage(liveComposer);
+            }, 110);
+          });
+        }
+        stageResizeObserver.observe(stageTarget);
+      }
     }
 
     mascotStage?.syncAnchor(primaryComposer);
@@ -6410,7 +6433,11 @@ function bootstrapLayer2(): void {
   };
   const normalizeFilePath = (raw: string): string => {
     if (!/^file:\/\//i.test(raw)) return raw.replace(/#L?\d+(?:(?:C|:)\d+)?(?:-L?\d+)?$/i, '');
-    const parsed = parseFileUriToLocalPath(raw);
+    const platform =
+      typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')
+        ? 'win32'
+        : 'posix';
+    const parsed = parseFileUriToLocalPath(raw, { platform });
     return parsed ? parsed.path : raw;
   };
   const previewRequest = async (req: QuickLookOpenRequest): Promise<FileQuickLookPayload | void> => {
@@ -7250,6 +7277,9 @@ function bootstrapLayer2(): void {
       const overlayActive = activeThemeMode !== 'host' && Boolean(CFG.flags.theme) && hostOverlay.active;
       const overlayYieldChanged = overlayActive !== hostOverlayYielded;
       hostOverlayYielded = overlayActive;
+      const nextHostWallpaper = Boolean(hostOverlay.hasWallpaper);
+      const hostWallpaperChanged = nextHostWallpaper !== hostWallpaperYielded;
+      hostWallpaperYielded = nextHostWallpaper;
       const effectiveThemeMode: PrismThemeMode = overlayActive ? 'host' : activeThemeMode;
 
       // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主或礼让官方插件主题覆盖层时不残留旧暗亮类。
@@ -7267,6 +7297,7 @@ function bootstrapLayer2(): void {
         !force &&
         !themeChanged &&
         !overlayYieldChanged &&
+        !hostWallpaperChanged &&
         !accentChanged &&
         !cornerChanged &&
         !ambientChanged &&
@@ -7337,8 +7368,8 @@ function bootstrapLayer2(): void {
   // 监听器全程保留：宿主模式即时同步深浅变化，非宿主模式在检测到官方插件主题覆盖层（v2.38+ overlay）时自动礼让并在退出后自动还原。
   const syncHostDarkTheme = () => {
     if (disposed || applyingPrismTheme) return;
-    const overlayNow = detectHostPluginThemeOverlay(document).active;
-    if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow) {
+    const overlayNow = detectHostPluginThemeOverlay(document);
+    if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper) {
       syncLayer2ThemeState();
     }
   };
@@ -7367,7 +7398,15 @@ function bootstrapLayer2(): void {
       }
     }
   });
-  if (document.head) headThemeObs.observe(document.head, { childList: true });
+  if (document.head) {
+    headThemeObs.observe(document.head, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview', 'data-mode', 'data-theme-mode', 'media']
+    });
+  }
   const schemeMql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   schemeMql?.addEventListener?.('change', syncHostDarkTheme);
   disposers.push(() => {
@@ -8132,6 +8171,7 @@ function bootstrapLayer2(): void {
     const now = Date.now();
     if (now - lastHostQuotaSyncAtMs < 2000) return;
     lastHostQuotaSyncAtMs = now;
+    const baselineFetchedAtMs = telemetry?.fetchedAtMs ?? 0;
     if (hostQuotaSyncTimer1 !== null) window.clearTimeout(hostQuotaSyncTimer1);
     if (hostQuotaSyncTimer2 !== null) window.clearTimeout(hostQuotaSyncTimer2);
     hostQuotaSyncTimer1 = window.setTimeout(() => {
@@ -8140,7 +8180,10 @@ function bootstrapLayer2(): void {
     }, 650);
     hostQuotaSyncTimer2 = window.setTimeout(() => {
       hostQuotaSyncTimer2 = null;
-      if (!disposed) pullTelemetry(true);
+      if (disposed) return;
+      // 若首次 650ms 强刷已拿到更新后的配额快照，跳过二次重复强刷避免双倍 RPC
+      if ((telemetry?.fetchedAtMs ?? 0) > baselineFetchedAtMs) return;
+      pullTelemetry(true);
     }, 2200);
   };
   addListener(document, 'click', onHostQuotaRefreshClick, { capture: true, passive: true });

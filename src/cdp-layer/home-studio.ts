@@ -426,6 +426,8 @@ const PROTECTED_HOME_CONTAINER_SELECTOR = [
 ].join(', ');
 const CONVERSATION_TURN_SELECTOR =
   '[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]';
+const WALLPAPER_PROTECT_SELECTOR =
+  '[data-testid*="wallpaper"], [data-wallpaper], [class*="wallpaper"], img[src^="data:image/"], img.object-cover';
 
 function isProtectedNativeHomeNode(
   el: HTMLElement,
@@ -434,14 +436,18 @@ function isProtectedNativeHomeNode(
 ): boolean {
   if (el === convView) return true;
   if (PROTECTED_HOME_TAGS.has(el.tagName)) return true;
+  if (el.tagName === 'IMG') return true;
   if (el.id && el.id.startsWith('agy-prism-')) return true;
   if (primaryComposer && (el === primaryComposer || el.contains(primaryComposer) || primaryComposer.contains(el))) {
     return true;
   }
   try {
-    if (typeof el.matches === 'function' && el.matches(PROTECTED_HOME_CONTAINER_SELECTOR)) return true;
+    if (typeof el.matches === 'function' && (el.matches(PROTECTED_HOME_CONTAINER_SELECTOR) || el.matches(WALLPAPER_PROTECT_SELECTOR))) {
+      return true;
+    }
     if (typeof el.querySelector === 'function') {
       if (el.querySelector(CONVERSATION_TURN_SELECTOR)) return true;
+      if (el.querySelector(WALLPAPER_PROTECT_SELECTOR)) return true;
       if (el.querySelector('header, [role="banner"], [data-testid="forked-from-banner"], [data-testid="custom-window-controls"]')) {
         return true;
       }
@@ -501,14 +507,6 @@ export function collectNativeHomeWelcomeTargets(
     const sib = siblings[i] as HTMLElement | undefined;
     if (!sib || sib === welcomeRoot || targets.has(sib)) continue;
     if (isProtectedNativeHomeNode(sib, convView, primaryComposer)) continue;
-    // 保护 Antigravity v2.41.2 官方 Theme Plugins 壁纸图层（wallpapers.home）不被展开工作台时误隐藏
-    if (
-      sib.tagName === 'IMG' ||
-      sib.matches?.('[data-testid*="wallpaper"], [data-wallpaper], [class*="wallpaper"]') ||
-      sib.querySelector?.('[data-testid*="wallpaper"], [data-wallpaper], [class*="wallpaper"]')
-    ) {
-      continue;
-    }
     const rect = sib.getBoundingClientRect?.();
     if (rect && rect.height > 0) {
       if (headerBottom > 0 && rect.bottom <= headerBottom + 4) continue;
@@ -1595,6 +1593,7 @@ export class PrismHomeStudioController {
   private overlayBehind = false;
   private overlayYieldHidden = false;
   private readonly elevatedOverlayNodes = new Set<HTMLElement>();
+  private overlayAttrObserver: MutationObserver | null = null;
   private overlaySyncRaf: number | null = null;
   private overlayRecheckTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubDomBus: (() => void) | null = null;
@@ -1827,7 +1826,42 @@ export class PrismHomeStudioController {
     }
   }
 
+  private syncOverlayAttrObserver(targets: readonly HTMLElement[]): void {
+    this.overlayAttrObserver?.disconnect();
+    if (!this.active || this.disposed || typeof MutationObserver === 'undefined') return;
+    if (!this.overlayBehind && this.elevatedOverlayNodes.size === 0) return;
+    const watchSet = new Set<HTMLElement>();
+    for (const el of this.elevatedOverlayNodes) {
+      if (el.isConnected) watchSet.add(el);
+    }
+    for (const el of targets) {
+      if (el.isConnected) watchSet.add(el);
+      const parent = el.parentElement;
+      if (parent && parent !== document.body && parent !== document.documentElement && parent.isConnected) {
+        watchSet.add(parent);
+      }
+    }
+    if (watchSet.size === 0) return;
+    if (!this.overlayAttrObserver) {
+      this.overlayAttrObserver = new MutationObserver(() => {
+        if (this.active && !this.disposed) this.scheduleOverlaySync();
+      });
+    }
+    for (const node of watchSet) {
+      try {
+        this.overlayAttrObserver.observe(node, {
+          attributes: true,
+          attributeFilter: ['hidden', 'aria-hidden', 'data-closed', 'data-state', 'data-open', 'style', 'class']
+        });
+      } catch {
+        // 忽略受限节点异常
+      }
+    }
+  }
+
   private detachOverlayWatchers(): void {
+    this.overlayAttrObserver?.disconnect();
+    this.overlayAttrObserver = null;
     if (this.overlaySyncRaf !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
       window.cancelAnimationFrame(this.overlaySyncRaf);
       this.overlaySyncRaf = null;
@@ -1887,6 +1921,11 @@ export class PrismHomeStudioController {
       this.overlayYieldHidden = decision.shouldYieldHide;
       this.shellEl.dataset.overlayYield = decision.shouldYieldHide ? '1' : '0';
     }
+    const watchedOverlayEls =
+      this.overlayBehind || this.elevatedOverlayNodes.size > 0
+        ? scan.hostOverlays.map((entry) => entry.element).filter((el): el is HTMLElement => Boolean(el))
+        : [];
+    this.syncOverlayAttrObserver(watchedOverlayEls);
   }
 
   public dispose(): void {

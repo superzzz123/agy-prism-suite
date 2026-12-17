@@ -196,6 +196,7 @@ export class DomTurboController {
   private suppressScrollUntil = 0;
   private suppressScrollTimer: ReturnType<typeof setTimeout> | null = null;
   private lastJumpThemeKey = '';
+  private lastVisibleJumpRect: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null = null;
   private lastNotifiedLocked: boolean | null = null;
   private disposed = false;
 
@@ -393,7 +394,7 @@ export class DomTurboController {
         if (
           card.matches?.(INLINE_WIDGET_PROTECTED_SELECTOR) ||
           card.closest?.(INLINE_WIDGET_PROTECTED_SELECTOR) ||
-          card.querySelector?.(`${INLINE_WIDGET_PROTECTED_SELECTOR}, select, [role="radio"]`)
+          card.querySelector?.(`${INLINE_WIDGET_PROTECTED_SELECTOR}, select, form, [role="radio"], [role="checkbox"], [role="combobox"], [role="switch"]`)
         ) {
           continue;
         }
@@ -513,9 +514,17 @@ export class DomTurboController {
     const raw = event.target as Node | null;
     const el = raw?.nodeType === 3 ? raw.parentElement : raw as Element | null;
     const foldedCard = el?.closest?.<HTMLElement>(`[${DOM_TURBO_FOLD_ATTR}="1"]`);
-    if (foldedCard && this.folded.has(foldedCard)) {
-      this.restoreCard(foldedCard);
+    if (!foldedCard || !this.folded.has(foldedCard)) return;
+    // 若用户直接点击折叠 <details> 的直属 <summary>，交由浏览器原生单击展开，仅清除 44px 裁切标记，避免捕获阶段先置 open=true 后被原生事件再次翻回 false
+    const clickedSummary = foldedCard.tagName === 'DETAILS' ? el?.closest?.('summary') : null;
+    if (clickedSummary && clickedSummary.parentElement === foldedCard) {
+      const original = this.folded.get(foldedCard)!;
+      if (original.attr === null) foldedCard.removeAttribute(DOM_TURBO_FOLD_ATTR);
+      else foldedCard.setAttribute(DOM_TURBO_FOLD_ATTR, original.attr);
+      this.folded.delete(foldedCard);
+      return;
     }
+    this.restoreCard(foldedCard);
   };
   private readonly onPointerMove = (event: Event): void => {
     if (!this.pointerScrollActive && !this.pointerDragSelecting) return;
@@ -693,7 +702,14 @@ export class DomTurboController {
     if (element?.closest?.(`#${DOM_TURBO_JUMP_HOST_ID}`)) return false;
     if (record.type === 'attributes') {
       if (!element) return false;
-      if (element.tagName === 'DIALOG') return true;
+      if (
+        record.attributeName === 'open' ||
+        record.attributeName === 'aria-modal' ||
+        record.attributeName === 'data-open' ||
+        element.tagName === 'DIALOG'
+      ) {
+        return true;
+      }
       return Boolean(element.matches?.(HOST_MODAL_OVERLAY_SELECTOR) || element.closest?.(HOST_MODAL_OVERLAY_SELECTOR));
     }
     const selector = `#agy-prism-l2-composer-dock, #agy-prism-l2-mascot-host, ${HOST_MODAL_OVERLAY_SELECTOR}, ${NATIVE_SCROLL_TOP_SELECTOR}, ${NATIVE_SCROLL_BOTTOM_SELECTOR}`;
@@ -728,7 +744,21 @@ export class DomTurboController {
         || (style.opacity !== '' && Number(style.opacity) <= 0.05)) return null;
       return rect;
     };
-    const jumpRect = this.jumpHost.getBoundingClientRect?.();
+    const rawJumpRect = this.jumpHost.getBoundingClientRect?.();
+    if (rawJumpRect && rawJumpRect.width > 0 && rawJumpRect.height > 0) {
+      this.lastVisibleJumpRect = {
+        left: rawJumpRect.left,
+        right: rawJumpRect.right,
+        top: rawJumpRect.top,
+        bottom: rawJumpRect.bottom,
+        width: rawJumpRect.width,
+        height: rawJumpRect.height
+      };
+    }
+    const jumpRect =
+      rawJumpRect && rawJumpRect.width > 0 && rawJumpRect.height > 0
+        ? rawJumpRect
+        : this.lastVisibleJumpRect;
     // 当宿主打开 Settings / Command Palette 等模态弹窗时隐藏自绘回底按钮，杜绝 2147483600 压盖弹窗；
     // 对无 aria-modal="true" 的普通 [role="dialog"] 仅在对话框尺寸量级或几何重叠时隐藏，避免误伤小型非模态气泡。
     for (const modal of this.doc.querySelectorAll(HOST_MODAL_OVERLAY_SELECTOR)) {
@@ -759,15 +789,27 @@ export class DomTurboController {
       this.jumpHost.style.display = '';
     }
     const obstacles: JumpButtonRect[] = [];
-    // 探测 v2.40 原生悬浮回顶按钮并纳入障碍物避让，防止与自绘回底按钮重叠压盖
+    const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], dialog[open], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';
+    const scrollerRect = this.scroller?.getBoundingClientRect?.() ?? null;
+    const baseJumpPos = computeJumpButtonPosition({
+      viewportWidth: win.innerWidth,
+      viewportHeight: win.innerHeight,
+      scrollerRect,
+      obstacleRects: []
+    });
+    const jumpRightEdge = win.innerWidth - baseJumpPos.right;
+    const jumpLaneWidth = (jumpRect?.width || 120) + 16;
+    // 探测 v2.40 原生悬浮回顶按钮并纳入障碍物避让；仅避让位于下半视口且与回底按钮同列重叠的按钮，避免顶部/侧栏按钮把回底按钮顶飞到标题栏
     for (const nativeTop of this.doc.querySelectorAll(NATIVE_SCROLL_TOP_SELECTOR)) {
-      if (nativeTop.closest('[id^="agy-prism-"]')) continue;
+      if (nativeTop.closest(excluded)) continue;
       const topRect = visibleRect(nativeTop);
-      if (topRect) obstacles.push(topRect);
+      if (!topRect) continue;
+      const inLowerViewport = topRect.top >= win.innerHeight * 0.5;
+      const overlapsJumpLane = topRect.right > jumpRightEdge - jumpLaneWidth && topRect.left < jumpRightEdge + 16;
+      if (inLowerViewport && overlapsJumpLane) obstacles.push(topRect);
     }
     const dockRect = dock ? visibleRect(dock) : null;
     if (dock && dockRect && Array.from(dock.children).some((c) => Boolean(visibleRect(c)))) obstacles.push(dockRect);
-    const excluded = 'aside, [id^="agy-prism-"], [data-testid="side-question-panel"], [data-side-panel-focus-scope="true"], [data-testid="subagent-tab-conversation"], [role="dialog"], dialog[open], [role="menu"], [role="listbox"], [data-base-ui-portal], [data-floating-ui-portal], [data-radix-portal], [data-radix-popper-content-wrapper], .context-view, .monaco-menu-container';
     for (const card of this.doc.querySelectorAll('[data-testid="agent-input-box"], .surface-composer-card, .surface-composer')) {
       if (card.closest(excluded)) continue;
       const cardRect = visibleRect(card);
@@ -827,6 +869,7 @@ export class DomTurboController {
     this.jumpHost?.remove();
     this.jumpHost = null;
     this.lastJumpThemeKey = '';
+    this.lastVisibleJumpRect = null;
   }
   dispose(): void {
     if (this.disposed) return;

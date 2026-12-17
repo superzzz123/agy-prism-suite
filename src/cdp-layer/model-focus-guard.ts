@@ -130,6 +130,18 @@ function isBlockingModalVisible(): boolean {
   return false;
 }
 
+function isTargetOnModelTrigger(trigger: HTMLElement | null, el: Element | null): boolean {
+  if (!trigger || !el) return false;
+  if (el === trigger) return true;
+  if (!trigger.contains(el)) return false;
+  // 若焦点或点击落在模型触发器内部嵌套的子按钮（如配额刷新/配置小图标）上，不视作点击模型选择器本身
+  const nestedBtn = el.closest?.('button, [role="button"]');
+  if (nestedBtn && nestedBtn !== trigger && trigger.contains(nestedBtn)) return false;
+  return true;
+}
+
+const TRIGGER_INTERACTION_WINDOW_MS = 2500;
+
 /**
  * 切换模型后的焦点释放守卫控制器：覆盖原生模型下拉菜单、内嵌思考等级条与 Model Lab 全部切模路径。
  * @author wangrong
@@ -141,7 +153,10 @@ export class ModelSwitchFocusGuard {
   private pendingSwitchWhileMenuOpen = false;
   private nonTabTriggerFocus = false;
   private lastTabKeyAtMs = -1;
+  private lastTriggerInteractionAtMs = -1;
   private releaseWindowUntilMs = 0;
+  private domBusRaf: number | null = null;
+  private domBusQueued = false;
   private readonly sweepTimers = new Set<ReturnType<typeof setTimeout>>();
   private unsubDomBus: (() => void) | null = null;
   private readonly disposers: Array<() => void> = [];
@@ -167,6 +182,26 @@ export class ModelSwitchFocusGuard {
         return;
       }
 
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // 常规打字热路径快速放行：当前无待释放窗口、菜单未展开且焦点位于编辑器/body 时，零 DOM 查询直接返回
+      if (
+        !this.wasMenuOpen &&
+        !this.pendingMenuSelection &&
+        !this.pendingSwitchWhileMenuOpen &&
+        !this.nonTabTriggerFocus &&
+        now > this.releaseWindowUntilMs &&
+        (!active ||
+          active === document.body ||
+          active === document.documentElement ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'INPUT' ||
+          active.getAttribute?.('contenteditable') === 'true' ||
+          active.hasAttribute?.('data-lexical-editor') ||
+          Boolean(active.closest?.('[data-lexical-editor], [contenteditable="true"]')))
+      ) {
+        return;
+      }
+
       const trigger = this.opts.findModelTrigger();
       const menuOpen = this.opts.isNativeModelMenuOpen(trigger);
       const modelLabOpen = this.opts.isModelLabOpen();
@@ -178,12 +213,12 @@ export class ModelSwitchFocusGuard {
         if (menuEl && (!targetEl || menuEl.contains(targetEl)) && !this.opts.isEffortBarElement?.(targetEl)) {
           this.pendingMenuSelection = true;
           this.nonTabTriggerFocus = true;
+          this.lastTriggerInteractionAtMs = now;
         }
         return;
       }
 
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const isTriggerFocused = Boolean(trigger && active && (active === trigger || trigger.contains(active)));
+      const isTriggerFocused = isTargetOnModelTrigger(trigger, active);
       const decision = shouldBlockModelTriggerKeydown({
         key: ke.key,
         metaKey: ke.metaKey,
@@ -212,8 +247,9 @@ export class ModelSwitchFocusGuard {
       if (this.disposed) return;
       const targetEl = ev.target instanceof Element ? ev.target : null;
       const trigger = this.opts.findModelTrigger();
-      if (trigger && targetEl && (targetEl === trigger || trigger.contains(targetEl))) {
+      if (isTargetOnModelTrigger(trigger, targetEl)) {
         this.nonTabTriggerFocus = true;
+        this.lastTriggerInteractionAtMs = performance.now();
         return;
       }
       const menuEl = this.opts.findVisibleNativeModelMenu();
@@ -223,6 +259,7 @@ export class ModelSwitchFocusGuard {
           if (item) {
             this.pendingMenuSelection = true;
             this.nonTabTriggerFocus = true;
+            this.lastTriggerInteractionAtMs = performance.now();
           }
         }
         return;
@@ -240,8 +277,8 @@ export class ModelSwitchFocusGuard {
       if (now > this.releaseWindowUntilMs || this.isRecentTabNav(now)) return;
       const trigger = this.opts.findModelTrigger();
       if (!trigger) return;
-      const target = ev.target instanceof Node ? ev.target : null;
-      if (!target || (target !== trigger && !trigger.contains(target))) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!isTargetOnModelTrigger(trigger, target)) return;
       if (this.opts.isNativeModelMenuOpen(trigger) || this.opts.isModelLabOpen()) return;
       // 宿主 Popover/Menu 退场动画完成后若异步将焦点拉回模型按钮，立即平稳转交给主输入框
       this.releaseFocusToComposer(false);
@@ -258,6 +295,37 @@ export class ModelSwitchFocusGuard {
 
     if (this.opts.domBus) {
       this.unsubDomBus = this.opts.domBus.subscribe(() => {
+        if (this.disposed) return;
+        const now = performance.now();
+        const recentlyInteracted =
+          this.lastTriggerInteractionAtMs >= 0 && now - this.lastTriggerInteractionAtMs <= TRIGGER_INTERACTION_WINDOW_MS;
+        if (
+          !this.wasMenuOpen &&
+          !this.pendingMenuSelection &&
+          !this.pendingSwitchWhileMenuOpen &&
+          !this.nonTabTriggerFocus &&
+          !recentlyInteracted &&
+          now > this.releaseWindowUntilMs
+        ) {
+          return;
+        }
+        this.scheduleObserveTransitions();
+      });
+    }
+  }
+
+  private scheduleObserveTransitions(): void {
+    if (this.disposed || this.domBusQueued) return;
+    this.domBusQueued = true;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      this.domBusRaf = window.requestAnimationFrame(() => {
+        this.domBusRaf = null;
+        this.domBusQueued = false;
+        if (!this.disposed) this.observeHostModelTransitions();
+      });
+    } else {
+      queueMicrotask(() => {
+        this.domBusQueued = false;
         if (!this.disposed) this.observeHostModelTransitions();
       });
     }
@@ -267,6 +335,7 @@ export class ModelSwitchFocusGuard {
   public notifyModelSwitched(options?: { menuStillOpen?: boolean }): void {
     if (this.disposed) return;
     this.nonTabTriggerFocus = true;
+    this.lastTriggerInteractionAtMs = performance.now();
     const trigger = this.opts.findModelTrigger();
     const label = readNormalizedTriggerLabel(trigger);
     if (label) this.lastTriggerLabel = label;
@@ -284,18 +353,20 @@ export class ModelSwitchFocusGuard {
     if (this.disposed) return;
     if (switched) {
       this.nonTabTriggerFocus = true;
+      this.lastTriggerInteractionAtMs = performance.now();
       this.armReleaseWindow();
       return;
     }
     const trigger = this.opts.findModelTrigger();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (trigger && active && (active === trigger || trigger.contains(active))) {
+    if (isTargetOnModelTrigger(trigger, active)) {
       this.releaseFocusToComposer(false);
     }
   }
 
   public observeHostModelTransitions(): void {
     if (this.disposed) return;
+    const now = performance.now();
     const trigger = this.opts.findModelTrigger();
     const menuOpen = this.opts.isNativeModelMenuOpen(trigger);
     const nextLabel = readNormalizedTriggerLabel(trigger);
@@ -319,7 +390,13 @@ export class ModelSwitchFocusGuard {
       return;
     }
 
-    if (labelChanged && !this.opts.isModelLabOpen()) {
+    // 仅在近期确实与模型选择器/菜单产生交互时才将文案变化视作切模（避免切换历史对话时模型名变化误夺焦点）
+    const hasRecentModelIntent =
+      this.pendingMenuSelection ||
+      this.pendingSwitchWhileMenuOpen ||
+      this.nonTabTriggerFocus ||
+      (this.lastTriggerInteractionAtMs >= 0 && now - this.lastTriggerInteractionAtMs <= TRIGGER_INTERACTION_WINDOW_MS);
+    if (labelChanged && hasRecentModelIntent && !this.opts.isModelLabOpen()) {
       this.pendingMenuSelection = false;
       this.pendingSwitchWhileMenuOpen = false;
       this.nonTabTriggerFocus = true;
@@ -331,6 +408,11 @@ export class ModelSwitchFocusGuard {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelReleaseSweeps();
+    if (this.domBusRaf !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(this.domBusRaf);
+      this.domBusRaf = null;
+    }
+    this.domBusQueued = false;
     this.unsubDomBus?.();
     this.unsubDomBus = null;
     while (this.disposers.length > 0) {
@@ -372,12 +454,13 @@ export class ModelSwitchFocusGuard {
     const now = performance.now();
     const trigger = this.opts.findModelTrigger();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const activeIsModelTrigger = Boolean(trigger && active && (active === trigger || trigger.contains(active)));
+    const activeIsModelTrigger = isTargetOnModelTrigger(trigger, active);
     const activeIsBodyOrNull = !active || active === document.body || active === document.documentElement;
+    const hasBlockingModal = isBlockingModalVisible();
     const decision = shouldTransferFocusToComposer({
       activeIsModelTrigger,
       activeIsBodyOrNull,
-      hasBlockingModalOrOverlay: isBlockingModalVisible(),
+      hasBlockingModalOrOverlay: hasBlockingModal,
       isMenuOpen: this.opts.isNativeModelMenuOpen(trigger),
       isModelLabOpen: this.opts.isModelLabOpen(),
       isRecentTabNav: !forceFocusComposer && this.isRecentTabNav(now)
@@ -396,9 +479,10 @@ export class ModelSwitchFocusGuard {
           // 忽略
         }
       }
+      this.nonTabTriggerFocus = false;
     }
 
-    if (decision.shouldFocusComposer || forceFocusComposer) {
+    if ((decision.shouldFocusComposer || forceFocusComposer) && !hasBlockingModal) {
       const editor = this.opts.getComposerEditor();
       if (editor && editor.isConnected) {
         const rect = editor.getBoundingClientRect?.();
@@ -412,6 +496,7 @@ export class ModelSwitchFocusGuard {
               // 忽略受限焦点异常
             }
           }
+          this.nonTabTriggerFocus = false;
         }
       }
     }

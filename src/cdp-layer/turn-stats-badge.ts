@@ -75,10 +75,10 @@ function buildTurnSummariesSignature(summaries: readonly ConversationTurnSummary
   if (!Array.isArray(summaries) || summaries.length === 0) {
     return { count: 0, lastKey: '' };
   }
-  const last = summaries[summaries.length - 1];
+  const last: ConversationTurnSummary = summaries[summaries.length - 1];
   return {
     count: summaries.length,
-    lastKey: `${last.turnIndex}:${last.endMs ?? 0}:${last.totalTokens}:${last.subagentCount ?? 0}`
+    lastKey: `${last.turnIndex}:${last.completedAtMs ?? 0}:${last.totalTokens}:${last.subagentCount ?? 0}:${last.status}`
   };
 }
 
@@ -1124,6 +1124,7 @@ export class TurnStatsBadgeController {
   private activeConversationId = '';
   private turnSummaries: ConversationTurnSummary[] = [];
   private disposed = false;
+  private syncGen = 0;
 
   private styleEl: HTMLStyleElement | null = null;
   private tooltipHost: HTMLDivElement | null = null;
@@ -1540,6 +1541,7 @@ export class TurnStatsBadgeController {
     const switchedConv = nextCid !== this.activeConversationId;
     this.activeConversationId = nextCid;
     this.turnSummaries = nextList;
+    this.syncGen += 1;
 
     if (switchedConv) {
       this.hideTooltip(true);
@@ -1570,6 +1572,7 @@ export class TurnStatsBadgeController {
     if (patch.enabled !== undefined && patch.enabled !== this.enabled) {
       this.enabled = patch.enabled;
       if (!this.enabled) {
+        this.syncGen += 1;
         if (this.syncTimer !== null) {
           clearTimeout(this.syncTimer);
           this.syncTimer = null;
@@ -1617,8 +1620,12 @@ export class TurnStatsBadgeController {
       return;
     }
 
+    const expectedGen = this.syncGen;
+    const expectedCid = this.activeConversationId;
+    const snapshotSummaries = this.turnSummaries;
+
     const runSync = () => {
-      if (!this.enabled || this.disposed) return;
+      if (!this.enabled || this.disposed || expectedGen !== this.syncGen || expectedCid !== this.activeConversationId) return;
       const actionRows = discoverResponseActionRows(document);
       const userMessages = Array.from(
         document.querySelectorAll<HTMLElement>('[data-testid="user-message"]')
@@ -1627,12 +1634,12 @@ export class TurnStatsBadgeController {
       const aligned = alignActionRowsToTurns({
         actionRows,
         userMessages,
-        turnSummaries: this.turnSummaries,
+        turnSummaries: snapshotSummaries,
         hasLoadOlderBanner: hasLoadOlder
       });
 
       const applyWrites = () => {
-        if (!this.enabled || this.disposed) return;
+        if (!this.enabled || this.disposed || expectedGen !== this.syncGen || expectedCid !== this.activeConversationId) return;
         const keepRows = new Set<HTMLElement>(aligned.map((e) => e.row));
 
         // 清理已不再匹配、过时或从 DOM 脱落的旧微标与行标记
@@ -1699,6 +1706,7 @@ export class TurnStatsBadgeController {
   }
 
   private clearMountedBadges(): void {
+    this.syncGen += 1;
     for (const badge of this.mountedBadges) {
       const parent = badge.parentElement;
       if (parent) this.unmarkRowLayout(parent);
@@ -1722,6 +1730,7 @@ export class TurnStatsBadgeController {
     if (this.disposed) return;
     this.disposed = true;
     this.enabled = false;
+    this.syncGen += 1;
     if (this.syncTimer !== null) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;

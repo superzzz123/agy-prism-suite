@@ -454,7 +454,10 @@ function buildToastShadowCss(isDark: boolean, accentPreset?: PrismAccentPreset, 
       border: 1px solid ${borderBase};
       background: ${closeHoverBg};
       color: ${fg};
-      font: 600 11px/1 inherit;
+      font-family: inherit;
+      font-weight: 600;
+      font-size: 11px;
+      line-height: 1;
       cursor: pointer;
       white-space: nowrap;
       transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
@@ -762,8 +765,16 @@ export class HostToastManager {
         btn.type = 'button';
         btn.className = `toast-action${act.primary ? ' is-primary' : ''}`;
         btn.textContent = act.label;
+        let triggered = false;
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          const current = this.entries.find((e) => e.id === entryId);
+          if (!current || current.closing || btn.disabled) return;
+          if (act.closeOnClick !== false) {
+            if (triggered) return;
+            triggered = true;
+            btn.disabled = true;
+          }
           try {
             act.onClick();
           } finally {
@@ -789,6 +800,16 @@ export class HostToastManager {
       if (iconEl) iconEl.innerHTML = this.renderIconMarkup(tone);
       if (msgEl) msgEl.textContent = cleaned;
       bindActionButtons(existing.el, existing.id);
+      let stillHovered = false;
+      try {
+        stillHovered = typeof existing.el.matches === 'function' && existing.el.matches(':hover');
+      } catch {
+        stillHovered = false;
+      }
+      const stillFocused = Boolean(this.shadow && existing.el.contains(this.shadow.activeElement));
+      if (!stillHovered && !stillFocused) {
+        existing.paused = false;
+      }
       this.openStack();
       this.armTimer(existing, durationMs);
       this.announce(announcementText);

@@ -410,7 +410,7 @@ export function findNativeComposerIndicatorRect(
   if (!composerEl) return null;
   const candidates = queryAllHostSelector<HTMLElement>(composerEl, 'nativeContextIndicator', false);
   for (const el of candidates) {
-    if (el.closest?.('[data-agy-prism-inline-bar], [id^="agy-prism-"]')) continue;
+    if (el.closest?.('[data-agy-prism-inline-monitor], [id^="agy-prism-"]')) continue;
     const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
     if (!rect) return { left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 };
     if (rect.width > 0 && rect.height > 0) {
@@ -437,9 +437,9 @@ const HOST_QUOTA_REFRESH_LABEL_RE =
   /(?:refresh\s+(?:plan(?:\s+and\s+quota)?|quota|usage|credits|models|billing|subscription|status)|刷新(?:套餐|计划|方案|配额|额度|用量|模型|积分)|重新整理(?:方案|配額|額度|用量|模型|點數))/i;
 const HOST_PLAIN_REFRESH_LABEL_RE = /^(?:refresh|刷新|重新整理)$/i;
 const HOST_QUOTA_STRICT_CONTEXT_SELECTOR =
-  '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="usage"], [data-testid*="billing"], [data-testid*="model-selector"], [role="alert"], [role="status"], [data-testid*="notification"], [data-testid*="banner"]';
+  '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="usage"], [data-testid*="billing"], [data-testid*="model-selector"]';
 const HOST_QUOTA_GENERIC_CONTEXT_SELECTOR =
-  '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"]';
+  '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [role="alert"], [role="status"], [data-testid*="notification"], [data-testid*="banner"]';
 const HOST_QUOTA_GENERIC_TEXT_RE =
   /(?:quota|plan|usage|credits|account|billing|subscription|配额|套餐|用量|方案|額度|點數|账户|帳戶)/i;
 
@@ -449,10 +449,10 @@ const HOST_QUOTA_GENERIC_TEXT_RE =
  */
 export function isHostQuotaRefreshControl(target: Element | null | undefined): boolean {
   if (!target || typeof target.closest !== 'function') return false;
-  if (target.closest('[id^="agy-prism-"], [data-agy-prism-inline-bar], [data-agy-prism-model-effort]')) return false;
+  if (target.closest('[id^="agy-prism-"], [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort]')) return false;
   const btn = target.closest<HTMLElement>('button, [role="button"]');
   if (!btn) return false;
-  if (btn.closest('[id^="agy-prism-"], [data-agy-prism-inline-bar], [data-agy-prism-model-effort]')) return false;
+  if (btn.closest('[id^="agy-prism-"], [data-agy-prism-inline-monitor], [data-agy-prism-model-menu-effort]')) return false;
   const testId = (btn.getAttribute('data-testid') || '').trim();
   if (testId && HOST_QUOTA_REFRESH_TESTID_RE.test(testId)) return true;
   const aria = (btn.getAttribute('aria-label') || '').trim();
@@ -470,9 +470,9 @@ export function isHostQuotaRefreshControl(target: Element | null | undefined): b
     if (btn.closest(HOST_QUOTA_STRICT_CONTEXT_SELECTOR)) return true;
     const genericHost = btn.closest<HTMLElement>(HOST_QUOTA_GENERIC_CONTEXT_SELECTOR);
     if (genericHost) {
-      const hostText = (genericHost.textContent || '').slice(0, 600);
-      // 仅当泛化弹窗/菜单包含配额或套餐语义（或无文本测试桩）时放行，避免普通 MCP/文件刷新按钮误触发
-      if (!hostText || HOST_QUOTA_GENERIC_TEXT_RE.test(hostText)) return true;
+      const hostText = (genericHost.textContent || '').slice(0, 600).trim();
+      // 仅当泛化弹窗/菜单/通知包含配额或套餐语义时放行，避免普通 MCP/文件/通知刷新按钮误触发
+      if (hostText && HOST_QUOTA_GENERIC_TEXT_RE.test(hostText)) return true;
     }
   }
   return false;

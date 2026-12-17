@@ -91,8 +91,8 @@ export const CODEX_COMPACT_STARS: readonly MiniStarSpec[] = [
 export function detectHeatLevelFromLabel(label: string): HeatLevel | null {
   const s = String(label || '').trim();
   if (!s) return null;
-  if (/\bxhigh\b|extra\s*high|\bextra\b|\bmax\b|极高|超高/i.test(s)) return 'xhigh';
-  if (/(?<!extra\s)\bhigh\b|(?<![极超])高(?:\s*$|\s*[)）])/i.test(s)) return 'high';
+  if (/\bxhigh\b|extra\s*high|\bextra\b|\bmax\b|极高|極高|超高/i.test(s)) return 'xhigh';
+  if (/(?<!extra\s)\bhigh\b|(?<![极極超])高(?:\s*$|\s*[)）])/i.test(s)) return 'high';
   if (/\bmedium\b|\bmed\b|(?:\s|[（(])中(?:\s*$|\s*[)）])/i.test(s)) return 'medium';
   if (/\blow\b|minimal|(?:\s|[（(])低(?:\s*$|\s*[)）])/i.test(s)) return 'low';
   return null;
@@ -100,9 +100,9 @@ export function detectHeatLevelFromLabel(label: string): HeatLevel | null {
 
 export function normalizeModelFamilyKey(label: string): string {
   return String(label || '')
-    .replace(/\((?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max|极高|超高|高|中|低)\)/gi, '')
+    .replace(/\((?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max|极高|極高|超高|高|中|低)\)/gi, '')
     .replace(/\b(?:extra(?:\s*high)?|xhigh|high|medium|med|low|minimal|max)\b/gi, '')
-    .replace(/(?:极高|超高)\s*$/g, '')
+    .replace(/(?:极高|極高|超高)\s*$/g, '')
     .replace(/\s+(?:高|中|低)\s*$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -761,13 +761,13 @@ export class ModelMenuEffortIntegrator {
     const text = (el.textContent || '').trim();
     if (!text || text.length < 24) return false;
 
-    const familyTokens = ['gemini', 'claude', 'gpt-', 'orchestrator', '任务编排器', '编排器'];
+    const familyTokens = ['gemini', 'claude', 'gpt-', 'orchestrator', '任务编排器', '任務編排器', '编排器', '編排器'];
     let hitCount = 0;
     const lower = text.toLowerCase();
     for (const tok of familyTokens) {
       if (lower.includes(tok)) hitCount++;
     }
-    const hasUsageFooter = /view\s+usage|select\s+plan|查看用量|查看使用|用量统计|选择套餐|檢視用量|檢視使用|選擇方案|refresh\s+(?:plan|quota)/i.test(text);
+    const hasUsageFooter = /view\s+usage|select\s+plan|查看用量|查看使用|用量统计|选择套餐|檢視用量|檢視使用|選擇方案|refresh\s+(?:plan|quota)|刷新(?:套餐|计划|配额|额度)|重新整理(?:方案|配額|額度)/i.test(text);
     const hasModelHeader = /(?:^|\s)(?:模型|models?)(?:\s|$)/i.test(text.slice(0, 40));
 
     return hitCount >= 2 || (hitCount >= 1 && (hasUsageFooter || hasModelHeader));

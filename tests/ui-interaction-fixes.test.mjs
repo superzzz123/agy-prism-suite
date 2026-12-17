@@ -46,7 +46,12 @@ test('1. 空弹层防白块回归：实底与不透明规则跳过空壳/隐藏/
   );
   assert.match(
     clientSrc,
-    /\[data-mention-menu\]:is\(:empty, :has\(> :only-child:empty\), :has\(> :only-child > :only-child:empty\)\)[\s\S]*background-color:\s*transparent\s*!important;[\s\S]*box-shadow:\s*none\s*!important;[\s\S]*pointer-events:\s*none\s*!important;/,
+    /const emptyLeafShellSelector = ':is\(div, span, ul, ol, section\):empty';/,
+    '空壳检测仅限定空容器元素，不得把单子项 input/img/canvas/iframe 误判为空壳'
+  );
+  assert.match(
+    clientSrc,
+    /\[data-mention-menu\]:is\(:empty, :has\(> :only-child\$\{emptyLeafShellSelector\}\), :has\(> :only-child > :only-child\$\{emptyLeafShellSelector\}\)\)[\s\S]*background-color:\s*transparent\s*!important;[\s\S]*box-shadow:\s*none\s*!important;[\s\S]*pointer-events:\s*none\s*!important;/,
     '空斜杠/提及补全容器必须重置为透明无边框且不拦截指针事件，防止输入框光标下方出现白块'
   );
 });

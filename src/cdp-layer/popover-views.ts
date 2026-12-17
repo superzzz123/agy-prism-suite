@@ -1052,8 +1052,14 @@ function renderContextPopHtml(st: PopoverRenderState): string {
   const used = s?.contextUsedTokens ?? 0;
   const max = s?.contextMaxTokens ?? 0;
   const pct = s?.contextUsagePercent ?? 0;
-  const effectivePct = resolveEffectiveContextUsagePercent(s, st.contextXray);
-  const nearObservedCeiling = effectivePct - pct >= 5 && effectivePct >= 80 && Boolean(st.contextXray?.observedCeilingTokens);
+  const effectivePct = resolveEffectiveContextUsagePercent(s, st.contextXray, {
+    contextXrayEnabled: st.contextXrayEnabled
+  });
+  const nearObservedCeiling =
+    st.contextXrayEnabled !== false &&
+    effectivePct - pct >= 5 &&
+    effectivePct >= 80 &&
+    Boolean(st.contextXray?.observedCeilingTokens);
   const rem = Math.max(0, max - used);
   const freshTok = s?.totalInputTokens ?? 0;
   const cacheTok = s?.totalCacheReadTokens ?? 0;
@@ -1621,7 +1627,7 @@ function pickQuotaWindowBuckets(
     const isGptHint = /(?<![a-z0-9])(?:gpt|oss|o3|o4)(?![a-z0-9])/.test(hintLower);
     const isGeminiHint =
       /(?<![a-z0-9])(?:gemini|neon|carbon|argon|hydrogen|flash)(?![a-z0-9])/.test(hintLower) ||
-      (/(?<![a-z0-9])orchestrator(?![a-z0-9])/.test(hintLower) && !isClaudeHint && !isGptHint);
+      (/(?:(?<![a-z0-9])orchestrator(?![a-z0-9])|任务编排器|任務編排器|编排器|編排器)/.test(hintLower) && !isClaudeHint && !isGptHint);
     if (isClaudeHint && text.includes('claude')) return true;
     if (isGeminiHint && text.includes('gemini')) return true;
     if (isGptHint && text.includes('gpt')) return true;
