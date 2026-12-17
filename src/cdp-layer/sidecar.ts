@@ -1724,6 +1724,11 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           title: body.title as string | undefined, pinned: body.pinned as boolean | undefined, starred: body.starred as boolean | undefined,
           archived: body.archived as boolean | undefined, tags: body.tags as string[] | undefined, conversationGroupId: body.conversationGroupId as string | undefined
         });
+        if (res.ok && body.archived === true) {
+          const cid = (body.conversationId as string).trim();
+          removeRecentEmptyConversations(storageDir, [cid]);
+          markArchivedOrDiscardedConversations(storageDir, [cid]);
+        }
         if (!res.ok) toast(pickLocaleText(uiLocale, '会话操作失败：{err}', 'Session action failed: {err}', undefined, { err: res.error || pickLocaleText(uiLocale, '未知错误', 'Unknown error') }));
         if (body.requestId !== undefined) reply({ type: 'session_action_result', ok: res.ok, ...(res.error ? { error: res.error } : {}) });
         return;
@@ -1924,10 +1929,14 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             const cleaned = removeSessionTaxonomy(latestStore, [relocatable.conversationId]);
             if (cleaned.store !== latestStore) saveTaxonomyStore(storageDir, cleaned.store);
             if (typeof sessionsService.updateSessionAnnotations === 'function') {
-              void sessionsService.updateSessionAnnotations(relocatable.conversationId, {
-                archived: true,
-                conversationGroupId: ''
-              }).catch(() => {});
+              try {
+                await sessionsService.updateSessionAnnotations(relocatable.conversationId, {
+                  archived: true,
+                  conversationGroupId: ''
+                });
+              } catch {
+                // 归档失败不阻断新项目创建会话
+              }
             }
           }
         }

@@ -4765,3 +4765,150 @@ test('分区折叠态固定与持久化：重注/换端口恢复、筛选聚焦�
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('侧栏回归：批量移动别名分区与刷新、Windows 路径退出聚焦、图标选择器切换与缓存、矢量图标选色保留及混合变更重算', async (t) => {
+  const h = domHarness(t);
+  const dropActions = [];
+  let refreshCount = 0;
+  const renamedFolders = [];
+  const winKey = 'C:\\Users\\dev\\repo[1]"a"';
+  const legacyProjectKey = '/Users/dev/home-repo';
+  const canonicalProjectKey = 'uuid-home';
+
+  const sidebarWrap = h.doc.createElement('aside');
+  const siblingNode = h.doc.createElement('div');
+  siblingNode.className = 'native-plugins-section';
+  const anchorNode = nativeSidebar(h);
+  sidebarWrap.appendChild(siblingNode);
+  sidebarWrap.appendChild(anchorNode);
+  h.doc.body.appendChild(sidebarWrap);
+
+  const initialData = {
+    activeProject: canonicalProjectKey,
+    activeConversationId: 's1',
+    projectAliases: { [legacyProjectKey]: canonicalProjectKey },
+    projectLabels: { [canonicalProjectKey]: 'Home Repo', [winKey]: 'Win Repo' },
+    sessions: [
+      session('s1', { workspace: canonicalProjectKey, projectKey: canonicalProjectKey, folderId: 'f-svg', updatedAtMs: 200 }),
+      session('s2', { workspace: canonicalProjectKey, projectKey: canonicalProjectKey, updatedAtMs: 180 }),
+      session('w1', { workspace: winKey, projectKey: winKey, updatedAtMs: 150 })
+    ],
+    taxonomy: taxonomy({
+      folders: [
+        folder('f-legacy', null, { projectKey: legacyProjectKey, name: '旧路径分区', sortOrder: 0, icon: '🔥' }),
+        folder('f-svg', null, { projectKey: canonicalProjectKey, name: '矢量分区', sortOrder: 1, icon: 'svg:rocket', color: '#007aff' })
+      ],
+      sessions: {
+        s1: { conversationId: 's1', folderId: 'f-svg', tags: [], sortOrder: 0, updatedAtMs: 200 }
+      }
+    })
+  };
+
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData,
+    onDropAction: async (action) => { dropActions.push(action); },
+    onRequestRefresh: async () => { refreshCount += 1; },
+    onRenameFolder: (payload) => { renamedFolders.push(payload); return true; }
+  });
+  h.cleanup.push(() => controller.dispose());
+  controller.setProjectScope('all');
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+
+  // 1. 批量移动到旧路径别名分区：必须传 targetFolder.projectKey 并在完成后调用 onRequestRefresh
+  h.emit(root, 'click', { target: root.querySelector('[data-session="s1"]'), metaKey: true });
+  h.emit(root, 'click', { target: root.querySelector('[data-session="s2"]'), metaKey: true });
+  const batchSelect = root.querySelector('[data-tree-batch-folder]');
+  assert.ok(batchSelect, '选中多条会话后应显示批量移动下拉');
+  batchSelect.value = 'f-legacy';
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="batch-move-folder"]') });
+  await flush();
+  assert.equal(dropActions.length, 1);
+  assert.deepEqual(dropActions[0], {
+    type: 'move_sessions',
+    conversationIds: ['s1', 's2'],
+    folderId: 'f-legacy',
+    projectKey: legacyProjectKey
+  });
+  assert.equal(refreshCount, 1, '批量移动完成后应触发 onRequestRefresh');
+
+  // 2. Windows 路径含反斜杠/引号/方括号的未分组：聚焦后退出不得抛 CSS 选择器 SyntaxError
+  const winUngrouped = [...root.querySelectorAll('[data-ungrouped]')].find((el) => el.dataset.ungrouped === winKey);
+  assert.ok(winUngrouped, '应渲染含特殊字符的 Windows 项目未分组');
+  const focusWinBtn = winUngrouped.querySelector('[data-tree-action="focus-folder"]');
+  assert.ok(focusWinBtn);
+  h.emit(root, 'click', { target: focusWinBtn });
+  assert.ok(root.querySelector('.pt-focus-exit'));
+  assert.doesNotThrow(() => {
+    h.emit(root, 'click', { target: root.querySelector('.pt-focus-exit') });
+  });
+  assert.equal(root.querySelector('.pt-focus-exit'), null);
+
+  // 3. 图标选择器：直接从分区 A 切到分区 B 时重置搜索与页签、关闭顶栏菜单；轮询 setData 内容不变时不重建 .ip-scroll DOM
+  h.emit(root, 'click', { target: root.querySelector('[data-tree-action="toggle-options-menu"]') });
+  assert.equal(root.querySelector('.pt-pop')?.hidden, false, '顶栏菜单应打开');
+  const fLegacyIconBtn = root.querySelector('[data-folder-node="f-legacy"]').querySelector('[data-icon-picker-kind="folder"]');
+  const fSvgIconBtn = root.querySelector('[data-folder-node="f-svg"]').querySelector('[data-icon-picker-kind="folder"]');
+  h.emit(root, 'click', { target: fLegacyIconBtn });
+  assert.equal(root.querySelector('.pt-pop')?.hidden, true, '打开图标选择器应关闭顶栏菜单');
+  let pop = root.querySelector('.icon-picker-pop');
+  assert.ok(pop);
+  const searchEl = pop.querySelector('[data-icon-picker-search]');
+  searchEl.value = '猫';
+  h.emit(root, 'input', { target: searchEl });
+  const scrollEl = pop.querySelector('.ip-scroll');
+  const markerChild = scrollEl.childNodes[0];
+  assert.ok(markerChild);
+  // 模拟 15s 轮询推送无关状态变化：.ip-scroll 内容签名未变时不应重建内部 DOM 节点
+  controller.setData({ activeConversationId: 's1' });
+  assert.equal(pop.querySelector('.ip-scroll').childNodes[0], markerChild, '相同列表 HTML 不应重建 .ip-scroll 子节点');
+
+  // 直接点分区 B 图标按钮：应重置查询并切到新目标
+  h.emit(root, 'click', { target: fSvgIconBtn });
+  pop = root.querySelector('.icon-picker-pop');
+  assert.equal(pop.querySelector('[data-icon-picker-search]')?.value, '', '切换目标应清空上个目标的搜索词');
+
+  // 4. 选色时：svg:* 预设矢量图标应保留，普通 Emoji 图标应清除
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-tab="color"]') });
+  const colorChip = pop.querySelector('[data-ip-color]');
+  assert.ok(colorChip);
+  const pickedColor = colorChip.dataset.ipColor;
+  h.emit(root, 'click', { target: colorChip });
+  await flush();
+  const svgColorRename = renamedFolders.at(-1);
+  assert.equal(svgColorRename.folderId, 'f-svg');
+  assert.equal(svgColorRename.color, pickedColor);
+  assert.equal(svgColorRename.icon, undefined, '选择颜色时不应覆盖清除 svg:* 预设矢量图标');
+
+  h.emit(root, 'click', { target: fLegacyIconBtn });
+  pop = root.querySelector('.icon-picker-pop');
+  h.emit(root, 'click', { target: pop.querySelector('[data-ip-tab="color"]') });
+  h.emit(root, 'click', { target: pop.querySelector(`[data-ip-color="${pickedColor}"]`) });
+  await flush();
+  const emojiColorRename = renamedFolders.at(-1);
+  assert.equal(emojiColorRename.folderId, 'f-legacy');
+  assert.equal(emojiColorRename.color, pickedColor);
+  assert.equal(emojiColorRename.icon, '', '选择颜色时应清除普通自定义 Emoji');
+
+  // 5. MutationObserver 混合批次：先 childList 后兄弟节点 class 变更，不得因短路漏掉 siblingTransitionRecheck
+  controller.setSidebarViewMode('tree');
+  const activeObserver = h.observers.find((obs) => obs.active && obs.target === sidebarWrap);
+  assert.ok(activeObserver, '应挂载在侧栏父容器上的 MutationObserver');
+  const timersBefore = h.timers.size;
+  const dummyChild = h.doc.createElement('div');
+  anchorNode.appendChild(dummyChild);
+  activeObserver.callback([
+    { type: 'childList', target: anchorNode },
+    { type: 'attributes', attributeName: 'class', target: siblingNode }
+  ]);
+  assert.equal(h.timers.size, timersBefore + 1, '混合变更批次中兄弟节点 class 变更应调度 220ms 过渡复检计时器');
+  await flush();
+  anchorNode.rect = { ...anchorNode.rect, top: 155 };
+  h.tick(230);
+  assert.equal(root.host.style.top, '155px', '过渡复检计时器触发后应重新同步侧栏几何 top 偏移');
+
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
+});

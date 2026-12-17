@@ -749,29 +749,33 @@ export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[],
   const keys = new Set([...projectFolders.keys(), ...projectSessions.keys()]);
   if (options.activeProject) keys.add(canonical(options.activeProject));
   const query = options.filterQuery?.trim() ?? '';
-  const normalizedFolders = folders.map((folder) => ({ ...folder, projectKey: canonical(folder.projectKey) }));
-  const store = options.taxonomy ? { ...options.taxonomy, folders: normalizedFolders } : { version: 1, updatedAtMs: 0, folders: normalizedFolders, tags: [], sessions: {}, orderMap: {}, autoRules: [] };
-  const matching = new Set(filterAndRankSessions(sessions, store, query, options.activeProject, labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
-  const parsed = parseQuickSwitcherQuery(query);
-  // 目录名命中也保留空目录；标签、状态和时间筛选不能凭空生成会话。
-  const folderMatches = new Set(parsed.tags.length || parsed.states.length || parsed.times.length ? [] : filterAndRankSessions(
-    normalizedFolders.map((folder) => ({ conversationId: folder.id, title: folder.name, projectKey: folder.projectKey, folderId: folder.id })),
-    { ...store, sessions: {} }, parsed, canonical(options.activeProject ?? ''), labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
+  let matching: Set<string> | null = null;
+  let folderMatches: Set<string> | null = null;
+  if (query) {
+    const normalizedFolders = folders.map((folder) => ({ ...folder, projectKey: canonical(folder.projectKey) }));
+    const store = options.taxonomy ? { ...options.taxonomy, folders: normalizedFolders } : { version: 1, updatedAtMs: 0, folders: normalizedFolders, tags: [], sessions: {}, orderMap: {}, autoRules: [] };
+    matching = new Set(filterAndRankSessions(sessions, store, query, options.activeProject, labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
+    const parsed = parseQuickSwitcherQuery(query);
+    // 目录名命中也保留空目录；标签、状态和时间筛选不能凭空生成会话。
+    folderMatches = new Set(parsed.tags.length || parsed.states.length || parsed.times.length ? [] : filterAndRankSessions(
+      normalizedFolders.map((folder) => ({ conversationId: folder.id, title: folder.name, projectKey: folder.projectKey, folderId: folder.id })),
+      { ...store, sessions: {} }, parsed, canonical(options.activeProject ?? ''), labels, Date.now(), options.projectAliases).map((session) => session.conversationId));
+  }
   const groups: SidebarProjectGroup[] = [];
   for (const projectKey of keys) {
     // 每个项目仅遍历自己的条目，输入过滤不会随着项目数量重复扫描全部会话。
     const tree = buildProjectFolderTree(projectFolders.get(projectKey) ?? [], projectSessions.get(projectKey) ?? [], { projectKey, taxonomy: options.taxonomy, projectLabels: labels, projectAliases: options.projectAliases });
-    if (query) {
+    if (query && matching && folderMatches) {
       const stack = [...tree.roots];
       const traversal: ProjectFolderTreeNode[] = [];
       while (stack.length) { const node = stack.pop()!; traversal.push(node); stack.push(...node.children); }
-      const keep = (node: ProjectFolderTreeNode) => node.totalSessionCount > 0 || node.children.length > 0 || folderMatches.has(node.id);
+      const keep = (node: ProjectFolderTreeNode) => node.totalSessionCount > 0 || node.children.length > 0 || folderMatches!.has(node.id);
       for (const node of traversal.reverse()) {
-        node.sessions = node.sessions.filter((session) => matching.has(session.conversationId));
+        node.sessions = node.sessions.filter((session) => matching!.has(session.conversationId));
         node.children = node.children.filter(keep);
         node.totalSessionCount = node.sessions.length + node.children.reduce((count, child) => count + child.totalSessionCount, 0);
       }
-      tree.roots = tree.roots.filter(keep); tree.ungrouped = tree.ungrouped.filter((session) => matching.has(session.conversationId));
+      tree.roots = tree.roots.filter(keep); tree.ungrouped = tree.ungrouped.filter((session) => matching!.has(session.conversationId));
       tree.totalSessionCount = tree.ungrouped.length + tree.roots.reduce((count, node) => count + node.totalSessionCount, 0);
       if (!tree.roots.length && !tree.ungrouped.length) continue;
     }
@@ -2038,7 +2042,7 @@ function sidebarCss(
       .tree-toolbar [role=tablist]{gap:15px}
     }
     @container sidebar-tree (max-width: 285px){
-      .tree-toolbar [role=tab] span{display:none}
+      .sidebar-tree .tree-toolbar [role=tab] span,.sidebar-tree[data-toolbar-compact=short] .tree-toolbar .tab-label-short{display:none}
       .tree-toolbar [role=tablist]{gap:8px}
       .tree-toolbar [role=tab]{width:26px;min-width:26px}
     }
@@ -2378,7 +2382,7 @@ function sidebarCss(
     .folder-menu-item.danger{color:var(--pt-danger)}
     .folder-menu-item.danger:hover:not(:disabled),.folder-menu-item.danger:focus-visible:not(:disabled){background:color-mix(in srgb,var(--pt-danger) 12%,transparent);color:var(--pt-danger)}
     .folder-menu-kbd{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;color:var(--pt-light)}
-    .icon-picker-pop{position:fixed;inset:auto;margin:0;z-index:40;overflow:visible;width:min(304px,calc(100vw - 16px));padding:9px;border-radius:12px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:7px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
+    .icon-picker-pop{position:fixed;inset:auto;margin:0;z-index:40;overflow:visible;width:min(304px,calc(100vw - 16px));max-height:calc(100vh - 16px);padding:9px;border-radius:12px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:7px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
     .icon-picker-pop::backdrop{display:none}
     .ip-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none}
     .ip-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--ap-seg-track)}
@@ -2606,11 +2610,15 @@ function findNativeUnreadDot(row: HTMLElement, titleNode: HTMLElement | null, ti
     const cls = typeof cand.className === 'string' ? cand.className : '';
     const inlineStyle = cand.getAttribute?.('style') ?? '';
     const isRoundClass = /\brounded-full\b/.test(cls) || /border-radius\s*:\s*(?:50%|999)/i.test(inlineStyle);
-    const rect = cand.getBoundingClientRect?.();
-    const hasRectSize = Boolean(rect && rect.width >= 4 && rect.width <= 12 && rect.height >= 4 && rect.height <= 12 && Math.abs(rect.width - rect.height) <= 2);
+    if (!isRoundClass) continue;
     const hasClassSize = NATIVE_UNREAD_DOT_SIZE_CLASS_RE.test(cls);
     const hasInlineSize = /(?:^|;)\s*width\s*:\s*(?:[4-9]|1[0-2])px/i.test(inlineStyle) && /(?:^|;)\s*height\s*:\s*(?:[4-9]|1[0-2])px/i.test(inlineStyle);
-    if (!isRoundClass || !(hasRectSize || hasClassSize || hasInlineSize)) continue;
+    let hasSize = hasClassSize || hasInlineSize;
+    if (!hasSize) {
+      const rect = cand.getBoundingClientRect?.();
+      hasSize = Boolean(rect && rect.width >= 4 && rect.width <= 12 && rect.height >= 4 && rect.height <= 12 && Math.abs(rect.width - rect.height) <= 2);
+    }
+    if (!hasSize) continue;
     const afterTitle = !titleNode || typeof titleNode.compareDocumentPosition !== 'function'
       || Boolean(titleNode.compareDocumentPosition(cand) & 4);
     if (afterTitle || NATIVE_UNREAD_DOT_COLOR_CLASS_RE.test(cls)) return cand;
@@ -2792,6 +2800,7 @@ export class SidebarSwitcherController {
   private lastSmartTilesHtml = '';
   private folderActionMenuState: { folderId: string; anchorRect: { left: number; right: number; top: number; bottom: number } | null } | null = null;
   private lastFolderActionMenuHtml = '';
+  private lastIconPickerScrollHtml = '';
   private quickMoveState: { conversationIds: string[]; projectKey: string; title: string; currentFolderId: string | null; query: string; activeIndex: number } | null = null;
   private iconPickerState: {
     kind: 'project' | 'folder';
@@ -4157,9 +4166,11 @@ export class SidebarSwitcherController {
       root?.querySelector<HTMLElement>('[data-current="true"]')?.scrollIntoView?.({ block: 'nearest' });
     } else if (scrollBox && prev) {
       scrollBox.scrollTop = prev.scrollTop;
-    } else if (targetFolder) {
-      const sel = targetFolder.folderId ? `[data-folder-node="${targetFolder.folderId}"]` : `[data-ungrouped="${targetFolder.projectKey}"]`;
-      root?.querySelector<HTMLElement>(sel)?.scrollIntoView?.({ block: 'nearest' });
+    } else if (targetFolder && root) {
+      const targetEl = targetFolder.folderId
+        ? [...root.querySelectorAll<HTMLElement>('[data-folder-node]')].find((el) => el.dataset.folderNode === targetFolder.folderId)
+        : [...root.querySelectorAll<HTMLElement>('[data-ungrouped]')].find((el) => el.dataset.ungrouped === targetFolder.projectKey);
+      targetEl?.scrollIntoView?.({ block: 'nearest' });
     }
   }
 
@@ -4438,7 +4449,7 @@ export class SidebarSwitcherController {
       const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
       const left = Math.max(8, Math.min(rect.right - menuW, vw - menuW - 8));
       const openAbove = rect.bottom + 4 + menuH > vh - 8 && rect.top - 4 - menuH >= 8;
-      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.min(vh - menuH - 8, rect.bottom + 4);
+      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 4));
       menu.style.left = `${Math.round(left)}px`;
       menu.style.top = `${Math.round(top)}px`;
     }
@@ -5256,7 +5267,7 @@ export class SidebarSwitcherController {
       const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
       const left = Math.max(8, Math.min(rect.right - menuW, vw - menuW - 8));
       const openAbove = rect.bottom + 4 + menuH > vh - 8 && rect.top - 4 - menuH >= 8;
-      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.min(vh - menuH - 8, rect.bottom + 4);
+      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 4));
       menu.style.left = `${Math.round(left)}px`;
       menu.style.top = `${Math.round(top)}px`;
     }
@@ -5299,8 +5310,8 @@ export class SidebarSwitcherController {
 
   private applyFolderColor(folderId: string, color: string): void {
     const folder = this.taxonomy()?.folders.find((item) => item.id === folderId);
-    // 若原先设置了自定义 Emoji，选纯色标签时同步清除 Emoji，让新颜色立体文件夹立刻可见。
-    this.applyFolderStyle(folderId, { color, ...(folder?.icon ? { icon: '' } : {}) });
+    // 若原先设置了自定义 Emoji（非 svg: 预设矢量图标），选纯色标签时同步清除 Emoji，保留已选矢量图标。
+    this.applyFolderStyle(folderId, { color, ...(folder?.icon && !folder.icon.startsWith('svg:') ? { icon: '' } : {}) });
   }
 
   /** 即时持久化项目图标或颜色并乐观刷新界面。 */
@@ -5360,9 +5371,11 @@ export class SidebarSwitcherController {
   }): void {
     if (this.disposed) return;
     if (this.sidebarViewMode !== 'tree') this.setSidebarViewMode('tree');
+    this.closeHeaderMenu(false);
     this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeQuickMove(false);
+    this.closeIconPicker(false);
     let title = '';
     let currentIcon = '';
     let currentColor = '';
@@ -5400,6 +5413,7 @@ export class SidebarSwitcherController {
   private removeIconPickerEl(root: ShadowRoot | null | undefined): void {
     this.iconPickerScrollCleanup?.();
     this.iconPickerScrollCleanup = null;
+    this.lastIconPickerScrollHtml = '';
     const pop = root?.querySelector<HTMLElement>('.icon-picker-pop');
     if (!pop) return;
     try {
@@ -5498,8 +5512,10 @@ export class SidebarSwitcherController {
       this.iconPickerScrollCleanup?.();
       this.iconPickerScrollCleanup = null;
       pop.dataset.ipActiveTab = state.tab;
+      const initialScrollHtml = state.tab === 'emoji' ? this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind) : '';
+      this.lastIconPickerScrollHtml = initialScrollHtml;
       const bodyHtml = state.tab === 'emoji'
-        ? `<input class="ip-search" data-icon-picker-search value="${escapeHtml(state.query)}" placeholder="${escapeHtml(cdpT('搜索或粘贴任意表情，如 研发 / 猫 / 咖啡…', 'Search or paste any emoji (code, cat, coffee)...'))}" aria-label="${escapeHtml(cdpT('搜索表情图标', 'Search emoji icons'))}">${this.iconPickerCategoryBarHtml(state.activeCategory, Boolean(state.query.trim()))}<div class="ip-scroll">${this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind)}</div>`
+        ? `<input class="ip-search" data-icon-picker-search value="${escapeHtml(state.query)}" placeholder="${escapeHtml(cdpT('搜索或粘贴任意表情，如 研发 / 猫 / 咖啡…', 'Search or paste any emoji (code, cat, coffee)...'))}" aria-label="${escapeHtml(cdpT('搜索表情图标', 'Search emoji icons'))}">${this.iconPickerCategoryBarHtml(state.activeCategory, Boolean(state.query.trim()))}<div class="ip-scroll">${initialScrollHtml}</div>`
         : `<div class="ip-color-panel"><div class="ip-color-grid">${APPLE_FOLDER_COLORS.map((c) => {
             const active = (!state.currentIcon || state.currentIcon.startsWith('svg:')) && state.currentColor.toLowerCase() === c.hex.toLowerCase();
             const cname = isCdpEnglish() ? c.en : c.zh;
@@ -5533,7 +5549,13 @@ export class SidebarSwitcherController {
       const catBar = pop.querySelector<HTMLElement>('.ip-cat-bar');
       if (catBar) catBar.hidden = Boolean(state.query.trim());
       const scroll = pop.querySelector<HTMLElement>('.ip-scroll');
-      if (scroll) scroll.innerHTML = this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind);
+      if (scroll) {
+        const nextScrollHtml = this.iconPickerEmojiScrollHtml(state.query, state.currentIcon, state.kind);
+        if (nextScrollHtml !== this.lastIconPickerScrollHtml) {
+          scroll.innerHTML = nextScrollHtml;
+          this.lastIconPickerScrollHtml = nextScrollHtml;
+        }
+      }
     }
     // 使用浏览器原生 Top Layer（popover="manual"）托管浮层，彻底避免侧栏右缘分隔线/拖拽条穿透图标选择器。
     const topLayerPop = pop as HTMLElement & { showPopover?: () => void };
@@ -5553,7 +5575,7 @@ export class SidebarSwitcherController {
       const popH = state.tab === 'emoji' ? 384 : 232;
       const left = Math.max(8, Math.min(rect.left, vw - popW - 8));
       const openAbove = rect.bottom + 6 + popH > vh - 8 && rect.top - 6 - popH >= 8;
-      const top = openAbove ? Math.max(8, rect.top - popH - 6) : Math.min(vh - popH - 8, rect.bottom + 6);
+      const top = openAbove ? Math.max(8, rect.top - popH - 6) : Math.max(8, Math.min(vh - popH - 8, rect.bottom + 6));
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
     }
@@ -5581,6 +5603,7 @@ export class SidebarSwitcherController {
     const title = picked.length === 1
       ? cdpT(`移动「${picked[0].title}」至分区`, `Move "${picked[0].title}" to folder`)
       : cdpT(`移动 ${picked.length} 条对话至分区`, `Move ${picked.length} chats to folder`);
+    this.closeHeaderMenu(false);
     this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeIconPicker(false);
@@ -5615,24 +5638,29 @@ export class SidebarSwitcherController {
     if (!state) return [];
     const canonical = this.canonicalProject();
     const folders = (this.taxonomy()?.folders ?? []).filter((f) => canonical(f.projectKey) === state.projectKey);
+    const parentMap = safeFolderParents(folders).parents;
     const byParent = new Map<string, ProjectFolderNode[]>();
     for (const f of folders) {
-      const parent = f.parentId && folders.some((item) => item.id === f.parentId) ? f.parentId : '';
+      const parent = parentMap.get(f.id) ?? '';
       const list = byParent.get(parent);
       if (list) list.push(f);
       else byParent.set(parent, [f]);
     }
     const all: Array<{ id: string | null; label: string; color: string; projectKey: string; isCurrent: boolean }> = [];
-    const walk = (parentId: string, prefix: string) => {
+    const visited = new Set<string>();
+    const orderedWalk = (parentId: string, prefix: string, depth: number) => {
+      if (depth > 32) return;
       const children = (byParent.get(parentId) ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
       for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
         const label = prefix ? `${prefix} / ${child.name}` : child.name;
         const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(child.color ?? '') ? child.color! : 'var(--ap-blue)';
         all.push({ id: child.id, label, color, projectKey: child.projectKey, isCurrent: state.currentFolderId === child.id });
-        walk(child.id, label);
+        orderedWalk(child.id, label, depth + 1);
       }
     };
-    walk('', '');
+    orderedWalk('', '', 0);
     all.push({ id: null, label: cdpT('未分组', 'Ungrouped'), color: 'var(--ap-label-2)', projectKey: state.projectKey, isCurrent: state.currentFolderId === null });
     const q = state.query.trim().toLowerCase();
     return q ? all.filter((item) => item.label.toLowerCase().includes(q)) : all;
@@ -5921,23 +5949,28 @@ export class SidebarSwitcherController {
     if (projectKeys.size !== 1) return { sameProject: false, projectKey: '', options: [] };
     const [projectKey] = [...projectKeys];
     const folders = (this.taxonomy()?.folders ?? []).filter((f) => canonical(f.projectKey) === projectKey);
+    const parentMap = safeFolderParents(folders).parents;
     const byParent = new Map<string, ProjectFolderNode[]>();
     for (const folder of folders) {
-      const parent = folder.parentId && folders.some((f) => f.id === folder.parentId) ? folder.parentId : '';
+      const parent = parentMap.get(folder.id) ?? '';
       const list = byParent.get(parent);
       if (list) list.push(folder);
       else byParent.set(parent, [folder]);
     }
     const options: Array<{ id: string; label: string }> = [];
-    const walk = (parentId: string, prefix: string) => {
+    const visited = new Set<string>();
+    const walk = (parentId: string, prefix: string, depth: number) => {
+      if (depth > 32) return;
       const children = (byParent.get(parentId) ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder || a.createdAtMs - b.createdAtMs);
       for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
         const label = prefix ? `${prefix} / ${child.name}` : child.name;
         options.push({ id: child.id, label });
-        walk(child.id, label);
+        walk(child.id, label, depth + 1);
       }
     };
-    walk('', '');
+    walk('', '', 0);
     return { sameProject: true, projectKey, options };
   }
 
@@ -6180,7 +6213,7 @@ export class SidebarSwitcherController {
     }
 
     // 在同一容器内按父子关系构建分支谱系树（带环防护）；父会话不在当前容器时子分支独立展示并保留 ⑂ / /btw 溯源标。
-    const inContainer = new Set(orderedSessions.map((s) => s.conversationId));
+    const sessionById = new Map(orderedSessions.map((s) => [s.conversationId, s]));
     const childrenByParent = new Map<string, RankedSwitcherSession[]>();
     const nestedIds = new Set<string>();
     const createsCycle = (childId: string, parentId: string): boolean => {
@@ -6190,15 +6223,14 @@ export class SidebarSwitcherController {
       while (cur && guard < 12) {
         if (seen.has(cur)) return true;
         seen.add(cur);
-        const found = orderedSessions.find((s) => s.conversationId === cur);
-        cur = found?.forkedFromConversationId;
+        cur = sessionById.get(cur)?.forkedFromConversationId;
         guard += 1;
       }
       return false;
     };
     for (const session of orderedSessions) {
       const pid = session.forkedFromConversationId;
-      if (pid && pid !== session.conversationId && inContainer.has(pid) && !createsCycle(session.conversationId, pid)) {
+      if (pid && pid !== session.conversationId && sessionById.has(pid) && !createsCycle(session.conversationId, pid)) {
         const list = childrenByParent.get(pid) ?? [];
         list.push(session);
         childrenByParent.set(pid, list);
@@ -6599,19 +6631,23 @@ export class SidebarSwitcherController {
       const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
       const select = root?.querySelector<HTMLSelectElement>('[data-tree-batch-folder]');
       const folderId = select?.value ? select.value : null;
-      const projectKey = select?.dataset.project || '';
+      const targetFolder = folderId ? this.taxonomy()?.folders.find((item) => item.id === folderId) : undefined;
+      const projectKey = targetFolder?.projectKey ?? (select?.dataset.project || '');
       const ids = [...this.selected];
       if (!ids.length || !projectKey) return;
       this.selected.clear();
       this.selectionAnchor = null;
       this.batchDeleteConfirmOpen = false;
       this.paintTreeSelection();
-      this.run(() => this.options.onDropAction?.({
-        type: 'move_sessions',
-        conversationIds: ids,
-        folderId,
-        projectKey
-      }));
+      this.run(async () => {
+        await this.options.onDropAction?.({
+          type: 'move_sessions',
+          conversationIds: ids,
+          folderId,
+          projectKey
+        });
+        if (!this.disposed) await this.options.onRequestRefresh?.();
+      });
       return;
     }
     if (action === 'cancel-editor') { this.composing = false; target.closest('.tree-editor')?.remove(); this.renderSidebarTree(); return; }
@@ -7017,7 +7053,8 @@ export class SidebarSwitcherController {
           visited.add(pid);
           targetRootId = pid;
         }
-        const rawIdx = matchedSessions.findIndex((s) => s.conversationId === targetRootId);
+        const orderedMatched = this.orderTreeSessions(matchedSessions);
+        const rawIdx = orderedMatched.findIndex((s) => s.conversationId === targetRootId);
         if (rawIdx >= this.getFolderVisibleLimit(pageScopeKey)) {
           this.folderVisibleLimits.set(pageScopeKey, Math.ceil((rawIdx + 1) / DEFAULT_FOLDER_PAGE_SIZE) * DEFAULT_FOLDER_PAGE_SIZE);
         }
@@ -7187,21 +7224,39 @@ export class SidebarSwitcherController {
     if (!this.observer) this.observer = new MutationObserver((records) => {
       if (this.disposed) return;
       let siblingAttrChanged = false;
-      const relevant = records.some((record) => {
-        if (record.target instanceof Element && record.target.closest(`[${SIDEBAR_BADGE_ATTR}], [data-agy-prism-sidebar-status-style], [id^="agy-prism-"]`)) return false;
+      let relevant = false;
+      for (const record of records) {
+        if (record.target instanceof Element && record.target.closest(`[${SIDEBAR_BADGE_ATTR}], [data-agy-prism-sidebar-status-style], [id^="agy-prism-"]`)) continue;
         // 尚无侧栏时仅作轻量等待，聊天正文的流式子节点变化不能唤醒侧栏同步。
-        if (record.target instanceof Element && record.target.closest('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) return false;
+        if (record.target instanceof Element && record.target.closest('[data-testid="conversation-view"], [data-testid="autoscroll-viewport"]')) continue;
         // 过滤主聊天区与虚拟列表内部高频 style/class 动画噪音；仅放行锚点之外的侧栏兄弟节点（如 v2.40 内联 Plugins 折叠）以同步浮层 top 偏移。
         if (record.type === 'attributes' && (record.attributeName === 'style' || record.attributeName === 'class')) {
-          if (!(record.target instanceof Element) || !this.sidebarAnchor) return false;
-          if (record.target === this.sidebarAnchor || record.target.contains(this.sidebarAnchor)) return true;
-          if (this.sidebarAnchor.contains(record.target)) return false;
+          if (!(record.target instanceof Element) || !this.sidebarAnchor) continue;
+          if (record.target === this.sidebarAnchor || record.target.contains(this.sidebarAnchor)) {
+            relevant = true;
+            continue;
+          }
+          if (this.sidebarAnchor.contains(record.target)) continue;
           const isSidebarSibling = Boolean(this.observedSidebar && this.observedSidebar !== document.body && this.observedSidebar.contains(record.target));
-          if (isSidebarSibling) siblingAttrChanged = true;
-          return isSidebarSibling;
+          if (isSidebarSibling) {
+            siblingAttrChanged = true;
+            relevant = true;
+          }
+          continue;
         }
-        return true;
-      });
+        relevant = true;
+        if (
+          record.target instanceof Element &&
+          this.sidebarAnchor &&
+          record.target !== this.sidebarAnchor &&
+          !this.sidebarAnchor.contains(record.target) &&
+          this.observedSidebar &&
+          this.observedSidebar !== document.body &&
+          this.observedSidebar.contains(record.target)
+        ) {
+          siblingAttrChanged = true;
+        }
+      }
       if (siblingAttrChanged) this.scheduleSiblingTransitionRecheck();
       if (!relevant || this.syncQueued) return;
       this.syncQueued = true;
