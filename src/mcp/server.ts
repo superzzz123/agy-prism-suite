@@ -242,7 +242,7 @@ const TOOLS: McpToolDefinition[] = [
       'com.google.antigravity/ui': {
         entrypoints: [
           { type: 'global', title: 'Prism Suite' },
-          { type: 'aux_pane', title: 'Prism Suite' }
+          { type: 'aux_pane', title: 'Prism Suite', hideFloatingComposer: true }
         ]
       }
     }
@@ -753,6 +753,60 @@ async function handleStageTools(name: string, args: Record<string, unknown>) {
   }
 }
 
+const MAX_DASHBOARD_STRUCTURED_BYTES = 880_000;
+
+/**
+ * 保证 open_prism_dashboard 返回的 structuredContent 严格低于 Antigravity MCP Apps 1 MiB 轨迹步上限，
+ * 超限时按优先级渐进裁剪次要大字段（历史长轮次、旧版发布说明、大体积外挂词典、审计尾条），前端可经 app_* 工具按需补拉。
+ */
+export function boundDashboardStructuredContent(
+  overview: OverviewPayload,
+  maxBytes = MAX_DASHBOARD_STRUCTURED_BYTES
+): OverviewPayload {
+  const measure = (obj: OverviewPayload): number => Buffer.byteLength(JSON.stringify(obj), 'utf8');
+  if (measure(overview) <= maxBytes) return overview;
+
+  const slim: OverviewPayload = { ...overview };
+  if (slim.activeSession) {
+    slim.activeSession = {
+      ...slim.activeSession,
+      allTurns: slim.activeSession.allTurns?.slice(-40),
+      recentTurns: slim.activeSession.recentTurns?.slice(-12)
+    };
+  }
+  if (measure(slim) <= maxBytes) return slim;
+
+  if (slim.pluginUpdateCachedCheck) {
+    slim.pluginUpdateCachedCheck = {
+      ...slim.pluginUpdateCachedCheck,
+      summaryMarkdown: (slim.pluginUpdateCachedCheck.summaryMarkdown || '').slice(0, 1200),
+      entries: slim.pluginUpdateCachedCheck.entries.slice(0, 5)
+    };
+  }
+  if (slim.hookAudits && slim.hookAudits.length > 8) {
+    slim.hookAudits = slim.hookAudits.slice(0, 8);
+  }
+  if (measure(slim) <= maxBytes) return slim;
+
+  if (slim.activeCustomLocalePack) {
+    slim.activeCustomLocalePack = null;
+  }
+  if (slim.activeSession) {
+    slim.activeSession = {
+      ...slim.activeSession,
+      allTurns: slim.activeSession.allTurns?.slice(-12),
+      turnSummaries: slim.activeSession.turnSummaries?.slice(-20)
+    };
+  }
+  if (slim.richUsage && slim.richUsage.recentRequests.length > 40) {
+    slim.richUsage = {
+      ...slim.richUsage,
+      recentRequests: slim.richUsage.recentRequests.slice(0, 40)
+    };
+  }
+  return slim;
+}
+
 if (IS_INTERNAL_WORKER) {
   // Prism 内部后台 CLI Worker 模式下零工具、零资源空桩，杜绝把 18+ MCP Schema 注入命名/桌宠/摘要上下文
   startStdioMcpServer({
@@ -796,7 +850,7 @@ startStdioMcpServer({
     switch (name) {
       case 'open_prism_dashboard': {
         const tab = typeof args.tab === 'string' ? args.tab : 'overview';
-        const overview = await buildOverview('dashboard', { activeTab: tab });
+        const overview = boundDashboardStructuredContent(await buildOverview('dashboard', { activeTab: tab }));
         const uiLocale = resolvePluginUiLocale(overview.settings.localization);
         return {
           content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota, uiLocale) }],

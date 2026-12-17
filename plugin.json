@@ -9,6 +9,7 @@
   "repository": "https://github.com/superzzz123/agy-prism-suite",
   "suggestedPrompts": [
     "打开 Prism Suite 全屏看板查看 53 周用量与模型配额",
-    "打开 Prism Suite 看板搜索最近的历史对话"
+    "打开 Prism Suite 看板搜索最近的历史对话",
+    "打开 Prism Suite 偏好设置与运行诊断"
   ]
 }

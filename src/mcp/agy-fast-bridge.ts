@@ -117,10 +117,116 @@ function runCliMode(dataDir: string, upstreamPath: string, cliArgs: string[]): v
     env: {
       ...process.env,
       AGY_FAST_AUTO_UPDATE: 'off',
-      AGY_FAST_EDITS_FORMAT: settings.fastSuite.editsFormat
+      AGY_FAST_EDITS_FORMAT: settings.fastSuite.editsFormat,
+      AGY_FAST_TOOL_LOADING: settings.fastSuite.toolLoading
     }
   });
   process.exit(res.status ?? 0);
+}
+
+export type BridgeFramingMode = 'ndjson' | 'content-length';
+
+export interface BridgeFrameParser {
+  push(chunk: Buffer | string): void;
+  getFramingMode(): BridgeFramingMode;
+}
+
+/** 编码单条 JSON-RPC 消息，严格沿用目标通道的帧格式（NDJSON 或 LSP Content-Length） */
+export function encodeBridgeFrame(payload: Record<string, unknown> | string, framing: BridgeFramingMode): Buffer {
+  const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  if (framing === 'content-length') {
+    const body = Buffer.from(raw, 'utf8');
+    return Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii'), body]);
+  }
+  return Buffer.from(`${raw}\n`, 'utf8');
+}
+
+/**
+ * 双协议 JSON-RPC 流解析器（同时支持 NDJSON 与 Content-Length 帧及任意分片），
+ * 确保客户端使用 Content-Length 帧时仍无法绕过 agy-fast-bridge 的 tools/list 过滤与 tools/call 门控。
+ */
+export function createBridgeFrameParser(
+  onMessage: (msg: Record<string, unknown>, rawText: string, framing: BridgeFramingMode) => void
+): BridgeFrameParser {
+  let framingMode: BridgeFramingMode = 'ndjson';
+  let buffer: Buffer = Buffer.alloc(0);
+
+  const dispatch = (rawText: string, mode: BridgeFramingMode): void => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        onMessage(parsed as Record<string, unknown>, trimmed, mode);
+      }
+    } catch {
+      // 忽略损坏帧，绝不原样透传未经校验的脏载荷绕过门控
+    }
+  };
+
+  const drain = (): void => {
+    while (buffer.length > 0) {
+      const prefix = buffer.subarray(0, Math.min(32, buffer.length)).toString('ascii');
+      const prefixLower = prefix.toLowerCase();
+      if (
+        !prefix.includes('\n') &&
+        (['content-length:', 'content-type:'].some((h) => buffer.length < h.length && h.startsWith(prefixLower)))
+      ) {
+        return;
+      }
+      if (/^(?:Content-Length|Content-Type):/i.test(prefix)) {
+        const crlfEnd = buffer.indexOf('\r\n\r\n');
+        const lfEnd = buffer.indexOf('\n\n');
+        let headerEnd = -1;
+        let sepLen = 4;
+        if (crlfEnd >= 0 && (lfEnd < 0 || crlfEnd <= lfEnd)) {
+          headerEnd = crlfEnd;
+          sepLen = 4;
+        } else if (lfEnd >= 0) {
+          headerEnd = lfEnd;
+          sepLen = 2;
+        }
+        if (headerEnd < 0) return;
+        const headerStr = buffer.subarray(0, headerEnd).toString('latin1');
+        let contentLen: number | null = null;
+        for (const hLine of headerStr.split(/\r?\n/)) {
+          const m = /^content-length:\s*(\d+)\s*$/i.exec(hLine.trim());
+          if (m) contentLen = Number.parseInt(m[1], 10);
+        }
+        if (contentLen === null || !Number.isSafeInteger(contentLen) || contentLen < 0 || contentLen > 64 * 1024 * 1024) {
+          buffer = buffer.subarray(headerEnd + sepLen);
+          continue;
+        }
+        const total = headerEnd + sepLen + contentLen;
+        if (buffer.length < total) return;
+        const bodyText = buffer.subarray(headerEnd + sepLen, total).toString('utf8');
+        buffer = buffer.subarray(total);
+        framingMode = 'content-length';
+        dispatch(bodyText, 'content-length');
+        continue;
+      }
+
+      const nl = buffer.indexOf(0x0a);
+      if (nl < 0) return;
+      const lineText = buffer.subarray(0, nl).toString('utf8');
+      buffer = buffer.subarray(nl + 1);
+      if (!lineText.trim()) continue;
+      framingMode = 'ndjson';
+      dispatch(lineText, 'ndjson');
+    }
+  };
+
+  return {
+    push(chunk: Buffer | string) {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      if (buf.length === 0) return;
+      buffer = buffer.length === 0 ? buf : Buffer.concat([buffer, buf]);
+      drain();
+    },
+    getFramingMode() {
+      return framingMode;
+    }
+  };
 }
 
 function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
@@ -131,95 +237,66 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
     env: {
       ...process.env,
       AGY_FAST_AUTO_UPDATE: 'off',
-      AGY_FAST_EDITS_FORMAT: initSettings.fastSuite.editsFormat
+      AGY_FAST_EDITS_FORMAT: initSettings.fastSuite.editsFormat,
+      AGY_FAST_TOOL_LOADING: initSettings.fastSuite.toolLoading
     }
   });
 
   const pendingListReqIds = new Set<string | number>();
+  let hostFraming: BridgeFramingMode = 'ndjson';
 
-  const sendToHost = (payload: Record<string, unknown>) => {
-    process.stdout.write(`${JSON.stringify(payload)}\n`);
+  const sendToHost = (payload: Record<string, unknown> | string) => {
+    process.stdout.write(encodeBridgeFrame(payload, hostFraming));
   };
 
-  // 上游 stdout → 宿主 stdout（按实时开关过滤 tools/list）
-  let childBuf = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk: string) => {
-    childBuf += chunk;
-    let nl = childBuf.indexOf('\n');
-    while (nl >= 0) {
-      const line = childBuf.slice(0, nl).trim();
-      childBuf = childBuf.slice(nl + 1);
-      if (line) {
-        try {
-          const msg = JSON.parse(line) as {
-            id?: string | number;
-            result?: { tools?: Array<{ name?: string }> };
-          };
-          if (msg.id !== undefined && pendingListReqIds.has(msg.id) && Array.isArray(msg.result?.tools)) {
-            pendingListReqIds.delete(msg.id);
-            const filtered = msg.result.tools.filter((t) => {
-              const tName = String(t.name || '');
-              return isToolAllowed(dataDir, tName).allowed;
-            });
-            msg.result.tools = filtered;
-            sendToHost(msg);
-          } else {
-            process.stdout.write(`${line}\n`);
-          }
-        } catch {
-          process.stdout.write(`${line}\n`);
-        }
-      }
-      nl = childBuf.indexOf('\n');
+  // 上游 stdout → 宿主 stdout（双帧解析并按实时开关过滤 tools/list）
+  const childParser = createBridgeFrameParser((msg, rawText) => {
+    const id = msg.id as string | number | undefined;
+    const result = msg.result as { tools?: Array<{ name?: string }> } | undefined;
+    if (id !== undefined && pendingListReqIds.has(id) && Array.isArray(result?.tools)) {
+      pendingListReqIds.delete(id);
+      result.tools = result.tools.filter((t) => isToolAllowed(dataDir, String(t.name || '')).allowed);
+      sendToHost(msg);
+    } else {
+      sendToHost(rawText);
     }
   });
+  child.stdout.on('data', (chunk: Buffer) => {
+    childParser.push(chunk);
+  });
 
-  // 宿主 stdin → 上游 stdin（按实时开关门控 tools/call）
-  let hostBuf = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk: string) => {
-    hostBuf += chunk;
-    let nl = hostBuf.indexOf('\n');
-    while (nl >= 0) {
-      const line = hostBuf.slice(0, nl).trim();
-      hostBuf = hostBuf.slice(nl + 1);
-      if (line) {
-        try {
-          const req = JSON.parse(line) as {
-            id?: string | number;
-            method?: string;
-            params?: { name?: string };
-          };
-          if (req.method === 'tools/list' && req.id !== undefined) {
-            pendingListReqIds.add(req.id);
-            child.stdin.write(`${line}\n`);
-          } else if (req.method === 'tools/call') {
-            const toolName = String(req.params?.name || '');
-            const gate = isToolAllowed(dataDir, toolName);
-            if (!gate.allowed) {
-              if (req.id !== undefined) {
-                sendToHost({
-                  jsonrpc: '2.0',
-                  id: req.id,
-                  result: {
-                    content: [{ type: 'text', text: gate.reason || '工具已关闭' }],
-                    isError: true
-                  }
-                });
-              }
-            } else {
-              child.stdin.write(`${line}\n`);
+  // 宿主 stdin → 上游 stdin（双帧解析并按实时开关门控 tools/call，杜绝 Content-Length 绕过）
+  const hostParser = createBridgeFrameParser((req, rawText, mode) => {
+    hostFraming = mode;
+    const id = req.id as string | number | undefined;
+    const method = typeof req.method === 'string' ? req.method : '';
+    const params = req.params as { name?: string } | undefined;
+    if (method === 'tools/list' && id !== undefined) {
+      pendingListReqIds.add(id);
+      child.stdin.write(encodeBridgeFrame(rawText, mode));
+    } else if (method === 'tools/call') {
+      const toolName = String(params?.name || '');
+      const gate = isToolAllowed(dataDir, toolName);
+      if (!gate.allowed) {
+        if (id !== undefined) {
+          sendToHost({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: gate.reason || '工具已关闭' }],
+              isError: true
             }
-          } else {
-            child.stdin.write(`${line}\n`);
-          }
-        } catch {
-          child.stdin.write(`${line}\n`);
+          });
         }
+      } else {
+        child.stdin.write(encodeBridgeFrame(rawText, mode));
       }
-      nl = hostBuf.indexOf('\n');
+    } else {
+      child.stdin.write(encodeBridgeFrame(rawText, mode));
     }
+  });
+  process.stdin.on('data', (chunk: Buffer) => {
+    hostParser.push(chunk);
   });
 
   const shutdown = () => {

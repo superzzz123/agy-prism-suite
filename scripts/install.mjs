@@ -540,6 +540,13 @@ export async function runInstall(options = {}) {
     }
   }
 
+  if (installMode === 'link') {
+    const srcMcpConfig = join(rootDir, 'mcp_config.json');
+    if (existsSync(srcMcpConfig)) {
+      enforceOwnerOnlyMode(srcMcpConfig);
+    }
+  }
+
   log(`[install] ${statusText}`);
 
   const enableResult = noEnable ? { attempted: false, ok: false, reason: 'skipped' } : tryEnableViaAgyCli();

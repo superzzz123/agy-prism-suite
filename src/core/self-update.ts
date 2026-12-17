@@ -2084,6 +2084,17 @@ async function applyPluginUpdateInternal(
       }
 
       const verified = verifyRuntimeCoreFiles(repoDir);
+      // 对齐 CLI v1.5.29+ 凭据权限要求：git pull/reset 后重新收紧 mcp_config.json 为仅所有者可读写的 0600
+      if (process.platform !== 'win32') {
+        const repoMcpConfig = join(repoDir, 'mcp_config.json');
+        if (existsSync(repoMcpConfig)) {
+          try {
+            chmodSync(repoMcpConfig, 0o600);
+          } catch {
+            // 忽略只读文件系统权限调整异常
+          }
+        }
+      }
       const { stdout: newCommitRaw } = await execGit(['rev-parse', 'HEAD'], repoDir, 5000);
       const newCommit = newCommitRaw.trim() || check.latestCommit;
       if (force && local.currentCommit && newCommit && !newCommit.startsWith(local.currentCommit) && !local.currentCommit.startsWith(newCommit)) {
