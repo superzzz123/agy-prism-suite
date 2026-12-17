@@ -2151,6 +2151,8 @@ function sidebarCss(
     .pt-symbol-emoji{font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
     .tree-scroll .pt-section>summary .folder-name{font-size:13.5px;line-height:19px;letter-spacing:.05px;font-weight:600;color:var(--pt-ink);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tree-scroll .pt-section>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;text-align:left;flex:none;margin-left:7px;margin-right:34px;line-height:18px;font-size:11.5px;color:var(--pt-group-count);font-weight:400;letter-spacing:0;opacity:1}
+    .tree-scroll .pt-section:not([data-focused=true])>summary.pt-heading:hover>.count,.tree-scroll .pt-section:not([data-focused=true])>summary.pt-heading:focus-within>.count{margin-right:88px}
+    .tree-scroll .ungrouped.pt-section:not([data-focused=true])>summary.pt-heading:hover>.count,.tree-scroll .ungrouped.pt-section:not([data-focused=true])>summary.pt-heading:focus-within>.count{margin-right:62px}
     .tree-scroll .pt-section>summary>.tree-chevron,.tree-scroll .pt-sub-node>summary>.tree-chevron{width:16px;height:16px;margin-left:auto;color:var(--pt-chev);flex:none;transform:none;transition:transform .22s var(--pt-ease)}
     .tree-scroll .pt-sub-node>summary>.tree-chevron{padding:.5px;color:var(--pt-sub-chev)}
     .tree-scroll details.pt-section:not([open])>summary>.tree-chevron,.tree-scroll details.pt-sub-node:not([open])>summary>.tree-chevron{transform:rotate(-90deg)}
@@ -2177,6 +2179,8 @@ function sidebarCss(
     details.pt-sub-node[open]:not([data-empty=true])>summary .pt-sub-icon .folder-open{display:block}
     .tree-scroll .pt-sub-node>summary .folder-name{font-size:13px;font-weight:500;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tree-scroll .pt-sub-node>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;text-align:left;flex:none;margin:0 8px 0 7px;color:var(--pt-sub-count);font-size:11px;font-weight:400;opacity:1}
+    .tree-scroll .pt-sub-node>summary.pt-sub:hover>.count,.tree-scroll .pt-sub-node>summary.pt-sub:focus-within>.count{margin-right:60px}
+    .tree-scroll .pt-sub-node[data-empty=true]>summary.pt-sub:hover,.tree-scroll .pt-sub-node[data-empty=true]>summary.pt-sub:focus-within{padding-right:84px}
     .tree-scroll .pt-sub-node[data-empty=true]>summary.pt-sub{color:var(--pt-muted)}
     .tree-scroll .pt-sub-node[data-empty=true]>summary .pt-sub-icon{color:var(--pt-sub-folder-void)}
     .tree-scroll .pt-sub-node[data-empty=true]>summary .folder-name{font-weight:400}
@@ -2192,17 +2196,20 @@ function sidebarCss(
     .project-group{position:relative;margin:0}
     .project-group+.project-group{margin-top:10px;padding-top:10px}
     .project-group+.project-group::before{content:'';position:absolute;inset-inline:var(--edge);top:0;height:1px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '15%' : '12%'},transparent);pointer-events:none}
-    .tree-scroll .project-group>summary{position:relative;display:flex;align-items:center;height:34px;min-height:34px;margin:2px var(--inset) 4px;padding:0 calc(var(--axis) - var(--inset) - 8px) 0 calc(var(--axis) - var(--inset) - 10px);gap:6px;border:0;border-radius:7px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '4.5%' : '3.2%'},transparent);cursor:pointer;transition:background .14s ease}
+    .tree-scroll .project-group>summary{position:relative;display:flex;align-items:center;height:34px;min-height:34px;margin:2px var(--inset) 4px;padding:0 calc(var(--axis) - var(--inset) - 8px) 0 calc(var(--axis) - var(--inset) - 10px);gap:0;border:0;border-radius:7px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '4.5%' : '3.2%'},transparent);cursor:pointer;transition:background .14s ease}
     .tree-scroll .project-group>summary:hover{background:var(--pt-hover)}
-    .tree-scroll .project-group>summary>.tree-chevron{width:14px;height:14px;color:var(--pt-chev);flex:none;margin-left:auto;transform:none;transition:transform .22s var(--pt-ease)}
+    .tree-scroll .project-group>summary>.tree-chevron{width:14px;height:14px;color:var(--pt-chev);flex:none;margin-left:0;transform:none;transition:transform .22s var(--pt-ease)}
     .tree-scroll details.project-group:not([open])>summary>.tree-chevron{transform:rotate(-90deg)}
-    .tree-scroll .project-group>summary>.project-name{font-size:14px;font-weight:680;letter-spacing:-.15px;color:var(--pt-ink);flex:0 1 auto;min-width:32px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .tree-scroll .project-group>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;text-align:left;flex:none;margin-left:4px;font-size:11.5px;color:var(--pt-group-count);opacity:1}
+    .tree-scroll .project-group>summary>.project-name{font-size:14px;font-weight:680;letter-spacing:-.15px;color:var(--pt-ink);flex:0 1 auto;min-width:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .tree-scroll .project-group>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;text-align:left;flex:none;margin-left:6px;font-size:11.5px;color:var(--pt-group-count);opacity:1}
     .tree-scroll .project-group[data-project-status-filter]:not([data-project-status-filter=""])>summary>.count{color:var(--pt-accent);font-weight:600}
-    .project-group .project-icon-trigger{width:20px;height:20px;margin-right:calc(var(--title-x) - var(--axis) - 16px)}
-    .project-group .project-status-filters{display:inline-flex;align-items:center;gap:3px;flex:none;margin-left:6px;transition:opacity 140ms ease,max-width 160ms var(--pt-ease)}
+    .project-group .project-icon-trigger{width:20px;height:20px;margin-right:calc(var(--title-x) - var(--axis) - 10px)}
+    /* 项目行操作按钮参与弹性流并在悬停/聚焦时从零宽展开，避免与左侧状态快筛胶囊重叠 */
+    .tree-scroll .project-group>summary>.tree-actions{position:static;right:auto;top:auto;transform:none;margin-left:auto;padding-left:0;margin-right:0;flex:none;max-width:0;overflow:hidden;transition:max-width 160ms var(--pt-ease),padding-left 160ms var(--pt-ease),margin-right 160ms var(--pt-ease)}
+    .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:60px;padding-left:6px;margin-right:4px;overflow:visible}
+    .project-group .project-status-filters{display:inline-flex;align-items:center;gap:3px;flex:none;margin-left:0;transition:opacity 140ms ease,max-width 160ms var(--pt-ease),margin-left 160ms var(--pt-ease)}
     .project-status-filters[data-has-active=false]{max-width:0;overflow:hidden;opacity:0;pointer-events:none}
-    .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true]{max-width:220px;overflow:visible;opacity:1;pointer-events:auto}
+    .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{max-width:220px;margin-left:6px;overflow:visible;opacity:1;pointer-events:auto}
     .psf-chip{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 5px;border-radius:6px;border:1px solid color-mix(in srgb,var(--border) ${theme.isDark ? '80%' : '88%'},transparent);background:transparent;font-size:10px;line-height:1;font-weight:500;color:var(--muted);white-space:nowrap}
     .psf-chip[data-has-count=false][aria-pressed=false]{opacity:.62;border-color:color-mix(in srgb,var(--border) 58%,transparent)}
     .psf-chip[data-has-count=true][aria-pressed=false]{opacity:1;color:color-mix(in srgb,var(--text) 84%,var(--muted))}
@@ -2453,7 +2460,11 @@ function sidebarCss(
     .qm-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .qm-item-tag{font-size:10px;color:var(--pt-light);flex:none;margin-left:auto}
     .qm-empty{padding:10px 8px;font-size:11.5px;color:var(--pt-muted);text-align:center}
-    /* 响应式：<= 355px 精准收紧对齐变量，<= 300px 隐藏次要元信息，同时保留 xs/sm/md/lg/xl 宽度档位保护 */
+    /* 响应式：按容器宽度逐级收紧间距与状态胶囊文字，确保窄栏项目行/分区行按钮零重叠 */
+    @container sidebar-tree (max-width: 395px){
+      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip:not([data-other-multi=true]) .psf-label{display:none}
+      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip:not([data-other-multi=true]):not(.psf-clear-btn){min-width:18px;padding:0 4px;justify-content:center}
+    }
     @container sidebar-tree (max-width: 355px){
       .tree-panel{--edge:14px;--inset:8px;--title-x:38px;--step:8px;--deep-step:10px}
       .pt-view{gap:11px}
@@ -2461,21 +2472,66 @@ function sidebarCss(
       .pt-divider{margin-inline:3px}
       .pt-state{padding:0 4px}
       .tree-scroll .pt-section>summary .folder-name{font-size:13px}
+      .project-group .project-status-filters{gap:2px}
+      .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{margin-left:5px}
+      .psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}
+      .psf-chip[data-project-status-btn][aria-pressed=false]{min-width:18px;padding:0 4px;justify-content:center}
+      .tree-scroll .project-group>summary>.tree-actions{gap:1px}
+      .tree-scroll .project-group>summary>.tree-actions button{width:22px;height:22px;min-width:22px}
+      .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:54px;padding-left:5px;margin-right:3px}
     }
     @container sidebar-tree (max-width: 300px){
       .pt-tab svg,.pt-project .pt-count,.pt-divider,.pt-state .n{display:none}
       .tree-panel{--tool-pad:calc(var(--axis) - 12px)}
       .pt-tools .pt-icon,.pt-actions .pt-icon{width:24px}
       .pt-project-name{font-size:13.5px}
+      .tree-actions{gap:1px}
+      .tree-actions button{width:22px;height:22px;min-width:22px}
+      .tree-actions .pt-focus-btn{width:24px;height:24px;min-width:24px}
+      .tree-scroll .pt-section:not([data-focused=true])>summary.pt-heading:hover>.count,.tree-scroll .pt-section:not([data-focused=true])>summary.pt-heading:focus-within>.count{margin-right:80px}
+      .tree-scroll .ungrouped.pt-section:not([data-focused=true])>summary.pt-heading:hover>.count,.tree-scroll .ungrouped.pt-section:not([data-focused=true])>summary.pt-heading:focus-within>.count{margin-right:56px}
+      .tree-scroll .pt-sub-node>summary.pt-sub:hover>.count,.tree-scroll .pt-sub-node>summary.pt-sub:focus-within>.count{margin-right:54px}
+      .tree-scroll .pt-sub-node[data-empty=true]>summary.pt-sub:hover,.tree-scroll .pt-sub-node[data-empty=true]>summary.pt-sub:focus-within{padding-right:76px}
+      .tree-scroll .project-group>summary>.project-name{font-size:13.5px}
+      .tree-scroll .project-group>summary:hover>.count,.tree-scroll .project-group>summary:focus-within>.count{display:none}
+      .tree-scroll .project-group>summary>.tree-actions button{width:20px;height:20px;min-width:20px}
+      .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:48px;padding-left:4px;margin-right:2px}
+      .psf-chip:not([data-other-multi=true]) .psf-label{display:none}
+      .psf-chip:not([data-other-multi=true]):not(.psf-clear-btn){min-width:17px;padding:0 3px;justify-content:center;gap:2px}
+      .psf-more-btn{min-width:17px;padding:0 3px;gap:1.5px}
+      .psf-clear-btn{width:17px}
     }
     .sidebar-tree[data-width-tier=xs] .tree-panel{--edge:10px;--inset:6px;--title-x:32px;--step:6px;--deep-step:6px}
     .sidebar-tree[data-width-tier=xs] .tree-session .pt-right:not(.running):not(.pt-status-live),.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip,.sidebar-tree[data-width-tier=xs] .psf-chip .psf-label{display:none}
     .sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag,.sidebar-tree[data-width-tier=sm] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=md] .tree-session .session-mark,.sidebar-tree[data-width-tier=md] .tree-session .tag{display:none}
-    @container sidebar-tree (max-width: 219px){.tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label,.pt-actions [data-tree-action="add-project"]{display:none}.psf-chip{padding:0 4px}}
-    @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
-    @container sidebar-tree (max-width: 245px){.psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}.psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 4px}}
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
+    @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
+    @container sidebar-tree (max-width: 245px){
+      .psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}
+      .psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 3px}
+      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip .psf-num{display:none}
+      .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{margin-left:4px}
+    }
+    @container sidebar-tree (max-width: 219px){
+      .tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label,.psf-chip .psf-num,.pt-actions [data-tree-action="add-project"]{display:none}
+      .pt-view{gap:8px}
+      .pt-state{padding:0 5px;gap:3px}
+      .pt-state>span:not(.pt-sdot):not(.n){display:none}
+      .pt-state .n{display:inline}
+      .project-group .project-status-filters{gap:1.5px}
+      .psf-chip{height:16px;padding:0 2.5px;font-size:9.5px}
+      .psf-chip:not(.psf-clear-btn){min-width:15px}
+      .psf-check-badge{width:10px;height:10px}
+      .psf-more-btn{min-width:16px;padding:0 2.5px;gap:1px}
+      .psf-more-btn .psf-caret{width:8px;height:8px}
+      .psf-clear-btn{width:15px}
+      .project-group .project-icon-trigger{width:18px;height:18px;margin-right:calc(var(--title-x) - var(--axis) - 9px)}
+      .tree-scroll .project-group>summary>.project-name{min-width:14px}
+      .tree-scroll .project-group>summary>.tree-actions button{width:19px;height:19px;min-width:19px}
+      .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:44px;padding-left:3px;margin-right:2px}
+      .tree-scroll .project-group>summary>.tree-chevron{width:12px;height:12px}
+    }
     @media(hover:none){.tree-actions .pt-focus-btn{opacity:1;pointer-events:auto}.tree-session .pt-right.pt-repeat{opacity:1}}
     @keyframes locate-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--pt-accent) 55%,transparent)}40%{box-shadow:0 0 0 4px color-mix(in srgb,var(--pt-accent) 32%,transparent)}100%{box-shadow:0 0 0 0 transparent}}`;
   const nativeTipCss = `:host{--nt-ink:${nativePal.ink};--nt-muted:${nativePal.muted};--nt-icon:${nativePal.icon};--nt-accent:${nativePal.accent};--nt-pop-bg:${nativePal.popBg};--nt-pop-bd:${nativePal.popBorder};--nt-pop-shadow:${nativePal.popShadow};--nt-running:${nativePal.running};--nt-waiting:${nativePal.waiting};--nt-issue:${nativePal.issue};font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;color-scheme:${nativePal.isDark ? 'dark' : 'light'}}
@@ -4701,7 +4757,7 @@ export class SidebarSwitcherController {
         : cdpT(`更多状态多选（需关注 ${counts.attention} · 已读 ${counts.idle}）`, `More status filters (multi-select · Attention ${counts.attention} · Read ${counts.idle})`);
     const showQuickClear = selected.size >= 2 || isOtherActive;
     const clearTip = escapeHtml(cdpT(`清空已选状态（${this.projectStatusFiltersSummary(selected)}）`, `Clear selected filters (${this.projectStatusFiltersSummary(selected)})`));
-    return `<span class="project-status-filters" role="group" data-has-active="${selected.size > 0}" data-selected-count="${selected.size}" aria-label="${escapeHtml(cdpT(`${group.label} 多选状态快筛`, `${group.label} multi-select status filters`))}">`
+    return `<span class="project-status-filters" role="group" data-has-active="${selected.size > 0}" data-selected-count="${selected.size}" data-menu-open="${isMenuOpen}" aria-label="${escapeHtml(cdpT(`${group.label} 多选状态快筛`, `${group.label} multi-select status filters`))}">`
       + `<button type="button" class="psf-chip" data-project-status-btn="unread_done" data-project="${key}" data-state="unread_done" data-has-count="${counts.unread_done > 0}" aria-pressed="${unreadActive}" aria-label="${escapeHtml(unreadTip)}" title="${escapeHtml(unreadTip)}">${unreadActive ? checkBadge : '<span class="psf-dot" data-state="unread_done"></span>'}<span class="psf-label">${escapeHtml(unreadLabel)}</span>${counts.unread_done > 0 ? `<span class="psf-num">${formatCompactCount(counts.unread_done)}</span>` : ''}</button>`
       + `<button type="button" class="psf-chip" data-project-status-btn="running" data-project="${key}" data-state="running" data-has-count="${counts.running > 0}" aria-pressed="${runningActive}" aria-label="${escapeHtml(runningTip)}" title="${escapeHtml(runningTip)}">${runningActive ? checkBadge : `<span class="psf-dot" data-state="running" data-pulse="${counts.running > 0}"></span>`}<span class="psf-label">${escapeHtml(runningLabel)}</span>${counts.running > 0 ? `<span class="psf-num">${formatCompactCount(counts.running)}</span>` : ''}</button>`
       + `<button type="button" class="psf-chip psf-more-btn" data-project-status-more="${key}" data-project="${key}"${activeOtherState ? ` data-state="${activeOtherState}"` : ''}${selectedOthers.length >= 2 ? ' data-other-multi="true"' : ''} data-other-active="${isOtherActive}" data-alert-kind="${alertKind}" aria-haspopup="menu" aria-expanded="${isMenuOpen}" aria-pressed="${isOtherActive}" aria-label="${escapeHtml(moreTip)}" title="${escapeHtml(moreTip)}">${moreInner}</button>`
@@ -4804,6 +4860,7 @@ export class SidebarSwitcherController {
     const trigger = [...(root?.querySelectorAll<HTMLElement>('[data-project-status-more]') ?? [])]
       .find((el) => el.dataset.projectStatusMore === openKey);
     trigger?.setAttribute('aria-expanded', 'false');
+    trigger?.closest<HTMLElement>('.project-status-filters')?.setAttribute('data-menu-open', 'false');
     if (restoreFocus) trigger?.focus();
   }
 
@@ -5540,6 +5597,7 @@ export class SidebarSwitcherController {
     const trigger = [...(root?.querySelectorAll<HTMLElement>('[data-tree-action="folder-menu"]') ?? [])]
       .find((el) => el.dataset.folderId === openId);
     trigger?.setAttribute('aria-expanded', 'false');
+    trigger?.closest<HTMLElement>('.project-status-filters')?.setAttribute('data-menu-open', 'false');
     if (restoreFocus) trigger?.focus();
   }
 

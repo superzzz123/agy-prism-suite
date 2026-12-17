@@ -5102,3 +5102,46 @@ test('插件侧栏支持直接添加项目：顶栏按钮/项目菜单/空态触
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('窄栏防按钮重叠回归：项目行弹性展开操作钮、分级容器查询收紧及分区行悬停让位', (t) => {
+  const h = domHarness(t);
+  const { controller, root } = treeFixture(h);
+  controller.setProjectScope('all');
+  const css = root.querySelector('style').textContent;
+
+  // 1. 项目行 .tree-actions 覆写为弹性流内零宽展开，与 .project-status-filters 物理隔离不重叠
+  const projActions = cssDeclarations(root, '.tree-scroll .project-group>summary>.tree-actions');
+  assert.equal(projActions.position, 'static');
+  assert.equal(projActions['margin-left'], 'auto');
+  assert.equal(projActions['max-width'], '0');
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary>.tree-chevron')['margin-left'], '0');
+  assert.match(css, /\.tree-scroll \.project-group>summary:hover>\.tree-actions,\.tree-scroll \.project-group>summary:focus-within>\.tree-actions\{max-width:60px;padding-left:6px;margin-right:4px;overflow:visible\}/);
+
+  // 2. 分区与子分区悬停/聚焦时为右侧绝对定位操作按钮预留右距，防止遮挡长名称或计数
+  assert.match(css, /\.tree-scroll \.pt-section:not\(\[data-focused=true\]\)>summary\.pt-heading:hover>\.count/);
+  assert.match(css, /\.tree-scroll \.pt-sub-node>summary\.pt-sub:hover>\.count/);
+  assert.match(css, /\.tree-scroll \.pt-sub-node\[data-empty=true\]>summary\.pt-sub:hover/);
+
+  // 3. 响应式容器查询按 395px -> 355px -> 300px -> 245px -> 219px 严格降序层叠，确保窄栏规则生效
+  const idx395 = css.indexOf('@container sidebar-tree (max-width: 395px)');
+  const idx355 = css.indexOf('@container sidebar-tree (max-width: 355px)', idx395);
+  const idx300 = css.indexOf('@container sidebar-tree (max-width: 300px)', idx355);
+  const idx245 = css.indexOf('@container sidebar-tree (max-width: 245px)', idx300);
+  const idx219 = css.indexOf('@container sidebar-tree (max-width: 219px)', idx245);
+  assert.ok(idx395 > 0 && idx355 > idx395 && idx300 > idx355 && idx245 > idx300 && idx219 > idx245,
+    `容器查询应按宽度降序排列以便窄栏覆盖宽栏，实际位置: ${[idx395, idx355, idx300, idx245, idx219].join(',')}`);
+
+  // 4. 项目行更多状态下拉打开/关闭时同步维护 data-menu-open 属性，无需 :has() 即可保活触发区
+  const homeGroup = root.querySelector('[data-project-group="uuid-home"]');
+  const filters = () => root.querySelector('[data-project-group="uuid-home"]').querySelector('.project-status-filters');
+  const moreBtn = () => homeGroup.querySelector('[data-project-status-more="uuid-home"]');
+  assert.equal(filters().dataset.menuOpen, 'false');
+  h.emit(root, 'click', { target: moreBtn() });
+  assert.equal(filters().dataset.menuOpen, 'true');
+  h.emit(h.doc, 'pointerdown', { target: h.doc.body, path: [h.doc.body] });
+  assert.equal(filters().dataset.menuOpen, 'false');
+
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
+});
