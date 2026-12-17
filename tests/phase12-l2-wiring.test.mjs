@@ -216,7 +216,7 @@ function cssRule(css, selector) {
     .find((rule) => rule[1].trim() === selector || rule[1].split(',').some((part) => part.trim() === selector));
   assert.ok(match, `缺少样式：${selector}`); return match[2];
 }
-const renderedRows = (html) => [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+const renderedRows = (html) => [...html.matchAll(/<button\b([^>]*\bclass="[^"]*\bitem\b[^"]*"[^>]*)>([\s\S]*?)<\/button>/g)];
 function openRenderedSubmenu(menu, index) {
   const root = menu.openMenuHost.shadowRoot;
   const button = root.querySelector(`button[data-idx="${index}"]`);

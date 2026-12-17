@@ -378,38 +378,17 @@ export function renderOverviewQuotaCard(quota: QuotaSnapshot, esc: (s: string) =
     const emptyMsg = quota.errorMessage || (quota.account?.byokActive
       ? t('当前使用个人 Gemini API Key（BYOK），无平台共享配额池', 'Using personal Gemini API key (BYOK); platform shared quota pools do not apply.')
       : t('暂未读取到共享配额数据，请点击顶栏刷新重试', 'No shared quota data yet. Click Refresh above to retry.'));
-    return `
-      <section class="ps-card ov-quota-card" aria-label="${esc(t('实时模型配额余量', 'Live model quota'))}">
-        <div class="empty-hint" style="padding:20px 16px;">${esc(emptyMsg)}</div>
-      </section>
-    `;
+    return `<section class="ps-card ov-quota-card" aria-label="${esc(t('实时模型配额余量', 'Live model quota'))}"><div class="empty-hint" style="padding:20px 16px;">${esc(emptyMsg)}</div></section>`;
   }
 
   const singlePool = quota.groups.length === 1;
-  return `
-    <section class="ps-card ov-quota-card${singlePool ? ' is-single' : ''}" aria-label="${esc(t('实时模型配额余量', 'Live model quota'))}">
-      ${quota.groups
+  return `<section class="ps-card ov-quota-card${singlePool ? ' is-single' : ''}" aria-label="${esc(t('实时模型配额余量', 'Live model quota'))}">${quota.groups
         .map((g) => {
           const tone = quotaTone(g.state);
           const orderedBuckets = sortQuotaBuckets(g.buckets);
-          return `
-            <div class="ov-quota-pool">
-              <div class="ov-quota-pool-head">
-                <span class="ov-quota-pool-name">${esc(g.displayName)}</span>
-                <span class="ov-quota-status is-${tone}">
-                  ${renderPsStatusDot(tone)}
-                  <span>${esc(quotaStateLabel(g.state, locale))}</span>
-                </span>
-              </div>
-              <div class="ov-quota-windows">
-                ${orderedBuckets.map((b) => renderQuotaWindowItem(b, esc, locale)).join('')}
-              </div>
-            </div>
-          `;
+          return `<div class="ov-quota-pool"><div class="ov-quota-pool-head"><span class="ov-quota-pool-name">${esc(g.displayName)}</span><span class="ov-quota-status is-${tone}">${renderPsStatusDot(tone)}<span>${esc(quotaStateLabel(g.state, locale))}</span></span></div><div class="ov-quota-windows">${orderedBuckets.map((b) => renderQuotaWindowItem(b, esc, locale)).join('')}</div></div>`;
         })
-        .join('')}
-    </section>
-  `;
+        .join('')}</section>`;
 }
 
 export interface OverviewKpiData {
@@ -457,44 +436,23 @@ export function renderOverviewKpiStrip(kpi: OverviewKpiData, esc: (s: string) =>
   const speedSub = speedSubParts.length > 0 ? speedSubParts.join(' · ') : t('暂无计时样本', 'No timing samples');
   const speedTitle = kpi.timedSpeedCount > 0 ? t(`基于 ${fmtInt(kpi.timedSpeedCount)} 次流式输出计时样本`, `Based on ${fmtInt(kpi.timedSpeedCount)} timed streaming turns`) : '';
 
-  return `
-    <section class="ps-card ov-kpi-strip" role="region" aria-label="${esc(t('用量核心指标', 'Usage KPI summary'))}">
-      <div class="ov-kpi-cell">
-        <span class="ov-kpi-lbl">Token</span>
-        <span class="ov-kpi-val ps-mono ps-tabular">${fmtNum(kpi.totalTokens)}</span>
-        <span class="ov-kpi-sub ps-mono ps-tabular" title="${esc(t(`输入 ${fmtNum(kpi.tokInput)} · 输出 ${fmtNum(kpi.tokOutput)} · 缓存读取 ${fmtNum(kpi.tokCache)}`, `In ${fmtNum(kpi.tokInput)} · Out ${fmtNum(kpi.tokOutput)} · Cache ${fmtNum(kpi.tokCache)}`))}">${t(`入 ${fmtNum(kpi.tokInput)} · 出 ${fmtNum(kpi.tokOutput)} · 缓 ${fmtNum(kpi.tokCache)}`, `In ${fmtNum(kpi.tokInput)} · Out ${fmtNum(kpi.tokOutput)} · C ${fmtNum(kpi.tokCache)}`)}</span>
+  return `<section class="ps-card ov-kpi-strip" role="region" aria-label="${esc(t('用量核心指标', 'Usage KPI summary'))}"><div class="ov-kpi-cell"><span class="ov-kpi-lbl">Token</span><span class="ov-kpi-val ps-mono ps-tabular">${fmtNum(kpi.totalTokens)}</span><span class="ov-kpi-sub ps-mono ps-tabular" title="${esc(t(`输入 ${fmtNum(kpi.tokInput)} · 输出 ${fmtNum(kpi.tokOutput)} · 缓存读取 ${fmtNum(kpi.tokCache)}`, `In ${fmtNum(kpi.tokInput)} · Out ${fmtNum(kpi.tokOutput)} · Cache ${fmtNum(kpi.tokCache)}`))}">${t(`入 ${fmtNum(kpi.tokInput)} · 出 ${fmtNum(kpi.tokOutput)} · 缓 ${fmtNum(kpi.tokCache)}`, `In ${fmtNum(kpi.tokInput)} · Out ${fmtNum(kpi.tokOutput)} · C ${fmtNum(kpi.tokCache)}`)}</span>
       </div>
 
       <div class="ov-kpi-cell">
-        <span class="ov-kpi-lbl">${t('请求', 'Requests')}</span>
-        <span class="ov-kpi-val ps-mono ps-tabular">${fmtNum(kpi.totalRequests)}</span>
-        <span class="ov-kpi-sub ps-mono ps-tabular">${esc(reqSub)}</span>
+        <span class="ov-kpi-lbl">${t('请求', 'Requests')}</span><span class="ov-kpi-val ps-mono ps-tabular">${fmtNum(kpi.totalRequests)}</span><span class="ov-kpi-sub ps-mono ps-tabular">${esc(reqSub)}</span>
       </div>
 
       <div class="ov-kpi-cell">
-        <span class="ov-kpi-lbl">${t('估算费用', 'Est. Cost')}</span>
-        <span class="ov-kpi-val is-accent ps-mono ps-tabular">${fmtCost(kpi.totalCost)}${kpi.unpricedRequests > 0 ? '+' : ''}</span>
-        <span class="ov-kpi-sub ps-mono ps-tabular">${esc(costSub)}</span>
+        <span class="ov-kpi-lbl">${t('估算费用', 'Est. Cost')}</span><span class="ov-kpi-val is-accent ps-mono ps-tabular">${fmtCost(kpi.totalCost)}${kpi.unpricedRequests > 0 ? '+' : ''}</span><span class="ov-kpi-sub ps-mono ps-tabular">${esc(costSub)}</span>
       </div>
 
       <div class="ov-kpi-cell">
-        <span class="ov-kpi-lbl">${t('缓存命中率', 'Cache Hit')}</span>
-        <span class="ov-kpi-val ps-mono ps-tabular">${kpi.overallCache.toFixed(2)}%</span>
-        <div class="ov-kpi-progress" aria-hidden="true">
-          <div class="ov-kpi-progress-fill" style="width:${hitWidth}%;"></div>
+        <span class="ov-kpi-lbl">${t('缓存命中率', 'Cache Hit')}</span><span class="ov-kpi-val ps-mono ps-tabular">${kpi.overallCache.toFixed(2)}%</span><div class="ov-kpi-progress" aria-hidden="true"><div class="ov-kpi-progress-fill" style="width:${hitWidth}%;"></div>
         </div>
       </div>
 
-      <div class="ov-kpi-cell"${speedTitle ? ` title="${esc(speedTitle)}"` : ''}>
-        <span class="ov-kpi-lbl">${t('输出速度', 'Output Speed')}</span>
-        <div class="ov-kpi-val-unit ps-mono ps-tabular">
-          <span class="ov-kpi-val">${kpi.avgTps !== null ? Math.round(kpi.avgTps) : '—'}</span>
-          ${kpi.avgTps !== null ? '<span class="ov-kpi-unit">tok/s</span>' : ''}
-        </div>
-        <span class="ov-kpi-sub ps-mono ps-tabular">${esc(speedSub)}</span>
-      </div>
-    </section>
-  `;
+      <div class="ov-kpi-cell"${speedTitle ? ` title="${esc(speedTitle)}"` : ''}><span class="ov-kpi-lbl">${t('输出速度', 'Output Speed')}</span><div class="ov-kpi-val-unit ps-mono ps-tabular"><span class="ov-kpi-val">${kpi.avgTps !== null ? Math.round(kpi.avgTps) : '—'}</span>${kpi.avgTps !== null ? '<span class="ov-kpi-unit">tok/s</span>' : ''}</div><span class="ov-kpi-sub ps-mono ps-tabular">${esc(speedSub)}</span></div></section>`;
 }
 
 function buildInteractiveChartHtml(
@@ -601,10 +559,7 @@ function buildInteractiveChartHtml(
     .map((ratio) => {
       const y = baseY - ratio * plotH;
       const val = yMax * ratio;
-      return `
-        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--ps-border)" stroke-width="1" ${ratio === 0 ? '' : 'stroke-dasharray="3 3"'} />
-        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--ps-text-muted)" font-size="10" class="ps-mono">${esc(fmtYAxisTick(val, state.chartMetric))}</text>
-      `;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--ps-border)" stroke-width="1" ${ratio === 0 ? '' : 'stroke-dasharray="3 3"'} /><text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--ps-text-muted)" font-size="10" class="ps-mono">${esc(fmtYAxisTick(val, state.chartMetric))}</text>`;
     })
     .join('');
 
@@ -745,11 +700,7 @@ export function renderOverviewTrendCard(opts: {
   const barTitle = t('堆叠柱状图', 'Stacked bar chart');
   const lineTitle = t('趋势折线图', 'Trend line chart');
 
-  return `
-    <section class="ps-card ov-trend-card" aria-label="${esc(t('用量趋势与模型拆分', 'Usage trend & model breakdown'))}">
-      <div class="ov-card-bar">
-        <div class="ov-card-bar-left">
-          ${renderPsSegmented(
+  return `<section class="ps-card ov-trend-card" aria-label="${esc(t('用量趋势与模型拆分', 'Usage trend & model breakdown'))}"><div class="ov-card-bar"><div class="ov-card-bar-left">${renderPsSegmented(
             metricTabs.map((mt) => ({
               id: mt.id,
               label: mt.label,
@@ -758,25 +709,12 @@ export function renderOverviewTrendCard(opts: {
             })),
             state.chartMetric,
             esc
-          )}
-          <div class="ps-segmented" role="group" aria-label="${esc(t('图表形态', 'Chart style'))}">
-            <button type="button" class="ps-seg-btn ov-icon-seg ud-chart-type-btn${state.chartType === 'bar' ? ' is-active' : ''}" data-chart-type="bar" title="${esc(barTitle)}" aria-label="${esc(barTitle)}" aria-pressed="${state.chartType === 'bar' ? 'true' : 'false'}">
-              ${renderSettingsIcon('bar-chart-2', 13)}
-            </button>
-            <button type="button" class="ps-seg-btn ov-icon-seg ud-chart-type-btn${state.chartType === 'line' ? ' is-active' : ''}" data-chart-type="line" title="${esc(lineTitle)}" aria-label="${esc(lineTitle)}" aria-pressed="${state.chartType === 'line' ? 'true' : 'false'}">
-              ${renderSettingsIcon('trending-up', 13)}
-            </button>
-          </div>
-        </div>
-        <span class="ov-bar-summary ps-mono ps-tabular">${esc(summaryText)}</span>
+          )}<div class="ps-segmented" role="group" aria-label="${esc(t('图表形态', 'Chart style'))}"><button type="button" class="ps-seg-btn ov-icon-seg ud-chart-type-btn${state.chartType === 'bar' ? ' is-active' : ''}" data-chart-type="bar" title="${esc(barTitle)}" aria-label="${esc(barTitle)}" aria-pressed="${state.chartType === 'bar' ? 'true' : 'false'}">${renderSettingsIcon('bar-chart-2', 13)}</button><button type="button" class="ps-seg-btn ov-icon-seg ud-chart-type-btn${state.chartType === 'line' ? ' is-active' : ''}" data-chart-type="line" title="${esc(lineTitle)}" aria-label="${esc(lineTitle)}" aria-pressed="${state.chartType === 'line' ? 'true' : 'false'}">${renderSettingsIcon('trending-up', 13)}</button></div></div><span class="ov-bar-summary ps-mono ps-tabular">${esc(summaryText)}</span>
       </div>
 
       <div class="ov-trend-body">
         <div class="ov-trend-chart">
-          ${chartHtml}
-        </div>
-        <div class="ov-model-list" role="list" aria-label="${esc(t('模型用量排行', 'Model usage ranking'))}">
-          ${
+          ${chartHtml}</div><div class="ov-model-list" role="list" aria-label="${esc(t('模型用量排行', 'Model usage ranking'))}">${
             sortedDimRows.length > 0
               ? sortedDimRows
                   .map((row) => {
@@ -794,11 +732,7 @@ export function renderOverviewTrendCard(opts: {
                   })
                   .join('')
               : `<div class="empty-hint" style="padding:32px 8px;">${t('暂无模型拆分数据', 'No model breakdown data')}</div>`
-          }
-        </div>
-      </div>
-    </section>
-  `;
+          }</div></div></section>`;
 }
 
 /** 53 周紧凑光学青热力图卡片（对齐 ADG design/modules/overview-heatmap.tsx OverviewHeatmapCard） */
@@ -875,50 +809,10 @@ export function renderOverviewHeatmapCard(
       })
       .join('');
 
-    bodyHtml = `
-      <div class="ov-hm-wrap">
-        <div class="ov-hm-months" style="grid-template-columns:repeat(${Math.max(1, displayMonths.length)},minmax(0,1fr));">
-          ${displayMonths.map((lbl) => `<span class="ps-mono">${esc(lbl)}</span>`).join('')}
-        </div>
-        <div class="ov-hm-body">
-          <div class="ov-hm-weekdays">
-            <span>${t('周一', 'Mon')}</span>
-            <span></span>
-            <span>${t('周三', 'Wed')}</span>
-            <span></span>
-            <span>${t('周五', 'Fri')}</span>
-            <span></span>
-            <span>${t('周日', 'Sun')}</span>
-          </div>
-          <div class="ov-hm-grid" style="grid-template-columns:repeat(${weekCount},minmax(0,1fr));">${cellsHtml}</div>
-        </div>
-      </div>
-    `;
+    bodyHtml = `<div class="ov-hm-wrap"><div class="ov-hm-months" style="grid-template-columns:repeat(${Math.max(1, displayMonths.length)},minmax(0,1fr));">${displayMonths.map((lbl) => `<span class="ps-mono">${esc(lbl)}</span>`).join('')}</div><div class="ov-hm-body"><div class="ov-hm-weekdays"><span>${t('周一', 'Mon')}</span><span></span><span>${t('周三', 'Wed')}</span><span></span><span>${t('周五', 'Fri')}</span><span></span><span>${t('周日', 'Sun')}</span></div><div class="ov-hm-grid" style="grid-template-columns:repeat(${weekCount},minmax(0,1fr));">${cellsHtml}</div></div></div>`;
   }
 
-  return `
-    <section class="ps-card ov-heatmap-card" aria-label="${esc(t('近 53 周用量热力图', '53-week usage heatmap'))}">
-      <div class="ov-card-bar">
-        <div class="ov-card-bar-title">
-          <span class="ov-card-heading">${t('用量热力图', 'Usage Heatmap')}</span>
-          <span class="ov-card-sub">${t('近 53 周', 'Last 53 weeks')}</span>
-        </div>
-        <div class="ov-card-bar-right">
-          <div class="ov-hm-legend" aria-hidden="true">
-            <span>${t('少', 'Less')}</span>
-            <span class="ov-hm-sq is-l0"></span>
-            <span class="ov-hm-sq is-l1"></span>
-            <span class="ov-hm-sq is-l2"></span>
-            <span class="ov-hm-sq is-l3"></span>
-            <span class="ov-hm-sq is-l4"></span>
-            <span>${t('多', 'More')}</span>
-          </div>
-          ${renderPsSegmented(heatMetricOpts, metric, esc)}
-        </div>
-      </div>
-      ${bodyHtml}
-    </section>
-  `;
+  return `<section class="ps-card ov-heatmap-card" aria-label="${esc(t('近 53 周用量热力图', '53-week usage heatmap'))}"><div class="ov-card-bar"><div class="ov-card-bar-title"><span class="ov-card-heading">${t('用量热力图', 'Usage Heatmap')}</span><span class="ov-card-sub">${t('近 53 周', 'Last 53 weeks')}</span></div><div class="ov-card-bar-right"><div class="ov-hm-legend" aria-hidden="true"><span>${t('少', 'Less')}</span><span class="ov-hm-sq is-l0"></span><span class="ov-hm-sq is-l1"></span><span class="ov-hm-sq is-l2"></span><span class="ov-hm-sq is-l3"></span><span class="ov-hm-sq is-l4"></span><span>${t('多', 'More')}</span></div>${renderPsSegmented(heatMetricOpts, metric, esc)}</div></div>${bodyHtml}</section>`;
 }
 
 /** 内部共用：一次过滤生成活动明细/速度表格体与计数文本，供整卡渲染与搜索框局部更新复用。 */
@@ -987,26 +881,7 @@ function buildOverviewActivityBody(opts: {
   const tableHtml =
     state.activityTab === 'requests'
       ? filteredLogs.length > 0
-        ? `
-          <div class="ud-table-region ov-table-region" tabindex="0" role="region" aria-labelledby="ud-req-caption">
-            <table class="ud-table ud-req-table ov-table">
-              <caption id="ud-req-caption" class="sr-only">${t('全局请求访问明细记录', 'Global request activity log')}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">${t('时间', 'Time')}</th>
-                  <th scope="col">${t('模型', 'Model')}</th>
-                  <th scope="col" class="r">${t('输入', 'Input')}</th>
-                  <th scope="col" class="r">${t('输出', 'Output')}</th>
-                  <th scope="col" class="r">${t('命中率', 'Hit %')}</th>
-                  <th scope="col" class="r">${t('费用', 'Cost')}</th>
-                  <th scope="col" class="r">${t('首字', 'TTFT')}</th>
-                  <th scope="col" class="r">${t('耗时', 'Time')}</th>
-                  <th scope="col" class="r">${t('速度', 'Speed')}</th>
-                  <th scope="col" class="r">${t('状态', 'Status')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filteredLogs
+        ? `<div class="ud-table-region ov-table-region" tabindex="0" role="region" aria-labelledby="ud-req-caption"><table class="ud-table ud-req-table ov-table"><caption id="ud-req-caption" class="sr-only">${t('全局请求访问明细记录', 'Global request activity log')}</caption><thead><tr><th scope="col">${t('时间', 'Time')}</th><th scope="col">${t('模型', 'Model')}</th><th scope="col" class="r">${t('输入', 'Input')}</th><th scope="col" class="r">${t('输出', 'Output')}</th><th scope="col" class="r">${t('命中率', 'Hit %')}</th><th scope="col" class="r">${t('费用', 'Cost')}</th><th scope="col" class="r">${t('首字', 'TTFT')}</th><th scope="col" class="r">${t('耗时', 'Time')}</th><th scope="col" class="r">${t('速度', 'Speed')}</th><th scope="col" class="r">${t('状态', 'Status')}</th></tr></thead><tbody>${filteredLogs
                   .slice(0, 120)
                   .map((r) => {
                     const totalIn = r.totalInputTokens ?? r.inputTokens + r.cacheReadTokens;
@@ -1024,81 +899,18 @@ function buildOverviewActivityBody(opts: {
                         : t(`总输出 ${fmtNum(r.outputTokens)}`, `Total output ${fmtNum(r.outputTokens)}`);
                     const ok = (r.status ?? 'ok') === 'ok';
                     const actualModel = shortModelName(r.modelName);
-                    return `
-                      <tr class="ud-req-row" data-cid="${esc(r.conversationId)}" title="${esc(t(`会话：${r.conversationTitle}`, `Session: ${r.conversationTitle}`))}">
-                        <td class="ps-mono ps-tabular ov-td-muted">${fmtClockLog(r.timestampMs)}</td>
-                        <td class="ov-td-model" title="${esc(r.modelName)}">${esc(actualModel)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec" title="${esc(inTip)}">${fmtNum(totalIn)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec">${r.cacheHitRate.toFixed(1)}%${r.cacheDropped ? ` <span class="badge low" style="font-size:9px;padding:0 4px;">${t('掉', 'Drop')}</span>` : ''}</td>
-                        <td class="r ps-mono ps-tabular ov-td-accent">${fmtCost(r.costUsd, true)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec">${fmtSecCompact(r.ttftMs)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec">${fmtSecCompact(dur)}</td>
-                        <td class="r ps-mono ps-tabular">${r.tps !== null ? `${Math.round(r.tps)} tok/s` : '—'}</td>
-                        <td class="r">
-                          <span class="ov-row-status ${ok ? 'is-ok' : 'is-danger'}">
-                            ${renderPsStatusDot(ok ? 'ok' : 'danger')}
-                            <span>${ok ? t('成功', 'OK') : t('异常', 'Err')}</span>
-                          </span>
-                        </td>
-                      </tr>
-                    `;
+                    return `<tr class="ud-req-row" data-cid="${esc(r.conversationId)}" title="${esc(t(`会话：${r.conversationTitle}`, `Session: ${r.conversationTitle}`))}"><td class="ps-mono ps-tabular ov-td-muted">${fmtClockLog(r.timestampMs)}</td><td class="ov-td-model" title="${esc(r.modelName)}">${esc(actualModel)}</td><td class="r ps-mono ps-tabular ov-td-sec" title="${esc(inTip)}">${fmtNum(totalIn)}</td><td class="r ps-mono ps-tabular ov-td-sec" title="${esc(outTip)}">${fmtNum(r.outputTokens)}</td><td class="r ps-mono ps-tabular ov-td-sec">${r.cacheHitRate.toFixed(1)}%${r.cacheDropped ? ` <span class="badge low" style="font-size:9px;padding:0 4px;">${t('掉', 'Drop')}</span>` : ''}</td><td class="r ps-mono ps-tabular ov-td-accent">${fmtCost(r.costUsd, true)}</td><td class="r ps-mono ps-tabular ov-td-sec">${fmtSecCompact(r.ttftMs)}</td><td class="r ps-mono ps-tabular ov-td-sec">${fmtSecCompact(dur)}</td><td class="r ps-mono ps-tabular">${r.tps !== null ? `${Math.round(r.tps)} tok/s` : '—'}</td><td class="r"><span class="ov-row-status ${ok ? 'is-ok' : 'is-danger'}">${renderPsStatusDot(ok ? 'ok' : 'danger')}<span>${ok ? t('成功', 'OK') : t('异常', 'Err')}</span></span></td></tr>`;
                   })
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-        `
+                  .join('')}</tbody></table></div>`
         : `<div class="empty-hint" style="padding:28px 16px;">${t('当前筛选条件下暂无请求记录', 'No requests match the current filter')}</div>`
       : speedRows.length > 0
-        ? `
-          <div class="ud-table-region ov-table-region" tabindex="0" role="region" aria-labelledby="ud-speed-caption">
-            <table class="ud-table ud-speed-table ov-table" id="ud-speed-table">
-              <caption id="ud-speed-caption" class="sr-only">${t('各模型输出速度排行', 'Model output speed ranking')}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">${t('模型', 'Model')}</th>
-                  <th scope="col">${t('吞吐对比', 'Throughput')}</th>
-                  <th scope="col" class="r" ${sortAttr('tps')}>
-                    <button type="button" class="ud-sort-btn" data-speed-sort="tps">${t('平均速度', 'Avg Speed')}<span class="ud-sort-ico" aria-hidden="true"></span></button>
-                  </th>
-                  <th scope="col" class="r" ${sortAttr('ttft')}>
-                    <button type="button" class="ud-sort-btn" data-speed-sort="ttft">${t('首字耗时', 'TTFT')}<span class="ud-sort-ico" aria-hidden="true"></span></button>
-                  </th>
-                  <th scope="col" class="r" ${sortAttr('cache')}>
-                    <button type="button" class="ud-sort-btn" data-speed-sort="cache">${t('缓存命中', 'Cache Hit')}<span class="ud-sort-ico" aria-hidden="true"></span></button>
-                  </th>
-                  <th scope="col" class="r" ${sortAttr('requests')}>
-                    <button type="button" class="ud-sort-btn" data-speed-sort="requests">${t('请求数', 'Requests')}<span class="ud-sort-ico" aria-hidden="true"></span></button>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                ${speedRows
+        ? `<div class="ud-table-region ov-table-region" tabindex="0" role="region" aria-labelledby="ud-speed-caption"><table class="ud-table ud-speed-table ov-table" id="ud-speed-table"><caption id="ud-speed-caption" class="sr-only">${t('各模型输出速度排行', 'Model output speed ranking')}</caption><thead><tr><th scope="col">${t('模型', 'Model')}</th><th scope="col">${t('吞吐对比', 'Throughput')}</th><th scope="col" class="r" ${sortAttr('tps')}><button type="button" class="ud-sort-btn" data-speed-sort="tps">${t('平均速度', 'Avg Speed')}<span class="ud-sort-ico" aria-hidden="true"></span></button></th><th scope="col" class="r" ${sortAttr('ttft')}><button type="button" class="ud-sort-btn" data-speed-sort="ttft">${t('首字耗时', 'TTFT')}<span class="ud-sort-ico" aria-hidden="true"></span></button></th><th scope="col" class="r" ${sortAttr('cache')}><button type="button" class="ud-sort-btn" data-speed-sort="cache">${t('缓存命中', 'Cache Hit')}<span class="ud-sort-ico" aria-hidden="true"></span></button></th><th scope="col" class="r" ${sortAttr('requests')}><button type="button" class="ud-sort-btn" data-speed-sort="requests">${t('请求数', 'Requests')}<span class="ud-sort-ico" aria-hidden="true"></span></button></th></tr></thead><tbody>${speedRows
                   .slice(0, 20)
                   .map((row) => {
                     const barPct = row.avgTps !== null && row.avgTps > 0 ? Math.max(4, Math.min(100, Math.round((row.avgTps / maxSpeedTps) * 100))) : 0;
-                    return `
-                      <tr>
-                        <td class="ov-td-model" title="${esc(row.key)}">${esc(row.label)}</td>
-                        <td class="ov-speed-bar-cell">
-                          <div class="ov-speed-track" aria-hidden="true">
-                            <div class="ov-speed-fill" style="width:${barPct}%;"></div>
-                          </div>
-                        </td>
-                        <td class="r ps-mono ps-tabular ov-td-strong" data-value="${row.avgTps ?? -1}">${row.avgTps !== null ? `${Math.round(row.avgTps)} tok/s` : '—'}</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec" data-value="${row.avgTtftMs ?? 9999999}">${fmtSecCompact(row.avgTtftMs)}</td>
-                        <td class="r ps-mono ps-tabular ov-td-ok" data-value="${row.cacheHitRate}">${row.cacheHitRate.toFixed(1)}%</td>
-                        <td class="r ps-mono ps-tabular ov-td-sec" data-value="${row.requests}">${fmtNum(row.requests)}</td>
-                      </tr>
-                    `;
+                    return `<tr><td class="ov-td-model" title="${esc(row.key)}">${esc(row.label)}</td><td class="ov-speed-bar-cell"><div class="ov-speed-track" aria-hidden="true"><div class="ov-speed-fill" style="width:${barPct}%;"></div></div></td><td class="r ps-mono ps-tabular ov-td-strong" data-value="${row.avgTps ?? -1}">${row.avgTps !== null ? `${Math.round(row.avgTps)} tok/s` : '—'}</td><td class="r ps-mono ps-tabular ov-td-sec" data-value="${row.avgTtftMs ?? 9999999}">${fmtSecCompact(row.avgTtftMs)}</td><td class="r ps-mono ps-tabular ov-td-ok" data-value="${row.cacheHitRate}">${row.cacheHitRate.toFixed(1)}%</td><td class="r ps-mono ps-tabular ov-td-sec" data-value="${row.requests}">${fmtNum(row.requests)}</td></tr>`;
                   })
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-          <div class="sr-only" id="ud-speed-sort-status" role="status"></div>
-        `
+                  .join('')}</tbody></table></div><div class="sr-only" id="ud-speed-sort-status" role="status"></div>`
         : `<div class="empty-hint" style="padding:28px 16px;">${t('当前周期暂无模型速度样本', 'No model speed samples in this range')}</div>`;
 
   return { tableHtml, reqCountText };
@@ -1135,22 +947,7 @@ export function renderOverviewActivityCard(opts: {
     }
   ];
 
-  return `
-    <section class="ps-card ov-activity-card" aria-label="${esc(t('请求明细与模型速度', 'Request activity & model speed'))}">
-      <div class="ov-card-bar">
-        <div class="ov-card-bar-left">
-          ${renderPsSegmented(activityTabs, state.activityTab, esc)}
-          <span class="ov-bar-summary ps-mono ps-tabular">${t(`入 ${fmtNum(tokInput)} · 出 ${fmtNum(tokOutput)} · 缓 ${fmtNum(tokCache)}`, `In ${fmtNum(tokInput)} · Out ${fmtNum(tokOutput)} · Cache ${fmtNum(tokCache)}`)}</span>
-          ${state.selectedSeries ? `<button type="button" class="ps-btn ps-btn-secondary ov-clear-pill ud-clear-series-btn">${t('已筛选：', 'Filtered: ')}${esc(shortModelName(state.selectedSeries))} ×</button>` : ''}
-        </div>
-        <label class="ov-search-box" aria-label="${esc(t('筛选模型或会话', 'Filter model or session'))}">
-          ${renderSettingsIcon('search', 13, 'ps-ico-muted')}
-          <input id="overview-log-filter" class="ov-search-input" type="search" placeholder="${esc(t('筛选模型 / 会话…', 'Filter model / chat…'))}" value="${esc(state.logQuery)}" />
-        </label>
-      </div>
-      <div id="ov-activity-body">${tableHtml}</div>
-    </section>
-  `;
+  return `<section class="ps-card ov-activity-card" aria-label="${esc(t('请求明细与模型速度', 'Request activity & model speed'))}"><div class="ov-card-bar"><div class="ov-card-bar-left">${renderPsSegmented(activityTabs, state.activityTab, esc)}<span class="ov-bar-summary ps-mono ps-tabular">${t(`入 ${fmtNum(tokInput)} · 出 ${fmtNum(tokOutput)} · 缓 ${fmtNum(tokCache)}`, `In ${fmtNum(tokInput)} · Out ${fmtNum(tokOutput)} · Cache ${fmtNum(tokCache)}`)}</span>${state.selectedSeries ? `<button type="button" class="ps-btn ps-btn-secondary ov-clear-pill ud-clear-series-btn">${t('已筛选：', 'Filtered: ')}${esc(shortModelName(state.selectedSeries))} ×</button>` : ''}</div><label class="ov-search-box" aria-label="${esc(t('筛选模型或会话', 'Filter model or session'))}">${renderSettingsIcon('search', 13, 'ps-ico-muted')}<input id="overview-log-filter" class="ov-search-input" type="search" placeholder="${esc(t('筛选模型 / 会话…', 'Filter model / chat…'))}" value="${esc(state.logQuery)}" /></label></div><div id="ov-activity-body">${tableHtml}</div></section>`;
 }
 
 /** 仅重新渲染活动明细表格与请求计数（供搜索输入框局部更新，避免整页重建打断中文 IME） */

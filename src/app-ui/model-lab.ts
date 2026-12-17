@@ -280,28 +280,7 @@ export class ModelLabWidget {
       'Click glowing tiles for models · Double-click to switch · Catalysts or slider for effort'
     );
     const medSpec = HEAT_SPECS[1];
-    container.innerHTML = `
-      <div class="mlab-panel" data-heat="medium" data-stability="calm" data-fx-paused="false" data-tone="coral">
-        <div class="mlab-ambient-glow" aria-hidden="true"></div>
-        <div class="mlab-top-progress" aria-hidden="true">
-          <div class="mlab-top-progress-fill"></div>
-        </div>
-        <div class="mlab-top-bar">
-          <div class="mlab-top-left">
-            <span class="mlab-sparkle" aria-hidden="true" title="${esc(this.t('Gemini 紫水晶星标', 'Gemini Amethyst Star'))}">
-              ${renderGeminiStarSvg('mlab-gemini-star')}
-              <span class="mlab-star-glint" aria-hidden="true"></span>
-              <span class="mlab-star-landing-ring" aria-hidden="true"></span>
-            </span>
-            <span class="mlab-cur-pill tone-coral" title="${esc(this.t('当前生效模型', 'Active model'))}">
-              <span class="mlab-cur-sym tone-coral">Ne</span>
-              <span class="mlab-cur-name">Model Lab</span>
-            </span>
-            <span class="mlab-stability-pill is-calm">${this.t('稳定', 'Stable')}</span>
-          </div>
-          <div class="mlab-top-right">
-            <span class="mlab-top-tip">${esc(topTip)}</span>
-            ${callbacks?.onClose ? `<button type="button" class="mlab-close-btn" title="${esc(this.t('收起', 'Close'))}">×</button>` : ''}
+    container.innerHTML = `<div class="mlab-panel" data-heat="medium" data-stability="calm" data-fx-paused="false" data-tone="coral"><div class="mlab-ambient-glow" aria-hidden="true"></div><div class="mlab-top-progress" aria-hidden="true"><div class="mlab-top-progress-fill"></div></div><div class="mlab-top-bar"><div class="mlab-top-left"><span class="mlab-sparkle" aria-hidden="true" title="${esc(this.t('Gemini 紫水晶星标', 'Gemini Amethyst Star'))}">${renderGeminiStarSvg('mlab-gemini-star')}<span class="mlab-star-glint" aria-hidden="true"></span><span class="mlab-star-landing-ring" aria-hidden="true"></span></span><span class="mlab-cur-pill tone-coral" title="${esc(this.t('当前生效模型', 'Active model'))}"><span class="mlab-cur-sym tone-coral">Ne</span><span class="mlab-cur-name">Model Lab</span></span><span class="mlab-stability-pill is-calm">${this.t('稳定', 'Stable')}</span></div><div class="mlab-top-right"><span class="mlab-top-tip">${esc(topTip)}</span>${callbacks?.onClose ? `<button type="button" class="mlab-close-btn" title="${esc(this.t('收起', 'Close'))}">×</button>` : ''}
           </div>
         </div>
 
@@ -312,13 +291,7 @@ export class ModelLabWidget {
               <div class="mlab-recess-idle">
                 <div class="mlab-recess-head">
                   <div class="mlab-recess-brand">Model Lab</div>
-                  <span class="mlab-recess-heat-chip" data-heat="medium"><span class="mlab-heat-chip-k">${this.t('思考', 'Effort')}</span><span class="mlab-heat-chip-v">✦ Med · ${esc(heatCodexBadge('medium', this.locale))}</span></span>
-                </div>
-                <div class="mlab-recess-sub">${this.t('高亮元素绑定真实模型 · 催化剂或下方档位切思考等级', 'Glowing elements map to real models · Use catalysts or slider for thinking effort')}</div>
-                <div class="mlab-recess-legend" aria-hidden="true">
-                  <span class="mlab-legend-pill is-model"><i class="mlab-legend-box"></i>${this.t('核心模型', 'Models')}</span>
-                  <span class="mlab-legend-pill is-current"><i class="mlab-legend-star">✦</i>${this.t('当前生效', 'Active')}</span>
-                  <span class="mlab-legend-pill is-cat"><i class="mlab-legend-dot"></i>${this.t('思考催化剂', 'Catalysts')}</span>
+                  <span class="mlab-recess-heat-chip" data-heat="medium"><span class="mlab-heat-chip-k">${this.t('思考', 'Effort')}</span><span class="mlab-heat-chip-v">✦ Med · ${esc(heatCodexBadge('medium', this.locale))}</span></span></div><div class="mlab-recess-sub">${this.t('高亮元素绑定真实模型 · 催化剂或下方档位切思考等级', 'Glowing elements map to real models · Use catalysts or slider for thinking effort')}</div><div class="mlab-recess-legend" aria-hidden="true"><span class="mlab-legend-pill is-model"><i class="mlab-legend-box"></i>${this.t('核心模型', 'Models')}</span><span class="mlab-legend-pill is-current"><i class="mlab-legend-star">✦</i>${this.t('当前生效', 'Active')}</span><span class="mlab-legend-pill is-cat"><i class="mlab-legend-dot"></i>${this.t('思考催化剂', 'Catalysts')}</span>
                 </div>
               </div>
               <div class="mlab-bio-card" hidden></div>
@@ -336,61 +309,18 @@ export class ModelLabWidget {
           </div>
           <div class="mlab-controls">
             <div class="mlab-slots-line">
-              <div class="mlab-slots-row" aria-label="${esc(this.t('元素配方槽位', 'Element recipe slots'))}"></div>
-              <div class="mlab-target-preview" title="${esc(this.t('点击右下角按钮立即应用该模型与思考等级', 'Click the button to apply this model and effort'))}"></div>
-              <div class="mlab-utility-group">
-                <button type="button" class="mlab-chaos-btn" title="${esc(this.t('随机投入 6 颗不稳定元素触发炸炉彩蛋', 'Drop 6 unstable elements for an overload easter egg'))}">${this.t('乱配', 'Chaos')}</button>
-                <span class="mlab-utility-sep" aria-hidden="true"></span>
-                <button type="button" class="mlab-clear-btn" title="${esc(this.t('清空配方槽', 'Clear recipe slots'))}">${this.t('清空', 'Clear')}</button>
-              </div>
-            </div>
-            <div class="mlab-heat-row">
-              <div class="mlab-effort-deck" data-heat="medium" data-fx-paused="false">
-                <span class="mlab-effort-bolt" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/>
-                  </svg>
-                </span>
-                <div class="mlab-codex-slider" data-heat="medium" style="--slider-ratio:0.3333;--slider-progress:33.33%;">
-                  <div class="mlab-codex-aura" aria-hidden="true"></div>
-                  <div class="mlab-codex-track" aria-hidden="true">
-                    <div class="mlab-codex-fill">
-                      <div class="mlab-codex-aurora"></div>
-                      <div class="mlab-codex-stream"></div>
-                      <div class="mlab-codex-flow"></div>
-                      <div class="mlab-codex-flow mlab-codex-flow-b"></div>
-                      <div class="mlab-codex-stars">
-                        ${CODEX_STAR_SPECS.map(
+              <div class="mlab-slots-row" aria-label="${esc(this.t('元素配方槽位', 'Element recipe slots'))}"></div><div class="mlab-target-preview" title="${esc(this.t('点击右下角按钮立即应用该模型与思考等级', 'Click the button to apply this model and effort'))}"></div><div class="mlab-utility-group"><button type="button" class="mlab-chaos-btn" title="${esc(this.t('随机投入 6 颗不稳定元素触发炸炉彩蛋', 'Drop 6 unstable elements for an overload easter egg'))}">${this.t('乱配', 'Chaos')}</button><span class="mlab-utility-sep" aria-hidden="true"></span><button type="button" class="mlab-clear-btn" title="${esc(this.t('清空配方槽', 'Clear recipe slots'))}">${this.t('清空', 'Clear')}</button></div></div><div class="mlab-heat-row"><div class="mlab-effort-deck" data-heat="medium" data-fx-paused="false"><span class="mlab-effort-bolt" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 1.6L3.6 9h4.1l-1.1 5.4L12.4 7H8.3l1.1-5.4z"/></svg></span><div class="mlab-codex-slider" data-heat="medium" style="--slider-ratio:0.3333;--slider-progress:33.33%;"><div class="mlab-codex-aura" aria-hidden="true"></div><div class="mlab-codex-track" aria-hidden="true"><div class="mlab-codex-fill"><div class="mlab-codex-aurora"></div><div class="mlab-codex-stream"></div><div class="mlab-codex-flow"></div><div class="mlab-codex-flow mlab-codex-flow-b"></div><div class="mlab-codex-stars">${CODEX_STAR_SPECS.map(
                           (s) =>
                             `<span class="mlab-codex-star${s.bright ? ' is-bright' : ''}" style="left:${s.left};top:${s.top};width:${s.size}px;height:${s.size}px;--sd:${s.delay};--st:${s.dur};--sx:${s.dx}px;--sy:${s.dy}px;"></span>`
-                        ).join('')}
-                      </div>
-                    </div>
-                    <div class="mlab-codex-dots">
-                      ${HEAT_SPECS.map(
+                        ).join('')}</div></div><div class="mlab-codex-dots">${HEAT_SPECS.map(
                         (h, idx) =>
                           `<span class="mlab-codex-dot${idx <= 1 ? ' is-passed' : ''}${h.id === 'medium' ? ' is-active' : ''}" data-heat="${h.id}" style="--stop-ratio:${(idx / (HEAT_SPECS.length - 1)).toFixed(4)};"></span>`
-                      ).join('')}
-                    </div>
-                    <div class="mlab-codex-thumb">
-                      <span class="mlab-codex-thumb-ring"></span>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    class="mlab-effort-range"
-                    min="0"
-                    max="${HEAT_SPECS.length - 1}"
+                      ).join('')}</div><div class="mlab-codex-thumb"><span class="mlab-codex-thumb-ring"></span></div></div><input type="range" class="mlab-effort-range" min="0" max="${HEAT_SPECS.length - 1}"
                     step="1"
                     value="1"
                     aria-label="${esc(this.t('思考等级', 'Thinking effort'))}"
                     aria-valuetext="${esc(`${medSpec.label}: ${getHeatSpecDesc(medSpec, this.locale)}`)}"
-                  />
-                </div>
-                <button type="button" class="mlab-effort-name" title="${esc(this.t('点击循环切换思考等级', 'Click to cycle thinking effort'))}">Med</button>
-              </div>
-              <div class="mlab-action-col">
-                <button type="button" class="mlab-brew-btn" data-heat="medium">${esc(this.actionLabel)}</button>
+                  /></div><button type="button" class="mlab-effort-name" title="${esc(this.t('点击循环切换思考等级', 'Click to cycle thinking effort'))}">Med</button></div><div class="mlab-action-col"><button type="button" class="mlab-brew-btn" data-heat="medium">${esc(this.actionLabel)}</button>
               </div>
             </div>
           </div>
@@ -943,22 +873,7 @@ export class ModelLabWidget {
     this.setRecessIdleVisible(false);
     this.bioCardEl.hidden = false;
     this.bioCardEl.className = `mlab-bio-card ${toneClass}`;
-    this.bioCardEl.innerHTML = `
-      <div class="mlab-bio-badge ${toneClass}">
-        <span class="mlab-bio-z">${el.z}</span>
-        <span class="mlab-bio-sym">${el.symbol}</span>
-      </div>
-      <div class="mlab-bio-body">
-        <div class="mlab-bio-head">
-          <strong>${esc(getElementDisplayName(el, this.locale))}</strong>
-          ${isEn ? '' : `<span class="mlab-bio-en">${el.enName}</span>`}
-          <span class="mlab-bio-tag">${esc(getElementFamilyLabel(el, this.locale))}</span>
-          <span class="mlab-bio-mass">${el.mass}</span>
-        </div>
-        <div class="mlab-bio-intro">${esc(getElementIntro(el, this.locale))}</div>
-        ${extraLine}
-      </div>
-    `;
+    this.bioCardEl.innerHTML = `<div class="mlab-bio-badge ${toneClass}"><span class="mlab-bio-z">${el.z}</span><span class="mlab-bio-sym">${el.symbol}</span></div><div class="mlab-bio-body"><div class="mlab-bio-head"><strong>${esc(getElementDisplayName(el, this.locale))}</strong>${isEn ? '' : `<span class="mlab-bio-en">${el.enName}</span>`}<span class="mlab-bio-tag">${esc(getElementFamilyLabel(el, this.locale))}</span><span class="mlab-bio-mass">${el.mass}</span></div><div class="mlab-bio-intro">${esc(getElementIntro(el, this.locale))}</div>${extraLine}</div>`;
   }
 
   private triggerGridRipple(origin: ElementInfo): void {
@@ -1522,33 +1437,11 @@ export class ModelLabWidget {
     this.setRecessIdleVisible(false);
     this.switchHudEl.hidden = false;
     this.switchHudEl.className = 'mlab-switch-hud is-running';
-    this.switchHudEl.innerHTML = `
-      <div class="mlab-hud-badge tone-${outcome.tone}">
-        <span class="mlab-hud-sym">${esc(outcome.symbol)}</span>
-      </div>
-      <div class="mlab-hud-body">
-        <div class="mlab-hud-top">
-          <strong class="mlab-hud-name" title="${esc(outcome.name)}">${esc(outcome.name)}</strong>
-          <span class="mlab-hud-stage">${this.t('汇聚元素…', 'Channeling…')}</span>
-          <span class="mlab-hud-pct">0%</span>
-        </div>
-        <div class="mlab-hud-track">
-          <div class="mlab-hud-fill"></div>
-        </div>
-      </div>
-    `;
+    this.switchHudEl.innerHTML = `<div class="mlab-hud-badge tone-${outcome.tone}"><span class="mlab-hud-sym">${esc(outcome.symbol)}</span></div><div class="mlab-hud-body"><div class="mlab-hud-top"><strong class="mlab-hud-name" title="${esc(outcome.name)}">${esc(outcome.name)}</strong><span class="mlab-hud-stage">${this.t('汇聚元素…', 'Channeling…')}</span><span class="mlab-hud-pct">0%</span></div><div class="mlab-hud-track"><div class="mlab-hud-fill"></div></div></div>`;
 
     // 3. 底部目标预览区同步显示进度条与阶段提示
     this.targetPreviewEl.classList.add('is-switching');
-    this.targetPreviewEl.innerHTML = `
-      <div class="mlab-mini-prog">
-        <div class="mlab-mini-prog-top">
-          <span class="mlab-mini-prog-lbl">${this.t('切换中', 'Switching')} → ${esc(outcome.name)}</span>
-          <span class="mlab-mini-prog-pct">0%</span>
-        </div>
-        <div class="mlab-mini-prog-track"><div class="mlab-mini-prog-fill"></div></div>
-      </div>
-    `;
+    this.targetPreviewEl.innerHTML = `<div class="mlab-mini-prog"><div class="mlab-mini-prog-top"><span class="mlab-mini-prog-lbl">${this.t('切换中', 'Switching')} → ${esc(outcome.name)}</span><span class="mlab-mini-prog-pct">0%</span></div><div class="mlab-mini-prog-track"><div class="mlab-mini-prog-fill"></div></div></div>`;
 
     // 4. 切换按钮化身为实时填充进度胶囊
     this.brewBtnEl.classList.remove('is-done');
@@ -1779,13 +1672,7 @@ export class ModelLabWidget {
     const heatName = HEAT_SPECS.find((h) => h.id === outcome.appliedHeat)?.label || outcome.appliedHeat;
     const sub = customSub || this.t(`思考等级：${heatName}`, `Thinking effort: ${heatName}`);
 
-    this.toastEl.innerHTML = `
-      <div class="mlab-toast-badge tone-${outcome.tone}">${outcome.symbol}</div>
-      <div class="mlab-toast-copy">
-        <div class="mlab-toast-name">${esc(outcome.name)}</div>
-        <div class="mlab-toast-sub">${esc(sub)}</div>
-      </div>
-    `;
+    this.toastEl.innerHTML = `<div class="mlab-toast-badge tone-${outcome.tone}">${outcome.symbol}</div><div class="mlab-toast-copy"><div class="mlab-toast-name">${esc(outcome.name)}</div><div class="mlab-toast-sub">${esc(sub)}</div></div>`;
     this.toastEl.hidden = false;
     this.toastEl.classList.add('is-visible');
     window.setTimeout(() => {

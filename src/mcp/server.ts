@@ -807,7 +807,9 @@ export function boundDashboardStructuredContent(
   return slim;
 }
 
-if (IS_INTERNAL_WORKER) {
+if (process.env.AGY_PRISM_SERVER_NO_AUTOSTART === '1') {
+  // 单元测试直接导入纯函数时不启动 Stdio 监听循环
+} else if (IS_INTERNAL_WORKER) {
   // Prism 内部后台 CLI Worker 模式下零工具、零资源空桩，杜绝把 18+ MCP Schema 注入命名/桌宠/摘要上下文
   startStdioMcpServer({
     serverInfo: { name: 'agy-prism-suite-stub', version: PLUGIN_VERSION },

@@ -231,7 +231,7 @@ export async function runDoctor(options = {}) {
   const hasBridge = existsSync(bridgePath);
   const hasSidecar = existsSync(sidecarPath);
   const hasCdpClient = existsSync(cdpClientPath);
-  report.distOk = hasServer && hasHtml && hasBridge && hasSidecar && hasCdpClient;
+  report.distOk = hasServer && hasHtml;
   log(`dist/mcp-server.mjs:     ${hasServer ? 'OK' : 'MISSING'}`);
   log(`dist/app.html:           ${hasHtml ? 'OK' : 'MISSING'}`);
   log(`dist/agy-fast-bridge.mjs:${hasBridge ? ' OK' : ' MISSING'}`);

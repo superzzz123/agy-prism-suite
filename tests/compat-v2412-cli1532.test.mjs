@@ -1,0 +1,314 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { build } from 'esbuild';
+
+process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART = '1';
+process.env.AGY_PRISM_SERVER_NO_AUTOSTART = '1';
+process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = '1';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, '..');
+
+async function importTsModule(relPath) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-v2412-'));
+  const outFile = join(dir, 'mod.mjs');
+  await build({
+    entryPoints: [join(rootDir, relPath)],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    external: ['node:sqlite'],
+    outfile: outFile
+  });
+  const mod = await import(pathToFileURL(outFile).href);
+  return { mod, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('v2.41.2 模型与思考档：裸词 Extra 识别分组、Orchestrator 防误判与下划线单价边界', async () => {
+  const { mod: elMod, cleanup: c1 } = await importTsModule('src/shared/elements-catalog.ts');
+  const { mod: barMod, cleanup: c2 } = await importTsModule('src/cdp-layer/codex-effort-bar.ts');
+  const { mod: labMod, cleanup: c3 } = await importTsModule('src/app-ui/model-lab.ts');
+  const { mod: mascotMod, cleanup: c4 } = await importTsModule('src/core/mascot-assistant.ts');
+  const { mod: sqlMod, cleanup: c5 } = await importTsModule('src/core/sqlite-analytics.ts');
+  try {
+    const xhighSpec = elMod.HEAT_SPECS.find((h) => h.id === 'xhigh');
+    const highSpec = elMod.HEAT_SPECS.find((h) => h.id === 'high');
+    assert.equal(xhighSpec.matchRegex.test('Gemini 4 Neon (Extra)'), true);
+    assert.equal(xhighSpec.matchRegex.test('Gemini 4 Hydrogen Extra'), true);
+    assert.equal(highSpec.matchRegex.test('Gemini 4 Neon (Extra)'), false);
+
+    assert.equal(barMod.detectHeatLevelFromLabel('Gemini 4 Neon (Extra)'), 'xhigh');
+    assert.equal(barMod.detectHeatLevelFromLabel('Gemini 4 Hydrogen Extra'), 'xhigh');
+    assert.equal(barMod.normalizeModelFamilyKey('Gemini 4 Neon (Extra)'), 'Gemini 4 Neon');
+    assert.equal(barMod.normalizeModelFamilyKey('Gemini 4 Hydrogen Extra'), 'Gemini 4 Hydrogen');
+
+    const group = barMod.resolveCurrentModelEffortGroup(
+      [
+        { label: 'Gemini 4 Neon (Low)' },
+        { label: 'Gemini 4 Neon (Medium)' },
+        { label: 'Gemini 4 Neon (High)' },
+        { label: 'Gemini 4 Neon (Extra)' }
+      ],
+      'Gemini 4 Neon (Extra)'
+    );
+    assert.equal(group.familyLabel, 'Gemini 4 Neon');
+    assert.equal(group.currentHeat, 'xhigh');
+    assert.equal(group.variantByHeat.xhigh?.label, 'Gemini 4 Neon (Extra)');
+
+    // Orchestrator 标签带 (Extra) 不得被误判为子变体 'extra'
+    assert.equal(labMod.resolveOrchestratorSubVariant({ label: 'Orchestrator (Extra)', modelId: 'gemini-pro-orchestrator' }), 'carbon');
+
+    // 个人套餐仅含 Orchestrator (Argon) 时，桌宠最低成本模型不得误选 gemini-4-argon-low
+    const picked = mascotMod.selectCheapestFastCliModel(
+      {
+        models: [
+          { modelId: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)', state: 'available' },
+          { modelId: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', state: 'available' }
+        ]
+      },
+      'low'
+    );
+    assert.equal(picked, 'gemini-4-carbon-low');
+
+    // 下划线风格模型枚举名准确命中对应单价档位
+    assert.equal(sqlMod.resolveStaticModelPricing('MODEL_CLAUDE_OPUS_5_5').inputPerM, 15.0);
+    assert.equal(sqlMod.resolveStaticModelPricing('MODEL_CLAUDE_SONNET_5_5').inputPerM, 3.0);
+    assert.equal(sqlMod.resolveStaticModelPricing('MODEL_GEMINI_4_HYDROGEN_HIGH').inputPerM, 0.3);
+  } finally {
+    c1();
+    c2();
+    c3();
+    c4();
+    c5();
+  }
+});
+
+test('CLI 1.5.31 scratch 目录短路、URI 含 #/?/%XX 容错解码与 SQLite 摘要防旧值遮蔽', async () => {
+  const { mod: pathMod, cleanup: c1 } = await importTsModule('src/shared/path-key.ts');
+  const { mod: fileMod, cleanup: c2 } = await importTsModule('src/core/file-actions.ts');
+  try {
+    assert.equal(pathMod.isStandaloneScratchPath('/Users/demo/.gemini/antigravity/brain/abc-123/scratch'), true);
+    assert.equal(pathMod.isStandaloneScratchPath('C:\\Users\\demo\\.gemini\\antigravity-cli\\brain\\abc-123\\scratch'), true);
+    assert.equal(pathMod.isStandaloneScratchPath('/Users/demo/work/scratch'), false);
+
+    // 编码与未编码的 # / ? / % 路径均正确解析
+    assert.equal(
+      pathMod.parseFileUriToLocalPath('file:///Users/demo/c%23/100%25/SKILL.md')?.path,
+      '/Users/demo/c#/100%/SKILL.md'
+    );
+    assert.equal(
+      pathMod.parseFileUriToLocalPath('file:///Users/demo/C#/SKILL.md#L12')?.path,
+      '/Users/demo/C#/SKILL.md'
+    );
+    assert.equal(
+      pathMod.parseFileUriToLocalPath('file:///Users/demo/skills/SKILL.md?v=1')?.path,
+      '/Users/demo/skills/SKILL.md'
+    );
+    assert.equal(
+      pathMod.parseFileUriToLocalPath('file:///Users/demo/100%_raw/SKILL.md')?.path,
+      '/Users/demo/100%_raw/SKILL.md'
+    );
+    assert.deepEqual(
+      fileMod.normalizeLocalFilePath('file:///Users/demo/c%23/SKILL.md#L8', { platform: 'darwin', isWsl: false, isRemoteSsh: false, wslDistro: null }),
+      { path: '/Users/demo/c#/SKILL.md', line: 8, col: undefined }
+    );
+
+    // 源码核验：session-start、compact-rehydrate、sqlite-analytics 与 radar-service 均已接线
+    const startSrc = readFileSync(join(rootDir, 'src/hooks/session-start.ts'), 'utf8');
+    assert.match(startSrc, /isStandaloneScratchPath/);
+    const rehydrateSrc = readFileSync(join(rootDir, 'src/hooks/compact-rehydrate.ts'), 'utf8');
+    assert.match(rehydrateSrc, /isStandaloneScratchPath/);
+    const sqlSrc = readFileSync(join(rootDir, 'src/core/sqlite-analytics.ts'), 'utf8');
+    assert.match(sqlSrc, /Math\.max\(summary\?\.stepCount \?\? 0, parsed\.stepCount \?\? 0\)/);
+  } finally {
+    c1();
+    c2();
+  }
+});
+
+test('conflict-doctor 扫描官方 Theme Plugins（themes/*.json）与 skills.json / plugins.json 清单', async () => {
+  const { mod: docMod, cleanup } = await importTsModule('src/core/conflict-doctor.ts');
+  const sandbox = mkdtempSync(join(tmpdir(), 'agy-doc-v2412-'));
+  try {
+    const fakeHome = join(sandbox, 'home');
+    const pluginRoot = join(fakeHome, '.gemini', 'config', 'plugins', 'agy-prism-suite');
+    const themePluginDir = join(fakeHome, '.gemini', 'config', 'plugins', 'aurora-theme-pack');
+    const extSkillsRoot = join(fakeHome, 'team-skills', 'custom-lint');
+    const extPluginDir = join(fakeHome, 'team-plugins', 'ext-theme-plugin');
+    for (const d of [
+      pluginRoot,
+      join(themePluginDir, 'themes'),
+      extSkillsRoot,
+      join(extPluginDir, 'themes'),
+      join(extPluginDir, 'skills', 'ext-skill')
+    ]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(themePluginDir, 'plugin.json'), JSON.stringify({ name: 'aurora-theme-pack' }));
+    writeFileSync(join(themePluginDir, 'themes', 'aurora-dark.json'), JSON.stringify({ id: 'aurora-dark', mode: 'dark' }));
+    writeFileSync(join(extSkillsRoot, 'SKILL.md'), 'S'.repeat(240));
+    writeFileSync(join(extPluginDir, 'plugin.json'), JSON.stringify({ name: 'ext-theme-plugin' }));
+    writeFileSync(join(extPluginDir, 'themes', 'paper-light.json'), JSON.stringify({ id: 'paper-light', mode: 'light' }));
+    writeFileSync(join(extPluginDir, 'skills', 'ext-skill', 'SKILL.md'), 'E'.repeat(160));
+    // 全局 skills.json 与 plugins.json 使用 ~/ 路径并含 JSONC 注释与尾逗号
+    writeFileSync(
+      join(fakeHome, '.gemini', 'config', 'skills.json'),
+      `{\n  // external skills\n  "entries": [{ "path": "~/team-skills", }],\n}\n`
+    );
+    writeFileSync(
+      join(fakeHome, '.gemini', 'config', 'plugins.json'),
+      `{\n  "entries": [{ "path": "~/team-plugins/ext-theme-plugin", }],\n}\n`
+    );
+
+    const report = docMod.runConflictDoctor(pluginRoot, { homeDir: fakeHome, locale: 'zh-CN' });
+    assert.equal(report.themePluginCount, 2);
+    assert.ok(report.conflicts.some((c) => c.pluginName === 'aurora-theme-pack' && c.category === 'theme_overlap'));
+    assert.ok(report.conflicts.some((c) => c.pluginName === 'ext-theme-plugin' && c.category === 'theme_overlap'));
+    const names = report.skillFootprint.topSkills.map((s) => s.name);
+    assert.ok(names.includes('custom-lint'), '应解析 skills.json 中 ~/ 外部技能');
+    assert.ok(names.includes('ext-theme-plugin/ext-skill'), '应解析 plugins.json 中 ~/ 外部插件自带技能');
+  } finally {
+    cleanup();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('MCP App hideFloatingComposer、1MiB 载荷裁剪与 agy-fast-bridge Content-Length 双帧解析', async () => {
+  const { mod: bridgeMod, cleanup: c1 } = await importTsModule('src/mcp/agy-fast-bridge.ts');
+  const { mod: serverMod, cleanup: c2 } = await importTsModule('src/mcp/server.ts');
+  try {
+    // 1. open_prism_dashboard aux_pane 声明 hideFloatingComposer: true
+    const serverSrc = readFileSync(join(rootDir, 'src/mcp/server.ts'), 'utf8');
+    assert.match(serverSrc, /\{\s*type:\s*'aux_pane',\s*title:\s*'Prism Suite',\s*hideFloatingComposer:\s*true\s*\}/);
+
+    // 2. 超 1 MiB 载荷被裁剪至安全阈值内
+    const hugeTurns = Array.from({ length: 300 }, (_, i) => ({
+      index: i,
+      userText: 'U'.repeat(2500),
+      assistantText: 'A'.repeat(2500),
+      tokens: 100
+    }));
+    const trimmed = serverMod.boundDashboardStructuredContent(
+      {
+        mode: 'dashboard',
+        activeSession: {
+          conversationId: 'c1',
+          allTurns: hugeTurns,
+          recentTurns: hugeTurns.slice(-18),
+          turnSummaries: Array.from({ length: 80 }, (_, i) => ({ turnIndex: i, summary: 'X'.repeat(400) }))
+        },
+        pluginUpdateCachedCheck: {
+          ok: true,
+          summaryMarkdown: 'R'.repeat(50_000),
+          entries: Array.from({ length: 20 }, (_, i) => ({ version: `0.${i}.0`, body: 'B'.repeat(4000) }))
+        },
+        hookAudits: Array.from({ length: 25 }, (_, i) => ({ tsMs: i, detail: 'D'.repeat(2000) }))
+      },
+      200_000
+    );
+    assert.ok(Buffer.byteLength(JSON.stringify(trimmed), 'utf8') <= 200_000, '超限 structuredContent 必须被安全裁剪');
+
+    // 3. agy-fast-bridge 双帧解析器：完整解出分片 Content-Length 帧与 NDJSON 帧
+    const received = [];
+    const parser = bridgeMod.createBridgeFrameParser((msg, _raw, mode) => {
+      received.push({ msg, mode });
+    });
+    const framed = bridgeMod.encodeBridgeFrame({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'apply_edits' } }, 'content-length');
+    parser.push(framed.subarray(0, 12));
+    parser.push(framed.subarray(12));
+    parser.push(bridgeMod.encodeBridgeFrame({ jsonrpc: '2.0', id: 8, method: 'tools/list' }, 'ndjson'));
+    assert.equal(received.length, 2);
+    assert.equal(received[0].mode, 'content-length');
+    assert.equal(received[0].msg.params.name, 'apply_edits');
+    assert.equal(received[1].mode, 'ndjson');
+    assert.equal(received[1].msg.method, 'tools/list');
+  } finally {
+    c1();
+    c2();
+  }
+});
+
+test('Layer 2 v2.41.2：官方主题壁纸探测、配额刷新防误触发、DomTurbo 折叠解锁与简繁词条补齐', async () => {
+  const { mod: fxMod, cleanup: c1 } = await importTsModule('src/cdp-layer/prism-fx.ts');
+  const { mod: selMod, cleanup: c2 } = await importTsModule('src/cdp-layer/host-selectors.ts');
+  const { mod: regMod, cleanup: c3 } = await importTsModule('src/i18n/registry.ts');
+  const { mod: sidecarMod, cleanup: c4 } = await importTsModule('src/cdp-layer/sidecar.ts');
+  try {
+    // 1. 官方 Theme Plugin 样式变量（含 --home-glow 与 --background）及壁纸 DOM 探测
+    const seedDoc = {
+      documentElement: { getAttribute: () => null },
+      body: { getAttribute: () => null },
+      head: {
+        children: [
+          {
+            tagName: 'STYLE',
+            id: '',
+            textContent: ':root { --background: #fafafa; --home-glow: rgba(120,180,255,0.2); }',
+            hasAttribute: () => false,
+            getAttribute: () => null
+          }
+        ]
+      },
+      querySelector: () => ({ closest: () => null })
+    };
+    assert.deepEqual(fxMod.detectHostPluginThemeOverlay(seedDoc), { active: true, mode: 'light', hasWallpaper: true });
+
+    // 2. 配额刷新控件：放行通知横幅中的 Refresh，拒绝普通 MCP 对话框中的 Refresh
+    const mkDialogBtn = (dialogText, role = 'dialog') => {
+      const btn = {
+        tagName: 'BUTTON',
+        textContent: 'Refresh',
+        getAttribute: () => null,
+        closest(sel) {
+          if (sel.includes('agy-prism')) return null;
+          if (sel.includes('button')) return btn;
+          if (sel.includes(`[role="${role}"]`)) return { textContent: dialogText };
+          return null;
+        }
+      };
+      return btn;
+    };
+    assert.equal(selMod.isHostQuotaRefreshControl(mkDialogBtn('MCP Servers list and status', 'dialog')), false);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkDialogBtn('Google AI Pro quota usage', 'dialog')), true);
+    assert.equal(selMod.isHostQuotaRefreshControl(mkDialogBtn('Quota warning', 'alert')), true);
+
+    // 3. DomTurbo 单卡点击解锁接线、捕获阶段配额刷新监听与 Sidecar MDM 策略函数校验
+    const turboSrc = readFileSync(join(rootDir, 'src/cdp-layer/dom-turbo.ts'), 'utf8');
+    assert.match(turboSrc, /onFoldedCardClick/);
+    assert.match(turboSrc, /elicitation/);
+    const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
+    assert.match(clientSrc, /addListener\(document, 'click', onHostQuotaRefreshClick, \{ capture: true, passive: true \}\)/);
+    assert.equal(typeof sidecarMod.readManagedAdminPolicy, 'function');
+
+    // 4. 新增简繁宿主汉化词条验证
+    const zhCN = regMod.getLocalePack('zh-CN');
+    const zhTW = regMod.getLocalePack('zh-TW');
+    const pairs = [
+      ['Preparing tool calls', '正在准备工具调用', '正在準備工具呼叫'],
+      ['Preparing 4 tool calls', '正在准备 4 个工具调用', '正在準備 4 個工具呼叫'],
+      ['Show tool arguments', '展开工具参数', '展開工具參數'],
+      ['Hide tool arguments', '收起工具参数', '收合工具參數'],
+      ['Decline', '拒绝', '拒絕'],
+      [
+        'Connection lost. Showing the last loaded version while reconnecting…',
+        '连接已断开，重连期间继续显示上次加载的内容…',
+        '連線已中斷，重新連線期間持續顯示上次載入的版本…'
+      ],
+      ['Strong contrast', '高对比度', '高對比度'],
+      ['Wallpaper', '壁纸', '桌布']
+    ];
+    for (const [enText, cn, tw] of pairs) {
+      assert.equal(regMod.translateHostText(enText, zhCN), cn, `zh-CN 缺失: ${enText}`);
+      assert.equal(regMod.translateHostText(enText, zhTW), tw, `zh-TW 缺失: ${enText}`);
+    }
+  } finally {
+    c1();
+    c2();
+    c3();
+    c4();
+  }
+});

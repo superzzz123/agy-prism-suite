@@ -8,6 +8,11 @@
 
 <!-- 提交新功能、优化或修复时，请在下方对应分类补充更新条目 -->
 ### 新增
+- **Antigravity App v2.41.2 & CLI v1.5.31–1.5.32 专项适配**：
+  - **模型思考档与编排器识别**：全链路支持第四档思考等级裸词 `Extra` / `(Extra)`（Model Lab、原生下拉思考条与模型切换同步归并至 `xhigh`），补齐 `Orchestrator` 子变体配额族归属与下拉探测，修复桌宠选模在个人套餐下误把 `Orchestrator (Argon)` 当作独立模型的问题，静态定价兼容下划线风格模型枚举。
+  - **Hooks、SQLite、路径解码与诊断增强**：`session-start` / `compact-rehydrate` 自动短路并排除 CLI v1.5.31 无工作区对话默认的 `scratch/` 隔离目录，后台自动命名子进程改用 `tmpdir()` 工作目录；SQLite 与任务雷达步数/时间改取摘要与单会话库最大值防止索引延迟更新遮蔽最新进度；`file://` URI 解码兼容含 `#`/`?`/`%XX` 的路径；冲突诊断新增官方 Theme Plugins（`themes/*.json`）与 `skills.json` / `plugins.json`（含 `~/`、`inherits`、`entries`）扫描。
+  - **MCP App、桥接协议与权限加固**：`aux_pane` 入口启用 `hideFloatingComposer: true` 防止最大化侧栏时悬浮输入框遮挡 Model Lab 底边；`open_prism_dashboard` 增加 1 MiB 轨迹步载荷体积裁剪保护；`agy-fast-bridge` 升级为 NDJSON + `Content-Length` 双帧协议解析并透传 `AGY_FAST_TOOL_LOADING`；软链安装与 Git 自更新同步强制 `mcp_config.json` 0600 权限，补全 `plugin.json` 3 条推荐提示。
+  - **Layer 2 主题壁纸礼让、折叠解锁、MDM 感知与简繁汉化**：扩充官方 Theme Plugins 变量与壁纸层（`wallpapers.home` / `chat` / `chatColumn`）探测、暂停双层氛围壁纸叠加并保护首页壁纸不被工作台隐藏；配额刷新委托改为捕获阶段并收紧泛化对话框防误触发；DomTurbo 保护 MCP 询问表单并支持点击已折叠历史卡片单卡解锁；Sidecar 只读感知 MDM 企业策略（`admin_settings.json`）避免盲目重启熔断，补全 `Preparing tool calls`、`Show tool arguments`、`Decline`、断连保活横幅、高对比度与壁纸等简繁词条。
 - **回复底栏单轮耗时与 Token 分项统计**：在 Layer 2 桌面增强层每轮助手回复底部的原生操作栏右侧（紧跟「X 分钟前」）自动挂载轻量分项统计微标（展示端到端总耗时、总输入 `↑` / 总输出 `↓` 与 Prompt 缓存命中率，本轮派发的子代理及递归孙子代理消耗自动合并计入总消耗）；悬停或键盘聚焦弹出 100% 实底光学浮层，完整细拆端到端耗时 vs 纯模型耗时/工具等待、TTFT/TPS、Token 四分项以及主对话与各子代理拆解，切回历史对话或重启后可从本地只读 SQLite 自动回填，并在「偏好设置 → 桌面增强」提供独立开关（`layer2Cdp.turnStats`）。
 - **Antigravity App v2.41.1 & CLI v1.5.30 专项适配**：
   - **Layer 2 桌面增强与宿主联动**：新对话页展开右侧 Side Panel 时自动扣减可用舞台宽度并复用单实例 `ResizeObserver` 同步工作台定位；修复原生 Context/Quota 指示器在缩放后降档避让失效的问题，扩充企业版 `context-window` 指示器探测与输入框顶部胶囊避让；检测到宿主官方插件主题覆盖层（overlay）时自动礼让并在退出后还原，同步加固暗亮亮度兜底；回复底栏单轮统计微标新增 SQLite 延迟刷盘阶梯重试（命中即停）；被动联动宿主手动刷新套餐/配额按钮穿透 15s 缓存，放行模型触发器嵌套子按钮与插件卡片/内联交互组件，扩展低频弹窗属性避让并补齐 v2.41.1 及繁体高频宿主汉化词条。

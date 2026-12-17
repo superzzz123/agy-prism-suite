@@ -241,19 +241,14 @@ function renderCacheRingSvg(ratio: number): string {
   const circ = 2 * Math.PI * r;
   const dash = safe * circ;
   const color = safe >= 0.75 ? '#10b981' : safe >= 0.45 ? '#0ea5e9' : '#f59e0b';
-  return `
-    <svg class="fb-ring-svg" viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">
-      <circle cx="22" cy="22" r="${r}" fill="none" stroke="var(--p-surface-3)" stroke-width="4.5" />
-      <circle
-        cx="22" cy="22" r="${r}"
+  return `<svg class="fb-ring-svg" viewBox="0 0 44 44" width="44" height="44" aria-hidden="true"><circle cx="22" cy="22" r="${r}" fill="none" stroke="var(--p-surface-3)" stroke-width="4.5" /><circle cx="22" cy="22" r="${r}"
         fill="none"
         stroke="${color}"
         stroke-width="4.5"
         stroke-linecap="round"
         stroke-dasharray="${dash.toFixed(2)} ${circ.toFixed(2)}"
         transform="rotate(-90 22 22)"
-      />
-    </svg>`;
+      /></svg>`;
 }
 
 function renderKpiCards(
@@ -273,56 +268,27 @@ function renderKpiCards(
       ? t(`非压缩失配 ${m.cacheMissAttribution.total} 次`, `${m.cacheMissAttribution.total} non-compaction misses`)
       : t('缓存前缀保持稳定', 'Cache prefix stable');
 
-  return `
-    <div class="fb-kpi-grid">
-      <div class="fb-kpi-card">
-        <div class="fb-kpi-top">
-          <span class="fb-kpi-label">${t('提速会话覆盖', 'Accelerated coverage')}</span>
-          <span class="fb-kpi-tag mono">${fmtPct(covRatio, 0)}</span>
-        </div>
-        <div class="fb-kpi-value mono">${m.sessionsWithAgyFast}<span class="fb-kpi-unit">${t(` / ${m.sessions} 会话`, ` / ${m.sessions} chats`)}</span></div>
-        <div class="fb-mini-track" aria-hidden="true">
-          <span class="fb-mini-fill is-indigo" style="--pct:${(clampRatio(covRatio) * 100).toFixed(1)}%"></span>
-        </div>
-        <div class="fb-kpi-sub">${t(`启动快照命中 ${m.sessionsWithSnapshot}/${m.sessions}`, `Snapshot hits ${m.sessionsWithSnapshot}/${m.sessions}`)}</div>
+  return `<div class="fb-kpi-grid"><div class="fb-kpi-card"><div class="fb-kpi-top"><span class="fb-kpi-label">${t('提速会话覆盖', 'Accelerated coverage')}</span><span class="fb-kpi-tag mono">${fmtPct(covRatio, 0)}</span></div><div class="fb-kpi-value mono">${m.sessionsWithAgyFast}<span class="fb-kpi-unit">${t(` / ${m.sessions} 会话`, ` / ${m.sessions} chats`)}</span></div><div class="fb-mini-track" aria-hidden="true"><span class="fb-mini-fill is-indigo" style="--pct:${(clampRatio(covRatio) * 100).toFixed(1)}%"></span></div><div class="fb-kpi-sub">${t(`启动快照命中 ${m.sessionsWithSnapshot}/${m.sessions}`, `Snapshot hits ${m.sessionsWithSnapshot}/${m.sessions}`)}</div>
       </div>
 
       <div class="fb-kpi-card">
         <div class="fb-kpi-top">
-          <span class="fb-kpi-label">${t('有效吞吐速率', 'Effective throughput')}</span>
-          ${
+          <span class="fb-kpi-label">${t('有效吞吐速率', 'Effective throughput')}</span>${
             tpsDelta && tpsDelta.label !== '—'
               ? `<span class="fb-delta is-${tpsDelta.tone} mono">${esc(tpsDelta.label)}</span>`
               : `<span class="fb-kpi-tag mono">${t(`${m.llmTurns} 轮`, `${m.llmTurns} turns`)}</span>`
-          }
-        </div>
-        <div class="fb-kpi-value mono">${m.effectiveTps.toFixed(1)}<span class="fb-kpi-unit"> tok/s</span></div>
-        <div class="fb-kpi-sub">${t(`输出 ${fmtCompactNum(m.totalOutputTokens)} tok · ${m.llmTurns} 轮对话`, `Output ${fmtCompactNum(m.totalOutputTokens)} tok · ${m.llmTurns} turns`)}</div>
+          }</div><div class="fb-kpi-value mono">${m.effectiveTps.toFixed(1)}<span class="fb-kpi-unit"> tok/s</span></div><div class="fb-kpi-sub">${t(`输出 ${fmtCompactNum(m.totalOutputTokens)} tok · ${m.llmTurns} 轮对话`, `Output ${fmtCompactNum(m.totalOutputTokens)} tok · ${m.llmTurns} turns`)}</div>
       </div>
 
       <div class="fb-kpi-card fb-kpi-card-ring">
         <div class="fb-kpi-ring-text">
           <div class="fb-kpi-top">
-            <span class="fb-kpi-label">${t('Prompt 缓存命中', 'Prompt cache hit')}</span>
-          </div>
-          <div class="fb-kpi-value mono">${fmtPct(m.avgCacheHitRate)}</div>
-          <div class="fb-kpi-sub">${esc(cacheSub)}</div>
-        </div>
-        ${renderCacheRingSvg(m.avgCacheHitRate)}
+            <span class="fb-kpi-label">${t('Prompt 缓存命中', 'Prompt cache hit')}</span></div><div class="fb-kpi-value mono">${fmtPct(m.avgCacheHitRate)}</div><div class="fb-kpi-sub">${esc(cacheSub)}</div></div>${renderCacheRingSvg(m.avgCacheHitRate)}
       </div>
 
       <div class="fb-kpi-card">
         <div class="fb-kpi-top">
-          <span class="fb-kpi-label">${t('多工具并行批处理率', 'Parallel batch rate')}</span>
-          <span class="fb-kpi-tag mono">${t(`单调 ${fmtPct(m.singleToolTurnRatio, 0)}`, `Single ${fmtPct(m.singleToolTurnRatio, 0)}`)}</span>
-        </div>
-        <div class="fb-kpi-value mono">${fmtPct(batchEff)}</div>
-        <div class="fb-mini-track" aria-hidden="true">
-          <span class="fb-mini-fill is-emerald" style="--pct:${(clampRatio(batchEff) * 100).toFixed(1)}%"></span>
-        </div>
-        <div class="fb-kpi-sub">${t(`${m.totalToolCalls} 次工具调用 · 串行多余 ${m.consecutiveSingleChainsExtraTurns} 轮`, `${m.totalToolCalls} tool calls · ${m.consecutiveSingleChainsExtraTurns} extra serial turns`)}</div>
-      </div>
-    </div>`;
+          <span class="fb-kpi-label">${t('多工具并行批处理率', 'Parallel batch rate')}</span><span class="fb-kpi-tag mono">${t(`单调 ${fmtPct(m.singleToolTurnRatio, 0)}`, `Single ${fmtPct(m.singleToolTurnRatio, 0)}`)}</span></div><div class="fb-kpi-value mono">${fmtPct(batchEff)}</div><div class="fb-mini-track" aria-hidden="true"><span class="fb-mini-fill is-emerald" style="--pct:${(clampRatio(batchEff) * 100).toFixed(1)}%"></span></div><div class="fb-kpi-sub">${t(`${m.totalToolCalls} 次工具调用 · 串行多余 ${m.consecutiveSingleChainsExtraTurns} 轮`, `${m.totalToolCalls} tool calls · ${m.consecutiveSingleChainsExtraTurns} extra serial turns`)}</div></div></div>`;
 }
 
 function renderTimeBreakdown(m: AgyFastBenchmarkMetrics, locale?: string): string {
@@ -347,32 +313,11 @@ function renderTimeBreakdown(m: AgyFastBenchmarkMetrics, locale?: string): strin
   const legendItems = segs
     .map((s) => {
       const pct = total > 0 ? (s.sec / total) * 100 : 0;
-      return `
-        <span class="fb-legend-item">
-          <i class="fb-dot ${s.cls}" aria-hidden="true"></i>
-          <span>${s.label}</span>
-          <strong class="mono">${fmtDurationSec(s.sec)}</strong>
-          <span class="fb-legend-pct mono">(${pct.toFixed(1)}%)</span>
-        </span>`;
+      return `<span class="fb-legend-item"><i class="fb-dot ${s.cls}" aria-hidden="true"></i><span>${s.label}</span><strong class="mono">${fmtDurationSec(s.sec)}</strong><span class="fb-legend-pct mono">(${pct.toFixed(1)}%)</span></span>`;
     })
     .join('');
 
-  return `
-    <div class="fb-block">
-      <div class="fb-block-head">
-        <span class="fb-block-title">${t('活跃耗时结构拆解', 'Active time breakdown')}</span>
-        <span class="fb-block-meta mono">${t(`总活跃 ${fmtDurationSec(m.activeTimeSec)} · 均上下文 ${fmtCompactNum(m.avgContextTokens)} tok`, `Active ${fmtDurationSec(m.activeTimeSec)} · Avg ctx ${fmtCompactNum(m.avgContextTokens)} tok`)}</span>
-      </div>
-      <div class="fb-stack-bar" role="img" aria-label="${t(`活跃耗时构成：模型等待 ${fmtDurationSec(m.llmTimeSec)}，流式缓冲 ${fmtDurationSec(m.streamWaitSec)}，工具执行 ${fmtDurationSec(m.toolExecTimeSec)}`, `Active time: model ${fmtDurationSec(m.llmTimeSec)}, buffer ${fmtDurationSec(m.streamWaitSec)}, tools ${fmtDurationSec(m.toolExecTimeSec)}`)}">
-        ${barParts}
-      </div>
-      <div class="fb-legend-row">${legendItems}</div>
-      <div class="fb-foot-pills">
-        <span class="fb-pill">${t('高上下文', 'High context')} (&ge;150K) <strong class="mono">${fmtPct(m.over150kContextRatio)}</strong></span>
-        <span class="fb-pill">${t('轮次间隔', 'Turn gap')} &gt;60s <strong class="mono">${fmtPct(m.over60sGapRatio)}</strong></span>
-        <span class="fb-pill">${t('工具轮次', 'Tool turns')} <strong class="mono">${m.toolTurns} / ${m.llmTurns}</strong></span>
-      </div>
-    </div>`;
+  return `<div class="fb-block"><div class="fb-block-head"><span class="fb-block-title">${t('活跃耗时结构拆解', 'Active time breakdown')}</span><span class="fb-block-meta mono">${t(`总活跃 ${fmtDurationSec(m.activeTimeSec)} · 均上下文 ${fmtCompactNum(m.avgContextTokens)} tok`, `Active ${fmtDurationSec(m.activeTimeSec)} · Avg ctx ${fmtCompactNum(m.avgContextTokens)} tok`)}</span></div><div class="fb-stack-bar" role="img" aria-label="${t(`活跃耗时构成：模型等待 ${fmtDurationSec(m.llmTimeSec)}，流式缓冲 ${fmtDurationSec(m.streamWaitSec)}，工具执行 ${fmtDurationSec(m.toolExecTimeSec)}`, `Active time: model ${fmtDurationSec(m.llmTimeSec)}, buffer ${fmtDurationSec(m.streamWaitSec)}, tools ${fmtDurationSec(m.toolExecTimeSec)}`)}">${barParts}</div><div class="fb-legend-row">${legendItems}</div><div class="fb-foot-pills"><span class="fb-pill">${t('高上下文', 'High context')} (&ge;150K) <strong class="mono">${fmtPct(m.over150kContextRatio)}</strong></span><span class="fb-pill">${t('轮次间隔', 'Turn gap')} &gt;60s <strong class="mono">${fmtPct(m.over60sGapRatio)}</strong></span><span class="fb-pill">${t('工具轮次', 'Tool turns')} <strong class="mono">${m.toolTurns} / ${m.llmTurns}</strong></span></div></div>`;
 }
 
 function renderToolDistribution(m: AgyFastBenchmarkMetrics, locale?: string): string {
@@ -393,17 +338,7 @@ function renderToolDistribution(m: AgyFastBenchmarkMetrics, locale?: string): st
     .map((r) => {
       const widthPct = r.count > 0 ? Math.max(6, (r.count / maxCount) * 100) : 0;
       const sharePct = fastTotal > 0 ? (r.count / fastTotal) * 100 : 0;
-      return `
-        <div class="fb-tool-row">
-          <div class="fb-tool-name">
-            <span class="mono">${r.name}</span>
-            <span class="fb-tool-zh">${r.zh}</span>
-          </div>
-          <div class="fb-tool-bar-track" aria-hidden="true">
-            <span class="fb-tool-bar-fill ${r.cls}" style="--pct:${widthPct.toFixed(1)}%"></span>
-          </div>
-          <div class="fb-tool-val mono">${r.count}<span class="fb-tool-pct">${r.count > 0 ? ` (${sharePct.toFixed(0)}%)` : ''}</span></div>
-        </div>`;
+      return `<div class="fb-tool-row"><div class="fb-tool-name"><span class="mono">${r.name}</span><span class="fb-tool-zh">${r.zh}</span></div><div class="fb-tool-bar-track" aria-hidden="true"><span class="fb-tool-bar-fill ${r.cls}" style="--pct:${widthPct.toFixed(1)}%"></span></div><div class="fb-tool-val mono">${r.count}<span class="fb-tool-pct">${r.count > 0 ? ` (${sharePct.toFixed(0)}%)` : ''}</span></div></div>`;
     })
     .join('');
 
@@ -413,18 +348,7 @@ function renderToolDistribution(m: AgyFastBenchmarkMetrics, locale?: string): st
   ];
   if (m.agyCliCalls > 0) dispatchParts.push(`CLI ${m.agyCliCalls}`);
 
-  return `
-    <div class="fb-block">
-      <div class="fb-block-head">
-        <span class="fb-block-title">${t('agy-fast 5 合 1 工具分布', 'agy-fast 5-in-1 tool distribution')}</span>
-        <span class="fb-block-meta mono">${t(`共 ${fastTotal} 次（占总调用 ${fmtPct(shareOfAll, 0)}）`, `${fastTotal} calls (${fmtPct(shareOfAll, 0)} of total)`)}</span>
-      </div>
-      <div class="fb-tool-bars">${barsHtml}</div>
-      <div class="fb-foot-pills">
-        <span class="fb-pill">${t('调用通道：', 'Dispatch: ')}<strong class="mono">${dispatchParts.join(' · ')}</strong></span>
-        ${m.swarmWorkerSessions > 0 ? `<span class="fb-pill">${t('Swarm 覆盖', 'Swarm coverage')} <strong class="mono">${m.swarmWorkerSessionsWithAgyFast}/${m.swarmWorkerSessions}</strong></span>` : ''}
-      </div>
-    </div>`;
+  return `<div class="fb-block"><div class="fb-block-head"><span class="fb-block-title">${t('agy-fast 5 合 1 工具分布', 'agy-fast 5-in-1 tool distribution')}</span><span class="fb-block-meta mono">${t(`共 ${fastTotal} 次（占总调用 ${fmtPct(shareOfAll, 0)}）`, `${fastTotal} calls (${fmtPct(shareOfAll, 0)} of total)`)}</span></div><div class="fb-tool-bars">${barsHtml}</div><div class="fb-foot-pills"><span class="fb-pill">${t('调用通道：', 'Dispatch: ')}<strong class="mono">${dispatchParts.join(' · ')}</strong></span>${m.swarmWorkerSessions > 0 ? `<span class="fb-pill">${t('Swarm 覆盖', 'Swarm coverage')} <strong class="mono">${m.swarmWorkerSessionsWithAgyFast}/${m.swarmWorkerSessions}</strong></span>` : ''}</div></div>`;
 }
 
 function renderHealthDiagnostics(m: AgyFastBenchmarkMetrics, esc: (s: string) => string, locale?: string): string {
@@ -570,54 +494,15 @@ function renderSplitComparisonTable(report: AgyFastBenchmarkSplitReport, esc: (s
     }
   ];
 
-  return `
-    <div class="fb-block">
-      <div class="fb-compare-wrap" tabindex="0" role="region" aria-labelledby="fb-compare-caption">
-        <table class="fb-compare-table">
-          <caption id="fb-compare-caption" class="fb-caption">
-            <span>${t('启用 agy-fast vs 未启用对比', 'agy-fast enabled vs disabled')}</span>
-            <span class="fb-caption-meta">${hasBoth ? t(`已启用 ${wf.sessions} 会话 · 未启用 ${wo.sessions} 会话`, `${wf.sessions} enabled · ${wo.sessions} disabled`) : t('当前窗口内仅命中单一分组，无法计算组间变化率', 'Only one group found in window; delta unavailable')}</span>
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">${t('关键指标', 'Metric')}</th>
-              <th scope="col">${t('全部样本', 'All samples')}</th>
-              <th scope="col">${t('未启用', 'Disabled')}</th>
-              <th scope="col">${t('已启用 agy-fast', 'agy-fast enabled')}</th>
-              <th scope="col">${t('对比变化', 'Delta')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows
+  return `<div class="fb-block"><div class="fb-compare-wrap" tabindex="0" role="region" aria-labelledby="fb-compare-caption"><table class="fb-compare-table"><caption id="fb-compare-caption" class="fb-caption"><span>${t('启用 agy-fast vs 未启用对比', 'agy-fast enabled vs disabled')}</span><span class="fb-caption-meta">${hasBoth ? t(`已启用 ${wf.sessions} 会话 · 未启用 ${wo.sessions} 会话`, `${wf.sessions} enabled · ${wo.sessions} disabled`) : t('当前窗口内仅命中单一分组，无法计算组间变化率', 'Only one group found in window; delta unavailable')}</span></caption><thead><tr><th scope="col">${t('关键指标', 'Metric')}</th><th scope="col">${t('全部样本', 'All samples')}</th><th scope="col">${t('未启用', 'Disabled')}</th><th scope="col">${t('已启用 agy-fast', 'agy-fast enabled')}</th><th scope="col">${t('对比变化', 'Delta')}</th></tr></thead><tbody>${rows
               .map(
-                (r) => `
-              <tr>
-                <th scope="row">${esc(r.label)}</th>
-                <td class="mono">${esc(r.overall)}</td>
-                <td class="mono">${esc(r.without)}</td>
-                <td class="mono">${esc(r.withFast)}</td>
-                <td><span class="fb-delta is-${r.delta.tone} mono">${esc(r.delta.label)}</span></td>
-              </tr>`
+                (r) => `<tr><th scope="row">${esc(r.label)}</th><td class="mono">${esc(r.overall)}</td><td class="mono">${esc(r.without)}</td><td class="mono">${esc(r.withFast)}</td><td><span class="fb-delta is-${r.delta.tone} mono">${esc(r.delta.label)}</span></td></tr>`
               )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>`;
+              .join('')}</tbody></table></div></div>`;
 }
 
 function renderBenchmarkLoading(recent: number, locale?: string): string {
-  return `
-    <div class="fb-loading" role="status" aria-live="polite">
-      <div class="fb-loading-bar" aria-hidden="true"><span></span></div>
-      <div class="fb-loading-text">${pickLocaleText(locale, `正在离线扫描最近 ${recent} 个会话并聚合可视化基准指标...`, `Scanning the last ${recent} sessions offline for benchmark metrics...`)}</div>
-      <div class="fb-skeleton-grid" aria-hidden="true">
-        <div class="fb-skeleton-box"></div>
-        <div class="fb-skeleton-box"></div>
-        <div class="fb-skeleton-box"></div>
-        <div class="fb-skeleton-box"></div>
-      </div>
-    </div>`;
+  return `<div class="fb-loading" role="status" aria-live="polite"><div class="fb-loading-bar" aria-hidden="true"><span></span></div><div class="fb-loading-text">${pickLocaleText(locale, `正在离线扫描最近 ${recent} 个会话并聚合可视化基准指标...`, `Scanning the last ${recent} sessions offline for benchmark metrics...`)}</div><div class="fb-skeleton-grid" aria-hidden="true"><div class="fb-skeleton-box"></div><div class="fb-skeleton-box"></div><div class="fb-skeleton-box"></div><div class="fb-skeleton-box"></div></div></div>`;
 }
 
 function renderStatusBanner(
@@ -631,11 +516,7 @@ function renderStatusBanner(
     : tone === 'error'
       ? pickLocaleText(locale, '异常', 'Error')
       : pickLocaleText(locale, '处理中', 'Working');
-  return `
-    <div class="fb-status-banner is-${tone}" role="status" aria-live="polite">
-      <span class="fb-status-pill is-${tone}">${badgeText}</span>
-      <span class="fb-status-msg">${esc(text)}</span>
-    </div>`;
+  return `<div class="fb-status-banner is-${tone}" role="status" aria-live="polite"><span class="fb-status-pill is-${tone}">${badgeText}</span><span class="fb-status-msg">${esc(text)}</span></div>`;
 }
 
 export function renderFastActionPanelContent(
@@ -655,12 +536,10 @@ export function renderFastActionPanelContent(
       : '';
 
   const recentSwitcher = isBench
-    ? `<div class="fb-recent-group" role="group" aria-label="${esc(t('采样会话数量', 'Sample session count'))}">
-        ${BENCH_RECENT_PRESETS.map(
+    ? `<div class="fb-recent-group" role="group" aria-label="${esc(t('采样会话数量', 'Sample session count'))}">${BENCH_RECENT_PRESETS.map(
           (n) =>
             `<button type="button" class="fb-recent-btn${recent === n ? ' is-active' : ''}" data-bench-recent="${n}"${state.running ? ' disabled' : ''}>${t(`近 ${n}`, `Last ${n}`)}</button>`
-        ).join('')}
-      </div>`
+        ).join('')}</div>`
     : '';
 
   let bodyHtml = '';
@@ -677,34 +556,15 @@ export function renderFastActionPanelContent(
         locale
       );
     } else {
-      bodyHtml = `
-        <div id="fast-action-out" class="fb-dashboard">
-          ${renderKpiCards(state.benchmark, esc, locale)}
-          ${renderTimeBreakdown(state.benchmark.overall, locale)}
-          <div class="fb-split-grid">
-            ${renderToolDistribution(state.benchmark.overall, locale)}
-            ${renderHealthDiagnostics(state.benchmark.overall, esc, locale)}
-          </div>
-          ${renderSplitComparisonTable(state.benchmark, esc, locale)}
-          ${state.warning ? `<div class="fb-warn-foot">${esc(state.warning)}</div>` : ''}
-        </div>`;
+      bodyHtml = `<div id="fast-action-out" class="fb-dashboard">${renderKpiCards(state.benchmark, esc, locale)}
+          ${renderTimeBreakdown(state.benchmark.overall, locale)}<div class="fb-split-grid">${renderToolDistribution(state.benchmark.overall, locale)}
+            ${renderHealthDiagnostics(state.benchmark.overall, esc, locale)}</div>${renderSplitComparisonTable(state.benchmark, esc, locale)}
+          ${state.warning ? `<div class="fb-warn-foot">${esc(state.warning)}</div>` : ''}</div>`;
     }
   } else {
     const tone: 'info' | 'ok' | 'error' = state.running ? 'info' : state.status || 'info';
     bodyHtml = `<div id="fast-action-out" class="fb-status-wrap">${renderStatusBanner(tone, state.text, esc, locale)}</div>`;
   }
 
-  return `
-    <div class="fast-action-panel-head">
-      <div class="fb-head-left">
-        <span id="fast-action-title" class="fast-action-panel-title">${esc(state.title)}</span>
-        ${timeChip}
-      </div>
-      <div class="fast-action-panel-actions">
-        ${recentSwitcher}
-        <button type="button" id="fast-action-rerun-btn" class="btn is-sm" data-fast-panel-action="rerun"${benchReady ? '' : ' hidden'}>${t('重新运行', 'Re-run')}</button>
-        <button type="button" id="fast-action-close-btn" class="btn is-sm fast-action-close-btn" data-fast-panel-action="close" aria-label="${esc(t('关闭输出结果', 'Close output'))}">${t('关闭', 'Close')}</button>
-      </div>
-    </div>
-    <div class="fb-panel-body">${bodyHtml}</div>`;
+  return `<div class="fast-action-panel-head"><div class="fb-head-left"><span id="fast-action-title" class="fast-action-panel-title">${esc(state.title)}</span>${timeChip}</div><div class="fast-action-panel-actions">${recentSwitcher}<button type="button" id="fast-action-rerun-btn" class="btn is-sm" data-fast-panel-action="rerun"${benchReady ? '' : ' hidden'}>${t('重新运行', 'Re-run')}</button><button type="button" id="fast-action-close-btn" class="btn is-sm fast-action-close-btn" data-fast-panel-action="close" aria-label="${esc(t('关闭输出结果', 'Close output'))}">${t('关闭', 'Close')}</button></div></div><div class="fb-panel-body">${bodyHtml}</div>`;
 }

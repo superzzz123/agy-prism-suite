@@ -1318,51 +1318,10 @@ canvas.cviz-hg-canvas { width: 98px; height: 104px; display: block; }
   color: var(--p-text-muted);
 }
 
-.bucket-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: var(--p-surface);
-  border: 1px solid var(--p-border);
-  border-radius: 12px;
-  padding: 9px 10px;
-}
-
 .ring-svg {
   width: 46px;
   height: 46px;
   transform: rotate(-90deg);
-}
-
-.bucket-info {
-  min-width: 0;
-}
-
-.bucket-win {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--p-text);
-}
-
-.bucket-reset,
-.bucket-pace {
-  font-size: 10.5px;
-  color: var(--p-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cat-row {
-  margin-top: 7px;
-}
-
-.cat-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--p-text-muted);
-  margin-bottom: 3px;
 }
 
 /* ================= Model Lab 118 格元素周期表（紧凑版 · 光学棱镜精装） ================= */
@@ -3725,32 +3684,6 @@ html[data-prism-scheme="light"] .mlab-chaos-btn:hover {
   z-index: 10000;
 }
 
-/* 表格与热力图 */
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.data-table th,
-.data-table td {
-  text-align: left;
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--p-border);
-}
-
-.data-table th {
-  font-size: 11px;
-  color: var(--p-text-muted);
-  font-weight: 600;
-}
-
-.data-table th.r,
-.data-table td.r {
-  text-align: right;
-  white-space: nowrap;
-}
-
 /* 2) 近 30 天精致 10×3 日历热力卡（零空白、信息密度与观感兼具） */
 .hm-cal-30d {
   display: grid;
@@ -3768,17 +3701,6 @@ html[data-prism-scheme="light"] .mlab-chaos-btn:hover {
   .hm-cal-30d {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
-}
-
-.tok-split-bar {
-  display: flex;
-  width: 100%;
-  height: 7px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--p-surface-3);
-  margin: 6px 0;
-  gap: 1px;
 }
 
 /* 搜索与设置控件 */
@@ -3828,29 +3750,6 @@ html[data-prism-scheme="light"] .mlab-chaos-btn:hover {
 .btn.is-dim {
   opacity: 0.45;
   border-style: dashed;
-}
-
-.session-item {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--p-surface-2);
-  border: 1px solid var(--p-border);
-  margin-bottom: 8px;
-}
-
-.session-title {
-  font-weight: 600;
-  font-size: 12.5px;
-}
-
-.session-snippet {
-  font-size: 11.5px;
-  color: var(--p-text-muted);
-  margin-top: 3px;
 }
 
 /* 高对比度、状态明确的大号胶囊开关（含内嵌开/关语义提示） */

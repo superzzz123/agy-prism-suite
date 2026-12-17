@@ -694,9 +694,7 @@ ${items
             const active = item.id === navActive;
             return `
 <div class="${item.dividerBefore ? 'ps-nav-sep' : ''}">
-<button
-                  type="button"
-                  class="ps-nav-item settings-sec-jump-btn${active ? ' is-active' : ''}"
+<button type="button" class="ps-nav-item settings-sec-jump-btn${active ? ' is-active' : ''}"
                   data-settings-sec="${item.id}"
                   aria-current="${active ? 'page' : 'false'}"
                 >
@@ -721,21 +719,14 @@ ${showUpdateDot ? renderPsStatusDot('ok', st('set.update.badgeAvailable'), esc) 
 </span>
 </div>
 <div class="ps-sidebar-foot-links">
-<button
-          type="button"
-          class="ps-sidebar-github-btn plugin-open-url-btn"
-          data-url="${esc(repoUrl)}"
+<button type="button" class="ps-sidebar-github-btn plugin-open-url-btn" data-url="${esc(repoUrl)}"
           title="${esc(repoUrl)}"
         >
 ${renderSettingsIcon('github', 13)}
 <span>${esc(st('set.update.sidebarGithub'))}</span>
 ${renderSettingsIcon('external-link', 11, 'ps-ico-muted')}
 </button>
-<button
-          type="button"
-          class="ps-sidebar-check-btn"
-          id="sidebar-check-update-btn"
-          title="${esc(st('set.update.sidebarCheck'))}"
+<button type="button" class="ps-sidebar-check-btn" id="sidebar-check-update-btn" title="${esc(st('set.update.sidebarCheck'))}"
           aria-label="${esc(st('set.update.sidebarCheck'))}"${updateBusy ? ' disabled' : ''}
         >
 ${renderSettingsIcon('arrow-up-circle', 13)}
@@ -2114,18 +2105,7 @@ export function renderSettingsDesktopSection(
     : `${getAuroraPresetLabel(activeAuroraPresetSpec, locale)}${breathSuffix}`;
 
   const auroraPaletteBlock = `
-<div class="ps-aurora-palette-block${auroraDisabled ? ' is-disabled' : ''}">
-  <div class="ps-aurora-palette-head">
-    <div class="ps-aurora-palette-copy">
-      <div class="ps-row-label">${esc(st('set.desk.auroraPalette'))}</div>
-      <div class="ps-row-meta">${esc(st('set.desk.auroraPaletteDesc'))}</div>
-    </div>
-    <span class="ps-aurora-live-tag" id="aurora-palette-live-tag">${esc(auroraPresetMeta)}</span>
-  </div>
-  <div class="ps-aurora-preview-stage" aria-hidden="true">
-    <div class="ps-aurora-preview-bar${previewBreathingCls}" id="aurora-palette-preview-bar" style="background:${previewGradient}"></div>
-  </div>
-  <div class="ps-aurora-preset-grid" role="group" aria-label="${esc(st('set.desk.auroraPalette'))}">
+<div class="ps-aurora-palette-block${auroraDisabled ? ' is-disabled' : ''}"><div class="ps-aurora-palette-head"><div class="ps-aurora-palette-copy"><div class="ps-row-label">${esc(st('set.desk.auroraPalette'))}</div><div class="ps-row-meta">${esc(st('set.desk.auroraPaletteDesc'))}</div></div><span class="ps-aurora-live-tag" id="aurora-palette-live-tag">${esc(auroraPresetMeta)}</span></div><div class="ps-aurora-preview-stage" aria-hidden="true"><div class="ps-aurora-preview-bar${previewBreathingCls}" id="aurora-palette-preview-bar" style="background:${previewGradient}"></div></div><div class="ps-aurora-preset-grid" role="group" aria-label="${esc(st('set.desk.auroraPalette'))}">
 ${AURORA_COLOR_PRESETS.map((preset) => {
     const active = activeAuroraPreset === preset.id;
     const chipColors = preset.id === 'follow'
@@ -2134,44 +2114,15 @@ ${AURORA_COLOR_PRESETS.map((preset) => {
         ? customAuroraColors
         : preset.colors;
     const chipGradient = buildAuroraPreviewGradient(chipColors);
-    return `<button
-      type="button"
-      class="ps-aurora-preset-btn aurora-preset-btn${active ? ' is-active' : ''}"
+    return `<button type="button" class="ps-aurora-preset-btn aurora-preset-btn${active ? ' is-active' : ''}"
       data-aurora-preset="${preset.id}"
       aria-pressed="${active ? 'true' : 'false'}"
       title="${esc(getAuroraPresetDesc(preset, locale))}"
       ${auroraDisabled ? 'disabled' : ''}
-    >
-      <span class="ps-aurora-chip-bar" style="background:${chipGradient}" aria-hidden="true"></span>
-      <span class="ps-aurora-preset-foot">
-        <span class="ps-aurora-preset-name">${esc(getAuroraPresetLabel(preset, locale))}</span>
-        ${active ? '<span class="ps-aurora-check" aria-hidden="true">✓</span>' : ''}
-      </span>
-    </button>`;
-  }).join('')}
-  </div>
-${activeAuroraPreset === 'custom' ? `
-  <div class="ps-aurora-custom-editor" id="aurora-custom-editor">
-    <div class="ps-aurora-custom-head">
-      <span class="ps-aurora-custom-title">${esc(st('set.desk.auroraStopsTitle', { count: customAuroraColors.length, max: MAX_AURORA_CUSTOM_COLORS }))}</span>
-      <div class="ps-aurora-custom-actions">
-        <button type="button" class="ps-btn-mini" id="aurora-custom-add-btn" ${auroraDisabled || customAuroraColors.length >= MAX_AURORA_CUSTOM_COLORS ? 'disabled' : ''}>${esc(st('set.desk.auroraAddStop'))}</button>
-        <button type="button" class="ps-btn-mini" id="aurora-custom-from-accent-btn" ${auroraDisabled ? 'disabled' : ''}>${esc(st('set.desk.auroraFromAccent'))}</button>
-        <button type="button" class="ps-btn-mini" id="aurora-custom-reset-btn" ${auroraDisabled ? 'disabled' : ''}>${esc(st('set.desk.auroraReset'))}</button>
-      </div>
-    </div>
-    <div class="ps-aurora-stops-list">
-${customAuroraColors.map((hex, idx) => `
-      <div class="ps-aurora-stop-item">
-        <span class="ps-aurora-stop-idx ps-mono">#${idx + 1}</span>
-        <label class="ps-aurora-color-swatch" data-aurora-swatch-index="${idx}" style="background:${hex}" title="${esc(st('set.desk.auroraPickTitle', { idx: idx + 1 }))}">
-          <input type="color" class="aurora-custom-color-input" data-aurora-stop-index="${idx}" value="${hex}" aria-label="${esc(st('set.desk.auroraStopAria', { idx: idx + 1 }))}" ${auroraDisabled ? 'disabled' : ''} />
-        </label>
-        <input type="text" class="ps-aurora-hex-input ps-mono aurora-custom-hex-input" data-aurora-stop-index="${idx}" value="${hex}" maxlength="7" spellcheck="false" autocomplete="off" aria-label="${esc(st('set.desk.auroraHexAria', { idx: idx + 1 }))}" ${auroraDisabled ? 'disabled' : ''} />
-        <button type="button" class="ps-aurora-stop-remove aurora-custom-remove-btn" data-aurora-stop-index="${idx}" aria-label="${esc(st('set.desk.auroraRemoveAria', { idx: idx + 1 }))}" title="${esc(st('set.desk.auroraRemoveTitle'))}" ${auroraDisabled || customAuroraColors.length <= MIN_AURORA_CUSTOM_COLORS ? 'disabled' : ''}>×</button>
-      </div>`).join('')}
-    </div>
-  </div>` : ''}
+    ><span class="ps-aurora-chip-bar" style="background:${chipGradient}" aria-hidden="true"></span><span class="ps-aurora-preset-foot"><span class="ps-aurora-preset-name">${esc(getAuroraPresetLabel(preset, locale))}</span>${active ? '<span class="ps-aurora-check" aria-hidden="true">✓</span>' : ''}</span></button>`;
+  }).join('')}</div>
+${activeAuroraPreset === 'custom' ? `<div class="ps-aurora-custom-editor" id="aurora-custom-editor"><div class="ps-aurora-custom-head"><span class="ps-aurora-custom-title">${esc(st('set.desk.auroraStopsTitle', { count: customAuroraColors.length, max: MAX_AURORA_CUSTOM_COLORS }))}</span><div class="ps-aurora-custom-actions"><button type="button" class="ps-btn-mini" id="aurora-custom-add-btn" ${auroraDisabled || customAuroraColors.length >= MAX_AURORA_CUSTOM_COLORS ? 'disabled' : ''}>${esc(st('set.desk.auroraAddStop'))}</button><button type="button" class="ps-btn-mini" id="aurora-custom-from-accent-btn" ${auroraDisabled ? 'disabled' : ''}>${esc(st('set.desk.auroraFromAccent'))}</button><button type="button" class="ps-btn-mini" id="aurora-custom-reset-btn" ${auroraDisabled ? 'disabled' : ''}>${esc(st('set.desk.auroraReset'))}</button></div></div><div class="ps-aurora-stops-list">
+${customAuroraColors.map((hex, idx) => `<div class="ps-aurora-stop-item"><span class="ps-aurora-stop-idx ps-mono">#${idx + 1}</span><label class="ps-aurora-color-swatch" data-aurora-swatch-index="${idx}" style="background:${hex}" title="${esc(st('set.desk.auroraPickTitle', { idx: idx + 1 }))}"><input type="color" class="aurora-custom-color-input" data-aurora-stop-index="${idx}" value="${hex}" aria-label="${esc(st('set.desk.auroraStopAria', { idx: idx + 1 }))}" ${auroraDisabled ? 'disabled' : ''} /></label><input type="text" class="ps-aurora-hex-input ps-mono aurora-custom-hex-input" data-aurora-stop-index="${idx}" value="${hex}" maxlength="7" spellcheck="false" autocomplete="off" aria-label="${esc(st('set.desk.auroraHexAria', { idx: idx + 1 }))}" ${auroraDisabled ? 'disabled' : ''} /><button type="button" class="ps-aurora-stop-remove aurora-custom-remove-btn" data-aurora-stop-index="${idx}" aria-label="${esc(st('set.desk.auroraRemoveAria', { idx: idx + 1 }))}" title="${esc(st('set.desk.auroraRemoveTitle'))}" ${auroraDisabled || customAuroraColors.length <= MIN_AURORA_CUSTOM_COLORS ? 'disabled' : ''}>×</button></div>`).join('')}</div></div>` : ''}
 </div>`;
 
   const agyCliMissing = data.agyCliStatus?.available === false;
@@ -2291,9 +2242,7 @@ ${MASCOT_SPECS.map((m) => {
     const roleTag = idx === 0 ? st('set.mascot.lead') : idx > 0 ? `#${idx + 1}` : '';
     const petName = resolveMascotName(m.id, desktopCtx, data);
     return `
-<button
-      type="button"
-      class="ps-mascot-card mascot-pick-btn${active ? ' is-active' : ''}${limited ? ' is-limit' : ''}${!d.enabled ? ' is-disabled' : ''}"
+<button type="button" class="ps-mascot-card mascot-pick-btn${active ? ' is-active' : ''}${limited ? ' is-limit' : ''}${!d.enabled ? ' is-disabled' : ''}"
       data-species="${m.id}"
       aria-pressed="${active ? 'true' : 'false'}"
       ${!d.enabled ? 'disabled' : ''}
@@ -2469,24 +2418,10 @@ ${AUTO_TITLE_RULE_PRESETS.map((preset) => {
   const pLoc = getAutoTitleRuleLocalized(preset, locale);
   const badgeToneClass = preset.id === DEFAULT_AUTO_TITLE_RULE_PRESET_ID ? 'is-default' : 'is-muted';
   return `
-<button
-  type="button"
-  class="ps-title-preset-card auto-title-rule-preset-card${selected ? ' is-active' : ''}"
+<button type="button" class="ps-title-preset-card auto-title-rule-preset-card${selected ? ' is-active' : ''}"
   data-rule-preset="${esc(preset.id)}"
   aria-pressed="${selected ? 'true' : 'false'}"
->
-  <div class="ps-title-preset-top">
-    <span class="ps-title-preset-name">${esc(pLoc.label)}</span>
-    <span class="ps-title-preset-top-right">
-      ${pLoc.badge ? `<span class="ps-title-preset-tag ${badgeToneClass}">${esc(pLoc.badge)}</span>` : ''}
-      <span class="ps-title-preset-dot" aria-hidden="true"></span>
-    </span>
-  </div>
-  <div class="ps-title-preset-desc">${esc(pLoc.summary)}</div>
-  <div class="ps-title-preset-sample">
-    <span class="ps-title-preset-sample-label">${esc(st('set.at.sampleLabel'))}</span>
-    <span class="ps-title-preset-sample-text">${esc(pLoc.examples[0]?.title || '')}</span>
-  </div>
+><div class="ps-title-preset-top"><span class="ps-title-preset-name">${esc(pLoc.label)}</span><span class="ps-title-preset-top-right">${pLoc.badge ? `<span class="ps-title-preset-tag ${badgeToneClass}">${esc(pLoc.badge)}</span>` : ''}<span class="ps-title-preset-dot" aria-hidden="true"></span></span></div><div class="ps-title-preset-desc">${esc(pLoc.summary)}</div><div class="ps-title-preset-sample"><span class="ps-title-preset-sample-label">${esc(st('set.at.sampleLabel'))}</span><span class="ps-title-preset-sample-text">${esc(pLoc.examples[0]?.title || '')}</span></div>
 </button>`;
 }).join('')}
 </div>
@@ -2494,33 +2429,15 @@ ${AUTO_TITLE_RULE_PRESETS.map((preset) => {
 <div class="ps-title-example-box" id="auto-title-preset-preview">
   <div class="ps-title-example-head">
     <div class="ps-title-example-title">
-      <span>${esc(st('set.at.exampleTitle', { name: activePresetLoc.label }))}</span>
-    </div>
-    <span class="ps-title-example-hint">${esc(activePresetLoc.formatHint)}</span>
-  </div>
-  <div class="ps-title-example-list">
+      <span>${esc(st('set.at.exampleTitle', { name: activePresetLoc.label }))}</span></div><span class="ps-title-example-hint">${esc(activePresetLoc.formatHint)}</span></div><div class="ps-title-example-list">
 ${activePresetLoc.examples.map(
-  (ex) => `
-    <div class="ps-title-example-item">
-      <span class="ps-title-example-scene">${esc(ex.scene)}</span>
-      <span class="ps-title-example-value">${esc(ex.title)}</span>
-    </div>`
-).join('')}
-  </div>
-  <div class="ps-title-example-foot">
-    <details class="ps-title-rule-details">
-      <summary>${esc(st('set.at.viewPrompt'))}</summary>
-      <pre class="ps-title-rule-pre">${esc(activePresetLoc.prompt)}</pre>
-    </details>
-    ${renderPsActionButton({ id: 'auto-title-prompt-fork-preset', label: st('set.at.forkPreset'), esc })}
-  </div>
+  (ex) => `<div class="ps-title-example-item"><span class="ps-title-example-scene">${esc(ex.scene)}</span><span class="ps-title-example-value">${esc(ex.title)}</span></div>`
+).join('')}</div><div class="ps-title-example-foot"><details class="ps-title-rule-details"><summary>${esc(st('set.at.viewPrompt'))}</summary>
+      <pre class="ps-title-rule-pre">${esc(activePresetLoc.prompt)}</pre></details>${renderPsActionButton({ id: 'auto-title-prompt-fork-preset', label: st('set.at.forkPreset'), esc })}</div>
 </div>`;
 
   const customEditorBody = `
-<div class="ps-title-custom-toolbar">
-  <span class="ps-foot-hint">${esc(st('set.at.customEmptyHint', { name: activePresetLoc.label }))}</span>
-  <div class="ps-btn-row">
-    ${renderPsSelect({
+<div class="ps-title-custom-toolbar"><span class="ps-foot-hint">${esc(st('set.at.customEmptyHint', { name: activePresetLoc.label }))}</span><div class="ps-btn-row">${renderPsSelect({
       id: 'auto-title-template-select',
       extraClass: 'ps-select-compact',
       attrs: `aria-label="${esc(st('set.at.templateSelectAria'))}"`,
@@ -2642,12 +2559,7 @@ ${renderPsSettingGridCell({
 ${renderPsSectionLabel(st('set.at.rulesSection'), undefined, esc)}
 ${renderPsPanelCard(
           `
-<div class="ps-prompt-head">
-  <div class="ps-prompt-title">
-    <span>${esc(st('set.at.rulesTitle'))}</span>
-    ${activeBadge}
-  </div>
-  ${ruleModeCtrl}
+<div class="ps-prompt-head"><div class="ps-prompt-title"><span>${esc(st('set.at.rulesTitle'))}</span>${activeBadge}</div>${ruleModeCtrl}
 </div>
 <div class="ps-prompt-body ps-title-rule-body">
 ${isCustomMode ? customEditorBody : presetSelectorBody}
@@ -3312,21 +3224,11 @@ function renderAgyCliImpactBox(
     }
   ];
   return `
-<div class="ps-cli-impact-box">
-  <div class="ps-cli-impact-head">${esc(st('set.agyCli.impactHeading'))}</div>
-  <ul class="ps-cli-impact-list">
-    ${impacts
+<div class="ps-cli-impact-box"><div class="ps-cli-impact-head">${esc(st('set.agyCli.impactHeading'))}</div><ul class="ps-cli-impact-list">${impacts
       .map(
-        (item) => `<li class="ps-cli-impact-item">
-      <div class="ps-cli-impact-item-top">
-        <span class="ps-cli-impact-name">${esc(item.title)}</span>
-        ${renderPsStatusBadge(item.tag, item.tone, false, esc)}
-      </div>
-      <div class="ps-cli-impact-desc">${esc(item.desc)}</div>
-    </li>`
+        (item) => `<li class="ps-cli-impact-item"><div class="ps-cli-impact-item-top"><span class="ps-cli-impact-name">${esc(item.title)}</span>${renderPsStatusBadge(item.tag, item.tone, false, esc)}</div><div class="ps-cli-impact-desc">${esc(item.desc)}</div></li>`
       )
-      .join('')}
-  </ul>
+      .join('')}</ul>
 </div>
 <div class="ps-cli-unaffected">${esc(st('set.agyCli.unaffectedNote'))}</div>`;
 }
@@ -3347,9 +3249,7 @@ function renderAgyCliInstallFeedback(
   if (opts.result) {
     const res = opts.result;
     blocks.push(`
-<div class="ps-update-result ${res.ok ? 'is-ok' : 'is-error'}" role="status">
-  <div class="ps-update-result-head">${esc(res.message)}</div>
-  ${res.steps.length > 0 ? `<ul class="ps-update-steps">${res.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}
+<div class="ps-update-result ${res.ok ? 'is-ok' : 'is-error'}" role="status"><div class="ps-update-result-head">${esc(res.message)}</div>${res.steps.length > 0 ? `<ul class="ps-update-steps">${res.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}
   ${res.ok && res.needsRestartForHooks ? `<div class="ps-update-restart">${esc(st('set.agyCli.restartHookHint'))}</div>` : ''}
 </div>`);
   }
@@ -3367,12 +3267,7 @@ function renderAgyCliManualCmdStrip(
   copied = false
 ): string {
   return `
-<div class="ps-cli-cmd-strip">
-  <div class="ps-cli-cmd-copy">
-    <span class="ps-cli-cmd-label">${esc(st('set.agyCli.manualCmdLabel'))}</span>
-    <code class="ps-cli-cmd-code ps-mono">${esc(manualCommand)}</code>
-  </div>
-  ${renderPsActionButton({
+<div class="ps-cli-cmd-strip"><div class="ps-cli-cmd-copy"><span class="ps-cli-cmd-label">${esc(st('set.agyCli.manualCmdLabel'))}</span><code class="ps-cli-cmd-code ps-mono">${esc(manualCommand)}</code></div>${renderPsActionButton({
     label: st(copied ? 'set.agyCli.copiedCmdBtn' : 'set.agyCli.copyCmdBtn'),
     extraClass: 'ps-btn-xs agy-cli-copy-cmd-btn',
     disabled,
@@ -3423,16 +3318,9 @@ export function renderSettingsAgyCliSection(ctx: SettingsRenderCtx): string {
 
   const missingDetailsHtml = !available
     ? `
-<details class="ps-cli-details"${agyCliInstallResult && !agyCliInstallResult.ok ? ' open' : ''}>
-  <summary>
-    <span>${esc(st('set.agyCli.viewImpactToggle'))}</span>
-    ${renderSettingsIcon('chevron-down', 13, 'ps-ico-muted')}
-  </summary>
-  <div class="ps-cli-details-body">
-    ${renderAgyCliImpactBox(st, esc)}
+<details class="ps-cli-details"${agyCliInstallResult && !agyCliInstallResult.ok ? ' open' : ''}><summary><span>${esc(st('set.agyCli.viewImpactToggle'))}</span>${renderSettingsIcon('chevron-down', 13, 'ps-ico-muted')}</summary><div class="ps-cli-details-body">${renderAgyCliImpactBox(st, esc)}
     ${cli?.unsupportedReason ? `<div class="ps-update-warn" role="alert">${esc(cli.unsupportedReason)}</div>` : `<div class="ps-cli-source-meta">${esc(st('set.agyCli.sourceNote', { path: defaultPath }))}</div>`}
-    ${renderAgyCliManualCmdStrip(st, esc, manualCommand, Boolean(agyCliInstalling), Boolean(agyCliCmdCopied))}
-  </div>
+    ${renderAgyCliManualCmdStrip(st, esc, manualCommand, Boolean(agyCliInstalling), Boolean(agyCliCmdCopied))}</div>
 </details>`
     : '';
 
@@ -3445,8 +3333,7 @@ ${renderPsSettingRow({
       label: st('set.agyCli.rowTitle'),
       meta: rowMeta,
       actionHtml: `
-<div class="ps-btn-row ps-update-actions">
-  ${statusBadge}
+<div class="ps-btn-row ps-update-actions">${statusBadge}
   ${!available && canAutoInstall ? renderPsActionButton({
     id: 'settings-agy-cli-install-btn',
     label: installBtnLabel,
@@ -3509,32 +3396,7 @@ export function renderAgyCliMissingDialog(opts: {
       : st('set.agyCli.installBtn');
 
   return `
-<div id="agy-cli-missing-backdrop" class="ps-cli-modal-backdrop" data-cli-installing="${installing ? '1' : '0'}">
-  <section
-    id="agy-cli-missing-dialog"
-    class="ps-cli-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="agy-cli-dialog-title"
-    aria-describedby="agy-cli-dialog-sub"
-    tabindex="-1"
-  >
-    <div class="ps-cli-modal-head">
-      <div class="ps-cli-modal-head-left">
-        <span class="ps-icon-chip ${installedNow ? 'is-ok' : 'is-warn'}">${renderSettingsIcon('terminal', 16)}</span>
-        <div class="ps-cli-modal-title-wrap">
-          <div class="ps-cli-modal-title-row">
-            <h2 id="agy-cli-dialog-title" class="ps-cli-modal-title">${esc(st('set.agyCli.dialogTitle'))}</h2>
-            ${renderPsStatusBadge(st(installedNow ? 'set.agyCli.badgeReady' : 'set.agyCli.badgeMissing'), installedNow ? 'ok' : 'warning', false, esc)}
-          </div>
-          <p id="agy-cli-dialog-sub" class="ps-cli-modal-sub">${esc(st('set.agyCli.dialogSubtitle'))}</p>
-        </div>
-      </div>
-      <button
-        type="button"
-        id="agy-cli-dialog-close-btn"
-        class="ps-cli-modal-close"
-        aria-label="${esc(st('set.agyCli.closeAria'))}"
+<div id="agy-cli-missing-backdrop" class="ps-cli-modal-backdrop" data-cli-installing="${installing ? '1' : '0'}"><section id="agy-cli-missing-dialog" class="ps-cli-modal" role="dialog" aria-modal="true" aria-labelledby="agy-cli-dialog-title" aria-describedby="agy-cli-dialog-sub" tabindex="-1" ><div class="ps-cli-modal-head"><div class="ps-cli-modal-head-left"><span class="ps-icon-chip ${installedNow ? 'is-ok' : 'is-warn'}">${renderSettingsIcon('terminal', 16)}</span><div class="ps-cli-modal-title-wrap"><div class="ps-cli-modal-title-row"><h2 id="agy-cli-dialog-title" class="ps-cli-modal-title">${esc(st('set.agyCli.dialogTitle'))}</h2>${renderPsStatusBadge(st(installedNow ? 'set.agyCli.badgeReady' : 'set.agyCli.badgeMissing'), installedNow ? 'ok' : 'warning', false, esc)}</div><p id="agy-cli-dialog-sub" class="ps-cli-modal-sub">${esc(st('set.agyCli.dialogSubtitle'))}</p></div></div><button type="button" id="agy-cli-dialog-close-btn" class="ps-cli-modal-close" aria-label="${esc(st('set.agyCli.closeAria'))}"
         ${installing ? 'disabled' : ''}
       >${renderSettingsIcon('x', 15)}</button>
     </div>
@@ -3580,9 +3442,7 @@ export function renderAgyCliMissingDialog(opts: {
           disabled: busy,
           esc
         }) : ''}
-      `}
-    </div>
-  </section>
+      `}</div></section>
 </div>
 `;
 }
@@ -3640,45 +3500,17 @@ ${renderPsPageHeader(
 ${renderPsSectionLabel(st('set.about.introSection'), 'Agy Prism Suite', esc)}
 ${renderPsPanelCard(
     `
-<div class="ps-about-hero-head">
-  <div class="ps-about-logo" aria-hidden="true">${renderPrismBrandSvg(42)}</div>
-  <div class="ps-about-hero-copy">
-    <div class="ps-about-title-row">
-      <h2 class="ps-about-brand">Agy Prism Suite</h2>
-      ${renderPsStatusBadge(`v${version}`, 'ok', true, esc)}
-      ${renderPsStatusBadge('MIT', 'muted', true, esc)}
-    </div>
-    <p class="ps-about-tagline">${esc(st('set.about.tagline'))}</p>
-    <p class="ps-about-desc">${esc(st('set.about.desc'))}</p>
-  </div>
+<div class="ps-about-hero-head"><div class="ps-about-logo" aria-hidden="true">${renderPrismBrandSvg(42)}</div><div class="ps-about-hero-copy"><div class="ps-about-title-row"><h2 class="ps-about-brand">Agy Prism Suite</h2>${renderPsStatusBadge(`v${version}`, 'ok', true, esc)}
+      ${renderPsStatusBadge('MIT', 'muted', true, esc)}</div><p class="ps-about-tagline">${esc(st('set.about.tagline'))}</p><p class="ps-about-desc">${esc(st('set.about.desc'))}</p></div>
 </div>
 <div class="ps-about-caps">
 ${capabilities
   .map(
-    (cap) => `
-  <div class="ps-about-cap">
-    <span class="ps-about-cap-ico">${renderSettingsIcon(cap.icon, 15, 'ps-ico-accent')}</span>
-    <div class="ps-about-cap-copy">
-      <div class="ps-about-cap-title">${esc(st(cap.titleKey))}</div>
-      <div class="ps-about-cap-desc">${esc(st(cap.descKey))}</div>
-    </div>
-  </div>`
+    (cap) => `<div class="ps-about-cap"><span class="ps-about-cap-ico">${renderSettingsIcon(cap.icon, 15, 'ps-ico-accent')}</span><div class="ps-about-cap-copy"><div class="ps-about-cap-title">${esc(st(cap.titleKey))}</div><div class="ps-about-cap-desc">${esc(st(cap.descKey))}</div></div></div>`
   )
   .join('')}
 </div>
-<div class="ps-about-meta-strip">
-  <div class="ps-about-meta-cell">
-    <span class="ps-about-meta-label">${esc(st('set.about.metaLicense'))}</span>
-    <span class="ps-about-meta-val ps-mono">MIT License</span>
-  </div>
-  <div class="ps-about-meta-cell">
-    <span class="ps-about-meta-label">${esc(st('set.about.metaInstall'))}</span>
-    <span class="ps-about-meta-val">${esc(modeLabel)}</span>
-  </div>
-  <div class="ps-about-meta-cell">
-    <span class="ps-about-meta-label">${esc(st('set.about.metaArch'))}</span>
-    <span class="ps-about-meta-val ps-mono">${esc(st('set.about.metaArchVal'))}</span>
-  </div>
+<div class="ps-about-meta-strip"><div class="ps-about-meta-cell"><span class="ps-about-meta-label">${esc(st('set.about.metaLicense'))}</span><span class="ps-about-meta-val ps-mono">MIT License</span></div><div class="ps-about-meta-cell"><span class="ps-about-meta-label">${esc(st('set.about.metaInstall'))}</span><span class="ps-about-meta-val">${esc(modeLabel)}</span></div><div class="ps-about-meta-cell"><span class="ps-about-meta-label">${esc(st('set.about.metaArch'))}</span><span class="ps-about-meta-val ps-mono">${esc(st('set.about.metaArchVal'))}</span></div>
 </div>
 `,
     'ps-about-hero'
@@ -3712,9 +3544,7 @@ ${renderSettingsIcon('external-link', 11, 'ps-ico-muted')}
 `,
       esc
     })}
-<div class="ps-about-repo-url-bar${repoUrlCopied ? ' is-copied' : ''}">
-  <span class="ps-about-repo-url ps-mono">${esc(repoUrl)}</span>
-  ${repoUrlCopied && pluginUpdateTip ? `<span class="ps-about-repo-copied" role="status">${esc(pluginUpdateTip)}</span>` : ''}
+<div class="ps-about-repo-url-bar${repoUrlCopied ? ' is-copied' : ''}"><span class="ps-about-repo-url ps-mono">${esc(repoUrl)}</span>${repoUrlCopied && pluginUpdateTip ? `<span class="ps-about-repo-copied" role="status">${esc(pluginUpdateTip)}</span>` : ''}
 </div>
 `
   )}
@@ -3803,11 +3633,7 @@ export function renderSettingsUpdateSection(
             : st('set.update.forceConfirmGitClean'))
         : st('set.update.forceConfirmArchive');
       panelBlocks.push(`
-<div id="plugin-force-update-confirm" class="ps-confirm-bar" role="alert">
-  <strong>${esc(st('set.update.forceConfirmTitle', { target: forceTargetLabel }))}</strong>
-  <p>${esc(confirmDesc)}</p>
-  <div class="ps-btn-row">
-    ${renderPsActionButton({
+<div id="plugin-force-update-confirm" class="ps-confirm-bar" role="alert"><strong>${esc(st('set.update.forceConfirmTitle', { target: forceTargetLabel }))}</strong><p>${esc(confirmDesc)}</p><div class="ps-btn-row">${renderPsActionButton({
       id: 'plugin-confirm-force-update-btn',
       label: st('set.update.forceConfirmSubmit'),
       variant: 'primary',
@@ -3820,8 +3646,7 @@ export function renderSettingsUpdateSection(
       variant: 'secondary',
       disabled: busy,
       esc
-    })}
-  </div>
+    })}</div>
 </div>`);
     }
 
