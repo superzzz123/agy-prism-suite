@@ -253,16 +253,15 @@ async function callConnectRpc<T>(
 
   let lastResult: RpcCallResult<T> = { ok: false, status: 0, error: '调用失败' };
   let policyDeniedResult: RpcCallResult<T> | null = null;
+  let authFailedResult: RpcCallResult<T> | null = null;
   for (const ep of endpoints) {
     const res = await postConnectJson<T>(ep, servicePath, csrfHeaderName, body, options);
     if (res.ok) return res;
     lastResult = res;
-    if (
-      res.status === 403 &&
-      !policyDeniedResult &&
-      /\b(?:permission[_ ]?denied|forbidden|not allowed)\b/i.test(res.error || '')
-    ) {
+    if (res.status === 403 && !policyDeniedResult) {
       policyDeniedResult = res;
+    } else if (res.status === 401 && !authFailedResult) {
+      authFailedResult = res;
     }
     // 若遇连接拒绝、401/403 鉴权失败，或多 daemon 场景下不支持该 RPC（404/405/501）或重启瞬态（502/503），继续尝试下一个活跃端点
     if (
@@ -278,9 +277,9 @@ async function callConnectRpc<T>(
       return res;
     }
   }
-  // 全部端点不可达或鉴权失败时主动失效缓存，确保下次调用立刻重扫最新 Hub；若已有明确的 403 策略拒绝则不被后续 404/连接失败覆盖
+  // 全部端点不可达或鉴权失败时主动失效缓存，确保下次调用立刻重扫最新 Hub；保留明确的 403/401 鉴权状态不被后续 404/连接失败覆盖
   invalidateLsEndpointCache();
-  return policyDeniedResult ?? lastResult;
+  return policyDeniedResult ?? authFailedResult ?? lastResult;
 }
 
 export async function callLanguageServerRpc<T>(

@@ -161,12 +161,17 @@ test('P1-6 Hooks rootConversationId 子代理短路、无限会话分页优雅�
     assert.equal(compactRes.reason, 'subagent_skipped');
 
     // 2. SQLite 自适应历史缓存：默认 1500，超出时按需平滑扩容至最高 8000 不颠簸
-    const svc = new sqlMod.SqliteAnalyticsService(mkdtempSync(join(tmpdir(), 'agy-p16-sql-')));
-    assert.equal(svc.historicalCacheCapacity, 1500);
-    svc.ensureHistoricalCacheCapacity(2200);
-    assert.equal(svc.historicalCacheCapacity, 2456);
-    svc.ensureHistoricalCacheCapacity(99999);
-    assert.equal(svc.historicalCacheCapacity, 8000);
+    const sqlTmpDir = mkdtempSync(join(tmpdir(), 'agy-p16-sql-'));
+    try {
+      const svc = new sqlMod.SqliteAnalyticsService(sqlTmpDir);
+      assert.equal(svc.historicalCacheCapacity, 1500);
+      svc.ensureHistoricalCacheCapacity(2200);
+      assert.equal(svc.historicalCacheCapacity, 2456);
+      svc.ensureHistoricalCacheCapacity(99999);
+      assert.equal(svc.historicalCacheCapacity, 8000);
+    } finally {
+      rmSync(sqlTmpDir, { recursive: true, force: true });
+    }
 
     // 3. SessionSearch 源码确认已解除 50 页硬报错并支持搜索续页
     const searchSrc = readFileSync(join(rootDir, 'src/core/session-search.ts'), 'utf8');
@@ -178,5 +183,110 @@ test('P1-6 Hooks rootConversationId 子代理短路、无限会话分页优雅�
     cleanStart();
     cleanCompact();
     cleanSql();
+  }
+});
+
+test('核心数据与配额边界回归：空池切号零泄漏、强刷并发合流、嵌套 thought 与代码块保护、混合计数耗尽快报', async () => {
+  const { mod: quotaMod, cleanup: c1 } = await importTsModule('src/core/quota-service.ts');
+  const { mod: thoughtMod, cleanup: c2 } = await importTsModule('src/shared/thought-filter.ts');
+  const { mod: mascotMod, cleanup: c3 } = await importTsModule('src/core/mascot-assistant.ts');
+  const { mod: elemMod, cleanup: c4 } = await importTsModule('src/shared/elements-catalog.ts');
+  const quotaDir = mkdtempSync(join(tmpdir(), 'agy-quota-reg-'));
+  try {
+    // 1. 切换到 200 OK 空配额池账号绝不返回旧账号 stale 快照
+    let mode = 'acctA';
+    const slowResolvers = [];
+    let rpcChanges = 0;
+    const resetIso = new Date(Date.now() + 3 * 3600_000).toISOString();
+    const svc = new quotaMod.QuotaService(quotaDir, {
+      onAccountChanged: () => { rpcChanges++; },
+      rpcCaller: async (method) => {
+        if (mode === 'slow_refresh') {
+          await new Promise((r) => { slowResolvers.push(r); });
+          if (method === 'GetUserStatus') {
+            return { ok: true, status: 200, data: { userStatus: { name: 'AcctA', email: 'a@example.com', userTier: { id: 'pro' } } } };
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: { response: { groups: [{ displayName: 'Pool', buckets: [{ bucketId: 'b1', window: '5h', remainingFraction: 0.42, resetTime: resetIso }] }] } }
+          };
+        }
+        if (mode === 'acctB_empty') {
+          if (method === 'GetUserStatus') {
+            return { ok: true, status: 200, data: { userStatus: { name: 'AcctB', email: 'b@example.com', userTier: { id: 'free' } } } };
+          }
+          return { ok: true, status: 200, data: { response: { groups: [] } } };
+        }
+        if (method === 'GetUserStatus') {
+          return { ok: true, status: 200, data: { userStatus: { name: 'AcctA', email: 'a@example.com', userTier: { id: 'pro' } } } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: { response: { groups: [{ displayName: 'Pool', buckets: [{ bucketId: 'b1', window: '5h', remainingFraction: 0.88, resetTime: resetIso }] }] } }
+        };
+      }
+    });
+
+    const snapA = await svc.getQuota({ forceRefresh: true });
+    assert.equal(snapA.account.emailMasked, 'a***@example.com');
+    assert.equal(snapA.groups[0].buckets[0].remainingPercent, 88);
+
+    // 2. 前台强刷进行中时，并发非强刷请求必须复等强刷返回新配额（0.42）而非用 15s 旧缓存（0.88）抢跑
+    mode = 'slow_refresh';
+    const forcePromise = svc.getQuota({ forceRefresh: true });
+    await new Promise((r) => setTimeout(r, 15));
+    const concurrentRegular = svc.getQuota({ forceRefresh: false });
+    while (slowResolvers.length > 0) slowResolvers.shift()?.();
+    const [forceSnap, regularSnap] = await Promise.all([forcePromise, concurrentRegular]);
+    assert.equal(forceSnap.groups[0].buckets[0].remainingPercent, 42);
+    assert.equal(regularSnap.groups[0].buckets[0].remainingPercent, 42);
+
+    // 3. 切到 200 OK 空池新账号 B：必须清理 A 缓存、触发 onAccountChanged 并返回 B，绝不泄漏 A 的 stale 快照
+    mode = 'acctB_empty';
+    const snapB = await svc.getQuota({ forceRefresh: true });
+    assert.equal(snapB.account.emailMasked, 'b***@example.com');
+    assert.notEqual(snapB.state, 'stale');
+    assert.equal(snapB.groups.length, 0);
+    assert.equal(rpcChanges, 1);
+
+    // 4. <thought> 嵌套剥离、尾空格闭标签与行内/围栏代码块保护
+    assert.equal(
+      thoughtMod.stripLeakedThoughtTags('<thought>外1 <thought>内</thought> 外2</thought >最终答案', true),
+      '最终答案'
+    );
+    assert.equal(
+      thoughtMod.stripLeakedThoughtTags('请参考 `<thought>示例</thought>` 格式', true),
+      '请参考 `<thought>示例</thought>` 格式'
+    );
+    assert.equal(
+      thoughtMod.stripLeakedThoughtTags('说明：\n```xml\n<thought>保留示例</thought>\n```', true),
+      '说明：\n```xml\n<thought>保留示例</thought>\n```'
+    );
+
+    // 5. 桌宠混合池存在已耗尽计数桶时优先报告耗尽；Extra-High 不误命中 high 档
+    const brief = mascotMod.buildLocalFallbackReply({
+      kind: 'today_brief',
+      species: 'prism-sprite',
+      locale: 'zh-CN',
+      todayUsage: { totalRequests: 3, totalTokens: 1200, overallCacheHitRate: 80, estimatedCacheSavedUsd: 0.1 },
+      quota: {
+        groups: [
+          { primaryBucket: { remainingPercent: 90 } },
+          { primaryBucket: { remainingPercent: null, remainingAmount: 0, amountUnit: 'credits' } }
+        ]
+      }
+    });
+    assert.match(brief.reply, /已耗尽|0 credits/);
+    const highSpec = elemMod.HEAT_SPECS.find((s) => s.id === 'high');
+    assert.equal(highSpec.matchRegex.test('Extra-High'), false);
+    assert.equal(highSpec.matchRegex.test('Extra  High'), false);
+  } finally {
+    c1();
+    c2();
+    c3();
+    c4();
+    rmSync(quotaDir, { recursive: true, force: true });
   }
 });

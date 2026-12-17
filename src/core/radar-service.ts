@@ -826,12 +826,13 @@ export function scanRadarSnapshot(
     );
     let progressRecentlyAdvanced = false;
     let effectiveActivityMs = updatedAtMs;
+    const resolvedStepCount = (metrics?.stepCount ?? 0) > 0 ? metrics!.stepCount : (summary?.stepCount ?? 0);
     if (hasPotentialLiveWork) {
       const progressSig = [
         tailStep?.idx ?? '',
         tailStep?.status ?? '',
         tailStep?.payloadLen ?? '',
-        summary?.stepCount ?? '',
+        resolvedStepCount || '',
         subagentAgg.progressSig
       ].join('|');
       const prevProg = tracker.lastProgressByCid.get(f.conversationId);
@@ -863,7 +864,7 @@ export function scanRadarSnapshot(
       stalledThresholdSec,
       acknowledgedAtMs: persist.acknowledgedDoneTsByCid[f.conversationId],
       acknowledgedStepCount: persist.acknowledgedStepCountByCid[f.conversationId],
-      stepCount: Math.max(summary?.stepCount ?? 0, metrics?.stepCount ?? 0) || undefined,
+      stepCount: resolvedStepCount || undefined,
       runState: authoritativeRunState,
       summaryNotFullyIdle: summary?.notFullyIdle,
       summaryKilled: summary?.killed,
@@ -900,7 +901,7 @@ export function scanRadarSnapshot(
       ) {
         tracker.unreadTransitionByCid.set(f.conversationId, {
           completedAtMs: updatedAtMs,
-          ...(summary?.stepCount ? { stepCount: summary.stepCount } : {})
+          ...(resolvedStepCount > 0 ? { stepCount: resolvedStepCount } : {})
         });
         pruneMapSize(tracker.unreadTransitionByCid, MAX_STATE_KEYS);
       }
@@ -918,7 +919,7 @@ export function scanRadarSnapshot(
         tracker.lastObservedStateByCid.set(f.conversationId, {
           state,
           updatedAtMs,
-          ...(summary?.stepCount ? { stepCount: summary.stepCount } : {})
+          ...(resolvedStepCount > 0 ? { stepCount: resolvedStepCount } : {})
         });
         pruneMapSize(tracker.lastObservedStateByCid, MAX_STATE_KEYS);
       }

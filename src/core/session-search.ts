@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFileUriToLocalPath } from '../shared/path-key.js';
 import { isSafeConversationId, readFileTailUtf8, redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
 import type { GroupedSessionEntry, GroupedSessionsResult, SearchHit, SessionLifecycleBucket, SessionListItem } from '../shared/types.js';
 import { callConversationServiceRpc, normalizeConversationRunState } from './ls-client.js';
@@ -158,10 +159,19 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
           for (const u of parsed) {
             if (typeof u !== 'string') continue;
             let decoded = '';
-            try {
-              decoded = u.startsWith('file://') ? fileURLToPath(u) : u.trim();
-            } catch {
-              continue;
+            if (/^file:\/\//i.test(u.trim())) {
+              const parsedUri = parseFileUriToLocalPath(u, { platform: process.platform });
+              if (parsedUri?.path) {
+                decoded = parsedUri.path;
+              } else {
+                try {
+                  decoded = fileURLToPath(u.trim());
+                } catch {
+                  continue;
+                }
+              }
+            } else {
+              decoded = u.trim();
             }
             if (decoded && decoded !== home && decoded !== '/' && !isTempDir(decoded)) {
               fsPath = decoded;
@@ -656,9 +666,11 @@ export class SessionSearchService {
 
       for (const sess of pageSessions) {
         if (!sess.conversationId || seenIds.has(sess.conversationId)) continue;
+        if (!options?.includeArchived && sess.archived) continue;
         seenIds.add(sess.conversationId);
         if (sessions.length < 160) sessions.push(sess);
         if (hits.length >= limit) continue;
+        if (Date.now() > deadlineMs) break;
 
         // 1. 先检查标题命中
         if (qRegex.test(sess.title)) {

@@ -78,7 +78,7 @@ function parseJson(raw: string): unknown {
 }
 
 function parseSummary(raw: string): Pick<ThoughtSummaryResult, 'headline' | 'bullets' | 'conclusion' | 'redacted'> {
-  let value: unknown = parseJson(raw);
+  let value: unknown = parseJson(stripLeakedThoughtTags(raw, true).trim());
   // 只接受完整 JSON 及官方包装字段；拒绝从任意说明文字中猜测 JSON。
   for (let depth = 0; depth < 4; depth++) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('摘要 JSON 必须是对象');

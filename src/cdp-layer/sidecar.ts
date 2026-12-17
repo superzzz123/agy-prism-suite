@@ -1495,11 +1495,13 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           const activeRadarItem = radarByCid.get(activeCid);
           // 仅当当前正在查看的会话处于完成未读态时自动标记为已读，绝不误改 running/waiting_input 等活跃状态。
           if (activeRadarItem && activeRadarItem.state === 'unread_done') {
+            const activeMetrics = analytics.getActiveSessionMetrics(activeCid, { strict: true, preloadedSummaries: summaries });
+            const resolvedStepCount = (activeMetrics?.stepCount ?? 0) > 0 ? activeMetrics!.stepCount : summaries.get(activeCid)?.stepCount;
             acknowledgeRadarSession(
               storageDir,
               activeCid,
               Math.max(Date.now(), activeRadarItem.updatedAtMs),
-              summaries.get(activeCid)?.stepCount
+              resolvedStepCount
             );
             activeRadarItem.state = 'idle';
             radar.counts.unreadDone = Math.max(0, radar.counts.unreadDone - 1);
@@ -1685,7 +1687,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         const ackTs = typeof body.updatedAtMs === 'number' && Number.isFinite(body.updatedAtMs) && body.updatedAtMs > 0
           ? body.updatedAtMs
           : Date.now();
-        const stepCount = analytics.readSummariesMap().get(cid)?.stepCount;
+        const summaries = analytics.readSummariesMap();
+        const activeMetrics = analytics.getActiveSessionMetrics(cid, { strict: true, preloadedSummaries: summaries });
+        const stepCount = (activeMetrics?.stepCount ?? 0) > 0 ? activeMetrics!.stepCount : summaries.get(cid)?.stepCount;
         acknowledgeRadarSession(storageDir, cid, ackTs, stepCount);
         reply({ type: 'ack_radar_session_result', ok: true, conversationId: cid });
         return;

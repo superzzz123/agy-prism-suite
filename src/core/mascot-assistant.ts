@@ -231,21 +231,30 @@ export function buildLocalFallbackReply(input: MascotAskInput): { reply: string;
       };
     }
     let qMin: number | null = null;
+    let minCountBucket: { remainingAmount: number; amountUnit?: string } | null = null;
     for (const g of input.quota?.groups ?? []) {
-      const p = g.primaryBucket?.remainingPercent;
+      const b = g.primaryBucket;
+      if (!b) continue;
+      const p = b.remainingPercent;
       if (typeof p === 'number' && Number.isFinite(p) && (qMin === null || p < qMin)) {
         qMin = p;
       }
+      const amt = b.remainingAmount;
+      if (typeof amt === 'number' && Number.isFinite(amt)) {
+        if (!minCountBucket || amt < minCountBucket.remainingAmount) {
+          minCountBucket = { remainingAmount: amt, amountUnit: b.amountUnit };
+        }
+      }
     }
-    const firstCountBucket = qMin === null
-      ? (input.quota?.groups ?? []).map((g) => g.primaryBucket).find((b) => typeof b?.remainingAmount === 'number' && Number.isFinite(b.remainingAmount))
-      : undefined;
+    const countUnitSuffix = minCountBucket?.amountUnit ? ` ${minCountBucket.amountUnit}` : '';
     const quotaTail =
-      qMin !== null
-        ? pickLocaleText(loc, '，最低额度池剩 {q}%。', '; lowest quota pool at {q}%.', undefined, { q: Math.round(qMin) })
-        : firstCountBucket
-          ? pickLocaleText(loc, '，当前计数配额剩余 {n}。', '; counted quota has {n} remaining.', undefined, { n: firstCountBucket.remainingAmount! })
-          : pickLocaleText(loc, '，额度信息暂不可用。', '; quota info unavailable.');
+      minCountBucket && minCountBucket.remainingAmount <= 0 && (qMin === null || qMin > 0)
+        ? pickLocaleText(loc, '，存在计数配额池已耗尽（剩余 0{unit}）。', '; a counted quota pool is exhausted (0{unit} left).', undefined, { unit: countUnitSuffix })
+        : qMin !== null
+          ? pickLocaleText(loc, '，最低额度池剩 {q}%。', '; lowest quota pool at {q}%.', undefined, { q: Math.round(qMin) })
+          : minCountBucket
+            ? pickLocaleText(loc, '，当前计数配额剩余 {n}{unit}。', '; counted quota has {n}{unit} remaining.', undefined, { n: minCountBucket.remainingAmount, unit: countUnitSuffix })
+            : pickLocaleText(loc, '，额度信息暂不可用。', '; quota info unavailable.');
     return {
       reply: pickLocaleText(
         loc,
@@ -391,11 +400,14 @@ function unwrapNestedReplyFields(
 function extractReplyFromObject(obj: unknown): { reply: string; partnerReply?: string } | null {
   if (!obj || typeof obj !== 'object') return null;
   const rec = obj as Record<string, unknown>;
-  if (typeof rec.reply === 'string' && rec.reply.trim()) {
-    return unwrapNestedReplyFields(
-      rec.reply,
-      typeof rec.partnerReply === 'string' ? rec.partnerReply : undefined
-    );
+  if (typeof rec.reply === 'string') {
+    const cleanReply = stripLeakedThoughtTags(rec.reply, true).trim();
+    if (!cleanReply) return null;
+    const cleanPartner =
+      typeof rec.partnerReply === 'string'
+        ? stripLeakedThoughtTags(rec.partnerReply, true).trim() || undefined
+        : undefined;
+    return unwrapNestedReplyFields(cleanReply, cleanPartner);
   }
   return null;
 }

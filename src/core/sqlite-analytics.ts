@@ -26,6 +26,7 @@ import {
   extractPathBasename,
   normalizeUuidProjectKey,
   normalizeWorkspacePathKey,
+  parseFileUriToLocalPath,
   UUID_PROJECT_KEY_RE as UUID_RE
 } from '../shared/path-key.js';
 import {
@@ -129,6 +130,8 @@ interface ParsedConversationDb {
   compactingInProgress: boolean;
   stepCount: number;
   lastTimestampMs: number;
+  /** 基于 steps/generations 真实记录的内容时间戳（不含文件系统/WAL mtime） */
+  contentLastTimestampMs?: number;
   forkRecord?: ConversationForkRecord;
 }
 
@@ -828,19 +831,38 @@ export class SqliteAnalyticsService {
       const previous = lstatSync(path, { throwIfNoEntry: false });
       if (previous && !previous.isFile()) return;
       const entries: Record<string, HistoricalCacheEntry> = Object.create(null);
-      for (const [filePath, parsed] of this.historicalCache) {
+      // 落盘字节预算控制在 28 MiB（严格低于 loadHistoricalCache 的 32 MiB 读盘上限），优先保留最近使用的热会话。
+      const MAX_PERSIST_BYTES = 28 * 1024 * 1024;
+      const items = [...this.historicalCache.entries()];
+      const selected: Array<[string, HistoricalCacheEntry]> = [];
+      let estimatedBytes = 2;
+      for (let i = items.length - 1; i >= 0; i--) {
+        const [filePath, parsed] = items[i];
         const dedupKeys = parsed.generations.map((g) => g.dedupKey || '');
         const hasDedup = dedupKeys.some(Boolean);
-        entries[filePath] = { v: HISTORICAL_INDEX_SCHEMA_VERSION, stamp: parsed.stamp, summary: {
-          lastTimestampMs: parsed.lastTimestampMs,
-          generations: parsed.generations.map((g) => [g.modelName, g.timestampMs, g.inputTokens, g.cacheReadTokens,
-            g.outputTokens, g.thinkingTokens, g.responseTokens, g.ttftMs, g.streamingMs, g.durationMs,
-            g.status === 'error' ? 1 : 0, g.context?.usedTokens ?? 0, g.context?.maxTokens ?? 0]),
-          ...(hasDedup ? { dedupKeys } : {})
-        } };
+        const entry: HistoricalCacheEntry = {
+          v: HISTORICAL_INDEX_SCHEMA_VERSION,
+          stamp: parsed.stamp,
+          summary: {
+            lastTimestampMs: parsed.lastTimestampMs,
+            generations: parsed.generations.map((g) => [g.modelName, g.timestampMs, g.inputTokens, g.cacheReadTokens,
+              g.outputTokens, g.thinkingTokens, g.responseTokens, g.ttftMs, g.streamingMs, g.durationMs,
+              g.status === 'error' ? 1 : 0, g.context?.usedTokens ?? 0, g.context?.maxTokens ?? 0]),
+            ...(hasDedup ? { dedupKeys } : {})
+          }
+        };
+        const entryBytes = Buffer.byteLength(JSON.stringify(filePath), 'utf8') + Buffer.byteLength(JSON.stringify(entry), 'utf8') + 2;
+        if (estimatedBytes + entryBytes > MAX_PERSIST_BYTES && selected.length > 0) break;
+        estimatedBytes += entryBytes;
+        selected.push([filePath, entry]);
       }
+      for (let i = selected.length - 1; i >= 0; i--) {
+        entries[selected[i][0]] = selected[i][1];
+      }
+      const serialized = JSON.stringify(entries);
+      if (Buffer.byteLength(serialized, 'utf8') > 31 * 1024 * 1024) return;
       tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-      writeFileSync(tempPath, JSON.stringify(entries), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      writeFileSync(tempPath, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return;
       renameSync(tempPath, path);
       this.indexDirty = false;
@@ -861,17 +883,19 @@ export class SqliteAnalyticsService {
     }
   }
 
-  private readHistoricalDb(filePath: string): ParsedConversationDb | null {
+  private readHistoricalDb(filePath: string, persistInCache = true): ParsedConversationDb | null {
     const fingerprint = readDbFingerprint(filePath);
     if (!fingerprint) return null;
     const cached = this.historicalCache.get(filePath);
     if (cached?.stamp === fingerprint.stamp) {
-      this.historicalCache.delete(filePath);
-      this.historicalCache.set(filePath, cached);
+      if (persistInCache) {
+        this.historicalCache.delete(filePath);
+        this.historicalCache.set(filePath, cached);
+      }
       return cached;
     }
     const parsed = this.readConversationDb(filePath, true);
-    if (parsed && readDbFingerprint(filePath)?.stamp === parsed.stamp) {
+    if (persistInCache && parsed && readDbFingerprint(filePath)?.stamp === parsed.stamp) {
       this.historicalCache.delete(filePath);
       this.historicalCache.set(filePath, parsed);
       if (this.historicalCache.size > this.historicalCacheCapacity) {
@@ -896,12 +920,15 @@ export class SqliteAnalyticsService {
         if (typeof item !== 'string' || !item.trim()) continue;
         const trimmed = item.trim();
         if (/^file:\/\//i.test(trimmed)) {
-          try {
-            out.push(fileURLToPath(trimmed));
-          } catch {
-            // 跨平台 file:// URI（如 POSIX 读取 UNC 或 Windows 盘符 URI）走平台无关安全回退解析
-            const fallbackNorm = normalizeWorkspacePathKey(trimmed);
-            if (fallbackNorm) out.push(trimmed);
+          const decoded = parseFileUriToLocalPath(trimmed, { platform: process.platform });
+          if (decoded?.path) {
+            out.push(decoded.path);
+          } else {
+            try {
+              out.push(fileURLToPath(trimmed));
+            } catch {
+              // 非法 URI 跳过，避免将未解码的 file:// 原文写入工作区路径列表
+            }
           }
         } else {
           out.push(trimmed);
@@ -1292,13 +1319,21 @@ export class SqliteAnalyticsService {
 
   private static projectLightweightDb(parsed: ParsedConversationDb): ParsedConversationDb {
     const forkBase = parsed.forkRecord?.forkBase ?? 0;
-    if (forkBase <= 0) return parsed;
-    const forkSplit = partitionForkGenerations(parsed.generations, forkBase);
+    const hasHeavyCategories = parsed.generations.some((g) => (g.context?.categories?.length ?? 0) > 0);
+    if (forkBase <= 0 && !parsed.stepsMeta && !hasHeavyCategories) return parsed;
+    const stripCategories = (gens: DecodedGeneration[]): DecodedGeneration[] =>
+      hasHeavyCategories
+        ? gens.map((g) => (g.context && g.context.categories.length > 0 ? { ...g, context: { ...g.context, categories: [] } } : g))
+        : gens;
+    const forkSplit = forkBase > 0 ? partitionForkGenerations(parsed.generations, forkBase) : null;
+    const ownGenerations = stripCategories(forkSplit ? forkSplit.ownGenerations : parsed.generations);
     const inheritedGenerations =
-      forkSplit.inheritedGenerations.length > 0 ? forkSplit.inheritedGenerations : undefined;
+      forkSplit && forkSplit.inheritedGenerations.length > 0
+        ? stripCategories(forkSplit.inheritedGenerations)
+        : undefined;
     const projected: ParsedConversationDb = {
       ...parsed,
-      generations: forkSplit.ownGenerations
+      generations: ownGenerations
     };
     delete projected.stepsMeta;
     if (inheritedGenerations) {
@@ -1350,6 +1385,7 @@ export class SqliteAnalyticsService {
       let latestCompletedCompaction: CompactionCheckpointInfo | null = null;
       let latestRunningCompactionIdx = -1;
       let stepCount = 0;
+      let maxContentTsMs = 0;
       const stepTimeMap = new Map<number, { createdMs: number | null; completedMs: number | null; status: number }>();
       const stepsMeta: ParsedStepMeta[] = [];
       try {
@@ -1384,6 +1420,8 @@ export class SqliteAnalyticsService {
               stepMeta = decodeFields(r.metadata);
               createdMs = decodeTimestampMs(firstBytes(stepMeta, 1));
               completedMs = decodeTimestampMs(firstBytes(stepMeta, 7)) ?? decodeTimestampMs(firstBytes(stepMeta, 8));
+              if (createdMs && createdMs > maxContentTsMs) maxContentTsMs = createdMs;
+              if (completedMs && completedMs > maxContentTsMs) maxContentTsMs = completedMs;
               stepTimeMap.set(idx, { createdMs, completedMs, status });
             } catch {
               // 忽略单步元数据解析失败
@@ -1466,6 +1504,7 @@ export class SqliteAnalyticsService {
             g.durationMs = bestEnd - bestTs;
           }
         }
+        if (g.timestampMs && g.timestampMs > maxContentTsMs) maxContentTsMs = g.timestampMs;
         if (hasErr) g.status = 'error';
       }
 
@@ -1489,6 +1528,7 @@ export class SqliteAnalyticsService {
         compactingInProgress,
         stepCount,
         lastTimestampMs: fallbackMtime,
+        ...(maxContentTsMs > 0 ? { contentLastTimestampMs: maxContentTsMs } : {}),
         ...(forkRecord.isFork || forkRecord.worktreeId ? { forkRecord } : {})
       };
 
@@ -1767,8 +1807,8 @@ export class SqliteAnalyticsService {
       conversationId,
       title: summary?.title || `${conversationId.slice(0, 8)}...`,
       source,
-      lastModifiedMs: Math.max(summary?.lastModifiedMs ?? 0, parsed.lastTimestampMs ?? 0),
-      stepCount: Math.max(summary?.stepCount ?? 0, parsed.stepCount ?? 0),
+      lastModifiedMs: Math.max(summary?.lastModifiedMs ?? 0, parsed.contentLastTimestampMs ?? 0) || parsed.lastTimestampMs,
+      stepCount: parsed.stepCount > 0 ? parsed.stepCount : (summary?.stepCount ?? 0),
       compactionCount: parsed.compactionCount,
       modelName: latestModel,
       plannerModelName: plannerModel,
@@ -2149,8 +2189,10 @@ export class SqliteAnalyticsService {
     const recentSessions: UsageAnalyticsSummary['recentSessions'] = [];
 
     const seenAnalyticsDedupKeys = new Set<string>();
-    for (const file of allFiles) {
-      const parsed = this.readHistoricalDb(file.filePath);
+    for (let fileIdx = 0; fileIdx < allFiles.length; fileIdx++) {
+      const file = allFiles[fileIdx];
+      // 超出热缓存上限的尾部最旧会话仅单次只读扫描，避免新到旧遍历触发 100% LRU 颠簸。
+      const parsed = this.readHistoricalDb(file.filePath, fileIdx < this.historicalCacheCapacity);
       if (!parsed) continue;
 
       if (file.source === 'desktop') desktopSessions++;
@@ -2527,8 +2569,10 @@ export class SqliteAnalyticsService {
     const recentRequests: Array<RequestLogRow & { cacheDropped?: boolean }> = [];
     const seenRichDedupKeys = new Set<string>();
 
-    for (const f of allFiles) {
-      const parsed = this.readHistoricalDb(f.filePath);
+    for (let fileIdx = 0; fileIdx < allFiles.length; fileIdx++) {
+      const f = allFiles[fileIdx];
+      // 超出热缓存上限的尾部最旧会话仅单次只读扫描，避免 8000+ 会话顺序遍历导致 LRU 命中率归零。
+      const parsed = this.readHistoricalDb(f.filePath, fileIdx < this.historicalCacheCapacity);
       if (!parsed || parsed.generations.length === 0) continue;
       scannedSessions++;
       if (f.source === 'desktop') desktopSessions++;

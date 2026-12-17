@@ -117,13 +117,52 @@ test('CLI 1.5.31 scratch 目录短路、URI 含 #/?/%XX 容错解码与 SQLite �
       { path: '/Users/demo/c#/SKILL.md', line: 8, col: undefined }
     );
 
-    // 源码核验：session-start、compact-rehydrate、sqlite-analytics 与 radar-service 均已接线
+    // 源码核验：session-start、compact-rehydrate 均已接入 scratch 短路
     const startSrc = readFileSync(join(rootDir, 'src/hooks/session-start.ts'), 'utf8');
     assert.match(startSrc, /isStandaloneScratchPath/);
     const rehydrateSrc = readFileSync(join(rootDir, 'src/hooks/compact-rehydrate.ts'), 'utf8');
     assert.match(rehydrateSrc, /isStandaloneScratchPath/);
-    const sqlSrc = readFileSync(join(rootDir, 'src/core/sqlite-analytics.ts'), 'utf8');
-    assert.match(sqlSrc, /Math\.max\(summary\?\.stepCount \?\? 0, parsed\.stepCount \?\? 0\)/);
+
+    // 真实 SQLite 行为验证：单会话 steps 是步数真源（覆盖滞后摘要且支持回滚降低），文件/WAL mtime 不污染真实消息时间
+    const { mod: sqlMod, cleanup: c3 } = await importTsModule('src/core/sqlite-analytics.ts');
+    const { DatabaseSync } = await import('node:sqlite');
+    const sqlDir = mkdtempSync(join(tmpdir(), 'agy-sql-truth-'));
+    try {
+      const convDir = join(sqlDir, 'conversations');
+      mkdirSync(convDir, { recursive: true });
+      const cid = '11111111-1111-1111-1111-111111111111';
+      const oldSummaryIso = '2026-12-01T10:00:00.000Z';
+      const oldSummaryMs = Date.parse(oldSummaryIso);
+      const sumDb = new DatabaseSync(join(sqlDir, 'conversation_summaries.db'));
+      sumDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, step_count INTEGER, last_modified_time TEXT)');
+      sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(cid, '老会话', 2, oldSummaryIso);
+      sumDb.close();
+
+      const convDbPath = join(convDir, `${cid}.db`);
+      const convDb = new DatabaseSync(convDbPath);
+      convDb.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB)');
+      for (let i = 0; i < 6; i++) convDb.prepare('INSERT INTO steps VALUES (?, 1, 3, NULL)').run(i);
+      convDb.close();
+
+      const analytics = new sqlMod.SqliteAnalyticsService(sqlDir);
+      const metrics = analytics.getActiveSessionMetrics(cid, { strict: true });
+      assert.equal(metrics?.stepCount, 6, '摘要步数滞后时应以单会话库 steps 数量为准');
+      assert.equal(metrics?.lastModifiedMs, oldSummaryMs, '文件 mtime 刷新不得覆盖真实摘要/消息时间');
+
+      // 回滚撤销使单会话库 steps 从 6 降为 3 时，不得被旧摘要或 Math.max 卡死在高值
+      const sumDb2 = new DatabaseSync(join(sqlDir, 'conversation_summaries.db'));
+      sumDb2.prepare('UPDATE conversation_summaries SET step_count = 9 WHERE conversation_id = ?').run(cid);
+      sumDb2.close();
+      const convDb2 = new DatabaseSync(convDbPath);
+      convDb2.exec('DELETE FROM steps WHERE idx >= 3');
+      convDb2.close();
+      const analytics2 = new sqlMod.SqliteAnalyticsService(sqlDir);
+      const rolledBack = analytics2.getActiveSessionMetrics(cid, { strict: true });
+      assert.equal(rolledBack?.stepCount, 3, '回滚后步数应反映单会话库真实步数 3');
+    } finally {
+      c3();
+      rmSync(sqlDir, { recursive: true, force: true });
+    }
   } finally {
     c1();
     c2();

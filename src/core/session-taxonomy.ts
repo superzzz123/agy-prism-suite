@@ -16,8 +16,8 @@ function clean(value: unknown): string {
 function cleanIcon(value: unknown): string | undefined {
   const s = clean(value);
   if (!s) return undefined;
-  // 限制最大 16 个代码单元，足以容纳多码点 ZWJ Emoji 序列并防止异常超长输入污染界面。
-  return s.length > 16 ? s.slice(0, 16) : s;
+  // 限制最大 16 个代码单元，足以容纳多码点 ZWJ Emoji 序列并防止异常超长输入污染界面，截断时防拆 UTF-16 代理对。
+  return s.length > 16 ? s.slice(0, 16).replace(/[\uD800-\uDBFF]$/, '') : s;
 }
 
 /** 清洗分区提示词：保留正常换行与制表符，去除控制字符并限制最大长度。 */

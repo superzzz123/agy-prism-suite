@@ -302,34 +302,56 @@ export function detectByokActive(userStatus: RawUserStatusResponse['userStatus']
   return false;
 }
 
-function loadSamples(filePath: string): QuotaSampleRecord[] {
+function hashFingerprintForDisk(fp: string): string {
+  const norm = fp.trim();
+  return norm ? createHash('sha256').update(norm).digest('hex').slice(0, 16) : '';
+}
+
+function filterValidSampleRecords(raw: unknown[]): QuotaSampleRecord[] {
+  return raw.filter(
+    (item): item is QuotaSampleRecord =>
+      Boolean(item && typeof item === 'object') &&
+      typeof (item as QuotaSampleRecord).bucketId === 'string' &&
+      typeof (item as QuotaSampleRecord).tsMs === 'number' &&
+      Number.isFinite((item as QuotaSampleRecord).tsMs) &&
+      (item as QuotaSampleRecord).tsMs > 0 &&
+      typeof (item as QuotaSampleRecord).remainingPercent === 'number' &&
+      Number.isFinite((item as QuotaSampleRecord).remainingPercent)
+  );
+}
+
+function loadSamples(filePath: string, expectedFpHash = ''): QuotaSampleRecord[] {
   try {
     if (!existsSync(filePath)) return [];
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is QuotaSampleRecord =>
-        Boolean(item && typeof item === 'object') &&
-        typeof item.bucketId === 'string' &&
-        typeof item.tsMs === 'number' &&
-        Number.isFinite(item.tsMs) &&
-        item.tsMs > 0 &&
-        typeof item.remainingPercent === 'number' &&
-        Number.isFinite(item.remainingPercent)
-    );
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    if (Array.isArray(parsed)) {
+      return filterValidSampleRecords(parsed);
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { samples?: unknown }).samples)) {
+      const envelope = parsed as { fpHash?: unknown; samples: unknown[] };
+      const storedFp = typeof envelope.fpHash === 'string' ? envelope.fpHash.trim() : '';
+      if (expectedFpHash && storedFp && storedFp !== expectedFpHash) {
+        return [];
+      }
+      return filterValidSampleRecords(envelope.samples);
+    }
+    return [];
   } catch {
     return [];
   }
 }
 
-function saveSamples(dataDir: string, samples: QuotaSampleRecord[]): void {
+function saveSamples(dataDir: string, samples: QuotaSampleRecord[], fpHash = ''): void {
   let tmpPath: string | undefined;
   try {
     mkdirSync(dataDir, { recursive: true });
     const filePath = join(dataDir, 'quota-samples.json');
     if (!lstatSync(dataDir).isDirectory() || lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) return;
     tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    writeFileSync(tmpPath, JSON.stringify(samples.slice(-MAX_SAMPLES)), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    const payload = fpHash
+      ? { v: 2, fpHash, samples: samples.slice(-MAX_SAMPLES) }
+      : samples.slice(-MAX_SAMPLES);
+    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(tmpPath, filePath);
   } catch {
     // 采样文件落盘失败不影响主查询流程
@@ -359,7 +381,8 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20, nowMs = Date.no
   const text = (s: unknown, fallback = ''): string => typeof s === 'string' ? s.slice(0, 256) : fallback;
   const groups: QuotaGroupItem[] = [];
   for (const [idx, group] of rawGroups.entries()) {
-    if (!group || !Array.isArray(group.buckets) || group.buckets.length === 0) return null;
+    if (!group || typeof group !== 'object' || !Array.isArray(group.buckets)) return null;
+    if (group.buckets.length === 0) continue;
     const buckets: QuotaBucketItem[] = [];
     for (const [bIdx, bucket] of group.buckets.entries()) {
       if (!bucket || typeof bucket !== 'object') return null;
@@ -441,14 +464,11 @@ function normalizeQuotaCache(raw: unknown, lowThresholdPct = 20, nowMs = Date.no
       resetTime: resetAtMs !== null && resetAtMs <= 8.64e15 ? new Date(resetAtMs).toISOString() : null,
       state: modelState };
   });
-  const derivedStates = (groups.length > 0 ? groups.map((g) => g.state) : models.map((m) => m.state)).filter((s) => s !== 'unknown');
-  const recomputedState: QuotaState = derivedStates.includes('exhausted')
-    ? 'exhausted'
-    : derivedStates.includes('low')
-      ? 'low'
-      : derivedStates.includes('available')
-        ? 'available'
-        : 'unknown';
+  if (groups.length === 0 && models.length === 0) return null;
+  let recomputedState: QuotaState = aggregateQuotaStates(groups.map((g) => g.state));
+  if (recomputedState === 'unknown' && models.length > 0) {
+    recomputedState = aggregateQuotaStates(models.map((m) => m.state));
+  }
   return {
     fetchedAtMs: value.fetchedAtMs!, state: recomputedState,
     source: value.source === 'env' || value.source === 'daemon_file' ? value.source : 'unavailable',
@@ -534,7 +554,10 @@ function saveLatestQuotaCache(dataDir: string, snap: QuotaSnapshot): void {
     const filePath = join(dataDir, 'quota-latest.json');
     if (!lstatSync(dataDir).isDirectory() || lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) return;
     const compact = normalizeQuotaCache({ ...snap, state: 'available' });
-    if (!compact) return;
+    if (!compact) {
+      clearLatestQuotaCache(dataDir);
+      return;
+    }
     compact.state = snap.state;
     tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(tmpPath, JSON.stringify(compact), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -621,6 +644,8 @@ export class QuotaService {
         return cached;
       }
     }
+    // 前台强刷进行中时，常规非强刷请求直接复等该前台强刷，避免用 15s 旧缓存抢跑并令下游丢弃刚拉回的新配额。
+    if (!force && this.inFlight && !this.inFlightBackground) return this.inFlight;
     // 后台刷新期间并发首屏复用盘快照；强刷始终发起或等待前台真实 RPC。
     if (!force && this.diskSnapshotReusable && this.lastSnapshot && this.inFlight) return this.lastSnapshot;
     if (
@@ -655,13 +680,18 @@ export class QuotaService {
           return snap;
         }
         const hasQuotaData = snap.groups.length > 0 || snap.models.length > 0 || Boolean(snap.account?.byokActive);
-        // 仅成功数据态写入内存与磁盘缓存；网络/LS 瞬断时只要存在历史可用快照即平滑降级返回 stale
-        if (snap.state !== 'error' && (snap.state !== 'unknown' || hasQuotaData)) {
-          const nextFingerprint = liveFp || buildAccountFingerprint(snap);
-          if (this.lastAccountFingerprint && nextFingerprint && nextFingerprint !== this.lastAccountFingerprint) {
+        const nextFingerprint = liveFp || buildAccountFingerprint(snap);
+        const accountChanged = Boolean(
+          this.lastAccountFingerprint && nextFingerprint && nextFingerprint !== this.lastAccountFingerprint
+        );
+        // 仅成功数据态（或已确认切换至有效新账号的 200 OK 空配额池态）写入内存与磁盘缓存；
+        // 网络/LS 瞬断时只要未切号且存在历史可用快照才平滑降级返回 stale，绝不把旧账号快照泄漏给新账号。
+        if (snap.state !== 'error' && (snap.state !== 'unknown' || hasQuotaData || accountChanged)) {
+          if (accountChanged) {
             // 检测到账号、套餐档位或 BYOK 模式切换：立刻隔离内存与磁盘采样并通知下游清理常驻会话
             this.cachedSamples = [];
             clearQuotaSamplesCache(this.dataDir);
+            clearLatestQuotaCache(this.dataDir);
             try { this.onAccountChanged?.(); } catch { /* 忽略通知回调异常 */ }
           }
           if (nextFingerprint) this.lastAccountFingerprint = nextFingerprint;
@@ -756,9 +786,10 @@ export class QuotaService {
       };
     });
 
-    // 读取并更新采样历史用于 pace 计算（常驻进程复用内存缓存避免每轮同步读盘；已过期的并发请求不污染内存/磁盘）
+    // 读取并更新采样历史用于 pace 计算（常驻进程复用内存缓存避免每轮同步读盘；已过期的并发请求不污染内存/磁盘；跨重启切号通过非 PII 指纹哈希隔离）
     const samplesPath = join(this.dataDir, 'quota-samples.json');
-    if (isCurrentSeq && this.cachedSamples === null) this.cachedSamples = loadSamples(samplesPath);
+    const liveFpHash = hashFingerprintForDisk(liveFingerprint);
+    if (isCurrentSeq && this.cachedSamples === null) this.cachedSamples = loadSamples(samplesPath, liveFpHash);
     const samples = isCurrentSeq && this.cachedSamples ? this.cachedSamples : [];
     let samplesDirty = false;
 
@@ -850,7 +881,7 @@ export class QuotaService {
     });
 
     if (samplesDirty && (seq === undefined || seq === this.refreshSeq)) {
-      saveSamples(this.dataDir, samples);
+      saveSamples(this.dataDir, samples, liveFpHash);
     }
 
     // 计算整体状态（与 normalizeQuotaCache 保持严格 round-trip 一致）
