@@ -453,10 +453,11 @@ const TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        action: {type: 'string', enum: ['get', 'create_folder', 'rename_folder', 'set_folder_prompt', 'set_folders_collapsed', 'move_folder', 'delete_folder', 'reorder_folders', 'upsert_tag', 'delete_tag', 'assign', 'reorder', 'upsert_rule', 'delete_rule']},
+        action: {type: 'string', enum: ['get', 'create_folder', 'rename_folder', 'set_folder_prompt', 'set_folders_collapsed', 'set_project_style', 'move_folder', 'delete_folder', 'reorder_folders', 'upsert_tag', 'delete_tag', 'assign', 'reorder', 'upsert_rule', 'delete_rule']},
         projectKey: {type: 'string'},
         name: {type: 'string'},
         color: {type: 'string'},
+        icon: {type: 'string'},
         customPrompt: {type: 'string'},
         collapsed: {type: 'boolean'},
         collapsedById: {type: 'object'},
@@ -578,12 +579,20 @@ function resolvePreferredWorkspaceDir(conversationId?: string): string {
   return analyticsService.listRecentWorkspaces(1)[0]?.path || cwd;
 }
 
-/** 根据账号隐私开关剥离配额快照中的姓名与邮箱标识（保留订阅等级与配额数值，不修改源缓存对象）。 */
+const EMAIL_IN_TEXT_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+
+/** 根据账号隐私开关剥离配额快照中的姓名、邮箱与报错正文中的邮箱标识（保留订阅等级与配额数值，不修改源缓存对象）。 */
 export function applyQuotaAccountPrivacy(snapshot: QuotaSnapshot, hideAccountIdentity: boolean): QuotaSnapshot {
   if (!hideAccountIdentity) return snapshot;
-  if (!snapshot.account?.name && !snapshot.account?.emailMasked) return snapshot;
+  const hasIdentity = Boolean(snapshot.account?.name || snapshot.account?.emailMasked);
+  const maskedErr =
+    typeof snapshot.errorMessage === 'string' && EMAIL_IN_TEXT_RE.test(snapshot.errorMessage)
+      ? snapshot.errorMessage.replace(EMAIL_IN_TEXT_RE, '[redacted-email]')
+      : snapshot.errorMessage;
+  if (!hasIdentity && maskedErr === snapshot.errorMessage) return snapshot;
   return {
     ...snapshot,
+    ...(maskedErr !== snapshot.errorMessage ? { errorMessage: maskedErr } : {}),
     account: {
       ...snapshot.account,
       name: '',
@@ -630,7 +639,8 @@ function buildOverview(mode: 'monitor' | 'dashboard', options?: OverviewOptions)
   // 同一首屏共享计算；会话与诊断需求不同的请求保持隔离，页签回执按各调用者补齐。
   const diagnostics = options?.includeDiagnostics === true || options?.activeTab === 'diagnostics' || options?.activeTab === 'hooks';
   const taskProgress = mode !== 'dashboard' || Boolean(options?.activeTab && options.activeTab !== 'overview');
-  const key = `${mode}:${options?.conversationId ?? ''}:${diagnostics}:${taskProgress}`;
+  const hideIdentity = loadSettings(dataDir).appearance.hideAccountIdentity === true;
+  const key = `${mode}:${options?.conversationId ?? ''}:${diagnostics}:${taskProgress}:${hideIdentity}`;
   if (options?.forceRefresh) return buildOverviewFresh(mode, options);
   let pending = overviewInFlight.get(key);
   if (!pending) {
@@ -791,9 +801,6 @@ export function boundDashboardStructuredContent(
   }
   if (measure(slim) <= maxBytes) return slim;
 
-  if (slim.activeCustomLocalePack) {
-    slim.activeCustomLocalePack = null;
-  }
   if (slim.activeSession) {
     slim.activeSession = {
       ...slim.activeSession,
@@ -805,6 +812,53 @@ export function boundDashboardStructuredContent(
     slim.richUsage = {
       ...slim.richUsage,
       recentRequests: slim.richUsage.recentRequests.slice(0, 40)
+    };
+  }
+  if (measure(slim) <= maxBytes) return slim;
+
+  // 第 4 轮硬底线裁剪：继续精简可重建的大体量列表，必要时再剥离外挂词典，严格确保返回值不超 maxBytes
+  if (slim.richUsage) {
+    slim.richUsage = {
+      ...slim.richUsage,
+      recentRequests: slim.richUsage.recentRequests.slice(0, 12),
+      recentSessions: slim.richUsage.recentSessions.slice(0, 12),
+      heatmap: slim.richUsage.heatmap.slice(-90),
+      ...(slim.richUsage.heatmap53w ? { heatmap53w: slim.richUsage.heatmap53w.slice(-90) } : {}),
+      ...(slim.richUsage.trimmedWeeksHeatmap ? { trimmedWeeksHeatmap: slim.richUsage.trimmedWeeksHeatmap.slice(-90) } : {})
+    };
+  }
+  if (measure(slim) <= maxBytes) return slim;
+
+  if (slim.activeCustomLocalePack) {
+    slim.activeCustomLocalePack = null;
+  }
+  if (slim.pluginUpdateCachedCheck) {
+    slim.pluginUpdateCachedCheck = {
+      ...slim.pluginUpdateCachedCheck,
+      summaryMarkdown: '',
+      entries: []
+    };
+  }
+  if (slim.activeSession) {
+    slim.activeSession = {
+      ...slim.activeSession,
+      allTurns: [],
+      recentTurns: slim.activeSession.recentTurns?.slice(-4) ?? [],
+      turnSummaries: []
+    };
+  }
+  if (slim.detailedUsage && measure(slim) > maxBytes) {
+    slim.detailedUsage = null;
+  }
+  if (slim.richUsage && measure(slim) > maxBytes) {
+    slim.richUsage = {
+      ...slim.richUsage,
+      recentRequests: [],
+      recentSessions: [],
+      heatmap: [],
+      ...(slim.richUsage.heatmap53w ? { heatmap53w: [] } : {}),
+      ...(slim.richUsage.trimmedWeeksHeatmap ? { trimmedWeeksHeatmap: [] } : {}),
+      trendBuckets: slim.richUsage.trendBuckets.slice(-30)
     };
   }
   return slim;

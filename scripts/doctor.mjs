@@ -232,17 +232,22 @@ export async function runDoctor(options = {}) {
   const hasSidecar = existsSync(sidecarPath);
   const hasCdpClient = existsSync(cdpClientPath);
   report.distOk = hasServer && hasHtml;
+  const distFullOk = hasServer && hasHtml && hasBridge && hasSidecar && hasCdpClient;
   log(`dist/mcp-server.mjs:     ${hasServer ? 'OK' : 'MISSING'}`);
   log(`dist/app.html:           ${hasHtml ? 'OK' : 'MISSING'}`);
   log(`dist/agy-fast-bridge.mjs:${hasBridge ? ' OK' : ' MISSING'}`);
   log(`dist/cdp-sidecar.mjs:    ${hasSidecar ? 'OK' : 'MISSING'}`);
   log(`dist/cdp-client.js:      ${hasCdpClient ? 'OK' : 'MISSING'}`);
-  const mcpConfigPath = join(rootDir, 'mcp_config.json');
+  if (report.distOk && !distFullOk) {
+    log('dist bundle status:      WARN (core MCP App ready, optional bridge/Layer2 artifacts missing; run npm run build)');
+  }
+  const installedMcpConfigPath = join(pluginsDir, PLUGIN_NAME, 'mcp_config.json');
+  const mcpConfigPath = existsSync(installedMcpConfigPath) ? installedMcpConfigPath : join(rootDir, 'mcp_config.json');
   if (process.platform !== 'win32' && existsSync(mcpConfigPath)) {
     try {
       const modeBits = statSync(mcpConfigPath).mode & 0o777;
       const modeOct = modeBits.toString(8).padStart(4, '0');
-      const permOk = (modeBits & 0o077) === 0;
+      const permOk = (modeBits & 0o077) === 0 && (modeBits & 0o400) !== 0;
       log(`mcp_config.json mode:    ${modeOct} (${permOk ? 'OK: owner-only' : 'WARN: expected 0600'})`);
     } catch {
       // 忽略权限读取异常

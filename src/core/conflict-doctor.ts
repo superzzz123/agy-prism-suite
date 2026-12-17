@@ -417,14 +417,46 @@ function scanSkillsDir(
   return out;
 }
 
-/** 轻量去注释/去尾逗号解析 JSONC（兼容官方 skills.json / plugins.json / themes/*.json） */
+/** 轻量去 BOM、去注释与去尾逗号解析 JSONC（状态机保护字符串字面量不被破坏，兼容 skills.json / plugins.json / themes/*.json） */
 function parseJsoncSafe(raw: string): unknown {
-  let out = '';
+  const input = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  let stripped = '';
   let inStr = false;
   let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    const next = raw[i + 1];
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inStr) {
+      stripped += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      stripped += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < input.length && input[i] !== '\n') i++;
+      stripped += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++;
+      i += 1;
+      continue;
+    }
+    stripped += ch;
+  }
+  // 仅在字符串字面量外跳过尾逗号，避免破坏形如 "desc": "a, }" 的合法字符串内容
+  let out = '';
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
     if (inStr) {
       out += ch;
       if (escaped) escaped = false;
@@ -437,21 +469,14 @@ function parseJsoncSafe(raw: string): unknown {
       out += ch;
       continue;
     }
-    if (ch === '/' && next === '/') {
-      while (i < raw.length && raw[i] !== '\n') i++;
-      out += '\n';
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
-      i += 1;
-      continue;
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < stripped.length && /\s/.test(stripped[j])) j++;
+      if (stripped[j] === '}' || stripped[j] === ']') continue;
     }
     out += ch;
   }
-  const withoutTrailingCommas = out.replace(/,\s*([}\]])/g, '$1');
-  return JSON.parse(withoutTrailingCommas);
+  return JSON.parse(out);
 }
 
 interface DiscoveryManifestItem {
@@ -485,9 +510,10 @@ function matchesManifestFilter(itemName: string, fullDirPath: string, patterns: 
   for (const patRaw of patterns) {
     const pat = String(patRaw || '').trim();
     if (!pat) continue;
-    if (pat.includes('/')) {
-      const normPat = pat.replace(/\\/g, '/').replace(/\/+$/, '');
-      if (normDir.endsWith(normPat)) return true;
+    if (pat.includes('/') || pat.includes('\\')) {
+      const normPat = pat.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!normPat) continue;
+      if (normDir === normPat || normDir.endsWith(`/${normPat}`)) return true;
     } else if (itemName === pat) {
       return true;
     }
@@ -514,93 +540,100 @@ function scanSkillsFromManifest(
   if (visited.has(realManifest)) return { items: [], excludes: [] };
   visited.add(realManifest);
 
-  let doc: DiscoveryManifestDoc;
   try {
-    const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return { items: [], excludes: [] };
-    doc = parsed as DiscoveryManifestDoc;
-  } catch {
-    return { items: [], excludes: [] };
-  }
+    let doc: DiscoveryManifestDoc;
+    try {
+      const lst = lstatSync(manifestPath);
+      if (!lst.isFile() || lst.size > 1024 * 1024) return { items: [], excludes: [] };
+      const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object') return { items: [], excludes: [] };
+      doc = parsed as DiscoveryManifestDoc;
+    } catch {
+      return { items: [], excludes: [] };
+    }
 
-  const manifestDir = dirname(manifestPath);
-  // 按官方规则：位于 .agents/ 下的清单，其相对路径从 .agents/ 的父目录起算
-  const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
-    ? dirname(manifestDir)
-    : manifestDir;
-  const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
-  const items: Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }> = [];
+    const manifestDir = dirname(manifestPath);
+    // 按官方规则：位于 .agents/ 下的清单，其相对路径从 .agents/ 的父目录起算
+    const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
+      ? dirname(manifestDir)
+      : manifestDir;
+    const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
+    const items: Array<{ name: string; baseName: string; bytes: number; scope: 'global' | 'workspace' }> = [];
 
-  if (Array.isArray(doc.inherits)) {
-    for (const inh of doc.inherits) {
-      if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
-      const target = resolveManifestEntryPath(inh.path, relBase, homeDir, fallbackBaseDir);
-      const child = scanSkillsFromManifest(target, scope, homeDir, fallbackBaseDir, visited, depth + 1);
-      const inc = Array.isArray(inh.include_only) ? inh.include_only.filter((x): x is string => typeof x === 'string') : [];
-      const exc = Array.isArray(inh.exclude) ? inh.exclude.filter((x): x is string => typeof x === 'string') : [];
-      for (const s of child.items) {
-        if (inc.length > 0 && !matchesManifestFilter(s.baseName, s.name, inc)) continue;
-        if (matchesManifestFilter(s.baseName, s.name, exc) || matchesManifestFilter(s.baseName, s.name, topExcludes)) continue;
-        items.push(s);
+    if (Array.isArray(doc.inherits)) {
+      for (const inh of doc.inherits) {
+        if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
+        const target = resolveManifestEntryPath(inh.path, relBase, homeDir, fallbackBaseDir);
+        const child = scanSkillsFromManifest(target, scope, homeDir, fallbackBaseDir, visited, depth + 1);
+        const inc = Array.isArray(inh.include_only) ? inh.include_only.filter((x): x is string => typeof x === 'string') : [];
+        const exc = Array.isArray(inh.exclude) ? inh.exclude.filter((x): x is string => typeof x === 'string') : [];
+        for (const s of child.items) {
+          if (inc.length > 0 && !matchesManifestFilter(s.baseName, s.name, inc)) continue;
+          if (matchesManifestFilter(s.baseName, s.name, exc) || matchesManifestFilter(s.baseName, s.name, topExcludes)) continue;
+          items.push(s);
+        }
       }
     }
-  }
 
-  if (Array.isArray(doc.entries)) {
-    for (const ent of doc.entries) {
-      if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
-      const target = resolveManifestEntryPath(ent.path, relBase, homeDir, fallbackBaseDir);
-      if (!target || !existsSync(target)) continue;
-      const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
-      const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
+    if (Array.isArray(doc.entries)) {
+      for (const ent of doc.entries) {
+        if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
+        const target = resolveManifestEntryPath(ent.path, relBase, homeDir, fallbackBaseDir);
+        if (!target || !existsSync(target)) continue;
+        const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
+        const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
 
-      const singleSkillMd = join(target, 'SKILL.md');
-      if (existsSync(singleSkillMd)) {
-        try {
-          const lst = lstatSync(singleSkillMd);
-          if (!lst.isSymbolicLink() && lst.isFile()) {
-            const bName = basename(target);
-            if ((inc.length === 0 || matchesManifestFilter(bName, target, inc)) &&
-                !matchesManifestFilter(bName, target, exc) &&
-                !matchesManifestFilter(bName, target, topExcludes)) {
-              items.push({ name: bName, baseName: bName, bytes: lst.size, scope });
+        const singleSkillMd = join(target, 'SKILL.md');
+        if (existsSync(singleSkillMd)) {
+          try {
+            const lst = lstatSync(singleSkillMd);
+            if (!lst.isSymbolicLink() && lst.isFile()) {
+              const bName = basename(target);
+              if ((inc.length === 0 || matchesManifestFilter(bName, target, inc)) &&
+                  !matchesManifestFilter(bName, target, exc) &&
+                  !matchesManifestFilter(bName, target, topExcludes)) {
+                items.push({ name: bName, baseName: bName, bytes: lst.size, scope });
+              }
             }
+          } catch {
+            // 忽略不可读文件
           }
-        } catch {
-          // 忽略不可读文件
+          continue;
         }
-        continue;
-      }
 
-      const scanned = scanSkillsDir(target, scope);
-      for (const s of scanned) {
-        const entryFull = join(target, s.baseName);
-        if (inc.length > 0 && !matchesManifestFilter(s.baseName, entryFull, inc)) continue;
-        if (matchesManifestFilter(s.baseName, entryFull, exc) || matchesManifestFilter(s.baseName, entryFull, topExcludes)) continue;
-        items.push(s);
-      }
-      // 支持 include_only 显式指向深层嵌套路径（如 database/migrate-schema）
-      for (const rel of inc) {
-        if (!rel.includes('/') || rel.startsWith('/') || rel.includes('..')) continue;
-        const nestedDir = join(target, rel);
-        const nestedMd = join(nestedDir, 'SKILL.md');
-        if (!existsSync(nestedMd)) continue;
-        try {
-          const lst = lstatSync(nestedMd);
-          if (lst.isSymbolicLink() || !lst.isFile()) continue;
-          const bName = basename(nestedDir);
-          if (matchesManifestFilter(bName, nestedDir, exc) || matchesManifestFilter(bName, nestedDir, topExcludes)) continue;
-          if (!items.some((x) => x.baseName === bName)) {
-            items.push({ name: rel, baseName: bName, bytes: lst.size, scope });
+        const scanned = scanSkillsDir(target, scope);
+        for (const s of scanned) {
+          const entryFull = join(target, s.baseName);
+          if (inc.length > 0 && !matchesManifestFilter(s.baseName, entryFull, inc)) continue;
+          if (matchesManifestFilter(s.baseName, entryFull, exc) || matchesManifestFilter(s.baseName, entryFull, topExcludes)) continue;
+          items.push(s);
+        }
+        // 支持 include_only 显式指向深层嵌套路径（如 database/migrate-schema）
+        for (const rel of inc) {
+          if (!rel.includes('/') || rel.startsWith('/') || rel.includes('..')) continue;
+          const nestedDir = join(target, rel);
+          const nestedMd = join(nestedDir, 'SKILL.md');
+          if (!existsSync(nestedMd)) continue;
+          try {
+            const lst = lstatSync(nestedMd);
+            if (lst.isSymbolicLink() || !lst.isFile()) continue;
+            const bName = basename(nestedDir);
+            if (matchesManifestFilter(bName, nestedDir, exc) || matchesManifestFilter(bName, nestedDir, topExcludes)) continue;
+            if (!items.some((x) => x.baseName === bName)) {
+              items.push({ name: rel, baseName: bName, bytes: lst.size, scope });
+            }
+          } catch {
+            // 忽略不可读文件
           }
-        } catch {
-          // 忽略不可读文件
         }
       }
     }
-  }
 
-  return { items, excludes: topExcludes };
+    return { items, excludes: topExcludes };
+  } finally {
+    // 递归路径栈回溯：既阻止循环引用，又允许菱形继承的不同过滤分支各自解析公共基础清单
+    visited.delete(realManifest);
+  }
 }
 
 /** 扫描插件目录下官方 Theme Plugins 声明文件（themes/*.json）数量 */
@@ -643,64 +676,77 @@ function collectExternalPluginDirs(
   if (visited.has(realManifest)) return [];
   visited.add(realManifest);
 
-  let doc: DiscoveryManifestDoc;
   try {
-    const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return [];
-    doc = parsed as DiscoveryManifestDoc;
-  } catch {
-    return [];
-  }
-
-  const manifestDir = dirname(manifestPath);
-  const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
-    ? dirname(manifestDir)
-    : manifestDir;
-  const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
-  const out: Array<{ name: string; dir: string }> = [];
-
-  if (Array.isArray(doc.inherits)) {
-    for (const inh of doc.inherits) {
-      if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
-      const target = resolveManifestEntryPath(inh.path, relBase, homeDir);
-      out.push(...collectExternalPluginDirs(target, homeDir, visited, depth + 1));
+    let doc: DiscoveryManifestDoc;
+    try {
+      const lst = lstatSync(manifestPath);
+      if (!lst.isFile() || lst.size > 1024 * 1024) return [];
+      const parsed = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object') return [];
+      doc = parsed as DiscoveryManifestDoc;
+    } catch {
+      return [];
     }
-  }
-  if (Array.isArray(doc.entries)) {
-    for (const ent of doc.entries) {
-      if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
-      const target = resolveManifestEntryPath(ent.path, relBase, homeDir);
-      if (!target || !existsSync(target)) continue;
-      const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
-      const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
-      if (existsSync(join(target, 'plugin.json'))) {
-        const name = basename(target);
-        if ((inc.length === 0 || matchesManifestFilter(name, target, inc)) &&
-            !matchesManifestFilter(name, target, exc) &&
-            !matchesManifestFilter(name, target, topExcludes)) {
-          out.push({ name, dir: target });
+
+    const manifestDir = dirname(manifestPath);
+    const relBase = basename(manifestDir).toLowerCase().replace(/^[_.]agents?$/, '') === ''
+      ? dirname(manifestDir)
+      : manifestDir;
+    const topExcludes = Array.isArray(doc.exclude) ? doc.exclude.filter((x): x is string => typeof x === 'string') : [];
+    const out: Array<{ name: string; dir: string }> = [];
+
+    if (Array.isArray(doc.inherits)) {
+      for (const inh of doc.inherits) {
+        if (!inh || typeof inh.path !== 'string' || !inh.path.trim()) continue;
+        const target = resolveManifestEntryPath(inh.path, relBase, homeDir);
+        const inherited = collectExternalPluginDirs(target, homeDir, visited, depth + 1);
+        const inc = Array.isArray(inh.include_only) ? inh.include_only.filter((x): x is string => typeof x === 'string') : [];
+        const exc = Array.isArray(inh.exclude) ? inh.exclude.filter((x): x is string => typeof x === 'string') : [];
+        for (const p of inherited) {
+          if (inc.length > 0 && !matchesManifestFilter(p.name, p.dir, inc)) continue;
+          if (matchesManifestFilter(p.name, p.dir, exc) || matchesManifestFilter(p.name, p.dir, topExcludes)) continue;
+          out.push(p);
         }
-        continue;
       }
-      try {
-        for (const sub of readdirSync(target)) {
-          if (sub.startsWith('.')) continue;
-          const subDir = join(target, sub);
-          try {
-            if (!statSync(subDir).isDirectory()) continue;
-          } catch {
-            continue;
+    }
+    if (Array.isArray(doc.entries)) {
+      for (const ent of doc.entries) {
+        if (!ent || typeof ent.path !== 'string' || !ent.path.trim()) continue;
+        const target = resolveManifestEntryPath(ent.path, relBase, homeDir);
+        if (!target || !existsSync(target)) continue;
+        const exc = Array.isArray(ent.exclude) ? ent.exclude.filter((x): x is string => typeof x === 'string') : [];
+        const inc = Array.isArray(ent.include_only) ? ent.include_only.filter((x): x is string => typeof x === 'string') : [];
+        if (existsSync(join(target, 'plugin.json'))) {
+          const name = basename(target);
+          if ((inc.length === 0 || matchesManifestFilter(name, target, inc)) &&
+              !matchesManifestFilter(name, target, exc) &&
+              !matchesManifestFilter(name, target, topExcludes)) {
+            out.push({ name, dir: target });
           }
-          if (inc.length > 0 && !matchesManifestFilter(sub, subDir, inc)) continue;
-          if (matchesManifestFilter(sub, subDir, exc) || matchesManifestFilter(sub, subDir, topExcludes)) continue;
-          out.push({ name: sub, dir: subDir });
+          continue;
         }
-      } catch {
-        // 忽略目录不可读
+        try {
+          for (const sub of readdirSync(target)) {
+            if (sub.startsWith('.')) continue;
+            const subDir = join(target, sub);
+            try {
+              if (!statSync(subDir).isDirectory()) continue;
+            } catch {
+              continue;
+            }
+            if (inc.length > 0 && !matchesManifestFilter(sub, subDir, inc)) continue;
+            if (matchesManifestFilter(sub, subDir, exc) || matchesManifestFilter(sub, subDir, topExcludes)) continue;
+            out.push({ name: sub, dir: subDir });
+          }
+        } catch {
+          // 忽略目录不可读
+        }
       }
     }
+    return out;
+  } finally {
+    visited.delete(realManifest);
   }
-  return out;
 }
 
 export interface ConflictDoctorOptions {
@@ -1070,9 +1116,11 @@ export function runConflictDoctor(
     plugins: pluginAgentItems
   };
 
+  const expandedAppDataDir = options?.appDataDir ? expandHomePrefix(options.appDataDir, home) : undefined;
+  const expandedCliDir = options?.cliDir ? expandHomePrefix(options.cliDir, home) : undefined;
   const logAudit = scanLanguageServerLogTail(options?.languageServerLogPath);
   const customAgentRisk = scanCustomAgentRisk({
-    workspaceDir: options?.workspaceDir,
+    workspaceDir,
     homeDir: home,
     logAudit,
     locale: options?.locale
@@ -1092,6 +1140,6 @@ export function runConflictDoctor(
     agentFootprint,
     customAgentRisk,
     sidecarHealth,
-    platformEnv: diagnosePlatformRuntime({ appDataDir: options?.appDataDir, cliDir: options?.cliDir, locale: options?.locale })
+    platformEnv: diagnosePlatformRuntime({ appDataDir: expandedAppDataDir, cliDir: expandedCliDir, locale: options?.locale })
   };
 }

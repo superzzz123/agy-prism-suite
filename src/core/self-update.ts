@@ -1,6 +1,6 @@
 // Agy Prism Suite 插件自更新核心引擎（纯 Node 22 标准库，零外部运行时依赖）
 // 严格遵守合规边界：
-// 1. 绝不后台静默联网或静默覆盖——所有远端请求与本地更新均须由用户显式触发；
+// 1. 默认仅按 6 小时节流只读检查远端版本号（可在设置中一键关闭实现零联网），绝不静默下载或静默覆盖——所有本地更新均须由用户显式点击触发；
 // 2. 绝不强杀重启 Antigravity 客户端，仅在更新后调用本机 RefreshMcpServers 热刷新并提醒用户按需重启；
 // 3. 完整保护用户配置与数据目录（${PLUGIN_DATA}）及本地未提交开发代码，复制/Release 安装采用同盘 staging 原子替换与失败自动回滚。
 
@@ -74,6 +74,7 @@ const MAX_ARCHIVE_RESPONSE_BYTES = 50 * 1024 * 1024;
 const MAX_TAR_ENTRIES = 5000;
 const MAX_TAR_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
 const inFlightApplyMap = new Map<string, Promise<PluginUpdateApplyResult>>();
+const inFlightAutoCheckMap = new Map<string, Promise<AutoUpdateCheckOutcome>>();
 
 const GIT_ENV_SAFE = {
   GIT_TERMINAL_PROMPT: '0',
@@ -2460,7 +2461,7 @@ export async function checkPluginUpdateIfDue(
       checked: false,
       fromCache: Boolean(matchedCached),
       result: matchedCached,
-      notice: toPluginUpdateNotice(matchedCached, dismissedVersion)
+      notice: null
     };
   }
 
@@ -2484,21 +2485,39 @@ export async function checkPluginUpdateIfDue(
     };
   }
 
-  const fresh = await checkPluginUpdate(pluginRoot, {
-    channel: local.channel,
-    settings,
-    deps: options?.deps
-  });
-  const normalizedFresh: PluginUpdateCheckResult =
-    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
-      ? { ...fresh, checkedAtMs: options.nowMs }
-      : fresh;
-  saveCachedPluginUpdateCheck(dataDir, normalizedFresh, nowMs);
-  const effective = normalizedFresh.ok ? normalizedFresh : matchedCached;
-  return {
-    checked: true,
-    fromCache: !normalizedFresh.ok && Boolean(matchedCached),
-    result: effective,
-    notice: toPluginUpdateNotice(effective, dismissedVersion)
-  };
+  const inFlightKey = `${resolve(pluginRoot)}::${resolve(dataDir)}::${local.channel}`;
+  if (!options?.force) {
+    const existing = inFlightAutoCheckMap.get(inFlightKey);
+    if (existing) return existing;
+  }
+
+  const task = (async (): Promise<AutoUpdateCheckOutcome> => {
+    const fresh = await checkPluginUpdate(pluginRoot, {
+      channel: local.channel,
+      settings,
+      deps: options?.deps
+    });
+    const normalizedFresh: PluginUpdateCheckResult =
+      typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+        ? { ...fresh, checkedAtMs: options.nowMs }
+        : fresh;
+    saveCachedPluginUpdateCheck(dataDir, normalizedFresh, nowMs);
+    const effective = normalizedFresh.ok ? normalizedFresh : matchedCached;
+    return {
+      checked: true,
+      fromCache: !normalizedFresh.ok && Boolean(matchedCached),
+      result: effective,
+      notice: toPluginUpdateNotice(effective, dismissedVersion)
+    };
+  })();
+
+  if (!options?.force) {
+    inFlightAutoCheckMap.set(inFlightKey, task);
+    void task.finally(() => {
+      if (inFlightAutoCheckMap.get(inFlightKey) === task) {
+        inFlightAutoCheckMap.delete(inFlightKey);
+      }
+    });
+  }
+  return task;
 }

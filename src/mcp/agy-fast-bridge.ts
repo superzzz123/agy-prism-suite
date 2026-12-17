@@ -121,8 +121,15 @@ function runCliMode(dataDir: string, upstreamPath: string, cliArgs: string[]): v
       AGY_FAST_TOOL_LOADING: settings.fastSuite.toolLoading
     }
   });
-  process.exit(res.status ?? 0);
+  if (res.status !== null) {
+    process.exit(res.status);
+  }
+  process.exit(res.signal ? 1 : 0);
 }
+
+const MAX_BRIDGE_HEADER_BYTES = 16 * 1024;
+const MAX_BRIDGE_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_BRIDGE_BUFFER_BYTES = MAX_BRIDGE_BODY_BYTES + MAX_BRIDGE_HEADER_BYTES;
 
 export type BridgeFramingMode = 'ndjson' | 'content-length';
 
@@ -186,16 +193,36 @@ export function createBridgeFrameParser(
           headerEnd = lfEnd;
           sepLen = 2;
         }
-        if (headerEnd < 0) return;
+        if (headerEnd < 0) {
+          if (buffer.length > MAX_BRIDGE_HEADER_BYTES) {
+            buffer = Buffer.alloc(0);
+          }
+          return;
+        }
         const headerStr = buffer.subarray(0, headerEnd).toString('latin1');
         let contentLen: number | null = null;
+        let duplicateConflict = false;
         for (const hLine of headerStr.split(/\r?\n/)) {
           const m = /^content-length:\s*(\d+)\s*$/i.exec(hLine.trim());
-          if (m) contentLen = Number.parseInt(m[1], 10);
+          if (m) {
+            const parsedLen = Number.parseInt(m[1], 10);
+            if (contentLen !== null && contentLen !== parsedLen) {
+              duplicateConflict = true;
+              break;
+            }
+            contentLen = parsedLen;
+          }
         }
-        if (contentLen === null || !Number.isSafeInteger(contentLen) || contentLen < 0 || contentLen > 64 * 1024 * 1024) {
-          buffer = buffer.subarray(headerEnd + sepLen);
-          continue;
+        if (
+          duplicateConflict ||
+          contentLen === null ||
+          !Number.isSafeInteger(contentLen) ||
+          contentLen < 0 ||
+          contentLen > MAX_BRIDGE_BODY_BYTES
+        ) {
+          // 遇到非法/冲突/超限 Content-Length 时清空残余缓冲防止后续帧失同步或走私
+          buffer = Buffer.alloc(0);
+          return;
         }
         const total = headerEnd + sepLen + contentLen;
         if (buffer.length < total) return;
@@ -207,7 +234,12 @@ export function createBridgeFrameParser(
       }
 
       const nl = buffer.indexOf(0x0a);
-      if (nl < 0) return;
+      if (nl < 0) {
+        if (buffer.length > MAX_BRIDGE_BUFFER_BYTES) {
+          buffer = Buffer.alloc(0);
+        }
+        return;
+      }
       const lineText = buffer.subarray(0, nl).toString('utf8');
       buffer = buffer.subarray(nl + 1);
       if (!lineText.trim()) continue;
@@ -221,6 +253,10 @@ export function createBridgeFrameParser(
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
       if (buf.length === 0) return;
       buffer = buffer.length === 0 ? buf : Buffer.concat([buffer, buf]);
+      if (buffer.length > MAX_BRIDGE_BUFFER_BYTES) {
+        buffer = Buffer.alloc(0);
+        return;
+      }
       drain();
     },
     getFramingMode() {
@@ -246,20 +282,43 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
   let hostFraming: BridgeFramingMode = 'ndjson';
 
   const sendToHost = (payload: Record<string, unknown> | string) => {
-    process.stdout.write(encodeBridgeFrame(payload, hostFraming));
+    try {
+      if (!process.stdout.destroyed && process.stdout.writable) {
+        process.stdout.write(encodeBridgeFrame(payload, hostFraming));
+      }
+    } catch {
+      // 宿主管道断开时不抛出未捕获异常
+    }
   };
+  const sendToChild = (payload: Record<string, unknown> | string, mode: BridgeFramingMode) => {
+    try {
+      if (!child.stdin.destroyed && child.stdin.writable) {
+        child.stdin.write(encodeBridgeFrame(payload, mode));
+      }
+    } catch {
+      // 上游子进程管道断开时交由 exit 回调统一收口
+    }
+  };
+  process.stdout.on('error', () => {
+    // 忽略宿主侧 EPIPE 避免未捕获异常崩进程
+  });
+  child.stdin.on('error', () => {
+    // 忽略子进程侧 EPIPE
+  });
 
   // 上游 stdout → 宿主 stdout（双帧解析并按实时开关过滤 tools/list）
   const childParser = createBridgeFrameParser((msg, rawText) => {
     const id = msg.id as string | number | undefined;
     const result = msg.result as { tools?: Array<{ name?: string }> } | undefined;
-    if (id !== undefined && pendingListReqIds.has(id) && Array.isArray(result?.tools)) {
+    if (id !== undefined && pendingListReqIds.has(id)) {
       pendingListReqIds.delete(id);
-      result.tools = result.tools.filter((t) => isToolAllowed(dataDir, String(t.name || '')).allowed);
-      sendToHost(msg);
-    } else {
-      sendToHost(rawText);
+      if (Array.isArray(result?.tools)) {
+        result.tools = result.tools.filter((t) => isToolAllowed(dataDir, String(t.name || '')).allowed);
+        sendToHost(msg);
+        return;
+      }
     }
+    sendToHost(rawText);
   });
   child.stdout.on('data', (chunk: Buffer) => {
     childParser.push(chunk);
@@ -273,7 +332,7 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
     const params = req.params as { name?: string } | undefined;
     if (method === 'tools/list' && id !== undefined) {
       pendingListReqIds.add(id);
-      child.stdin.write(encodeBridgeFrame(rawText, mode));
+      sendToChild(rawText, mode);
     } else if (method === 'tools/call') {
       const toolName = String(params?.name || '');
       const gate = isToolAllowed(dataDir, toolName);
@@ -289,10 +348,10 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
           });
         }
       } else {
-        child.stdin.write(encodeBridgeFrame(rawText, mode));
+        sendToChild(rawText, mode);
       }
     } else {
-      child.stdin.write(encodeBridgeFrame(rawText, mode));
+      sendToChild(rawText, mode);
     }
   });
   process.stdin.on('data', (chunk: Buffer) => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { readAgyFastUpstreamState } from '../core/agy-fast-sync.js';
 import { evaluateFolderPromptInjection, type InjectedSystemMessageStep } from '../core/folder-prompt.js';
 import { appendHookAudit } from '../shared/audit.js';
-import { isStandaloneScratchPath } from '../shared/path-key.js';
+import { expandHomePrefix, isStandaloneScratchPath } from '../shared/path-key.js';
 import { isPrismInternalWorkerEnv } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir } from '../shared/settings.js';
 
@@ -240,14 +240,25 @@ export function runSessionStartHook(
   const settings = loadSettings(dataDir);
   const injectSteps: InjectedSystemMessageStep[] = [];
 
-  // 1. 可选工作区启动快照（保持独立开关与 CLI v1.5.31 scratch 隔离目录短路）
+  // 1. 可选工作区启动快照（保持独立开关与 CLI v1.5.31 scratch 隔离目录短路，同步展开 ~/ 并过滤传给上游）
   if (settings.modules.fastTools && settings.fastSuite.enabled && settings.fastSuite.sessionSnapshot) {
-    const workspaceCandidate = input.workspacePaths?.find((p) => Boolean(p && !isStandaloneScratchPath(p)));
-    const fallbackCwd = input.cwd && !isStandaloneScratchPath(input.cwd) ? input.cwd : undefined;
-    const cwd = workspaceCandidate || fallbackCwd;
-    if (cwd && existsSync(cwd)) {
+    const home = homedir();
+    const cleanedWorkspaces = Array.isArray(input.workspacePaths)
+      ? input.workspacePaths
+          .map((p) => (typeof p === 'string' ? expandHomePrefix(p, home) : ''))
+          .filter((p) => Boolean(p && !isStandaloneScratchPath(p)))
+      : [];
+    const expandedCwd = typeof input.cwd === 'string' ? expandHomePrefix(input.cwd, home) : '';
+    const fallbackCwd = expandedCwd && !isStandaloneScratchPath(expandedCwd) ? expandedCwd : undefined;
+    const cwd = cleanedWorkspaces.find((p) => existsSync(p)) || (fallbackCwd && existsSync(fallbackCwd) ? fallbackCwd : undefined);
+    if (cwd) {
+      const sanitizedUpstreamStdin = JSON.stringify({
+        ...input,
+        ...(cleanedWorkspaces.length > 0 ? { workspacePaths: cleanedWorkspaces } : { workspacePaths: [] }),
+        cwd
+      });
       const upstream = tryUpstreamSessionStart(
-        rawStdin,
+        sanitizedUpstreamStdin,
         settings.fastSuite.editsFormat,
         settings.fastSuite.toolLoading,
         resolvedPluginRoot

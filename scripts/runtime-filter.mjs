@@ -25,11 +25,12 @@ export function shouldIncludeRuntimeEntry(rootSrc, srcPath, options = {}) {
   return true;
 }
 
-/** 对齐 CLI v1.5.29 本地凭据安全策略，将 mcp_config.json 权限收紧为 owner-only 0600（Windows 安全忽略） */
+/** 对齐 CLI v1.5.29 本地凭据安全策略，将 mcp_config.json 权限收紧为 owner-only 0600（拒绝符号链接，Windows 安全忽略） */
 export function enforceOwnerOnlyMode(filePath) {
   try {
+    if (lstatSync(filePath).isSymbolicLink()) return;
     chmodSync(filePath, 0o600);
   } catch {
-    // Windows 忽略 POSIX 权限位
+    // Windows 或文件不存在时安全忽略
   }
 }

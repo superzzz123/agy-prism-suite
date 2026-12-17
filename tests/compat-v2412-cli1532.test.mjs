@@ -351,3 +351,110 @@ test('Layer 2 v2.41.2：官方主题壁纸探测、配额刷新防误触发、Do
     c4();
   }
 });
+
+test('Hooks、MCP 桥接与冲突诊断边界回归：Schema、邮箱报错脱敏、1MiB 硬上限、双帧冲突与清单继承过滤', async () => {
+  process.env.AGY_PRISM_SERVER_NO_AUTOSTART = '1';
+  process.env.AGY_PRISM_BRIDGE_NO_AUTOSTART = '1';
+  const { mod: serverMod, cleanup: c1 } = await importTsModule('src/mcp/server.ts');
+  const { mod: bridgeMod, cleanup: c2 } = await importTsModule('src/mcp/agy-fast-bridge.ts');
+  const { mod: docMod, cleanup: c3 } = await importTsModule('src/core/conflict-doctor.ts');
+  const sandbox = mkdtempSync(join(tmpdir(), 'agy-batch2-reg-'));
+  try {
+    // 1. app_session_taxonomy Schema 必须包含 set_project_style 与 icon 字段
+    const serverSrc = readFileSync(join(rootDir, 'src/mcp/server.ts'), 'utf8');
+    const taxMatch = /name:\s*'app_session_taxonomy'[\s\S]*?_meta:\s*\{\s*ui:/m.exec(serverSrc);
+    assert.ok(taxMatch, '应定位到 app_session_taxonomy Schema');
+    assert.match(taxMatch[0], /'set_project_style'/);
+    assert.match(taxMatch[0], /\bicon:\s*\{\s*type:\s*'string'\s*\}/);
+
+    // 2. applyQuotaAccountPrivacy 同步脱敏 errorMessage 中的邮箱地址
+    const masked = serverMod.applyQuotaAccountPrivacy(
+      {
+        fetchedAtMs: Date.now(),
+        source: 'env',
+        lsVersion: '2.41.2',
+        endpointHost: '127.0.0.1',
+        state: 'no_permission',
+        errorMessage: '403 Forbidden for alice@example.com on project',
+        account: { name: 'Alice', emailMasked: 'al***@example.com', tier: 'pro', planName: 'Pro' },
+        groups: [],
+        models: [],
+        nextResetAtMs: null
+      },
+      true
+    );
+    assert.equal(masked.account.name, '');
+    assert.equal(masked.account.emailMasked, '');
+    assert.ok(!masked.errorMessage.includes('alice@example.com'), '开启隐私隐藏时报错正文不得泄漏邮箱');
+
+    // 3. boundDashboardStructuredContent 即使 richUsage 极大也必须满足最终硬上限
+    const hugeOverview = {
+      quota: { groups: [], models: [] },
+      richUsage: {
+        recentRequests: Array.from({ length: 200 }, (_, i) => ({ id: i, text: 'R'.repeat(3000) })),
+        recentSessions: Array.from({ length: 120 }, (_, i) => ({ id: i, title: 'S'.repeat(3000) })),
+        heatmap: Array.from({ length: 371 }, (_, i) => ({ date: `2026-01-${i}`, tokens: i, pad: 'H'.repeat(500) })),
+        trendBuckets: Array.from({ length: 60 }, (_, i) => ({ label: `d${i}`, tokens: i }))
+      },
+      detailedUsage: { pad: 'D'.repeat(80000) },
+      activeCustomLocalePack: { code: 'ja', exact: { a: 'b' } }
+    };
+    const bounded = serverMod.boundDashboardStructuredContent(hugeOverview, 120_000);
+    assert.ok(Buffer.byteLength(JSON.stringify(bounded), 'utf8') <= 120_000, '裁剪后字节数必须严格 <= maxBytes');
+
+    // 4. agy-fast-bridge 遇到冲突双 Content-Length 头时安全丢弃防走私，后续合法 NDJSON 帧可继续解析
+    const received = [];
+    const parser = bridgeMod.createBridgeFrameParser((msg, _raw, mode) => received.push({ msg, mode }));
+    parser.push('Content-Length: 10\r\nContent-Length: 99\r\n\r\n{"bad":1}');
+    assert.equal(received.length, 0, '冲突 Content-Length 帧必须被丢弃');
+    parser.push(bridgeMod.encodeBridgeFrame({ jsonrpc: '2.0', id: 11, method: 'tools/list' }, 'ndjson'));
+    assert.equal(received.length, 1);
+    assert.equal(received[0].msg.id, 11);
+
+    // 5. conflict-doctor：字符串内含 ", }" 不被误改、菱形继承不丢项、plugins.json inherits 遵守 exclude、路径过滤按段匹配
+    const fakeHome = join(sandbox, 'home');
+    const pluginRoot = join(fakeHome, '.gemini', 'config', 'plugins', 'agy-prism-suite');
+    const cfgDir = join(fakeHome, '.gemini', 'config');
+    const baseSkillsDir = join(fakeHome, 'shared-skills');
+    const sA = join(baseSkillsDir, 'alpha');
+    const sB = join(baseSkillsDir, 'beta');
+    const extPluginRoot = join(fakeHome, 'ext-plugins');
+    const pKeep = join(extPluginRoot, 'keep-theme');
+    const pSkip = join(extPluginRoot, 'skip-theme');
+    for (const d of [pluginRoot, cfgDir, sA, sB, join(pKeep, 'themes'), join(pSkip, 'themes')]) {
+      mkdirSync(d, { recursive: true });
+    }
+    writeFileSync(join(sA, 'SKILL.md'), 'A'.repeat(100));
+    writeFileSync(join(sB, 'SKILL.md'), 'B'.repeat(120));
+    writeFileSync(join(pKeep, 'plugin.json'), JSON.stringify({ name: 'keep-theme', description: 'a, } valid' }));
+    writeFileSync(join(pKeep, 'themes', 'a.json'), '{"name":"a, }"}');
+    writeFileSync(join(pSkip, 'plugin.json'), JSON.stringify({ name: 'skip-theme' }));
+    writeFileSync(join(pSkip, 'themes', 'b.json'), '{}');
+
+    // 菱形继承：root -> (branch1 -> base[include alpha], branch2 -> base[include beta])
+    writeFileSync(join(fakeHome, 'base-skills.json'), `\uFEFF{\n  "entries": [{ "path": "~/shared-skills", "note": "x, }" }],\n}`);
+    writeFileSync(join(fakeHome, 'branch1.json'), JSON.stringify({ inherits: [{ path: '~/base-skills.json', include_only: ['alpha'] }] }));
+    writeFileSync(join(fakeHome, 'branch2.json'), JSON.stringify({ inherits: [{ path: '~/base-skills.json', include_only: ['beta'] }] }));
+    writeFileSync(
+      join(cfgDir, 'skills.json'),
+      JSON.stringify({ inherits: [{ path: '~/branch1.json' }, { path: '~/branch2.json' }] })
+    );
+    writeFileSync(join(fakeHome, 'base-plugins.json'), JSON.stringify({ entries: [{ path: '~/ext-plugins' }] }));
+    writeFileSync(
+      join(cfgDir, 'plugins.json'),
+      JSON.stringify({ inherits: [{ path: '~/base-plugins.json', exclude: ['skip-theme'] }] })
+    );
+
+    const report = docMod.runConflictDoctor(pluginRoot, { homeDir: fakeHome });
+    const skillNames = report.skillFootprint.topSkills.map((s) => s.name);
+    assert.ok(skillNames.includes('alpha') && skillNames.includes('beta'), '菱形继承两个分支的技能均应保留');
+    assert.equal(report.themePluginCount, 1, 'plugins.json inherits 中被 exclude 的主题插件不得被计入');
+    assert.ok(report.conflicts.some((c) => c.pluginName === 'keep-theme' && c.category === 'theme_overlap'));
+    assert.ok(!report.conflicts.some((c) => c.pluginName === 'skip-theme'));
+  } finally {
+    c1();
+    c2();
+    c3();
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
