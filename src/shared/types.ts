@@ -69,7 +69,7 @@ export interface AgyCliSettings {
 }
 
 export type CodexSandboxMode = 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access';
-export type CodexApprovalPolicy = 'inherit' | 'untrusted' | 'on-request' | 'never';
+export type CodexApprovalPolicy = 'inherit' | 'on-request' | 'never';
 export type CodexReasoningEffort = 'inherit' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export interface CodexBridgeSettings {
@@ -118,13 +118,36 @@ export interface CodexFileChangeEntry {
   diff: string;
 }
 
+export interface CodexCommandActionSummary {
+  type: 'read' | 'listFiles' | 'search' | 'unknown';
+  path?: string | null;
+  name?: string | null;
+  query?: string | null;
+  command?: string;
+}
+
+export interface CodexCollabSummary {
+  tool: string;
+  receiverThreadIds?: string[];
+  agentCount?: number;
+  runningCount?: number;
+  completedCount?: number;
+  erroredCount?: number;
+  prompt?: string | null;
+}
+
 export interface CodexTimelineItem {
   id: string;
   kind: CodexTimelineItemKind;
   status: 'running' | 'completed' | 'failed' | 'declined';
   title: string;
   text: string;
+  phase?: 'commentary' | 'final_answer' | string | null;
   command?: string;
+  commandActions?: CodexCommandActionSummary[];
+  toolKind?: 'mcp' | 'web_search' | 'collab' | 'dynamic' | null;
+  webSearchActionType?: 'search' | 'openPage' | 'findInPage' | 'other' | null;
+  collab?: CodexCollabSummary | null;
   cwd?: string;
   output?: string;
   outputTruncated?: boolean;

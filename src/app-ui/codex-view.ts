@@ -518,10 +518,328 @@ export function renderCodexRunDetail(opts: RenderCodexRunDetailOpts): string {
     </div>`;
 }
 
-const MAX_INLINE_COMPLETED_STEPS = 5;
-
 const INLINE_EDIT_SVG =
-  '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg>';
+  '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg>';
+
+const INLINE_BOOK_SVG =
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 3.5h3.6a2.2 2.2 0 0 1 2.2 2.2v7.1a1.7 1.7 0 0 0-1.7-1.7H2.2V3.5z"/><path d="M13.8 3.5h-3.6A2.2 2.2 0 0 0 8 5.7v7.1a1.7 1.7 0 0 1 1.7-1.7h4.1V3.5z"/></svg>';
+
+const INLINE_TERM_SVG =
+  '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="2"/><path d="M5 6.3l2.2 1.9L5 10.1"/><path d="M8.6 10.1h2.4"/></svg>';
+
+const INLINE_AGENTS_SVG =
+  '<svg class="cdx-collab-glyphs" width="38" height="14" viewBox="0 0 38 14" fill="none" aria-hidden="true">' +
+  '<g transform="translate(7 7)" fill="#60a5fa"><circle cx="0" cy="-3.2" r="2"/><circle cx="3.1" cy="0" r="2"/><circle cx="0" cy="3.2" r="2"/><circle cx="-3.1" cy="0" r="2"/></g>' +
+  '<g transform="translate(19 7)" stroke="#f59e0b" stroke-width="1.5" stroke-linecap="round"><path d="M0 -4.2v8.4M-4.2 0h8.4M-3 -3l6 6M3 -3l-6 6"/></g>' +
+  '<g transform="translate(31 7)" fill="#f87171"><circle cx="0" cy="-3" r="1.9"/><circle cx="2.9" cy="-1" r="1.9"/><circle cx="1.8" cy="2.6" r="1.9"/><circle cx="-1.8" cy="2.6" r="1.9"/><circle cx="-2.9" cy="-1" r="1.9"/><circle cx="0" cy="0" r="1.2" fill="#fff"/></g>' +
+  '</svg>';
+
+export interface CodexNarrativeActivityBlock {
+  kind: 'activity';
+  id: string;
+  items: CodexTimelineItem[];
+  readFiles: string[];
+  listFilesCount: number;
+  searchCodeCount: number;
+  commandCount: number;
+  webSearchCount: number;
+  webOpenCount: number;
+  changedFiles: CodexFileChangeEntry[];
+  otherToolCount: number;
+  declinedCount: number;
+  failedCount: number;
+  hasRunning: boolean;
+  activeLabel: string;
+}
+
+export interface CodexNarrativeCollabBlock {
+  kind: 'collab';
+  id: string;
+  items: CodexTimelineItem[];
+  agentCount: number;
+  runningCount: number;
+  completedCount: number;
+  erroredCount: number;
+  hasRunning: boolean;
+  hasSpawn: boolean;
+}
+
+export type CodexNarrativeBlock =
+  | { kind: 'message'; id: string; item: CodexTimelineItem }
+  | { kind: 'steer'; id: string; item: CodexTimelineItem }
+  | { kind: 'error'; id: string; item: CodexTimelineItem }
+  | CodexNarrativeCollabBlock
+  | CodexNarrativeActivityBlock;
+
+function isCollabToolItem(item: CodexTimelineItem): boolean {
+  return item.kind === 'tool' && (item.toolKind === 'collab' || item.title.startsWith('子代理协作'));
+}
+
+function isWebSearchToolItem(item: CodexTimelineItem): boolean {
+  return item.kind === 'tool' && (item.toolKind === 'web_search' || item.title.startsWith('联网搜索'));
+}
+
+/** 按时间顺序整理为 Codex 桌面端风格的「阶段汇报段落 + 聚合灰字活动行 + 子智能体协作行」。 */
+export function buildCodexNarrativeBlocks(items: readonly CodexTimelineItem[]): {
+  blocks: CodexNarrativeBlock[];
+  latestThought: CodexTimelineItem | null;
+  hasMessage: boolean;
+} {
+  const blocks: CodexNarrativeBlock[] = [];
+  let latestThought: CodexTimelineItem | null = null;
+  let hasMessage = false;
+  let activeActivity: CodexNarrativeActivityBlock | null = null;
+  let activeActivityReadSet = new Set<string>();
+  let activeActivityChangedMap = new Map<string, CodexFileChangeEntry>();
+  let activeCollab: CodexNarrativeCollabBlock | null = null;
+  let activeCollabThreadSet = new Set<string>();
+
+  const flushGroups = (): void => {
+    activeActivity = null;
+    activeActivityReadSet = new Set<string>();
+    activeActivityChangedMap = new Map<string, CodexFileChangeEntry>();
+    activeCollab = null;
+    activeCollabThreadSet = new Set<string>();
+  };
+
+  for (const item of items) {
+    if (item.kind === 'approval') {
+      if (item.status !== 'declined') continue;
+    } else if (item.kind === 'reasoning') {
+      if ((item.text || '').trim()) latestThought = item;
+      continue;
+    } else if (item.kind === 'plan') {
+      continue;
+    }
+
+    if (item.kind === 'message') {
+      if (!(item.text || '').trim()) continue;
+      flushGroups();
+      hasMessage = true;
+      blocks.push({ kind: 'message', id: item.id, item });
+      continue;
+    }
+
+    if (item.kind === 'steer') {
+      flushGroups();
+      blocks.push({ kind: 'steer', id: item.id, item });
+      continue;
+    }
+
+    if (item.kind === 'error') {
+      flushGroups();
+      blocks.push({ kind: 'error', id: item.id, item });
+      continue;
+    }
+
+    if (isCollabToolItem(item)) {
+      activeActivity = null;
+      activeActivityReadSet = new Set<string>();
+      activeActivityChangedMap = new Map<string, CodexFileChangeEntry>();
+      if (!activeCollab) {
+        activeCollab = {
+          kind: 'collab',
+          id: `collab:${item.id}`,
+          items: [],
+          agentCount: 0,
+          runningCount: 0,
+          completedCount: 0,
+          erroredCount: 0,
+          hasRunning: false,
+          hasSpawn: false
+        };
+        activeCollabThreadSet = new Set<string>();
+        blocks.push(activeCollab);
+      }
+      activeCollab.items.push(item);
+      const col = item.collab;
+      if (col?.tool === 'spawnAgent' || item.title.includes('spawnAgent')) {
+        activeCollab.hasSpawn = true;
+      }
+      if (col?.receiverThreadIds) {
+        for (const tid of col.receiverThreadIds) {
+          if (tid) activeCollabThreadSet.add(tid);
+        }
+      }
+      if (item.status === 'running' || (col?.runningCount ?? 0) > 0) {
+        activeCollab.hasRunning = true;
+      }
+      activeCollab.runningCount = Math.max(activeCollab.runningCount, col?.runningCount ?? 0);
+      activeCollab.completedCount = Math.max(activeCollab.completedCount, col?.completedCount ?? 0);
+      activeCollab.erroredCount = Math.max(activeCollab.erroredCount, col?.erroredCount ?? 0);
+      const itemCount = col?.agentCount ?? 1;
+      activeCollab.agentCount = Math.max(activeCollab.agentCount, activeCollabThreadSet.size, itemCount);
+      continue;
+    }
+
+    // 其余工具动作（command / file_change / webSearch / mcp / declined approval）全部聚合进当前活动组
+    activeCollab = null;
+    activeCollabThreadSet = new Set<string>();
+    if (!activeActivity) {
+      activeActivity = {
+        kind: 'activity',
+        id: `act:${item.id}`,
+        items: [],
+        readFiles: [],
+        listFilesCount: 0,
+        searchCodeCount: 0,
+        commandCount: 0,
+        webSearchCount: 0,
+        webOpenCount: 0,
+        changedFiles: [],
+        otherToolCount: 0,
+        declinedCount: 0,
+        failedCount: 0,
+        hasRunning: false,
+        activeLabel: ''
+      };
+      activeActivityReadSet = new Set<string>();
+      activeActivityChangedMap = new Map<string, CodexFileChangeEntry>();
+      blocks.push(activeActivity);
+    }
+
+    activeActivity.items.push(item);
+    if (item.status === 'running') {
+      activeActivity.hasRunning = true;
+      activeActivity.activeLabel =
+        item.kind === 'command'
+          ? formatCompactCommandLabel(item.command || item.title)
+          : item.title;
+    } else if (item.status === 'failed') {
+      activeActivity.failedCount += 1;
+    }
+
+    if (item.kind === 'command') {
+      const actions = item.commandActions;
+      if (actions && actions.length > 0) {
+        let hasUnknown = false;
+        for (const act of actions) {
+          if (act.type === 'read') {
+            const key = (act.path || act.name || act.command || `read_${activeActivityReadSet.size}`).trim();
+            if (!activeActivityReadSet.has(key)) {
+              activeActivityReadSet.add(key);
+              activeActivity.readFiles.push(key);
+            }
+          } else if (act.type === 'listFiles') {
+            activeActivity.listFilesCount += 1;
+          } else if (act.type === 'search') {
+            activeActivity.searchCodeCount += 1;
+          } else {
+            hasUnknown = true;
+          }
+        }
+        if (hasUnknown) activeActivity.commandCount += 1;
+      } else {
+        activeActivity.commandCount += 1;
+      }
+    } else if (item.kind === 'file_change') {
+      for (const f of item.files || []) {
+        activeActivityChangedMap.set(f.path, f);
+      }
+      activeActivity.changedFiles = Array.from(activeActivityChangedMap.values());
+    } else if (isWebSearchToolItem(item)) {
+      if (item.webSearchActionType === 'openPage') activeActivity.webOpenCount += 1;
+      else activeActivity.webSearchCount += 1;
+    } else if (item.kind === 'approval' && item.status === 'declined') {
+      activeActivity.declinedCount += 1;
+    } else {
+      activeActivity.otherToolCount += 1;
+    }
+  }
+
+  return { blocks, latestThought, hasMessage };
+}
+
+/** 将一组连续工具动作格式化为 Codex 风格的简洁灰字摘要（如「已读取 2 个文件 · 已列出文件 2 次 · 执行了 10 条命令」）。 */
+export function formatActivityGroupSummary(group: CodexNarrativeActivityBlock, isEn: boolean): string {
+  const parts: string[] = [];
+  if (group.readFiles.length > 0) {
+    parts.push(
+      isEn
+        ? `Read ${group.readFiles.length} ${group.readFiles.length === 1 ? 'file' : 'files'}`
+        : `已读取 ${group.readFiles.length} 个文件`
+    );
+  }
+  if (group.listFilesCount > 0) {
+    parts.push(
+      isEn
+        ? `Listed files ${group.listFilesCount}×`
+        : `已列出文件 ${group.listFilesCount} 次`
+    );
+  }
+  if (group.searchCodeCount > 0) {
+    parts.push(
+      isEn
+        ? `Searched code ${group.searchCodeCount}×`
+        : `已搜索代码 ${group.searchCodeCount} 次`
+    );
+  }
+  if (group.commandCount > 0) {
+    parts.push(
+      isEn
+        ? group.commandCount === 1
+          ? 'Ran a command'
+          : `Ran ${group.commandCount} commands`
+        : group.commandCount === 1
+          ? '执行了一条命令'
+          : `执行了 ${group.commandCount} 条命令`
+    );
+  }
+  if (group.webSearchCount > 0) {
+    parts.push(
+      isEn
+        ? `Searched web ${group.webSearchCount}×`
+        : `已搜索网页 ${group.webSearchCount} 次`
+    );
+  }
+  if (group.webOpenCount > 0) {
+    parts.push(
+      isEn
+        ? `Opened ${group.webOpenCount} ${group.webOpenCount === 1 ? 'page' : 'pages'}`
+        : `已浏览网页 ${group.webOpenCount} 次`
+    );
+  }
+  if (group.changedFiles.length > 0) {
+    parts.push(
+      isEn
+        ? `Edited ${group.changedFiles.length} ${group.changedFiles.length === 1 ? 'file' : 'files'}`
+        : `已修改 ${group.changedFiles.length} 个文件`
+    );
+  }
+  if (group.otherToolCount > 0) {
+    parts.push(
+      isEn
+        ? `Used ${group.otherToolCount} ${group.otherToolCount === 1 ? 'tool' : 'tools'}`
+        : `调用了 ${group.otherToolCount} 个工具`
+    );
+  }
+  if (group.declinedCount > 0) {
+    parts.push(
+      isEn ? `${group.declinedCount} declined` : `已拒绝 ${group.declinedCount} 项`
+    );
+  }
+  if (parts.length === 0) {
+    return isEn ? `${group.items.length} actions` : `执行了 ${group.items.length} 项操作`;
+  }
+  return parts.join(isEn ? ' · ' : ' · ');
+}
+
+export function formatCollabGroupSummary(group: CodexNarrativeCollabBlock, isEn: boolean): string {
+  const n = Math.max(1, group.agentCount);
+  if (group.hasSpawn || group.hasRunning) {
+    return isEn
+      ? `${n} ${n === 1 ? 'agent' : 'agents'} started working`
+      : `${n} 个智能体 开始工作`;
+  }
+  if (group.erroredCount > 0) {
+    return isEn
+      ? `${n} ${n === 1 ? 'agent' : 'agents'} finished (${group.erroredCount} error)`
+      : `${n} 个智能体 结束（${group.erroredCount} 项异常）`;
+  }
+  return isEn
+    ? `${n} ${n === 1 ? 'agent' : 'agents'} finished`
+    : `${n} 个智能体 已完成`;
+}
 
 function shortInlineModelLabel(model?: string): string {
   const m = (model || '').trim();
@@ -717,6 +1035,7 @@ export interface RenderCodexInlineTimelineOpts {
   expanded: boolean;
   showOlderSteps?: boolean;
   showSteerInput?: boolean;
+  expandedGroupIds?: ReadonlySet<string>;
   expandedItemIds?: ReadonlySet<string>;
   actionBusy?: boolean;
   actionFeedback?: string;
@@ -725,13 +1044,13 @@ export interface RenderCodexInlineTimelineOpts {
   nowMs?: number;
 }
 
-/** 对话页内嵌 Codex 原生步骤流（方案 A：无厚重外框、左侧 1.5px 竖线轨道、完成后保持展开并支持手动收起为 1 行） */
+/** 对话页内嵌 Codex 阶段总结视图（仿 Codex 桌面端：阶段汇报正文 + 聚合灰字活动行，点击灰字行可展开原始命令与终端输出，完成后保持可见） */
 export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): string {
   const {
     run,
     expanded,
-    showOlderSteps = false,
     showSteerInput = false,
+    expandedGroupIds = new Set<string>(),
     expandedItemIds = new Set<string>(),
     actionBusy = false,
     actionFeedback = '',
@@ -765,7 +1084,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
             ? isEn ? 'Codex stopped' : 'Codex 已中止'
             : isEn ? 'Codex completed' : 'Codex 已完成';
 
-  // 收起态：完成后自动折成与原生风格一致的 1 行摘要
+  // 手动收起态：1 行原生摘要
   if (!expanded) {
     const parts: string[] = [];
     if (run.commandCount > 0) parts.push(isEn ? `${run.commandCount} cmds` : `${run.commandCount} 条命令`);
@@ -784,7 +1103,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
       </div>`;
   }
 
-  const { latestThought, preambleMessage, steps, streamingReply } = selectVisibleTimelineItems(run.items || []);
+  const { blocks, latestThought, hasMessage } = buildCodexNarrativeBlocks(run.items || []);
   const modelChip = shortInlineModelLabel(run.model);
   const modelMetaTitle = [
     run.model && run.model !== 'config.toml' ? run.model : '',
@@ -795,46 +1114,94 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
     .filter(Boolean)
     .join(' · ');
 
-  const stepCount = steps.length || run.commandCount;
-  const stepCountText = stepCount > 0
-    ? active
-      ? isEn ? ` · step ${stepCount}` : ` · 第 ${stepCount} 步`
-      : isEn ? ` · ${stepCount} steps` : ` · 共 ${stepCount} 步`
-    : '';
+  const feedHtml = blocks
+    .map((block) => {
+      if (block.kind === 'message') {
+        const isStreaming = block.item.status === 'running';
+        return `
+          <div class="cdx-narrative${isStreaming ? ' is-streaming' : ''}">
+            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text)}</div>
+          </div>`;
+      }
 
-  const completedIndices: number[] = [];
-  for (let i = 0; i < steps.length; i += 1) {
-    if (steps[i].status !== 'running' && steps[i].status !== 'failed') completedIndices.push(i);
-  }
-  const hiddenCount =
-    !showOlderSteps && completedIndices.length > MAX_INLINE_COMPLETED_STEPS
-      ? completedIndices.length - MAX_INLINE_COMPLETED_STEPS
-      : 0;
-  const hiddenSet = new Set(completedIndices.slice(0, hiddenCount));
-  const visibleStepsHtml = steps
-    .map((item, idx) => (hiddenSet.has(idx) ? '' : renderInlineStepRow(item, run.cwd, expandedItemIds, isEn)))
-    .filter(Boolean)
+      if (block.kind === 'collab') {
+        const isOpen = expandedGroupIds.has(block.id);
+        const label = formatCollabGroupSummary(block, isEn);
+        const detailHtml = isOpen
+          ? `<div class="cdx-act-drawer">${block.items
+              .map((it) => {
+                const subText = it.collab?.prompt || it.text || it.title;
+                const badge = it.status === 'running' ? (isEn ? 'Running…' : '执行中…') : it.status === 'failed' ? (isEn ? 'Failed' : '失败') : '✓';
+                return `<div class="tl-step-row"><span class="tl-step-left"><span class="tl-icon ${it.status === 'failed' ? 'is-err' : it.status === 'running' ? 'is-run' : 'is-ok'}">${it.status === 'running' ? '●' : it.status === 'failed' ? '✕' : '✓'}</span><span class="tl-cmd">${escapeHtml(subText)}</span></span><span class="tl-dur cdx-mono">${escapeHtml(badge)}</span></div>`;
+              })
+              .join('')}</div>`
+          : '';
+        return `
+          <div class="cdx-act-group">
+            <button type="button" class="cdx-act-row cdx-collab-row${block.hasRunning ? ' is-running' : ''}" data-tl-group-toggle="${escapeHtml(block.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              ${INLINE_AGENTS_SVG}
+              <span class="cdx-act-label">${escapeHtml(label)}</span>
+              <span class="cdx-act-caret">${isOpen ? '▾' : '▸'}</span>
+            </button>
+            ${detailHtml}
+          </div>`;
+      }
+
+      if (block.kind === 'activity') {
+        const isOpen = expandedGroupIds.has(block.id);
+        const label = formatActivityGroupSummary(block, isEn);
+        const iconSvg =
+          block.readFiles.length > 0 || block.listFilesCount > 0
+            ? INLINE_BOOK_SVG
+            : block.changedFiles.length > 0 && block.commandCount === 0 && block.webSearchCount === 0
+              ? INLINE_EDIT_SVG
+              : INLINE_TERM_SVG;
+        const failBadge =
+          block.failedCount > 0
+            ? `<span class="cdx-act-fail">${isEn ? `${block.failedCount} failed` : `${block.failedCount} 项失败`}</span>`
+            : '';
+        const liveHint =
+          block.hasRunning && block.activeLabel && !isOpen
+            ? `<span class="cdx-act-live cdx-mono" title="${escapeHtml(block.activeLabel)}">${escapeHtml(block.activeLabel)}</span>`
+            : '';
+        const detailHtml = isOpen
+          ? `<div class="cdx-act-drawer">${block.items
+              .map((it) => renderInlineStepRow(it, run.cwd, expandedItemIds, isEn))
+              .join('')}</div>`
+          : '';
+
+        return `
+          <div class="cdx-act-group">
+            <button type="button" class="cdx-act-row${block.hasRunning ? ' is-running' : ''}" data-tl-group-toggle="${escapeHtml(block.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              <span class="cdx-act-icon">${iconSvg}</span>
+              <span class="cdx-act-label">${escapeHtml(label)}</span>
+              ${failBadge}
+              ${liveHint}
+              <span class="cdx-act-caret">${isOpen ? '▾' : '▸'}</span>
+            </button>
+            ${detailHtml}
+          </div>`;
+      }
+
+      if (block.kind === 'steer') {
+        return `
+          <div class="cdx-steer-echo">
+            <span class="tl-icon is-run">↳</span>
+            <span>${escapeHtml(isEn ? `Steered: ${block.item.text}` : `已纠偏：${block.item.text}`)}</span>
+          </div>`;
+      }
+
+      return `<div class="tl-err-line">${escapeHtml(block.item.text || block.item.title)}</div>`;
+    })
     .join('');
 
-  // 思考摘要优先显示 reasoning；运行中若无 reasoning 但有简短开场说明，则以同样轻量的灰字展示
-  const rawThought =
-    latestThought?.text.trim() ||
-    (active && preambleMessage && preambleMessage.status === 'completed' ? preambleMessage.text.trim() : '');
+  // 尚未输出任何阶段汇报正文前，用轻柔灰字展示最新思考或连接提示，避免首帧空白
+  const rawThought = !hasMessage ? (latestThought?.text.trim() || '') : '';
   const thoughtSnippet = rawThought.length > 220 ? `${rawThought.slice(0, 219)}…` : rawThought;
-
-  const activePlan = (run.planSteps || []).find((p) => p.status === 'inProgress');
+  const activePlan = !hasMessage ? (run.planSteps || []).find((p) => p.status === 'inProgress') : null;
   const donePlanCount = (run.planSteps || []).filter((p) => p.status === 'completed').length;
   const planLineHtml = activePlan
     ? `<div class="tl-plan">${isEn ? `Plan (${donePlanCount + 1}/${run.planSteps.length}): ` : `当前计划（${donePlanCount + 1}/${run.planSteps.length}）：`}${escapeHtml(activePlan.step)}</div>`
-    : '';
-
-  const showReply =
-    streamingReply &&
-    (streamingReply.status === 'running' || (!active && streamingReply.text.trim().length > 0));
-  const replyHtml = showReply
-    ? `<div class="tl-reply">${renderSafeMarkdown(
-        streamingReply.text.length > 1600 ? `${streamingReply.text.slice(0, 1600)}…` : streamingReply.text
-      )}</div>`
     : '';
 
   const approvalHtml = run.pendingApproval
@@ -842,7 +1209,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
     : '';
 
   const errorHtml =
-    run.errorMessage && !steps.some((it) => it.kind === 'error' && it.text === run.errorMessage)
+    run.errorMessage && !blocks.some((b) => b.kind === 'error' && b.item.text === run.errorMessage)
       ? `<div class="tl-err-line">${escapeHtml(run.errorMessage)}</div>`
       : '';
 
@@ -867,7 +1234,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
     : '';
 
   const emptyHint =
-    !thoughtSnippet && !visibleStepsHtml && !approvalHtml && !replyHtml && !errorHtml && active
+    !feedHtml && !thoughtSnippet && !approvalHtml && !errorHtml && active
       ? `<div class="tl-thought">${isEn ? 'Connecting to local Codex and analyzing task…' : '正在连接本机 Codex 并分析任务…'}</div>`
       : '';
 
@@ -879,7 +1246,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
             <span class="tl-dot ${dotClass}"></span>
             <span class="tl-status-text">${escapeHtml(statusLabel)}</span>
             ${modelChip ? `<span class="tl-model-tag cdx-mono" title="${escapeHtml(modelMetaTitle)}">${escapeHtml(modelChip)}</span>` : ''}
-            <span class="tl-meta cdx-mono cdx-tabular"><span data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</span>${escapeHtml(stepCountText)}</span>
+            <span class="tl-meta cdx-mono cdx-tabular"><span data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</span></span>
           </button>
         </div>
         <div class="tl-actions">
@@ -887,14 +1254,12 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
           ${active ? `<button type="button" class="tl-link-btn is-danger cdx-stop-btn" data-run-id="${escapeHtml(run.runId)}"${disabledAttr}>${isEn ? 'Stop' : '停止'}</button>` : `<button type="button" class="tl-link-btn" data-tl-toggle="1">${isEn ? 'Collapse' : '收起'}</button>`}
         </div>
       </div>
-      <div class="tl-rail">
+      <div class="cdx-feed">
         ${thoughtSnippet ? `<div class="tl-thought">${escapeHtml(thoughtSnippet)}</div>` : ''}
         ${planLineHtml}
-        ${hiddenCount > 0 ? `<button type="button" class="tl-older-btn" data-tl-older="1">▸ ${isEn ? `Show ${hiddenCount} earlier steps` : `展开更早的 ${hiddenCount} 个步骤`}</button>` : ''}
-        ${visibleStepsHtml}
+        ${feedHtml}
         ${emptyHint}
         ${approvalHtml}
-        ${replyHtml}
         ${errorHtml}
         ${steerFormHtml}
         ${actionFeedback ? `<div class="tl-feedback" role="status">${escapeHtml(actionFeedback)}</div>` : ''}

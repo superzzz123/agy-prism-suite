@@ -37,6 +37,8 @@ html[data-theme="dark"] {
   --tl-chip-bg: rgba(255, 255, 255, 0.06);
   --tl-chip-border: rgba(255, 255, 255, 0.11);
   --tl-chip-hover: rgba(255, 255, 255, 0.1);
+  --tl-code-pill-bg: rgba(255, 255, 255, 0.09);
+  --tl-act-muted: #94a3b8;
   --tl-term-bg: #11151d;
   --tl-term-border: rgba(255, 255, 255, 0.09);
   --tl-accent: #2dd4bf;
@@ -92,6 +94,8 @@ html[data-theme="dark"] {
     --tl-chip-bg: #f3f5f8;
     --tl-chip-border: #e5e9f0;
     --tl-chip-hover: #eaeff5;
+    --tl-code-pill-bg: #f1f3f5;
+    --tl-act-muted: #71717a;
     --tl-term-bg: #f4f6f9;
     --tl-term-border: #e6eaf0;
     --tl-accent: #0d9488;
@@ -148,6 +152,8 @@ html[data-theme="light"] {
   --tl-chip-bg: #f3f5f8;
   --tl-chip-border: #e5e9f0;
   --tl-chip-hover: #eaeff5;
+  --tl-code-pill-bg: #f1f3f5;
+  --tl-act-muted: #71717a;
   --tl-term-bg: #f4f6f9;
   --tl-term-border: #e6eaf0;
   --tl-accent: #0d9488;
@@ -1311,7 +1317,156 @@ button.tl-step-row:focus-visible {
   color: var(--tl-text-dim);
 }
 
+/* === Codex 桌面端风格：阶段总结正文 + 聚合灰字活动行（可点开看明细） === */
+.cdx-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.cdx-feed > * {
+  flex-shrink: 0;
+}
+.cdx-feed .tl-approval,
+.cdx-feed .tl-steer-form,
+.cdx-feed .tl-err-line,
+.cdx-feed .tl-feedback {
+  margin-left: 0;
+}
+
+.cdx-narrative {
+  color: var(--tl-text);
+  font-size: 13.5px;
+  line-height: 1.68;
+  word-break: break-word;
+}
+.cdx-narrative-body .cdx-md-p {
+  margin: 0 0 6px;
+}
+.cdx-narrative-body .cdx-md-p:last-child {
+  margin-bottom: 0;
+}
+.cdx-narrative-body .cdx-inline-code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--tl-code-pill-bg);
+  color: var(--tl-text);
+  font-family: var(--cdx-font-mono);
+  font-size: 12.2px;
+}
+.cdx-narrative-body .cdx-code-block {
+  margin: 8px 0;
+  background: var(--tl-term-bg);
+  color: var(--tl-text-secondary);
+  border: 1px solid var(--tl-term-border);
+}
+
+.cdx-act-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cdx-act-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--tl-act-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.cdx-act-row:hover {
+  color: var(--tl-text);
+  background: var(--tl-chip-bg);
+  padding-left: 6px;
+  margin-left: -6px;
+}
+.cdx-act-row:focus-visible {
+  outline: 2px solid var(--tl-accent);
+  outline-offset: 2px;
+}
+.cdx-act-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  opacity: 0.86;
+}
+.cdx-collab-glyphs {
+  flex: 0 0 auto;
+  display: block;
+}
+.cdx-act-label {
+  white-space: normal;
+  word-break: break-word;
+}
+.cdx-act-row.is-running .cdx-act-label {
+  color: var(--tl-text-secondary);
+}
+.cdx-act-fail {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tl-err);
+  background: var(--tl-err-hover-bg);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.cdx-act-live {
+  font-size: 11.5px;
+  color: var(--tl-text-dim);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+}
+.cdx-act-caret {
+  font-size: 11px;
+  color: var(--tl-text-dim);
+  opacity: 0.65;
+  flex: 0 0 auto;
+}
+.cdx-act-row:hover .cdx-act-caret {
+  opacity: 1;
+}
+
+.cdx-act-drawer {
+  margin-left: 6px;
+  padding-left: 14px;
+  border-left: 1.5px solid var(--tl-rail);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.cdx-act-drawer > * {
+  flex-shrink: 0;
+}
+
+.cdx-steer-echo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--tl-text-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tl-dot.is-live, .tl-dot.is-wait { animation: none; }
-  .tl-collapsed, .tl-link-btn, .tl-file-chip { transition: none; }
+  .tl-collapsed, .tl-link-btn, .tl-file-chip, .cdx-act-row { transition: none; }
 }

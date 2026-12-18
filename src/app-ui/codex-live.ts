@@ -40,12 +40,12 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// inline 模式状态（方案 A：原生步骤流内嵌，任务完成后保持展开，仅用户手动点击「收起」时折叠）
+// inline 模式状态（仿 Codex 桌面端阶段总结流：默认保持展开，支持点击任意灰字汇总行原地展开明细）
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
 let inlineExpanded = true;
-let inlineShowOlderSteps = false;
 let inlineShowSteerInput = false;
+const inlineExpandedGroupIds = new Set<string>();
 const inlineExpandedItemIds = new Set<string>();
 const inlineTermPinnedBottom = new Map<string, boolean>();
 let lastPrismTheme: string | undefined;
@@ -193,8 +193,8 @@ function applyInlineRunTransition(prevRun: CodexRunSnapshot | null, next: CodexR
 
   if (isNewRun) {
     inlineExpanded = true;
-    inlineShowOlderSteps = false;
     inlineShowSteerInput = false;
+    inlineExpandedGroupIds.clear();
     inlineExpandedItemIds.clear();
     inlineTermPinnedBottom.clear();
     actionFeedback = '';
@@ -354,8 +354,8 @@ function renderInline(): void {
   root.innerHTML = renderCodexInlineTimeline({
     run: currentRun,
     expanded: inlineExpanded,
-    showOlderSteps: inlineShowOlderSteps,
     showSteerInput: inlineShowSteerInput,
+    expandedGroupIds: inlineExpandedGroupIds,
     expandedItemIds: inlineExpandedItemIds,
     actionBusy,
     actionFeedback,
@@ -381,10 +381,15 @@ function renderInline(): void {
     });
   }
 
-  root.querySelector<HTMLButtonElement>('[data-tl-older]')?.addEventListener('click', () => {
-    inlineShowOlderSteps = true;
-    renderInline();
-  });
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-group-toggle]')) {
+    btn.addEventListener('click', () => {
+      const gid = btn.dataset.tlGroupToggle;
+      if (!gid) return;
+      if (inlineExpandedGroupIds.has(gid)) inlineExpandedGroupIds.delete(gid);
+      else inlineExpandedGroupIds.add(gid);
+      renderInline();
+    });
+  }
 
   for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-item-toggle]')) {
     btn.addEventListener('click', () => {

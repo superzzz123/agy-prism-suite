@@ -583,7 +583,7 @@ const TOOLS: McpToolDefinition[] = [
         model: { type: 'string', description: '模型' },
         effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
         sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
-        approvalPolicy: { type: 'string', enum: ['inherit', 'untrusted', 'on-request', 'never'] }
+        approvalPolicy: { type: 'string', enum: ['inherit', 'on-request', 'never'] }
       },
       required: ['prompt'],
       additionalProperties: false
@@ -661,7 +661,7 @@ const TOOLS: McpToolDefinition[] = [
         model: { type: 'string' },
         effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
         sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
-        approvalPolicy: { type: 'string', enum: ['inherit', 'untrusted', 'on-request', 'never'] },
+        approvalPolicy: { type: 'string', enum: ['inherit', 'on-request', 'never'] },
         message: { type: 'string' },
         decision: { type: 'string', enum: ['accept', 'acceptForSession', 'decline', 'cancel'] },
         approvalId: { type: 'string' },
@@ -690,7 +690,10 @@ const RESOURCES: McpResourceDefinition[] = [
     name: 'Agy Prism Codex Live Card',
     description: 'Inline real-time Codex streaming monitor card inside Antigravity task conversation.',
     mimeType: 'text/html;profile=mcp-app',
-    _meta: { ui: { prefersBorder: false } }
+    _meta: {
+      ui: { prefersBorder: false },
+      'com.google.antigravity/ui': { scrollable: false }
+    }
   }
 ];
 
@@ -1094,7 +1097,8 @@ startStdioMcpServer({
                 }
               }
             : {})
-        }
+        },
+        ...(isCodexCard ? { 'com.google.antigravity/ui': { scrollable: false } } : {})
       }
     };
   },
@@ -1760,7 +1764,7 @@ startStdioMcpServer({
             model: typeof args.model === 'string' ? args.model : undefined,
             effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
             sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
-            approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'untrusted' | 'on-request' | 'never') : undefined
+            approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
           });
           const uiLocale = resolvePluginUiLocale(settings.localization);
           return {
@@ -1902,7 +1906,7 @@ startStdioMcpServer({
               model: typeof args.model === 'string' ? args.model : undefined,
               effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
               sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
-              approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'untrusted' | 'on-request' | 'never') : undefined
+              approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
             });
             return { content: [{ type: 'text', text: snap.runId }], structuredContent: { ok: true, run: snap } };
           } catch (err) {

@@ -170,9 +170,11 @@ rl.on('line', (raw) => {
       if (state.interrupted) return;
       send({ method: 'turn/plan/updated', params: { threadId, turnId, explanation: '分两步完成', plan: [{ step: '检查代码', status: 'completed' }, { step: '输出结论', status: 'inProgress' }] } });
       send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r_std', delta: '先核对配置继承参数', summaryIndex: 0 } });
-      send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'inProgress' } } });
+      send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'inProgress', commandActions: [{ type: 'read', command: 'cat a.ts', name: 'a.ts', path: 'src/a.ts' }, { type: 'unknown', command: 'git status -sb' }] } } });
       send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'c_std', delta: '## main\\n' } });
-      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'completed', exitCode: 0, durationMs: 42, aggregatedOutput: '## main\\n' } } });
+      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'completed', exitCode: 0, durationMs: 42, aggregatedOutput: '## main\\n', commandActions: [{ type: 'read', command: 'cat a.ts', name: 'a.ts', path: 'src/a.ts' }, { type: 'unknown', command: 'git status -sb' }] } } });
+      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'collabAgentToolCall', id: 'col_std', tool: 'spawnAgent', status: 'completed', receiverThreadIds: ['sub_1', 'sub_2'], agentsStates: { sub_1: { status: 'running', message: null }, sub_2: { status: 'completed', message: 'ok' } }, prompt: '核对调用链' } } });
+      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'webSearch', id: 'ws_std', query: 'codex app-server', action: { type: 'search', query: 'codex app-server' } } } });
       send({ method: 'item/fileChange/patchUpdated', params: { threadId, turnId, itemId: 'f_std', changes: [{ path: 'src/demo.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\\n-old\\n+new' }] } });
       send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'fileChange', id: 'f_std', status: 'completed', changes: [{ path: 'src/demo.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\\n-old\\n+new' }] } } });
       send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage: { total: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 900, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 100 }, last: {}, modelContextWindow: 200000 } } });
@@ -306,6 +308,16 @@ test('CodexBridgeService：流式事件聚合、config.toml 继承、认证 SSE�
     assert.deepEqual(waited.changedFiles, ['src/demo.ts']);
     assert.equal(waited.run.commandCount, 1);
     assert.equal(waited.run.tokenUsage.totalTokens, 1500);
+    const stdSnap = bridge.getRun(started.runId);
+    const stdCmd = stdSnap?.items.find((it) => it.id === 'c_std');
+    assert.equal(stdCmd?.commandActions?.length, 2, '应保留官方 commandActions 结构化分类');
+    assert.equal(stdCmd?.commandActions?.[0]?.type, 'read');
+    const stdCollab = stdSnap?.items.find((it) => it.id === 'col_std');
+    assert.equal(stdCollab?.toolKind, 'collab');
+    assert.equal(stdCollab?.collab?.agentCount, 2);
+    const stdWeb = stdSnap?.items.find((it) => it.id === 'ws_std');
+    assert.equal(stdWeb?.toolKind, 'web_search');
+    assert.equal(stdWeb?.webSearchActionType, 'search');
     assert.ok(sseReceived.length > 0, 'SSE 应实时收到最终流式快照');
 
     // 3. 审批请求唤醒 + 放行继续完成
@@ -519,6 +531,7 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
     const cardRes = await req('resources/read', { uri: 'ui://agy-prism-suite/codex-live.html' });
     const content = cardRes.result?.contents?.[0];
     assert.equal(content?.mimeType, 'text/html;profile=mcp-app');
+    assert.equal(content?._meta?.['com.google.antigravity/ui']?.scrollable, false, '内嵌阶段总结流应关闭内部 800px 滚动裁切');
     assert.ok(content?.text?.includes('window.__PRISM_CODEX_STREAM__='), '动态 HTML 应注入本地回环 SSE 引导配置');
     const connectDomains = content?._meta?.ui?.csp?.connectDomains || [];
     assert.equal(connectDomains.length, 1);
@@ -666,7 +679,7 @@ test('Phase 2 Sidecar 桥接：dispatchLayer2BridgeMessage 校验并安全落盘
   }
 });
 
-test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计、过滤历史审批、展开/折叠 1 行态与双主题样式门禁', () => {
+test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰字行、子智能体汇总、点开明细与双主题样式门禁', () => {
   // 1. 剥离 /bin/zsh -lc "..." 外壳与时钟格式化
   assert.equal(
     viewMod.formatCompactCommandLabel(`/bin/zsh -lc "git status -sb"`),
@@ -685,31 +698,46 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
     { add: 2, del: 1 }
   );
 
-  // 3. 过滤历史非拒绝审批刷屏，仅保留 declined 审批与有效步骤
-  const filtered = viewMod.selectVisibleTimelineItems([
-    { id: 'm0', kind: 'message', status: 'completed', title: 'Codex 回复', text: '先核对 git 状态再运行测试。', startedAtMs: 0, updatedAtMs: 0 },
-    { id: 'r1', kind: 'reasoning', status: 'completed', title: '思考', text: '旧思考', startedAtMs: 1, updatedAtMs: 1 },
-    { id: 'r2', kind: 'reasoning', status: 'running', title: '思考', text: '最新思考', startedAtMs: 2, updatedAtMs: 2 },
-    { id: 'a1', kind: 'approval', status: 'completed', title: '等待命令审批：rm', text: 'rm', startedAtMs: 3, updatedAtMs: 3 },
-    { id: 'a2', kind: 'approval', status: 'running', title: '等待命令审批：cat', text: 'cat', startedAtMs: 4, updatedAtMs: 4 },
-    { id: 'a3', kind: 'approval', status: 'declined', title: '已拒绝：rm -rf /tmp', text: 'rm -rf /tmp', startedAtMs: 5, updatedAtMs: 5 },
-    { id: 'c1', kind: 'command', status: 'completed', title: 'git status', command: 'git status', text: '', startedAtMs: 6, updatedAtMs: 6 },
-    { id: 'm1', kind: 'message', status: 'running', title: 'Codex', text: '草稿回复', startedAtMs: 7, updatedAtMs: 7 }
-  ]);
-  assert.equal(filtered.preambleMessage?.text, '先核对 git 状态再运行测试。');
-  assert.equal(filtered.latestThought?.text, '最新思考');
-  assert.equal(filtered.streamingReply?.text, '草稿回复');
-  assert.equal(filtered.steps.length, 2, '应滤除历史完成/残留审批项，仅保留 1 条命令 + 1 条被拒记录');
-  assert.equal(filtered.steps[0].id, 'a3');
-  assert.equal(filtered.steps[1].id, 'c1');
+  // 3. 按时间顺序聚合为「多段阶段汇报 + 子智能体协作行 + 动作汇总灰字行」，同时滤除历史非拒绝审批刷屏
+  const narrativeItems = [
+    { id: 'm1', kind: 'message', status: 'completed', phase: 'commentary', title: 'Codex 回复', text: '我会用 `dev-workflow` 只读核对 `ff32f50`。', startedAtMs: 1, updatedAtMs: 2 },
+    { id: 'col1', kind: 'tool', toolKind: 'collab', status: 'completed', title: '子代理协作：spawnAgent', text: '核对外网链', collab: { tool: 'spawnAgent', receiverThreadIds: ['t1', 't2'], agentCount: 2, runningCount: 2 }, startedAtMs: 3, updatedAtMs: 4 },
+    { id: 'col2', kind: 'tool', toolKind: 'collab', status: 'completed', title: '子代理协作：spawnAgent', text: '核对内网链', collab: { tool: 'spawnAgent', receiverThreadIds: ['t3', 't4'], agentCount: 2, runningCount: 2 }, startedAtMs: 5, updatedAtMs: 6 },
+    { id: 'c1', kind: 'command', status: 'completed', title: "/bin/zsh -lc 'cat a.ts b.ts'", command: "/bin/zsh -lc 'cat a.ts b.ts'", text: '', commandActions: [{ type: 'read', path: 'a.ts' }, { type: 'read', path: 'b.ts' }], startedAtMs: 7, updatedAtMs: 8 },
+    { id: 'c2', kind: 'command', status: 'completed', title: "/bin/zsh -lc 'ls src && ls tests'", command: "/bin/zsh -lc 'ls src && ls tests'", text: '', commandActions: [{ type: 'listFiles', path: 'src' }, { type: 'listFiles', path: 'tests' }], startedAtMs: 9, updatedAtMs: 10 },
+    { id: 'a_ok', kind: 'approval', status: 'completed', title: '等待命令审批：git log', text: 'git log', startedAtMs: 11, updatedAtMs: 11 },
+    { id: 'c3', kind: 'command', status: 'completed', title: "/bin/zsh -lc 'git log -n 2'", command: "/bin/zsh -lc 'git log -n 2'", text: '', output: 'ab918c8', exitCode: 0, durationMs: 300, startedAtMs: 12, updatedAtMs: 13 },
+    { id: 'f1', kind: 'file_change', status: 'completed', title: '改文件', text: '', files: [{ path: 'src/demo.ts', kind: 'update', diff: '--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -1 +1,2 @@\n-a\n+b\n+c' }], startedAtMs: 14, updatedAtMs: 15 },
+    { id: 'm2', kind: 'message', status: 'completed', phase: 'commentary', title: 'Codex 回复', text: '已经确认两条主链，外网预检可跳过 `ls-remote`。', startedAtMs: 16, updatedAtMs: 17 },
+    { id: 'c4', kind: 'command', status: 'running', title: "/bin/zsh -lc 'node --test'", command: "/bin/zsh -lc 'node --test'", text: '', output: 'running <img onerror=1>\npass 7', startedAtMs: 18, updatedAtMs: 19 },
+    { id: 'ws1', kind: 'tool', toolKind: 'web_search', webSearchActionType: 'search', status: 'completed', title: '联网搜索：codex', text: 'codex', startedAtMs: 20, updatedAtMs: 21 },
+    { id: 'ws2', kind: 'tool', toolKind: 'web_search', webSearchActionType: 'search', status: 'completed', title: '联网搜索：mcp', text: 'mcp', startedAtMs: 22, updatedAtMs: 23 }
+  ];
 
-  // 4. 展开运行态：清洗 /bin/zsh -lc、已完成步骤折单行、当前运行步展开柔色终端尾、隐藏常驻输入框、原位审批条与 XSS 转义
+  const grouped = viewMod.buildCodexNarrativeBlocks(narrativeItems);
+  assert.equal(grouped.blocks.length, 5, '应按时间顺序整理为：汇报1 -> 智能体组 -> 活动组1 -> 汇报2 -> 活动组2');
+  assert.equal(grouped.blocks[0].kind, 'message');
+  assert.equal(grouped.blocks[1].kind, 'collab');
+  assert.equal(viewMod.formatCollabGroupSummary(grouped.blocks[1], false), '4 个智能体 开始工作');
+  assert.equal(grouped.blocks[2].kind, 'activity');
+  assert.equal(
+    viewMod.formatActivityGroupSummary(grouped.blocks[2], false),
+    '已读取 2 个文件 · 已列出文件 2 次 · 执行了一条命令 · 已修改 1 个文件'
+  );
+  assert.equal(grouped.blocks[3].kind, 'message');
+  assert.equal(grouped.blocks[4].kind, 'activity');
+  assert.equal(
+    viewMod.formatActivityGroupSummary(grouped.blocks[4], false),
+    '执行了一条命令 · 已搜索网页 2 次'
+  );
+
+  // 4. 默认渲染：呈现全部阶段汇报段落 + 灰字聚合行 + 原位审批条，默认不铺开原始命令
   const liveRun = {
     runId: 'cdx_inline_1',
     threadId: 'thr_inline_1',
     turnId: 'turn_1',
     title: '实机验收 <script>xss</script>',
-    prompt: '验证方案 A',
+    prompt: '验证阶段总结流',
     cwd: '/tmp/repo',
     status: 'waiting_approval',
     model: 'gpt-6.3-astra',
@@ -720,7 +748,7 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
     updatedAtMs: 40_000,
     completedAtMs: null,
     lastEventSeq: 12,
-    commandCount: 2,
+    commandCount: 4,
     changedFilesCount: 1,
     changedFiles: ['src/demo.ts'],
     hasPendingApproval: true,
@@ -728,45 +756,52 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
     finalPreview: '',
     planExplanation: null,
     planSteps: [],
-    items: [
-      { id: 'm0', kind: 'message', status: 'completed', title: 'Codex 回复', text: '先检查 git 状态。', startedAtMs: 1000, updatedAtMs: 1200 },
-      { id: 'c1', kind: 'command', status: 'completed', title: "/bin/zsh -lc 'git status -sb'", command: "/bin/zsh -lc 'git status -sb'", text: '', output: '## main', exitCode: 0, durationMs: 400, startedAtMs: 1500, updatedAtMs: 1900 },
-      { id: 'f1', kind: 'file_change', status: 'completed', title: '改文件', text: '', files: [{ path: 'src/demo.ts', kind: 'update', diff: '--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -1 +1,2 @@\n-a\n+b\n+c' }], startedAtMs: 2000, updatedAtMs: 2200 },
-      { id: 'c2', kind: 'command', status: 'running', title: "/bin/zsh -lc 'node --test'", command: "/bin/zsh -lc 'node --test'", text: '', output: 'running <img onerror=1>\npass 7', startedAtMs: 2500, updatedAtMs: 3000 }
-    ],
+    items: narrativeItems,
     unifiedDiff: '',
     finalMessage: '',
-    pendingApproval: { approvalId: 'apr_inline_1', kind: 'command', itemId: 'c2', command: "/bin/zsh -lc 'rm -rf .tmp-cache'", reason: '清理临时目录', startedAtMs: 3100 }
+    pendingApproval: { approvalId: 'apr_inline_1', kind: 'command', itemId: 'c4', command: "/bin/zsh -lc 'rm -rf .tmp-cache'", reason: '清理临时目录', startedAtMs: 3100 }
   };
 
-  const expandedHtml = viewMod.renderCodexInlineTimeline({
+  const defaultHtml = viewMod.renderCodexInlineTimeline({
     run: liveRun,
     expanded: true,
     showSteerInput: false,
     isEn: false,
     nowMs: 40_000
   });
-  assert.ok(!expandedHtml.includes('cdx-detail-shell'), 'inline 方案 A 不得包裹旧版厚重卡片壳');
-  assert.ok(!expandedHtml.includes('cdx-subbar'), 'inline 方案 A 不得出现双层路径统计顶栏');
-  assert.ok(!expandedHtml.includes('tl-steer-form'), '默认不展示常驻冗余纠偏输入框');
-  assert.ok(expandedHtml.includes('<span class="tl-cmd cdx-mono">git status -sb</span>'), '步骤可见文案应剥离 /bin/zsh -lc 外壳');
-  assert.ok(expandedHtml.includes('<span class="tl-cmd cdx-mono">node --test</span>'), '运行中步骤可见文案应剥离 /bin/zsh -lc 外壳');
-  assert.ok(expandedHtml.includes('>rm -rf .tmp-cache</code>'), '审批条可见命令应剥离 /bin/zsh -lc 外壳');
-  assert.ok(!expandedHtml.includes('<script>xss</script>') && !expandedHtml.includes('<img onerror=1>'), 'inline 渲染必须转义 XSS');
-  assert.ok(expandedHtml.includes('tl-rail'), '应包含左侧 1.5px 原生竖线轨道');
-  assert.ok(!expandedHtml.includes('## main'), '已完成命令默认折成单行不展开终端输出');
-  assert.ok(expandedHtml.includes('pass 7'), '当前运行命令应展开柔色终端尾');
-  assert.ok(expandedHtml.includes('demo.ts') && expandedHtml.includes('+2') && expandedHtml.includes('-1'), '文件改动微胶囊应展示真实 Diff 行数');
-  assert.ok(expandedHtml.includes('允许') && expandedHtml.includes('拒绝'), '活跃审批应原位出现');
+  assert.ok(!defaultHtml.includes('cdx-detail-shell'), 'inline 视图不得包裹旧版厚重卡片壳');
+  assert.ok(!defaultHtml.includes('cdx-subbar'), 'inline 视图不得出现双层路径统计顶栏');
+  assert.ok(!defaultHtml.includes('tl-steer-form'), '默认不展示常驻冗余纠偏输入框');
+  assert.ok(!defaultHtml.includes('<script>xss</script>') && !defaultHtml.includes('<img onerror=1>'), 'inline 渲染必须转义 XSS');
+  assert.ok(defaultHtml.includes('<code class="cdx-inline-code">dev-workflow</code>'), '阶段汇报正文应渲染行内代码胶囊');
+  assert.ok(defaultHtml.includes('已经确认两条主链'), '中间阶段汇报必须完整保留不丢失');
+  assert.ok(defaultHtml.includes('4 个智能体 开始工作'));
+  assert.ok(defaultHtml.includes('已读取 2 个文件 · 已列出文件 2 次 · 执行了一条命令 · 已修改 1 个文件'));
+  assert.ok(defaultHtml.includes('执行了一条命令 · 已搜索网页 2 次'));
+  assert.ok(!defaultHtml.includes('cdx-act-drawer'), '未点击展开灰字汇总行前不铺开原始命令明细');
+  assert.ok(defaultHtml.includes('>rm -rf .tmp-cache</code>') && defaultHtml.includes('允许') && defaultHtml.includes('拒绝'), '活跃审批应原位出现且剥离外壳');
 
-  // 5. 任务完成后保持展开态（显示「共 N 步」与步骤明细）及用户手动收起态（1 行摘要）
+  // 5. 点击展开灰字汇总行：原地显示清洗后的命令、文件改动微胶囊与运行中终端尾
+  const expandedDrawerHtml = viewMod.renderCodexInlineTimeline({
+    run: liveRun,
+    expanded: true,
+    expandedGroupIds: new Set(['act:c1', 'act:c4']),
+    isEn: false,
+    nowMs: 40_000
+  });
+  assert.ok(expandedDrawerHtml.includes('cdx-act-drawer'));
+  assert.ok(expandedDrawerHtml.includes('<span class="tl-cmd cdx-mono">git log -n 2</span>'));
+  assert.ok(expandedDrawerHtml.includes('demo.ts') && expandedDrawerHtml.includes('+2') && expandedDrawerHtml.includes('-1'));
+  assert.ok(expandedDrawerHtml.includes('pass 7'), '展开包含运行中命令的汇总行后应展示终端尾');
+
+  // 6. 任务完成后保持展开态，以及用户手动收起态（1 行摘要）
   const completedExpandedHtml = viewMod.renderCodexInlineTimeline({
     run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
     expanded: true,
     isEn: false,
     nowMs: 26_000
   });
-  assert.ok(completedExpandedHtml.includes('Codex 已完成') && completedExpandedHtml.includes('共 3 步') && completedExpandedHtml.includes('tl-rail'));
+  assert.ok(completedExpandedHtml.includes('Codex 已完成') && completedExpandedHtml.includes('cdx-feed') && completedExpandedHtml.includes('已经确认两条主链'));
 
   const collapsedHtml = viewMod.renderCodexInlineTimeline({
     run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
@@ -775,18 +810,18 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
     nowMs: 26_000
   });
   assert.ok(collapsedHtml.includes('tl-collapsed') && collapsedHtml.includes('Codex 已完成'));
-  assert.ok(collapsedHtml.includes('2 条命令') && collapsedHtml.includes('修改 1 个文件') && collapsedHtml.includes('25s'));
-  assert.ok(!collapsedHtml.includes('tl-rail'), '手动收起态仅保留 1 行摘要');
+  assert.ok(collapsedHtml.includes('4 条命令') && collapsedHtml.includes('修改 1 个文件') && collapsedHtml.includes('25s'));
+  assert.ok(!collapsedHtml.includes('cdx-feed'), '手动收起态仅保留 1 行摘要');
 
   const liveClientSrc = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.ts'), 'utf8');
   assert.ok(!liveClientSrc.includes("inlineExpanded = next.status === 'failed'"), '任务完成后不得自动收起隐藏步骤流');
 
-  // 6. codex-live.css 方案 A 与看板样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
+  // 7. codex-live.css 样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
   const css = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
-  assert.ok(!/position\s*:\s*fixed/i.test(css), '方案 A 绝不得使用 position:fixed 悬浮遮挡正文');
-  assert.ok(css.includes('.tl-rail > * {\n  flex-shrink: 0;'), '步骤轨道子项必须禁止 flex 纵向压扁');
+  assert.ok(!/position\s*:\s*fixed/i.test(css), '绝不得使用 position:fixed 悬浮遮挡正文');
+  assert.ok(css.includes('.cdx-feed > * {\n  flex-shrink: 0;'), '阶段总结流子项必须禁止 flex 纵向压扁');
   assert.ok(css.includes('.cdx-item {\n  flex-shrink: 0;'), '看板详情条目同步防压扁');
   assert.ok(css.includes('--tl-term-bg: #f4f6f9;') && css.includes('--tl-term-bg: #11151d;'), '应提供浅色柔灰与暗色双主题终端尾');
   assert.ok(css.includes('prefers-reduced-motion: reduce'));
-  assert.ok(!existsSync(join(rootDir, 'src', 'cdp-layer', 'codex-live-dock.ts')), '已移除对话页重复的 Layer 2 注入模块，避免双界面打架');
+  assert.ok(!existsSync(join(rootDir, 'src', 'cdp-layer', 'codex-live-dock.ts')), '已移除对话页重复的 Layer 2 注入模块');
 });

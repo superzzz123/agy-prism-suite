@@ -32,6 +32,8 @@ import type {
   CodexApprovalPolicy,
   CodexBinaryStatus,
   CodexBridgeSettings,
+  CodexCollabSummary,
+  CodexCommandActionSummary,
   CodexFileChangeEntry,
   CodexPendingApproval,
   CodexPlanStepItem,
@@ -192,6 +194,72 @@ function normalizeFileChanges(rawChanges: unknown): CodexFileChangeEntry[] {
     });
   }
   return out;
+}
+
+function normalizeCommandActions(raw: unknown): CodexCommandActionSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CodexCommandActionSummary[] = [];
+  for (const entry of raw.slice(0, 24)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const rawType = str(rec.type);
+    const type: CodexCommandActionSummary['type'] =
+      rawType === 'read' || rawType === 'listFiles' || rawType === 'search' ? rawType : 'unknown';
+    const pathVal = str(rec.path) || null;
+    const nameVal = str(rec.name) || null;
+    const queryVal = str(rec.query) || null;
+    const cmdVal = str(rec.command);
+    out.push({
+      type,
+      ...(pathVal ? { path: pathVal } : {}),
+      ...(nameVal ? { name: nameVal } : {}),
+      ...(queryVal ? { query: queryVal } : {}),
+      ...(cmdVal ? { command: cmdVal.slice(0, 240) } : {})
+    });
+  }
+  return out;
+}
+
+function normalizeCollabSummary(rawItem: Record<string, unknown>): CodexCollabSummary {
+  const tool = str(rawItem.tool, 'delegate');
+  const receivers = Array.isArray(rawItem.receiverThreadIds)
+    ? rawItem.receiverThreadIds.map((x) => str(x)).filter(Boolean).slice(0, 32)
+    : [];
+  const statesObj = rawItem.agentsStates && typeof rawItem.agentsStates === 'object' && !Array.isArray(rawItem.agentsStates)
+    ? (rawItem.agentsStates as Record<string, unknown>)
+    : null;
+  let runningCount = 0;
+  let completedCount = 0;
+  let erroredCount = 0;
+  let stateTotal = 0;
+  if (statesObj) {
+    for (const val of Object.values(statesObj)) {
+      if (!val || typeof val !== 'object') continue;
+      stateTotal += 1;
+      const st = str((val as Record<string, unknown>).status);
+      if (st === 'running' || st === 'pendingInit') runningCount += 1;
+      else if (st === 'completed') completedCount += 1;
+      else if (st === 'errored' || st === 'interrupted') erroredCount += 1;
+    }
+  }
+  const agentCount = Math.max(receivers.length, stateTotal, tool === 'spawnAgent' ? 1 : 0);
+  const rawPrompt = str(rawItem.prompt);
+  return {
+    tool,
+    ...(receivers.length > 0 ? { receiverThreadIds: receivers } : {}),
+    ...(agentCount > 0 ? { agentCount } : {}),
+    ...(runningCount > 0 ? { runningCount } : {}),
+    ...(completedCount > 0 ? { completedCount } : {}),
+    ...(erroredCount > 0 ? { erroredCount } : {}),
+    ...(rawPrompt ? { prompt: rawPrompt.slice(0, 240) } : {})
+  };
+}
+
+function normalizeWebSearchActionType(rawAction: unknown): 'search' | 'openPage' | 'findInPage' | 'other' {
+  if (!rawAction || typeof rawAction !== 'object') return 'search';
+  const t = str((rawAction as Record<string, unknown>).type);
+  if (t === 'openPage' || t === 'findInPage' || t === 'other') return t;
+  return 'search';
 }
 
 function toSummary(snap: CodexRunSnapshot): CodexRunSummary {
@@ -1491,6 +1559,8 @@ export class CodexBridgeService {
 
     if (type === 'agentMessage') {
       const item = this.findOrCreateTimelineItem(run, id, 'message', 'Codex 回复', ts);
+      const rawPhase = str(rawItem.phase);
+      if (rawPhase) item.phase = rawPhase;
       const text = str(rawItem.text);
       if (text && text.length >= item.text.length) {
         item.text = text;
@@ -1510,6 +1580,8 @@ export class CodexBridgeService {
       item.command = command;
       item.title = shortCmd;
       item.cwd = str(rawItem.cwd) || run.cwd;
+      const actions = normalizeCommandActions(rawItem.commandActions);
+      if (actions.length > 0) item.commandActions = actions;
       const agg = str(rawItem.aggregatedOutput);
       if (agg && agg.length >= (item.output || '').length) {
         const bounded = appendBounded('', agg, MAX_COMMAND_OUTPUT_CHARS);
@@ -1561,6 +1633,22 @@ export class CodexBridgeService {
               : `工具调用：${str(rawItem.tool, type)}`;
       const item = this.findOrCreateTimelineItem(run, id, 'tool', toolLabel, ts);
       item.title = toolLabel;
+      item.toolKind =
+        type === 'mcpToolCall'
+          ? 'mcp'
+          : type === 'webSearch'
+            ? 'web_search'
+            : type === 'collabAgentToolCall'
+              ? 'collab'
+              : 'dynamic';
+      if (type === 'webSearch') {
+        item.webSearchActionType = normalizeWebSearchActionType(rawItem.action);
+        const q = str(rawItem.query);
+        if (q) item.text = q;
+      } else if (type === 'collabAgentToolCall') {
+        item.collab = normalizeCollabSummary(rawItem);
+        if (item.collab.prompt) item.text = item.collab.prompt;
+      }
       const dur = num(rawItem.durationMs);
       if (dur !== null) item.durationMs = dur;
       const rawStatus = str(rawItem.status);

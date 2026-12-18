@@ -503,7 +503,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
       ),
       defaultApprovalPolicy: oneOf(
         cbRaw.defaultApprovalPolicy,
-        ['inherit', 'untrusted', 'on-request', 'never'] as const satisfies readonly CodexApprovalPolicy[],
+        ['inherit', 'on-request', 'never'] as const satisfies readonly CodexApprovalPolicy[],
         d.codexBridge.defaultApprovalPolicy
       ),
       waitTimeoutSec: cbRaw.waitTimeoutSec === 600
