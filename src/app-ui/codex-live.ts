@@ -1,6 +1,6 @@
 // Codex 实时双模前端（dist/codex-live.html）：
-// 1. inline 模式（默认）：作为 Antigravity 任务页内嵌 MCP App（ui://agy-prism-suite/codex-live.html），实时流式展示单次 Codex 任务过程；
-// 2. board 模式（window.__PRISM_CODEX_MODE__ === 'board'）：嵌入 Prism Suite 看板/侧边栏「Codex 协同」页签，展示全部活跃与历史任务并支持新建派发。
+// 1. aux_pane 模式（默认）：作为 Antigravity 右侧 Codex 专属分栏（ui://agy-prism-suite/codex-live.html），支持顶部多轮切页、阶段汇报正文、灰字聚合行、原位审批与底栏纠偏；
+// 2. board 模式（window.__PRISM_CODEX_MODE__ === 'board'）：嵌入 Prism Suite 看板「Codex 协同」页签，展示全部活跃与历史任务并支持新建派发。
 
 import {
   App,
@@ -16,9 +16,8 @@ import {
   getInjectedCodexStreamConfig,
   isRunActive,
   postCodexLocalApi,
-  renderCodexInlineTimeline,
+  renderCodexAuxPane,
   renderCodexOverviewTab,
-  renderCodexRunDetail,
   subscribeCodexSse,
   type CodexDetailMode,
   type CodexStreamConfig
@@ -40,16 +39,18 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// inline 模式状态（仿 Codex 桌面端阶段总结流：默认保持展开，支持点击任意灰字汇总行原地展开明细）
+// aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，多轮切页 + 每轮独立草稿与滚动位置）
+let auxRuns: CodexRunSummary[] = [];
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
-let inlineExpanded = true;
-let inlineShowSteerInput = false;
-const inlineExpandedGroupIds = new Set<string>();
-const inlineExpandedItemIds = new Set<string>();
-const inlineTermPinnedBottom = new Map<string, boolean>();
+let auxLoading = false;
+const auxExpandedGroupIds = new Set<string>();
+const auxExpandedItemIds = new Set<string>();
+const auxTermPinnedBottom = new Map<string, boolean>();
+const auxRunDrafts = new Map<string, string>();
+const auxRunScrollState = new Map<string, { scrollTop: number; atBottom: boolean }>();
 let lastPrismTheme: string | undefined;
-let sizeSyncRaf: number | null = null;
+let unsubscribeGlobalSse: (() => void) | null = null;
 let unsubscribeSse: (() => void) | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -76,25 +77,6 @@ function applyThemeFromHost(hostTheme?: string, prismTheme?: string): void {
       : isLightPrismTheme(effectivePrism)
     : hostTheme === 'light';
   document.documentElement.setAttribute('data-theme', preferLight ? 'light' : 'dark');
-}
-
-function scheduleInlineSizeSync(): void {
-  if (isBoardMode || !app || sizeSyncRaf !== null) return;
-  sizeSyncRaf = requestAnimationFrame(() => {
-    sizeSyncRaf = null;
-    if (!app) return;
-    const htmlEl = document.documentElement;
-    const prev = htmlEl.style.height;
-    htmlEl.style.height = 'max-content';
-    const height = Math.max(30, Math.ceil(htmlEl.getBoundingClientRect().height));
-    htmlEl.style.height = prev;
-    const width = Math.ceil(window.innerWidth);
-    try {
-      void app.sendSizeChanged({ width, height });
-    } catch {
-      // 忽略尚未完成初始化时的尺寸通知异常
-    }
-  });
 }
 
 async function openFileInHost(filePath: string): Promise<void> {
@@ -129,11 +111,131 @@ function startElapsedTicker(): void {
   }, 1000);
 }
 
-// ============================ INLINE MODE ============================
+// ============================ AUX PANE MODE (方案 1) ============================
 
 function stopInlineSubscriptions(): void {
   if (unsubscribeSse) { unsubscribeSse(); unsubscribeSse = null; }
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+function upsertAuxRunSummary(snap: CodexRunSnapshot): void {
+  const summary: CodexRunSummary = {
+    runId: snap.runId,
+    threadId: snap.threadId,
+    turnId: snap.turnId,
+    parentRunId: snap.parentRunId ?? null,
+    title: snap.title,
+    prompt: snap.prompt,
+    cwd: snap.cwd,
+    status: snap.status,
+    model: snap.model,
+    effort: snap.effort,
+    sandbox: snap.sandbox,
+    approvalPolicy: snap.approvalPolicy,
+    startedAtMs: snap.startedAtMs,
+    updatedAtMs: snap.updatedAtMs,
+    completedAtMs: snap.completedAtMs,
+    lastEventSeq: snap.lastEventSeq,
+    commandCount: snap.commandCount,
+    changedFilesCount: snap.changedFilesCount,
+    changedFiles: snap.changedFiles,
+    hasPendingApproval: snap.hasPendingApproval,
+    tokenUsage: snap.tokenUsage,
+    finalPreview: snap.finalPreview,
+    errorMessage: snap.errorMessage ?? null
+  };
+  const idx = auxRuns.findIndex((r) => r.runId === snap.runId);
+  if (idx >= 0) {
+    auxRuns[idx] = summary;
+  } else {
+    auxRuns = [summary, ...auxRuns].slice(0, 30);
+  }
+}
+
+function connectAuxGlobalStream(): void {
+  if (!streamCfg || unsubscribeGlobalSse) return;
+  unsubscribeGlobalSse = subscribeCodexSse(streamCfg, '/api/stream', {
+    onEvent(eventName, payload) {
+      if (eventName === 'runs' && payload && typeof payload === 'object') {
+        const rec = payload as { runs?: CodexRunSummary[] };
+        if (Array.isArray(rec.runs)) {
+          auxRuns = rec.runs;
+          auxLoading = false;
+          if (!currentRunId && auxRuns[0]) {
+            selectAuxRun(auxRuns[0].runId, false);
+          } else {
+            renderInline();
+          }
+        }
+      }
+    }
+  });
+}
+
+async function fetchAuxRunsOnce(): Promise<void> {
+  if (streamCfg) {
+    try {
+      const res = await postCodexLocalApi<{ ok?: boolean; runs?: CodexRunSummary[] }>(streamCfg, 'GET', '/api/runs');
+      if (res?.ok && Array.isArray(res.runs)) {
+        auxRuns = res.runs;
+        auxLoading = false;
+        if (!currentRunId && auxRuns[0]) {
+          selectAuxRun(auxRuns[0].runId, false);
+        } else {
+          renderInline();
+        }
+        return;
+      }
+    } catch {
+      // 降级到 app_codex_control
+    }
+  }
+  if (!app) return;
+  try {
+    const res = await app.callServerTool({ name: 'app_codex_control', arguments: { action: 'list', limit: 30 } });
+    const sc = res?.structuredContent as { ok?: boolean; runs?: CodexRunSummary[] } | undefined;
+    if (sc?.ok && Array.isArray(sc.runs)) {
+      auxRuns = sc.runs;
+      auxLoading = false;
+      if (!currentRunId && auxRuns[0]) {
+        selectAuxRun(auxRuns[0].runId, false);
+      } else {
+        renderInline();
+      }
+    }
+  } catch {
+    auxLoading = false;
+    renderInline();
+  }
+}
+
+function saveCurrentAuxScrollAndDraft(): void {
+  if (!currentRunId) return;
+  const scrollEl = document.getElementById('ap-stream-scroll');
+  if (scrollEl) {
+    const atBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 28;
+    auxRunScrollState.set(currentRunId, { scrollTop: scrollEl.scrollTop, atBottom });
+  }
+  auxRunDrafts.set(currentRunId, steerDraft);
+}
+
+function selectAuxRun(runId: string, resetScrollToTop = false): void {
+  if (!runId) return;
+  if (currentRunId && currentRunId !== runId) {
+    saveCurrentAuxScrollAndDraft();
+  }
+  currentRunId = runId;
+  steerDraft = auxRunDrafts.get(runId) ?? '';
+  actionFeedback = '';
+  if (resetScrollToTop) {
+    auxRunScrollState.set(runId, { scrollTop: 0, atBottom: false });
+  }
+  if (currentRun?.runId !== runId) {
+    currentRun = null;
+  }
+  renderInline();
+  subscribeInlineRun(runId);
+  startElapsedTicker();
 }
 
 function startInlinePollingFallback(runId: string): void {
@@ -172,7 +274,7 @@ function subscribeInlineRun(runId: string): void {
       onEvent(eventName, data) {
         if (eventName === 'snapshot' && data && typeof data === 'object' && 'run' in (data as Record<string, unknown>)) {
           const snap = (data as { run?: CodexRunSnapshot }).run;
-          if (snap) updateInlineRun(snap);
+          if (snap && currentRunId === runId) updateInlineRun(snap);
         }
       },
       onError() {
@@ -186,33 +288,12 @@ function subscribeInlineRun(runId: string): void {
   }
 }
 
-function applyInlineRunTransition(prevRun: CodexRunSnapshot | null, next: CodexRunSnapshot): void {
-  const prevActive = prevRun ? isRunActive(prevRun.status) : false;
-  const nextActive = isRunActive(next.status);
-  const isNewRun = prevRun?.runId !== next.runId;
-
-  if (isNewRun) {
-    inlineExpanded = true;
-    inlineShowSteerInput = false;
-    inlineExpandedGroupIds.clear();
-    inlineExpandedItemIds.clear();
-    inlineTermPinnedBottom.clear();
-    actionFeedback = '';
-  } else if (next.status === 'waiting_approval' && prevRun?.status !== 'waiting_approval') {
-    // 触发人工审批时强制展开，绝不漏批
-    inlineExpanded = true;
-  } else if (prevActive && !nextActive) {
-    // 任务完成后保持展开，方便直接查看步骤与结果（用户仍可手动点「收起」）
-    inlineShowSteerInput = false;
-  }
-}
-
 function updateInlineRun(next: CodexRunSnapshot): void {
   const prevRun = currentRun;
   const prevSeq = prevRun?.lastEventSeq ?? -1;
   const prevId = prevRun?.runId ?? '';
   const prevStatus = prevRun?.status ?? '';
-  applyInlineRunTransition(prevRun, next);
+  upsertAuxRunSummary(next);
   currentRun = next;
   if (prevId === next.runId && prevSeq === next.lastEventSeq && prevStatus === next.status && root.children.length > 0) return;
   renderInline();
@@ -247,31 +328,33 @@ async function runInlineAction(kind: 'steer' | 'interrupt' | 'approve', payload:
     if (result?.ok) {
       if (kind === 'steer') {
         steerDraft = '';
-        inlineShowSteerInput = false;
+        auxRunDrafts.set(runId, '');
         if (result.mode === 'follow_up' && result.run) {
-          applyInlineRunTransition(currentRun, result.run);
+          upsertAuxRunSummary(result.run);
           currentRun = result.run;
+          currentRunId = result.run.runId;
+          auxRunScrollState.set(result.run.runId, { scrollTop: 0, atBottom: true });
           subscribeInlineRun(result.run.runId);
           actionFeedback = isEn ? 'Started follow-up turn in same thread' : '已沿同一上下文发起追问回合';
         } else {
           if (result.run) {
-            applyInlineRunTransition(currentRun, result.run);
+            upsertAuxRunSummary(result.run);
             currentRun = result.run;
           }
           actionFeedback = isEn ? 'Steering instruction injected' : '纠偏指令已实时注入 Codex';
         }
       } else if (kind === 'interrupt') {
         if (result.run) {
-          applyInlineRunTransition(currentRun, result.run);
+          upsertAuxRunSummary(result.run);
           currentRun = result.run;
         }
         actionFeedback = isEn ? 'Stop signal sent' : '已发送停止指令';
       } else if (kind === 'approve') {
         if (result.run) {
-          applyInlineRunTransition(currentRun, result.run);
+          upsertAuxRunSummary(result.run);
           currentRun = result.run;
         }
-        actionFeedback = isEn ? 'Approval submitted' : '已提交确认';
+        actionFeedback = isEn ? 'Approval submitted' : '已提交审批决定';
       }
     } else {
       actionFeedback = result?.error || (isEn ? 'Action failed' : '操作失败');
@@ -333,51 +416,66 @@ function bindSharedDetailInteractions(onAction: (kind: 'steer' | 'interrupt' | '
 
 function renderInline(): void {
   if (isComposing) return;
+  const prevStream = document.getElementById('ap-stream-scroll');
+  if (prevStream && currentRunId) {
+    const atBottom = prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight <= 28;
+    auxRunScrollState.set(currentRunId, { scrollTop: prevStream.scrollTop, atBottom });
+  }
   const savedTermScroll = new Map<string, { scrollTop: number; atBottom: boolean }>();
   for (const term of root.querySelectorAll<HTMLElement>('[data-tl-term]')) {
     const id = term.dataset.tlTerm;
     if (!id) continue;
     const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight <= 24;
     savedTermScroll.set(id, { scrollTop: term.scrollTop, atBottom });
-    inlineTermPinnedBottom.set(id, atBottom);
+    auxTermPinnedBottom.set(id, atBottom);
   }
   const activeInput = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('cdx-steer-input');
   const selStart = activeInput ? (document.activeElement as HTMLInputElement).selectionStart : null;
   const selEnd = activeInput ? (document.activeElement as HTMLInputElement).selectionEnd : null;
 
-  if (!currentRun) {
-    root.innerHTML = `<div class="tl-loading"><span class="tl-dot is-live"></span><span>${escapeHtml(isEn ? 'Connecting to local Codex…' : '正在连接本机 Codex…')}</span></div>`;
-    scheduleInlineSizeSync();
-    return;
-  }
-
-  root.innerHTML = renderCodexInlineTimeline({
+  root.innerHTML = renderCodexAuxPane({
+    runs: auxRuns,
+    selectedRunId: currentRunId || currentRun?.runId || null,
     run: currentRun,
-    expanded: inlineExpanded,
-    showSteerInput: inlineShowSteerInput,
-    expandedGroupIds: inlineExpandedGroupIds,
-    expandedItemIds: inlineExpandedItemIds,
+    expandedGroupIds: auxExpandedGroupIds,
+    expandedItemIds: auxExpandedItemIds,
     actionBusy,
     actionFeedback,
     steerDraft,
+    loading: auxLoading,
     isEn
   });
 
-  // 终端尾块在用户未向上回看时自动贴底，用户回看时保持原阅读位置
-  for (const term of root.querySelectorAll<HTMLElement>('[data-tl-term]')) {
-    const id = term.dataset.tlTerm || '';
-    const prev = savedTermScroll.get(id);
-    const shouldPin = prev ? prev.atBottom : (inlineTermPinnedBottom.get(id) ?? true);
-    term.scrollTop = shouldPin ? term.scrollHeight : (prev?.scrollTop ?? term.scrollHeight);
-    term.addEventListener('scroll', () => {
-      inlineTermPinnedBottom.set(id, term.scrollHeight - term.scrollTop - term.clientHeight <= 24);
+  // 恢复主内容滚动位置（活跃流仅在用户位于底部时自动跟随，向上回看绝不强行拉回）
+  const streamEl = document.getElementById('ap-stream-scroll');
+  if (streamEl && currentRunId) {
+    const saved = auxRunScrollState.get(currentRunId);
+    const shouldFollow = saved ? saved.atBottom : Boolean(currentRun && isRunActive(currentRun.status));
+    streamEl.scrollTop = shouldFollow ? streamEl.scrollHeight : (saved?.scrollTop ?? 0);
+    streamEl.addEventListener('scroll', () => {
+      auxRunScrollState.set(currentRunId, {
+        scrollTop: streamEl.scrollTop,
+        atBottom: streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight <= 28
+      });
     });
   }
 
-  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-toggle]')) {
+  for (const term of root.querySelectorAll<HTMLElement>('[data-tl-term]')) {
+    const id = term.dataset.tlTerm || '';
+    const prev = savedTermScroll.get(id);
+    const shouldPin = prev ? prev.atBottom : (auxTermPinnedBottom.get(id) ?? true);
+    term.scrollTop = shouldPin ? term.scrollHeight : (prev?.scrollTop ?? term.scrollHeight);
+    term.addEventListener('scroll', () => {
+      auxTermPinnedBottom.set(id, term.scrollHeight - term.scrollTop - term.clientHeight <= 24);
+    });
+  }
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-ap-select-run]')) {
     btn.addEventListener('click', () => {
-      inlineExpanded = !inlineExpanded;
-      renderInline();
+      const targetId = btn.dataset.apSelectRun;
+      if (targetId && targetId !== currentRunId) {
+        selectAuxRun(targetId, false);
+      }
     });
   }
 
@@ -385,8 +483,8 @@ function renderInline(): void {
     btn.addEventListener('click', () => {
       const gid = btn.dataset.tlGroupToggle;
       if (!gid) return;
-      if (inlineExpandedGroupIds.has(gid)) inlineExpandedGroupIds.delete(gid);
-      else inlineExpandedGroupIds.add(gid);
+      if (auxExpandedGroupIds.has(gid)) auxExpandedGroupIds.delete(gid);
+      else auxExpandedGroupIds.add(gid);
       renderInline();
     });
   }
@@ -395,25 +493,11 @@ function renderInline(): void {
     btn.addEventListener('click', () => {
       const id = btn.dataset.tlItemToggle;
       if (!id) return;
-      if (inlineExpandedItemIds.has(id)) inlineExpandedItemIds.delete(id);
-      else inlineExpandedItemIds.add(id);
+      if (auxExpandedItemIds.has(id)) auxExpandedItemIds.delete(id);
+      else auxExpandedItemIds.add(id);
       renderInline();
     });
   }
-
-  root.querySelector<HTMLButtonElement>('[data-tl-steer-toggle]')?.addEventListener('click', () => {
-    inlineShowSteerInput = !inlineShowSteerInput;
-    renderInline();
-    if (inlineShowSteerInput) {
-      root.querySelector<HTMLInputElement>('.cdx-steer-input')?.focus();
-    }
-  });
-
-  root.querySelector<HTMLButtonElement>('[data-tl-steer-cancel]')?.addEventListener('click', () => {
-    inlineShowSteerInput = false;
-    steerDraft = '';
-    renderInline();
-  });
 
   bindSharedDetailInteractions(runInlineAction, renderInline);
   const input = root.querySelector<HTMLInputElement>('.cdx-steer-input');
@@ -421,32 +505,55 @@ function renderInline(): void {
     input.focus();
     if (selStart !== null && selEnd !== null) input.setSelectionRange(selStart, selEnd);
   }
-  scheduleInlineSizeSync();
 }
 
 async function bootstrapInline(): Promise<void> {
-  document.documentElement.classList.add('is-inline-mode');
+  document.documentElement.classList.add('is-aux-pane-mode');
   app = new App({ name: 'Agy Prism Codex Live', version: '0.6.0' }, {}, { autoResize: true });
   app.ontoolinput = ({ arguments: args }) => {
     const rec = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
-    if (!currentRun && typeof rec.prompt === 'string' && rec.prompt) {
-      root.innerHTML = `<div class="tl-loading"><span class="tl-dot is-live"></span><span>${escapeHtml(isEn ? 'Dispatching task to local Codex…' : '正在派发任务至本机 Codex…')}</span></div>`;
-      scheduleInlineSizeSync();
+    if (!currentRun && typeof rec.prompt === 'string' && rec.prompt.trim()) {
+      auxLoading = true;
+      renderInline();
     }
   };
   app.ontoolresult = (result) => {
-    const sc = result?.structuredContent as { ok?: boolean; run?: CodexRunSnapshot; theme?: string; locale?: string; error?: string } | undefined;
+    const sc = result?.structuredContent as {
+      ok?: boolean;
+      mode?: 'started' | 'restore';
+      run?: CodexRunSnapshot | null;
+      runs?: CodexRunSummary[];
+      theme?: string;
+      locale?: string;
+      error?: string;
+    } | undefined;
     if (sc?.locale && sc.locale.toLowerCase().startsWith('en')) isEn = true;
     applyThemeFromHost(app?.getHostContext()?.theme, sc?.theme);
+    auxLoading = false;
+    if (Array.isArray(sc?.runs)) auxRuns = sc.runs;
     if (sc?.ok && sc.run) {
-      applyInlineRunTransition(currentRun, sc.run);
-      currentRun = sc.run;
+      upsertAuxRunSummary(sc.run);
+      const isStarted = sc.mode === 'started' || !currentRunId;
+      if (isStarted) {
+        if (currentRunId && currentRunId !== sc.run.runId) {
+          saveCurrentAuxScrollAndDraft();
+        }
+        currentRun = sc.run;
+        currentRunId = sc.run.runId;
+        steerDraft = auxRunDrafts.get(sc.run.runId) ?? '';
+        auxRunScrollState.set(sc.run.runId, { scrollTop: 0, atBottom: isRunActive(sc.run.status) });
+        actionFeedback = '';
+        renderInline();
+        subscribeInlineRun(sc.run.runId);
+        startElapsedTicker();
+      } else {
+        renderInline();
+      }
+    } else if (sc?.ok) {
       renderInline();
-      subscribeInlineRun(sc.run.runId);
-      startElapsedTicker();
     } else if (sc?.error) {
-      root.innerHTML = `<div class="tl-root"><div class="tl-err-line">${escapeHtml(sc.error)}</div></div>`;
-      scheduleInlineSizeSync();
+      actionFeedback = sc.error;
+      renderInline();
     }
   };
   app.onhostcontextchanged = (ctx) => {
@@ -459,7 +566,14 @@ async function bootstrapInline(): Promise<void> {
   if (ctx?.theme) { applyDocumentTheme(ctx.theme); applyThemeFromHost(ctx.theme); }
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   if (ctx?.locale && ctx.locale.toLowerCase().startsWith('en')) isEn = true;
-  if (!currentRun) renderInline();
+  connectAuxGlobalStream();
+  if (!currentRun && auxRuns.length === 0) {
+    auxLoading = true;
+    renderInline();
+    void fetchAuxRunsOnce();
+  } else {
+    renderInline();
+  }
 }
 
 // ============================ BOARD MODE ============================

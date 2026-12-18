@@ -1,5 +1,5 @@
 // Codex 实时任务视图共享渲染与本地 SSE 流连接器
-// - 任务页内嵌 MCP App（codex-live.html inline 模式）：按方案 A 渲染原生步骤流时间线（无外框、完成后保持展开，支持手动收起）
+// - 右侧 Codex 专属分栏（codex-live.html aux_pane 模式，方案 1）：顶部多轮切页 + 阶段总结正文 + 聚合灰字活动行 + 原位审批 + 底栏纠偏/追问
 // - Prism 看板总览页签（codex-live.html board 模式）：保留双栏任务列表与完整详情视图
 
 import type {
@@ -1028,6 +1028,376 @@ function renderInlineStepRow(
         </span>
       </div>
     </div>`;
+}
+
+const AP_CODEX_ICON_SVG =
+  '<svg class="ap-ic" width="20" height="20" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" aria-hidden="true"><path d="M8 23.1a6 6 0 0 1-4.3-10.3A8.3 8.3 0 0 1 18.6 8a7.6 7.6 0 0 1 1.7 15.1H8Z"/><path d="m9 11.8 3.1 3.15L9 18.1m5.7 0h4.2"/></svg>';
+
+const AP_CHECK_SVG =
+  '<svg class="ap-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+const AP_CLOCK_SVG =
+  '<svg class="ap-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6h4"/></svg>';
+
+const AP_SHIELD_SVG =
+  '<svg class="ap-ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>';
+
+const AP_CHAT_PLUS_SVG =
+  '<svg class="ap-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M12 8v6"/><path d="M9 11h6"/></svg>';
+
+const AP_SEND_SVG =
+  '<svg class="ap-ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>';
+
+const AP_CIRCLE_CHECK_SVG =
+  '<svg class="ap-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
+
+function shortRunTabLabel(title: string, fallback: string): string {
+  const clean = (title || '')
+    .replace(/^验证方案\s*[A-Z][:：]?\s*/i, '')
+    .replace(/^实机验收[:：]?\s*/, '')
+    .trim();
+  if (!clean) return fallback;
+  return clean.length > 8 ? `${clean.slice(0, 7)}…` : clean;
+}
+
+function renderAuxPaneApprovalCard(approval: CodexPendingApproval, runId: string, busy: boolean, isEn: boolean): string {
+  const disabledAttr = busy ? ' disabled' : '';
+  if (approval.kind === 'user_input' && approval.questions && approval.questions.length > 0) {
+    const q = approval.questions[0];
+    const opts = (q.options || [])
+      .map(
+        (opt) =>
+          `<button type="button" class="ap-dec-btn is-primary cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-question-id="${escapeHtml(q.id)}" data-answer="${escapeHtml(opt.label)}"${disabledAttr}>${escapeHtml(opt.label)}</button>`
+      )
+      .join('');
+    return `
+      <div class="ap-approval" role="alert">
+        <span class="ap-shield">${AP_SHIELD_SVG}</span>
+        <div class="ap-approval-text">
+          <strong>${escapeHtml(q.question)}</strong>
+        </div>
+        <div class="ap-decisions">${opts}</div>
+      </div>`;
+  }
+
+  const heading =
+    approval.kind === 'command'
+      ? isEn ? 'Allow running command?' : '允许运行此命令？'
+      : isEn ? 'Allow editing files?' : '允许修改此文件？';
+  const cmdDisplay = approval.command
+    ? formatCompactCommandLabel(approval.command)
+    : approval.grantRoot || approval.reason || '';
+  const extraReason =
+    approval.reason && approval.reason !== approval.command && approval.reason !== cmdDisplay
+      ? `<div class="ap-approval-reason">${escapeHtml(approval.reason)}</div>`
+      : '';
+
+  return `
+    <div class="ap-approval" role="alert">
+      <span class="ap-shield">${AP_SHIELD_SVG}</span>
+      <div class="ap-approval-text">
+        <strong>${heading}</strong>
+        ${cmdDisplay ? `<samp class="cdx-mono" title="${escapeHtml(approval.command || cmdDisplay)}">${escapeHtml(cmdDisplay)}</samp>` : ''}
+        ${extraReason}
+      </div>
+      <div class="ap-decisions">
+        <button type="button" class="ap-dec-btn is-primary cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="accept"${disabledAttr}>${isEn ? 'Allow' : '允许'}</button>
+        <button type="button" class="ap-dec-btn cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="acceptForSession"${disabledAttr}>${isEn ? 'Session' : '本会话'}</button>
+        <button type="button" class="ap-dec-btn cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="decline"${disabledAttr}>${isEn ? 'Decline' : '拒绝'}</button>
+      </div>
+    </div>`;
+}
+
+function renderNarrativeFeedHtml(opts: {
+  run: CodexRunSnapshot;
+  expandedGroupIds: ReadonlySet<string>;
+  expandedItemIds: ReadonlySet<string>;
+  isEn: boolean;
+}): { feedHtml: string; thoughtSnippet: string; planLineHtml: string; hasErrorBlock: boolean } {
+  const { run, expandedGroupIds, expandedItemIds, isEn } = opts;
+  const { blocks, latestThought, hasMessage } = buildCodexNarrativeBlocks(run.items || []);
+
+  const feedHtml = blocks
+    .map((block) => {
+      if (block.kind === 'message') {
+        const isStreaming = block.item.status === 'running';
+        return `
+          <div class="cdx-narrative${isStreaming ? ' is-streaming' : ''}">
+            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text)}</div>
+          </div>`;
+      }
+
+      if (block.kind === 'collab') {
+        const isOpen = expandedGroupIds.has(block.id);
+        const label = formatCollabGroupSummary(block, isEn);
+        const detailHtml = isOpen
+          ? `<div class="cdx-act-drawer">${block.items
+              .map((it) => {
+                const subText = it.collab?.prompt || it.text || it.title;
+                const badge = it.status === 'running' ? (isEn ? 'Running…' : '执行中…') : it.status === 'failed' ? (isEn ? 'Failed' : '失败') : '✓';
+                return `<div class="tl-step-row"><span class="tl-step-left"><span class="tl-icon ${it.status === 'failed' ? 'is-err' : it.status === 'running' ? 'is-run' : 'is-ok'}">${it.status === 'running' ? '●' : it.status === 'failed' ? '✕' : '✓'}</span><span class="tl-cmd">${escapeHtml(subText)}</span></span><span class="tl-dur cdx-mono">${escapeHtml(badge)}</span></div>`;
+              })
+              .join('')}</div>`
+          : '';
+        return `
+          <div class="cdx-act-group">
+            <button type="button" class="cdx-act-row cdx-collab-row${block.hasRunning ? ' is-running' : ''}" data-tl-group-toggle="${escapeHtml(block.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              ${INLINE_AGENTS_SVG}
+              <span class="cdx-act-label">${escapeHtml(label)}</span>
+              <span class="cdx-act-caret">${isOpen ? '▾' : '▸'}</span>
+            </button>
+            ${detailHtml}
+          </div>`;
+      }
+
+      if (block.kind === 'activity') {
+        const isOpen = expandedGroupIds.has(block.id);
+        const label = formatActivityGroupSummary(block, isEn);
+        const iconSvg =
+          block.readFiles.length > 0 || block.listFilesCount > 0
+            ? INLINE_BOOK_SVG
+            : block.changedFiles.length > 0 && block.commandCount === 0 && block.webSearchCount === 0
+              ? INLINE_EDIT_SVG
+              : INLINE_TERM_SVG;
+        const failBadge =
+          block.failedCount > 0
+            ? `<span class="cdx-act-fail">${isEn ? `${block.failedCount} failed` : `${block.failedCount} 项失败`}</span>`
+            : '';
+        const liveHint =
+          block.hasRunning && block.activeLabel && !isOpen
+            ? `<span class="cdx-act-live cdx-mono" title="${escapeHtml(block.activeLabel)}">${escapeHtml(block.activeLabel)}</span>`
+            : '';
+        const readChipsHtml =
+          isOpen && block.readFiles.length > 0
+            ? `<div class="ap-read-chips">${block.readFiles
+                .slice(0, 12)
+                .map((p) => `<code class="cdx-mono" title="${escapeHtml(p)}">${escapeHtml(shortInlineFileName(p))}</code>`)
+                .join('')}</div>`
+            : '';
+        const detailHtml = isOpen
+          ? `<div class="cdx-act-drawer">${readChipsHtml}${block.items
+              .map((it) => renderInlineStepRow(it, run.cwd, expandedItemIds, isEn))
+              .join('')}</div>`
+          : '';
+
+        return `
+          <div class="cdx-act-group">
+            <button type="button" class="cdx-act-row${block.hasRunning ? ' is-running' : ''}" data-tl-group-toggle="${escapeHtml(block.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              <span class="cdx-act-icon">${iconSvg}</span>
+              <span class="cdx-act-label">${escapeHtml(label)}</span>
+              ${failBadge}
+              ${liveHint}
+              <span class="cdx-act-caret">${isOpen ? '▾' : '▸'}</span>
+            </button>
+            ${detailHtml}
+          </div>`;
+      }
+
+      if (block.kind === 'steer') {
+        return `
+          <div class="cdx-steer-echo">
+            <span class="tl-icon is-run">↳</span>
+            <span>${escapeHtml(isEn ? `Steered: ${block.item.text}` : `已纠偏：${block.item.text}`)}</span>
+          </div>`;
+      }
+
+      return `<div class="tl-err-line">${escapeHtml(block.item.text || block.item.title)}</div>`;
+    })
+    .join('');
+
+  const rawThought = !hasMessage ? (latestThought?.text.trim() || '') : '';
+  const thoughtSnippet = rawThought.length > 220 ? `${rawThought.slice(0, 219)}…` : rawThought;
+  const activePlan = !hasMessage ? (run.planSteps || []).find((p) => p.status === 'inProgress') : null;
+  const donePlanCount = (run.planSteps || []).filter((p) => p.status === 'completed').length;
+  const planLineHtml = activePlan
+    ? `<div class="tl-plan">${isEn ? `Plan (${donePlanCount + 1}/${run.planSteps.length}): ` : `当前计划（${donePlanCount + 1}/${run.planSteps.length}）：`}${escapeHtml(activePlan.step)}</div>`
+    : '';
+  const hasErrorBlock = blocks.some((b) => b.kind === 'error' && b.item.text === run.errorMessage);
+
+  return { feedHtml, thoughtSnippet, planLineHtml, hasErrorBlock };
+}
+
+export interface RenderCodexAuxPaneOpts {
+  runs: CodexRunSummary[];
+  selectedRunId: string | null;
+  run: CodexRunSnapshot | null;
+  expandedGroupIds?: ReadonlySet<string>;
+  expandedItemIds?: ReadonlySet<string>;
+  actionBusy?: boolean;
+  actionFeedback?: string;
+  steerDraft?: string;
+  loading?: boolean;
+  isEn?: boolean;
+  nowMs?: number;
+}
+
+/** 方案 1：Antigravity 原生右侧 Codex 专属分栏（顶部多轮胶囊切页 + 阶段总结正文 + 灰字汇总行 + 原位审批 + 底栏纠偏/追问） */
+export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
+  const {
+    runs,
+    selectedRunId,
+    run,
+    expandedGroupIds = new Set<string>(),
+    expandedItemIds = new Set<string>(),
+    actionBusy = false,
+    actionFeedback = '',
+    steerDraft = '',
+    loading = false,
+    isEn = false,
+    nowMs = Date.now()
+  } = opts;
+
+  // 按时间正序展示最近 6 次运行（#1 较早 -> #N 最新，方便按轮回看）
+  const recentChrono = runs.slice(0, 6).reverse();
+  const baseIdx = Math.max(1, runs.length - recentChrono.length + 1);
+  const tabsHtml =
+    recentChrono.length > 0
+      ? `<nav class="ap-run-tabs" aria-label="${isEn ? 'Codex runs' : 'Codex 运行记录'}">${recentChrono
+          .map((item, i) => {
+            const num = baseIdx + i;
+            const isSelected = item.runId === (selectedRunId || run?.runId);
+            const itemActive = isRunActive(item.status);
+            const glyph =
+              item.status === 'completed'
+                ? `<span class="ap-tab-ok">${AP_CHECK_SVG}</span>`
+                : `<span class="ap-tab-dot is-${item.status === 'waiting_approval' ? 'wait' : itemActive ? 'live' : item.status === 'failed' ? 'err' : 'muted'}"></span>`;
+            const label = shortRunTabLabel(item.title, isEn ? `Run ${num}` : `任务`);
+            return `<button type="button" class="ap-tab${isSelected ? ' is-selected' : ''}" data-ap-select-run="${escapeHtml(item.runId)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(item.title)}">${glyph}<span class="cdx-mono">#${num}</span><span class="ap-tab-title">${escapeHtml(label)}</span></button>`;
+          })
+          .join('')}</nav>`
+      : '';
+
+  if (!run) {
+    return `
+      <section class="ap-shell" aria-label="Codex">
+        <header class="ap-head">
+          <div class="ap-brand">${AP_CODEX_ICON_SVG}<h2>Codex</h2></div>
+          ${tabsHtml}
+        </header>
+        <div class="ap-empty">
+          <div class="ap-empty-icon">${AP_CODEX_ICON_SVG}</div>
+          <div class="ap-empty-title">${loading ? (isEn ? 'Loading Codex workspace…' : '正在加载 Codex 工作区…') : isEn ? 'Codex Dedicated Workspace' : 'Codex 独立工作区'}</div>
+          <div class="ap-empty-desc">${
+            isEn
+              ? 'Delegate tasks to local Codex from the conversation on the left. Stage summaries, tool groups, and approvals stream here without interleaving with Antigravity.'
+              : '在左侧对话让 Antigravity 派发任务给 Codex，阶段总结、工具汇总和审批会在这里实时呈现，完成后继续保留，不与主对话混排。'
+          }</div>
+        </div>
+      </section>`;
+  }
+
+  const active = isRunActive(run.status);
+  const statusMeta = formatCodexStatusMeta(run.status, isEn);
+  const elapsedShort = formatCodexElapsed(run.startedAtMs, run.completedAtMs, nowMs);
+  const elapsedClock = formatCodexClock(run.startedAtMs, run.completedAtMs, nowMs);
+  const modelChip = shortInlineModelLabel(run.model);
+  const metaTooltip = [
+    run.title || '',
+    run.cwd || '',
+    run.tokenUsage ? `${formatCodexTokens(run.tokenUsage.totalTokens)} tok` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const stageClass =
+    run.status === 'completed'
+      ? 'is-done'
+      : run.status === 'failed' || run.status === 'interrupted'
+        ? 'is-ended'
+        : run.status === 'starting'
+          ? 'is-starting'
+          : 'is-running';
+
+  const { feedHtml, thoughtSnippet, planLineHtml, hasErrorBlock } = renderNarrativeFeedHtml({
+    run,
+    expandedGroupIds,
+    expandedItemIds,
+    isEn
+  });
+
+  const approvalHtml = run.pendingApproval
+    ? renderAuxPaneApprovalCard(run.pendingApproval, run.runId, actionBusy, isEn)
+    : '';
+
+  const errorHtml =
+    run.errorMessage && !hasErrorBlock
+      ? `<div class="tl-err-line">${escapeHtml(run.errorMessage)}</div>`
+      : '';
+
+  let receiptHtml = '';
+  if (!active) {
+    if (run.status === 'completed') {
+      const stats: string[] = [];
+      if (run.commandCount > 0) stats.push(isEn ? `${run.commandCount} cmds` : `${run.commandCount} 条命令`);
+      if (run.changedFilesCount > 0) stats.push(isEn ? `${run.changedFilesCount} files changed` : `修改 ${run.changedFilesCount} 个文件`);
+      else stats.push(isEn ? 'no files modified' : '未修改文件');
+      stats.push(elapsedShort);
+      receiptHtml = `<div class="ap-receipt is-ok" role="status">${AP_CIRCLE_CHECK_SVG}<span>${isEn ? `Completed · ${stats.join(' · ')}` : `本轮已完成 · ${stats.join(' · ')}`}</span></div>`;
+    } else if (run.status === 'interrupted') {
+      receiptHtml = `<div class="ap-receipt" role="status"><span>${isEn ? 'Run stopped. Previous summaries and tool records remain visible.' : '本轮已停止，此前的阶段汇报与操作记录均已保留。'}</span></div>`;
+    } else if (run.status === 'failed') {
+      receiptHtml = `<div class="ap-receipt is-err" role="status"><span>${isEn ? 'Run failed. Check the details above or send a follow-up.' : '本轮执行异常，可在上方展开明细排查或直接追问。'}</span></div>`;
+    }
+  }
+
+  const emptyHint =
+    !feedHtml && !thoughtSnippet && !approvalHtml && !errorHtml && active
+      ? `<div class="tl-thought">${isEn ? 'Connecting to local Codex and analyzing task…' : '正在连接本机 Codex 并分析任务…'}</div>`
+      : '';
+
+  const disabledAttr = actionBusy ? ' disabled' : '';
+  const placeholder = active
+    ? isEn ? 'Steer Codex or add guidance…' : '追问 Codex 或补充纠偏指令…'
+    : isEn ? 'Follow up on the same Codex thread…' : '沿同一上下文继续追问 Codex…';
+
+  return `
+    <section class="ap-shell" data-run-id="${escapeHtml(run.runId)}" data-status="${escapeHtml(run.status)}" aria-label="Codex">
+      <header class="ap-head">
+        <div class="ap-brand">${AP_CODEX_ICON_SVG}<h2>Codex</h2></div>
+        ${tabsHtml}
+        <div class="ap-head-right">
+          <span class="ap-state is-${statusMeta.tone}" role="status">
+            <span class="ap-state-dot${active ? ' is-pulse' : ''}"></span>
+            <span>${escapeHtml(statusMeta.label)}</span>
+          </span>
+          ${active ? `<button type="button" class="ap-stop cdx-stop-btn" data-run-id="${escapeHtml(run.runId)}"${disabledAttr}><span class="ap-stop-sq"></span><span>${isEn ? 'Stop' : '停止'}</span></button>` : ''}
+        </div>
+      </header>
+      <div class="ap-meta-bar ${stageClass}" title="${escapeHtml(metaTooltip)}">
+        <span class="ap-stage-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="ap-stage-title">${escapeHtml(run.title || statusMeta.label)}</span>
+        <span class="ap-meta-right">
+          ${modelChip ? `<span class="ap-model cdx-mono">${escapeHtml(modelChip)}</span>` : ''}
+          <span class="ap-runtime cdx-mono cdx-tabular">${AP_CLOCK_SVG}<time data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</time></span>
+        </span>
+      </div>
+      <div id="ap-stream-scroll" class="ap-stream" tabindex="0">
+        <div class="cdx-feed">
+          ${thoughtSnippet ? `<div class="tl-thought">${escapeHtml(thoughtSnippet)}</div>` : ''}
+          ${planLineHtml}
+          ${feedHtml}
+          ${emptyHint}
+          ${approvalHtml}
+          ${errorHtml}
+          ${receiptHtml}
+        </div>
+      </div>
+      <footer class="ap-composer">
+        <form class="ap-form cdx-steer-form" data-run-id="${escapeHtml(run.runId)}" autocomplete="off">
+          <span class="ap-form-ic">${AP_CHAT_PLUS_SVG}</span>
+          <input
+            type="text"
+            class="ap-input cdx-steer-input"
+            value="${escapeHtml(steerDraft)}"
+            placeholder="${escapeHtml(placeholder)}"
+            aria-label="${escapeHtml(placeholder)}"
+            autocomplete="off"${disabledAttr}
+          />
+          <button type="submit" class="ap-send" aria-label="${isEn ? 'Send to Codex' : '发送给 Codex'}"${disabledAttr}>${AP_SEND_SVG}</button>
+        </form>
+        ${actionFeedback ? `<div class="ap-feedback" role="status">${escapeHtml(actionFeedback)}</div>` : ''}
+      </footer>
+    </section>`;
 }
 
 export interface RenderCodexInlineTimelineOpts {

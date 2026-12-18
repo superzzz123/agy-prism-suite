@@ -463,7 +463,7 @@ test('codex-view：任务页卡片与总览页签渲染转义安全、支持简�
   assert.ok(boardHtml.includes('cdx-new-run-form'));
 });
 
-test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_codex_control 严格 app-only、动态注入 127.0.0.1 SSE 与 CSP', async () => {
+test('MCP Server 端到端：codex_start 声明原生 aux_pane 右侧分栏与空参恢复、app_codex_control 严格 app-only、动态注入 SSE 与 CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'prism-codex-mcp-'));
   const serverBin = join(rootDir, 'dist', 'mcp-server.mjs');
   const proc = spawn(process.execPath, [serverBin, `--data-dir=${dir}`], {
@@ -513,7 +513,12 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
 
     assert.equal(startTool?._meta?.ui?.resourceUri, 'ui://agy-prism-suite/codex-live.html');
     assert.equal(startTool?._meta?.['ui/resourceUri'], 'ui://agy-prism-suite/codex-live.html');
-    assert.equal(startTool?._meta?.['com.google.antigravity/ui'], undefined, 'codex_start 必须是纯内嵌卡片，不得抢占 aux_pane');
+    assert.deepEqual(
+      startTool?._meta?.['com.google.antigravity/ui']?.entrypoints,
+      [{ type: 'aux_pane', title: 'Codex', hideFloatingComposer: true }],
+      '方案 1：codex_start 应声明原生 aux_pane 右侧分栏入口并避让宿主悬浮输入框'
+    );
+    assert.equal(startTool?.inputSchema?.required, undefined, 'aux_pane 入口须支持空参 {} 打开恢复');
     assert.equal(waitTool?._meta?.ui, undefined, 'codex_wait 应无 UI，保持任务页清爽');
     assert.deepEqual(appCodexTool?._meta?.ui?.visibility, ['app']);
 
@@ -531,11 +536,18 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
     const cardRes = await req('resources/read', { uri: 'ui://agy-prism-suite/codex-live.html' });
     const content = cardRes.result?.contents?.[0];
     assert.equal(content?.mimeType, 'text/html;profile=mcp-app');
-    assert.equal(content?._meta?.['com.google.antigravity/ui']?.scrollable, false, '内嵌阶段总结流应关闭内部 800px 滚动裁切');
+    assert.equal(content?._meta?.ui?.prefersBorder, false);
     assert.ok(content?.text?.includes('window.__PRISM_CODEX_STREAM__='), '动态 HTML 应注入本地回环 SSE 引导配置');
     const connectDomains = content?._meta?.ui?.csp?.connectDomains || [];
     assert.equal(connectDomains.length, 1);
     assert.match(connectDomains[0], /^http:\/\/127\.0\.0\.1:\d+$/);
+
+    // 侧栏 "+" 菜单以空参数 {} 调用 codex_start 时应安全恢复视图而不报错
+    const emptyRestore = await req('tools/call', { name: 'codex_start', arguments: {} });
+    assert.equal(emptyRestore.result?.isError, undefined);
+    assert.equal(emptyRestore.result?.structuredContent?.ok, true);
+    assert.equal(emptyRestore.result?.structuredContent?.mode, 'restore');
+    assert.ok(Array.isArray(emptyRestore.result?.structuredContent?.runs));
 
     const statusCall = await req('tools/call', { name: 'app_codex_control', arguments: { action: 'status' } });
     assert.equal(statusCall.result?.structuredContent?.ok, true);
@@ -794,7 +806,42 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(expandedDrawerHtml.includes('demo.ts') && expandedDrawerHtml.includes('+2') && expandedDrawerHtml.includes('-1'));
   assert.ok(expandedDrawerHtml.includes('pass 7'), '展开包含运行中命令的汇总行后应展示终端尾');
 
-  // 6. 任务完成后保持展开态，以及用户手动收起态（1 行摘要）
+  // 6. 方案 1 右侧分栏（renderCodexAuxPane）：多轮切页、阶段汇报、原位审批、底栏追问与空态
+  const prevSummary = { ...liveRun, runId: 'cdx_prev_0', title: 'GitLab 压力审查', status: 'completed', completedAtMs: 20_000, hasPendingApproval: false };
+  const auxHtml = viewMod.renderCodexAuxPane({
+    runs: [liveRun, prevSummary],
+    selectedRunId: liveRun.runId,
+    run: liveRun,
+    expandedGroupIds: new Set(['act:c1']),
+    isEn: false,
+    nowMs: 40_000
+  });
+  assert.ok(auxHtml.includes('ap-shell') && auxHtml.includes('ap-run-tabs'), '方案 1 应包含右侧分栏壳与顶部多轮切换条');
+  assert.ok(auxHtml.includes('#1') && auxHtml.includes('#2'), '多轮切页应按序展示 #1 / #2');
+  assert.ok(auxHtml.includes('已经确认两条主链') && auxHtml.includes('4 个智能体 开始工作'));
+  assert.ok(auxHtml.includes('ap-approval') && auxHtml.includes('允许运行此命令？') && auxHtml.includes('rm -rf .tmp-cache'));
+  assert.ok(auxHtml.includes('ap-form') && auxHtml.includes('追问 Codex 或补充纠偏指令'));
+  assert.ok(auxHtml.includes('ap-read-chips') && auxHtml.includes('a.ts'), '展开活动抽屉应展示已读文件微胶囊');
+  assert.ok(!auxHtml.includes('<script>xss</script>') && !auxHtml.includes('<img onerror=1>'));
+
+  const auxDoneHtml = viewMod.renderCodexAuxPane({
+    runs: [{ ...liveRun, status: 'completed', completedAtMs: 26_000, hasPendingApproval: false }],
+    selectedRunId: liveRun.runId,
+    run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
+    isEn: false,
+    nowMs: 26_000
+  });
+  assert.ok(auxDoneHtml.includes('ap-receipt is-ok') && auxDoneHtml.includes('本轮已完成') && auxDoneHtml.includes('已经确认两条主链'));
+
+  const auxEmptyHtml = viewMod.renderCodexAuxPane({
+    runs: [],
+    selectedRunId: null,
+    run: null,
+    isEn: false
+  });
+  assert.ok(auxEmptyHtml.includes('ap-empty') && auxEmptyHtml.includes('Codex 独立工作区'));
+
+  // 7. 任务完成后保持展开态，以及用户手动收起态（1 行摘要）
   const completedExpandedHtml = viewMod.renderCodexInlineTimeline({
     run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
     expanded: true,
@@ -814,13 +861,15 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(!collapsedHtml.includes('cdx-feed'), '手动收起态仅保留 1 行摘要');
 
   const liveClientSrc = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.ts'), 'utf8');
-  assert.ok(!liveClientSrc.includes("inlineExpanded = next.status === 'failed'"), '任务完成后不得自动收起隐藏步骤流');
+  assert.ok(liveClientSrc.includes('renderCodexAuxPane'), '客户端默认视图应走方案 1 右侧分栏渲染');
+  assert.ok(!liveClientSrc.includes("inlineExpanded = next.status === 'failed'"), '任务完成后不得自动收起隐藏内容');
 
-  // 7. codex-live.css 样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
+  // 8. codex-live.css 样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
   const css = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
   assert.ok(!/position\s*:\s*fixed/i.test(css), '绝不得使用 position:fixed 悬浮遮挡正文');
   assert.ok(css.includes('.cdx-feed > * {\n  flex-shrink: 0;'), '阶段总结流子项必须禁止 flex 纵向压扁');
   assert.ok(css.includes('.cdx-item {\n  flex-shrink: 0;'), '看板详情条目同步防压扁');
+  assert.ok(css.includes('.ap-shell {') && css.includes('--ap-tabs-bg: #f0f2f6;'), '应包含方案 1 右侧分栏浅/暗双主题样式');
   assert.ok(css.includes('--tl-term-bg: #f4f6f9;') && css.includes('--tl-term-bg: #11151d;'), '应提供浅色柔灰与暗色双主题终端尾');
   assert.ok(css.includes('prefers-reduced-motion: reduce'));
   assert.ok(!existsSync(join(rootDir, 'src', 'cdp-layer', 'codex-live-dock.ts')), '已移除对话页重复的 Layer 2 注入模块');

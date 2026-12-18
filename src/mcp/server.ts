@@ -570,13 +570,13 @@ const TOOLS: McpToolDefinition[] = [
   },
   {
     name: 'codex_start',
-    title: 'Codex Live Run',
+    title: 'Codex',
     description:
-      '派发任务给本机 Codex（app-server）并实时输出，返回 runId/threadId；未传项沿用 ~/.codex/config.toml。启动后请调 codex_wait。',
+      '派发任务给本机 Codex（app-server）并在右侧 Codex 专属分栏实时输出，返回 runId/threadId；不传 prompt 时仅打开或恢复右侧分栏，未传项沿用 ~/.codex/config.toml。启动后请调 codex_wait。',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: '任务指令' },
+        prompt: { type: 'string', description: '任务指令（省略时仅打开或恢复右侧 Codex 分栏）' },
         cwd: { type: 'string', description: '工作目录' },
         threadId: { type: 'string', description: '复用 threadId' },
         title: { type: 'string', description: '标题' },
@@ -585,12 +585,16 @@ const TOOLS: McpToolDefinition[] = [
         sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
         approvalPolicy: { type: 'string', enum: ['inherit', 'on-request', 'never'] }
       },
-      required: ['prompt'],
       additionalProperties: false
     },
     _meta: {
       ui: { resourceUri: CODEX_LIVE_URI },
-      'ui/resourceUri': CODEX_LIVE_URI
+      'ui/resourceUri': CODEX_LIVE_URI,
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Codex', hideFloatingComposer: true }
+        ]
+      }
     }
   },
   {
@@ -687,13 +691,10 @@ const RESOURCES: McpResourceDefinition[] = [
   },
   {
     uri: CODEX_LIVE_URI,
-    name: 'Agy Prism Codex Live Card',
-    description: 'Inline real-time Codex streaming monitor card inside Antigravity task conversation.',
+    name: 'Agy Prism Codex Live Pane',
+    description: 'Dedicated Antigravity side pane (aux_pane) streaming Codex narrative progress, tool summaries, approvals, and follow-up.',
     mimeType: 'text/html;profile=mcp-app',
-    _meta: {
-      ui: { prefersBorder: false },
-      'com.google.antigravity/ui': { scrollable: false }
-    }
+    _meta: { ui: { prefersBorder: false } }
   }
 ];
 
@@ -1097,8 +1098,7 @@ startStdioMcpServer({
                 }
               }
             : {})
-        },
-        ...(isCodexCard ? { 'com.google.antigravity/ui': { scrollable: false } } : {})
+        }
       }
     };
   },
@@ -1755,9 +1755,38 @@ startStdioMcpServer({
           const msg = 'Codex 协同模块已在 Agy Prism Suite 设置中关闭，请在看板开启后再调用。';
           return { content: [{ type: 'text', text: msg }], structuredContent: { ok: false, error: msg }, isError: true };
         }
+        const uiLocale = resolvePluginUiLocale(settings.localization);
+        const rawPrompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+        // 侧栏 "+" 菜单手动打开入口时会以空参数 {} 调用，此时仅恢复历史记录，绝不误启动新任务
+        if (!rawPrompt) {
+          const runs = codexBridge.listRuns(30);
+          const latestRun = runs[0] ? codexBridge.getRun(runs[0].runId) : null;
+          return {
+            content: [
+              {
+                type: 'text',
+                text: latestRun
+                  ? `已打开右侧 Codex 分栏，当前显示最近一次任务（runId=${latestRun.runId}，状态=${latestRun.status}），共 ${runs.length} 条记录。`
+                  : '已打开右侧 Codex 分栏，当前暂无运行记录。'
+              }
+            ],
+            structuredContent: {
+              ok: true,
+              mode: 'restore',
+              run: latestRun,
+              runs,
+              theme: settings.appearance.theme,
+              locale: uiLocale
+            },
+            _meta: {
+              ui: { resourceUri: CODEX_LIVE_URI },
+              'ui/resourceUri': CODEX_LIVE_URI
+            }
+          };
+        }
         try {
           const snap = await codexBridge.startRun({
-            prompt: typeof args.prompt === 'string' ? args.prompt : '',
+            prompt: rawPrompt,
             cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
             threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
             title: typeof args.title === 'string' ? args.title : undefined,
@@ -1766,17 +1795,19 @@ startStdioMcpServer({
             sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
             approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
           });
-          const uiLocale = resolvePluginUiLocale(settings.localization);
+          const runs = codexBridge.listRuns(30);
           return {
             content: [
               {
                 type: 'text',
-                text: `Codex 任务已启动（runId=${snap.runId}, threadId=${snap.threadId}, model=${snap.model}, cwd=${snap.cwd}）。实时输出卡片已在任务页挂载，请立即调用 codex_wait({ runId: "${snap.runId}" }) 等待完成。`
+                text: `Codex 任务已启动（runId=${snap.runId}, threadId=${snap.threadId}, model=${snap.model}, cwd=${snap.cwd}）。实时阶段汇报已在右侧 Codex 分栏打开，请立即调用 codex_wait({ runId: "${snap.runId}" }) 等待完成。`
               }
             ],
             structuredContent: {
               ok: true,
+              mode: 'started',
               run: snap,
+              runs,
               theme: settings.appearance.theme,
               locale: uiLocale
             },
