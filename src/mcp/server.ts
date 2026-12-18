@@ -572,30 +572,18 @@ const TOOLS: McpToolDefinition[] = [
     name: 'codex_start',
     title: 'Codex Live Run',
     description:
-      '派发任务给本机官方 OpenAI Codex（codex app-server），立即在任务页面内嵌渲染实时流式输出卡片并返回 runId 与 threadId；模型、思考等级、沙箱与审批默认沿用本机 ~/.codex/config.toml，仅传参时覆盖。发起后请紧接着调用 codex_wait 等待完成。',
+      '派发任务给本机 Codex（app-server）并实时输出，返回 runId/threadId；未传项沿用 ~/.codex/config.toml。启动后请调 codex_wait。',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: '派发给 Codex 的具体任务指令' },
-        cwd: { type: 'string', description: '可选：工作目录绝对路径（默认当前工作区）' },
-        threadId: { type: 'string', description: '可选：复用已有 Codex threadId 继续多轮上下文' },
-        title: { type: 'string', description: '可选：任务页实时卡片标题' },
-        model: { type: 'string', description: '可选：覆盖本次任务模型（留空沿用 ~/.codex/config.toml）' },
-        effort: {
-          type: 'string',
-          enum: ['inherit', 'low', 'medium', 'high', 'xhigh'],
-          description: '可选：覆盖推理强度（默认 inherit 沿用 ~/.codex/config.toml）'
-        },
-        sandbox: {
-          type: 'string',
-          enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'],
-          description: '可选：覆盖沙箱策略（默认 inherit 沿用 ~/.codex/config.toml）'
-        },
-        approvalPolicy: {
-          type: 'string',
-          enum: ['inherit', 'untrusted', 'on-request', 'never'],
-          description: '可选：覆盖审批策略（默认 inherit 沿用 ~/.codex/config.toml）'
-        }
+        prompt: { type: 'string', description: '任务指令' },
+        cwd: { type: 'string', description: '工作目录' },
+        threadId: { type: 'string', description: '复用 threadId' },
+        title: { type: 'string', description: '标题' },
+        model: { type: 'string', description: '模型' },
+        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
+        sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
+        approvalPolicy: { type: 'string', enum: ['inherit', 'untrusted', 'on-request', 'never'] }
       },
       required: ['prompt'],
       additionalProperties: false

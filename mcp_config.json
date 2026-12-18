@@ -4,9 +4,6 @@
       "command": "node",
       "args": ["${PLUGIN_ROOT}/dist/mcp-server.mjs", "--data-dir=${PLUGIN_DATA}"],
       "tools": {
-        "codex_start": {
-          "eager": true
-        },
         "codex_wait": {
           "eager": true
         },

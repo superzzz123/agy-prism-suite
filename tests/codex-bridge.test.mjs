@@ -481,8 +481,10 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
     assert.deepEqual(appCodexTool?._meta?.ui?.visibility, ['app']);
 
     const mcpConfig = JSON.parse(readFileSync(join(rootDir, 'mcp_config.json'), 'utf8'));
-    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_start?.eager, true, 'codex_start 必须配置 eager 以保证宿主内嵌 MCP App 可直达');
+    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_start, undefined, '带 _meta.ui 的 codex_start 保持 lazy（与 open_prism_dashboard 一致），避免宿主 eager 过滤将其隐藏');
     assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_wait?.eager, true);
+    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_steer?.eager, true);
+    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_stop?.eager, true);
 
     const resList = await req('resources/list');
     const resources = resList.result?.resources || [];
