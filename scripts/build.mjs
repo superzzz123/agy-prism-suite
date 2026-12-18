@@ -158,7 +158,7 @@ async function main() {
   const safeCodexJs = codexUiResult.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
   const safeCodexCss = codexCssResult.code.replace(/<\/style>/gi, '<\\/style>');
   const codexHtml = `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />

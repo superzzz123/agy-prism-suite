@@ -11,10 +11,12 @@ import type { CodexBinaryStatus, CodexRunSnapshot, CodexRunSummary } from '../sh
 import { isLightPrismTheme } from '../shared/theme-catalog.js';
 import {
   escapeHtml,
+  formatCodexClock,
   formatCodexElapsed,
   getInjectedCodexStreamConfig,
   isRunActive,
   postCodexLocalApi,
+  renderCodexInlineTimeline,
   renderCodexOverviewTab,
   renderCodexRunDetail,
   subscribeCodexSse,
@@ -38,9 +40,17 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// inline 模式状态
+// inline 模式状态（方案 A：原生步骤流内嵌，完成后自动折成 1 行摘要）
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
+let inlineExpanded = true;
+let inlineUserToggledExpand = false;
+let inlineShowOlderSteps = false;
+let inlineShowSteerInput = false;
+const inlineExpandedItemIds = new Set<string>();
+const inlineTermPinnedBottom = new Map<string, boolean>();
+let lastPrismTheme: string | undefined;
+let sizeSyncRaf: number | null = null;
 let unsubscribeSse: (() => void) | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -59,12 +69,33 @@ let boardGlobalUnsub: (() => void) | null = null;
 let boardRunUnsub: (() => void) | null = null;
 
 function applyThemeFromHost(hostTheme?: string, prismTheme?: string): void {
-  const preferLight = prismTheme
-    ? prismTheme === 'host'
+  if (prismTheme) lastPrismTheme = prismTheme;
+  const effectivePrism = prismTheme ?? lastPrismTheme;
+  const preferLight = effectivePrism
+    ? effectivePrism === 'host'
       ? hostTheme === 'light'
-      : isLightPrismTheme(prismTheme)
+      : isLightPrismTheme(effectivePrism)
     : hostTheme === 'light';
   document.documentElement.setAttribute('data-theme', preferLight ? 'light' : 'dark');
+}
+
+function scheduleInlineSizeSync(): void {
+  if (isBoardMode || !app || sizeSyncRaf !== null) return;
+  sizeSyncRaf = requestAnimationFrame(() => {
+    sizeSyncRaf = null;
+    if (!app) return;
+    const htmlEl = document.documentElement;
+    const prev = htmlEl.style.height;
+    htmlEl.style.height = 'max-content';
+    const height = Math.max(30, Math.ceil(htmlEl.getBoundingClientRect().height));
+    htmlEl.style.height = prev;
+    const width = Math.ceil(window.innerWidth);
+    try {
+      void app.sendSizeChanged({ width, height });
+    } catch {
+      // 忽略尚未完成初始化时的尺寸通知异常
+    }
+  });
 }
 
 async function openFileInHost(filePath: string): Promise<void> {
@@ -89,8 +120,13 @@ function startElapsedTicker(): void {
   tickTimer = setInterval(() => {
     const snap = isBoardMode ? boardSelectedSnapshot : currentRun;
     if (!snap || !isRunActive(snap.status)) return;
-    const el = root.querySelector<HTMLElement>('.cdx-timer');
-    if (el) el.textContent = formatCodexElapsed(snap.startedAtMs, snap.completedAtMs);
+    if (isBoardMode) {
+      const el = root.querySelector<HTMLElement>('.cdx-timer');
+      if (el) el.textContent = formatCodexElapsed(snap.startedAtMs, snap.completedAtMs);
+    } else {
+      const el = root.querySelector<HTMLElement>('[data-tl-elapsed]');
+      if (el) el.textContent = formatCodexClock(snap.startedAtMs, snap.completedAtMs);
+    }
   }, 1000);
 }
 
@@ -151,11 +187,39 @@ function subscribeInlineRun(runId: string): void {
   }
 }
 
+function applyInlineRunTransition(prevRun: CodexRunSnapshot | null, next: CodexRunSnapshot): void {
+  const prevActive = prevRun ? isRunActive(prevRun.status) : false;
+  const nextActive = isRunActive(next.status);
+  const isNewRun = prevRun?.runId !== next.runId;
+
+  if (isNewRun) {
+    inlineExpanded = nextActive || next.status === 'failed';
+    inlineUserToggledExpand = false;
+    inlineShowOlderSteps = false;
+    inlineShowSteerInput = false;
+    inlineExpandedItemIds.clear();
+    inlineTermPinnedBottom.clear();
+    actionFeedback = '';
+  } else if (next.status === 'waiting_approval' && prevRun?.status !== 'waiting_approval') {
+    // 触发人工审批时强制展开，绝不漏批
+    inlineExpanded = true;
+  } else if (prevActive && !nextActive) {
+    // 任务完成后自动折叠成 1 行原生摘要（失败态保持展开方便一眼看到报错）
+    inlineShowSteerInput = false;
+    if (!inlineUserToggledExpand) {
+      inlineExpanded = next.status === 'failed';
+    }
+  }
+}
+
 function updateInlineRun(next: CodexRunSnapshot): void {
-  const prevSeq = currentRun?.lastEventSeq ?? -1;
-  const prevId = currentRun?.runId ?? '';
+  const prevRun = currentRun;
+  const prevSeq = prevRun?.lastEventSeq ?? -1;
+  const prevId = prevRun?.runId ?? '';
+  const prevStatus = prevRun?.status ?? '';
+  applyInlineRunTransition(prevRun, next);
   currentRun = next;
-  if (prevId === next.runId && prevSeq === next.lastEventSeq && root.children.length > 0) return;
+  if (prevId === next.runId && prevSeq === next.lastEventSeq && prevStatus === next.status && root.children.length > 0) return;
   renderInline();
 }
 
@@ -188,20 +252,31 @@ async function runInlineAction(kind: 'steer' | 'interrupt' | 'approve', payload:
     if (result?.ok) {
       if (kind === 'steer') {
         steerDraft = '';
+        inlineShowSteerInput = false;
         if (result.mode === 'follow_up' && result.run) {
+          applyInlineRunTransition(currentRun, result.run);
           currentRun = result.run;
           subscribeInlineRun(result.run.runId);
           actionFeedback = isEn ? 'Started follow-up turn in same thread' : '已沿同一上下文发起追问回合';
         } else {
-          if (result.run) currentRun = result.run;
+          if (result.run) {
+            applyInlineRunTransition(currentRun, result.run);
+            currentRun = result.run;
+          }
           actionFeedback = isEn ? 'Steering instruction injected' : '纠偏指令已实时注入 Codex';
         }
       } else if (kind === 'interrupt') {
-        if (result.run) currentRun = result.run;
-        actionFeedback = isEn ? 'Stop signal sent' : '已发送中止信号';
+        if (result.run) {
+          applyInlineRunTransition(currentRun, result.run);
+          currentRun = result.run;
+        }
+        actionFeedback = isEn ? 'Stop signal sent' : '已发送停止指令';
       } else if (kind === 'approve') {
-        if (result.run) currentRun = result.run;
-        actionFeedback = isEn ? 'Approval submitted' : '审批决策已提交';
+        if (result.run) {
+          applyInlineRunTransition(currentRun, result.run);
+          currentRun = result.run;
+        }
+        actionFeedback = isEn ? 'Approval submitted' : '已提交确认';
       }
     } else {
       actionFeedback = result?.error || (isEn ? 'Action failed' : '操作失败');
@@ -263,48 +338,101 @@ function bindSharedDetailInteractions(onAction: (kind: 'steer' | 'interrupt' | '
 
 function renderInline(): void {
   if (isComposing) return;
-  const prevScroll = document.getElementById('cdx-stream-scroll');
-  const savedScrollTop = prevScroll ? prevScroll.scrollTop : 0;
+  const savedTermScroll = new Map<string, { scrollTop: number; atBottom: boolean }>();
+  for (const term of root.querySelectorAll<HTMLElement>('[data-tl-term]')) {
+    const id = term.dataset.tlTerm;
+    if (!id) continue;
+    const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight <= 24;
+    savedTermScroll.set(id, { scrollTop: term.scrollTop, atBottom });
+    inlineTermPinnedBottom.set(id, atBottom);
+  }
   const activeInput = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('cdx-steer-input');
   const selStart = activeInput ? (document.activeElement as HTMLInputElement).selectionStart : null;
   const selEnd = activeInput ? (document.activeElement as HTMLInputElement).selectionEnd : null;
 
   if (!currentRun) {
-    root.innerHTML = `<div class="cdx-loading-card"><span class="cdx-status-dot is-pulse"></span><span>${escapeHtml(isEn ? 'Connecting to local Codex live stream…' : '正在连接本机 Codex 实时流…')}</span></div>`;
+    root.innerHTML = `<div class="tl-loading"><span class="tl-dot is-live"></span><span>${escapeHtml(isEn ? 'Connecting to local Codex…' : '正在连接本机 Codex…')}</span></div>`;
+    scheduleInlineSizeSync();
     return;
   }
 
-  root.innerHTML = renderCodexRunDetail({
+  root.innerHTML = renderCodexInlineTimeline({
     run: currentRun,
-    detailMode,
+    expanded: inlineExpanded,
+    showOlderSteps: inlineShowOlderSteps,
+    showSteerInput: inlineShowSteerInput,
+    expandedItemIds: inlineExpandedItemIds,
     actionBusy,
     actionFeedback,
     steerDraft,
-    isEn,
-    compactHeader: true
+    isEn
   });
 
-  const scrollBox = document.getElementById('cdx-stream-scroll');
-  if (scrollBox) {
-    scrollBox.scrollTop = autoFollow ? scrollBox.scrollHeight : savedScrollTop;
-    scrollBox.addEventListener('scroll', () => {
-      autoFollow = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight <= 32;
+  // 终端尾块在用户未向上回看时自动贴底，用户回看时保持原阅读位置
+  for (const term of root.querySelectorAll<HTMLElement>('[data-tl-term]')) {
+    const id = term.dataset.tlTerm || '';
+    const prev = savedTermScroll.get(id);
+    const shouldPin = prev ? prev.atBottom : (inlineTermPinnedBottom.get(id) ?? true);
+    term.scrollTop = shouldPin ? term.scrollHeight : (prev?.scrollTop ?? term.scrollHeight);
+    term.addEventListener('scroll', () => {
+      inlineTermPinnedBottom.set(id, term.scrollHeight - term.scrollTop - term.clientHeight <= 24);
     });
   }
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-toggle]')) {
+    btn.addEventListener('click', () => {
+      inlineExpanded = !inlineExpanded;
+      inlineUserToggledExpand = true;
+      renderInline();
+    });
+  }
+
+  root.querySelector<HTMLButtonElement>('[data-tl-older]')?.addEventListener('click', () => {
+    inlineShowOlderSteps = true;
+    renderInline();
+  });
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-item-toggle]')) {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.tlItemToggle;
+      if (!id) return;
+      if (inlineExpandedItemIds.has(id)) inlineExpandedItemIds.delete(id);
+      else inlineExpandedItemIds.add(id);
+      renderInline();
+    });
+  }
+
+  root.querySelector<HTMLButtonElement>('[data-tl-steer-toggle]')?.addEventListener('click', () => {
+    inlineShowSteerInput = !inlineShowSteerInput;
+    renderInline();
+    if (inlineShowSteerInput) {
+      root.querySelector<HTMLInputElement>('.cdx-steer-input')?.focus();
+    }
+  });
+
+  root.querySelector<HTMLButtonElement>('[data-tl-steer-cancel]')?.addEventListener('click', () => {
+    inlineShowSteerInput = false;
+    steerDraft = '';
+    renderInline();
+  });
+
   bindSharedDetailInteractions(runInlineAction, renderInline);
   const input = root.querySelector<HTMLInputElement>('.cdx-steer-input');
   if (input && activeInput) {
     input.focus();
     if (selStart !== null && selEnd !== null) input.setSelectionRange(selStart, selEnd);
   }
+  scheduleInlineSizeSync();
 }
 
 async function bootstrapInline(): Promise<void> {
-  app = new App({ name: 'Agy Prism Codex Live', version: '0.6.0' }, {});
+  document.documentElement.classList.add('is-inline-mode');
+  app = new App({ name: 'Agy Prism Codex Live', version: '0.6.0' }, {}, { autoResize: true });
   app.ontoolinput = ({ arguments: args }) => {
     const rec = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
     if (!currentRun && typeof rec.prompt === 'string' && rec.prompt) {
-      root.innerHTML = `<div class="cdx-loading-card"><span class="cdx-status-dot is-pulse"></span><span>${escapeHtml(isEn ? 'Dispatching task to local Codex…' : '正在派发任务至本机 Codex…')}</span></div>`;
+      root.innerHTML = `<div class="tl-loading"><span class="tl-dot is-live"></span><span>${escapeHtml(isEn ? 'Dispatching task to local Codex…' : '正在派发任务至本机 Codex…')}</span></div>`;
+      scheduleInlineSizeSync();
     }
   };
   app.ontoolresult = (result) => {
@@ -312,12 +440,14 @@ async function bootstrapInline(): Promise<void> {
     if (sc?.locale && sc.locale.toLowerCase().startsWith('en')) isEn = true;
     applyThemeFromHost(app?.getHostContext()?.theme, sc?.theme);
     if (sc?.ok && sc.run) {
+      applyInlineRunTransition(currentRun, sc.run);
       currentRun = sc.run;
       renderInline();
       subscribeInlineRun(sc.run.runId);
       startElapsedTicker();
     } else if (sc?.error) {
-      root.innerHTML = `<div class="cdx-item cdx-item-error"><span class="cdx-tag cdx-tag-err">${escapeHtml(isEn ? 'Failed' : '启动失败')}</span><div class="cdx-error-text">${escapeHtml(sc.error)}</div></div>`;
+      root.innerHTML = `<div class="tl-root"><div class="tl-err-line">${escapeHtml(sc.error)}</div></div>`;
+      scheduleInlineSizeSync();
     }
   };
   app.onhostcontextchanged = (ctx) => {

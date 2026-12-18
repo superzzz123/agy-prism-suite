@@ -666,28 +666,28 @@ test('Phase 2 Sidecar 桥接：dispatchLayer2BridgeMessage 校验并安全落盘
   }
 });
 
-test('Phase 2 方案 A 对话内嵌步骤流：零悬浮定位、防挤压、命令外壳清洗、Diff 统计、过滤历史审批与双主题样式', async () => {
-  const dockMod = await loadTs('src/cdp-layer/codex-live-dock.ts');
-  assert.equal(dockMod.CODEX_LIVE_DOCK_HOST_ID, 'agy-prism-codex-live-dock');
-
-  // 1. 剥离 /bin/zsh -lc "..." 外壳
+test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计、过滤历史审批、展开/折叠 1 行态与双主题样式门禁', () => {
+  // 1. 剥离 /bin/zsh -lc "..." 外壳与时钟格式化
   assert.equal(
-    dockMod.formatCompactCommandLabel(`/bin/zsh -lc "git status -sb"`),
+    viewMod.formatCompactCommandLabel(`/bin/zsh -lc "git status -sb"`),
     'git status -sb'
   );
   assert.equal(
-    dockMod.formatCompactCommandLabel(`bash -lc 'npm test\necho done'`),
+    viewMod.formatCompactCommandLabel(`bash -lc 'npm test\necho done'`),
     'npm test'
   );
+  assert.equal(viewMod.formatCodexClock(0, 39_000), '00:39');
+  assert.equal(viewMod.formatCodexClock(0, 134_000), '02:14');
 
   // 2. unified diff 行数统计排除 +++ / --- 文件头
   assert.deepEqual(
-    dockMod.countUnifiedDiffLines('--- a/demo.html\n+++ b/demo.html\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2'),
+    viewMod.countUnifiedDiffLines('--- a/demo.html\n+++ b/demo.html\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2'),
     { add: 2, del: 1 }
   );
 
   // 3. 过滤历史非拒绝审批刷屏，仅保留 declined 审批与有效步骤
-  const filtered = dockMod.selectVisibleTimelineItems([
+  const filtered = viewMod.selectVisibleTimelineItems([
+    { id: 'm0', kind: 'message', status: 'completed', title: 'Codex 回复', text: '先核对 git 状态再运行测试。', startedAtMs: 0, updatedAtMs: 0 },
     { id: 'r1', kind: 'reasoning', status: 'completed', title: '思考', text: '旧思考', startedAtMs: 1, updatedAtMs: 1 },
     { id: 'r2', kind: 'reasoning', status: 'running', title: '思考', text: '最新思考', startedAtMs: 2, updatedAtMs: 2 },
     { id: 'a1', kind: 'approval', status: 'completed', title: '等待命令审批：rm', text: 'rm', startedAtMs: 3, updatedAtMs: 3 },
@@ -696,38 +696,86 @@ test('Phase 2 方案 A 对话内嵌步骤流：零悬浮定位、防挤压、命
     { id: 'c1', kind: 'command', status: 'completed', title: 'git status', command: 'git status', text: '', startedAtMs: 6, updatedAtMs: 6 },
     { id: 'm1', kind: 'message', status: 'running', title: 'Codex', text: '草稿回复', startedAtMs: 7, updatedAtMs: 7 }
   ]);
+  assert.equal(filtered.preambleMessage?.text, '先核对 git 状态再运行测试。');
   assert.equal(filtered.latestThought?.text, '最新思考');
   assert.equal(filtered.streamingReply?.text, '草稿回复');
   assert.equal(filtered.steps.length, 2, '应滤除历史完成/残留审批项，仅保留 1 条命令 + 1 条被拒记录');
   assert.equal(filtered.steps[0].id, 'a3');
   assert.equal(filtered.steps[1].id, 'c1');
 
-  // 4. 方案 A 样式门禁：绝无 position:fixed 悬浮遮挡，且子项带 flex-shrink:0 防挤压，覆盖明暗主题与减动效
-  const lightCss = dockMod.buildInlineTimelineCss(false, 'mono-light', 'cobalt');
-  const darkCss = dockMod.buildInlineTimelineCss(true, 'obsidian', 'prism');
-  for (const css of [lightCss, darkCss]) {
-    assert.ok(!/position\s*:\s*fixed/i.test(css), '方案 A 绝不得使用 position:fixed 悬浮遮挡正文');
-    assert.ok(css.includes('flex-shrink: 0'), '步骤轨道子项必须禁止 flex 纵向压扁');
-    assert.ok(css.includes('prefers-reduced-motion: reduce'));
-  }
-  assert.notEqual(lightCss, darkCss, '浅色与暗色主题应输出差异化高对比色板');
+  // 4. 展开运行态：清洗 /bin/zsh -lc、已完成步骤折单行、当前运行步展开柔色终端尾、隐藏常驻输入框、原位审批条与 XSS 转义
+  const liveRun = {
+    runId: 'cdx_inline_1',
+    threadId: 'thr_inline_1',
+    turnId: 'turn_1',
+    title: '实机验收 <script>xss</script>',
+    prompt: '验证方案 A',
+    cwd: '/tmp/repo',
+    status: 'waiting_approval',
+    model: 'gpt-6.3-astra',
+    effort: 'ultra',
+    sandbox: 'read-only',
+    approvalPolicy: 'on-request',
+    startedAtMs: 1000,
+    updatedAtMs: 40_000,
+    completedAtMs: null,
+    lastEventSeq: 12,
+    commandCount: 2,
+    changedFilesCount: 1,
+    changedFiles: ['src/demo.ts'],
+    hasPendingApproval: true,
+    tokenUsage: null,
+    finalPreview: '',
+    planExplanation: null,
+    planSteps: [],
+    items: [
+      { id: 'm0', kind: 'message', status: 'completed', title: 'Codex 回复', text: '先检查 git 状态。', startedAtMs: 1000, updatedAtMs: 1200 },
+      { id: 'c1', kind: 'command', status: 'completed', title: "/bin/zsh -lc 'git status -sb'", command: "/bin/zsh -lc 'git status -sb'", text: '', output: '## main', exitCode: 0, durationMs: 400, startedAtMs: 1500, updatedAtMs: 1900 },
+      { id: 'f1', kind: 'file_change', status: 'completed', title: '改文件', text: '', files: [{ path: 'src/demo.ts', kind: 'update', diff: '--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -1 +1,2 @@\n-a\n+b\n+c' }], startedAtMs: 2000, updatedAtMs: 2200 },
+      { id: 'c2', kind: 'command', status: 'running', title: "/bin/zsh -lc 'node --test'", command: "/bin/zsh -lc 'node --test'", text: '', output: 'running <img onerror=1>\npass 7', startedAtMs: 2500, updatedAtMs: 3000 }
+    ],
+    unifiedDiff: '',
+    finalMessage: '',
+    pendingApproval: { approvalId: 'apr_inline_1', kind: 'command', itemId: 'c2', command: "/bin/zsh -lc 'rm -rf .tmp-cache'", reason: '清理临时目录', startedAtMs: 3100 }
+  };
 
-  // 5. codex-live.css 看板模式同步防挤压
-  const boardCss = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
-  assert.ok(boardCss.includes('.cdx-item {\n  flex-shrink: 0;'));
-
-  // 6. 控制器无 DOM 环境下生命周期与 dispose() 安全无泄漏
-  const ctrl = new dockMod.CodexLiveDockController({
-    enabled: true,
-    isDark: false,
-    themeMode: 'mono-light',
-    accentPreset: 'cobalt',
-    getConversationId: () => 'conv_test_1',
-    onAction: () => {}
+  const expandedHtml = viewMod.renderCodexInlineTimeline({
+    run: liveRun,
+    expanded: true,
+    showSteerInput: false,
+    isEn: false,
+    nowMs: 40_000
   });
-  ctrl.updateOptions({ themeMode: 'obsidian', isDark: true });
-  ctrl.refreshLocale();
-  ctrl.syncAnchor();
-  ctrl.updateRun(null);
-  ctrl.dispose();
+  assert.ok(!expandedHtml.includes('cdx-detail-shell'), 'inline 方案 A 不得包裹旧版厚重卡片壳');
+  assert.ok(!expandedHtml.includes('cdx-subbar'), 'inline 方案 A 不得出现双层路径统计顶栏');
+  assert.ok(!expandedHtml.includes('tl-steer-form'), '默认不展示常驻冗余纠偏输入框');
+  assert.ok(expandedHtml.includes('<span class="tl-cmd cdx-mono">git status -sb</span>'), '步骤可见文案应剥离 /bin/zsh -lc 外壳');
+  assert.ok(expandedHtml.includes('<span class="tl-cmd cdx-mono">node --test</span>'), '运行中步骤可见文案应剥离 /bin/zsh -lc 外壳');
+  assert.ok(expandedHtml.includes('>rm -rf .tmp-cache</code>'), '审批条可见命令应剥离 /bin/zsh -lc 外壳');
+  assert.ok(!expandedHtml.includes('<script>xss</script>') && !expandedHtml.includes('<img onerror=1>'), 'inline 渲染必须转义 XSS');
+  assert.ok(expandedHtml.includes('tl-rail'), '应包含左侧 1.5px 原生竖线轨道');
+  assert.ok(!expandedHtml.includes('## main'), '已完成命令默认折成单行不展开终端输出');
+  assert.ok(expandedHtml.includes('pass 7'), '当前运行命令应展开柔色终端尾');
+  assert.ok(expandedHtml.includes('demo.ts') && expandedHtml.includes('+2') && expandedHtml.includes('-1'), '文件改动微胶囊应展示真实 Diff 行数');
+  assert.ok(expandedHtml.includes('允许') && expandedHtml.includes('拒绝'), '活跃审批应原位出现');
+
+  // 5. 完成后自动折叠的 1 行原生摘要
+  const collapsedHtml = viewMod.renderCodexInlineTimeline({
+    run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
+    expanded: false,
+    isEn: false,
+    nowMs: 26_000
+  });
+  assert.ok(collapsedHtml.includes('tl-collapsed') && collapsedHtml.includes('Codex 已完成'));
+  assert.ok(collapsedHtml.includes('2 条命令') && collapsedHtml.includes('修改 1 个文件') && collapsedHtml.includes('25s'));
+  assert.ok(!collapsedHtml.includes('tl-rail'), '收起态仅保留 1 行摘要');
+
+  // 6. codex-live.css 方案 A 与看板样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
+  const css = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
+  assert.ok(!/position\s*:\s*fixed/i.test(css), '方案 A 绝不得使用 position:fixed 悬浮遮挡正文');
+  assert.ok(css.includes('.tl-rail > * {\n  flex-shrink: 0;'), '步骤轨道子项必须禁止 flex 纵向压扁');
+  assert.ok(css.includes('.cdx-item {\n  flex-shrink: 0;'), '看板详情条目同步防压扁');
+  assert.ok(css.includes('--tl-term-bg: #f4f6f9;') && css.includes('--tl-term-bg: #11151d;'), '应提供浅色柔灰与暗色双主题终端尾');
+  assert.ok(css.includes('prefers-reduced-motion: reduce'));
+  assert.ok(!existsSync(join(rootDir, 'src', 'cdp-layer', 'codex-live-dock.ts')), '已移除对话页重复的 Layer 2 注入模块，避免双界面打架');
 });

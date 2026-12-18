@@ -1,4 +1,6 @@
-// Codex 实时任务视图共享渲染与本地 SSE 流连接器（供任务页内嵌卡片 codex-live.html 与 Prism 看板总览页签共用）
+// Codex 实时任务视图共享渲染与本地 SSE 流连接器
+// - 任务页内嵌 MCP App（codex-live.html inline 模式）：按方案 A 渲染原生步骤流时间线（无外框、自动折成 1 行）
+// - Prism 看板总览页签（codex-live.html board 模式）：保留双栏任务列表与完整详情视图
 
 import type {
   CodexBinaryStatus,
@@ -38,6 +40,83 @@ export function formatCodexElapsed(startedAtMs: number, completedAtMs?: number |
   const min = Math.floor(diffSec / 60);
   const sec = diffSec % 60;
   return `${min}m ${String(sec).padStart(2, '0')}s`;
+}
+
+/** 运行中顶栏使用的等宽时钟格式（如 00:39 / 02:14 / 1:05:12）。 */
+export function formatCodexClock(startedAtMs: number, completedAtMs?: number | null, nowMs = Date.now()): string {
+  const diffSec = Math.max(0, Math.floor(((completedAtMs ?? nowMs) - startedAtMs) / 1000));
+  const hrs = Math.floor(diffSec / 3600);
+  const min = Math.floor((diffSec % 3600) / 60);
+  const sec = diffSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+/** 剥离 /bin/zsh -lc "..." 等外壳，让步骤行里的命令展示干净直观。 */
+export function formatCompactCommandLabel(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const unwrapped = s.replace(/^(?:\/bin\/(?:z|ba)?sh|(?:z|ba)?sh)\s+-[a-z]*c\s+(['"])([\s\S]*)\1$/i, '$2').trim();
+  const firstLine = (unwrapped || s).split(/\r?\n/).find((line) => line.trim())?.trim() || unwrapped || s;
+  return firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine;
+}
+
+/** 从 unified diff 中统计真实新增/删除行数（排除 +++ / --- 文件头）。 */
+export function countUnifiedDiffLines(diff?: string): { add: number; del: number } {
+  if (!diff) return { add: 0, del: 0 };
+  let add = 0;
+  let del = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith('+') && !line.startsWith('+++')) add += 1;
+    else if (line.startsWith('-') && !line.startsWith('---')) del += 1;
+  }
+  return { add, del };
+}
+
+/** 提取终端输出的尾部若干行，避免超长日志拖慢对话页。 */
+export function tailTerminalOutput(output: string, maxLines = 10, maxChars = 1600): string {
+  const trimmed = (output || '').replace(/\s+$/, '');
+  if (!trimmed) return '';
+  const lines = trimmed.split(/\r?\n/);
+  const sliced = lines.length > maxLines ? lines.slice(lines.length - maxLines) : lines;
+  const joined = sliced.join('\n');
+  const clipped = joined.length > maxChars ? joined.slice(joined.length - maxChars) : joined;
+  return lines.length > maxLines ? `… (已省略前 ${lines.length - maxLines} 行)\n${clipped}` : clipped;
+}
+
+/** 过滤历史非拒绝审批刷屏项，整理出思考摘要、步骤流与流式/最终答复。 */
+export function selectVisibleTimelineItems(items: readonly CodexTimelineItem[]): {
+  latestThought: CodexTimelineItem | null;
+  preambleMessage: CodexTimelineItem | null;
+  steps: CodexTimelineItem[];
+  streamingReply: CodexTimelineItem | null;
+} {
+  let latestThought: CodexTimelineItem | null = null;
+  let preambleMessage: CodexTimelineItem | null = null;
+  let streamingReply: CodexTimelineItem | null = null;
+  const steps: CodexTimelineItem[] = [];
+
+  for (const item of items) {
+    if (item.kind === 'approval') {
+      if (item.status === 'declined') steps.push(item);
+      continue;
+    }
+    if (item.kind === 'reasoning') {
+      if ((item.text || '').trim()) latestThought = item;
+      continue;
+    }
+    if (item.kind === 'message') {
+      if ((item.text || '').trim()) {
+        if (!preambleMessage && steps.length === 0) preambleMessage = item;
+        streamingReply = item;
+      }
+      continue;
+    }
+    steps.push(item);
+  }
+  return { latestThought, preambleMessage, steps, streamingReply };
 }
 
 export function formatCodexTokens(n: number): string {
@@ -436,6 +515,386 @@ export function renderCodexRunDetail(opts: RenderCodexRunDetailOpts): string {
         </form>
         ${actionFeedback ? `<div class="cdx-feedback" role="status">${escapeHtml(actionFeedback)}</div>` : ''}
       </footer>
+    </div>`;
+}
+
+const MAX_INLINE_COMPLETED_STEPS = 5;
+
+const INLINE_EDIT_SVG =
+  '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg>';
+
+function shortInlineModelLabel(model?: string): string {
+  const m = (model || '').trim();
+  if (!m || m === 'config.toml') return '';
+  return m.length > 26 ? `${m.slice(0, 25)}…` : m;
+}
+
+function shortInlineFileName(filePath: string): string {
+  const clean = (filePath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || filePath;
+}
+
+function resolveInlineFilePath(filePath: string, cwd: string): string {
+  if (!filePath) return '';
+  if (filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
+  const base = (cwd || '').replace(/\/+$/, '');
+  return base ? `${base}/${filePath.replace(/^\.?\//, '')}` : filePath;
+}
+
+function renderInlineApprovalBar(approval: CodexPendingApproval, runId: string, busy: boolean, isEn: boolean): string {
+  const disabledAttr = busy ? ' disabled' : '';
+  if (approval.kind === 'user_input' && approval.questions && approval.questions.length > 0) {
+    const q = approval.questions[0];
+    const opts = (q.options || [])
+      .map(
+        (opt) =>
+          `<button type="button" class="tl-btn tl-btn-primary cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-question-id="${escapeHtml(q.id)}" data-answer="${escapeHtml(opt.label)}"${disabledAttr}>${escapeHtml(opt.label)}</button>`
+      )
+      .join('');
+    return `
+      <div class="tl-approval" role="alert">
+        <div class="tl-approval-text">${escapeHtml(q.question)}</div>
+        <div class="tl-approval-btns">${opts}</div>
+      </div>`;
+  }
+
+  const prefix =
+    approval.kind === 'command'
+      ? isEn ? 'Confirm command: ' : '需要确认命令：'
+      : isEn ? 'Confirm file write: ' : '需要确认写文件：';
+  const rawDetail = approval.command
+    ? formatCompactCommandLabel(approval.command)
+    : approval.grantRoot || approval.reason || '';
+  const extraReason =
+    approval.reason && approval.reason !== approval.command && approval.reason !== rawDetail
+      ? `<div class="tl-approval-reason">${escapeHtml(approval.reason)}</div>`
+      : '';
+
+  return `
+    <div class="tl-approval" role="alert">
+      <div class="tl-approval-body">
+        <div class="tl-approval-text">
+          <span>${prefix}</span>${rawDetail ? `<code class="tl-approval-code cdx-mono" title="${escapeHtml(approval.command || rawDetail)}">${escapeHtml(rawDetail)}</code>` : ''}
+        </div>
+        ${extraReason}
+      </div>
+      <div class="tl-approval-btns">
+        <button type="button" class="tl-btn tl-btn-primary cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="accept"${disabledAttr}>${isEn ? 'Allow' : '允许'}</button>
+        <button type="button" class="tl-btn tl-btn-ghost cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="acceptForSession"${disabledAttr}>${isEn ? 'Session' : '本会话'}</button>
+        <button type="button" class="tl-btn tl-btn-ghost cdx-approve-btn" data-run-id="${escapeHtml(runId)}" data-approval-id="${escapeHtml(approval.approvalId)}" data-decision="decline"${disabledAttr}>${isEn ? 'Decline' : '拒绝'}</button>
+      </div>
+    </div>`;
+}
+
+function renderInlineStepRow(
+  item: CodexTimelineItem,
+  cwd: string,
+  expandedItemIds: ReadonlySet<string>,
+  isEn: boolean
+): string {
+  if (item.kind === 'command') {
+    const running = item.status === 'running';
+    const failed = item.status === 'failed';
+    const declined = item.status === 'declined';
+    const cmdLabel = formatCompactCommandLabel(item.command || item.title);
+    const hasOut = Boolean(item.output && item.output.trim());
+    const userToggled = expandedItemIds.has(item.id);
+    const defaultOpen = running || failed;
+    const open = hasOut && (defaultOpen ? !userToggled : userToggled);
+    const iconCls = running ? 'is-run' : failed ? 'is-err' : declined ? 'is-warn' : 'is-ok';
+    const iconGlyph = running ? '●' : failed ? '✕' : declined ? '!' : '✓';
+    const durText = running
+      ? isEn ? 'Running…' : '运行中…'
+      : failed
+        ? `exit ${item.exitCode ?? '!'}`
+        : declined
+          ? isEn ? 'Declined' : '已拒绝'
+          : item.durationMs
+            ? `${(item.durationMs / 1000).toFixed(1)}s`
+            : '✓';
+    const durCls = running ? 'is-live' : failed ? 'is-err' : '';
+    const maxLines = !defaultOpen && userToggled ? 28 : 6;
+    const maxChars = !defaultOpen && userToggled ? 3200 : 1200;
+
+    const rowInner = `
+          <span class="tl-step-left">
+            <span class="tl-icon ${iconCls}">${iconGlyph}</span>
+            <span class="tl-cmd cdx-mono">${escapeHtml(cmdLabel)}</span>
+          </span>
+          <span class="tl-dur cdx-mono cdx-tabular ${durCls}">${escapeHtml(durText)}</span>`;
+
+    return `
+      <div class="tl-step">
+        ${
+          hasOut
+            ? `<button type="button" class="tl-step-row${running ? ' is-active' : ''}" data-tl-item-toggle="${escapeHtml(item.id)}" aria-expanded="${open ? 'true' : 'false'}" title="${escapeHtml(item.command || item.title)}">${rowInner}</button>`
+            : `<div class="tl-step-row${running ? ' is-active' : ''}" title="${escapeHtml(item.command || item.title)}">${rowInner}</div>`
+        }
+        ${open ? `<pre class="tl-term cdx-mono${!defaultOpen && userToggled ? ' is-expanded' : ''}" data-tl-term="${escapeHtml(item.id)}">${escapeHtml(tailTerminalOutput(item.output || '', maxLines, maxChars))}</pre>` : ''}
+      </div>`;
+  }
+
+  if (item.kind === 'file_change') {
+    const files = item.files || [];
+    const chips = files
+      .map((f) => {
+        const abs = resolveInlineFilePath(f.path, cwd);
+        const counts = countUnifiedDiffLines(f.diff);
+        const countHtml =
+          counts.add || counts.del
+            ? `${counts.add ? `<span class="tl-diff-add cdx-mono">+${counts.add}</span>` : ''}${counts.del ? `<span class="tl-diff-del cdx-mono">-${counts.del}</span>` : ''}`
+            : '';
+        return `<button type="button" class="tl-file-chip" data-open-file="${escapeHtml(abs)}" title="${escapeHtml(f.path)}"><span class="tl-file-name cdx-mono">${escapeHtml(shortInlineFileName(f.path))}</span>${countHtml}</button>`;
+      })
+      .join('');
+    const statusLabel = item.status === 'running' ? (isEn ? 'Writing…' : '写入中…') : isEn ? 'Updated' : '已写入';
+    return `
+      <div class="tl-step">
+        <div class="tl-step-row">
+          <span class="tl-step-left">
+            <span class="tl-icon is-edit">${INLINE_EDIT_SVG}</span>
+            <span class="tl-file-list">${chips || escapeHtml(item.title)}</span>
+          </span>
+          <span class="tl-dur">${statusLabel}</span>
+        </div>
+      </div>`;
+  }
+
+  if (item.kind === 'steer') {
+    return `
+      <div class="tl-step">
+        <div class="tl-step-row">
+          <span class="tl-step-left">
+            <span class="tl-icon is-run">↳</span>
+            <span class="tl-cmd">${escapeHtml(isEn ? `Steered: ${item.text}` : `已纠偏：${item.text}`)}</span>
+          </span>
+        </div>
+      </div>`;
+  }
+
+  if (item.kind === 'error') {
+    return `<div class="tl-err-line">${escapeHtml(item.text || item.title)}</div>`;
+  }
+
+  if (item.kind === 'approval' && item.status === 'declined') {
+    return `
+      <div class="tl-step">
+        <div class="tl-step-row">
+          <span class="tl-step-left">
+            <span class="tl-icon is-warn">!</span>
+            <span class="tl-cmd">${escapeHtml(item.title)}</span>
+          </span>
+        </div>
+      </div>`;
+  }
+
+  if (item.kind === 'plan') {
+    return `
+      <div class="tl-step">
+        <div class="tl-step-row">
+          <span class="tl-step-left">
+            <span class="tl-icon is-ok">•</span>
+            <span class="tl-cmd">${escapeHtml(item.title)}</span>
+          </span>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="tl-step">
+      <div class="tl-step-row">
+        <span class="tl-step-left">
+          <span class="tl-icon is-ok">✓</span>
+          <span class="tl-cmd">${escapeHtml(item.title)}</span>
+        </span>
+      </div>
+    </div>`;
+}
+
+export interface RenderCodexInlineTimelineOpts {
+  run: CodexRunSnapshot;
+  expanded: boolean;
+  showOlderSteps?: boolean;
+  showSteerInput?: boolean;
+  expandedItemIds?: ReadonlySet<string>;
+  actionBusy?: boolean;
+  actionFeedback?: string;
+  steerDraft?: string;
+  isEn?: boolean;
+  nowMs?: number;
+}
+
+/** 对话页内嵌 Codex 原生步骤流（方案 A：无厚重外框、左侧 1.5px 竖线轨道、完成后自动折成 1 行摘要） */
+export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): string {
+  const {
+    run,
+    expanded,
+    showOlderSteps = false,
+    showSteerInput = false,
+    expandedItemIds = new Set<string>(),
+    actionBusy = false,
+    actionFeedback = '',
+    steerDraft = '',
+    isEn = false,
+    nowMs = Date.now()
+  } = opts;
+  const active = isRunActive(run.status);
+  const elapsedShort = formatCodexElapsed(run.startedAtMs, run.completedAtMs, nowMs);
+  const elapsedClock = formatCodexClock(run.startedAtMs, run.completedAtMs, nowMs);
+
+  const dotClass =
+    run.status === 'waiting_approval'
+      ? 'is-wait'
+      : active
+        ? 'is-live'
+        : run.status === 'failed'
+          ? 'is-err'
+          : run.status === 'interrupted'
+            ? 'is-muted'
+            : 'is-done';
+
+  const statusLabel =
+    run.status === 'waiting_approval'
+      ? isEn ? 'Codex waiting for approval' : 'Codex 等待确认'
+      : active
+        ? isEn ? 'Codex working' : 'Codex 正在执行'
+        : run.status === 'failed'
+          ? isEn ? 'Codex failed' : 'Codex 执行异常'
+          : run.status === 'interrupted'
+            ? isEn ? 'Codex stopped' : 'Codex 已中止'
+            : isEn ? 'Codex completed' : 'Codex 已完成';
+
+  // 收起态：完成后自动折成与原生风格一致的 1 行摘要
+  if (!expanded) {
+    const parts: string[] = [];
+    if (run.commandCount > 0) parts.push(isEn ? `${run.commandCount} cmds` : `${run.commandCount} 条命令`);
+    if (run.changedFilesCount > 0) parts.push(isEn ? `${run.changedFilesCount} files` : `修改 ${run.changedFilesCount} 个文件`);
+    parts.push(elapsedShort);
+    const summaryMeta = parts.join(' · ');
+
+    return `
+      <div class="tl-root" data-run-id="${escapeHtml(run.runId)}" data-status="${escapeHtml(run.status)}">
+        <button type="button" class="tl-collapsed" data-tl-toggle="1" aria-expanded="false" title="${escapeHtml(run.title || statusLabel)}">
+          <span class="tl-dot ${dotClass}"></span>
+          <span class="tl-collapsed-title">${escapeHtml(statusLabel)}</span>
+          <span class="tl-collapsed-meta">· ${escapeHtml(summaryMeta)}</span>
+          <span class="tl-chevron">▸</span>
+        </button>
+      </div>`;
+  }
+
+  const { latestThought, preambleMessage, steps, streamingReply } = selectVisibleTimelineItems(run.items || []);
+  const modelChip = shortInlineModelLabel(run.model);
+  const modelMetaTitle = [
+    run.model && run.model !== 'config.toml' ? run.model : '',
+    run.effort && run.effort !== 'config.toml' ? run.effort : '',
+    run.cwd || '',
+    run.tokenUsage ? `${formatCodexTokens(run.tokenUsage.totalTokens)} tok` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const stepCount = steps.length || run.commandCount;
+  const stepCountText = stepCount > 0 ? (isEn ? ` · step ${stepCount}` : ` · 第 ${stepCount} 步`) : '';
+
+  const completedIndices: number[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    if (steps[i].status !== 'running' && steps[i].status !== 'failed') completedIndices.push(i);
+  }
+  const hiddenCount =
+    !showOlderSteps && completedIndices.length > MAX_INLINE_COMPLETED_STEPS
+      ? completedIndices.length - MAX_INLINE_COMPLETED_STEPS
+      : 0;
+  const hiddenSet = new Set(completedIndices.slice(0, hiddenCount));
+  const visibleStepsHtml = steps
+    .map((item, idx) => (hiddenSet.has(idx) ? '' : renderInlineStepRow(item, run.cwd, expandedItemIds, isEn)))
+    .filter(Boolean)
+    .join('');
+
+  // 思考摘要优先显示 reasoning；运行中若无 reasoning 但有简短开场说明，则以同样轻量的灰字展示
+  const rawThought =
+    latestThought?.text.trim() ||
+    (active && preambleMessage && preambleMessage.status === 'completed' ? preambleMessage.text.trim() : '');
+  const thoughtSnippet = rawThought.length > 220 ? `${rawThought.slice(0, 219)}…` : rawThought;
+
+  const activePlan = (run.planSteps || []).find((p) => p.status === 'inProgress');
+  const donePlanCount = (run.planSteps || []).filter((p) => p.status === 'completed').length;
+  const planLineHtml = activePlan
+    ? `<div class="tl-plan">${isEn ? `Plan (${donePlanCount + 1}/${run.planSteps.length}): ` : `当前计划（${donePlanCount + 1}/${run.planSteps.length}）：`}${escapeHtml(activePlan.step)}</div>`
+    : '';
+
+  const showReply =
+    streamingReply &&
+    (streamingReply.status === 'running' || (!active && streamingReply.text.trim().length > 0));
+  const replyHtml = showReply
+    ? `<div class="tl-reply">${renderSafeMarkdown(
+        streamingReply.text.length > 1600 ? `${streamingReply.text.slice(0, 1600)}…` : streamingReply.text
+      )}</div>`
+    : '';
+
+  const approvalHtml = run.pendingApproval
+    ? renderInlineApprovalBar(run.pendingApproval, run.runId, actionBusy, isEn)
+    : '';
+
+  const errorHtml =
+    run.errorMessage && !steps.some((it) => it.kind === 'error' && it.text === run.errorMessage)
+      ? `<div class="tl-err-line">${escapeHtml(run.errorMessage)}</div>`
+      : '';
+
+  const disabledAttr = actionBusy ? ' disabled' : '';
+  const steerFormHtml = showSteerInput
+    ? `
+      <form class="tl-steer-form cdx-steer-form" data-run-id="${escapeHtml(run.runId)}">
+        <input
+          type="text"
+          class="tl-steer-input cdx-steer-input"
+          value="${escapeHtml(steerDraft)}"
+          placeholder="${escapeHtml(
+            active
+              ? isEn ? 'Send a steering instruction to Codex…' : '给 Codex 补一句纠偏指令，回车发送…'
+              : isEn ? 'Follow up on the same Codex thread…' : '沿同一 Codex 上下文继续追问，回车发送…'
+          )}"
+          autocomplete="off"${disabledAttr}
+        />
+        <button type="submit" class="tl-btn tl-btn-primary"${disabledAttr}>${isEn ? 'Send' : '发送'}</button>
+        <button type="button" class="tl-btn tl-btn-ghost" data-tl-steer-cancel="1"${disabledAttr}>${isEn ? 'Cancel' : '取消'}</button>
+      </form>`
+    : '';
+
+  const emptyHint =
+    !thoughtSnippet && !visibleStepsHtml && !approvalHtml && !replyHtml && !errorHtml && active
+      ? `<div class="tl-thought">${isEn ? 'Connecting to local Codex and analyzing task…' : '正在连接本机 Codex 并分析任务…'}</div>`
+      : '';
+
+  return `
+    <div class="tl-root" data-run-id="${escapeHtml(run.runId)}" data-status="${escapeHtml(run.status)}">
+      <div class="tl-head">
+        <div class="tl-head-left">
+          <button type="button" class="tl-head-toggle" data-tl-toggle="1" aria-expanded="true" title="${escapeHtml(run.title || statusLabel)}">
+            <span class="tl-dot ${dotClass}"></span>
+            <span class="tl-status-text">${escapeHtml(statusLabel)}</span>
+            ${modelChip ? `<span class="tl-model-tag cdx-mono" title="${escapeHtml(modelMetaTitle)}">${escapeHtml(modelChip)}</span>` : ''}
+            <span class="tl-meta cdx-mono cdx-tabular"><span data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</span>${escapeHtml(stepCountText)}</span>
+          </button>
+        </div>
+        <div class="tl-actions">
+          <button type="button" class="tl-link-btn" data-tl-steer-toggle="1"${disabledAttr}>${active ? (isEn ? 'Steer' : '纠偏') : isEn ? 'Follow up' : '追问'}</button>
+          ${active ? `<button type="button" class="tl-link-btn is-danger cdx-stop-btn" data-run-id="${escapeHtml(run.runId)}"${disabledAttr}>${isEn ? 'Stop' : '停止'}</button>` : `<button type="button" class="tl-link-btn" data-tl-toggle="1">${isEn ? 'Collapse' : '收起'}</button>`}
+        </div>
+      </div>
+      <div class="tl-rail">
+        ${thoughtSnippet ? `<div class="tl-thought">${escapeHtml(thoughtSnippet)}</div>` : ''}
+        ${planLineHtml}
+        ${hiddenCount > 0 ? `<button type="button" class="tl-older-btn" data-tl-older="1">▸ ${isEn ? `Show ${hiddenCount} earlier steps` : `展开更早的 ${hiddenCount} 个步骤`}</button>` : ''}
+        ${visibleStepsHtml}
+        ${emptyHint}
+        ${approvalHtml}
+        ${replyHtml}
+        ${errorHtml}
+        ${steerFormHtml}
+        ${actionFeedback ? `<div class="tl-feedback" role="status">${escapeHtml(actionFeedback)}</div>` : ''}
+      </div>
     </div>`;
 }
 

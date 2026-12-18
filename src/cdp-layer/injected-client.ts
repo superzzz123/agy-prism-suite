@@ -35,7 +35,6 @@ import { normalizeWorkspacePathKey, parseFileUriToLocalPath, resolveCanonicalAli
 import { isDarkPrismTheme, isLightPrismTheme } from '../shared/theme-catalog.js';
 import type {
   AutoTitleEffort,
-  CodexRunSnapshot,
   ConversationRunState,
   FileQuickLookPayload,
   ModelQuotaItem,
@@ -136,7 +135,6 @@ import {
   TurnStatsBadgeController,
   TurnStatsFlushRetryScheduler
 } from './turn-stats-badge.js';
-import { CODEX_LIVE_DOCK_HOST_ID, CodexLiveDockController } from './codex-live-dock.js';
 import {
   ComposerBranchPillController,
   ComposerDraftStore,
@@ -252,7 +250,7 @@ type Layer2Action = Record<string, unknown> & {
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
-  | { type: 'codex_live_updated'; run?: CodexRunSnapshot | null; activeCount?: number; initialHydrate?: boolean }
+  | { type: 'codex_live_updated'; run?: unknown; activeCount?: number; initialHydrate?: boolean }
   | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
 
@@ -413,7 +411,7 @@ const LEGACY_IDS = [
   'agy-prism-l2-branch-pill',
   TURN_STATS_STYLE_ID,
   TURN_STATS_TOOLTIP_HOST_ID,
-  CODEX_LIVE_DOCK_HOST_ID,
+  'agy-prism-codex-live-dock',
   'agy-prism-l2-popover',
   'agy-prism-l2-mlab-popup',
   'agy-prism-l2-ctxmenu'
@@ -3657,27 +3655,12 @@ function bootstrapLayer2(): void {
     domBus
   });
   scrollAffordanceCtrl.start();
-  const codexLiveDockCtrl = new CodexLiveDockController({
-    enabled: true,
-    isDark: () => resolveIsDark(activeThemeMode),
-    themeMode: activeThemeMode,
-    accentPreset: activeAccentPreset,
-    getConversationId: () => {
-      const st = detectCurrentConversationState();
-      return st.conversationId || telemetry?.session?.conversationId || st.routeKey || '';
-    },
-    onAction: (payload) => {
-      postBridge({ type: 'codex_live_action', ...payload });
-    },
-    onOpenFile: (filePath) => {
-      void openQuickLook(filePath);
-    }
-  });
+  // 对话内 Codex 实时步骤流已统一由 codex_start 的原生 MCP App 载体渲染，卸载旧版重复注入节点
+  document.getElementById('agy-prism-codex-live-dock')?.remove();
   disposers.push(() => {
     turnStatsFlushRetry.cancel();
     turnStatsCtrl.dispose();
     scrollAffordanceCtrl.dispose();
-    codexLiveDockCtrl.dispose();
   });
 
   const contextGuard = new ContextAutoCompactGuard({
@@ -4269,7 +4252,6 @@ function bootstrapLayer2(): void {
       sidebarSwitcherCtrl?.refreshLocale();
       mascotStage?.refreshLocale();
       turnStatsCtrl.refreshLocale();
-      codexLiveDockCtrl.refreshLocale();
       for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
         updateInlineMonitorVisual(bar);
       }
@@ -7357,7 +7339,6 @@ function bootstrapLayer2(): void {
       const themeOptions = { themeMode: effectiveThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
       syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(turnStatsCtrl, { ...themeOptions, isDark: () => nextDark });
-      syncControllerTheme(codexLiveDockCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
@@ -7653,8 +7634,8 @@ function bootstrapLayer2(): void {
       return { ok: true, message: 'taxonomy_updated' };
     }
     if (action.type === 'codex_live_updated') {
-      codexLiveDockCtrl.updateRun(action.run ?? null, Boolean(action.initialHydrate));
-      return { ok: true, message: 'codex_live_updated' };
+      document.getElementById('agy-prism-codex-live-dock')?.remove();
+      return { ok: true, message: 'codex_live_mcp_app_only' };
     }
     switch (action.type) {
       case 'file_quicklook_result':
@@ -8055,7 +8036,6 @@ function bootstrapLayer2(): void {
     const latestSummaries = telemetry?.session?.turnSummaries ?? null;
     turnStatsFlushRetry.notifyTelemetry(latestCid, latestSummaries);
     turnStatsCtrl.updateData(latestCid, latestSummaries);
-    codexLiveDockCtrl.syncAnchor();
 
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);
