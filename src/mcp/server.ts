@@ -579,6 +579,7 @@ const TOOLS: McpToolDefinition[] = [
         prompt: { type: 'string', description: '任务指令（省略时仅打开或恢复右侧 Codex 分栏）' },
         cwd: { type: 'string', description: '工作目录' },
         threadId: { type: 'string', description: '复用 threadId' },
+        conversationId: { type: 'string', description: '可选：所属 Antigravity 对话 ID，用于右侧 Codex 分栏按当前对话过滤' },
         title: { type: 'string', description: '标题' },
         model: { type: 'string', description: '模型' },
         effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
@@ -1036,6 +1037,23 @@ export function boundDashboardStructuredContent(
   return slim;
 }
 
+function extractConversationIdFromMeta(meta?: Record<string, unknown>): string | undefined {
+  if (!meta) return undefined;
+  const candidates = [
+    meta.conversationId,
+    meta.cascadeId,
+    meta['com.google.antigravity/conversationId'],
+    meta['com.google.antigravity/cascadeId']
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed && isSafeConversationId(trimmed)) return trimmed;
+    }
+  }
+  return undefined;
+}
+
 if (process.env.AGY_PRISM_SERVER_NO_AUTOSTART === '1') {
   // 单元测试直接导入纯函数时不启动 Stdio 监听循环
 } else if (IS_INTERNAL_WORKER) {
@@ -1102,7 +1120,7 @@ startStdioMcpServer({
       }
     };
   },
-  callTool: async (name: string, args: Record<string, unknown>) => {
+  callTool: async (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) => {
     if (['app_storage_audit', 'app_session_taxonomy'].includes(name)) {
       return handleStageTools(name, args);
     }
@@ -1757,16 +1775,24 @@ startStdioMcpServer({
         }
         const uiLocale = resolvePluginUiLocale(settings.localization);
         const rawPrompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+        const argConversationId =
+          typeof args.conversationId === 'string' && isSafeConversationId(args.conversationId)
+            ? args.conversationId.trim()
+            : undefined;
+        const conversationId = argConversationId ?? extractConversationIdFromMeta(meta);
         // 侧栏 "+" 菜单手动打开入口时会以空参数 {} 调用，此时仅恢复历史记录，绝不误启动新任务
         if (!rawPrompt) {
-          const runs = codexBridge.listRuns(30);
-          const latestRun = runs[0] ? codexBridge.getRun(runs[0].runId) : null;
+          const allRuns = codexBridge.listRuns(30);
+          const scopedRuns = conversationId
+            ? allRuns.filter((r) => r.conversationId === conversationId)
+            : allRuns.slice(0, 1);
+          const latestRun = scopedRuns[0] ? codexBridge.getRun(scopedRuns[0].runId) : null;
           return {
             content: [
               {
                 type: 'text',
                 text: latestRun
-                  ? `已打开右侧 Codex 分栏，当前显示最近一次任务（runId=${latestRun.runId}，状态=${latestRun.status}），共 ${runs.length} 条记录。`
+                  ? `已打开右侧 Codex 分栏，当前显示最近一次任务（runId=${latestRun.runId}，状态=${latestRun.status}），共 ${scopedRuns.length} 条关联记录。`
                   : '已打开右侧 Codex 分栏，当前暂无运行记录。'
               }
             ],
@@ -1774,7 +1800,8 @@ startStdioMcpServer({
               ok: true,
               mode: 'restore',
               run: latestRun,
-              runs,
+              runs: scopedRuns,
+              ...(conversationId ? { conversationId } : {}),
               theme: settings.appearance.theme,
               locale: uiLocale
             },
@@ -1789,13 +1816,17 @@ startStdioMcpServer({
             prompt: rawPrompt,
             cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
             threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
+            conversationId,
             title: typeof args.title === 'string' ? args.title : undefined,
             model: typeof args.model === 'string' ? args.model : undefined,
             effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
             sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
             approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
           });
-          const runs = codexBridge.listRuns(30);
+          const allRuns = codexBridge.listRuns(30);
+          const runs = conversationId
+            ? allRuns.filter((r) => r.conversationId === conversationId || r.runId === snap.runId)
+            : allRuns.filter((r) => r.threadId === snap.threadId || r.runId === snap.runId);
           return {
             content: [
               {
@@ -1808,6 +1839,7 @@ startStdioMcpServer({
               mode: 'started',
               run: snap,
               runs,
+              ...(conversationId ? { conversationId } : {}),
               theme: settings.appearance.theme,
               locale: uiLocale
             },

@@ -1221,6 +1221,7 @@ export interface RenderCodexAuxPaneOpts {
   runs: CodexRunSummary[];
   selectedRunId: string | null;
   run: CodexRunSnapshot | null;
+  activeConversationId?: string | null;
   expandedGroupIds?: ReadonlySet<string>;
   expandedItemIds?: ReadonlySet<string>;
   actionBusy?: boolean;
@@ -1231,12 +1232,37 @@ export interface RenderCodexAuxPaneOpts {
   nowMs?: number;
 }
 
-/** 方案 1：Antigravity 原生右侧 Codex 专属分栏（顶部多轮胶囊切页 + 阶段总结正文 + 灰字汇总行 + 原位审批 + 底栏纠偏/追问） */
+/** 仅保留与当前对话相关的 Codex 任务：优先按 conversationId 匹配，否则按当前 Codex threadId 归组，避免铺开无关历史任务。 */
+export function filterAuxPaneRuns(
+  runs: readonly CodexRunSummary[],
+  opts: {
+    activeConversationId?: string | null;
+    activeThreadId?: string | null;
+    activeRunId?: string | null;
+  }
+): CodexRunSummary[] {
+  const convId = (opts.activeConversationId || '').trim();
+  const threadId = (opts.activeThreadId || '').trim();
+  const runId = (opts.activeRunId || '').trim();
+  if (convId) {
+    return runs.filter((r) => r.conversationId === convId || (runId && r.runId === runId));
+  }
+  if (threadId) {
+    return runs.filter((r) => r.threadId === threadId || (runId && r.runId === runId));
+  }
+  if (runId) {
+    return runs.filter((r) => r.runId === runId);
+  }
+  return [];
+}
+
+/** 方案 1：Antigravity 原生右侧 Codex 专属分栏（仅展示当前对话相关任务，多轮按 #1..#N 切页 + 阶段总结正文 + 灰字汇总行 + 原位审批 + 底栏纠偏/追问） */
 export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   const {
     runs,
     selectedRunId,
     run,
+    activeConversationId = null,
     expandedGroupIds = new Set<string>(),
     expandedItemIds = new Set<string>(),
     actionBusy = false,
@@ -1247,15 +1273,21 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
     nowMs = Date.now()
   } = opts;
 
-  // 按时间正序展示最近 6 次运行（#1 较早 -> #N 最新，方便按轮回看）
-  const recentChrono = runs.slice(0, 6).reverse();
-  const baseIdx = Math.max(1, runs.length - recentChrono.length + 1);
+  const activeRunId = selectedRunId || run?.runId || null;
+  const scopedRuns = filterAuxPaneRuns(runs, {
+    activeConversationId: activeConversationId || run?.conversationId || null,
+    activeThreadId: run?.threadId || null,
+    activeRunId
+  });
+  // 仅当当前对话存在 2 个及以上关联任务时展示顶部切页标签，并从 #1 开始编号
+  const recentChrono = scopedRuns.slice(0, 6).reverse();
+  const baseIdx = Math.max(1, scopedRuns.length - recentChrono.length + 1);
   const tabsHtml =
-    recentChrono.length > 0
+    recentChrono.length > 1
       ? `<nav class="ap-run-tabs" aria-label="${isEn ? 'Codex runs' : 'Codex 运行记录'}">${recentChrono
           .map((item, i) => {
             const num = baseIdx + i;
-            const isSelected = item.runId === (selectedRunId || run?.runId);
+            const isSelected = item.runId === activeRunId;
             const itemActive = isRunActive(item.status);
             const glyph =
               item.status === 'completed'

@@ -64,6 +64,7 @@ export interface StartCodexRunParams {
   cwd?: string;
   threadId?: string;
   parentRunId?: string;
+  conversationId?: string;
   title?: string;
   model?: string;
   effort?: CodexReasoningEffort;
@@ -269,6 +270,7 @@ function toSummary(snap: CodexRunSnapshot): CodexRunSummary {
     threadId: snap.threadId,
     turnId: snap.turnId,
     parentRunId: snap.parentRunId ?? null,
+    conversationId: snap.conversationId ?? null,
     title: snap.title,
     prompt: snap.prompt,
     cwd: snap.cwd,
@@ -1732,6 +1734,7 @@ export class CodexBridgeService {
       threadId,
       turnId: null,
       parentRunId: params.parentRunId ?? null,
+      conversationId: (params.conversationId || '').trim() || null,
       title: deriveTitle(prompt, params.title),
       prompt,
       cwd,
@@ -1928,6 +1931,7 @@ export class CodexBridgeService {
         cwd: snap.cwd,
         threadId: snap.threadId,
         parentRunId: snap.runId,
+        conversationId: snap.conversationId ?? undefined,
         title: `追问 · ${snap.title}`
       });
       return { ok: true, mode: 'follow_up', run: nextRun };

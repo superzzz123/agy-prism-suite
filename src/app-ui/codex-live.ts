@@ -39,8 +39,9 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，多轮切页 + 每轮独立草稿与滚动位置）
+// aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，仅展示当前对话相关任务 + 每轮独立草稿与滚动位置）
 let auxRuns: CodexRunSummary[] = [];
+let auxConversationId: string | null = null;
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
 let auxLoading = false;
@@ -124,6 +125,7 @@ function upsertAuxRunSummary(snap: CodexRunSnapshot): void {
     threadId: snap.threadId,
     turnId: snap.turnId,
     parentRunId: snap.parentRunId ?? null,
+    conversationId: snap.conversationId ?? null,
     title: snap.title,
     prompt: snap.prompt,
     cwd: snap.cwd,
@@ -437,6 +439,7 @@ function renderInline(): void {
     runs: auxRuns,
     selectedRunId: currentRunId || currentRun?.runId || null,
     run: currentRun,
+    activeConversationId: auxConversationId,
     expandedGroupIds: auxExpandedGroupIds,
     expandedItemIds: auxExpandedItemIds,
     actionBusy,
@@ -521,6 +524,7 @@ async function bootstrapInline(): Promise<void> {
     const sc = result?.structuredContent as {
       ok?: boolean;
       mode?: 'started' | 'restore';
+      conversationId?: string;
       run?: CodexRunSnapshot | null;
       runs?: CodexRunSummary[];
       theme?: string;
@@ -530,6 +534,8 @@ async function bootstrapInline(): Promise<void> {
     if (sc?.locale && sc.locale.toLowerCase().startsWith('en')) isEn = true;
     applyThemeFromHost(app?.getHostContext()?.theme, sc?.theme);
     auxLoading = false;
+    if (sc?.conversationId) auxConversationId = sc.conversationId;
+    else if (sc?.run?.conversationId) auxConversationId = sc.run.conversationId;
     if (Array.isArray(sc?.runs)) auxRuns = sc.runs;
     if (sc?.ok && sc.run) {
       upsertAuxRunSummary(sc.run);

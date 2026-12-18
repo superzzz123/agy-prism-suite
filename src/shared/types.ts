@@ -199,6 +199,7 @@ export interface CodexRunSummary {
   threadId: string;
   turnId: string | null;
   parentRunId?: string | null;
+  conversationId?: string | null;
   title: string;
   prompt: string;
   cwd: string;

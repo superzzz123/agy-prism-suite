@@ -806,18 +806,35 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(expandedDrawerHtml.includes('demo.ts') && expandedDrawerHtml.includes('+2') && expandedDrawerHtml.includes('-1'));
   assert.ok(expandedDrawerHtml.includes('pass 7'), '展开包含运行中命令的汇总行后应展示终端尾');
 
-  // 6. 方案 1 右侧分栏（renderCodexAuxPane）：多轮切页、阶段汇报、原位审批、底栏追问与空态
-  const prevSummary = { ...liveRun, runId: 'cdx_prev_0', title: 'GitLab 压力审查', status: 'completed', completedAtMs: 20_000, hasPendingApproval: false };
+  // 6. 方案 1 右侧分栏（renderCodexAuxPane）：仅展示当前对话相关任务，多轮按 #1..#N 切页，单任务隐藏标签栏
+  const prevSummary = { ...liveRun, runId: 'cdx_prev_0', conversationId: 'conv-a', title: 'GitLab 压力审查', status: 'completed', completedAtMs: 20_000, hasPendingApproval: false };
+  const otherConvSummary = { ...liveRun, runId: 'cdx_other_99', threadId: 'thr_other', conversationId: 'conv-b', title: '无关历史任务', status: 'completed', completedAtMs: 10_000, hasPendingApproval: false };
+  const convARun = { ...liveRun, conversationId: 'conv-a' };
+  const filteredByConv = viewMod.filterAuxPaneRuns([convARun, prevSummary, otherConvSummary], {
+    activeConversationId: 'conv-a',
+    activeThreadId: convARun.threadId,
+    activeRunId: convARun.runId
+  });
+  assert.deepEqual(filteredByConv.map((r) => r.runId), [convARun.runId, prevSummary.runId], '按 conversationId 过滤时应排除其他对话任务');
+
+  const filteredByThread = viewMod.filterAuxPaneRuns(
+    [liveRun, { ...liveRun, runId: 'cdx_same_thr', title: '追问' }, otherConvSummary],
+    { activeThreadId: liveRun.threadId, activeRunId: liveRun.runId }
+  );
+  assert.deepEqual(filteredByThread.map((r) => r.runId), [liveRun.runId, 'cdx_same_thr'], '无 conversationId 时应按当前 threadId 归组过滤');
+
   const auxHtml = viewMod.renderCodexAuxPane({
-    runs: [liveRun, prevSummary],
-    selectedRunId: liveRun.runId,
-    run: liveRun,
+    runs: [convARun, prevSummary, otherConvSummary],
+    selectedRunId: convARun.runId,
+    run: convARun,
+    activeConversationId: 'conv-a',
     expandedGroupIds: new Set(['act:c1']),
     isEn: false,
     nowMs: 40_000
   });
-  assert.ok(auxHtml.includes('ap-shell') && auxHtml.includes('ap-run-tabs'), '方案 1 应包含右侧分栏壳与顶部多轮切换条');
-  assert.ok(auxHtml.includes('#1') && auxHtml.includes('#2'), '多轮切页应按序展示 #1 / #2');
+  assert.ok(auxHtml.includes('ap-shell') && auxHtml.includes('ap-run-tabs'), '方案 1 在同对话存在多任务时应展示顶部切页条');
+  assert.ok(auxHtml.includes('>#1<') && auxHtml.includes('>#2<') && !auxHtml.includes('>#3<'), '多轮切页应仅按当前对话从 #1 开始编号');
+  assert.ok(!auxHtml.includes('无关历史任务'), '顶部切页条绝不得混入其他对话的任务');
   assert.ok(auxHtml.includes('已经确认两条主链') && auxHtml.includes('4 个智能体 开始工作'));
   assert.ok(auxHtml.includes('ap-approval') && auxHtml.includes('允许运行此命令？') && auxHtml.includes('rm -rf .tmp-cache'));
   assert.ok(auxHtml.includes('ap-form') && auxHtml.includes('追问 Codex 或补充纠偏指令'));
@@ -825,12 +842,13 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(!auxHtml.includes('<script>xss</script>') && !auxHtml.includes('<img onerror=1>'));
 
   const auxDoneHtml = viewMod.renderCodexAuxPane({
-    runs: [{ ...liveRun, status: 'completed', completedAtMs: 26_000, hasPendingApproval: false }],
+    runs: [{ ...liveRun, status: 'completed', completedAtMs: 26_000, hasPendingApproval: false }, otherConvSummary],
     selectedRunId: liveRun.runId,
     run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
     isEn: false,
     nowMs: 26_000
   });
+  assert.ok(!auxDoneHtml.includes('ap-run-tabs'), '当前对话仅 1 个关联任务时不应渲染冗余标签栏');
   assert.ok(auxDoneHtml.includes('ap-receipt is-ok') && auxDoneHtml.includes('本轮已完成') && auxDoneHtml.includes('已经确认两条主链'));
 
   const auxEmptyHtml = viewMod.renderCodexAuxPane({
