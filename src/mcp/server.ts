@@ -85,8 +85,10 @@ import {
   handleRunChecks
 } from './fast-tools.js';
 import { startStdioMcpServer, type McpResourceDefinition, type McpToolDefinition } from './protocol.js';
+import { CodexBridgeService, type CodexApprovalDecision } from '../core/codex-bridge.js';
 
 const APP_URI = 'ui://agy-prism-suite/app.html';
+const CODEX_LIVE_URI = 'ui://agy-prism-suite/codex-live.html';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = existsSync(resolve(__dirname, '../plugin.json'))
@@ -114,6 +116,23 @@ function resolveAppHtmlPath(): string {
   const adjacent = resolve(__dirname, 'app.html');
   if (existsSync(adjacent)) return adjacent;
   return resolve(__dirname, '../../dist/app.html');
+}
+
+function resolveCodexLiveHtmlPath(): string {
+  const fromEnv = process.env.AGY_PRISM_CODEX_HTML?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const adjacent = resolve(__dirname, 'codex-live.html');
+  if (existsSync(adjacent)) return adjacent;
+  return resolve(__dirname, '../../dist/codex-live.html');
+}
+
+function injectCodexStreamBootstrap(html: string, endpoint: { origin: string; token: string } | null): string {
+  if (!endpoint) return html;
+  const headCloseIdx = html.indexOf('</head>');
+  if (headCloseIdx < 0) return html;
+  const payload = JSON.stringify({ origin: endpoint.origin, token: endpoint.token }).replace(/</g, '\\u003c');
+  const scriptTag = `<script>window.__PRISM_CODEX_STREAM__=${payload};</script>`;
+  return `${html.slice(0, headCloseIdx)}${scriptTag}${html.slice(headCloseIdx)}`;
 }
 
 function formatQuotaSummaryText(quota: QuotaSnapshot, locale?: string): string {
@@ -220,6 +239,41 @@ const quotaService = IS_INTERNAL_WORKER ? (null as unknown as QuotaService) : ne
 const analyticsService = IS_INTERNAL_WORKER ? (null as unknown as SqliteAnalyticsService) : new SqliteAnalyticsService(undefined, { cacheDir: dataDir });
 const searchService = IS_INTERNAL_WORKER ? (null as unknown as SessionSearchService) : new SessionSearchService();
 const taskProgressService = IS_INTERNAL_WORKER ? (null as unknown as TaskProgressService) : new TaskProgressService();
+const codexBridge = IS_INTERNAL_WORKER
+  ? (null as unknown as CodexBridgeService)
+  : new CodexBridgeService({
+      dataDir,
+      pluginVersion: PLUGIN_VERSION,
+      resolveDefaultWorkspace: () => resolvePreferredWorkspaceDir(),
+      resolveBoardHtml: () => {
+        const htmlPath = resolveCodexLiveHtmlPath();
+        const info = statSync(htmlPath);
+        const stamp = `${info.mtimeMs}:${info.size}`;
+        if (codexHtmlCache?.path !== htmlPath || codexHtmlCache.stamp !== stamp) {
+          codexHtmlCache = { path: htmlPath, stamp, html: readFileSync(htmlPath, 'utf8') };
+        }
+        return codexHtmlCache.html;
+      }
+    });
+
+if (!IS_INTERNAL_WORKER && process.env.AGY_PRISM_SERVER_NO_AUTOSTART !== '1') {
+  const cleanupCodex = (): void => {
+    try {
+      codexBridge.dispose();
+    } catch {
+      // 忽略退出清理异常
+    }
+  };
+  process.once('exit', cleanupCodex);
+  process.once('SIGTERM', () => {
+    cleanupCodex();
+    process.exit(0);
+  });
+  process.once('SIGINT', () => {
+    cleanupCodex();
+    process.exit(0);
+  });
+}
 
 const TOOLS: McpToolDefinition[] = [
   {
@@ -231,7 +285,7 @@ const TOOLS: McpToolDefinition[] = [
       properties: {
         tab: {
           type: 'string',
-          enum: ['overview', 'quota', 'analytics', 'hooks', 'settings'],
+          enum: ['overview', 'quota', 'codex', 'analytics', 'hooks', 'settings'],
           description: '可选：默认打开的页签'
         }
       },
@@ -514,6 +568,123 @@ const TOOLS: McpToolDefinition[] = [
     },
     _meta: { ui: { visibility: ['app'] } }
   },
+  {
+    name: 'codex_start',
+    title: 'Codex Live Run',
+    description:
+      '派发任务给本机官方 OpenAI Codex（codex app-server），立即在任务页面内嵌渲染实时流式输出卡片并返回 runId 与 threadId；模型、思考等级、沙箱与审批默认沿用本机 ~/.codex/config.toml，仅传参时覆盖。发起后请紧接着调用 codex_wait 等待完成。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: '派发给 Codex 的具体任务指令' },
+        cwd: { type: 'string', description: '可选：工作目录绝对路径（默认当前工作区）' },
+        threadId: { type: 'string', description: '可选：复用已有 Codex threadId 继续多轮上下文' },
+        title: { type: 'string', description: '可选：任务页实时卡片标题' },
+        model: { type: 'string', description: '可选：覆盖本次任务模型（留空沿用 ~/.codex/config.toml）' },
+        effort: {
+          type: 'string',
+          enum: ['inherit', 'low', 'medium', 'high', 'xhigh'],
+          description: '可选：覆盖推理强度（默认 inherit 沿用 ~/.codex/config.toml）'
+        },
+        sandbox: {
+          type: 'string',
+          enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'],
+          description: '可选：覆盖沙箱策略（默认 inherit 沿用 ~/.codex/config.toml）'
+        },
+        approvalPolicy: {
+          type: 'string',
+          enum: ['inherit', 'untrusted', 'on-request', 'never'],
+          description: '可选：覆盖审批策略（默认 inherit 沿用 ~/.codex/config.toml）'
+        }
+      },
+      required: ['prompt'],
+      additionalProperties: false
+    },
+    _meta: {
+      ui: { resourceUri: CODEX_LIVE_URI }
+    }
+  },
+  {
+    name: 'codex_wait',
+    title: 'Wait Codex Run',
+    description:
+      '事件驱动零轮询等待 codex_start 启动的任务完成、暂停等待审批或出错，仅返回精简总结、改动文件列表与最终回复（不撑爆上下文）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'codex_start 返回的 runId' },
+        timeoutSec: { type: 'number', description: '可选：单次最大等待秒数（默认 600，上限 1800）' },
+        idleTimeoutSec: { type: 'number', description: '可选：静默无事件看门狗秒数（默认 300）' }
+      },
+      required: ['runId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'codex_steer',
+    title: 'Steer or Approve Codex Run',
+    description: '向运行中的 Codex 任务中途追加纠偏指令（turn/steer），或在等待审批时响应允许/拒绝；若任务已结束则沿同一 threadId 追问。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: '目标 runId' },
+        message: { type: 'string', description: '可选：中途追加纠偏或追问指令' },
+        approvalDecision: {
+          type: 'string',
+          enum: ['accept', 'acceptForSession', 'decline', 'cancel'],
+          description: '可选：审批决策'
+        },
+        approvalId: { type: 'string', description: '可选：指定审批 ID' }
+      },
+      required: ['runId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'codex_stop',
+    title: 'Stop Codex Run',
+    description: '立即中止指定运行中的 Codex 任务并返回当前已完成的摘要。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: '目标 runId' }
+      },
+      required: ['runId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'app_codex_control',
+    title: 'Codex Bridge UI Control',
+    description: '内部视图工具：供任务页实时卡片与 Prism Suite 看板读取、拉流、发起、纠偏、审批、中止或清理 Codex 任务。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'list', 'get', 'start', 'steer', 'interrupt', 'approve', 'delete_run']
+        },
+        runId: { type: 'string' },
+        prompt: { type: 'string' },
+        cwd: { type: 'string' },
+        threadId: { type: 'string' },
+        title: { type: 'string' },
+        model: { type: 'string' },
+        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
+        sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
+        approvalPolicy: { type: 'string', enum: ['inherit', 'untrusted', 'on-request', 'never'] },
+        message: { type: 'string' },
+        decision: { type: 'string', enum: ['accept', 'acceptForSession', 'decline', 'cancel'] },
+        approvalId: { type: 'string' },
+        answers: { type: 'object' },
+        forceRefresh: { type: 'boolean' },
+        limit: { type: 'number' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
   ...FAST_TOOL_DEFINITIONS
 ];
 
@@ -522,6 +693,13 @@ const RESOURCES: McpResourceDefinition[] = [
     uri: APP_URI,
     name: 'Agy Prism Suite UI',
     description: 'Optical prism interactive monitor and full-screen dashboard for Antigravity.',
+    mimeType: 'text/html;profile=mcp-app',
+    _meta: { ui: { prefersBorder: false } }
+  },
+  {
+    uri: CODEX_LIVE_URI,
+    name: 'Agy Prism Codex Live Card',
+    description: 'Inline real-time Codex streaming monitor card inside Antigravity task conversation.',
     mimeType: 'text/html;profile=mcp-app',
     _meta: { ui: { prefersBorder: false } }
   }
@@ -623,6 +801,7 @@ type OverviewOptions = { forceRefresh?: boolean; conversationId?: string; active
 const overviewInFlight = new Map<string, Promise<OverviewPayload>>();
 const conflictDoctorCache = new Map<string, { atMs: number; report: ReturnType<typeof runConflictDoctor> }>();
 let appHtmlCache: { path: string; stamp: string; html: string } | null = null;
+let codexHtmlCache: { path: string; stamp: string; html: string } | null = null;
 
 function getConflictDoctor(workspaceDir: string, force = false, locale?: string): ReturnType<typeof runConflictDoctor> {
   const cacheKey = `${workspaceDir}::${locale || 'zh-CN'}`;
@@ -886,20 +1065,48 @@ startStdioMcpServer({
   listTools: () => TOOLS,
   listResources: () => RESOURCES,
   readResource: async (uri: string) => {
-    if (uri !== APP_URI) {
+    if (uri !== APP_URI && uri !== CODEX_LIVE_URI) {
       throw new Error(`Unknown resource URI: ${uri}`);
     }
-    const htmlPath = resolveAppHtmlPath();
+    const isCodexCard = uri === CODEX_LIVE_URI;
+    const htmlPath = isCodexCard ? resolveCodexLiveHtmlPath() : resolveAppHtmlPath();
     const info = statSync(htmlPath);
     const stamp = `${info.mtimeMs}:${info.size}`;
-    if (appHtmlCache?.path !== htmlPath || appHtmlCache.stamp !== stamp) {
-      appHtmlCache = { path: htmlPath, stamp, html: readFileSync(htmlPath, 'utf8') };
+    let baseHtml: string;
+    if (isCodexCard) {
+      if (codexHtmlCache?.path !== htmlPath || codexHtmlCache.stamp !== stamp) {
+        codexHtmlCache = { path: htmlPath, stamp, html: readFileSync(htmlPath, 'utf8') };
+      }
+      baseHtml = codexHtmlCache.html;
+    } else {
+      if (appHtmlCache?.path !== htmlPath || appHtmlCache.stamp !== stamp) {
+        appHtmlCache = { path: htmlPath, stamp, html: readFileSync(htmlPath, 'utf8') };
+      }
+      baseHtml = appHtmlCache.html;
+    }
+    let endpoint: { origin: string; token: string } | null = null;
+    try {
+      endpoint = await codexBridge.ensureLiveServer();
+    } catch {
+      endpoint = null;
     }
     return {
-      uri: APP_URI,
+      uri,
       mimeType: 'text/html;profile=mcp-app',
-      text: appHtmlCache.html,
-      _meta: { ui: { prefersBorder: false } }
+      text: injectCodexStreamBootstrap(baseHtml, endpoint),
+      _meta: {
+        ui: {
+          prefersBorder: false,
+          ...(endpoint
+            ? {
+                csp: {
+                  connectDomains: [endpoint.origin],
+                  ...(!isCodexCard ? { frameDomains: [endpoint.origin] } : {})
+                }
+              }
+            : {})
+        }
+      }
     };
   },
   callTool: async (name: string, args: Record<string, unknown>) => {
@@ -1547,6 +1754,197 @@ startStdioMcpServer({
         return {
           content: [{ type: 'text', text: `conflicts=${report.conflicts.length}, skills=${report.skillFootprint.totalSkills}` }],
           structuredContent: { ok: true, report }
+        };
+      }
+      case 'codex_start': {
+        const settings = loadSettings(dataDir);
+        if (!settings.modules.codexBridge || !settings.codexBridge.enabled) {
+          const msg = 'Codex 协同模块已在 Agy Prism Suite 设置中关闭，请在看板开启后再调用。';
+          return { content: [{ type: 'text', text: msg }], structuredContent: { ok: false, error: msg }, isError: true };
+        }
+        try {
+          const snap = await codexBridge.startRun({
+            prompt: typeof args.prompt === 'string' ? args.prompt : '',
+            cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+            threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
+            title: typeof args.title === 'string' ? args.title : undefined,
+            model: typeof args.model === 'string' ? args.model : undefined,
+            effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
+            sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
+            approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'untrusted' | 'on-request' | 'never') : undefined
+          });
+          const uiLocale = resolvePluginUiLocale(settings.localization);
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Codex 任务已启动（runId=${snap.runId}, threadId=${snap.threadId}, model=${snap.model}, cwd=${snap.cwd}）。实时输出卡片已在任务页挂载，请立即调用 codex_wait({ runId: "${snap.runId}" }) 等待完成。`
+              }
+            ],
+            structuredContent: {
+              ok: true,
+              run: snap,
+              theme: settings.appearance.theme,
+              locale: uiLocale
+            }
+          };
+        } catch (err) {
+          const error = redactSecrets(err instanceof Error ? err.message : String(err));
+          return {
+            content: [{ type: 'text', text: `启动 Codex 任务失败：${error}` }],
+            structuredContent: { ok: false, error },
+            isError: true
+          };
+        }
+      }
+      case 'codex_wait': {
+        const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+        if (!runId) {
+          return { content: [{ type: 'text', text: '缺少必填参数 runId' }], structuredContent: { ok: false, error: 'missing runId' }, isError: true };
+        }
+        const res = await codexBridge.waitRun(runId, {
+          timeoutSec: typeof args.timeoutSec === 'number' ? args.timeoutSec : undefined,
+          idleTimeoutSec: typeof args.idleTimeoutSec === 'number' ? args.idleTimeoutSec : undefined
+        });
+        return {
+          content: [{ type: 'text', text: codexBridge.formatCompactWaitText(res) }],
+          structuredContent: res,
+          isError: !res.ok && res.wakeReason !== 'timeout' && res.wakeReason !== 'idle_timeout'
+        };
+      }
+      case 'codex_steer': {
+        const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+        if (!runId) {
+          return { content: [{ type: 'text', text: '缺少必填参数 runId' }], structuredContent: { ok: false, error: 'missing runId' }, isError: true };
+        }
+        if (typeof args.approvalDecision === 'string' && args.approvalDecision.trim()) {
+          const res = await codexBridge.approveRun(
+            runId,
+            args.approvalDecision.trim() as CodexApprovalDecision,
+            typeof args.approvalId === 'string' ? args.approvalId.trim() : undefined
+          );
+          return {
+            content: [{ type: 'text', text: res.ok ? `已提交审批决策（${args.approvalDecision}），可继续调用 codex_wait({ runId: "${runId}" })。` : `审批失败：${res.error}` }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
+        const msg = typeof args.message === 'string' ? args.message.trim() : '';
+        if (!msg) {
+          return { content: [{ type: 'text', text: '请提供 message 或 approvalDecision' }], structuredContent: { ok: false, error: 'missing message or approvalDecision' }, isError: true };
+        }
+        const res = await codexBridge.steerOrFollowUp(runId, msg);
+        const targetRunId = res.run?.runId || runId;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: res.ok
+                ? res.mode === 'steer'
+                  ? `已中途注入纠偏指令至 runId=${targetRunId}，请继续调用 codex_wait({ runId: "${targetRunId}" })。`
+                  : `原回合已结束，已沿同一 threadId 发起追问新回合（runId=${targetRunId}），请调用 codex_wait({ runId: "${targetRunId}" })。`
+                : `纠偏失败：${res.error}`
+            }
+          ],
+          structuredContent: res,
+          isError: !res.ok
+        };
+      }
+      case 'codex_stop': {
+        const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+        if (!runId) {
+          return { content: [{ type: 'text', text: '缺少必填参数 runId' }], structuredContent: { ok: false, error: 'missing runId' }, isError: true };
+        }
+        const res = await codexBridge.interruptRun(runId);
+        return {
+          content: [{ type: 'text', text: res.ok ? `已中止 Codex 任务 runId=${runId}。` : `中止失败：${res.error}` }],
+          structuredContent: res,
+          isError: !res.ok
+        };
+      }
+      case 'app_codex_control': {
+        const action = typeof args.action === 'string' ? args.action : 'list';
+        const settings = loadSettings(dataDir);
+        const uiLocale = resolvePluginUiLocale(settings.localization);
+        if (action === 'status' || action === 'list') {
+          const binaryStatus = await codexBridge.getBinaryStatus(args.forceRefresh === true);
+          const limit = typeof args.limit === 'number' ? args.limit : 60;
+          const runs = codexBridge.listRuns(limit);
+          return {
+            content: [{ type: 'text', text: `codex runs=${runs.length}, active=${codexBridge.getActiveCount()}` }],
+            structuredContent: {
+              ok: true,
+              enabled: settings.modules.codexBridge && settings.codexBridge.enabled,
+              binaryStatus,
+              runs,
+              activeCount: codexBridge.getActiveCount(),
+              defaultWorkspace: resolvePreferredWorkspaceDir(),
+              theme: settings.appearance.theme,
+              locale: uiLocale
+            }
+          };
+        }
+        if (action === 'get') {
+          const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+          const run = runId ? codexBridge.getRun(runId) : null;
+          return {
+            content: [{ type: 'text', text: run ? run.status : 'not_found' }],
+            structuredContent: {
+              ok: Boolean(run),
+              run,
+              theme: settings.appearance.theme,
+              locale: uiLocale,
+              ...(run ? {} : { error: '未找到指定 Codex 任务记录' })
+            },
+            isError: !run
+          };
+        }
+        if (action === 'start') {
+          try {
+            const snap = await codexBridge.startRun({
+              prompt: typeof args.prompt === 'string' ? args.prompt : '',
+              cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+              threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
+              title: typeof args.title === 'string' ? args.title : undefined,
+              model: typeof args.model === 'string' ? args.model : undefined,
+              effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
+              sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
+              approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'untrusted' | 'on-request' | 'never') : undefined
+            });
+            return { content: [{ type: 'text', text: snap.runId }], structuredContent: { ok: true, run: snap } };
+          } catch (err) {
+            const error = redactSecrets(err instanceof Error ? err.message : String(err));
+            return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
+          }
+        }
+        if (action === 'steer') {
+          const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+          const message = typeof args.message === 'string' ? args.message.trim() : '';
+          const res = await codexBridge.steerOrFollowUp(runId, message);
+          return { content: [{ type: 'text', text: res.ok ? 'ok' : (res.error || 'error') }], structuredContent: res, isError: !res.ok };
+        }
+        if (action === 'interrupt') {
+          const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+          const res = await codexBridge.interruptRun(runId);
+          return { content: [{ type: 'text', text: res.ok ? 'ok' : (res.error || 'error') }], structuredContent: res, isError: !res.ok };
+        }
+        if (action === 'approve') {
+          const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+          const decision = (typeof args.decision === 'string' ? args.decision : 'accept') as CodexApprovalDecision;
+          const approvalId = typeof args.approvalId === 'string' ? args.approvalId.trim() : undefined;
+          const answers = args.answers && typeof args.answers === 'object' ? (args.answers as Record<string, unknown>) : undefined;
+          const res = await codexBridge.approveRun(runId, decision, approvalId, answers);
+          return { content: [{ type: 'text', text: res.ok ? 'ok' : (res.error || 'error') }], structuredContent: res, isError: !res.ok };
+        }
+        if (action === 'delete_run') {
+          const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
+          const res = codexBridge.deleteRun(runId);
+          return { content: [{ type: 'text', text: res.ok ? 'ok' : (res.error || 'error') }], structuredContent: res, isError: !res.ok };
+        }
+        return {
+          content: [{ type: 'text', text: `Unknown codex control action: ${action}` }],
+          structuredContent: { ok: false, error: `Unknown action: ${action}` },
+          isError: true
         };
       }
       case 'prism_batch_search':

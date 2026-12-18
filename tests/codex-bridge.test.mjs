@@ -1,0 +1,503 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, '..');
+
+async function loadTs(relPath) {
+  const result = await build({
+    entryPoints: [join(rootDir, relPath)],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22'
+  });
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
+}
+
+const [{ CodexBridgeService }, settingsMod, viewMod] = await Promise.all([
+  loadTs('src/core/codex-bridge.ts'),
+  loadTs('src/shared/settings.ts'),
+  loadTs('src/app-ui/codex-view.ts')
+]);
+
+/** 构造一个模拟官方 codex app-server --stdio 行为的轻量测试脚手架（使用 process.execPath 启动） */
+function createMockAppServerScript(dir) {
+  const scriptPath = join(dir, 'mock-codex-app-server.mjs');
+  const script = `
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let threadSeq = 1;
+let turnSeq = 1;
+const activeTurns = new Map();
+const seenThreadStartParams = [];
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\\n');
+}
+
+rl.on('line', (raw) => {
+  const line = raw.trim();
+  if (!line) return;
+  const msg = JSON.parse(line);
+
+  // 客户端响应服务端审批请求
+  if (msg.id !== undefined && !msg.method) {
+    const waiter = activeTurns.get('approval:' + msg.id);
+    if (waiter) {
+      activeTurns.delete('approval:' + msg.id);
+      waiter(msg.result);
+    }
+    return;
+  }
+
+  if (msg.method === 'initialize') {
+    send({
+      id: msg.id,
+      result: {
+        userAgent: 'mock-codex/0.171.0',
+        codexHome: '/mock/.codex',
+        platformFamily: 'unix',
+        platformOs: 'macos'
+      }
+    });
+    return;
+  }
+
+  if (msg.method === 'initialized') return;
+
+  if (msg.method === 'thread/start') {
+    seenThreadStartParams.push(msg.params || {});
+    const tid = 'thr_' + (threadSeq++);
+    send({
+      id: msg.id,
+      result: {
+        thread: { id: tid },
+        model: (msg.params && msg.params.model) || 'gpt-5.4-codex',
+        modelProvider: 'openai',
+        serviceTier: null,
+        disabledPluginIds: [],
+        cwd: (msg.params && msg.params.cwd) || process.cwd(),
+        instructionSources: [],
+        approvalPolicy: (msg.params && msg.params.approvalPolicy) || 'on-request',
+        approvalsReviewer: 'user',
+        sandbox: { type: (msg.params && msg.params.sandbox) === 'read-only' ? 'readOnly' : 'workspaceWrite' },
+        reasoningEffort: 'high'
+      }
+    });
+    return;
+  }
+
+  if (msg.method === 'thread/resume') {
+    send({
+      id: msg.id,
+      result: {
+        thread: { id: msg.params.threadId },
+        model: 'gpt-5.4-codex',
+        reasoningEffort: 'high',
+        sandbox: { type: 'workspaceWrite' },
+        approvalPolicy: 'on-request'
+      }
+    });
+    return;
+  }
+
+  if (msg.method === 'turn/start') {
+    const turnId = 'turn_' + (turnSeq++);
+    const threadId = msg.params.threadId;
+    const prompt = (msg.params.input && msg.params.input[0] && msg.params.input[0].text) || '';
+    send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+    send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+
+    const state = { interrupted: false, steered: [] };
+    activeTurns.set(turnId, state);
+
+    if (prompt.includes('NEED_APPROVAL')) {
+      setTimeout(() => {
+        send({
+          id: 'srv_req_1',
+          method: 'item/commandExecution/requestApproval',
+          params: {
+            kind: 'command',
+            threadId,
+            turnId,
+            itemId: 'cmd_apr',
+            startedAtMs: Date.now(),
+            approvalId: 'apr_test_1',
+            environmentId: null,
+            command: 'rm -rf ./tmp-cache',
+            cwd: msg.params.cwd || '/tmp',
+            reason: '需要确认删除临时目录'
+          }
+        });
+        activeTurns.set('approval:srv_req_1', (res) => {
+          send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg_apr', delta: '审批结果: ' + (res && res.decision) } });
+          send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null } } });
+        });
+      }, 30);
+      return;
+    }
+
+    if (prompt.includes('WAIT_STEER')) {
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r1', delta: '分析需求中...', summaryIndex: 0 } });
+      send({
+        method: 'item/started',
+        params: {
+          threadId,
+          turnId,
+          startedAtMs: Date.now(),
+          item: { type: 'commandExecution', id: 'cmd_1', command: 'npm test', cwd: msg.params.cwd || '/tmp', status: 'inProgress' }
+        }
+      });
+      setTimeout(() => {
+        if (!state.interrupted) {
+          send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'cmd_1', delta: 'PASS 12 tests\\n' } });
+        }
+      }, 25);
+      return;
+    }
+
+    // 标准流式回合：思考 + 计划 + 命令 + 改文件 + Token + 回复
+    setTimeout(() => {
+      if (state.interrupted) return;
+      send({ method: 'turn/plan/updated', params: { threadId, turnId, explanation: '分两步完成', plan: [{ step: '检查代码', status: 'completed' }, { step: '输出结论', status: 'inProgress' }] } });
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r_std', delta: '先核对配置继承参数', summaryIndex: 0 } });
+      send({ method: 'item/started', params: { threadId, turnId, startedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'inProgress' } } });
+      send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'c_std', delta: '## main\\n' } });
+      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'commandExecution', id: 'c_std', command: 'git status -sb', cwd: msg.params.cwd || '/tmp', status: 'completed', exitCode: 0, durationMs: 42, aggregatedOutput: '## main\\n' } } });
+      send({ method: 'item/fileChange/patchUpdated', params: { threadId, turnId, itemId: 'f_std', changes: [{ path: 'src/demo.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\\n-old\\n+new' }] } });
+      send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'fileChange', id: 'f_std', status: 'completed', changes: [{ path: 'src/demo.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\\n-old\\n+new' }] } } });
+      send({ method: 'thread/tokenUsage/updated', params: { threadId, turnId, tokenUsage: { total: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 900, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 100 }, last: {}, modelContextWindow: 200000 } } });
+      const inheritedCheck = seenThreadStartParams[0];
+      const hasOverride = Boolean(inheritedCheck && (inheritedCheck.model || inheritedCheck.sandbox || inheritedCheck.approvalPolicy));
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'm_std', delta: hasOverride ? 'OVERRIDDEN' : 'INHERITED_OK: 完成任务' } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', error: null } } });
+    }, 35);
+    return;
+  }
+
+  if (msg.method === 'turn/steer') {
+    const state = activeTurns.get(msg.params.expectedTurnId);
+    send({ id: msg.id, result: { turnId: msg.params.expectedTurnId } });
+    if (state) {
+      const steerText = msg.params.input[0].text;
+      state.steered.push(steerText);
+      send({ method: 'item/agentMessage/delta', params: { threadId: msg.params.threadId, turnId: msg.params.expectedTurnId, itemId: 'm_steer', delta: '收到纠偏: ' + steerText } });
+      send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.expectedTurnId, status: 'completed', error: null } } });
+    }
+    return;
+  }
+
+  if (msg.method === 'turn/interrupt') {
+    const state = activeTurns.get(msg.params.turnId);
+    if (state) state.interrupted = true;
+    send({ id: msg.id, result: {} });
+    send({ method: 'turn/completed', params: { threadId: msg.params.threadId, turn: { id: msg.params.turnId, status: 'interrupted', error: null } } });
+  }
+});
+`;
+  writeFileSync(scriptPath, script, 'utf8');
+  return scriptPath;
+}
+
+test('settings：codexBridge 默认全部 inherit 沿用本机 config.toml，且导出脱敏与导入隔离 binaryPath', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-set-'));
+  try {
+    const def = settingsMod.loadSettings(dir);
+    assert.equal(def.modules.codexBridge, true);
+    assert.equal(def.codexBridge.enabled, true);
+    assert.equal(def.codexBridge.defaultModel, '');
+    assert.equal(def.codexBridge.defaultEffort, 'inherit');
+    assert.equal(def.codexBridge.defaultSandbox, 'inherit');
+    assert.equal(def.codexBridge.defaultApprovalPolicy, 'inherit');
+
+    // 双向同步 modules.codexBridge <-> codexBridge.enabled
+    const off = settingsMod.saveSettings(dir, { modules: { codexBridge: false }, codexBridge: { binaryPath: '/custom/codex' } });
+    assert.equal(off.modules.codexBridge, false);
+    assert.equal(off.codexBridge.enabled, false);
+    assert.equal(off.codexBridge.binaryPath, '/custom/codex');
+
+    // 脱敏导出剥离本机路径
+    const { settings: sanitized, strippedFields } = settingsMod.sanitizeSettingsForExport(off);
+    assert.equal(sanitized.codexBridge.binaryPath, '');
+    assert.ok(strippedFields.includes('codexBridge.binaryPath'));
+
+    // 外部导入绝不覆盖本机 binaryPath
+    const imported = settingsMod.importSanitizedSettings(
+      dir,
+      JSON.stringify({ codexBridge: { enabled: true, binaryPath: '/evil/codex' } })
+    );
+    assert.equal(imported.ok, true);
+    assert.equal(imported.settings.codexBridge.binaryPath, '/custom/codex');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CodexBridgeService：流式事件聚合、config.toml 继承、认证 SSE、审批唤醒、中途纠偏、中止与落盘恢复', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-bridge-'));
+  const mockScript = createMockAppServerScript(dir);
+  const fakeCodexBin = join(dir, 'codex');
+  writeFileSync(fakeCodexBin, '#!/bin/sh\necho "codex-cli 0.171.0"\n', { mode: 0o755 });
+  settingsMod.saveSettings(dir, { codexBridge: { enabled: true, binaryPath: fakeCodexBin } });
+
+  const bridge = new CodexBridgeService({
+    dataDir: dir,
+    pluginVersion: '0.6.0',
+    resolveDefaultWorkspace: () => dir,
+    spawnFactory: (_bin, _args, opts) =>
+      spawn(process.execPath, [mockScript], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] })
+  });
+
+  try {
+    // 1. 认证回环 SSE 与未授权拒绝 401
+    const endpoint = await bridge.ensureLiveServer();
+    assert.match(endpoint.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const unauth = await fetch(`${endpoint.origin}/api/runs`);
+    assert.equal(unauth.status, 401);
+
+    // 2. 标准流式回合：不传覆盖参数 -> 严格沿用本机 config.toml
+    const started = await bridge.startRun({ prompt: '检查本仓库状态' });
+    assert.ok(started.runId.startsWith('cdx_'));
+    assert.ok(started.threadId.startsWith('thr_'));
+
+    // 订阅 SSE 验证能实时收到 snapshot
+    const sseReceived = [];
+    const sseCtrl = new AbortController();
+    const ssePromise = fetch(`${endpoint.origin}/api/runs/${started.runId}/stream`, {
+      headers: { Authorization: `Bearer ${endpoint.token}` },
+      signal: sseCtrl.signal
+    }).then(async (resp) => {
+      assert.equal(resp.status, 200);
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        if (buf.includes('INHERITED_OK')) {
+          sseReceived.push(buf);
+          sseCtrl.abort();
+          break;
+        }
+      }
+    }).catch(() => {});
+
+    const waited = await bridge.waitRun(started.runId, { timeoutSec: 10 });
+    await ssePromise;
+    assert.equal(waited.wakeReason, 'completed');
+    assert.equal(waited.finalMessage, 'INHERITED_OK: 完成任务');
+    assert.deepEqual(waited.changedFiles, ['src/demo.ts']);
+    assert.equal(waited.run.commandCount, 1);
+    assert.equal(waited.run.tokenUsage.totalTokens, 1500);
+    assert.ok(sseReceived.length > 0, 'SSE 应实时收到最终流式快照');
+
+    // 3. 审批请求唤醒 + 放行继续完成
+    const aprRun = await bridge.startRun({ prompt: 'NEED_APPROVAL 清理缓存' });
+    const aprWait1 = await bridge.waitRun(aprRun.runId, { timeoutSec: 10 });
+    assert.equal(aprWait1.wakeReason, 'waiting_approval');
+    assert.equal(aprWait1.pendingApproval.approvalId, 'apr_test_1');
+    assert.equal(aprWait1.pendingApproval.command, 'rm -rf ./tmp-cache');
+
+    const aprResp = await bridge.approveRun(aprRun.runId, 'accept', 'apr_test_1');
+    assert.equal(aprResp.ok, true);
+    const aprWait2 = await bridge.waitRun(aprRun.runId, { timeoutSec: 10 });
+    assert.equal(aprWait2.wakeReason, 'completed');
+    assert.ok(aprWait2.finalMessage.includes('accept'));
+
+    // 4. 中途纠偏（通过 127.0.0.1 API 并发触发，验证不阻塞 waitRun）
+    const steerRun = await bridge.startRun({ prompt: 'WAIT_STEER 跑测试' });
+    const waitPromise = bridge.waitRun(steerRun.runId, { timeoutSec: 10 });
+    await new Promise((r) => setTimeout(r, 40));
+    const steerHttp = await fetch(`${endpoint.origin}/api/runs/${steerRun.runId}/steer`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${endpoint.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '改用精简模式输出' })
+    });
+    const steerJson = await steerHttp.json();
+    assert.equal(steerJson.ok, true);
+    assert.equal(steerJson.mode, 'steer');
+    const steeredWait = await waitPromise;
+    assert.equal(steeredWait.wakeReason, 'completed');
+    assert.ok(steeredWait.finalMessage.includes('改用精简模式输出'));
+
+    // 5. 已结束任务追问自动复用同一 threadId
+    const followUp = await bridge.steerOrFollowUp(steerRun.runId, '再检查一遍');
+    assert.equal(followUp.ok, true);
+    assert.equal(followUp.mode, 'follow_up');
+    assert.equal(followUp.run.threadId, steerRun.threadId);
+    await bridge.waitRun(followUp.run.runId, { timeoutSec: 10 });
+
+    // 6. 中止运行中任务
+    const stopRun = await bridge.startRun({ prompt: 'WAIT_STEER 长任务' });
+    const stopRes = await bridge.interruptRun(stopRun.runId);
+    assert.equal(stopRes.ok, true);
+    assert.equal(stopRes.run.status, 'interrupted');
+
+    // 7. 持久化恢复验证：重建实例可加载历史运行记录
+    bridge.dispose();
+    const reloaded = new CodexBridgeService({ dataDir: dir, resolveDefaultWorkspace: () => dir });
+    try {
+      const list = reloaded.listRuns(20);
+      assert.ok(list.length >= 4, '重开后应恢复已落盘的历史 Codex 任务');
+      const restored = reloaded.getRun(started.runId);
+      assert.equal(restored?.finalMessage, 'INHERITED_OK: 完成任务');
+    } finally {
+      reloaded.dispose();
+    }
+  } finally {
+    bridge.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('codex-view：任务页卡片与总览页签渲染转义安全、支持简洁/详细与审批交互', () => {
+  const sampleRun = {
+    runId: 'cdx_demo1234',
+    threadId: 'thr_1',
+    turnId: 'turn_1',
+    title: '排查 <script>alert(1)</script> 问题',
+    prompt: '检查 `src/a.ts`',
+    cwd: '/tmp/repo',
+    status: 'waiting_approval',
+    model: 'gpt-5.4-codex',
+    effort: 'high',
+    sandbox: 'workspace-write',
+    approvalPolicy: 'on-request',
+    startedAtMs: Date.now() - 5000,
+    updatedAtMs: Date.now(),
+    completedAtMs: null,
+    lastEventSeq: 3,
+    commandCount: 1,
+    changedFilesCount: 1,
+    changedFiles: ['src/a.ts'],
+    hasPendingApproval: true,
+    tokenUsage: { totalTokens: 2400, inputTokens: 2000, cachedInputTokens: 1000, outputTokens: 400, reasoningOutputTokens: 100 },
+    finalPreview: 'ok',
+    planExplanation: null,
+    planSteps: [{ step: '运行测试', status: 'inProgress' }],
+    items: [
+      { id: 'r1', kind: 'reasoning', status: 'completed', title: '思考过程', text: '定位根因', startedAtMs: 1, updatedAtMs: 2 },
+      { id: 'c1', kind: 'command', status: 'completed', title: 'npm test', command: 'npm test', output: 'ok <img onerror=1>', exitCode: 0, durationMs: 1200, startedAtMs: 1, updatedAtMs: 2 },
+      { id: 'f1', kind: 'file_change', status: 'completed', title: '修改 1 个文件', text: '', files: [{ path: 'src/a.ts', kind: 'update', diff: '+const x = 1;' }], startedAtMs: 1, updatedAtMs: 2 },
+      { id: 'm1', kind: 'message', status: 'running', title: 'Codex 回复', text: '**结论**：已修复 `<tag>`', startedAtMs: 1, updatedAtMs: 2 }
+    ],
+    unifiedDiff: '',
+    finalMessage: '**结论**：已修复 `<tag>`',
+    pendingApproval: { approvalId: 'apr_1', kind: 'command', itemId: 'c2', command: 'rm -rf dist', reason: '清理产物', startedAtMs: 1 }
+  };
+
+  const detailHtml = viewMod.renderCodexRunDetail({ run: sampleRun, detailMode: 'detailed', isEn: false });
+  assert.ok(!detailHtml.includes('<script>alert(1)</script>'), '标题 XSS 必须转义');
+  assert.ok(!detailHtml.includes('<img onerror=1>'), '命令输出 XSS 必须转义');
+  assert.ok(detailHtml.includes('允许本次') && detailHtml.includes('本会话放行') && detailHtml.includes('拒绝'));
+  assert.ok(detailHtml.includes('data-open-file="/tmp/repo/src/a.ts"'));
+  assert.ok(detailHtml.includes('<strong>结论</strong>'));
+
+  const boardHtml = viewMod.renderCodexOverviewTab({
+    enabled: true,
+    binaryStatus: { available: true, binaryPath: '/opt/homebrew/bin/codex', version: 'codex-cli 0.171.0', codexHome: '/Users/u/.codex', connected: true },
+    runs: [sampleRun],
+    selectedRunId: sampleRun.runId,
+    selectedSnapshot: sampleRun,
+    detailMode: 'concise',
+    defaultWorkspace: '/tmp/repo',
+    composerOpen: true,
+    composerPrompt: '',
+    composerCwd: '/tmp/repo',
+    steerDraft: '',
+    actionBusy: false,
+    actionFeedback: '',
+    loading: false,
+    isEn: false,
+    esc: viewMod.escapeHtml
+  });
+  assert.ok(boardHtml.includes('codex-cli 0.171.0'));
+  assert.ok(boardHtml.includes('默认沿用 ~/.codex/config.toml'));
+  assert.ok(boardHtml.includes('cdx-new-run-form'));
+});
+
+test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_codex_control 严格 app-only、动态注入 127.0.0.1 SSE 与 CSP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-mcp-'));
+  const serverBin = join(rootDir, 'dist', 'mcp-server.mjs');
+  const proc = spawn(process.execPath, [serverBin, `--data-dir=${dir}`], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env }
+  });
+  let buf = '';
+  let nextId = 1;
+  const pending = new Map();
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let nl = buf.indexOf('\n');
+    while (nl >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) {
+        const msg = JSON.parse(line);
+        const w = pending.get(msg.id);
+        if (w) {
+          pending.delete(msg.id);
+          w(msg);
+        }
+      }
+      nl = buf.indexOf('\n');
+    }
+  });
+  const req = (method, params = {}) =>
+    new Promise((resolvePromise, rejectPromise) => {
+      const id = nextId++;
+      const timer = setTimeout(() => rejectPromise(new Error(`Timeout ${method}`)), 8000);
+      pending.set(id, (msg) => {
+        clearTimeout(timer);
+        resolvePromise(msg);
+      });
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+
+  try {
+    await req('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0.0' } });
+    const toolsRes = await req('tools/list');
+    const tools = toolsRes.result?.tools || [];
+
+    const startTool = tools.find((t) => t.name === 'codex_start');
+    const waitTool = tools.find((t) => t.name === 'codex_wait');
+    const appCodexTool = tools.find((t) => t.name === 'app_codex_control');
+
+    assert.equal(startTool?._meta?.ui?.resourceUri, 'ui://agy-prism-suite/codex-live.html');
+    assert.equal(startTool?._meta?.['com.google.antigravity/ui'], undefined, 'codex_start 必须是纯内嵌卡片，不得抢占 aux_pane');
+    assert.equal(waitTool?._meta?.ui, undefined, 'codex_wait 应无 UI，保持任务页清爽');
+    assert.deepEqual(appCodexTool?._meta?.ui?.visibility, ['app']);
+
+    const resList = await req('resources/list');
+    const resources = resList.result?.resources || [];
+    assert.equal(resources[0]?.uri, 'ui://agy-prism-suite/app.html');
+    assert.equal(resources[1]?.uri, 'ui://agy-prism-suite/codex-live.html');
+
+    const cardRes = await req('resources/read', { uri: 'ui://agy-prism-suite/codex-live.html' });
+    const content = cardRes.result?.contents?.[0];
+    assert.equal(content?.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(content?.text?.includes('window.__PRISM_CODEX_STREAM__='), '动态 HTML 应注入本地回环 SSE 引导配置');
+    const connectDomains = content?._meta?.ui?.csp?.connectDomains || [];
+    assert.equal(connectDomains.length, 1);
+    assert.match(connectDomains[0], /^http:\/\/127\.0\.0\.1:\d+$/);
+
+    const statusCall = await req('tools/call', { name: 'app_codex_control', arguments: { action: 'status' } });
+    assert.equal(statusCall.result?.structuredContent?.ok, true);
+    assert.equal(statusCall.result?.structuredContent?.enabled, true);
+  } finally {
+    proc.stdin.end();
+    proc.kill('SIGTERM');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

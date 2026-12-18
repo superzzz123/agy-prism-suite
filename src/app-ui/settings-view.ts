@@ -270,7 +270,8 @@ function getCoreModuleItems(s: OverviewPayload['settings'], ctx?: SettingsExtraC
   return [
     { key: 'modules.quotaMonitor', label: tc('quota'), meta: tc('quotaDesc'), checked: s.modules.quotaMonitor, kw: '额度监控 quota limit reset' },
     { key: 'modules.usageDashboard', label: tc('usage'), meta: tc('usageDesc'), checked: s.modules.usageDashboard, kw: '用量 热力图 usage heatmap dashboard' },
-    { key: 'modules.compactRehydrate', label: tc('compact'), meta: tc('compactDesc'), checked: s.modules.compactRehydrate, kw: '压缩 续接 compact resume rehydrate' }
+    { key: 'modules.compactRehydrate', label: tc('compact'), meta: tc('compactDesc'), checked: s.modules.compactRehydrate, kw: '压缩 续接 compact resume rehydrate' },
+    { key: 'modules.codexBridge', label: tc('codexBridge'), meta: tc('codexBridgeDesc'), checked: s.modules.codexBridge, kw: 'codex 协同 实时 输出 任务 live stream app-server' }
   ];
 }
 
@@ -1117,7 +1118,7 @@ export function renderSettingsModuleGrid(
   const activeUxEnabled = d.enabled ? uxEnabled : 0;
   const perfEnabled = PERFORMANCE_ITEMS.filter(([key]) => s.performance?.[key]).length;
   const fastToolCount = Object.values(fs.tools).filter(Boolean).length;
-  const coreEnabled = s.modules.quotaMonitor || s.modules.usageDashboard || s.modules.compactRehydrate;
+  const coreEnabled = s.modules.quotaMonitor || s.modules.usageDashboard || s.modules.compactRehydrate || s.modules.codexBridge;
   const resolvedAt = resolveCliModelAndEffort(at.model, at.effort);
   const up = data.agyFastUpstream;
   const atPresetLoc = getAutoTitleRuleLocalized(getAutoTitleRulePreset(at.rulePreset), locale);
@@ -1175,7 +1176,7 @@ export function renderSettingsModuleGrid(
       icon: 'activity',
       title: st('set.search.core'),
       summary: st('set.home.modCoreSummary', {
-        core: [s.modules.quotaMonitor, s.modules.usageDashboard, s.modules.compactRehydrate].filter(Boolean).length,
+        core: [s.modules.quotaMonitor, s.modules.usageDashboard, s.modules.compactRehydrate, s.modules.codexBridge].filter(Boolean).length,
         perf: perfEnabled,
         perfTotal: PERFORMANCE_ITEMS.length
       }),
@@ -2762,7 +2763,7 @@ ${renderPsPageHeader(st('set.search.core'), st('set.core.subtitle'), '', esc)}
 ${renderPerformanceSettings(data, esc, coreCtx)}
 
 <div class="ps-stack-8">
-${renderPsSectionLabel(st('set.core.modulesSection'), st('set.common.enabledRatio', { count: enabledCount, total: 3 }), esc)}
+${renderPsSectionLabel(st('set.core.modulesSection'), st('set.common.enabledRatio', { count: enabledCount, total: items.length }), esc)}
 ${renderPsPanelCard(
           items
             .map((item, idx) =>

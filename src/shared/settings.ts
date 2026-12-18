@@ -16,6 +16,9 @@ import type {
   AutoTitleEffort,
   AutoTitleRuleMode,
   AutoTitleRulePresetId,
+  CodexApprovalPolicy,
+  CodexReasoningEffort,
+  CodexSandboxMode,
   FastEditsFormatMode,
   FastUpstreamChannel,
   MascotSpecies,
@@ -63,7 +66,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     autoTitle: true,
     fastTools: true,
     sessionSearch: true,
-    compactRehydrate: true
+    compactRehydrate: true,
+    codexBridge: true
   },
   autoTitle: {
     enabled: true,
@@ -90,6 +94,17 @@ export const DEFAULT_SETTINGS: PluginSettings = {
       readSlices: true,
       runChecks: true
     }
+  },
+  codexBridge: {
+    enabled: true,
+    binaryPath: '',
+    defaultModel: '',
+    defaultEffort: 'inherit',
+    defaultSandbox: 'inherit',
+    defaultApprovalPolicy: 'inherit',
+    waitTimeoutSec: 600,
+    idleTimeoutSec: 300,
+    maxHistoryRuns: 60
   },
   localization: {
     enabled: true,
@@ -385,6 +400,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const atRaw = asRecord(obj.autoTitle);
   const fsRaw = asRecord(obj.fastSuite);
   const fsToolsRaw = asRecord(fsRaw.tools);
+  const cbRaw = asRecord(obj.codexBridge);
   const locRaw = asRecord(obj.localization);
   const dmRaw = asRecord(obj.defaultModel);
   const q = asRecord(obj.quota);
@@ -397,13 +413,16 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const agyCliRaw = asRecord(obj.agyCli);
   const l2 = asRecord(obj.layer2Cdp);
 
-  // 与旧字段 modules.fastTools / modules.autoTitle 保持双向兼容
+  // 与旧字段 modules.fastTools / modules.autoTitle / modules.codexBridge 保持双向兼容
   const fastEnabled = typeof fsRaw.enabled === 'boolean'
     ? fsRaw.enabled
     : bool(mod, 'fastTools', d.modules.fastTools);
   const autoTitleEnabled = typeof atRaw.enabled === 'boolean'
     ? atRaw.enabled
     : bool(mod, 'autoTitle', d.modules.autoTitle);
+  const codexBridgeEnabled = typeof cbRaw.enabled === 'boolean'
+    ? cbRaw.enabled
+    : bool(mod, 'codexBridge', d.modules.codexBridge);
 
   const customPrompt = normalizeCustomPrompt(atRaw.customPrompt);
   const fallbackSpecies = normalizeMascotSpecies(l2.mascotSpecies);
@@ -439,7 +458,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
       autoTitle: autoTitleEnabled,
       fastTools: fastEnabled,
       sessionSearch: bool(mod, 'sessionSearch', d.modules.sessionSearch),
-      compactRehydrate: bool(mod, 'compactRehydrate', d.modules.compactRehydrate)
+      compactRehydrate: bool(mod, 'compactRehydrate', d.modules.compactRehydrate),
+      codexBridge: codexBridgeEnabled
     },
     autoTitle: {
       enabled: autoTitleEnabled,
@@ -466,6 +486,29 @@ export function mergeSettings(raw: unknown): PluginSettings {
         readSlices: bool(fsToolsRaw, 'readSlices', d.fastSuite.tools.readSlices),
         runChecks: bool(fsToolsRaw, 'runChecks', d.fastSuite.tools.runChecks)
       }
+    },
+    codexBridge: {
+      enabled: codexBridgeEnabled,
+      binaryPath: typeof cbRaw.binaryPath === 'string' ? cbRaw.binaryPath.trim().slice(0, 512) : d.codexBridge.binaryPath,
+      defaultModel: typeof cbRaw.defaultModel === 'string' ? cbRaw.defaultModel.trim().slice(0, 120) : d.codexBridge.defaultModel,
+      defaultEffort: oneOf(
+        cbRaw.defaultEffort,
+        ['inherit', 'low', 'medium', 'high', 'xhigh'] as const satisfies readonly CodexReasoningEffort[],
+        d.codexBridge.defaultEffort
+      ),
+      defaultSandbox: oneOf(
+        cbRaw.defaultSandbox,
+        ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] as const satisfies readonly CodexSandboxMode[],
+        d.codexBridge.defaultSandbox
+      ),
+      defaultApprovalPolicy: oneOf(
+        cbRaw.defaultApprovalPolicy,
+        ['inherit', 'untrusted', 'on-request', 'never'] as const satisfies readonly CodexApprovalPolicy[],
+        d.codexBridge.defaultApprovalPolicy
+      ),
+      waitTimeoutSec: clampInt(cbRaw.waitTimeoutSec, d.codexBridge.waitTimeoutSec, 60, 1800),
+      idleTimeoutSec: clampInt(cbRaw.idleTimeoutSec, d.codexBridge.idleTimeoutSec, 60, 900),
+      maxHistoryRuns: clampInt(cbRaw.maxHistoryRuns, d.codexBridge.maxHistoryRuns, 10, 200)
     },
     localization: {
       enabled: bool(locRaw, 'enabled', d.localization.enabled),
@@ -630,6 +673,7 @@ export function saveSettings(
   const patchAutoTitle = asRecord(patchObj.autoTitle);
   const patchFast = asRecord(patchObj.fastSuite);
   const patchFastTools = asRecord(patchFast.tools);
+  const patchCodex = asRecord(patchObj.codexBridge);
   const patchTel = asRecord(patchObj.telemetry);
   const patchOverrides =
     patchTel.cacheTtlOverridesSec && typeof patchTel.cacheTtlOverridesSec === 'object' && !Array.isArray(patchTel.cacheTtlOverridesSec)
@@ -638,13 +682,16 @@ export function saveSettings(
   const patchNotif = asRecord(patchObj.notifications);
   const patchL2 = asRecord(patchObj.layer2Cdp);
 
-  // 保证 modules.fastTools <-> fastSuite.enabled 及 modules.autoTitle <-> autoTitle.enabled 双向同步
+  // 保证 modules.fastTools <-> fastSuite.enabled、modules.autoTitle <-> autoTitle.enabled、modules.codexBridge <-> codexBridge.enabled 双向同步
   const resolvedFastEnabled = typeof patchFast.enabled === 'boolean'
     ? patchFast.enabled
     : bool(patchMod, 'fastTools', current.fastSuite.enabled);
   const resolvedAutoTitleEnabled = typeof patchAutoTitle.enabled === 'boolean'
     ? patchAutoTitle.enabled
     : bool(patchMod, 'autoTitle', current.autoTitle.enabled);
+  const resolvedCodexEnabled = typeof patchCodex.enabled === 'boolean'
+    ? patchCodex.enabled
+    : bool(patchMod, 'codexBridge', current.codexBridge.enabled);
 
   let resolvedAutoTitleRuleMode = current.autoTitle.ruleMode;
   if (patchAutoTitle.ruleMode === 'preset' || patchAutoTitle.ruleMode === 'custom') {
@@ -682,13 +729,18 @@ export function saveSettings(
 
   const next = mergeSettings({
     appearance: mergeSec(current.appearance, patchObj.appearance),
-    modules: { ...current.modules, ...patchMod, autoTitle: resolvedAutoTitleEnabled, fastTools: resolvedFastEnabled },
+    modules: { ...current.modules, ...patchMod, autoTitle: resolvedAutoTitleEnabled, fastTools: resolvedFastEnabled, codexBridge: resolvedCodexEnabled },
     autoTitle: { ...current.autoTitle, ...patchAutoTitle, enabled: resolvedAutoTitleEnabled, ruleMode: resolvedAutoTitleRuleMode },
     fastSuite: {
       ...current.fastSuite,
       ...patchFast,
       enabled: resolvedFastEnabled,
       tools: { ...current.fastSuite.tools, ...patchFastTools }
+    },
+    codexBridge: {
+      ...current.codexBridge,
+      ...patchCodex,
+      enabled: resolvedCodexEnabled
     },
     localization: mergeSec(current.localization, patchObj.localization),
     defaultModel: mergeSec(current.defaultModel, patchObj.defaultModel),
@@ -732,7 +784,7 @@ export function saveSettings(
 export const SETTINGS_BUNDLE_SCHEMA = 'agy-prism-suite-settings-v1';
 const MAX_IMPORT_BYTES = 256 * 1024;
 export const KNOWN_SETTING_SECTIONS = [
-  'appearance', 'modules', 'autoTitle', 'fastSuite', 'localization', 'defaultModel',
+  'appearance', 'modules', 'autoTitle', 'fastSuite', 'codexBridge', 'localization', 'defaultModel',
   'quota', 'telemetry', 'notifications', 'updates', 'agyCli', 'layer2Cdp',
   'performance', 'workspaceUx'
 ] as const;
@@ -776,6 +828,10 @@ export function sanitizeSettingsForExport(current: PluginSettings): {
       cloned.autoTitle.customPrompt = safePrompt;
       strippedFields.push('autoTitle.customPrompt');
     }
+  }
+  if (cloned.codexBridge.binaryPath) {
+    cloned.codexBridge.binaryPath = '';
+    strippedFields.push('codexBridge.binaryPath');
   }
   return { settings: cloned, strippedFields };
 }
@@ -836,6 +892,7 @@ export function importSanitizedSettings(
     cleaned.notifications.webhookProvider = current.notifications.webhookProvider;
     cleaned.updates.repoUrl = current.updates.repoUrl;
     cleaned.fastSuite.upstreamRepo = current.fastSuite.upstreamRepo;
+    cleaned.codexBridge.binaryPath = current.codexBridge.binaryPath;
     const saved = saveSettings(dataDir, cleaned, { replaceCacheTtlOverrides: true });
     return { ok: true, settings: saved };
   } catch (err) {

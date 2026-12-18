@@ -68,6 +68,144 @@ export interface AgyCliSettings {
   deferredAtMs: number;
 }
 
+export type CodexSandboxMode = 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access';
+export type CodexApprovalPolicy = 'inherit' | 'untrusted' | 'on-request' | 'never';
+export type CodexReasoningEffort = 'inherit' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface CodexBridgeSettings {
+  enabled: boolean;
+  /** 可选自定义 codex 可执行文件路径；留空自动探测本机安装 */
+  binaryPath: string;
+  /** 留空沿用 ~/.codex/config.toml 默认模型 */
+  defaultModel: string;
+  /** inherit 表示沿用 ~/.codex/config.toml 推理强度 */
+  defaultEffort: CodexReasoningEffort;
+  /** inherit 表示沿用 ~/.codex/config.toml 沙箱策略 */
+  defaultSandbox: CodexSandboxMode;
+  /** inherit 表示沿用 ~/.codex/config.toml 审批策略 */
+  defaultApprovalPolicy: CodexApprovalPolicy;
+  /** 单次等待上限（秒，60..1800） */
+  waitTimeoutSec: number;
+  /** 静默无事件看门狗（秒，60..900） */
+  idleTimeoutSec: number;
+  /** 本地保留的最大历史运行条数（10..200） */
+  maxHistoryRuns: number;
+}
+
+export type CodexRunStatus =
+  | 'starting'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'interrupted';
+
+export type CodexTimelineItemKind =
+  | 'reasoning'
+  | 'plan'
+  | 'command'
+  | 'file_change'
+  | 'message'
+  | 'tool'
+  | 'steer'
+  | 'approval'
+  | 'error';
+
+export interface CodexFileChangeEntry {
+  path: string;
+  kind: 'add' | 'delete' | 'update';
+  movePath?: string | null;
+  diff: string;
+}
+
+export interface CodexTimelineItem {
+  id: string;
+  kind: CodexTimelineItemKind;
+  status: 'running' | 'completed' | 'failed' | 'declined';
+  title: string;
+  text: string;
+  command?: string;
+  cwd?: string;
+  output?: string;
+  outputTruncated?: boolean;
+  exitCode?: number | null;
+  durationMs?: number | null;
+  files?: CodexFileChangeEntry[];
+  startedAtMs: number;
+  updatedAtMs: number;
+  completedAtMs?: number | null;
+}
+
+export interface CodexPlanStepItem {
+  step: string;
+  status: 'pending' | 'inProgress' | 'completed' | string;
+}
+
+export interface CodexPendingApproval {
+  approvalId: string;
+  kind: 'command' | 'file_change' | 'user_input';
+  itemId: string;
+  command?: string | null;
+  cwd?: string | null;
+  reason?: string | null;
+  grantRoot?: string | null;
+  questions?: Array<{ id: string; header?: string; question: string; options?: Array<{ label: string; description?: string }> }>;
+  startedAtMs: number;
+}
+
+export interface CodexTokenUsage {
+  totalTokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  modelContextWindow?: number | null;
+}
+
+export interface CodexBinaryStatus {
+  available: boolean;
+  binaryPath: string;
+  version: string;
+  codexHome: string;
+  connected: boolean;
+  error?: string;
+}
+
+export interface CodexRunSummary {
+  runId: string;
+  threadId: string;
+  turnId: string | null;
+  parentRunId?: string | null;
+  title: string;
+  prompt: string;
+  cwd: string;
+  status: CodexRunStatus;
+  model: string;
+  effort: string;
+  sandbox: string;
+  approvalPolicy: string;
+  startedAtMs: number;
+  updatedAtMs: number;
+  completedAtMs: number | null;
+  lastEventSeq: number;
+  commandCount: number;
+  changedFilesCount: number;
+  changedFiles: string[];
+  hasPendingApproval: boolean;
+  tokenUsage: CodexTokenUsage | null;
+  finalPreview: string;
+  errorMessage?: string | null;
+}
+
+export interface CodexRunSnapshot extends CodexRunSummary {
+  planExplanation: string | null;
+  planSteps: CodexPlanStepItem[];
+  items: CodexTimelineItem[];
+  unifiedDiff: string;
+  finalMessage: string;
+  pendingApproval: CodexPendingApproval | null;
+}
+
 export interface PluginUpdateSettings {
   channel: PluginUpdateChannel;
   repoUrl: string;
@@ -474,9 +612,11 @@ export interface PluginSettings {
     fastTools: boolean;
     sessionSearch: boolean;
     compactRehydrate: boolean;
+    codexBridge: boolean;
   };
   autoTitle: AutoTitleSettings;
   fastSuite: FastSuiteSettings;
+  codexBridge: CodexBridgeSettings;
   localization: LocalizationSettings;
   defaultModel: {
     enabled: boolean;

@@ -129,6 +129,7 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
   ["tab.", [
     ["overview","全局总览","全域總覽","Global Overview"],
     ["defaultModel","默认模型","Default Model"],
+    ["codex","Codex 协同","Codex 協同","Codex Live"],
     ["search","会话中心","Session Center"],
     ["settings","偏好设置","Preferences"],
   ]],
@@ -525,6 +526,8 @@ const RAW_PLUGIN_UI_GROUPS: readonly RawPluginUiGroup[] = [
     ["mod.usageDesc","汇总桌面与终端历史","Aggregate desktop and CLI history"],
     ["mod.compact","压缩后自动续接","Auto-resume after compaction"],
     ["mod.compactDesc","恢复压缩前的关键上下文","Restore key context after compaction"],
+    ["mod.codexBridge","Codex 实时协同","Codex Live Bridge"],
+    ["mod.codexBridgeDesc","在任务页实时输出本机 Codex 过程，默认沿用 ~/.codex/config.toml","Stream local Codex progress live in task pages; inherits ~/.codex/config.toml by default"],
     ["thresholdSection","预警阈值","Alert thresholds"],
     ["lowQuota","低额度预警阈值","Low quota threshold"],
     ["lowQuotaDesc","低于此值时提醒","Alert when remaining quota drops below"],

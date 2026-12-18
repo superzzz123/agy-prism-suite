@@ -83,9 +83,20 @@ async function main() {
     sourcemap: false
   });
 
-  // 3. 构建净室光学棱镜 MCP App 前端并内联为单文件 HTML（满足默认 CSP）
+  // 3. 构建净室光学棱镜 MCP App 前端与任务页内嵌 Codex 实时卡片，均内联为单文件 HTML（满足默认 CSP）
   const uiResult = await build({
     entryPoints: [resolve(rootDir, 'src/app-ui/app.ts')],
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    charset: 'utf8',
+    format: 'esm',
+    target: 'es2022',
+    minify: true,
+    sourcemap: false
+  });
+  const codexUiResult = await build({
+    entryPoints: [resolve(rootDir, 'src/app-ui/codex-live.ts')],
     bundle: true,
     write: false,
     platform: 'browser',
@@ -98,7 +109,8 @@ async function main() {
 
   const localeAssetsPromise = buildBuiltinLocaleAssets();
   const cssRaw = readFileSync(resolve(rootDir, 'src/app-ui/styles.css'), 'utf8');
-  const hasViolations = auditTopLevelHasSelectors(cssRaw);
+  const codexCssRaw = readFileSync(resolve(rootDir, 'src/app-ui/codex-live.css'), 'utf8');
+  const hasViolations = [...auditTopLevelHasSelectors(cssRaw), ...auditTopLevelHasSelectors(codexCssRaw)];
   if (hasViolations.length > 0) {
     throw new Error(
       `[build] 检测到高开销顶层 :has() 选择器 (${hasViolations.length} 处): ` +
@@ -106,10 +118,12 @@ async function main() {
     );
   }
   const { css: cssFlattened, flattenedRules } = flattenTopLevelIsSelectors(cssRaw);
-  const [, , cssResult] = await Promise.all([
+  const { css: codexCssFlattened } = flattenTopLevelIsSelectors(codexCssRaw);
+  const [, , cssResult, codexCssResult] = await Promise.all([
     nodeBuildPromise,
     localeAssetsPromise,
-    transform(cssFlattened, { loader: 'css', minify: true })
+    transform(cssFlattened, { loader: 'css', minify: true }),
+    transform(codexCssFlattened, { loader: 'css', minify: true })
   ]);
   if (flattenedRules > 0) {
     console.log(`[build] css-flatten: flattened ${flattenedRules} top-level :is() rule(s), 0 top-level :has() violations`);
@@ -141,6 +155,25 @@ async function main() {
   const htmlOut = resolve(distDir, 'app.html');
   writeFileSync(htmlOut, html, 'utf8');
 
+  const safeCodexJs = codexUiResult.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
+  const safeCodexCss = codexCssResult.code.replace(/<\/style>/gi, '<\\/style>');
+  const codexHtml = `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Codex Live</title>
+  <style>${safeCodexCss}</style>
+</head>
+<body>
+  <div id="codex-live-root"></div>
+  <script type="module">${safeCodexJs}</script>
+</body>
+</html>
+`;
+  writeFileSync(resolve(distDir, 'codex-live.html'), codexHtml, 'utf8');
+
   // 4. 写入轻量构建元信息，供无 .git 目录的运行时包安装识别本地版本与提交
   let buildVersion = '0.3.0';
   try {
@@ -169,6 +202,7 @@ async function main() {
     ...nodeTargets.map((t) => t.out),
     'cdp-client.js',
     'app.html',
+    'codex-live.html',
     'builtin-locale-meta.json',
     'builtin-locales.json',
     'build-meta.json'

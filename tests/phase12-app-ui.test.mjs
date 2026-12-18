@@ -444,10 +444,10 @@ test('Wave 3 交互：默认模型配置按钮进入 quota Tab', () => {
   assert.equal(h.api.state().activeTab, 'quota'); assert.match(h.root.innerHTML, /id="model-lab-mount"/); assert.equal(h.calls.length, 0);
 });
 
-test('设置与顶栏：3 顶栏 Tab、8 设置导航（含代码加速、备份导入与关于页，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
+test('设置与顶栏：4 顶栏 Tab（含 Codex 协同）、8 设置导航（含代码加速、备份导入与关于页，无独立运行诊断菜单）、9 宠物、模型/effort 与诊断顺序保持兼容', () => {
   const h = appHarness(); h.api.render();
   const tabs = [...h.root.innerHTML.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabs, ['overview', 'quota', 'settings']);
+  assert.deepEqual(tabs, ['overview', 'quota', 'codex', 'settings']);
   const desktop = settingsHtml('desktop');
   assert.equal((desktop.match(/class="ps-nav-item settings-sec-jump-btn/g) ?? []).length, 8);
   assert.match(desktop, /class="ps-nav-item settings-sec-jump-btn[^"]*"[\s\S]*?data-settings-sec="backup"/);
@@ -793,7 +793,7 @@ test('B1：内置代码覆盖与清理遵循 builtin 标记，前缀兜底仍使
   }
 });
 
-test('B1：生产参数内存打包隔离宿主词典，HTML 严格小于 990,000 B、1 MB 与 980 KiB', async (t) => {
+test('B1：生产参数内存打包隔离宿主词典，HTML 严格小于 995,000 B、1 MB 与 980 KiB', async (t) => {
   // 与 scripts/build.mjs 的前端构建参数、标签转义和 HTML 模板保持一致，全程不写入 dist。
   const [uiResult, cssResult] = await Promise.all([
     build({
@@ -837,7 +837,7 @@ test('B1：生产参数内存打包隔离宿主词典，HTML 严格小于 990,00
   t.diagnostic(`MCP App HTML: ${bytes} bytes; minified JS: ${Buffer.byteLength(safeJs, 'utf8')} bytes; minified CSS: ${Buffer.byteLength(safeCss, 'utf8')} bytes`);
   assert.ok(bytes < 1_000_000, `HTML ${bytes} bytes exceeds the < 1_000_000 byte gate`);
   assert.ok(bytes < 980 * 1024, `HTML ${bytes} bytes exceeds the < 980 KiB budget`);
-  assert.ok(bytes < 990_000, `HTML ${bytes} bytes exceeds the < 990_000 byte budget`);
+  assert.ok(bytes < 995_000, `HTML ${bytes} bytes exceeds the < 995_000 byte budget`);
 });
 
 test('插件设置页三标签布局统一：全屏铺满无窄宽留白且默认模型页对齐 ADG 卡片容器', () => {

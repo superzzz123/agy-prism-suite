@@ -9985,3 +9985,5 @@ html[data-prism-layout="aux-pane"] .ps-about-meta-strip {
 .ps-update-banner-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--accent); flex-shrink: 0; }
 .ps-update-banner-meta { font-size: 11.5px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .ps-update-banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.cdx-board-frame { width: 100%; min-height: 680px; height: calc(100vh - 116px); border: 0; border-radius: var(--radius-card); background: var(--canvas); display: block; }
