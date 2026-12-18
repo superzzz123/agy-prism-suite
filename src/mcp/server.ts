@@ -601,7 +601,8 @@ const TOOLS: McpToolDefinition[] = [
       additionalProperties: false
     },
     _meta: {
-      ui: { resourceUri: CODEX_LIVE_URI }
+      ui: { resourceUri: CODEX_LIVE_URI },
+      'ui/resourceUri': CODEX_LIVE_URI
     }
   },
   {
@@ -1786,6 +1787,10 @@ startStdioMcpServer({
               run: snap,
               theme: settings.appearance.theme,
               locale: uiLocale
+            },
+            _meta: {
+              ui: { resourceUri: CODEX_LIVE_URI },
+              'ui/resourceUri': CODEX_LIVE_URI
             }
           };
         } catch (err) {

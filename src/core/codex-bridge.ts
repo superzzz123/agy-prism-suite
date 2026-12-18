@@ -17,7 +17,9 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
-  writeFileSync
+  watch,
+  writeFileSync,
+  type FSWatcher
 } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -295,6 +297,8 @@ export async function probeCodexBinary(configuredPath = ''): Promise<CodexBinary
 export class CodexBridgeService {
   private readonly dataDir: string;
   private readonly runsDir: string;
+  private readonly liveStatePath: string;
+  private readonly actionsDir: string;
   private readonly pluginVersion: string;
   private readonly defaultWorkspaceResolver: () => string;
   private readonly resolveBoardHtml?: () => string;
@@ -327,6 +331,12 @@ export class CodexBridgeService {
   private flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private globalFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private liveFileTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingLiveRunId = '';
+  private actionsWatcher: FSWatcher | null = null;
+  private actionsPollTimer: ReturnType<typeof setInterval> | null = null;
+  private drainingActions = false;
+  private drainActionsAgain = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -339,6 +349,8 @@ export class CodexBridgeService {
   }) {
     this.dataDir = opts.dataDir;
     this.runsDir = join(opts.dataDir, 'codex-runs');
+    this.liveStatePath = join(this.runsDir, 'live-state.json');
+    this.actionsDir = join(this.runsDir, 'actions');
     this.pluginVersion = opts.pluginVersion || '0.6.0';
     this.defaultWorkspaceResolver = opts.resolveDefaultWorkspace || (() => process.cwd());
     this.resolveBoardHtml = opts.resolveBoardHtml;
@@ -354,6 +366,120 @@ export class CodexBridgeService {
     this.authToken = randomBytes(32).toString('hex');
     this.emitter.setMaxListeners(64);
     this.loadPersistedRuns();
+    this.startActionsBridgeWatcher();
+  }
+
+  private startActionsBridgeWatcher(): void {
+    try {
+      mkdirSync(this.actionsDir, { recursive: true });
+      this.actionsWatcher = watch(this.actionsDir, { persistent: false }, (_ev, filename) => {
+        if (this.disposed) return;
+        if (filename && String(filename).endsWith('.tmp')) return;
+        void this.drainPendingBridgeActions();
+      });
+      this.actionsWatcher.on('error', () => {
+        try { this.actionsWatcher?.close(); } catch { /* ignore */ }
+        this.actionsWatcher = null;
+      });
+    } catch {
+      this.actionsWatcher = null;
+    }
+    this.actionsPollTimer = setInterval(() => {
+      if (!this.disposed && (this.getActiveCount() > 0 || existsSync(this.actionsDir))) {
+        void this.drainPendingBridgeActions();
+      }
+    }, 600);
+    this.actionsPollTimer.unref?.();
+  }
+
+  private async drainPendingBridgeActions(): Promise<void> {
+    if (this.drainingActions) {
+      this.drainActionsAgain = true;
+      return;
+    }
+    this.drainingActions = true;
+    try {
+      do {
+        this.drainActionsAgain = false;
+        let files: string[];
+        try {
+          if (!existsSync(this.actionsDir)) return;
+          files = readdirSync(this.actionsDir)
+            .filter((f) => f.endsWith('.json') && !f.endsWith('.tmp'))
+            .sort();
+        } catch {
+          return;
+        }
+        for (const file of files) {
+          const fullPath = join(this.actionsDir, file);
+          let raw = '';
+          try {
+            raw = readFileSync(fullPath, 'utf8');
+            unlinkSync(fullPath);
+          } catch {
+            continue;
+          }
+          try {
+            const cmd = asObj(JSON.parse(raw));
+            const action = str(cmd.action);
+            const runId = str(cmd.runId).trim();
+            if (!runId) continue;
+            if (action === 'interrupt') {
+              await this.interruptRun(runId);
+            } else if (action === 'steer') {
+              const message = str(cmd.message).trim();
+              if (message) await this.steerOrFollowUp(runId, message);
+            } else if (action === 'approve') {
+              const decision = str(cmd.decision, 'accept') as CodexApprovalDecision;
+              const approvalId = str(cmd.approvalId).trim() || undefined;
+              const answers = cmd.answers && typeof cmd.answers === 'object' ? asObj(cmd.answers) : undefined;
+              await this.approveRun(runId, decision, approvalId, answers);
+            }
+          } catch {
+            // 忽略损坏动作文件
+          }
+        }
+      } while (this.drainActionsAgain && !this.disposed);
+    } finally {
+      this.drainingActions = false;
+    }
+  }
+
+  private writeLiveStateNow(runId: string): void {
+    if (this.liveFileTimer) {
+      clearTimeout(this.liveFileTimer);
+      this.liveFileTimer = null;
+    }
+    const snap = this.runs.get(runId);
+    if (!snap) return;
+    try {
+      mkdirSync(this.runsDir, { recursive: true });
+      const payload = {
+        updatedAtMs: Date.now(),
+        activeCount: this.getActiveCount(),
+        run: snap
+      };
+      const tmp = `${this.liveStatePath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmp, this.liveStatePath);
+    } catch {
+      // 实时文件同步失败不影响主流程
+    }
+  }
+
+  private scheduleLiveStateWrite(runId: string, immediate = false): void {
+    this.pendingLiveRunId = runId;
+    if (immediate) {
+      this.writeLiveStateNow(runId);
+      return;
+    }
+    if (this.liveFileTimer) return;
+    this.liveFileTimer = setTimeout(() => {
+      this.liveFileTimer = null;
+      const targetId = this.pendingLiveRunId || runId;
+      if (targetId) this.writeLiveStateNow(targetId);
+    }, 110);
+    this.liveFileTimer.unref?.();
   }
 
   private getBridgeSettings(): CodexBridgeSettings {
@@ -730,6 +856,7 @@ export class CodexBridgeService {
       }
       this.emitter.emit(`run:${runId}`, snap);
       this.scheduleGlobalBroadcast();
+      this.scheduleLiveStateWrite(runId, immediate);
     };
 
     if (immediate) {
@@ -1964,6 +2091,18 @@ export class CodexBridgeService {
     if (this.globalFlushTimer) {
       clearTimeout(this.globalFlushTimer);
       this.globalFlushTimer = null;
+    }
+    if (this.liveFileTimer) {
+      clearTimeout(this.liveFileTimer);
+      this.liveFileTimer = null;
+    }
+    if (this.actionsPollTimer) {
+      clearInterval(this.actionsPollTimer);
+      this.actionsPollTimer = null;
+    }
+    if (this.actionsWatcher) {
+      try { this.actionsWatcher.close(); } catch { /* ignore */ }
+      this.actionsWatcher = null;
     }
     for (const timer of this.persistTimers.values()) clearTimeout(timer);
     this.persistTimers.clear();

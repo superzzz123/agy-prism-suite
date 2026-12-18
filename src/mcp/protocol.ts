@@ -43,6 +43,7 @@ export interface McpResourceDefinition {
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: unknown;
+  _meta?: Record<string, unknown>;
   isError?: boolean;
 }
 

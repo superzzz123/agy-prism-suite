@@ -366,7 +366,9 @@ let lastHotAuroraFingerprint = '';
 let lastHotLocalizationFingerprint = '';
 let stopSettingsWatcher: (() => void) | null = null;
 let stopTaxonomyWatcher: (() => void) | null = null;
+let stopCodexLiveWatcher: (() => void) | null = null;
 let lastPushedTaxonomyStamp = '';
+let lastPushedCodexLiveStamp = '';
 let exiting = false;
 let pollInFlight = false;
 let radarAlertInFlight = false;
@@ -1100,6 +1102,30 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       } catch {
         // 预热失败静默忽略，提问时自动兜底
       }
+    }
+    if (latestSettings.modules.codexBridge !== false && latestSettings.codexBridge?.enabled !== false) {
+      setTimeout(() => {
+        const curSession = activeSessions.get(target.id);
+        if (!curSession || curSession.docGen !== docGen) return;
+        const live = readCodexLiveState(dataDir);
+        if (!live?.run) return;
+        const ctxArg = curSession.mainContextId !== null ? { contextId: curSession.mainContextId } : {};
+        try {
+          curSession.send('Runtime.evaluate', {
+            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+              type: 'codex_live_updated',
+              docGen: curSession.docGen,
+              run: live.run,
+              activeCount: live.activeCount ?? 0,
+              initialHydrate: true
+            })})`,
+            ...ctxArg,
+            silent: true
+          });
+        } catch {
+          // 忽略窗口瞬时未就绪
+        }
+      }, 900).unref?.();
     }
   });
 
@@ -2069,6 +2095,38 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         });
         return;
       }
+      case 'codex_live_action': {
+        const action = typeof body.action === 'string' ? body.action.trim() : '';
+        const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
+        if (!['steer', 'interrupt', 'approve'].includes(action) || !/^[a-zA-Z0-9_-]{4,80}$/.test(runId)) {
+          throw new Error('无效的 Codex 实时操作参数');
+        }
+        const actionsDir = join(storageDir, 'codex-runs', 'actions');
+        mkdirSync(actionsDir, { recursive: true });
+        const cmdPayload: Record<string, unknown> = {
+          action,
+          runId,
+          createdAtMs: Date.now()
+        };
+        if (typeof body.message === 'string' && body.message.trim()) {
+          cmdPayload.message = body.message.trim().slice(0, 8000);
+        }
+        if (typeof body.decision === 'string' && ['accept', 'acceptForSession', 'decline', 'cancel'].includes(body.decision)) {
+          cmdPayload.decision = body.decision;
+        }
+        if (typeof body.approvalId === 'string' && body.approvalId.trim()) {
+          cmdPayload.approvalId = body.approvalId.trim().slice(0, 128);
+        }
+        if (body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)) {
+          cmdPayload.answers = body.answers;
+        }
+        const fileName = `act_${Date.now()}_${randomUUID().slice(0, 8)}.json`;
+        const targetFile = join(actionsDir, fileName);
+        const tmpFile = `${targetFile}.${process.pid}.tmp`;
+        writeFileSync(tmpFile, `${JSON.stringify(cmdPayload)}\n`, { encoding: 'utf8', mode: 0o600 });
+        renameSync(tmpFile, targetFile);
+        return;
+      }
       default: await dispatchLegacyBridgeMessage(body as LegacyBridgeBody, ctx);
     }
   } catch (err) {
@@ -2653,6 +2711,95 @@ function watchSettingsChanges(onChange: () => void): () => void {
   return stop;
 }
 
+function readCodexLiveFileStamp(dir = dataDir): string {
+  const filePath = join(dir, 'codex-runs', 'live-state.json');
+  try {
+    const st = statSync(filePath, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return '';
+  }
+}
+
+function readCodexLiveState(dir = dataDir): { updatedAtMs: number; activeCount: number; run: Record<string, unknown> | null } | null {
+  const filePath = join(dir, 'codex-runs', 'live-state.json');
+  try {
+    if (!existsSync(filePath) || lstatSync(filePath).isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { updatedAtMs?: number; activeCount?: number; run?: Record<string, unknown> | null };
+    if (!parsed || typeof parsed !== 'object' || !parsed.run) return null;
+    return {
+      updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : Date.now(),
+      activeCount: typeof parsed.activeCount === 'number' ? parsed.activeCount : 0,
+      run: parsed.run
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 实时向全部活跃 Antigravity 任务页窗口推送本机 Codex 最新执行流快照。 */
+function pushCodexLiveToActiveSessions(force = false): boolean {
+  if (activeSessions.size === 0 || exiting) return false;
+  const settings = loadSettings(dataDir);
+  if (settings.modules.codexBridge === false || settings.codexBridge?.enabled === false) return false;
+  const nextStamp = readCodexLiveFileStamp(dataDir);
+  if (!nextStamp || (!force && nextStamp === lastPushedCodexLiveStamp)) return false;
+  const live = readCodexLiveState(dataDir);
+  if (!live?.run) return false;
+  const sharedTail = JSON.stringify({ run: live.run, activeCount: live.activeCount, initialHydrate: false }).slice(1);
+  let deliveredCount = 0;
+  let failedCount = 0;
+  for (const session of activeSessions.values()) {
+    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+    const payloadJson = `{"type":"codex_live_updated","docGen":${JSON.stringify(session.docGen)},${sharedTail}`;
+    try {
+      const sentId = session.send('Runtime.evaluate', {
+        expression: `window.__agyPrismLayer2RunAction?.(${payloadJson})`,
+        ...ctxArg,
+        silent: true
+      });
+      if (typeof sentId !== 'number' || sentId >= 0) deliveredCount++;
+      else failedCount++;
+    } catch {
+      failedCount++;
+    }
+  }
+  if (deliveredCount > 0) {
+    if (failedCount === 0) lastPushedCodexLiveStamp = nextStamp;
+    return true;
+  }
+  return false;
+}
+
+function watchCodexLiveChanges(onChange: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let watcher: ReturnType<typeof watch> | null = null;
+  let closed = false;
+  const stop = () => {
+    closed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    try { watcher?.close(); } catch { /* ignore */ }
+    watcher = null;
+  };
+  try {
+    const codexDir = join(dataDir, 'codex-runs');
+    mkdirSync(codexDir, { recursive: true });
+    watcher = watch(codexDir, (_event, filename) => {
+      if (closed || (filename != null && String(filename) !== 'live-state.json')) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!closed) onChange();
+      }, 35);
+    });
+    watcher.on('error', stop);
+  } catch {
+    stop();
+  }
+  return stop;
+}
+
 function readTaxonomyFileStamp(dir = dataDir): string {
   const filePath = join(dir, 'session-taxonomy.json');
   try {
@@ -2880,6 +3027,7 @@ function gracefulExit(reason = 'signal'): void {
   for (const timer of bgIntervals.splice(0, bgIntervals.length)) clearInterval(timer);
   stopSettingsWatcher?.(); stopSettingsWatcher = null;
   stopTaxonomyWatcher?.(); stopTaxonomyWatcher = null;
+  stopCodexLiveWatcher?.(); stopCodexLiveWatcher = null;
   if (quickRetryTimer) clearTimeout(quickRetryTimer);
   quickRetryTimer = null;
   if (initialUpdateCheckTimer) clearTimeout(initialUpdateCheckTimer);
@@ -3044,6 +3192,12 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
       pushTaxonomyUpdateToActiveSessions(false);
     } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
   });
+  lastPushedCodexLiveStamp = readCodexLiveFileStamp(dataDir);
+  stopCodexLiveWatcher = watchCodexLiveChanges(() => {
+    try {
+      pushCodexLiveToActiveSessions(false);
+    } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
+  });
   void pollLoop();
   initialUpdateCheckTimer = setTimeout(() => {
     initialUpdateCheckTimer = null;
@@ -3056,6 +3210,7 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
     }, 6000),
     setInterval(() => {
       consumeHostActionQueue();
+      pushCodexLiveToActiveSessions(false);
     }, 800),
     setInterval(() => {
       void watchActiveConversationChanges();

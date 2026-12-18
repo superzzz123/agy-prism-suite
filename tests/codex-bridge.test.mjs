@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -475,9 +475,14 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
     const appCodexTool = tools.find((t) => t.name === 'app_codex_control');
 
     assert.equal(startTool?._meta?.ui?.resourceUri, 'ui://agy-prism-suite/codex-live.html');
+    assert.equal(startTool?._meta?.['ui/resourceUri'], 'ui://agy-prism-suite/codex-live.html');
     assert.equal(startTool?._meta?.['com.google.antigravity/ui'], undefined, 'codex_start 必须是纯内嵌卡片，不得抢占 aux_pane');
     assert.equal(waitTool?._meta?.ui, undefined, 'codex_wait 应无 UI，保持任务页清爽');
     assert.deepEqual(appCodexTool?._meta?.ui?.visibility, ['app']);
+
+    const mcpConfig = JSON.parse(readFileSync(join(rootDir, 'mcp_config.json'), 'utf8'));
+    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_start?.eager, true, 'codex_start 必须配置 eager 以保证宿主内嵌 MCP App 可直达');
+    assert.equal(mcpConfig?.mcpServers?.prism?.tools?.codex_wait?.eager, true);
 
     const resList = await req('resources/list');
     const resources = resList.result?.resources || [];
@@ -500,4 +505,152 @@ test('MCP Server 端到端：codex_start 声明纯内嵌任务页卡片、app_co
     proc.kill('SIGTERM');
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Phase 2 任务页实时浮窗桥接：live-state.json 原子同步 + actions/ 文件队列执行 steer/approve/interrupt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-live-bridge-'));
+  const mockScript = createMockAppServerScript(dir);
+  const fakeCodexBin = join(dir, 'codex');
+  writeFileSync(fakeCodexBin, '#!/bin/sh\necho "codex-cli 0.171.0"\n', { mode: 0o755 });
+  settingsMod.saveSettings(dir, { codexBridge: { enabled: true, binaryPath: fakeCodexBin } });
+
+  const bridge = new CodexBridgeService({
+    dataDir: dir,
+    pluginVersion: '0.6.0',
+    resolveDefaultWorkspace: () => dir,
+    spawnFactory: (_bin, _args, opts) =>
+      spawn(process.execPath, [mockScript], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] })
+  });
+
+  try {
+    // 1. 启动等待纠偏的任务，验证 live-state.json 即时落盘
+    const run1 = await bridge.startRun({ prompt: 'WAIT_STEER 测试实时浮窗同步' });
+    const livePath = join(dir, 'codex-runs', 'live-state.json');
+    assert.equal(existsSync(livePath), true, 'startRun 后应立即生成 live-state.json 供 Sidecar 推送到任务页');
+    const live1 = JSON.parse(readFileSync(livePath, 'utf8'));
+    assert.equal(live1.run?.runId, run1.runId);
+    assert.ok(live1.activeCount >= 1);
+
+    // 2. 通过 actions/ 队列投递 steer 指令（模拟任务页 Shadow DOM 面板输入框提交）
+    const actionsDir = join(dir, 'codex-runs', 'actions');
+    mkdirSync(actionsDir, { recursive: true });
+    const wait1 = bridge.waitRun(run1.runId, { timeoutSec: 10 });
+    writeFileSync(
+      join(actionsDir, 'act_test_steer.json'),
+      JSON.stringify({ action: 'steer', runId: run1.runId, message: '从任务页浮窗发来的纠偏' }),
+      'utf8'
+    );
+    const res1 = await wait1;
+    assert.equal(res1.wakeReason, 'completed');
+    assert.ok(res1.finalMessage.includes('从任务页浮窗发来的纠偏'));
+    assert.equal(readdirSync(actionsDir).filter((f) => f.endsWith('.json')).length, 0, '已消费动作文件应及时删除');
+
+    // 3. 审批场景通过 actions/ 队列放行
+    const run2 = await bridge.startRun({ prompt: 'NEED_APPROVAL 浮窗点击允许' });
+    const aprWait = await bridge.waitRun(run2.runId, { timeoutSec: 10 });
+    assert.equal(aprWait.wakeReason, 'waiting_approval');
+    writeFileSync(
+      join(actionsDir, 'act_test_approve.json'),
+      JSON.stringify({ action: 'approve', runId: run2.runId, approvalId: 'apr_test_1', decision: 'acceptForSession' }),
+      'utf8'
+    );
+    // 等待文件队列异步消费审批动作后再 waitRun 拿到最终结果
+    for (let i = 0; i < 40 && bridge.getRun(run2.runId)?.status === 'waiting_approval'; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    const res2 = await bridge.waitRun(run2.runId, { timeoutSec: 10 });
+    assert.equal(res2.wakeReason, 'completed');
+    assert.ok(res2.finalMessage.includes('acceptForSession'));
+
+    // 4. 中止场景通过 actions/ 队列触发
+    const run3 = await bridge.startRun({ prompt: 'WAIT_STEER 浮窗点击中止' });
+    const wait3 = bridge.waitRun(run3.runId, { timeoutSec: 10 });
+    writeFileSync(
+      join(actionsDir, 'act_test_stop.json'),
+      JSON.stringify({ action: 'interrupt', runId: run3.runId }),
+      'utf8'
+    );
+    const res3 = await wait3;
+    assert.equal(res3.wakeReason, 'interrupted');
+
+    const finalLive = JSON.parse(readFileSync(livePath, 'utf8'));
+    assert.equal(finalLive.run?.runId, run3.runId);
+    assert.equal(finalLive.run?.status, 'interrupted');
+    assert.equal(finalLive.activeCount, 0);
+  } finally {
+    bridge.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2 Sidecar 桥接：dispatchLayer2BridgeMessage 校验并安全落盘 codex_live_action', async () => {
+  const prevNoAutostart = process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
+  process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = '1';
+  const sidecarMod = await import(pathToFileURL(join(rootDir, 'dist', 'cdp-sidecar.mjs')).href);
+  if (prevNoAutostart === undefined) delete process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART;
+  else process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART = prevNoAutostart;
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-sidecar-act-'));
+  try {
+    const sent = [];
+    const ctx = {
+      dataDir: dir,
+      docGen: 'doc_1',
+      mainContextId: 1,
+      getCurrentDocument: () => ({ docGen: 'doc_1', mainContextId: 1 }),
+      send: (method, params) => {
+        sent.push({ method, params });
+        return 1;
+      }
+    };
+
+    // 合法动作写入 actions/act_*.json
+    await sidecarMod.dispatchLayer2BridgeMessage(
+      {
+        type: 'codex_live_action',
+        docGen: 'doc_1',
+        action: 'steer',
+        runId: 'cdx_abc12345',
+        message: '优先修复单测'
+      },
+      ctx
+    );
+    const actionsDir = join(dir, 'codex-runs', 'actions');
+    const files = readdirSync(actionsDir).filter((f) => f.startsWith('act_') && f.endsWith('.json'));
+    assert.equal(files.length, 1);
+    const written = JSON.parse(readFileSync(join(actionsDir, files[0]), 'utf8'));
+    assert.equal(written.action, 'steer');
+    assert.equal(written.runId, 'cdx_abc12345');
+    assert.equal(written.message, '优先修复单测');
+
+    // 非法 runId（路径穿越）不得写入任何文件
+    await sidecarMod.dispatchLayer2BridgeMessage(
+      {
+        type: 'codex_live_action',
+        docGen: 'doc_1',
+        action: 'interrupt',
+        runId: '../../etc/passwd'
+      },
+      ctx
+    );
+    assert.equal(readdirSync(actionsDir).filter((f) => f.endsWith('.json')).length, 1, '非法 runId 必须被拦截');
+    assert.ok(sent.some((s) => String(s.params?.expression || '').includes('无效的 Codex 实时操作参数')), '非法参数应通过 toast 反馈');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2 CodexLiveDockController：模块导出完整、支持主题刷新与无残留 dispose()', async () => {
+  const dockMod = await loadTs('src/cdp-layer/codex-live-dock.ts');
+  assert.equal(dockMod.CODEX_LIVE_DOCK_HOST_ID, 'agy-prism-codex-live-dock');
+  const ctrl = new dockMod.CodexLiveDockController({
+    enabled: true,
+    isDark: false,
+    themeMode: 'mono-light',
+    accentPreset: 'prism',
+    onAction: () => {}
+  });
+  ctrl.updateOptions({ themeMode: 'obsidian', isDark: true });
+  ctrl.refreshLocale();
+  ctrl.updateRun(null);
+  ctrl.dispose();
 });
