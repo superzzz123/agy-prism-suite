@@ -512,33 +512,107 @@ test('DOM 操作栏归一化与多轮抗错位对齐（含同轮多回复去重�
   makeNode({ tag: 'DIV', rect: { height: 50, width: 220, top: 100, left: 0 }, children: [stackedRowA, stackedRowB] });
   assert.equal(badge.resolveActionRowMountHost(stackedRowA), stackedRowA, '遇到纵向堆叠父容器时应停留在当前水平操作行');
 
-  // 验证单行右对齐光学胶囊样式契约（margin-left: auto + flex-wrap: nowrap + 无前导孤立点）
-  const hostCss = badge.buildTurnStatsBadgeHostCss(
-    {
-      isDark: true,
-      sidebarBg: '#101218',
-      panelBg: '#14171f',
-      surfaceRaised: '#1c202a',
-      surfaceSelected: '#242936',
-      surfaceWell: '#0f1218',
-      border: 'rgba(255,255,255,0.08)',
-      borderStrong: 'rgba(255,255,255,0.14)',
-      scrim: 'rgba(0,0,0,0.5)',
-      shadow: '0 8px 24px rgba(0,0,0,0.4)',
-      text: '#f1f5f9',
-      muted: '#94a3b8',
-      accent: '#2dd4bf',
-      accentFg: '#04131c',
-      accentSoft: 'rgba(45,212,191,0.16)',
-      ok: '#34d399',
-      warn: '#fbbf24',
-      danger: '#fb7185'
-    },
-    'full'
-  );
-  assert.ok(hostCss.includes('flex-wrap: nowrap !important'), '操作栏必须保持单行不折行');
-  assert.ok(hostCss.includes('margin-left: auto !important'), '微标必须自动推至同一行最右侧');
-  assert.ok(hostCss.includes('.ap-ts-sep'), '分项之间应采用精致细竖线分隔');
+  // 场景 1c：若外层容器只包着唯一一层含按钮与相对时间的水平子行，应下沉到最内层避免被子容器顶部间距错位
+  const innerCopy = makeNode({ tag: 'BUTTON', attrs: { 'aria-label': '复制' }, rect: { height: 24, width: 24, top: 24, left: 0 } });
+  const innerGood = makeNode({ tag: 'BUTTON', attrs: { 'aria-label': '赞一个' }, rect: { height: 24, width: 24, top: 24, left: 28 } });
+  const innerTime = makeNode({ tag: 'SPAN', text: '5 分钟前', rect: { height: 16, width: 52, top: 28, left: 60 } });
+  const innerTightRow = makeNode({
+    tag: 'DIV',
+    rect: { height: 24, width: 240, top: 24, left: 0 },
+    children: [innerCopy, innerGood, innerTime]
+  });
+  const outerSingleWrap = makeNode({
+    tag: 'DIV',
+    attrs: { 'aria-label': '回复操作' },
+    rect: { height: 48, width: 480, top: 0, left: 0 },
+    children: [innerTightRow]
+  });
+  assert.equal(badge.resolveActionRowMountHost(outerSingleWrap), innerTightRow, '单子层外框应自动下沉到最内层紧凑操作行');
+
+  // 场景 1d：纵向中心线闭环校准（含图标优先、零漂移稳态、布局复位归零与异常极值夹紧）
+  const svgIcon = makeNode({ tag: 'SVG', rect: { height: 16, width: 16, top: 28, left: 4 } });
+  const paddedBtn = makeNode({ tag: 'BUTTON', rect: { height: 40, width: 24, top: 8, left: 0 }, children: [svgIcon] });
+  const normalBtn = makeNode({ tag: 'BUTTON', rect: { height: 24, width: 24, top: 24, left: 28 } });
+  const calTime = makeNode({ tag: 'SPAN', text: '5 分钟前', rect: { height: 16, width: 52, top: 28, left: 60 } });
+  const calBadge = makeNode({
+    tag: 'SPAN',
+    attrs: { [badge.TURN_STATS_BADGE_ATTR]: '1' },
+    rect: { height: 24, width: 240, top: 6, left: 580 }
+  });
+  const calRow = makeNode({
+    tag: 'DIV',
+    rect: { height: 48, width: 840, top: 0, left: 0 },
+    children: [paddedBtn, normalBtn, calTime, calBadge]
+  });
+  assert.equal(badge.computeTurnBadgeVerticalOffset(calRow, calBadge), 18, '应按原生图标与相对时间中线精准下移 18px');
+
+  // 稳态二次校准：已应用 18px 偏移后 badge 到达 top=24（中线 36），应稳定保持 18px 零抖动
+  const alignedBadge = makeNode({
+    tag: 'SPAN',
+    attrs: { [badge.TURN_STATS_BADGE_ATTR]: '1', [badge.TURN_STATS_OFFSET_Y_ATTR]: '18' },
+    rect: { height: 24, width: 240, top: 24, left: 580 }
+  });
+  const calRowSteady = makeNode({ tag: 'DIV', children: [paddedBtn, normalBtn, calTime, alignedBadge] });
+  assert.equal(badge.computeTurnBadgeVerticalOffset(calRowSteady, alignedBadge), 18, '二次复核已对齐时应维持原偏移不抖动');
+
+  // 宿主自行对齐后（原偏移 18px 叠加导致 badge 下冲到 top=42），闭环计算应回落清零为 0
+  const overshotBadge = makeNode({
+    tag: 'SPAN',
+    attrs: { [badge.TURN_STATS_BADGE_ATTR]: '1', [badge.TURN_STATS_OFFSET_Y_ATTR]: '18' },
+    rect: { height: 24, width: 240, top: 42, left: 580 }
+  });
+  const calRowReset = makeNode({ tag: 'DIV', children: [paddedBtn, normalBtn, calTime, overshotBadge] });
+  assert.equal(badge.computeTurnBadgeVerticalOffset(calRowReset, overshotBadge), 0, '宿主自行对齐后应自动归零偏移量');
+
+  // 隐藏元素（宽高为 0）安全跳过；极小亚像素误差（< 0.75px）归零
+  const hiddenBadge = makeNode({
+    tag: 'SPAN',
+    attrs: { [badge.TURN_STATS_BADGE_ATTR]: '1' },
+    rect: { height: 0, width: 0, top: 0, left: 0 }
+  });
+  assert.equal(badge.computeTurnBadgeVerticalOffset(calRow, hiddenBadge), null, '不可见元素不得写入纵向偏移');
+  const microDriftBadge = makeNode({
+    tag: 'SPAN',
+    attrs: { [badge.TURN_STATS_BADGE_ATTR]: '1' },
+    rect: { height: 24, width: 240, top: 23.6, left: 580 }
+  });
+  const calRowMicro = makeNode({ tag: 'DIV', children: [normalBtn, calTime, microDriftBadge] });
+  assert.equal(badge.computeTurnBadgeVerticalOffset(calRowMicro, microDriftBadge), 0, '小于 0.75px 的细微偏差应归零');
+
+  // 验证单行右对齐纯净无边框样式契约（方案 A：无外框零底色、单行不折行、支持纵向对齐偏移变量、悬停轻底色）
+  const darkPalette = {
+    isDark: true,
+    sidebarBg: '#101218',
+    panelBg: '#14171f',
+    surfaceRaised: '#1c202a',
+    surfaceSelected: '#242936',
+    surfaceWell: '#0f1218',
+    border: 'rgba(255,255,255,0.08)',
+    borderStrong: 'rgba(255,255,255,0.14)',
+    scrim: 'rgba(0,0,0,0.5)',
+    shadow: '0 8px 24px rgba(0,0,0,0.4)',
+    text: '#f1f5f9',
+    muted: '#94a3b8',
+    accent: '#2dd4bf',
+    accentFg: '#04131c',
+    accentSoft: 'rgba(45,212,191,0.16)',
+    ok: '#34d399',
+    warn: '#fbbf24',
+    danger: '#fb7185'
+  };
+  const hostCss = badge.buildTurnStatsBadgeHostCss(darkPalette, 'full');
+  const lightHostCss = badge.buildTurnStatsBadgeHostCss({ ...darkPalette, isDark: false }, 'full');
+  for (const css of [hostCss, lightHostCss]) {
+    assert.ok(css.includes('flex-wrap: nowrap !important'), '操作栏必须保持单行不折行');
+    assert.ok(css.includes('margin-left: auto !important'), '微标必须自动推至同一行最右侧');
+    assert.ok(css.includes('background-color: transparent;'), '默认态应为透明无底色');
+    assert.ok(css.includes('border: none;'), '默认态应彻底去掉外边框');
+    assert.ok(css.includes('box-shadow: none;'), '默认态应去掉内高光与阴影');
+    assert.ok(css.includes('border-radius: 6px;'), '微标圆角应与原生图标按钮保持 6px 一致');
+    assert.ok(css.includes('transform: translateY(var(--ap-ts-oy, 0px));'), '应支持闭环纵向对齐偏移量变量');
+    assert.ok(css.includes(':focus-visible'), '键盘聚焦态必须保留清晰焦点环');
+    assert.ok(css.includes('.ap-ts-sep'), '分项之间应采用精致细竖线分隔');
+  }
 
   // 回归校验：悬停明细卡片默认隐藏态必须不拦截鼠标/滚轮事件，防止透明砖块挡住代码复制按钮与文本选区
   const tooltipCss = badge.buildTurnStatsTooltipShadowCss(

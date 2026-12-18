@@ -22,8 +22,11 @@ import { HoverIntentController } from './ux-polish.js';
 export const TURN_STATS_BADGE_ATTR = 'data-agy-prism-turn-stats';
 export const TURN_STATS_ROW_ATTR = 'data-agy-prism-turn-row';
 export const TURN_STATS_ROW_WRAP_ATTR = 'data-agy-prism-turn-row-wrap';
+export const TURN_STATS_OFFSET_Y_ATTR = 'data-agy-prism-offset-y';
 export const TURN_STATS_STYLE_ID = 'agy-prism-l2-turn-stats-style';
 export const TURN_STATS_TOOLTIP_HOST_ID = 'agy-prism-l2-turn-stats-tooltip';
+
+const MAX_VERTICAL_OFFSET_PX = 40;
 
 const EXCLUDED_ANCESTOR_SELECTOR = [
   ...HOST_SELECTORS.sideQuestionPanel.primary,
@@ -286,6 +289,21 @@ function isExcludedNode(el: Element | null | undefined): boolean {
   return false;
 }
 
+function findRelativeTimeLeaf(root: Element): HTMLElement | null {
+  const candidates = root.querySelectorAll?.('span, time, div, p, button, a') ?? [];
+  for (let i = 0; i < candidates.length; i++) {
+    const child = candidates[i] as HTMLElement;
+    if (child.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
+    if (child.closest?.(`[${TURN_STATS_BADGE_ATTR}]`)) continue;
+    if ((child.children?.length ?? 0) > 1) continue;
+    const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text && text.length <= 24 && RELATIVE_TIME_RE.test(text)) {
+      return child;
+    }
+  }
+  return null;
+}
+
 function containsRelativeTimeNode(root: Element): boolean {
   // 先检查直属文本节点，避免宿主把「3 分钟前」直接放进文本节点时漏判而误爬外层纵排容器
   const childNodes = root.childNodes ?? [];
@@ -296,17 +314,70 @@ function containsRelativeTimeNode(root: Element): boolean {
       if (txt && txt.length <= 24 && RELATIVE_TIME_RE.test(txt)) return true;
     }
   }
-  const candidates = root.querySelectorAll?.('span, time, div, p, button, a') ?? [];
-  for (let i = 0; i < candidates.length; i++) {
-    const child = candidates[i];
-    if (child.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
-    if ((child.children?.length ?? 0) > 1) continue;
-    const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
-    if (text && text.length <= 24 && RELATIVE_TIME_RE.test(text)) {
-      return true;
+  return findRelativeTimeLeaf(root) !== null;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * 计算统计微标与同排原生操作按钮 / 相对时间的纵向中心差（闭环校正，免疫父容器或左侧兄弟节点的 margin-top / padding-top 错位）。
+ * 返回需要应用的 translateY 像素值（0 表示归零，null 表示当前未参与布局无需更新）。
+ */
+export function computeTurnBadgeVerticalOffset(row: HTMLElement, badge: HTMLElement): number | null {
+  if (!row || !badge || typeof badge.getBoundingClientRect !== 'function') return null;
+  const badgeRect = badge.getBoundingClientRect();
+  if (!badgeRect || badgeRect.width <= 0 || badgeRect.height <= 0) return null;
+
+  const buttonCenters: number[] = [];
+  const buttons = row.querySelectorAll?.('button') ?? [];
+  for (let i = 0; i < buttons.length; i++) {
+    const btn = buttons[i] as HTMLElement;
+    if (btn.hasAttribute?.(TURN_STATS_BADGE_ATTR)) continue;
+    if (btn.closest?.(`[${TURN_STATS_BADGE_ATTR}]`)) continue;
+    const iconEl = btn.querySelector?.('svg') as HTMLElement | null;
+    const iconRect =
+      iconEl && typeof iconEl.getBoundingClientRect === 'function' ? iconEl.getBoundingClientRect() : null;
+    const btnRect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+    const targetRect =
+      iconRect && iconRect.width > 0 && iconRect.height >= 8 && iconRect.height <= 32 ? iconRect : btnRect;
+    if (!targetRect || targetRect.width <= 0 || targetRect.height < 8 || targetRect.height > 44) continue;
+    buttonCenters.push(targetRect.top + targetRect.height / 2);
+  }
+
+  const timeLeaf = findRelativeTimeLeaf(row);
+  let timeCy: number | null = null;
+  if (timeLeaf && typeof timeLeaf.getBoundingClientRect === 'function') {
+    const tr = timeLeaf.getBoundingClientRect();
+    if (tr && tr.width > 0 && tr.height >= 8 && tr.height <= 36) {
+      timeCy = tr.top + tr.height / 2;
     }
   }
-  return false;
+
+  let anchorCy: number | null = null;
+  if (buttonCenters.length > 0) {
+    const btnMed = median(buttonCenters);
+    if (timeCy !== null && Math.abs(timeCy - btnMed) <= 12) {
+      anchorCy = median([...buttonCenters, timeCy]);
+    } else {
+      anchorCy = btnMed;
+    }
+  } else if (timeCy !== null) {
+    anchorCy = timeCy;
+  }
+
+  if (anchorCy === null) return null;
+
+  const prevRaw = Number(badge.getAttribute?.(TURN_STATS_OFFSET_Y_ATTR) ?? '0');
+  const prevOffset = Number.isFinite(prevRaw) ? prevRaw : 0;
+  const badgeCy = badgeRect.top + badgeRect.height / 2;
+  const rawNext = prevOffset + (anchorCy - badgeCy);
+  const clamped = Math.max(-MAX_VERTICAL_OFFSET_PX, Math.min(MAX_VERTICAL_OFFSET_PX, rawNext));
+  const snapped = Math.round(clamped * 2) / 2;
+  return Math.abs(snapped) < 0.75 ? 0 : snapped;
 }
 
 /** 校验容器自身是否为单行水平排列（拒绝 flex-column 或存在上下堆叠子元素的纵排容器） */
@@ -376,6 +447,23 @@ function isSafeCompactActionRow(el: HTMLElement): boolean {
   return true;
 }
 
+/** 若命中的横行只包着唯一一层同为紧凑水平行的子容器，下沉到最内层避免被子容器顶部间距错开 */
+function tightenActionRowHost(host: HTMLElement): HTMLElement {
+  let tightest = host;
+  const hadTime = containsRelativeTimeNode(tightest);
+  for (let depth = 0; depth < 2; depth++) {
+    const kids = Array.from(tightest.children ?? []).filter(
+      (c) => !c.hasAttribute?.(TURN_STATS_BADGE_ATTR)
+    ) as HTMLElement[];
+    if (kids.length !== 1) break;
+    const onlyChild = kids[0];
+    if (!isSafeCompactActionRow(onlyChild) || !isHorizontalActionRow(onlyChild)) break;
+    if (hadTime && !containsRelativeTimeNode(onlyChild)) break;
+    tightest = onlyChild;
+  }
+  return tightest;
+}
+
 /**
  * 将命中的原生操作栏或赞/踩按钮归一化到包含「X 分钟前」的紧凑水平父行，
  * 严格拒绝 flex-column / 纵向堆叠容器，确保统计微标始终与操作栏保持单行并在最右侧对齐。
@@ -389,9 +477,9 @@ export function resolveActionRowMountHost(seed: HTMLElement): HTMLElement | null
   }
   if (!current || !isSafeCompactActionRow(current)) return null;
 
-  // 若当前行已直接包含相对时间（如「3 分钟前」）且自身为水平行，直接使用当前行
+  // 若当前行已直接包含相对时间（如「3 分钟前」）且自身为水平行，直接使用最内层紧凑行
   if (containsRelativeTimeNode(current) && isHorizontalActionRow(current)) {
-    return current;
+    return tightenActionRowHost(current);
   }
 
   // 否则向上探测至多 2 层，仅在遇到同样为单行水平排列且包含「按钮组 + 3 分钟前」的父行时提升
@@ -399,10 +487,10 @@ export function resolveActionRowMountHost(seed: HTMLElement): HTMLElement | null
   for (let depth = 0; depth < 2 && probe; depth++, probe = probe.parentElement) {
     if (!isSafeCompactActionRow(probe) || !isHorizontalActionRow(probe)) break;
     if (containsRelativeTimeNode(probe)) {
-      return probe;
+      return tightenActionRowHost(probe);
     }
   }
-  return isHorizontalActionRow(current) ? current : null;
+  return isHorizontalActionRow(current) ? tightenActionRowHost(current) : null;
 }
 
 function compareDomOrder(a: Element, b: Element): number {
@@ -580,25 +668,21 @@ export function alignActionRowsToTurns(params: {
   return aligned;
 }
 
-/** 构造单行右对齐光学胶囊微标样式（仅作用于插件自有属性标记，绝不触碰宿主全局定位属性） */
+/** 构造单行右对齐纯净无边框统计微标样式（融入原生底栏，悬停显现轻底色；绝不触碰宿主全局定位属性） */
 export function buildTurnStatsBadgeHostCss(
   palette: Layer2SurfacePalette,
   motionLevel: PrismMotionLevel
 ): string {
-  const pillBg = palette.isDark ? 'rgba(255, 255, 255, 0.036)' : 'rgba(15, 23, 42, 0.032)';
-  const pillBorder = palette.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)';
-  const pillRim = palette.isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.8)';
-  const textColor = palette.isDark ? 'rgba(203, 213, 225, 0.72)' : 'rgba(51, 65, 85, 0.74)';
-  const arrowColor = palette.isDark ? 'rgba(148, 163, 184, 0.56)' : 'rgba(100, 116, 139, 0.62)';
-  const hoverText = palette.isDark ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.92)';
-  const hoverBg = palette.isDark ? 'rgba(255, 255, 255, 0.072)' : 'rgba(15, 23, 42, 0.06)';
-  const hoverBorder = palette.isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 23, 42, 0.14)';
-  const sepColor = palette.isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(100, 116, 139, 0.24)';
+  const textColor = palette.isDark ? 'rgba(203, 213, 225, 0.66)' : 'rgba(71, 85, 105, 0.72)';
+  const arrowColor = palette.isDark ? 'rgba(148, 163, 184, 0.52)' : 'rgba(100, 116, 139, 0.56)';
+  const hoverText = palette.isDark ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.90)';
+  const hoverBg = palette.isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(15, 23, 42, 0.048)';
+  const sepColor = palette.isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(100, 116, 139, 0.16)';
   const okDot = palette.isDark ? '#34d399' : '#059669';
   const warnDot = palette.isDark ? '#fbbf24' : '#d97706';
-  const neutralDot = palette.isDark ? 'rgba(148, 163, 184, 0.52)' : 'rgba(100, 116, 139, 0.52)';
-  const subBg = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)';
-  const subColor = palette.isDark ? 'rgba(203, 213, 225, 0.78)' : 'rgba(71, 85, 105, 0.82)';
+  const neutralDot = palette.isDark ? 'rgba(148, 163, 184, 0.48)' : 'rgba(100, 116, 139, 0.48)';
+  const subBg = palette.isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.045)';
+  const subColor = palette.isDark ? 'rgba(203, 213, 225, 0.74)' : 'rgba(71, 85, 105, 0.78)';
   const reduced = motionLevel === 'off';
 
   return `
@@ -621,13 +705,14 @@ export function buildTurnStatsBadgeHostCss(
       display: inline-flex !important;
       align-items: center !important;
       gap: 7px;
-      height: 22px;
-      padding: 0 9px;
-      border-radius: 999px;
-      background-color: ${pillBg};
-      border: 1px solid ${pillBorder};
-      box-shadow: inset 0 1px 0 ${pillRim};
-      font-size: 11px;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background-color: transparent;
+      border: none;
+      box-shadow: none;
+      transform: translateY(var(--ap-ts-oy, 0px));
+      font-size: 11.5px;
       line-height: 1;
       font-weight: 500;
       font-variant-numeric: tabular-nums;
@@ -640,15 +725,18 @@ export function buildTurnStatsBadgeHostCss(
       max-width: 68%;
       overflow: hidden;
       box-sizing: border-box;
-      ${reduced ? '' : 'transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;'}
+      ${reduced ? '' : 'transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease, box-shadow 150ms ease;'}
     }
     [${TURN_STATS_BADGE_ATTR}]:hover,
-    [${TURN_STATS_BADGE_ATTR}]:focus-visible,
     [${TURN_STATS_BADGE_ATTR}][data-open="1"] {
       color: ${hoverText};
       background-color: ${hoverBg};
-      border-color: ${hoverBorder};
-      box-shadow: inset 0 1px 0 ${pillRim}, 0 0 0 2px ${palette.accentSoft};
+      outline: none;
+    }
+    [${TURN_STATS_BADGE_ATTR}]:focus-visible {
+      color: ${hoverText};
+      background-color: ${hoverBg};
+      box-shadow: 0 0 0 2px ${palette.accentSoft};
       outline: none;
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-seg {
@@ -658,15 +746,15 @@ export function buildTurnStatsBadgeHostCss(
       min-width: 0;
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-ico {
-      width: 11px;
-      height: 11px;
-      opacity: 0.65;
+      width: 11.5px;
+      height: 11.5px;
+      opacity: 0.62;
       flex-shrink: 0;
       pointer-events: none;
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-sep {
       width: 1px;
-      height: 10px;
+      height: 9px;
       background-color: ${sepColor};
       flex-shrink: 0;
       pointer-events: none;
@@ -682,7 +770,7 @@ export function buildTurnStatsBadgeHostCss(
       gap: 2px;
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-arrow {
-      font-size: 9.5px;
+      font-size: 10px;
       color: ${arrowColor};
       pointer-events: none;
     }
@@ -696,14 +784,13 @@ export function buildTurnStatsBadgeHostCss(
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-ind[data-tone="ok"] {
       background-color: ${okDot};
-      box-shadow: 0 0 5px ${palette.isDark ? 'rgba(52, 211, 153, 0.35)' : 'rgba(5, 150, 105, 0.25)'};
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-ind[data-tone="warn"] {
       background-color: ${warnDot};
     }
     [${TURN_STATS_BADGE_ATTR}] .ap-ts-sub {
       padding: 1px 5px;
-      border-radius: 999px;
+      border-radius: 4px;
       background-color: ${subBg};
       color: ${subColor};
       font-size: 10px;
@@ -1139,6 +1226,8 @@ export class TurnStatsBadgeController {
   private openPinned = false;
   private closeTimer: ReturnType<typeof setTimeout> | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private alignRafId: number | null = null;
+  private resizeAlignTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubDomBus: (() => void) | null = null;
   private readonly cleanups: Array<() => void> = [];
 
@@ -1238,16 +1327,35 @@ export class TurnStatsBadgeController {
       this.positionTooltip(this.openAnchor);
     };
 
+    const onResizeAlign = () => {
+      if (!this.enabled || this.disposed || this.mountedBadges.size === 0) return;
+      if (this.resizeAlignTimer !== null) clearTimeout(this.resizeAlignTimer);
+      this.resizeAlignTimer = setTimeout(() => {
+        this.resizeAlignTimer = null;
+        this.scheduleVerticalAlign();
+      }, 120);
+    };
+
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('scroll', onScrollOrResize, { capture: true, passive: true });
     window.addEventListener('resize', onScrollOrResize, { passive: true });
+    window.addEventListener('resize', onResizeAlign, { passive: true });
     this.cleanups.push(
       () => document.removeEventListener('keydown', onKeyDown, true),
       () => document.removeEventListener('pointerdown', onPointerDown, true),
       () => window.removeEventListener('scroll', onScrollOrResize, true),
-      () => window.removeEventListener('resize', onScrollOrResize)
+      () => window.removeEventListener('resize', onScrollOrResize),
+      () => window.removeEventListener('resize', onResizeAlign)
     );
+    const fontsReady = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready;
+    if (fontsReady && typeof fontsReady.then === 'function') {
+      fontsReady.then(() => {
+        if (!this.disposed && this.enabled && this.mountedBadges.size > 0) {
+          this.scheduleVerticalAlign();
+        }
+      }).catch(() => { /* ignore */ });
+    }
   }
 
   private syncStyles(): void {
@@ -1577,6 +1685,7 @@ export class TurnStatsBadgeController {
           clearTimeout(this.syncTimer);
           this.syncTimer = null;
         }
+        this.cancelVerticalAlign();
         this.hideTooltip(true);
         this.detachListeners();
         this.clearMountedBadges();
@@ -1666,6 +1775,7 @@ export class TurnStatsBadgeController {
           }
           this.mountedBadges.add(badge);
         }
+        this.scheduleVerticalAlign();
       };
 
       if (this.domBus) {
@@ -1705,8 +1815,64 @@ export class TurnStatsBadgeController {
     }
   }
 
+  private cancelVerticalAlign(): void {
+    if (this.alignRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.alignRafId);
+    }
+    this.alignRafId = null;
+    if (this.resizeAlignTimer !== null) {
+      clearTimeout(this.resizeAlignTimer);
+      this.resizeAlignTimer = null;
+    }
+  }
+
+  private scheduleVerticalAlign(): void {
+    if (!this.enabled || this.disposed || this.mountedBadges.size === 0) return;
+    if (this.alignRafId !== null) return;
+    const run = () => {
+      this.alignRafId = null;
+      if (!this.enabled || this.disposed) return;
+      this.alignMountedBadgesNow();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.alignRafId = requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  }
+
+  private alignMountedBadgesNow(): void {
+    // 先批量只读测量，再统一写回纵向偏移，避免读写交错触发布局抖动
+    const updates: Array<{ badge: HTMLElement; nextOffset: number }> = [];
+    for (const badge of this.mountedBadges) {
+      if (!badge.isConnected) continue;
+      const row = badge.parentElement;
+      if (!row) continue;
+      const nextOffset = computeTurnBadgeVerticalOffset(row, badge);
+      if (nextOffset === null) continue;
+      const prevRaw = Number(badge.getAttribute(TURN_STATS_OFFSET_Y_ATTR) ?? '0');
+      const prevOffset = Number.isFinite(prevRaw) ? prevRaw : 0;
+      if (Math.abs(nextOffset - prevOffset) >= 0.5) {
+        updates.push({ badge, nextOffset });
+      }
+    }
+    for (const { badge, nextOffset } of updates) {
+      if (nextOffset === 0) {
+        badge.removeAttribute(TURN_STATS_OFFSET_Y_ATTR);
+        badge.style?.removeProperty?.('--ap-ts-oy');
+      } else {
+        badge.setAttribute(TURN_STATS_OFFSET_Y_ATTR, String(nextOffset));
+        badge.style?.setProperty?.('--ap-ts-oy', `${nextOffset}px`);
+      }
+    }
+    if (this.openAnchor && this.tooltipCardEl?.getAttribute('data-visible') === '1') {
+      this.positionTooltip(this.openAnchor);
+    }
+  }
+
   private clearMountedBadges(): void {
     this.syncGen += 1;
+    this.cancelVerticalAlign();
     for (const badge of this.mountedBadges) {
       const parent = badge.parentElement;
       if (parent) this.unmarkRowLayout(parent);
@@ -1735,6 +1901,7 @@ export class TurnStatsBadgeController {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
+    this.cancelVerticalAlign();
     this.hideTooltip(true);
     this.hoverIntent.destroy();
     this.detachListeners();
