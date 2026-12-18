@@ -40,11 +40,10 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// inline 模式状态（方案 A：原生步骤流内嵌，完成后自动折成 1 行摘要）
+// inline 模式状态（方案 A：原生步骤流内嵌，任务完成后保持展开，仅用户手动点击「收起」时折叠）
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
 let inlineExpanded = true;
-let inlineUserToggledExpand = false;
 let inlineShowOlderSteps = false;
 let inlineShowSteerInput = false;
 const inlineExpandedItemIds = new Set<string>();
@@ -193,8 +192,7 @@ function applyInlineRunTransition(prevRun: CodexRunSnapshot | null, next: CodexR
   const isNewRun = prevRun?.runId !== next.runId;
 
   if (isNewRun) {
-    inlineExpanded = nextActive || next.status === 'failed';
-    inlineUserToggledExpand = false;
+    inlineExpanded = true;
     inlineShowOlderSteps = false;
     inlineShowSteerInput = false;
     inlineExpandedItemIds.clear();
@@ -204,11 +202,8 @@ function applyInlineRunTransition(prevRun: CodexRunSnapshot | null, next: CodexR
     // 触发人工审批时强制展开，绝不漏批
     inlineExpanded = true;
   } else if (prevActive && !nextActive) {
-    // 任务完成后自动折叠成 1 行原生摘要（失败态保持展开方便一眼看到报错）
+    // 任务完成后保持展开，方便直接查看步骤与结果（用户仍可手动点「收起」）
     inlineShowSteerInput = false;
-    if (!inlineUserToggledExpand) {
-      inlineExpanded = next.status === 'failed';
-    }
   }
 }
 
@@ -382,7 +377,6 @@ function renderInline(): void {
   for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-tl-toggle]')) {
     btn.addEventListener('click', () => {
       inlineExpanded = !inlineExpanded;
-      inlineUserToggledExpand = true;
       renderInline();
     });
   }

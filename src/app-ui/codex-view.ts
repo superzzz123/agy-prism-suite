@@ -1,5 +1,5 @@
 // Codex 实时任务视图共享渲染与本地 SSE 流连接器
-// - 任务页内嵌 MCP App（codex-live.html inline 模式）：按方案 A 渲染原生步骤流时间线（无外框、自动折成 1 行）
+// - 任务页内嵌 MCP App（codex-live.html inline 模式）：按方案 A 渲染原生步骤流时间线（无外框、完成后保持展开，支持手动收起）
 // - Prism 看板总览页签（codex-live.html board 模式）：保留双栏任务列表与完整详情视图
 
 import type {
@@ -725,7 +725,7 @@ export interface RenderCodexInlineTimelineOpts {
   nowMs?: number;
 }
 
-/** 对话页内嵌 Codex 原生步骤流（方案 A：无厚重外框、左侧 1.5px 竖线轨道、完成后自动折成 1 行摘要） */
+/** 对话页内嵌 Codex 原生步骤流（方案 A：无厚重外框、左侧 1.5px 竖线轨道、完成后保持展开并支持手动收起为 1 行） */
 export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): string {
   const {
     run,
@@ -796,7 +796,11 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
     .join(' · ');
 
   const stepCount = steps.length || run.commandCount;
-  const stepCountText = stepCount > 0 ? (isEn ? ` · step ${stepCount}` : ` · 第 ${stepCount} 步`) : '';
+  const stepCountText = stepCount > 0
+    ? active
+      ? isEn ? ` · step ${stepCount}` : ` · 第 ${stepCount} 步`
+      : isEn ? ` · ${stepCount} steps` : ` · 共 ${stepCount} 步`
+    : '';
 
   const completedIndices: number[] = [];
   for (let i = 0; i < steps.length; i += 1) {

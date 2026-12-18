@@ -759,7 +759,15 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
   assert.ok(expandedHtml.includes('demo.ts') && expandedHtml.includes('+2') && expandedHtml.includes('-1'), '文件改动微胶囊应展示真实 Diff 行数');
   assert.ok(expandedHtml.includes('允许') && expandedHtml.includes('拒绝'), '活跃审批应原位出现');
 
-  // 5. 完成后自动折叠的 1 行原生摘要
+  // 5. 任务完成后保持展开态（显示「共 N 步」与步骤明细）及用户手动收起态（1 行摘要）
+  const completedExpandedHtml = viewMod.renderCodexInlineTimeline({
+    run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
+    expanded: true,
+    isEn: false,
+    nowMs: 26_000
+  });
+  assert.ok(completedExpandedHtml.includes('Codex 已完成') && completedExpandedHtml.includes('共 3 步') && completedExpandedHtml.includes('tl-rail'));
+
   const collapsedHtml = viewMod.renderCodexInlineTimeline({
     run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
     expanded: false,
@@ -768,7 +776,10 @@ test('方案 A 内嵌 MCP App 原生步骤流：命令外壳清洗、Diff 统计
   });
   assert.ok(collapsedHtml.includes('tl-collapsed') && collapsedHtml.includes('Codex 已完成'));
   assert.ok(collapsedHtml.includes('2 条命令') && collapsedHtml.includes('修改 1 个文件') && collapsedHtml.includes('25s'));
-  assert.ok(!collapsedHtml.includes('tl-rail'), '收起态仅保留 1 行摘要');
+  assert.ok(!collapsedHtml.includes('tl-rail'), '手动收起态仅保留 1 行摘要');
+
+  const liveClientSrc = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.ts'), 'utf8');
+  assert.ok(!liveClientSrc.includes("inlineExpanded = next.status === 'failed'"), '任务完成后不得自动收起隐藏步骤流');
 
   // 6. codex-live.css 方案 A 与看板样式门禁：绝无 position:fixed、防纵向压扁、包含双主题与减动效
   const css = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
