@@ -602,7 +602,7 @@ const TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         runId: { type: 'string', description: 'codex_start 返回的 runId' },
-        timeoutSec: { type: 'number', description: '可选：单次最大等待秒数（默认 600，上限 1800）' },
+        timeoutSec: { type: 'number', description: '可选：单段等待秒数（默认 120，上限 150；返回 timeout 时再次调用续等）' },
         idleTimeoutSec: { type: 'number', description: '可选：静默无事件看门狗秒数（默认 300）' }
       },
       required: ['runId'],

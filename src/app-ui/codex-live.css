@@ -227,6 +227,7 @@ html, body {
 .cdx-subbar-stats { white-space: nowrap; }
 
 .cdx-approval-card {
+  flex-shrink: 0;
   margin: 8px 12px 0;
   padding: 10px 12px;
   border-radius: 9px;
@@ -271,6 +272,7 @@ html, body {
 }
 
 .cdx-plan-strip {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -297,6 +299,7 @@ html, body {
 }
 
 .cdx-prompt-echo {
+  flex-shrink: 0;
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -312,6 +315,7 @@ html, body {
 }
 
 .cdx-item {
+  flex-shrink: 0;
   border-radius: 8px;
   border: 1px solid var(--cdx-border);
   background: var(--cdx-bg);

@@ -102,7 +102,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     defaultEffort: 'inherit',
     defaultSandbox: 'inherit',
     defaultApprovalPolicy: 'inherit',
-    waitTimeoutSec: 600,
+    waitTimeoutSec: 120,
     idleTimeoutSec: 300,
     maxHistoryRuns: 60
   },
@@ -506,7 +506,9 @@ export function mergeSettings(raw: unknown): PluginSettings {
         ['inherit', 'untrusted', 'on-request', 'never'] as const satisfies readonly CodexApprovalPolicy[],
         d.codexBridge.defaultApprovalPolicy
       ),
-      waitTimeoutSec: clampInt(cbRaw.waitTimeoutSec, d.codexBridge.waitTimeoutSec, 60, 1800),
+      waitTimeoutSec: cbRaw.waitTimeoutSec === 600
+        ? d.codexBridge.waitTimeoutSec
+        : clampInt(cbRaw.waitTimeoutSec, d.codexBridge.waitTimeoutSec, 15, 150),
       idleTimeoutSec: clampInt(cbRaw.idleTimeoutSec, d.codexBridge.idleTimeoutSec, 60, 900),
       maxHistoryRuns: clampInt(cbRaw.maxHistoryRuns, d.codexBridge.maxHistoryRuns, 10, 200)
     },

@@ -319,9 +319,18 @@ function renderTimelineItem(item: CodexTimelineItem, cwd: string, detailMode: Co
       </details>`;
   }
 
+  if (item.kind === 'approval') {
+    if (item.status !== 'declined') return '';
+    return `
+      <div class="cdx-item cdx-item-tool">
+        <span class="cdx-tag cdx-tag-warn">${isEn ? 'Declined' : '已拒绝'}</span>
+        <span class="cdx-summary-text">${escapeHtml(item.title)}</span>
+      </div>`;
+  }
+
   return `
     <div class="cdx-item cdx-item-tool">
-      <span class="cdx-tag cdx-tag-muted">${item.kind === 'approval' ? (isEn ? 'Approval' : '审批') : isEn ? 'Tool' : '工具'}</span>
+      <span class="cdx-tag cdx-tag-muted">${isEn ? 'Tool' : '工具'}</span>
       <span class="cdx-summary-text">${escapeHtml(item.title)}</span>
     </div>`;
 }

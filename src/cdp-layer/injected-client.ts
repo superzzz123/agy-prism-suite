@@ -3662,6 +3662,10 @@ function bootstrapLayer2(): void {
     isDark: () => resolveIsDark(activeThemeMode),
     themeMode: activeThemeMode,
     accentPreset: activeAccentPreset,
+    getConversationId: () => {
+      const st = detectCurrentConversationState();
+      return st.conversationId || telemetry?.session?.conversationId || st.routeKey || '';
+    },
     onAction: (payload) => {
       postBridge({ type: 'codex_live_action', ...payload });
     },
@@ -8051,6 +8055,7 @@ function bootstrapLayer2(): void {
     const latestSummaries = telemetry?.session?.turnSummaries ?? null;
     turnStatsFlushRetry.notifyTelemetry(latestCid, latestSummaries);
     turnStatsCtrl.updateData(latestCid, latestSummaries);
+    codexLiveDockCtrl.syncAnchor();
 
     for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
       updateInlineMonitorVisual(bar);

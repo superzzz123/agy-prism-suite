@@ -218,6 +218,13 @@ test('settings：codexBridge 默认全部 inherit 沿用本机 config.toml，且
     assert.equal(def.codexBridge.defaultEffort, 'inherit');
     assert.equal(def.codexBridge.defaultSandbox, 'inherit');
     assert.equal(def.codexBridge.defaultApprovalPolicy, 'inherit');
+    assert.equal(def.codexBridge.waitTimeoutSec, 120, '默认单段等待上限应收敛在宿主 ~180s MCP 超时之内');
+
+    // 旧配置 600s 自动平滑迁移为 120s，超过 150s 的值自动截断至 150s
+    const migrated = settingsMod.saveSettings(dir, { codexBridge: { waitTimeoutSec: 600 } });
+    assert.equal(migrated.codexBridge.waitTimeoutSec, 120);
+    const clamped = settingsMod.saveSettings(dir, { codexBridge: { waitTimeoutSec: 900 } });
+    assert.equal(clamped.codexBridge.waitTimeoutSec, 150);
 
     // 双向同步 modules.codexBridge <-> codexBridge.enabled
     const off = settingsMod.saveSettings(dir, { modules: { codexBridge: false }, codexBridge: { binaryPath: '/custom/codex' } });
@@ -313,6 +320,24 @@ test('CodexBridgeService：流式事件聚合、config.toml 继承、认证 SSE�
     const aprWait2 = await bridge.waitRun(aprRun.runId, { timeoutSec: 10 });
     assert.equal(aprWait2.wakeReason, 'completed');
     assert.ok(aprWait2.finalMessage.includes('accept'));
+    const aprFinalSnap = bridge.getRun(aprRun.runId);
+    assert.equal(
+      aprFinalSnap?.items.filter((it) => it.kind === 'approval').length,
+      0,
+      '审批放行后不得在时间线残留「等待命令审批」刷屏项'
+    );
+
+    // 3.5 分段等待超时提示文案（避免宿主 ~180s MCP 超时断链）
+    const timeoutText = bridge.formatCompactWaitText({
+      ok: false,
+      wakeReason: 'timeout',
+      run: aprWait2.run,
+      finalMessage: '',
+      changedFiles: [],
+      pendingApproval: null,
+      errorMessage: null
+    });
+    assert.ok(timeoutText.includes('codex_wait'), '单段 timeout 应明确引导主代理无感分段续等');
 
     // 4. 中途纠偏（通过 127.0.0.1 API 并发触发，验证不阻塞 waitRun）
     const steerRun = await bridge.startRun({ prompt: 'WAIT_STEER 跑测试' });
@@ -641,18 +666,68 @@ test('Phase 2 Sidecar 桥接：dispatchLayer2BridgeMessage 校验并安全落盘
   }
 });
 
-test('Phase 2 CodexLiveDockController：模块导出完整、支持主题刷新与无残留 dispose()', async () => {
+test('Phase 2 方案 A 对话内嵌步骤流：零悬浮定位、防挤压、命令外壳清洗、Diff 统计、过滤历史审批与双主题样式', async () => {
   const dockMod = await loadTs('src/cdp-layer/codex-live-dock.ts');
   assert.equal(dockMod.CODEX_LIVE_DOCK_HOST_ID, 'agy-prism-codex-live-dock');
+
+  // 1. 剥离 /bin/zsh -lc "..." 外壳
+  assert.equal(
+    dockMod.formatCompactCommandLabel(`/bin/zsh -lc "git status -sb"`),
+    'git status -sb'
+  );
+  assert.equal(
+    dockMod.formatCompactCommandLabel(`bash -lc 'npm test\necho done'`),
+    'npm test'
+  );
+
+  // 2. unified diff 行数统计排除 +++ / --- 文件头
+  assert.deepEqual(
+    dockMod.countUnifiedDiffLines('--- a/demo.html\n+++ b/demo.html\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2'),
+    { add: 2, del: 1 }
+  );
+
+  // 3. 过滤历史非拒绝审批刷屏，仅保留 declined 审批与有效步骤
+  const filtered = dockMod.selectVisibleTimelineItems([
+    { id: 'r1', kind: 'reasoning', status: 'completed', title: '思考', text: '旧思考', startedAtMs: 1, updatedAtMs: 1 },
+    { id: 'r2', kind: 'reasoning', status: 'running', title: '思考', text: '最新思考', startedAtMs: 2, updatedAtMs: 2 },
+    { id: 'a1', kind: 'approval', status: 'completed', title: '等待命令审批：rm', text: 'rm', startedAtMs: 3, updatedAtMs: 3 },
+    { id: 'a2', kind: 'approval', status: 'running', title: '等待命令审批：cat', text: 'cat', startedAtMs: 4, updatedAtMs: 4 },
+    { id: 'a3', kind: 'approval', status: 'declined', title: '已拒绝：rm -rf /tmp', text: 'rm -rf /tmp', startedAtMs: 5, updatedAtMs: 5 },
+    { id: 'c1', kind: 'command', status: 'completed', title: 'git status', command: 'git status', text: '', startedAtMs: 6, updatedAtMs: 6 },
+    { id: 'm1', kind: 'message', status: 'running', title: 'Codex', text: '草稿回复', startedAtMs: 7, updatedAtMs: 7 }
+  ]);
+  assert.equal(filtered.latestThought?.text, '最新思考');
+  assert.equal(filtered.streamingReply?.text, '草稿回复');
+  assert.equal(filtered.steps.length, 2, '应滤除历史完成/残留审批项，仅保留 1 条命令 + 1 条被拒记录');
+  assert.equal(filtered.steps[0].id, 'a3');
+  assert.equal(filtered.steps[1].id, 'c1');
+
+  // 4. 方案 A 样式门禁：绝无 position:fixed 悬浮遮挡，且子项带 flex-shrink:0 防挤压，覆盖明暗主题与减动效
+  const lightCss = dockMod.buildInlineTimelineCss(false, 'mono-light', 'cobalt');
+  const darkCss = dockMod.buildInlineTimelineCss(true, 'obsidian', 'prism');
+  for (const css of [lightCss, darkCss]) {
+    assert.ok(!/position\s*:\s*fixed/i.test(css), '方案 A 绝不得使用 position:fixed 悬浮遮挡正文');
+    assert.ok(css.includes('flex-shrink: 0'), '步骤轨道子项必须禁止 flex 纵向压扁');
+    assert.ok(css.includes('prefers-reduced-motion: reduce'));
+  }
+  assert.notEqual(lightCss, darkCss, '浅色与暗色主题应输出差异化高对比色板');
+
+  // 5. codex-live.css 看板模式同步防挤压
+  const boardCss = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
+  assert.ok(boardCss.includes('.cdx-item {\n  flex-shrink: 0;'));
+
+  // 6. 控制器无 DOM 环境下生命周期与 dispose() 安全无泄漏
   const ctrl = new dockMod.CodexLiveDockController({
     enabled: true,
     isDark: false,
     themeMode: 'mono-light',
-    accentPreset: 'prism',
+    accentPreset: 'cobalt',
+    getConversationId: () => 'conv_test_1',
     onAction: () => {}
   });
   ctrl.updateOptions({ themeMode: 'obsidian', isDark: true });
   ctrl.refreshLocale();
+  ctrl.syncAnchor();
   ctrl.updateRun(null);
   ctrl.dispose();
 });

@@ -1213,18 +1213,7 @@ export class CodexBridgeService {
     run.updatedAtMs = Date.now();
     run.lastEventSeq += 1;
 
-    const label =
-      approval.kind === 'command'
-        ? `等待命令审批：${approval.command || approval.reason || 'Shell 命令'}`
-        : approval.kind === 'file_change'
-          ? `等待文件修改审批：${approval.grantRoot || approval.reason || '工作区写入'}`
-          : `等待确认：${approval.reason || '用户输入'}`;
-
-    const item = this.findOrCreateTimelineItem(run, `approval:${approval.approvalId}`, 'approval', label, approval.startedAtMs);
-    item.text = approval.command || approval.reason || '';
-    item.status = 'running';
-    item.updatedAtMs = run.updatedAtMs;
-
+    // 活跃审批仅通过 run.pendingApproval 展示，不向 items 堆入永久「等待审批」噪音行
     this.schedulePersistRun(run.runId);
     this.scheduleRunBroadcast(run.runId, true);
   }
@@ -1761,7 +1750,8 @@ export class CodexBridgeService {
     }
 
     const settings = this.getBridgeSettings();
-    const timeoutMs = Math.max(5, Math.min(1800, opts?.timeoutSec ?? settings.waitTimeoutSec)) * 1000;
+    // 宿主单次 MCP 工具调用约 180s 触发 deadline，单段上限收敛在 150s（默认 120s），超长任务返回 timeout 后由主代理无感分段续等
+    const timeoutMs = Math.max(5, Math.min(150, opts?.timeoutSec ?? settings.waitTimeoutSec)) * 1000;
     const idleMs = Math.max(5, Math.min(900, opts?.idleTimeoutSec ?? settings.idleTimeoutSec)) * 1000;
 
     return new Promise<WaitCodexRunResult>((resolvePromise) => {
@@ -1943,12 +1933,22 @@ export class CodexBridgeService {
     if (snap.status === 'waiting_approval') {
       snap.status = decision === 'cancel' ? 'interrupted' : 'running';
     }
-    const approvalItem = snap.items.find((it) => it.id === `approval:${targetId}`);
-    if (approvalItem) {
-      approvalItem.status = decision === 'decline' || decision === 'cancel' ? 'declined' : 'completed';
-      approvalItem.completedAtMs = now;
-      approvalItem.updatedAtMs = now;
-      approvalItem.title = `${approvalItem.title} · ${decision === 'accept' ? '已允许' : decision === 'acceptForSession' ? '本会话放行' : decision === 'decline' ? '已拒绝' : '已取消'}`;
+    if (decision === 'decline' || decision === 'cancel') {
+      const detail = pending.approval.command || pending.approval.grantRoot || pending.approval.reason || '';
+      const item = this.findOrCreateTimelineItem(
+        snap,
+        `approval:${targetId}`,
+        'approval',
+        `${decision === 'decline' ? '已拒绝' : '已取消'}：${detail || '待确认操作'}`,
+        now
+      );
+      item.text = detail;
+      item.status = 'declined';
+      item.completedAtMs = now;
+      item.updatedAtMs = now;
+    } else {
+      // 放行后不保留「等待审批」残留项，避免长任务刷屏
+      snap.items = snap.items.filter((it) => it.id !== `approval:${targetId}`);
     }
     snap.updatedAtMs = now;
     snap.lastEventSeq += 1;
@@ -2066,7 +2066,15 @@ export class CodexBridgeService {
       lines.push(
         `等待审批（approvalId=${res.pendingApproval.approvalId}，类型=${res.pendingApproval.kind}）：${res.pendingApproval.command || res.pendingApproval.reason || res.pendingApproval.grantRoot || ''}`
       );
-      lines.push('用户可在任务页卡片直接点击「允许 / 拒绝」，或调用 codex_steer 传入 approvalDecision 响应。');
+      lines.push('用户可在对话内步骤流直接点击「允许 / 拒绝」，或调用 codex_steer 传入 approvalDecision 响应。');
+    } else if (res.wakeReason === 'timeout') {
+      lines.push(
+        `单段等待到期，Codex 仍在持续执行中（非异常）。请立即再次调用 codex_wait({ runId: "${r.runId}" }) 接续等待。`
+      );
+    } else if (res.wakeReason === 'idle_timeout') {
+      lines.push(
+        `Codex 静默时间达到看门狗阈值，可再次调用 codex_wait({ runId: "${r.runId}" }) 继续等待，或用 codex_stop 中止。`
+      );
     }
     if (res.errorMessage) {
       lines.push(`异常信息：${res.errorMessage}`);

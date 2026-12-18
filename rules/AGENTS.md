@@ -9,7 +9,7 @@
 
 ## 1.5 Codex 实时协同派活（内置任务页实时输出）
 - 当用户要求让本机 Codex 协助编码、排查或审查，且希望在任务页面实时看到 Codex 中间态输出时，优先使用 `agy-prism-suite_prism` 提供的 `codex_start` 与 `codex_wait`（替代直接用终端命令静默跑 `codex exec`）。
-- 标准两步流程：先调用 `codex_start`（立即在任务页内嵌挂载实时流式输出卡片并返回 `runId` / `threadId`；模型、思考等级、沙箱与审批默认留空以沿用本机 `~/.codex/config.toml`，仅在用户明确要求时传参覆盖），再紧接着调用 `codex_wait({ runId })` 零轮询等待完成或审批唤醒。
+- 标准两步流程：先调用 `codex_start`（立即在对话任务流中展示 Codex 实时步骤并返回 `runId` / `threadId`；模型、思考等级、沙箱与审批默认留空以沿用本机 `~/.codex/config.toml`，仅在用户明确要求时传参覆盖），再紧接着调用 `codex_wait({ runId })` 等待完成或审批唤醒（单段默认 120 秒以内，若长任务返回 `timeout` 则直接再次调用 `codex_wait({ runId })` 无感续等）。
 - 需中途补充要求或回应审批时用 `codex_steer`，需立刻停止用 `codex_stop`；多轮追问时透传上一轮返回的 `threadId` 复用上下文。
 
 <!-- BEGIN:AGY-FAST-UPSTREAM -->
