@@ -844,12 +844,28 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   const auxDoneHtml = viewMod.renderCodexAuxPane({
     runs: [{ ...liveRun, status: 'completed', completedAtMs: 26_000, hasPendingApproval: false }, otherConvSummary],
     selectedRunId: liveRun.runId,
-    run: { ...liveRun, status: 'completed', completedAtMs: 26_000, pendingApproval: null },
+    run: {
+      ...liveRun,
+      effort: 'ultra',
+      status: 'completed',
+      completedAtMs: 26_000,
+      pendingApproval: null,
+      changedFiles: ['src/demo.ts'],
+      finalMessage: '已完成验证',
+      tokenUsage: { totalTokens: 69724, inputTokens: 69476, cachedInputTokens: 34509, outputTokens: 248, reasoningOutputTokens: 0 }
+    },
+    sessionMenuOpen: true,
+    sessionSearch: '无关',
     isEn: false,
     nowMs: 26_000
   });
   assert.ok(!auxDoneHtml.includes('ap-run-tabs'), '当前对话仅 1 个关联任务时不应渲染冗余标签栏');
   assert.ok(auxDoneHtml.includes('ap-receipt is-ok') && auxDoneHtml.includes('本轮已完成') && auxDoneHtml.includes('已经确认两条主链'));
+  assert.ok(auxDoneHtml.includes('ap-effort') && auxDoneHtml.includes('>ultra<'), '应单独展示推理等级微胶囊');
+  assert.ok(auxDoneHtml.includes('ap-metrics') && auxDoneHtml.includes('69.7K') && auxDoneHtml.includes('50%') && auxDoneHtml.includes('248'), '底栏应展示 Token / 缓存命中 / 输出微指标条');
+  assert.ok(auxDoneHtml.includes('ap-changed-files') && auxDoneHtml.includes('data-open-file='), '完成态应渲染可点击的变更文件胶囊');
+  assert.ok(auxDoneHtml.includes('data-ap-copy-final="1"') && auxDoneHtml.includes('复制'), '完成态应提供复制总结按钮');
+  assert.ok(auxDoneHtml.includes('ap-session-menu') && auxDoneHtml.includes('data-ap-session-auto="1"') && auxDoneHtml.includes('无关历史任务'), '展开会话下拉后应支持搜索过滤与自动跟随切换');
 
   const auxEmptyHtml = viewMod.renderCodexAuxPane({
     runs: [],

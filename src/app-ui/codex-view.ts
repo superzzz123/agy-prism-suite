@@ -1051,6 +1051,15 @@ const AP_SEND_SVG =
 const AP_CIRCLE_CHECK_SVG =
   '<svg class="ap-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
 
+const AP_COPY_SVG =
+  '<svg class="ap-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+const AP_FILE_SVG =
+  '<svg class="ap-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+
+const AP_SWITCH_SVG =
+  '<svg class="ap-ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
 function shortRunTabLabel(title: string, fallback: string): string {
   const clean = (title || '')
     .replace(/^验证方案\s*[A-Z][:：]?\s*/i, '')
@@ -1171,7 +1180,10 @@ function renderNarrativeFeedHtml(opts: {
           isOpen && block.readFiles.length > 0
             ? `<div class="ap-read-chips">${block.readFiles
                 .slice(0, 12)
-                .map((p) => `<code class="cdx-mono" title="${escapeHtml(p)}">${escapeHtml(shortInlineFileName(p))}</code>`)
+                .map((p) => {
+                  const fullPath = resolveInlineFilePath(p, run.cwd);
+                  return `<button type="button" class="ap-file-chip cdx-mono" data-open-file="${escapeHtml(fullPath)}" title="${escapeHtml(fullPath)}">${AP_FILE_SVG}<span>${escapeHtml(shortInlineFileName(p))}</span></button>`;
+                })
                 .join('')}</div>`
             : '';
         const detailHtml = isOpen
@@ -1227,6 +1239,10 @@ export interface RenderCodexAuxPaneOpts {
   actionBusy?: boolean;
   actionFeedback?: string;
   steerDraft?: string;
+  sessionMenuOpen?: boolean;
+  sessionSearch?: string;
+  isLockedSession?: boolean;
+  copiedFeedback?: boolean;
   loading?: boolean;
   isEn?: boolean;
   nowMs?: number;
@@ -1268,6 +1284,10 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
     actionBusy = false,
     actionFeedback = '',
     steerDraft = '',
+    sessionMenuOpen = false,
+    sessionSearch = '',
+    isLockedSession = false,
+    copiedFeedback = false,
     loading = false,
     isEn = false,
     nowMs = Date.now()
@@ -1323,6 +1343,8 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   const elapsedShort = formatCodexElapsed(run.startedAtMs, run.completedAtMs, nowMs);
   const elapsedClock = formatCodexClock(run.startedAtMs, run.completedAtMs, nowMs);
   const modelChip = shortInlineModelLabel(run.model);
+  const rawEffort = (run.effort || '').trim();
+  const effortChip = rawEffort && rawEffort !== 'config.toml' && rawEffort !== 'inherit' ? rawEffort : '';
   const metaTooltip = [
     run.title || '',
     run.cwd || '',
@@ -1330,6 +1352,53 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   ]
     .filter(Boolean)
     .join(' · ');
+
+  const kw = sessionSearch.trim().toLowerCase();
+  const menuCandidates = runs
+    .filter((item) => {
+      if (!kw) return true;
+      return (
+        item.title.toLowerCase().includes(kw) ||
+        item.cwd.toLowerCase().includes(kw) ||
+        item.runId.toLowerCase().includes(kw)
+      );
+    })
+    .slice(0, 12);
+
+  const sessionSwitchHtml =
+    runs.length > 1
+      ? `<div class="ap-switch-wrap">
+          <button type="button" class="ap-switch-btn${isLockedSession ? ' is-locked' : ''}" data-ap-menu-toggle="1" aria-expanded="${sessionMenuOpen ? 'true' : 'false'}" aria-haspopup="listbox" title="${isEn ? 'Switch Codex session' : '切换其他 Codex 任务'}">
+            <span>${isLockedSession ? (isEn ? 'Pinned' : '已锁定') : isEn ? 'Sessions' : '切换'}</span>
+            ${AP_SWITCH_SVG}
+          </button>
+          ${sessionMenuOpen
+            ? `<div class="ap-session-menu" role="dialog" aria-label="${isEn ? 'Switch Codex task' : '切换 Codex 任务'}">
+                <input type="text" class="ap-menu-search" data-ap-session-search="1" value="${escapeHtml(sessionSearch)}" placeholder="${isEn ? 'Search title or path…' : '搜索标题或目录…'}" autocomplete="off" />
+                <div class="ap-menu-list" role="listbox">
+                  <button type="button" class="ap-menu-item ap-menu-auto${!isLockedSession ? ' is-active' : ''}" data-ap-session-auto="1">
+                    <span class="ap-tab-dot is-live"></span>
+                    <span class="ap-menu-item-title">${isEn ? 'Auto-follow current chat' : '自动跟随当前对话'}</span>
+                  </button>
+                  ${menuCandidates.length > 0
+                    ? menuCandidates
+                        .map((item) => {
+                          const itemActive = isRunActive(item.status);
+                          const isCurrent = item.runId === activeRunId;
+                          const dotCls = item.status === 'completed' ? 'is-ok' : item.status === 'waiting_approval' ? 'is-wait' : itemActive ? 'is-live' : item.status === 'failed' ? 'is-err' : 'is-muted';
+                          return `<button type="button" class="ap-menu-item${isCurrent ? ' is-active' : ''}" data-ap-pick-run="${escapeHtml(item.runId)}" title="${escapeHtml(item.cwd)}">
+                            <span class="ap-menu-dot ${dotCls}"></span>
+                            <span class="ap-menu-item-title">${escapeHtml(item.title)}</span>
+                            <span class="ap-menu-item-meta cdx-mono cdx-tabular">${formatCodexElapsed(item.startedAtMs, item.completedAtMs, nowMs)}</span>
+                          </button>`;
+                        })
+                        .join('')
+                    : `<div class="ap-menu-empty">${isEn ? 'No matching tasks' : '没有匹配的任务'}</div>`}
+                </div>
+              </div>`
+            : ''}
+        </div>`
+      : '';
 
   const stageClass =
     run.status === 'completed'
@@ -1357,6 +1426,22 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
       : '';
 
   let receiptHtml = '';
+  const hasFinalMessage = Boolean((run.finalMessage || '').trim());
+  const copyBtnHtml = hasFinalMessage
+    ? `<button type="button" class="ap-copy-btn${copiedFeedback ? ' is-copied' : ''}" data-ap-copy-final="1" title="${isEn ? 'Copy final summary' : '复制最终总结'}">${copiedFeedback ? AP_CHECK_SVG : AP_COPY_SVG}<span>${copiedFeedback ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span></button>`
+    : '';
+  const changedFilesHtml =
+    !active && run.changedFiles.length > 0
+      ? `<div class="ap-changed-files" aria-label="${isEn ? 'Changed files' : '变更文件'}">
+          ${run.changedFiles
+            .slice(0, 10)
+            .map((p) => {
+              const fullPath = resolveInlineFilePath(p, run.cwd);
+              return `<button type="button" class="ap-file-chip cdx-mono" data-open-file="${escapeHtml(fullPath)}" title="${escapeHtml(fullPath)}">${AP_FILE_SVG}<span>${escapeHtml(shortInlineFileName(p))}</span></button>`;
+            })
+            .join('')}
+        </div>`
+      : '';
   if (!active) {
     if (run.status === 'completed') {
       const stats: string[] = [];
@@ -1364,13 +1449,28 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
       if (run.changedFilesCount > 0) stats.push(isEn ? `${run.changedFilesCount} files changed` : `修改 ${run.changedFilesCount} 个文件`);
       else stats.push(isEn ? 'no files modified' : '未修改文件');
       stats.push(elapsedShort);
-      receiptHtml = `<div class="ap-receipt is-ok" role="status">${AP_CIRCLE_CHECK_SVG}<span>${isEn ? `Completed · ${stats.join(' · ')}` : `本轮已完成 · ${stats.join(' · ')}`}</span></div>`;
+      receiptHtml = `<div class="ap-receipt is-ok" role="status"><span class="ap-receipt-main">${AP_CIRCLE_CHECK_SVG}<span>${isEn ? `Completed · ${stats.join(' · ')}` : `本轮已完成 · ${stats.join(' · ')}`}</span></span>${copyBtnHtml}</div>`;
     } else if (run.status === 'interrupted') {
-      receiptHtml = `<div class="ap-receipt" role="status"><span>${isEn ? 'Run stopped. Previous summaries and tool records remain visible.' : '本轮已停止，此前的阶段汇报与操作记录均已保留。'}</span></div>`;
+      receiptHtml = `<div class="ap-receipt" role="status"><span class="ap-receipt-main"><span>${isEn ? 'Run stopped. Previous summaries and tool records remain visible.' : '本轮已停止，此前的阶段汇报与操作记录均已保留。'}</span></span>${copyBtnHtml}</div>`;
     } else if (run.status === 'failed') {
-      receiptHtml = `<div class="ap-receipt is-err" role="status"><span>${isEn ? 'Run failed. Check the details above or send a follow-up.' : '本轮执行异常，可在上方展开明细排查或直接追问。'}</span></div>`;
+      receiptHtml = `<div class="ap-receipt is-err" role="status"><span class="ap-receipt-main"><span>${isEn ? 'Run failed. Check the details above or send a follow-up.' : '本轮执行异常，可在上方展开明细排查或直接追问。'}</span></span>${copyBtnHtml}</div>`;
     }
   }
+
+  const metricsHtml =
+    run.tokenUsage && run.tokenUsage.totalTokens > 0
+      ? (() => {
+          const hitRate =
+            run.tokenUsage.inputTokens > 0
+              ? `${Math.round((run.tokenUsage.cachedInputTokens / Math.max(1, run.tokenUsage.inputTokens)) * 100)}%`
+              : '—';
+          return `<div class="ap-metrics cdx-tabular" aria-label="${isEn ? 'Usage metrics' : '消耗指标'}">
+            <span class="ap-metric"><em>${isEn ? 'Total' : '总 Token'}</em><strong class="cdx-mono">${formatCodexTokens(run.tokenUsage.totalTokens)}</strong></span>
+            <span class="ap-metric"><em>${isEn ? 'Cache' : '缓存命中'}</em><strong class="cdx-mono">${hitRate}</strong></span>
+            <span class="ap-metric"><em>${isEn ? 'Output' : '输出'}</em><strong class="cdx-mono">${formatCodexTokens(run.tokenUsage.outputTokens)}</strong></span>
+          </div>`;
+        })()
+      : '';
 
   const emptyHint =
     !feedHtml && !thoughtSnippet && !approvalHtml && !errorHtml && active
@@ -1399,8 +1499,9 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
         <span class="ap-stage-bars" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="ap-stage-title">${escapeHtml(run.title || statusMeta.label)}</span>
         <span class="ap-meta-right">
-          ${modelChip ? `<span class="ap-model cdx-mono">${escapeHtml(modelChip)}</span>` : ''}
+          ${modelChip ? `<span class="ap-model-group"><span class="ap-model cdx-mono">${escapeHtml(modelChip)}</span>${effortChip ? `<span class="ap-effort cdx-mono">${escapeHtml(effortChip)}</span>` : ''}</span>` : ''}
           <span class="ap-runtime cdx-mono cdx-tabular">${AP_CLOCK_SVG}<time data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</time></span>
+          ${sessionSwitchHtml}
         </span>
       </div>
       <div id="ap-stream-scroll" class="ap-stream" tabindex="0">
@@ -1411,10 +1512,12 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
           ${emptyHint}
           ${approvalHtml}
           ${errorHtml}
+          ${changedFilesHtml}
           ${receiptHtml}
         </div>
       </div>
       <footer class="ap-composer">
+        ${metricsHtml}
         <form class="ap-form cdx-steer-form" data-run-id="${escapeHtml(run.runId)}" autocomplete="off">
           <span class="ap-form-ic">${AP_CHAT_PLUS_SVG}</span>
           <input

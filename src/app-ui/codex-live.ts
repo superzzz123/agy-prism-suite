@@ -42,6 +42,12 @@ let tickTimer: ReturnType<typeof setInterval> | null = null;
 // aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，仅展示当前对话相关任务 + 每轮独立草稿与滚动位置）
 let auxRuns: CodexRunSummary[] = [];
 let auxConversationId: string | null = null;
+let auxManualLockRunId: string | null = null;
+let auxSessionMenuOpen = false;
+let auxSessionSearch = '';
+let auxCopiedFeedback = false;
+let auxCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+let auxMenuOutsideBound = false;
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
 let auxLoading = false;
@@ -432,19 +438,24 @@ function renderInline(): void {
     auxTermPinnedBottom.set(id, atBottom);
   }
   const activeInput = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('cdx-steer-input');
-  const selStart = activeInput ? (document.activeElement as HTMLInputElement).selectionStart : null;
-  const selEnd = activeInput ? (document.activeElement as HTMLInputElement).selectionEnd : null;
+  const activeSearch = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('ap-menu-search');
+  const selStart = activeInput || activeSearch ? (document.activeElement as HTMLInputElement).selectionStart : null;
+  const selEnd = activeInput || activeSearch ? (document.activeElement as HTMLInputElement).selectionEnd : null;
 
   root.innerHTML = renderCodexAuxPane({
     runs: auxRuns,
     selectedRunId: currentRunId || currentRun?.runId || null,
     run: currentRun,
-    activeConversationId: auxConversationId,
+    activeConversationId: auxManualLockRunId ? null : auxConversationId,
     expandedGroupIds: auxExpandedGroupIds,
     expandedItemIds: auxExpandedItemIds,
     actionBusy,
     actionFeedback,
     steerDraft,
+    sessionMenuOpen: auxSessionMenuOpen,
+    sessionSearch: auxSessionSearch,
+    isLockedSession: Boolean(auxManualLockRunId),
+    copiedFeedback: auxCopiedFeedback,
     loading: auxLoading,
     isEn
   });
@@ -502,11 +513,112 @@ function renderInline(): void {
     });
   }
 
+  root.querySelector<HTMLButtonElement>('[data-ap-menu-toggle]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    auxSessionMenuOpen = !auxSessionMenuOpen;
+    if (!auxSessionMenuOpen) auxSessionSearch = '';
+    renderInline();
+    if (auxSessionMenuOpen) {
+      root.querySelector<HTMLInputElement>('[data-ap-session-search]')?.focus();
+    }
+  });
+
+  const searchInput = root.querySelector<HTMLInputElement>('[data-ap-session-search]');
+  if (searchInput) {
+    searchInput.addEventListener('click', (ev) => ev.stopPropagation());
+    searchInput.addEventListener('input', () => {
+      auxSessionSearch = searchInput.value;
+      renderInline();
+    });
+    if (activeSearch) {
+      searchInput.focus();
+      if (selStart !== null && selEnd !== null) searchInput.setSelectionRange(selStart, selEnd);
+    }
+  }
+
+  root.querySelector<HTMLButtonElement>('[data-ap-session-auto]')?.addEventListener('click', () => {
+    auxManualLockRunId = null;
+    auxSessionMenuOpen = false;
+    auxSessionSearch = '';
+    const autoTarget = auxConversationId
+      ? auxRuns.find((r) => r.conversationId === auxConversationId)
+      : auxRuns[0];
+    if (autoTarget && autoTarget.runId !== currentRunId) {
+      selectAuxRun(autoTarget.runId, false);
+    } else {
+      renderInline();
+    }
+  });
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-ap-pick-run]')) {
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.apPickRun;
+      auxSessionMenuOpen = false;
+      auxSessionSearch = '';
+      if (targetId) {
+        auxManualLockRunId = targetId;
+        if (targetId !== currentRunId) {
+          selectAuxRun(targetId, false);
+        } else {
+          renderInline();
+        }
+      }
+    });
+  }
+
+  root.querySelector<HTMLButtonElement>('[data-ap-copy-final]')?.addEventListener('click', () => {
+    const text = (currentRun?.finalMessage || '').trim();
+    if (!text) return;
+    const markCopied = () => {
+      auxCopiedFeedback = true;
+      if (auxCopiedTimer) clearTimeout(auxCopiedTimer);
+      auxCopiedTimer = setTimeout(() => {
+        auxCopiedFeedback = false;
+        renderInline();
+      }, 1500);
+      renderInline();
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(markCopied).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        markCopied();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      markCopied();
+    }
+  });
+
   bindSharedDetailInteractions(runInlineAction, renderInline);
   const input = root.querySelector<HTMLInputElement>('.cdx-steer-input');
   if (input && activeInput) {
     input.focus();
     if (selStart !== null && selEnd !== null) input.setSelectionRange(selStart, selEnd);
+  }
+}
+
+function applyHostSessionContext(ctx: unknown): void {
+  const rec = ctx && typeof ctx === 'object' ? (ctx as Record<string, unknown>) : null;
+  if (!rec) return;
+  const sessionKey = typeof rec.session_key === 'string' ? rec.session_key.trim() : '';
+  const convId = typeof rec.conversationId === 'string' ? rec.conversationId.trim() : '';
+  const candidate = convId || sessionKey;
+  if (candidate && candidate !== auxConversationId && !auxManualLockRunId) {
+    auxConversationId = candidate;
   }
 }
 
@@ -565,13 +677,26 @@ async function bootstrapInline(): Promise<void> {
   app.onhostcontextchanged = (ctx) => {
     if (ctx.theme) { applyDocumentTheme(ctx.theme); applyThemeFromHost(ctx.theme); }
     if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    applyHostSessionContext(ctx);
   };
+
+  if (!auxMenuOutsideBound) {
+    auxMenuOutsideBound = true;
+    document.addEventListener('click', (ev) => {
+      if (!auxSessionMenuOpen) return;
+      if ((ev.target as HTMLElement | null)?.closest('.ap-switch-wrap')) return;
+      auxSessionMenuOpen = false;
+      auxSessionSearch = '';
+      renderInline();
+    });
+  }
 
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) { applyDocumentTheme(ctx.theme); applyThemeFromHost(ctx.theme); }
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   if (ctx?.locale && ctx.locale.toLowerCase().startsWith('en')) isEn = true;
+  applyHostSessionContext(ctx);
   connectAuxGlobalStream();
   if (!currentRun && auxRuns.length === 0) {
     auxLoading = true;
