@@ -1369,6 +1369,8 @@ export interface RenderCodexAuxPaneOpts {
   sessionSearch?: string;
   isLockedSession?: boolean;
   copiedFeedback?: boolean;
+  promptExpanded?: boolean;
+  promptCopied?: boolean;
   loading?: boolean;
   isEn?: boolean;
   nowMs?: number;
@@ -1414,6 +1416,8 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
     sessionSearch = '',
     isLockedSession = false,
     copiedFeedback = false,
+    promptExpanded = false,
+    promptCopied = false,
     loading = false,
     isEn = false,
     nowMs = Date.now()
@@ -1535,6 +1539,22 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
           ? 'is-starting'
           : 'is-running';
 
+  const rawPromptText = (run.prompt || '').trim();
+  const promptLines = rawPromptText ? rawPromptText.split(/\r?\n/) : [];
+  const isLongPrompt = rawPromptText.length > 160 || promptLines.length > 3;
+  const promptCardHtml = rawPromptText
+    ? `<div class="ap-prompt-card${isLongPrompt && !promptExpanded ? ' is-clamped' : ''}" aria-label="${isEn ? 'Prompt sent to Codex' : '发给 Codex 的提示词'}">
+        <div class="ap-prompt-head">
+          <span class="ap-prompt-label">${isEn ? 'Prompt' : '提示词'}</span>
+          <div class="ap-prompt-actions">
+            ${isLongPrompt ? `<button type="button" class="ap-prompt-btn" data-ap-prompt-toggle="1" aria-expanded="${promptExpanded ? 'true' : 'false'}">${promptExpanded ? (isEn ? 'Collapse' : '收起') : isEn ? 'Expand' : '展开全文'}</button>` : ''}
+            <button type="button" class="ap-prompt-btn${promptCopied ? ' is-copied' : ''}" data-ap-copy-prompt="1" title="${isEn ? 'Copy prompt' : '复制提示词'}">${promptCopied ? AP_CHECK_SVG : AP_COPY_SVG}<span>${promptCopied ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span></button>
+          </div>
+        </div>
+        <div class="ap-prompt-body">${escapeHtml(rawPromptText)}</div>
+      </div>`
+    : '';
+
   const { feedHtml, thoughtSnippet, planLineHtml, hasErrorBlock } = renderNarrativeFeedHtml({
     run,
     expandedGroupIds,
@@ -1632,6 +1652,7 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
       </div>
       <div id="ap-stream-scroll" class="ap-stream" tabindex="0">
         <div class="cdx-feed">
+          ${promptCardHtml}
           ${thoughtSnippet ? `<div class="tl-thought">${escapeHtml(thoughtSnippet)}</div>` : ''}
           ${planLineHtml}
           ${feedHtml}

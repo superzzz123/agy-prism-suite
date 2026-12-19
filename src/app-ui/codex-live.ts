@@ -47,6 +47,9 @@ let auxSessionMenuOpen = false;
 let auxSessionSearch = '';
 let auxCopiedFeedback = false;
 let auxCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+let auxPromptCopied = false;
+let auxPromptCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+const auxExpandedPromptIds = new Set<string>();
 let auxMenuOutsideBound = false;
 let currentRun: CodexRunSnapshot | null = null;
 let currentRunId = '';
@@ -456,6 +459,8 @@ function renderInline(): void {
     sessionSearch: auxSessionSearch,
     isLockedSession: Boolean(auxManualLockRunId),
     copiedFeedback: auxCopiedFeedback,
+    promptExpanded: Boolean(currentRun && auxExpandedPromptIds.has(currentRun.runId)),
+    promptCopied: auxPromptCopied,
     loading: auxLoading,
     isEn
   });
@@ -566,31 +571,8 @@ function renderInline(): void {
     });
   }
 
-  root.querySelector<HTMLButtonElement>('[data-ap-copy-final]')?.addEventListener('click', () => {
-    const text = (currentRun?.finalMessage || '').trim();
-    if (!text) return;
-    const markCopied = () => {
-      auxCopiedFeedback = true;
-      if (auxCopiedTimer) clearTimeout(auxCopiedTimer);
-      auxCopiedTimer = setTimeout(() => {
-        auxCopiedFeedback = false;
-        renderInline();
-      }, 1500);
-      renderInline();
-    };
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(markCopied).catch(() => {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-        markCopied();
-      });
-    } else {
+  const copyText = (text: string, onDone: () => void): void => {
+    const fallback = (): void => {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
@@ -599,8 +581,49 @@ function renderInline(): void {
       ta.select();
       document.execCommand('copy');
       ta.remove();
-      markCopied();
+      onDone();
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(onDone).catch(fallback);
+    } else {
+      fallback();
     }
+  };
+
+  root.querySelector<HTMLButtonElement>('[data-ap-prompt-toggle]')?.addEventListener('click', () => {
+    const rid = currentRun?.runId;
+    if (!rid) return;
+    if (auxExpandedPromptIds.has(rid)) auxExpandedPromptIds.delete(rid);
+    else auxExpandedPromptIds.add(rid);
+    renderInline();
+  });
+
+  root.querySelector<HTMLButtonElement>('[data-ap-copy-prompt]')?.addEventListener('click', () => {
+    const text = (currentRun?.prompt || '').trim();
+    if (!text) return;
+    copyText(text, () => {
+      auxPromptCopied = true;
+      if (auxPromptCopiedTimer) clearTimeout(auxPromptCopiedTimer);
+      auxPromptCopiedTimer = setTimeout(() => {
+        auxPromptCopied = false;
+        renderInline();
+      }, 1500);
+      renderInline();
+    });
+  });
+
+  root.querySelector<HTMLButtonElement>('[data-ap-copy-final]')?.addEventListener('click', () => {
+    const text = (currentRun?.finalMessage || '').trim();
+    if (!text) return;
+    copyText(text, () => {
+      auxCopiedFeedback = true;
+      if (auxCopiedTimer) clearTimeout(auxCopiedTimer);
+      auxCopiedTimer = setTimeout(() => {
+        auxCopiedFeedback = false;
+        renderInline();
+      }, 1500);
+      renderInline();
+    });
   });
 
   bindSharedDetailInteractions(runInlineAction, renderInline);

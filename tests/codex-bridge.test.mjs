@@ -872,7 +872,14 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(auxDoneHtml.includes('ap-metrics') && auxDoneHtml.includes('69.7K') && auxDoneHtml.includes('50%') && auxDoneHtml.includes('248'), '底栏应展示 Token / 缓存命中 / 输出微指标条');
   assert.ok(auxDoneHtml.includes('ap-changed-files') && auxDoneHtml.includes('data-open-file='), '完成态应渲染可点击的变更文件胶囊');
   assert.ok(auxDoneHtml.includes('data-ap-copy-final="1"') && auxDoneHtml.includes('复制'), '完成态应提供复制总结按钮');
+  assert.ok(auxDoneHtml.includes('ap-prompt-card') && auxDoneHtml.includes('data-ap-copy-prompt="1"'), '右侧分栏顶部应展示发给 Codex 的提示词卡片与复制按钮');
   assert.ok(auxDoneHtml.includes('ap-session-menu') && auxDoneHtml.includes('data-ap-session-auto="1"') && auxDoneHtml.includes('无关历史任务'), '展开会话下拉后应支持搜索过滤与自动跟随切换');
+
+  const longPromptRun = { ...liveRun, prompt: '第一行提示词\n第二行要求 <script>bad</script>\n第三行约束\n第四行验收标准' };
+  const clampedPromptHtml = viewMod.renderCodexAuxPane({ runs: [longPromptRun], selectedRunId: longPromptRun.runId, run: longPromptRun, promptExpanded: false, isEn: false });
+  assert.ok(clampedPromptHtml.includes('ap-prompt-card is-clamped') && clampedPromptHtml.includes('data-ap-prompt-toggle="1"') && clampedPromptHtml.includes('展开全文') && !clampedPromptHtml.includes('<script>bad</script>'));
+  const expandedPromptHtml = viewMod.renderCodexAuxPane({ runs: [longPromptRun], selectedRunId: longPromptRun.runId, run: longPromptRun, promptExpanded: true, isEn: false });
+  assert.ok(!expandedPromptHtml.includes('ap-prompt-card is-clamped') && expandedPromptHtml.includes('收起'));
 
   const auxEmptyHtml = viewMod.renderCodexAuxPane({
     runs: [],
