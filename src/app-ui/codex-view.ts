@@ -5,7 +5,9 @@
 import type {
   CodexBinaryStatus,
   CodexFileChangeEntry,
+  CodexModelOption,
   CodexPendingApproval,
+  CodexReasoningEffort,
   CodexRunSnapshot,
   CodexRunStatus,
   CodexRunSummary,
@@ -1360,6 +1362,7 @@ export interface RenderCodexAuxPaneOpts {
   selectedRunId: string | null;
   run: CodexRunSnapshot | null;
   activeConversationId?: string | null;
+  sessionRunIds?: ReadonlySet<string> | null;
   expandedGroupIds?: ReadonlySet<string>;
   expandedItemIds?: ReadonlySet<string>;
   actionBusy?: boolean;
@@ -1371,25 +1374,125 @@ export interface RenderCodexAuxPaneOpts {
   copiedFeedback?: boolean;
   promptExpanded?: boolean;
   promptCopied?: boolean;
+  models?: readonly CodexModelOption[];
+  defaultModel?: string;
+  defaultEffort?: CodexReasoningEffort;
+  modelMenuOpen?: boolean;
+  modelsLoading?: boolean;
   loading?: boolean;
   isEn?: boolean;
   nowMs?: number;
 }
 
-/** 仅保留与当前对话相关的 Codex 任务：优先按 conversationId 匹配，否则按当前 Codex threadId 归组，避免铺开无关历史任务。 */
+const FALLBACK_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+
+function renderAuxModelPicker(opts: {
+  run: CodexRunSnapshot | null;
+  models: readonly CodexModelOption[];
+  defaultModel: string;
+  defaultEffort: CodexReasoningEffort;
+  menuOpen: boolean;
+  modelsLoading: boolean;
+  isEn: boolean;
+}): string {
+  const { run, models, defaultModel, defaultEffort, menuOpen, modelsLoading, isEn } = opts;
+  const effectiveModelId = (defaultModel || '').trim();
+  const displayModel =
+    shortInlineModelLabel(effectiveModelId) ||
+    shortInlineModelLabel(run?.model) ||
+    (isEn ? 'Auto model' : '默认模型');
+  const rawRunEffort = (run?.effort || '').trim();
+  const effectiveEffort = defaultEffort && defaultEffort !== 'inherit' ? defaultEffort : '';
+  const displayEffort =
+    effectiveEffort ||
+    (rawRunEffort && rawRunEffort !== 'config.toml' && rawRunEffort !== 'inherit' ? rawRunEffort : '');
+  const hasCustomPref = Boolean(effectiveModelId || effectiveEffort);
+
+  const matchedModel =
+    models.find((m) => m.id === (effectiveModelId || run?.model || '')) ||
+    models.find((m) => m.isDefault) ||
+    models[0] ||
+    null;
+  const effortChoices =
+    matchedModel && matchedModel.supportedEfforts.length > 0
+      ? matchedModel.supportedEfforts
+      : [...FALLBACK_EFFORT_OPTIONS];
+  if (effectiveEffort && !effortChoices.includes(effectiveEffort)) {
+    effortChoices.push(effectiveEffort);
+  }
+
+  const menuHtml = menuOpen
+    ? `<div class="ap-model-menu" role="dialog" aria-label="${isEn ? 'Model & reasoning effort' : '模型与思考强度'}">
+        <div class="ap-model-menu-head">
+          <span>${isEn ? 'Model & Reasoning' : '模型与思考强度'}</span>
+          <button type="button" class="ap-menu-refresh" data-ap-models-refresh="1" title="${isEn ? 'Refresh available models' : '刷新本机可用模型'}"${modelsLoading ? ' disabled' : ''}>${modelsLoading ? (isEn ? 'Loading…' : '加载中…') : isEn ? 'Refresh' : '刷新'}</button>
+        </div>
+        <div class="ap-model-section-label">${isEn ? 'Model' : '模型'}</div>
+        <div class="ap-model-list" role="listbox">
+          <button type="button" class="ap-menu-item${!effectiveModelId ? ' is-active' : ''}" data-ap-pick-model="">
+            <span class="ap-menu-dot ${!effectiveModelId ? 'is-ok' : 'is-muted'}"></span>
+            <span class="ap-menu-item-title">${isEn ? 'Follow config.toml default' : '沿用 config.toml 默认'}</span>
+          </button>
+          ${models.length > 0
+            ? models
+                .map((m) => {
+                  const selected = effectiveModelId === m.id;
+                  return `<button type="button" class="ap-menu-item${selected ? ' is-active' : ''}" data-ap-pick-model="${escapeHtml(m.id)}" title="${escapeHtml(m.description || m.id)}">
+                    <span class="ap-menu-dot ${selected ? 'is-ok' : m.isDefault ? 'is-live' : 'is-muted'}"></span>
+                    <span class="ap-menu-item-title">${escapeHtml(m.displayName || m.id)}</span>
+                    <span class="ap-menu-item-meta cdx-mono">${escapeHtml(m.id)}</span>
+                  </button>`;
+                })
+                .join('')
+            : `<div class="ap-menu-empty">${modelsLoading ? (isEn ? 'Fetching local Codex models…' : '正在读取本机 Codex 模型列表…') : isEn ? 'No extra models reported' : '暂无额外模型列表（可点击刷新）'}</div>`}
+        </div>
+        <div class="ap-model-section-label">${isEn ? 'Reasoning Effort' : '思考强度'}</div>
+        <div class="ap-effort-grid" role="group" aria-label="${isEn ? 'Reasoning effort' : '思考强度'}">
+          <button type="button" class="ap-effort-opt${!effectiveEffort ? ' is-active' : ''}" data-ap-pick-effort="inherit">${isEn ? 'Auto' : '默认'}</button>
+          ${effortChoices
+            .map(
+              (ef) =>
+                `<button type="button" class="ap-effort-opt cdx-mono${effectiveEffort === ef ? ' is-active' : ''}" data-ap-pick-effort="${escapeHtml(ef)}">${escapeHtml(ef)}</button>`
+            )
+            .join('')}
+        </div>
+        <div class="ap-model-menu-foot">${isEn ? 'Applies to follow-ups and next runs (never edits config.toml)' : '立即应用于追问与后续派活，绝不改动 config.toml'}</div>
+      </div>`
+    : '';
+
+  return `<div class="ap-model-wrap">
+    <button type="button" class="ap-model-picker-btn${hasCustomPref ? ' is-custom' : ''}" data-ap-model-menu-toggle="1" aria-expanded="${menuOpen ? 'true' : 'false'}" aria-haspopup="dialog" title="${isEn ? 'Switch Codex model & reasoning effort' : '切换 Codex 模型与思考强度'}">
+      <span class="ap-model cdx-mono">${escapeHtml(displayModel)}</span>
+      ${displayEffort ? `<span class="ap-effort cdx-mono">${escapeHtml(displayEffort)}</span>` : ''}
+      ${AP_SWITCH_SVG}
+    </button>
+    ${menuHtml}
+  </div>`;
+}
+
+/** 仅保留与当前对话相关的 Codex 任务：优先按 conversationId 与同窗口多轮集合匹配，否则按当前 Codex threadId 归组，避免铺开无关历史任务。 */
 export function filterAuxPaneRuns(
   runs: readonly CodexRunSummary[],
   opts: {
     activeConversationId?: string | null;
     activeThreadId?: string | null;
     activeRunId?: string | null;
+    sessionRunIds?: ReadonlySet<string> | null;
   }
 ): CodexRunSummary[] {
   const convId = (opts.activeConversationId || '').trim();
   const threadId = (opts.activeThreadId || '').trim();
   const runId = (opts.activeRunId || '').trim();
+  const sessionIds = opts.sessionRunIds && opts.sessionRunIds.size > 0 ? opts.sessionRunIds : null;
   if (convId) {
-    return runs.filter((r) => r.conversationId === convId || (runId && r.runId === runId));
+    return runs.filter(
+      (r) => r.conversationId === convId || Boolean(sessionIds?.has(r.runId)) || (runId && r.runId === runId)
+    );
+  }
+  if (sessionIds) {
+    return runs.filter(
+      (r) => sessionIds.has(r.runId) || (threadId && r.threadId === threadId) || (runId && r.runId === runId)
+    );
   }
   if (threadId) {
     return runs.filter((r) => r.threadId === threadId || (runId && r.runId === runId));
@@ -1400,13 +1503,14 @@ export function filterAuxPaneRuns(
   return [];
 }
 
-/** 方案 1：Antigravity 原生右侧 Codex 专属分栏（仅展示当前对话相关任务，多轮按 #1..#N 切页 + 阶段总结正文 + 灰字汇总行 + 原位审批 + 底栏纠偏/追问） */
+/** 方案 1：Antigravity 原生右侧 Codex 专属分栏（仅展示当前对话相关任务，多轮按 #1..#N 切页 + 模型/强度原地切换 + 光学阶段动效 + 提示词卡片 + 阶段总结正文 + 灰字汇总行 + 原位审批 + 底栏纠偏/追问） */
 export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   const {
     runs,
     selectedRunId,
     run,
     activeConversationId = null,
+    sessionRunIds = null,
     expandedGroupIds = new Set<string>(),
     expandedItemIds = new Set<string>(),
     actionBusy = false,
@@ -1418,6 +1522,11 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
     copiedFeedback = false,
     promptExpanded = false,
     promptCopied = false,
+    models = [],
+    defaultModel = '',
+    defaultEffort = 'inherit',
+    modelMenuOpen = false,
+    modelsLoading = false,
     loading = false,
     isEn = false,
     nowMs = Date.now()
@@ -1427,10 +1536,11 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   const scopedRuns = filterAuxPaneRuns(runs, {
     activeConversationId: activeConversationId || run?.conversationId || null,
     activeThreadId: run?.threadId || null,
-    activeRunId
+    activeRunId,
+    sessionRunIds
   });
-  // 仅当当前对话存在 2 个及以上关联任务时展示顶部切页标签，并从 #1 开始编号
-  const recentChrono = scopedRuns.slice(0, 6).reverse();
+  // 仅当当前对话存在 2 个及以上关联任务时展示顶部切页标签，按时间正序从 #1 编号（最多显示最近 8 轮）
+  const recentChrono = scopedRuns.slice(0, 8).reverse();
   const baseIdx = Math.max(1, scopedRuns.length - recentChrono.length + 1);
   const tabsHtml =
     recentChrono.length > 1
@@ -1444,10 +1554,27 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
                 ? `<span class="ap-tab-ok">${AP_CHECK_SVG}</span>`
                 : `<span class="ap-tab-dot is-${item.status === 'waiting_approval' ? 'wait' : itemActive ? 'live' : item.status === 'failed' ? 'err' : 'muted'}"></span>`;
             const label = shortRunTabLabel(item.title, isEn ? `Run ${num}` : `任务`);
-            return `<button type="button" class="ap-tab${isSelected ? ' is-selected' : ''}" data-ap-select-run="${escapeHtml(item.runId)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(item.title)}">${glyph}<span class="cdx-mono">#${num}</span><span class="ap-tab-title">${escapeHtml(label)}</span></button>`;
+            const tabTitle = [
+              `#${num} ${item.title}`,
+              item.model && item.model !== 'config.toml' ? item.model : '',
+              formatCodexElapsed(item.startedAtMs, item.completedAtMs, nowMs)
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return `<button type="button" class="ap-tab${isSelected ? ' is-selected' : ''}${itemActive ? ' is-running' : ''}" data-ap-select-run="${escapeHtml(item.runId)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(tabTitle)}">${glyph}<span class="cdx-mono">#${num}</span><span class="ap-tab-title">${escapeHtml(label)}</span></button>`;
           })
           .join('')}</nav>`
       : '';
+
+  const modelPickerHtml = renderAuxModelPicker({
+    run,
+    models,
+    defaultModel,
+    defaultEffort,
+    menuOpen: modelMenuOpen,
+    modelsLoading,
+    isEn
+  });
 
   if (!run) {
     return `
@@ -1455,6 +1582,7 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
         <header class="ap-head">
           <div class="ap-brand">${AP_CODEX_ICON_SVG}<h2>Codex</h2></div>
           ${tabsHtml}
+          <div class="ap-head-right">${modelPickerHtml}</div>
         </header>
         <div class="ap-empty">
           <div class="ap-empty-icon">${AP_CODEX_ICON_SVG}</div>
@@ -1472,9 +1600,6 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
   const statusMeta = formatCodexStatusMeta(run.status, isEn);
   const elapsedShort = formatCodexElapsed(run.startedAtMs, run.completedAtMs, nowMs);
   const elapsedClock = formatCodexClock(run.startedAtMs, run.completedAtMs, nowMs);
-  const modelChip = shortInlineModelLabel(run.model);
-  const rawEffort = (run.effort || '').trim();
-  const effortChip = rawEffort && rawEffort !== 'config.toml' && rawEffort !== 'inherit' ? rawEffort : '';
   const metaTooltip = [
     run.title || '',
     run.cwd || '',
@@ -1531,13 +1656,15 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
       : '';
 
   const stageClass =
-    run.status === 'completed'
-      ? 'is-done'
-      : run.status === 'failed' || run.status === 'interrupted'
-        ? 'is-ended'
-        : run.status === 'starting'
-          ? 'is-starting'
-          : 'is-running';
+    run.status === 'waiting_approval'
+      ? 'is-waiting'
+      : run.status === 'completed'
+        ? 'is-done'
+        : run.status === 'failed' || run.status === 'interrupted'
+          ? 'is-ended'
+          : run.status === 'starting'
+            ? 'is-starting'
+            : 'is-running';
 
   const rawPromptText = (run.prompt || '').trim();
   const promptLines = rawPromptText ? rawPromptText.split(/\r?\n/) : [];
@@ -1645,7 +1772,7 @@ export function renderCodexAuxPane(opts: RenderCodexAuxPaneOpts): string {
         <span class="ap-stage-bars" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="ap-stage-title">${escapeHtml(run.title || statusMeta.label)}</span>
         <span class="ap-meta-right">
-          ${modelChip ? `<span class="ap-model-group"><span class="ap-model cdx-mono">${escapeHtml(modelChip)}</span>${effortChip ? `<span class="ap-effort cdx-mono">${escapeHtml(effortChip)}</span>` : ''}</span>` : ''}
+          ${modelPickerHtml}
           <span class="ap-runtime cdx-mono cdx-tabular">${AP_CLOCK_SVG}<time data-tl-elapsed="1">${escapeHtml(active ? elapsedClock : elapsedShort)}</time></span>
           ${sessionSwitchHtml}
         </span>

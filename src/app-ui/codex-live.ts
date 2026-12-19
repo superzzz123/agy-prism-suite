@@ -7,7 +7,13 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
-import type { CodexBinaryStatus, CodexRunSnapshot, CodexRunSummary } from '../shared/types.js';
+import type {
+  CodexBinaryStatus,
+  CodexModelOption,
+  CodexReasoningEffort,
+  CodexRunSnapshot,
+  CodexRunSummary
+} from '../shared/types.js';
 import { isLightPrismTheme } from '../shared/theme-catalog.js';
 import {
   escapeHtml,
@@ -39,12 +45,19 @@ let isComposing = false;
 let autoFollow = true;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，仅展示当前对话相关任务 + 每轮独立草稿与滚动位置）
+// aux_pane 模式状态（方案 1：右侧 Codex 专属分栏，仅展示当前对话相关任务 + 同窗口多轮聚合 + 模型/强度原地切换）
 let auxRuns: CodexRunSummary[] = [];
 let auxConversationId: string | null = null;
+const auxSessionRunIds = new Set<string>();
 let auxManualLockRunId: string | null = null;
 let auxSessionMenuOpen = false;
 let auxSessionSearch = '';
+let auxModelMenuOpen = false;
+let auxModels: CodexModelOption[] = [];
+let auxModelsLoaded = false;
+let auxModelsLoading = false;
+let auxDefaultModel = '';
+let auxDefaultEffort: CodexReasoningEffort = 'inherit';
 let auxCopiedFeedback = false;
 let auxCopiedTimer: ReturnType<typeof setTimeout> | null = null;
 let auxPromptCopied = false;
@@ -181,6 +194,101 @@ function connectAuxGlobalStream(): void {
       }
     }
   });
+}
+
+async function fetchAuxModels(forceRefresh = false): Promise<void> {
+  if (auxModelsLoading) return;
+  if (auxModelsLoaded && !forceRefresh) return;
+  auxModelsLoading = true;
+  if (auxModelMenuOpen) renderInline();
+  try {
+    type ModelsResp = {
+      ok?: boolean;
+      models?: CodexModelOption[];
+      defaultModel?: string;
+      defaultEffort?: CodexReasoningEffort;
+    };
+    let res: ModelsResp | null = null;
+    if (streamCfg) {
+      try {
+        res = await postCodexLocalApi<ModelsResp>(
+          streamCfg,
+          'GET',
+          `/api/models${forceRefresh ? '?refresh=1' : ''}`
+        );
+      } catch {
+        res = null;
+      }
+    }
+    if (!res && app) {
+      const mcpRes = await app.callServerTool({
+        name: 'app_codex_control',
+        arguments: { action: 'models', forceRefresh }
+      });
+      res = (mcpRes?.structuredContent as ModelsResp | undefined) ?? null;
+    }
+    if (res) {
+      if (Array.isArray(res.models)) auxModels = res.models;
+      if (typeof res.defaultModel === 'string') auxDefaultModel = res.defaultModel;
+      if (typeof res.defaultEffort === 'string' && res.defaultEffort) {
+        auxDefaultEffort = res.defaultEffort as CodexReasoningEffort;
+      }
+      auxModelsLoaded = true;
+    }
+  } catch {
+    // 拉取模型列表失败不阻塞主视图
+  } finally {
+    auxModelsLoading = false;
+    renderInline();
+  }
+}
+
+async function saveAuxPreferences(patch: {
+  defaultModel?: string;
+  defaultEffort?: CodexReasoningEffort;
+}): Promise<void> {
+  if (typeof patch.defaultModel === 'string') auxDefaultModel = patch.defaultModel;
+  if (typeof patch.defaultEffort === 'string') auxDefaultEffort = patch.defaultEffort;
+  const labelModel = auxDefaultModel || (isEn ? 'config.toml' : '默认模型');
+  const labelEffort = auxDefaultEffort && auxDefaultEffort !== 'inherit' ? ` · ${auxDefaultEffort}` : '';
+  actionFeedback = isEn
+    ? `Saved preference: ${labelModel}${labelEffort} (applies to next run/follow-up)`
+    : `已切换为 ${labelModel}${labelEffort}（追问与下次派活生效）`;
+  renderInline();
+  try {
+    let ok = false;
+    if (streamCfg) {
+      try {
+        const res = await postCodexLocalApi<{ ok?: boolean; defaultModel?: string; defaultEffort?: CodexReasoningEffort }>(
+          streamCfg,
+          'POST',
+          '/api/preferences',
+          patch
+        );
+        if (res?.ok) {
+          if (typeof res.defaultModel === 'string') auxDefaultModel = res.defaultModel;
+          if (typeof res.defaultEffort === 'string') auxDefaultEffort = res.defaultEffort;
+          ok = true;
+        }
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok && app) {
+      await app.callServerTool({
+        name: 'app_codex_control',
+        arguments: {
+          action: 'set_preferences',
+          ...(typeof patch.defaultModel === 'string' ? { model: patch.defaultModel } : {}),
+          ...(typeof patch.defaultEffort === 'string' ? { effort: patch.defaultEffort } : {})
+        }
+      });
+    }
+  } catch (err) {
+    actionFeedback = err instanceof Error ? err.message : String(err);
+  } finally {
+    renderInline();
+  }
 }
 
 async function fetchAuxRunsOnce(): Promise<void> {
@@ -342,6 +450,7 @@ async function runInlineAction(kind: 'steer' | 'interrupt' | 'approve', payload:
         auxRunDrafts.set(runId, '');
         if (result.mode === 'follow_up' && result.run) {
           upsertAuxRunSummary(result.run);
+          if (!auxManualLockRunId) auxSessionRunIds.add(result.run.runId);
           currentRun = result.run;
           currentRunId = result.run.runId;
           auxRunScrollState.set(result.run.runId, { scrollTop: 0, atBottom: true });
@@ -450,6 +559,7 @@ function renderInline(): void {
     selectedRunId: currentRunId || currentRun?.runId || null,
     run: currentRun,
     activeConversationId: auxManualLockRunId ? null : auxConversationId,
+    sessionRunIds: auxManualLockRunId ? null : auxSessionRunIds,
     expandedGroupIds: auxExpandedGroupIds,
     expandedItemIds: auxExpandedItemIds,
     actionBusy,
@@ -461,6 +571,11 @@ function renderInline(): void {
     copiedFeedback: auxCopiedFeedback,
     promptExpanded: Boolean(currentRun && auxExpandedPromptIds.has(currentRun.runId)),
     promptCopied: auxPromptCopied,
+    models: auxModels,
+    defaultModel: auxDefaultModel,
+    defaultEffort: auxDefaultEffort,
+    modelMenuOpen: auxModelMenuOpen,
+    modelsLoading: auxModelsLoading,
     loading: auxLoading,
     isEn
   });
@@ -520,6 +635,7 @@ function renderInline(): void {
 
   root.querySelector<HTMLButtonElement>('[data-ap-menu-toggle]')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    auxModelMenuOpen = false;
     auxSessionMenuOpen = !auxSessionMenuOpen;
     if (!auxSessionMenuOpen) auxSessionSearch = '';
     renderInline();
@@ -527,6 +643,38 @@ function renderInline(): void {
       root.querySelector<HTMLInputElement>('[data-ap-session-search]')?.focus();
     }
   });
+
+  root.querySelector<HTMLButtonElement>('[data-ap-model-menu-toggle]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    auxSessionMenuOpen = false;
+    auxSessionSearch = '';
+    auxModelMenuOpen = !auxModelMenuOpen;
+    renderInline();
+    if (auxModelMenuOpen && !auxModelsLoaded) {
+      void fetchAuxModels(false);
+    }
+  });
+
+  root.querySelector<HTMLButtonElement>('[data-ap-models-refresh]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    void fetchAuxModels(true);
+  });
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-ap-pick-model]')) {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const modelId = btn.dataset.apPickModel ?? '';
+      void saveAuxPreferences({ defaultModel: modelId });
+    });
+  }
+
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-ap-pick-effort]')) {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const effort = (btn.dataset.apPickEffort || 'inherit') as CodexReasoningEffort;
+      void saveAuxPreferences({ defaultEffort: effort });
+    });
+  }
 
   const searchInput = root.querySelector<HTMLInputElement>('[data-ap-session-search]');
   if (searchInput) {
@@ -642,6 +790,7 @@ function applyHostSessionContext(ctx: unknown): void {
   const candidate = convId || sessionKey;
   if (candidate && candidate !== auxConversationId && !auxManualLockRunId) {
     auxConversationId = candidate;
+    auxSessionRunIds.clear();
   }
 }
 
@@ -660,6 +809,8 @@ async function bootstrapInline(): Promise<void> {
       ok?: boolean;
       mode?: 'started' | 'restore';
       conversationId?: string;
+      defaultModel?: string;
+      defaultEffort?: CodexReasoningEffort;
       run?: CodexRunSnapshot | null;
       runs?: CodexRunSummary[];
       theme?: string;
@@ -669,12 +820,23 @@ async function bootstrapInline(): Promise<void> {
     if (sc?.locale && sc.locale.toLowerCase().startsWith('en')) isEn = true;
     applyThemeFromHost(app?.getHostContext()?.theme, sc?.theme);
     auxLoading = false;
-    if (sc?.conversationId) auxConversationId = sc.conversationId;
-    else if (sc?.run?.conversationId) auxConversationId = sc.run.conversationId;
+    if (typeof sc?.defaultModel === 'string') auxDefaultModel = sc.defaultModel;
+    if (typeof sc?.defaultEffort === 'string' && sc.defaultEffort) auxDefaultEffort = sc.defaultEffort;
+    const nextConvId = sc?.conversationId || sc?.run?.conversationId || null;
+    if (nextConvId && nextConvId !== auxConversationId) {
+      auxConversationId = nextConvId;
+      auxSessionRunIds.clear();
+    }
     if (Array.isArray(sc?.runs)) auxRuns = sc.runs;
     if (sc?.ok && sc.run) {
       upsertAuxRunSummary(sc.run);
       const isStarted = sc.mode === 'started' || !currentRunId;
+      if (sc.mode === 'started') {
+        auxManualLockRunId = null;
+        auxSessionRunIds.add(sc.run.runId);
+      } else if (auxSessionRunIds.size === 0) {
+        auxSessionRunIds.add(sc.run.runId);
+      }
       if (isStarted) {
         if (currentRunId && currentRunId !== sc.run.runId) {
           saveCurrentAuxScrollAndDraft();
@@ -706,11 +868,18 @@ async function bootstrapInline(): Promise<void> {
   if (!auxMenuOutsideBound) {
     auxMenuOutsideBound = true;
     document.addEventListener('click', (ev) => {
-      if (!auxSessionMenuOpen) return;
-      if ((ev.target as HTMLElement | null)?.closest('.ap-switch-wrap')) return;
-      auxSessionMenuOpen = false;
-      auxSessionSearch = '';
-      renderInline();
+      const target = ev.target as HTMLElement | null;
+      let changed = false;
+      if (auxSessionMenuOpen && !target?.closest('.ap-switch-wrap')) {
+        auxSessionMenuOpen = false;
+        auxSessionSearch = '';
+        changed = true;
+      }
+      if (auxModelMenuOpen && !target?.closest('.ap-model-wrap')) {
+        auxModelMenuOpen = false;
+        changed = true;
+      }
+      if (changed) renderInline();
     });
   }
 
@@ -721,6 +890,7 @@ async function bootstrapInline(): Promise<void> {
   if (ctx?.locale && ctx.locale.toLowerCase().startsWith('en')) isEn = true;
   applyHostSessionContext(ctx);
   connectAuxGlobalStream();
+  void fetchAuxModels(false);
   if (!currentRun && auxRuns.length === 0) {
     auxLoading = true;
     renderInline();

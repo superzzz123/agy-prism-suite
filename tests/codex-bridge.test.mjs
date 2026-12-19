@@ -1043,3 +1043,168 @@ rl.on('line', (raw) => {
   assert.ok(mdHtml.includes('href="https://example.com/docs"') && mdHtml.includes('rel="noopener noreferrer"'));
   assert.ok(!mdHtml.includes('javascript:alert') && !mdHtml.includes('<script>xss</script>'), '必须拦截危险协议与原始 HTML');
 });
+
+test('模型与思考强度原地切换、同对话多轮窗口级聚合与 Prism 视觉特效门禁', async () => {
+  // 1. 后端 listModels / updatePreferences 与 HTTP /api/models、/api/preferences
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-models-'));
+  const fakeCodexBin = join(dir, 'codex');
+  writeFileSync(fakeCodexBin, '#!/bin/sh\necho "codex-cli 0.171.0"\n', { mode: 0o755 });
+  const rpcLogPath = join(dir, 'rpc-models.jsonl');
+  const mockScript = join(dir, 'mock-models.mjs');
+  writeFileSync(
+    mockScript,
+    `
+import { appendFileSync } from 'node:fs';
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+rl.on('line', (raw) => {
+  const line = raw.trim();
+  if (!line) return;
+  const msg = JSON.parse(line);
+  appendFileSync(${JSON.stringify(rpcLogPath)}, JSON.stringify(msg) + '\\n');
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { userAgent: 'mock/1', codexHome: ${JSON.stringify(dir)} } });
+  } else if (msg.method === 'model/list') {
+    send({
+      id: msg.id,
+      result: {
+        data: [
+          {
+            id: 'gpt-6.3-astra',
+            displayName: 'GPT-6.3-Astra',
+            isDefault: true,
+            hidden: false,
+            defaultReasoningEffort: 'medium',
+            supportedReasoningEfforts: [
+              { reasoningEffort: 'low' },
+              { reasoningEffort: 'high' },
+              { reasoningEffort: 'ultra' }
+            ]
+          },
+          {
+            id: 'gpt-6.2-sol',
+            displayName: 'GPT-6.2-Sol',
+            hidden: false,
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'max' }]
+          },
+          { id: 'hidden-model', displayName: 'Hidden', hidden: true, supportedReasoningEfforts: [] }
+        ]
+      }
+    });
+  } else if (msg.method === 'thread/start') {
+    send({ id: msg.id, result: { thread: { id: 'thr_m1' }, model: msg.params.model || 'gpt-6.3-astra', reasoningEffort: 'ultra' } });
+  } else if (msg.method === 'turn/start') {
+    const tid = msg.params.threadId;
+    send({ id: msg.id, result: { turn: { id: 'turn_m1', status: 'inProgress', items: [] } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: tid, turnId: 'turn_m1', itemId: 'mm1', delta: 'DONE' } });
+    send({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn_m1', status: 'completed', error: null } } });
+  }
+});
+`,
+    'utf8'
+  );
+  settingsMod.saveSettings(dir, { codexBridge: { enabled: true, binaryPath: fakeCodexBin } });
+  const bridge = new CodexBridgeService({
+    dataDir: dir,
+    pluginVersion: '0.6.0',
+    resolveDefaultWorkspace: () => dir,
+    spawnFactory: (_bin, _args, opts) =>
+      spawn(process.execPath, [mockScript], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] })
+  });
+
+  try {
+    const ep = await bridge.ensureLiveServer();
+    const modelsRes = await fetch(`${ep.origin}/api/models`, {
+      headers: { Authorization: `Bearer ${ep.token}` }
+    }).then((r) => r.json());
+    assert.equal(modelsRes.ok, true);
+    assert.deepEqual(modelsRes.models.map((m) => m.id), ['gpt-6.3-astra', 'gpt-6.2-sol'], '应过滤 hidden 模型并保留有效模型');
+    assert.deepEqual(modelsRes.models[0].supportedEfforts, ['low', 'high', 'ultra']);
+
+    const prefRes = await fetch(`${ep.origin}/api/preferences`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ep.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ defaultModel: 'gpt-6.2-sol', defaultEffort: 'ultra' })
+    }).then((r) => r.json());
+    assert.equal(prefRes.ok, true);
+    assert.equal(prefRes.defaultModel, 'gpt-6.2-sol');
+    assert.equal(prefRes.defaultEffort, 'ultra');
+
+    const run = await bridge.startRun({ prompt: '验证偏好生效' });
+    await bridge.waitRun(run.runId, { timeoutSec: 10 });
+    const rpcs = readFileSync(rpcLogPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const ts = rpcs.find((m) => m.method === 'thread/start');
+    const tr = rpcs.find((m) => m.method === 'turn/start');
+    assert.equal(ts.params.model, 'gpt-6.2-sol', '保存默认模型后下次派活应自动使用新模型');
+    assert.equal(tr.params.effort, 'ultra', '保存 ultra 思考强度后下次 turn/start 应自动透传');
+  } finally {
+    bridge.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. 同对话窗口级多轮聚合（哪怕无 conversationId 且每次开了不同 threadId）
+  const baseRun = {
+    runId: 'cdx_r2',
+    threadId: 'thr_b',
+    turnId: 't2',
+    title: '第二轮排查',
+    prompt: '第二轮指令',
+    cwd: '/tmp/repo',
+    status: 'running',
+    model: 'gpt-6.3-astra',
+    effort: 'ultra',
+    sandbox: 'read-only',
+    approvalPolicy: 'on-request',
+    startedAtMs: 20_000,
+    updatedAtMs: 22_000,
+    completedAtMs: null,
+    lastEventSeq: 2,
+    commandCount: 0,
+    changedFilesCount: 0,
+    changedFiles: [],
+    hasPendingApproval: false,
+    tokenUsage: null,
+    finalPreview: '',
+    planExplanation: null,
+    planSteps: [],
+    items: [],
+    unifiedDiff: '',
+    finalMessage: '',
+    pendingApproval: null
+  };
+  const firstRun = { ...baseRun, runId: 'cdx_r1', threadId: 'thr_a', title: '第一轮分析', status: 'completed', completedAtMs: 15_000 };
+  const unrelatedRun = { ...baseRun, runId: 'cdx_old', threadId: 'thr_old', title: '别的对话历史', status: 'completed', completedAtMs: 5_000 };
+  const sessionIds = new Set(['cdx_r1', 'cdx_r2']);
+  const multiHtml = viewMod.renderCodexAuxPane({
+    runs: [baseRun, firstRun, unrelatedRun],
+    selectedRunId: baseRun.runId,
+    run: baseRun,
+    sessionRunIds: sessionIds,
+    models: [
+      { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', isDefault: true, supportedEfforts: ['low', 'high', 'ultra', 'persistent'] },
+      { id: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', supportedEfforts: ['low', 'max'] }
+    ],
+    defaultModel: 'gpt-6.3-astra',
+    defaultEffort: 'ultra',
+    modelMenuOpen: true,
+    isEn: false,
+    nowMs: 25_000
+  });
+  assert.ok(multiHtml.includes('>#1<') && multiHtml.includes('>#2<') && !multiHtml.includes('别的对话历史'), '同窗口多轮调用不同 threadId 也应聚合为 #1/#2 且排除无关历史');
+  assert.ok(multiHtml.includes('ap-model-menu') && multiHtml.includes('data-ap-pick-model="gpt-6.2-sol"') && multiHtml.includes('data-ap-pick-effort="persistent"'), '展开模型菜单应渲染动态模型与推理强度胶囊');
+
+  const emptyWithPicker = viewMod.renderCodexAuxPane({
+    runs: [],
+    selectedRunId: null,
+    run: null,
+    defaultModel: 'gpt-6.2-sol',
+    defaultEffort: 'max',
+    isEn: false
+  });
+  assert.ok(emptyWithPicker.includes('ap-model-picker-btn is-custom') && emptyWithPicker.includes('gpt-6.2-sol') && emptyWithPicker.includes('>max<'), '空态顶栏也应支持预览与切换模型和强度');
+
+  const css = readFileSync(join(rootDir, 'src', 'app-ui', 'codex-live.css'), 'utf8');
+  assert.ok(css.includes('@keyframes apPrismBeam') && css.includes('@keyframes apApprovalGlow') && css.includes('@keyframes apFadeRise'));
+  assert.ok(!/position\s*:\s*fixed/i.test(css), '新增特效与浮层依然严格禁止 position:fixed');
+});

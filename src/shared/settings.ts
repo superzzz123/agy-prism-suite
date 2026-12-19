@@ -495,7 +495,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
       defaultModel: typeof cbRaw.defaultModel === 'string' ? cbRaw.defaultModel.trim().slice(0, 120) : d.codexBridge.defaultModel,
       defaultEffort: oneOf(
         cbRaw.defaultEffort,
-        ['inherit', 'low', 'medium', 'high', 'xhigh'] as const satisfies readonly CodexReasoningEffort[],
+        ['inherit', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const satisfies readonly CodexReasoningEffort[],
         d.codexBridge.defaultEffort
       ),
       defaultSandbox: oneOf(

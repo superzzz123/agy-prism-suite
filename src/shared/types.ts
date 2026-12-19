@@ -70,7 +70,16 @@ export interface AgyCliSettings {
 
 export type CodexSandboxMode = 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access';
 export type CodexApprovalPolicy = 'inherit' | 'on-request' | 'never';
-export type CodexReasoningEffort = 'inherit' | 'low' | 'medium' | 'high' | 'xhigh';
+export type CodexReasoningEffort = 'inherit' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+
+export interface CodexModelOption {
+  id: string;
+  displayName: string;
+  description?: string;
+  isDefault?: boolean;
+  defaultEffort?: string;
+  supportedEfforts: string[];
+}
 
 export interface CodexBridgeSettings {
   enabled: boolean;

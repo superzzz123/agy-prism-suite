@@ -582,7 +582,7 @@ const TOOLS: McpToolDefinition[] = [
         conversationId: { type: 'string', description: '可选：所属 Antigravity 对话 ID，用于右侧 Codex 分栏按当前对话过滤' },
         title: { type: 'string', description: '标题' },
         model: { type: 'string', description: '模型' },
-        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
+        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
         sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
         approvalPolicy: { type: 'string', enum: ['inherit', 'on-request', 'never'] }
       },
@@ -656,7 +656,7 @@ const TOOLS: McpToolDefinition[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'list', 'get', 'start', 'steer', 'interrupt', 'approve', 'delete_run']
+          enum: ['status', 'list', 'get', 'start', 'steer', 'interrupt', 'approve', 'delete_run', 'models', 'set_preferences']
         },
         runId: { type: 'string' },
         prompt: { type: 'string' },
@@ -664,7 +664,7 @@ const TOOLS: McpToolDefinition[] = [
         threadId: { type: 'string' },
         title: { type: 'string' },
         model: { type: 'string' },
-        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh'] },
+        effort: { type: 'string', enum: ['inherit', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
         sandbox: { type: 'string', enum: ['inherit', 'read-only', 'workspace-write', 'danger-full-access'] },
         approvalPolicy: { type: 'string', enum: ['inherit', 'on-request', 'never'] },
         message: { type: 'string' },
@@ -1779,7 +1779,15 @@ startStdioMcpServer({
           typeof args.conversationId === 'string' && isSafeConversationId(args.conversationId)
             ? args.conversationId.trim()
             : undefined;
-        const conversationId = argConversationId ?? extractConversationIdFromMeta(meta);
+        const activeSessionCid = (() => {
+          try {
+            const cid = analyticsService.getActiveSessionMetrics()?.conversationId?.trim();
+            return cid && isSafeConversationId(cid) ? cid : undefined;
+          } catch {
+            return undefined;
+          }
+        })();
+        const conversationId = argConversationId ?? extractConversationIdFromMeta(meta) ?? activeSessionCid;
         // 侧栏 "+" 菜单手动打开入口时会以空参数 {} 调用，此时仅恢复历史记录，绝不误启动新任务
         if (!rawPrompt) {
           const allRuns = codexBridge.listRuns(30);
@@ -1802,6 +1810,8 @@ startStdioMcpServer({
               run: latestRun,
               runs: scopedRuns,
               ...(conversationId ? { conversationId } : {}),
+              defaultModel: settings.codexBridge.defaultModel,
+              defaultEffort: settings.codexBridge.defaultEffort,
               theme: settings.appearance.theme,
               locale: uiLocale
             },
@@ -1819,7 +1829,7 @@ startStdioMcpServer({
             conversationId,
             title: typeof args.title === 'string' ? args.title : undefined,
             model: typeof args.model === 'string' ? args.model : undefined,
-            effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
+            effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent') : undefined,
             sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
             approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
           });
@@ -1840,6 +1850,8 @@ startStdioMcpServer({
               run: snap,
               runs,
               ...(conversationId ? { conversationId } : {}),
+              defaultModel: settings.codexBridge.defaultModel,
+              defaultEffort: settings.codexBridge.defaultEffort,
               theme: settings.appearance.theme,
               locale: uiLocale
             },
@@ -1959,6 +1971,23 @@ startStdioMcpServer({
             isError: !run
           };
         }
+        if (action === 'models') {
+          const res = await codexBridge.listModels(args.forceRefresh === true);
+          return {
+            content: [{ type: 'text', text: `models=${res.models.length}` }],
+            structuredContent: res
+          };
+        }
+        if (action === 'set_preferences') {
+          const res = codexBridge.updatePreferences({
+            ...(typeof args.model === 'string' ? { defaultModel: args.model } : {}),
+            ...(typeof args.effort === 'string' ? { defaultEffort: args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent' } : {})
+          });
+          return {
+            content: [{ type: 'text', text: 'ok' }],
+            structuredContent: res
+          };
+        }
         if (action === 'start') {
           try {
             const snap = await codexBridge.startRun({
@@ -1967,7 +1996,7 @@ startStdioMcpServer({
               threadId: typeof args.threadId === 'string' ? args.threadId : undefined,
               title: typeof args.title === 'string' ? args.title : undefined,
               model: typeof args.model === 'string' ? args.model : undefined,
-              effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh') : undefined,
+              effort: typeof args.effort === 'string' ? (args.effort as 'inherit' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent') : undefined,
               sandbox: typeof args.sandbox === 'string' ? (args.sandbox as 'inherit' | 'read-only' | 'workspace-write' | 'danger-full-access') : undefined,
               approvalPolicy: typeof args.approvalPolicy === 'string' ? (args.approvalPolicy as 'inherit' | 'on-request' | 'never') : undefined
             });

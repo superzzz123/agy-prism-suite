@@ -27,7 +27,7 @@ import { basename, delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expandHomePrefix } from '../shared/path-key.js';
 import { redactSecrets } from '../shared/security-utils.js';
-import { loadSettings } from '../shared/settings.js';
+import { loadSettings, saveSettings } from '../shared/settings.js';
 import type {
   CodexApprovalPolicy,
   CodexBinaryStatus,
@@ -35,6 +35,7 @@ import type {
   CodexCollabSummary,
   CodexCommandActionSummary,
   CodexFileChangeEntry,
+  CodexModelOption,
   CodexPendingApproval,
   CodexPlanStepItem,
   CodexReasoningEffort,
@@ -479,6 +480,7 @@ export class CodexBridgeService {
   private nextRpcId = 1;
   private pendingRpcs = new Map<number, PendingRpc>();
   private cachedBinaryStatus: { checkedAtMs: number; binaryPath: string; status: CodexBinaryStatus } | null = null;
+  private cachedModels: { checkedAtMs: number; models: CodexModelOption[] } | null = null;
 
   private httpServer: Server | null = null;
   private httpStartPromise: Promise<CodexLiveEndpointInfo> | null = null;
@@ -665,6 +667,89 @@ export class CodexBridgeService {
     return { ...status };
   }
 
+  public async listModels(forceRefresh = false): Promise<{
+    ok: boolean;
+    models: CodexModelOption[];
+    defaultModel: string;
+    defaultEffort: CodexReasoningEffort;
+    error?: string;
+  }> {
+    const settings = this.getBridgeSettings();
+    const now = Date.now();
+    if (!forceRefresh && this.cachedModels && now - this.cachedModels.checkedAtMs < 5 * 60_000) {
+      return {
+        ok: true,
+        models: this.cachedModels.models.map((m) => ({ ...m, supportedEfforts: [...m.supportedEfforts] })),
+        defaultModel: settings.defaultModel,
+        defaultEffort: settings.defaultEffort
+      };
+    }
+    try {
+      await this.ensureAppServer();
+      const raw = asObj(await this.sendRpc('model/list', {}, 15_000));
+      const data = Array.isArray(raw.data) ? raw.data : [];
+      const models: CodexModelOption[] = [];
+      for (const entry of data) {
+        const rec = asObj(entry);
+        if (rec.hidden === true) continue;
+        const id = str(rec.id || rec.model).trim();
+        if (!id) continue;
+        const displayName = str(rec.displayName).trim() || id;
+        const description = str(rec.description).trim() || undefined;
+        const rawEfforts = Array.isArray(rec.supportedReasoningEfforts) ? rec.supportedReasoningEfforts : [];
+        const supportedEfforts: string[] = [];
+        for (const ef of rawEfforts) {
+          const efName = typeof ef === 'string' ? ef.trim() : str(asObj(ef).reasoningEffort).trim();
+          if (efName && !supportedEfforts.includes(efName)) supportedEfforts.push(efName);
+        }
+        models.push({
+          id,
+          displayName,
+          ...(description ? { description } : {}),
+          ...(rec.isDefault === true ? { isDefault: true } : {}),
+          ...(str(rec.defaultReasoningEffort).trim() ? { defaultEffort: str(rec.defaultReasoningEffort).trim() } : {}),
+          supportedEfforts
+        });
+      }
+      this.cachedModels = { checkedAtMs: Date.now(), models };
+      return {
+        ok: true,
+        models: models.map((m) => ({ ...m, supportedEfforts: [...m.supportedEfforts] })),
+        defaultModel: settings.defaultModel,
+        defaultEffort: settings.defaultEffort
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        models: this.cachedModels ? this.cachedModels.models.map((m) => ({ ...m, supportedEfforts: [...m.supportedEfforts] })) : [],
+        defaultModel: settings.defaultModel,
+        defaultEffort: settings.defaultEffort,
+        error: redactSecrets(err instanceof Error ? err.message : String(err))
+      };
+    }
+  }
+
+  public updatePreferences(patch: {
+    defaultModel?: string;
+    defaultEffort?: CodexReasoningEffort;
+  }): { ok: boolean; defaultModel: string; defaultEffort: CodexReasoningEffort } {
+    const nextPatch: Partial<CodexBridgeSettings> = {};
+    if (typeof patch.defaultModel === 'string') {
+      const cleanModel = patch.defaultModel.trim();
+      nextPatch.defaultModel = cleanModel === 'inherit' || cleanModel === 'config.toml' ? '' : cleanModel.slice(0, 120);
+    }
+    if (typeof patch.defaultEffort === 'string') {
+      const cleanEffort = patch.defaultEffort.trim() as CodexReasoningEffort;
+      nextPatch.defaultEffort = cleanEffort || 'inherit';
+    }
+    const saved = saveSettings(this.dataDir, { codexBridge: nextPatch });
+    return {
+      ok: true,
+      defaultModel: saved.codexBridge.defaultModel,
+      defaultEffort: saved.codexBridge.defaultEffort
+    };
+  }
+
   public listRuns(limit = 40): CodexRunSummary[] {
     const max = Math.max(1, Math.min(200, Math.trunc(limit)));
     const items: CodexRunSummary[] = [];
@@ -845,6 +930,26 @@ export class CodexBridgeService {
         activeCount: this.getActiveCount(),
         binaryStatus
       });
+      return;
+    }
+
+    // GET /api/models -> 本机 Codex 可用模型矩阵与当前默认模型/强度
+    if (req.method === 'GET' && pathname === '/api/models') {
+      const result = await this.listModels(parsedUrl.searchParams.get('refresh') === '1');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(result));
+      return;
+    }
+
+    // POST /api/preferences -> 保存默认模型与思考强度（仅修改插件设置，绝不改 ~/.codex/config.toml）
+    if (req.method === 'POST' && pathname === '/api/preferences') {
+      const body = await this.readJsonBody(req);
+      const result = this.updatePreferences({
+        ...(typeof body.defaultModel === 'string' ? { defaultModel: body.defaultModel } : {}),
+        ...(typeof body.defaultEffort === 'string' ? { defaultEffort: body.defaultEffort as CodexReasoningEffort } : {})
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(result));
       return;
     }
 
