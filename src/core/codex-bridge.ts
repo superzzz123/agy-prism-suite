@@ -56,6 +56,92 @@ const RPC_TIMEOUT_MS = 30_000;
 const SSE_COALESCE_MS = 45;
 const SSE_HEARTBEAT_MS = 15_000;
 const RUN_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+const CODEX_MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+/** 从 ~/.codex/config.toml 提取已注册的顶层 [mcp_servers.<name>] 名称，只读解析，不修改原文件。 */
+export function extractCodexConfigMcpServerNames(tomlText: string): string[] {
+  if (!tomlText) return [];
+  const names = new Set<string>();
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line.startsWith('[') || !line.endsWith(']')) continue;
+    const inner = line.slice(1, -1).trim();
+    if (!inner.startsWith('mcp_servers.')) continue;
+    const rest = inner.slice('mcp_servers.'.length).trim();
+    if (!rest) continue;
+    let firstSeg = '';
+    if (rest.startsWith('"') || rest.startsWith("'")) {
+      const q = rest[0];
+      const end = rest.indexOf(q, 1);
+      if (end > 1) firstSeg = rest.slice(1, end).trim();
+    } else {
+      const dot = rest.indexOf('.');
+      firstSeg = (dot >= 0 ? rest.slice(0, dot) : rest).trim();
+    }
+    if (CODEX_MCP_SERVER_NAME_RE.test(firstSeg)) {
+      names.add(firstSeg);
+    }
+  }
+  return Array.from(names);
+}
+
+/** 构造 codex app-server 启动参数；slimRuntime=true 时按次关闭桌面端 MCP、插件与记忆，不改动 config.toml。 */
+export function buildCodexAppServerArgs(opts: {
+  slimRuntime: boolean;
+  mcpServerNames?: readonly string[];
+}): string[] {
+  const args: string[] = ['app-server'];
+  if (opts.slimRuntime) {
+    args.push(
+      '-c', 'model_verbosity=low',
+      '-c', 'memories.generate_memories=false',
+      '-c', 'memories.use_memories=false',
+      '--disable', 'memories',
+      '--disable', 'plugins'
+    );
+    const seen = new Set<string>();
+    for (const rawName of opts.mcpServerNames || []) {
+      const name = String(rawName || '').trim();
+      if (!name || seen.has(name) || !CODEX_MCP_SERVER_NAME_RE.test(name)) continue;
+      seen.add(name);
+      args.push('-c', `mcp_servers.${name}.enabled=false`);
+    }
+  }
+  args.push('--stdio');
+  return args;
+}
+
+/** 将 sandbox 模式转为 turn/start 协议的 sandboxPolicy，用于在复用线程时显式覆写权限避免沿用旧权限。 */
+export function buildCodexTurnSandboxPolicy(sandbox?: string | null): Record<string, unknown> | null {
+  const clean = (sandbox || '').trim();
+  if (clean === 'read-only') {
+    return { type: 'readOnly' };
+  }
+  if (clean === 'workspace-write') {
+    return {
+      type: 'workspaceWrite',
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false
+    };
+  }
+  if (clean === 'danger-full-access') {
+    return { type: 'dangerFullAccess' };
+  }
+  return null;
+}
+
+function readLocalCodexMcpServerNames(codexHome: string): string[] {
+  try {
+    const configPath = join(codexHome, 'config.toml');
+    if (!existsSync(configPath)) return [];
+    const content = readFileSync(configPath, 'utf8');
+    return extractCodexConfigMcpServerNames(content);
+  } catch {
+    return [];
+  }
+}
 
 export type CodexApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel';
 
@@ -387,6 +473,8 @@ export class CodexBridgeService {
   private connectedBinaryPath = '';
   private connectedVersion = '';
   private connectedCodexHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex');
+  private requestedSlimRuntime: boolean | null = null;
+  private startedSlimRuntime = false;
   private stdoutBuf = '';
   private nextRpcId = 1;
   private pendingRpcs = new Map<number, PendingRpc>();
@@ -957,73 +1045,96 @@ export class CodexBridgeService {
     this.globalFlushTimer.unref?.();
   }
 
-  private async ensureAppServer(): Promise<void> {
-    if (this.child && !this.child.killed && this.child.exitCode === null) {
-      return;
+  private resolveSlimRuntimeDesired(): boolean {
+    const envRaw = (process.env.CODEX_SLIM_RUNTIME || '').trim().toLowerCase();
+    if (envRaw === '0' || envRaw === 'false' || envRaw === 'no') return false;
+    if (envRaw === '1' || envRaw === 'true' || envRaw === 'yes') return true;
+    return this.getBridgeSettings().slimRuntime !== false;
+  }
+
+  private resolveEphemeralThreadsDesired(settings: CodexBridgeSettings): boolean {
+    const envRaw = (process.env.CODEX_PERSIST_THREADS || '').trim().toLowerCase();
+    if (envRaw === '1' || envRaw === 'true' || envRaw === 'yes') return false;
+    if (envRaw === '0' || envRaw === 'false' || envRaw === 'no') return true;
+    return settings.ephemeralThreads !== false;
+  }
+
+  public isSlimRuntimeActive(): boolean {
+    return this.startedSlimRuntime;
+  }
+
+  private stopAppServerChildQuietly(): void {
+    const proc = this.child;
+    this.child = null;
+    this.loadedThreads.clear();
+    this.stdoutBuf = '';
+    this.requestedSlimRuntime = null;
+    this.startedSlimRuntime = false;
+    if (proc && proc.exitCode === null) {
+      try { proc.stdin?.end(); } catch { /* ignore */ }
+      try { proc.kill('SIGTERM'); } catch { /* ignore */ }
     }
-    if (this.connectPromise) {
-      return this.connectPromise;
-    }
+  }
 
-    this.connectPromise = (async () => {
-      const status = await this.getBinaryStatus(false);
-      if (!status.available || !status.binaryPath) {
-        throw new Error(status.error || '本机未找到可用的 codex 可执行文件');
-      }
+  private async spawnAndInitializeAppServer(binaryPath: string, version: string, slim: boolean): Promise<void> {
+    const mcpServerNames = slim ? readLocalCodexMcpServerNames(this.connectedCodexHome) : [];
+    const launchArgs = buildCodexAppServerArgs({ slimRuntime: slim, mcpServerNames });
+    const child = this.spawnFactory(binaryPath, launchArgs, {
+      cwd: this.defaultWorkspaceResolver(),
+      env: { ...process.env }
+    });
 
-      const child = this.spawnFactory(status.binaryPath, ['app-server', '--stdio'], {
-        cwd: this.defaultWorkspaceResolver(),
-        env: { ...process.env }
-      });
+    this.child = child;
+    this.connectedBinaryPath = binaryPath;
+    this.connectedVersion = version;
+    this.stdoutBuf = '';
+    this.loadedThreads.clear();
 
-      this.child = child;
-      this.connectedBinaryPath = status.binaryPath;
-      this.connectedVersion = status.version;
-      this.stdoutBuf = '';
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => this.handleAppServerStdout(chunk));
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', () => {
+      // stderr 为 Codex 内部诊断信息，不干扰 MCP stdout
+    });
+
+    let exitHandled = false;
+    const handleExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (exitHandled) return;
+      exitHandled = true;
+      if (this.child !== child) return;
+      this.child = null;
+      this.startedSlimRuntime = false;
       this.loadedThreads.clear();
-
-      child.stdout?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => this.handleAppServerStdout(chunk));
-      child.stderr?.setEncoding('utf8');
-      child.stderr?.on('data', () => {
-        // stderr 为 Codex 内部诊断信息，不干扰 MCP stdout
-      });
-
-      const handleExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-        if (this.child === child) {
-          this.child = null;
+      const reason = `codex app-server 进程已退出（code=${code ?? 'null'}, signal=${signal ?? 'none'}）`;
+      for (const [id, pending] of this.pendingRpcs) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error(`${pending.method}: ${reason}`));
+        this.pendingRpcs.delete(id);
+      }
+      for (const [key, pendingApproval] of this.pendingApprovals) {
+        this.pendingApprovals.delete(key);
+        const snap = this.runs.get(pendingApproval.runId);
+        if (snap) snap.pendingApproval = null;
+      }
+      for (const snap of this.runs.values()) {
+        if (snap.status === 'starting' || snap.status === 'running' || snap.status === 'waiting_approval') {
+          snap.status = 'failed';
+          snap.errorMessage = reason;
+          snap.completedAtMs = Date.now();
+          snap.updatedAtMs = snap.completedAtMs;
+          snap.lastEventSeq += 1;
+          this.persistRunNow(snap);
+          this.scheduleRunBroadcast(snap.runId, true);
         }
-        this.loadedThreads.clear();
-        const reason = `codex app-server 进程已退出（code=${code ?? 'null'}, signal=${signal ?? 'none'}）`;
-        for (const [id, pending] of this.pendingRpcs) {
-          clearTimeout(pending.timer);
-          pending.reject(new Error(`${pending.method}: ${reason}`));
-          this.pendingRpcs.delete(id);
-        }
-        for (const [key, pendingApproval] of this.pendingApprovals) {
-          this.pendingApprovals.delete(key);
-          const snap = this.runs.get(pendingApproval.runId);
-          if (snap) snap.pendingApproval = null;
-        }
-        for (const snap of this.runs.values()) {
-          if (snap.status === 'starting' || snap.status === 'running' || snap.status === 'waiting_approval') {
-            snap.status = 'failed';
-            snap.errorMessage = reason;
-            snap.completedAtMs = Date.now();
-            snap.updatedAtMs = snap.completedAtMs;
-            snap.lastEventSeq += 1;
-            this.persistRunNow(snap);
-            this.scheduleRunBroadcast(snap.runId, true);
-          }
-        }
-      };
+      }
+    };
 
-      child.on('exit', handleExit);
-      child.on('error', (err) => {
-        handleExit(null, null);
-        void err;
-      });
+    child.on('exit', handleExit);
+    child.on('error', () => {
+      handleExit(null, null);
+    });
 
+    try {
       const initResp = asObj(
         await this.sendRpc('initialize', {
           clientInfo: {
@@ -1041,6 +1152,47 @@ export class CodexBridgeService {
         this.connectedCodexHome = initResp.codexHome.trim();
       }
       this.sendNotification('initialized', undefined);
+      this.startedSlimRuntime = slim;
+    } catch (err) {
+      if (this.child === child) {
+        this.child = null;
+      }
+      this.startedSlimRuntime = false;
+      this.loadedThreads.clear();
+      this.stdoutBuf = '';
+      if (child.exitCode === null) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      throw err;
+    }
+  }
+
+  private async ensureAppServer(): Promise<void> {
+    const desiredSlim = this.resolveSlimRuntimeDesired();
+    if (this.child && !this.child.killed && this.child.exitCode === null) {
+      const busy = this.getActiveCount() > 0 || this.pendingRpcs.size > 0;
+      if (desiredSlim === this.requestedSlimRuntime || busy) {
+        return;
+      }
+      this.stopAppServerChildQuietly();
+    }
+    if (this.connectPromise) {
+      return this.connectPromise;
+    }
+
+    this.connectPromise = (async () => {
+      const status = await this.getBinaryStatus(false);
+      if (!status.available || !status.binaryPath) {
+        throw new Error(status.error || '本机未找到可用的 codex 可执行文件');
+      }
+      try {
+        await this.spawnAndInitializeAppServer(status.binaryPath, status.version, desiredSlim);
+      } catch (err) {
+        if (!desiredSlim) throw err;
+        // 精简参数不兼容时自动平滑回退标准 --stdio，绝不阻塞主流程
+        await this.spawnAndInitializeAppServer(status.binaryPath, status.version, false);
+      }
+      this.requestedSlimRuntime = desiredSlim;
     })();
 
     try {
@@ -1690,7 +1842,9 @@ export class CodexBridgeService {
       : settings.defaultApprovalPolicy;
     const effApproval = rawApproval && rawApproval !== 'inherit' ? rawApproval : '';
 
+    const useEphemeral = this.resolveEphemeralThreadsDesired(settings);
     let threadId = (params.threadId || '').trim();
+    const isReusedThread = Boolean(threadId);
     let resolvedModel = effModel || 'config.toml';
     let resolvedEffort = effEffort || 'config.toml';
     let resolvedSandbox = effSandbox || 'config.toml';
@@ -1710,7 +1864,7 @@ export class CodexBridgeService {
         if (resumeResp.approvalPolicy) resolvedApproval = formatApprovalLabel(resumeResp.approvalPolicy);
       }
     } else {
-      const startReq: Record<string, unknown> = { cwd };
+      const startReq: Record<string, unknown> = { cwd, ephemeral: useEphemeral };
       if (effModel) startReq.model = effModel;
       if (effSandbox) startReq.sandbox = effSandbox;
       if (effApproval) startReq.approvalPolicy = effApproval;
@@ -1725,6 +1879,11 @@ export class CodexBridgeService {
       if (str(startResp.reasoningEffort)) resolvedEffort = str(startResp.reasoningEffort);
       if (startResp.sandbox) resolvedSandbox = formatSandboxLabel(startResp.sandbox);
       if (startResp.approvalPolicy) resolvedApproval = formatApprovalLabel(startResp.approvalPolicy);
+    }
+
+    const turnSandboxPolicy = buildCodexTurnSandboxPolicy(effSandbox);
+    if (effSandbox && turnSandboxPolicy) {
+      resolvedSandbox = effSandbox;
     }
 
     const runId = `cdx_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -1774,6 +1933,10 @@ export class CodexBridgeService {
     if (effModel) turnReq.model = effModel;
     if (effEffort) turnReq.effort = effEffort;
     if (effApproval) turnReq.approvalPolicy = effApproval;
+    // 复用线程或显式指定 sandbox 时，在 turn/start 中显式覆写 sandboxPolicy，防止沿用旧线程权限
+    if (turnSandboxPolicy && (isReusedThread || Boolean(params.sandbox && params.sandbox !== 'inherit'))) {
+      turnReq.sandboxPolicy = turnSandboxPolicy;
+    }
 
     try {
       const turnResp = asObj(await this.sendRpc('turn/start', turnReq));

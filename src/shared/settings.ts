@@ -102,6 +102,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     defaultEffort: 'inherit',
     defaultSandbox: 'inherit',
     defaultApprovalPolicy: 'inherit',
+    slimRuntime: true,
+    ephemeralThreads: true,
     waitTimeoutSec: 120,
     idleTimeoutSec: 300,
     maxHistoryRuns: 60
@@ -506,6 +508,8 @@ export function mergeSettings(raw: unknown): PluginSettings {
         ['inherit', 'on-request', 'never'] as const satisfies readonly CodexApprovalPolicy[],
         d.codexBridge.defaultApprovalPolicy
       ),
+      slimRuntime: bool(cbRaw, 'slimRuntime', d.codexBridge.slimRuntime),
+      ephemeralThreads: bool(cbRaw, 'ephemeralThreads', d.codexBridge.ephemeralThreads),
       waitTimeoutSec: cbRaw.waitTimeoutSec === 600
         ? d.codexBridge.waitTimeoutSec
         : clampInt(cbRaw.waitTimeoutSec, d.codexBridge.waitTimeoutSec, 15, 150),

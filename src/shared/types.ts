@@ -84,6 +84,10 @@ export interface CodexBridgeSettings {
   defaultSandbox: CodexSandboxMode;
   /** inherit 表示沿用 ~/.codex/config.toml 审批策略 */
   defaultApprovalPolicy: CodexApprovalPolicy;
+  /** 精简子代理启动：按次通过只读参数关闭桌面端 MCP 服务器、插件与记忆读写，失败自动回退标准模式 */
+  slimRuntime: boolean;
+  /** 默认采用临时线程（ephemeral: true），避免子任务刷满本机 Codex 桌面端历史列表 */
+  ephemeralThreads: boolean;
   /** 单次等待上限（秒，60..1800） */
   waitTimeoutSec: number;
   /** 静默无事件看门狗（秒，60..900） */

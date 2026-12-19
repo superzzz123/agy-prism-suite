@@ -265,6 +265,28 @@ function getFastToolItems(fs: OverviewPayload['settings']['fastSuite'], ctx?: Se
   ];
 }
 
+function getCodexBridgeSubItems(s: OverviewPayload['settings'], ctx?: SettingsExtraCtx, data?: OverviewPayload) {
+  const tc = (key: string) => settingsText(ctx, `set.core.mod.${key}`, '', {}, data);
+  return [
+    {
+      key: 'codexBridge.slimRuntime',
+      label: tc('codexSlimRuntime'),
+      meta: tc('codexSlimRuntimeDesc'),
+      checked: s.codexBridge.slimRuntime !== false,
+      disabled: !s.modules.codexBridge,
+      kw: 'codex slim 瘦身 mcp 延迟 token 插件 记忆'
+    },
+    {
+      key: 'codexBridge.ephemeralThreads',
+      label: tc('codexEphemeral'),
+      meta: tc('codexEphemeralDesc'),
+      checked: s.codexBridge.ephemeralThreads !== false,
+      disabled: !s.modules.codexBridge,
+      kw: 'codex ephemeral 临时线程 历史 隔离'
+    }
+  ];
+}
+
 function getCoreModuleItems(s: OverviewPayload['settings'], ctx?: SettingsExtraCtx, data?: OverviewPayload) {
   const tc = (key: string) => settingsText(ctx, `set.core.mod.${key}`, '', {}, data);
   return [
@@ -476,6 +498,7 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
   for (const [key, label, meta] of PERFORMANCE_ITEMS) add('core', `performance.${key}`,
     st(`set.perf.${key}`), st(`set.perf.${key}Desc`), `${label} ${meta} ${en(`set.perf.${key}`)} ${key === 'lowSpecNoBlurMode' ? '毛玻璃 模糊 低配 blur low spec' : ''}`);
   for (const item of getCoreModuleItems(s, ctx, data)) add('core', item.key, item.label, item.meta, item.kw);
+  for (const item of getCodexBridgeSubItems(s, ctx, data)) add('core', item.key, item.label, item.meta, item.kw, item.disabled);
   add('core', 'quota.lowThresholdPercent', st('set.core.lowQuota'), st('set.search.lowQuotaMeta'), '低额度预警阈值 quota threshold alert');
   for (const [key, i18nKey] of CORE_TOGGLE_ITEMS) {
     const tKey = `set.core.t.${i18nKey}`;
@@ -2748,6 +2771,11 @@ export function renderSettingsCoreSection(
   const s = data.settings;
   const st = (key: string, params: Record<string, string | number> = {}) => settingsText(coreCtx, key, '', params, data);
   const items = getCoreModuleItems(s, coreCtx, data);
+  const codexSubItems = getCodexBridgeSubItems(s, coreCtx, data);
+  const allCoreItems = [
+    ...items.map((item) => ({ ...item, disabled: false })),
+    ...codexSubItems
+  ];
   const renderCoreToggle = (key: string, borderTop: boolean) => {
     const [, i18nKey] = CORE_TOGGLE_ITEMS.find(([id]) => id === key)!;
     const label = st(`set.core.t.${i18nKey}`);
@@ -2765,13 +2793,13 @@ ${renderPerformanceSettings(data, esc, coreCtx)}
 <div class="ps-stack-8">
 ${renderPsSectionLabel(st('set.core.modulesSection'), st('set.common.enabledRatio', { count: enabledCount, total: items.length }), esc)}
 ${renderPsPanelCard(
-          items
+          allCoreItems
             .map((item, idx) =>
               renderPsSettingRow({
                 label: item.label,
                 meta: item.meta,
                 borderTop: idx > 0,
-                actionHtml: renderPsSwitch({ key: item.key, label: item.label, checked: item.checked, esc }),
+                actionHtml: renderPsSwitch({ key: item.key, label: item.label, checked: item.checked, disabled: item.disabled, esc }),
                 esc
               })
             )

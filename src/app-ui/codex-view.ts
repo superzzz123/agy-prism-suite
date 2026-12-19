@@ -155,8 +155,101 @@ export function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** 轻量安全 Markdown 渲染（仅支持代码块、行内代码、加粗、列表与换行，绝不透传原始 HTML） */
-export function renderSafeMarkdown(raw: string): string {
+/** 保护文件名末尾若干字符与扩展名不被窄栏尴尬折断（如避免 `.ts` 单独换行）。 */
+export function splitPathTail(label: string): [string, string] {
+  const s = String(label || '');
+  const m = /[\p{L}\p{N}_-]{0,5}\.[a-z0-9]{1,10}$/iu.exec(s);
+  return m ? [s.slice(0, m.index), m[0]] : [s, ''];
+}
+
+function renderPathLabelHtml(label: string): string {
+  const [head, tail] = splitPathTail(label);
+  return tail
+    ? `${escapeHtml(head)}<span class="cdx-path-tail">${escapeHtml(tail)}</span>`
+    : escapeHtml(head);
+}
+
+function normalizeMarkdownLocalPath(rawHref: string, cwd: string): string | null {
+  const clean = rawHref.trim();
+  if (!clean || clean.startsWith('#')) return null;
+  // 拦截除 file:// 与 Windows 盘符外的任何 URI scheme（如 javascript:/data:/mailto:）
+  if (/^[a-z][a-z0-9+.-]*:/i.test(clean) && !/^file:/i.test(clean) && !/^[A-Za-z]:[\\/]/.test(clean)) {
+    return null;
+  }
+  const stripped = clean
+    .replace(/^file:\/\/\/(?=[A-Za-z]:\/)/i, '')
+    .replace(/^file:\/\//i, '')
+    .replace(/#.*$/, '')
+    .replace(/:(\d+)(?::\d+)?$/, '')
+    .trim();
+  if (!stripped) return null;
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    decoded = stripped;
+  }
+  return resolveInlineFilePath(decoded, cwd);
+}
+
+function renderMarkdownInline(raw: string, cwd: string): string {
+  const tokenRe = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*/g;
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(raw)) !== null) {
+    if (m.index > lastIdx) {
+      out += escapeHtml(raw.slice(lastIdx, m.index));
+    }
+    if (m[1] !== undefined) {
+      out += `<code class="cdx-inline-code">${escapeHtml(m[1])}</code>`;
+    } else if (m[2] !== undefined && m[3] !== undefined) {
+      const label = m[2];
+      const href = m[3].trim();
+      if (/^https?:\/\//i.test(href)) {
+        out += `<a class="cdx-md-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+      } else {
+        const localPath = normalizeMarkdownLocalPath(href, cwd);
+        if (localPath) {
+          out += `<button type="button" class="cdx-md-file-pill" data-open-file="${escapeHtml(localPath)}" title="${escapeHtml(localPath)}">${renderPathLabelHtml(label)}</button>`;
+        } else {
+          out += escapeHtml(label);
+        }
+      }
+    } else if (m[4] !== undefined) {
+      out += `<strong>${escapeHtml(m[4])}</strong>`;
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+  if (lastIdx < raw.length) {
+    out += escapeHtml(raw.slice(lastIdx));
+  }
+  return out;
+}
+
+function parseMdTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function isMdTableRow(line: string): boolean {
+  const t = line.trim();
+  return t.length > 2 && t.includes('|') && (t.startsWith('|') || t.endsWith('|') || t.split('|').length >= 3);
+}
+
+function isMdTableSeparator(line: string): boolean {
+  const t = line.trim();
+  if (!isMdTableRow(t)) return false;
+  const cells = parseMdTableCells(t);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+/** 轻量安全 Markdown 渲染（支持代码块、表格、有序/无序列表、行内代码、加粗、安全外链与可点击本地文件胶囊，绝不透传原始 HTML） */
+export function renderSafeMarkdown(raw: string, cwd = ''): string {
   const src = String(raw || '').replace(/\r\n/g, '\n');
   if (!src.trim()) return '';
   const blocks = src.split(/(```[\w-]*\n[\s\S]*?```)/g);
@@ -171,36 +264,69 @@ export function renderSafeMarkdown(raw: string): string {
       }
       const lines = block.split('\n');
       const out: string[] = [];
-      let inList = false;
-      const formatInline = (text: string): string => {
-        let s = escapeHtml(text);
-        s = s.replace(/`([^`\n]+)`/g, '<code class="cdx-inline-code">$1</code>');
-        s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-        return s;
+      let listMode: 'ul' | 'ol' | null = null;
+      const closeList = (): void => {
+        if (listMode === 'ul') out.push('</ul>');
+        else if (listMode === 'ol') out.push('</ol>');
+        listMode = null;
       };
-      for (const line of lines) {
-        const listMatch = /^\s*[-*]\s+(.*)$/.exec(line);
-        if (listMatch) {
-          if (!inList) {
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (isMdTableRow(trimmed) && i + 1 < lines.length && isMdTableSeparator(lines[i + 1])) {
+          closeList();
+          const headers = parseMdTableCells(trimmed);
+          i += 2;
+          const rows: string[][] = [];
+          while (i < lines.length && isMdTableRow(lines[i])) {
+            rows.push(parseMdTableCells(lines[i]));
+            i += 1;
+          }
+          i -= 1;
+          const thead = `<thead><tr>${headers.map((h) => `<th>${renderMarkdownInline(h, cwd)}</th>`).join('')}</tr></thead>`;
+          const tbody = rows.length
+            ? `<tbody>${rows
+                .map(
+                  (r) =>
+                    `<tr>${headers
+                      .map((_, colIdx) => `<td>${renderMarkdownInline(r[colIdx] ?? '', cwd)}</td>`)
+                      .join('')}</tr>`
+                )
+                .join('')}</tbody>`
+            : '';
+          out.push(`<div class="cdx-md-table-wrap"><table class="cdx-md-table">${thead}${tbody}</table></div>`);
+          continue;
+        }
+        const ulMatch = /^\s*[-*]\s+(.*)$/.exec(line);
+        if (ulMatch) {
+          if (listMode !== 'ul') {
+            closeList();
             out.push('<ul class="cdx-md-list">');
-            inList = true;
+            listMode = 'ul';
           }
-          out.push(`<li>${formatInline(listMatch[1])}</li>`);
+          out.push(`<li>${renderMarkdownInline(ulMatch[1], cwd)}</li>`);
+          continue;
+        }
+        const olMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
+        if (olMatch) {
+          if (listMode !== 'ol') {
+            closeList();
+            out.push('<ol class="cdx-md-olist">');
+            listMode = 'ol';
+          }
+          out.push(`<li>${renderMarkdownInline(olMatch[1], cwd)}</li>`);
+          continue;
+        }
+        closeList();
+        if (!trimmed) {
+          out.push('<div class="cdx-md-gap"></div>');
+        } else if (/^#{1,4}\s+/.test(trimmed)) {
+          out.push(`<div class="cdx-md-heading">${renderMarkdownInline(trimmed.replace(/^#{1,4}\s+/, ''), cwd)}</div>`);
         } else {
-          if (inList) {
-            out.push('</ul>');
-            inList = false;
-          }
-          if (!line.trim()) {
-            out.push('<div class="cdx-md-gap"></div>');
-          } else if (/^#{1,4}\s+/.test(line)) {
-            out.push(`<div class="cdx-md-heading">${formatInline(line.replace(/^#{1,4}\s+/, ''))}</div>`);
-          } else {
-            out.push(`<p class="cdx-md-p">${formatInline(line)}</p>`);
-          }
+          out.push(`<p class="cdx-md-p">${renderMarkdownInline(line, cwd)}</p>`);
         }
       }
-      if (inList) out.push('</ul>');
+      closeList();
       return out.join('');
     })
     .join('');
@@ -367,7 +493,7 @@ function renderTimelineItem(item: CodexTimelineItem, cwd: string, detailMode: Co
           <span class="cdx-tag cdx-tag-accent">Codex</span>
           ${item.status === 'running' ? `<span class="cdx-streaming-pill">${isEn ? 'Streaming…' : '实时输出中…'}</span>` : ''}
         </div>
-        <div class="cdx-md-body">${renderSafeMarkdown(item.text)}</div>
+        <div class="cdx-md-body">${renderSafeMarkdown(item.text, cwd)}</div>
       </div>`;
   }
 
@@ -394,7 +520,7 @@ function renderTimelineItem(item: CodexTimelineItem, cwd: string, detailMode: Co
           <span class="cdx-tag cdx-tag-muted">${isEn ? 'Plan' : '计划'}</span>
           <span class="cdx-summary-text">${escapeHtml(item.title)}</span>
         </summary>
-        <div class="cdx-md-body">${renderSafeMarkdown(item.text)}</div>
+        <div class="cdx-md-body">${renderSafeMarkdown(item.text, cwd)}</div>
       </details>`;
   }
 
@@ -1132,7 +1258,7 @@ function renderNarrativeFeedHtml(opts: {
         const isStreaming = block.item.status === 'running';
         return `
           <div class="cdx-narrative${isStreaming ? ' is-streaming' : ''}">
-            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text)}</div>
+            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text, run.cwd)}</div>
           </div>`;
       }
 
@@ -1182,7 +1308,7 @@ function renderNarrativeFeedHtml(opts: {
                 .slice(0, 12)
                 .map((p) => {
                   const fullPath = resolveInlineFilePath(p, run.cwd);
-                  return `<button type="button" class="ap-file-chip cdx-mono" data-open-file="${escapeHtml(fullPath)}" title="${escapeHtml(fullPath)}">${AP_FILE_SVG}<span>${escapeHtml(shortInlineFileName(p))}</span></button>`;
+                  return `<button type="button" class="ap-file-chip cdx-mono" data-open-file="${escapeHtml(fullPath)}" title="${escapeHtml(fullPath)}">${AP_FILE_SVG}<span>${renderPathLabelHtml(shortInlineFileName(p))}</span></button>`;
                 })
                 .join('')}</div>`
             : '';
@@ -1625,7 +1751,7 @@ export function renderCodexInlineTimeline(opts: RenderCodexInlineTimelineOpts): 
         const isStreaming = block.item.status === 'running';
         return `
           <div class="cdx-narrative${isStreaming ? ' is-streaming' : ''}">
-            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text)}</div>
+            <div class="cdx-narrative-body">${renderSafeMarkdown(block.item.text, run.cwd)}</div>
           </div>`;
       }
 

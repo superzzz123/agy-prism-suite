@@ -22,7 +22,12 @@ async function loadTs(relPath) {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 }
 
-const [{ CodexBridgeService }, settingsMod, viewMod] = await Promise.all([
+const [{
+  CodexBridgeService,
+  extractCodexConfigMcpServerNames,
+  buildCodexAppServerArgs,
+  buildCodexTurnSandboxPolicy
+}, settingsMod, viewMod] = await Promise.all([
   loadTs('src/core/codex-bridge.ts'),
   loadTs('src/shared/settings.ts'),
   loadTs('src/app-ui/codex-view.ts')
@@ -220,6 +225,8 @@ test('settings：codexBridge 默认全部 inherit 沿用本机 config.toml，且
     assert.equal(def.codexBridge.defaultEffort, 'inherit');
     assert.equal(def.codexBridge.defaultSandbox, 'inherit');
     assert.equal(def.codexBridge.defaultApprovalPolicy, 'inherit');
+    assert.equal(def.codexBridge.slimRuntime, true);
+    assert.equal(def.codexBridge.ephemeralThreads, true);
     assert.equal(def.codexBridge.waitTimeoutSec, 120, '默认单段等待上限应收敛在宿主 ~180s MCP 超时之内');
 
     // 旧配置 600s 自动平滑迁移为 120s，超过 150s 的值自动截断至 150s
@@ -907,4 +914,125 @@ test('内嵌 MCP App Codex 阶段总结视图：多段汇报、动作聚合灰�
   assert.ok(css.includes('--tl-term-bg: #f4f6f9;') && css.includes('--tl-term-bg: #11151d;'), '应提供浅色柔灰与暗色双主题终端尾');
   assert.ok(css.includes('prefers-reduced-motion: reduce'));
   assert.ok(!existsSync(join(rootDir, 'src', 'cdp-layer', 'codex-live-dock.ts')), '已移除对话页重复的 Layer 2 注入模块');
+});
+
+test('第一批增强：精简启动与自动回退、ephemeral 临时线程、复用线程覆写 sandboxPolicy 与 Markdown 表格/文件胶囊', async () => {
+  // 1. config.toml MCP 名称解析与启动参数构造
+  const toml = [
+    '# 注释 [mcp_servers.ignored]',
+    '[mcp_servers.computer-use]',
+    'command = "foo"',
+    '[mcp_servers.node_repl]',
+    '[mcp_servers.node_repl.env]',
+    '[mcp_servers."magpie-artifacts"]',
+    '[mcp_servers.bad;inject]'
+  ].join('\n');
+  assert.deepEqual(extractCodexConfigMcpServerNames(toml), ['computer-use', 'node_repl', 'magpie-artifacts']);
+  const slimArgs = buildCodexAppServerArgs({ slimRuntime: true, mcpServerNames: ['computer-use', 'node_repl'] });
+  assert.ok(slimArgs.includes('model_verbosity=low') && slimArgs.includes('--disable') && slimArgs.includes('memories') && slimArgs.includes('plugins'));
+  assert.ok(slimArgs.includes('mcp_servers.computer-use.enabled=false') && slimArgs.includes('mcp_servers.node_repl.enabled=false'));
+  assert.equal(slimArgs[slimArgs.length - 1], '--stdio');
+  assert.deepEqual(buildCodexAppServerArgs({ slimRuntime: false, mcpServerNames: ['computer-use'] }), ['app-server', '--stdio']);
+  assert.deepEqual(buildCodexTurnSandboxPolicy('read-only'), { type: 'readOnly' });
+  assert.equal(buildCodexTurnSandboxPolicy('workspace-write')?.type, 'workspaceWrite');
+  assert.equal(buildCodexTurnSandboxPolicy('inherit'), null);
+
+  // 2. 精简启动失败自动回退标准 --stdio，并验证 ephemeral 与复用线程覆写 sandboxPolicy
+  const dir = mkdtempSync(join(tmpdir(), 'prism-codex-batch1-'));
+  const fakeCodexBin = join(dir, 'codex');
+  writeFileSync(fakeCodexBin, '#!/bin/sh\necho "codex-cli 0.171.0"\n', { mode: 0o755 });
+  const rpcLogPath = join(dir, 'rpc-log.jsonl');
+  const mockScript = join(dir, 'mock-fallback.mjs');
+  writeFileSync(
+    mockScript,
+    `
+import { appendFileSync } from 'node:fs';
+import readline from 'node:readline';
+if (process.argv.includes('--disable')) {
+  process.stderr.write('unknown option --disable\\n');
+  process.exit(1);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let tSeq = 1;
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+rl.on('line', (raw) => {
+  const line = raw.trim();
+  if (!line) return;
+  const msg = JSON.parse(line);
+  appendFileSync(${JSON.stringify(rpcLogPath)}, JSON.stringify(msg) + '\\n');
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { userAgent: 'mock/1', codexHome: ${JSON.stringify(dir)} } });
+  } else if (msg.method === 'thread/start') {
+    send({ id: msg.id, result: { thread: { id: 'thr_' + (tSeq++) }, model: 'gpt-5.4-codex', sandbox: { type: 'workspaceWrite' } } });
+  } else if (msg.method === 'turn/start') {
+    const tid = msg.params.threadId;
+    const turnId = 'turn_' + tSeq;
+    send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: tid, turnId, itemId: 'm1', delta: 'OK' } });
+    send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'completed', error: null } } });
+  }
+});
+`,
+    'utf8'
+  );
+
+  settingsMod.saveSettings(dir, { codexBridge: { enabled: true, binaryPath: fakeCodexBin, slimRuntime: true, ephemeralThreads: true } });
+  const spawnedArgs = [];
+  const bridge = new CodexBridgeService({
+    dataDir: dir,
+    pluginVersion: '0.6.0',
+    resolveDefaultWorkspace: () => dir,
+    spawnFactory: (_bin, args, opts) => {
+      spawnedArgs.push([...args]);
+      return spawn(process.execPath, [mockScript, ...args], { cwd: opts.cwd, env: opts.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    }
+  });
+
+  try {
+    const run1 = await bridge.startRun({ prompt: '首次检查', sandbox: 'workspace-write' });
+    await bridge.waitRun(run1.runId, { timeoutSec: 10 });
+    assert.equal(spawnedArgs.length, 2, '精简参数启动失败时应自动回退重试一次');
+    assert.ok(spawnedArgs[0].includes('--disable'), '首次启动应携带精简参数');
+    assert.deepEqual(spawnedArgs[1], ['app-server', '--stdio'], '回退启动应使用标准 --stdio');
+    assert.equal(bridge.isSlimRuntimeActive(), false);
+
+    // 复用旧写线程但降权为 read-only，验证 turn/start 显式覆写 sandboxPolicy
+    const run2 = await bridge.startRun({ prompt: '只读复核', threadId: run1.threadId, sandbox: 'read-only' });
+    await bridge.waitRun(run2.runId, { timeoutSec: 10 });
+
+    // 关闭临时线程开关后发起新线程，验证 ephemeral=false
+    settingsMod.saveSettings(dir, { codexBridge: { ephemeralThreads: false } });
+    const run3 = await bridge.startRun({ prompt: '持久化会话' });
+    await bridge.waitRun(run3.runId, { timeoutSec: 10 });
+
+    const rpcs = readFileSync(rpcLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    const threadStarts = rpcs.filter((m) => m.method === 'thread/start');
+    const turnStarts = rpcs.filter((m) => m.method === 'turn/start');
+    assert.equal(threadStarts[0].params.ephemeral, true, '默认新线程应开启 ephemeral: true');
+    assert.equal(threadStarts[1].params.ephemeral, false, '关闭 ephemeralThreads 后应传 ephemeral: false');
+    assert.deepEqual(turnStarts[1].params.sandboxPolicy, { type: 'readOnly' }, '复用线程降权为 read-only 时必须在 turn/start 显式下发 readOnly sandboxPolicy');
+  } finally {
+    bridge.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3. Markdown 表格、有序列表、可点击本地文件胶囊与 XSS 拦截
+  const md = [
+    '| 模块 | 状态 |',
+    '| --- | --- |',
+    '| [codex-bridge.ts](src/core/codex-bridge.ts#L10-L20) | **已通过** |',
+    '',
+    '1. 检查 [安全外链](https://example.com/docs)',
+    '2. 拦截 [恶意链接](javascript:alert(1)) 与 <script>xss</script>'
+  ].join('\n');
+  const mdHtml = viewMod.renderSafeMarkdown(md, '/tmp/repo');
+  assert.ok(mdHtml.includes('<table class="cdx-md-table">') && mdHtml.includes('<th>模块</th>'), '应渲染 GFM 轻量表格');
+  assert.ok(mdHtml.includes('<ol class="cdx-md-olist">'), '应渲染有序列表');
+  assert.ok(mdHtml.includes('data-open-file="/tmp/repo/src/core/codex-bridge.ts"'), '本地相对路径链接应转为绝对路径可点击胶囊');
+  assert.ok(mdHtml.includes('<span class="cdx-path-tail">'), '文件名胶囊应保留末尾扩展名防孤立断行');
+  assert.ok(mdHtml.includes('href="https://example.com/docs"') && mdHtml.includes('rel="noopener noreferrer"'));
+  assert.ok(!mdHtml.includes('javascript:alert') && !mdHtml.includes('<script>xss</script>'), '必须拦截危险协议与原始 HTML');
 });
