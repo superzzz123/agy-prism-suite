@@ -1433,18 +1433,28 @@ ${renderPsPageHeader(
 
 <div class="ps-stack-8">
 ${renderPsPanelCard(
-          renderPsSettingRow({
-            label: st('set.app.customTheme'),
-            meta: st('set.app.customThemeDesc'),
-            actionHtml: renderPsSwitch({
-              key: 'appearance.customThemeEnabled',
+          [
+            renderPsSettingRow({
               label: st('set.app.customTheme'),
-              checked: customThemeOn,
+              meta: st('set.app.customThemeDesc'),
+              actionHtml: renderPsSwitch({
+                key: 'appearance.customThemeEnabled',
+                label: st('set.app.customTheme'),
+                checked: customThemeOn,
+                esc
+              }),
               esc
             }),
-            esc
-          })
+            renderPsSettingRow({
+              label: st('set.app.exportNative'),
+              meta: st('set.app.exportNativeDesc'),
+              borderTop: true,
+              actionHtml: `<button type="button" id="export-native-theme-btn" class="ps-btn">${esc(st('set.app.exportNativeBtn'))}</button>`,
+              esc
+            })
+          ].join('')
         )}
+<div id="export-native-theme-tip" class="ps-hint-line" hidden></div>
 </div>
 
 <div class="ps-stack-8">

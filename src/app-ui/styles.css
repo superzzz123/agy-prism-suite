@@ -881,12 +881,10 @@ html[data-prism-corner="soft"] {
   --prism-radius-lg: 16px;
   --prism-radius-xl: 20px;
 }
-html[data-prism-corner] .ps-card,
-html[data-prism-corner] .ps-panel-card {
+html[data-prism-corner] .ps-card {
   border-radius: var(--prism-radius-lg, 12px);
 }
 html[data-prism-corner] .ps-btn,
-html[data-prism-corner] .ps-seg-btn,
 html[data-prism-corner] .ps-select,
 html[data-prism-corner] .ps-input {
   border-radius: var(--prism-radius-sm, 6px);
@@ -9300,20 +9298,12 @@ html.is-folder-dragging * { cursor: grabbing !important; }
 
 body.ps-ghost-tuning .topbar,
 body.ps-ghost-tuning .ps-sidebar,
-body.ps-ghost-tuning .ps-page-header,
-body.ps-ghost-tuning .ps-section-label,
 body.ps-ghost-tuning .ps-setting-row:not(.ps-ghost-focus),
 body.ps-ghost-tuning .ps-grid-2-flush,
 body.ps-ghost-tuning .ps-grid-3-flush,
 body.ps-ghost-tuning .ps-theme-groups {
   opacity: 0.12 !important;
   transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-body.ps-ghost-tuning .ps-panel-card {
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
 }
 
 body.ps-ghost-tuning .ps-setting-row.ps-ghost-focus {

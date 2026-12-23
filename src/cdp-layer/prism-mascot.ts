@@ -32,6 +32,8 @@ export interface MascotOptions {
   effort?: AutoTitleEffort;
   isDark: boolean;
   animated: boolean;
+  /** 可选：原生 /theme 宿主主色 RGB，用于渲染柔和环境边缘轮廓光 */
+  hostAccentRgb?: readonly [number, number, number] | null;
   /** 关闭快聊仅移除问答入口，保留宠物展示、投喂和气泡互动。 */
   quickChatEnabled?: boolean;
   /** 快聊等待回复超时上限（毫秒），超时后自动解锁输入并提示重试 */
@@ -5498,6 +5500,22 @@ export class PrismMascotStage {
     ctx.beginPath();
     ctx.ellipse(0, 2 - bob * 0.4, 11.5 * a.scale, 2.8, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // 原生 /theme 主色柔和环境光晕（无 shadowBlur，零帧率损耗，自然融入宿主配色）
+    const hostRgb = this.opts.hostAccentRgb;
+    if (!sleeping && Array.isArray(hostRgb) && hostRgb.length === 3) {
+      const [hr, hg, hb] = hostRgb;
+      const auraR = 17.5 * a.scale;
+      const auraGrad = ctx.createRadialGradient(0, -10 * a.scale, 2, 0, -10 * a.scale, auraR);
+      const peakA = this.opts.isDark ? 0.24 : 0.15;
+      auraGrad.addColorStop(0, `rgba(${hr},${hg},${hb},${peakA})`);
+      auraGrad.addColorStop(0.65, `rgba(${hr},${hg},${hb},${(peakA * 0.35).toFixed(3)})`);
+      auraGrad.addColorStop(1, `rgba(${hr},${hg},${hb},0)`);
+      ctx.fillStyle = auraGrad;
+      ctx.beginPath();
+      ctx.arc(0, -10 * a.scale, auraR, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // 高速流式输出冲浪速度线（>= 75 tok/s）
     if (working && (this.isTurboStream || this.isSprintPhase) && !this.reducedMotion) {

@@ -2059,6 +2059,26 @@ export function resolveCornerRadiusTokens(style?: PrismCornerStyle): CornerRadiu
   return CORNER_RADIUS_MAP[style || 'balanced'] || CORNER_RADIUS_MAP.balanced;
 }
 
+/** 基于宿主原生 /theme 主色派生双色棱镜交互粒子/拖尾色板（自动保证深浅模式前景对比度） */
+export function resolveHostHarmonizedAccentPalette(primary: RgbTriplet, isDark = true): AccentPalette {
+  const [L, A, B] = rgbToOklab(primary);
+  const rad = (30 * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const nextL = Math.max(0.45, Math.min(0.86, isDark ? L + 0.08 : L - 0.04));
+  const alt = oklabToRgb([nextL, (A * cos - B * sin) * 1.04, (A * sin + B * cos) * 1.04]);
+  const toHex = (c: RgbTriplet) =>
+    `#${c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+  const lum = 0.2126 * primary[0] + 0.7152 * primary[1] + 0.0722 * primary[2];
+  return {
+    rgb: `${primary[0]}, ${primary[1]}, ${primary[2]}`,
+    hex: toHex(primary),
+    hex2: toHex(alt),
+    rgb2: `${alt[0]}, ${alt[1]}, ${alt[2]}`,
+    fg: lum >= 150 ? '#0f172a' : '#ffffff'
+  };
+}
+
 export function resolveAccentPalette(preset?: PrismAccentPreset, isDark = true): AccentPalette {
   if (preset === 'mono' && !isDark) return MONO_LIGHT_ACCENT;
   return ACCENT_MAP[preset || 'prism'] || ACCENT_MAP.prism;
@@ -3827,6 +3847,8 @@ export interface PrismFxOptions {
   auroraColorPreset?: PrismAuroraColorPreset;
   auroraCustomColors?: readonly string[];
   auroraStrokeWidth?: number;
+  /** 可选：宿主原生 /theme --primary 采色（未传时在 host 模式下自动读取） */
+  hostPrimaryRgb?: RgbTriplet | null;
 }
 
 const FX_CANVAS_ID = 'agy-prism-l2-fx-canvas';
@@ -3875,12 +3897,25 @@ export class PrismInteractiveFx {
   private readonly fullMotion: boolean;
   private readonly reducedMotion: boolean;
 
+  private resolveInteractiveAccent(
+    opts: Pick<PrismFxOptions, 'themeMode' | 'accentPreset' | 'hostPrimaryRgb'>,
+    isDark: boolean
+  ): AccentPalette {
+    if (opts.themeMode === 'host') {
+      const hostRgb = opts.hostPrimaryRgb !== undefined ? opts.hostPrimaryRgb : sampleHostThemePrimaryRgb();
+      if (hostRgb && isChromaticHostPrimary(hostRgb)) {
+        return resolveHostHarmonizedAccentPalette(hostRgb, isDark);
+      }
+    }
+    return resolveAccentPalette(opts.accentPreset, isDark);
+  }
+
   constructor(private opts: PrismFxOptions) {
-    this.accent = resolveAccentPalette(opts.accentPreset);
     this.isDark =
       opts.themeMode === 'host'
         ? !document.body.classList.contains('theme-light')
         : !isLightPrismTheme(opts.themeMode);
+    this.accent = this.resolveInteractiveAccent(opts, this.isDark);
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.fullMotion = opts.motionLevel === 'full' && !this.reducedMotion;
     const auroraMaster = opts.auroraEnabled ?? opts.enabled;
@@ -4102,11 +4137,12 @@ export class PrismInteractiveFx {
     auroraColorPreset?: PrismAuroraColorPreset;
     auroraCustomColors?: readonly string[];
     auroraStrokeWidth?: number;
+    hostPrimaryRgb?: RgbTriplet | null;
   }): void {
     if (this.destroyed) return;
     this.opts = { ...this.opts, ...opts };
-    this.accent = resolveAccentPalette(this.opts.accentPreset);
     this.isDark = this.opts.themeMode === 'host' ? !document.body.classList.contains('theme-light') : !isLightPrismTheme(this.opts.themeMode);
+    this.accent = this.resolveInteractiveAccent(this.opts, this.isDark);
     // 后续动画帧直接读取新配色与呼吸开关，不清空粒子、不重绑监听器，也不重建 Canvas。
     this.composerAurora.updateTheme(opts);
     this.conversationAurora.updateTheme(opts);

@@ -26,6 +26,7 @@ import { TaskProgressService } from '../core/task-progress.js';
 import { dispatchNotification } from '../core/notifier.js';
 import { runConflictDoctor } from '../core/conflict-doctor.js';
 import { getScenePreset } from '../shared/presets.js';
+import { exportNativeThemePlugin } from '../core/theme-exporter.js';
 import {
   DEFAULT_AUTO_TITLE_PROMPT,
   isAutoTitleRulePresetId,
@@ -406,17 +407,19 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_settings_backup',
     title: 'Settings Backup & Scene Presets',
-    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置、分区标签规则与自定义语言包）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复或一键应用 Observe/Eco/Focus/Prism 场景预设。',
+    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置、分区标签规则与自定义语言包）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复、应用场景预设，或一键导出官方原生 /theme 主题插件。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['export', 'import', 'list_backups', 'copy_backup', 'reveal_backup', 'apply_preset'] },
+        action: { type: 'string', enum: ['export', 'import', 'list_backups', 'copy_backup', 'reveal_backup', 'apply_preset', 'export_native_theme'] },
         mode: { type: 'string', enum: ['full', 'sanitized'] },
         saveToFile: { type: 'boolean' },
         rawJson: { type: 'string' },
         backupFileName: { type: 'string' },
         restoreSecrets: { type: 'boolean' },
-        presetId: { type: 'string', enum: ['observe', 'eco', 'focus', 'prism'] }
+        presetId: { type: 'string', enum: ['observe', 'eco', 'focus', 'prism'] },
+        themeId: { type: 'string' },
+        includeWallpaper: { type: 'boolean' }
       },
       required: ['action'],
       additionalProperties: false
@@ -1260,6 +1263,23 @@ startStdioMcpServer({
       case 'app_settings_backup': {
         const action = typeof args.action === 'string' ? args.action : 'export';
         const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
+        if (action === 'export_native_theme') {
+          const curSettings = loadSettings(dataDir);
+          const themeId = typeof args.themeId === 'string' && args.themeId.trim() && args.themeId !== 'all'
+            ? [args.themeId.trim()]
+            : undefined;
+          const res = exportNativeThemePlugin({
+            themeIds: themeId,
+            includeWallpaper: args.includeWallpaper !== false,
+            wallpaperPreset: curSettings.appearance.wallpaperPreset,
+            locale: uiLocale
+          });
+          return {
+            content: [{ type: 'text', text: res.message }],
+            structuredContent: res,
+            isError: !res.ok
+          };
+        }
         if (action === 'export') {
           const mode = args.mode === 'full' ? 'full' : 'sanitized';
           const saveToFile = args.saveToFile === true;

@@ -2475,6 +2475,24 @@ function bindEvents(data: OverviewPayload): void {
     void runConfigExport('sanitized');
   });
 
+  document.getElementById('export-native-theme-btn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement | null;
+    const tip = document.getElementById('export-native-theme-tip');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callAppTool<{ ok: boolean; message?: string; error?: string }>('app_settings_backup', {
+        action: 'export_native_theme',
+        includeWallpaper: true
+      });
+      if (tip) {
+        tip.hidden = false;
+        tip.textContent = res?.message || res?.error || '';
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   const runRevealBackup = async (backupFileName?: string) => {
     const res = await callAppTool<{ ok: boolean; message?: string; error?: string }>('app_settings_backup', {
       action: 'reveal_backup',

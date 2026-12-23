@@ -4147,6 +4147,7 @@ function bootstrapLayer2(): void {
       effort: CFG.flags.mascotEffort || 'low',
       isDark: isDarkInit,
       animated: CFG.motionLevel !== 'off',
+      hostAccentRgb: !isCustomThemeOn() && typeof sampleHostThemePrimaryRgb === 'function' ? sampleHostThemePrimaryRgb(document) : null,
       quickChatEnabled: CFG.flags.mascotQuickChat !== false,
       onWarmupAssistant: (req) => {
         if (!CFG.flags.mascot || CFG.flags.mascotPrewarm === false) return;
@@ -5634,7 +5635,7 @@ function bootstrapLayer2(): void {
     const r = 6.5;
     const circ = 2 * Math.PI * r;
 
-    // 单元 1：上下文圆环 / 四芒星（随 vizStyle 自动联动，色彩响应窗口占用百分比）
+    // 单元 1：上下文圆环 / 四芒星（随 vizStyle 自动联动，正常水位下可融入原生 /theme 主色，高水位保持语义警示色）
     const ctxBtn = root.querySelector<HTMLElement>('.unit-ctx');
     const ctxRingGroup = root.querySelector<SVGGElement>('.ctx-ring-group');
     const ctxStarGroup = root.querySelector<SVGGElement>('.ctx-star-group');
@@ -5643,6 +5644,14 @@ function bootstrapLayer2(): void {
     const ctxStarFill = root.querySelector<SVGRectElement>('.ctx-star-fill-rect');
     const ctxVal = root.querySelector<HTMLElement>('.ctx-val');
     const useStarIcon = vizStyle === 'star';
+    const hostPrimaryForVial =
+      !isCustomThemeOn() && hasCtx && pct < 65 && typeof sampleHostThemePrimaryRgb === 'function'
+        ? sampleHostThemePrimaryRgb(document)
+        : null;
+    const hostVialColor =
+      Array.isArray(hostPrimaryForVial) && hostPrimaryForVial.length === 3
+        ? `rgb(${hostPrimaryForVial[0]}, ${hostPrimaryForVial[1]}, ${hostPrimaryForVial[2]})`
+        : null;
     if (ctxRingGroup) ctxRingGroup.style.display = useStarIcon ? 'none' : '';
     if (ctxStarGroup) ctxStarGroup.style.display = useStarIcon ? '' : 'none';
     if (ctxFg) {
@@ -5652,7 +5661,7 @@ function bootstrapLayer2(): void {
         ctxFg.setAttribute('stroke', isDark ? '#d4d4d8' : '#64748b');
       } else {
         const frac = Math.max(0.02, Math.min(1, pct / 100));
-        const col = resolveContextTone(pct).mid;
+        const col = hostVialColor ?? resolveContextTone(pct).mid;
         ctxFg.setAttribute('stroke-dasharray', circ.toFixed(2));
         ctxFg.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(2));
         ctxFg.setAttribute('stroke', col);
@@ -5671,9 +5680,9 @@ function bootstrapLayer2(): void {
         const fillY = 16.6 - fillH;
         ctxStarFill.setAttribute('y', fillY.toFixed(2));
         ctxStarFill.setAttribute('height', fillH.toFixed(2));
-        ctxStarFill.setAttribute('fill', tone.mid);
+        ctxStarFill.setAttribute('fill', hostVialColor ?? tone.mid);
         ctxStarOutline.removeAttribute('stroke-dasharray');
-        ctxStarOutline.setAttribute('stroke', isDark ? tone.light : tone.mid);
+        ctxStarOutline.setAttribute('stroke', hostVialColor ?? (isDark ? tone.light : tone.mid));
       }
     }
     if (ctxVal) {
@@ -7453,12 +7462,20 @@ function bootstrapLayer2(): void {
         isDark: nextDark,
         bubbleStyle: customOn ? CFG.prismBubbleStyle || 'subtle' : 'subtle'
       });
-      mascotStage?.updateOptions({ isDark: nextDark });
+      const sampledHostPrimary =
+        !customOn && typeof sampleHostThemePrimaryRgb === 'function' ? sampleHostThemePrimaryRgb(document) : null;
+      mascotStage?.updateOptions({
+        isDark: nextDark,
+        hostAccentRgb: Array.isArray(sampledHostPrimary) ? sampledHostPrimary : null
+      });
       interactiveFx.updateTheme({
         themeMode: effectiveThemeMode,
         accentPreset: activeAccentPreset,
         ...(CFG.auroraStrokeWidth !== undefined ? { auroraStrokeWidth: CFG.auroraStrokeWidth } : {})
       });
+      for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+        updateInlineMonitorVisual(bar);
+      }
       const effectiveAccent = customOn ? activeAccentPreset : undefined;
       const themeOptions = { themeMode: effectiveThemeMode, ...(effectiveAccent !== undefined ? { accentPreset: effectiveAccent } : { accentPreset: undefined }) };
       syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
@@ -7488,6 +7505,12 @@ function bootstrapLayer2(): void {
         if (nextPrimaryKey !== lastHostPrimaryKey) {
           lastHostPrimaryKey = nextPrimaryKey;
           interactiveFx.updateTheme({ themeMode: 'host', accentPreset: activeAccentPreset });
+          mascotStage?.updateOptions({
+            hostAccentRgb: Array.isArray(sampledPrimary) ? sampledPrimary : null
+          });
+          for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
+            updateInlineMonitorVisual(bar);
+          }
         }
       }
     }
