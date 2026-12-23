@@ -411,7 +411,24 @@ export const HOST_LOCALE_ZH_TW: LocalePack = {
     'Account settings': '帳戶設定',
     'Strong contrast': '高對比度',
     'Wallpaper': '桌布',
-    'Wallpapers': '桌布'
+    'Wallpapers': '桌布',
+    // v2.42 / v2.43 新增核心介面詞條（工作區信任、主題外掛、檔案預覽器、外掛審核與遠端控制）
+    'Restricted Mode': '受限模式',
+    'Stay restricted': '保持受限',
+    'Trust workspace': '信任工作區',
+    'Trust': '信任',
+    'Needs review': '待審核',
+    'Custom themes': '自訂主題',
+    'Custom theme': '自訂主題',
+    'Add to Chat': '加入對話',
+    'Click to load': '點擊載入',
+    'Usage': '用量',
+    'Voice': '語音',
+    'Preview': '預覽',
+    'Raw': '原始碼',
+    'Word wrap': '自動換行',
+    'Paired computers': '已配對電腦',
+    'Remote Control': '遠端控制'
   },
   patterns: [
     { pattern: '^See all \\((\\d+)\\)$', replace: '檢視全部 ($1)' },

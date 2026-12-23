@@ -85,6 +85,7 @@ export function resolveOrchestratorSubVariant(choice: Pick<HostModelChoice, 'lab
   if (/\bargon\b|orchestrator[-_]?argon/i.test(joined)) return 'argon';
   if (/\bcarbon\b|orchestrator[-_]?carbon/i.test(joined)) return 'carbon';
   if (/\bhydrogen\b|orchestrator[-_]?hydrogen/i.test(joined)) return 'hydrogen';
+  if (/\bhelium\b|orchestrator[-_]?helium/i.test(joined)) return 'helium';
   const parenMatches = choice.label.matchAll(/\(([^)]+)\)/g);
   for (const m of parenMatches) {
     const token = m[1]?.trim().toLowerCase();
@@ -1255,7 +1256,7 @@ export class ModelLabWidget {
   private resolveActiveBinding(): { binding: ModelFamilyBinding | null; subHint?: string } {
     const symbols = this.slots.map((s) => s.symbol);
 
-    // 化学组合彩蛋：O（Orchestrator）+ Ne / C / Ar / H 精准锁定对应编排器变体
+    // 化学组合彩蛋：O（Orchestrator）+ Ne / C / Ar / H / He 精准锁定对应编排器变体
     if (symbols.includes('O') && this.bindingBySymbol.has('O')) {
       const sub = symbols.includes('Ne')
         ? 'neon'
@@ -1265,7 +1266,9 @@ export class ModelLabWidget {
             ? 'argon'
             : symbols.includes('H')
               ? 'hydrogen'
-              : undefined;
+              : symbols.includes('He')
+                ? 'helium'
+                : undefined;
       return { binding: this.bindingBySymbol.get('O')!, subHint: sub };
     }
 

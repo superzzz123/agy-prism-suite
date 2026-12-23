@@ -43,6 +43,7 @@ const DEFAULT_MODEL_TTL_SEC: Array<{ family: string; match: RegExp; ttlSec: numb
   { family: 'neon', match: /neon/i, ttlSec: 180 },
   { family: 'argon', match: /argon/i, ttlSec: 180 },
   { family: 'hydrogen', match: /hydrogen/i, ttlSec: 180 },
+  { family: 'helium', match: /helium/i, ttlSec: 180 },
   { family: 'gemini-pro', match: /gemini.*pro/i, ttlSec: 180 },
   { family: 'gemini-flash', match: /gemini.*flash/i, ttlSec: 180 },
   { family: 'gpt', match: /gpt-|o[134]/i, ttlSec: 180 }

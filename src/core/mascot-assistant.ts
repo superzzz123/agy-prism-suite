@@ -87,6 +87,9 @@ export function selectCheapestFastCliModel(
   if (standalone.some((s) => s.includes('hydrogen'))) {
     return resolveCliModelAndEffort('gemini-4-hydrogen', effort).cliModel;
   }
+  if (standalone.some((s) => s.includes('helium'))) {
+    return resolveCliModelAndEffort('gemini-helium', effort).cliModel;
+  }
   if (standalone.some((s) => s.includes('argon'))) {
     return resolveCliModelAndEffort('gemini-4-argon', effort).cliModel;
   }

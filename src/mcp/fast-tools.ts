@@ -1130,6 +1130,7 @@ export const FAST_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'prism_batch_search',
     title: 'Prism Batch Search',
     description: '单次并发执行最多 16 条异构只读搜索（text、regex、glob 及只读 git 子命令），严格限流 <=8.5KB。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -1157,6 +1158,7 @@ export const FAST_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'prism_quick_outline',
     title: 'Prism Quick Outline',
     description: '批量提取最多 30 个大文件的符号与章节行号大纲，配合内置 read_file 精读。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -1170,6 +1172,7 @@ export const FAST_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'prism_read_slices',
     title: 'Prism Read Slices',
     description: '同一次调用批量取大纲并附带读取少量精确行段（格式 path:start-end）。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -1184,6 +1187,7 @@ export const FAST_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'prism_apply_edits',
     title: 'Prism Apply Edits',
     description: '跨多文件原子编辑（失败自动回滚），支持 dryRun、bestEffort 与落盘后内联 verify 校验。',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -1201,6 +1205,7 @@ export const FAST_TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'prism_run_checks',
     title: 'Prism Run Checks',
     description: '并发运行多条非交互检查命令（共享 170s 预算，compact 模式折叠通过日志只留失败根因）。',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {

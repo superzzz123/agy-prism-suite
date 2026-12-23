@@ -33,6 +33,12 @@ export const AUTO_TITLE_MODEL_PRESETS: AutoTitleModelPreset[] = [
     supportedEfforts: ['low', 'medium', 'high', 'xhigh']
   },
   {
+    id: 'gemini-helium',
+    label: 'Gemini Helium',
+    desc: '高能效全档推理模型（512K 上下文）',
+    supportedEfforts: ['low', 'medium', 'high', 'xhigh']
+  },
+  {
     id: 'gemini-4-argon',
     label: 'Gemini 4 Argon',
     desc: '准确度与速度均衡',

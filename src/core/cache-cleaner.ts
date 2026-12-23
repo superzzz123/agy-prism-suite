@@ -26,7 +26,7 @@ export interface StorageScanOptions {
 /** 预演执行完整校验，但不删除或写入审计记录。@author wangrong */
 export interface StorageCleanOptions extends StorageScanOptions { dryRun?: boolean; }
 
-interface SqliteDatabase { prepare: (sql: string) => { all: () => Array<Record<string, unknown>> }; close: () => void; }
+interface SqliteDatabase { exec?: (sql: string) => void; prepare: (sql: string) => { all: () => Array<Record<string, unknown>> }; close: () => void; }
 type DatabaseSyncCtor = new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase;
 let DatabaseSyncClass: DatabaseSyncCtor | null = null;
 try {
@@ -190,6 +190,7 @@ function readActiveIds(root: string | undefined, provided?: Set<string>): { ids:
       assertNoLinks(database);
       if (!stat.isFile() || !DatabaseSyncClass || !inside(root, realpathSync(database))) throw new Error('无法安全读取会话索引');
       db = new DatabaseSyncClass(database, { readOnly: true });
+      db.exec?.('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1000;');
       let rows: Array<Record<string, unknown>> = [];
       try {
         rows = db.prepare('SELECT conversation_id, workspace_uris FROM conversation_summaries').all();

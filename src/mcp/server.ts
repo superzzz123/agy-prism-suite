@@ -226,6 +226,7 @@ const TOOLS: McpToolDefinition[] = [
     name: 'open_prism_dashboard',
     title: 'Prism Suite',
     description: '打开 Agy Prism Suite 全屏工作台或对话侧边栏（全局总览与热力图、同源 Fork 分支对比、默认模型实验台、偏好设置与运行诊断）。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -251,6 +252,7 @@ const TOOLS: McpToolDefinition[] = [
     name: 'app_get_overview',
     title: 'Get Overview',
     description: '内部视图工具：刷新额度快照、当前活跃会话指标、设置与合规自检。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,6 +270,7 @@ const TOOLS: McpToolDefinition[] = [
     name: 'app_get_quota',
     title: 'Get Quota',
     description: '内部视图工具：获取本机 5h/7d 共享额度池与模型余量。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -281,6 +284,7 @@ const TOOLS: McpToolDefinition[] = [
     name: 'app_get_analytics',
     title: 'Get Usage Analytics',
     description: '内部视图工具：按时间范围汇总全局用量、趋势柱图、热力图、模型排行与访问记录。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -423,6 +427,7 @@ const TOOLS: McpToolDefinition[] = [
     name: 'app_conflict_doctor',
     title: 'Plugin Conflict & Skills Footprint Doctor',
     description: '内部视图工具：只读扫描潜在插件冲突与已安装 Skills 基线上下文开销。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {

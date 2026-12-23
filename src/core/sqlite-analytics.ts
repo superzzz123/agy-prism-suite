@@ -247,14 +247,14 @@ const STATIC_MODEL_PRICING: ReadonlyArray<{
   { match: /(?<![a-z0-9])(?:gpt[-_]?5|o3|o4)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 2.5, cacheReadPerM: 0.25, outputPerM: 10.0 }) },
   // 编排器优先于 argon 匹配，防止 gemini-pro-orchestrator-argon 被错按轻量化 Argon 档位估算
   { match: /orchestrator/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) },
-  { match: /(?<![a-z0-9])(?:flash|argon|hydrogen)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 }) },
+  { match: /(?<![a-z0-9])(?:flash|argon|hydrogen|helium)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 0.3, cacheReadPerM: 0.03, outputPerM: 2.5 }) },
   { match: /(?<![a-z0-9])(?:pro|neon|carbon|ultra)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) }
 ];
 
 function inferModelProvider(modelName: string): string {
   const m = (modelName || '').toLowerCase();
   if (m.includes('claude') || /(?<![a-z0-9])(?:opus|sonnet|haiku)(?![a-z0-9])/.test(m)) return 'Anthropic';
-  if (m.includes('gemini') || m.includes('gemma') || /(?<![a-z0-9])(?:neon|carbon|argon|hydrogen|orchestrator)(?![a-z0-9])/.test(m)) return 'Google';
+  if (m.includes('gemini') || m.includes('gemma') || /(?<![a-z0-9])(?:neon|carbon|argon|hydrogen|helium|orchestrator)(?![a-z0-9])/.test(m)) return 'Google';
   if (m.includes('gpt') || /(?<![a-z0-9])(?:o1|o3|o4)(?![a-z0-9])/.test(m)) return 'OpenAI';
   if (m.includes('deepseek')) return 'DeepSeek';
   if (m.includes('qwen')) return 'Qwen';
@@ -978,7 +978,7 @@ export class SqliteAnalyticsService {
     let db: SqliteDatabase | null = null;
     try {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
-      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+      db.exec('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1000;');
       let rows: Array<Record<string, unknown>> = [];
       const summaryCols = new Set(
         db
@@ -1173,7 +1173,7 @@ export class SqliteAnalyticsService {
     let info: ConversationTailStepInfo | null = null;
     try {
       db = new DatabaseSyncClass(dbPath, { readOnly: true });
-      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=400;');
+      db.exec('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=400;');
       const cols = db.prepare('PRAGMA table_info(steps)').all();
       const names = new Set(cols.map((c) => String(c.name ?? '')));
       if (names.has('status')) {
@@ -1360,7 +1360,7 @@ export class SqliteAnalyticsService {
     let db: SqliteDatabase | null = null;
     try {
       db = new DatabaseSyncClass(filePath, { readOnly: true });
-      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+      db.exec('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1000;');
 
       const selfCid = basename(filePath, '.db');
       const forkRecord = readForkRecordFromOpenDb(db, selfCid);

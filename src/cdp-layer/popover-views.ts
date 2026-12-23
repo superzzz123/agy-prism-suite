@@ -1626,7 +1626,7 @@ function pickQuotaWindowBuckets(
     const isClaudeHint = /(?<![a-z0-9])(?:claude|opus|sonnet|haiku)(?![a-z0-9])/.test(hintLower);
     const isGptHint = /(?<![a-z0-9])(?:gpt|oss|o3|o4)(?![a-z0-9])/.test(hintLower);
     const isGeminiHint =
-      /(?<![a-z0-9])(?:gemini|neon|carbon|argon|hydrogen|flash)(?![a-z0-9])/.test(hintLower) ||
+      /(?<![a-z0-9])(?:gemini|neon|carbon|argon|hydrogen|helium|flash)(?![a-z0-9])/.test(hintLower) ||
       (/(?:(?<![a-z0-9])orchestrator(?![a-z0-9])|任务编排器|任務編排器|编排器|編排器)/.test(hintLower) && !isClaudeHint && !isGptHint);
     if (isClaudeHint && text.includes('claude')) return true;
     if (isGeminiHint && text.includes('gemini')) return true;

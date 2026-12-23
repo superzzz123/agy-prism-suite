@@ -782,7 +782,7 @@ function findVisibleNativeModelMenu(): HTMLElement | null {
     if (rect.width < 180 || rect.height < 120) continue;
     const text = (el.textContent || '').toLowerCase();
     // 仅匹配真实模型家族名，绝不用泛词 model/模型，杜绝把「选择模型 ⌘/」等提示气泡误判为下拉菜单
-    if (/gemini|claude|gpt|sonnet|opus|flash|orchestrator|neon|carbon|argon|hydrogen/.test(text)) {
+    if (/gemini|claude|gpt|sonnet|opus|flash|orchestrator|neon|carbon|argon|hydrogen|helium/.test(text)) {
       return el;
     }
   }

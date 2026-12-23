@@ -87,6 +87,16 @@ export const FEATURED_MODEL_ELEMENTS: FeaturedModelElement[] = [
     excludeRegex: /orchestrator/i
   },
   {
+    symbol: 'He',
+    tone: 'sky',
+    color: '#7dd3fc',
+    accent: '#bae6fd',
+    displayName: 'Gemini Helium',
+    familyKey: 'helium',
+    matchRegex: /gemini.*helium|\bhelium\b/i,
+    excludeRegex: /orchestrator/i
+  },
+  {
     symbol: 'F',
     tone: 'sky',
     color: '#06b6d4',
@@ -136,7 +146,6 @@ export const FEATURED_MODEL_ELEMENTS: FeaturedModelElement[] = [
 
 /** 思考等级催化剂元素：投入此类元素时自动联动切换对应思考强度 */
 export const THINKING_CATALYST_MAP: Record<string, { heat: HeatLevel; label: string }> = {
-  He: { heat: 'low', label: '极速冷却 · 切至 Low' },
   N: { heat: 'low', label: '轻盈惰化 · 切至 Low' },
   B: { heat: 'medium', label: '稳态均衡 · 切至 Medium' },
   Mg: { heat: 'medium', label: '平衡催化 · 切至 Medium' },
@@ -322,7 +331,6 @@ const HEAT_DESC_I18N: Record<HeatLevel, readonly [string, string]> = {
 };
 
 const CATALYST_LABEL_I18N: Record<string, readonly [string, string]> = {
-  He: ['極速冷卻 · 切至 Low', 'Rapid Cooling · Switch to Low'],
   N: ['輕盈惰化 · 切至 Low', 'Light Inerting · Switch to Low'],
   B: ['穩態均衡 · 切至 Medium', 'Steady Balance · Switch to Medium'],
   Mg: ['平衡催化 · 切至 Medium', 'Balanced Catalyst · Switch to Medium'],

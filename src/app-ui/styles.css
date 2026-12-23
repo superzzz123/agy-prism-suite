@@ -361,6 +361,8 @@ html[data-prism-theme="nord"] {
 /* 简白原典 · GitHub Light（Primer 扁平净白浅色，零光晕 1px 清晰边界） */
 html[data-prism-theme="github-light"] {
   --p-bg: #f6f8fa;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #ffffff;
   --p-surface-2: #eef2f6;
   --p-surface-3: #e4eaf1;
@@ -397,6 +399,8 @@ html[data-prism-theme="github-light"] {
 /* 北欧雪原 · Nord Snow（低眩光北极冰灰扁平浅色） */
 html[data-prism-theme="snow"] {
   --p-bg: #eceff4;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #f8fafc;
   --p-surface-2: #e5e9f0;
   --p-surface-3: #d8dee9;
@@ -433,6 +437,8 @@ html[data-prism-theme="snow"] {
 /* 日光暖沙 · Solarized Light（经典科学护眼暖米沙扁平浅色） */
 html[data-prism-theme="solarized-light"] {
   --p-bg: #fdf6e3;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #fffcf2;
   --p-surface-2: #f3ecd9;
   --p-surface-3: #e8e0c9;
@@ -469,6 +475,8 @@ html[data-prism-theme="solarized-light"] {
 /* 暖石素雅 · Warm Stone（极简暖石白与克制暖陶扁平） */
 html[data-prism-theme="stone-light"] {
   --p-bg: #f5f4f0;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #ffffff;
   --p-surface-2: #eceae4;
   --p-surface-3: #e2dfd7;
@@ -505,6 +513,8 @@ html[data-prism-theme="stone-light"] {
 /* 素白极简 · Minimal White（Vercel / Linear 纯净单色扁平浅色） */
 html[data-prism-theme="mono-light"] {
   --p-bg: #fafafa;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #ffffff;
   --p-surface-2: #f4f4f5;
   --p-surface-3: #e4e4e7;
@@ -658,6 +668,8 @@ html[data-prism-theme="tokyo"] {
 /* 原子暗夜 · One Dark（Atom / VS Code 经典中灰耐看扁平暗色） */
 html[data-prism-theme="one-dark"] {
   --p-bg: #21252b;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #282c34;
   --p-surface-2: #2f343f;
   --p-surface-3: #373d4a;
@@ -694,6 +706,8 @@ html[data-prism-theme="one-dark"] {
 /* 简黑原典 · GitHub Dark（Primer 扁平深墨蓝，零光晕 1px 清晰边界） */
 html[data-prism-theme="github-dark"] {
   --p-bg: #0d1117;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #161b22;
   --p-surface-2: #1c2128;
   --p-surface-3: #262c36;
@@ -730,6 +744,8 @@ html[data-prism-theme="github-dark"] {
 /* 纯墨极简 · Minimal Ink（Vercel / Linear 纯净单色扁平暗色） */
 html[data-prism-theme="mono-dark"] {
   --p-bg: #09090b;
+  --p-top-shine: none;
+  --p-glow: none;
   --p-surface: #111113;
   --p-surface-2: #18181b;
   --p-surface-3: #232327;
@@ -5118,9 +5134,7 @@ html[data-prism-scheme="light"],
   --shadow-card: none;
   --shadow-sticky: 0 1px 0 var(--border);
   --ps-shadow-knob: none;
-  --p-top-shine: none;
   --p-shadow: none;
-  --p-glow: none;
 }
 
 :root[data-prism-theme="mono-dark"] {
@@ -8679,8 +8693,6 @@ html.is-folder-dragging * { cursor: grabbing !important; }
 .ps-grid-2-flush .ps-grid-cell { padding: 14px 16px; min-height: 60px; }
 .ps-grid-cell-copy { gap: 4px; }
 .ps-ux-subgroup + .ps-ux-subgroup { border-top: 1px solid var(--border); }
-.ps-ux-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; background: var(--surface-subtle); border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-secondary); }
-.ps-ux-subhead .ps-tabular { flex-shrink: 0; color: var(--text-muted); font-weight: 400; }
 .ps-ux-grid.is-odd > :last-child { grid-column: 1 / -1; }
 .ps-ux-grid .ps-grid-cell-label { white-space: normal; overflow-wrap: anywhere; }
 .ps-ux-subgroup .ps-row { flex-wrap: wrap; gap: 12px; }

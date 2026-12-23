@@ -235,7 +235,7 @@ export function readConversationForkRecord(dbPath: string, selfConversationId = 
   let db: SqliteDatabase | null = null;
   try {
     db = new DatabaseSyncClass(dbPath, { readOnly: true });
-    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+    db.exec('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1000;');
     const record = readForkRecordFromOpenDb(db, selfConversationId);
     forkRecordCache.delete(dbPath);
     forkRecordCache.set(dbPath, { stamp, record });
