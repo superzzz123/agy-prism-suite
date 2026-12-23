@@ -250,7 +250,6 @@ type Layer2Action = Record<string, unknown> & {
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
-  | { type: 'codex_live_updated'; run?: unknown; activeCount?: number; initialHydrate?: boolean }
   | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
 
@@ -411,7 +410,6 @@ const LEGACY_IDS = [
   'agy-prism-l2-branch-pill',
   TURN_STATS_STYLE_ID,
   TURN_STATS_TOOLTIP_HOST_ID,
-  'agy-prism-codex-live-dock',
   'agy-prism-l2-popover',
   'agy-prism-l2-mlab-popup',
   'agy-prism-l2-ctxmenu'
@@ -3655,8 +3653,6 @@ function bootstrapLayer2(): void {
     domBus
   });
   scrollAffordanceCtrl.start();
-  // 对话内 Codex 实时步骤流已统一由 codex_start 的原生 MCP App 载体渲染，卸载旧版重复注入节点
-  document.getElementById('agy-prism-codex-live-dock')?.remove();
   disposers.push(() => {
     turnStatsFlushRetry.cancel();
     turnStatsCtrl.dispose();
@@ -7632,10 +7628,6 @@ function bootstrapLayer2(): void {
       }
       if (!cachedSwitcherData?.sessions?.length) void refreshSwitcher();
       return { ok: true, message: 'taxonomy_updated' };
-    }
-    if (action.type === 'codex_live_updated') {
-      document.getElementById('agy-prism-codex-live-dock')?.remove();
-      return { ok: true, message: 'codex_live_mcp_app_only' };
     }
     switch (action.type) {
       case 'file_quicklook_result':

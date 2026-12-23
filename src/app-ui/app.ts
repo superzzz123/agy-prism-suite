@@ -90,7 +90,7 @@ import {
   type UsageSpeedSortKey
 } from './usage-overview.js';
 
-type DashboardTabId = 'overview' | 'quota' | 'codex' | 'settings';
+type DashboardTabId = 'overview' | 'quota' | 'settings';
 
 const app = new App({ name: 'Agy Prism Suite', version: '0.6.0' }, {});
 
@@ -207,41 +207,6 @@ let auroraColorSaveTimer: number | null = null;
 let inFlightCalls = 0;
 
 let activeModelLab: ModelLabWidget | null = null;
-let codexActiveCount = 0;
-
-function readCodexStream(): { origin: string; token: string } | null {
-  const r = (globalThis as unknown as { __PRISM_CODEX_STREAM__?: { origin?: string; token?: string } }).__PRISM_CODEX_STREAM__;
-  return r && typeof r.origin === 'string' && typeof r.token === 'string' ? { origin: r.origin, token: r.token } : null;
-}
-
-function postCodexBoardMsg(type: 'prism-codex-init' | 'prism-codex-theme' | 'prism-codex-refresh'): void {
-  const f = document.getElementById('codex-board-frame') as HTMLIFrameElement | null;
-  const c = readCodexStream();
-  if (!f?.contentWindow || !c || !overview) return;
-  const isLight = resolveEffectiveLight(overview.settings.appearance.theme);
-  const isEn = resolveUiLocale(overview).toLowerCase().startsWith('en');
-  const payload = type === 'prism-codex-refresh'
-    ? { type }
-    : type === 'prism-codex-theme'
-      ? { type, isLight, isEn }
-      : { type, origin: c.origin, token: c.token, isLight, isEn, enabled: overview.settings.modules.codexBridge !== false && overview.settings.codexBridge?.enabled !== false, defaultWorkspace: overview.recentWorkspaces?.[0]?.path || '' };
-  f.contentWindow.postMessage(payload, c.origin);
-}
-
-window.addEventListener?.('message', (ev: MessageEvent) => {
-  const c = readCodexStream();
-  const m = ev.data as { type?: string; path?: string; count?: number } | null;
-  if (!c || ev.origin !== c.origin || !m || typeof m !== 'object') return;
-  if (m.type === 'prism-codex-ready') postCodexBoardMsg('prism-codex-init');
-  else if (m.type === 'prism-codex-active-count' && typeof m.count === 'number' && codexActiveCount !== m.count) {
-    codexActiveCount = m.count;
-    const dot = document.querySelector<HTMLElement>('.ps-tab-btn[data-tab="codex"] .ps-tab-dot');
-    if (dot) dot.style.display = codexActiveCount > 0 ? '' : 'none';
-  } else if (m.type === 'prism-codex-open-file' && typeof m.path === 'string' && m.path) {
-    const uri = m.path.startsWith('/') ? `file://${encodeURI(m.path)}` : `file:///${encodeURI(m.path.replace(/\\/g, '/'))}`;
-    void (app as unknown as { request?: (r: unknown) => Promise<unknown> }).request?.({ method: 'com.google.antigravity/toggle-aux-pane', params: { tabType: 'fileView', uri } });
-  }
-});
 
 const root = document.getElementById('app') as HTMLElement;
 
@@ -442,7 +407,6 @@ function applyAppearanceAttributes(settings: PluginSettings): void {
     settings.appearance.wallpaperOpacity ?? 16,
     !isLight
   );
-  postCodexBoardMsg('prism-codex-theme');
 }
 
 function syncAppAmbientWallpaper(
@@ -1712,7 +1676,6 @@ function render(): void {
   const tabs: Array<{ id: DashboardTabId; label: string; dot?: boolean }> = [
     { id: 'overview', label: uiText('tab.overview', undefined, '全局总览') },
     { id: 'quota', label: uiText('tab.defaultModel', undefined, '默认模型') },
-    { id: 'codex', label: uiText('tab.codex', undefined, 'Codex 协同'), dot: codexActiveCount > 0 },
     { id: 'settings', label: uiText('tab.settings', undefined, '偏好设置'), dot: hasPendingUpdate }
   ];
 
@@ -1738,15 +1701,7 @@ function render(): void {
   let bodyHtml = '';
   if (activeTab === 'overview') bodyHtml = `${updateBannerHtml}${renderOverviewTab(overview)}`;
   else if (activeTab === 'quota') bodyHtml = renderQuotaTab(overview);
-  else if (activeTab === 'codex') {
-    const on = overview.settings.modules.codexBridge !== false && overview.settings.codexBridge?.enabled !== false;
-    const c = readCodexStream();
-    bodyHtml = !on
-      ? `<section class="card"><div class="card-head"><div class="card-title">${appText('Codex 实时协同已关闭', 'Codex Live Disabled')}</div><button type="button" class="btn is-sm" id="enable-codex-bridge">${appText('一键开启', 'Enable')}</button></div></section>`
-      : c
-        ? `<iframe id="codex-board-frame" class="cdx-board-frame" src="${esc(`${c.origin}/ui/codex-board`)}" title="Codex Live"></iframe>`
-        : `<section class="card"><div class="empty-hint">${appText('Codex 实时流未就绪，请重新打开面板。', 'Codex stream unavailable.')}</div></section>`;
-  } else {
+  else {
     bodyHtml = renderSettingsView({
       data: overview,
       sectionFilter: settingsSection,
@@ -2037,7 +1992,7 @@ function bindEvents(data: OverviewPayload): void {
       if (rawNext === 'hooks' || rawNext === 'diagnostics') {
         activeTab = 'settings';
         settingsSection = 'diagnostics';
-      } else if (rawNext === 'overview' || rawNext === 'quota' || rawNext === 'codex' || rawNext === 'settings') {
+      } else if (rawNext === 'overview' || rawNext === 'quota' || rawNext === 'settings') {
         activeTab = rawNext;
       } else {
         activeTab = 'overview';
@@ -2051,8 +2006,6 @@ function bindEvents(data: OverviewPayload): void {
     void refreshOverview(true);
     if (activeTab === 'overview') {
       void ensureAnalyticsLoaded(true);
-    } else if (activeTab === 'codex') {
-      postCodexBoardMsg('prism-codex-refresh');
     }
   });
 
@@ -3801,12 +3754,6 @@ function bindEvents(data: OverviewPayload): void {
     }
     renderWhenIdle();
   });
-
-  if (activeTab === 'codex') {
-    document.getElementById('enable-codex-bridge')?.addEventListener('click', () => {
-      void updateSettingPatch({ modules: { codexBridge: true }, codexBridge: { enabled: true } });
-    });
-  }
 }
 
 app.ontoolinput = () => {
@@ -3831,7 +3778,7 @@ app.ontoolresult = (result) => {
   if (req === 'hooks' || req === 'diagnostics') {
     activeTab = 'settings';
     settingsSection = 'diagnostics';
-  } else if (req === 'quota' || req === 'codex' || req === 'settings' || req === 'overview') {
+  } else if (req === 'quota' || req === 'settings' || req === 'overview') {
     activeTab = req;
   } else {
     activeTab = 'overview';

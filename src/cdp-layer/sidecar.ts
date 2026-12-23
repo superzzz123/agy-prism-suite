@@ -2069,38 +2069,6 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         });
         return;
       }
-      case 'codex_live_action': {
-        const action = typeof body.action === 'string' ? body.action.trim() : '';
-        const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
-        if (!['steer', 'interrupt', 'approve'].includes(action) || !/^[a-zA-Z0-9_-]{4,80}$/.test(runId)) {
-          throw new Error('无效的 Codex 实时操作参数');
-        }
-        const actionsDir = join(storageDir, 'codex-runs', 'actions');
-        mkdirSync(actionsDir, { recursive: true });
-        const cmdPayload: Record<string, unknown> = {
-          action,
-          runId,
-          createdAtMs: Date.now()
-        };
-        if (typeof body.message === 'string' && body.message.trim()) {
-          cmdPayload.message = body.message.trim().slice(0, 8000);
-        }
-        if (typeof body.decision === 'string' && ['accept', 'acceptForSession', 'decline', 'cancel'].includes(body.decision)) {
-          cmdPayload.decision = body.decision;
-        }
-        if (typeof body.approvalId === 'string' && body.approvalId.trim()) {
-          cmdPayload.approvalId = body.approvalId.trim().slice(0, 128);
-        }
-        if (body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)) {
-          cmdPayload.answers = body.answers;
-        }
-        const fileName = `act_${Date.now()}_${randomUUID().slice(0, 8)}.json`;
-        const targetFile = join(actionsDir, fileName);
-        const tmpFile = `${targetFile}.${process.pid}.tmp`;
-        writeFileSync(tmpFile, `${JSON.stringify(cmdPayload)}\n`, { encoding: 'utf8', mode: 0o600 });
-        renameSync(tmpFile, targetFile);
-        return;
-      }
       default: await dispatchLegacyBridgeMessage(body as LegacyBridgeBody, ctx);
     }
   } catch (err) {

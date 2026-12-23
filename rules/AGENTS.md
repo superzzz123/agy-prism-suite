@@ -7,11 +7,6 @@
 - 切勿猜测额度或编造模型剩余比例。
 - 若检测到 `SessionStart` 注入的启动快照（`[agy-fast` 或 `[agy-prism-suite startup snapshot]`），直接复用其 Git 与目录信息，勿重复运行 `ls` 或 `git status`。
 
-## 1.5 Codex 实时协同派活（右侧专属分栏实时输出）
-- 当用户要求让本机 Codex 协助编码、排查或审查，且希望实时看到 Codex 中间态汇报与步骤时，优先使用 `agy-prism-suite_prism` 提供的 `codex_start` 与 `codex_wait`（替代直接用终端命令静默跑 `codex exec`）。
-- 标准两步流程：先调用 `codex_start`（自动在右侧 Codex 原生分栏展示阶段总结与实时进度并返回 `runId` / `threadId`，不干扰左列主对话排序；若已知当前对话的 `conversationId` 建议一并传入以便同对话多轮自动聚合；模型、思考等级、沙箱与审批默认留空以沿用用户设置或 `~/.codex/config.toml`，仅在用户明确要求时传参覆盖），再紧接着调用 `codex_wait({ runId })` 等待完成或审批唤醒（单段默认 120 秒以内，若长任务返回 `timeout` 则直接再次调用 `codex_wait({ runId })` 无感续等）。
-- 需中途补充要求或回应审批时用 `codex_steer`，需立刻停止用 `codex_stop`；多轮追问时透传上一轮返回的 `threadId` 复用上下文。
-
 <!-- BEGIN:AGY-FAST-UPSTREAM -->
 <!-- 自动同步自 INK-Q/agy-fast (v0.3.5)，请勿手动修改此标记块内部；执行 npm run sync:agy-fast 时自动刷新 -->
 当用户在 Agy Prism Suite 中启用 `fastSuite` 开关时，严格遵循以下路由与延迟卫生规则（单项关闭时跳过对应工具）：

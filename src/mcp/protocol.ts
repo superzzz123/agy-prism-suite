@@ -43,14 +43,13 @@ export interface McpResourceDefinition {
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: unknown;
-  _meta?: Record<string, unknown>;
   isError?: boolean;
 }
 
 export interface McpServerHandlers {
   serverInfo: { name: string; version: string };
   listTools: () => McpToolDefinition[];
-  callTool: (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) => Promise<McpToolResult>;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<McpToolResult>;
   listResources: () => McpResourceDefinition[];
   readResource: (uri: string) => Promise<{
     uri: string;
@@ -333,11 +332,7 @@ export function startStdioMcpServer(handlers: McpServerHandlers): void {
             return;
           }
           const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
-          const meta =
-            params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta)
-              ? (params._meta as Record<string, unknown>)
-              : undefined;
-          const toolResult = await handlers.callTool(name, args, meta);
+          const toolResult = await handlers.callTool(name, args);
           sendMessage({ jsonrpc: '2.0', id, result: toolResult });
           return;
         }

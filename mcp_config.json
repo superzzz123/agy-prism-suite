@@ -2,18 +2,7 @@
   "mcpServers": {
     "prism": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/mcp-server.mjs", "--data-dir=${PLUGIN_DATA}"],
-      "tools": {
-        "codex_wait": {
-          "eager": true
-        },
-        "codex_steer": {
-          "eager": true
-        },
-        "codex_stop": {
-          "eager": true
-        }
-      }
+      "args": ["${PLUGIN_ROOT}/dist/mcp-server.mjs", "--data-dir=${PLUGIN_DATA}"]
     },
     "fast": {
       "command": "node",
