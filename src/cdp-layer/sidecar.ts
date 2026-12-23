@@ -901,6 +901,10 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             activeSubagentCount: subagentAgg?.runningCount ?? 0
           })
         : session;
+    const sessionWorkspaceDir = !isNewChat && targetCid
+      ? analyticsService.resolveSessionWorkspaceDir(targetCid)
+      : null;
+    const gitContext = buildSessionGitContext(sessionWorkspaceDir);
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -912,6 +916,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       taskProgress,
       contextXray,
       subagentAttribution,
+      gitContext,
       // 共享计算结果不代表两个功能同时开启，页面必须分别控制展示。
       telemetryFlags: {
         cacheTtlEnabled: latestSettings.telemetry.cacheTtlEnabled,
@@ -1265,6 +1270,26 @@ export interface Layer2BridgeDispatchContext {
   analyticsService?: SqliteAnalyticsService;
   pushTelemetry?: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
   onMetricsRequest?: (conversationId: string, isNewChat: boolean) => void;
+}
+
+/** 基于会话工作区目录构建轻量 Git 分支 / Worktree 遥测胶囊数据（纯只读文件解析，5s 缓存，零子进程） */
+export function buildSessionGitContext(dirPath: string | null | undefined): {
+  branch: string;
+  isWorktree: boolean;
+  worktreeName?: string;
+  repoName: string;
+  worktreePath: string;
+} | null {
+  if (!dirPath) return null;
+  const info = resolveGitWorktreeInfo(dirPath);
+  if (!info || !info.isGitRepo || !info.branch) return null;
+  return {
+    branch: info.branch,
+    isWorktree: info.isWorktree,
+    ...(info.worktreeName ? { worktreeName: info.worktreeName } : {}),
+    repoName: basename(info.mainRepoPath || info.worktreePath),
+    worktreePath: info.worktreePath
+  };
 }
 
 function bridgeWorkspaceRoots(ctx: Layer2BridgeDispatchContext, conversationId?: string): string[] {

@@ -277,6 +277,13 @@ export interface Layer2TelemetryPayload {
   taskProgress?: TaskProgressSnapshot | null;
   contextXray?: import('../shared/types.js').ContextXrayReport | null;
   subagentAttribution?: import('../shared/types.js').SubagentAttributionSummary | null;
+  gitContext?: {
+    branch: string;
+    isWorktree: boolean;
+    worktreeName?: string;
+    repoName: string;
+    worktreePath: string;
+  } | null;
   telemetryFlags?: Partial<
     Pick<PluginSettings['telemetry'], 'cacheTtlEnabled' | 'contextXrayEnabled' | 'subagentAggregation' | 'modelConsistencyCheck'>
   >;
@@ -1258,7 +1265,32 @@ function buildInlineBarShadowCss(isDark: boolean): string {
 
     .bar[data-density="minimal"] .unit-speed,
     .bar[data-density="minimal"] .unit-tokens,
-    .bar[data-density="minimal"] .unit-task { display: none; }
+    .bar[data-density="minimal"] .unit-task,
+    .bar[data-density="minimal"] .unit-git,
+    .bar[data-density="icons"] .unit-git { display: none; }
+    .unit-git { gap: 3px; max-width: 152px; }
+    .git-ico { color: ${isDark ? '#38bdf8' : '#0284c7'}; opacity: 0.9; }
+    .git-branch {
+      max-width: 102px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+    }
+    .git-wt-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 14px;
+      padding: 0 3.5px;
+      border-radius: 4px;
+      font-size: 8.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: ${isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(2, 132, 199, 0.12)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      flex-shrink: 0;
+    }
   `;
 }
 
@@ -4399,7 +4431,8 @@ function bootstrapLayer2(): void {
         session: null,
         taskProgress: null,
         contextXray: null,
-        subagentAttribution: null
+        subagentAttribution: null,
+        gitContext: null
       };
     }
     lastObservedRunning = false;
@@ -5766,6 +5799,33 @@ function bootstrapLayer2(): void {
           ? cdpT('任务正在执行中 · 点击查看任务进度与步骤时间轴', 'Task running · Click for task progress & timeline')
           : cdpT('点击查看当前对话任务进度与步骤时间轴', 'Click for task progress & step timeline');
     }
+
+    // 单元 5：当前工作区 Git 分支 / Worktree 轻量胶囊（左键复制分支名，Shift+点击复制工作区路径）
+    const gitBtn = root.querySelector<HTMLElement>('.unit-git');
+    const gitBranchEl = root.querySelector<HTMLElement>('.git-branch');
+    const gitWtBadge = root.querySelector<HTMLElement>('.git-wt-badge');
+    const gc = telemetry?.gitContext ?? null;
+    if (gitBtn) {
+      if (gc && gc.branch) {
+        gitBtn.style.display = '';
+        if (gitBranchEl) gitBranchEl.textContent = gc.branch;
+        if (gitWtBadge) gitWtBadge.style.display = gc.isWorktree ? 'inline-flex' : 'none';
+        gitBtn.setAttribute(
+          'aria-label',
+          cdpT('复制当前 Git 分支 {branch}', 'Copy current Git branch {branch}', { branch: gc.branch })
+        );
+        const wtLabel = gc.isWorktree
+          ? cdpT(' · Worktree: {wt}', ' · Worktree: {wt}', { wt: gc.worktreeName || gc.worktreePath })
+          : '';
+        gitBtn.title = cdpT(
+          '仓库：{repo} · 分支：{branch}{wt} · 点击复制分支名，Shift+点击复制工作区路径',
+          'Repo: {repo} · Branch: {branch}{wt} · Click to copy branch, Shift+Click to copy path',
+          { repo: gc.repoName, branch: gc.branch, wt: wtLabel }
+        );
+      } else {
+        gitBtn.style.display = 'none';
+      }
+    }
   };
 
   const syncLongCodeBlocks = () => {
@@ -5872,6 +5932,18 @@ function bootstrapLayer2(): void {
               <span class="task-dot" aria-hidden="true"></span>
               <span class="val-soft task-val">${escapeHtml(cdpT('待命', 'Idle'))}</span>
             </button>
+            <button type="button" class="unit unit-git" style="display:none" aria-label="${escapeHtml(cdpT('复制当前 Git 分支', 'Copy current Git branch'))}">
+              <span class="ico git-ico" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="4.5" cy="3.5" r="1.75"/>
+                  <circle cx="4.5" cy="12.5" r="1.75"/>
+                  <circle cx="11.5" cy="6.5" r="1.75"/>
+                  <path d="M4.5 5.25v5.5M11.5 8.25c0 2-1.8 2.75-4.5 2.75H4.5"/>
+                </svg>
+              </span>
+              <span class="val-soft git-branch"></span>
+              <span class="git-wt-badge" style="display:none">WT</span>
+            </button>
           </span>
         `;
         anchorNode.insertAdjacentElement('afterend', barHost);
@@ -5888,6 +5960,18 @@ function bootstrapLayer2(): void {
         bindUnit('.unit-speed', 'speed');
         bindUnit('.unit-tokens', 'usage');
         bindUnit('.unit-task', 'task');
+        const gitBtnEl = shadow.querySelector<HTMLElement>('.unit-git');
+        gitBtnEl?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const gc = telemetry?.gitContext;
+          if (!gc?.branch) return;
+          const copyPath = Boolean((ev as MouseEvent).shiftKey && gc.worktreePath);
+          const text = copyPath ? gc.worktreePath : gc.branch;
+          const message = copyPath
+            ? cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: gc.worktreePath })
+            : cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch: gc.branch });
+          void window.__agyPrismLayer2RunAction?.({ type: 'copy_clipboard_text', text, message });
+        });
 
         if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
           observedComposers.add(composer);
