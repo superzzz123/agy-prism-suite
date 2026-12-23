@@ -171,6 +171,87 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** 解析 GitHub `releases/latest` 302 Location 头中的正式版本 Tag（强校验白名单主机与仓名防跳板伪造） */
+export function parseReleaseTagFromRedirectLocation(
+  location: string,
+  baseUrl: string,
+  repoInfo: ParsedGitHubRepo,
+  allowLocalTestUrls = false
+): { tag: string; version: string; releaseUrl: string } | null {
+  const rawLoc = String(location || '').trim();
+  if (!rawLoc) return null;
+  let resolvedUrl: URL;
+  try {
+    resolvedUrl = new URL(rawLoc, baseUrl);
+  } catch {
+    return null;
+  }
+  if (!isSafeUpdateUrl(resolvedUrl.toString(), allowLocalTestUrls)) return null;
+  const parts = resolvedUrl.pathname.split('/').filter(Boolean);
+  // 形如 /<owner>/<repo>/releases/tag/<tag>
+  if (
+    parts.length < 5 ||
+    parts[0].toLowerCase() !== repoInfo.owner.toLowerCase() ||
+    parts[1].toLowerCase() !== repoInfo.repo.toLowerCase() ||
+    parts[2].toLowerCase() !== 'releases' ||
+    parts[3].toLowerCase() !== 'tag'
+  ) {
+    return null;
+  }
+  let tag = '';
+  try {
+    tag = decodeURIComponent(parts[4]).trim();
+  } catch {
+    tag = parts[4].trim();
+  }
+  if (!tag || tag.includes('/') || tag.includes('..')) return null;
+  const version = normalizeVersionStr(tag);
+  const parsed = parseSemver(version);
+  if (!parsed || parsed.prerelease.length > 0) return null;
+  return {
+    tag,
+    version,
+    releaseUrl: `${repoInfo.releasesUrl}/tag/${encodeURIComponent(tag)}`
+  };
+}
+
+/** 免 API 探测 `https://github.com/<owner>/<repo>/releases/latest` 302 跳转获取最新正式版 Tag */
+export async function resolveLatestReleaseViaRedirect(
+  fetchImpl: typeof fetch,
+  repoInfo: ParsedGitHubRepo,
+  timeoutMs = 8_000,
+  allowLocalTestUrls = false
+): Promise<{ tag: string; version: string; releaseUrl: string } | null> {
+  const latestUrl = `${repoInfo.releasesUrl}/latest`;
+  if (!isSafeUpdateUrl(latestUrl, allowLocalTestUrls)) return null;
+  for (const method of ['HEAD', 'GET'] as const) {
+    try {
+      const resp = await fetchImpl(latestUrl, {
+        method,
+        headers: { 'User-Agent': 'agy-prism-suite-updater' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const location = resp.headers?.get?.('location') || '';
+      void resp.body?.cancel?.().catch(() => {});
+      if (resp.status >= 300 && resp.status < 400 && location) {
+        return parseReleaseTagFromRedirectLocation(location, latestUrl, repoInfo, allowLocalTestUrls);
+      }
+      if (resp.ok && resp.url && resp.url !== latestUrl) {
+        return parseReleaseTagFromRedirectLocation(resp.url, latestUrl, repoInfo, allowLocalTestUrls);
+      }
+      if (method === 'HEAD' && (resp.status === 405 || resp.status === 501)) {
+        continue;
+      }
+      return null;
+    } catch {
+      if (method === 'HEAD') continue;
+      return null;
+    }
+  }
+  return null;
+}
+
 /** 免 GitHub Token 解析公开 releases.atom，作为 API 403/429 限流回退数据源 */
 export function parseGitHubReleasesAtom(xml: string, repoInfo: ParsedGitHubRepo): PluginUpdateEntry[] {
   const entries: PluginUpdateEntry[] = [];
@@ -993,7 +1074,7 @@ export async function checkPluginUpdate(
         return mainFallback;
       }
 
-      // GitHub API 遇 403/429 限流或故障时，优先免 Token 回退公开 releases.atom，再兜底 git ls-remote
+      // GitHub API 遇 403/429 限流或故障时，先免 Token 回退公开 releases.atom，再走 releases/latest 302 重定向，最后兜底 git ls-remote
       const atomRes = await fetchTextWithTimeout(fetchImpl, `${repoInfo.webUrl}/releases.atom`);
       if (atomRes.ok && atomRes.text) {
         const atomEntries = parseGitHubReleasesAtom(atomRes.text, repoInfo);
@@ -1035,7 +1116,72 @@ export async function checkPluginUpdate(
         }
       }
 
-      // releases.atom 亦不可用时，通过 git ls-remote + raw CHANGELOG.md 降级校验
+      // releases.atom 不可用或为空时，通过免 API 限流的 releases/latest 302 跳转 + raw CHANGELOG.md 轻量探测
+      const redirectTarget = await resolveLatestReleaseViaRedirect(
+        fetchImpl,
+        repoInfo,
+        8_000,
+        Boolean(options?.deps?.allowLocalTestUrls)
+      );
+      if (redirectTarget) {
+        const hasUpdate = compareSemver(redirectTarget.version, local.currentVersion) > 0;
+        const clRes = await fetchTextWithTimeout(
+          fetchImpl,
+          `${rawBase}/${encodeURIComponent(redirectTarget.tag)}/CHANGELOG.md`,
+          12_000,
+          Boolean(options?.deps?.allowLocalTestUrls)
+        );
+        const entries: PluginUpdateEntry[] = [];
+        if (clRes.ok && clRes.text) {
+          const secs = parseChangelogMarkdown(clRes.text);
+          const picked = secs.filter(
+            (s) => !s.isUnreleased && (hasUpdate ? compareSemver(s.version, local.currentVersion) > 0 : s.version === redirectTarget.version)
+          );
+          for (const sec of picked.slice(0, 5)) {
+            entries.push({
+              version: sec.version,
+              tag: `v${sec.version}`,
+              title: `v${sec.version}`,
+              publishedAt: sec.date,
+              body: sec.body,
+              highlights: sec.highlights,
+              url: redirectTarget.releaseUrl,
+              source: 'changelog'
+            });
+          }
+        }
+        const expectedAssetName = `${PLUGIN_NAME}-v${redirectTarget.version}-runtime.tar.gz`;
+        const assetUrl = `${repoInfo.releasesUrl}/download/${encodeURIComponent(redirectTarget.tag)}/${expectedAssetName}`;
+        const checksumUrl = `${repoInfo.releasesUrl}/download/${encodeURIComponent(redirectTarget.tag)}/SHA256SUMS.txt`;
+        return {
+          ok: true,
+          checkedAtMs,
+          channel,
+          repoUrl: repoInfo.webUrl,
+          currentVersion: local.currentVersion,
+          currentCommit: local.currentCommit,
+          latestVersion: redirectTarget.version,
+          latestTag: redirectTarget.tag,
+          latestCommit: '',
+          hasUpdate,
+          aheadCount: hasUpdate ? Math.max(1, entries.length) : 0,
+          installMode: local.installMode,
+          gitDirty,
+          gitDirtyCount,
+          canOneClickUpdate,
+          canForceUpdate,
+          blockReason,
+          notesSource: entries.length > 0 ? 'changelog' : 'none',
+          entries,
+          summaryMarkdown: summarizeEntriesMarkdown(entries),
+          releaseUrl: redirectTarget.releaseUrl,
+          assetUrl,
+          checksumUrl,
+          fallbackNotice: 'GitHub API 暂时受限，已自动回退至 releases/latest 重定向通道获取最新版本。'
+        };
+      }
+
+      // releases.atom 与 releases/latest 均不可用时，最后兜底通过 git ls-remote + raw CHANGELOG.md 降级校验
       const lsTarget = await resolveRemoteViaGitLsRemote(repoInfo.gitUrl, 'release', execGit);
       if (lsTarget) {
         const isSemverTag = parseSemverTuple(lsTarget.tag) !== null;
