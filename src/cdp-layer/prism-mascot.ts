@@ -2987,6 +2987,11 @@ export class PrismMascotStage {
     }
   }
 
+  /** 仅轻量更新原生 /theme 环境光晕主色（O(1) 赋值，不触发宠物编队或快聊弹窗重绘） */
+  public setHostAccentRgb(rgb: readonly [number, number, number] | null): void {
+    this.opts.hostAccentRgb = rgb;
+  }
+
   public updateOptions(next: Partial<MascotOptions>): void {
     const prevKey = this.activeRoster.join(',');
     const prevDark = this.opts.isDark;

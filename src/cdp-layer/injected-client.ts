@@ -7462,12 +7462,10 @@ function bootstrapLayer2(): void {
         isDark: nextDark,
         bubbleStyle: customOn ? CFG.prismBubbleStyle || 'subtle' : 'subtle'
       });
+      mascotStage?.updateOptions({ isDark: nextDark });
       const sampledHostPrimary =
         !customOn && typeof sampleHostThemePrimaryRgb === 'function' ? sampleHostThemePrimaryRgb(document) : null;
-      mascotStage?.updateOptions({
-        isDark: nextDark,
-        hostAccentRgb: Array.isArray(sampledHostPrimary) ? sampledHostPrimary : null
-      });
+      mascotStage?.setHostAccentRgb?.(Array.isArray(sampledHostPrimary) ? sampledHostPrimary : null);
       interactiveFx.updateTheme({
         themeMode: effectiveThemeMode,
         accentPreset: activeAccentPreset,
@@ -7505,9 +7503,7 @@ function bootstrapLayer2(): void {
         if (nextPrimaryKey !== lastHostPrimaryKey) {
           lastHostPrimaryKey = nextPrimaryKey;
           interactiveFx.updateTheme({ themeMode: 'host', accentPreset: activeAccentPreset });
-          mascotStage?.updateOptions({
-            hostAccentRgb: Array.isArray(sampledPrimary) ? sampledPrimary : null
-          });
+          mascotStage?.setHostAccentRgb?.(Array.isArray(sampledPrimary) ? sampledPrimary : null);
           for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
             updateInlineMonitorVisual(bar);
           }
