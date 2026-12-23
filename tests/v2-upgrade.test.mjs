@@ -1178,18 +1178,17 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 21 
   assert.ok(!appSrc.includes('renderMonitorShell'), 'app.ts 不应再保留旧版侧边栏渲染壳');
   assert.ok(!pluginManifest.includes('Prism Monitor'), 'plugin.json 推荐提示词不应再提及旧版 Prism Monitor 侧边栏');
 
-  // 4. 21 套深浅与极简扁平主题（10 套浅色 + 10 套暗色 + 1 套跟随系统，明暗严格相等）全链路校验
-  assert.equal(PRISM_THEME_SPECS.length, 21);
+  // 4. 24 套深浅、扁平与 Gemini 元素主题（11 套浅色 + 12 套暗色 + 1 套跟随系统）全链路校验
+  assert.equal(PRISM_THEME_SPECS.length, 24);
   const lightSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'light');
   const darkSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'dark');
   const autoSpecs = PRISM_THEME_SPECS.filter((t) => t.scheme === 'auto');
-  assert.equal(lightSpecs.length, 10, '浅色主题应为 10 套');
-  assert.equal(darkSpecs.length, 10, '暗色主题应为 10 套');
-  assert.equal(lightSpecs.length, darkSpecs.length, '明暗主题数量必须保持严格一致');
+  assert.equal(lightSpecs.length, 11, '浅色主题应为 11 套');
+  assert.equal(darkSpecs.length, 12, '暗色主题应为 12 套');
   assert.equal(autoSpecs.length, 1, '自适应跟随系统主题应为 1 套');
 
-  const lightIds = ['crystal', 'paper', 'latte', 'dawn', 'sage', 'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light'];
-  const darkIds = ['obsidian', 'pine', 'aurora', 'nord', 'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark'];
+  const lightIds = ['crystal', 'paper', 'latte', 'dawn', 'sage', 'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light', 'gemini-helium'];
+  const darkIds = ['obsidian', 'pine', 'aurora', 'nord', 'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark', 'gemini-carbon', 'gemini-neon'];
   const flatIds = ['github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light', 'one-dark', 'github-dark', 'mono-dark'];
   assert.deepEqual(lightSpecs.map((t) => t.id), lightIds);
   assert.deepEqual(darkSpecs.map((t) => t.id), darkIds);
@@ -1253,8 +1252,8 @@ test('弹窗抬升无滚动条、水晶棱镜 v2 特效、移除侧边栏与 21 
   try {
     for (const id of [
       'paper', 'latte', 'dawn', 'sage', 'nord',
-      'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light',
-      'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark'
+      'github-light', 'snow', 'solarized-light', 'stone-light', 'mono-light', 'gemini-helium',
+      'mocha', 'rose-pine', 'tokyo', 'one-dark', 'github-dark', 'mono-dark', 'gemini-carbon', 'gemini-neon'
     ]) {
       const saved = saveSettings(dir, { appearance: { theme: id } });
       assert.equal(saved.appearance.theme, id);

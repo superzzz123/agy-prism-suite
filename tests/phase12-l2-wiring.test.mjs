@@ -225,8 +225,8 @@ function openRenderedSubmenu(menu, index) {
   assert.ok(submenu); return submenu;
 }
 
-test('#81 菜单色板：二十一套主题及全部强调色复用真实实底，悬停、危险项和输入框语义一致', () => {
-  assert.equal(themes.PRISM_THEME_IDS.length, 21);
+test('#81 菜单色板：二十四套主题及全部强调色复用真实实底，悬停、危险项和输入框语义一致', () => {
+  assert.equal(themes.PRISM_THEME_IDS.length, 24);
   for (const theme of themes.PRISM_THEME_IDS) for (const dark of [true, false]) for (const accent of [undefined, 'prism', 'iris', 'amber', 'cobalt', 'model']) {
     const pal = fx.resolveLayer2SurfacePalette(theme, dark, accent);
     const css = menus.buildMenuCss(theme, dark, accent);

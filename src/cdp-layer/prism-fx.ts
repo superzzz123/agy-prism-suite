@@ -2812,6 +2812,111 @@ const HOST_THEMES: Record<Exclude<PrismThemeMode, 'host'>, HostThemePalette> = {
     composerFocusBorder: 'rgba(212, 212, 216, 0.56)',
     scrollThumb: 'rgba(161, 161, 170, 0.24)',
     scrollThumbHover: 'rgba(161, 161, 170, 0.42)'
+  },
+  // 以下三套配色致敬 OrangeOrcaDraws/gemini-chan-theme（MIT 配置部分，不含 CC BY-NC-SA 4.0 角色原画）
+  'gemini-helium': {
+    isDark: false,
+    background: '#c4cddb',
+    foreground: '#262d40',
+    secondary: '#b8c4d6',
+    secondaryFg: '#262d40',
+    muted: '#bcc6d6',
+    mutedFg: '#3b465e',
+    placeholder: '#55617a',
+    sidebar: '#c6cfdd',
+    sidebarSecondary: '#b8c4d6',
+    sidebarMuted: '#bcc6d6',
+    content: '#c4cddb',
+    card: '#d8dfe9',
+    cardBorder: 'rgba(53, 95, 168, 0.31)',
+    border: 'rgba(53, 95, 168, 0.23)',
+    shell: '#cdd5e2',
+    glass: '#d8dfe9',
+    glassBorder: 'rgba(53, 95, 168, 0.30)',
+    glassHighlight: 'rgba(255, 255, 255, 0.45)',
+    scrim: 'rgba(38, 45, 64, 0.28)',
+    onyxFrame: '#c6cfdd',
+    onyxWell: '#b8c4d6',
+    onyxRaised: '#dee4ee',
+    onyxSelected: '#adc1de',
+    onyxKey: '#bcc6d6',
+    codeBlockBg: '#bcc6d6',
+    homeGlow: 'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(122, 140, 168, 0.28), transparent 72%)',
+    composerBg: '#d8dfe9',
+    composerBorder: 'rgba(53, 95, 168, 0.32)',
+    composerFocusBorder: 'rgba(59, 113, 220, 0.65)',
+    scrollThumb: 'rgba(59, 70, 94, 0.28)',
+    scrollThumbHover: 'rgba(59, 70, 94, 0.48)'
+  },
+  'gemini-carbon': {
+    isDark: true,
+    background: '#1b1c20',
+    foreground: '#c6c8ce',
+    secondary: '#2b2f3b',
+    secondaryFg: '#d4d7df',
+    muted: '#242730',
+    mutedFg: '#9fa5b4',
+    placeholder: '#707687',
+    sidebar: '#1c1d22',
+    sidebarSecondary: '#252730',
+    sidebarMuted: '#24262f',
+    content: '#1b1c20',
+    card: '#212329',
+    cardBorder: 'rgba(226, 192, 125, 0.15)',
+    border: 'rgba(200, 208, 224, 0.10)',
+    shell: '#191a1f',
+    glass: '#212329',
+    glassBorder: 'rgba(226, 192, 125, 0.20)',
+    glassHighlight: 'rgba(226, 192, 125, 0.06)',
+    scrim: 'rgba(11, 12, 16, 0.72)',
+    onyxFrame: '#1f2127',
+    onyxWell: '#141519',
+    onyxRaised: '#2a2d36',
+    onyxSelected: '#313749',
+    onyxKey: '#262830',
+    codeBlockBg: '#191a1f',
+    homeGlow:
+      'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(226, 192, 125, 0.10), rgba(61, 108, 212, 0.08) 54%, transparent 76%)',
+    composerBg: '#212329',
+    composerBorder: 'rgba(226, 192, 125, 0.18)',
+    composerFocusBorder: 'rgba(61, 108, 212, 0.62)',
+    scrollThumb: 'rgba(159, 165, 180, 0.24)',
+    scrollThumbHover: 'rgba(159, 165, 180, 0.42)'
+  },
+  'gemini-neon': {
+    isDark: true,
+    background: '#1a1c25',
+    foreground: '#c6c8d2',
+    secondary: '#2c3044',
+    secondaryFg: '#d6d8e4',
+    muted: '#252838',
+    mutedFg: '#a1a4bc',
+    placeholder: '#727591',
+    sidebar: '#1b1d27',
+    sidebarSecondary: '#252838',
+    sidebarMuted: '#242736',
+    content: '#1a1c25',
+    card: '#202330',
+    cardBorder: 'rgba(235, 124, 142, 0.17)',
+    border: 'rgba(184, 156, 245, 0.11)',
+    shell: '#181a23',
+    glass: '#202330',
+    glassBorder: 'rgba(235, 124, 142, 0.22)',
+    glassHighlight: 'rgba(184, 156, 245, 0.06)',
+    scrim: 'rgba(11, 12, 20, 0.72)',
+    onyxFrame: '#1e212e',
+    onyxWell: '#14161f',
+    onyxRaised: '#2a2e3f',
+    onyxSelected: '#3a2d44',
+    onyxKey: '#262938',
+    codeBlockBg: '#181a23',
+    homeGlow:
+      'radial-gradient(ellipse 62% 38% at 50% 0%, rgba(235, 124, 142, 0.11), rgba(184, 156, 245, 0.08) 54%, transparent 76%)',
+    composerBg: '#202330',
+    composerBorder: 'rgba(235, 124, 142, 0.20)',
+    composerFocusBorder: 'rgba(235, 124, 142, 0.60)',
+    scrollThumb: 'rgba(161, 164, 188, 0.24)',
+    scrollThumbHover: 'rgba(161, 164, 188, 0.42)'
   }
 };
 
@@ -2858,19 +2963,33 @@ const LAYER2_DARK_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
   model: { accent: '#2dd4bf', accentFg: '#04131c', accentSoft: 'rgba(45, 212, 191, 0.15)' }
 };
 
-// 中灰抬升底色较亮的暗色主题（北欧、摩卡、玫瑰月夜、东京夜色、原子暗夜），提亮紫/蓝强调色与状态色确保 >= 4.5:1。
+// 中灰抬升底色较亮的暗色主题（北欧、摩卡、玫瑰月夜、东京夜色、原子暗夜、双子碳墨/霓虹），提亮紫/蓝强调色与状态色确保 >= 4.5:1。
 const LAYER2_MID_DARK_THEMES = new Set<Exclude<PrismThemeMode, 'host'>>([
   'nord',
   'mocha',
   'rose-pine',
   'tokyo',
-  'one-dark'
+  'one-dark',
+  'gemini-carbon',
+  'gemini-neon'
 ]);
 
 const LAYER2_NORD_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
   ...LAYER2_DARK_ACCENTS,
   iris: { accent: '#b8a0ff', accentFg: '#0d061f', accentSoft: 'rgba(184, 160, 255, 0.16)' },
   cobalt: { accent: '#7bb8ff', accentFg: '#041326', accentSoft: 'rgba(123, 184, 255, 0.16)' }
+};
+
+// 低眩光柔雾浅底主题（如双子氦雾 #c4cddb），加深强调色与状态色确保在侧栏/抬升底上 >= 4.5:1。
+const LAYER2_SOFT_LIGHT_THEMES = new Set<Exclude<PrismThemeMode, 'host'>>(['gemini-helium']);
+
+const LAYER2_SOFT_LIGHT_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
+  prism: { accent: '#0a5a54', accentFg: '#ffffff', accentSoft: 'rgba(10, 90, 84, 0.13)' },
+  iris: { accent: '#5b21b6', accentFg: '#ffffff', accentSoft: 'rgba(91, 33, 182, 0.13)' },
+  amber: { accent: '#7c3904', accentFg: '#ffffff', accentSoft: 'rgba(124, 57, 4, 0.14)' },
+  cobalt: { accent: '#1d49ad', accentFg: '#ffffff', accentSoft: 'rgba(29, 73, 173, 0.13)' },
+  mono: { accent: '#1f2430', accentFg: '#ffffff', accentSoft: 'rgba(31, 36, 48, 0.12)' },
+  model: { accent: '#0a5a54', accentFg: '#ffffff', accentSoft: 'rgba(10, 90, 84, 0.13)' }
 };
 
 const LAYER2_LIGHT_ACCENTS: Record<PrismAccentPreset, Layer2AccentPalette> = {
@@ -3080,6 +3199,36 @@ const LAYER2_THEME_DETAILS: Record<Exclude<PrismThemeMode, 'host'>, Layer2ThemeD
     scrim: 'rgba(0, 0, 0, 0.60)',
     shadow: '0 14px 36px rgba(0, 0, 0, 0.50), 0 2px 8px rgba(0, 0, 0, 0.28)',
     muted: '#a1a1aa'
+  },
+  'gemini-helium': {
+    accent: '#1f4ea8',
+    accentFg: '#ffffff',
+    accentSoft: 'rgba(59, 113, 220, 0.14)',
+    border: 'rgba(53, 95, 168, 0.24)',
+    borderStrong: 'rgba(53, 95, 168, 0.38)',
+    scrim: 'rgba(38, 45, 64, 0.26)',
+    shadow: '0 20px 52px rgba(38, 45, 64, 0.16), 0 6px 18px rgba(38, 45, 64, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.55)',
+    muted: '#3b465e'
+  },
+  'gemini-carbon': {
+    accent: '#7aa4ff',
+    accentFg: '#0b1220',
+    accentSoft: 'rgba(61, 108, 212, 0.18)',
+    border: 'rgba(226, 192, 125, 0.18)',
+    borderStrong: 'rgba(226, 192, 125, 0.30)',
+    scrim: 'rgba(11, 12, 16, 0.58)',
+    shadow: '0 20px 52px rgba(9, 10, 14, 0.48), 0 6px 18px rgba(9, 10, 14, 0.28)',
+    muted: '#9fa5b4'
+  },
+  'gemini-neon': {
+    accent: '#f0829a',
+    accentFg: '#1b0b12',
+    accentSoft: 'rgba(235, 124, 142, 0.18)',
+    border: 'rgba(235, 124, 142, 0.20)',
+    borderStrong: 'rgba(235, 124, 142, 0.32)',
+    scrim: 'rgba(11, 12, 20, 0.58)',
+    shadow: '0 20px 52px rgba(10, 10, 20, 0.48), 0 6px 18px rgba(10, 10, 20, 0.28)',
+    muted: '#a1a4bc'
   }
 };
 
@@ -3095,13 +3244,22 @@ export function resolveLayer2SurfacePalette(
   const t = HOST_THEMES[theme];
   const effectiveDark = t.isDark;
   const midDark = LAYER2_MID_DARK_THEMES.has(theme);
-  const accentPresets = midDark ? LAYER2_NORD_ACCENTS : effectiveDark ? LAYER2_DARK_ACCENTS : LAYER2_LIGHT_ACCENTS;
+  const softLight = LAYER2_SOFT_LIGHT_THEMES.has(theme);
+  const accentPresets = midDark
+    ? LAYER2_NORD_ACCENTS
+    : effectiveDark
+      ? LAYER2_DARK_ACCENTS
+      : softLight
+        ? LAYER2_SOFT_LIGHT_ACCENTS
+        : LAYER2_LIGHT_ACCENTS;
   const accent = accentPreset && Object.hasOwn(accentPresets, accentPreset) ? accentPresets[accentPreset] : {};
   const status = midDark
     ? { ok: '#4ade80', warn: '#fcd34d', danger: '#fda4af' }
     : effectiveDark
       ? { ok: '#34d399', warn: '#fbbf24', danger: '#fb7185' }
-      : { ok: '#047857', warn: '#9a4a06', danger: '#be123c' };
+      : softLight
+        ? { ok: '#065f46', warn: '#7c3a04', danger: '#9f1239' }
+        : { ok: '#047857', warn: '#9a4a06', danger: '#be123c' };
   return {
     isDark: effectiveDark,
     sidebarBg: t.sidebar,

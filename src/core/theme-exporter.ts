@@ -46,6 +46,8 @@ interface CoreThemeHexPalette {
   muted: string;
   primary: string;
   accent2: string;
+  /** 可选额外原生主题种子覆写（保留如 Gemini Elements 的特征边框/辉光/状态色） */
+  extraSeeds?: Readonly<Record<string, string>>;
 }
 
 const THEME_HEX_MAP: Record<Exclude<PrismThemeMode, 'host'>, CoreThemeHexPalette> = {
@@ -68,7 +70,71 @@ const THEME_HEX_MAP: Record<Exclude<PrismThemeMode, 'host'>, CoreThemeHexPalette
   tokyo: { background: '#16161e', foreground: '#c0caf5', sidebar: '#16161e', card: '#1a1b26', muted: '#9aa5ce', primary: '#7aa2f7', accent2: '#bb9af7' },
   'one-dark': { background: '#21252b', foreground: '#dce1ea', sidebar: '#21252b', card: '#282c34', muted: '#9da5b4', primary: '#61afef', accent2: '#c678dd' },
   'github-dark': { background: '#0d1117', foreground: '#e6edf3', sidebar: '#0d1117', card: '#161b22', muted: '#8d96a0', primary: '#58a6ff', accent2: '#bc8cff' },
-  'mono-dark': { background: '#09090b', foreground: '#fafafa', sidebar: '#09090b', card: '#111113', muted: '#a1a1aa', primary: '#d4d4d8', accent2: '#a1a1aa' }
+  'mono-dark': { background: '#09090b', foreground: '#fafafa', sidebar: '#09090b', card: '#111113', muted: '#a1a1aa', primary: '#d4d4d8', accent2: '#a1a1aa' },
+  // 以下三套配色致敬 OrangeOrcaDraws/gemini-chan-theme（MIT 配置部分，不含 CC BY-NC-SA 4.0 角色原画）
+  'gemini-helium': {
+    background: '#c4cddb',
+    foreground: '#262d40',
+    sidebar: '#c6cfdd',
+    card: '#d8dfe9',
+    muted: '#3b465e',
+    primary: '#3b71dc',
+    accent2: '#b87d14',
+    extraSeeds: {
+      homeGlow: '#7a8ca848',
+      border: '#355fa83a',
+      cardBorder: '#355fa850',
+      success: '#1f8a62',
+      warning: '#b87d14',
+      error: '#c94a5a',
+      sidebarStrong: '#bcc6d6',
+      cardStrong: '#dee4ee',
+      borderStrong: '#355fa856',
+      cardBorderStrong: '#355fa86c'
+    }
+  },
+  'gemini-carbon': {
+    background: '#1b1c20',
+    foreground: '#c6c8ce',
+    sidebar: '#1c1d22',
+    card: '#212329',
+    muted: '#9fa5b4',
+    primary: '#3d6cd4',
+    accent2: '#e2c07d',
+    extraSeeds: {
+      homeGlow: '#e2c07d16',
+      border: '#c8d0e01a',
+      cardBorder: '#e2c07d26',
+      success: '#53b986',
+      warning: '#dfb864',
+      error: '#de6e6a',
+      sidebarStrong: '#191a1f',
+      cardStrong: '#262830',
+      borderStrong: '#c8d0e02e',
+      cardBorderStrong: '#e2c07d44'
+    }
+  },
+  'gemini-neon': {
+    background: '#1a1c25',
+    foreground: '#c6c8d2',
+    sidebar: '#1b1d27',
+    card: '#202330',
+    muted: '#a1a4bc',
+    primary: '#b84967',
+    accent2: '#b89cf5',
+    extraSeeds: {
+      homeGlow: '#eb7c8e18',
+      border: '#b89cf51c',
+      cardBorder: '#eb7c8e2a',
+      success: '#56bd8e',
+      warning: '#e6b966',
+      error: '#e86f7d',
+      sidebarStrong: '#181a23',
+      cardStrong: '#262938',
+      borderStrong: '#b89cf533',
+      cardBorderStrong: '#eb7c8e4c'
+    }
+  }
 };
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -207,7 +273,8 @@ export function buildNativeThemeJson(
     link: accessiblePrimary,
     success: isDark ? '#34d399' : '#15803d',
     warning: isDark ? '#fbbf24' : '#b45309',
-    error: isDark ? '#fb7185' : '#be123c'
+    error: isDark ? '#fb7185' : '#be123c',
+    ...(pal.extraSeeds ?? {})
   };
 
   const syntax: Record<string, string> = isDark
@@ -276,7 +343,7 @@ export interface ExportNativeThemePluginOptions {
   pluginsDir?: string;
   /** 导出目录名（默认 `prism-native-themes`） */
   pluginDirName?: string;
-  /** 指定导出的主题 ID 列表（省略时导出全部 20 套非 host 精选主题） */
+  /** 指定导出的主题 ID 列表（省略时导出全部 23 套非 host 精选主题） */
   themeIds?: readonly string[];
   /** 是否同时导出轻量动画 SVG 主页壁纸 */
   includeWallpaper?: boolean;

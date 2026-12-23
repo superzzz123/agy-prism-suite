@@ -2080,7 +2080,7 @@ export function getPopoverWidth(_kind: PopKind): number {
 }
 
 // ---------------------------------------------------------------------------
-// Shadow DOM 隔离样式（融合 21 套主题色盘、含扁平精简风格、零外层上下滚动条）
+// Shadow DOM 隔离样式（融合 24 套主题色盘、含扁平精简与元素风格、零外层上下滚动条）
 // ---------------------------------------------------------------------------
 export function buildStandalonePopoverCss(
   isDark: boolean,

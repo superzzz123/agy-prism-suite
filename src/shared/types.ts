@@ -11,6 +11,8 @@ export type PrismThemeMode =
   | 'one-dark'
   | 'github-dark'
   | 'mono-dark'
+  | 'gemini-carbon'
+  | 'gemini-neon'
   | 'crystal'
   | 'paper'
   | 'latte'
@@ -21,6 +23,7 @@ export type PrismThemeMode =
   | 'solarized-light'
   | 'stone-light'
   | 'mono-light'
+  | 'gemini-helium'
   | 'host';
 export type PrismMotionLevel = 'full' | 'subtle' | 'off';
 export type PrismAccentPreset = 'prism' | 'iris' | 'amber' | 'cobalt' | 'mono' | 'model';

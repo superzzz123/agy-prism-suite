@@ -31,7 +31,7 @@ async function loadModules() {
   };
 }
 
-test('一键导出官方原生 /theme 主题插件：20 套配色 + 动画 SVG 壁纸符合规范并通过 agy plugin validate --strict', async () => {
+test('一键导出官方原生 /theme 主题插件：23 套配色 + 动画 SVG 壁纸符合规范并通过 agy plugin validate --strict', async () => {
   const mods = await loadModules();
   const pluginsRoot = mkdtempSync(join(tmpdir(), 'agy-native-plugins-'));
   try {
@@ -42,8 +42,8 @@ test('一键导出官方原生 /theme 主题插件：20 套配色 + 动画 SVG �
       locale: 'zh-CN'
     });
     assert.equal(res.ok, true, res.error || res.message);
-    assert.equal(res.themeCount, 20);
-    assert.equal(res.wallpaperCount, 20);
+    assert.equal(res.themeCount, 23);
+    assert.equal(res.wallpaperCount, 23);
     assert.ok(res.pluginDir && existsSync(join(res.pluginDir, 'plugin.json')));
 
     const manifest = JSON.parse(readFileSync(join(res.pluginDir, 'plugin.json'), 'utf8'));
@@ -52,7 +52,7 @@ test('一键导出官方原生 /theme 主题插件：20 套配色 + 动画 SVG �
     assert.ok(existsSync(join(res.pluginDir, 'assets/logo.svg')));
 
     const themeFiles = readdirSync(join(res.pluginDir, 'themes')).filter((f) => f.endsWith('.json'));
-    assert.equal(themeFiles.length, 20);
+    assert.equal(themeFiles.length, 23);
     const opaqueHex6 = /^#[0-9a-f]{6}$/i;
     for (const file of themeFiles) {
       const fullPath = join(res.pluginDir, 'themes', file);
@@ -82,6 +82,24 @@ test('一键导出官方原生 /theme 主题插件：20 套配色 + 动画 SVG �
       assert.doesNotMatch(svg, /<!DOCTYPE|<script/i);
     }
 
+    // 验证 Gemini Carbon / Neon / Helium 三套元素配色完整导出、不与原插件 label 冲突且仅用纯矢量壁纸
+    const gCarbon = JSON.parse(readFileSync(join(res.pluginDir, 'themes', 'gemini-carbon.json'), 'utf8'));
+    const gNeon = JSON.parse(readFileSync(join(res.pluginDir, 'themes', 'gemini-neon.json'), 'utf8'));
+    const gHelium = JSON.parse(readFileSync(join(res.pluginDir, 'themes', 'gemini-helium.json'), 'utf8'));
+    assert.equal(gCarbon.label, 'Prism · Gemini Carbon');
+    assert.equal(gCarbon.mode, 'dark');
+    assert.equal(gCarbon.seeds.background, '#1b1c20');
+    assert.equal(gCarbon.seeds.cardBorder, '#e2c07d26');
+    assert.equal(gNeon.label, 'Prism · Gemini Neon');
+    assert.equal(gNeon.mode, 'dark');
+    assert.equal(gNeon.seeds.background, '#1a1c25');
+    assert.equal(gNeon.seeds.primary, '#b84967');
+    assert.equal(gHelium.label, 'Prism · Gemini Helium');
+    assert.equal(gHelium.mode, 'light');
+    assert.equal(gHelium.seeds.background, '#c4cddb');
+    assert.equal(gHelium.seeds.primary, '#3566c6');
+    assert.ok(mods.exporter.computeHexContrastRatio(gHelium.seeds.primaryForeground, gHelium.seeds.primary) >= 4.6);
+
     // 路径穿越与符号链接防护
     const badName = mods.exporter.exportNativeThemePlugin({ pluginsDir: pluginsRoot, pluginDirName: '../escape' });
     assert.equal(badName.ok, false);
@@ -106,7 +124,7 @@ test('一键导出官方原生 /theme 主题插件：20 套配色 + 动画 SVG �
     }
     if (hasAgy) {
       const out = execFileSync('agy', ['plugin', 'validate', '--strict', res.pluginDir], { encoding: 'utf8' });
-      assert.match(out, /themes 20/i);
+      assert.match(out, /themes 23/i);
       assert.match(out, /Validation passed/i);
     }
   } finally {

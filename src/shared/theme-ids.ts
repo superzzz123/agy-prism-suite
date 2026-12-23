@@ -13,6 +13,7 @@ export const PRISM_THEME_IDS: readonly PrismThemeMode[] = [
   'solarized-light',
   'stone-light',
   'mono-light',
+  'gemini-helium',
   'obsidian',
   'pine',
   'aurora',
@@ -23,6 +24,8 @@ export const PRISM_THEME_IDS: readonly PrismThemeMode[] = [
   'one-dark',
   'github-dark',
   'mono-dark',
+  'gemini-carbon',
+  'gemini-neon',
   'host'
 ];
 

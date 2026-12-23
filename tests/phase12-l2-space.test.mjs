@@ -258,8 +258,8 @@ test('拖拽：底部三格的动作和文件路径芯片，不携带文件正�
   assert.equal(resolveDragDropAction({ kind: 'file', relPath: 'a' }, { kind: 'dock', action: 'export_md' }), null);
 });
 
-test('主题：二十一主题 × 深浅 × 五档强调色完整对齐语义色板，底色实心且覆盖拒绝注入', () => {
-  assert.equal(PRISM_THEME_IDS.length, 21);
+test('主题：二十四主题 × 深浅 × 五档强调色完整对齐语义色板，底色实心且覆盖拒绝注入', () => {
+  assert.equal(PRISM_THEME_IDS.length, 24);
   const accents = [undefined, 'prism', 'iris', 'amber', 'cobalt', 'model'];
   const solids = ['sidebarBg', 'panelBg', 'cardBg', 'surfaceRaised', 'surfaceSelected', 'surfaceWell', 'text', 'muted', 'accent', 'accentFg', 'ok', 'warn', 'danger'];
   for (const mode of PRISM_THEME_IDS) for (const dark of [true, false]) for (const accent of accents) {

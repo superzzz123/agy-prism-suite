@@ -1,4 +1,4 @@
-// 统一 21 套视觉主题目录（完整版：在轻量目录基础上附加 Layer 2 弹框 Shadow DOM 调色板）
+// 统一 24 套视觉主题目录（完整版：在轻量目录基础上附加 Layer 2 弹框 Shadow DOM 调色板）
 
 import {
   PRISM_THEME_CATALOG,
@@ -205,6 +205,22 @@ const THEME_POPOVER_PALETTES: Partial<Record<PrismThemeMode, PrismThemePopoverPa
     heatEmptyBg: '#f0f0f2',
     heatEmptyBorder: 'rgba(24, 24, 27, 0.14)'
   },
+  'gemini-helium': {
+    panelBg: 'rgba(216, 223, 233, 0.985)',
+    cardBg: '#cdd5e2',
+    subCardBg: '#dee4ee',
+    border: 'rgba(53, 95, 168, 0.28)',
+    borderSub: 'rgba(53, 95, 168, 0.18)',
+    text: '#262d40',
+    muted: '#3b465e',
+    hoverBg: 'rgba(38, 45, 64, 0.06)',
+    trackBg: 'rgba(38, 45, 64, 0.11)',
+    indigo: '#1f4ea8',
+    rim: 'linear-gradient(90deg, transparent 8%, rgba(59, 113, 220, 0.48) 50%, rgba(184, 125, 20, 0.36) 76%, transparent 92%)',
+    theadBg: '#c6cfdd',
+    heatEmptyBg: '#bcc6d6',
+    heatEmptyBorder: 'rgba(53, 95, 168, 0.28)'
+  },
   obsidian: {
     panelBg: 'rgba(17, 19, 26, 0.98)',
     cardBg: 'rgba(255, 255, 255, 0.035)',
@@ -364,6 +380,38 @@ const THEME_POPOVER_PALETTES: Partial<Record<PrismThemeMode, PrismThemePopoverPa
     theadBg: '#18181b',
     heatEmptyBg: '#1e1e22',
     heatEmptyBorder: 'rgba(255, 255, 255, 0.14)'
+  },
+  'gemini-carbon': {
+    panelBg: 'rgba(33, 35, 41, 0.985)',
+    cardBg: 'rgba(200, 208, 224, 0.048)',
+    subCardBg: 'rgba(200, 208, 224, 0.036)',
+    border: 'rgba(226, 192, 125, 0.22)',
+    borderSub: 'rgba(200, 208, 224, 0.12)',
+    text: '#c6c8ce',
+    muted: '#9fa5b4',
+    hoverBg: 'rgba(61, 108, 212, 0.12)',
+    trackBg: 'rgba(200, 208, 224, 0.11)',
+    indigo: '#7aa4ff',
+    rim: 'linear-gradient(90deg, transparent 8%, rgba(226, 192, 125, 0.46) 44%, rgba(61, 108, 212, 0.48) 68%, transparent 92%)',
+    theadBg: '#1c1d22',
+    heatEmptyBg: '#262830',
+    heatEmptyBorder: 'rgba(226, 192, 125, 0.22)'
+  },
+  'gemini-neon': {
+    panelBg: 'rgba(32, 35, 48, 0.985)',
+    cardBg: 'rgba(184, 156, 245, 0.05)',
+    subCardBg: 'rgba(184, 156, 245, 0.036)',
+    border: 'rgba(235, 124, 142, 0.24)',
+    borderSub: 'rgba(184, 156, 245, 0.13)',
+    text: '#c6c8d2',
+    muted: '#a1a4bc',
+    hoverBg: 'rgba(235, 124, 142, 0.12)',
+    trackBg: 'rgba(184, 156, 245, 0.12)',
+    indigo: '#f0829a',
+    rim: 'linear-gradient(90deg, transparent 8%, rgba(235, 124, 142, 0.48) 46%, rgba(184, 156, 245, 0.48) 68%, transparent 92%)',
+    theadBg: '#1b1d27',
+    heatEmptyBg: '#262938',
+    heatEmptyBorder: 'rgba(235, 124, 142, 0.24)'
   }
 };
 
