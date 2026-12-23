@@ -878,7 +878,11 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
         : null;
     const contextXray =
       !isNewChat && session && (latestSettings.telemetry.contextXrayEnabled || latestSettings.telemetry.cacheTtlEnabled)
-        ? buildContextXrayReport(session, { ttlOverridesSec: latestSettings.telemetry.cacheTtlOverridesSec, locale: uiLocale })
+        ? buildContextXrayReport(session, {
+            ttlOverridesSec: latestSettings.telemetry.cacheTtlOverridesSec,
+            subagentActive: (subagentAgg?.runningCount ?? 0) > 0,
+            locale: uiLocale
+          })
         : null;
     const subagentAttribution =
       !isNewChat && session && (latestSettings.telemetry.subagentAggregation || latestSettings.telemetry.modelConsistencyCheck)

@@ -251,6 +251,19 @@ const STATIC_MODEL_PRICING: ReadonlyArray<{
   { match: /(?<![a-z0-9])(?:pro|neon|carbon|ultra)(?![a-z0-9])/i, tier: Object.freeze({ inputPerM: 1.25, cacheReadPerM: 0.125, outputPerM: 10.0 }) }
 ];
 
+/**
+ * 归并 Antigravity 新旧 Gemini 模型统计名（例如 `Gemini 4 Neon` 与 `Gemini Neon`、
+ * `gemini-4-hydrogen-low` 与 `gemini-hydrogen-low`），避免用量排行与趋势图把同一模型拆成两行。
+ * 保留思考档位后缀、Orchestrator、Claude、GPT 与 Gemini 3.x 名称不变。
+ */
+export function canonicalizeModelNameForStats(raw: string | null | undefined): string {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) return 'Unknown';
+  return cleaned
+    .replace(/\b(Gemini)\s+4(?:\.0)?\s+(Neon|Carbon|Argon|Hydrogen|Helium)\b/gi, '$1 $2')
+    .replace(/\b(gemini)[-_]4(?:[._]0)?[-_](neon|carbon|argon|hydrogen|helium)\b/gi, '$1-$2');
+}
+
 function inferModelProvider(modelName: string): string {
   const m = (modelName || '').toLowerCase();
   if (m.includes('claude') || /(?<![a-z0-9])(?:opus|sonnet|haiku)(?![a-z0-9])/.test(m)) return 'Anthropic';
@@ -1760,18 +1773,34 @@ export class SqliteAnalyticsService {
 
     const usagePct = max > 0 ? Number(Math.min(100, (used / max) * 100).toFixed(1)) : 0;
 
-    // 诊断短间隔异常掉缓存（借鉴 Prompt Cache 5 分钟观察窗口逻辑：间隔 <4.5min、非上下文压缩、上轮高命中却突降）
+    // 诊断短间隔异常掉缓存（借鉴 Prompt Cache 5 分钟观察窗口逻辑：间隔 <4.5min、非上下文压缩、非切模型、非子代理小上下文插队）
     let cacheDropCount = 0;
+    let prevMainTurn: SessionTurnPoint | null = allTurns[0] ?? null;
     for (let i = 1; i < allTurns.length; i++) {
-      const prev = allTurns[i - 1];
+      const prev = prevMainTurn ?? allTurns[i - 1];
       const cur = allTurns[i];
+      const prevPrompt = prev.inputTokens + prev.cacheReadTokens;
+      const curPrompt = cur.inputTokens + cur.cacheReadTokens;
+      const next = i + 1 < allTurns.length ? allTurns[i + 1] : null;
+      const nextPrompt = next ? next.inputTokens + next.cacheReadTokens : 0;
+      // 识别 Swarm / 子代理小上下文插队轮次（骤降至主上下文 40% 以下且下一轮立刻回弹至 75% 以上）
+      const isIsolatedSmallSideTurn =
+        prevPrompt >= 12_000 && curPrompt < prevPrompt * 0.4 && next !== null && nextPrompt >= prevPrompt * 0.75;
+      if (isIsolatedSmallSideTurn) continue;
+
       const gapMs = (cur.timestampMs ?? 0) - (prev.timestampMs ?? 0);
       const isShortGap = gapMs > 0 && gapMs < 270_000;
-      const isCompactedDrop = cur.deltaTokens < -12_000;
-      if (isShortGap && !isCompactedDrop && prev.cacheHitRate >= 50 && cur.cacheHitRate < 25 && cur.inputTokens >= 2000) {
+      const isCompactedDrop = curPrompt < prevPrompt * 0.7 || cur.deltaTokens < -12_000;
+      const isModelSwitch = Boolean(
+        prev.modelName &&
+          cur.modelName &&
+          canonicalizeModelNameForStats(prev.modelName) !== canonicalizeModelNameForStats(cur.modelName)
+      );
+      if (isShortGap && !isCompactedDrop && !isModelSwitch && prev.cacheHitRate >= 50 && cur.cacheHitRate < 25 && cur.inputTokens >= 2000) {
         cur.cacheDropped = true;
         cacheDropCount++;
       }
+      prevMainTurn = cur;
     }
 
     const lastRequestAtMs =
@@ -2242,7 +2271,7 @@ export class SqliteAnalyticsService {
           dayBucket.requests += 1;
         }
 
-        const key = g.modelName || 'Unknown';
+        const key = canonicalizeModelNameForStats(g.modelName);
         const row = modelAgg.get(key) ?? {
           requests: 0,
           inputTokens: 0,
@@ -2589,8 +2618,10 @@ export class SqliteAnalyticsService {
       let prevTs = 0;
       let prevHit = 0;
       let prevUsedTok = 0;
+      let prevModelCanon = '';
 
-      for (const g of parsed.generations) {
+      for (let gi = 0; gi < parsed.generations.length; gi++) {
+        const g = parsed.generations[gi];
         if (g.dedupKey) {
           if (seenRichDedupKeys.has(g.dedupKey)) continue;
           seenRichDedupKeys.add(g.dedupKey);
@@ -2603,10 +2634,19 @@ export class SqliteAnalyticsService {
         const curUsed = g.context?.usedTokens ?? (g.inputTokens + g.cacheReadTokens);
         const promptSum = g.inputTokens + g.cacheReadTokens;
         const hitRate = promptSum > 0 ? Number(((g.cacheReadTokens / promptSum) * 100).toFixed(2)) : 0;
+        const curModelCanon = canonicalizeModelNameForStats(g.modelName);
+
+        const nextGen = gi + 1 < parsed.generations.length ? parsed.generations[gi + 1] : null;
+        const nextUsedTok = nextGen ? (nextGen.context?.usedTokens ?? (nextGen.inputTokens + nextGen.cacheReadTokens)) : 0;
+        const isIsolatedSmallSideTurn =
+          prevUsedTok >= 12_000 && curUsed < prevUsedTok * 0.4 && nextGen !== null && nextUsedTok >= prevUsedTok * 0.75;
 
         const gapMs = prevTs > 0 ? ts - prevTs : 0;
-        const isCompacted = curUsed - prevUsedTok < -12_000;
+        const isCompacted = curUsed < prevUsedTok * 0.7 || curUsed - prevUsedTok < -12_000;
+        const isModelSwitch = Boolean(prevModelCanon && curModelCanon && prevModelCanon !== curModelCanon);
         const cacheDropped =
+          !isIsolatedSmallSideTurn &&
+          !isModelSwitch &&
           prevTs > 0 &&
           gapMs > 0 &&
           gapMs < 270_000 &&
@@ -2615,9 +2655,12 @@ export class SqliteAnalyticsService {
           hitRate < 25 &&
           g.inputTokens >= 2000;
 
-        prevTs = ts;
-        prevHit = hitRate;
-        prevUsedTok = curUsed;
+        if (!isIsolatedSmallSideTurn) {
+          prevTs = ts;
+          prevHit = hitRate;
+          prevUsedTok = curUsed;
+          prevModelCanon = curModelCanon;
+        }
 
         const dObj = new Date(ts);
         const dKey = toDateKey(dObj);
@@ -2698,7 +2741,7 @@ export class SqliteAnalyticsService {
           ttftSamples.push(g.ttftMs);
         }
 
-        const mKey = g.modelName || 'Unknown';
+        const mKey = curModelCanon;
         const providerName = inferModelProvider(mKey);
         const mpKey = `${mKey} · ${providerName}`;
         const srcLabel = f.source === 'desktop' ? 'Antigravity' : 'Antigravity CLI';

@@ -148,8 +148,48 @@ export function evaluatePollutionTier(
   };
 }
 
+function normalizeModelComparisonKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\b(gemini)\s+4(?:\.0)?\s+(neon|carbon|argon|hydrogen|helium)\b/gi, '$1 $2')
+    .replace(/\b(gemini)[-_]4(?:[._]0)?[-_](neon|carbon|argon|hydrogen|helium)\b/gi, '$1-$2');
+}
+
 /**
- * 从会话轮次轨迹估算分模型 Prompt Cache TTL 保鲜状态与短间隔异常掉缓存统计
+ * 识别 Swarm / 子代理小上下文插队轮次（上下文骤降至主基线 40% 以下，且下一轮立刻回弹至 75% 以上，
+ * 或在子代理活跃期作为末尾小上下文轮次出现且未发生压缩）。
+ */
+function findIsolatedSubagentTurnIndices(
+  turns: readonly SessionTurnPoint[],
+  subagentActive: boolean
+): Set<number> {
+  const isolated = new Set<number>();
+  let mainBaselinePrompt = 0;
+  for (let i = 0; i < turns.length; i++) {
+    const curPrompt = turns[i].inputTokens + turns[i].cacheReadTokens;
+    if (mainBaselinePrompt >= 12_000 && curPrompt < mainBaselinePrompt * 0.4) {
+      const next = i + 1 < turns.length ? turns[i + 1] : null;
+      const nextPrompt = next ? next.inputTokens + next.cacheReadTokens : 0;
+      const reboundsNext = next !== null && nextPrompt >= mainBaselinePrompt * 0.75;
+      const trailingSubagent = next === null && subagentActive;
+      if (reboundsNext || trailingSubagent) {
+        isolated.add(i);
+        continue;
+      }
+      // 真实上下文压缩：下一轮维持低位，将主基线重置为压缩后新水位
+      mainBaselinePrompt = curPrompt;
+      continue;
+    }
+    if (curPrompt > 0) {
+      mainBaselinePrompt = curPrompt;
+    }
+  }
+  return isolated;
+}
+
+/**
+ * 从会话轮次轨迹估算分模型 Prompt Cache TTL 保鲜状态与短间隔异常掉缓存统计（含压缩后静音与子代理隔离）
  */
 export function computeCacheTtlStatus(params: {
   modelName: string;
@@ -157,6 +197,10 @@ export function computeCacheTtlStatus(params: {
   lastRequestAtMs: number | null;
   overridesSec?: Record<string, number>;
   calibratedTtlSec?: number | null;
+  contextEstimatedAfterCompaction?: boolean;
+  compactingInProgress?: boolean;
+  latestCompactionAtMs?: number | null;
+  subagentActive?: boolean;
   nowMs?: number;
   locale?: string;
 }): CacheTtlStatus {
@@ -193,45 +237,94 @@ export function computeCacheTtlStatus(params: {
     ttlSource = 'calibrated';
   }
 
-  // 统计短间隔异常掉缓存（排除正常 /compact 压缩与主动切换模型）
+  // 统计短间隔异常掉缓存（排除正常 /compact 压缩、主动切换模型与子代理小上下文插队）
   let shortGapDrops = 0;
   let latestDropReason = '';
   const turns = params.turns ?? [];
-  for (let i = 1; i < turns.length; i++) {
-    const prev = turns[i - 1];
+  const isolatedIndices = findIsolatedSubagentTurnIndices(turns, Boolean(params.subagentActive));
+  let prevMainTurn: SessionTurnPoint | null = null;
+  for (let i = 0; i < turns.length; i++) {
+    if (isolatedIndices.has(i)) continue;
     const cur = turns[i];
-    if (!prev.timestampMs || !cur.timestampMs || cur.timestampMs < prev.timestampMs) continue;
-    const gapSec = (cur.timestampMs - prev.timestampMs) / 1000;
-    const prevPrompt = prev.inputTokens + prev.cacheReadTokens;
-    const curPrompt = cur.inputTokens + cur.cacheReadTokens;
-    if (prevPrompt < 4000 || curPrompt < 4000) continue;
-    // 排除原生压缩（上下文骤降超过 30% 或净下降 >= 12K tokens）
-    const isLikelyCompaction = curPrompt < prevPrompt * 0.7 || (cur.deltaTokens ?? 0) < -12_000;
-    if (isLikelyCompaction) continue;
-    if (prev.cacheHitRate >= 60 && cur.cacheHitRate < 25) {
-      if (prev.modelName && cur.modelName && prev.modelName !== cur.modelName) {
-        // 主动切换模型属于正常缓存重建，仅记录原因不计入异常短间隔掉缓存
-        latestDropReason = pickLocaleText(
-          params.locale,
-          '第 {idx} 轮切换模型 ({prev} → {cur})',
-          'Turn #{idx} switched model ({prev} → {cur})',
-          undefined,
-          { idx: cur.idx, prev: prev.modelName, cur: cur.modelName }
-        );
-      } else if (gapSec <= ttlSec * 0.75) {
-        shortGapDrops++;
-        latestDropReason = pickLocaleText(
-          params.locale,
-          '第 {idx} 轮仅间隔 {sec}s 即掉缓存（疑似前缀变更或副本漂移）',
-          'Turn #{idx} dropped cache after {sec}s (likely prefix change or replica drift)',
-          undefined,
-          { idx: cur.idx, sec: Math.round(gapSec) }
-        );
+    if (prevMainTurn) {
+      const prev = prevMainTurn;
+      if (prev.timestampMs && cur.timestampMs && cur.timestampMs >= prev.timestampMs) {
+        const gapSec = (cur.timestampMs - prev.timestampMs) / 1000;
+        const prevPrompt = prev.inputTokens + prev.cacheReadTokens;
+        const curPrompt = cur.inputTokens + cur.cacheReadTokens;
+        if (prevPrompt >= 4000 && curPrompt >= 4000) {
+          // 排除原生压缩（上下文骤降超过 30% 或净下降 >= 12K tokens）
+          const isLikelyCompaction = curPrompt < prevPrompt * 0.7 || (cur.deltaTokens ?? 0) < -12_000;
+          if (!isLikelyCompaction && prev.cacheHitRate >= 60 && cur.cacheHitRate < 25) {
+            const prevModelNorm = normalizeModelComparisonKey(prev.modelName);
+            const curModelNorm = normalizeModelComparisonKey(cur.modelName);
+            if (prevModelNorm && curModelNorm && prevModelNorm !== curModelNorm) {
+              // 主动切换模型属于正常缓存重建，仅记录原因不计入异常短间隔掉缓存
+              latestDropReason = pickLocaleText(
+                params.locale,
+                '第 {idx} 轮切换模型 ({prev} → {cur})',
+                'Turn #{idx} switched model ({prev} → {cur})',
+                undefined,
+                { idx: cur.idx, prev: prev.modelName, cur: cur.modelName }
+              );
+            } else if (gapSec <= ttlSec * 0.75) {
+              shortGapDrops++;
+              latestDropReason = pickLocaleText(
+                params.locale,
+                '第 {idx} 轮仅间隔 {sec}s 即掉缓存（疑似前缀变更或副本漂移）',
+                'Turn #{idx} dropped cache after {sec}s (likely prefix change or replica drift)',
+                undefined,
+                { idx: cur.idx, sec: Math.round(gapSec) }
+              );
+            }
+          }
+        }
       }
     }
+    prevMainTurn = cur;
   }
 
-  if (typeof params.lastRequestAtMs !== 'number' || !Number.isFinite(params.lastRequestAtMs) || params.lastRequestAtMs <= 0) {
+  // 主会话 TTL 锚点隔离：末尾若为被隔离的子代理小上下文轮次，沿用主会话最近一轮时间戳，避免误重置主缓存计时
+  let effectiveLastRequestAtMs =
+    typeof params.lastRequestAtMs === 'number' && Number.isFinite(params.lastRequestAtMs) && params.lastRequestAtMs > 0
+      ? params.lastRequestAtMs
+      : null;
+  if (
+    turns.length > 0 &&
+    isolatedIndices.has(turns.length - 1) &&
+    prevMainTurn?.timestampMs &&
+    prevMainTurn.timestampMs > 0
+  ) {
+    effectiveLastRequestAtMs = prevMainTurn.timestampMs;
+  }
+
+  // 压缩中或刚完成 /compact 尚未发起下一轮时，旧前缀已失效，抑制过期的保活/即将过期告警
+  const compactionNewerThanLastTurn = Boolean(
+    typeof params.latestCompactionAtMs === 'number' &&
+      Number.isFinite(params.latestCompactionAtMs) &&
+      params.latestCompactionAtMs > 0 &&
+      (effectiveLastRequestAtMs === null || params.latestCompactionAtMs > effectiveLastRequestAtMs)
+  );
+  if (params.compactingInProgress || params.contextEstimatedAfterCompaction || compactionNewerThanLastTurn) {
+    return {
+      modelName: params.modelName || 'Unknown',
+      modelFamily: base.family,
+      ttlSec,
+      ttlSource,
+      lastRequestAtMs: null,
+      elapsedSec: null,
+      remainingSec: null,
+      state: 'unknown',
+      shortGapDrops,
+      latestDropReason: pickLocaleText(
+        params.locale,
+        '刚完成上下文压缩，待下一轮对话重建缓存',
+        'Context just compacted; cache will rebuild on the next turn'
+      )
+    };
+  }
+
+  if (effectiveLastRequestAtMs === null) {
     return {
       modelName: params.modelName || 'Unknown',
       modelFamily: base.family,
@@ -246,7 +339,7 @@ export function computeCacheTtlStatus(params: {
     };
   }
 
-  const elapsedSec = Math.max(0, Math.round((nowMs - params.lastRequestAtMs) / 1000));
+  const elapsedSec = Math.max(0, Math.round((nowMs - effectiveLastRequestAtMs) / 1000));
   const remainingSec = Math.max(0, ttlSec - elapsedSec);
   const state: CacheTtlStatus['state'] =
     remainingSec <= 0 ? 'expired' : remainingSec <= Math.min(35, Math.round(ttlSec * 0.25)) ? 'expiring' : 'warm';
@@ -256,7 +349,7 @@ export function computeCacheTtlStatus(params: {
     modelFamily: base.family,
     ttlSec,
     ttlSource,
-    lastRequestAtMs: params.lastRequestAtMs,
+    lastRequestAtMs: effectiveLastRequestAtMs,
     elapsedSec,
     remainingSec,
     state,
@@ -368,6 +461,7 @@ export interface ContextXrayOptions {
   cliBrainRoot?: string;
   ttlOverridesSec?: Record<string, number>;
   calibratedTtlSec?: number | null;
+  subagentActive?: boolean;
   nowMs?: number;
   locale?: string;
 }
@@ -607,6 +701,10 @@ export function buildContextXrayReport(
     lastRequestAtMs: session.lastRequestAtMs ?? null,
     overridesSec: options?.ttlOverridesSec,
     calibratedTtlSec: options?.calibratedTtlSec,
+    contextEstimatedAfterCompaction: session.contextEstimatedAfterCompaction,
+    compactingInProgress: session.compactingInProgress,
+    latestCompactionAtMs: session.lastCompactionTimestampMs ?? null,
+    subagentActive: Boolean(options?.subagentActive || (session.subagentCount ?? 0) > 0),
     nowMs,
     locale: options?.locale
   });
