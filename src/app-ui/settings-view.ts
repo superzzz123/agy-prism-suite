@@ -372,7 +372,19 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
       ...(typeof value === 'boolean' ? { toggleKey: id, checked: value } : {}), disabled,
       disabledReason: disabled ? disabledReason || st(section === 'desktop' || section === 'appearance' ? 'set.search.desktopRequired' : 'set.search.disabled') : undefined });
   };
+  const customThemeOn = Boolean(s.appearance.customThemeEnabled);
+  const legacyThemeIds = new Set([
+    'appearance.theme',
+    'appearance.accentPreset',
+    'appearance.cornerStyle',
+    'appearance.ambientIntensity',
+    'appearance.surfacePolish',
+    'appearance.prismBubbleStyle',
+    'appearance.wallpaperPreset',
+    'appearance.wallpaperOpacity'
+  ]);
   const appearance: ReadonlyArray<[string, string, string, string]> = [
+    ['appearance.customThemeEnabled', st('set.app.customTheme'), st('set.app.customThemeDesc'), 'theme custom native /theme 主题 配色 对话框 背景 原生 开关 弱化 壁纸'],
     ['appearance.theme', st('set.search.themeTitle'), st('set.search.themeMeta', { light: LIGHT_THEME_SPECS.length, dark: DARK_THEME_SPECS.length }), 'theme 主题 light dark flat minimal follow system 跟随系统 github mocha tokyo nord solarized stone mono'],
     ['appearance.accentPreset', st('set.app.accent'), st('set.search.accentMeta'), 'accent color 主题强调色 强调色 cyan iris amber cobalt mono 银钛 单色'],
     ['appearance.cornerStyle', st('set.app.cornerStyle'), st('set.app.cornerStyleDesc'), 'corner radius 圆角 锐利 均衡 柔和 sharp balanced soft'],
@@ -393,7 +405,20 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['layer2Cdp.hideVoiceButton', st('set.app.hideVoiceBtn'), st('set.app.hideVoiceBtnDesc'), 'voice button 隐藏 语音 输入 按钮'],
     ['localization.locale', st('set.search.locLocale'), st('set.search.locLocaleMeta'), 'locale language export template rescan 界面语言 扩展语言包 导出模板 重新扫描 汉化']
   ];
-  for (const [id, label, meta, keywords] of appearance) add('appearance', id, label, meta, keywords, (id === 'localization.translateHostUi' || id === 'layer2Cdp.hideVoiceButton') && !s.layer2Cdp.enabled);
+  for (const [id, label, meta, keywords] of appearance) {
+    const legacyDisabled = legacyThemeIds.has(id) && !customThemeOn;
+    const deskDisabled = (id === 'localization.translateHostUi' || id === 'layer2Cdp.hideVoiceButton') && !s.layer2Cdp.enabled;
+    add(
+      'appearance',
+      id,
+      label,
+      meta,
+      keywords,
+      legacyDisabled || deskDisabled,
+      legacyDisabled ? st('set.app.customThemeRequired') : '',
+      legacyThemeIds.has(id) ? 'settings-legacy-theme-drawer' : undefined
+    );
+  }
   add('desktop', 'layer2Cdp.enabled', st('set.search.deskMaster'), st('set.search.deskMasterMeta'), 'desktop CDP 桌面增强总开关 桌面增强');
   for (const item of DESKTOP_SUBFEATURES) {
     const sfKey = `set.desk.sf.${item.prop}`;
@@ -402,14 +427,15 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
       : item.prop === 'turnStats'
         ? 'desktop 回复 底栏 耗时 token 消耗 统计 缓存 子代理 duration breakdown footer turn stats'
         : 'desktop';
+    const themeLocked = item.prop === 'theme' && !customThemeOn;
     add(
       'desktop',
       item.toggleKey,
       st(sfKey),
       st(`${sfKey}Desc`),
       `${bilingualKw(sfKey, extraKw)} ${en(`${sfKey}Desc`)}`,
-      !s.layer2Cdp.enabled,
-      '',
+      !s.layer2Cdp.enabled || themeLocked,
+      !s.layer2Cdp.enabled ? '' : themeLocked ? st('set.app.customThemeRequired') : '',
       'settings-desktop-window-drawer'
     );
   }
@@ -597,13 +623,15 @@ function renderThemeSwatchCard(
   activeId: string,
   esc: (s: string) => string,
   ctx?: SettingsExtraCtx,
-  data?: OverviewPayload
+  data?: OverviewPayload,
+  disabled = false
 ): string {
   const active = activeId === t.id;
   const isAuto = t.scheme === 'auto';
   const locale = resolveSettingsLocale(data, ctx);
   const name = resolveThemeName(t.id, ctx, data);
   const desc = getPrismThemeDisplayDesc(t, locale);
+  const disAttr = disabled ? ' disabled' : '';
   const swatchInner = isAuto
     ? `
 <span class="ps-swatch-half" style="background:#0b0d12;">
@@ -622,7 +650,7 @@ function renderThemeSwatchCard(
 `;
   if (isAuto) {
     return `
-<button type="button" class="ps-theme-card is-auto-row theme-pick-btn${active ? ' is-active' : ''}" data-theme="${esc(t.id)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(desc)}">
+<button type="button" class="ps-theme-card is-auto-row theme-pick-btn${active ? ' is-active' : ''}" data-theme="${esc(t.id)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(desc)}"${disAttr}>
 <span class="ps-theme-swatch" aria-hidden="true">${swatchInner}</span>
 <span class="ps-theme-foot">
 <span class="ps-theme-auto-copy">
@@ -635,7 +663,7 @@ ${active ? '<span class="ps-theme-active-dot" aria-hidden="true"></span>' : ''}
 `;
   }
   return `
-<button type="button" class="ps-theme-card theme-pick-btn${active ? ' is-active' : ''}" data-theme="${esc(t.id)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(desc)}">
+<button type="button" class="ps-theme-card theme-pick-btn${active ? ' is-active' : ''}" data-theme="${esc(t.id)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(desc)}"${disAttr}>
 <span class="ps-theme-swatch" aria-hidden="true">${swatchInner}</span>
 <span class="ps-theme-foot">
 <span class="ps-theme-name">${esc(name)}</span>
@@ -1008,39 +1036,6 @@ export function renderSettingsQuickControls(
     esc
   );
 
-  const cornerCtrl = renderPsSegmented(
-    CORNER_SPECS.map((c) => ({
-      id: c.id,
-      label: st(`set.corner.${c.id}`),
-      btnClass: 'corner-pick-btn',
-      dataAttr: `data-corner="${c.id}"`
-    })),
-    s.appearance.cornerStyle || 'balanced',
-    esc
-  );
-
-  const ambientCtrl = renderPsSegmented(
-    AMBIENT_SPECS.map((a) => ({
-      id: String(a.id),
-      label: a.label,
-      btnClass: 'ambient-pick-btn',
-      dataAttr: `data-ambient="${a.id}"`
-    })),
-    String(s.appearance.ambientIntensity ?? 70),
-    esc
-  );
-
-  const bubbleCtrl = renderPsSegmented(
-    BUBBLE_SPECS.map((b) => ({
-      id: b.id,
-      label: st(`set.bubble.${b.id}`),
-      btnClass: 'bubble-pick-btn',
-      dataAttr: `data-bubble="${b.id}"`
-    })),
-    s.appearance.prismBubbleStyle || 'subtle',
-    esc
-  );
-
   const thresholdCtrl = renderPsSegmented(
     [10, 20, 30, 40].map((pct) => ({
       id: String(pct),
@@ -1052,6 +1047,7 @@ export function renderSettingsQuickControls(
     esc
   );
 
+  const customThemeOn = Boolean(s.appearance.customThemeEnabled);
   return `
 <div class="ps-stack-8">
 ${renderPsSectionLabel(st('set.home.quickTitle'), undefined, esc)}
@@ -1059,14 +1055,21 @@ ${renderPsPanelCard(
         [
           renderPsSettingRow({ label: st('set.home.uiLanguage'), actionHtml: localeCtrl, esc }),
           renderPsSettingRow({
-            label: st('set.home.theme'),
-            meta: `${st(d.enabled ? 'set.home.scopeGlobal' : 'set.home.scopePanel')} · ${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)}`,
+            label: st('set.app.customTheme'),
+            meta: customThemeOn
+              ? `${st(d.enabled ? 'set.home.scopeGlobal' : 'set.home.scopePanel')} · ${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)}`
+              : st('set.app.customThemeDesc'),
             borderTop: true,
             actionHtml: `
-<button type="button" class="ps-inline-jump settings-sec-jump-btn" data-settings-sec="appearance">
-<span class="ps-accent-dot-live" aria-hidden="true"></span>
-${renderPsChevronHint(st('set.home.themeCountLink', { count: PRISM_THEME_SPECS.length }), esc)}
-</button>
+<div class="ps-row-inline-act">
+<button type="button" class="ps-inline-jump settings-sec-jump-btn" data-settings-sec="appearance">${renderPsChevronHint(st('set.search.appearance'), esc)}</button>
+${renderPsSwitch({
+              key: 'appearance.customThemeEnabled',
+              label: st('set.app.customTheme'),
+              checked: customThemeOn,
+              esc
+            })}
+</div>
 `,
             esc
           }),
@@ -1250,12 +1253,14 @@ export function renderSettingsAppearanceSection(
     esc
   );
 
+  const customThemeOn = Boolean(s.appearance.customThemeEnabled);
   const cornerCtrl = renderPsSegmented(
     CORNER_SPECS.map((c) => ({
       id: c.id,
       label: st(`set.corner.${c.id}`),
       btnClass: 'corner-pick-btn',
-      dataAttr: `data-corner="${c.id}"`
+      dataAttr: `data-corner="${c.id}"`,
+      disabled: !customThemeOn
     })),
     s.appearance.cornerStyle || 'balanced',
     esc
@@ -1266,7 +1271,8 @@ export function renderSettingsAppearanceSection(
       id: String(a.id),
       label: a.label,
       btnClass: 'ambient-pick-btn',
-      dataAttr: `data-ambient="${a.id}"`
+      dataAttr: `data-ambient="${a.id}"`,
+      disabled: !customThemeOn
     })),
     String(s.appearance.ambientIntensity ?? 70),
     esc
@@ -1277,7 +1283,8 @@ export function renderSettingsAppearanceSection(
       id: b.id,
       label: st(`set.bubble.${b.id}`),
       btnClass: 'bubble-pick-btn',
-      dataAttr: `data-bubble="${b.id}"`
+      dataAttr: `data-bubble="${b.id}"`,
+      disabled: !customThemeOn || s.appearance.surfacePolish === false
     })),
     s.appearance.prismBubbleStyle || 'subtle',
     esc
@@ -1288,13 +1295,14 @@ export function renderSettingsAppearanceSection(
       id: w.id,
       label: st(`set.wallpaper.${w.id}`),
       btnClass: 'wallpaper-pick-btn',
-      dataAttr: `data-wallpaper="${w.id}"`
+      dataAttr: `data-wallpaper="${w.id}"`,
+      disabled: !customThemeOn
     })),
     s.appearance.wallpaperPreset || 'none',
     esc
   );
   const wallpaperOpacity = typeof s.appearance.wallpaperOpacity === 'number' ? s.appearance.wallpaperOpacity : 16;
-  const wallpaperDisabled = (s.appearance.wallpaperPreset || 'none') === 'none';
+  const wallpaperDisabled = !customThemeOn || (s.appearance.wallpaperPreset || 'none') === 'none';
   const auroraStrokeWidth = typeof s.appearance.auroraStrokeWidth === 'number' ? s.appearance.auroraStrokeWidth : 2;
   const wallpaperOpacityCtrl = `
 <div class="ps-range-inline" data-ghost-control="wallpaper">
@@ -1309,20 +1317,8 @@ export function renderSettingsAppearanceSection(
 </div>`;
 
   const reservedCodes = locInfo.reservedFuture.map((r) => r.code).join(' / ');
-
-  return `
-<div class="ps-stack-16">
-${renderPsPageHeader(
-        st('set.search.appearance'),
-        `${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)} · ${activeLocLabel}`,
-        renderPsStatusBadge(st(d.enabled ? 'set.app.scopeGlobal' : 'set.app.scopePanel'), d.enabled ? 'ok' : 'muted', false, esc),
-        esc
-      )}
-
-<div class="ps-stack-8">
-${renderPsSectionLabel(st('set.app.themeSection'), st('set.app.themeMeta', { total: PRISM_THEME_SPECS.length, light: LIGHT_THEME_SPECS.length, dark: DARK_THEME_SPECS.length }), esc)}
-${renderPsPanelCard(
-          `
+  const legacyBodyHtml = `
+<div class="ps-stack-12${customThemeOn ? '' : ' is-disabled'}">
 <div class="ps-theme-groups">
 <div class="ps-theme-group">
 <div class="ps-theme-group-head">
@@ -1330,7 +1326,7 @@ ${renderPsPanelCard(
 <span class="ps-theme-group-count">${esc(st('set.app.setCount', { count: LIGHT_THEME_SPECS.length }))}</span>
 </div>
 <div class="ps-theme-grid">
-${LIGHT_THEME_SPECS.map((t) => renderThemeSwatchCard(t, s.appearance.theme, esc, ctx, data)).join('')}
+${LIGHT_THEME_SPECS.map((t) => renderThemeSwatchCard(t, s.appearance.theme, esc, ctx, data, !customThemeOn)).join('')}
 </div>
 </div>
 <div class="ps-theme-group">
@@ -1339,21 +1335,16 @@ ${LIGHT_THEME_SPECS.map((t) => renderThemeSwatchCard(t, s.appearance.theme, esc,
 <span class="ps-theme-group-count">${esc(st('set.app.setCount', { count: DARK_THEME_SPECS.length }))}</span>
 </div>
 <div class="ps-theme-grid">
-${DARK_THEME_SPECS.map((t) => renderThemeSwatchCard(t, s.appearance.theme, esc, ctx, data)).join('')}
+${DARK_THEME_SPECS.map((t) => renderThemeSwatchCard(t, s.appearance.theme, esc, ctx, data, !customThemeOn)).join('')}
 </div>
 </div>
-${AUTO_THEME_SPEC ? `<div class="ps-theme-group">${renderThemeSwatchCard(AUTO_THEME_SPEC, s.appearance.theme, esc, ctx, data)}</div>` : ''}
+${AUTO_THEME_SPEC ? `<div class="ps-theme-group">${renderThemeSwatchCard(AUTO_THEME_SPEC, s.appearance.theme, esc, ctx, data, !customThemeOn)}</div>` : ''}
 </div>
-`
-        )}
-</div>
-
-<div class="ps-stack-8">
-${renderPsSectionLabel(st('set.app.visualSection'), undefined, esc)}
-${renderPsPanelCard(
-          [
+${[
             renderPsSettingRow({
               label: st('set.app.accent'),
+              borderTop: true,
+              disabled: !customThemeOn,
               actionHtml: `
 <div class="ps-accent-pills">
 ${ACCENT_SPECS.map((a) => {
@@ -1361,23 +1352,17 @@ ${ACCENT_SPECS.map((a) => {
                     const dotHtml = a.multi
                       ? '<span class="ps-multi-dot" aria-hidden="true"><i style="background:#38bdf8"></i><i style="background:#a78bfa"></i></span>'
                       : `<span class="ps-dot-8" style="background:${a.dot}" aria-hidden="true"></span>`;
-                    return `<button type="button" class="ps-accent-pill accent-pick-btn${active ? ' is-active' : ''}" data-accent="${a.id}" aria-pressed="${active ? 'true' : 'false'}">${dotHtml}<span>${esc(st(`set.accent.${a.id}`))}</span></button>`;
+                    return `<button type="button" class="ps-accent-pill accent-pick-btn${active ? ' is-active' : ''}" data-accent="${a.id}" aria-pressed="${active ? 'true' : 'false'}"${customThemeOn ? '' : ' disabled'}>${dotHtml}<span>${esc(st(`set.accent.${a.id}`))}</span></button>`;
                   }).join('')}
 </div>
 `,
               esc
             }),
             renderPsSettingRow({
-              label: st('set.home.motion'),
-              meta: st('set.app.motionDesc'),
-              borderTop: true,
-              actionHtml: motionCtrl,
-              esc
-            }),
-            renderPsSettingRow({
               label: st('set.app.cornerStyle'),
               meta: st('set.app.cornerStyleDesc'),
               borderTop: true,
+              disabled: !customThemeOn,
               actionHtml: cornerCtrl,
               esc
             }),
@@ -1385,6 +1370,7 @@ ${ACCENT_SPECS.map((a) => {
               label: st('set.app.ambientIntensity'),
               meta: st('set.app.ambientIntensityDesc'),
               borderTop: true,
+              disabled: !customThemeOn,
               actionHtml: ambientCtrl,
               esc
             }),
@@ -1392,10 +1378,12 @@ ${ACCENT_SPECS.map((a) => {
               label: st('set.app.surfacePolish'),
               meta: st('set.app.surfacePolishDesc'),
               borderTop: true,
+              disabled: !customThemeOn,
               actionHtml: renderPsSwitch({
                 key: 'appearance.surfacePolish',
                 label: st('set.app.surfacePolish'),
-                checked: s.appearance.surfacePolish !== false,
+                checked: customThemeOn && s.appearance.surfacePolish !== false,
+                disabled: !customThemeOn,
                 esc
               }),
               esc
@@ -1404,8 +1392,76 @@ ${ACCENT_SPECS.map((a) => {
               label: st('set.app.bubbleStyle'),
               meta: st('set.app.bubbleStyleDesc'),
               borderTop: true,
-              disabled: s.appearance.surfacePolish === false,
+              disabled: !customThemeOn || s.appearance.surfacePolish === false,
               actionHtml: bubbleCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.wallpaperPreset'),
+              meta: st('set.app.wallpaperPresetDesc'),
+              borderTop: true,
+              disabled: !customThemeOn,
+              actionHtml: wallpaperCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.wallpaperOpacity'),
+              meta: st('set.app.wallpaperOpacityDesc'),
+              borderTop: true,
+              disabled: wallpaperDisabled,
+              actionHtml: wallpaperOpacityCtrl,
+              esc
+            })
+          ].join('')}
+</div>`;
+
+  return `
+<div class="ps-stack-16">
+${renderPsPageHeader(
+        st('set.search.appearance'),
+        customThemeOn
+          ? `${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)} · ${activeLocLabel}`
+          : `${st('set.app.scopeHost')} · ${activeLocLabel}`,
+        renderPsStatusBadge(
+          st(!customThemeOn ? 'set.app.scopeHost' : d.enabled ? 'set.app.scopeGlobal' : 'set.app.scopePanel'),
+          customThemeOn && d.enabled ? 'ok' : 'muted',
+          false,
+          esc
+        ),
+        esc
+      )}
+
+<div class="ps-stack-8">
+${renderPsPanelCard(
+          renderPsSettingRow({
+            label: st('set.app.customTheme'),
+            meta: st('set.app.customThemeDesc'),
+            actionHtml: renderPsSwitch({
+              key: 'appearance.customThemeEnabled',
+              label: st('set.app.customTheme'),
+              checked: customThemeOn,
+              esc
+            }),
+            esc
+          })
+        )}
+</div>
+
+<div class="ps-stack-8">
+${renderPsSectionLabel(st('set.app.effectsSection'), undefined, esc)}
+${renderPsPanelCard(
+          [
+            renderPsSettingRow({
+              label: st('set.home.motion'),
+              meta: st('set.app.motionDesc'),
+              actionHtml: motionCtrl,
+              esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.auroraStrokeWidth'),
+              meta: st('set.app.auroraStrokeWidthDesc'),
+              borderTop: true,
+              actionHtml: auroraStrokeCtrl,
               esc
             }),
             renderPsSettingRow({
@@ -1418,28 +1474,6 @@ ${ACCENT_SPECS.map((a) => {
                 checked: s.appearance.streamInkFade !== false,
                 esc
               }),
-              esc
-            }),
-            renderPsSettingRow({
-              label: st('set.app.wallpaperPreset'),
-              meta: st('set.app.wallpaperPresetDesc'),
-              borderTop: true,
-              actionHtml: wallpaperCtrl,
-              esc
-            }),
-            renderPsSettingRow({
-              label: st('set.app.wallpaperOpacity'),
-              meta: st('set.app.wallpaperOpacityDesc'),
-              borderTop: true,
-              disabled: wallpaperDisabled,
-              actionHtml: wallpaperOpacityCtrl,
-              esc
-            }),
-            renderPsSettingRow({
-              label: st('set.app.auroraStrokeWidth'),
-              meta: st('set.app.auroraStrokeWidthDesc'),
-              borderTop: true,
-              actionHtml: auroraStrokeCtrl,
               esc
             }),
             `<div class="ps-grid-2-flush has-top">
@@ -1482,6 +1516,18 @@ ${renderPsSettingGridCell({
           ].join('')
         )}
 </div>
+
+${renderSettingsDrawer({
+    id: 'settings-legacy-theme-drawer',
+    icon: 'palette',
+    title: st('set.app.legacyThemeDrawer'),
+    meta: customThemeOn
+      ? `${resolveThemeName(s.appearance.theme, ctx, data)} · ${st('set.app.setCount', { count: PRISM_THEME_SPECS.length })}`
+      : st('set.app.legacyThemeOff'),
+    open: customThemeOn || ctx?.openDesktopDrawerId === 'settings-legacy-theme-drawer',
+    bodyHtml: legacyBodyHtml,
+    esc
+  })}
 
 <div class="ps-stack-8">
 ${renderPsSectionLabel(st('set.app.langSection'), undefined, esc)}
@@ -2137,21 +2183,24 @@ ${customAuroraColors.map((hex, idx) => `<div class="ps-aurora-stop-item"><span c
     ? `<div class="ps-update-warn ps-cli-inline-warn" role="status"><span>${esc(st('set.agyCli.desktopMascotWarn'))}</span><div class="ps-cli-inline-actions">${agyCliCanAuto ? renderPsActionButton({ label: st(desktopCtx?.agyCliInstalling ? 'set.agyCli.installingBtn' : 'set.agyCli.installSettingsBtn'), variant: 'primary', extraClass: 'ps-btn-xs agy-cli-install-btn', disabled: agyCliBusy, esc }) : ''}${renderPsActionButton({ label: st(desktopCtx?.agyCliChecking ? 'set.agyCli.recheckingBtn' : 'set.agyCli.recheckBtn'), extraClass: 'ps-btn-xs agy-cli-recheck-btn', disabled: agyCliBusy, esc })}</div></div>`
     : '';
 
+  const customThemeOn = Boolean(data.settings.appearance.customThemeEnabled);
   const windowDrawerBody = `${thoughtCliWarnHtml}<div class="ps-grid-2-flush">
 ${DESKTOP_SUBFEATURES.map((item, idx) => {
     const sfLabel = st(`set.desk.sf.${item.prop}`);
-    const sfMeta = st(`set.desk.sf.${item.prop}Desc`);
+    const themeLocked = item.prop === 'theme' && !customThemeOn;
+    const sfMeta = themeLocked ? st('set.app.customThemeRequired') : st(`set.desk.sf.${item.prop}Desc`);
+    const itemDisabled = !d.enabled || themeLocked;
     return renderPsSettingGridCell({
       label: sfLabel,
       meta: sfMeta,
       borderTop: idx >= 2,
       borderLeft: idx % 2 === 1,
-      disabled: !d.enabled,
+      disabled: itemDisabled,
       actionHtml: renderPsSwitch({
         key: item.toggleKey,
         label: sfLabel,
-        checked: d.enabled && Boolean(d[item.prop]),
-        disabled: !d.enabled,
+        checked: !itemDisabled && Boolean(d[item.prop]),
+        disabled: itemDisabled,
         esc
       }),
       esc

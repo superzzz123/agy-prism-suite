@@ -445,6 +445,8 @@ export interface Layer2CdpSettings {
 export interface PluginSettings {
   version: number;
   appearance: {
+    /** 全局开关：是否启用插件自定义配色、对话框/弹窗背景、质感精修与氛围壁纸（默认关闭，交由宿主原生 /theme 接管；关闭时保留宠物与流光特效） */
+    customThemeEnabled: boolean;
     theme: PrismThemeMode;
     motionLevel: PrismMotionLevel;
     accentPreset: PrismAccentPreset;

@@ -42,6 +42,7 @@ export const DEFAULT_MASCOT_EFFORT: AutoTitleEffort = 'low';
 export const DEFAULT_SETTINGS: PluginSettings = {
   version: 1,
   appearance: {
+    customThemeEnabled: false,
     theme: 'obsidian',
     motionLevel: 'full',
     accentPreset: 'prism',
@@ -413,6 +414,7 @@ export function mergeSettings(raw: unknown): PluginSettings {
   return {
     version: 1,
     appearance: {
+      customThemeEnabled: bool(app, 'customThemeEnabled', d.appearance.customThemeEnabled),
       theme: normalizeTheme(app.theme),
       motionLevel: oneOf(app.motionLevel, MOTION_LEVELS, d.appearance.motionLevel),
       accentPreset: oneOf(app.accentPreset, ACCENT_PRESETS, d.appearance.accentPreset),

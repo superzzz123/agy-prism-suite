@@ -3482,3 +3482,79 @@ test('思源融合右键菜单：项目与分区顶部 Finder 7 色圆点条、�
   h.cleanup();
   hMenu.menu.destroy();
 });
+
+test('全局开关 customThemeEnabled 关闭时：跳过宿主主题、弹窗背景、质感精修与壁纸，但完整保留桌宠与流光特效', async (t) => {
+  const h = await clientHarness(t, {
+    themeMode: 'obsidian',
+    customThemeEnabled: false,
+    surfacePolish: true,
+    wallpaperPreset: 'aurora-mist',
+    flags: {
+      theme: true,
+      mascot: true,
+      composerAurora: true,
+      pointerFx: true
+    }
+  });
+
+  // 1. 宿主主题色板、弹窗/对话框背景覆盖、质感精修与壁纸均不注入
+  const mainStyleEl = h.doc.head.children.find((el) => el.id === 'agy-prism-l2-style');
+  const initialCss = mainStyleEl?.textContent || '';
+  assert.doesNotMatch(initialCss, /--prism-surface-0:/, '关闭总开关时不得注入插件色板');
+  assert.doesNotMatch(initialCss, /--prism-radius-xl:/, '关闭总开关时不得注入 :root 圆角覆盖');
+  assert.doesNotMatch(initialCss, /\[role="dialog"\]/, '关闭总开关时不得覆盖对话框背景');
+  assert.doesNotMatch(initialCss, /\[role="menu"\]/, '关闭总开关时不得覆盖菜单弹窗背景');
+  const polishEl = h.doc.head.children.find((el) => el.id === 'agy-prism-l2-surface-polish');
+  assert.equal(polishEl?.textContent || '', '', '关闭总开关时界面质感精修样式必须为空');
+  assert.equal(h.options('AmbientWallpaperController')?.preset, 'none', '关闭总开关时氛围壁纸必须强制为 none');
+  assert.equal(h.options('PrismHomeStudioController')?.enabled, false, '关闭总开关时 Home Studio 必须关闭');
+
+  // 2. 桌宠、流光特效与指针微粒完整保留
+  assert.equal(h.instances.has('PrismMascotStage'), true, '关闭主题总开关时仍须保留桌面宠物');
+  const fxInst = h.instances.get('PrismInteractiveFx');
+  assert.ok(fxInst, '关闭主题总开关时仍须保留流光与粒子特效控制器');
+  assert.equal(fxInst.options.themeMode, 'host', '关闭主题总开关时特效控制器应切入 host 跟随模式');
+  assert.equal(fxInst.options.enabled, true, '关闭主题总开关时指针微粒应保留');
+  assert.equal(fxInst.options.auroraEnabled, true, '关闭主题总开关时流光特效应保留');
+
+  // 3. 运行时热切 customThemeEnabled: true -> false 即时生效且不销毁宠物和特效
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'theme_updated',
+    docGen: 'doc-new',
+    themeMode: 'obsidian',
+    customThemeEnabled: true,
+    accentPreset: 'prism'
+  });
+  assert.match(mainStyleEl?.textContent || '', /--prism-surface-0:/, '热开启后应立即注入插件色板');
+  assert.match(mainStyleEl?.textContent || '', /\[role="dialog"\]/, '热开启后应恢复对话框弹窗背景规则');
+
+  await h.win.__agyPrismLayer2RunAction({
+    type: 'theme_updated',
+    docGen: 'doc-new',
+    themeMode: 'obsidian',
+    customThemeEnabled: false,
+    accentPreset: 'prism'
+  });
+  assert.doesNotMatch(mainStyleEl?.textContent || '', /--prism-surface-0:/, '热关闭后应立即撤销插件色板');
+  assert.doesNotMatch(mainStyleEl?.textContent || '', /\[role="dialog"\]/, '热关闭后应立即撤销对话框弹窗背景规则');
+  assert.equal(h.instances.get('PrismMascotStage')?.disposed, false, '热切开关时桌宠保持存活');
+  assert.equal(fxInst.disposed, false, '热切开关时流光特效保持存活');
+  assert.equal(fxInst.themeUpdates.at(-1)?.themeMode, 'host', '热关闭后流光特效应切回 host 模式');
+  h.cleanup();
+
+  // 4. 即使 flags.theme=false，composerAurora 与 pointerFx 依然完全独立存活
+  const hDecoupled = await clientHarness(t, {
+    themeMode: 'host',
+    customThemeEnabled: false,
+    flags: {
+      theme: false,
+      mascot: true,
+      composerAurora: true,
+      pointerFx: true
+    }
+  });
+  const decoupledFx = hDecoupled.instances.get('PrismInteractiveFx');
+  assert.equal(decoupledFx?.options.enabled, true, 'pointerFx 不得受 flags.theme=false 牵连关闭');
+  assert.equal(decoupledFx?.options.auroraEnabled, true, 'composerAurora 不得受 flags.theme=false 牵连关闭');
+  hDecoupled.cleanup();
+});

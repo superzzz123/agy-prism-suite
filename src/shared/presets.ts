@@ -17,7 +17,7 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
     title: '纯净观测 Observe',
     subtitle: '只读监控与统计',
     patch: {
-      appearance: { motionLevel: 'off', vialAnimation: false, compactDensity: false },
+      appearance: { customThemeEnabled: false, motionLevel: 'off', vialAnimation: false, compactDensity: false },
       fastSuite: { enabled: false, sessionSnapshot: false },
       telemetry: { cacheTtlEnabled: true, contextXrayEnabled: true, subagentAggregation: true, modelConsistencyCheck: true },
       performance: {
@@ -45,7 +45,7 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: false, edgeDockEnabled: false,
         taxonomyEnabled: true, dragDropEnabled: false
       },
-      layer2Cdp: { enabled: true, theme: true, vial: false, mascot: false, effortSlider: true }
+      layer2Cdp: { enabled: true, vial: false, mascot: false, effortSlider: true }
     }
   },
   {
@@ -63,13 +63,13 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: true, edgeDockEnabled: false,
         taxonomyEnabled: true, dragDropEnabled: true
       },
-      layer2Cdp: { enabled: true, theme: true, vial: true, mascot: false, effortSlider: true }
+      layer2Cdp: { enabled: true, vial: true, mascot: false, effortSlider: true }
     }
   },
   {
     id: 'prism',
     title: '全效棱镜 Prism',
-    subtitle: '主题、动效与宠物全开',
+    subtitle: '流光、动效与宠物全开',
     patch: {
       appearance: { motionLevel: 'full', vialAnimation: true, compactDensity: false },
       fastSuite: { enabled: true, sessionSnapshot: true },
@@ -81,7 +81,7 @@ export const PRISM_SCENE_PRESETS: readonly ScenePresetDefinition[] = [
         quickLookEnabled: true, quickSwitcherEnabled: true, sidebarBadgesEnabled: true, edgeDockEnabled: true,
         taxonomyEnabled: true, dragDropEnabled: true
       },
-      layer2Cdp: { enabled: true, theme: true, vial: true, mascot: true, effortSlider: true }
+      layer2Cdp: { enabled: true, vial: true, mascot: true, effortSlider: true }
     }
   }
 ];
@@ -97,7 +97,7 @@ const SCENE_PRESET_I18N: Record<
   observe: ['观测', '觀測', 'Observe', '唯讀監控與統計', 'Observe', 'Read-only monitoring & stats'],
   eco: ['省流', '省流', 'Eco', '加速省額，關閉動效與寵物', 'Eco', 'Speed up & save quota; effects off'],
   focus: ['专注', '專注', 'Focus', '緊湊版面與高效導航', 'Focus', 'Compact layout & focused navigation'],
-  prism: ['全效', '全效', 'Prism', '主題、動效與寵物全開', 'Prism', 'Full themes, motion & pets']
+  prism: ['全效', '全效', 'Prism', '流光、動效與寵物全開', 'Prism', 'Full aurora, motion & pets']
 };
 
 export function getScenePresetShortLabel(id: PrismScenePresetId, locale?: string | null): string {

@@ -185,12 +185,91 @@ function buildSpectrumRgbStops(sp: AuroraSpectrum): readonly RgbTriplet[] {
   ];
 }
 
-/** 结合预设/自定义色标解析极光 RGB 色带（支持 2~5 色周期 OKLab 平滑插值） */
+/** 解析 #rgb/#rrggbb/#rrggbbaa 或 rgb()/rgba() 为 RGB 三元组，供读取宿主原生 /theme 变量。 */
+export function parseCssColorToRgb(raw: string | null | undefined): RgbTriplet | null {
+  const s = (raw || '').trim();
+  if (!s || s === 'transparent') return null;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    }
+    if (h.length === 8 && parseInt(h.slice(6, 8), 16) < 24) return null;
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  const rgb =
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*(?:,|\/)\s*(\d*(?:\.\d+)?)(%?))?\s*\)$/i.exec(
+      s
+    );
+  if (!rgb) return null;
+  if (rgb[4] !== undefined && rgb[4] !== '') {
+    const alpha = rgb[5] === '%' ? Number(rgb[4]) / 100 : Number(rgb[4]);
+    if (Number.isFinite(alpha) && alpha <= 0.08) return null;
+  }
+  return [
+    Math.max(0, Math.min(255, Math.round(Number(rgb[1])))),
+    Math.max(0, Math.min(255, Math.round(Number(rgb[2])))),
+    Math.max(0, Math.min(255, Math.round(Number(rgb[3]))))
+  ];
+}
+
+function isChromaticHostPrimary(rgb: RgbTriplet): boolean {
+  const max = Math.max(rgb[0], rgb[1], rgb[2]);
+  const min = Math.min(rgb[0], rgb[1], rgb[2]);
+  // 跳过中性灰/纯黑/纯白，避免原生默认主题把流光变成无趣灰条
+  return max >= 28 && max - min >= 26;
+}
+
+/** 采样 Antigravity 原生 /theme 注入的 --primary 鲜明主色（灰阶/极低饱和或无 DOM 时返回 null）。 */
+export function sampleHostThemePrimaryRgb(
+  doc: Document | null | undefined = typeof document !== 'undefined' ? document : null
+): RgbTriplet | null {
+  if (!doc?.documentElement || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return null;
+  }
+  try {
+    const raw = window.getComputedStyle(doc.documentElement).getPropertyValue('--primary').trim();
+    const rgb = parseCssColorToRgb(raw);
+    if (!rgb || !isChromaticHostPrimary(rgb)) return null;
+    return rgb;
+  } catch {
+    return null;
+  }
+}
+
+/** 基于宿主原生 /theme 主色派生 5 色和谐极光光谱（围绕主色微偏色相与明度，自然融入宿主主题）。 */
+export function buildHostHarmonizedAuroraStops(primary: RgbTriplet): readonly RgbTriplet[] {
+  const [L, A, B] = rgbToOklab(primary);
+  const clampL = (v: number) => Math.max(0.42, Math.min(0.88, v));
+  const rot = (deg: number, lDelta: number, cScale: number): RgbTriplet => {
+    const rad = (deg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    return oklabToRgb([clampL(L + lDelta), (A * cos - B * sin) * cScale, (A * sin + B * cos) * cScale]);
+  };
+  return [
+    primary,
+    rot(28, 0.04, 1.05),
+    rot(-24, 0.08, 0.95),
+    rot(12, 0.14, 0.78),
+    rot(-42, -0.04, 1.0)
+  ];
+}
+
+/** 结合预设/自定义色标解析极光 RGB 色带（支持 2~5 色周期 OKLab 平滑插值，宿主主题模式下可自动取色和谐联动） */
 export function resolveAuroraRgbStops(opts?: {
+  themeMode?: PrismThemeMode;
   accentPreset?: PrismAccentPreset;
   colorPreset?: PrismAuroraColorPreset;
   customColors?: readonly string[];
+  hostPrimaryRgb?: RgbTriplet | null;
 }): readonly RgbTriplet[] {
+  const preset = opts?.colorPreset ?? 'follow';
+  if (preset === 'follow' && opts?.themeMode === 'host') {
+    const hostRgb = opts.hostPrimaryRgb !== undefined ? opts.hostPrimaryRgb : sampleHostThemePrimaryRgb();
+    if (hostRgb && isChromaticHostPrimary(hostRgb)) return buildHostHarmonizedAuroraStops(hostRgb);
+  }
   const hexColors = resolveAuroraHexColors(opts);
   if (hexColors.length >= 2) {
     return hexColors.map(parseHexToRgb);
@@ -1031,6 +1110,7 @@ abstract class BaseAuroraOverlay {
     this.subtle = opts.motionLevel === 'subtle';
     this.baseLapSec = this.subtle ? AURORA_BASE_LAP_SEC_SUBTLE : AURORA_BASE_LAP_SEC_FULL;
     this.workingStops = resolveAuroraRgbStops({
+      themeMode: opts.themeMode,
       accentPreset: opts.accentPreset,
       colorPreset: opts.auroraColorPreset,
       customColors: opts.auroraCustomColors
@@ -1123,6 +1203,7 @@ abstract class BaseAuroraOverlay {
     }
     const previousStops = this.workingStops;
     this.workingStops = resolveAuroraRgbStops({
+      themeMode: this.opts.themeMode,
       accentPreset: this.opts.accentPreset,
       colorPreset: this.opts.auroraColorPreset,
       customColors: this.opts.auroraCustomColors
@@ -3476,7 +3557,7 @@ export function buildFullHostThemeCss(
   const ambientRaw = typeof visualOpts?.ambientIntensity === 'number' ? visualOpts.ambientIntensity : 70;
   const ambientScale = Math.max(0, Math.min(1, ambientRaw / 100));
   const foldCss = `
-    :root {
+    ${enableHostTheme ? `:root {
       --prism-radius-xs: ${corners.xs};
       --prism-radius-sm: ${corners.sm};
       --prism-radius-md: ${corners.md};
@@ -3486,7 +3567,7 @@ export function buildFullHostThemeCss(
       --nux-radius-sm: ${corners.sm};
       --nux-radius-md: ${corners.md};
       --nux-radius-lg: ${corners.lg};
-    }
+    }` : ''}
     .agy-prism-code-folded pre {
       max-height: 156px !important;
       overflow: hidden !important;

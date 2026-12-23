@@ -393,9 +393,9 @@ test('UI：无 richUsage 时按需查询，停用用量不查询，范围快切�
 });
 
 test('UI：主题/强调色同步变更属性及活动标记，持久化成功不重建根节点和 ModelLab', async (t) => {
-  const pending = []; let saved = mergeSettings({});
+  const pending = []; let saved = mergeSettings({ appearance: { customThemeEnabled: true } });
   const h = appHarness((name, args) => { const wait = deferred(); pending.push({ ...wait, args }); return wait.promise; });
-  h.api.seed({ overview: overview(), activeTab: 'settings', settingsSection: 'appearance' }); h.api.render();
+  h.api.seed({ overview: overview({ settings: saved }), activeTab: 'settings', settingsSection: 'appearance' }); h.api.render();
   let destroyed = 0; let notified = 0;
   const widget = { destroy: () => destroyed++, setAnimated: () => notified++ }; h.api.seed({ activeModelLab: widget });
   const writes = h.root.writes; const start = performance.now();
@@ -430,7 +430,7 @@ test('UI：乐观保存失败回滚且旧失败不覆盖新选择；诊断按需
     if (name === 'app_conflict_doctor') return doctor.promise;
     const wait = deferred(); saves.push(wait); return wait.promise;
   });
-  h.api.seed({ overview: overview(), activeTab: 'settings', settingsSection: 'appearance' }); h.api.render();
+  h.api.seed({ overview: overview({ settings: mergeSettings({ appearance: { customThemeEnabled: true } }) }), activeTab: 'settings', settingsSection: 'appearance' }); h.api.render();
   const original = h.api.state().overview.settings.appearance.theme;
   const writes = h.root.writes;
   const first = h.api.updateSettingPatch({ appearance: { theme: 'crystal' } });

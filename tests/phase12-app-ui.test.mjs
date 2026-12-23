@@ -961,3 +961,40 @@ test('设置页分区列表与手动排序：按 sortOrder 渲染、边界禁用
   h.mount(delBtn); fire(delBtn); await tick();
   assert.deepEqual(h.calls.at(-1).args, { action: 'delete_folder', folderId: 'f-third' });
 });
+
+test('主题弱化与全局开关：关闭时默认折叠并禁用旧主题卡、保留特效控件，顶栏按钮跳转外观页', async () => {
+  const h = appHarness((_name, args) => {
+    const patch = args?.patch || {};
+    const cur = h.api.state().overview.settings;
+    return { ok: true, settings: mergeSettings({ ...cur, appearance: { ...cur.appearance, ...(patch.appearance || {}) } }) };
+  });
+  const ov = h.api.state().overview;
+  assert.equal(ov.settings.appearance.customThemeEnabled, false);
+
+  // 1. 开启再关闭总开关，验证根属性切回 host、旧 21 套主题位于折叠抽屉内且禁用，特效控件正常可操作
+  await h.api.updateSettingPatch({ appearance: { customThemeEnabled: true, theme: 'obsidian' } });
+  assert.equal(h.document.documentElement.getAttribute('data-prism-theme'), 'obsidian');
+  h.api.seed({ activeTab: 'settings', settingsSection: 'appearance' });
+  h.api.render();
+  assert.doesNotMatch(h.root.innerHTML, /class="[^"]*theme-pick-btn[^"]*"[^>]*\bdisabled\b/);
+
+  await h.api.updateSettingPatch({ appearance: { customThemeEnabled: false } });
+  assert.equal(h.document.documentElement.getAttribute('data-prism-theme'), 'host');
+  assert.equal(h.document.documentElement.getAttribute('data-prism-accent'), 'host');
+  h.api.render();
+  assert.match(h.root.innerHTML, /data-toggle-key="appearance\.customThemeEnabled"/);
+  assert.match(h.root.innerHTML, /id="settings-legacy-theme-drawer"/);
+  assert.match(h.root.innerHTML, /class="[^"]*theme-pick-btn[^"]*"[^>]*\bdisabled\b/);
+  assert.match(h.root.innerHTML, /data-toggle-key="appearance\.streamInkFade"/);
+  assert.match(h.root.innerHTML, /data-toggle-key="appearance\.vialAnimation"/);
+
+  // 2. 关闭状态下点击顶栏主题按钮不循环切 21 套主题，而是直接跳转设置外观页
+  h.api.seed({ activeTab: 'overview', settingsSection: 'home' });
+  h.api.render();
+  const quickThemeBtn = button('quick-theme-btn');
+  h.mount(quickThemeBtn);
+  fire(quickThemeBtn);
+  await tick();
+  assert.equal(h.api.state().activeTab, 'settings');
+  assert.equal(h.api.state().settingsSection, 'appearance');
+});

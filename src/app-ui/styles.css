@@ -42,7 +42,6 @@ html[data-prism-theme="obsidian"] {
 }
 
 html[data-prism-theme="pine"] {
-  color-scheme: dark;
   --p-bg: #11100e;
   --p-surface: #191714;
   --p-surface-2: #221f1b;
@@ -81,7 +80,6 @@ html[data-prism-theme="pine"] {
 }
 
 html[data-prism-theme="aurora"] {
-  color-scheme: dark;
   --p-bg: #070b16;
   --p-surface: #0e1424;
   --p-surface-2: #151e34;
@@ -163,7 +161,6 @@ html[data-prism-theme="crystal"] {
 
 /* 暖纸书卷 · Flexoki Paper（经典米白羊皮纸，护眼低眩光） */
 html[data-prism-theme="paper"] {
-  color-scheme: light;
   --p-bg: #faf7f0;
   --p-surface: #fffdf8;
   --p-surface-2: #f2ece0;
@@ -203,7 +200,6 @@ html[data-prism-theme="paper"] {
 
 /* 拿铁柔雾 · Catppuccin Latte（高口碑粉彩奶油浅色） */
 html[data-prism-theme="latte"] {
-  color-scheme: light;
   --p-bg: #eff1f5;
   --p-surface: #fafbfd;
   --p-surface-2: #e6e9ef;
@@ -245,7 +241,6 @@ html[data-prism-theme="latte"] {
 
 /* 玫瑰晨曦 · Rosé Pine Dawn（低饱和诗意柔粉浅色） */
 html[data-prism-theme="dawn"] {
-  color-scheme: light;
   --p-bg: #faf4ed;
   --p-surface: #fffaf3;
   --p-surface-2: #f2e9e1;
@@ -287,7 +282,6 @@ html[data-prism-theme="dawn"] {
 
 /* 青岚竹韵 · Everforest Sage（自然清雅森系护眼浅绿） */
 html[data-prism-theme="sage"] {
-  color-scheme: light;
   --p-bg: #f2f6ee;
   --p-surface: #fafdf7;
   --p-surface-2: #e7efe1;
@@ -327,7 +321,6 @@ html[data-prism-theme="sage"] {
 
 /* 北欧极夜 · Nord Polar Night（经典低疲劳北极雾蓝暗色） */
 html[data-prism-theme="nord"] {
-  color-scheme: dark;
   --p-bg: #242933;
   --p-surface: #2e3440;
   --p-surface-2: #3b4252;
@@ -367,14 +360,12 @@ html[data-prism-theme="nord"] {
 
 /* 简白原典 · GitHub Light（Primer 扁平净白浅色，零光晕 1px 清晰边界） */
 html[data-prism-theme="github-light"] {
-  color-scheme: light;
   --p-bg: #f6f8fa;
   --p-surface: #ffffff;
   --p-surface-2: #eef2f6;
   --p-surface-3: #e4eaf1;
   --p-border: rgba(31, 35, 40, 0.14);
   --p-border-strong: rgba(31, 35, 40, 0.28);
-  --p-top-shine: none;
   --p-text: #1f2328;
   --p-text-muted: #59636e;
   --p-text-dim: #6e7781;
@@ -392,11 +383,9 @@ html[data-prism-theme="github-light"] {
   --p-switch-off-border: #afb8c1;
   --p-switch-off-knob: #ffffff;
   --p-switch-on-bg: #0969da;
-  --p-shadow: none;
   --p-cell-bg: #f0f3f6;
   --p-cell-hover: #e5ebf1;
   --p-cell-text: #1f2328;
-  --p-glow: none;
   --p-heat-0: #ebedf0;
   --p-heat-1: #9be9a8;
   --p-heat-2: #40c463;
@@ -407,14 +396,12 @@ html[data-prism-theme="github-light"] {
 
 /* 北欧雪原 · Nord Snow（低眩光北极冰灰扁平浅色） */
 html[data-prism-theme="snow"] {
-  color-scheme: light;
   --p-bg: #eceff4;
   --p-surface: #f8fafc;
   --p-surface-2: #e5e9f0;
   --p-surface-3: #d8dee9;
   --p-border: rgba(46, 52, 64, 0.14);
   --p-border-strong: rgba(46, 52, 64, 0.27);
-  --p-top-shine: none;
   --p-text: #2e3440;
   --p-text-muted: #4c566a;
   --p-text-dim: #6c778c;
@@ -432,11 +419,9 @@ html[data-prism-theme="snow"] {
   --p-switch-off-border: #9aa7bd;
   --p-switch-off-knob: #f8fafc;
   --p-switch-on-bg: #43658c;
-  --p-shadow: none;
   --p-cell-bg: #e5e9f0;
   --p-cell-hover: #d8dee9;
   --p-cell-text: #2e3440;
-  --p-glow: none;
   --p-heat-0: #dfe5ee;
   --p-heat-1: #c2d4e6;
   --p-heat-2: #8baecc;
@@ -447,14 +432,12 @@ html[data-prism-theme="snow"] {
 
 /* 日光暖沙 · Solarized Light（经典科学护眼暖米沙扁平浅色） */
 html[data-prism-theme="solarized-light"] {
-  color-scheme: light;
   --p-bg: #fdf6e3;
   --p-surface: #fffcf2;
   --p-surface-2: #f3ecd9;
   --p-surface-3: #e8e0c9;
   --p-border: rgba(47, 69, 76, 0.15);
   --p-border-strong: rgba(47, 69, 76, 0.28);
-  --p-top-shine: none;
   --p-text: #2f454c;
   --p-text-muted: #52676f;
   --p-text-dim: #73888f;
@@ -472,11 +455,9 @@ html[data-prism-theme="solarized-light"] {
   --p-switch-off-border: #ada48b;
   --p-switch-off-knob: #fffcf2;
   --p-switch-on-bg: #16689e;
-  --p-shadow: none;
   --p-cell-bg: #f3ecd9;
   --p-cell-hover: #e8e0c9;
   --p-cell-text: #2f454c;
-  --p-glow: none;
   --p-heat-0: #ebe4d0;
   --p-heat-1: #c4dfec;
   --p-heat-2: #7cb7d8;
@@ -487,14 +468,12 @@ html[data-prism-theme="solarized-light"] {
 
 /* 暖石素雅 · Warm Stone（极简暖石白与克制暖陶扁平） */
 html[data-prism-theme="stone-light"] {
-  color-scheme: light;
   --p-bg: #f5f4f0;
   --p-surface: #ffffff;
   --p-surface-2: #eceae4;
   --p-surface-3: #e2dfd7;
   --p-border: rgba(38, 36, 33, 0.13);
   --p-border-strong: rgba(38, 36, 33, 0.25);
-  --p-top-shine: none;
   --p-text: #262421;
   --p-text-muted: #5f5a53;
   --p-text-dim: #7c766e;
@@ -512,11 +491,9 @@ html[data-prism-theme="stone-light"] {
   --p-switch-off-border: #a8a29e;
   --p-switch-off-knob: #ffffff;
   --p-switch-on-bg: #b34a27;
-  --p-shadow: none;
   --p-cell-bg: #efede7;
   --p-cell-hover: #e5e2da;
   --p-cell-text: #262421;
-  --p-glow: none;
   --p-heat-0: #eae7e0;
   --p-heat-1: #ebd1c5;
   --p-heat-2: #d89b82;
@@ -527,14 +504,12 @@ html[data-prism-theme="stone-light"] {
 
 /* 素白极简 · Minimal White（Vercel / Linear 纯净单色扁平浅色） */
 html[data-prism-theme="mono-light"] {
-  color-scheme: light;
   --p-bg: #fafafa;
   --p-surface: #ffffff;
   --p-surface-2: #f4f4f5;
   --p-surface-3: #e4e4e7;
   --p-border: rgba(24, 24, 27, 0.12);
   --p-border-strong: rgba(24, 24, 27, 0.24);
-  --p-top-shine: none;
   --p-text: #09090b;
   --p-text-muted: #52525b;
   --p-text-dim: #71717a;
@@ -552,11 +527,9 @@ html[data-prism-theme="mono-light"] {
   --p-switch-off-border: #a1a1aa;
   --p-switch-off-knob: #ffffff;
   --p-switch-on-bg: #18181b;
-  --p-shadow: none;
   --p-cell-bg: #f4f4f5;
   --p-cell-hover: #e4e4e7;
   --p-cell-text: #09090b;
-  --p-glow: none;
   --p-heat-0: #f0f0f2;
   --p-heat-1: #d4d4d8;
   --p-heat-2: #a1a1aa;
@@ -567,7 +540,6 @@ html[data-prism-theme="mono-light"] {
 
 /* 摩卡夜幕 · Catppuccin Mocha（人气紫灰炭底经典暗色） */
 html[data-prism-theme="mocha"] {
-  color-scheme: dark;
   --p-bg: #181825;
   --p-surface: #1e1e2e;
   --p-surface-2: #28283c;
@@ -607,7 +579,6 @@ html[data-prism-theme="mocha"] {
 
 /* 玫瑰月夜 · Rosé Pine（深暮紫炭与低饱和玫瑰金暗色） */
 html[data-prism-theme="rose-pine"] {
-  color-scheme: dark;
   --p-bg: #191724;
   --p-surface: #1f1d2e;
   --p-surface-2: #26233a;
@@ -647,7 +618,6 @@ html[data-prism-theme="rose-pine"] {
 
 /* 东京夜色 · Tokyo Night（经典深蓝靛沉稳暗色） */
 html[data-prism-theme="tokyo"] {
-  color-scheme: dark;
   --p-bg: #16161e;
   --p-surface: #1a1b26;
   --p-surface-2: #222536;
@@ -687,14 +657,12 @@ html[data-prism-theme="tokyo"] {
 
 /* 原子暗夜 · One Dark（Atom / VS Code 经典中灰耐看扁平暗色） */
 html[data-prism-theme="one-dark"] {
-  color-scheme: dark;
   --p-bg: #21252b;
   --p-surface: #282c34;
   --p-surface-2: #2f343f;
   --p-surface-3: #373d4a;
   --p-border: rgba(220, 225, 234, 0.12);
   --p-border-strong: rgba(220, 225, 234, 0.24);
-  --p-top-shine: none;
   --p-text: #dce1ea;
   --p-text-muted: #9da5b4;
   --p-text-dim: #737b8a;
@@ -712,11 +680,9 @@ html[data-prism-theme="one-dark"] {
   --p-switch-off-border: rgba(220, 225, 234, 0.24);
   --p-switch-off-knob: #dce1ea;
   --p-switch-on-bg: #61afef;
-  --p-shadow: none;
   --p-cell-bg: #2d323b;
   --p-cell-hover: #373d4a;
   --p-cell-text: #dce1ea;
-  --p-glow: none;
   --p-heat-0: #2e333d;
   --p-heat-1: #2d4c6b;
   --p-heat-2: #3b6f9c;
@@ -727,14 +693,12 @@ html[data-prism-theme="one-dark"] {
 
 /* 简黑原典 · GitHub Dark（Primer 扁平深墨蓝，零光晕 1px 清晰边界） */
 html[data-prism-theme="github-dark"] {
-  color-scheme: dark;
   --p-bg: #0d1117;
   --p-surface: #161b22;
   --p-surface-2: #1c2128;
   --p-surface-3: #262c36;
   --p-border: rgba(240, 246, 252, 0.12);
   --p-border-strong: rgba(240, 246, 252, 0.24);
-  --p-top-shine: none;
   --p-text: #e6edf3;
   --p-text-muted: #8d96a0;
   --p-text-dim: #656d76;
@@ -752,11 +716,9 @@ html[data-prism-theme="github-dark"] {
   --p-switch-off-border: rgba(240, 246, 252, 0.24);
   --p-switch-off-knob: #e6edf3;
   --p-switch-on-bg: #1f6feb;
-  --p-shadow: none;
   --p-cell-bg: #1c2128;
   --p-cell-hover: #262c36;
   --p-cell-text: #e6edf3;
-  --p-glow: none;
   --p-heat-0: #161b22;
   --p-heat-1: #0e4429;
   --p-heat-2: #006d32;
@@ -767,14 +729,12 @@ html[data-prism-theme="github-dark"] {
 
 /* 纯墨极简 · Minimal Ink（Vercel / Linear 纯净单色扁平暗色） */
 html[data-prism-theme="mono-dark"] {
-  color-scheme: dark;
   --p-bg: #09090b;
   --p-surface: #111113;
   --p-surface-2: #18181b;
   --p-surface-3: #232327;
   --p-border: rgba(255, 255, 255, 0.11);
   --p-border-strong: rgba(255, 255, 255, 0.22);
-  --p-top-shine: none;
   --p-text: #fafafa;
   --p-text-muted: #a1a1aa;
   --p-text-dim: #71717a;
@@ -792,11 +752,9 @@ html[data-prism-theme="mono-dark"] {
   --p-switch-off-border: rgba(255, 255, 255, 0.22);
   --p-switch-off-knob: #e4e4e7;
   --p-switch-on-bg: #d4d4d8;
-  --p-shadow: none;
   --p-cell-bg: #18181b;
   --p-cell-hover: #232327;
   --p-cell-text: #fafafa;
-  --p-glow: none;
   --p-heat-0: #1c1c20;
   --p-heat-1: #323238;
   --p-heat-2: #52525b;
@@ -817,9 +775,9 @@ html[data-prism-theme="host"] {
   --p-text: var(--color-text-primary, #eef1f7);
   --p-text-muted: var(--color-text-secondary, #94a3b8);
   --p-text-dim: var(--color-text-tertiary, #64748b);
-  --p-accent: #14b8a6;
-  --p-accent-bg: rgba(20, 184, 166, 0.16);
-  --p-accent-border: rgba(20, 184, 166, 0.45);
+  --p-accent: var(--color-ring-primary, #14b8a6);
+  --p-accent-bg: color-mix(in srgb, var(--p-accent) 16%, transparent);
+  --p-accent-border: color-mix(in srgb, var(--p-accent) 45%, transparent);
   --p-accent-2: #8b5cf6;
   --p-coral: #ea580c;
   --p-amber: #d97706;
@@ -830,7 +788,7 @@ html[data-prism-theme="host"] {
   --p-switch-off-bg: rgba(148, 163, 184, 0.32);
   --p-switch-off-border: rgba(148, 163, 184, 0.52);
   --p-switch-off-knob: #ffffff;
-  --p-switch-on-bg: linear-gradient(135deg, #0d9488, #2dd4bf);
+  --p-switch-on-bg: var(--p-accent);
   --p-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
   --p-cell-bg: var(--color-background-tertiary, #1e222e);
   --p-cell-hover: var(--color-background-secondary, #282e3d);
@@ -842,6 +800,15 @@ html[data-prism-theme="host"] {
   --p-heat-3: rgba(37, 99, 235, 0.74);
   --p-heat-4: #2563eb;
   --p-scroll-thumb: rgba(148, 163, 184, 0.35);
+}
+html[data-prism-theme="host"][data-prism-scheme="light"] {
+  --p-bg: var(--color-background-primary, #f7f8fa);
+  --p-surface: var(--color-background-secondary, #fff);
+  --p-surface-2: var(--color-background-tertiary, #f1f5f9);
+  --p-text: var(--color-text-primary, #0f172a);
+  --p-text-muted: var(--color-text-secondary, #475569);
+  --p-cell-bg: var(--color-background-tertiary, #eef2f7);
+  --p-cell-text: var(--color-text-primary, #1e293b);
 }
 
 /* 5 档强调色覆写 */
@@ -4112,14 +4079,6 @@ th[aria-sort="ascending"] .ud-sort-ico::after {
   padding: 7px 10px;
 }
 
-/* 侧边栏专属工作舱组件 */
-.quick-actions-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 10px 0 6px;
-}
-
 .empty-hint {
   color: var(--p-text-muted);
   text-align: center;
@@ -4934,6 +4893,7 @@ html[data-prism-locale="en"] .fb-compare-table {
 /* ================= ADG 净室设置中心与统一工作台顶栏（适配 21 套深浅主题与 5 档强调色） ================= */
 :root,
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --canvas: var(--p-bg);
   --surface: var(--p-surface);
   --surface-subtle: var(--p-surface-2);
@@ -5014,6 +4974,7 @@ html[data-prism-accent="cobalt"] {
 
 html[data-prism-scheme="light"],
 :root[data-theme="light"] {
+  color-scheme: light;
   --canvas: var(--p-bg);
   --surface: var(--p-surface);
   --surface-subtle: var(--p-surface-2);
@@ -5157,6 +5118,9 @@ html[data-prism-scheme="light"],
   --shadow-card: none;
   --shadow-sticky: 0 1px 0 var(--border);
   --ps-shadow-knob: none;
+  --p-top-shine: none;
+  --p-shadow: none;
+  --p-glow: none;
 }
 
 :root[data-prism-theme="mono-dark"] {
@@ -7469,14 +7433,6 @@ html.ps-lock-viewport body {
 
 .ps-inline-jump:hover {
   background: var(--ps-surface-subtle);
-}
-
-.ps-accent-dot-live {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: var(--ps-accent);
 }
 
 /* 首页状态卡与 2x2 功能模块卡 */

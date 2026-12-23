@@ -505,6 +505,7 @@ const initialSelfBundleSig = existsSync(selfBundlePath) ? readFileSig(selfBundle
 
 export function computeSettingsFingerprint(settings: PluginSettings): string {
   const {
+    customThemeEnabled,
     theme,
     accentPreset,
     cornerStyle,
@@ -545,6 +546,7 @@ export function computeSettingsFingerprint(settings: PluginSettings): string {
 
 export function computeHotAppearanceFingerprint(settings: PluginSettings): string {
   return JSON.stringify({
+    customThemeEnabled: settings.appearance.customThemeEnabled,
     theme: settings.appearance.theme,
     accentPreset: settings.appearance.accentPreset,
     cornerStyle: settings.appearance.cornerStyle,
@@ -597,6 +599,7 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     : null;
   const bootConfig = JSON.stringify({
     docGen,
+    customThemeEnabled: settings.appearance.customThemeEnabled,
     themeMode: settings.appearance.theme,
     motionLevel: settings.appearance.motionLevel,
     accentPreset: settings.appearance.accentPreset,
@@ -2561,6 +2564,7 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
             expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
               type: 'theme_updated',
               docGen: session.docGen,
+              customThemeEnabled: settings.appearance.customThemeEnabled,
               themeMode: settings.appearance.theme,
               accentPreset: settings.appearance.accentPreset,
               cornerStyle: settings.appearance.cornerStyle,

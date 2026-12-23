@@ -389,21 +389,27 @@ function resolveEffectiveLight(theme: PrismThemeMode): boolean {
   return false;
 }
 
+function resolveEffectiveAppTheme(appearance: PluginSettings['appearance']): PrismThemeMode {
+  return appearance.customThemeEnabled ? appearance.theme : 'host';
+}
+
 function applyAppearanceAttributes(settings: PluginSettings): void {
   const rootEl = document.documentElement;
-  rootEl.setAttribute('data-prism-theme', settings.appearance.theme);
-  rootEl.setAttribute('data-prism-accent', settings.appearance.accentPreset || 'prism');
+  const customOn = Boolean(settings.appearance.customThemeEnabled);
+  const effectiveTheme = resolveEffectiveAppTheme(settings.appearance);
+  rootEl.setAttribute('data-prism-theme', effectiveTheme);
+  rootEl.setAttribute('data-prism-accent', customOn ? settings.appearance.accentPreset || 'prism' : 'host');
   rootEl.setAttribute('data-prism-motion', settings.appearance.motionLevel || 'full');
-  rootEl.setAttribute('data-prism-corner', settings.appearance.cornerStyle || 'balanced');
-  rootEl.setAttribute('data-prism-ambient', String(settings.appearance.ambientIntensity ?? 70));
+  rootEl.setAttribute('data-prism-corner', customOn ? settings.appearance.cornerStyle || 'balanced' : 'balanced');
+  rootEl.setAttribute('data-prism-ambient', customOn ? String(settings.appearance.ambientIntensity ?? 70) : '0');
   const uiLocale = resolvePluginUiLocale(settings.localization);
   rootEl.lang = uiLocale;
   rootEl.setAttribute('data-prism-locale', normalizePluginLocale(uiLocale));
-  const isLight = resolveEffectiveLight(settings.appearance.theme);
+  const isLight = resolveEffectiveLight(effectiveTheme);
   rootEl.setAttribute('data-prism-scheme', isLight ? 'light' : 'dark');
   rootEl.setAttribute('data-theme', isLight ? 'light' : 'dark');
   syncAppAmbientWallpaper(
-    settings.appearance.wallpaperPreset || 'none',
+    customOn ? settings.appearance.wallpaperPreset || 'none' : 'none',
     settings.appearance.wallpaperOpacity ?? 16,
     !isLight
   );
@@ -479,7 +485,11 @@ function syncAppearanceDom(): void {
   }
   const quick = document.getElementById('quick-theme-btn');
   const label = quick?.querySelector('span') ?? quick;
-  if (label) label.textContent = themeLabel(appearance.theme);
+  if (label) {
+    label.textContent = appearance.customThemeEnabled
+      ? themeLabel(appearance.theme)
+      : uiText('set.app.hostThemeShort', undefined, '宿主主题');
+  }
   activeModelLab?.setAnimated(appearance.vialAnimation && appearance.motionLevel !== 'off');
 }
 
@@ -1642,6 +1652,7 @@ function render(): void {
   resetFolderForm = resetRuleForm = false;
   // 原生 details 重建时保留用户对各分组抽屉的展开状态；异步返回或切换开关不应把正在使用的抽屉折回。
   const drawerIds = [
+    'settings-legacy-theme-drawer',
     'settings-desktop-window-drawer',
     'settings-desktop-mascot-drawer',
     'settings-desktop-model-drawer',
@@ -1764,7 +1775,9 @@ function render(): void {
       tabs,
       activeTab,
       syncedAt: fmtClock(overview.quota.fetchedAtMs),
-      themeLabelText: themeLabel(overview.settings.appearance.theme),
+      themeLabelText: overview.settings.appearance.customThemeEnabled
+        ? themeLabel(overview.settings.appearance.theme)
+        : uiText('set.app.hostThemeShort', undefined, '宿主主题'),
       refreshLabelText: loadingOverview || loadingAnalytics ? uiText('topbar.refreshing') : uiText('topbar.refresh'),
       loadingOverview: loadingOverview || loadingAnalytics,
       navAriaLabel: uiText('topbar.nav', undefined, '主导航'),
@@ -2010,9 +2023,15 @@ function bindEvents(data: OverviewPayload): void {
   });
 
   document.getElementById('quick-theme-btn')?.addEventListener('click', () => {
+    const appCfg = overview?.settings.appearance ?? data.settings.appearance;
+    if (!appCfg.customThemeEnabled) {
+      activeTab = 'settings';
+      settingsSection = 'appearance';
+      render();
+      return;
+    }
     const order = PRISM_THEME_IDS;
-    const cur = overview?.settings.appearance.theme ?? data.settings.appearance.theme;
-    const next = order[(order.indexOf(cur) + 1) % order.length];
+    const next = order[(order.indexOf(appCfg.theme) + 1) % order.length];
     void updateSettingPatch({ appearance: { theme: next } });
   });
 
@@ -3794,7 +3813,7 @@ app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) {
     lastHostTheme = ctx.theme === 'light' ? 'light' : 'dark';
     applyDocumentTheme(ctx.theme);
-    if (overview?.settings.appearance.theme === 'host') {
+    if (overview && resolveEffectiveAppTheme(overview.settings.appearance) === 'host') {
       applyAppearanceAttributes(overview.settings);
     }
   }
@@ -3802,7 +3821,7 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
-  if (overview?.settings.appearance.theme === 'host') {
+  if (overview && resolveEffectiveAppTheme(overview.settings.appearance) === 'host') {
     applyAppearanceAttributes(overview.settings);
   }
 });

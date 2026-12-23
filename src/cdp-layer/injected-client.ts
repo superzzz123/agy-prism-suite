@@ -104,6 +104,7 @@ import {
   resolveHostColorDarkness,
   resolveLayer2SurfacePalette,
   resolveOpaquePopupBg,
+  sampleHostThemePrimaryRgb,
   syncHostBodyThemeClass
 } from './prism-fx.js';
 import { PrismMascotStage, type MascotMoodState } from './prism-mascot.js';
@@ -169,6 +170,7 @@ export function normalizeComposerCompareText(text: string): string {
 
 export interface Layer2BootConfig {
   docGen: string;
+  customThemeEnabled?: boolean;
   themeMode: PluginSettings['appearance']['theme'];
   motionLevel?: PluginSettings['appearance']['motionLevel'];
   accentPreset?: PluginSettings['appearance']['accentPreset'];
@@ -236,6 +238,7 @@ type Layer2Action = Record<string, unknown> & {
   summary?: ThoughtSummaryResult; reply?: string; partnerReply?: string; modelUsed?: string; model?: string; effort?: AutoTitleEffort;
 } & (Layer2BridgeResponse | {
   type: 'theme_updated';
+  customThemeEnabled?: boolean;
   themeMode?: PrismThemeMode;
   accentPreset?: PrismAccentPreset;
   cornerStyle?: PluginSettings['appearance']['cornerStyle'];
@@ -927,7 +930,8 @@ function buildHostSafeCss(
   themeMode: PluginSettings['appearance']['theme'] = 'obsidian',
   accentPreset?: PluginSettings['appearance']['accentPreset'],
   cornerStyle?: PluginSettings['appearance']['cornerStyle'],
-  ambientIntensity?: PluginSettings['appearance']['ambientIntensity']
+  ambientIntensity?: PluginSettings['appearance']['ambientIntensity'],
+  enableDialogAndRowStyling = true
 ): string {
   const accentPalette = resolveAccentPalette(accentPreset, isDark);
   const accentRgb = accentPalette.rgb;
@@ -945,10 +949,8 @@ function buildHostSafeCss(
     `:not(:empty):not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-state="closed"]):not([data-starting-style]):not([data-ending-style]):not([data-arrow]):not([data-focus-guard]):not(:has(> :only-child${emptyLeafShellSelector})):not(:has(> :only-child > :only-child${emptyLeafShellSelector}))`;
   const genericPortalDivContentGuard =
     ':not(:has([role="tooltip"])):has([role="menu"], [role="listbox"], [role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="dialog"], button, input, textarea, a, li)';
-  const pressGlow = `
-  [data-agy-prism-pressing="1"] {
-    box-shadow: 0 0 0 1.5px rgba(${accentRgb}, 0.42) !important;
-  }
+  const dialogAndRowCss = enableDialogAndRowStyling
+    ? `
   /* 模型选择弹框与原生菜单浮层强制 100% 不透明实底，完全遮挡背后对话与输入内容（绝不触碰定位/变换属性，并跳过空壳/隐藏/过渡锚点防止偶现白块） */
   [data-base-ui-portal],
   [data-floating-ui-portal],
@@ -1138,6 +1140,13 @@ function buildHostSafeCss(
     box-shadow: inset 0 0 0 1px ${menuDangerRing} !important;
   }
   ${buildNativeSidebarRowCss({ themeMode, isDark, accentPreset })}
+  `
+    : '';
+  const pressGlow = `
+  [data-agy-prism-pressing="1"] {
+    box-shadow: 0 0 0 1.5px rgba(${accentRgb}, 0.42) !important;
+  }
+  ${dialogAndRowCss}
   /* 新建对话光学工作台展开期间对宿主原生欢迎语与引导列表做零重排可逆隐藏（收起/离场立即移除属性还原） */
   [${HOME_STUDIO_NATIVE_HIDDEN_ATTR}="1"] {
     visibility: hidden !important;
@@ -2929,6 +2938,13 @@ function bootstrapLayer2(): void {
   if (!CFG || !isTopLevelFrame()) return;
   let activeThemeMode: PluginSettings['appearance']['theme'] = CFG.themeMode;
   let activeAccentPreset: PluginSettings['appearance']['accentPreset'] | undefined = CFG.accentPreset;
+  const isCustomThemeOn = () => CFG.customThemeEnabled !== false;
+  const isHostThemeApplied = () => isCustomThemeOn() && Boolean(CFG.flags.theme);
+  let hostOverlayYielded = false;
+  let lastHostPrimaryKey = '';
+  const resolveEffectiveThemeMode = (): PrismThemeMode =>
+    isCustomThemeOn() && !hostOverlayYielded ? activeThemeMode : 'host';
+  const resolveEffectiveDark = (): boolean => resolveIsDark(resolveEffectiveThemeMode());
   const syncCdpPluginLocale = (): string => {
     const loc = CFG.localization;
     const code = (loc?.locale || '').trim();
@@ -3046,7 +3062,7 @@ function bootstrapLayer2(): void {
   });
   const imeGuard = new ImeCompositionGuard();
   disposers.push(imeGuard.attach(document));
-  const thoughtOverlay = new ThoughtSummaryOverlay(() => resolveIsDark(activeThemeMode));
+  const thoughtOverlay = new ThoughtSummaryOverlay(() => resolveEffectiveDark());
   const longContentFold = new LongContentFoldController();
   let thoughtRequestId = '';
   let thoughtSequence = 0;
@@ -3153,13 +3169,13 @@ function bootstrapLayer2(): void {
     observedStageTarget = null;
   });
 
-  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（卸载或切回 host 时 100% 还原；检测到宿主插件主题覆盖层或官方壁纸时自动礼让）
+  // 1. 注入全 Antigravity 客户端换肤样式 + 同步宿主 body 深浅类（全局开关关闭时彻底停用配色与对话框/侧栏背景覆盖，自动交由宿主原生 /theme 接管；同时保留桌宠与流光特效）
   const initHostOverlay = detectHostPluginThemeOverlay(document);
-  let hostOverlayYielded = activeThemeMode !== 'host' && CFG.flags.theme && initHostOverlay.active;
+  hostOverlayYielded = isHostThemeApplied() && activeThemeMode !== 'host' && initHostOverlay.active;
   let hostWallpaperYielded = Boolean(initHostOverlay.hasWallpaper);
   let applyingPrismTheme = false;
-  const effectiveInitThemeMode: PrismThemeMode = hostOverlayYielded ? 'host' : activeThemeMode;
-  let restoreBodyTheme = syncHostBodyThemeClass(effectiveInitThemeMode, CFG.flags.theme);
+  const effectiveInitThemeMode: PrismThemeMode = resolveEffectiveThemeMode();
+  let restoreBodyTheme = syncHostBodyThemeClass(effectiveInitThemeMode, isHostThemeApplied());
   disposers.push(() => restoreBodyTheme());
 
   const isDarkInit = resolveIsDark(effectiveInitThemeMode);
@@ -3170,7 +3186,16 @@ function bootstrapLayer2(): void {
     : '';
   const polishCss = buildCompactLayoutCss(Boolean(CFG.flags.compactLayout)) + LONG_CONTENT_FOLD_CSS
     + '\n.agy-prism-tool-folded:not(details) { max-height: 32px; overflow: hidden; }' + voiceHideCss;
-  styleEl.textContent = buildHostSafeCss(isDarkInit, CFG.flags.theme, effectiveInitThemeMode, CFG.accentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+  styleEl.textContent =
+    buildHostSafeCss(
+      isDarkInit,
+      isHostThemeApplied(),
+      effectiveInitThemeMode,
+      CFG.accentPreset,
+      CFG.cornerStyle,
+      CFG.ambientIntensity,
+      isCustomThemeOn()
+    ) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
 
@@ -3178,7 +3203,7 @@ function bootstrapLayer2(): void {
   surfacePolishEl.id = 'agy-prism-l2-surface-polish';
   const refreshSurfacePolish = (dark: boolean) => {
     surfacePolishEl.textContent = buildHostSurfacePolishCss({
-      enabled: CFG.surfacePolish !== false,
+      enabled: isCustomThemeOn() && CFG.surfacePolish !== false,
       isDark: dark,
       accentPreset: activeAccentPreset,
       cornerStyle: CFG.cornerStyle,
@@ -3253,7 +3278,7 @@ function bootstrapLayer2(): void {
   });
 
   const wallpaperCtrl = new AmbientWallpaperController({
-    preset: hostWallpaperYielded ? 'none' : CFG.wallpaperPreset || 'none',
+    preset: !isCustomThemeOn() || hostWallpaperYielded ? 'none' : CFG.wallpaperPreset || 'none',
     opacityPercent: CFG.wallpaperOpacity ?? 16,
     isDark: isDarkInit
   });
@@ -3310,13 +3335,13 @@ function bootstrapLayer2(): void {
   disposers.push(() => domBus.dispose());
 
   const homeStudioCtrl = new PrismHomeStudioController({
-    themeMode: CFG.themeMode,
+    themeMode: effectiveInitThemeMode,
     isDark: isDarkInit,
     accentPreset: CFG.accentPreset,
     cornerStyle: CFG.cornerStyle,
     ambientIntensity: CFG.ambientIntensity,
     motionLevel: CFG.motionLevel || 'full',
-    enabled: Boolean(CFG.flags.theme !== false),
+    enabled: isCustomThemeOn() && Boolean(CFG.flags.theme !== false),
     domBus,
     onRequestStats: async (range) => {
       const res = await requestBridge<Layer2BridgeResponses['home_studio_stats_result']>(
@@ -3637,8 +3662,8 @@ function bootstrapLayer2(): void {
   // 1.18 回复底栏单轮耗时统计、临界自动压缩守卫与草稿/分支微胶囊
   const turnStatsCtrl = new TurnStatsBadgeController({
     enabled: CFG.flags.turnStats !== false,
-    isDark: () => resolveIsDark(activeThemeMode),
-    themeMode: activeThemeMode,
+    isDark: () => resolveEffectiveDark(),
+    themeMode: effectiveInitThemeMode,
     accentPreset: activeAccentPreset,
     motionLevel: CFG.motionLevel || 'full',
     domBus
@@ -3649,7 +3674,7 @@ function bootstrapLayer2(): void {
   const scrollAffordanceCtrl = new ScrollAffordanceController({
     enabled: true,
     isDark: isDarkInit,
-    bubbleStyle: CFG.prismBubbleStyle || 'subtle',
+    bubbleStyle: isCustomThemeOn() ? CFG.prismBubbleStyle || 'subtle' : 'subtle',
     domBus
   });
   scrollAffordanceCtrl.start();
@@ -3903,21 +3928,21 @@ function bootstrapLayer2(): void {
         branch,
         isWorktree: isWt,
         draftPreview: check.preview,
-        isDark: resolveIsDark(activeThemeMode)
+        isDark: resolveEffectiveDark()
       },
       lastBranchAnchor,
       avoidRect
     );
   };
 
-  // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕
+  // 1.2 净室鼠标互动特效 + Composer 外框极光（Aurora）任务运行态光晕（完全独立于插件自定义主题开关）
   const interactiveFx = new PrismInteractiveFx({
-    themeMode: CFG.themeMode,
+    themeMode: effectiveInitThemeMode,
     accentPreset: CFG.accentPreset,
     motionLevel: CFG.motionLevel || 'full',
     // 两个绘制层分别门控；禁用层的构造器不会挂载画布或启动监听。
-    enabled: Boolean(CFG.flags.pointerFx !== false && CFG.flags.theme && CFG.motionLevel !== 'off'),
-    auroraEnabled: Boolean(CFG.flags.composerAurora !== false && (CFG.flags.theme || CFG.flags.taskProgress) && CFG.motionLevel !== 'off'),
+    enabled: Boolean(CFG.flags.pointerFx !== false && CFG.motionLevel !== 'off'),
+    auroraEnabled: Boolean(CFG.flags.composerAurora !== false && CFG.motionLevel !== 'off'),
     auroraPlacement: CFG.flags.auroraPlacement ?? 'composer',
     auroraBreathing: CFG.flags.auroraBreathing !== false,
     auroraColorPreset: CFG.flags.auroraColorPreset ?? 'follow',
@@ -3928,7 +3953,7 @@ function bootstrapLayer2(): void {
 
   // 1.25 顶部居中轻量 Shadow DOM + Top Layer 通知栏（避开顶栏与底部输入框工具栏，支持堆叠与同组升级）
   const hostToast = new HostToastManager({
-    isDark: () => resolveIsDark(activeThemeMode),
+    isDark: () => resolveEffectiveDark(),
     accentPreset: CFG.accentPreset,
     motionLevel: CFG.motionLevel || 'full',
     getComposerEl: () => findMainComposerAndEditor(null).composer
@@ -4004,8 +4029,8 @@ function bootstrapLayer2(): void {
   // 1.28 原生「模型」选择弹框内嵌加宽版 Codex 思考等级拖动条（高对比节点 + 切档零自动关闭保活）
   if (CFG.flags.nativeEffortBar !== false) {
     const modelMenuEffort = new ModelMenuEffortIntegrator({
-      isDark: () => resolveIsDark(activeThemeMode),
-      getThemeMode: () => activeThemeMode,
+      isDark: () => resolveEffectiveDark(),
+      getThemeMode: () => resolveEffectiveThemeMode(),
       isAnimated: () => CFG.motionLevel !== 'off',
       getHostModelContext: () => {
         const liveTrigger = findLiveModelTrigger(null);
@@ -4907,7 +4932,7 @@ function bootstrapLayer2(): void {
 
     const renderPop = () => {
       if (!openPopoverKind) return;
-      const isDark = resolveIsDark(activeThemeMode);
+      const isDark = resolveEffectiveDark();
       const s = telemetry?.session ?? null;
       const modelLabel =
         (s?.modelName && s.modelName !== 'Unknown' ? s.modelName : '') ||
@@ -5243,7 +5268,7 @@ function bootstrapLayer2(): void {
       stale.remove();
     }
 
-    const isDark = resolveIsDark(activeThemeMode);
+    const isDark = resolveEffectiveDark();
     const host = document.createElement('div');
     host.id = MLAB_HOST_ID;
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483050;pointer-events:none;';
@@ -5391,7 +5416,7 @@ function bootstrapLayer2(): void {
 
   const createHoldOverlay = (triggerEl: HTMLElement) => {
     cleanupHoldOverlay(false);
-    const isDark = resolveIsDark(activeThemeMode);
+    const isDark = resolveEffectiveDark();
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     const motionAttr = CFG.motionLevel === 'off' || reducedMotion ? 'off' : 'on';
     const rect = triggerEl.getBoundingClientRect();
@@ -5565,7 +5590,7 @@ function bootstrapLayer2(): void {
     if (imeGuard.isComposing()) { imeGuard.scheduleOrRun(syncComposerAnchors); return; }
     const root = barHost.shadowRoot;
     if (!root) return;
-    const isDark = resolveIsDark(activeThemeMode);
+    const isDark = resolveEffectiveDark();
     const s = telemetry?.session;
     const hasCtx = Boolean(s && s.contextMaxTokens > 0);
     const pct = s?.contextUsagePercent ?? 0;
@@ -5752,7 +5777,7 @@ function bootstrapLayer2(): void {
     // 同一个补刷入口涵盖锚点与全部底栏，组合期间的遥测不会覆盖掉锚点刷新任务。
     if (imeGuard.isComposing()) { imeGuard.scheduleOrRun(syncComposerAnchors); return; }
     const triggers = document.querySelectorAll<HTMLElement>(buildHostSelector('modelSelectorTrigger'));
-    const isDark = resolveIsDark(activeThemeMode);
+    const isDark = resolveEffectiveDark();
     let primaryComposer: HTMLElement | null = null;
 
     // 实时监测会话切换或新建空白对话：一旦变化立刻清零并重新拉取
@@ -6039,7 +6064,7 @@ function bootstrapLayer2(): void {
     if (CFG.flags.effortSlider && CFG.flags.modelHoldHint !== false) {
       const holdHintCtrl = new ModelHoldHintController({
         isEnabled: () => Boolean(CFG.flags.effortSlider),
-        isDark: () => resolveIsDark(activeThemeMode),
+        isDark: () => resolveEffectiveDark(),
         getLocale: () => getCdpLocale(),
         isMotionEnabled: () => CFG.motionLevel !== 'off',
         isBusyOrBlocked: () =>
@@ -6884,15 +6909,15 @@ function bootstrapLayer2(): void {
   };
   if (perfCfg.domTurboEnabled || perfCfg.antiScrollJumpEnabled || perfCfg.lowSpecNoBlurMode) {
     const domTurboOptions: WithLayer2Theme<ConstructorParameters<typeof DomTurboController>[0]> = {
-      ...perfCfg, document, themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode, motionLevel: CFG.motionLevel };
+      ...perfCfg, document, themeMode: effectiveInitThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
+      isDark: () => resolveEffectiveDark(), getThemeMode: () => resolveEffectiveThemeMode(), motionLevel: CFG.motionLevel };
     domTurboCtrl = new DomTurboController(domTurboOptions);
     disposers.push(() => { domTurboCtrl?.dispose(); domTurboCtrl = null; });
   }
   if (uxCfg.quickLookEnabled && uxCfg.pathHoverPreviewEnabled !== false) {
     pathHoverPreviewCtrl = new PathHoverPreviewController({
-      themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      isDark: () => resolveIsDark(activeThemeMode), getThemeMode: () => activeThemeMode, motionLevel: CFG.motionLevel,
+      themeMode: effectiveInitThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
+      isDark: () => resolveEffectiveDark(), getThemeMode: () => resolveEffectiveThemeMode(), motionLevel: CFG.motionLevel,
       onPathLineQuickLook: async (match) => {
         const filePath = normalizeFilePath(match.path);
         const startLine = Math.max(1, match.line - 3);
@@ -6927,8 +6952,8 @@ function bootstrapLayer2(): void {
   };
   if (uxCfg.quickLookEnabled) {
     const quickLookOptions: WithLayer2Theme<ConstructorParameters<typeof QuickLookPreviewController>[0]> = {
-      themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      isDark: () => resolveIsDark(activeThemeMode), motionLevel: CFG.motionLevel,
+      themeMode: effectiveInitThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
+      isDark: () => resolveEffectiveDark(), motionLevel: CFG.motionLevel,
       onRequestPreview: previewRequest, onAddQuoteChip: addQuote,
       onOpenExternal: (req) => {
         if (req.rootDir === 'snippet') { showHostToast(cdpT('临时代码块未对应本地文件', 'Temporary code block has no local file')); return; }
@@ -7095,9 +7120,10 @@ function bootstrapLayer2(): void {
   if (uxCfg.quickSwitcherEnabled || uxCfg.sidebarBadgesEnabled || uxCfg.edgeDockEnabled || uxCfg.taxonomyEnabled || uxCfg.dragDropEnabled) {
     const restoredSnapshot = readSidebarSnapshot();
     if (restoredSnapshot) cachedSwitcherData = restoredSnapshot;
+    const effectiveInitAccent = isCustomThemeOn() ? activeAccentPreset : undefined;
     const sidebarSwitcherOptions: WithLayer2Theme<ConstructorParameters<typeof SidebarSwitcherController>[0]> = {
-      ...uxCfg, themeMode: activeThemeMode, ...(activeAccentPreset ? { accentPreset: activeAccentPreset } : {}),
-      isDark: () => resolveIsDark(activeThemeMode), motionLevel: CFG.motionLevel,
+      ...uxCfg, themeMode: effectiveInitThemeMode, ...(effectiveInitAccent ? { accentPreset: effectiveInitAccent } : {}),
+      isDark: () => resolveEffectiveDark(), motionLevel: CFG.motionLevel,
       ...(restoredSnapshot ? { initialData: restoredSnapshot } : {}),
       sidebarTreeEnabled: Boolean(uxCfg.taxonomyEnabled && uxCfg.sidebarTreeEnabled !== false),
       sidebarForkTreeEnabled: uxCfg.sidebarForkTreeEnabled !== false,
@@ -7229,9 +7255,12 @@ function bootstrapLayer2(): void {
     nextStreamInkFade?: boolean,
     nextWallpaperPreset?: PluginSettings['appearance']['wallpaperPreset'],
     nextWallpaperOpacity?: number,
-    nextAuroraStrokeWidth?: number
+    nextAuroraStrokeWidth?: number,
+    nextCustomThemeEnabled?: boolean
   ) => {
     if (disposed) return;
+    const customThemeChanged =
+      nextCustomThemeEnabled !== undefined && Boolean(nextCustomThemeEnabled) !== Boolean(CFG.customThemeEnabled);
     const themeChanged = nextThemeMode !== undefined && nextThemeMode !== activeThemeMode;
     const accentChanged = nextAccentPreset !== undefined && nextAccentPreset !== activeAccentPreset;
     const cornerChanged = nextCornerStyle !== undefined && nextCornerStyle !== CFG.cornerStyle;
@@ -7243,6 +7272,7 @@ function bootstrapLayer2(): void {
       (nextWallpaperPreset !== undefined && nextWallpaperPreset !== CFG.wallpaperPreset) ||
       (nextWallpaperOpacity !== undefined && nextWallpaperOpacity !== CFG.wallpaperOpacity);
     const strokeChanged = nextAuroraStrokeWidth !== undefined && nextAuroraStrokeWidth !== CFG.auroraStrokeWidth;
+    if (nextCustomThemeEnabled !== undefined) CFG.customThemeEnabled = Boolean(nextCustomThemeEnabled);
     if (nextThemeMode !== undefined) activeThemeMode = nextThemeMode;
     if (nextAccentPreset !== undefined) activeAccentPreset = nextAccentPreset;
     if (nextCornerStyle !== undefined) CFG.cornerStyle = nextCornerStyle;
@@ -7257,20 +7287,22 @@ function bootstrapLayer2(): void {
     CFG.accentPreset = activeAccentPreset;
     const applyCoreThemeUpdate = () => {
       const hostOverlay = detectHostPluginThemeOverlay(document);
-      const overlayActive = activeThemeMode !== 'host' && Boolean(CFG.flags.theme) && hostOverlay.active;
+      const customOn = isCustomThemeOn();
+      const hostThemeApplied = isHostThemeApplied();
+      const overlayActive = hostThemeApplied && activeThemeMode !== 'host' && hostOverlay.active;
       const overlayYieldChanged = overlayActive !== hostOverlayYielded;
       hostOverlayYielded = overlayActive;
       const nextHostWallpaper = Boolean(hostOverlay.hasWallpaper);
       const hostWallpaperChanged = nextHostWallpaper !== hostWallpaperYielded;
       hostWallpaperYielded = nextHostWallpaper;
-      const effectiveThemeMode: PrismThemeMode = overlayActive ? 'host' : activeThemeMode;
+      const effectiveThemeMode: PrismThemeMode = resolveEffectiveThemeMode();
 
-      // 先还原上次覆盖，再采集新主题的恢复快照；切回宿主或礼让官方插件主题覆盖层时不残留旧暗亮类。
-      if (themeChanged || overlayYieldChanged || force) {
+      // 先还原上次覆盖，再采集新主题的恢复快照；关掉自定义主题或礼让官方主题覆盖层时不残留旧暗亮类。
+      if (customThemeChanged || themeChanged || overlayYieldChanged || force) {
         applyingPrismTheme = true;
         try {
           restoreBodyTheme();
-          restoreBodyTheme = syncHostBodyThemeClass(effectiveThemeMode, CFG.flags.theme);
+          restoreBodyTheme = syncHostBodyThemeClass(effectiveThemeMode, hostThemeApplied);
         } finally {
           applyingPrismTheme = false;
         }
@@ -7278,6 +7310,7 @@ function bootstrapLayer2(): void {
       const nextDark = resolveIsDark(effectiveThemeMode);
       if (
         !force &&
+        !customThemeChanged &&
         !themeChanged &&
         !overlayYieldChanged &&
         !hostWallpaperChanged &&
@@ -7294,7 +7327,16 @@ function bootstrapLayer2(): void {
         return;
       }
       lastThemeDark = nextDark;
-      styleEl.textContent = buildHostSafeCss(nextDark, CFG.flags.theme, effectiveThemeMode, activeAccentPreset, CFG.cornerStyle, CFG.ambientIntensity) + polishCss;
+      styleEl.textContent =
+        buildHostSafeCss(
+          nextDark,
+          hostThemeApplied,
+          effectiveThemeMode,
+          activeAccentPreset,
+          CFG.cornerStyle,
+          CFG.ambientIntensity,
+          customOn
+        ) + polishCss;
       refreshSurfacePolish(nextDark);
       streamInkCtrl.updateOptions({
         enabled: CFG.streamInkFade !== false,
@@ -7303,7 +7345,7 @@ function bootstrapLayer2(): void {
       });
       bindLatestAgentResponseForInk();
       wallpaperCtrl.updateOptions({
-        preset: hostOverlay.hasWallpaper ? 'none' : CFG.wallpaperPreset || 'none',
+        preset: !customOn || hostOverlay.hasWallpaper ? 'none' : CFG.wallpaperPreset || 'none',
         opacityPercent: CFG.wallpaperOpacity ?? 16,
         isDark: nextDark
       });
@@ -7314,8 +7356,9 @@ function bootstrapLayer2(): void {
         cornerStyle: CFG.cornerStyle,
         ambientIntensity: CFG.ambientIntensity,
         motionLevel: CFG.motionLevel || 'full',
-        enabled: Boolean(CFG.flags.theme !== false)
+        enabled: customOn && Boolean(CFG.flags.theme !== false)
       });
+      if (!customOn) restoreNativeHomeWelcome();
       for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
         const style = bar.shadowRoot?.querySelector('style');
         if (style) style.textContent = buildInlineBarShadowCss(nextDark);
@@ -7324,7 +7367,7 @@ function bootstrapLayer2(): void {
       scrollAffordanceCtrl.updateOptions({
         enabled: true,
         isDark: nextDark,
-        bubbleStyle: CFG.prismBubbleStyle || 'subtle'
+        bubbleStyle: customOn ? CFG.prismBubbleStyle || 'subtle' : 'subtle'
       });
       mascotStage?.updateOptions({ isDark: nextDark });
       interactiveFx.updateTheme({
@@ -7332,28 +7375,37 @@ function bootstrapLayer2(): void {
         accentPreset: activeAccentPreset,
         ...(CFG.auroraStrokeWidth !== undefined ? { auroraStrokeWidth: CFG.auroraStrokeWidth } : {})
       });
-      const themeOptions = { themeMode: effectiveThemeMode, ...(activeAccentPreset !== undefined ? { accentPreset: activeAccentPreset } : {}) };
+      const effectiveAccent = customOn ? activeAccentPreset : undefined;
+      const themeOptions = { themeMode: effectiveThemeMode, ...(effectiveAccent !== undefined ? { accentPreset: effectiveAccent } : { accentPreset: undefined }) };
       syncControllerTheme(domTurboCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(turnStatsCtrl, { ...themeOptions, isDark: () => nextDark });
       syncControllerTheme(pathHoverPreviewCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(quickLookCtrl, { ...themeOptions, isDark: nextDark });
       syncControllerTheme(sidebarSwitcherCtrl, { ...themeOptions, isDark: nextDark });
-      ctxMenuCtrl?.updateTheme({ themeMode: effectiveThemeMode, isDark: nextDark, accentPreset: activeAccentPreset });
+      ctxMenuCtrl?.updateTheme({ themeMode: effectiveThemeMode, isDark: nextDark, accentPreset: effectiveAccent });
       if (openPopoverHost && refreshOpenPopover) refreshOpenPopover();
     };
-    if (themeChanged) {
+    if (themeChanged || customThemeChanged) {
       runRadialThemeTransition(applyCoreThemeUpdate, { motionLevel: CFG.motionLevel || 'full' });
     } else {
       applyCoreThemeUpdate();
     }
   };
 
-  // 监听器全程保留：宿主模式即时同步深浅变化，非宿主模式在检测到官方插件主题覆盖层（v2.38+ overlay）时自动礼让并在退出后自动还原。
+  // 监听器全程保留：关闭自定义主题或宿主模式下即时同步宿主原生 /theme 深浅与主色变化，非宿主模式遇到官方覆盖层时自动礼让。
   const syncHostDarkTheme = () => {
     if (disposed || applyingPrismTheme) return;
     const overlayNow = detectHostPluginThemeOverlay(document);
-    if (activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper) {
+    if (!isCustomThemeOn() || activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper) {
       syncLayer2ThemeState();
+      if (resolveEffectiveThemeMode() === 'host') {
+        const sampledPrimary = typeof sampleHostThemePrimaryRgb === 'function' ? sampleHostThemePrimaryRgb(document) : null;
+        const nextPrimaryKey = Array.isArray(sampledPrimary) ? sampledPrimary.join(',') : '';
+        if (nextPrimaryKey !== lastHostPrimaryKey) {
+          lastHostPrimaryKey = nextPrimaryKey;
+          interactiveFx.updateTheme({ themeMode: 'host', accentPreset: activeAccentPreset });
+        }
+      }
     }
   };
   const themeObs = new MutationObserver(syncHostDarkTheme);
@@ -7401,8 +7453,8 @@ function bootstrapLayer2(): void {
   // 5. Shadow DOM 隔离的右键菜单（双区增强关闭时，仍保留侧边栏分区树显式右键菜单）
   if (CFG.flags.contextMenuBtw || uxCfg.taxonomyEnabled) {
     ctxMenuCtrl = new PrismContextMenuController({
-      isDark: () => resolveIsDark(activeThemeMode),
-      themeMode: () => activeThemeMode,
+      isDark: () => resolveEffectiveDark(),
+      themeMode: () => resolveEffectiveThemeMode(),
       accentPreset: () => activeAccentPreset,
       installedApps: CFG.installedApps ?? [],
       // 在每次打开菜单时读取配置，兼容旧客户端未提供能力标志的情况。
@@ -7559,7 +7611,8 @@ function bootstrapLayer2(): void {
         action.streamInkFade,
         action.wallpaperPreset,
         action.wallpaperOpacity,
-        action.auroraStrokeWidth
+        action.auroraStrokeWidth,
+        action.customThemeEnabled
       );
       return { ok: true, message: 'theme_updated' };
     }
