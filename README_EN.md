@@ -5,12 +5,12 @@
   <p><em>合规、双层解耦的 Google Antigravity 全能光学工作台、安全护栏与提速插件套件</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.6.0-0ea5e9.svg?style=flat-square" alt="Version: v0.6.0" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.7.0-0ea5e9.svg?style=flat-square" alt="Version: v0.7.0" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
     <img src="https://img.shields.io/badge/Compliance-Zero%20Binary%20Patch-10b981.svg?style=flat-square" alt="Zero Binary Patch" />
-    <img src="https://img.shields.io/badge/Themes-21%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="21 Light & Dark Themes" />
+    <img src="https://img.shields.io/badge/Themes-24%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="24 Light & Dark Themes" />
     <img src="https://img.shields.io/badge/i18n-EN%20%7C%20简%20%7C%20繁%20%2B%20Custom-8b5cf6.svg?style=flat-square" alt="i18n" />
   </p>
 

@@ -5,12 +5,12 @@
   <p><em>A compliant, dual-layer all-in-one optical prism workbench, quota/burn/context telemetry suite, Phase 12 workspace &amp; input toolkit, workflow guardrails, and coding acceleration bridge for Google Antigravity.</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.6.0-0ea5e9.svg?style=flat-square" alt="Version: v0.6.0" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.7.0-0ea5e9.svg?style=flat-square" alt="Version: v0.7.0" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
     <img src="https://img.shields.io/badge/Compliance-Zero%20Binary%20Patch-10b981.svg?style=flat-square" alt="Zero Binary Patch" />
-    <img src="https://img.shields.io/badge/Themes-21%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="21 Light & Dark Themes" />
+    <img src="https://img.shields.io/badge/Themes-24%20Light%20%26%20Dark-a78bfa.svg?style=flat-square" alt="24 Light & Dark Themes" />
     <img src="https://img.shields.io/badge/i18n-简%20%7C%20繁%20%7C%20EN%20%2B%20Custom-8b5cf6.svg?style=flat-square" alt="i18n" />
   </p>
 
@@ -242,12 +242,12 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
   - **划词引用托盘**：选中代码或日志自动收集带行号与 Token 估算的引用胶囊，一键插入输入框；
   - **`;;` 常用片段库**：输入 `;;` 触发实时模糊联想，支持全局/项目级作用域与 `{{file}}` 等动态占位符；
   - **提示词发送队列**：长任务跑动期间随时排队编排多条后续指令，支持调序、编辑与安全确认/空闲连发。
-- **21 套深浅与扁平主题 & 跨平台双区右键**：10 浅 + 10 暗 + 跟随系统（含多套零光晕极简扁平主题）、5 档强调色、3 档动效、鼠标光尘拖尾、DOM Turbo 防滚动跳动优化、跨平台安全文件/对话双区右键菜单（全程 `execFile` 参数数组）与顶部居中防遮挡同组升级 Toast。
+- **24 套深浅、扁平与元素主题 & 跨平台双区右键**：11 浅 + 12 暗 + 跟随系统（含多套零光晕极简扁平主题与致敬 `OrangeOrcaDraws/gemini-chan-theme` 的三套元素配色，并支持一键导出官方原生 `/theme` 插件）、5 档强调色、3 档动效、鼠标光尘拖尾、DOM Turbo 防滚动跳动优化、跨平台安全文件/对话双区右键菜单（全程 `execFile` 参数数组）与顶部居中防遮挡同组升级 Toast。
 
 <details>
-<summary>🎨 展开查看全部 21 套视觉主题、9 种上下文可视化与 9 种桌面萌宠明细</summary>
+<summary>🎨 展开查看全部 24 套视觉主题、9 种上下文可视化与 9 种桌面萌宠明细</summary>
 
-#### 21 套深浅视觉主题（10 浅色 + 10 暗色 + 1 自适应）
+#### 24 套深浅视觉主题（11 浅色 + 12 暗色 + 1 自适应）
 | 主题 ID | 中文名 | English Name | 色系风格 |
 | :--- | :--- | :--- | :--- |
 | `crystal` | 冰川琉璃 | Glacier Quartz | 浅色 · 通透冷白冰蓝 |
@@ -260,6 +260,7 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | `solarized-light` | 日光暖沙 | Solarized Light | 浅色 · 扁平 · Solarized 科学护眼暖沙 |
 | `stone-light` | 暖石素雅 | Warm Stone | 浅色 · 扁平 · 温润暖石白与克制暖陶 |
 | `mono-light` | 素白极简 | Minimal White | 浅色 · 扁平 · 纯净黑白灰单色极简 |
+| `gemini-helium` | 双子氦雾 | Gemini Helium | 浅色 · `02 He` 清透晨雾灰与极光蓝 |
 | `obsidian` | 星蚀曜石 | Eclipse Obsidian | 暗色 · 冷石墨旗舰暗色（默认） |
 | `pine` | 松烟墨韵 | Smoky Pine | 暗色 · 低蓝光暖炭护眼 |
 | `aurora` | 极光幻境 | Aurora Borealis | 暗色 · 深蓝夜幕流动光带 |
@@ -270,6 +271,8 @@ https://github.com/user-attachments/assets/222dd29a-1db7-4c14-a524-e68b9ab105e9
 | `one-dark` | 原子暗夜 | One Dark | 暗色 · 扁平 · One Dark 中灰耐看经典 |
 | `github-dark` | 简黑原典 | GitHub Dark | 暗色 · 扁平 · GitHub Primer 深墨蓝 |
 | `mono-dark` | 纯墨极简 | Minimal Ink | 暗色 · 扁平 · 纯净黑白灰单色极简 |
+| `gemini-carbon` | 双子碳墨 | Gemini Carbon | 暗色 · `06 C` 低眩光深炭灰与暖金钴蓝 |
+| `gemini-neon` | 双子霓虹 | Gemini Neon | 暗色 · `10 Ne` 深靛炭灰与珊瑚霓虹紫 |
 | `host` | 跟随系统 | Follow System | 自适应当前主界面明暗 |
 
 #### 9 种实时光学上下文可视化
@@ -339,7 +342,7 @@ flowchart LR
 
 ```text
 agy-prism-suite/
-├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.6.0）
+├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.7.0）
 ├── mcp_config.json                # MCP Servers 注册配置（prism + fast 急加载）
 ├── hooks.json                     # 四合一官方 Hooks 配置（SessionStart / PreInvocation / PreToolUse / Stop）
 ├── CHANGELOG.md                   # 版本更新日志单一事实源（供一键检查更新与 GitHub Releases 消费）
@@ -368,7 +371,7 @@ agy-prism-suite/
 │   ├── mcp/                       # MCP 协议服务端、agy-fast 开关代理桥接与工具定义
 │   ├── cdp-layer/                 # Layer 2 解耦 Sidecar、Shadow DOM 客户端、四大弹框、Codex 思考条、极光与特效、9 萌宠、Phase 12 空间/输入套件、双区右键、温和重启器
 │   ├── cli/                       # 上游 agy-fast 原子同步 CLI & <20ms 原生光学 StatusLine HUD
-│   └── shared/                    # 公共类型、设置校验、21 套主题目录、极光预设、场景预设、118 元素目录、安全与跨平台工具
+│   └── shared/                    # 公共类型、设置校验、24 套主题目录、极光预设、场景预设、118 元素目录、安全与跨平台工具
 └── tests/                         # 949 项 Node 原生测试套件（合规红线门禁、Phase 6–12、自更新、发版、多语言与全链路回归）
 ```
 
