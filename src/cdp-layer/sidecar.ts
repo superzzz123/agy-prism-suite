@@ -48,13 +48,13 @@ import {
   normalizeTaxonomyProjectArgs,
   normalizeWorkspacePathKey
 } from '../core/taxonomy-project-resolver.js';
-import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
+import { clearGitWorktreeCache, resolveGitWorktreeInfo, scanProjectWorkspaceRepos } from '../core/git-worktree.js';
 import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
 import { checkPluginUpdateIfDue } from '../core/self-update.js';
-import type { AutoTitleEffort, ConversationRunState, FileQuickLookMode, Layer2StatusInfo, MascotSpecies, PluginSettings, PluginUpdateNotice, QuoteChipItem, RadarSessionState, SessionListItem, SessionMetaOverride, SessionTaxonomyStore } from '../shared/types.js';
+import type { AutoTitleEffort, ConversationRunState, FileQuickLookMode, InlineBarItemsSettings, Layer2StatusInfo, MascotSpecies, PluginSettings, PluginUpdateNotice, QuoteChipItem, RadarSessionState, SessionGitContextPayload, SessionListItem, SessionMetaOverride, SessionTaxonomyStore } from '../shared/types.js';
 import { formatManualLaunchCommand, resetRelaunchGuard, triggerHostRelaunchForCdp } from './host-relauncher.js';
 
 interface RecentEmptySessionRecord {
@@ -362,6 +362,7 @@ const connectingTargets = new Set<string>();
 let lastSettingsFingerprint = '';
 let lastHotAppearanceFingerprint = '';
 let lastHotAuroraFingerprint = '';
+let lastHotInlineBarFingerprint = '';
 let stopSettingsWatcher: (() => void) | null = null;
 let stopTaxonomyWatcher: (() => void) | null = null;
 let lastPushedTaxonomyStamp = '';
@@ -516,8 +517,15 @@ export function computeSettingsFingerprint(settings: PluginSettings): string {
     auroraStrokeWidth,
     ...structuralAppearance
   } = settings.appearance;
-  // 流光呼吸与配色、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
-  const { auroraBreathing, auroraColorPreset, auroraCustomColors, ...structuralL2 } = settings.layer2Cdp;
+  // 流光呼吸与配色、底栏展示项开关、界面语言切换均支持零闪屏热更新，不纳入结构重注指纹。
+  const {
+    auroraBreathing,
+    auroraColorPreset,
+    auroraCustomColors,
+    inlineBarItems: _hotInlineBarItems,
+    taskProgress: _hotTaskProgress,
+    ...structuralL2
+  } = settings.layer2Cdp;
   let clientBundleSig = '';
   try {
     const st = statSync(resolveClientBundlePath());
@@ -563,6 +571,13 @@ export function computeHotAuroraFingerprint(settings: PluginSettings): string {
     auroraBreathing: settings.layer2Cdp.auroraBreathing,
     auroraColorPreset: settings.layer2Cdp.auroraColorPreset,
     auroraCustomColors: settings.layer2Cdp.auroraCustomColors
+  });
+}
+
+export function computeHotInlineBarFingerprint(settings: PluginSettings): string {
+  return JSON.stringify({
+    taskProgress: settings.layer2Cdp.taskProgress,
+    inlineBarItems: settings.layer2Cdp.inlineBarItems
   });
 }
 
@@ -881,10 +896,18 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
             activeSubagentCount: subagentAgg?.runningCount ?? 0
           })
         : session;
-    const sessionWorkspaceDir = !isNewChat && targetCid
-      ? analyticsService.resolveSessionWorkspaceDir(targetCid)
-      : null;
-    const gitContext = buildSessionGitContext(sessionWorkspaceDir);
+    if (forceRefresh) clearGitWorktreeCache();
+    const sessionWs: { projectLabel?: string; dirs: string[] } = !isNewChat && targetCid
+      ? (typeof analyticsService.resolveSessionWorkspaceDirs === 'function'
+          ? analyticsService.resolveSessionWorkspaceDirs(targetCid)
+          : (() => {
+              const single = analyticsService.resolveSessionWorkspaceDir(targetCid);
+              return { dirs: single ? [single] : [] };
+            })())
+      : { dirs: [] };
+    const gitContext = buildSessionWorkspaceGitContext(sessionWs.dirs, {
+      projectName: sessionWs.projectLabel
+    });
     const payload = JSON.stringify({
       fetchedAtMs: quota.fetchedAtMs,
       quotaState: quota.state,
@@ -1272,14 +1295,30 @@ export function buildSessionGitContext(dirPath: string | null | undefined): {
   };
 }
 
+/** 基于当前会话所属项目的全部工作区目录构建多仓库 / 文件夹与分支摘要（含单汇总目录一级子仓库补探） */
+export function buildSessionWorkspaceGitContext(
+  dirs: readonly string[] | null | undefined,
+  options?: { projectName?: string }
+): SessionGitContextPayload | null {
+  return scanProjectWorkspaceRepos(dirs, options);
+}
+
 function bridgeWorkspaceRoots(ctx: Layer2BridgeDispatchContext, conversationId?: string): string[] {
   const analytics = ctx.analyticsService ?? analyticsService;
-  const sessionDir = analytics.resolveSessionWorkspaceDir(conversationId);
-  const wtInfo = sessionDir ? resolveGitWorktreeInfo(sessionDir) : null;
-  const mainRepoDir = wtInfo?.isWorktree && wtInfo.mainRepoPath ? wtInfo.mainRepoPath : null;
+  const sessionDirs = typeof analytics.resolveSessionWorkspaceDirs === 'function'
+    ? analytics.resolveSessionWorkspaceDirs(conversationId).dirs
+    : (() => {
+        const single = analytics.resolveSessionWorkspaceDir(conversationId);
+        return single ? [single] : [];
+      })();
+  const mainRepoDirs: string[] = [];
+  for (const dir of sessionDirs) {
+    const wtInfo = resolveGitWorktreeInfo(dir);
+    if (wtInfo?.isWorktree && wtInfo.mainRepoPath) mainRepoDirs.push(wtInfo.mainRepoPath);
+  }
   const raw = [
-    sessionDir,
-    mainRepoDir,
+    ...sessionDirs,
+    ...mainRepoDirs,
     ...analytics.listRecentWorkspaces(12).map((item) => item.path),
     process.cwd()
   ].filter((p): p is string => Boolean(p));
@@ -2024,6 +2063,45 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         });
         return;
       }
+      case 'update_inline_bar_items': {
+        const uiLocale = resolvePluginUiLocale();
+        const rawItems =
+          body.items && typeof body.items === 'object' && !Array.isArray(body.items)
+            ? (body.items as Record<string, unknown>)
+            : null;
+        if (!rawItems) {
+          throw new Error(pickLocaleText(uiLocale, '无效的底栏配置参数', 'Invalid inline bar items payload'));
+        }
+        const cur = loadSettings(storageDir).layer2Cdp.inlineBarItems;
+        const nextItems: InlineBarItemsSettings = {
+          context: typeof rawItems.context === 'boolean' ? rawItems.context : cur.context,
+          speed: typeof rawItems.speed === 'boolean' ? rawItems.speed : cur.speed,
+          tokens: typeof rawItems.tokens === 'boolean' ? rawItems.tokens : cur.tokens,
+          task: typeof rawItems.task === 'boolean' ? rawItems.task : cur.task,
+          repos: typeof rawItems.repos === 'boolean' ? rawItems.repos : cur.repos
+        };
+        if (!nextItems.context && !nextItems.speed && !nextItems.tokens && !nextItems.task && !nextItems.repos) {
+          const msg = pickLocaleText(
+            uiLocale,
+            '至少保留 1 项显示；如需隐藏整条底栏请关闭「对话统计胶囊」总开关',
+            'Keep at least 1 item visible; disable "Chat telemetry pills" in Settings to hide the whole bar'
+          );
+          reply({ type: 'inline_bar_items_result', ok: false, error: msg, inlineBarItems: cur });
+          toast(msg);
+          return;
+        }
+        const saved = saveSettings(storageDir, {
+          layer2Cdp: {
+            inlineBarItems: nextItems,
+            taskProgress: nextItems.task
+          }
+        });
+        reply({ type: 'inline_bar_items_result', ok: true, inlineBarItems: saved.layer2Cdp.inlineBarItems });
+        if (storageDir === dataDir) {
+          syncSettings();
+        }
+        return;
+      }
       case 'dismiss_plugin_update': {
         const verId = typeof body.versionId === 'string' ? body.versionId.trim().slice(0, 64) : '';
         if (verId) {
@@ -2096,6 +2174,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'quote_session_summary': reply({ type: 'quote_session_summary_result', ...failed }); break;
       case 'session_action': toast(error); if (body.requestId !== undefined) reply({ type: 'session_action_result', ...failed }); break;
       case 'create_conversation': toast(error); reply({ type: 'create_conversation_result', ...failed }); break;
+      case 'update_inline_bar_items': toast(error); reply({ type: 'inline_bar_items_result', ...failed }); break;
       case 'home_studio_stats': reply({ type: 'home_studio_stats_result', data: failed }); break;
       default: toast(error);
     }
@@ -2539,9 +2618,11 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
   const fp = computeSettingsFingerprint(settings);
   const hotFp = computeHotAppearanceFingerprint(settings);
   const hotAuroraFp = computeHotAuroraFingerprint(settings);
+  const hotInlineBarFp = computeHotInlineBarFingerprint(settings);
   const structuralChanged = !!lastSettingsFingerprint && lastSettingsFingerprint !== fp;
   const hotThemeChanged = !!lastHotAppearanceFingerprint && lastHotAppearanceFingerprint !== hotFp;
   const hotAuroraChanged = !!lastHotAuroraFingerprint && lastHotAuroraFingerprint !== hotAuroraFp;
+  const hotInlineBarChanged = !!lastHotInlineBarFingerprint && lastHotInlineBarFingerprint !== hotInlineBarFp;
   if (!settings.layer2Cdp.enabled) {
     if (activeSessions.size > 0) detachAll();
     // 无文件名的平台事件也可能来自状态文件，配置未变时不回写，避免监听器自激循环。
@@ -2555,7 +2636,7 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
     }
   } else if (structuralChanged) {
     if (activeSessions.size > 0) detachAll();
-  } else if (hotThemeChanged || hotAuroraChanged) {
+  } else if (hotThemeChanged || hotAuroraChanged || hotInlineBarChanged) {
     for (const [targetId, session] of activeSessions.entries()) {
       const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
       try {
@@ -2593,6 +2674,18 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
             silent: true
           });
         }
+        if (hotInlineBarChanged) {
+          session.send('Runtime.evaluate', {
+            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
+              type: 'inline_bar_updated',
+              docGen: session.docGen,
+              taskProgress: settings.layer2Cdp.taskProgress,
+              inlineBarItems: settings.layer2Cdp.inlineBarItems
+            })})`,
+            ...ctxArg,
+            silent: true
+          });
+        }
       } catch {
         // 单窗口 WebSocket 异常不得中断其余健康窗口的热更新广播
       }
@@ -2603,6 +2696,7 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
           lastSettingsFingerprint !== fp ||
           lastHotAppearanceFingerprint !== hotFp ||
           lastHotAuroraFingerprint !== hotAuroraFp ||
+          lastHotInlineBarFingerprint !== hotInlineBarFp ||
           activeSessions.get(targetId) !== session
         ) return;
         try { session.refreshInjectSource(settings); }
@@ -2613,6 +2707,7 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
   lastSettingsFingerprint = fp;
   lastHotAppearanceFingerprint = hotFp;
   lastHotAuroraFingerprint = hotAuroraFp;
+  lastHotInlineBarFingerprint = hotInlineBarFp;
   return { settings, structuralChanged };
 }
 

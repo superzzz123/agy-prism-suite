@@ -2,9 +2,10 @@
 // 严格遵守安全边界：仅执行只读文件探测与固定参数数组 execFileSync('git', ...)，绝不拼接 shell 命令。
 
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import type { ProjectWorkspaceRepoEntry, SessionGitContextPayload } from '../shared/types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,8 +55,22 @@ interface CacheEntry {
 }
 
 const INFO_CACHE = new Map<string, CacheEntry>();
+const SUBREPO_CACHE = new Map<string, { expiresAtMs: number; entries: ProjectWorkspaceRepoEntry[] }>();
 const INFO_CACHE_TTL_MS = 5000;
 const INFO_CACHE_MAX = 256;
+const SUBREPO_SCAN_MAX_CHILDREN = 128;
+const SUBREPO_SCAN_MAX_REPOS = 32;
+const SUBREPO_SKIP_NAMES = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'out',
+  'coverage',
+  '__pycache__',
+  'venv',
+  'vendor'
+]);
 
 function normalizePathSafe(p: string): string {
   const abs = resolve(p);
@@ -210,9 +225,205 @@ export function resolveGitWorktreeInfo(dirPath: string): GitWorktreeInfo | null 
   return info;
 }
 
-/** 清理缓存（主要供单测使用）。 */
+/** 清理缓存（主要供单测及手动刷新使用）。 */
 export function clearGitWorktreeCache(): void {
   INFO_CACHE.clear();
+  SUBREPO_CACHE.clear();
+}
+
+/**
+ * 仅检查目录本身是否存在 `.git` 标记（不向上回溯），用于汇总父目录一级子仓库探测。
+ */
+function resolveDirectGitRepoInfo(dirPath: string): GitWorktreeInfo | null {
+  const clean = typeof dirPath === 'string' ? dirPath.trim() : '';
+  if (!clean || clean.includes('\0') || !isAbsolute(clean)) return null;
+  const dotGitPath = join(clean, '.git');
+  try {
+    const st = lstatSync(dotGitPath);
+    if (st.isSymbolicLink()) return null;
+    if (st.isDirectory()) {
+      const repoRoot = normalizePathSafe(clean);
+      const { branch, headCommit } = parseHeadFile(dotGitPath);
+      return {
+        isGitRepo: true,
+        isWorktree: false,
+        worktreePath: repoRoot,
+        mainRepoPath: repoRoot,
+        worktreeName: '',
+        branch,
+        headCommit
+      };
+    }
+    if (st.isFile()) {
+      const content = readFileSync(dotGitPath, 'utf8');
+      const match = content.match(/^\s*gitdir:\s*(.+?)\s*$/m);
+      if (!match || !match[1]) return null;
+      const resolvedGitDir = normalizePathSafe(resolve(clean, match[1].trim()));
+      const commonGitDir = resolveCommonGitDir(resolvedGitDir);
+      const isWorktree =
+        commonGitDir !== resolvedGitDir &&
+        (basename(dirname(resolvedGitDir)) === 'worktrees' || existsSync(join(resolvedGitDir, 'commondir')));
+      const mainRepoPath =
+        basename(commonGitDir) === '.git' ? normalizePathSafe(dirname(commonGitDir)) : normalizePathSafe(clean);
+      const worktreePath = normalizePathSafe(clean);
+      const { branch, headCommit } = parseHeadFile(resolvedGitDir);
+      return {
+        isGitRepo: true,
+        isWorktree: isWorktree && mainRepoPath !== worktreePath,
+        worktreePath,
+        mainRepoPath,
+        worktreeName: isWorktree ? basename(resolvedGitDir) : '',
+        branch,
+        headCommit
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 扫描单个非 Git 汇总父目录的一级直接子目录，识别其中的 Git 仓库/Worktree（只读、零子进程、5s 缓存）。
+ */
+function scanDirectChildGitRepos(parentDir: string): ProjectWorkspaceRepoEntry[] {
+  const realParent = normalizePathSafe(parentDir);
+  const now = Date.now();
+  const cached = SUBREPO_CACHE.get(realParent);
+  if (cached && cached.expiresAtMs > now) {
+    return cached.entries;
+  }
+  const entries: ProjectWorkspaceRepoEntry[] = [];
+  try {
+    const dirents = readdirSync(realParent, { withFileTypes: true });
+    let scanned = 0;
+    for (const dirent of dirents) {
+      if (scanned >= SUBREPO_SCAN_MAX_CHILDREN || entries.length >= SUBREPO_SCAN_MAX_REPOS) break;
+      const name = dirent.name;
+      if (!name || name.startsWith('.') || SUBREPO_SKIP_NAMES.has(name.toLowerCase())) continue;
+      if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
+      scanned += 1;
+      const childPath = join(realParent, name);
+      const info = resolveDirectGitRepoInfo(childPath);
+      if (!info || !info.isGitRepo) continue;
+      entries.push({
+        name,
+        path: info.worktreePath,
+        isGitRepo: true,
+        branch: info.branch,
+        headCommit: info.headCommit,
+        isWorktree: info.isWorktree,
+        ...(info.worktreeName ? { worktreeName: info.worktreeName } : {}),
+        repoName: basename(info.mainRepoPath || info.worktreePath),
+        kind: 'subrepo'
+      });
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    // 目录不可读时静默返回空列表
+  }
+  if (SUBREPO_CACHE.size >= INFO_CACHE_MAX) {
+    const oldest = SUBREPO_CACHE.keys().next().value;
+    if (oldest) SUBREPO_CACHE.delete(oldest);
+  }
+  SUBREPO_CACHE.set(realParent, { expiresAtMs: now + INFO_CACHE_TTL_MS, entries });
+  return entries;
+}
+
+/**
+ * 构建当前会话所属项目的文件夹（仓库）与 Git 分支完整摘要：
+ * - 多目录项目：完整列出全部挂载文件夹及各自 Git 分支 / Worktree 状态（非 Git 目录亦保留并标注）；
+ * - 单目录项目且目录本身非 Git 仓库：自动补探一级直接子目录中的 Git 仓库。
+ */
+export function scanProjectWorkspaceRepos(
+  dirs: readonly string[] | null | undefined,
+  options?: { projectName?: string }
+): SessionGitContextPayload | null {
+  if (!Array.isArray(dirs) || dirs.length === 0) return null;
+  const seen = new Set<string>();
+  const validDirs: string[] = [];
+  for (const raw of dirs) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean || clean.includes('\0') || !isAbsolute(clean)) continue;
+    try {
+      if (!lstatSync(clean).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const norm = normalizePathSafe(clean);
+    const key = process.platform === 'win32' || process.platform === 'darwin' ? norm.toLowerCase() : norm;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    validDirs.push(clean);
+  }
+  if (validDirs.length === 0) return null;
+
+  const toWorkspaceEntry = (dir: string): ProjectWorkspaceRepoEntry => {
+    const info = resolveGitWorktreeInfo(dir);
+    const folderName = basename(dir) || dir;
+    if (info && info.isGitRepo) {
+      return {
+        name: folderName,
+        path: dir,
+        isGitRepo: true,
+        branch: info.branch,
+        headCommit: info.headCommit,
+        isWorktree: info.isWorktree,
+        ...(info.worktreeName ? { worktreeName: info.worktreeName } : {}),
+        repoName: basename(info.mainRepoPath || info.worktreePath),
+        kind: 'workspace'
+      };
+    }
+    return {
+      name: folderName,
+      path: dir,
+      isGitRepo: false,
+      branch: '',
+      headCommit: '',
+      isWorktree: false,
+      repoName: folderName,
+      kind: 'workspace'
+    };
+  };
+
+  let workspaces: ProjectWorkspaceRepoEntry[];
+  let scannedSubrepos = false;
+  if (validDirs.length === 1) {
+    const primary = toWorkspaceEntry(validDirs[0]);
+    if (primary.isGitRepo) {
+      workspaces = [primary];
+    } else {
+      const subrepos = scanDirectChildGitRepos(validDirs[0]);
+      if (subrepos.length > 0) {
+        workspaces = subrepos;
+        scannedSubrepos = true;
+      } else {
+        workspaces = [primary];
+      }
+    }
+  } else {
+    workspaces = validDirs.map(toWorkspaceEntry);
+  }
+
+  const primaryGit = workspaces.find((item) => item.isGitRepo && item.branch) ?? workspaces.find((item) => item.isGitRepo) ?? null;
+  const primaryAny = primaryGit ?? workspaces[0];
+  const gitRepoCount = workspaces.filter((item) => item.isGitRepo).length;
+  const fallbackProjectName = validDirs.length === 1 ? (basename(validDirs[0]) || validDirs[0]) : (primaryAny?.name || '');
+  const projectName = options?.projectName?.trim() || fallbackProjectName;
+
+  return {
+    branch: primaryGit?.branch ?? '',
+    isWorktree: Boolean(primaryGit?.isWorktree),
+    ...(primaryGit?.worktreeName ? { worktreeName: primaryGit.worktreeName } : {}),
+    repoName: primaryAny?.repoName || primaryAny?.name || '',
+    worktreePath: primaryAny?.path || validDirs[0],
+    projectName,
+    ...(validDirs.length === 1 ? { rootDir: validDirs[0] } : {}),
+    workspaces,
+    totalCount: workspaces.length,
+    gitRepoCount,
+    scannedSubrepos
+  };
 }
 
 /**

@@ -38,6 +38,7 @@ import type {
   AutoTitleEffort,
   ConversationRunState,
   FileQuickLookPayload,
+  InlineBarItemsSettings,
   ModelQuotaItem,
   PerformanceSettings,
   PluginSettings,
@@ -48,6 +49,7 @@ import type {
   ProjectFolderNode,
   QuoteChipItem,
   QuotaGroupItem,
+  SessionGitContextPayload,
   SessionMetrics,
   SessionTagDef,
   SessionTaxonomyStore,
@@ -228,6 +230,7 @@ interface Layer2BridgeResponses {
     fallbackReason?: string;
   };
   home_studio_stats_result: { data: HomeStudioStatsPayload };
+  inline_bar_items_result: BridgeStatus & { inlineBarItems?: InlineBarItemsSettings };
 }
 type Layer2BridgeResponse = { [K in keyof Layer2BridgeResponses]: { type: K } & Layer2BridgeResponses[K] }[keyof Layer2BridgeResponses];
 type Layer2Action = Record<string, unknown> & {
@@ -248,6 +251,7 @@ type Layer2Action = Record<string, unknown> & {
   auroraStrokeWidth?: number;
 }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
+  | { type: 'inline_bar_updated'; taskProgress?: boolean; inlineBarItems?: InlineBarItemsSettings }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
   | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
@@ -273,13 +277,7 @@ export interface Layer2TelemetryPayload {
   taskProgress?: TaskProgressSnapshot | null;
   contextXray?: import('../shared/types.js').ContextXrayReport | null;
   subagentAttribution?: import('../shared/types.js').SubagentAttributionSummary | null;
-  gitContext?: {
-    branch: string;
-    isWorktree: boolean;
-    worktreeName?: string;
-    repoName: string;
-    worktreePath: string;
-  } | null;
+  gitContext?: SessionGitContextPayload | null;
   telemetryFlags?: Partial<
     Pick<PluginSettings['telemetry'], 'cacheTtlEnabled' | 'contextXrayEnabled' | 'subagentAggregation' | 'modelConsistencyCheck'>
   >;
@@ -1221,6 +1219,7 @@ function buildInlineBarShadowCss(isDark: boolean): string {
       transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
     }
     .unit:hover { background: ${hoverBg}; color: ${fgStrong}; }
+    .unit.is-user-hidden { display: none !important; }
     .bar[data-density="compact"] .unit { padding: 0 3.5px; gap: 3px; }
     .bar[data-density="icons"] :is(.unit-speed, .unit-tokens, .unit-task) .val-soft { display:none; }
     .bar[data-density="minimal"] .val-soft { display:none; }
@@ -1262,17 +1261,18 @@ function buildInlineBarShadowCss(isDark: boolean): string {
     .bar[data-density="minimal"] .unit-task,
     .bar[data-density="minimal"] .unit-git,
     .bar[data-density="icons"] .unit-git { display: none; }
-    .unit-git { gap: 3px; max-width: 152px; }
-    .git-ico { color: ${isDark ? '#38bdf8' : '#0284c7'}; opacity: 0.9; }
+    .unit-git { gap: 3px; max-width: 178px; }
+    .git-ico { color: ${isDark ? '#38bdf8' : '#0284c7'}; opacity: 0.92; }
+    .folder-ico { color: ${isDark ? '#94a3b8' : '#475569'}; opacity: 0.92; }
     .git-branch {
-      max-width: 102px;
+      max-width: 110px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 10px;
     }
-    .git-wt-badge {
+    .git-wt-badge, .git-count-badge {
       display: inline-flex;
       align-items: center;
       height: 14px;
@@ -1280,7 +1280,8 @@ function buildInlineBarShadowCss(isDark: boolean): string {
       border-radius: 4px;
       font-size: 8.5px;
       font-weight: 700;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
       background: ${isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(2, 132, 199, 0.12)'};
       color: ${isDark ? '#7dd3fc' : '#0369a1'};
       flex-shrink: 0;
@@ -3103,7 +3104,9 @@ function bootstrapLayer2(): void {
   let openPopoverHostBar: HTMLElement | null = null;
   let openPopoverTrigger: HTMLElement | null = null;
   let openPopoverKind: PopKind | null = null;
+  let popoverBarConfigOpen = false;
   let refreshOpenPopover: (() => void) | null = null;
+  let refreshOpenBarMenu: (() => void) | null = null;
   let popoverViz: ContextVisualController | null = null;
   let popoverCountdownTimer: number | null = null;
   const clearPopoverCountdownTimer = () => {
@@ -4443,6 +4446,7 @@ function bootstrapLayer2(): void {
     openPopoverHostBar = null;
     openPopoverTrigger = null;
     openPopoverKind = null;
+    popoverBarConfigOpen = false;
     if (openPopoverHost) {
       openPopoverHost.remove();
       openPopoverHost = null;
@@ -4867,10 +4871,189 @@ function bootstrapLayer2(): void {
   };
 
   const closeCtxMenu = () => {
+    refreshOpenBarMenu = null;
     if (openMenuHost) {
       openMenuHost.remove();
       openMenuHost = null;
     }
+  };
+
+  const resolveInlineBarItems = (): InlineBarItemsSettings => {
+    const raw = CFG.flags.inlineBarItems;
+    return {
+      context: raw?.context !== false,
+      speed: raw?.speed !== false,
+      tokens: raw?.tokens !== false,
+      task: typeof raw?.task === 'boolean' ? raw.task : CFG.flags.taskProgress !== false,
+      repos: raw?.repos !== false
+    };
+  };
+
+  const refreshAllInlineBars = () => {
+    document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`).forEach((b) => {
+      const comp = b.closest<HTMLElement>(buildHostSelector('composerCard'));
+      applyBarDensity(b, comp);
+      updateInlineMonitorVisual(b);
+    });
+    refreshOpenPopover?.();
+    refreshOpenBarMenu?.();
+  };
+
+  const applyInlineBarItemToggle = (key: keyof InlineBarItemsSettings): boolean => {
+    const cur = resolveInlineBarItems();
+    const next: InlineBarItemsSettings = { ...cur, [key]: !cur[key] };
+    if (!next.context && !next.speed && !next.tokens && !next.task && !next.repos) {
+      showHostToast(
+        cdpT(
+          '至少保留 1 项显示；如需隐藏整条底栏请在设置中关闭「对话统计胶囊」',
+          'Keep at least 1 item visible; disable "Chat telemetry pills" in Settings to hide the bar'
+        )
+      );
+      return false;
+    }
+    CFG.flags.inlineBarItems = next;
+    CFG.flags.taskProgress = next.task;
+    refreshAllInlineBars();
+    if (typeof window.__agyPrismLayer2Bridge === 'function') {
+      window.__agyPrismLayer2Bridge(
+        JSON.stringify({ docGen: CFG.docGen, type: 'update_inline_bar_items', items: next })
+      );
+    }
+    return true;
+  };
+
+  const openInlineBarCustomizeMenu = (
+    clientX: number,
+    clientY: number,
+    barHostEl: HTMLElement,
+    triggerEl: HTMLElement | null
+  ) => {
+    closeCtxMenu();
+    const isDark = resolveEffectiveDark();
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483060;pointer-events:none;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    document.body.appendChild(host);
+    openMenuHost = host;
+
+    const menuBg = resolveOpaquePopupBg(CFG.themeMode, isDark);
+    const border = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.14)';
+    const borderSub = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)';
+    const fg = isDark ? '#eceef2' : '#0f172a';
+    const muted = isDark ? '#94a3b8' : '#64748b';
+    const hoverBg = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.05)';
+    const accentBg = isDark ? '#38bdf8' : '#0284c7';
+
+    const specs: Array<{ key: keyof InlineBarItemsSettings; label: string; desc: string }> = [
+      { key: 'context', label: cdpT('上下文占用', 'Context usage'), desc: cdpT('百分比圆环', 'Usage ring') },
+      { key: 'speed', label: cdpT('输出速度', 'Output speed'), desc: 'tok/s' },
+      { key: 'tokens', label: cdpT('会话总 Token', 'Session tokens'), desc: cdpT('累计用量', 'Total tokens') },
+      { key: 'task', label: cdpT('实时任务进度', 'Task progress'), desc: cdpT('步骤与计时', 'Steps & timer') },
+      { key: 'repos', label: cdpT('项目仓库与分支', 'Folders & branches'), desc: cdpT('多目录与 Git', 'Multi-repo Git') }
+    ];
+
+    const menuW = 224;
+    const estH = 262;
+    const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, clientX - 16));
+    const top = clientY - estH - 8 >= 10
+      ? clientY - estH - 8
+      : Math.max(10, Math.min(window.innerHeight - estH - 10, clientY + 8));
+
+    const renderMenu = () => {
+      const items = resolveInlineBarItems();
+      shadow.innerHTML = `
+        <style>
+          *, *::before, *::after { box-sizing: border-box; }
+          .bm-panel {
+            position: fixed;
+            left: ${Math.round(left)}px;
+            top: ${Math.round(top)}px;
+            width: ${menuW}px;
+            pointer-events: auto;
+            background: ${menuBg};
+            border: 1px solid ${border};
+            border-radius: 10px;
+            box-shadow: 0 14px 36px rgba(0, 0, 0, ${isDark ? '0.52' : '0.16'});
+            padding: 6px;
+            color: ${fg};
+            font: 11px/1.35 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+          }
+          .bm-head {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 3px 6px 6px; border-bottom: 1px solid ${borderSub}; margin-bottom: 4px;
+          }
+          .bm-title { font-weight: 700; font-size: 11px; color: ${fg}; }
+          .bm-sub { font-size: 9.5px; color: ${muted}; }
+          .bm-item {
+            appearance: none; width: 100%; border: 0; background: transparent;
+            display: flex; align-items: center; gap: 8px;
+            padding: 6px 7px; border-radius: 6.5px;
+            color: ${fg}; font: inherit; text-align: left; cursor: pointer;
+            transition: background-color 120ms ease;
+          }
+          .bm-item:hover { background: ${hoverBg}; }
+          .bm-box {
+            width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0;
+            display: inline-flex; align-items: center; justify-content: center;
+            border: 1px solid ${border}; font-size: 9.5px; font-weight: 700; color: #fff;
+          }
+          .bm-item.is-on .bm-box { background: ${accentBg}; border-color: transparent; }
+          .bm-copy { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+          .bm-lbl { font-weight: 500; white-space: nowrap; }
+          .bm-desc { font-size: 9.5px; color: ${muted}; white-space: nowrap; }
+          .bm-foot {
+            border-top: 1px solid ${borderSub}; margin-top: 4px; padding-top: 4px;
+          }
+          .bm-action {
+            appearance: none; width: 100%; border: 0; background: transparent;
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 5.5px 7px; border-radius: 6.5px;
+            color: ${isDark ? '#7dd3fc' : '#0369a1'}; font: 600 10.5px/1.3 inherit; cursor: pointer;
+          }
+          .bm-action:hover { background: ${hoverBg}; }
+        </style>
+        <div class="bm-panel" role="menu" aria-label="${escapeHtml(cdpT('自定义底栏展示项', 'Customize inline bar items'))}">
+          <div class="bm-head">
+            <span class="bm-title">${escapeHtml(cdpT('底栏展示项', 'Inline Bar Items'))}</span>
+            <span class="bm-sub">${escapeHtml(cdpT('即时生效', 'Live'))}</span>
+          </div>
+          ${specs
+            .map((sp) => {
+              const checked = items[sp.key];
+              return `<button type="button" class="bm-item${checked ? ' is-on' : ''}" role="menuitemcheckbox" aria-checked="${checked ? 'true' : 'false'}" data-bm-key="${sp.key}">
+                <span class="bm-box" aria-hidden="true">${checked ? '✓' : ''}</span>
+                <span class="bm-copy"><span class="bm-lbl">${escapeHtml(sp.label)}</span><span class="bm-desc">${escapeHtml(sp.desc)}</span></span>
+              </button>`;
+            })
+            .join('')}
+          <div class="bm-foot">
+            <button type="button" class="bm-action" data-bm-open-repos="1">
+              <span>${escapeHtml(cdpT('查看项目文件夹与分支', 'View project folders & branches'))}</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
+        </div>
+      `;
+      for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-bm-key]')) {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const key = btn.dataset.bmKey as keyof InlineBarItemsSettings | undefined;
+          if (key) applyInlineBarItemToggle(key);
+        });
+      }
+      shadow.querySelector<HTMLButtonElement>('[data-bm-open-repos]')?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeCtxMenu();
+        const anchorBtn =
+          barHostEl.shadowRoot?.querySelector<HTMLElement>('.unit-git') ||
+          barHostEl.shadowRoot?.querySelector<HTMLElement>('.unit:not(.is-user-hidden)') ||
+          barHostEl;
+        toggleStandalonePopover(anchorBtn, barHostEl, triggerEl, 'repos');
+      });
+    };
+
+    refreshOpenBarMenu = renderMenu;
+    renderMenu();
   };
 
   disposers.push(closePopover, closeModelLabPopup, closeCtxMenu);
@@ -4936,6 +5119,9 @@ function bootstrapLayer2(): void {
         themeMode: CFG.themeMode,
         session: s,
         taskProgress: getEffectiveTaskProgressForUi(),
+        gitContext: telemetry?.gitContext ?? null,
+        inlineBarItems: resolveInlineBarItems(),
+        barConfigOpen: popoverBarConfigOpen,
         contextXray: telemetry?.contextXray ?? null,
         subagentAttribution: telemetry?.subagentAttribution ?? null,
         ...telemetry?.telemetryFlags,
@@ -4952,6 +5138,14 @@ function bootstrapLayer2(): void {
         usageView,
         compactNotice
       });
+
+      const prevFilterEl = openPopoverKind === 'repos' ? shadow.querySelector<HTMLInputElement>('[data-repo-filter]') : null;
+      const prevRepoFilterVal = prevFilterEl ? prevFilterEl.value : '';
+      const prevRepoFilterFocused = Boolean(prevFilterEl && shadow.activeElement === prevFilterEl);
+      const prevRepoSelStart = prevRepoFilterFocused ? prevFilterEl?.selectionStart ?? null : null;
+      const prevRepoSelEnd = prevRepoFilterFocused ? prevFilterEl?.selectionEnd ?? null : null;
+      const prevRepoScrollTop =
+        openPopoverKind === 'repos' ? shadow.querySelector<HTMLElement>('.cv-repo-list')?.scrollTop ?? 0 : 0;
 
       popoverViz?.destroy();
       popoverViz = null;
@@ -5109,8 +5303,108 @@ function bootstrapLayer2(): void {
       }
 
       // 通用微按钮
+      shadow.querySelector('[data-act="toggle-bar-config"]')?.addEventListener('click', () => {
+        popoverBarConfigOpen = !popoverBarConfigOpen;
+        renderPop();
+      });
+      for (const chip of shadow.querySelectorAll<HTMLButtonElement>('[data-bar-item-toggle]')) {
+        chip.addEventListener('click', () => {
+          const key = chip.dataset.barItemToggle as keyof InlineBarItemsSettings | undefined;
+          if (key) applyInlineBarItemToggle(key);
+        });
+      }
       shadow.querySelector('[data-act="refresh"]')?.addEventListener('click', () => pullTelemetry(true));
       shadow.querySelector('[data-act="close"]')?.addEventListener('click', () => closePopover());
+
+      // 仓库与文件夹弹框：一键复制分支 / 路径 / 全部摘要、文件管理器打开与本地即时筛选
+      if (openPopoverKind === 'repos') {
+        const flashCopiedBtn = (btn: HTMLButtonElement) => {
+          const orig = btn.dataset.origLabel || btn.textContent || '';
+          btn.dataset.origLabel = orig;
+          btn.textContent = cdpT('已复制', 'Copied');
+          btn.classList.add('is-copied');
+          window.setTimeout(() => {
+            if (!btn.isConnected) return;
+            btn.textContent = orig;
+            btn.classList.remove('is-copied');
+          }, 1400);
+        };
+        for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-branch]')) {
+          btn.addEventListener('click', () => {
+            const branch = btn.dataset.repoCopyBranch || '';
+            if (!branch) return;
+            flashCopiedBtn(btn);
+            void window.__agyPrismLayer2RunAction?.({
+              type: 'copy_clipboard_text',
+              text: branch,
+              message: cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch })
+            });
+          });
+        }
+        for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-path]')) {
+          btn.addEventListener('click', () => {
+            const filePath = btn.dataset.repoCopyPath || '';
+            if (!filePath) return;
+            flashCopiedBtn(btn);
+            void window.__agyPrismLayer2RunAction?.({
+              type: 'copy_clipboard_text',
+              text: filePath,
+              message: cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: filePath })
+            });
+          });
+        }
+        for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-reveal]')) {
+          btn.addEventListener('click', () => {
+            const filePath = btn.dataset.repoReveal || '';
+            if (!filePath || typeof window.__agyPrismLayer2Bridge !== 'function') return;
+            window.__agyPrismLayer2Bridge(
+              JSON.stringify({ docGen: CFG.docGen, type: 'open_local_file', filePath, reveal: true })
+            );
+          });
+        }
+        shadow.querySelector<HTMLButtonElement>('[data-repo-copy-all]')?.addEventListener('click', (ev) => {
+          const btn = ev.currentTarget as HTMLButtonElement;
+          const list = telemetry?.gitContext?.workspaces ?? [];
+          if (list.length === 0) return;
+          const lines = list.map((w) =>
+            w.isGitRepo
+              ? `- ${w.name}: ${w.branch || 'HEAD'}${w.isWorktree ? ' [WT]' : ''} (${w.path})`
+              : `- ${w.name}: ${cdpT('非 Git 仓库', 'Not a Git repo')} (${w.path})`
+          );
+          flashCopiedBtn(btn);
+          void window.__agyPrismLayer2RunAction?.({
+            type: 'copy_clipboard_text',
+            text: lines.join('\n'),
+            message: cdpT('已复制 {n} 个文件夹与分支清单', 'Copied {n} folders & branches', { n: list.length })
+          });
+        });
+        const filterInput = shadow.querySelector<HTMLInputElement>('[data-repo-filter]');
+        const repoListEl = shadow.querySelector<HTMLElement>('.cv-repo-list');
+        if (filterInput) {
+          const rows = [...shadow.querySelectorAll<HTMLElement>('.cv-repo-row')];
+          const applyRepoFilter = () => {
+            const q = filterInput.value.trim().toLowerCase();
+            for (const row of rows) {
+              const hay = row.dataset.repoSearch || '';
+              row.style.display = !q || hay.includes(q) ? '' : 'none';
+            }
+          };
+          if (prevRepoFilterVal) {
+            filterInput.value = prevRepoFilterVal;
+            applyRepoFilter();
+          }
+          if (prevRepoFilterFocused) {
+            filterInput.focus();
+            if (prevRepoSelStart !== null && prevRepoSelEnd !== null) {
+              try { filterInput.setSelectionRange(prevRepoSelStart, prevRepoSelEnd); } catch { /* ignore */ }
+            }
+          }
+          filterInput.addEventListener('input', applyRepoFilter);
+        }
+        if (repoListEl && prevRepoScrollTop > 0) {
+          repoListEl.scrollTop = prevRepoScrollTop;
+        }
+      }
       shadow.querySelector('[data-act="open-lab"]')?.addEventListener('click', () => {
         const trig = openPopoverTrigger || openPopoverHostBar || anchorHostEl;
         closePopover();
@@ -5558,7 +5852,11 @@ function bootstrapLayer2(): void {
     const rectW = composerEl?.getBoundingClientRect().width ?? 0;
     const w = typeof knownWidth === 'number' && knownWidth > 0 ? knownWidth : rectW > 0 ? rectW : window.innerWidth;
     const nativeIndicatorActive = barHost.dataset.nativeIndicator === '1';
-    const nextDensity = resolveBarDensity(w, { nativeIndicatorActive });
+    const items = resolveInlineBarItems();
+    const visibleCount = [items.context, items.speed, items.tokens, items.task, items.repos].filter(Boolean).length;
+    const rawDensity = resolveBarDensity(w, { nativeIndicatorActive, visibleCount });
+    // 若用户关闭了上下文项，超窄宽度不再降档到仅保留上下文的 minimal，避免整条底栏空白
+    const nextDensity = !items.context && rawDensity === 'minimal' ? 'icons' : rawDensity;
     if (inner.dataset.density !== nextDensity) {
       inner.dataset.density = nextDensity;
     }
@@ -5570,6 +5868,7 @@ function bootstrapLayer2(): void {
     if (!root) return;
     const isDark = resolveEffectiveDark();
     const s = telemetry?.session;
+    const barItems = resolveInlineBarItems();
     const hasCtx = Boolean(s && s.contextMaxTokens > 0);
     const pct = s?.contextUsagePercent ?? 0;
     const used = s?.contextUsedTokens ?? 0;
@@ -5637,6 +5936,7 @@ function bootstrapLayer2(): void {
           : '0%';
     }
     if (ctxBtn) {
+      ctxBtn.classList.toggle('is-user-hidden', !barItems.context);
       ctxBtn.setAttribute('aria-label', cdpT('当前会话上下文占用', 'Current session context usage'));
       const estTag = s?.contextEstimatedAfterCompaction
         ? cdpT('（压缩后实时估算，已释放 ~{freed}，下轮对话自动校准）', ' (live post-compact estimate, freed ~{freed}, auto-calibrated next turn)', { freed: fmtNum(s.lastCompactionFreedTokens ?? 0) })
@@ -5666,6 +5966,7 @@ function bootstrapLayer2(): void {
     const speedVal = root.querySelector<HTMLElement>('.speed-val');
     if (speedVal) speedVal.textContent = tps !== null ? `${tps} tok/s` : '-- tok/s';
     if (speedBtn) {
+      speedBtn.classList.toggle('is-user-hidden', !barItems.speed);
       speedBtn.setAttribute('aria-label', cdpT('模型输出速度', 'Model output speed'));
       speedBtn.title =
         tps !== null
@@ -5687,6 +5988,7 @@ function bootstrapLayer2(): void {
     const sessionTokens = s ? s.totalInputTokens + s.totalCacheReadTokens + s.totalOutputTokens : 0;
     if (tokVal) tokVal.textContent = sessionTokens > 0 ? fmtNum(sessionTokens) : '0';
     if (tokBtn) {
+      tokBtn.classList.toggle('is-user-hidden', !barItems.tokens);
       tokBtn.setAttribute('aria-label', cdpT('用量热力图与明细', 'Usage heatmap & details'));
       tokBtn.title =
         s && sessionTokens > 0
@@ -5703,7 +6005,8 @@ function bootstrapLayer2(): void {
     const tp = telemetry?.taskProgress ?? null;
     if (taskBtn) {
       taskBtn.setAttribute('aria-label', cdpT('实时任务进度', 'Live task progress'));
-      taskBtn.style.display = CFG.flags.taskProgress === false ? 'none' : '';
+      taskBtn.classList.toggle('is-user-hidden', !barItems.task);
+      taskBtn.style.display = barItems.task ? '' : 'none';
       const { resolved } = evaluateCurrentExecutionState(false);
       const effectivePhase = resolved.phase;
       const isRun = resolved.isRunning;
@@ -5753,28 +6056,63 @@ function bootstrapLayer2(): void {
           : cdpT('点击查看当前对话任务进度与步骤时间轴', 'Click for task progress & step timeline');
     }
 
-    // 单元 5：当前工作区 Git 分支 / Worktree 轻量胶囊（左键复制分支名，Shift+点击复制工作区路径）
+    // 单元 5：当前项目文件夹（仓库）与 Git 分支胶囊（左键展开完整项目仓库列表弹框，Shift+点击复制工作区路径，右键自定义底栏项）
     const gitBtn = root.querySelector<HTMLElement>('.unit-git');
+    const gitIcoEl = root.querySelector<HTMLElement>('.git-ico');
+    const folderIcoEl = root.querySelector<HTMLElement>('.folder-ico');
     const gitBranchEl = root.querySelector<HTMLElement>('.git-branch');
     const gitWtBadge = root.querySelector<HTMLElement>('.git-wt-badge');
+    const gitCountBadge = root.querySelector<HTMLElement>('.git-count-badge');
     const gc = telemetry?.gitContext ?? null;
     if (gitBtn) {
-      if (gc && gc.branch) {
+      gitBtn.classList.toggle('is-user-hidden', !barItems.repos);
+      const workspaces = gc?.workspaces ?? [];
+      const totalCount = gc?.totalCount ?? workspaces.length;
+      const gitRepoCount = gc?.gitRepoCount ?? (gc?.branch ? 1 : 0);
+      const hasWorkspaceInfo = Boolean(gc && (gc.branch || totalCount > 0));
+      if (barItems.repos && hasWorkspaceInfo && gc) {
         gitBtn.style.display = '';
-        if (gitBranchEl) gitBranchEl.textContent = gc.branch;
-        if (gitWtBadge) gitWtBadge.style.display = gc.isWorktree ? 'inline-flex' : 'none';
+        const primaryLabel = gc.branch || workspaces[0]?.name || gc.repoName || '';
+        if (gitIcoEl) gitIcoEl.style.display = gitRepoCount > 0 ? 'inline-flex' : 'none';
+        if (folderIcoEl) folderIcoEl.style.display = gitRepoCount > 0 ? 'none' : 'inline-flex';
+        if (gitBranchEl) gitBranchEl.textContent = primaryLabel;
+        if (gitWtBadge) gitWtBadge.style.display = gc.isWorktree && totalCount <= 1 ? 'inline-flex' : 'none';
+        if (gitCountBadge) {
+          gitCountBadge.style.display = totalCount > 1 ? 'inline-flex' : 'none';
+          if (totalCount > 1) gitCountBadge.textContent = `+${totalCount - 1}`;
+        }
         gitBtn.setAttribute(
           'aria-label',
-          cdpT('复制当前 Git 分支 {branch}', 'Copy current Git branch {branch}', { branch: gc.branch })
+          totalCount > 1
+            ? cdpT('查看当前项目 {n} 个文件夹与 Git 分支', 'View {n} project folders and Git branches', { n: totalCount })
+            : cdpT('查看当前项目仓库与分支 {branch}', 'View project repository and branch {branch}', { branch: primaryLabel })
         );
-        const wtLabel = gc.isWorktree
+        const previewLines = workspaces.slice(0, 6).map((w) =>
+          w.isGitRepo
+            ? `• ${w.name}: ${w.branch || 'HEAD'}${w.isWorktree ? ' [WT]' : ''}`
+            : `• ${w.name}: ${cdpT('非 Git 仓库', 'Not a Git repo')}`
+        );
+        if (workspaces.length > 6) {
+          previewLines.push(cdpT('… 共 {n} 个目录', '… {n} folders total', { n: workspaces.length }));
+        }
+        const wtLabel = gc.isWorktree && totalCount <= 1
           ? cdpT(' · Worktree: {wt}', ' · Worktree: {wt}', { wt: gc.worktreeName || gc.worktreePath })
           : '';
-        gitBtn.title = cdpT(
-          '仓库：{repo} · 分支：{branch}{wt} · 点击复制分支名，Shift+点击复制工作区路径',
-          'Repo: {repo} · Branch: {branch}{wt} · Click to copy branch, Shift+Click to copy path',
-          { repo: gc.repoName, branch: gc.branch, wt: wtLabel }
-        );
+        gitBtn.title = previewLines.length > 1
+          ? `${cdpT('项目：{proj}（{n} 个目录，{g} 个 Git 仓库）', 'Project: {proj} ({n} folders, {g} Git repos)', {
+              proj: gc.projectName || gc.repoName,
+              n: totalCount,
+              g: gitRepoCount
+            })}\n${previewLines.join('\n')}\n${cdpT('点击展开完整清单 · Shift+点击复制主路径 · 右键配置底栏项', 'Click for full list · Shift+Click to copy path · Right-click to customize bar')}`
+          : cdpT(
+              '仓库：{repo} · 分支：{branch}{wt} · 点击查看项目文件夹与分支 · Shift+点击复制路径 · 右键配置底栏项',
+              'Repo: {repo} · Branch: {branch}{wt} · Click for folders & branches · Shift+Click to copy path · Right-click to customize bar',
+              {
+                repo: gc.repoName || gc.projectName || primaryLabel,
+                branch: gc.branch || cdpT('非 Git 仓库', 'Not a Git repo'),
+                wt: wtLabel
+              }
+            );
       } else {
         gitBtn.style.display = 'none';
       }
@@ -5885,7 +6223,7 @@ function bootstrapLayer2(): void {
               <span class="task-dot" aria-hidden="true"></span>
               <span class="val-soft task-val">${escapeHtml(cdpT('待命', 'Idle'))}</span>
             </button>
-            <button type="button" class="unit unit-git" style="display:none" aria-label="${escapeHtml(cdpT('复制当前 Git 分支', 'Copy current Git branch'))}">
+            <button type="button" class="unit unit-git" style="display:none" aria-label="${escapeHtml(cdpT('查看项目仓库与 Git 分支', 'View project repositories & Git branches'))}" aria-expanded="false">
               <span class="ico git-ico" aria-hidden="true">
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="4.5" cy="3.5" r="1.75"/>
@@ -5894,8 +6232,14 @@ function bootstrapLayer2(): void {
                   <path d="M4.5 5.25v5.5M11.5 8.25c0 2-1.8 2.75-4.5 2.75H4.5"/>
                 </svg>
               </span>
+              <span class="ico folder-ico" style="display:none" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/>
+                </svg>
+              </span>
               <span class="val-soft git-branch"></span>
               <span class="git-wt-badge" style="display:none">WT</span>
+              <span class="git-count-badge" style="display:none"></span>
             </button>
           </span>
         `;
@@ -5916,14 +6260,31 @@ function bootstrapLayer2(): void {
         const gitBtnEl = shadow.querySelector<HTMLElement>('.unit-git');
         gitBtnEl?.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          const me = ev as MouseEvent;
           const gc = telemetry?.gitContext;
-          if (!gc?.branch) return;
-          const copyPath = Boolean((ev as MouseEvent).shiftKey && gc.worktreePath);
-          const text = copyPath ? gc.worktreePath : gc.branch;
-          const message = copyPath
-            ? cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: gc.worktreePath })
-            : cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch: gc.branch });
-          void window.__agyPrismLayer2RunAction?.({ type: 'copy_clipboard_text', text, message });
+          if (me.shiftKey && gc?.worktreePath) {
+            void window.__agyPrismLayer2RunAction?.({
+              type: 'copy_clipboard_text',
+              text: gc.worktreePath,
+              message: cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: gc.worktreePath })
+            });
+            return;
+          }
+          if (me.altKey && gc?.branch) {
+            void window.__agyPrismLayer2RunAction?.({
+              type: 'copy_clipboard_text',
+              text: gc.branch,
+              message: cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch: gc.branch })
+            });
+            return;
+          }
+          toggleStandalonePopover(gitBtnEl, hostRef, trigger, 'repos');
+        });
+        shadow.querySelector<HTMLElement>('.bar')?.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const me = ev as MouseEvent;
+          openInlineBarCustomizeMenu(me.clientX, me.clientY, hostRef, trigger);
         });
 
         if (composer && typeof ResizeObserver !== 'undefined' && !observedComposers.has(composer)) {
@@ -7700,6 +8061,31 @@ function bootstrapLayer2(): void {
         auroraCustomColors: CFG.flags.auroraCustomColors
       });
       return { ok: true, message: 'aurora_updated' };
+    }
+    if (action.type === 'inline_bar_updated') {
+      if (action.inlineBarItems && typeof action.inlineBarItems === 'object') {
+        CFG.flags.inlineBarItems = {
+          context: action.inlineBarItems.context !== false,
+          speed: action.inlineBarItems.speed !== false,
+          tokens: action.inlineBarItems.tokens !== false,
+          task: action.inlineBarItems.task !== false,
+          repos: action.inlineBarItems.repos !== false
+        };
+        CFG.flags.taskProgress = CFG.flags.inlineBarItems.task;
+      } else if (typeof action.taskProgress === 'boolean') {
+        CFG.flags.taskProgress = action.taskProgress;
+        CFG.flags.inlineBarItems = { ...resolveInlineBarItems(), task: action.taskProgress };
+      }
+      refreshAllInlineBars();
+      return { ok: true, message: 'inline_bar_updated' };
+    }
+    if (action.type === 'inline_bar_items_result') {
+      if (action.inlineBarItems && typeof action.inlineBarItems === 'object') {
+        CFG.flags.inlineBarItems = { ...action.inlineBarItems };
+        CFG.flags.taskProgress = action.inlineBarItems.task !== false;
+        refreshAllInlineBars();
+      }
+      return { ok: Boolean(action.ok), message: action.error || 'inline_bar_items_result' };
     }
     if (action.type === 'plugin_update_available') {
       const nextNotice = (action.notice as PluginUpdateNotice | null | undefined) ?? null;

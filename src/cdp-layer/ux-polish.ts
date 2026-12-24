@@ -6,8 +6,13 @@ export const THOUGHT_SUMMARY_HOST_ID = 'agy-prism-l2-thought-summary';
 
 export function resolveBarDensity(
   width: number,
-  opts?: { nativeIndicatorActive?: boolean }
+  opts?: { nativeIndicatorActive?: boolean; visibleCount?: number }
 ): 'full' | 'compact' | 'icons' | 'minimal' {
+  // 用户仅勾选 1–2 个底栏项时占用空间极小，保留完整文字标签避免窄窗下误隐核心信息（如仓库分支）
+  if (typeof opts?.visibleCount === 'number' && opts.visibleCount > 0 && opts.visibleCount <= 2) {
+    if (!Number.isFinite(width) || width < 320) return 'compact';
+    return opts?.nativeIndicatorActive && width < 420 ? 'compact' : 'full';
+  }
   const base: 'full' | 'compact' | 'icons' | 'minimal' =
     !Number.isFinite(width) || width < 340
       ? 'minimal'

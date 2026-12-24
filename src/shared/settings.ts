@@ -187,6 +187,13 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     effortSlider: true,
     contextMenuBtw: true,
     turnStats: true,
+    inlineBarItems: {
+      context: true,
+      speed: true,
+      tokens: true,
+      task: true,
+      repos: true
+    },
     hideVoiceButton: false
   }
 };
@@ -550,7 +557,21 @@ export function mergeSettings(raw: unknown): PluginSettings {
         return normalized === DEFAULT_MASCOT_MODEL ? normalized : migrateDeprecatedModelId(normalized);
       })(),
       mascotEffort: oneOf(l2.mascotEffort, AUTO_TITLE_EFFORTS, 'low'),
-      taskProgress: bool(l2, 'taskProgress', d.layer2Cdp.taskProgress),
+      ...(() => {
+        const rawBarItems = asRecord(l2.inlineBarItems);
+        const taskFallback = bool(l2, 'taskProgress', d.layer2Cdp.taskProgress);
+        const inlineBarItems = {
+          context: bool(rawBarItems, 'context', d.layer2Cdp.inlineBarItems.context),
+          speed: bool(rawBarItems, 'speed', d.layer2Cdp.inlineBarItems.speed),
+          tokens: bool(rawBarItems, 'tokens', d.layer2Cdp.inlineBarItems.tokens),
+          task: typeof rawBarItems.task === 'boolean' ? rawBarItems.task : taskFallback,
+          repos: bool(rawBarItems, 'repos', d.layer2Cdp.inlineBarItems.repos)
+        };
+        return {
+          taskProgress: inlineBarItems.task,
+          inlineBarItems
+        };
+      })(),
       unreadBadge: bool(l2, 'unreadBadge', d.layer2Cdp.unreadBadge),
       codeFold: bool(l2, 'codeFold', d.layer2Cdp.codeFold),
       compactLayout: bool(l2, 'compactLayout', d.layer2Cdp.compactLayout),
@@ -642,6 +663,18 @@ export function saveSettings(
   });
 
   const mergedL2: Record<string, unknown> = { ...current.layer2Cdp, ...patchL2 };
+  const patchBarItems = asRecord(patchL2.inlineBarItems);
+  const mergedBarItems: Record<string, unknown> = {
+    ...current.layer2Cdp.inlineBarItems,
+    ...patchBarItems
+  };
+  // 保持旧开关 layer2Cdp.taskProgress 与 inlineBarItems.task 双向同步
+  if (typeof patchBarItems.task === 'boolean') {
+    mergedL2.taskProgress = patchBarItems.task;
+  } else if (typeof patchL2.taskProgress === 'boolean') {
+    mergedBarItems.task = patchL2.taskProgress;
+  }
+  mergedL2.inlineBarItems = mergedBarItems;
   // 兼容旧调用仅更新 mascotSpecies / mascotDuo 而未传 mascotRoster 的场景
   if (!Array.isArray(patchL2.mascotRoster) && (patchL2.mascotSpecies !== undefined || typeof patchL2.mascotDuo === 'boolean')) {
     const nextPrimary = normalizeMascotSpecies(

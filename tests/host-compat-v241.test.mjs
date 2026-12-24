@@ -111,7 +111,7 @@ test('P0-2 原生 Context/Quota 指示器（含 v2.41 企业版）：缩放保�
 
     // 4. applyBarDensity 内部直接消费 barHost.dataset.nativeIndicator
     const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
-    assert.match(clientSrc, /const nativeIndicatorActive = barHost\.dataset\.nativeIndicator === '1';\s*const nextDensity = resolveBarDensity\(w, \{ nativeIndicatorActive \}\);/);
+    assert.match(clientSrc, /const nativeIndicatorActive = barHost\.dataset\.nativeIndicator === '1';[\s\S]{0,260}resolveBarDensity\(w, \{ nativeIndicatorActive(?:, visibleCount)? \}\);/);
   } finally {
     cleanUx();
     cleanSel();

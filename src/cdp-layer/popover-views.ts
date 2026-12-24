@@ -15,16 +15,19 @@ import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
   CacheTtlStatus,
   ContextXrayReport,
+  InlineBarItemsSettings,
   PrismThemeMode,
+  ProjectWorkspaceRepoEntry,
   QuotaBucketItem,
   QuotaGroupItem,
+  SessionGitContextPayload,
   SessionMetrics,
   SessionTurnPoint,
   SubagentAttributionSummary,
   TaskProgressSnapshot
 } from '../shared/types.js';
 
-export type PopKind = 'context' | 'speed' | 'usage' | 'task';
+export type PopKind = 'context' | 'speed' | 'usage' | 'task' | 'repos';
 export type SubTrackMode = 'comp' | 'cache';
 export type TrendMode = 'total' | 'delta';
 export type SpeedChartMode = 'line' | 'bar';
@@ -38,6 +41,9 @@ export interface PopoverRenderState {
   themeMode?: PrismThemeMode;
   session: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
+  gitContext?: SessionGitContextPayload | null;
+  inlineBarItems?: InlineBarItemsSettings;
+  barConfigOpen?: boolean;
   contextXray?: ContextXrayReport | null;
   subagentAttribution?: SubagentAttributionSummary | null;
   /** 缺省开启以兼容旧调用方；共享遥测结果按独立开关展示。 */
@@ -66,7 +72,8 @@ function renderPopSwitchBar(active: PopKind): string {
     { id: 'context', label: cdpT('上下文', 'Context') },
     { id: 'speed', label: cdpT('速度', 'Speed') },
     { id: 'usage', label: cdpT('用量', 'Usage') },
-    { id: 'task', label: cdpT('任务', 'Tasks') }
+    { id: 'task', label: cdpT('任务', 'Tasks') },
+    { id: 'repos', label: cdpT('仓库', 'Repos') }
   ];
   return `<div class="cv-pop-switch">${tabs
     .map(
@@ -74,6 +81,54 @@ function renderPopSwitchBar(active: PopKind): string {
         `<button type="button" class="cv-pop-sw-btn${t.id === active ? ' is-active' : ''}" data-pop-switch="${t.id}">${esc(t.label)}</button>`
     )
     .join('')}</div>`;
+}
+
+function renderBarConfigTriggerBtn(open?: boolean): string {
+  const title = cdpT('自定义底栏显示项', 'Customize inline bar items');
+  return `<button type="button" class="cv-icon-btn${open ? ' is-active' : ''}" data-act="toggle-bar-config" aria-pressed="${open ? 'true' : 'false'}" title="${esc(title)}" aria-label="${esc(title)}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="12" r="1.4" fill="currentColor"/></svg></button>`;
+}
+
+function renderInlineBarConfigStrip(items?: InlineBarItemsSettings, open?: boolean): string {
+  if (!open) return '';
+  const resolved: InlineBarItemsSettings = {
+    context: items?.context !== false,
+    speed: items?.speed !== false,
+    tokens: items?.tokens !== false,
+    task: items?.task !== false,
+    repos: items?.repos !== false
+  };
+  const specs: Array<{ key: keyof InlineBarItemsSettings; label: string }> = [
+    { key: 'context', label: cdpT('上下文', 'Context') },
+    { key: 'speed', label: cdpT('速度', 'Speed') },
+    { key: 'tokens', label: cdpT('总 Token', 'Tokens') },
+    { key: 'task', label: cdpT('任务进度', 'Tasks') },
+    { key: 'repos', label: cdpT('项目仓库', 'Repos') }
+  ];
+  return `
+    <div class="cv-card cv-bar-cfg" role="region" aria-label="${esc(cdpT('底栏展示项配置', 'Inline bar items'))}">
+      <div class="cv-bar-cfg-head">
+        <span class="cv-bar-cfg-title">${esc(cdpT('底栏展示项', 'Bar items'))}</span>
+        <span class="cv-bar-cfg-hint">${esc(cdpT('勾选即实时生效 · 至少保留 1 项', 'Live toggle · keep at least 1'))}</span>
+      </div>
+      <div class="cv-bar-cfg-pills">
+        ${specs
+          .map((spec) => {
+            const on = resolved[spec.key];
+            return `<button type="button" class="cv-bar-cfg-chip${on ? ' is-on' : ''}" data-bar-item-toggle="${spec.key}" aria-pressed="${on ? 'true' : 'false'}"><span class="cv-bar-cfg-chk" aria-hidden="true">${on ? '✓' : ''}</span><span>${esc(spec.label)}</span></button>`;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+function shortenDisplayPath(rawPath: string): string {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return '';
+  return clean
+    .replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+    .replace(/^\/home\/[^/]+(?=\/|$)/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~');
 }
 
 const CAT_COLORS = ['#38bdf8', '#a78bfa', '#14b8a6', '#f59e0b', '#fb7185', '#60a5fa'];
@@ -1201,11 +1256,13 @@ function renderContextPopHtml(st: PopoverRenderState): string {
         ${s?.contextEstimatedAfterCompaction ? `<span class="cv-pill is-ok" title="${esc(cdpT(`已依据静态基础上下文与压缩摘要长度实时更新（释放约 ${fmtNum(s.lastCompactionFreedTokens ?? 0)}），下轮对话自动校准`, `Live estimate from static base + summary (~${fmtNum(s.lastCompactionFreedTokens ?? 0)} freed); calibrates next turn`))}">${esc(cdpT('实时估算', 'Live Est.'))}</span>` : ''}
       </div>
       <div class="cv-top-acts">
+        ${renderBarConfigTriggerBtn(st.barConfigOpen)}
         <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新数据', 'Refresh'))}">↻</button>
         ${st.effortSliderEnabled !== false ? `<button type="button" class="cv-icon-btn" data-act="open-lab" title="${esc(cdpT('打开 Model Lab 元素周期表', 'Open Model Lab'))}">✦</button>` : ''}
         <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
+    ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
 
     <div class="cv-card">
       <div class="cv-ctx-grid">
@@ -1355,10 +1412,12 @@ function renderSpeedPopHtml(st: PopoverRenderState): string {
         <span class="cv-pill ${speedTone.cls}">⚡ ${esc(speedTone.txt)}</span>
       </div>
       <div class="cv-top-acts">
+        ${renderBarConfigTriggerBtn(st.barConfigOpen)}
         <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新速度数据', 'Refresh speed data'))}">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
+    ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
 
     <div class="cv-kpi-2" style="margin-bottom:7px;">
       <div class="cv-kpi">
@@ -1829,10 +1888,12 @@ function renderUsagePopHtml(st: PopoverRenderState): string {
           <button type="button" class="${st.heatmapMetric === 'requests' ? 'is-active' : ''}" data-hm="requests">${esc(cdpT('请求', 'Reqs'))}</button>
           <button type="button" class="${st.heatmapMetric === 'cost' ? 'is-active' : ''}" data-hm="cost">${esc(cdpT('费用', 'Cost'))}</button>
         </div>
+        ${renderBarConfigTriggerBtn(st.barConfigOpen)}
         <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新额度与用量', 'Refresh quota & usage'))}">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
+    ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
 
     ${renderQuotaWindowStripHtml(st.quotaGroups, st.quotaState, st.modelLabel, st.isDark)}
 
@@ -1964,10 +2025,12 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
         ${tp && tp.totalSteps > 0 ? `<span class="cv-pill">${esc(cdpT(`${tp.completedSteps}/${tp.totalSteps} 步`, `${tp.completedSteps}/${tp.totalSteps} steps`))}</span>` : ''}
       </div>
       <div class="cv-top-acts">
+        ${renderBarConfigTriggerBtn(st.barConfigOpen)}
         <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新任务进度', 'Refresh task progress'))}">↻</button>
         <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
       </div>
     </div>
+    ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
 
     ${
       tp
@@ -2065,10 +2128,173 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
   `;
 }
 
+function buildFallbackWorkspaces(gc: SessionGitContextPayload | null | undefined): ProjectWorkspaceRepoEntry[] {
+  if (!gc) return [];
+  if (Array.isArray(gc.workspaces) && gc.workspaces.length > 0) return gc.workspaces;
+  if (!gc.branch && !gc.worktreePath) return [];
+  return [
+    {
+      name: gc.repoName || gc.projectName || 'workspace',
+      path: gc.worktreePath || '',
+      isGitRepo: Boolean(gc.branch),
+      branch: gc.branch || '',
+      headCommit: '',
+      isWorktree: Boolean(gc.isWorktree),
+      ...(gc.worktreeName ? { worktreeName: gc.worktreeName } : {}),
+      repoName: gc.repoName || '',
+      kind: 'workspace'
+    }
+  ];
+}
+
+function renderReposPopHtml(st: PopoverRenderState): string {
+  const gc = st.gitContext ?? null;
+  const workspaces = buildFallbackWorkspaces(gc);
+  const totalCount = workspaces.length;
+  const gitRepoCount = workspaces.filter((w) => w.isGitRepo).length;
+  const worktreeCount = workspaces.filter((w) => w.isWorktree).length;
+  const uniqueBranches = new Set(workspaces.map((w) => w.branch).filter(Boolean)).size;
+  const scannedSubrepos = Boolean(gc?.scannedSubrepos);
+  const projectName = gc?.projectName || workspaces[0]?.name || cdpT('当前项目', 'Current Project');
+  const modeLabel = scannedSubrepos
+    ? cdpT('汇总目录 · 一级子仓库', 'Workspace hub · Subrepos')
+    : totalCount > 1
+      ? cdpT('多文件夹项目', 'Multi-folder project')
+      : gitRepoCount > 0
+        ? cdpT('Git 仓库', 'Git repository')
+        : cdpT('普通目录', 'Folder');
+
+  const gitSvg = `<svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="6.5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 8.25c0 2-1.8 2.75-4.5 2.75H4.5"/></svg>`;
+  const folderSvg = `<svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>`;
+
+  const summaryPill =
+    totalCount > 0
+      ? `<span class="cv-pill is-ok">${esc(
+          gitRepoCount > 0
+            ? cdpT('{total} 个目录 · {git} 个仓库', '{total} folders · {git} repos', { total: totalCount, git: gitRepoCount })
+            : cdpT('{total} 个目录', '{total} folders', { total: totalCount })
+        )}</span>`
+      : '';
+
+  return `
+    <div class="cv-top-strip">
+      <div class="cv-top-pills">
+        ${renderPopSwitchBar('repos')}
+        ${summaryPill}
+      </div>
+      <div class="cv-top-acts">
+        ${renderBarConfigTriggerBtn(st.barConfigOpen)}
+        <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('重新检测本地仓库与分支', 'Refresh local folders & branches'))}">↻</button>
+        <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
+      </div>
+    </div>
+    ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
+
+    ${
+      totalCount > 0
+        ? `
+      <div class="cv-card cv-repo-hero">
+        <div class="cv-repo-hero-main">
+          <div class="cv-repo-hero-head">
+            <span class="cv-repo-hero-title" title="${esc(projectName)}">${esc(projectName)}</span>
+            <span class="cv-pill">${esc(modeLabel)}</span>
+          </div>
+          ${
+            scannedSubrepos && gc?.rootDir
+              ? `<div class="cv-repo-hero-sub" title="${esc(gc.rootDir)}">${esc(cdpT('父目录：', 'Parent: '))}${esc(shortenDisplayPath(gc.rootDir))}</div>`
+              : `<div class="cv-repo-hero-sub">${esc(
+                  cdpT(
+                    '只读读取 .git/HEAD（零子进程）· 点击刷新按钮立即同步最新切换的分支',
+                    'Read-only .git/HEAD scan (zero subprocesses) · Click refresh after branch switch'
+                  )
+                )}</div>`
+          }
+        </div>
+        <button type="button" class="cv-repo-copy-all" data-repo-copy-all="1" title="${esc(cdpT('复制全部文件夹与分支清单', 'Copy all folders and branches'))}">${esc(cdpT('复制清单', 'Copy All'))}</button>
+      </div>
+
+      <div class="cv-kpi-3">
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">${esc(scannedSubrepos ? cdpT('探测子仓库', 'Detected Subrepos') : cdpT('包含文件夹', 'Folders'))}</div>
+          <div class="cv-kpi-val is-save">${totalCount}</div>
+          <div class="cv-kpi-sub">${esc(scannedSubrepos ? cdpT('汇总父目录一级探测', '1-level hub scan') : cdpT('当前会话项目挂载', 'Mounted in project'))}</div>
+        </div>
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">${esc(cdpT('Git 仓库', 'Git Repos'))}</div>
+          <div class="cv-kpi-val is-speed">${gitRepoCount}</div>
+          <div class="cv-kpi-sub">${esc(totalCount - gitRepoCount > 0 ? cdpT('另含 {n} 个非 Git 目录', '+ {n} plain folders', { n: totalCount - gitRepoCount }) : cdpT('全部受 Git 管理', 'All Git managed'))}</div>
+        </div>
+        <div class="cv-kpi">
+          <div class="cv-kpi-lbl">${esc(worktreeCount > 0 ? cdpT('分支 / Worktree', 'Branches / WT') : cdpT('检出分支数', 'Unique Branches'))}</div>
+          <div class="cv-kpi-val">${worktreeCount > 0 ? `${uniqueBranches} / ${worktreeCount}` : uniqueBranches}</div>
+          <div class="cv-kpi-sub">${esc(worktreeCount > 0 ? cdpT('含 {n} 个 Worktree', '{n} linked worktrees', { n: worktreeCount }) : cdpT('按仓库实时去重', 'Distinct active branches'))}</div>
+        </div>
+      </div>
+
+      <div class="cv-card cv-card-grow">
+        <div class="cv-sec-title">
+          <span>${esc(cdpT('项目文件夹（仓库）与分支', 'Project Folders & Branches'))}</span>
+          ${
+            totalCount > 6
+              ? `<input type="search" class="cv-repo-filter" data-repo-filter="1" placeholder="${esc(cdpT('筛选文件夹或分支…', 'Filter folder or branch…'))}" aria-label="${esc(cdpT('筛选文件夹或分支', 'Filter folders or branches'))}" />`
+              : `<span>${esc(cdpT('共 {n} 项', '{n} total', { n: totalCount }))}</span>`
+          }
+        </div>
+        <div class="cv-repo-list">
+          ${workspaces
+            .map((entry) => {
+              const isDetached = entry.isGitRepo && entry.branch.startsWith('detached@');
+              const branchCls = !entry.isGitRepo
+                ? 'is-plain'
+                : isDetached
+                  ? 'is-detached'
+                  : 'is-branch';
+              const branchText = !entry.isGitRepo
+                ? cdpT('非 Git 仓库', 'Not a Git repo')
+                : entry.branch || cdpT('未知分支', 'Unknown');
+              const branchTitle = entry.isGitRepo
+                ? `${entry.branch}${entry.headCommit ? ` (${entry.headCommit})` : ''}`
+                : cdpT('该目录下未检测到 .git 仓库', 'No .git repository detected');
+              const searchKey = `${entry.name} ${entry.repoName} ${entry.branch} ${entry.path}`.toLowerCase();
+              return `
+                <div class="cv-repo-row${entry.isGitRepo ? '' : ' is-plain'}" data-repo-search="${esc(searchKey)}">
+                  <div class="cv-repo-head">
+                    <span class="cv-repo-ico${entry.isGitRepo ? ' is-git' : ''}" aria-hidden="true">${entry.isGitRepo ? gitSvg : folderSvg}</span>
+                    <span class="cv-repo-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
+                    ${entry.isWorktree ? `<span class="cv-repo-tag is-wt" title="${esc(cdpT('Git Worktree：{wt}', 'Git Worktree: {wt}', { wt: entry.worktreeName || entry.repoName }))}">WT</span>` : ''}
+                    ${entry.kind === 'subrepo' ? `<span class="cv-repo-tag">${esc(cdpT('子仓库', 'Subrepo'))}</span>` : ''}
+                    ${entry.isWorktree && entry.repoName && entry.repoName !== entry.name ? `<span class="cv-repo-origin" title="${esc(entry.repoName)}">← ${esc(entry.repoName)}</span>` : ''}
+                    <span class="cv-repo-branch-pill ${branchCls}" title="${esc(branchTitle)}">${esc(branchText)}</span>
+                  </div>
+                  <div class="cv-repo-foot">
+                    <span class="cv-repo-path" title="${esc(entry.path)}">${esc(shortenDisplayPath(entry.path))}</span>
+                    <div class="cv-repo-acts">
+                      ${
+                        entry.isGitRepo && entry.branch
+                          ? `<button type="button" class="cv-repo-act-btn" data-repo-copy-branch="${esc(entry.branch)}" title="${esc(cdpT('复制分支名：{branch}', 'Copy branch: {branch}', { branch: entry.branch }))}">${esc(cdpT('复制分支', 'Branch'))}</button>`
+                          : ''
+                      }
+                      <button type="button" class="cv-repo-act-btn" data-repo-copy-path="${esc(entry.path)}" title="${esc(cdpT('复制路径：{path}', 'Copy path: {path}', { path: entry.path }))}">${esc(cdpT('复制路径', 'Path'))}</button>
+                      <button type="button" class="cv-repo-act-btn" data-repo-reveal="${esc(entry.path)}" title="${esc(cdpT('在文件管理器中定位目录', 'Reveal folder in file manager'))}">${esc(cdpT('打开', 'Open'))}</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `
+        : `<div class="cv-card cv-card-grow"><div class="cv-empty">${esc(cdpT('当前会话尚未关联本地项目目录；在项目中发起对话或切换至已有会话后将自动列出文件夹与分支。', 'No local project folders linked to this chat yet. Send a message or switch to an existing chat to inspect folders & branches.'))}</div></div>`
+    }
+  `;
+}
+
 export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   if (st.kind === 'context') return renderContextPopHtml(st);
   if (st.kind === 'speed') return renderSpeedPopHtml(st);
   if (st.kind === 'task') return renderTaskPopHtml(st);
+  if (st.kind === 'repos') return renderReposPopHtml(st);
   return renderUsagePopHtml(st);
 }
 
@@ -2924,6 +3150,178 @@ export function buildStandalonePopoverCss(
     .cv-tl-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cv-tl-dur { font-variant-numeric: tabular-nums; color: ${muted}; flex-shrink: 0; font-size: 9px; padding: 1px 5px; border-radius: 4px; background: ${isDark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.045)'}; }
     .cv-tl-row.is-running .cv-tl-dur { color: #38bdf8; font-weight: 600; }
+
+    /* 底栏展示项快捷勾选条（五弹框共享） */
+    .cv-icon-btn.is-active {
+      background: ${isDark ? 'rgba(56,189,248,0.2)' : 'rgba(14,165,233,0.14)'};
+      border-color: ${isDark ? 'rgba(56,189,248,0.42)' : 'rgba(14,165,233,0.34)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-bar-cfg {
+      padding: 7px 9px !important;
+      margin-bottom: 7px;
+      border-color: ${isDark ? 'rgba(56,189,248,0.26)' : 'rgba(14,165,233,0.24)'} !important;
+      background: ${isDark ? 'rgba(56,189,248,0.06)' : 'rgba(14,165,233,0.045)'} !important;
+    }
+    .cv-bar-cfg-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 6px;
+    }
+    .cv-bar-cfg-title { font-size: 10px; font-weight: 600; color: ${text}; }
+    .cv-bar-cfg-hint { font-size: 9px; color: ${muted}; }
+    .cv-bar-cfg-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+    .cv-bar-cfg-chip {
+      appearance: none;
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 23px; padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid ${borderSub};
+      background: ${subCardBg};
+      color: ${muted};
+      font: 500 10px/1 inherit;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .cv-bar-cfg-chip:hover { border-color: ${border}; color: ${text}; }
+    .cv-bar-cfg-chip.is-on {
+      border-color: ${isDark ? 'rgba(56,189,248,0.46)' : 'rgba(14,165,233,0.42)'};
+      background: ${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(14,165,233,0.11)'};
+      color: ${isDark ? '#bae6fd' : '#0369a1'};
+      font-weight: 600;
+    }
+    .cv-bar-cfg-chk {
+      width: 11px; height: 11px; border-radius: 3px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 8.5px; line-height: 1;
+      border: 1px solid ${border};
+      background: transparent;
+    }
+    .cv-bar-cfg-chip.is-on .cv-bar-cfg-chk {
+      border-color: transparent;
+      background: ${isDark ? '#38bdf8' : '#0284c7'};
+      color: #ffffff;
+    }
+
+    /* 项目文件夹与仓库弹框 */
+    .cv-kpi-3 {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px; margin-bottom: 7px;
+    }
+    .cv-repo-hero {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8.5px 10px !important;
+      margin-bottom: 7px;
+    }
+    .cv-repo-hero-main { min-width: 0; flex: 1; }
+    .cv-repo-hero-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .cv-repo-hero-title {
+      font-size: 12px; font-weight: 700; color: ${text};
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-repo-hero-sub {
+      font-size: 9.5px; color: ${muted}; margin-top: 2px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-repo-copy-all {
+      appearance: none; flex-shrink: 0;
+      height: 24px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid ${border}; background: ${subCardBg}; color: ${text};
+      font: 600 9.5px/1 inherit; cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+    .cv-repo-copy-all:hover { background: ${hoverBg}; }
+    .cv-repo-copy-all.is-copied {
+      border-color: ${isDark ? 'rgba(52,211,153,0.5)' : 'rgba(16,185,129,0.45)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-repo-filter {
+      width: 158px; height: 21px; padding: 0 7px;
+      border-radius: 5px; border: 1px solid ${border};
+      background: ${subCardBg}; color: ${text};
+      font: 500 9.5px/1 inherit; outline: none;
+    }
+    .cv-repo-filter:focus { border-color: ${isDark ? 'rgba(56,189,248,0.55)' : 'rgba(2,132,199,0.5)'}; }
+    .cv-repo-list {
+      flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+      display: flex; flex-direction: column; gap: 5px; padding-right: 2px;
+    }
+    .cv-repo-list::-webkit-scrollbar { width: 4px; }
+    .cv-repo-list::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+    .cv-repo-row {
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 7px 8.5px; border-radius: 7.5px;
+      background: ${subCardBg}; border: 1px solid ${borderSub};
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .cv-repo-row:hover { border-color: ${border}; }
+    .cv-repo-row.is-plain { opacity: 0.88; }
+    .cv-repo-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .cv-repo-ico {
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+      color: ${muted};
+    }
+    .cv-repo-ico.is-git { color: ${isDark ? '#38bdf8' : '#0284c7'}; }
+    .cv-repo-name {
+      font-size: 11px; font-weight: 600; color: ${text};
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      min-width: 0;
+    }
+    .cv-repo-origin {
+      font-size: 9px; color: ${muted}; flex-shrink: 1;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-repo-tag {
+      flex-shrink: 0; font-size: 8.5px; font-weight: 600;
+      padding: 1px 4.5px; border-radius: 4px;
+      background: ${isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)'};
+      color: ${muted};
+    }
+    .cv-repo-tag.is-wt {
+      background: ${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(2,132,199,0.12)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-repo-branch-pill {
+      margin-left: auto; flex-shrink: 0; max-width: 230px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      padding: 2px 6.5px; border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 9.5px; font-weight: 600;
+    }
+    .cv-repo-branch-pill.is-branch {
+      background: ${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.10)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      border: 1px solid ${isDark ? 'rgba(56,189,248,0.28)' : 'rgba(2,132,199,0.22)'};
+    }
+    .cv-repo-branch-pill.is-detached {
+      background: ${isDark ? 'rgba(245,158,11,0.16)' : 'rgba(217,119,6,0.12)'};
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+      border: 1px solid ${isDark ? 'rgba(245,158,11,0.32)' : 'rgba(217,119,6,0.26)'};
+    }
+    .cv-repo-branch-pill.is-plain {
+      background: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)'};
+      color: ${muted};
+      font-family: inherit; font-weight: 500;
+    }
+    .cv-repo-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    .cv-repo-path {
+      flex: 1 1 auto; min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 9px; color: ${muted};
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-repo-acts { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .cv-repo-act-btn {
+      appearance: none;
+      height: 19px; padding: 0 6px; border-radius: 4.5px;
+      border: 1px solid ${borderSub}; background: transparent; color: ${muted};
+      font: 500 9px/1 inherit; cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .cv-repo-act-btn:hover { background: ${hoverBg}; border-color: ${border}; color: ${text}; }
+    .cv-repo-act-btn.is-copied {
+      border-color: ${isDark ? 'rgba(52,211,153,0.48)' : 'rgba(16,185,129,0.42)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
 
     ${buildContextVisualsCss(isDark)}
   `;

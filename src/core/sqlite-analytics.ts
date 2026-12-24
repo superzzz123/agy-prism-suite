@@ -1316,29 +1316,86 @@ export class SqliteAnalyticsService {
   }
 
   /**
-   * 解析指定（或当前活跃）会话绑定的真实存在本地工作区目录
+   * 解析指定（或当前活跃）会话所属项目绑定的全部真实存在本地工作区目录（保持挂载顺序并去重）
    */
-  resolveSessionWorkspaceDir(conversationId?: string): string | null {
+  resolveSessionWorkspaceDirs(
+    conversationId?: string,
+    options?: { fallbackRecent?: boolean }
+  ): { projectId?: string; projectLabel?: string; dirs: string[] } {
     const summaries = this.readSummariesMap();
     const normHome = normalizeWorkspacePathKey(homedir());
-    const tryPaths = (paths?: string[]): string | null => {
-      if (!paths) return null;
+    const collectValid = (paths?: string[]): string[] => {
+      if (!paths || paths.length === 0) return [];
+      const out: string[] = [];
+      const seen = new Set<string>();
       for (const p of paths) {
         if (!SqliteAnalyticsService.isValidWorkspaceRootPath(p, normHome)) continue;
+        const normKey = normalizeWorkspacePathKey(p) || p;
+        if (seen.has(normKey)) continue;
         try {
-          if (existsSync(p) && statSync(p).isDirectory()) return p;
+          if (existsSync(p) && statSync(p).isDirectory()) {
+            seen.add(normKey);
+            out.push(p);
+          }
         } catch {
           // 忽略不可访问路径
         }
       }
-      return null;
+      return out;
     };
+
     if (conversationId) {
-      const hit = tryPaths(summaries.get(conversationId)?.workspacePaths);
-      if (hit) return hit;
+      const row = summaries.get(conversationId);
+      const ownDirs = collectValid(row?.workspacePaths);
+      if (ownDirs.length > 0) {
+        return {
+          ...(row?.projectId ? { projectId: row.projectId } : {}),
+          ...(row?.projectLabel ? { projectLabel: row.projectLabel } : {}),
+          dirs: ownDirs
+        };
+      }
+      // 会话已归属官方项目但尚未写入 workspace_uris 时，从同项目最近会话补齐挂载目录列表
+      const pid = row?.projectId?.trim() || '';
+      if (pid && pid !== 'default-cli-project') {
+        let bestRow: SummaryRow | null = null;
+        let bestDirs: string[] = [];
+        for (const candidate of summaries.values()) {
+          if (candidate.projectId?.trim() !== pid) continue;
+          if (bestRow && candidate.lastModifiedMs <= bestRow.lastModifiedMs) continue;
+          const dirs = collectValid(candidate.workspacePaths);
+          if (dirs.length > 0) {
+            bestRow = candidate;
+            bestDirs = dirs;
+          }
+        }
+        if (bestDirs.length > 0) {
+          return {
+            projectId: pid,
+            ...(row?.projectLabel || bestRow?.projectLabel ? { projectLabel: row?.projectLabel || bestRow?.projectLabel } : {}),
+            dirs: bestDirs
+          };
+        }
+      }
     }
-    const recent = this.listRecentWorkspaces(1);
-    return recent[0]?.path ?? null;
+
+    if (options?.fallbackRecent !== false) {
+      const recent = this.listRecentWorkspaces(1);
+      if (recent[0]?.path) {
+        return {
+          ...(recent[0].projectId ? { projectId: recent[0].projectId } : {}),
+          ...(recent[0].name ? { projectLabel: recent[0].name } : {}),
+          dirs: [recent[0].path]
+        };
+      }
+    }
+    return { dirs: [] };
+  }
+
+  /**
+   * 解析指定（或当前活跃）会话绑定的真实存在本地工作区目录
+   */
+  resolveSessionWorkspaceDir(conversationId?: string): string | null {
+    return this.resolveSessionWorkspaceDirs(conversationId).dirs[0] ?? null;
   }
 
   private static projectLightweightDb(parsed: ParsedConversationDb): ParsedConversationDb {

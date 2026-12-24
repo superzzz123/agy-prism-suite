@@ -286,6 +286,13 @@ const CORE_TOGGLE_ITEMS = [
 ] as const;
 
 const NOTIFICATION_EVENT_ITEMS = [['done', '完成'], ['error', '报错'], ['waiting', '等待'], ['stalled', '卡死'], ['lowQuota', '低额度']] as const;
+const INLINE_BAR_ITEM_SPECS = [
+  ['context', '上下文占用'],
+  ['speed', '输出速度'],
+  ['tokens', '会话总 Token'],
+  ['task', '实时任务进度'],
+  ['repos', '项目仓库与分支']
+] as const;
 const MASCOT_TOGGLE_ITEMS = [
   ['mascotQuickChat', 'quickChat'],
   ['mascotPrewarm', 'prewarm']
@@ -435,6 +442,16 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
       'settings-desktop-window-drawer'
     );
   }
+  add(
+    'desktop',
+    'layer2Cdp.inlineBarItems',
+    st('set.desk.inlineBarItems'),
+    st('set.desk.inlineBarItemsDesc'),
+    '底栏 展示项 胶囊 自定义 上下文 速度 token 任务 仓库 文件夹 分支 inline bar pills context speed tokens task git repo folder branch',
+    !s.layer2Cdp.enabled || !s.layer2Cdp.vial,
+    '',
+    'settings-desktop-window-drawer'
+  );
   add(
     'desktop',
     'layer2Cdp.auroraPlacement',
@@ -2083,6 +2100,14 @@ ${customAuroraColors.map((hex, idx) => `<div class="ps-aurora-stop-item"><span c
     : '';
 
   const customThemeOn = Boolean(data.settings.appearance.customThemeEnabled);
+  const inlineBarDisabled = !d.enabled || !d.vial;
+  const inlineBarItems = {
+    context: d.inlineBarItems?.context !== false,
+    speed: d.inlineBarItems?.speed !== false,
+    tokens: d.inlineBarItems?.tokens !== false,
+    task: typeof d.inlineBarItems?.task === 'boolean' ? d.inlineBarItems.task : d.taskProgress !== false,
+    repos: d.inlineBarItems?.repos !== false
+  };
   const windowDrawerBody = `${thoughtCliWarnHtml}<div class="ps-grid-2-flush">
 ${DESKTOP_SUBFEATURES.map((item, idx) => {
     const sfLabel = st(`set.desk.sf.${item.prop}`);
@@ -2106,6 +2131,14 @@ ${DESKTOP_SUBFEATURES.map((item, idx) => {
     });
   }).join('')}
 </div>
+${renderPsSettingRow({
+    label: st('set.desk.inlineBarItems'),
+    meta: st('set.desk.inlineBarItemsDesc'),
+    borderTop: true,
+    disabled: inlineBarDisabled,
+    actionHtml: `<div class="ps-btn-row" style="justify-content:flex-end;flex-wrap:wrap;">${INLINE_BAR_ITEM_SPECS.map(([key, fallback]) => `<label class="ps-check-pill"><input type="checkbox" class="inline-bar-item-chk" data-inline-bar-item="${key}"${inlineBarItems[key] ? ' checked' : ''}${inlineBarDisabled ? ' disabled' : ''}>${esc(st(`set.desk.inlineBar.${key}`, {}, fallback))}</label>`).join('')}</div><div id="inline-bar-items-hint" class="ps-foot-hint" style="margin-top:6px;text-align:right;" aria-live="polite"></div>`,
+    esc
+  })}
 ${renderPsSettingRow({
     label: st('set.desk.auroraPos'),
     meta: st('set.desk.auroraPosDesc'),

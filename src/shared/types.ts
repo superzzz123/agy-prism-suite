@@ -392,6 +392,43 @@ export interface WorkspaceUxSettings {
 
 export type PrismScenePresetId = 'observe' | 'eco' | 'focus' | 'prism';
 
+/** 输入框底栏对话统计胶囊的逐项显示开关（受 layer2Cdp.vial 总开关约束，支持热更新）。 */
+export interface InlineBarItemsSettings {
+  context: boolean;
+  speed: boolean;
+  tokens: boolean;
+  task: boolean;
+  repos: boolean;
+}
+
+/** 当前会话所属项目内的单个文件夹/仓库只读 Git 信息。 */
+export interface ProjectWorkspaceRepoEntry {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+  branch: string;
+  headCommit: string;
+  isWorktree: boolean;
+  worktreeName?: string;
+  repoName: string;
+  kind: 'workspace' | 'subrepo';
+}
+
+/** 当前会话所属项目的文件夹（仓库）与 Git 分支汇总载荷（兼容单仓库旧字段）。 */
+export interface SessionGitContextPayload {
+  branch: string;
+  isWorktree: boolean;
+  worktreeName?: string;
+  repoName: string;
+  worktreePath: string;
+  projectName?: string;
+  rootDir?: string;
+  workspaces?: ProjectWorkspaceRepoEntry[];
+  totalCount?: number;
+  gitRepoCount?: number;
+  scannedSubrepos?: boolean;
+}
+
 /** 桌面增强开关契约；新增细项在旧配置中默认开启。 */
 export interface Layer2CdpSettings {
   enabled: boolean;
@@ -426,6 +463,8 @@ export interface Layer2CdpSettings {
   contextMenuBtw: boolean;
   /** 回复底栏单轮耗时与 Token 分项统计微标（紧跟「X 分钟前」右侧，默认开启） */
   turnStats: boolean;
+  /** 输入框底栏对话统计胶囊逐项显示开关（上下文、速度、总 Token、任务进度、项目仓库与分支） */
+  inlineBarItems: InlineBarItemsSettings;
   /** 隐藏 Antigravity v2.38+ 输入框原生语音输入按钮（释放底栏空间，默认关闭） */
   hideVoiceButton?: boolean;
 }

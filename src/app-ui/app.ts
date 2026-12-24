@@ -2844,6 +2844,37 @@ function bindEvents(data: OverviewPayload): void {
     setDraft: (val) => { mascotModelDraft = val; },
     buildPatch: (model) => ({ layer2Cdp: { mascotModel: model } })
   });
+  for (const input of document.querySelectorAll<HTMLInputElement>('.inline-bar-item-chk')) {
+    input.addEventListener('change', () => {
+      if (input.disabled) return;
+      const allChecks = [...document.querySelectorAll<HTMLInputElement>('.inline-bar-item-chk')];
+      const next = {
+        context: allChecks.find((el) => el.dataset.inlineBarItem === 'context')?.checked ?? true,
+        speed: allChecks.find((el) => el.dataset.inlineBarItem === 'speed')?.checked ?? true,
+        tokens: allChecks.find((el) => el.dataset.inlineBarItem === 'tokens')?.checked ?? true,
+        task: allChecks.find((el) => el.dataset.inlineBarItem === 'task')?.checked ?? true,
+        repos: allChecks.find((el) => el.dataset.inlineBarItem === 'repos')?.checked ?? true
+      };
+      const hintEl = document.getElementById('inline-bar-items-hint');
+      if (!next.context && !next.speed && !next.tokens && !next.task && !next.repos) {
+        input.checked = true;
+        if (hintEl) {
+          hintEl.textContent = appText(
+            '至少保留 1 项显示；如需隐藏整条底栏请关闭上方「对话统计胶囊」总开关。',
+            'Keep at least 1 item visible; turn off "Chat telemetry pills" above to hide the bar.'
+          );
+        }
+        return;
+      }
+      if (hintEl) hintEl.textContent = '';
+      void updateSettingPatch({
+        layer2Cdp: {
+          inlineBarItems: next,
+          taskProgress: next.task
+        }
+      });
+    });
+  }
   for (const input of document.querySelectorAll<HTMLInputElement>('input[data-aurora-breathing-toggle]')) {
     input.addEventListener('change', () => {
       if (input.disabled) return;
