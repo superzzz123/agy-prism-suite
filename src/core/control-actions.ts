@@ -87,7 +87,14 @@ export async function controlTaxonomy(
       break;
     }
     case 'set_project_style': result = setProjectStyle(store, str('projectKey'), { color: opt('color'), icon: opt('icon') }); break;
-    case 'move_folder': result = moveFolder(store, str('folderId'), args.parentId as string | null ?? null, args.sortOrder as number | undefined, options?.equivalentProjectKeys); break;
+    case 'move_folder': result = moveFolder(
+      store,
+      str('folderId'),
+      args.parentId as string | null ?? null,
+      args.sortOrder as number | undefined,
+      options?.equivalentProjectKeys,
+      Array.isArray(args.orderedFolderIds) ? args.orderedFolderIds as string[] : undefined
+    ); break;
     case 'delete_folder': {
       const deleted = deleteFolder(store, str('folderId')); result = deleted; affected = deleted.movedSessionIds; break;
     }

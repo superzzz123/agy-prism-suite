@@ -1824,30 +1824,31 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
   const meta = ctx?.taxonomyLoading
     ? t('loading')
     : store
-      ? t('folderCount', `${totalFolders} 个分区`, { count: totalFolders })
+      ? t('folderCount', '', { count: totalFolders })
       : settingsText(ctx, 'set.common.clickExpand', '', {}, data);
 
-  const renderSiblingNodes = (nodes: SettingsFolderTreeNode[], projectKey: string, parentId: string | null): string => {
+  const renderSiblingNodes = (nodes: SettingsFolderTreeNode[], projectKey: string, parentId: string | null, groupTotalCount: number): string => {
     if (!nodes.length) return '';
-    const canSort = nodes.length > 1 && !ctx?.taxonomyLoading;
+    const canDrag = (groupTotalCount > 1 || parentId !== null) && !ctx?.taxonomyLoading;
     return `<div class="ps-folder-sibling-list" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}">${nodes.map((node, index) => {
       const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(node.color ?? '') ? node.color! : 'var(--accent)';
       const editing = ctx?.folderEditingId === node.id;
-      const isFirst = index === 0;
-      const isLast = index === nodes.length - 1;
-      const upDisabled = isFirst || Boolean(ctx?.taxonomyLoading);
-      const downDisabled = isLast || Boolean(ctx?.taxonomyLoading);
+      const upDisabled = index === 0 || Boolean(ctx?.taxonomyLoading);
+      const downDisabled = index === nodes.length - 1 || Boolean(ctx?.taxonomyLoading);
+      const moveOutBtn = parentId !== null
+        ? `<button type="button" class="ps-btn ps-btn-secondary ps-btn-icon-label folder-move-out-btn" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId)}" title="${esc(t('moveOut'))}"${disabled}>${renderSettingsIcon('arrow-up-circle', 13)}<span>${esc(t('moveOut'))}</span></button>`
+        : '';
       return `<div class="ps-folder-node" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" data-depth="${node.depth}">
 <div class="ps-folder-row" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" style="--folder-depth:${Math.min(node.depth, 5)}">
-<span class="ps-folder-drag-handle${canSort ? '' : ' is-disabled'}" draggable="${canSort ? 'true' : 'false'}" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" title="${esc(t('dragHandle', `拖拽调整「${node.name}」顺序`, { name: node.name }))}" aria-label="${esc(t('dragHandle', `拖拽调整「${node.name}」顺序`, { name: node.name }))}">${renderSettingsIcon('grip-vertical', 14)}</span>
+<span class="ps-folder-drag-handle${canDrag ? '' : ' is-disabled'}" draggable="${canDrag ? 'true' : 'false'}" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" title="${esc(t('dragHandle', '', { name: node.name }))}" aria-label="${esc(t('dragHandle', '', { name: node.name }))}">${renderSettingsIcon('grip-vertical', 14)}</span>
 <span class="ps-folder-dot" style="background:${color}" aria-hidden="true"></span>
 <div class="ps-folder-copy">${editing
         ? `<input id="folder-rename-input" class="ps-input ps-folder-rename-input" data-folder-id="${esc(node.id)}" value="${esc(node.name)}" maxlength="80" autocomplete="off"${disabled}>`
-        : `<span class="ps-folder-name">${esc(node.name)}</span><span class="ps-folder-meta ps-tabular">#${index + 1} · ${esc(t('sessionsCount', `${node.totalSessions} 个会话`, { count: node.totalSessions }))}</span>`}</div>
+        : `<span class="ps-folder-name">${esc(node.name)}</span><span class="ps-folder-meta ps-tabular">#${index + 1} · ${esc(t('sessionsCount', '', { count: node.totalSessions }))}</span>`}</div>
 <div class="ps-btn-row ps-folder-actions">${editing
-        ? `<button type="button" class="ps-btn ps-btn-primary folder-rename-save-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('saveRename', '保存'))}</button><button type="button" class="ps-btn ps-btn-secondary folder-rename-cancel-btn"${disabled}>${esc(t('cancel', '取消'))}</button>`
-        : `<button type="button" class="ps-btn ps-btn-secondary ps-btn-icon-label folder-move-up-btn" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" aria-label="${esc(`${t('moveUp', '上移')} ${node.name}`)}" title="${esc(t('moveUp', '上移'))}"${upDisabled ? ' disabled' : ''}>${renderSettingsIcon('arrow-up', 13)}<span>${esc(t('moveUp', '上移'))}</span></button><button type="button" class="ps-btn ps-btn-secondary ps-btn-icon-label folder-move-down-btn" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" aria-label="${esc(`${t('moveDown', '下移')} ${node.name}`)}" title="${esc(t('moveDown', '下移'))}"${downDisabled ? ' disabled' : ''}>${renderSettingsIcon('arrow-down', 13)}<span>${esc(t('moveDown', '下移'))}</span></button><button type="button" class="ps-btn ps-btn-secondary folder-rename-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('rename', '重命名'))}</button><button type="button" class="ps-btn ps-btn-secondary folder-delete-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('delete', '删除'))}</button>`}</div>
-</div>${renderSiblingNodes(node.children, projectKey, node.id)}</div>`;
+        ? `<button type="button" class="ps-btn ps-btn-primary folder-rename-save-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('saveRename'))}</button><button type="button" class="ps-btn ps-btn-secondary folder-rename-cancel-btn"${disabled}>${esc(t('cancel'))}</button>`
+        : `${moveOutBtn}<button type="button" class="ps-btn ps-btn-secondary ps-btn-icon-label folder-move-up-btn" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" aria-label="${esc(`${t('moveUp')} ${node.name}`)}" title="${esc(t('moveUp'))}"${upDisabled ? ' disabled' : ''}>${renderSettingsIcon('arrow-up', 13)}<span>${esc(t('moveUp'))}</span></button><button type="button" class="ps-btn ps-btn-secondary ps-btn-icon-label folder-move-down-btn" data-folder-id="${esc(node.id)}" data-project-key="${esc(projectKey)}" data-parent-id="${esc(parentId ?? '')}" aria-label="${esc(`${t('moveDown')} ${node.name}`)}" title="${esc(t('moveDown'))}"${downDisabled ? ' disabled' : ''}>${renderSettingsIcon('arrow-down', 13)}<span>${esc(t('moveDown'))}</span></button><button type="button" class="ps-btn ps-btn-secondary folder-rename-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('rename'))}</button><button type="button" class="ps-btn ps-btn-secondary folder-delete-btn" data-folder-id="${esc(node.id)}"${disabled}>${esc(t('delete'))}</button>`}</div>
+</div>${renderSiblingNodes(node.children, projectKey, node.id, groupTotalCount)}</div>`;
     }).join('')}</div>`;
   };
 
@@ -1899,7 +1900,7 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
   const listHtml = ctx?.taxonomyLoading
     ? `<p class="ps-foot-hint">${esc(t('loading'))}</p>`
     : groups.length
-      ? groups.map((group) => `<section class="ps-folder-project-group" data-project-key="${esc(group.projectKey)}"><div class="ps-folder-project-head"><span class="ps-folder-project-name">${esc(group.label)}</span><span class="ps-badge is-muted ps-tabular">${esc(t('folderCount', `${group.totalCount} 个分区`, { count: group.totalCount }))}</span></div>${renderSiblingNodes(group.roots, group.projectKey, null)}</section>`).join('')
+      ? groups.map((group) => `<section class="ps-folder-project-group" data-project-key="${esc(group.projectKey)}"><div class="ps-folder-project-head" data-project-key="${esc(group.projectKey)}" data-drop-root="true"><span class="ps-folder-project-name">${esc(group.label)}</span><span class="ps-badge is-muted ps-tabular">${esc(t('folderCount', '', { count: group.totalCount }))}</span></div>${renderSiblingNodes(group.roots, group.projectKey, null, group.totalCount)}</section>`).join('')
       : `<p class="ps-foot-hint">${esc(t('empty'))}</p>`;
 
   const projectControlHtml = projectEntries.length
@@ -1911,32 +1912,32 @@ function renderFoldersDrawer(data: OverviewPayload, esc: (s: string) => string, 
     : `<input id="folder-create-project" class="ps-input" placeholder="/path/to/workspace" autocomplete="off"${disabled}>`;
 
   const missingDeps: string[] = [];
-  if (!data.settings.layer2Cdp?.enabled) missingDeps.push(settingsText(ctx, 'set.search.desktop', '桌面增强', {}, data));
-  if (data.settings.workspaceUx?.taxonomyEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.taxonomyEnabled', '分区与标签', {}, data));
-  if (data.settings.workspaceUx?.sidebarTreeEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.sidebarTreeEnabled', '侧边栏分区树', {}, data));
+  if (!data.settings.layer2Cdp?.enabled) missingDeps.push(settingsText(ctx, 'set.search.desktop', '', {}, data));
+  if (data.settings.workspaceUx?.taxonomyEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.taxonomyEnabled', '', {}, data));
+  if (data.settings.workspaceUx?.sidebarTreeEnabled === false) missingDeps.push(settingsText(ctx, 'set.ux.sidebarTreeEnabled', '', {}, data));
   const treeDepWarnHtml = missingDeps.length
     ? `<div class="ps-update-notice" role="status">${esc(t('treeRequiresHint', '', { missing: missingDeps.join(' / ') }))}</div>`
     : '';
 
-  const bodyHtml = `${treeDepWarnHtml}<div class="ps-btn-row">${renderPsActionButton({ id: 'folders-refresh-btn', label: t('refresh', '刷新分区'), disabled: ctx?.taxonomyLoading, esc })}</div>
+  const bodyHtml = `${treeDepWarnHtml}<div class="ps-btn-row">${renderPsActionButton({ id: 'folders-refresh-btn', label: t('refresh'), disabled: ctx?.taxonomyLoading, esc })}</div>
 <p class="ps-foot-hint">${esc(t('hint'))}</p>
 <div class="ps-folder-groups" aria-busy="${Boolean(ctx?.taxonomyLoading)}">${listHtml}</div>
 <div class="ps-folder-create-grid">
-<label class="ps-stack-8" for="folder-create-project">${esc(t('project', '所属项目'))}${projectControlHtml}</label>
-<label class="ps-stack-8" for="folder-create-parent">${esc(t('parent', '父分区（可选）'))}${renderPsSelect({
+<label class="ps-stack-8" for="folder-create-project">${esc(t('project'))}${projectControlHtml}</label>
+<label class="ps-stack-8" for="folder-create-parent">${esc(t('parent'))}${renderPsSelect({
     id: 'folder-create-parent',
     disabled: Boolean(ctx?.taxonomyLoading),
-    optionsHtml: `<option value="">${esc(t('topLevel', '顶级分区'))}</option>${parentOptions.map((item) => `<option value="${esc(item.id)}" data-project-key="${esc(item.projectKey)}">${esc(item.label)}</option>`).join('')}`
+    optionsHtml: `<option value="">${esc(t('topLevel'))}</option>${parentOptions.map((item) => `<option value="${esc(item.id)}" data-project-key="${esc(item.projectKey)}">${esc(item.label)}</option>`).join('')}`
   })}</label>
-<label class="ps-stack-8 ps-form-wide" for="folder-create-name">${esc(t('name', '分区名称'))}<input id="folder-create-name" class="ps-input" maxlength="80" placeholder="${esc(t('namePlaceholder', '输入新分区名称'))}" autocomplete="off"${disabled}></label>
+<label class="ps-stack-8 ps-form-wide" for="folder-create-name">${esc(t('name'))}<input id="folder-create-name" class="ps-input" maxlength="80" placeholder="${esc(t('namePlaceholder'))}" autocomplete="off"${disabled}></label>
 </div>
-<div class="ps-btn-row">${renderPsActionButton({ id: 'folder-add-btn', label: t('add', '新增分区'), variant: 'primary', disabled: ctx?.taxonomyLoading, esc })}</div>
+<div class="ps-btn-row">${renderPsActionButton({ id: 'folder-add-btn', label: t('add'), variant: 'primary', disabled: ctx?.taxonomyLoading, esc })}</div>
 <div id="folders-action-out" class="ps-inline-feedback" role="status">${esc(ctx?.taxonomyFoldersTip || '')}</div>`;
 
   return renderSettingsDrawer({
     id: 'settings-folders-drawer',
     icon: 'folder',
-    title: t('title', '分区列表与排序'),
+    title: t('title'),
     meta,
     open: Boolean(ctx?.folderEditingId || ctx?.taxonomyFoldersTip || ctx?.openDesktopDrawerId === 'settings-folders-drawer'),
     bodyHtml,

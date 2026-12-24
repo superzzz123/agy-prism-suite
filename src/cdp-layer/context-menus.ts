@@ -55,6 +55,7 @@ export interface ContextMenuCallbacks {
   onOpenIconPicker?: (payload: { kind: 'project' | 'folder'; projectKey: string; folderId?: string; clientX: number; clientY: number }) => void;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void;
   onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void;
+  onMoveFolder?: (payload: { folderId: string; parentId: string | null; projectKey: string }) => void;
   onToggleProjectFolders?: (payload: { projectKey: string; expand: boolean }) => void;
   onFillComposer: (text: string, mode?: 'append' | 'replace_if_empty') => boolean;
   onTriggerCompact: () => void;
@@ -1086,9 +1087,20 @@ export class PrismContextMenuController {
       title: info.title || cid.slice(0, 8), kebabBtn }, clientX, clientY), clientX, clientY);
   }
 
-  /** 文件夹操作支持顶部 Finder 7 色标签、更改图标/Emoji、设置分区提示词、新建会话、子分区、重命名、同级排序与删除。 */
+  /** 文件夹操作支持顶部 Finder 7 色标签、更改图标/Emoji、设置分区提示词、新建会话、子分区、重命名、调整层级、同级排序与删除。 */
   openFolderContextMenuAt(
-    info: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; customPrompt?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string },
+    info: {
+      folderId: string;
+      folderName: string;
+      projectKey: string;
+      color?: string;
+      icon?: string;
+      customPrompt?: string;
+      parentId?: string | null;
+      siblingIds?: string[];
+      reorderProjectKey?: string;
+      moveTargets?: Array<{ id: string | null; label: string; depth: number; color?: string; current?: boolean }>;
+    },
     clientX: number,
     clientY: number
   ): void {
@@ -1173,6 +1185,26 @@ export class PrismContextMenuController {
         onConfirm: (name) => { if (name !== info.folderName) this.cb.onRenameFolder?.({ folderId, name, projectKey: info.projectKey }); }
       }) }
     );
+    const moveTargets = info.moveTargets ?? [];
+    if (this.cb.onMoveFolder && moveTargets.some((target) => !target.current)) {
+      entries.push(
+        { divider: true },
+        {
+          icon: 'folder',
+          label: cdpT('调整分区层级', 'Move Folder To…'),
+          submenu: moveTargets.map((target) => ({
+            label: target.label,
+            depth: target.depth,
+            ...(target.color ? { dotColor: target.color } : {}),
+            ...(target.current ? { checked: true, disabled: true } : {}),
+            run: () => {
+              if (target.current) return;
+              this.cb.onMoveFolder?.({ folderId, parentId: target.id, projectKey: info.projectKey });
+            }
+          }))
+        }
+      );
+    }
     const siblings = info.siblingIds?.filter(Boolean) ?? [];
     const index = siblings.indexOf(folderId);
     if (this.cb.onReorderFolders && siblings.length > 1 && index >= 0) {

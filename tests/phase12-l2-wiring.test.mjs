@@ -2635,6 +2635,78 @@ test('分区右键排序菜单与客户端接线：上下移/置顶/置底边界
   h.cleanup();
 });
 
+test('分区层级拖拽与右键「调整分区层级」二级子菜单：桥接 session_taxonomy(move_folder)', async (t) => {
+  // 1. 右键分区菜单：渲染「调整分区层级」子菜单，当前父级禁用，点击目标项触发 onMoveFolder
+  const hMenu = liveMenuHarness(t, { onMoveFolder: (p) => hMenu.calls.push({ name: 'moveFolder', args: [p] }) });
+  hMenu.menu.openFolderContextMenuAt({
+    folderId: 'sub1',
+    folderName: '子分区',
+    projectKey: 'p1',
+    parentId: 'root1',
+    moveTargets: [
+      { id: null, label: '顶级分区（项目根级）', depth: 0, current: false },
+      { id: 'root1', label: '根一', depth: 1, current: true },
+      { id: 'root2', label: '根二', depth: 1, color: '#007AFF', current: false }
+    ]
+  }, 40, 40);
+  const menuHtml = hMenu.menu.openMenuHost.shadowRoot.innerHTML;
+  const moveRow = renderedRows(menuHtml).find(([, , content]) => content.includes('<span class="lbl">调整分区层级</span>'));
+  assert.ok(moveRow, '分区右键菜单应包含调整分区层级入口');
+  const moveIdx = Number(moveRow[1].match(/data-idx="(\d+)"/)[1]);
+  const submenu = openRenderedSubmenu(hMenu.menu, moveIdx);
+  assert.ok(submenu.innerHTML.includes('顶级分区（项目根级）'));
+  assert.ok(submenu.innerHTML.includes('根二'));
+  const subRows = renderedRows(submenu.innerHTML);
+  const currentRootRow = subRows.find(([, , content]) => content.includes('<span class="lbl">根一</span>'));
+  assert.ok(/\bdisabled\b/.test(currentRootRow[1]), '当前父分区在子菜单中应禁用');
+  const targetRow = subRows.find(([, , content]) => content.includes('<span class="lbl">根二</span>'));
+  const targetIdx = targetRow[1].match(/data-sidx="(\d+)"/)[1];
+  const targetBtn = submenu.querySelector(`button[data-sidx="${targetIdx}"]`);
+  submenu.dispatchEvent(event('click', targetBtn));
+  assert.deepEqual(hMenu.payload('moveFolder'), { folderId: 'sub1', parentId: 'root2', projectKey: 'p1' });
+
+  // 2. 客户端接线：侧栏拖拽 move_folder、onMoveFolder 与右键 onMoveFolder 均发往 session_taxonomy(move_folder)
+  const h = await clientHarness(t);
+  const opts = h.options('SidebarSwitcherController');
+  const dropPending = opts.onDropAction({
+    type: 'move_folder',
+    conversationIds: [],
+    projectKey: 'p1',
+    parentId: 'root2',
+    folderId: 'sub1',
+    orderedIds: ['existing', 'sub1']
+  });
+  const dropReq = h.lastRequest('session_taxonomy');
+  assert.equal(dropReq.action, 'move_folder');
+  assert.equal(dropReq.folderId, 'sub1');
+  assert.equal(dropReq.parentId, 'root2');
+  assert.deepEqual(dropReq.orderedFolderIds, ['existing', 'sub1']);
+  await h.respond(dropReq, { data: { ok: true } });
+  await dropPending;
+
+  const movePending = opts.onMoveFolder({ folderId: 'sub1', parentId: null, projectKey: 'p1', orderedFolderIds: ['root1', 'root2', 'sub1'] });
+  const moveReq = h.lastRequest('session_taxonomy');
+  assert.equal(moveReq.action, 'move_folder');
+  assert.equal(moveReq.folderId, 'sub1');
+  assert.equal(moveReq.parentId, null);
+  assert.deepEqual(moveReq.orderedFolderIds, ['root1', 'root2', 'sub1']);
+  await h.respond(moveReq, { data: { ok: true } });
+  const refreshReq1 = h.lastRequest('list_switcher_sessions');
+  await h.respond(refreshReq1, { data: { ok: true, rootDir: '/work' } });
+  await movePending;
+
+  const ctxPending = h.callbacks().onMoveFolder({ folderId: 'sub1', parentId: 'root2', projectKey: 'p1' });
+  const ctxReq = h.lastRequest('session_taxonomy');
+  assert.equal(ctxReq.action, 'move_folder');
+  assert.equal(ctxReq.folderId, 'sub1');
+  assert.equal(ctxReq.parentId, 'root2');
+  await h.respond(ctxReq, { data: { ok: true } });
+  const refreshReq2 = h.lastRequest('list_switcher_sessions');
+  await h.respond(refreshReq2, { data: { ok: true, rootDir: '/work' } });
+  await ctxPending;
+  h.cleanup();
+});
+
 test('语言热更新：保留侧栏分区树与全部控制器实例零销毁，仅改插件面板翻译时零 DOM 重扫', async (t) => {
   const h = await clientHarness(t, {
     localization: { enabled: true, locale: 'zh-CN', translateHostUi: true, translatePluginUi: true },

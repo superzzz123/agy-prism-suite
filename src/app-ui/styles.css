@@ -8665,18 +8665,20 @@ html.ps-lock-viewport body {
 .ps-drawer-form-grid textarea { resize: vertical; min-height: 100px; }
 .ps-folder-groups { display: flex; flex-direction: column; gap: 12px; }
 .ps-folder-project-group { border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-subtle); overflow: hidden; }
-.ps-folder-project-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.ps-folder-project-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .ps-folder-project-name { font-size: 12px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .ps-folder-sibling-list { display: flex; flex-direction: column; }
 .ps-folder-node { border-bottom: 1px solid var(--border); }
 .ps-folder-node:last-child { border-bottom: 0; }
-.ps-folder-node[data-dragging="true"] { opacity: 0.48; }
+.ps-folder-node[data-dragging="true"] { opacity: 0.45; }
 .ps-folder-row { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px 8px calc(10px + var(--folder-depth, 0) * 18px); background: transparent; transition: background-color var(--motion-fast) var(--ease-standard); }
 .ps-folder-row:hover { background: var(--surface-hover); }
 .ps-folder-row[data-drop-pos="before"]::before,
 .ps-folder-row[data-drop-pos="after"]::after { content: ''; position: absolute; left: calc(10px + var(--folder-depth, 0) * 18px); right: 10px; height: 2px; border-radius: 999px; background: var(--accent); pointer-events: none; z-index: 2; }
 .ps-folder-row[data-drop-pos="before"]::before { top: -1px; }
 .ps-folder-row[data-drop-pos="after"]::after { bottom: -1px; }
+.ps-folder-groups [data-drop-pos="inside"] { background: var(--accent-surface); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.ps-folder-groups [data-drop-pos="inside"][data-drop-hint]::after { content: attr(data-drop-hint); position: absolute; right: 10px; top: 50%; transform: translateY(-50%); padding: 2px 7px; border-radius: var(--radius-pill); background: var(--accent); color: var(--accent-contrast); font-size: 10.5px; font-weight: 600; line-height: 16px; pointer-events: none; z-index: 4; }
 .ps-folder-drag-handle { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 24px; border-radius: 5px; color: var(--text-muted); cursor: grab; -webkit-user-select: none; user-select: none; touch-action: none; flex-shrink: 0; }
 .ps-folder-drag-handle:hover { color: var(--text); background: var(--surface); }
 .ps-folder-drag-handle.is-disabled { opacity: 0.32; cursor: default; }

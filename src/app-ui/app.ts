@@ -877,6 +877,7 @@ type TaxonomyUiAction =
   | 'get'
   | 'create_folder'
   | 'rename_folder'
+  | 'move_folder'
   | 'delete_folder'
   | 'reorder_folders'
   | 'upsert_rule'
@@ -920,21 +921,17 @@ async function controlTaxonomy(
   renderWhenIdle();
 }
 
+function isSameSettingsProject(leftKey: string, rightKey: string): boolean {
+  const left = resolveSettingsCanonicalProjectKey(leftKey, taxonomyProjectAliases);
+  const right = resolveSettingsCanonicalProjectKey(rightKey, taxonomyProjectAliases);
+  if (left === right) return true;
+  const nl = normalizeWorkspacePathKey(left);
+  return Boolean(nl && nl === normalizeWorkspacePathKey(right));
+}
+
 function sortedSiblingFolderIds(projectKey: string, parentId: string | null): string[] {
-  const folders = taxonomyStore?.folders ?? [];
-  const targetCanonical = resolveSettingsCanonicalProjectKey(projectKey, taxonomyProjectAliases);
-  const targetNormPath = normalizeWorkspacePathKey(targetCanonical);
-  return folders
-    .filter((item) => {
-      if ((item.parentId ?? null) !== (parentId || null)) return false;
-      const itemCanonical = resolveSettingsCanonicalProjectKey(item.projectKey, taxonomyProjectAliases);
-      if (itemCanonical === targetCanonical) return true;
-      if (targetNormPath) {
-        const itemNorm = normalizeWorkspacePathKey(itemCanonical);
-        if (itemNorm && itemNorm === targetNormPath) return true;
-      }
-      return false;
-    })
+  return (taxonomyStore?.folders ?? [])
+    .filter((item) => (item.parentId ?? null) === (parentId || null) && isSameSettingsProject(item.projectKey, projectKey))
     .sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
     .map((item) => item.id);
 }
@@ -946,13 +943,18 @@ function submitSiblingFolderReorder(
   orderedFolderIds: string[],
   focusDir?: 'up' | 'down'
 ): void {
-  const folderName = taxonomyStore?.folders.find((item) => item.id === movedFolderId)?.name || movedFolderId;
-  const nextIndex = orderedFolderIds.indexOf(movedFolderId);
-  const movedTip = nextIndex >= 0
-    ? uiText('set.folders.moved', { name: folderName, pos: nextIndex + 1 }, `已将「${folderName}」移至第 ${nextIndex + 1} 位`)
-    : undefined;
+  const name = taxonomyStore?.folders.find((item) => item.id === movedFolderId)?.name || movedFolderId;
+  const pos = orderedFolderIds.indexOf(movedFolderId);
   if (focusDir) pendingFolderFocus = { folderId: movedFolderId, dir: focusDir };
-  void controlTaxonomy('reorder_folders', { projectKey, parentId: parentId || null, orderedFolderIds }, 'folders', movedTip);
+  void controlTaxonomy('reorder_folders', { projectKey, parentId: parentId || null, orderedFolderIds }, 'folders', pos >= 0 ? uiText('set.folders.moved', { name, pos: pos + 1 }) : undefined);
+}
+
+function submitFolderMove(folderId: string, parentId: string | null, orderedFolderIds: string[]): void {
+  const folders = taxonomyStore?.folders ?? [];
+  const name = folders.find((item) => item.id === folderId)?.name || folderId;
+  const parent = parentId ? (folders.find((item) => item.id === parentId)?.name || parentId) : '';
+  const tip = parentId ? uiText('set.folders.movedInto', { name, parent }) : uiText('set.folders.movedRoot', { name });
+  void controlTaxonomy('move_folder', { folderId, parentId, orderedFolderIds }, 'folders', tip);
 }
 
 async function scanStorage(preserveTip = false): Promise<void> {
@@ -1041,6 +1043,17 @@ function bindStageEvents(): void {
     }
     void controlTaxonomy('create_folder', { name, projectKey, parentId }, 'folders');
   });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-move-out-btn')) {
+    button.addEventListener('click', () => {
+      const { folderId = '', projectKey = '', parentId: curParent = '' } = button.dataset;
+      if (!folderId || !curParent) return;
+      const grandParent = taxonomyStore?.folders.find((item) => item.id === curParent)?.parentId ?? null;
+      const list = sortedSiblingFolderIds(projectKey, grandParent).filter((id) => id !== folderId);
+      const i = list.indexOf(curParent);
+      list.splice(i >= 0 ? i + 1 : list.length, 0, folderId);
+      submitFolderMove(folderId, grandParent, list);
+    });
+  }
   for (const button of document.querySelectorAll<HTMLButtonElement>('.folder-move-up-btn, .folder-move-down-btn')) {
     button.addEventListener('click', () => {
       const folderId = button.dataset.folderId || '';
@@ -1101,94 +1114,101 @@ function bindStageEvents(): void {
       if (button.dataset.folderId) void controlTaxonomy('delete_folder', { folderId: button.dataset.folderId }, 'folders');
     });
   }
-  // 仅允许专用拖拽手柄发起同级分区排序；原地无变化投放不显示指示线也不发请求。
   let draggedFolder: { folderId: string; projectKey: string; parentId: string } | null = null;
-  let activeDropRow: HTMLElement | null = null;
+  let activeDropEl: HTMLElement | null = null;
+  const clearDropTarget = (el = activeDropEl) => {
+    if (!el) return;
+    delete el.dataset.dropPos;
+    delete el.dataset.dropHint;
+    if (activeDropEl === el) activeDropEl = null;
+  };
   const clearFolderDragVisuals = () => {
-    activeDropRow?.removeAttribute('data-drop-pos');
-    activeDropRow = null;
-    for (const node of document.querySelectorAll<HTMLElement>('.ps-folder-node[data-dragging="true"]')) {
-      node.removeAttribute('data-dragging');
-    }
+    clearDropTarget();
+    for (const node of document.querySelectorAll<HTMLElement>('.ps-folder-node[data-dragging="true"]')) node.removeAttribute('data-dragging');
     document.documentElement.classList.remove('is-folder-dragging');
   };
-  const computeDraggedFolderOrder = (
-    sourceId: string,
-    targetId: string,
-    projectKey: string,
-    parentId: string,
-    pos: 'before' | 'after'
-  ): string[] | null => {
-    const siblings = sortedSiblingFolderIds(projectKey, parentId || null);
-    if (!siblings.includes(sourceId) || !siblings.includes(targetId) || sourceId === targetId) return null;
-    const without = siblings.filter((id) => id !== sourceId);
-    const insertAt = without.indexOf(targetId) + (pos === 'after' ? 1 : 0);
-    without.splice(insertAt, 0, sourceId);
-    return without.every((id, index) => id === siblings[index]) ? null : without;
+  const resolveSettingsDrop = (source: { folderId: string; projectKey: string; parentId: string }, el: HTMLElement, clientY: number, useStoredPos = false) => {
+    const projectKey = el.dataset.projectKey || '';
+    if (!isSameSettingsProject(source.projectKey, projectKey)) return null;
+    const folders = taxonomyStore?.folders ?? [];
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    const hasAnc = (nodeId: string | null) => {
+      for (let cur = nodeId, n = 0; cur && n < 34; n += 1) { if (cur === source.folderId) return true; cur = byId.get(cur)?.parentId ?? null; }
+      return false;
+    };
+    const overDepth = (parentId: string | null) => {
+      if (!parentId) return false;
+      let d = 0, cur = byId.get(parentId)?.parentId ?? null;
+      for (; cur && d < 34; d += 1) cur = byId.get(cur)?.parentId ?? null;
+      const height = (id: string, k = 0): number => k > 33 ? 0 : folders.reduce((m, f) => f.parentId === id ? Math.max(m, 1 + height(f.id, k + 1)) : m, 0);
+      return d + 1 + height(source.folderId) > 32;
+    };
+    if (el.dataset.dropRoot === 'true') {
+      if (!source.parentId) return null;
+      return { kind: 'move' as const, projectKey, parentId: null, orderedFolderIds: [...sortedSiblingFolderIds(projectKey, null).filter((id) => id !== source.folderId), source.folderId], dropPos: 'inside' as const, hint: uiText('set.folders.dropRoot') };
+    }
+    const targetId = el.dataset.folderId || '';
+    if (!targetId || source.folderId === targetId) return null;
+    const stored = useStoredPos ? el.dataset.dropPos : undefined;
+    const rect = stored ? null : el.getBoundingClientRect();
+    const ratio = rect ? (rect.height > 0 ? (clientY - rect.top) / rect.height : (clientY > rect.top ? 1 : 0)) : 0.5;
+    const pos: 'before' | 'inside' | 'after' = stored === 'before' || stored === 'inside' || stored === 'after' ? stored : ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'inside';
+    if (pos === 'inside') {
+      if (source.parentId === targetId || hasAnc(targetId) || overDepth(targetId)) return null;
+      return { kind: 'move' as const, projectKey, parentId: targetId, orderedFolderIds: [...sortedSiblingFolderIds(projectKey, targetId).filter((id) => id !== source.folderId), source.folderId], dropPos: pos, hint: uiText('set.folders.dropInside') };
+    }
+    const targetParentId = el.dataset.parentId || null;
+    if (hasAnc(targetParentId) || overDepth(targetParentId)) return null;
+    const siblings = sortedSiblingFolderIds(projectKey, targetParentId);
+    const without = siblings.filter((id) => id !== source.folderId);
+    const idx = without.indexOf(targetId);
+    if (idx < 0) return null;
+    without.splice(idx + (pos === 'after' ? 1 : 0), 0, source.folderId);
+    if ((source.parentId || null) === targetParentId) {
+      return without.every((id, i) => id === siblings[i]) ? null : { kind: 'reorder' as const, projectKey, parentId: targetParentId, orderedFolderIds: without, dropPos: pos };
+    }
+    return { kind: 'move' as const, projectKey, parentId: targetParentId, orderedFolderIds: without, dropPos: pos };
   };
   for (const handle of document.querySelectorAll<HTMLElement>('.ps-folder-drag-handle[draggable="true"]')) {
     handle.addEventListener('dragstart', (event) => {
       const folderId = handle.dataset.folderId || '';
       const projectKey = handle.dataset.projectKey || '';
-      const parentId = handle.dataset.parentId || '';
       if (!folderId || !projectKey) { event.preventDefault(); return; }
-      draggedFolder = { folderId, projectKey, parentId };
+      draggedFolder = { folderId, projectKey, parentId: handle.dataset.parentId || '' };
       handle.closest<HTMLElement>('.ps-folder-node')?.setAttribute('data-dragging', 'true');
       document.documentElement.classList.add('is-folder-dragging');
-      if (event.dataTransfer) {
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', folderId);
-      }
+      if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', folderId); }
     });
-    handle.addEventListener('dragend', () => {
-      draggedFolder = null;
-      clearFolderDragVisuals();
-    });
+    handle.addEventListener('dragend', () => { draggedFolder = null; clearFolderDragVisuals(); });
   }
-  for (const row of document.querySelectorAll<HTMLElement>('.ps-folder-row')) {
-    row.addEventListener('dragover', (event) => {
+  for (const target of document.querySelectorAll<HTMLElement>('.ps-folder-row, .ps-folder-project-head[data-drop-root="true"]')) {
+    target.addEventListener('dragover', (event) => {
       if (!draggedFolder) return;
-      const targetId = row.dataset.folderId || '';
-      const projectKey = row.dataset.projectKey || '';
-      const parentId = row.dataset.parentId || '';
-      if (draggedFolder.projectKey !== projectKey || draggedFolder.parentId !== parentId || draggedFolder.folderId === targetId) {
-        if (activeDropRow === row) { row.removeAttribute('data-drop-pos'); activeDropRow = null; }
-        return;
-      }
-      const rect = row.getBoundingClientRect();
-      const pos: 'before' | 'after' = event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
-      const nextOrder = computeDraggedFolderOrder(draggedFolder.folderId, targetId, projectKey, parentId, pos);
-      if (!nextOrder) {
-        if (activeDropRow === row) { row.removeAttribute('data-drop-pos'); activeDropRow = null; }
-        return;
-      }
+      const plan = resolveSettingsDrop(draggedFolder, target, event.clientY);
+      if (!plan) { if (activeDropEl === target) clearDropTarget(target); return; }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      if (activeDropRow && activeDropRow !== row) activeDropRow.removeAttribute('data-drop-pos');
-      row.dataset.dropPos = pos;
-      activeDropRow = row;
+      if (activeDropEl && activeDropEl !== target) clearDropTarget(activeDropEl);
+      target.dataset.dropPos = plan.dropPos;
+      if (plan.hint) target.dataset.dropHint = plan.hint;
+      else target.removeAttribute('data-drop-hint');
+      activeDropEl = target;
     });
-    row.addEventListener('dragleave', (event) => {
-      if (activeDropRow !== row) return;
+    target.addEventListener('dragleave', (event) => {
+      if (activeDropEl !== target) return;
       const related = event.relatedTarget as Node | null;
-      if (related && row.contains(related)) return;
-      row.removeAttribute('data-drop-pos');
-      activeDropRow = null;
+      if (!related || !target.contains(related)) clearDropTarget(target);
     });
-    row.addEventListener('drop', (event) => {
+    target.addEventListener('drop', (event) => {
       if (!draggedFolder) return;
-      const targetId = row.dataset.folderId || '';
-      const projectKey = row.dataset.projectKey || '';
-      const parentId = row.dataset.parentId || '';
-      const pos: 'before' | 'after' = row.dataset.dropPos === 'after' ? 'after' : 'before';
       const source = draggedFolder;
+      const plan = resolveSettingsDrop(source, target, event.clientY, true);
       draggedFolder = null;
       clearFolderDragVisuals();
-      if (source.projectKey !== projectKey || source.parentId !== parentId || source.folderId === targetId) return;
-      const nextOrder = computeDraggedFolderOrder(source.folderId, targetId, projectKey, parentId, pos);
-      if (!nextOrder) return;
+      if (!plan) return;
       event.preventDefault();
-      submitSiblingFolderReorder(projectKey, parentId || null, source.folderId, nextOrder);
+      if (plan.kind === 'reorder') submitSiblingFolderReorder(plan.projectKey, plan.parentId, source.folderId, plan.orderedFolderIds);
+      else submitFolderMove(source.folderId, plan.parentId, plan.orderedFolderIds);
     });
   }
   const rulesDrawer = document.getElementById('settings-autorules-drawer') as HTMLDetailsElement | null;

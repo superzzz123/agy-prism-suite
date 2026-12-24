@@ -2841,6 +2841,162 @@ test('侧栏分区手动排序：纯函数同级校验、上下移按钮与边�
   assert.equal(firstSummary.dataset.dropPosition, undefined);
 });
 
+test('侧栏分区任意层级拖拽、弹簧展开保持、Alt+左右键与右键层级菜单', (t) => {
+  // 1. 纯函数 resolveFolderDropPosition 三区判定（上 25% before / 中 50% inside / 下 25% after）
+  const rect = { top: 100, height: 40 };
+  assert.equal(sidebar.resolveFolderDropPosition(104, rect), 'before');
+  assert.equal(sidebar.resolveFolderDropPosition(120, rect), 'inside');
+  assert.equal(sidebar.resolveFolderDropPosition(136, rect), 'after');
+
+  // 2. 纯函数 resolveDragDropAction 传入 folders 树时：支持拖入设为子分区、跨层插入、拖至项目头提升顶级，严格拦截环/跨项目/超深
+  const folders = [
+    folder('rootA', null, { projectKey: 'p1', name: '根A', sortOrder: 0 }),
+    folder('subA', 'rootA', { projectKey: 'p1', name: '子A', sortOrder: 0 }),
+    folder('grandA', 'subA', { projectKey: 'p1', name: '孙A', sortOrder: 0 }),
+    folder('rootB', null, { projectKey: 'p1', name: '根B', sortOrder: 1 }),
+    folder('other', null, { projectKey: 'p2', name: '他项', sortOrder: 0 })
+  ];
+  assert.deepEqual(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'rootB', parentId: null, projectKey: 'p1' },
+      { kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1', position: 'inside' },
+      { folders }
+    ),
+    { type: 'move_folder', conversationIds: [], projectKey: 'p1', parentId: 'rootA', folderId: 'rootB', orderedIds: ['subA', 'rootB'] }
+  );
+  // 跨级插到根分区之前：subA 提升至顶级并插在 rootA 之前
+  assert.deepEqual(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'subA', parentId: 'rootA', projectKey: 'p1' },
+      { kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1', position: 'before' },
+      { folders }
+    ),
+    { type: 'move_folder', conversationIds: [], projectKey: 'p1', parentId: null, folderId: 'subA', orderedIds: ['subA', 'rootA', 'rootB'] }
+  );
+  // 拖至项目头提升顶级；已在顶级返回 null
+  assert.deepEqual(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'grandA', parentId: 'subA', projectKey: 'p1' },
+      { kind: 'project_root', parentId: null, projectKey: 'p1', position: 'inside' },
+      { folders }
+    ),
+    { type: 'move_folder', conversationIds: [], projectKey: 'p1', parentId: null, folderId: 'grandA', orderedIds: ['rootA', 'rootB', 'grandA'] }
+  );
+  assert.equal(
+    sidebar.resolveDragDropAction(
+      { kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1' },
+      { kind: 'project_root', parentId: null, projectKey: 'p1', position: 'inside' },
+      { folders }
+    ),
+    null
+  );
+  // 禁止拖入自身、拖入子孙、插到子孙旁边、跨项目、原地已是直接子分区
+  assert.equal(sidebar.resolveDragDropAction({ kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1' }, { kind: 'folder', folderId: 'grandA', parentId: 'subA', projectKey: 'p1', position: 'inside' }, { folders }), null);
+  assert.equal(sidebar.resolveDragDropAction({ kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1' }, { kind: 'folder', folderId: 'grandA', parentId: 'subA', projectKey: 'p1', position: 'before' }, { folders }), null);
+  assert.equal(sidebar.resolveDragDropAction({ kind: 'folder', folderId: 'subA', parentId: 'rootA', projectKey: 'p1' }, { kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1', position: 'inside' }, { folders }), null);
+  assert.equal(sidebar.resolveDragDropAction({ kind: 'folder', folderId: 'other', parentId: null, projectKey: 'p2' }, { kind: 'folder', folderId: 'rootA', parentId: null, projectKey: 'p1', position: 'inside' }, { folders }), null);
+
+  // 3. 侧栏分区树 DOM 交互：拖入折叠分区中段触发弹簧展开且松手保持展开、拖至项目头升级、防拖入自身子孙、Alt+←/→、更多菜单与右键 moveTargets
+  const h = domHarness(t);
+  const moved = [];
+  const dropped = [];
+  const collapsedUpdates = [];
+  const ctxMenus = [];
+  const { controller, root } = treeFixture(h, {
+    onMoveFolder: (payload) => { moved.push(payload); },
+    onDropAction: (action) => { dropped.push(action); },
+    onSetFoldersCollapsed: (payload) => { collapsedUpdates.push(payload); },
+    onOpenFolderContextMenu: (payload) => { ctxMenus.push(payload); }
+  });
+  controller.setProjectScope('all');
+  const rootDetails = root.querySelector('[data-folder-node="root"]');
+  const subDetails = root.querySelector('[data-folder-node="sub"]');
+  const emptyDetails = root.querySelector('[data-folder-node="empty"]');
+  const rootSummary = rootDetails.querySelector('summary');
+  const subSummary = subDetails.querySelector('summary');
+  const emptySummary = emptyDetails.querySelector('summary');
+  const projectSummary = root.querySelector('[data-project-group="uuid-home"]').querySelector('summary');
+  const dt = { effectAllowed: '', dropEffect: '', data: {}, setData(k, v) { this.data[k] = v; } };
+
+  // 折叠 root，将 empty 拖到 root 中段（clientY=113, rect=[100..126] -> ratio=0.5）
+  rootDetails.open = false;
+  h.emit(root, 'toggle', { target: rootDetails });
+  rootSummary.rect = { left: 0, top: 100, right: 200, bottom: 126, width: 200, height: 26 };
+  h.emit(root, 'dragstart', { target: emptySummary, dataTransfer: dt });
+  const overInside = h.emit(h.doc, 'dragover', { target: rootSummary, path: [rootSummary, root, root.host], clientY: 113, dataTransfer: dt });
+  assert.equal(overInside.defaultPrevented, true);
+  assert.equal(rootSummary.dataset.dropPosition, 'inside');
+  assert.equal(rootSummary.dataset.dropActive, 'true');
+  assert.ok(rootSummary.dataset.dropHint);
+  // 悬停 450ms 弹簧展开折叠目标分区
+  h.tick(500);
+  assert.equal(rootDetails.open, true);
+  // 松手 drop：产出 move_folder，并保持目标父分区展开（不会在 finishDrag 回折）
+  h.emit(h.doc, 'drop', { target: rootSummary, path: [rootSummary, root, root.host], clientY: 113, dataTransfer: dt });
+  assert.deepEqual(dropped.at(-1), {
+    type: 'move_folder',
+    conversationIds: [],
+    projectKey: 'uuid-home',
+    parentId: 'root',
+    folderId: 'empty',
+    orderedIds: ['sub', 'empty']
+  });
+  assert.equal(rootDetails.open, true, '拖入子分区后目标父分区应保持展开');
+  assert.equal(rootSummary.dataset.dropPosition, undefined);
+  assert.equal(rootSummary.dataset.dropHint, undefined);
+  h.tick(80);
+  assert.ok(collapsedUpdates.some((u) => u.root === false), '展开目标父分区应持久化折叠状态');
+
+  // 拖拽 sub 到项目头 summary：提升为顶级分区
+  h.emit(root, 'dragstart', { target: subSummary, dataTransfer: dt });
+  const overProjRoot = h.emit(h.doc, 'dragover', { target: projectSummary, path: [projectSummary, root, root.host], clientY: 50, dataTransfer: dt });
+  assert.equal(overProjRoot.defaultPrevented, true);
+  assert.equal(projectSummary.dataset.dropPosition, 'inside');
+  h.emit(h.doc, 'drop', { target: projectSummary, path: [projectSummary, root, root.host], clientY: 50, dataTransfer: dt });
+  assert.equal(dropped.at(-1).type, 'move_folder');
+  assert.equal(dropped.at(-1).folderId, 'sub');
+  assert.equal(dropped.at(-1).parentId, null);
+
+  // 禁止将父分区 root 拖入自身子分区 empty
+  const dropCountBeforeCycle = dropped.length;
+  const freshRootSummary = root.querySelector('[data-folder-node="root"]').querySelector('summary');
+  const freshEmptySummary = root.querySelector('[data-folder-node="empty"]').querySelector('summary');
+  freshEmptySummary.rect = { left: 0, top: 150, right: 200, bottom: 176, width: 200, height: 26 };
+  h.emit(root, 'dragstart', { target: freshRootSummary, dataTransfer: dt });
+  const cycleOver = h.emit(h.doc, 'dragover', { target: freshEmptySummary, path: [freshEmptySummary, root, root.host], clientY: 163, dataTransfer: dt });
+  assert.equal(cycleOver.defaultPrevented, false);
+  h.emit(h.doc, 'drop', { target: freshEmptySummary, path: [freshEmptySummary, root, root.host], clientY: 163, dataTransfer: dt });
+  assert.equal(dropped.length, dropCountBeforeCycle);
+
+  // Alt+ArrowLeft 将子分区 empty 移出至顶级，Alt+ArrowRight 再缩进为上一兄弟的子分区
+  const emptySummaryBeforeKey = root.querySelector('[data-folder-node="empty"]').querySelector('summary');
+  emptySummaryBeforeKey.focus();
+  const leftEv = treeKey(h, root, 'ArrowLeft', emptySummaryBeforeKey, { altKey: true });
+  assert.equal(leftEv.defaultPrevented, true);
+  assert.equal(moved.at(-1).folderId, 'empty');
+  assert.equal(moved.at(-1).parentId, null);
+
+  const emptySummaryAfterLeft = root.querySelector('[data-folder-node="empty"]').querySelector('summary');
+  emptySummaryAfterLeft.focus();
+  const rightEv = treeKey(h, root, 'ArrowRight', emptySummaryAfterLeft, { altKey: true });
+  assert.equal(rightEv.defaultPrevented, true);
+  assert.equal(moved.at(-1).folderId, 'empty');
+  assert.equal(moved.at(-1).parentId, 'root');
+
+  // 更多菜单：子分区展示「移至顶级分区」按钮并触发 onMoveFolder；右键菜单透传 moveTargets 且排除自身与子孙
+  h.emit(root, 'click', { target: root.querySelector('[data-folder-node="empty"]').querySelector('button[data-tree-action="folder-menu"]') });
+  const moveRootBtn = root.querySelector('.folder-action-menu').querySelector('button[data-tree-action="move-folder-root"]');
+  assert.ok(moveRootBtn, '子分区的更多菜单应提供移至顶级分区入口');
+  h.emit(root, 'click', { target: moveRootBtn });
+  assert.equal(moved.at(-1).folderId, 'empty');
+  assert.equal(moved.at(-1).parentId, null);
+
+  h.emit(root, 'contextmenu', { target: root.querySelector('[data-folder-node="root"]').querySelector('summary'), clientX: 80, clientY: 90 });
+  const ctxPayload = ctxMenus.at(-1);
+  assert.ok(Array.isArray(ctxPayload.moveTargets) && ctxPayload.moveTargets.length >= 2);
+  assert.equal(ctxPayload.moveTargets.some((item) => item.id === 'root'), false, '右键移动目标不得包含自身');
+});
+
 test('侧栏分区树首屏加载态：未收到会话快照前显示加载提示而非误报空匹配，收到空数组后正常显示空态', (t) => {
   const h = domHarness(t);
   nativeSidebar(h);

@@ -414,22 +414,23 @@ export function moveFolder(
   folderId: string,
   newParentId: string | null,
   sortOrder?: number,
-  equivalentProjectKeys?: readonly string[]
+  equivalentProjectKeys?: readonly string[],
+  orderedFolderIds?: readonly string[]
 ): { store: SessionTaxonomyStore; folder: ProjectFolderNode } {
   const previous = folderById(store, folderId);
   const parentId = clean(newParentId) || null;
+  const eqSet = new Set<string>();
+  if (Array.isArray(equivalentProjectKeys)) {
+    for (const key of equivalentProjectKeys) {
+      const cleaned = cleanProjectKey(key);
+      if (cleaned) eqSet.add(cleaned);
+    }
+  }
   let targetProjectKey = previous.projectKey;
   if (parentId) {
     const parent = folderById(store, parentId);
     if (parent.projectKey !== previous.projectKey) {
       // 双端等价约束：服务端提供的等价键集合必须同时包含源目录与目标父目录的 projectKey，防止单边污染越权跨项目移动
-      const eqSet = new Set<string>();
-      if (Array.isArray(equivalentProjectKeys)) {
-        for (const key of equivalentProjectKeys) {
-          const cleaned = cleanProjectKey(key);
-          if (cleaned) eqSet.add(cleaned);
-        }
-      }
       if (!eqSet.has(previous.projectKey) || !eqSet.has(parent.projectKey)) {
         throw new Error('不能使用其他项目的父目录');
       }
@@ -438,40 +439,87 @@ export function moveFolder(
   }
   const seen = new Set([folderId]);
   let ancestor = parentId;
+  let parentDepth = -1;
   while (ancestor) {
     if (seen.has(ancestor)) throw new Error('不能把目录移入自身或子孙目录，目录结构不能成环');
     seen.add(ancestor);
+    parentDepth += 1;
     ancestor = folderById(store, ancestor).parentId;
   }
-  // 若混合历史路径分区与新 UUID 分区发生合法同项目层级移动，同步迁移整个子树 projectKey 以满足父子同键不变式。
+  // 统一收集整棵源子树（用于嵌套深度上限校验及跨等价 projectKey 迁移）
+  const childrenByParent = new Map<string, string[]>();
+  for (const item of store.folders) {
+    if (!item.parentId) continue;
+    const list = childrenByParent.get(item.parentId);
+    if (list) list.push(item.id);
+    else childrenByParent.set(item.parentId, [item.id]);
+  }
   const subtreeIds = new Set<string>([folderId]);
-  if (targetProjectKey !== previous.projectKey) {
-    const childrenByParent = new Map<string, string[]>();
-    for (const item of store.folders) {
-      if (!item.parentId) continue;
-      const list = childrenByParent.get(item.parentId);
-      if (list) list.push(item.id);
-      else childrenByParent.set(item.parentId, [item.id]);
-    }
-    const queue = [folderId];
-    while (queue.length) {
-      const cur = queue.pop()!;
-      for (const childId of childrenByParent.get(cur) ?? []) {
-        if (!subtreeIds.has(childId)) {
-          subtreeIds.add(childId);
-          queue.push(childId);
-        }
+  let subtreeHeight = 0;
+  const queue: Array<{ id: string; height: number }> = [{ id: folderId, height: 0 }];
+  while (queue.length) {
+    const cur = queue.pop()!;
+    if (cur.height > subtreeHeight) subtreeHeight = cur.height;
+    for (const childId of childrenByParent.get(cur.id) ?? []) {
+      if (!subtreeIds.has(childId)) {
+        subtreeIds.add(childId);
+        queue.push({ id: childId, height: cur.height + 1 });
       }
     }
   }
+  if (parentDepth + 1 + subtreeHeight > MAX_FOLDER_DEPTH) {
+    throw new Error(`目录嵌套层级不能超过 ${MAX_FOLDER_DEPTH} 层`);
+  }
+  const allowedProjectKeys = new Set<string>([targetProjectKey, previous.projectKey]);
+  if (eqSet.has(previous.projectKey)) {
+    for (const key of eqSet) allowedProjectKeys.add(key);
+  }
+  const parentChanged = (previous.parentId ?? null) !== parentId;
+  let resolvedSortOrder = previous.sortOrder;
+  if (typeof sortOrder === 'number' && Number.isFinite(sortOrder)) {
+    resolvedSortOrder = sortOrder;
+  } else if (parentChanged) {
+    const targetSiblings = store.folders.filter(
+      (item) => item.id !== folderId && allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId
+    );
+    resolvedSortOrder = targetSiblings.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1;
+  }
   const now = Date.now();
-  const folder = {
+  let folder: ProjectFolderNode = {
     ...previous,
     projectKey: targetProjectKey,
     parentId,
-    sortOrder: number(sortOrder, previous.sortOrder),
+    sortOrder: resolvedSortOrder,
     updatedAtMs: now
   };
+  let nextFolders = store.folders.map((item) => {
+    if (item.id === folderId) return folder;
+    if (targetProjectKey !== previous.projectKey && subtreeIds.has(item.id)) {
+      return { ...item, projectKey: targetProjectKey, updatedAtMs: now };
+    }
+    return item;
+  });
+  if (Array.isArray(orderedFolderIds) && orderedFolderIds.length > 0) {
+    const targetSiblings = nextFolders.filter(
+      (item) => allowedProjectKeys.has(item.projectKey) && (item.parentId ?? null) === parentId
+    );
+    const siblingIds = new Set(targetSiblings.map((item) => item.id));
+    const ids = strings(orderedFolderIds);
+    for (const id of ids) {
+      if (!siblingIds.has(id)) throw new Error('只能对同一项目同一层级的分区排序');
+    }
+    const idSet = new Set(ids);
+    const remaining = targetSiblings.filter((item) => !idSet.has(item.id)).sort(compareFolders);
+    const finalIds = [...ids, ...remaining.map((item) => item.id)];
+    const rankMap = new Map(finalIds.map((id, index) => [id, index]));
+    nextFolders = nextFolders.map((item) => {
+      const nextOrder = rankMap.get(item.id);
+      if (nextOrder === undefined) return item;
+      const updated = { ...item, sortOrder: nextOrder, updatedAtMs: now };
+      if (item.id === folderId) folder = updated;
+      return updated;
+    });
+  }
   const migratedAutoRules =
     targetProjectKey !== previous.projectKey
       ? store.autoRules.map((rule) =>
@@ -482,13 +530,7 @@ export function moveFolder(
       : store.autoRules;
   return {
     store: changed(store, {
-      folders: store.folders.map((item) => {
-        if (item.id === folderId) return folder;
-        if (targetProjectKey !== previous.projectKey && subtreeIds.has(item.id)) {
-          return { ...item, projectKey: targetProjectKey, updatedAtMs: now };
-        }
-        return item;
-      }),
+      folders: nextFolders,
       autoRules: migratedAutoRules
     }),
     folder

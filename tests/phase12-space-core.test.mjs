@@ -15,7 +15,7 @@ async function importTs(path) {
 }
 const taxonomy = await importTs('src/core/session-taxonomy.ts');
 const { extractQuickLookSymbols, parseCsvPreview, buildFileQuickLook } = await importTs('src/core/file-preview-service.ts');
-const { loadTaxonomyStore, saveTaxonomyStore, createFolder, renameFolder, setProjectStyle, moveFolder, reorderFolders, compareFolders, deleteFolder, upsertTag, deleteTag,
+const { loadTaxonomyStore, saveTaxonomyStore, normalizeTaxonomyStore, createFolder, renameFolder, setProjectStyle, moveFolder, reorderFolders, compareFolders, deleteFolder, upsertTag, deleteTag,
   assignSessionTaxonomy, reorderSessionsInFolder, upsertAutoRule, deleteAutoRule, evaluateAutoRules, buildOfficialSyncAnnotations } = taxonomy;
 const { controlTaxonomy } = await importTs('src/core/control-actions.ts');
 
@@ -138,6 +138,50 @@ test('M12 防自环、子孙环、丢失父目录及跨项目创建移动', () =
   assert.throws(() => createFolder(store, { projectKey: 'other', parentId: folders[0].id, name: '错误' }), /其他项目/);
   assert.throws(() => createFolder(store, { projectKey: 'project-a', parentId: 'missing', name: '错误' }), /不存在/);
   assert.throws(() => moveFolder(store, folders[0].id, 'missing'), /不存在/);
+});
+
+test('M12 原子层级移动 moveFolder：支持跨层精准插入 orderedFolderIds、换父级自动末尾追加与 32 层嵌套上限拦截', () => {
+  let store = normalizeTaxonomyStore(null);
+  const a = createFolder(store, { projectKey: 'p1', name: 'A', sortOrder: 0 }); store = a.store;
+  const b = createFolder(store, { projectKey: 'p1', name: 'B', sortOrder: 1 }); store = b.store;
+  const c = createFolder(store, { projectKey: 'p1', name: 'C', sortOrder: 2 }); store = c.store;
+  const sub1 = createFolder(store, { projectKey: 'p1', parentId: a.folder.id, name: 'Sub1', sortOrder: 0 }); store = sub1.store;
+  const sub2 = createFolder(store, { projectKey: 'p1', parentId: a.folder.id, name: 'Sub2', sortOrder: 1 }); store = sub2.store;
+
+  // 1. 不传 sortOrder 与 orderedFolderIds 移入其他父分区时自动追加至末尾，不与已有子分区撞号
+  const nestedC = moveFolder(store, c.folder.id, a.folder.id);
+  assert.equal(nestedC.folder.parentId, a.folder.id);
+  assert.equal(nestedC.folder.sortOrder, 2);
+  store = nestedC.store;
+
+  // 2. 跨层移出至顶级并带 orderedFolderIds 精准插到 A 与 B 之间
+  const promoted = moveFolder(store, sub2.folder.id, null, undefined, undefined, [a.folder.id, sub2.folder.id, b.folder.id]);
+  assert.equal(promoted.folder.parentId, null);
+  assert.equal(promoted.folder.sortOrder, 1);
+  const rootOrder = promoted.store.folders
+    .filter((item) => item.parentId === null)
+    .sort(compareFolders)
+    .map((item) => item.id);
+  assert.deepEqual(rootOrder, [a.folder.id, sub2.folder.id, b.folder.id]);
+  store = promoted.store;
+
+  // 3. orderedFolderIds 包含非目标层兄弟时必须拒绝
+  assert.throws(
+    () => moveFolder(store, sub1.folder.id, b.folder.id, undefined, undefined, [a.folder.id, sub1.folder.id]),
+    /同一层级/
+  );
+
+  // 4. 构造深度 31 的链 + 高度 2 的子树，拖入底端将达到深度 33 超过 32 层上限，必须拦截
+  let deepStore = normalizeTaxonomyStore(null);
+  let prevId = null;
+  for (let i = 0; i <= 31; i += 1) {
+    const res = createFolder(deepStore, { projectKey: 'p-deep', parentId: prevId, name: `L${i}`, sortOrder: 0 });
+    deepStore = res.store;
+    prevId = res.folder.id;
+  }
+  const subRoot = createFolder(deepStore, { projectKey: 'p-deep', name: 'SR', sortOrder: 1 }); deepStore = subRoot.store;
+  const subChild = createFolder(deepStore, { projectKey: 'p-deep', parentId: subRoot.folder.id, name: 'SC', sortOrder: 0 }); deepStore = subChild.store;
+  assert.throws(() => moveFolder(deepStore, subRoot.folder.id, prevId), /不能超过 32 层/);
 });
 
 test('M12 删除整棵目录仅移动会话，保留标签并清理排序与自动规则目标', () => {

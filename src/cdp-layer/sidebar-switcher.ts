@@ -367,16 +367,28 @@ export interface SidebarDragPayload {
   rootDir?: string; relPath?: string; allPinned?: boolean;
 }
 
+/** 分区行拖拽三区命中语义：上边缘插前、中段设为子分区、下边缘插后。@author wangrong */
+export type FolderDropPosition = 'before' | 'inside' | 'after';
+
 /** 拖拽目标的语义，不读取或修改宿主 DOM。@author wangrong */
 export interface SidebarDropTarget {
-  kind: 'folder' | 'tag' | 'reorder' | 'dock' | 'input'; folderId?: string | null; parentId?: string | null; projectKey?: string; tagId?: string;
-  conversationId?: string; position?: 'before' | 'after'; action?: 'quote_summary' | 'pin_or_archive' | 'export_md'; archive?: boolean;
+  kind: 'folder' | 'project_root' | 'tag' | 'reorder' | 'dock' | 'input'; folderId?: string | null; parentId?: string | null; projectKey?: string; tagId?: string;
+  conversationId?: string; position?: FolderDropPosition; action?: 'quote_summary' | 'pin_or_archive' | 'export_md'; archive?: boolean;
 }
 
 /** 交给接线层持久化或插入输入框的动作。@author wangrong */
 export interface SidebarDropAction {
-  type: 'move_sessions' | 'add_tag' | 'reorder_sessions' | 'reorder_folders' | 'quote_summary' | 'pin_or_archive' | 'export_md' | 'add_quote_chip';
+  type: 'move_sessions' | 'add_tag' | 'reorder_sessions' | 'reorder_folders' | 'move_folder' | 'quote_summary' | 'pin_or_archive' | 'export_md' | 'add_quote_chip';
   conversationIds: string[]; folderId?: string | null; parentId?: string | null; projectKey?: string; tagId?: string; orderedIds?: string[]; chip?: QuoteChipItem; archive?: boolean;
+}
+
+/** 右键菜单调整分区层级时的可选目标项（顶级为 null）。@author wangrong */
+export interface FolderMoveTargetOption {
+  id: string | null;
+  label: string;
+  depth: number;
+  color?: string;
+  current?: boolean;
 }
 
 /** 侧栏浮层使用与快览一致的实色覆盖项。@author wangrong */
@@ -423,6 +435,7 @@ export interface SidebarSwitcherOptions {
   onUpdateProjectStyle?: (payload: { projectKey: string; icon?: string; color?: string }) => void | boolean | Promise<void | boolean>;
   onDeleteFolder?: (payload: { folderId: string; projectKey: string }) => void | boolean | Promise<void | boolean>;
   onReorderFolders?: (payload: { projectKey: string; parentId: string | null; orderedFolderIds: string[] }) => void | boolean | Promise<void | boolean>;
+  onMoveFolder?: (payload: { folderId: string; parentId: string | null; projectKey: string; orderedFolderIds?: string[] }) => void | boolean | Promise<void | boolean>;
   onNewSession?: (payload: { projectKey: string; folderId?: string | null; folderName?: string }) => void | Promise<void>;
   onDeleteConversations?: (payload: { conversationIds: string[]; titles: string[] }) => void | Promise<void>;
   onOpenSessionContextMenu?: (payload: {
@@ -433,7 +446,7 @@ export interface SidebarSwitcherOptions {
     clientX: number;
     clientY: number;
   }) => void;
-  onOpenFolderContextMenu?: (payload: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; customPrompt?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string; clientX: number; clientY: number }) => void;
+  onOpenFolderContextMenu?: (payload: { folderId: string; folderName: string; projectKey: string; color?: string; icon?: string; customPrompt?: string; parentId?: string | null; siblingIds?: string[]; reorderProjectKey?: string; moveTargets?: FolderMoveTargetOption[]; clientX: number; clientY: number }) => void;
   onOpenUngroupedContextMenu?: (payload: { projectKey: string; projectLabel: string; clientX: number; clientY: number }) => void;
   onOpenProjectContextMenu?: (payload: { projectKey: string; projectLabel: string; color?: string; icon?: string; clientX: number; clientY: number }) => void;
   onRequestRefresh?: () => void | Promise<void>;
@@ -985,10 +998,76 @@ function safeRelativePath(path: string): string | null {
   return normalizedPath;
 }
 
+const MAX_SIDEBAR_FOLDER_DEPTH = 32;
+
+/** 按指针在目标分区行内的纵向比例判定投放语义：上 25% 插前、中 50% 设为子分区、下 25% 插后。@author wangrong */
+export function resolveFolderDropPosition(
+  clientY: number,
+  rect: { top: number; height: number }
+): FolderDropPosition {
+  if (!Number.isFinite(rect.height) || rect.height <= 0) {
+    return clientY > rect.top ? 'after' : 'before';
+  }
+  const ratio = (clientY - rect.top) / rect.height;
+  if (ratio < 0.25) return 'before';
+  if (ratio > 0.75) return 'after';
+  return 'inside';
+}
+
+type FolderHierarchyLike = Pick<ProjectFolderNode, 'id' | 'parentId' | 'projectKey' | 'sortOrder' | 'name'>;
+
+function folderHierarchyMetrics(folders: readonly FolderHierarchyLike[], sourceId: string): {
+  byId: Map<string, FolderHierarchyLike>;
+  descendants: Set<string>;
+  sourceHeight: number;
+  depthOf: (id: string) => number;
+} {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const childrenByParent = new Map<string, string[]>();
+  for (const folder of folders) {
+    if (!folder.parentId) continue;
+    const list = childrenByParent.get(folder.parentId);
+    if (list) list.push(folder.id);
+    else childrenByParent.set(folder.parentId, [folder.id]);
+  }
+  const descendants = new Set<string>();
+  let sourceHeight = 0;
+  const seen = new Set<string>([sourceId]);
+  const stack: Array<{ id: string; height: number }> = [{ id: sourceId, height: 0 }];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (cur.height > sourceHeight) sourceHeight = cur.height;
+    for (const childId of childrenByParent.get(cur.id) ?? []) {
+      if (seen.has(childId)) continue;
+      seen.add(childId);
+      descendants.add(childId);
+      stack.push({ id: childId, height: cur.height + 1 });
+    }
+  }
+  const depthOf = (id: string): number => {
+    let depth = 0;
+    const walked = new Set<string>([id]);
+    let cur = byId.get(id)?.parentId ?? null;
+    while (cur && !walked.has(cur) && depth <= MAX_SIDEBAR_FOLDER_DEPTH + 1) {
+      walked.add(cur);
+      depth += 1;
+      cur = byId.get(cur)?.parentId ?? null;
+    }
+    return depth;
+  };
+  return { byId, descendants, sourceHeight, depthOf };
+}
+
 export function resolveDragDropAction(
   drag: SidebarDragPayload,
   target: SidebarDropTarget,
-  options: { currentOrderedIds?: readonly string[]; nowMs?: number; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> } = {}
+  options: {
+    currentOrderedIds?: readonly string[];
+    folders?: readonly FolderHierarchyLike[];
+    nowMs?: number;
+    projectLabels?: Record<string, string>;
+    projectAliases?: Record<string, string>;
+  } = {}
 ): SidebarDropAction | null {
   if (drag.kind === 'file') {
     const path = safeRelativePath(drag.relPath ?? '');
@@ -1000,18 +1079,136 @@ export function resolveDragDropAction(
   }
   if (drag.kind === 'folder') {
     const sourceId = drag.folderId?.trim() ?? '';
+    if (!sourceId) return null;
+    const sameProject = (leftKey: string, rightKey: string) =>
+      canonicalProjectKey(leftKey, options.projectLabels, options.projectAliases)
+      === canonicalProjectKey(rightKey, options.projectLabels, options.projectAliases);
+    if (target.projectKey !== undefined && drag.projectKey !== undefined && !sameProject(drag.projectKey, target.projectKey)) return null;
+
+    if (options.folders) {
+      const { byId, descendants, sourceHeight, depthOf } = folderHierarchyMetrics(options.folders, sourceId);
+      const source = byId.get(sourceId);
+      if (!source) return null;
+      const sourceParentId = source.parentId ?? null;
+      const sourceCanonical = canonicalProjectKey(source.projectKey, options.projectLabels, options.projectAliases);
+      if (target.projectKey !== undefined && canonicalProjectKey(target.projectKey, options.projectLabels, options.projectAliases) !== sourceCanonical) {
+        return null;
+      }
+      const sortedSiblingsOf = (parentId: string | null): string[] =>
+        options.folders!
+          .filter((item) =>
+            canonicalProjectKey(item.projectKey, options.projectLabels, options.projectAliases) === sourceCanonical
+            && (item.parentId ?? null) === parentId
+          )
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+          .map((item) => item.id);
+
+      if (target.kind === 'project_root') {
+        if (sourceParentId === null) return null;
+        const ordered = [...sortedSiblingsOf(null).filter((id) => id !== sourceId), sourceId];
+        return {
+          type: 'move_folder',
+          conversationIds: [],
+          projectKey: target.projectKey ?? drag.projectKey ?? source.projectKey,
+          parentId: null,
+          folderId: sourceId,
+          orderedIds: ordered
+        };
+      }
+
+      const targetId = target.folderId?.trim() ?? '';
+      if (target.kind !== 'folder' || !targetId || sourceId === targetId) return null;
+      const targetFolder = byId.get(targetId);
+      if (!targetFolder || canonicalProjectKey(targetFolder.projectKey, options.projectLabels, options.projectAliases) !== sourceCanonical) {
+        return null;
+      }
+
+      if (target.position === 'inside') {
+        if (descendants.has(targetId) || sourceParentId === targetId) return null;
+        if (depthOf(targetId) + 1 + sourceHeight > MAX_SIDEBAR_FOLDER_DEPTH) return null;
+        const ordered = [...sortedSiblingsOf(targetId).filter((id) => id !== sourceId), sourceId];
+        return {
+          type: 'move_folder',
+          conversationIds: [],
+          projectKey: target.projectKey ?? drag.projectKey ?? targetFolder.projectKey,
+          parentId: targetId,
+          folderId: sourceId,
+          orderedIds: ordered
+        };
+      }
+
+      const targetParentId = targetFolder.parentId ?? null;
+      if (targetParentId && (targetParentId === sourceId || descendants.has(targetParentId))) return null;
+      if (targetParentId && depthOf(targetParentId) + 1 + sourceHeight > MAX_SIDEBAR_FOLDER_DEPTH) return null;
+      const currentTargetSiblings = sortedSiblingsOf(targetParentId);
+      const without = currentTargetSiblings.filter((id) => id !== sourceId);
+      const targetIdx = without.indexOf(targetId);
+      if (targetIdx < 0) return null;
+      const at = targetIdx + (target.position === 'after' ? 1 : 0);
+      without.splice(at, 0, sourceId);
+      if (sourceParentId === targetParentId) {
+        if (without.every((id, index) => id === currentTargetSiblings[index])) return null;
+        return {
+          type: 'reorder_folders',
+          conversationIds: [],
+          projectKey: target.projectKey ?? drag.projectKey ?? source.projectKey,
+          parentId: targetParentId,
+          folderId: sourceId,
+          orderedIds: without
+        };
+      }
+      return {
+        type: 'move_folder',
+        conversationIds: [],
+        projectKey: target.projectKey ?? drag.projectKey ?? targetFolder.projectKey,
+        parentId: targetParentId,
+        folderId: sourceId,
+        orderedIds: without
+      };
+    }
+
+    // 轻量纯函数调用（未传 folders 树时的兼容路径）
+    if (target.kind === 'project_root') {
+      if ((drag.parentId ?? null) === null) return null;
+      const current = unique(options.currentOrderedIds ?? []).filter((id) => id !== sourceId);
+      return {
+        type: 'move_folder',
+        conversationIds: [],
+        projectKey: target.projectKey ?? drag.projectKey,
+        parentId: null,
+        folderId: sourceId,
+        ...(current.length ? { orderedIds: [...current, sourceId] } : {})
+      };
+    }
     const targetId = target.folderId?.trim() ?? '';
-    if (!sourceId || target.kind !== 'folder' || !targetId || sourceId === targetId) return null;
-    if ((drag.parentId ?? null) !== (target.parentId ?? null)) return null;
-    const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels, options.projectAliases) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels, options.projectAliases);
-    if (target.projectKey !== undefined && drag.projectKey !== undefined && !sameProject(drag.projectKey)) return null;
+    if (target.kind !== 'folder' || !targetId || sourceId === targetId) return null;
+    if (target.position === 'inside') {
+      if ((drag.parentId ?? null) === targetId) return null;
+      const current = unique(options.currentOrderedIds ?? []).filter((id) => id !== sourceId);
+      return {
+        type: 'move_folder',
+        conversationIds: [],
+        projectKey: target.projectKey ?? drag.projectKey,
+        parentId: targetId,
+        folderId: sourceId,
+        ...(current.length ? { orderedIds: [...current, sourceId] } : {})
+      };
+    }
+    const targetParentId = target.parentId ?? null;
     const current = unique(options.currentOrderedIds ?? []);
-    if (!current.includes(sourceId) || !current.includes(targetId)) return null;
+    if ((drag.parentId ?? null) === targetParentId) {
+      if (!current.includes(sourceId) || !current.includes(targetId)) return null;
+      const ordered = current.filter((id) => id !== sourceId);
+      const at = ordered.indexOf(targetId) + (target.position === 'after' ? 1 : 0);
+      ordered.splice(at, 0, sourceId);
+      if (ordered.every((id, index) => id === current[index])) return null;
+      return { type: 'reorder_folders', conversationIds: [], projectKey: target.projectKey ?? drag.projectKey, parentId: targetParentId, folderId: sourceId, orderedIds: ordered };
+    }
+    if (!current.includes(targetId)) return null;
     const ordered = current.filter((id) => id !== sourceId);
     const at = ordered.indexOf(targetId) + (target.position === 'after' ? 1 : 0);
     ordered.splice(at, 0, sourceId);
-    if (ordered.every((id, index) => id === current[index])) return null;
-    return { type: 'reorder_folders', conversationIds: [], projectKey: target.projectKey ?? drag.projectKey, parentId: drag.parentId ?? null, folderId: sourceId, orderedIds: ordered };
+    return { type: 'move_folder', conversationIds: [], projectKey: target.projectKey ?? drag.projectKey, parentId: targetParentId, folderId: sourceId, orderedIds: ordered };
   }
   const ids = unique(drag.conversationIds ?? []);
   const sameProject = (key: string) => canonicalProjectKey(key, options.projectLabels, options.projectAliases) === canonicalProjectKey(target.projectKey ?? '', options.projectLabels, options.projectAliases);
@@ -1876,7 +2073,12 @@ function sidebarCss(
   const folderSharedCss = `.folder{margin:5px 0 5px 6px;border-left:1px solid color-mix(in srgb,var(--border) 60%,transparent);padding-left:6px}summary{position:relative;cursor:pointer;padding:5px 34px 5px 3px;overflow-wrap:anywhere;list-style:none}summary::-webkit-details-marker{display:none}
     .count{position:absolute;right:8px;top:50%;transform:translateY(-50%);min-width:20px;text-align:right;font-size:11px;opacity:0.72;color:var(--muted);transition:opacity 120ms cubic-bezier(0.2, 0, 0, 1)}
     .tree-chevron{color:var(--muted);transition:transform 120ms cubic-bezier(0.2, 0, 0, 1)}details[open]>summary>.tree-chevron{transform:rotate(90deg)}.folder-icons{display:inline-flex}.folder-open{display:none}details[open]>summary>.folder-icons .folder-closed{display:none}details[open]>summary>.folder-icons .folder-open{display:block}
-    summary[data-drop-position=before]::before,summary[data-drop-position=after]::after{content:'';position:absolute;left:4px;right:6px;height:2px;border-radius:999px;background:var(--accent);pointer-events:none;z-index:2}summary[data-drop-position=before]::before{top:-1px}summary[data-drop-position=after]::after{bottom:-1px}.folder[data-dragging=true]>summary{opacity:.48}`;
+    summary[data-drop-position=before]::before,summary[data-drop-position=after]::after{content:'';position:absolute;left:4px;right:6px;height:2px;border-radius:999px;background:var(--pt-accent,var(--accent));box-shadow:0 0 0 1px color-mix(in srgb,var(--pt-accent,var(--accent)) 22%,transparent);pointer-events:none;z-index:3}summary[data-drop-position=before]::before{top:-1px}summary[data-drop-position=after]::after{bottom:-1px}
+    summary[data-drop-position=inside],.pt-project[data-drop-position=inside],.folder-header[data-drop-position=inside]{outline:none!important;background:color-mix(in srgb,var(--pt-accent,var(--accent)) 14%,transparent)!important;box-shadow:inset 0 0 0 1.5px var(--pt-accent,var(--accent));border-radius:7px}
+    :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]{position:relative}
+    :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.count,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-chevron,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-actions,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.project-status-filters{opacity:0!important;pointer-events:none!important}
+    :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]::after{content:attr(data-drop-hint);position:absolute;inset-inline:auto;left:auto;right:8px;top:50%;bottom:auto;transform:translateY(-50%);height:auto;padding:1px 7px;border-radius:999px;background:var(--pt-accent,var(--accent));color:var(--accent-fg,#ffffff);font-size:10px;font-weight:600;line-height:16px;white-space:nowrap;pointer-events:none;z-index:5;box-shadow:0 1px 4px rgba(0,0,0,0.18)}
+    .folder[data-dragging=true]{opacity:.45}.folder[data-dragging=true]>summary{opacity:1}`;
   const switcherCss = `.switcher-backdrop{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);padding:12px}
     .switcher{position:relative;width:min(680px,92vw);height:min(480px,76vh);display:flex;flex-direction:column}.switcher:before{content:'';position:absolute;left:12px;right:12px;top:0;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 42%,transparent),transparent);pointer-events:none}
     .search{display:flex;align-items:center;gap:8px;padding:14px 14px 8px}.search-field{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding-left:10px;border:1px solid var(--border);border-radius:8px;background:var(--raised);color:var(--muted)}.search input{flex:1;border:0;color:var(--text);background:var(--raised)}
@@ -5036,7 +5238,7 @@ export class SidebarSwitcherController {
         const projStyle = this.resolveProjectStyle(group.projectKey);
         groupChunks.push(
           `<details class="project-group" data-project-group="${key}" data-project-status-filter="${filterAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}>`
-            + `<summary tabindex="0" data-has-actions="true">${this.projectIconHtml(group, projStyle)}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span><span class="count"${countTip}>${formatCompactCount(displayTree.totalSessionCount)}</span>${statusFilters}<span class="tree-actions"><button type="button" data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button type="button" data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span>${ptIcon('ptDown', 14, 'tree-chevron')}</summary>${bodyHtml}</details>`
+            + `<summary tabindex="0" data-has-actions="true" data-drop-kind="project-root" data-project="${key}">${this.projectIconHtml(group, projStyle)}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span><span class="count"${countTip}>${formatCompactCount(displayTree.totalSessionCount)}</span>${statusFilters}<span class="tree-actions"><button type="button" data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button type="button" data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span>${ptIcon('ptDown', 14, 'tree-chevron')}</summary>${bodyHtml}</details>`
         );
       }
     }
@@ -5116,6 +5318,16 @@ export class SidebarSwitcherController {
       : cdpT('全部项目', 'All Projects');
     const projCount = isSingle ? (currentGroup?.totalSessionCount ?? scopeCounts.total) : rawGroups.reduce((s, g) => s + g.totalSessionCount, 0);
     const projStyle = isSingle ? this.resolveProjectStyle(effectiveScope) : null;
+    const projectBtn = root.querySelector<HTMLElement>('.pt-project');
+    if (projectBtn) {
+      if (isSingle) {
+        projectBtn.dataset.dropKind = 'project-root';
+        projectBtn.dataset.project = effectiveScope;
+      } else {
+        projectBtn.removeAttribute('data-drop-kind');
+        projectBtn.removeAttribute('data-project');
+      }
+    }
     const brandWrap = root.querySelector<HTMLElement>('.pt-brand-wrap');
     const nameEl = root.querySelector<HTMLElement>('.pt-project-name');
     const countEl = root.querySelector('.pt-project')?.querySelector<HTMLElement>('.pt-count') ?? null;
@@ -5620,12 +5832,23 @@ export class SidebarSwitcherController {
     const siblingIndex = siblingInfo ? siblingInfo.siblingIds.indexOf(folder.id) : -1;
     const siblingTotal = siblingInfo?.siblingIds.length ?? 0;
     const canReorder = Boolean(this.options.onReorderFolders || this.options.onDropAction) && siblingTotal > 1;
+    const canMoveLevel = Boolean(this.options.onMoveFolder || this.options.onDropAction);
+    const parentFolder = folder.parentId ? this.taxonomy()?.folders.find((item) => item.id === folder.parentId) : undefined;
+    const hasParent = Boolean(folder.parentId && parentFolder);
+    const hasGrandParent = Boolean(parentFolder?.parentId);
     const colorDots = APPLE_FOLDER_COLORS.map((item) => {
       const active = currentColor === item.hex.toLowerCase();
       const label = escapeHtml(cdpT(`设为${item.zh}标签`, `Set ${item.en} tag`));
       return `<button type="button" class="tree-color-dot" data-folder-color-pick="${item.hex}" data-folder-id="${id}" aria-pressed="${active}" aria-label="${label}" title="${label}" style="background:${item.hex};color:${item.hex}"></button>`;
     }).join('');
     const resetDot = `<button type="button" class="tree-color-dot tree-color-dot-reset" data-folder-color-pick="" data-folder-id="${id}" aria-pressed="${!currentColor}" aria-label="${escapeHtml(cdpT('恢复默认颜色', 'Reset folder color'))}" title="${escapeHtml(cdpT('恢复默认颜色', 'Reset color'))}">×</button>`;
+    const levelItems = canMoveLevel && hasParent
+      ? `<div class="folder-menu-sep" role="separator"></div>`
+        + (hasGrandParent
+          ? `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="move-folder-parent" data-folder-id="${id}"><span>${escapeHtml(cdpT('移出至上级分区', 'Move Up a Level'))}</span><span class="folder-menu-kbd">⌥←</span></button>`
+          : '')
+        + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="move-folder-root" data-folder-id="${id}"><span>${escapeHtml(cdpT('移至顶级分区', 'Move to Top Level'))}</span>${hasGrandParent ? '' : '<span class="folder-menu-kbd">⌥←</span>'}</button>`
+      : '';
     const reorderItems = canReorder
       ? `<div class="folder-menu-sep" role="separator"></div>`
         + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="move-folder-up" data-folder-id="${id}" ${siblingIndex > 0 ? '' : 'disabled'}><span>${escapeHtml(cdpT('上移分区', 'Move Up'))}</span><span class="folder-menu-kbd">⌥↑</span></button>`
@@ -5639,6 +5862,7 @@ export class SidebarSwitcherController {
       + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="pick-folder-icon" data-folder-id="${id}" ${this.options.onRenameFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('更改图标 / Emoji…', 'Change Icon / Emoji…'))}</span></button>`
       + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="edit-prompt" data-folder-id="${id}" ${this.options.onSetFolderPrompt ? '' : 'disabled'}><span>${escapeHtml(hasPrompt ? cdpT('编辑分区提示词…', 'Edit Folder Prompt…') : cdpT('设置分区提示词…', 'Set Folder Prompt…'))}</span>${hasPrompt ? `<span class="folder-menu-kbd">${escapeHtml(cdpT('已设', 'Set'))}</span>` : ''}</button>`
       + `<button type="button" class="folder-menu-item" role="menuitem" data-tree-action="rename" data-folder-id="${id}" ${this.options.onRenameFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('重命名分区', 'Rename'))}</span><span class="folder-menu-kbd">F2</span></button>`
+      + levelItems
       + reorderItems
       + `<div class="folder-menu-sep" role="separator"></div>`
       + `<button type="button" class="folder-menu-item danger" role="menuitem" data-tree-action="delete" data-folder-id="${id}" ${this.options.onDeleteFolder ? '' : 'disabled'}><span>${escapeHtml(cdpT('删除分区', 'Delete Folder'))}</span></button>`;
@@ -5661,7 +5885,8 @@ export class SidebarSwitcherController {
     if (rect) {
       state.anchorRect = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
       const menuW = 198;
-      const menuH = canReorder ? 266 : 208;
+      const levelExtraH = canMoveLevel && hasParent ? (hasGrandParent ? 68 : 38) : 0;
+      const menuH = (canReorder ? 266 : 208) + levelExtraH;
       const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1200;
       const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
       const left = Math.max(8, Math.min(rect.right - menuW, vw - menuW - 8));
@@ -6214,7 +6439,7 @@ export class SidebarSwitcherController {
     rawGroup?: SidebarProjectGroup
   ): string {
     const output: string[] = [];
-    const canReorder = Boolean(this.options.onReorderFolders || this.options.onDropAction);
+    const canReorder = Boolean(this.options.onMoveFolder || this.options.onReorderFolders || this.options.onDropAction);
     const draggableFolder = this.options.dragDropEnabled !== false && canReorder;
     const isFiltering = this.hasActiveTreeFilter() || Boolean(this.projectStatusFilters.get(group.projectKey)?.size);
     const focusedFolderId = this.focusedFolder && this.focusedFolder.projectKey === group.projectKey
@@ -6738,6 +6963,7 @@ export class SidebarSwitcherController {
       const folderName = folderObj?.name ?? folderSummary?.querySelector('.folder-name')?.textContent ?? '';
       const projectKey = folderSummary?.dataset.project ?? folderDetails.closest<HTMLElement>('details[data-project-group]')?.dataset.projectGroup ?? '';
       const siblingInfo = this.siblingFolderIdsFor(folderId);
+      const moveTargets = this.options.onMoveFolder ? this.moveFolderTargetOptions(folderId) : [];
       if (folderId) {
         event.preventDefault(); event.stopPropagation();
         const safeFolderColor = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(folderObj?.color ?? '') ? folderObj!.color! : '';
@@ -6751,6 +6977,7 @@ export class SidebarSwitcherController {
           ...(siblingInfo && siblingInfo.siblingIds.length > 1
             ? { parentId: siblingInfo.parentId, siblingIds: siblingInfo.siblingIds, ...(siblingInfo.projectKey !== projectKey ? { reorderProjectKey: siblingInfo.projectKey } : {}) }
             : {}),
+          ...(moveTargets.length ? { moveTargets } : {}),
           clientX: event.clientX,
           clientY: event.clientY
         }));
@@ -7075,6 +7302,14 @@ export class SidebarSwitcherController {
       this.reorderSiblingFolder(folder.id, action === 'move-folder-up' ? 'up' : 'down');
       return;
     }
+    if (action === 'move-folder-parent') {
+      this.moveFolderUpLevel(folder.id);
+      return;
+    }
+    if (action === 'move-folder-root') {
+      this.moveFolderToParent(folder.id, null);
+      return;
+    }
     if (action !== 'rename' && action !== 'delete') return;
     if (action === 'rename') { this.openRenameFolderEditor(folder.id); return; }
     this.openDeleteFolderConfirm(folder.id);
@@ -7121,6 +7356,207 @@ export class SidebarSwitcherController {
       return true;
     }
     return false;
+  }
+
+  /** 为分区右键菜单收集同项目下所有合法的目标父分区（排除自身与子孙，以及会导致超深的节点）。 */
+  private moveFolderTargetOptions(folderId: string): FolderMoveTargetOption[] {
+    const folders = this.taxonomy()?.folders ?? [];
+    const source = folders.find((item) => item.id === folderId);
+    if (!source) return [];
+    const canonical = this.canonicalProject();
+    const targetCanonical = canonical(source.projectKey);
+    const sameProjectFolders = folders.filter((item) => canonical(item.projectKey) === targetCanonical);
+    const { descendants, sourceHeight, depthOf } = folderHierarchyMetrics(sameProjectFolders, folderId);
+    const byParent = new Map<string, ProjectFolderNode[]>();
+    for (const item of sameProjectFolders) {
+      const parentKey = item.parentId ?? '';
+      const list = byParent.get(parentKey);
+      if (list) list.push(item);
+      else byParent.set(parentKey, [item]);
+    }
+    const options: FolderMoveTargetOption[] = [
+      {
+        id: null,
+        label: cdpT('顶级分区（项目根级）', 'Top Level (Project Root)'),
+        depth: 0,
+        current: (source.parentId ?? null) === null
+      }
+    ];
+    const visited = new Set<string>();
+    const walk = (parentKey: string, depth: number) => {
+      const children = (byParent.get(parentKey) ?? [])
+        .slice()
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+      for (const node of children) {
+        if (visited.has(node.id)) continue;
+        visited.add(node.id);
+        if (node.id === folderId || descendants.has(node.id)) continue;
+        if (depthOf(node.id) + 1 + sourceHeight <= MAX_SIDEBAR_FOLDER_DEPTH) {
+          options.push({
+            id: node.id,
+            label: node.name,
+            depth,
+            ...(node.color ? { color: node.color } : {}),
+            current: (source.parentId ?? null) === node.id
+          });
+        }
+        walk(node.id, depth + 1);
+      }
+    };
+    walk('', 1);
+    return options;
+  }
+
+  /** 确保目标父分区（及祖先链）在拖入子分区后保持展开，并从临时弹簧列表移除防松手回折。 */
+  private ensureFolderAncestorsExpanded(parentId: string | null): void {
+    if (!parentId) return;
+    const folders = this.taxonomy()?.folders ?? [];
+    const byId = new Map(folders.map((item) => [item.id, item]));
+    const collapsedUpdates: Record<string, boolean> = {};
+    const ancestorIds = new Set<string>();
+    let cur: string | null = parentId;
+    while (cur && !ancestorIds.has(cur)) {
+      ancestorIds.add(cur);
+      if (this.closedFolders.delete(cur)) {
+        collapsedUpdates[cur] = false;
+      }
+      this.knownFolders.add(cur);
+      cur = byId.get(cur)?.parentId ?? null;
+    }
+    for (const node of [...this.springOpenedNodes]) {
+      if (node.dataset.folderNode && ancestorIds.has(node.dataset.folderNode)) {
+        this.springOpenedNodes.delete(node);
+      }
+    }
+    const targetFolder = byId.get(parentId);
+    if (Object.keys(collapsedUpdates).length > 0 && !this.isTemporaryFilterFoldContext(targetFolder?.projectKey)) {
+      this.saveSidebarFoldState();
+      this.schedulePersistFoldersCollapsed(collapsedUpdates, false);
+    }
+  }
+
+  /** 乐观同步本地分类树中分区的父级与新排序，令跨层级拖拽松手即刻反馈。 */
+  private applyOptimisticFolderMove(folderId: string, parentId: string | null, orderedIds?: readonly string[]): void {
+    const taxonomy = this.data.taxonomy;
+    if (!taxonomy?.folders?.length) return;
+    const rankMap = orderedIds?.length ? new Map(orderedIds.map((id, idx) => [id, idx])) : null;
+    const now = Date.now();
+    const nextFolders = taxonomy.folders.map((item) => {
+      const nextRank = rankMap?.get(item.id);
+      if (item.id === folderId) {
+        return {
+          ...item,
+          parentId,
+          ...(nextRank !== undefined ? { sortOrder: nextRank } : {}),
+          updatedAtMs: now
+        };
+      }
+      if (nextRank !== undefined && item.sortOrder !== nextRank) {
+        return { ...item, sortOrder: nextRank, updatedAtMs: now };
+      }
+      return item;
+    });
+    this.data = { ...this.data, taxonomy: { ...taxonomy, folders: nextFolders, updatedAtMs: now } };
+    this.lastTreeHtml = '';
+  }
+
+  /** 将分区移入指定父分区（或 null 提升至顶级），支持菜单、快捷键与拖放共用。 */
+  private moveFolderToParent(folderId: string, newParentId: string | null, orderedIds?: string[], fromDrop = false): boolean {
+    const folders = this.taxonomy()?.folders ?? [];
+    const source = folders.find((item) => item.id === folderId);
+    if (!source) return false;
+    const parentId = newParentId?.trim() || null;
+    const canonical = this.canonicalProject();
+    const sourceCanonical = canonical(source.projectKey);
+    const { descendants, sourceHeight, depthOf } = folderHierarchyMetrics(folders, folderId);
+    if (parentId) {
+      const targetParent = folders.find((item) => item.id === parentId);
+      if (!targetParent || canonical(targetParent.projectKey) !== sourceCanonical) return false;
+      if (parentId === folderId || descendants.has(parentId)) return false;
+      if (depthOf(parentId) + 1 + sourceHeight > MAX_SIDEBAR_FOLDER_DEPTH) return false;
+    }
+    if ((source.parentId ?? null) === parentId && !orderedIds?.length) return false;
+
+    const computedOrder = orderedIds?.length
+      ? orderedIds
+      : [
+          ...folders
+            .filter((item) => item.id !== folderId && canonical(item.projectKey) === sourceCanonical && (item.parentId ?? null) === parentId)
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+            .map((item) => item.id),
+          folderId
+        ];
+    const targetParentName = parentId ? folders.find((item) => item.id === parentId)?.name : null;
+    this.status(
+      targetParentName
+        ? cdpT(`已将「${source.name}」移入「${targetParentName}」下`, `Moved "${source.name}" into "${targetParentName}"`)
+        : cdpT(`已将「${source.name}」移至顶级分区`, `Moved "${source.name}" to top level`)
+    );
+    this.ensureFolderAncestorsExpanded(parentId);
+    this.applyOptimisticFolderMove(folderId, parentId, computedOrder);
+    if (!this.drag) {
+      this.renderSidebarTree();
+      this.renderEdge();
+    } else {
+      this.treeRenderPending = true;
+    }
+
+    const action: SidebarDropAction = {
+      type: 'move_folder',
+      conversationIds: [],
+      projectKey: source.projectKey,
+      parentId,
+      folderId,
+      orderedIds: computedOrder
+    };
+    if (!fromDrop && this.options.onMoveFolder) {
+      this.run(async () => {
+        await this.options.onMoveFolder!({ folderId, parentId, projectKey: source.projectKey, orderedFolderIds: computedOrder });
+        if (!this.disposed) await this.options.onRequestRefresh?.();
+      });
+      return true;
+    }
+    if (this.options.onDropAction) {
+      this.dispatchDrop(action);
+      return true;
+    }
+    if (this.options.onMoveFolder) {
+      this.run(async () => {
+        await this.options.onMoveFolder!({ folderId, parentId, projectKey: source.projectKey, orderedFolderIds: computedOrder });
+        if (!this.disposed) await this.options.onRequestRefresh?.();
+      });
+      return true;
+    }
+    return false;
+  }
+
+  /** Alt+ArrowLeft / 菜单「移出至上级分区」：将子分区提升一级，紧排在原父分区之后。 */
+  private moveFolderUpLevel(folderId: string): boolean {
+    const folders = this.taxonomy()?.folders ?? [];
+    const source = folders.find((item) => item.id === folderId);
+    if (!source || !source.parentId) return false;
+    const parent = folders.find((item) => item.id === source.parentId);
+    const grandParentId = parent?.parentId ?? null;
+    const canonical = this.canonicalProject();
+    const sourceCanonical = canonical(source.projectKey);
+    const siblings = folders
+      .filter((item) => item.id !== folderId && canonical(item.projectKey) === sourceCanonical && (item.parentId ?? null) === grandParentId)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map((item) => item.id);
+    const parentIdx = parent ? siblings.indexOf(parent.id) : -1;
+    if (parentIdx >= 0) siblings.splice(parentIdx + 1, 0, folderId);
+    else siblings.push(folderId);
+    return this.moveFolderToParent(folderId, grandParentId, siblings);
+  }
+
+  /** Alt+ArrowRight：将分区缩进为同级上一个兄弟分区的子分区。 */
+  private indentFolderIntoPrevSibling(folderId: string): boolean {
+    const info = this.siblingFolderIdsFor(folderId);
+    if (!info) return false;
+    const index = info.siblingIds.indexOf(folderId);
+    if (index <= 0) return false;
+    const prevSiblingId = info.siblingIds[index - 1];
+    return this.moveFolderToParent(folderId, prevSiblingId);
   }
 
   private paintTreeFilter(): void {
@@ -7529,7 +7965,7 @@ export class SidebarSwitcherController {
 
   private folderTreeHtml(tree: ProjectFolderTreeResult): string {
     const output: string[] = [];
-    const draggableFolder = this.options.dragDropEnabled !== false && Boolean(this.options.onReorderFolders || this.options.onDropAction);
+    const draggableFolder = this.options.dragDropEnabled !== false && Boolean(this.options.onMoveFolder || this.options.onReorderFolders || this.options.onDropAction);
     const stack: Array<ProjectFolderTreeNode | string> = [...tree.roots].reverse();
     while (stack.length) {
       const entry = stack.pop()!;
@@ -7586,7 +8022,7 @@ export class SidebarSwitcherController {
     const taxonomy = this.taxonomy();
     const tree = buildProjectFolderTree(taxonomy?.folders ?? [], this.data.sessions ?? [], { projectKey: this.data.activeProject || undefined, taxonomy, projectLabels: this.projectLabels(), projectAliases: this.data.projectAliases });
     const tags = taxonomy?.tags.map((tag) => `<button class="tag" data-tag-filter="${escapeHtml(tag.id)}" data-drop-kind="tag" data-tag="${escapeHtml(tag.id)}" aria-pressed="${this.tagFilter === tag.id}">${escapeHtml(tag.name)}</button>`).join('') ?? '';
-    body.innerHTML = `<div class="tag-filter">${tags}</div><div class="folder-header"><button data-new-parent="" ${this.options.onCreateFolder ? '' : 'disabled'}>${escapeHtml(cdpT('＋ 新建分区', '+ New Folder'))}</button><span class="muted">${escapeHtml(cdpT(`已选 ${this.selected.size} 条`, `${this.selected.size} selected`))}</span></div>${this.folderTreeHtml(tree)}`;
+    body.innerHTML = `<div class="tag-filter">${tags}</div><div class="folder-header" data-drop-kind="project-root" data-project="${escapeHtml(this.data.activeProject ?? '')}"><button data-new-parent="" ${this.options.onCreateFolder ? '' : 'disabled'}>${escapeHtml(cdpT('＋ 新建分区', '+ New Folder'))}</button><span class="muted">${escapeHtml(cdpT(`已选 ${this.selected.size} 条`, `${this.selected.size} selected`))}</span></div>${this.folderTreeHtml(tree)}`;
   }
 
   /** 兼容 Antigravity v2.38–v2.40+ 侧栏插件行/内联分组包裹层，向上规避至整栏宿主容器 */
@@ -8892,10 +9328,18 @@ export class SidebarSwitcherController {
       }
     }
     if (event.altKey) {
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        const folderDetails = target?.closest<HTMLElement>('summary')?.parentElement as HTMLDetailsElement | null;
-        const folderId = folderDetails?.dataset.folderNode;
-        if (folderId && this.reorderSiblingFolder(folderId, event.key === 'ArrowUp' ? 'up' : 'down')) {
+      const folderDetails = target?.closest<HTMLElement>('summary')?.parentElement as HTMLDetailsElement | null;
+      const folderId = folderDetails?.dataset.folderNode;
+      if (folderId && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+        if (this.reorderSiblingFolder(folderId, event.key === 'ArrowUp' ? 'up' : 'down')) {
+          event.preventDefault(); event.stopPropagation();
+        }
+      } else if (folderId && event.key === 'ArrowLeft') {
+        if (this.moveFolderUpLevel(folderId)) {
+          event.preventDefault(); event.stopPropagation();
+        }
+      } else if (folderId && event.key === 'ArrowRight') {
+        if (this.indentFolderIntoPrevSibling(folderId)) {
           event.preventDefault(); event.stopPropagation();
         }
       }
@@ -8998,7 +9442,7 @@ export class SidebarSwitcherController {
     if (target.tagName === 'SUMMARY') {
       if (originEl.closest('button,input,textarea') || !target.dataset.folder) return;
       const folder = this.taxonomy()?.folders.find((item) => item.id === target.dataset.folder);
-      if (!folder || (!this.options.onReorderFolders && !this.options.onDropAction)) return;
+      if (!folder || (!this.options.onMoveFolder && !this.options.onReorderFolders && !this.options.onDropAction)) return;
       this.finishDrag(true);
       const canonical = this.canonicalProject();
       this.drag = { kind: 'folder', folderId: folder.id, parentId: folder.parentId ?? null, projectKey: canonical(folder.projectKey) };
@@ -9045,19 +9489,34 @@ export class SidebarSwitcherController {
   private targetFromEvent(event: DragEvent): { target: SidebarDropTarget; element: HTMLElement } | null {
     if (!this.drag) return null;
     if (this.drag.kind === 'folder') {
-      const summary = event.composedPath().find((node) => node instanceof HTMLElement && node.matches('summary[data-drop-kind="folder"][data-folder]')) as HTMLElement | undefined;
-      if (!summary || !summary.dataset.folder) return null;
-      const rect = summary.getBoundingClientRect();
-      return {
-        element: summary,
-        target: {
-          kind: 'folder',
-          folderId: summary.dataset.folder,
-          parentId: summary.dataset.parentId || null,
-          projectKey: summary.dataset.project,
-          position: event.clientY > rect.top + rect.height / 2 ? 'after' : 'before'
-        }
-      };
+      const path = event.composedPath();
+      const summary = path.find((node) => node instanceof HTMLElement && node.matches('summary[data-drop-kind="folder"][data-folder]')) as HTMLElement | undefined;
+      if (summary && summary.dataset.folder) {
+        const rect = summary.getBoundingClientRect();
+        return {
+          element: summary,
+          target: {
+            kind: 'folder',
+            folderId: summary.dataset.folder,
+            parentId: summary.dataset.parentId || null,
+            projectKey: summary.dataset.project,
+            position: resolveFolderDropPosition(event.clientY, rect)
+          }
+        };
+      }
+      const rootTarget = path.find((node) => node instanceof HTMLElement && node.matches('[data-drop-kind="project-root"][data-project]')) as HTMLElement | undefined;
+      if (rootTarget && rootTarget.dataset.project) {
+        return {
+          element: rootTarget,
+          target: {
+            kind: 'project_root',
+            parentId: null,
+            projectKey: rootTarget.dataset.project,
+            position: 'inside'
+          }
+        };
+      }
+      return null;
     }
     const folder = event.composedPath().find((node) => node instanceof HTMLElement && node.matches('details.folder')) as HTMLDetailsElement | undefined;
     const own = event.composedPath().find((node) => node instanceof HTMLElement && node.hasAttribute('data-drop-kind')) as HTMLElement | undefined
@@ -9081,16 +9540,32 @@ export class SidebarSwitcherController {
     const aliases = this.data.projectAliases;
     const canonical = projectKeyResolver(this.data.sessions ?? [], labels, aliases);
     if (this.drag.kind === 'folder') {
+      const folders = this.taxonomy()?.folders ?? [];
       const sourceInfo = this.drag.folderId ? this.siblingFolderIdsFor(this.drag.folderId) : null;
-      const targetFolder = target.folderId ? this.taxonomy()?.folders.find((folder) => folder.id === target.folderId) : undefined;
-      if (!sourceInfo || !targetFolder) return null;
-      if (canonical(sourceInfo.projectKey) !== canonical(targetFolder.projectKey) || sourceInfo.parentId !== (targetFolder.parentId ?? null)) return null;
+      if (!sourceInfo) return null;
+      const targetFolder = target.kind === 'folder' && target.folderId
+        ? folders.find((folder) => folder.id === target.folderId)
+        : undefined;
+      if (target.kind === 'folder' && !targetFolder) return null;
+      const normalizedTarget: SidebarDropTarget = target.kind === 'project_root'
+        ? { ...target, parentId: null, projectKey: target.projectKey === undefined ? undefined : canonical(target.projectKey) }
+        : { ...target, parentId: targetFolder!.parentId ?? null, projectKey: canonical(targetFolder!.projectKey) };
       const action = resolveDragDropAction(
         this.drag,
-        { ...target, parentId: targetFolder.parentId ?? null, projectKey: canonical(targetFolder.projectKey) },
-        { currentOrderedIds: sourceInfo.siblingIds, projectLabels: labels, projectAliases: aliases }
+        normalizedTarget,
+        { folders, currentOrderedIds: sourceInfo.siblingIds, projectLabels: labels, projectAliases: aliases }
       );
-      return action?.type === 'reorder_folders' ? { ...action, projectKey: sourceInfo.projectKey, parentId: sourceInfo.parentId } : null;
+      if (!action) return null;
+      if (action.type === 'reorder_folders') {
+        return { ...action, projectKey: sourceInfo.projectKey, parentId: sourceInfo.parentId };
+      }
+      if (action.type === 'move_folder') {
+        return {
+          ...action,
+          projectKey: targetFolder?.projectKey ?? sourceInfo.projectKey
+        };
+      }
+      return null;
     }
     const sessions = this.sessions();
     const selected = sessions.filter((session) => this.drag!.conversationIds?.includes(session.conversationId));
@@ -9116,6 +9591,7 @@ export class SidebarSwitcherController {
     if (!this.dropHighlight) return;
     this.dropHighlight.removeAttribute('data-drop-active');
     this.dropHighlight.removeAttribute('data-drop-position');
+    this.dropHighlight.removeAttribute('data-drop-hint');
     this.dropHighlight = null;
   }
 
@@ -9125,16 +9601,31 @@ export class SidebarSwitcherController {
     const resolved = drop ? this.resolveDrop(drop.target) : null;
     if (!drop || !resolved) { this.clearDropHighlight(); this.clearSpringOpen(); return; }
     if (this.drag.kind === 'folder') {
-      // 同级分区排序禁止弹簧展开折叠目录，防止误拖嵌套。
-      this.clearSpringOpen();
+      const isNesting = resolved.type === 'move_folder' && (drop.target.kind === 'project_root' || drop.target.position === 'inside');
+      if (isNesting) {
+        // 拖入目标分区成为子分区时，悬停 450ms 自动弹簧展开折叠目录方便深层嵌套；拖至项目头则无需展开。
+        const folderEl = drop.target.kind === 'folder' ? drop.element.closest<HTMLDetailsElement>('details.folder') : null;
+        this.scheduleSpringOpen(folderEl && !folderEl.open ? folderEl : null);
+      } else {
+        // 仅插到目标分区上方/下方（排序或同级落点）时禁止弹簧展开折叠目录，防止误拖嵌套。
+        this.clearSpringOpen();
+      }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      const pos = drop.target.position === 'after' ? 'after' : 'before';
+      const pos: FolderDropPosition = isNesting ? 'inside' : (drop.target.position === 'after' ? 'after' : 'before');
       if (this.dropHighlight !== drop.element) {
         this.clearDropHighlight();
         this.dropHighlight = drop.element;
+      }
+      if (pos === 'inside') {
+        const hint = drop.target.kind === 'project_root'
+          ? cdpT('移至顶级', 'Top level')
+          : cdpT('设为子分区', 'As subfolder');
+        if (drop.element.dataset.dropActive !== 'true') drop.element.dataset.dropActive = 'true';
+        if (drop.element.dataset.dropHint !== hint) drop.element.dataset.dropHint = hint;
       } else {
         drop.element.removeAttribute('data-drop-active');
+        drop.element.removeAttribute('data-drop-hint');
       }
       if (drop.element.dataset.dropPosition !== pos) drop.element.dataset.dropPosition = pos;
       return;
@@ -9190,13 +9681,44 @@ export class SidebarSwitcherController {
     if (!this.drag) return;
     const drop = this.targetFromEvent(event);
     const action = drop ? this.resolveDrop(drop.target) : null;
-    if (action) { event.preventDefault(); event.stopPropagation(); this.dispatchDrop(action); }
+    if (action) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (action.type === 'move_folder' && action.folderId) {
+        const folders = this.taxonomy()?.folders ?? [];
+        const sourceName = folders.find((item) => item.id === action.folderId)?.name ?? '';
+        const targetParentName = action.parentId ? folders.find((item) => item.id === action.parentId)?.name : null;
+        if (sourceName) {
+          this.status(
+            targetParentName
+              ? cdpT(`已将「${sourceName}」移入「${targetParentName}」下`, `Moved "${sourceName}" into "${targetParentName}"`)
+              : cdpT(`已将「${sourceName}」移至顶级分区`, `Moved "${sourceName}" to top level`)
+          );
+        }
+        this.ensureFolderAncestorsExpanded(action.parentId ?? null);
+        this.applyOptimisticFolderMove(action.folderId, action.parentId ?? null, action.orderedIds);
+        this.treeRenderPending = true;
+      }
+      this.dispatchDrop(action);
+    }
     this.finishDrag();
   }
 
   private dispatchDrop(action: SidebarDropAction): void {
     // 结构化回调优先，避免同一投放被通用和专用回调重复执行。
     if (this.options.onDropAction) { this.run(async () => { await this.options.onDropAction!(action); if (!this.disposed) await this.options.onRequestRefresh?.(); }); return; }
+    if (action.type === 'move_folder' && action.folderId && this.options.onMoveFolder) {
+      this.run(async () => {
+        await this.options.onMoveFolder!({
+          folderId: action.folderId!,
+          parentId: action.parentId ?? null,
+          projectKey: action.projectKey ?? '',
+          ...(action.orderedIds?.length ? { orderedFolderIds: action.orderedIds } : {})
+        });
+        if (!this.disposed) await this.options.onRequestRefresh?.();
+      });
+      return;
+    }
     if (action.type === 'reorder_folders' && action.projectKey && action.orderedIds?.length && this.options.onReorderFolders) {
       this.run(async () => {
         await this.options.onReorderFolders!({ projectKey: action.projectKey!, parentId: action.parentId ?? null, orderedFolderIds: action.orderedIds! });
@@ -9236,6 +9758,7 @@ export class SidebarSwitcherController {
     this.drag = null;
     this.dropHighlight?.removeAttribute('data-drop-active');
     this.dropHighlight?.removeAttribute('data-drop-position');
+    this.dropHighlight?.removeAttribute('data-drop-hint');
     this.dropHighlight = null;
     for (const id of [SIDEBAR_TREE_HOST_ID, EDGE_DOCK_HOST_ID]) {
       for (const node of this.hosts.get(id)?.shadowRoot?.querySelectorAll<HTMLElement>('details.folder[data-dragging="true"]') ?? []) {

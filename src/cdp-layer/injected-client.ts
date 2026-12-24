@@ -6990,6 +6990,15 @@ function bootstrapLayer2(): void {
       await mutateTaxonomy({ action: 'reorder_folders', projectKey: action.projectKey, parentId: action.parentId ?? null, orderedFolderIds: action.orderedIds });
       return;
     }
+    if (action.type === 'move_folder' && action.folderId) {
+      await mutateTaxonomy({
+        action: 'move_folder',
+        folderId: action.folderId,
+        parentId: action.parentId ?? null,
+        ...(action.orderedIds?.length ? { orderedFolderIds: action.orderedIds } : {})
+      });
+      return;
+    }
     for (const conversationId of action.conversationIds) {
       if (disposed) return;
       const session = taxonomyContext(conversationId).session;
@@ -7268,6 +7277,17 @@ function bootstrapLayer2(): void {
       onUpdateProjectStyle: async ({ projectKey, icon, color }) => { const res = await mutateTaxonomy({ action: 'set_project_style', projectKey, ...(icon !== undefined ? { icon } : {}), ...(color !== undefined ? { color } : {}) }); if (!res) return false; await refreshSwitcher(); return true; },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
+      onMoveFolder: async ({ folderId, parentId, orderedFolderIds }) => {
+        const res = await mutateTaxonomy({
+          action: 'move_folder',
+          folderId,
+          parentId: parentId ?? null,
+          ...(orderedFolderIds?.length ? { orderedFolderIds } : {})
+        });
+        if (!res) return false;
+        await refreshSwitcher();
+        return true;
+      },
       onOpenSessionContextMenu: ({ conversationId, title, selectedConversationIds, selectedTitles, clientX, clientY }) => {
         ctxMenuCtrl?.openSidebarConversationMenuAt(
           {
@@ -7281,8 +7301,8 @@ function bootstrapLayer2(): void {
           clientY
         );
       },
-      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey, clientX, clientY }) => {
-        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey }, clientX, clientY);
+      onOpenFolderContextMenu: ({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey, moveTargets, clientX, clientY }) => {
+        ctxMenuCtrl?.openFolderContextMenuAt({ folderId, folderName, projectKey, color, icon, customPrompt, parentId, siblingIds, reorderProjectKey, moveTargets }, clientX, clientY);
       },
       onOpenUngroupedContextMenu: ({ projectKey, projectLabel, clientX, clientY }) => {
         ctxMenuCtrl?.openUngroupedContextMenuAt({ projectKey, projectLabel }, clientX, clientY);
@@ -7575,6 +7595,7 @@ function bootstrapLayer2(): void {
       onOpenIconPicker: ({ kind, projectKey, folderId, clientX, clientY }) => { sidebarSwitcherCtrl?.openIconPicker({ kind, projectKey, folderId, clientX, clientY }); },
       onDeleteFolder: async ({ folderId }) => { const res = await mutateTaxonomy({ action: 'delete_folder', folderId }); if (!res) return false; await refreshSwitcher(); return true; },
       onReorderFolders: async ({ projectKey, parentId, orderedFolderIds }) => { const res = await mutateTaxonomy({ action: 'reorder_folders', projectKey, parentId, orderedFolderIds }); if (!res) return false; await refreshSwitcher(); return true; },
+      onMoveFolder: async ({ folderId, parentId }) => { const res = await mutateTaxonomy({ action: 'move_folder', folderId, parentId: parentId ?? null }); if (!res) return false; await refreshSwitcher(); return true; },
       onToggleProjectFolders: ({ projectKey, expand }) => { toggleProjectFoldersInTree(projectKey, expand); },
       onFillComposer: fillComposer,
       onTriggerCompact: () => {

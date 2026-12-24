@@ -922,18 +922,19 @@ test('设置页分区列表与手动排序：按 sortOrder 渲染、边界禁用
   });
   assert.match(h.api.state().taxonomyFoldersTip, /一号分区.*第 2 位/);
 
-  // 拖拽：把 f-third 拖到 f-first 上半区（before）
-  const handle = new Element('', { class: 'ps-folder-drag-handle', draggable: 'true', 'data-folder-id': 'f-third', 'data-project-key': '/work/a', 'data-parent-id': '' });
+  // 拖拽：支持同级排序、拖入分区设为子分区（中段）、跨级插入、拖至项目头提升顶级，并拦截拖入自身子孙与跨项目
+  const handleThird = new Element('', { class: 'ps-folder-drag-handle', draggable: 'true', 'data-folder-id': 'f-third', 'data-project-key': '/work/a', 'data-parent-id': '' });
+  const handleFirst = new Element('', { class: 'ps-folder-drag-handle', draggable: 'true', 'data-folder-id': 'f-first', 'data-project-key': '/work/a', 'data-parent-id': '' });
+  const handleSubA = new Element('', { class: 'ps-folder-drag-handle', draggable: 'true', 'data-folder-id': 'f-sub-a', 'data-project-key': '/work/a', 'data-parent-id': 'f-first' });
   const targetRow = new Element('', { class: 'ps-folder-row', 'data-folder-id': 'f-first', 'data-project-key': '/work/a', 'data-parent-id': '' });
   const childRow = new Element('', { class: 'ps-folder-row', 'data-folder-id': 'f-sub-a', 'data-project-key': '/work/a', 'data-parent-id': 'f-first' });
-  h.mount(handle, targetRow, childRow);
+  const otherProjRow = new Element('', { class: 'ps-folder-row', 'data-folder-id': 'f-other', 'data-project-key': '/work/b', 'data-parent-id': '' });
+  const projectHead = new Element('', { class: 'ps-folder-project-head', 'data-project-key': '/work/a', 'data-drop-root': 'true' });
+  h.mount(handleThird, handleFirst, handleSubA, targetRow, childRow, otherProjRow, projectHead);
   const dt = { effectAllowed: '', dropEffect: '', setData() {} };
-  fire(handle, 'dragstart', { dataTransfer: dt });
-  // 跨父级 dragover 拒绝，不设 data-drop-pos
-  const crossEv = fire(childRow, 'dragover', { clientY: 5, dataTransfer: dt });
-  assert.equal(crossEv.defaultPrevented, false);
-  assert.equal(childRow.dataset.dropPos, undefined);
-  // 同级有效 dragover 放行并标记 before，drop 提交新顺序
+
+  // 1. 同级有效 dragover（上 25%，clientY=5/40）标记 before，drop 提交 reorder_folders
+  fire(handleThird, 'dragstart', { dataTransfer: dt });
   const overEv = fire(targetRow, 'dragover', { clientY: 5, dataTransfer: dt });
   assert.equal(overEv.defaultPrevented, true);
   assert.equal(targetRow.dataset.dropPos, 'before');
@@ -944,6 +945,66 @@ test('设置页分区列表与手动排序：按 sortOrder 渲染、边界禁用
     projectKey: '/work/a',
     parentId: null,
     orderedFolderIds: ['f-third', 'f-first', 'f-second']
+  });
+
+  // 2. 拖到目标分区中段（clientY=20/40）标记 inside 与提示，drop 提交 move_folder 成为其子分区
+  fire(handleThird, 'dragstart', { dataTransfer: dt });
+  const insideEv = fire(targetRow, 'dragover', { clientY: 20, dataTransfer: dt });
+  assert.equal(insideEv.defaultPrevented, true);
+  assert.equal(targetRow.dataset.dropPos, 'inside');
+  assert.ok(targetRow.dataset.dropHint);
+  fire(targetRow, 'drop', { clientY: 20, dataTransfer: dt });
+  await tick();
+  assert.deepEqual(h.calls.at(-1).args, {
+    action: 'move_folder',
+    folderId: 'f-third',
+    parentId: 'f-first',
+    orderedFolderIds: ['f-sub-a', 'f-sub-b', 'f-third']
+  });
+
+  // 3. 跨父级拖到非自身子孙的子分区上边缘（before）提交 move_folder 精准插入
+  fire(handleThird, 'dragstart', { dataTransfer: dt });
+  const crossBeforeEv = fire(childRow, 'dragover', { clientY: 5, dataTransfer: dt });
+  assert.equal(crossBeforeEv.defaultPrevented, true);
+  assert.equal(childRow.dataset.dropPos, 'before');
+  fire(childRow, 'drop', { clientY: 5, dataTransfer: dt });
+  await tick();
+  assert.deepEqual(h.calls.at(-1).args, {
+    action: 'move_folder',
+    folderId: 'f-third',
+    parentId: 'f-first',
+    orderedFolderIds: ['f-third', 'f-sub-a', 'f-sub-b']
+  });
+
+  // 4. 禁止拖入自身子孙与跨项目
+  fire(handleFirst, 'dragstart', { dataTransfer: dt });
+  const cycleEv = fire(childRow, 'dragover', { clientY: 20, dataTransfer: dt });
+  assert.equal(cycleEv.defaultPrevented, false);
+  assert.equal(childRow.dataset.dropPos, undefined);
+  const crossProjEv = fire(otherProjRow, 'dragover', { clientY: 20, dataTransfer: dt });
+  assert.equal(crossProjEv.defaultPrevented, false);
+  fire(handleFirst, 'dragend');
+
+  // 5. 子分区拖至项目头提升为顶级分区，且点击「移至上级」同样提交 move_folder
+  fire(handleSubA, 'dragstart', { dataTransfer: dt });
+  const rootEv = fire(projectHead, 'dragover', { clientY: 12, dataTransfer: dt });
+  assert.equal(rootEv.defaultPrevented, true);
+  assert.equal(projectHead.dataset.dropPos, 'inside');
+  fire(projectHead, 'drop', { clientY: 12, dataTransfer: dt });
+  await tick();
+  assert.deepEqual(h.calls.at(-1).args, {
+    action: 'move_folder',
+    folderId: 'f-sub-a',
+    parentId: null,
+    orderedFolderIds: ['f-first', 'f-second', 'f-third', 'f-sub-a']
+  });
+  const moveOutBtn = button('', { class: 'folder-move-out-btn', 'data-folder-id': 'f-sub-a', 'data-project-key': '/work/a', 'data-parent-id': 'f-first' });
+  h.mount(moveOutBtn); fire(moveOutBtn); await tick();
+  assert.deepEqual(h.calls.at(-1).args, {
+    action: 'move_folder',
+    folderId: 'f-sub-a',
+    parentId: null,
+    orderedFolderIds: ['f-first', 'f-sub-a', 'f-second', 'f-third']
   });
 
   // 新增、重命名、删除分区
