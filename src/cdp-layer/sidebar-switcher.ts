@@ -1882,7 +1882,7 @@ const SPACE_ICON_PATHS = {
   folderTree: '<path d="M5 4v12a2 2 0 0 0 2 2h3M5 9h5M13 6h6v4h-6zM13 15h6v4h-6z"></path>',
   folder: '<path d="M2.5 7.2A2.7 2.7 0 0 1 5.2 4.5h3.7c.8 0 1.5.36 2 .98l.95 1.15c.26.31.64.49 1.05.49h5.9A2.7 2.7 0 0 1 21.5 9.8v7.5a2.7 2.7 0 0 1-2.7 2.7H5.2a2.7 2.7 0 0 1-2.7-2.7V7.2Z" fill="currentColor" fill-opacity="0.16" stroke="none"></path><path d="M2.5 10a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2v7.3a2.7 2.7 0 0 1-2.7 2.7H5.2a2.7 2.7 0 0 1-2.7-2.7V10Z" fill="currentColor" fill-opacity="0.90" stroke="none"></path>',
   folderOpen: '<path d="M2.5 7.2A2.7 2.7 0 0 1 5.2 4.5h3.7c.8 0 1.5.36 2 .98l.95 1.15c.26.31.64.49 1.05.49h5.9A2.7 2.7 0 0 1 21.5 9.8v1.2H2.5V7.2Z" fill="currentColor" fill-opacity="0.18" stroke="none"></path><path d="M2.3 11.4A2 2 0 0 1 4.26 9.8h15.48a2 2 0 0 1 1.96 2.38l-1.1 5.65A2.7 2.7 0 0 1 17.95 20H6.05a2.7 2.7 0 0 1-2.65-2.17l-1.1-5.65Z" fill="currentColor" fill-opacity="0.92" stroke="none"></path>',
-  projCube: '<path d="M12 3.2 4.5 7.4v9.2L12 20.8l7.5-4.2V7.4L12 3.2Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.65"></path><path d="M4.5 7.4 12 11.6l7.5-4.2M12 11.6v9.2" stroke="currentColor" stroke-width="1.65"></path>',
+  projCube: '<path d="M12 2.4 3.6 7v10l8.4 4.6 8.4-4.6V7L12 2.4Z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.6"></path><path d="M3.6 7 12 11.6 20.4 7M12 11.6v10" stroke="currentColor" stroke-width="1.6"></path>',
   tray: '<path d="M5 4.5A2.5 2.5 0 0 0 2.5 7v10A2.5 2.5 0 0 0 5 19.5h14a2.5 2.5 0 0 0 2.5-2.5V7A2.5 2.5 0 0 0 19 4.5H5Zm-.5 8.5V7c0-.3.2-.5.5-.5h14c.3 0 .5.2.5.5v6h-4.2a1 1 0 0 0-.88.53l-.55 1.02a1.5 1.5 0 0 1-1.32.78h-1.1a1.5 1.5 0 0 1-1.32-.78l-.55-1.02A1 1 0 0 0 8.7 13H4.5Z" fill="currentColor" stroke="none"></path>',
   bolt: '<path d="M13.5 2.5 5 13.5h6l-1 8 9-11h-6l.5-8Z" fill="currentColor" stroke="none"></path>',
   alertCircle: '<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm-.9 4.8a.9.9 0 0 1 1.8 0v4.8a.9.9 0 0 1-1.8 0V7.8Zm.9 9a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z" fill="currentColor" stroke="none"></path>',
@@ -2406,13 +2406,14 @@ function sidebarCss(
     .folder-prompt-badge{flex:none;width:18px;height:18px;min-width:18px;padding:0;margin-left:4px;border:0;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--pt-accent) 12%,transparent);color:var(--pt-accent);cursor:pointer;opacity:.88;transition:opacity 120ms ease,background 120ms ease,transform 120ms var(--pt-ease)}
     .folder-prompt-badge:hover{opacity:1;background:color-mix(in srgb,var(--pt-accent) 20%,transparent);transform:scale(1.06)}
     .folder-prompt-badge:focus-visible{outline:2px solid var(--pt-accent);outline-offset:1px;opacity:1}
-    .project-emoji-icon,.folder-emoji-icon{font-size:14.5px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+    .project-emoji-icon{font-size:17px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+    .folder-emoji-icon{font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
     /* 全部项目模式下的项目分组头：独立容器头底色、细描边与胶囊计数，与内缩分区树形成明确层级落差 */
     .project-group{position:relative;margin:0}
     .project-group+.project-group{margin-top:8px;padding-top:8px}
     details.project-group[open]+.project-group{margin-top:11px;padding-top:10px}
     .project-group+.project-group::before{content:'';position:absolute;inset-inline:var(--edge);top:0;height:1px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '13%' : '10%'},transparent);pointer-events:none}
-    .tree-scroll .project-group>summary{position:relative;display:flex;align-items:center;height:36px;min-height:36px;margin:2px var(--inset) 4px;padding:0 calc(var(--edge) - var(--inset) - 1px) 0 calc(var(--axis) - var(--inset) - 11px);gap:0;border:1px solid color-mix(in srgb,var(--pt-text) ${theme.isDark ? '12%' : '9.5%'},transparent);border-radius:8px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '7.5%' : '5%'},var(--pt-paper));cursor:pointer;transition:background .14s ease,border-color .14s ease}
+    .tree-scroll .project-group>summary{position:relative;display:flex;align-items:center;height:36px;min-height:36px;margin:2px var(--inset) 4px;padding:0 calc(var(--edge) - var(--inset) - 1px) 0 calc(var(--axis) - var(--inset) - 12px);gap:0;border:1px solid color-mix(in srgb,var(--pt-text) ${theme.isDark ? '12%' : '9.5%'},transparent);border-radius:8px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '7.5%' : '5%'},var(--pt-paper));cursor:pointer;transition:background .14s ease,border-color .14s ease}
     .tree-scroll .project-group>summary:hover{background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '11%' : '7.5%'},var(--pt-paper));border-color:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '18%' : '14%'},transparent)}
     .tree-scroll details.project-group[open]>summary{background:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '12%' : '6.5%'},color-mix(in srgb,var(--pt-text) ${theme.isDark ? '5%' : '3.2%'},var(--pt-paper)));border-color:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '28%' : '20%'},transparent)}
     .tree-scroll details.project-group[open]>summary:hover{background:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '16%' : '9.5%'},color-mix(in srgb,var(--pt-text) ${theme.isDark ? '6%' : '3.5%'},var(--pt-paper)));border-color:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '38%' : '28%'},transparent)}
@@ -2421,7 +2422,7 @@ function sidebarCss(
     .tree-scroll .project-group>summary>.project-name{font-size:13.5px;font-weight:700;letter-spacing:-.15px;color:var(--pt-ink);flex:0 1 auto;min-width:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tree-scroll .project-group>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '11%' : '7%'},transparent);text-align:center;flex:none;margin-left:7px;font-size:11px;font-weight:600;line-height:1;color:var(--pt-group-count);opacity:1}
     .tree-scroll details.project-group[open]>summary>.count{background:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '22%' : '12%'},transparent);color:var(--pt-accent)}
-    .project-group .project-icon-trigger{width:20px;height:20px;margin-right:calc(var(--title-x) - var(--axis) - 10px)}
+    .project-group .project-icon-trigger{width:22px;height:22px;margin-right:calc(var(--title-x) - var(--axis) - 11px)}
     /* 项目内挂载的一级分区：向右缩进至项目标题起点下方、左侧以项目图标正下方细竖线串联，去通栏横线、降轻字重与行高 */
     .tree-scroll .project-group>.pt-section{--pg-spine-x:calc(var(--edge) + 8px);--pg-row-left:calc(var(--pg-spine-x) + 8px);--axis:calc(var(--edge) + 8px + var(--pg-indent));--title-x:calc(var(--base-title-x) + var(--pg-indent));--session-x:calc(var(--title-x) + var(--step));--folder-x:calc(var(--title-x) + 2 * var(--step));--child-x:calc(var(--title-x) + 3 * var(--step));--folder-axis:calc(var(--axis) + 2 * var(--step))}
     .tree-scroll .project-group>.pt-section::after{content:'';position:absolute;left:var(--pg-spine-x);top:0;bottom:0;width:1.5px;border-radius:1px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '14%' : '11%'},transparent);pointer-events:none;z-index:1}
@@ -2431,6 +2432,7 @@ function sidebarCss(
     .tree-scroll .project-group>.pt-section+.pt-section::before{display:none}
     .tree-scroll .project-group>.pt-section>summary.pt-heading{height:30px;min-height:30px;margin:0 var(--inset) 0 var(--pg-row-left);padding:0 calc(var(--edge) - var(--inset)) 0 calc(var(--axis) - var(--pg-row-left) - 8px);border-radius:6px}
     .tree-scroll .project-group>.pt-section>summary.pt-heading .pt-symbol{flex:0 0 16px;width:16px;height:16px;margin-right:calc(var(--title-x) - var(--axis) - 8px);opacity:.9}
+    .tree-scroll .project-group>.pt-section>summary.pt-heading .pt-symbol svg{width:15px;height:15px}
     .tree-scroll .project-group>.pt-section>summary.pt-heading .folder-name{font-size:13px;line-height:18px;font-weight:500;color:var(--pt-sub-fg)}
     .tree-scroll .project-group>.pt-section>summary.pt-heading>.count{font-size:11px;color:var(--pt-sub-count)}
     .tree-scroll .project-group>.pt-section>summary.pt-heading>.tree-actions{right:calc(var(--edge) - var(--inset) + 22px)}
@@ -2700,7 +2702,10 @@ function sidebarCss(
       .pt-state{padding:0 5px;gap:3px}
       .pt-state>span:not(.pt-sdot):not(.n){display:none}
       .pt-state .n{display:inline}
-      .project-group .project-icon-trigger{width:18px;height:18px;margin-right:calc(var(--title-x) - var(--axis) - 9px)}
+      .tree-scroll .project-group>summary{padding-left:calc(var(--axis) - var(--inset) - 10.5px)}
+      .project-group .project-icon-trigger{width:19px;height:19px;margin-right:calc(var(--title-x) - var(--axis) - 9.5px)}
+      .project-group .project-cube-ico{width:17px;height:17px}
+      .project-group .project-emoji-icon{font-size:15px}
       .tree-scroll .project-group>summary>.project-name{min-width:14px}
       .tree-scroll .project-group>summary>.tree-actions button{width:19px;height:19px;min-width:19px}
       .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:44px;padding-left:3px;margin-right:2px}
@@ -4783,7 +4788,7 @@ export class SidebarSwitcherController {
     const tip = escapeHtml(cdpT(`点击更改「${group.label}」图标或颜色`, `Click to change icon or color for ${group.label}`));
     const inner = style.icon
       ? `<span class="project-emoji-icon" aria-hidden="true">${escapeHtml(style.icon)}</span>`
-      : spaceIcon('projCube', 15, 'project-cube-ico');
+      : spaceIcon('projCube', 20, 'project-cube-ico');
     return `<span class="node-icon-trigger project-icon-trigger" role="button" tabindex="-1" data-icon-picker-kind="project" data-project="${key}" aria-label="${tip}" title="${tip}"${style.icon ? '' : ` style="color:${style.color}"`}>${inner}</span>`;
   }
 

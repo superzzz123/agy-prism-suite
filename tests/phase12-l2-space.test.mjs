@@ -5140,12 +5140,15 @@ test('全部项目模式层级区分：项目容器头与内缩分区树（缩�
   controller.setProjectScope('all');
   const css = root.querySelector('style').textContent;
 
-  // 1. 项目头高于内嵌分区、带边框与胶囊计数，且展开态带强调色提示
+  // 1. 项目头高于内嵌分区、带边框与胶囊计数，项目图标大于内嵌分区图标，且展开态带强调色提示
   const projSummary = cssDeclarations(root, '.tree-scroll .project-group>summary');
   const nestedFolderHeading = cssDeclarations(root, '.tree-scroll .project-group>.pt-section>summary.pt-heading');
   assert.equal(projSummary.height, '36px');
   assert.equal(nestedFolderHeading.height, '30px');
   assert.match(projSummary.border, /^1px solid /);
+  assert.equal(cssDeclarations(root, '.project-group .project-icon-trigger').width, '22px');
+  assert.equal(root.querySelector('[data-project-group="uuid-home"]').querySelector('svg.project-cube-ico').getAttribute('width'), '20');
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>.pt-section>summary.pt-heading .pt-symbol svg').width, '15px');
   assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary>.project-name')['font-weight'], '700');
   assert.equal(cssDeclarations(root, '.tree-scroll .project-group>.pt-section>summary.pt-heading .folder-name')['font-weight'], '500');
   assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary>.count')['border-radius'], '999px');
