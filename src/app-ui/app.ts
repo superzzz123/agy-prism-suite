@@ -1942,7 +1942,23 @@ function bindSettingToggles(container: ParentNode): void {
   for (const input of container.querySelectorAll<HTMLInputElement>('input[data-toggle-key]')) {
     input.addEventListener('change', () => {
       if (input.disabled) return;
-      const parts = (input.dataset.toggleKey || '').split('.').filter(Boolean);
+      const toggleKey = input.dataset.toggleKey || '';
+      // 若底栏仅剩“实时任务进度”一项开启，关闭旧 taskProgress 开关时同步拦截并给出一致提示
+      if (toggleKey === 'layer2Cdp.taskProgress' && !input.checked) {
+        const curBar = overview?.settings.layer2Cdp.inlineBarItems;
+        if (curBar && !curBar.context && !curBar.speed && !curBar.tokens && !curBar.repos) {
+          input.checked = true;
+          const hintEl = document.getElementById('inline-bar-items-hint');
+          if (hintEl) {
+            hintEl.textContent = appText(
+              '至少保留 1 项显示；如需隐藏整条底栏请关闭上方「对话统计胶囊」总开关。',
+              'Keep at least 1 item visible; turn off "Chat telemetry pills" above to hide the bar.'
+            );
+          }
+          return;
+        }
+      }
+      const parts = toggleKey.split('.').filter(Boolean);
       if (parts.length === 2) {
         void updateSettingPatch({ [parts[0]]: { [parts[1]]: input.checked } });
       } else if (parts.length === 3) {

@@ -2,7 +2,7 @@
 // 严格遵守安全边界：仅执行只读文件探测与固定参数数组 execFileSync('git', ...)，绝不拼接 shell 命令。
 
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { ProjectWorkspaceRepoEntry, SessionGitContextPayload } from '../shared/types.js';
@@ -153,6 +153,51 @@ function findNearestGitMarkerDir(startDir: string): { root: string; dotGitPath: 
   return null;
 }
 
+function parseGitMarkerInfo(
+  root: string,
+  dotGitPath: string,
+  isFile: boolean,
+  isDir: boolean
+): GitWorktreeInfo | null {
+  if (isDir) {
+    const repoRoot = normalizePathSafe(root);
+    const { branch, headCommit } = parseHeadFile(dotGitPath);
+    return {
+      isGitRepo: true,
+      isWorktree: false,
+      worktreePath: repoRoot,
+      mainRepoPath: repoRoot,
+      worktreeName: '',
+      branch,
+      headCommit
+    };
+  }
+  if (isFile) {
+    const content = readFileSync(dotGitPath, 'utf8');
+    const match = content.match(/^\s*gitdir:\s*(.+?)\s*$/m);
+    if (!match || !match[1]) return null;
+    const resolvedGitDir = normalizePathSafe(resolve(root, match[1].trim()));
+    const commonGitDir = resolveCommonGitDir(resolvedGitDir);
+    const isWorktree =
+      commonGitDir !== resolvedGitDir &&
+      (basename(dirname(resolvedGitDir)) === 'worktrees' || existsSync(join(resolvedGitDir, 'commondir')));
+    const mainRepoPath =
+      basename(commonGitDir) === '.git' ? normalizePathSafe(dirname(commonGitDir)) : normalizePathSafe(root);
+    const worktreePath = normalizePathSafe(root);
+    const { branch, headCommit } = parseHeadFile(resolvedGitDir);
+    return {
+      isGitRepo: true,
+      isWorktree: isWorktree && mainRepoPath !== worktreePath,
+      worktreePath,
+      mainRepoPath,
+      worktreeName: isWorktree ? basename(resolvedGitDir) : '',
+      branch,
+      headCommit
+    };
+  }
+  return null;
+}
+
 /**
  * 只读解析指定目录是否为 Git 仓库或 Git Worktree（带 5s + mtime 内存缓存）。
  * 绝不执行写操作，绝不触发子进程，适合热路径高频调用。
@@ -170,48 +215,12 @@ export function resolveGitWorktreeInfo(dirPath: string): GitWorktreeInfo | null 
   let info: GitWorktreeInfo | null = null;
   let mtimeMs = 0;
   try {
-    const dirStat = lstatSync(clean);
-    if (!dirStat.isDirectory()) return null;
-    const marker = findNearestGitMarkerDir(clean);
+    // 跟随工作区根目录本身的软链（如符号链接项目目录），但对 .git 标记仍严格禁止软链
+    if (!statSync(clean).isDirectory()) return null;
+    const marker = findNearestGitMarkerDir(normalizePathSafe(clean));
     if (marker) {
       mtimeMs = marker.mtimeMs;
-      if (marker.isDir) {
-        const repoRoot = normalizePathSafe(marker.root);
-        const { branch, headCommit } = parseHeadFile(marker.dotGitPath);
-        info = {
-          isGitRepo: true,
-          isWorktree: false,
-          worktreePath: repoRoot,
-          mainRepoPath: repoRoot,
-          worktreeName: '',
-          branch,
-          headCommit
-        };
-      } else if (marker.isFile) {
-        const content = readFileSync(marker.dotGitPath, 'utf8');
-        const match = content.match(/^\s*gitdir:\s*(.+?)\s*$/m);
-        if (match && match[1]) {
-          const rawGitDir = match[1].trim();
-          const resolvedGitDir = normalizePathSafe(resolve(marker.root, rawGitDir));
-          const commonGitDir = resolveCommonGitDir(resolvedGitDir);
-          const isWorktree =
-            commonGitDir !== resolvedGitDir &&
-            (basename(dirname(resolvedGitDir)) === 'worktrees' || existsSync(join(resolvedGitDir, 'commondir')));
-          const mainRepoPath =
-            basename(commonGitDir) === '.git' ? normalizePathSafe(dirname(commonGitDir)) : normalizePathSafe(marker.root);
-          const worktreePath = normalizePathSafe(marker.root);
-          const { branch, headCommit } = parseHeadFile(resolvedGitDir);
-          info = {
-            isGitRepo: true,
-            isWorktree: isWorktree && mainRepoPath !== worktreePath,
-            worktreePath,
-            mainRepoPath,
-            worktreeName: isWorktree ? basename(resolvedGitDir) : '',
-            branch,
-            headCommit
-          };
-        }
-      }
+      info = parseGitMarkerInfo(marker.root, marker.dotGitPath, marker.isFile, marker.isDir);
     }
   } catch {
     info = null;
@@ -237,50 +246,16 @@ export function clearGitWorktreeCache(): void {
 function resolveDirectGitRepoInfo(dirPath: string): GitWorktreeInfo | null {
   const clean = typeof dirPath === 'string' ? dirPath.trim() : '';
   if (!clean || clean.includes('\0') || !isAbsolute(clean)) return null;
-  const dotGitPath = join(clean, '.git');
   try {
+    if (!statSync(clean).isDirectory()) return null;
+    const realRoot = normalizePathSafe(clean);
+    const dotGitPath = join(realRoot, '.git');
     const st = lstatSync(dotGitPath);
     if (st.isSymbolicLink()) return null;
-    if (st.isDirectory()) {
-      const repoRoot = normalizePathSafe(clean);
-      const { branch, headCommit } = parseHeadFile(dotGitPath);
-      return {
-        isGitRepo: true,
-        isWorktree: false,
-        worktreePath: repoRoot,
-        mainRepoPath: repoRoot,
-        worktreeName: '',
-        branch,
-        headCommit
-      };
-    }
-    if (st.isFile()) {
-      const content = readFileSync(dotGitPath, 'utf8');
-      const match = content.match(/^\s*gitdir:\s*(.+?)\s*$/m);
-      if (!match || !match[1]) return null;
-      const resolvedGitDir = normalizePathSafe(resolve(clean, match[1].trim()));
-      const commonGitDir = resolveCommonGitDir(resolvedGitDir);
-      const isWorktree =
-        commonGitDir !== resolvedGitDir &&
-        (basename(dirname(resolvedGitDir)) === 'worktrees' || existsSync(join(resolvedGitDir, 'commondir')));
-      const mainRepoPath =
-        basename(commonGitDir) === '.git' ? normalizePathSafe(dirname(commonGitDir)) : normalizePathSafe(clean);
-      const worktreePath = normalizePathSafe(clean);
-      const { branch, headCommit } = parseHeadFile(resolvedGitDir);
-      return {
-        isGitRepo: true,
-        isWorktree: isWorktree && mainRepoPath !== worktreePath,
-        worktreePath,
-        mainRepoPath,
-        worktreeName: isWorktree ? basename(resolvedGitDir) : '',
-        branch,
-        headCommit
-      };
-    }
+    return parseGitMarkerInfo(realRoot, dotGitPath, st.isFile(), st.isDirectory());
   } catch {
     return null;
   }
-  return null;
 }
 
 /**
@@ -346,7 +321,7 @@ export function scanProjectWorkspaceRepos(
     const clean = typeof raw === 'string' ? raw.trim() : '';
     if (!clean || clean.includes('\0') || !isAbsolute(clean)) continue;
     try {
-      if (!lstatSync(clean).isDirectory()) continue;
+      if (!statSync(clean).isDirectory()) continue;
     } catch {
       continue;
     }
@@ -389,16 +364,17 @@ export function scanProjectWorkspaceRepos(
   let workspaces: ProjectWorkspaceRepoEntry[];
   let scannedSubrepos = false;
   if (validDirs.length === 1) {
-    const primary = toWorkspaceEntry(validDirs[0]);
-    if (primary.isGitRepo) {
-      workspaces = [primary];
+    // 单目录先判目录本身是否为仓库根；若本身非仓库根且一级子目录存在独立子仓库，优先列出子仓库（避免被上层总仓吞掉）
+    const directRootInfo = resolveDirectGitRepoInfo(validDirs[0]);
+    if (directRootInfo?.isGitRepo) {
+      workspaces = [toWorkspaceEntry(validDirs[0])];
     } else {
       const subrepos = scanDirectChildGitRepos(validDirs[0]);
       if (subrepos.length > 0) {
         workspaces = subrepos;
         scannedSubrepos = true;
       } else {
-        workspaces = [primary];
+        workspaces = [toWorkspaceEntry(validDirs[0])];
       }
     }
   } else {

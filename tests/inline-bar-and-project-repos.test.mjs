@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,6 +108,23 @@ test('配置模型：inlineBarItems 默认全开、兼容旧 taskProgress 且支
     assert.equal(saved2.layer2Cdp.inlineBarItems.task, true);
     assert.equal(saved2.layer2Cdp.inlineBarItems.speed, false);
     assert.deepEqual(loadSettings(dataDir).layer2Cdp.inlineBarItems, saved2.layer2Cdp.inlineBarItems);
+
+    // 仅保留 task 一项时，通过旧 taskProgress=false 开关不可将 5 项全部清空
+    saveSettings(dataDir, {
+      layer2Cdp: { inlineBarItems: { context: false, speed: false, tokens: false, task: true, repos: false } }
+    });
+    const guarded = saveSettings(dataDir, { layer2Cdp: { taskProgress: false } });
+    assert.equal(guarded.layer2Cdp.taskProgress, true, '唯一开启项为 task 时旧开关不能清零');
+    assert.equal(guarded.layer2Cdp.inlineBarItems.task, true);
+
+    // 手工异常配置 5 项全 false 时，mergeSettings 至少保底上下文项
+    const repaired = mergeSettings({
+      layer2Cdp: {
+        taskProgress: false,
+        inlineBarItems: { context: false, speed: false, tokens: false, task: false, repos: false }
+      }
+    });
+    assert.equal(repaired.layer2Cdp.inlineBarItems.context, true);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -183,6 +200,37 @@ test('多目录项目与单汇总父目录一级子仓库探测（含 Worktree�
     assert.equal(plainCtx.gitRepoCount, 0);
     assert.equal(plainCtx.workspaces[0].isGitRepo, false);
     assert.equal(mods.sidecar.buildSessionGitContext(emptyPlain), null);
+
+    // 5. 软链工作区根目录不应被静默丢弃
+    const linkedRepo = join(base, 'linked-acx-charge');
+    symlinkSync(repoA, linkedRepo, 'dir');
+    const linkedCtx = mods.gitWorktree.scanProjectWorkspaceRepos([linkedRepo]);
+    assert.ok(linkedCtx, '软链挂载的 Git 工作区目录必须正常识别');
+    assert.equal(linkedCtx.branch, 'hotfix/999');
+    assert.equal(linkedCtx.gitRepoCount, 1);
+
+    // 6. 上层 Git 仓库内的非 Git 汇总目录：优先识别一级子仓库；无子仓库的子目录仍向上回溯 monorepo
+    const outerMono = join(base, 'outer-mono');
+    initGitRepo(outerMono, 'mono-main');
+    const nestedHub = join(outerMono, 'repos-hub');
+    initGitRepo(join(nestedHub, 'svc-one'), 'feat/one');
+    initGitRepo(join(nestedHub, 'svc-two'), 'feat/two');
+    const nestedHubCtx = mods.gitWorktree.scanProjectWorkspaceRepos([nestedHub]);
+    assert.ok(nestedHubCtx);
+    assert.equal(nestedHubCtx.scannedSubrepos, true, '上层总仓内的非 Git 汇总目录应优先列出其一级子仓库');
+    assert.deepEqual(
+      nestedHubCtx.workspaces.map((w) => [w.name, w.branch, w.kind]),
+      [
+        ['svc-one', 'feat/one', 'subrepo'],
+        ['svc-two', 'feat/two', 'subrepo']
+      ]
+    );
+    const monoSubPkg = join(outerMono, 'packages', 'web');
+    mkdirSync(monoSubPkg, { recursive: true });
+    const monoSubCtx = mods.gitWorktree.scanProjectWorkspaceRepos([monoSubPkg]);
+    assert.ok(monoSubCtx);
+    assert.equal(monoSubCtx.scannedSubrepos, false);
+    assert.equal(monoSubCtx.branch, 'mono-main', '不含子仓库的 monorepo 子目录应向上回溯所属仓库分支');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -230,6 +278,10 @@ test('SQLite 多工作区解析：保留全部挂载目录并支持同项目兜�
     const res2 = svc.resolveSessionWorkspaceDirs('cid-empty');
     assert.equal(res2.projectId, 'proj-uuid-001');
     assert.deepEqual(res2.dirs, [dirA, dirB]);
+
+    // 明确传入尚未入库的新会话 ID 且禁用 fallbackRecent 时，不得串显示最近其他项目的目录
+    const resUnknown = svc.resolveSessionWorkspaceDirs('cid-brand-new-not-indexed', { fallbackRecent: false });
+    assert.deepEqual(resUnknown.dirs, []);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -357,6 +409,17 @@ test('弹框视图与窄宽响应：repos 弹框、5 弹框快捷勾选条与精
   assert.equal(mods.uxPolish.resolveBarDensity(400, { visibleCount: 1 }), 'full');
   assert.equal(mods.uxPolish.resolveBarDensity(400, { visibleCount: 2 }), 'full');
   assert.equal(mods.uxPolish.resolveBarDensity(400), 'icons');
+
+  // 五弹框统一宽度留出足够顶栏空间，且旧单仓库载荷也能由 buildFallbackWorkspaces 兜底
+  assert.ok(mods.popoverViews.UNIFIED_POPOVER_WIDTH >= 610, '弹框宽度应容纳 5 Tab 与顶栏微按钮');
+  const fallbackList = mods.popoverViews.buildFallbackWorkspaces({
+    branch: 'main',
+    isWorktree: false,
+    repoName: 'legacy-repo',
+    worktreePath: '/work/legacy-repo'
+  });
+  assert.equal(fallbackList.length, 1);
+  assert.equal(fallbackList[0].branch, 'main');
 });
 
 test('设置页渲染、搜索索引与构建产物接线', () => {
@@ -390,4 +453,12 @@ test('设置页渲染、搜索索引与构建产物接线', () => {
   assert.ok(distClient.includes('update_inline_bar_items'), 'dist/cdp-client.js 应包含底栏配置桥接');
   assert.ok(distClient.includes('inline_bar_updated'), 'dist/cdp-client.js 应包含底栏热更新处理');
   assert.ok(distClient.includes('data-repo-copy-branch'), 'dist/cdp-client.js 应包含仓库分支复制交互');
+
+  // 回归源码契约：新会话不串项目、首包过期遥测清 gitContext、隐藏胶囊时不锚定隐藏节点、复制失败不误提示
+  const sidecarSrc = readFileSync(join(repoRoot, 'src/cdp-layer/sidecar.ts'), 'utf8');
+  const clientSrc = readFileSync(join(repoRoot, 'src/cdp-layer/injected-client.ts'), 'utf8');
+  assert.match(sidecarSrc, /resolveSessionWorkspaceDirs\(targetCid,\s*\{\s*fallbackRecent:\s*false\s*\}\)/);
+  assert.match(clientSrc, /subagentAttribution:\s*null,\s*gitContext:\s*null/);
+  assert.match(clientSrc, /\.unit-git:not\(\.is-user-hidden\)/);
+  assert.match(clientSrc, /if \(res && typeof res === 'object' && 'ok' in res && res\.ok\)\s*\{\s*flashCopiedBtn\(btn\);/);
 });

@@ -2128,7 +2128,7 @@ function renderTaskPopHtml(st: PopoverRenderState): string {
   `;
 }
 
-function buildFallbackWorkspaces(gc: SessionGitContextPayload | null | undefined): ProjectWorkspaceRepoEntry[] {
+export function buildFallbackWorkspaces(gc: SessionGitContextPayload | null | undefined): ProjectWorkspaceRepoEntry[] {
   if (!gc) return [];
   if (Array.isArray(gc.workspaces) && gc.workspaces.length > 0) return gc.workspaces;
   if (!gc.branch && !gc.worktreePath) return [];
@@ -2298,7 +2298,7 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
   return renderUsagePopHtml(st);
 }
 
-export const UNIFIED_POPOVER_WIDTH = 576;
+export const UNIFIED_POPOVER_WIDTH = 616;
 export const UNIFIED_POPOVER_HEIGHT = 560;
 
 export function getPopoverWidth(_kind: PopKind): number {
@@ -3056,11 +3056,11 @@ export function buildStandalonePopoverCss(
       }
     }
 
-    /* 顶部四弹框无缝切换微胶囊 */
+    /* 顶部五弹框无缝切换微胶囊 */
     .cv-pop-switch {
       display: inline-flex;
       padding: 2px;
-      gap: 2px;
+      gap: 1.5px;
       border-radius: 7px;
       background: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.055)'};
       border: 1px solid ${borderSub};
@@ -3072,9 +3072,10 @@ export function buildStandalonePopoverCss(
       color: ${muted};
       font-size: 9.5px;
       font-weight: 600;
-      padding: 2.5px 7px;
+      padding: 2.5px 5.5px;
       border-radius: 5px;
       cursor: pointer;
+      white-space: nowrap;
       transition: all 140ms ease;
     }
     .cv-pop-sw-btn:hover { color: ${text}; }

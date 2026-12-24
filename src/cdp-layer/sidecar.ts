@@ -899,7 +899,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     if (forceRefresh) clearGitWorktreeCache();
     const sessionWs: { projectLabel?: string; dirs: string[] } = !isNewChat && targetCid
       ? (typeof analyticsService.resolveSessionWorkspaceDirs === 'function'
-          ? analyticsService.resolveSessionWorkspaceDirs(targetCid)
+          ? analyticsService.resolveSessionWorkspaceDirs(targetCid, { fallbackRecent: false })
           : (() => {
               const single = analyticsService.resolveSessionWorkspaceDir(targetCid);
               return { dirs: single ? [single] : [] };

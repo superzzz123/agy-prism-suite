@@ -567,6 +567,15 @@ export function mergeSettings(raw: unknown): PluginSettings {
           task: typeof rawBarItems.task === 'boolean' ? rawBarItems.task : taskFallback,
           repos: bool(rawBarItems, 'repos', d.layer2Cdp.inlineBarItems.repos)
         };
+        if (
+          !inlineBarItems.context &&
+          !inlineBarItems.speed &&
+          !inlineBarItems.tokens &&
+          !inlineBarItems.task &&
+          !inlineBarItems.repos
+        ) {
+          inlineBarItems.context = true;
+        }
         return {
           taskProgress: inlineBarItems.task,
           inlineBarItems
@@ -674,7 +683,19 @@ export function saveSettings(
   } else if (typeof patchL2.taskProgress === 'boolean') {
     mergedBarItems.task = patchL2.taskProgress;
   }
-  mergedL2.inlineBarItems = mergedBarItems;
+  const hasEnabledBarItem = Boolean(
+    mergedBarItems.context ||
+    mergedBarItems.speed ||
+    mergedBarItems.tokens ||
+    mergedBarItems.task ||
+    mergedBarItems.repos
+  );
+  if (!hasEnabledBarItem) {
+    mergedL2.inlineBarItems = { ...current.layer2Cdp.inlineBarItems };
+    mergedL2.taskProgress = current.layer2Cdp.inlineBarItems.task;
+  } else {
+    mergedL2.inlineBarItems = mergedBarItems;
+  }
   // 兼容旧调用仅更新 mascotSpecies / mascotDuo 而未传 mascotRoster 的场景
   if (!Array.isArray(patchL2.mascotRoster) && (patchL2.mascotSpecies !== undefined || typeof patchL2.mascotDuo === 'boolean')) {
     const nextPrimary = normalizeMascotSpecies(

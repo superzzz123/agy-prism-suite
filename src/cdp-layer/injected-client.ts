@@ -145,6 +145,7 @@ import {
 } from './composer-enhancements.js';
 import {
   UNIFIED_POPOVER_HEIGHT,
+  buildFallbackWorkspaces,
   buildStandalonePopoverCss,
   fmtCost,
   fmtNum,
@@ -5045,7 +5046,7 @@ function bootstrapLayer2(): void {
         ev.stopPropagation();
         closeCtxMenu();
         const anchorBtn =
-          barHostEl.shadowRoot?.querySelector<HTMLElement>('.unit-git') ||
+          barHostEl.shadowRoot?.querySelector<HTMLElement>('.unit-git:not(.is-user-hidden)') ||
           barHostEl.shadowRoot?.querySelector<HTMLElement>('.unit:not(.is-user-hidden)') ||
           barHostEl;
         toggleStandalonePopover(anchorBtn, barHostEl, triggerEl, 'repos');
@@ -5318,39 +5319,52 @@ function bootstrapLayer2(): void {
 
       // 仓库与文件夹弹框：一键复制分支 / 路径 / 全部摘要、文件管理器打开与本地即时筛选
       if (openPopoverKind === 'repos') {
+        const copiedBtnTimers = new WeakMap<HTMLButtonElement, number>();
         const flashCopiedBtn = (btn: HTMLButtonElement) => {
           const orig = btn.dataset.origLabel || btn.textContent || '';
           btn.dataset.origLabel = orig;
+          const prevTimer = copiedBtnTimers.get(btn);
+          if (prevTimer !== undefined) window.clearTimeout(prevTimer);
           btn.textContent = cdpT('已复制', 'Copied');
           btn.classList.add('is-copied');
-          window.setTimeout(() => {
+          const nextTimer = window.setTimeout(() => {
+            copiedBtnTimers.delete(btn);
             if (!btn.isConnected) return;
             btn.textContent = orig;
             btn.classList.remove('is-copied');
           }, 1400);
+          copiedBtnTimers.set(btn, nextTimer);
+        };
+        const copyWithFeedback = async (btn: HTMLButtonElement, text: string, message: string) => {
+          const res = await window.__agyPrismLayer2RunAction?.({
+            type: 'copy_clipboard_text',
+            text,
+            message
+          });
+          if (res && typeof res === 'object' && 'ok' in res && res.ok) {
+            flashCopiedBtn(btn);
+          }
         };
         for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-branch]')) {
           btn.addEventListener('click', () => {
             const branch = btn.dataset.repoCopyBranch || '';
             if (!branch) return;
-            flashCopiedBtn(btn);
-            void window.__agyPrismLayer2RunAction?.({
-              type: 'copy_clipboard_text',
-              text: branch,
-              message: cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch })
-            });
+            void copyWithFeedback(
+              btn,
+              branch,
+              cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch })
+            );
           });
         }
         for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-path]')) {
           btn.addEventListener('click', () => {
             const filePath = btn.dataset.repoCopyPath || '';
             if (!filePath) return;
-            flashCopiedBtn(btn);
-            void window.__agyPrismLayer2RunAction?.({
-              type: 'copy_clipboard_text',
-              text: filePath,
-              message: cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: filePath })
-            });
+            void copyWithFeedback(
+              btn,
+              filePath,
+              cdpT('已复制工作区路径：{path}', 'Copied workspace path: {path}', { path: filePath })
+            );
           });
         }
         for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-reveal]')) {
@@ -5364,19 +5378,18 @@ function bootstrapLayer2(): void {
         }
         shadow.querySelector<HTMLButtonElement>('[data-repo-copy-all]')?.addEventListener('click', (ev) => {
           const btn = ev.currentTarget as HTMLButtonElement;
-          const list = telemetry?.gitContext?.workspaces ?? [];
+          const list = buildFallbackWorkspaces(telemetry?.gitContext);
           if (list.length === 0) return;
           const lines = list.map((w) =>
             w.isGitRepo
               ? `- ${w.name}: ${w.branch || 'HEAD'}${w.isWorktree ? ' [WT]' : ''} (${w.path})`
               : `- ${w.name}: ${cdpT('非 Git 仓库', 'Not a Git repo')} (${w.path})`
           );
-          flashCopiedBtn(btn);
-          void window.__agyPrismLayer2RunAction?.({
-            type: 'copy_clipboard_text',
-            text: lines.join('\n'),
-            message: cdpT('已复制 {n} 个文件夹与分支清单', 'Copied {n} folders & branches', { n: list.length })
-          });
+          void copyWithFeedback(
+            btn,
+            lines.join('\n'),
+            cdpT('已复制 {n} 个文件夹与分支清单', 'Copied {n} folders & branches', { n: list.length })
+          );
         });
         const filterInput = shadow.querySelector<HTMLInputElement>('[data-repo-filter]');
         const repoListEl = shadow.querySelector<HTMLElement>('.cv-repo-list');
@@ -8481,7 +8494,7 @@ function bootstrapLayer2(): void {
           models: payload.models
         };
       } else {
-        // 首包即过期会话遥测时仅保留全局配额与模型，不写入旧会话执行态
+        // 首包即过期会话遥测时仅保留全局配额与模型，不写入旧会话执行态与旧项目仓库上下文
         telemetry = {
           ...payload,
           conversationId: null,
@@ -8489,7 +8502,8 @@ function bootstrapLayer2(): void {
           session: null,
           taskProgress: null,
           contextXray: null,
-          subagentAttribution: null
+          subagentAttribution: null,
+          gitContext: null
         };
       }
     } else {
