@@ -15,7 +15,7 @@ export interface ModelHoldHintOptions {
 }
 
 const MODEL_TOOLTIP_TEXT_RE =
-  /^(?:select\s+model|选择模型|選擇模型)(?:\s*(?:[⌘⌃⌥⇧/·•|+()（）-]|[a-z0-9]{1,6}))*$/i;
+  /^(?:(?:select|switch)\s+model|选择模型|選擇模型|切换模型|切換模型|模型选择|模型選擇)(?:\s*(?:[⌘⌃⌥⇧/·•|+()（）-]|[a-z0-9]{1,6}))*$/i;
 
 const NATIVE_TOOLTIP_SELECTOR = [
   '[role="tooltip"]',
@@ -39,9 +39,9 @@ export function resolveHoldHintText(nativeTooltipText: string, locale: string): 
     return 'Hold for Element Lab';
   }
   const text = nativeTooltipText.trim();
-  if (/選擇模型/.test(text)) return '長按元素選擇器';
-  if (/选择模型/.test(text)) return '长按元素选择器';
-  if (/^select\s+model/i.test(text)) return 'Hold for Element Lab';
+  if (/選擇模型|切換模型|模型選擇/.test(text)) return '長按元素選擇器';
+  if (/选择模型|切换模型|模型选择/.test(text)) return '长按元素选择器';
+  if (/^(?:select|switch)\s+model/i.test(text)) return 'Hold for Element Lab';
 
   if (lc.startsWith('zh-tw') || lc.startsWith('zh-hk') || lc.startsWith('zh-hant')) {
     return '長按打開元素選擇器';

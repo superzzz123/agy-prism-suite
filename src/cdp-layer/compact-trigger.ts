@@ -263,18 +263,20 @@ function scoreCompactOption(el: HTMLElement): number {
   }
   if (!isElementVisible(el)) return 0;
 
-  const rawText = (el.textContent || '').replace(/\u200b/g, '').trim();
-  const lower = rawText.toLowerCase();
-  if (!lower.includes('compact')) return 0;
-
-  // 系统内置 /compact 专属图标（最高优先级）
+  // 系统内置 /compact 专属图标（最高优先级，先于英文文案判断以兼容 Antigravity 原生中文菜单）
   if (el.querySelector('svg[data-symbol-name="collapse_all"]')) {
     return 100;
   }
 
+  const rawText = (el.textContent || '').replace(/\u200b/g, '').trim();
+  const lower = rawText.toLowerCase();
+  const hasCompactKeyword =
+    lower.includes('compact') || /(?:压缩|壓縮)(?:对话|会话|上下文|對話|會話)?/.test(rawText);
+  if (!hasCompactKeyword) return 0;
+
   const labelEl = el.querySelector<HTMLElement>('[data-testid="menu-option-label"]');
   const labelText = (labelEl?.textContent || '').trim().toLowerCase();
-  if (labelText === 'compact' || labelText === '/compact') {
+  if (labelText === 'compact' || labelText === '/compact' || /^(?:压缩|壓縮)(?:对话|会话|上下文|對話|會話)?$/.test(labelText)) {
     return 95;
   }
 
@@ -282,13 +284,16 @@ function scoreCompactOption(el: HTMLElement): number {
   for (const child of Array.from(el.querySelectorAll<HTMLElement>('span, div, p'))) {
     if (child.children.length > 0) continue;
     const t = (child.textContent || '').trim().toLowerCase();
-    if (t === 'compact' || t === '/compact') {
+    if (t === 'compact' || t === '/compact' || /^(?:压缩|壓縮)(?:对话|会话|上下文|對話|會話)?$/.test(t)) {
       return 90;
     }
   }
 
-  // 兼容名称与描述紧邻无空格拼接（如 "compactCompact the conversation now..."）
-  if (/^\/?compact(?:[\s·\-:(\u4e00-\u9fa5]|compact\b|$)/i.test(rawText)) {
+  // 兼容名称与描述紧邻无空格拼接（如 "compactCompact the conversation now..." 或 "压缩对话压缩当前上下文"）
+  if (
+    /^\/?compact(?:[\s·\-:(\u4e00-\u9fa5]|compact\b|$)/i.test(rawText) ||
+    /^(?:\/?压缩|\/?壓縮)(?:对话|会话|上下文|對話|會話)?/.test(rawText)
+  ) {
     return 80;
   }
 
@@ -454,7 +459,8 @@ function findEnabledSendBtn(composer: HTMLElement | null): HTMLButtonElement | n
     '[data-testid="agent-input-box"] button[type="submit"]',
     'button[aria-label*="Send"]',
     'button[aria-label*="发送"]',
-    'button[aria-label*="傳送"]'
+    'button[aria-label*="傳送"]',
+    'button[aria-label*="提交"]'
   ].join(', ');
   const btns = Array.from((composer || document).querySelectorAll<HTMLButtonElement>(btnSelectors));
   return (

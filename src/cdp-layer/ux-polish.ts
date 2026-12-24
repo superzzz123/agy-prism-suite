@@ -176,7 +176,13 @@ export class LongContentFoldController {
     }
     const selector = '[data-testid="agent-response"] pre, [data-testid*="tool"] pre, [data-testid="agent-response"] details[open], [data-testid*="tool"] details[open], main details[open]';
     for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-      if (element.closest('[id^="agy-prism-"], [data-agy-prism-inline-monitor], [contenteditable], .monaco-editor')) continue;
+      if (
+        element.closest(
+          '[id^="agy-prism-"], [data-agy-prism-inline-monitor], [contenteditable], .monaco-editor, [data-testid*="file-view"], [data-testid*="file-viewer"], [data-testid*="diff-view"], [data-testid*="side-panel"], [data-side-panel-focus-scope="true"]'
+        )
+      ) {
+        continue;
+      }
       if (!element.parentElement) continue;
       if (this.entries.has(element)) continue;
       const rawText = element.textContent || '';
@@ -245,7 +251,9 @@ export class LongContentFoldController {
 
 export function extractThoughtTarget(el: HTMLElement | null): { element: HTMLElement; text: string } | null {
   if (!el || el.closest('input, textarea, select, [contenteditable], [data-lexical-editor], [id^="agy-prism-"], [data-agy-prism-inline-monitor]')) return null;
-  const element = el.closest<HTMLElement>('[data-testid*="thought"], [data-testid*="thinking"], [aria-label*="Thought"], [aria-label*="思考"], details');
+  const element = el.closest<HTMLElement>(
+    '[data-testid*="thought"], [data-testid*="thinking"], [aria-label*="Thought" i], [aria-label*="Reasoning" i], [aria-label*="思考"], [aria-label*="推理"], [aria-label*="思维"], [aria-label*="思維"], details'
+  );
   if (!element || element.closest('[id^="agy-prism-"], [data-agy-prism-inline-monitor]')) return null;
   if (element.tagName === 'DETAILS') {
     // 避免普通工具 Diff 折叠块误触发思考摘要：仅放行摘要/属性具思考特征或非 Diff/代码专用块

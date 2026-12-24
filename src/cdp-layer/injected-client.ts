@@ -17,6 +17,7 @@ import {
 import { resolveContextTone } from '../app-ui/flask-vial.js';
 import {
   buildHostSelector,
+  detectRestrictedModeBannerBottom,
   extractHostSidebarProjects,
   findNativeComposerIndicatorRect,
   hasNativeComposerIndicator,
@@ -95,6 +96,7 @@ import {
   COMPOSER_AURORA_HOST_ID,
   CONVERSATION_AURORA_HOST_ID,
   detectHostPluginThemeOverlay,
+  detectHostStrongContrast,
   findPrimaryConversationView,
   PrismInteractiveFx,
   resolveAccentPalette,
@@ -782,7 +784,7 @@ function findVisibleNativeModelMenu(): HTMLElement | null {
     if (rect.width < 180 || rect.height < 120) continue;
     const text = (el.textContent || '').toLowerCase();
     // 仅匹配真实模型家族名，绝不用泛词 model/模型，杜绝把「选择模型 ⌘/」等提示气泡误判为下拉菜单
-    if (/gemini|claude|gpt|sonnet|opus|flash|orchestrator|neon|carbon|argon|hydrogen|helium/.test(text)) {
+    if (/gemini|claude|gpt|sonnet|opus|flash|orchestrator|编排器|編排器|neon|carbon|argon|hydrogen|helium/.test(text)) {
       return el;
     }
   }
@@ -802,9 +804,7 @@ function isNativeModelMenuOpen(trigger: HTMLElement | null): boolean {
 function findLiveModelTrigger(preferred?: HTMLElement | null): HTMLElement | null {
   if (preferred && preferred.isConnected) return preferred;
   const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
-    )
+    document.querySelectorAll<HTMLElement>(buildHostSelector('modelSelectorTrigger'))
   ).filter((el) => !el.closest('[data-testid="subagent-tab-conversation"]'));
   return (
     candidates.find((el) => {
@@ -842,9 +842,9 @@ function applyHostModelSwitch(
     const currentBase = (
       options.targetLabel ||
       ctx.selectedModel?.label ||
-      (triggerEl?.textContent || '').replace(/Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low|∨/gi, '').trim()
+      (triggerEl?.textContent || '').replace(/Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low|极高|極高|超高|高|中|低|∨/gi, '').trim()
     )
-      .replace(/\(.*?\)|Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low/gi, '')
+      .replace(/\(.*?\)|（.*?）|Extra\s*High|\bExtra\b|\bXHigh\b|High|Medium|Low|极高|極高|超高|高|中|低/gi, '')
       .trim();
 
     const baseWords = currentBase
@@ -931,7 +931,8 @@ function buildHostSafeCss(
   accentPreset?: PluginSettings['appearance']['accentPreset'],
   cornerStyle?: PluginSettings['appearance']['cornerStyle'],
   ambientIntensity?: PluginSettings['appearance']['ambientIntensity'],
-  enableDialogAndRowStyling = true
+  enableDialogAndRowStyling = true,
+  strongContrast = false
 ): string {
   const accentPalette = resolveAccentPalette(accentPreset, isDark);
   const accentRgb = accentPalette.rgb;
@@ -1171,7 +1172,7 @@ function buildHostSafeCss(
   }
   ${buildHoldHintHostCss(isDark)}`;
 
-  return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme, { cornerStyle, ambientIntensity, isDark })}`;
+  return `${pressGlow}\n${buildFullHostThemeCss(themeMode, accentPreset, enableHostTheme, { cornerStyle, ambientIntensity, isDark, strongContrast })}`;
 }
 
 function buildInlineBarShadowCss(isDark: boolean): string {
@@ -3190,6 +3191,7 @@ function bootstrapLayer2(): void {
   const initHostOverlay = detectHostPluginThemeOverlay(document);
   hostOverlayYielded = isHostThemeApplied() && activeThemeMode !== 'host' && initHostOverlay.active;
   let hostWallpaperYielded = Boolean(initHostOverlay.hasWallpaper);
+  let lastStrongContrast = detectHostStrongContrast(document);
   let applyingPrismTheme = false;
   const effectiveInitThemeMode: PrismThemeMode = resolveEffectiveThemeMode();
   let restoreBodyTheme = syncHostBodyThemeClass(effectiveInitThemeMode, isHostThemeApplied());
@@ -3211,7 +3213,8 @@ function bootstrapLayer2(): void {
       CFG.accentPreset,
       CFG.cornerStyle,
       CFG.ambientIntensity,
-      isCustomThemeOn()
+      isCustomThemeOn(),
+      lastStrongContrast
     ) + polishCss;
   document.head.appendChild(styleEl);
   disposers.push(() => styleEl.remove());
@@ -3227,7 +3230,8 @@ function bootstrapLayer2(): void {
       ambientIntensity: CFG.ambientIntensity,
       bubbleStyle: CFG.prismBubbleStyle,
       motionLevel: CFG.motionLevel,
-      lowSpecNoBlurMode: perfCfg.lowSpecNoBlurMode
+      lowSpecNoBlurMode: perfCfg.lowSpecNoBlurMode,
+      strongContrast: lastStrongContrast
     });
   };
   refreshSurfacePolish(isDarkInit);
@@ -3358,7 +3362,7 @@ function bootstrapLayer2(): void {
     cornerStyle: CFG.cornerStyle,
     ambientIntensity: CFG.ambientIntensity,
     motionLevel: CFG.motionLevel || 'full',
-    enabled: isCustomThemeOn() && Boolean(CFG.flags.theme !== false),
+    enabled: isCustomThemeOn() && !hostWallpaperYielded && Boolean(CFG.flags.theme !== false),
     domBus,
     onRequestStats: async (range) => {
       const res = await requestBridge<Layer2BridgeResponses['home_studio_stats_result']>(
@@ -3582,9 +3586,10 @@ function bootstrapLayer2(): void {
     });
     let stageTop = validConvView && validConvView.width >= 260 && validConvView.height >= 220 ? validConvView.top : 0;
     let stageHeight = validConvView && validConvView.width >= 260 && validConvView.height >= 220 ? validConvView.height : window.innerHeight;
-    // 顶部避开窗口栏与面包屑标题栏（如 home-repo / Untitled Conversation）
+    // 顶部避开窗口栏、面包屑标题栏及 v2.42+ Restricted Mode 告警横幅
     const headerInfo = extractConversationHeaderInfo();
-    const minTop = Math.max(42, Math.min(72, headerInfo.headerBottom));
+    const restrictedBottom = detectRestrictedModeBannerBottom(document);
+    const minTop = Math.max(42, Math.min(72, headerInfo.headerBottom), restrictedBottom ? Math.min(188, Math.ceil(restrictedBottom) + 6) : 0);
     if (stageTop < minTop) {
       const delta = minTop - stageTop;
       stageTop = minTop;
@@ -4286,9 +4291,7 @@ function bootstrapLayer2(): void {
   } => {
     const urlMatch = location.pathname.match(/\/c\/([a-zA-Z0-9_-]{8,})/);
     const urlCid = urlMatch?.[1];
-    const trigger = document.querySelector<HTMLElement>(
-      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]'
-    );
+    const trigger = document.querySelector<HTMLElement>(buildHostSelector('modelSelectorTrigger'));
     const fiberCid = extractHostModelContext(trigger)?.conversationId || detectHostComposerRunState().conversationId;
     const hasTurns = Boolean(
       document.querySelector('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"]')
@@ -6056,8 +6059,7 @@ function bootstrapLayer2(): void {
     let holdTimer: number | null = null;
     let updateVisual: ((p: number) => void) | null = null;
 
-    const MODEL_TRIGGER_SELECTOR =
-      '[data-testid="model-selector-trigger"], button[data-agy-prism-model-trigger="1"], button[aria-label^="Select model"], button[aria-label^="选择模型"], button[aria-label^="選擇模型"]';
+    const MODEL_TRIGGER_SELECTOR = buildHostSelector('modelSelectorTrigger');
 
     const findModelTrigger = (ev: Event): HTMLElement | null => {
       const target = ev.target;
@@ -7349,6 +7351,9 @@ function bootstrapLayer2(): void {
       const nextHostWallpaper = Boolean(hostOverlay.hasWallpaper);
       const hostWallpaperChanged = nextHostWallpaper !== hostWallpaperYielded;
       hostWallpaperYielded = nextHostWallpaper;
+      const nextStrongContrast = detectHostStrongContrast(document);
+      const strongContrastChanged = nextStrongContrast !== lastStrongContrast;
+      lastStrongContrast = nextStrongContrast;
       const effectiveThemeMode: PrismThemeMode = resolveEffectiveThemeMode();
 
       // 先还原上次覆盖，再采集新主题的恢复快照；关掉自定义主题或礼让官方主题覆盖层时不残留旧暗亮类。
@@ -7368,6 +7373,7 @@ function bootstrapLayer2(): void {
         !themeChanged &&
         !overlayYieldChanged &&
         !hostWallpaperChanged &&
+        !strongContrastChanged &&
         !accentChanged &&
         !cornerChanged &&
         !ambientChanged &&
@@ -7389,7 +7395,8 @@ function bootstrapLayer2(): void {
           activeAccentPreset,
           CFG.cornerStyle,
           CFG.ambientIntensity,
-          customOn
+          customOn,
+          lastStrongContrast
         ) + polishCss;
       refreshSurfacePolish(nextDark);
       streamInkCtrl.updateOptions({
@@ -7410,9 +7417,9 @@ function bootstrapLayer2(): void {
         cornerStyle: CFG.cornerStyle,
         ambientIntensity: CFG.ambientIntensity,
         motionLevel: CFG.motionLevel || 'full',
-        enabled: customOn && Boolean(CFG.flags.theme !== false)
+        enabled: customOn && !hostOverlay.hasWallpaper && Boolean(CFG.flags.theme !== false)
       });
-      if (!customOn) restoreNativeHomeWelcome();
+      if (!customOn || hostOverlay.hasWallpaper) restoreNativeHomeWelcome();
       for (const bar of document.querySelectorAll<HTMLElement>(`[${INLINE_BAR_ATTR}]`)) {
         const style = bar.shadowRoot?.querySelector('style');
         if (style) style.textContent = buildInlineBarShadowCss(nextDark);
@@ -7457,7 +7464,8 @@ function bootstrapLayer2(): void {
     if (disposed || applyingPrismTheme) return;
     syncNativeHostLocale(false);
     const overlayNow = detectHostPluginThemeOverlay(document);
-    if (!isCustomThemeOn() || activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper) {
+    const strongContrastNow = detectHostStrongContrast(document);
+    if (!isCustomThemeOn() || activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper || strongContrastNow !== lastStrongContrast) {
       syncLayer2ThemeState();
       if (resolveEffectiveThemeMode() === 'host') {
         const sampledPrimary = typeof sampleHostThemePrimaryRgb === 'function' ? sampleHostThemePrimaryRgb(document) : null;

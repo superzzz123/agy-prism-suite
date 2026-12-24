@@ -74,7 +74,9 @@ export const HOST_SELECTORS = {
     fallback: [
       'button[aria-label^="Select model"]',
       'button[aria-label^="选择模型"]',
-      'button[aria-label^="選擇模型"]'
+      'button[aria-label^="選擇模型"]',
+      'button[aria-label*="切换模型"]',
+      'button[aria-label*="切換模型"]'
     ],
     structural: []
   },
@@ -251,7 +253,10 @@ export const HOST_SELECTORS = {
       '[data-testid="context-meter"]',
       '[data-testid="context-window-usage"]',
       '[data-testid="composer-quota-pill"]',
-      '[aria-label*="Context window" i]'
+      '[aria-label*="Context window" i]',
+      '[aria-label*="上下文" i]',
+      '[aria-label*="配额" i]',
+      '[aria-label*="額度" i]'
     ],
     structural: []
   },
@@ -303,7 +308,10 @@ export const HOST_SELECTORS = {
       'button[aria-label*="Scroll to top" i]',
       'button[aria-label*="Back to top" i]',
       'button[aria-label*="回到顶部"]',
-      'button[aria-label*="回到頂部"]'
+      'button[aria-label*="回到頂部"]',
+      'button[aria-label*="滚动到顶部"]',
+      'button[aria-label*="返回顶部"]',
+      'button[aria-label*="捲動至頂部"]'
     ],
     structural: []
   },
@@ -323,18 +331,29 @@ export const HOST_SELECTORS = {
       '[aria-label="Response actions"]',
       '[aria-label="回复操作"]',
       '[aria-label="回覆操作"]',
+      '[aria-label="响应操作"]',
+      '[aria-label="回應操作"]',
       '[data-testid="response-actions"]',
       '[data-testid="message-actions"]'
     ],
     fallback: [
       'button[aria-label="Good response"]',
       'button[aria-label="赞一个"]',
+      'button[aria-label="好评"]',
+      'button[aria-label="有帮助"]',
       'button[aria-label="優質回覆"]',
+      'button[aria-label="有幫助"]',
       'button[aria-label="Bad response"]',
       'button[aria-label="踩一下"]',
-      'button[aria-label="不佳回覆"]'
+      'button[aria-label="差评"]',
+      'button[aria-label="无帮助"]',
+      'button[aria-label="不佳回覆"]',
+      'button[aria-label="無幫助"]'
     ],
-    structural: []
+    structural: [
+      '[data-testid="agent-response"] [role="toolbar"]',
+      '[data-testid="assistant-message"] [role="toolbar"]'
+    ]
   }
 } as const satisfies Record<string, HostSelectorSpec>;
 
@@ -462,7 +481,7 @@ const HOST_PLAIN_REFRESH_LABEL_RE = /^(?:refresh|刷新|重新整理)$/i;
 const HOST_QUOTA_STRICT_CONTEXT_SELECTOR =
   '[data-testid*="quota"], [data-testid*="plan"], [data-testid*="account"], [data-testid*="usage"], [data-testid*="billing"], [data-testid*="model-selector"]';
 const HOST_QUOTA_GENERIC_CONTEXT_SELECTOR =
-  '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [role="alert"], [role="status"], [data-testid*="notification"], [data-testid*="banner"]';
+  '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], [role="alert"], [role="status"], [data-testid*="notification"], [data-testid*="banner"], [role="tabpanel"], [data-testid*="settings"], section, main';
 const HOST_QUOTA_GENERIC_TEXT_RE =
   /(?:quota|plan|usage|credits|account|billing|subscription|配额|套餐|用量|方案|額度|點數|账户|帳戶)/i;
 
@@ -515,7 +534,7 @@ export function detectForkedBannerBottom(doc: ParentNode | null | undefined): nu
     return null;
   }
 
-  // 结构化文本兜底：识别顶部 128px 内高度 18–48px、文本以 "Forked from" 或 "分支自" 开头的轻量横幅
+  // 结构化文本兜底：识别顶部 128px 内高度 18–48px、文本以 "Forked from" 或中文本地化措辞开头的轻量横幅
   const candidates = safeQueryAll<HTMLElement>(
     doc,
     'main [role="status"], main > div > div, [data-testid="conversation-view"] > div, [data-testid="conversation-view"] > div > div'
@@ -524,10 +543,46 @@ export function detectForkedBannerBottom(doc: ParentNode | null | undefined): nu
   for (const el of candidates) {
     const text = (el.textContent || '').trim();
     if (!text || text.length > 140) continue;
-    if (!/^(?:Forked from\b|分支自|派生自)/i.test(text)) continue;
+    if (!/^(?:Forked from\b|分支自|派生自|分叉自|复刻自|復刻自)/i.test(text)) continue;
     const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
     if (!r || r.height < 18 || r.height > 48 || r.top < 16 || r.bottom > 128) continue;
     if (best === null || r.bottom > best) best = r.bottom;
+  }
+  return best;
+}
+
+const RESTRICTED_MODE_BANNER_SELECTOR = [
+  '[data-testid*="restricted-mode"]',
+  '[data-testid*="workspace-trust"]',
+  '[data-testid*="untrusted-workspace"]',
+  '[data-testid*="trust-banner"]'
+].join(', ');
+const RESTRICTED_MODE_TEXT_RE =
+  /(?:restricted\s+mode|untrusted\s+workspace|trust\s+(?:this\s+)?(?:folder|workspace)|受限模式|未受信任的工作[区區]|信任(?:此|当前|當前)?(?:文件[夹夾]|工作[区區]))/i;
+
+/** 探测 Antigravity v2.42+ 工作区受限模式（Restricted Mode）顶部告警条底边，避免工作台或 Toast 遮挡 Trust 按钮。 */
+export function detectRestrictedModeBannerBottom(doc: ParentNode | null | undefined): number | null {
+  if (!doc) return null;
+  let best: number | null = null;
+  const checkNode = (el: HTMLElement, requireTextMatch: boolean): void => {
+    if (el.closest?.('[id^="agy-prism-"]')) return;
+    if (requireTextMatch) {
+      const text = (el.textContent || '').trim();
+      if (!text || text.length > 260 || !RESTRICTED_MODE_TEXT_RE.test(text)) return;
+    }
+    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (!r) {
+      if (best === null || 84 > best) best = 84;
+      return;
+    }
+    if (r.width <= 0 || r.height < 18 || r.height > 96 || r.top < 12 || r.bottom > 180) return;
+    if (best === null || r.bottom > best) best = r.bottom;
+  };
+  for (const el of safeQueryAll<HTMLElement>(doc, RESTRICTED_MODE_BANNER_SELECTOR)) {
+    checkNode(el, false);
+  }
+  for (const el of safeQueryAll<HTMLElement>(doc, 'main [role="alert"], main [role="status"], [data-testid="conversation-view"] [role="alert"], [data-testid="conversation-view"] [role="status"]')) {
+    checkNode(el, true);
   }
   return best;
 }
@@ -566,7 +621,8 @@ export function probeHostCompatSnapshot(doc: ParentNode | null | undefined): Hos
 }
 
 const NON_PROJECT_HEADER_ID_RE =
-  /^(?:(?:__unassigned__|unassigned|no[-_]?project|ungrouped|pinned|starred|archived|working|inbox|recent|today|yesterday|older|this[-_]?week|last[-_]?7[-_]?days|running|waiting|idle|error|stalled)$|(?:status|date|time|group)[-_:])/i;
+  /^(?:(?:__unassigned__|unassigned|no[-_]?project|ungrouped|pinned|starred|archived|working|inbox|recent|today|yesterday|older|this[-_]?week|last[-_]?7[-_]?days|running|waiting|idle|error|stalled|remote|remotes|computer|computers|device|devices|paired|paired[-_]?computers?|paired[-_]?devices?|machine|machines|remote[-_]?control|remote[-_]?hosts?)$|(?:status|date|time|group|remote|computer|device|machine|paired)[-_:])/i;
+const REMOTE_ITEM_TYPE_RE = /(?:remote|computer|device|machine|paired)/i;
 const FORBIDDEN_HOST_PROJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** 从宿主原生侧栏虚拟列表只读提取的项目标题与活跃项目键集合。 */
@@ -617,7 +673,21 @@ export function extractHostSidebarProjects(
           if (!item || typeof item !== 'object') continue;
           const rec = item as Record<string, unknown>;
           const itemType = typeof rec.type === 'string' ? rec.type.toLowerCase() : '';
-          if (itemType === 'conversation' || itemType === 'session' || itemType === 'item' || itemType === 'row') continue;
+          if (
+            itemType === 'conversation' ||
+            itemType === 'session' ||
+            itemType === 'item' ||
+            itemType === 'row' ||
+            REMOTE_ITEM_TYPE_RE.test(itemType)
+          ) {
+            continue;
+          }
+          if (
+            rec.isRemote === true ||
+            Boolean(rec.remoteHost || rec.deviceId || rec.machineId || rec.computerId || rec.remoteControl)
+          ) {
+            continue;
+          }
           const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
           // 排除带普通 id（非 header- 前缀）的行项，避免把会话标题误写入项目名映射。
           if (rawId && !rawId.startsWith('header-')) continue;

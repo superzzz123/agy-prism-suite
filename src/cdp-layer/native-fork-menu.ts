@@ -35,7 +35,7 @@ const FORK_PROBING_ATTR = 'data-agy-prism-fork-probing';
 const FORK_PREEXISTING_ATTR = 'data-agy-prism-fork-preexisting';
 const NATIVE_PORTAL_SELECTOR = '[data-base-ui-portal], [data-floating-ui-portal], [data-radix-popper-content-wrapper], [data-radix-portal]';
 const FORK_LABEL_RE =
-  /\bfork\b|创建(?:对话)?分支|創建(?:對話)?分支|建立(?:對話)?分支|分支对话|分支對話|分叉|文件夹分支|資料夾分支|分支到\s*(?:git\s*)?(?:worktree|工作[树樹])|worktree\s*中?分支/i;
+  /\bfork\b|创建(?:对话)?分支|創建(?:對話)?分支|建立(?:對話)?分支|分支对话|分支對話|分叉|复刻|復刻|从此处分支|從此處分支|从此分叉|從此分叉|文件夹分支|資料夾分支|分支到\s*(?:git\s*)?(?:worktree|工作[树樹])|worktree\s*中?分支/i;
 const WORKTREE_LABEL_RE = /\bworktree\b|new\s+workspace|工作树|工作樹|新工作区|新工作區/i;
 const SHARED_DIR_LABEL_RE = /shared\s+workspace|current\s+directory|current\s+folder|this\s+folder|共享工作区|共享工作區|当前目录|当前文件夹|目前目錄|目前資料夾|目前资料夹|此目录|此目錄/i;
 

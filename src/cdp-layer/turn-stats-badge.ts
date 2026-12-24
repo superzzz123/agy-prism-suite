@@ -45,9 +45,10 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
 ].join(', ');
 
 const RELATIVE_TIME_RE =
-  /^(?:\d+\s*(?:s|m|h|d)\s*ago|just\s+now|\d+\s*(?:秒|分钟|分鐘|小时|小時|天)前|刚刚|剛剛)$/i;
+  /^(?:(?:\d+|a|an)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|month|months)\s*ago|just\s+now|yesterday|\d+\s*(?:秒钟?|分钟|分鐘|小时|小時|天|日|周|週|个月|個月)前|几秒钟?前|幾秒鐘?前|刚刚|剛剛|昨天|前天)$/i;
 
-const LOAD_OLDER_RE = /^(?:load\s+older\s+messages|加载更早消息|載入較舊訊息)/i;
+const LOAD_OLDER_RE =
+  /^(?:load\s+(?:older|more|earlier)\s+messages|加载(?:更早|更多|历史)(?:的)?消息|載入(?:較舊|更多|歷史)(?:的)?訊息)/i;
 
 export interface TurnInlineBadgeParts {
   durationText: string;

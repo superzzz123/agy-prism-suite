@@ -50,6 +50,19 @@ export type SidebarTreeSortMode = 'default' | 'recent' | 'title';
 export type SidebarTreeDensity = '' | 'tight' | 'spacious';
 const SIDEBAR_CONTAINER_SELECTOR = 'aside, [data-testid="sidebar"], [role="navigation"]';
 const SIDEBAR_SECTION_HEADER_SELECTOR = '[data-testid="section-header"], [data-section-id="main-section-header"]';
+const REMOTE_SIDEBAR_SECTION_RE =
+  /(?:remote|computer|device|machine|paired|远程(?:电脑|设备|主机)|远端(?:电脑|装置|主机)|遠端(?:電腦|裝置)|已配对|已配對)/i;
+
+function isRemoteControlSidebarHeader(header: HTMLElement): boolean {
+  const secId = (header.getAttribute?.('data-section-id') || '').trim();
+  const testId = (header.getAttribute?.('data-testid') || '').trim();
+  if ((secId && REMOTE_SIDEBAR_SECTION_RE.test(secId)) || (testId && REMOTE_SIDEBAR_SECTION_RE.test(testId))) {
+    return true;
+  }
+  const titleNode = header.querySelector?.('h2, [data-testid="section-header-title"]');
+  const titleText = ((titleNode?.textContent ?? header.textContent) || '').trim().slice(0, 64);
+  return Boolean(titleText && /^(?:remote\s+(?:control|computers?|devices?|machines?)|paired\s+(?:computers?|devices?|machines?)|远程(?:控制|电脑|设备|主机)|远端(?:控制|电脑|装置)|遠端(?:控制|電腦|裝置)|已配对(?:电脑|设备)|已配對(?:電腦|裝置))$/i.test(titleText));
+}
 const SIDEBAR_NATIVE_HEADER_ACTIONS_SELECTOR = [
   '[data-testid="customize-sidebar-button"]',
   '[data-testid="sidebar-add-project-button"]',
@@ -96,13 +109,14 @@ export function resolveSidebarHeaderClearance(
   let desiredLeft = baseLeft;
   let padRight = rect.width <= 355 ? 46 : 52;
 
-  // 定位当前位于侧栏顶部的宿主 section-header（兼容 Projects / Conversations / Pinned / 自定义分组 / Status）
+  // 定位当前位于侧栏顶部的宿主 section-header（兼容 Projects / Conversations / Pinned / 自定义分组 / Status，跳过远程控制配对电脑块）
   const headers = typeof anchor?.querySelectorAll === 'function'
     ? [...anchor.querySelectorAll<HTMLElement>(SIDEBAR_SECTION_HEADER_SELECTOR)]
     : [];
   let topHeader: HTMLElement | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
   for (const header of headers) {
+    if (isRemoteControlSidebarHeader(header)) continue;
     const hr = header.getBoundingClientRect?.();
     if (!hr || hr.width <= 0 || hr.height <= 0) continue;
     const delta = Math.abs(hr.top - rect.top);
@@ -2815,7 +2829,7 @@ function sidebarCss(
   return parts.filter(Boolean).join('\n');
 }
 
-const NATIVE_RELATIVE_TIME_RE = /^(?:\d+\s*(?:s|sec|m|min|h|hr|d|w|wk|mo|y|yr|秒|分|分钟|分鐘|小时|小時|天|日|周|週|月|年)(?:\s*(?:ago|前))?|just now|刚刚|剛剛|yesterday|昨天|\d{1,2}:\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)$/i;
+const NATIVE_RELATIVE_TIME_RE = /^(?:(?:\d+|a|an)\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|month|months|y|yr|yrs|year|years|秒钟?|分|分钟|分鐘|小时|小時|天|日|周|週|个月|個月|月|年)(?:\s*(?:ago|前))?|just now|刚刚|剛剛|几秒钟?前|幾秒鐘?前|yesterday|昨天|前天|\d{1,2}:\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)$/i;
 const NATIVE_UNREAD_DOT_SIZE_CLASS_RE = /(?:^|\s)(?:w|h|size)-(?:1\.5|2|2\.5|\[(?:[4-9]|1[0-2])px\])(?:\s|$)/;
 const NATIVE_UNREAD_DOT_COLOR_CLASS_RE = /\bbg-(?:blue|sky|indigo|primary|accent|violet|cyan|brand)/i;
 
@@ -4049,8 +4063,11 @@ export class SidebarSwitcherController {
       '[data-testid*="settings"]',
       'a[href*="/settings"]',
       'button[aria-label*="Settings" i]',
+      'button[aria-label*="Preferences" i]',
       'button[aria-label*="设置"]',
-      'button[aria-label*="設定"]'
+      'button[aria-label*="偏好设置"]',
+      'button[aria-label*="設定"]',
+      'button[aria-label*="偏好設定"]'
     ].join(', ');
     for (const el of container.querySelectorAll<HTMLElement>(selector)) {
       if (el.closest?.('[id^="agy-prism-"]')) continue;
@@ -4070,8 +4087,11 @@ export class SidebarSwitcherController {
       '[data-testid*="settings"]',
       'a[href*="/settings"]',
       'button[aria-label*="Settings" i]',
+      'button[aria-label*="Preferences" i]',
       'button[aria-label*="设置"]',
-      'button[aria-label*="設定"]'
+      'button[aria-label*="偏好设置"]',
+      'button[aria-label*="設定"]',
+      'button[aria-label*="偏好設定"]'
     ].join(', ');
     for (const el of container.querySelectorAll<HTMLElement>(selector)) {
       if (el.closest?.('[id^="agy-prism-"]')) continue;

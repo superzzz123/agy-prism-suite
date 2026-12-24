@@ -338,11 +338,16 @@ export function formatUrlHostHint(url: string): string {
   }
 }
 
+const EXTERNAL_IMAGE_PLACEHOLDER_SELECTOR =
+  '[data-testid*="external-image"], [data-testid*="image-placeholder"], [data-testid*="click-to-load"], [data-external-image]';
+const FILE_VIEWER_PANEL_SELECTOR =
+  '[data-testid*="file-view"], [data-testid*="file-viewer"], [data-testid*="diff-view"], [data-testid*="side-panel"], [data-side-panel-focus-scope="true"]';
 const URL_EXCLUDED_SELECTOR = 'aside, nav, header, input, textarea, select, [contenteditable="true"], [data-lexical-editor="true"], '
   + '.surface-composer-card, [data-testid="agent-input-box"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar"], '
   + '[role="tablist"], [role="tab"], [data-testid*="browser-tab"], [data-testid*="browser-toolbar"], '
   + 'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="agent-embed"], '
   + '[data-testid*="plugin-card"], [data-testid*="plugin-link"], [data-testid*="marketplace-card"], plugin-card, '
+  + `${EXTERNAL_IMAGE_PLACEHOLDER_SELECTOR}, ${FILE_VIEWER_PANEL_SELECTOR}, `
   + '[data-base-ui-portal], [role="menu"], [role="listbox"], [role="dialog"], dialog[open], [id^="agy-prism-"]';
 const URL_CONVERSATION_SELECTOR = '[data-testid="conversation-view"], [data-testid="agent-response"], [data-testid="assistant-message"], '
   + '[data-testid="autoscroll-viewport"], [data-testid="overview-panel"], '
@@ -1681,6 +1686,14 @@ export class PrismContextMenuController {
       return;
     }
 
+    // 放行外部 Markdown 图片点击加载占位卡与增强文件查看器/Diff 视图，保留原生加载与文件面板交互
+    if (
+      target.closest(EXTERNAL_IMAGE_PLACEHOLDER_SELECTOR) ||
+      target.closest('[data-testid*="file-view"], [data-testid*="file-viewer"], [data-testid*="diff-view"]')
+    ) {
+      return;
+    }
+
     // 放行直接落在可保存大图（渲染尺寸 >=48px）上的右键，保留宿主 v2.39/v2.40 原生 Save Image / Copy Image 菜单；
     // 过滤高分屏小头像/内联图标（有渲染尺寸时以渲染尺寸为准），且不受页面其他位置无关划词选区干扰
     const sel = window.getSelection?.() ?? null;
@@ -2286,14 +2299,14 @@ export class PrismContextMenuController {
         hint: 'v2.39+',
         run: () => {
           const nativeForkBtn = msgContainer.querySelector<HTMLElement>(
-            'button[aria-label*="Fork" i], button[title*="Fork" i], button[aria-label*="分支"], [data-testid*="fork"]'
+            'button[aria-label*="Fork" i], button[title*="Fork" i], button[aria-label*="分支"], button[aria-label*="分叉"], button[aria-label*="复刻"], button[aria-label*="復刻"], [data-testid*="fork"]'
           );
           if (nativeForkBtn) {
             nativeForkBtn.click();
             return;
           }
           const nativeMoreBtn = msgContainer.querySelector<HTMLElement>(
-            'button[aria-label*="More" i], button[aria-label*="更多"], button[data-testid*="more"]'
+            'button[aria-label*="More" i], button[aria-label*="更多"], button[aria-label*="操作"], button[data-testid*="more"]'
           );
           if (nativeMoreBtn) {
             nativeMoreBtn.click();

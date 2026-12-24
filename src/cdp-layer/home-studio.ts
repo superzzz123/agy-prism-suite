@@ -411,6 +411,8 @@ const PROTECTED_HOME_CONTAINER_SELECTOR = [
   '[data-testid="conversation-list-sidebar"]',
   '[data-testid="autoscroll-viewport"]',
   '[role="banner"]',
+  '[role="alert"]',
+  '[role="status"]',
   '[role="dialog"]',
   '[role="menu"]',
   '[role="listbox"]',
@@ -421,6 +423,8 @@ const PROTECTED_HOME_CONTAINER_SELECTOR = [
   '[data-testid*="topbar"]',
   '[data-testid*="titlebar"]',
   '[data-testid*="breadcrumb"]',
+  '[data-testid*="restricted"]',
+  '[data-testid*="trust"]',
   '[data-testid="forked-from-banner"]',
   '[data-testid="custom-window-controls"]'
 ].join(', ');
@@ -448,7 +452,7 @@ function isProtectedNativeHomeNode(
     if (typeof el.querySelector === 'function') {
       if (el.querySelector(CONVERSATION_TURN_SELECTOR)) return true;
       if (el.querySelector(WALLPAPER_PROTECT_SELECTOR)) return true;
-      if (el.querySelector('header, [role="banner"], [data-testid="forked-from-banner"], [data-testid="custom-window-controls"]')) {
+      if (el.querySelector('header, [role="banner"], [role="alert"], [role="status"], [data-testid*="restricted"], [data-testid*="trust"], [data-testid="forked-from-banner"], [data-testid="custom-window-controls"]')) {
         return true;
       }
     }
@@ -604,7 +608,7 @@ export function formatTokenBookMetaphor(totalTokens: number, english = isCdpEngl
 export function isUntitledConversationTitle(raw?: string | null): boolean {
   const clean = (raw || '').trim();
   if (!clean) return true;
-  return /^(?:untitled(?:\s+conversation|\s+chat)?|new\s+(?:conversation|chat)|未命名(?:对话|会话|對話|會話)?|新(?:对话|会话|對話|會話))$/i.test(
+  return /^(?:untitled(?:\s+conversation|\s+chat)?|new\s+(?:conversation|chat)|未命名(?:对话|会话|對話|會話)?|新(?:建|增)?(?:对话|会话|聊天|對話|會話))$/i.test(
     clean
   );
 }

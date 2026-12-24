@@ -1103,7 +1103,7 @@ abstract class BaseAuroraOverlay {
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     this.isDark =
       opts.themeMode === 'host'
-        ? !document.body.classList.contains('theme-light')
+        ? resolveLiveHostDarkness(document)
         : !isLightPrismTheme(opts.themeMode);
     this.breathing = opts.auroraBreathing !== false;
     this.strokeScale = Math.max(0.5, Math.min(2, (typeof opts.auroraStrokeWidth === 'number' && Number.isFinite(opts.auroraStrokeWidth) ? opts.auroraStrokeWidth : 2) / 2));
@@ -1192,7 +1192,7 @@ abstract class BaseAuroraOverlay {
     this.opts = { ...this.opts, ...opts };
     this.isDark =
       this.opts.themeMode === 'host'
-        ? !document.body.classList.contains('theme-light')
+        ? resolveLiveHostDarkness(document)
         : !isLightPrismTheme(this.opts.themeMode);
     if (opts.auroraBreathing !== undefined) {
       this.breathing = opts.auroraBreathing !== false;
@@ -3578,20 +3578,30 @@ function inferThemeModeFromCssText(cssText: string): 'dark' | 'light' | null {
 export function detectHostPluginThemeOverlay(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): HostPluginThemeOverlayState {
   if (!doc) return { active: false, mode: null };
   const detectHostWallpaper = (): boolean => {
-    const sel =
-      '[data-testid*="wallpaper"]:not([id^="agy-prism-"]), [data-wallpaper]:not([id^="agy-prism-"]), img[class*="wallpaper"]:not([id^="agy-prism-"]), img[src^="data:image/svg+xml"][class*="object-cover"]:not([id^="agy-prism-"])';
+    const sel = [
+      '[data-testid*="wallpaper"]:not([id^="agy-prism-"])',
+      '[data-wallpaper]:not([id^="agy-prism-"])',
+      'img[class*="wallpaper"]:not([id^="agy-prism-"])',
+      'img[src*="wallpaper" i]:not([id^="agy-prism-"])',
+      '[style*="background-image"][class*="wallpaper" i]:not([id^="agy-prism-"])',
+      'img[src^="data:image/"][class*="object-cover"]:not([id^="agy-prism-"])',
+      'img[src^="blob:"][class*="object-cover"]:not([id^="agy-prism-"])',
+      'img[src^="file://"][class*="object-cover"]:not([id^="agy-prism-"])'
+    ].join(', ');
+    const isMessageContentImg = (el: Element): boolean =>
+      Boolean(el.closest?.('[data-testid="user-message"], [data-testid="assistant-message"], [data-testid="agent-response"], article'));
     try {
       if (typeof doc.querySelectorAll === 'function') {
         const list = doc.querySelectorAll(sel);
         for (let i = 0; i < list.length; i += 1) {
           const el = list[i];
-          if (el && !el.closest?.('[id^="agy-prism-"]')) return true;
+          if (el && !el.closest?.('[id^="agy-prism-"]') && !isMessageContentImg(el)) return true;
         }
         return false;
       }
       if (typeof doc.querySelector === 'function') {
         const el = doc.querySelector(sel);
-        return Boolean(el && !el.closest?.('[id^="agy-prism-"]'));
+        return Boolean(el && !el.closest?.('[id^="agy-prism-"]') && !isMessageContentImg(el));
       }
       return false;
     } catch {
@@ -3628,8 +3638,8 @@ export function detectHostPluginThemeOverlay(doc: Document | null | undefined = 
         !idMatches &&
         text.length > 0 &&
         text.length < 48_000 &&
-        /--home-glow\s*:/.test(text) &&
-        /--background\s*:/.test(text);
+        /--background\s*:/.test(text) &&
+        /--(?:home-glow|foreground|primary|card|sidebar)\s*:/.test(text);
       if (idMatches || isOfficialThemeSeedStyle || (overlayAttr && overlayAttr !== 'false' && overlayAttr !== '0')) {
         const modeAttr = (node.getAttribute?.('data-mode') || node.getAttribute?.('data-theme-mode') || '').trim().toLowerCase();
         const mode =
@@ -3644,6 +3654,63 @@ export function detectHostPluginThemeOverlay(doc: Document | null | undefined = 
     return { active: true, mode: null, hasWallpaper: true };
   }
   return { active: false, mode: null };
+}
+
+/** 探测宿主是否开启 Strong Contrast / 高对比度模式（含根属性、类名与 prefers-contrast: more）。 */
+export function detectHostStrongContrast(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): boolean {
+  if (doc) {
+    const roots = [doc.documentElement, doc.body].filter(Boolean) as Element[];
+    for (const root of roots) {
+      const strongAttr = (root.getAttribute?.('data-strong-contrast') || '').trim().toLowerCase();
+      if (strongAttr === 'true' || strongAttr === '1' || strongAttr === 'on' || strongAttr === 'strong') return true;
+      const contrastAttr = (root.getAttribute?.('data-contrast') || '').trim().toLowerCase();
+      if (contrastAttr === 'strong' || contrastAttr === 'high' || contrastAttr === 'more') return true;
+      const cls = typeof root.className === 'string' ? root.className : '';
+      if (/\b(?:strong-contrast|high-contrast|theme-strong-contrast|contrast-more)\b/i.test(cls)) return true;
+    }
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      if (window.matchMedia('(prefers-contrast: more)').matches) return true;
+    }
+  } catch {
+    // 忽略测试环境 matchMedia 缺失
+  }
+  return false;
+}
+
+/** 结合当前实时 DOM、插件主题覆盖层与计算样式判断宿主实际暗亮态，取代裸 `.theme-light` 判断。 */
+function resolveLiveHostDarkness(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): boolean {
+  if (!doc) return true;
+  const htmlEl = doc.documentElement;
+  const bodyEl = doc.body;
+  let computedBgColor: string | null = null;
+  let colorScheme: string | null = null;
+  let computedBgVar: string | null = null;
+  try {
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      if (bodyEl) {
+        const bcs = window.getComputedStyle(bodyEl);
+        computedBgColor = bcs?.backgroundColor || null;
+        colorScheme = bcs?.colorScheme || null;
+      }
+      if (htmlEl) {
+        const hcs = window.getComputedStyle(htmlEl);
+        computedBgVar = hcs?.getPropertyValue?.('--background')?.trim() || null;
+      }
+    }
+  } catch {
+    // 忽略测试环境 getComputedStyle 异常
+  }
+  return resolveHostColorDarkness({
+    bodyClasses: bodyEl?.classList ? Array.from(bodyEl.classList) : [],
+    htmlClasses: htmlEl?.classList ? Array.from(htmlEl.classList) : [],
+    htmlDataTheme: htmlEl?.getAttribute?.('data-theme') || null,
+    colorScheme,
+    computedBgColor,
+    computedBgVar,
+    pluginOverlay: detectHostPluginThemeOverlay(doc)
+  });
 }
 
 /** 结合宿主类名、插件主题覆盖层与计算背景亮度判定当前实际暗亮态，防止覆盖层只改变量不改类导致浮层反色。 */
@@ -3725,8 +3792,9 @@ export function buildFullHostThemeCss(
   themeMode: PrismThemeMode,
   accentPreset: PrismAccentPreset | undefined,
   enableHostTheme: boolean,
-  visualOpts?: { cornerStyle?: PrismCornerStyle; ambientIntensity?: PrismAmbientIntensity; isDark?: boolean }
+  visualOpts?: { cornerStyle?: PrismCornerStyle; ambientIntensity?: PrismAmbientIntensity; isDark?: boolean; strongContrast?: boolean }
 ): string {
+  const strongContrast = Boolean(visualOpts?.strongContrast);
   const effectiveDark = themeMode === 'host'
     ? (visualOpts?.isDark ?? true)
     : (HOST_THEMES[themeMode]?.isDark ?? true);
@@ -3823,15 +3891,15 @@ export function buildFullHostThemeCss(
       --sidebar-muted: ${t.sidebarMuted} !important;
       --content: ${t.content} !important;
       --card: ${t.card} !important;
-      --card-border: ${t.cardBorder} !important;
-      --border: ${t.border} !important;
+      ${strongContrast ? '' : `--card-border: ${t.cardBorder} !important;`}
+      ${strongContrast ? '' : `--border: ${t.border} !important;`}
       --shell: ${t.shell} !important;
       --glass: ${t.glass} !important;
       --popover: ${t.glass} !important;
       --popover-foreground: ${t.foreground} !important;
       --accent: ${t.isDark ? t.onyxRaised : t.secondary} !important;
       --accent-foreground: ${t.foreground} !important;
-      --glass-border: ${t.glassBorder} !important;
+      ${strongContrast ? '' : `--glass-border: ${t.glassBorder} !important;`}
       --glass-highlight: ${t.glassHighlight} !important;
       --scrim: ${t.scrim} !important;
       --onyx-frame: ${t.onyxFrame} !important;
@@ -3871,19 +3939,19 @@ export function buildFullHostThemeCss(
 
     .surface-composer-card {
       background-color: ${t.composerBg} !important;
-      border-color: ${t.composerBorder} !important;
+      ${strongContrast ? '' : `border-color: ${t.composerBorder} !important;`}
       border-radius: ${corners.xl} !important;
       box-shadow: ${t.flat || ambientScale <= 0.01 ? 'none' : `0 10px 28px rgba(0, 0, 0, ${t.isDark ? (0.32 * ambientScale).toFixed(2) : (0.07 * ambientScale).toFixed(2)}), inset 0 1px 0 rgba(255, 255, 255, ${t.isDark ? (0.06 * ambientScale).toFixed(3) : (0.65 * ambientScale).toFixed(2)})`} !important;
       transition: border-color 180ms ease, box-shadow 200ms ease !important;
     }
     .surface-composer-card:focus-within {
-      border-color: ${t.composerFocusBorder} !important;
+      ${strongContrast ? '' : `border-color: ${t.composerFocusBorder} !important;`}
       box-shadow: ${t.flat || ambientScale <= 0.01 ? `0 0 0 1px ${t.composerFocusBorder}` : `0 0 0 1px rgba(${accent.rgb}, ${focusAlpha}), 0 12px 32px rgba(${accent.rgb}, ${t.isDark ? (0.16 * ambientScale).toFixed(3) : (0.10 * ambientScale).toFixed(3)})`} !important;
     }
 
     pre {
       background-color: ${t.codeBlockBg} !important;
-      border-color: ${t.cardBorder} !important;
+      ${strongContrast ? '' : `border-color: ${t.cardBorder} !important;`}
       border-radius: ${corners.md} !important;
     }
 
@@ -4071,7 +4139,7 @@ export class PrismInteractiveFx {
   constructor(private opts: PrismFxOptions) {
     this.isDark =
       opts.themeMode === 'host'
-        ? !document.body.classList.contains('theme-light')
+        ? resolveLiveHostDarkness(document)
         : !isLightPrismTheme(opts.themeMode);
     this.accent = this.resolveInteractiveAccent(opts, this.isDark);
     this.reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -4299,7 +4367,7 @@ export class PrismInteractiveFx {
   }): void {
     if (this.destroyed) return;
     this.opts = { ...this.opts, ...opts };
-    this.isDark = this.opts.themeMode === 'host' ? !document.body.classList.contains('theme-light') : !isLightPrismTheme(this.opts.themeMode);
+    this.isDark = this.opts.themeMode === 'host' ? resolveLiveHostDarkness(document) : !isLightPrismTheme(this.opts.themeMode);
     this.accent = this.resolveInteractiveAccent(this.opts, this.isDark);
     // 后续动画帧直接读取新配色与呼吸开关，不清空粒子、不重绑监听器，也不重建 Canvas。
     this.composerAurora.updateTheme(opts);

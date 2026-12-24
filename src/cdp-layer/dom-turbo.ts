@@ -155,7 +155,7 @@ export class ScrollAnchorGuard {
 
 const EXCLUDED = '[id^="agy-prism-"], input, textarea, [contenteditable], [data-lexical-editor], [data-testid="agent-input-box"], .surface-composer-card';
 const INLINE_WIDGET_PROTECTED_SELECTOR =
-  'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="inline-app"], [data-testid*="agent-embed"], [data-testid*="plugin-card"], [data-testid*="elicitation"], [data-testid*="ask-question"], [data-testid*="question-card"], [data-testid*="tool-approval"]';
+  'iframe, agent-embed, [data-testid*="inline-widget"], [data-testid*="interactive-widget"], [data-testid*="mcp-app"], [data-testid*="inline-app"], [data-testid*="agent-embed"], [data-testid*="plugin-card"], [data-testid*="elicitation"], [data-testid*="ask-question"], [data-testid*="question-card"], [data-testid*="tool-approval"], [data-testid*="external-image"], [data-testid*="image-placeholder"], [data-testid*="click-to-load"], [data-external-image]';
 const NATIVE_SCROLL_BOTTOM_SELECTOR = buildHostSelector('scrollBottomButton');
 const NATIVE_SCROLL_TOP_SELECTOR = buildHostSelector('scrollTopButton');
 const HOST_STRICT_MODAL_SELECTOR = 'dialog[open], [aria-modal="true"], [data-testid*="command-palette"], [data-testid*="settings-dialog"]';

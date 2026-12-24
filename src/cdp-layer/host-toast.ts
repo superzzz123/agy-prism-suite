@@ -4,7 +4,7 @@
 
 import type { PrismAccentPreset, PrismMotionLevel } from '../shared/types.js';
 import { resolveAccentPalette } from './prism-fx.js';
-import { buildHostSelector, detectForkedBannerBottom } from './host-selectors.js';
+import { buildHostSelector, detectForkedBannerBottom, detectRestrictedModeBannerBottom } from './host-selectors.js';
 import { cdpT } from '../i18n/cdp-i18n.js';
 
 export const TOAST_HOST_ID = 'agy-prism-l2-toast';
@@ -192,6 +192,10 @@ function detectHostHeaderBottom(): number | null {
   const forkedBottom = detectForkedBannerBottom(document);
   if (forkedBottom !== null && (bestBottom === null || forkedBottom > bestBottom)) {
     bestBottom = forkedBottom;
+  }
+  const restrictedBottom = detectRestrictedModeBannerBottom(document);
+  if (restrictedBottom !== null && (bestBottom === null || restrictedBottom > bestBottom)) {
+    bestBottom = restrictedBottom;
   }
   return bestBottom;
 }

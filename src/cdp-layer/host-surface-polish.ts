@@ -22,6 +22,7 @@ export interface SurfacePolishOptions {
   bubbleStyle?: PrismBubbleStyle;
   motionLevel?: PrismMotionLevel;
   lowSpecNoBlurMode?: boolean;
+  strongContrast?: boolean;
 }
 
 let cachedNoiseUri: string | null = null;
@@ -96,6 +97,7 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
   const ambientRaw = typeof opts.ambientIntensity === 'number' ? opts.ambientIntensity : 70;
   const ambient = Math.max(0, Math.min(1, ambientRaw / 100));
   const motionOff = opts.motionLevel === 'off';
+  const strongContrast = Boolean(opts.strongContrast);
   const bubbleStyle = opts.bubbleStyle || 'subtle';
 
   const sheenTop = opts.isDark
@@ -156,7 +158,9 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       button[data-testid="stop-button"],
       button[aria-label*="Stop execution" i],
       button[aria-label*="停止执行"],
-      button[aria-label*="停止執行"] {
+      button[aria-label*="停止執行"],
+      button[aria-label*="停止生成"],
+      button[aria-label*="中止"] {
         box-shadow: 0 0 0 1.5px rgba(244, 63, 94, 0.55) !important;
       }
     `
@@ -168,14 +172,18 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       button[data-testid="stop-button"],
       button[aria-label*="Stop execution" i],
       button[aria-label*="停止执行"],
-      button[aria-label*="停止執行"] {
+      button[aria-label*="停止執行"],
+      button[aria-label*="停止生成"],
+      button[aria-label*="中止"] {
         position: relative;
         isolation: isolate;
       }
       button[data-testid="stop-button"]::after,
       button[aria-label*="Stop execution" i]::after,
       button[aria-label*="停止执行"]::after,
-      button[aria-label*="停止執行"]::after {
+      button[aria-label*="停止執行"]::after,
+      button[aria-label*="停止生成"]::after,
+      button[aria-label*="中止"]::after {
         content: "";
         position: absolute;
         inset: -2px;
@@ -191,22 +199,17 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       }
     `;
 
-  return `
-    /* ===== Smoked Obsidian 纯 CSS 组件精修层（零全局实时模糊开销） ===== */
-    /* 1. 全界面等宽数字稳定性与 CJK 排印微调 */
-    [data-testid="conversation-view"],
-    [data-testid="conversation-list-sidebar"] {
-      font-variant-numeric: tabular-nums;
-      -webkit-font-smoothing: antialiased;
+  const borderWeakeningCss = strongContrast
+    ? `
+    [data-testid="changed-files-card"],
+    [data-testid="tool-group-collapsible"] {
+      border-radius: ${corners.md};
     }
-
-    /* 2. 烟熏切面卡片（实底 + 174° 斜向光泽 + 1px 顶缘高光 + 静态蓝噪纹） */
-    .surface-composer-card,
-    [data-testid="agent-input-box"] {
-      ${noiseCss}
+    [data-testid="step-plan-chip"] {
+      border-radius: ${corners.sm};
     }
-
-    /* 3. 去双框工艺：收敛工具变更卡与折叠工具组的冗余套娃边框（worked-for-collapsible 原生无框且与相邻 step-plan-chip 布局盒水平交叠，不可附加外框） */
+    `
+    : `
     [data-testid="changed-files-card"],
     [data-testid="tool-group-collapsible"] {
       border-radius: ${corners.md};
@@ -228,6 +231,25 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       height: 1px;
       background: linear-gradient(90deg, transparent, ${hairBorder} 18%, ${hairBorder} 82%, transparent);
     }
+    `;
+
+  return `
+    /* ===== Smoked Obsidian 纯 CSS 组件精修层（零全局实时模糊开销） ===== */
+    /* 1. 全界面等宽数字稳定性与 CJK 排印微调 */
+    [data-testid="conversation-view"],
+    [data-testid="conversation-list-sidebar"] {
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 2. 烟熏切面卡片（实底 + 174° 斜向光泽 + 1px 顶缘高光 + 静态蓝噪纹） */
+    .surface-composer-card,
+    [data-testid="agent-input-box"] {
+      ${noiseCss}
+    }
+
+    /* 3. 去双框工艺：收敛工具变更卡与折叠工具组的冗余套娃边框（Strong Contrast 下自动保留原生高对比边框） */
+    ${borderWeakeningCss}
 
     /* 5. 用户消息气泡风格（subtle / prism 棱镜镂空细边 / aurora 极光） */
     ${userBubbleCss}
@@ -293,7 +315,9 @@ export function buildHostSurfacePolishCss(opts: SurfacePolishOptions): string {
       button[data-testid="stop-button"]::after,
       button[aria-label*="Stop execution" i]::after,
       button[aria-label*="停止执行"]::after,
-      button[aria-label*="停止執行"]::after {
+      button[aria-label*="停止執行"]::after,
+      button[aria-label*="停止生成"]::after,
+      button[aria-label*="中止"]::after {
         animation: none !important;
       }
     }
