@@ -147,16 +147,22 @@ import {
   resolveDraftRestorePreview
 } from './composer-enhancements.js';
 import {
+  COMPACT_REPOS_POPOVER_MAX_HEIGHT,
   UNIFIED_POPOVER_HEIGHT,
   buildFallbackWorkspaces,
   buildStandalonePopoverCss,
   fmtCost,
   fmtNum,
   getPopoverWidth,
+  renderBranchDetailOverlayHtml,
+  renderBranchFooterInspectorHtml,
   renderBranchListContentHtml,
   renderPopoverBodyHtml,
   updatePopoverLiveCounters,
+  type BranchDisplayRowItem,
   type BranchScopeFilter,
+  type BranchSortMode,
+  type BranchSubMenuKind,
   type HeatmapMetric,
   type PopKind,
   type RepoBranchViewState,
@@ -3122,11 +3128,14 @@ function bootstrapLayer2(): void {
     activeRepoPath: null,
     query: '',
     scope: 'all',
+    sortMode: 'recent',
+    openMenu: '',
+    detailOpen: false,
     loading: false,
     fetching: false,
     switchingRef: null,
-    selectedIndex: 0,
-    renderLimit: 80,
+    selectedIndex: 1,
+    renderLimit: 120,
     data: null,
     error: '',
     banner: null
@@ -5182,11 +5191,14 @@ function bootstrapLayer2(): void {
 
       if (res?.ok) {
         branchListCache.set(repoPath, res);
+        const hadData = branchViewState.data?.repoPath === repoPath;
+        const defaultIdx = !branchViewState.query.trim() && res.branches.length > 1 && res.branches[0]?.isCurrent ? 1 : 0;
         branchViewState = {
           ...branchViewState,
           data: res,
           loading: false,
-          error: ''
+          error: '',
+          ...(!hadData ? { selectedIndex: defaultIdx } : {})
         };
       } else {
         branchViewState = {
@@ -5279,8 +5291,11 @@ function bootstrapLayer2(): void {
         branchViewState = {
           ...branchViewState,
           query: '',
-          selectedIndex: 0,
-          renderLimit: 80,
+          scope: 'all',
+          openMenu: '',
+          detailOpen: false,
+          selectedIndex: res.branchList?.branches && res.branchList.branches.length > 1 && res.branchList.branches[0]?.isCurrent ? 1 : 0,
+          renderLimit: 120,
           switchingRef: null,
           data: res.branchList?.ok ? res.branchList : branchViewState.data,
           banner: {
@@ -5386,12 +5401,25 @@ function bootstrapLayer2(): void {
       const boxRect = composerBox ? composerBox.getBoundingClientRect() : anchorHostEl.getBoundingClientRect();
       const panelW = Math.min(getPopoverWidth(openPopoverKind), window.innerWidth - 24);
 
-      // 三个独立弹框统一等宽、等高且水平统一对齐对话框居中，切换时外框尺寸与位置零跳动，高度足以容纳全部内容且零外层上下滚动条
-      const desiredLeft = boxRect.left + (boxRect.width - panelW) * 0.5;
+      const isCompactReposPop = openPopoverKind === 'repos';
+      const gitPillEl = isCompactReposPop
+        ? anchorHostEl.shadowRoot?.querySelector<HTMLElement>('.unit-git:not(.is-user-hidden)') || null
+        : null;
+      const gitPillRect = gitPillEl ? gitPillEl.getBoundingClientRect() : null;
+      const useGitAnchor = Boolean(gitPillRect && gitPillRect.width > 0 && gitPillRect.height > 0);
+      // 仓库与分支浮层（408×416）右对齐紧贴底栏 ⑂ main 胶囊上方 8px 并按结果数量自顶向下收缩；其余 4 弹框保持 616×560 居中对齐
+      const desiredLeft = isCompactReposPop
+        ? (useGitAnchor ? gitPillRect!.right : boxRect.right - 14) - panelW
+        : boxRect.left + (boxRect.width - panelW) * 0.5;
       const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, desiredLeft));
-      const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
-      const maxAvailH = Math.max(320, Math.min(window.innerHeight - 24, boxRect.top - 14));
-      const panelH = Math.min(UNIFIED_POPOVER_HEIGHT, maxAvailH);
+      const anchorTop = isCompactReposPop && useGitAnchor ? gitPillRect!.top : boxRect.top;
+      const bottom = Math.max(12, window.innerHeight - anchorTop + (isCompactReposPop ? 8 : 10));
+      const maxAvailH = Math.max(240, Math.min(window.innerHeight - 24, anchorTop - 14));
+      const panelH = Math.min(
+        isCompactReposPop ? COMPACT_REPOS_POPOVER_MAX_HEIGHT : UNIFIED_POPOVER_HEIGHT,
+        maxAvailH
+      );
+      const panelHeightRule = isCompactReposPop ? `max-height:${panelH}px;` : `height:${panelH}px;`;
 
       const effectiveBranchRepoPath = openPopoverKind === 'repos' ? resolveEffectiveBranchRepoPath() : null;
       const bodyHtml = renderPopoverBodyHtml({
@@ -5433,14 +5461,14 @@ function bootstrapLayer2(): void {
       const prevBranchSelStart = prevBranchSearchFocused ? prevBranchSearchEl?.selectionStart ?? null : null;
       const prevBranchSelEnd = prevBranchSearchFocused ? prevBranchSearchEl?.selectionEnd ?? null : null;
       const prevBranchScrollTop =
-        openPopoverKind === 'repos' ? shadow.querySelector<HTMLElement>('.cv-br-list')?.scrollTop ?? 0 : 0;
+        openPopoverKind === 'repos' ? shadow.querySelector<HTMLElement>('.cv-br-results')?.scrollTop ?? 0 : 0;
 
       popoverViz?.destroy();
       popoverViz = null;
 
       shadow.innerHTML = `
         <style>${buildStandalonePopoverCss(isDark, openPopoverKind, CFG.themeMode)}</style>
-        <section class="cv-panel" data-pop-kind="${openPopoverKind}" style="left:${left}px;bottom:${bottom}px;height:${panelH}px;" role="dialog">
+        <section class="cv-panel" data-pop-kind="${openPopoverKind}" style="left:${left}px;bottom:${bottom}px;${panelHeightRule}" role="dialog">
           <div class="cv-body">${bodyHtml}</div>
         </section>
       `;
@@ -5622,12 +5650,13 @@ function bootstrapLayer2(): void {
       });
       shadow.querySelector('[data-act="close"]')?.addEventListener('click', () => closePopover());
 
-      // 仓库与文件夹弹框：一键复制分支 / 路径 / 全部摘要、文件管理器打开、本地即时筛选及分支检索切换
+      // 仓库与分支紧凑浮层（408×416）：悬停实时提交详情、单行高密度检索、收纳子菜单与全快捷键
       if (openPopoverKind === 'repos') {
         const copiedBtnTimers = new WeakMap<HTMLButtonElement, number>();
         const COPIED_CHECK_SVG =
-          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
-        const flashCopiedBtn = (btn: HTMLButtonElement) => {
+          '<svg class="cv-br-svg" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>';
+        const flashCopiedBtn = (btn: HTMLButtonElement | null) => {
+          if (!btn) return;
           const isIcon = btn.dataset.iconBtn === '1';
           const prevTimer = copiedBtnTimers.get(btn);
           if (prevTimer !== undefined) window.clearTimeout(prevTimer);
@@ -5653,7 +5682,7 @@ function bootstrapLayer2(): void {
           }, 1400);
           copiedBtnTimers.set(btn, nextTimer);
         };
-        const copyWithFeedback = async (btn: HTMLButtonElement, text: string, message: string) => {
+        const copyWithFeedback = async (btn: HTMLButtonElement | null, text: string, message: string) => {
           const res = await window.__agyPrismLayer2RunAction?.({
             type: 'copy_clipboard_text',
             text,
@@ -5663,10 +5692,63 @@ function bootstrapLayer2(): void {
             flashCopiedBtn(btn);
           }
         };
+
+        const popupRoot = shadow.querySelector<HTMLElement>('.cv-br-popup');
+        const syncMenuVisibility = () => {
+          const openM = branchViewState.openMenu || '';
+          for (const panel of shadow.querySelectorAll<HTMLElement>('[data-br-menu-panel]')) {
+            panel.hidden = panel.dataset.brMenuPanel !== openM;
+          }
+          for (const trig of shadow.querySelectorAll<HTMLElement>('[data-branch-menu]')) {
+            trig.classList.toggle('is-open', trig.dataset.branchMenu === openM);
+          }
+        };
+        const dismissOverlays = () => {
+          let changed = false;
+          if (branchViewState.openMenu) {
+            branchViewState.openMenu = '';
+            syncMenuVisibility();
+            changed = true;
+          }
+          if (branchViewState.detailOpen) {
+            branchViewState.detailOpen = false;
+            popupRoot?.classList.remove('has-detail');
+            const slot = shadow.querySelector<HTMLElement>('[data-branch-detail-slot]');
+            if (slot) slot.innerHTML = '';
+            changed = true;
+          }
+          return changed;
+        };
+
+        for (const menuBtn of shadow.querySelectorAll<HTMLButtonElement>('[data-branch-menu]')) {
+          menuBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const targetMenu = (menuBtn.dataset.branchMenu || '') as BranchSubMenuKind;
+            const nextMenu: BranchSubMenuKind = branchViewState.openMenu === targetMenu ? '' : targetMenu;
+            branchViewState.openMenu = nextMenu;
+            if (nextMenu && branchViewState.detailOpen) {
+              branchViewState.detailOpen = false;
+              const slot = shadow.querySelector<HTMLElement>('[data-branch-detail-slot]');
+              if (slot) slot.innerHTML = '';
+            }
+            syncMenuVisibility();
+          });
+        }
+
+        popupRoot?.addEventListener('click', (ev) => {
+          const targetEl = ev.target as HTMLElement | null;
+          if (!targetEl) return;
+          if (!targetEl.closest('[data-br-menu-panel], [data-branch-menu], .cv-br-detail-box, [data-branch-toggle-detail]')) {
+            dismissOverlays();
+          }
+        });
+
         for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-branch]')) {
-          btn.addEventListener('click', () => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
             const branch = btn.dataset.repoCopyBranch || '';
             if (!branch) return;
+            dismissOverlays();
             void copyWithFeedback(
               btn,
               branch,
@@ -5675,9 +5757,11 @@ function bootstrapLayer2(): void {
           });
         }
         for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-copy-path]')) {
-          btn.addEventListener('click', () => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
             const filePath = btn.dataset.repoCopyPath || '';
             if (!filePath) return;
+            dismissOverlays();
             void copyWithFeedback(
               btn,
               filePath,
@@ -5690,13 +5774,16 @@ function bootstrapLayer2(): void {
             ev.stopPropagation();
             const filePath = btn.dataset.repoReveal || '';
             if (!filePath || typeof window.__agyPrismLayer2Bridge !== 'function') return;
+            dismissOverlays();
             window.__agyPrismLayer2Bridge(
               JSON.stringify({ docGen: CFG.docGen, type: 'open_local_file', filePath, reveal: true })
             );
           });
         }
-        for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-repo-open-branches]')) {
+        for (const btn of shadow.querySelectorAll<HTMLElement>('[data-repo-open-branches]')) {
           btn.addEventListener('click', (ev) => {
+            const targetEl = ev.target as HTMLElement | null;
+            if (targetEl?.closest('[data-repo-copy-branch], [data-repo-copy-path], [data-repo-reveal]')) return;
             ev.stopPropagation();
             const repoPath = btn.dataset.repoOpenBranches || '';
             if (repoPath) openRepoBranchSwitcher(repoPath);
@@ -5717,185 +5804,388 @@ function bootstrapLayer2(): void {
             cdpT('已复制 {n} 个文件夹与分支清单', 'Copied {n} folders & branches', { n: list.length })
           );
         });
+
+        // 多仓库紧凑列表筛选与悬停实时路径预览
         const filterInput = shadow.querySelector<HTMLInputElement>('[data-repo-filter]');
         const repoListEl = shadow.querySelector<HTMLElement>('.cv-repo-list');
         const filterEmptyEl = shadow.querySelector<HTMLElement>('[data-repo-filter-empty]');
-        if (filterInput) {
-          const rows = [...shadow.querySelectorAll<HTMLElement>('.cv-repo-row')];
-          const applyRepoFilter = () => {
-            const q = filterInput.value.trim().toLowerCase();
-            let visibleRows = 0;
-            for (const row of rows) {
-              const hay = row.dataset.repoSearch || '';
-              const matched = !q || hay.includes(q);
-              row.style.display = matched ? '' : 'none';
-              if (matched) visibleRows += 1;
+        const repoFootEl = shadow.querySelector<HTMLButtonElement>('[data-repo-foot]');
+        const repoFootPathEl = shadow.querySelector<HTMLElement>('[data-repo-foot-path]');
+        if (repoListEl) {
+          const repoRows = [...repoListEl.querySelectorAll<HTMLElement>('.cv-repo-row')];
+          const setActiveRepoRow = (targetRow: HTMLElement) => {
+            for (const row of repoRows) {
+              const on = row === targetRow;
+              row.classList.toggle('is-selected', on);
+              row.setAttribute('aria-selected', on ? 'true' : 'false');
             }
-            if (filterEmptyEl) filterEmptyEl.style.display = q && visibleRows === 0 ? '' : 'none';
+            const p = targetRow.dataset.repoPath || '';
+            const openPath = targetRow.dataset.repoOpenBranches || '';
+            if (repoFootPathEl && p) {
+              repoFootPathEl.textContent = p
+                .replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+                .replace(/^\/home\/[^/]+(?=\/|$)/, '~')
+                .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~');
+            }
+            if (repoFootEl) {
+              if (openPath) {
+                repoFootEl.dataset.repoOpenBranches = openPath;
+                delete repoFootEl.dataset.repoReveal;
+              } else if (p) {
+                delete repoFootEl.dataset.repoOpenBranches;
+                repoFootEl.dataset.repoReveal = p;
+              }
+            }
           };
-          if (prevRepoFilterVal) {
-            filterInput.value = prevRepoFilterVal;
-            applyRepoFilter();
-          }
-          if (prevRepoFilterFocused) {
-            filterInput.focus();
-            if (prevRepoSelStart !== null && prevRepoSelEnd !== null) {
-              try { filterInput.setSelectionRange(prevRepoSelStart, prevRepoSelEnd); } catch { /* ignore */ }
+          let lastRepoHoverX = -1;
+          let lastRepoHoverY = -1;
+          repoListEl.addEventListener('pointermove', (ev) => {
+            if (ev.pointerType === 'touch' || ev.buttons) return;
+            if (ev.clientX === lastRepoHoverX && ev.clientY === lastRepoHoverY) return;
+            lastRepoHoverX = ev.clientX;
+            lastRepoHoverY = ev.clientY;
+            if (branchViewState.openMenu) return;
+            const row = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.cv-repo-row');
+            if (row && row.style.display !== 'none') setActiveRepoRow(row);
+          });
+          if (filterInput) {
+            const applyRepoFilter = () => {
+              const q = filterInput.value.trim().toLowerCase();
+              let visibleRows = 0;
+              let firstVisible: HTMLElement | null = null;
+              for (const row of repoRows) {
+                const hay = row.dataset.repoSearch || '';
+                const matched = !q || hay.includes(q);
+                row.style.display = matched ? '' : 'none';
+                if (matched) {
+                  visibleRows += 1;
+                  if (!firstVisible) firstVisible = row;
+                }
+              }
+              if (firstVisible) setActiveRepoRow(firstVisible);
+              if (filterEmptyEl) filterEmptyEl.style.display = q && visibleRows === 0 ? '' : 'none';
+            };
+            if (prevRepoFilterVal) {
+              filterInput.value = prevRepoFilterVal;
+              applyRepoFilter();
             }
+            if (prevRepoFilterFocused || branchAutoFocusPending) {
+              branchAutoFocusPending = false;
+              filterInput.focus();
+              if (prevRepoFilterFocused && prevRepoSelStart !== null && prevRepoSelEnd !== null) {
+                try { filterInput.setSelectionRange(prevRepoSelStart, prevRepoSelEnd); } catch { /* ignore */ }
+              }
+            }
+            filterInput.addEventListener('input', applyRepoFilter);
+            filterInput.addEventListener('keydown', (ev) => {
+              if (ev.isComposing) return;
+              const visible = repoRows.filter((r) => r.style.display !== 'none');
+              const curIdx = Math.max(0, visible.findIndex((r) => r.classList.contains('is-selected')));
+              if (ev.key === 'ArrowDown' && visible.length > 0) {
+                ev.preventDefault();
+                const next = visible[(curIdx + 1) % visible.length];
+                setActiveRepoRow(next);
+                next.scrollIntoView({ block: 'nearest' });
+              } else if (ev.key === 'ArrowUp' && visible.length > 0) {
+                ev.preventDefault();
+                const next = visible[(curIdx - 1 + visible.length) % visible.length];
+                setActiveRepoRow(next);
+                next.scrollIntoView({ block: 'nearest' });
+              } else if (ev.key === 'Enter' && visible[curIdx]) {
+                ev.preventDefault();
+                const p = visible[curIdx].dataset.repoOpenBranches || '';
+                if (p) openRepoBranchSwitcher(p);
+              } else if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (dismissOverlays()) return;
+                if (filterInput.value) {
+                  filterInput.value = '';
+                  applyRepoFilter();
+                } else {
+                  closePopover();
+                }
+              }
+            });
           }
-          filterInput.addEventListener('input', applyRepoFilter);
-        }
-        if (repoListEl && prevRepoScrollTop > 0) {
-          repoListEl.scrollTop = prevRepoScrollTop;
+          if (prevRepoScrollTop > 0) repoListEl.scrollTop = prevRepoScrollTop;
         }
 
-        // 分支检索与切换视图交互绑定
+        // 28px 单行高密度分支切换器交互绑定
         const activeBranchRepoPath = effectiveBranchRepoPath;
         if (activeBranchRepoPath) {
           const branchListEl = shadow.querySelector<HTMLElement>('[data-branch-list]');
+          const branchFooterEl = shadow.querySelector<HTMLElement>('[data-branch-footer]');
+          const branchDetailSlotEl = shadow.querySelector<HTMLElement>('[data-branch-detail-slot]');
+          const branchSearchBoxEl = shadow.querySelector<HTMLElement>('.cv-br-searchbox');
           const branchSearchEl = shadow.querySelector<HTMLInputElement>('[data-branch-search]');
           const branchClearBtn = shadow.querySelector<HTMLButtonElement>('[data-branch-clear-search]');
-          const branchMatchMetaEl = shadow.querySelector<HTMLElement>('[data-branch-match-meta]');
+          const branchEscBtn = shadow.querySelector<HTMLButtonElement>('.cv-br-esc');
+
+          const getCurrentRepoData = () =>
+            branchViewState.data && branchViewState.data.repoPath === activeBranchRepoPath
+              ? branchViewState.data
+              : null;
+          const getCurrentBranchFallback = () =>
+            getCurrentRepoData()?.currentBranch ||
+            buildFallbackWorkspaces(telemetry?.gitContext).find((w) => w.path === activeBranchRepoPath)?.branch ||
+            'HEAD';
+
+          let currentDisplayItems: BranchDisplayRowItem[] = [];
+
+          const activateBranchDisplayItem = (item: BranchDisplayRowItem | undefined) => {
+            if (!item) return;
+            if (branchViewState.banner?.conflictRetry) {
+              shadow.querySelector<HTMLButtonElement>('[data-branch-autostash-switch]')?.focus();
+              return;
+            }
+            if (item.kind === 'create') {
+              void performBranchSwitch({ repoPath: activeBranchRepoPath, target: item.name, kind: 'create' });
+              return;
+            }
+            const b = item.branch;
+            if (b.occupiedByWorktreePath) {
+              if (typeof window.__agyPrismLayer2Bridge === 'function') {
+                window.__agyPrismLayer2Bridge(
+                  JSON.stringify({
+                    docGen: CFG.docGen,
+                    type: 'open_local_file',
+                    filePath: b.occupiedByWorktreePath,
+                    reveal: true
+                  })
+                );
+              }
+              return;
+            }
+            if (b.isCurrent) {
+              showHostToast(cdpT('当前已在分支 {branch}', 'Already on branch {branch}', { branch: b.name }));
+              return;
+            }
+            const data = getCurrentRepoData();
+            if (data?.status?.inProgressOp) {
+              showHostToast(
+                cdpT('请先完成或中止当前 {op} 操作', 'Complete or abort {op} first', { op: data.status.inProgressOp })
+              );
+              return;
+            }
+            void performBranchSwitch({
+              repoPath: activeBranchRepoPath,
+              target: b.name,
+              kind: b.kind
+            });
+          };
+
+          const bindDetailAndFooterEvents = () => {
+            branchFooterEl?.querySelector<HTMLButtonElement>('[data-branch-toggle-detail]')?.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              branchViewState.openMenu = '';
+              syncMenuVisibility();
+              branchViewState.detailOpen = !branchViewState.detailOpen;
+              renderDetailBoxInPlace();
+            });
+            branchFooterEl?.querySelector<HTMLButtonElement>('[data-branch-create]')?.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const newName = (ev.currentTarget as HTMLButtonElement).dataset.branchCreate || '';
+              if (newName) void performBranchSwitch({ repoPath: activeBranchRepoPath, target: newName, kind: 'create' });
+            });
+            if (branchDetailSlotEl) {
+              branchDetailSlotEl.querySelector<HTMLButtonElement>('[data-branch-close-detail]')?.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                branchViewState.detailOpen = false;
+                branchDetailSlotEl.innerHTML = '';
+                branchSearchEl?.focus();
+              });
+              for (const btn of branchDetailSlotEl.querySelectorAll<HTMLButtonElement>('[data-branch-copy]')) {
+                btn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  const text = btn.dataset.branchCopy || '';
+                  if (text) void copyWithFeedback(btn, text, cdpT('已复制：{text}', 'Copied: {text}', { text }));
+                });
+              }
+              for (const btn of branchDetailSlotEl.querySelectorAll<HTMLButtonElement>('[data-repo-reveal]')) {
+                btn.addEventListener('click', (ev) => {
+                  ev.stopPropagation();
+                  const filePath = btn.dataset.repoReveal || '';
+                  if (!filePath || typeof window.__agyPrismLayer2Bridge !== 'function') return;
+                  window.__agyPrismLayer2Bridge(
+                    JSON.stringify({ docGen: CFG.docGen, type: 'open_local_file', filePath, reveal: true })
+                  );
+                });
+              }
+            }
+          };
+
+          const renderDetailBoxInPlace = () => {
+            if (!branchDetailSlotEl) return;
+            const activeItem =
+              branchViewState.selectedIndex >= 0 ? currentDisplayItems[branchViewState.selectedIndex] ?? null : null;
+            popupRoot?.classList.toggle('has-detail', Boolean(branchViewState.detailOpen));
+            branchDetailSlotEl.innerHTML = branchViewState.detailOpen
+              ? renderBranchDetailOverlayHtml(activeItem, getCurrentBranchFallback())
+              : '';
+            bindDetailAndFooterEvents();
+          };
 
           const bindBranchListItemEvents = (container: ParentNode) => {
-            for (const btn of container.querySelectorAll<HTMLButtonElement>('[data-branch-copy]')) {
-              btn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                const text = btn.dataset.branchCopy || '';
-                if (!text) return;
-                void copyWithFeedback(
-                  btn,
-                  text,
-                  cdpT('已复制：{text}', 'Copied: {text}', { text })
-                );
-              });
-            }
-            for (const btn of container.querySelectorAll<HTMLButtonElement>('[data-repo-reveal]')) {
-              btn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                const filePath = btn.dataset.repoReveal || '';
-                if (!filePath || typeof window.__agyPrismLayer2Bridge !== 'function') return;
-                window.__agyPrismLayer2Bridge(
-                  JSON.stringify({ docGen: CFG.docGen, type: 'open_local_file', filePath, reveal: true })
-                );
-              });
-            }
-            for (const btn of container.querySelectorAll<HTMLButtonElement>('[data-branch-switch-target]')) {
-              btn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                const target = btn.dataset.branchSwitchTarget || '';
-                const rawKind = btn.dataset.branchSwitchKind;
-                const kind: 'local' | 'remote' = rawKind === 'remote' ? 'remote' : 'local';
-                if (target) {
-                  void performBranchSwitch({ repoPath: activeBranchRepoPath, target, kind });
+            for (const row of container.querySelectorAll<HTMLElement>('.cv-br-row[data-branch-row-idx]')) {
+              row.addEventListener('click', (ev) => {
+                if (branchViewState.openMenu || branchViewState.detailOpen) {
+                  dismissOverlays();
+                  return;
                 }
+                const idx = Number(row.dataset.branchRowIdx ?? '-1');
+                if (!Number.isInteger(idx) || idx < 0) return;
+                ev.stopPropagation();
+                branchViewState.selectedIndex = idx;
+                activateBranchDisplayItem(currentDisplayItems[idx]);
+              });
+              row.addEventListener('contextmenu', (ev) => {
+                const idx = Number(row.dataset.branchRowIdx ?? '-1');
+                const item = idx >= 0 ? currentDisplayItems[idx] : undefined;
+                if (!item || item.kind !== 'branch' || branchViewState.banner?.conflictRetry) return;
+                ev.preventDefault();
+                ev.stopPropagation();
+                branchViewState.openMenu = '';
+                syncMenuVisibility();
+                setActiveBranchIndex(idx, false);
+                branchViewState.detailOpen = true;
+                renderDetailBoxInPlace();
               });
             }
-            for (const row of container.querySelectorAll<HTMLElement>('.cv-br-row[data-branch-switchable="1"]')) {
-              row.addEventListener('click', () => {
-                const target = row.dataset.branchTarget || '';
-                const rawKind = row.dataset.branchKind;
-                const kind: 'local' | 'remote' = rawKind === 'remote' ? 'remote' : 'local';
-                if (target) {
-                  void performBranchSwitch({ repoPath: activeBranchRepoPath, target, kind });
-                }
-              });
-            }
-            container.querySelector<HTMLButtonElement>('[data-branch-create]')?.addEventListener('click', (ev) => {
-              ev.stopPropagation();
-              const btn = ev.currentTarget as HTMLButtonElement;
-              const newName = btn.dataset.branchCreate || '';
-              if (newName) {
-                void performBranchSwitch({ repoPath: activeBranchRepoPath, target: newName, kind: 'create' });
-              }
-            });
             container.querySelector<HTMLButtonElement>('[data-branch-show-more]')?.addEventListener('click', () => {
-              branchViewState.renderLimit += 80;
-              updateBranchListInPlace();
+              branchViewState.renderLimit += 120;
+              updateBranchListInPlace(true);
             });
             container.querySelector<HTMLButtonElement>('[data-branch-reload]')?.addEventListener('click', () => {
               void loadBranchesForRepo(activeBranchRepoPath, { force: true });
             });
-            container.querySelector<HTMLButtonElement>('[data-branch-clear-search]')?.addEventListener('click', () => {
-              branchViewState.query = '';
-              branchViewState.selectedIndex = 0;
-              branchViewState.renderLimit = 80;
-              if (branchSearchEl) {
-                branchSearchEl.value = '';
-                branchSearchEl.focus();
-              }
-              if (branchClearBtn) branchClearBtn.style.display = 'none';
-              updateBranchListInPlace();
-            });
           };
 
-          const updateBranchListInPlace = () => {
+          const syncCopySelectedMenuAttr = () => {
+            const copySelBtn = shadow.querySelector<HTMLButtonElement>('[data-br-menu-panel="more"] [data-branch-copy]');
+            const activeItem =
+              branchViewState.selectedIndex >= 0 ? currentDisplayItems[branchViewState.selectedIndex] ?? null : null;
+            if (copySelBtn) {
+              copySelBtn.dataset.branchCopy =
+                activeItem?.kind === 'branch' ? activeItem.branch.name : getCurrentBranchFallback();
+            }
+          };
+
+          const updateBranchListInPlace = (keepScroll = false) => {
             if (!branchListEl) return;
-            const data = branchViewState.data && branchViewState.data.repoPath === activeBranchRepoPath ? branchViewState.data : null;
-            const currentFallback =
-              data?.currentBranch ||
-              buildFallbackWorkspaces(telemetry?.gitContext).find((w) => w.path === activeBranchRepoPath)?.branch ||
-              'HEAD';
+            const prevScroll = keepScroll ? branchListEl.scrollTop : 0;
+            const data = getCurrentRepoData();
             const rendered = renderBranchListContentHtml({
               data,
               query: branchViewState.query,
               scope: branchViewState.scope,
+              sortMode: branchViewState.sortMode ?? 'recent',
               loading: branchViewState.loading,
               error: branchViewState.error,
               switchingRef: branchViewState.switchingRef,
               selectedIndex: branchViewState.selectedIndex,
               renderLimit: branchViewState.renderLimit,
-              currentBranchFallback: currentFallback
+              currentBranchFallback: getCurrentBranchFallback(),
+              pendingConflictTarget: branchViewState.banner?.conflictRetry?.target ?? null,
+              detailOpen: Boolean(branchViewState.detailOpen)
             });
+            currentDisplayItems = rendered.displayItems;
+            branchViewState.selectedIndex = rendered.resolvedActiveIndex >= 0 ? rendered.resolvedActiveIndex : 0;
             branchListEl.innerHTML = rendered.listHtml;
+            if (keepScroll) branchListEl.scrollTop = prevScroll;
             bindBranchListItemEvents(branchListEl);
-            if (branchMatchMetaEl && data) {
-              const totalAll = data.totalLocal + data.totalRemote;
-              branchMatchMetaEl.textContent = branchViewState.query.trim()
-                ? cdpT('匹配 {m} / {t}', '{m} / {t}', {
-                    m: rendered.matchedCount,
-                    t: rendered.totalInScope
-                  })
-                : cdpT('共 {t} 个分支', '{t} branches', { t: totalAll });
+            if (branchFooterEl) branchFooterEl.innerHTML = rendered.footerHtml;
+            if (branchDetailSlotEl) branchDetailSlotEl.innerHTML = rendered.detailBoxHtml;
+            bindDetailAndFooterEvents();
+            syncCopySelectedMenuAttr();
+
+            // 同步范围 Tab 动态命中计数与搜索框清空/Esc 状态
+            if (data) {
+              const cAll = shadow.querySelector<HTMLElement>('[data-branch-count="all"]');
+              const cLoc = shadow.querySelector<HTMLElement>('[data-branch-count="local"]');
+              const cRem = shadow.querySelector<HTMLElement>('[data-branch-count="remote"]');
+              if (cAll) cAll.textContent = String(rendered.scopeCounts.all);
+              if (cLoc) cLoc.textContent = String(rendered.scopeCounts.local);
+              if (cRem) cRem.textContent = String(rendered.scopeCounts.remote);
+            }
+            const hasQuery = Boolean(branchViewState.query);
+            branchSearchBoxEl?.classList.toggle('is-filled', hasQuery);
+            if (branchClearBtn) branchClearBtn.hidden = !hasQuery;
+            if (branchEscBtn) branchEscBtn.hidden = hasQuery;
+          };
+
+          const setActiveBranchIndex = (nextIdx: number, scrollIntoView: boolean) => {
+            if (!branchListEl || currentDisplayItems.length === 0) return;
+            const clamped = Math.max(0, Math.min(currentDisplayItems.length - 1, nextIdx));
+            if (clamped === branchViewState.selectedIndex) {
+              if (scrollIntoView) {
+                branchListEl.querySelector<HTMLElement>(`[data-branch-row-idx="${clamped}"]`)?.scrollIntoView({ block: 'nearest' });
+              }
+              return;
+            }
+            branchViewState.selectedIndex = clamped;
+            updateBranchListInPlace(true);
+            if (scrollIntoView) {
+              branchListEl.querySelector<HTMLElement>(`[data-branch-row-idx="${clamped}"]`)?.scrollIntoView({ block: 'nearest' });
             }
           };
 
-          const moveSelectedBranch = (delta: number) => {
-            if (!branchListEl) return;
-            const rows = [...branchListEl.querySelectorAll<HTMLElement>('.cv-br-row[data-branch-switchable="1"]')];
-            if (rows.length === 0) return;
-            const cur = Math.max(0, Math.min(rows.length - 1, branchViewState.selectedIndex));
-            const next = (cur + delta + rows.length) % rows.length;
-            branchViewState.selectedIndex = next;
-            rows.forEach((el, idx) => {
-              const active = idx === next;
-              el.classList.toggle('is-selected', active);
-              el.querySelector<HTMLElement>('.cv-br-hover-acts')?.classList.toggle('is-pinned', active);
+          // 初始化 currentDisplayItems 镜像并绑定当前已渲染元素
+          {
+            const initRendered = renderBranchListContentHtml({
+              data: getCurrentRepoData(),
+              query: branchViewState.query,
+              scope: branchViewState.scope,
+              sortMode: branchViewState.sortMode ?? 'recent',
+              loading: branchViewState.loading,
+              error: branchViewState.error,
+              switchingRef: branchViewState.switchingRef,
+              selectedIndex: branchViewState.selectedIndex,
+              renderLimit: branchViewState.renderLimit,
+              currentBranchFallback: getCurrentBranchFallback(),
+              pendingConflictTarget: branchViewState.banner?.conflictRetry?.target ?? null,
+              detailOpen: Boolean(branchViewState.detailOpen)
             });
-            rows[next]?.scrollIntoView({ block: 'nearest' });
-          };
+            currentDisplayItems = initRendered.displayItems;
+            if (initRendered.resolvedActiveIndex >= 0) {
+              branchViewState.selectedIndex = initRendered.resolvedActiveIndex;
+            }
+          }
+          if (branchListEl) {
+            bindBranchListItemEvents(branchListEl);
+            let lastBrHoverX = -1;
+            let lastBrHoverY = -1;
+            branchListEl.addEventListener('pointermove', (ev) => {
+              if (ev.pointerType === 'touch' || ev.buttons) return;
+              if (ev.clientX === lastBrHoverX && ev.clientY === lastBrHoverY) return;
+              lastBrHoverX = ev.clientX;
+              lastBrHoverY = ev.clientY;
+              if (branchViewState.openMenu || branchViewState.detailOpen || branchViewState.banner?.conflictRetry) return;
+              const row = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.cv-br-row[data-branch-row-idx]');
+              if (!row) return;
+              const idx = Number(row.dataset.branchRowIdx ?? '-1');
+              if (Number.isInteger(idx) && idx >= 0) setActiveBranchIndex(idx, false);
+            });
+          }
+          bindDetailAndFooterEvents();
 
-          // 首次绑定当前已渲染的列表行与 Banner 按钮
-          if (branchListEl) bindBranchListItemEvents(branchListEl);
-          for (const btn of shadow.querySelectorAll<HTMLButtonElement>('.cv-br-banner [data-branch-copy]')) {
+          for (const btn of shadow.querySelectorAll<HTMLButtonElement>('[data-branch-copy]')) {
             btn.addEventListener('click', (ev) => {
               ev.stopPropagation();
               const text = btn.dataset.branchCopy || '';
-              if (text) void copyWithFeedback(btn, text, cdpT('已复制：{text}', 'Copied: {text}', { text }));
+              if (!text) return;
+              dismissOverlays();
+              void copyWithFeedback(btn, text, cdpT('已复制：{text}', 'Copied: {text}', { text }));
             });
           }
           shadow.querySelector<HTMLButtonElement>('[data-branch-back]')?.addEventListener('click', () => {
             branchLoadSeq += 1;
-            branchViewState = createDefaultBranchViewState();
+            branchViewState = { ...createDefaultBranchViewState(), selectedIndex: 0 };
+            branchAutoFocusPending = true;
             renderPop();
           });
-          shadow.querySelector<HTMLSelectElement>('[data-branch-repo-select]')?.addEventListener('change', (ev) => {
-            const nextPath = (ev.currentTarget as HTMLSelectElement).value;
-            if (nextPath && nextPath !== activeBranchRepoPath) {
-              openRepoBranchSwitcher(nextPath);
-            }
-          });
           shadow.querySelector<HTMLButtonElement>('[data-branch-fetch]')?.addEventListener('click', () => {
+            dismissOverlays();
             void performBranchFetch(activeBranchRepoPath);
           });
           for (const scopeBtn of shadow.querySelectorAll<HTMLButtonElement>('[data-branch-scope]')) {
@@ -5905,10 +6195,29 @@ function bootstrapLayer2(): void {
               branchViewState = {
                 ...branchViewState,
                 scope: nextScope,
+                openMenu: '',
+                detailOpen: false,
                 selectedIndex: 0,
-                renderLimit: 80
+                renderLimit: 120
               };
               renderPop();
+              shadow.querySelector<HTMLInputElement>('[data-branch-search]')?.focus();
+            });
+          }
+          for (const sortBtn of shadow.querySelectorAll<HTMLButtonElement>('[data-branch-sort]')) {
+            sortBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              const nextSort = sortBtn.dataset.branchSort as BranchSortMode | undefined;
+              if (!nextSort) return;
+              branchViewState = {
+                ...branchViewState,
+                sortMode: nextSort,
+                openMenu: '',
+                detailOpen: false,
+                selectedIndex: 0
+              };
+              renderPop();
+              shadow.querySelector<HTMLInputElement>('[data-branch-search]')?.focus();
             });
           }
           shadow.querySelector<HTMLButtonElement>('[data-branch-autostash-switch]')?.addEventListener('click', () => {
@@ -5925,27 +6234,32 @@ function bootstrapLayer2(): void {
           shadow.querySelector<HTMLButtonElement>('[data-branch-dismiss-banner]')?.addEventListener('click', () => {
             branchViewState = { ...branchViewState, banner: null };
             renderPop();
+            shadow.querySelector<HTMLInputElement>('[data-branch-search]')?.focus();
           });
           if (branchClearBtn) {
-            branchClearBtn.addEventListener('click', () => {
+            branchClearBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
               branchViewState.query = '';
-              branchViewState.selectedIndex = 0;
-              branchViewState.renderLimit = 80;
+              branchViewState.selectedIndex =
+                getCurrentRepoData()?.branches && getCurrentRepoData()!.branches.length > 1 && getCurrentRepoData()!.branches[0]?.isCurrent
+                  ? 1
+                  : 0;
+              branchViewState.renderLimit = 120;
               if (branchSearchEl) {
                 branchSearchEl.value = '';
                 branchSearchEl.focus();
               }
-              branchClearBtn.style.display = 'none';
-              updateBranchListInPlace();
+              updateBranchListInPlace(false);
             });
           }
           if (branchSearchEl) {
             branchSearchEl.addEventListener('input', () => {
               branchViewState.query = branchSearchEl.value;
               branchViewState.selectedIndex = 0;
-              branchViewState.renderLimit = 80;
-              if (branchClearBtn) branchClearBtn.style.display = branchSearchEl.value ? '' : 'none';
-              updateBranchListInPlace();
+              branchViewState.renderLimit = 120;
+              branchViewState.banner = null;
+              dismissOverlays();
+              updateBranchListInPlace(false);
             });
             if (prevBranchSearchFocused || branchAutoFocusPending) {
               branchAutoFocusPending = false;
@@ -5961,44 +6275,86 @@ function bootstrapLayer2(): void {
           const panelEl = shadow.querySelector<HTMLElement>('.cv-panel');
           panelEl?.addEventListener('keydown', (ev) => {
             if (ev.isComposing) return;
-            const targetEl = ev.target as HTMLElement | null;
-            const isSelectFocused = targetEl?.tagName === 'SELECT';
-            const isSearchFocused = targetEl === branchSearchEl;
-            if (ev.key === 'ArrowDown' && !isSelectFocused) {
-              ev.preventDefault();
-              moveSelectedBranch(1);
-            } else if (ev.key === 'ArrowUp' && !isSelectFocused) {
-              ev.preventDefault();
-              moveSelectedBranch(-1);
-            } else if (ev.key === 'Enter' && (isSearchFocused || targetEl === panelEl)) {
-              ev.preventDefault();
-              const targetRow =
-                branchListEl?.querySelector<HTMLElement>('.cv-br-row.is-selected[data-branch-switchable="1"]') ??
-                branchListEl?.querySelector<HTMLElement>('.cv-br-row[data-branch-switchable="1"]');
-              const target = targetRow?.dataset.branchTarget || '';
-              const rawKind = targetRow?.dataset.branchKind;
-              const kind: 'local' | 'remote' = rawKind === 'remote' ? 'remote' : 'local';
-              if (target) {
-                void performBranchSwitch({ repoPath: activeBranchRepoPath, target, kind });
-              }
-            } else if (ev.key === 'Escape') {
+            const key = ev.key;
+            if (key === 'Escape') {
               ev.preventDefault();
               ev.stopPropagation();
-              if (branchViewState.query) {
+              if (dismissOverlays()) {
+                branchSearchEl?.focus();
+              } else if (branchViewState.banner) {
+                branchViewState = { ...branchViewState, banner: null };
+                renderPop();
+                shadow.querySelector<HTMLInputElement>('[data-branch-search]')?.focus();
+              } else if (branchViewState.query) {
                 if (branchSearchEl) branchSearchEl.value = '';
                 branchViewState.query = '';
                 branchViewState.selectedIndex = 0;
-                branchViewState.renderLimit = 80;
-                if (branchClearBtn) branchClearBtn.style.display = 'none';
-                updateBranchListInPlace();
+                branchViewState.renderLimit = 120;
+                updateBranchListInPlace(false);
                 branchSearchEl?.focus();
               } else if (buildFallbackWorkspaces(telemetry?.gitContext).length > 1) {
                 branchLoadSeq += 1;
-                branchViewState = createDefaultBranchViewState();
+                branchViewState = { ...createDefaultBranchViewState(), selectedIndex: 0 };
+                branchAutoFocusPending = true;
                 renderPop();
               } else {
                 closePopover();
               }
+              return;
+            }
+            if (branchViewState.openMenu || branchViewState.detailOpen) return;
+            if (ev.altKey && /^Digit[123]$/.test(ev.code)) {
+              ev.preventDefault();
+              const scopes: BranchScopeFilter[] = ['all', 'local', 'remote'];
+              const nextScope = scopes[Number(ev.code.slice(-1)) - 1];
+              if (nextScope && nextScope !== branchViewState.scope) {
+                branchViewState = { ...branchViewState, scope: nextScope, selectedIndex: 0, renderLimit: 120 };
+                renderPop();
+                shadow.querySelector<HTMLInputElement>('[data-branch-search]')?.focus();
+              }
+              return;
+            }
+            if (ev.altKey && ev.code === 'KeyI') {
+              ev.preventDefault();
+              branchViewState.detailOpen = !branchViewState.detailOpen;
+              renderDetailBoxInPlace();
+              return;
+            }
+            if (
+              (ev.metaKey || ev.ctrlKey) &&
+              key.toLowerCase() === 'c' &&
+              branchSearchEl &&
+              ev.target === branchSearchEl &&
+              branchSearchEl.selectionStart === branchSearchEl.selectionEnd
+            ) {
+              const activeItem = currentDisplayItems[branchViewState.selectedIndex];
+              if (activeItem?.kind === 'branch') {
+                ev.preventDefault();
+                void copyWithFeedback(
+                  null,
+                  activeItem.branch.name,
+                  cdpT('已复制分支名：{branch}', 'Copied branch: {branch}', { branch: activeItem.branch.name })
+                );
+                return;
+              }
+            }
+            if (key === 'Enter') {
+              if ((ev.target as HTMLElement | null)?.closest('button')) return;
+              ev.preventDefault();
+              if (ev.metaKey || ev.ctrlKey) {
+                const createItem = currentDisplayItems.find((x) => x.kind === 'create');
+                if (createItem) activateBranchDisplayItem(createItem);
+                else showHostToast(cdpT('请输入未使用的合法分支名', 'Enter a valid unused branch name'));
+                return;
+              }
+              activateBranchDisplayItem(currentDisplayItems[branchViewState.selectedIndex]);
+              return;
+            }
+            const offsets: Record<string, number> = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 };
+            if (key in offsets) {
+              ev.preventDefault();
+              branchSearchEl?.focus();
+              setActiveBranchIndex(branchViewState.selectedIndex + offsets[key], true);
             }
           });
           if (branchListEl && prevBranchScrollTop > 0) {

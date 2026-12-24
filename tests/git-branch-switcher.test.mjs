@@ -336,12 +336,23 @@ test('Sidecar 桥接路径授权边界、防上层仓库越权及切分支即时
 
 test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框视图渲染', () => {
   const {
+    COMPACT_REPOS_POPOVER_WIDTH,
+    COMPACT_REPOS_POPOVER_MAX_HEIGHT,
+    UNIFIED_POPOVER_WIDTH,
+    getPopoverWidth,
     filterAndRankGitBranches,
+    countMatchedBranchesByScope,
+    formatCompactBranchRefHtml,
     highlightBranchMatchHtml,
     formatBranchRelativeTime,
     isLikelyValidNewBranchQuery,
     renderPopoverBodyHtml
   } = mods.popoverViews;
+
+  assert.equal(COMPACT_REPOS_POPOVER_WIDTH, 408);
+  assert.equal(COMPACT_REPOS_POPOVER_MAX_HEIGHT, 416);
+  assert.equal(getPopoverWidth('repos'), 408);
+  assert.equal(getPopoverWidth('context'), UNIFIED_POPOVER_WIDTH);
 
   const sampleBranches = [
     {
@@ -426,10 +437,24 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
   assert.equal(filterAndRankGitBranches(sampleBranches, 'fba', 'all')[0]?.name, 'feat/billing-audit');
   assert.equal(filterAndRankGitBranches(sampleBranches, '3333', 'all')[0]?.name, 'origin/ac8.x/wangrong0528');
 
-  // 2. 高亮必须严格转义 HTML
+  // 2. 高亮必须严格转义 HTML，且超长路径支持中间省略与目录前缀弱化
   const hl = highlightBranchMatchHtml('<script>feat/auth</script>', 'feat');
   assert.ok(!hl.includes('<script>'), '高亮输出不得包含未转义脚本标签');
   assert.match(hl, /<mark class="cv-br-hl">feat<\/mark>/);
+
+  const midTrunc = formatCompactBranchRefHtml(
+    'origin/ac8.x/international-station/release/2026-q4/checkout-recovery-140085',
+    '140085',
+    34
+  );
+  assert.match(midTrunc, /class="cv-br-ns"/, '斜杠前缀应弱化渲染');
+  assert.match(midTrunc, /…/, '超长分支名应执行中间省略');
+  assert.match(midTrunc, /<mark class="cv-br-hl">140085<\/mark>/, '中间省略应保住命中片段与末级名');
+  assert.deepEqual(countMatchedBranchesByScope(sampleBranches, 'ac8'), { all: 1, local: 0, remote: 1 });
+  assert.deepEqual(
+    filterAndRankGitBranches(sampleBranches, '', 'local', 'name').map((b) => b.name),
+    ['main', 'feat/billing-audit', 'wt/locked-branch']
+  );
 
   // 3. 候选新建分支名校验与相对时间格式化
   assert.equal(isLikelyValidNewBranchQuery('feat/branch-switcher'), true);
@@ -437,59 +462,65 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
   assert.equal(isLikelyValidNewBranchQuery('feat..bad'), false);
   assert.equal(isLikelyValidNewBranchQuery('has space'), false);
   assert.equal(isLikelyValidNewBranchQuery('HEAD'), false);
-  assert.match(formatBranchRelativeTime(1000, 1000 * 1000 + 30_000), /刚刚|just now/);
+  assert.match(formatBranchRelativeTime(1000, 1000 * 1000 + 30_000), /刚刚|now/);
   assert.match(formatBranchRelativeTime(1000, 1000 * 1000 + 3_600_000 * 2), /2/);
 
-  // 4. 单 Git 仓库自动直达分支检索与切换视图（含冲突暂存恢复与新建分支提示）
-  const singleHtml = renderPopoverBodyHtml({
+  // 4. 单 Git 仓库自动直达 408×416 紧凑分支切换器（冲突恢复条 + 收纳菜单 + 底部 28px 实时详情条）
+  const singleGc = {
+    branch: 'main',
+    isWorktree: false,
+    repoName: 'home-repo',
+    worktreePath: '/work/home-repo',
+    projectName: 'home-repo',
+    totalCount: 1,
+    gitRepoCount: 1,
+    scannedSubrepos: false,
+    workspaces: [
+      {
+        name: 'home-repo',
+        path: '/work/home-repo',
+        isGitRepo: true,
+        branch: 'main',
+        headCommit: '1111111',
+        isWorktree: false,
+        repoName: 'home-repo',
+        kind: 'workspace'
+      }
+    ]
+  };
+  const singleData = {
+    ok: true,
+    repoPath: '/work/home-repo',
+    repoName: 'home-repo',
+    currentBranch: 'main',
+    isDetached: false,
+    headCommit: '1111111',
+    remotes: ['origin'],
+    status: { dirty: true, stagedCount: 1, modifiedCount: 2, untrackedCount: 0, inProgressOp: null },
+    branches: sampleBranches,
+    totalLocal: 3,
+    totalRemote: 1,
+    fetchedAtMs: Date.now()
+  };
+
+  const singleConflictHtml = renderPopoverBodyHtml({
     kind: 'repos',
     isDark: true,
     session: null,
-    gitContext: {
-      branch: 'main',
-      isWorktree: false,
-      repoName: 'home-repo',
-      worktreePath: '/work/home-repo',
-      projectName: 'home-repo',
-      totalCount: 1,
-      gitRepoCount: 1,
-      scannedSubrepos: false,
-      workspaces: [
-        {
-          name: 'home-repo',
-          path: '/work/home-repo',
-          isGitRepo: true,
-          branch: 'main',
-          headCommit: '1111111',
-          isWorktree: false,
-          repoName: 'home-repo',
-          kind: 'workspace'
-        }
-      ]
-    },
+    gitContext: singleGc,
     branchView: {
       activeRepoPath: '/work/home-repo',
-      query: 'feat/brand-new',
+      query: 'billing',
       scope: 'all',
+      sortMode: 'recent',
+      openMenu: '',
+      detailOpen: true,
       loading: false,
       fetching: false,
       switchingRef: null,
       selectedIndex: 0,
-      renderLimit: 80,
-      data: {
-        ok: true,
-        repoPath: '/work/home-repo',
-        repoName: 'home-repo',
-        currentBranch: 'main',
-        isDetached: false,
-        headCommit: '1111111',
-        remotes: ['origin'],
-        status: { dirty: true, stagedCount: 1, modifiedCount: 2, untrackedCount: 0, inProgressOp: null },
-        branches: sampleBranches,
-        totalLocal: 3,
-        totalRemote: 1,
-        fetchedAtMs: Date.now()
-      },
+      renderLimit: 120,
+      data: singleData,
       error: '',
       banner: {
         tone: 'danger',
@@ -515,15 +546,49 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
     compactNotice: ''
   });
 
-  assert.match(singleHtml, /data-branch-search="1"/);
-  assert.match(singleHtml, /data-branch-scope="local"/);
-  assert.match(singleHtml, /data-branch-fetch="1"/);
-  assert.match(singleHtml, /data-branch-autostash-switch="1"/);
-  assert.match(singleHtml, /data-branch-create="feat\/brand-new"/);
-  assert.match(singleHtml, /data-repo-copy-branch="main"/);
-  assert.match(singleHtml, /src\/app\.ts/);
+  assert.match(singleConflictHtml, /data-branch-search="1"/);
+  assert.match(singleConflictHtml, /data-branch-scope="local"/);
+  assert.match(singleConflictHtml, /data-branch-fetch="1"/);
+  assert.match(singleConflictHtml, /data-branch-autostash-switch="1"/);
+  assert.match(singleConflictHtml, /data-repo-copy-branch="main"/);
+  assert.match(singleConflictHtml, /data-branch-footer="1"/);
+  assert.match(singleConflictHtml, /cv-br-detail-box/);
+  assert.match(singleConflictHtml, /src\/app\.ts/);
 
-  // 5. 多仓库视图默认列出仓库并提供可点击分支胶囊与切分支入口；切入后显示返回按钮与仓库下拉
+  // 输入未使用的新分支名时自动插入「新建并切换到」行
+  const singleCreateHtml = renderPopoverBodyHtml({
+    kind: 'repos',
+    isDark: false,
+    session: null,
+    gitContext: singleGc,
+    branchView: {
+      activeRepoPath: '/work/home-repo',
+      query: 'feat/brand-new',
+      scope: 'all',
+      loading: false,
+      fetching: false,
+      switchingRef: null,
+      selectedIndex: 0,
+      renderLimit: 120,
+      data: singleData,
+      error: '',
+      banner: null
+    },
+    quotaGroups: [],
+    quotaState: 'available',
+    modelLabel: 'Gemini',
+    vizStyle: 'vial',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChart: 'line',
+    heatmapMetric: 'tokens',
+    usageFilter: 'all',
+    usageView: 'requests',
+    compactNotice: ''
+  });
+  assert.match(singleCreateHtml, /data-branch-create="feat\/brand-new"/);
+
+  // 5. 多仓库紧凑视图默认列出仓库；切入后顶部仓库名支持点击返回仓库列表
   const multiGitContext = {
     branch: 'main',
     isWorktree: false,
@@ -571,8 +636,8 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
       loading: false,
       fetching: false,
       switchingRef: null,
-      selectedIndex: 0,
-      renderLimit: 80,
+      selectedIndex: 1,
+      renderLimit: 120,
       data: {
         ok: true,
         repoPath: '/work/repo-b',
@@ -603,7 +668,7 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
     compactNotice: ''
   });
   assert.match(multiDrillHtml, /data-branch-back="1"/);
-  assert.match(multiDrillHtml, /data-branch-repo-select="1"/);
+  assert.match(multiDrillHtml, /data-branch-menu="panels"/);
   assert.match(multiDrillHtml, /data-branch-switch-target="feat\/billing-audit"/);
   assert.match(multiDrillHtml, /data-repo-reveal="\/work\/demo-wt"/);
 
