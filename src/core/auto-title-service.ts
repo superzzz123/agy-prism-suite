@@ -47,7 +47,7 @@ import type {
   AutoTitleUsageStats
 } from '../shared/types.js';
 import { callConversationServiceRpc } from './ls-client.js';
-import { formatMissingAgyCliError, resolveAgyCliInvocationAsync } from './agy-cli.js';
+import { buildIsolatedWorkerAgyArgs, formatMissingAgyCliError, resolveAgyCliInvocationAsync } from './agy-cli.js';
 
 export {
   AUTO_TITLE_MODEL_PRESETS,
@@ -121,7 +121,8 @@ interface ModelInvokeResult {
 }
 
 const ALLOWED_EMOJIS = ['🎬', '🧩', '🔎', '📝', '📅', '🎨', '⚙️', '💬'];
-const GREETING_REGEX = /^(hi|hello|hey|你好|您好|在吗|测试|test|ok|好的|收到|谢谢|thanks|继续|👍|嗯|1)$/i;
+const GREETING_REGEX =
+  /^[\s~～!！。.,，?？]*?(hi|hello|hey|hi there|hello there|hey there|你好|您好|哈喽|嗨|在吗|在不在|早上好|上午好|下午好|晚上好|早安|晚安|测试|test|ping|ok|okay|好的|好的谢谢|收到|谢谢|多谢|thanks|thank you|thx|ty|got it|roger|继续|continue|go on|proceed|👍|👌|🙏|👋|嗯|1)[\s~～!！。.,，?？]*$/i;
 const SENSITIVE_TITLE_REGEX =
   /(https?:\/\/|\/Users\/|\/home\/|[A-Z]:\\|(?<![a-zA-Z0-9_])sk-[a-zA-Z0-9]|gh[po]_|github_pat_|glpat-|AIza|AKIA|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
 const STALE_LOCK_MS = 300_000;
@@ -582,11 +583,10 @@ async function invokeAgyNamingModel(
 
     let child: ReturnType<typeof spawn>;
     try {
-      // 重要：不传 -p 参数，改用纯 --input-format text 从 stdin 管道读入 Prompt，且采用异步 spawn 不阻塞 MCP Server 事件循环
+      // 重要：不传 -p 参数，改用纯 --input-format text 从 stdin 管道读入 Prompt；CLI 1.6+ 自动附带 --no-server 隔离共享服务端
       child = spawn(
         agyInv.command,
-        [
-          ...agyInv.prefixArgs,
+        buildIsolatedWorkerAgyArgs(agyInv, [
           '--input-format', 'text',
           '--output-format', 'json',
           '--json-schema', TITLE_JSON_SCHEMA,
@@ -595,7 +595,7 @@ async function invokeAgyNamingModel(
           '--disable-slash-commands',
           '--sandbox',
           '--print-timeout', `${printTimeoutSec}s`
-        ],
+        ]),
         {
           cwd: scratchCwd,
           env: childEnv,
@@ -1061,11 +1061,16 @@ export async function runAutoTitleWorker(options: {
         };
       }
       const latestConv = unwrapConversation(latestConvRes.data);
-      const latestTitle = (latestConv?.annotations?.title || latestConv?.state?.summary || '').trim();
-      if (latestTitle && latestTitle !== currentTitle) {
+      const latestAnnotatedTitle = (latestConv?.annotations?.title || '').trim();
+      const latestSummaryTitle = (latestConv?.state?.summary || '').trim();
+      const latestTitle = latestAnnotatedTitle || latestSummaryTitle;
+      // CLI/LS 1.6.3 会异步晚写首次空会话的原生摘要（state.summary）；若原本无标题且宿主仅补齐了 summary（未写 annotations.title），不误判为用户手动改名
+      const isLateNativeSummaryOnly = !currentTitle && !prevState && !latestAnnotatedTitle && Boolean(latestSummaryTitle);
+      if (latestTitle && latestTitle !== currentTitle && !isLateNativeSummaryOnly) {
+        const shouldLock = Boolean(currentTitle || prevState || latestAnnotatedTitle);
         saveThreadState(dataDir, {
           conversationId,
-          locked: true,
+          locked: shouldLock,
           lastSeenTitle: latestTitle,
           lastFingerprint: fingerprint,
           lastUserTurns: userTurns.length,

@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pickLocaleText } from '../i18n/locale-utils.js';
+import { parseJsoncSafe } from '../shared/jsonc.mjs';
 import { expandHomePrefix } from '../shared/path-key.js';
 import { readFileTailUtf8, redactSecrets } from '../shared/security-utils.js';
 import type {
@@ -417,68 +418,6 @@ function scanSkillsDir(
   return out;
 }
 
-/** 轻量去 BOM、去注释与去尾逗号解析 JSONC（状态机保护字符串字面量不被破坏，兼容 skills.json / plugins.json / themes/*.json） */
-function parseJsoncSafe(raw: string): unknown {
-  const input = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
-  let stripped = '';
-  let inStr = false;
-  let escaped = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    const next = input[i + 1];
-    if (inStr) {
-      stripped += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') {
-      inStr = true;
-      stripped += ch;
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      while (i < input.length && input[i] !== '\n') i++;
-      stripped += '\n';
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++;
-      i += 1;
-      continue;
-    }
-    stripped += ch;
-  }
-  // 仅在字符串字面量外跳过尾逗号，避免破坏形如 "desc": "a, }" 的合法字符串内容
-  let out = '';
-  inStr = false;
-  escaped = false;
-  for (let i = 0; i < stripped.length; i++) {
-    const ch = stripped[i];
-    if (inStr) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') {
-      inStr = true;
-      out += ch;
-      continue;
-    }
-    if (ch === ',') {
-      let j = i + 1;
-      while (j < stripped.length && /\s/.test(stripped[j])) j++;
-      if (stripped[j] === '}' || stripped[j] === ']') continue;
-    }
-    out += ch;
-  }
-  return JSON.parse(out);
-}
-
 interface DiscoveryManifestItem {
   path?: string;
   include_only?: string[];
@@ -636,10 +575,9 @@ function scanSkillsFromManifest(
   }
 }
 
-/** 扫描插件目录下官方 Theme Plugins 声明文件（themes/*.json）数量 */
-function countPluginThemeFiles(pluginDir: string): number {
-  const themesDir = join(pluginDir, 'themes');
-  if (!existsSync(themesDir)) return 0;
+/** 扫描指定 themes/ 目录下的官方主题文件（*.json）数量 */
+function countThemeFilesInDir(themesDir: string): number {
+  if (!themesDir || !existsSync(themesDir)) return 0;
   try {
     const st = lstatSync(themesDir);
     if (st.isSymbolicLink() || !st.isDirectory()) return 0;
@@ -657,6 +595,40 @@ function countPluginThemeFiles(pluginDir: string): number {
   } catch {
     return 0;
   }
+}
+
+/** 扫描插件目录下官方 Theme Plugins 声明文件（themes/*.json）数量 */
+function countPluginThemeFiles(pluginDir: string): number {
+  return countThemeFilesInDir(join(pluginDir, 'themes'));
+}
+
+/** 读取插件根目录 hooks.json 或 Agent Plugins 1.1.0 规范的 hooks/hooks.json */
+function detectPeerHookOverlap(pluginDir: string): string[] {
+  const candidates = [join(pluginDir, 'hooks', 'hooks.json'), join(pluginDir, 'hooks.json')];
+  const overlapped = new Set<string>();
+  const watchedEvents = ['SessionStart', 'PreInvocation', 'Stop', 'PostCompact', 'PreCompact'];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const lst = lstatSync(filePath);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 512 * 1024) continue;
+      const parsed = parseJsoncSafe(readFileSync(filePath, 'utf8')) as {
+        hooks?: Record<string, unknown>;
+      } & Record<string, unknown>;
+      const hookMap =
+        parsed && typeof parsed.hooks === 'object' && parsed.hooks !== null
+          ? (parsed.hooks as Record<string, unknown>)
+          : parsed;
+      if (!hookMap || typeof hookMap !== 'object') continue;
+      for (const ev of watchedEvents) {
+        const val = hookMap[ev];
+        if (Array.isArray(val) && val.length > 0) overlapped.add(ev);
+      }
+    } catch {
+      // 忽略损坏或不可读 hooks 配置
+    }
+  }
+  return [...overlapped];
 }
 
 /** 从 plugins.json 收集外部挂载的插件目录（支持 ~/ 展开与 inherits 防循环） */
@@ -853,20 +825,49 @@ function collectRecentSubagentInvocations(
   return counts;
 }
 
-/** 读取宿主 config.json 中已禁用的插件集合，避免禁用后仍保留目录的插件持续误报冲突。 */
-function readDisabledPluginIds(pluginsDir: string, explicitConfigPath?: string): Set<string> {
+/** 读取宿主 config.json（兼容 JSONC 注释/尾逗号）中已禁用或待审核（needsReview）的插件状态。 */
+function readHostPluginStates(
+  pluginsDir: string,
+  explicitConfigPath?: string
+): { disabled: Set<string>; needsReview: Set<string>; restrictedMode: boolean } {
   const disabled = new Set<string>();
+  const needsReview = new Set<string>();
+  let restrictedMode = false;
   const configPath = explicitConfigPath || join(dirname(pluginsDir), 'config.json');
-  if (!configPath || !existsSync(configPath)) return disabled;
+  if (!configPath || !existsSync(configPath)) return { disabled, needsReview, restrictedMode };
   try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
-      plugins?: Record<string, { enabled?: unknown }>;
+    const raw = parseJsoncSafe(readFileSync(configPath, 'utf8')) as {
+      plugins?: Record<
+        string,
+        {
+          enabled?: unknown;
+          needsReview?: unknown;
+          pendingReview?: unknown;
+          pausedForReview?: unknown;
+          status?: unknown;
+        }
+      >;
       disabledPlugins?: unknown;
+      restrictedMode?: unknown;
+      workspaceTrust?: { restrictedMode?: unknown };
     };
+    if (raw.restrictedMode === true || raw.workspaceTrust?.restrictedMode === true) {
+      restrictedMode = true;
+    }
     if (raw.plugins && typeof raw.plugins === 'object') {
       for (const [id, meta] of Object.entries(raw.plugins)) {
-        if (meta && typeof meta === 'object' && meta.enabled === false) {
-          disabled.add(id.trim());
+        if (!meta || typeof meta !== 'object') continue;
+        const cleanId = id.trim();
+        if (meta.enabled === false) {
+          disabled.add(cleanId);
+        }
+        if (
+          meta.needsReview === true ||
+          meta.pendingReview === true ||
+          meta.pausedForReview === true ||
+          (typeof meta.status === 'string' && /review/i.test(meta.status))
+        ) {
+          needsReview.add(cleanId);
         }
       }
     }
@@ -878,7 +879,7 @@ function readDisabledPluginIds(pluginsDir: string, explicitConfigPath?: string):
   } catch {
     // 忽略配置文件不可读或损坏
   }
-  return disabled;
+  return { disabled, needsReview, restrictedMode };
 }
 
 /**
@@ -907,9 +908,35 @@ export function runConflictDoctor(
   const conflicts: PluginConflictItem[] = [];
   const pluginSkills: Array<{ name: string; bytes: number; scope: 'global' | 'workspace' }> = [];
   const rawPluginAgents: Array<{ pluginName: string; names: string[]; totalBytes: number }> = [];
-  const disabledIds = readDisabledPluginIds(pluginsDir, configPath);
+  const hostPluginStates = readHostPluginStates(pluginsDir, configPath);
+  const disabledIds = hostPluginStates.disabled;
   let installedPluginsCount = 0;
   let themePluginCount = 0;
+
+  if (hostPluginStates.needsReview.has('agy-prism-suite')) {
+    conflicts.push({
+      pluginName: 'agy-prism-suite',
+      severity: 'warn',
+      category: 'hook_overlap',
+      summary: pickLocaleText(
+        options?.locale,
+        '当前插件处于 Antigravity 待审核（Needs Review）暂停状态：请在 Customizations → Installed 中确认审核后重新启用',
+        'agy-prism-suite is currently paused for review (Needs Review): review and approve it in Customizations → Installed.'
+      )
+    });
+  }
+  if (hostPluginStates.restrictedMode) {
+    conflicts.push({
+      pluginName: 'workspace-trust',
+      severity: 'info',
+      category: 'hook_overlap',
+      summary: pickLocaleText(
+        options?.locale,
+        '当前工作区处于受限模式（Restricted Mode）：Antigravity 会暂停部分工作区插件与自动钩子，信任工作区后恢复',
+        'Workspace is in Restricted Mode: Antigravity pauses untrusted workspace plugins and hooks until the workspace is trusted.'
+      )
+    });
+  }
 
   const pluginCandidates: Array<{ name: string; dir: string }> = [];
   const seenPluginRealDirs = new Set<string>();
@@ -1032,7 +1059,38 @@ export function runConflictDoctor(
           // 忽略解析异常
         }
       }
+      // 兼容 Agent Plugins 1.1.0（hooks/hooks.json）与根目录 hooks.json，识别潜在生命周期钩子重叠
+      const peerHookEvents = detectPeerHookOverlap(dir);
+      if (peerHookEvents.length > 0) {
+        conflicts.push({
+          pluginName: name,
+          severity: 'info',
+          category: 'hook_overlap',
+          summary: pickLocaleText(
+            options?.locale,
+            `该插件声明了同事件钩子（${peerHookEvents.join(' / ')}，兼容 hooks/hooks.json）：如遇会话启动或自动命名重复触发，请检查对应开关`,
+            `This plugin registers overlapping hooks (${peerHookEvents.join(' / ')}, including hooks/hooks.json); check toggles if session start or auto-title triggers twice.`
+          )
+        });
+      }
     }
+  }
+
+  // 补扫 CLI 1.6+ 独立主题目录 ~/.gemini/antigravity-cli/themes/*.json
+  const resolvedCliDir = options?.cliDir ? expandHomePrefix(options.cliDir, home) : join(home, '.gemini', 'antigravity-cli');
+  const cliStandaloneThemes = countThemeFilesInDir(join(resolvedCliDir, 'themes'));
+  if (cliStandaloneThemes > 0) {
+    themePluginCount += cliStandaloneThemes;
+    conflicts.push({
+      pluginName: 'antigravity-cli/themes',
+      severity: 'info',
+      category: 'theme_overlap',
+      summary: pickLocaleText(
+        options?.locale,
+        `检测到 ${cliStandaloneThemes} 套 Antigravity CLI 独立主题（~/.gemini/antigravity-cli/themes/*.json）：Prism 在宿主启用官方主题或壁纸时会自动礼让`,
+        `Found ${cliStandaloneThemes} standalone Antigravity CLI theme(s) (~/.gemini/antigravity-cli/themes/*.json): Prism yields automatically when host themes or wallpapers are active.`
+      )
+    });
   }
 
   // 遵循 Antigravity 发现优先级：全局 ~/.gemini/config/skills（含 skills.json 外部清单）同名覆盖 ~/.agents/skills

@@ -359,3 +359,39 @@ export function resolveCanonicalAliasFromMap(rawKey: string, aliases?: Record<st
   }
   return trimmed;
 }
+
+const INTERNAL_AUTOMATION_PATH_RE =
+  /(?:^|\/)(?:\.gemini\/antigravity(?:-cli)?|antigravity)\/(?:automations?|internal[-_]?automations?)(?:\/|$)/i;
+const INTERNAL_AUTOMATION_ID_RE =
+  /^(?:__internal[_-]?automation__|internal[:-_]automation|desktop[-_]?automation[-_]?internal|antigravity[-_]?internal[-_]?automation)$/i;
+
+/**
+ * 识别 Antigravity 桌面端内部自动化任务（Automations）使用的系统级工作区路径或保留项目标识。
+ * 严格限定于 `.gemini/antigravity/automations` 等宿主内部目录，不误伤用户自己的 `*automation*` 业务仓库。
+ */
+export function isInternalAutomationWorkspacePath(rawPath: string): boolean {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) return false;
+  const unified = trimmed.replace(/\\/g, '/').replace(/^file:\/\//i, '');
+  return INTERNAL_AUTOMATION_PATH_RE.test(unified);
+}
+
+export function isInternalAutomationProject(info: {
+  projectId?: string;
+  projectLabel?: string;
+  workspacePaths?: readonly string[];
+}): boolean {
+  const pid = typeof info.projectId === 'string' ? info.projectId.trim() : '';
+  if (pid && (INTERNAL_AUTOMATION_ID_RE.test(pid) || isInternalAutomationWorkspacePath(pid))) {
+    return true;
+  }
+  const label = typeof info.projectLabel === 'string' ? info.projectLabel.trim() : '';
+  if (label && INTERNAL_AUTOMATION_ID_RE.test(label)) {
+    return true;
+  }
+  const paths = Array.isArray(info.workspacePaths) ? info.workspacePaths.filter((p) => typeof p === 'string' && p.trim()) : [];
+  if (paths.length > 0 && paths.every((p) => isInternalAutomationWorkspacePath(p))) {
+    return true;
+  }
+  return false;
+}

@@ -24,6 +24,7 @@ import {
   isExplicitCliPath,
   resolveWindowsCmdShim
 } from '../src/shared/agy-cli-probe.mjs';
+import { parseJsoncSafe } from '../src/shared/jsonc.mjs';
 import { enforceOwnerOnlyMode, shouldIncludeRuntimeEntry } from './runtime-filter.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -204,6 +205,9 @@ export async function refreshRunningAntigravity(options = {}) {
       connected: false,
       pluginDiscovered: false,
       pluginDisabled: false,
+      pluginNeedsReview: false,
+      workspaceRestricted: false,
+      refreshedEndpointCount: 0,
       refreshedServers: [],
       prismStatus: 'NOT_LOADED',
       fastStatus: 'NOT_LOADED',
@@ -213,8 +217,13 @@ export async function refreshRunningAntigravity(options = {}) {
     };
   }
 
+  const settleMs = typeof options.settleMs === 'number' ? options.settleMs : 600;
+  const endpointResults = [];
+  const allRefreshedServers = new Set();
+
+  // 遍历所有存活本机 LS 端点（兼容桌面端 LS 与 CLI 1.6+ Shared Server 并存），避免首个 200 OK 后遗漏其余实例
   for (const endpoint of endpoints) {
-    // 1. 先查 GetAllPlugins 促使 LS 重新扫描插件目录并确认启用态
+    // 1. 先查 GetAllPlugins 促使 LS 重新扫描插件目录并确认启用/审核态
     const pluginsRes = await callLsRpc(endpoint, 'GetAllPlugins', {}, 5000);
     if (!pluginsRes.ok) continue;
 
@@ -224,15 +233,26 @@ export async function refreshRunningAntigravity(options = {}) {
     );
     const pluginDiscovered = Boolean(matched);
     const pluginDisabled = Boolean(matched?.disabled);
+    const pluginNeedsReview = Boolean(
+      matched?.needsReview ||
+        matched?.pendingReview ||
+        matched?.pausedForReview ||
+        /review/i.test(String(matched?.status || ''))
+    );
+    const workspaceRestricted = Boolean(
+      matched?.restricted || matched?.restrictedMode || pluginsRes.data?.restrictedMode
+    );
 
     // 2. 使用官方 RefreshMcpServers 尝试热拉起 prism 与 fast 两个 MCP 服务
     const refreshedServers = [];
     for (const serverName of [`${PLUGIN_NAME}_prism`, `${PLUGIN_NAME}_fast`]) {
       const r = await callLsRpc(endpoint, 'RefreshMcpServers', { serverName }, 6000);
-      if (r.ok) refreshedServers.push(serverName);
+      if (r.ok) {
+        refreshedServers.push(serverName);
+        allRefreshedServers.add(serverName);
+      }
     }
 
-    const settleMs = typeof options.settleMs === 'number' ? options.settleMs : 600;
     if (settleMs > 0) {
       await new Promise((r) => setTimeout(r, settleMs));
     }
@@ -249,14 +269,34 @@ export async function refreshRunningAntigravity(options = {}) {
           hasGlobalEntrypoint: false
         };
 
-    return {
+    endpointResults.push({
       connected: true,
       endpointHost: endpoint.endpointHost,
       source: endpoint.source,
       pluginDiscovered,
       pluginDisabled,
+      pluginNeedsReview,
+      workspaceRestricted,
       refreshedServers,
       ...mcp
+    });
+  }
+
+  if (endpointResults.length > 0) {
+    const score = (r) =>
+      (r.hasGlobalEntrypoint ? 8 : 0) +
+      (r.prismReady ? 4 : 0) +
+      (r.fastReady ? 2 : 0) +
+      (r.pluginDiscovered ? 1 : 0);
+    const primary = [...endpointResults].sort((a, b) => score(b) - score(a))[0];
+    return {
+      ...primary,
+      pluginDiscovered: endpointResults.some((r) => r.pluginDiscovered),
+      pluginDisabled: endpointResults.every((r) => r.pluginDisabled) && endpointResults.some((r) => r.pluginDisabled),
+      pluginNeedsReview: endpointResults.some((r) => r.pluginNeedsReview),
+      workspaceRestricted: endpointResults.some((r) => r.workspaceRestricted),
+      refreshedEndpointCount: endpointResults.length,
+      refreshedServers: [...allRefreshedServers]
     };
   }
 
@@ -264,6 +304,9 @@ export async function refreshRunningAntigravity(options = {}) {
     connected: false,
     pluginDiscovered: false,
     pluginDisabled: false,
+    pluginNeedsReview: false,
+    workspaceRestricted: false,
+    refreshedEndpointCount: 0,
     refreshedServers: [],
     prismStatus: 'NOT_LOADED',
     fastStatus: 'NOT_LOADED',
@@ -277,7 +320,7 @@ function isOwnedCopyDirectory(targetPath) {
   if (existsSync(join(targetPath, COPY_RECEIPT_FILE))) return true;
   try {
     const raw = readFileSync(join(targetPath, 'plugin.json'), 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = parseJsoncSafe(raw);
     return parsed?.name === PLUGIN_NAME;
   } catch {
     return false;

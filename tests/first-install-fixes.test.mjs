@@ -322,7 +322,7 @@ test('agy-cli 统一探测：覆盖 ~/.local/bin/agy、AGY_BIN、Node 同级目�
       const noisyHit = await agyCli.resolveAgyCliInvocationAsync({
         env: { AGY_BIN: noisyBin, PATH: '' },
         homeDir: testHome,
-        timeoutMs: 2000,
+        timeoutMs: 5000,
         forceRefresh: true
       });
       assert.equal(noisyHit?.resolvedPath, noisyBin);

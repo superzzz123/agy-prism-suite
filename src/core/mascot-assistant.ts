@@ -9,7 +9,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAgyCliInvocationAsync, type ResolvedAgyInvocation } from './agy-cli.js';
+import {
+  buildIsolatedWorkerAgyArgs,
+  resolveAgyCliInvocationAsync,
+  type ResolvedAgyInvocation
+} from './agy-cli.js';
 import { isEnglishLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { resolveCliModelAndEffort } from '../shared/auto-title-models.js';
 import { stripLeakedThoughtTags } from '../shared/thought-filter.js';
@@ -581,7 +585,27 @@ function extractCliErrorReason(stdout: string, stderr: string, code: number | nu
 
 function summarizeShortErrorTag(reason: string, locale?: string): string {
   const lower = reason.toLowerCase();
-  if (lower.includes('invalid model')) return pickLocaleText(locale, '模型参数不兼容', 'incompatible model');
+  if (lower.includes('invalid model') || lower.includes('unsupported model')) {
+    return pickLocaleText(locale, '模型参数不兼容', 'incompatible model');
+  }
+  if (
+    lower.includes('model_not_found') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('capacity') ||
+    /\b503\b/.test(lower)
+  ) {
+    return pickLocaleText(locale, '模型暂不可用或过载', 'model unavailable / overloaded');
+  }
+  if (
+    lower.includes('x509') ||
+    lower.includes('certificate') ||
+    lower.includes('self-signed') ||
+    lower.includes('unable_to_verify_leaf_signature') ||
+    /\b(?:tls|ssl|cert_[a-z_]+)\b/.test(lower)
+  ) {
+    return pickLocaleText(locale, '网络证书校验失败', 'TLS certificate error');
+  }
   if (lower.includes('auth') || lower.includes('login') || lower.includes('unauthorized')) return pickLocaleText(locale, '未登录或凭据失效', 'not signed in');
   if (lower.includes('quota') || lower.includes('exhausted') || lower.includes('rate')) return pickLocaleText(locale, '额度不足或限流', 'quota / rate limit');
   if (lower.includes('timeout')) return pickLocaleText(locale, '响应超时', 'timeout');
@@ -654,15 +678,14 @@ class MascotWarmSession {
     try {
       this.child = spawn(
         agyInv.command,
-        [
-          ...agyInv.prefixArgs,
+        buildIsolatedWorkerAgyArgs(agyInv, [
           '--input-format', 'stream-json',
           '--output-format', 'stream-json',
           '--model', cliModel,
           '--effort', effectiveEffort,
           '--disable-slash-commands',
           '--sandbox'
-        ],
+        ]),
         {
           cwd: this.scratchCwd,
           env: buildMascotChildEnv(),
@@ -1129,8 +1152,7 @@ function runOneShotStreamQuery(
     try {
       child = spawn(
         agyInv.command,
-        [
-          ...agyInv.prefixArgs,
+        buildIsolatedWorkerAgyArgs(agyInv, [
           '--input-format', 'text',
           '--output-format', 'stream-json',
           '--model', cliModel,
@@ -1138,7 +1160,7 @@ function runOneShotStreamQuery(
           '--disable-slash-commands',
           '--sandbox',
           '--print-timeout', `${printTimeoutSec}s`
-        ],
+        ]),
         {
           cwd: scratchCwd,
           env: buildMascotChildEnv(),

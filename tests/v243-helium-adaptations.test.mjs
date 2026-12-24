@@ -107,11 +107,11 @@ test('v2.43 / CLI 1.6.0 MCP 工具只读注解与 SQLite PRAGMA temp_store=MEMOR
     }
 
     // 3. 所有只读 SQLite 连接均强制启用 PRAGMA temp_store=MEMORY 避免 SSD 临时排序文件抖动
-    for (const rel of ['src/core/sqlite-analytics.ts', 'src/core/fork-lineage.ts', 'src/core/cache-cleaner.ts']) {
+    for (const rel of ['src/core/sqlite-analytics.ts', 'src/core/fork-lineage.ts', 'src/core/cache-cleaner.ts', 'src/core/session-search.ts']) {
       const src = readFileSync(join(repoRoot, rel), 'utf8');
-      const opens = [...src.matchAll(/new DatabaseSyncClass\(/g)].length;
+      const opens = [...src.matchAll(/new (?:DatabaseSyncClass|SqliteDatabaseClass)\(/g)].length;
       const pragmas = [...src.matchAll(/PRAGMA temp_store=MEMORY/g)].length;
-      assert.ok(opens > 0, `${rel} 应包含 DatabaseSyncClass 连接`);
+      assert.ok(opens > 0, `${rel} 应包含 SQLite 只读连接`);
       assert.equal(pragmas, opens, `${rel} 的每个 SQLite 只读连接（${opens} 处）都必须启用 PRAGMA temp_store=MEMORY`);
     }
   } finally {

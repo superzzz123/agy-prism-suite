@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAgyCliInvocationAsync } from './agy-cli.js';
+import { buildIsolatedWorkerAgyArgs, resolveAgyCliInvocationAsync } from './agy-cli.js';
 import { isEnglishLocale, normalizePluginLocale, pickLocaleText } from '../i18n/locale-utils.js';
 import { redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
 import { stripLeakedThoughtTags } from '../shared/thought-filter.js';
@@ -215,12 +215,11 @@ async function invokeCli(prompt: string, timeoutSec: number): Promise<RunnerResu
       }
     };
     try {
-      const child = spawn(inv.command, [
-        ...inv.prefixArgs,
+      const child = spawn(inv.command, buildIsolatedWorkerAgyArgs(inv, [
         '--input-format', 'text', '--output-format', 'json', '--json-schema', SCHEMA,
         '--model', 'gemini-4-hydrogen-low', '--effort', 'low', '--disable-slash-commands', '--sandbox',
         '--print-timeout', `${timeoutSec}s`
-      ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      ]), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       timer = setTimeout(() => {
         terminateChild(child);
         // POSIX 下可立即删除临时目录，Windows 则等待 close 事件释放 cwd 句柄后再删

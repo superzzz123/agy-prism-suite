@@ -19,6 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { parseJsoncSafe } from '../shared/jsonc.mjs';
 import { DEFAULT_AGY_FAST_REPO } from '../shared/settings.js';
 import type {
   AgyFastBenchmarkResult,
@@ -429,7 +430,7 @@ export function syncMcpToolLoadingConfig(pluginRoot: string, toolLoading: FastTo
   const cfgPath = resolve(pluginRoot, 'mcp_config.json');
   if (!existsSync(cfgPath)) return false;
   try {
-    const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+    const parsed = parseJsoncSafe(readFileSync(cfgPath, 'utf8')) as {
       mcpServers?: Record<string, { command?: string; args?: string[]; tools?: Record<string, { eager?: boolean }> }>;
     };
     const fastServer = parsed.mcpServers?.fast;

@@ -1997,9 +1997,9 @@ async function defaultRefreshLocalLs(appDataDir?: string): Promise<string[]> {
           signal: AbortSignal.timeout(4000)
         });
         void r.body?.cancel?.().catch(() => {});
-        if (r.ok) refreshed.push(serverName);
+        if (r.ok && !refreshed.includes(serverName)) refreshed.push(serverName);
       }
-      break;
+      // 不再在首个 200 OK 处提前 break：同时兼容桌面端 LS 与 CLI 1.6+ Shared Server 多端点并存热刷新
     } catch {
       // 单端点失败继续尝试下一端点
     }

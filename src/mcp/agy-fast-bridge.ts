@@ -23,6 +23,42 @@ const TOOL_KEY_MAP: Record<string, keyof FastSuiteToolsConfig> = {
   run_checks: 'runChecks'
 };
 
+/**
+ * 为上游 agy-fast 5 工具补充 MCP 规范 annotations（对齐 Antigravity v2.43+ 只读 MCP 工具免审批自动放行）。
+ * 若上游未来自带同名注解字段，保留上游声明不覆盖。
+ */
+export const FAST_TOOL_ANNOTATIONS: Record<
+  string,
+  Readonly<{ readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean }>
+> = {
+  batch_search: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  quick_outline: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  read_slices: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  apply_edits: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  run_checks: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+};
+
+export function enrichFastToolAnnotations<
+  T extends { name?: string; annotations?: Record<string, unknown> }
+>(tools: readonly T[]): T[] {
+  return tools.map((tool) => {
+    const name = String(tool?.name || '');
+    const defaults = Object.hasOwn(FAST_TOOL_ANNOTATIONS, name) ? FAST_TOOL_ANNOTATIONS[name] : undefined;
+    if (!defaults) return tool;
+    const existing =
+      tool.annotations && typeof tool.annotations === 'object' && !Array.isArray(tool.annotations)
+        ? tool.annotations
+        : {};
+    return {
+      ...tool,
+      annotations: {
+        ...defaults,
+        ...existing
+      }
+    };
+  });
+}
+
 const CLI_SUB_MAP: Record<string, keyof FastSuiteToolsConfig> = {
   search: 'batchSearch',
   batch_search: 'batchSearch',
@@ -306,14 +342,16 @@ function runMcpProxyMode(dataDir: string, upstreamPath: string): void {
     // 忽略子进程侧 EPIPE
   });
 
-  // 上游 stdout → 宿主 stdout（双帧解析并按实时开关过滤 tools/list）
+  // 上游 stdout → 宿主 stdout（双帧解析并按实时开关过滤 tools/list，同时补全 MCP 只读/写注解）
   const childParser = createBridgeFrameParser((msg, rawText) => {
     const id = msg.id as string | number | undefined;
-    const result = msg.result as { tools?: Array<{ name?: string }> } | undefined;
+    const result = msg.result as { tools?: Array<{ name?: string; annotations?: Record<string, unknown> }> } | undefined;
     if (id !== undefined && pendingListReqIds.has(id)) {
       pendingListReqIds.delete(id);
       if (Array.isArray(result?.tools)) {
-        result.tools = result.tools.filter((t) => isToolAllowed(dataDir, String(t.name || '')).allowed);
+        result.tools = enrichFastToolAnnotations(
+          result.tools.filter((t) => isToolAllowed(dataDir, String(t.name || '')).allowed)
+        );
         sendToHost(msg);
         return;
       }

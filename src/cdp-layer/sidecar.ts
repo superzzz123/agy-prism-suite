@@ -2770,9 +2770,12 @@ function discoverActiveHubPorts(): Set<number> {
   const daemonDir = join(appDataDir, 'daemon');
   try {
     if (existsSync(daemonDir)) for (const name of readdirSync(daemonDir)) {
-      if (!/^hub_.*\.json$/.test(name)) continue;
+      if (!/^hub_\d+\.json$/.test(name)) continue;
       try {
-        const hub = JSON.parse(readFileSync(join(daemonDir, name), 'utf8')) as { pid?: number; httpsPort?: number; httpPort?: number };
+        const full = join(daemonDir, name);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 65_536) continue;
+        const hub = JSON.parse(readFileSync(full, 'utf8')) as { pid?: number; httpsPort?: number; httpPort?: number };
         if (!Number.isInteger(hub.pid) || !hub.pid || hub.pid <= 0) continue;
         try { process.kill(hub.pid, 0); }
         catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EPERM') continue; }

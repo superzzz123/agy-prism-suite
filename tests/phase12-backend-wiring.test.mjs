@@ -1069,7 +1069,7 @@ test('P1-2 CDP：仅从存活 Hub 或显式地址发现端口，损坏与缺失�
   assert.ok(start > source.indexOf('async function pollLoop()') && end > start);
   assert.ok(source.includes('listHubTargets(port, { hubPorts: discoverActiveHubPorts() })'));
   const compiled = await build({ stdin: { contents: [
-    "import { existsSync, readdirSync, readFileSync } from 'node:fs';",
+    "import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';",
     "import { homedir } from 'node:os'; import { join } from 'node:path';",
     source.slice(start, end), 'export { discoverActiveHubPorts };'
   ].join('\n'), loader: 'ts' }, bundle: true, platform: 'node', format: 'esm', write: false });
@@ -1083,15 +1083,16 @@ test('P1-2 CDP：仅从存活 Hub 或显式地址发现端口，损坏与缺失�
   process.env.ANTIGRAVITY_APP_DATA_DIR = temp;
   process.env.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:53068';
   for (const [name, contents] of Object.entries({
-    'hub_alive.json': { pid: 101, httpsPort: 51068, httpPort: 51069 },
-    'hub_protected.json': { pid: 102, httpsPort: 52068 },
-    'hub_dead.json': { pid: 103, httpsPort: 8088 },
-    'hub_bad_pid.json': { pid: -1, httpsPort: 8443 },
-    'hub_bad_ports.json': { pid: 101, httpsPort: 65536, httpPort: '3000' },
-    'hub_fraction.json': { pid: 101, httpsPort: 0, httpPort: 3.5 },
+    'hub_101.json': { pid: 101, httpsPort: 51068, httpPort: 51069 },
+    'hub_102.json': { pid: 102, httpsPort: 52068 },
+    'hub_103.json': { pid: 103, httpsPort: 8088 },
+    'hub_104.json': { pid: -1, httpsPort: 8443 },
+    'hub_105.json': { pid: 101, httpsPort: 65536, httpPort: '3000' },
+    'hub_106.json': { pid: 101, httpsPort: 0, httpPort: 3.5 },
+    'hub_non_numeric.json': { pid: 101, httpPort: 3001 },
     'unrelated.json': { pid: 101, httpPort: 3000 }
   })) put(temp, 'daemon/' + name, JSON.stringify(contents));
-  put(temp, 'daemon/hub_broken.json', '{');
+  put(temp, 'daemon/hub_107.json', '{');
   t.mock.method(process, 'kill', (pid, signal) => {
     assert.equal(signal, 0);
     if (pid !== 101) throw Object.assign(new Error('probe'), { code: pid === 102 ? 'EPERM' : 'ESRCH' });

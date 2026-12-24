@@ -38,7 +38,8 @@ const DAY_MS = 86400_000;
 const CACHE_DIRS = ['Cache', 'GPUCache', 'Code Cache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GraphiteDawnCache'];
 const PROTECTED_SEGMENTS = new Set([
   '.git', 'globalstorage', 'workspacestorage', 'local storage', 'session storage', 'indexeddb', 'conversations',
-  'conversations_archive', 'annotations', 'daemon', 'plugins', 'rules', 'skills', 'knowledge', 'implicit', 'account_ledgers'
+  'conversations_archive', 'annotations', 'daemon', 'plugins', 'rules', 'skills', 'knowledge', 'implicit', 'account_ledgers',
+  'media_cas'
 ]);
 function buildProtectedNotes(locale?: string): string[] {
   return [
@@ -77,6 +78,7 @@ function isHardProtectedSegment(segment: string): boolean {
   return PROTECTED_SEGMENTS.has(name) || /\.vscdb(?:$|[.-])/i.test(name)
     || /\.(?:sqlite\d*|db)(?:$|[.-])/i.test(name) || /keychain|oauth|cookies|preferences|local state/i.test(name)
     || /^(?:settings\.json|mcp_config\.json|config\.json|installation_id)(?:$|[.-])/i.test(name)
+    || /^cli-server\.(?:lock|sock|pid|json)$/i.test(name)
     || name === 'pricing_ledger_v1.json' || isSensitiveFilePath(segment).sensitive;
 }
 

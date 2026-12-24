@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseFileUriToLocalPath } from '../shared/path-key.js';
+import { isInternalAutomationProject, isInternalAutomationWorkspacePath, parseFileUriToLocalPath } from '../shared/path-key.js';
 import { isSafeConversationId, readFileTailUtf8, redactSecrets, stripSystemNoise } from '../shared/security-utils.js';
 import type { GroupedSessionEntry, GroupedSessionsResult, SearchHit, SessionLifecycleBucket, SessionListItem } from '../shared/types.js';
 import { callConversationServiceRpc, normalizeConversationRunState } from './ls-client.js';
@@ -122,7 +122,7 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
   let loadedOk = false;
   try {
     db = new SqliteDatabaseClass(dbPath, { readOnly: true });
-    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800;');
+    db.exec('PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=800;');
     const ftsLabelByCid = new Map<string, string>();
     try {
       const ftsRows = db
@@ -173,7 +173,13 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
             } else {
               decoded = u.trim();
             }
-            if (decoded && decoded !== home && decoded !== '/' && !isTempDir(decoded)) {
+            if (
+              decoded &&
+              decoded !== home &&
+              decoded !== '/' &&
+              !isTempDir(decoded) &&
+              !isInternalAutomationWorkspacePath(decoded)
+            ) {
               fsPath = decoded;
               break;
             }
@@ -183,6 +189,12 @@ function loadLocalProjectDirectoryMap(appDataDir: string): LocalProjectDirectory
       const ftsLabel = ftsLabelByCid.get(cid) || '';
       const dirName = fsPath ? basename(fsPath) : '';
       const label = ftsLabel && dirName && ftsLabel !== dirName ? `${ftsLabel} · ${dirName}` : ftsLabel || dirName;
+      const isInternalAuto = isInternalAutomationProject({
+        projectId: pid,
+        projectLabel: ftsLabel || label,
+        workspacePaths: fsPath ? [fsPath] : []
+      });
+      if (isInternalAuto) continue;
       if (cid) {
         byCid.set(cid, { projectId: pid, label, path: fsPath });
       }

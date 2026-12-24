@@ -12,7 +12,7 @@ import {
 } from '../shared/security-utils.js';
 import { stripLeakedThoughtTags } from '../shared/thought-filter.js';
 import type { ProjectFolderNode, SessionTaxonomyStore } from '../shared/types.js';
-import { resolveAgyCliInvocationAsync } from './agy-cli.js';
+import { buildIsolatedWorkerAgyArgs, resolveAgyCliInvocationAsync } from './agy-cli.js';
 import { resolveFolderPromptChain } from './folder-prompt.js';
 import { cleanFolderPrompt, loadTaxonomyStore } from './session-taxonomy.js';
 
@@ -373,8 +373,7 @@ async function invokeAgyCliForPrompt(promptText: string, timeoutSec: number): Pr
     try {
       const child = spawn(
         inv.command,
-        [
-          ...inv.prefixArgs,
+        buildIsolatedWorkerAgyArgs(inv, [
           '--input-format', 'text',
           '--output-format', 'json',
           '--json-schema', OUTPUT_SCHEMA,
@@ -383,7 +382,7 @@ async function invokeAgyCliForPrompt(promptText: string, timeoutSec: number): Pr
           '--disable-slash-commands',
           '--sandbox',
           '--print-timeout', `${timeoutSec}s`
-        ],
+        ]),
         { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
       );
       timer = setTimeout(() => {

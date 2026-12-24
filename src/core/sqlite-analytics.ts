@@ -24,6 +24,8 @@ import type {
 import { isSafeConversationId } from '../shared/security-utils.js';
 import {
   extractPathBasename,
+  isInternalAutomationProject,
+  isInternalAutomationWorkspacePath,
   normalizeUuidProjectKey,
   normalizeWorkspacePathKey,
   parseFileUriToLocalPath,
@@ -1059,8 +1061,17 @@ export class SqliteAnalyticsService {
         const cid = String(r.conversation_id ?? '');
         if (!cid) continue;
         const t = Date.parse(String(r.last_modified_time ?? ''));
-        const workspacePaths = SqliteAnalyticsService.parseWorkspaceUris(r.workspace_uris);
+        const rawWorkspacePaths = SqliteAnalyticsService.parseWorkspaceUris(r.workspace_uris);
+        const workspacePaths = rawWorkspacePaths.filter((p) => !isInternalAutomationWorkspacePath(p));
+        const rawProjectId = String(r.project_id ?? '');
         const ftsLabel = ftsProjectByCid.get(cid) || '';
+        const isInternalAuto =
+          (rawWorkspacePaths.length > 0 && workspacePaths.length === 0) ||
+          isInternalAutomationProject({
+            projectId: rawProjectId,
+            projectLabel: ftsLabel,
+            workspacePaths: rawWorkspacePaths
+          });
         const primaryWsPath = workspacePaths[0] || '';
         const wtInfo = primaryWsPath ? resolveGitWorktreeInfo(primaryWsPath) : null;
         const isWorktree = Boolean(wtInfo?.isWorktree && wtInfo.mainRepoPath);
@@ -1085,9 +1096,9 @@ export class SqliteAnalyticsService {
           stepCount: Number(r.step_count ?? 0),
           ...(lastUserIdx !== undefined && Number.isFinite(lastUserIdx) ? { lastUserInputStepIndex: lastUserIdx } : {}),
           parentConversationId: String(r.parent_conversation_id ?? ''),
-          projectId: String(r.project_id ?? ''),
+          projectId: isInternalAuto ? '' : rawProjectId,
           workspacePaths,
-          projectLabel: ftsLabel || wsName || '',
+          projectLabel: isInternalAuto ? '' : (ftsLabel || wsName || ''),
           ...(runStatus ? { runStatus } : {}),
           ...(r.not_fully_idle !== undefined ? { notFullyIdle: Number(r.not_fully_idle) === 1 } : {}),
           ...(r.killed !== undefined ? { killed: Number(r.killed) === 1 } : {}),

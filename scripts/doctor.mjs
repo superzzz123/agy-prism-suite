@@ -16,6 +16,7 @@ import {
   isExplicitCliPath,
   resolveWindowsCmdShim
 } from '../src/shared/agy-cli-probe.mjs';
+import { parseJsoncSafe } from '../src/shared/jsonc.mjs';
 import { COPY_RECEIPT_FILE, PLUGIN_NAME, discoverLsEndpoints, extractPrismMcpState } from './install.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -265,7 +266,7 @@ export async function runDoctor(options = {}) {
           if (!statSync(dir).isDirectory()) continue;
           const manifestPath = join(dir, 'plugin.json');
           if (existsSync(manifestPath)) {
-            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const manifest = parseJsoncSafe(readFileSync(manifestPath, 'utf8'));
             if (manifest?.disabled === true) continue;
           }
           report.potentialConflicts.push(name);
@@ -356,12 +357,28 @@ export async function runDoctor(options = {}) {
     );
     report.pluginDiscovered = Boolean(matched);
     report.pluginDisabled = Boolean(matched?.disabled);
+    const pluginNeedsReview = Boolean(
+      matched?.needsReview ||
+        matched?.pendingReview ||
+        matched?.pausedForReview ||
+        /review/i.test(String(matched?.status || ''))
+    );
+    const workspaceRestricted = Boolean(
+      matched?.restricted || matched?.restrictedMode || pluginsRes.data?.restrictedMode
+    );
+    if (pluginNeedsReview) report.pluginNeedsReview = true;
+    if (workspaceRestricted) report.workspaceRestricted = true;
     if (!matched) {
       log('Plugin in LS:        NOT DISCOVERED (请重启 Antigravity 重新扫描插件目录)');
+    } else if (pluginNeedsReview) {
+      log('Plugin in LS:        NEEDS REVIEW (Antigravity 已暂停该插件等待审核，请在 Customizations → Installed 确认放行)');
     } else if (matched.disabled) {
       log('Plugin in LS:        DISABLED (请在 Antigravity Customizations → Installed 中启用)');
     } else {
       log(`Plugin in LS:        OK (enabled, mcpServers=${matched.mcpServers?.length ?? 0})`);
+    }
+    if (workspaceRestricted) {
+      log('Workspace Trust:     RESTRICTED MODE (受限模式下部分插件能力会暂停，信任工作区后恢复)');
     }
   }
 

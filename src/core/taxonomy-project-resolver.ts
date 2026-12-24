@@ -3,6 +3,8 @@
 import {
   UUID_PROJECT_KEY_RE,
   extractPathBasename,
+  isInternalAutomationProject,
+  isInternalAutomationWorkspacePath,
   isPathLikeProjectKey,
   normalizeUuidProjectKey,
   normalizeWorkspacePathKey
@@ -144,6 +146,7 @@ export function collectProjectIdentityIndex(
   }
 
   for (const row of summaries.values()) {
+    if (isInternalAutomationProject(row)) continue;
     let pid = normalizeUuidProjectKey(row.projectId || '');
     const mainNorm = row.mainRepoPath ? normalizeWorkspacePathKey(row.mainRepoPath) : '';
     const mainPids = mainNorm ? mainRepoPathToPids.get(mainNorm) : undefined;
@@ -154,8 +157,10 @@ export function collectProjectIdentityIndex(
         pid = canonicalMainPid;
       }
     }
-    if (!pid) continue;
-    const rawPaths = (row.workspacePaths ?? []).map((value) => value.trim()).filter(Boolean);
+    if (!pid || isInternalAutomationWorkspacePath(pid)) continue;
+    const rawPaths = (row.workspacePaths ?? [])
+      .map((value) => value.trim())
+      .filter((value) => Boolean(value) && !isInternalAutomationWorkspacePath(value));
     const paths = row.mainRepoPath && !rawPaths.includes(row.mainRepoPath)
       ? [row.mainRepoPath, ...rawPaths]
       : rawPaths;

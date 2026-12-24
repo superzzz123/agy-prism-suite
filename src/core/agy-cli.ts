@@ -151,6 +151,40 @@ export interface ResolvedAgyInvocation {
   version: string;
 }
 
+/**
+ * 判断探测到的 agy CLI 版本是否支持 CLI v1.6.0+ 引入的 `--no-server`（跳过 Shared Server 附着/自启）。
+ * 无法识别版本号或版本低于 1.6.0 时返回 false，避免旧版 CLI 因未知参数退出。
+ */
+export function supportsAgyNoServerFlag(version?: string | null): boolean {
+  const raw = typeof version === 'string' ? version.trim() : '';
+  if (!raw) return false;
+  const match = /\bv?(\d+)\.(\d+)(?:\.(\d+))?\b/.exec(raw);
+  if (!match) return false;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > 1 || (major === 1 && minor >= 6);
+}
+
+/**
+ * 为 Prism 后台隔离 Worker（自动命名、桌宠问答、思考摘要、分区指令提炼）组装 agy CLI 参数：
+ * 在 CLI >= 1.6.0 下自动注入 `--no-server`，彻底阻断与常驻 Shared Server 之间的双向环境变量污染。
+ */
+export function buildIsolatedWorkerAgyArgs(
+  inv: Pick<ResolvedAgyInvocation, 'prefixArgs' | 'version'>,
+  args: readonly string[]
+): string[] {
+  const prefix = [...inv.prefixArgs];
+  if (
+    supportsAgyNoServerFlag(inv.version) &&
+    !prefix.includes('--no-server') &&
+    !args.includes('--no-server')
+  ) {
+    return [...prefix, ...args, '--no-server'];
+  }
+  return [...prefix, ...args];
+}
+
 export interface ResolveAgyCliOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
