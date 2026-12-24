@@ -1,14 +1,14 @@
 {
   "repoUrl": "https://github.com/INK-Q/agy-fast.git",
   "channel": "release",
-  "version": "v0.3.5",
-  "commit": "190a3522e669949c0855a8067ed04a4c915a4a64",
-  "syncedAtMs": 1796984888622,
+  "version": "v0.4.0",
+  "commit": "256e4344d716b05d18ad6efd001b4bd69973fd22",
+  "syncedAtMs": 1798100165504,
   "files": {
     "LICENSE": "aa90776067e37068a2f9ad3c88e626ea0143c7dc07e3ddf1fa793c3811970cc0",
-    "dist/mcp-server.mjs": "28d62893b72c725c0f9fca6d037e22fffb934eae9041da7b9f2c980236760754",
-    "dist/session-start.mjs": "00619a16d479cecdf7698115d2ab300df92cf7f97492477d391cbe3a5b8b3144",
-    "dist/benchmark.mjs": "701c67ec5f5bd2869c422e4080ad98f00c45511defd024463f22b2a010414cb5",
-    "rules/AGENTS.md": "d87ecddffc22fbc2327a4b2716dd8a408346bd8e1d915d81ef0d6c5bc1af19b2"
+    "dist/mcp-server.mjs": "776a4ddf7e68c0f71a16bcf5b095dd093eee1e9990c4dceddd635d9d819a8d52",
+    "dist/session-start.mjs": "7e110023173f9951bfa71b07a10631d97e9428e8b147bbbecc56458674adb31d",
+    "dist/benchmark.mjs": "c4168305a93760813dcbf54f39a96766c165ca7c0fe8d8e85968811c183127a6",
+    "rules/AGENTS.md": "8712f564608f79d633a16d2e1ea6fbbf56c1b99b8388dd73d22b292bd89006e5"
   }
 }
