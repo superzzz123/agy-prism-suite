@@ -693,8 +693,8 @@
       --pt-chev:${g?"#7e8493":"color-mix(in srgb,var(--muted) 84%,var(--pt-paper))"};
       --pt-sub-fg:${g?"#3a3e4b":"color-mix(in srgb,var(--text) 88%,var(--pt-paper))"};
       --pt-sub-count:${g?"#858996":"color-mix(in srgb,var(--muted) 86%,var(--pt-paper))"};
-      --pt-sub-folder:${g?"#8791a8":"color-mix(in srgb,var(--muted) 92%,var(--pt-paper))"};
-      --pt-sub-folder-void:${g?"#a3aaba":"color-mix(in srgb,var(--muted) 62%,var(--pt-paper))"};
+      --pt-sub-folder:var(--pt-accent);
+      --pt-sub-folder-void:var(--pt-accent);
       --pt-sub-chev:${g?"#8c93a3":"color-mix(in srgb,var(--muted) 84%,var(--pt-paper))"};
       --pt-more-fg:${g?"#666f85":"var(--pt-muted)"};
       --pt-focus-bg:${f?"#e9edfc":`color-mix(in srgb,${m} ${i.isDark?"20%":"12%"},transparent)`};

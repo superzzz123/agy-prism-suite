@@ -2186,8 +2186,8 @@ function sidebarCss(
       --pt-chev:${isNeutralLight ? '#7e8493' : 'color-mix(in srgb,var(--muted) 84%,var(--pt-paper))'};
       --pt-sub-fg:${isNeutralLight ? '#3a3e4b' : 'color-mix(in srgb,var(--text) 88%,var(--pt-paper))'};
       --pt-sub-count:${isNeutralLight ? '#858996' : 'color-mix(in srgb,var(--muted) 86%,var(--pt-paper))'};
-      --pt-sub-folder:${isNeutralLight ? '#8791a8' : 'color-mix(in srgb,var(--muted) 92%,var(--pt-paper))'};
-      --pt-sub-folder-void:${isNeutralLight ? '#a3aaba' : 'color-mix(in srgb,var(--muted) 62%,var(--pt-paper))'};
+      --pt-sub-folder:var(--pt-accent);
+      --pt-sub-folder-void:var(--pt-accent);
       --pt-sub-chev:${isNeutralLight ? '#8c93a3' : 'color-mix(in srgb,var(--muted) 84%,var(--pt-paper))'};
       --pt-more-fg:${isNeutralLight ? '#666f85' : 'var(--pt-muted)'};
       --pt-focus-bg:${useDefaultLightPalette ? '#e9edfc' : `color-mix(in srgb,${ptAccent} ${theme.isDark ? '20%' : '12%'},transparent)`};

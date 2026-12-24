@@ -2995,6 +2995,11 @@ test('侧栏分区任意层级拖拽、弹簧展开保持、Alt+左右键与右�
   const ctxPayload = ctxMenus.at(-1);
   assert.ok(Array.isArray(ctxPayload.moveTargets) && ctxPayload.moveTargets.length >= 2);
   assert.equal(ctxPayload.moveTargets.some((item) => item.id === 'root'), false, '右键移动目标不得包含自身');
+
+  // 各级默认文件夹图标色应统一为顶级强调色 --pt-accent
+  const styleText = root.querySelector('style').textContent;
+  assert.match(styleText, /--pt-sub-folder:var\(--pt-accent\)/);
+  assert.match(styleText, /--pt-sub-folder-void:var\(--pt-accent\)/);
 });
 
 test('侧栏分区树首屏加载态：未收到会话快照前显示加载提示而非误报空匹配，收到空数组后正常显示空态', (t) => {
