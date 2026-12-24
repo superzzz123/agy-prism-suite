@@ -5625,17 +5625,30 @@ function bootstrapLayer2(): void {
       // 仓库与文件夹弹框：一键复制分支 / 路径 / 全部摘要、文件管理器打开、本地即时筛选及分支检索切换
       if (openPopoverKind === 'repos') {
         const copiedBtnTimers = new WeakMap<HTMLButtonElement, number>();
+        const COPIED_CHECK_SVG =
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
         const flashCopiedBtn = (btn: HTMLButtonElement) => {
-          const orig = btn.dataset.origLabel || btn.textContent || '';
-          btn.dataset.origLabel = orig;
+          const isIcon = btn.dataset.iconBtn === '1';
           const prevTimer = copiedBtnTimers.get(btn);
           if (prevTimer !== undefined) window.clearTimeout(prevTimer);
-          btn.textContent = cdpT('已复制', 'Copied');
+          if (isIcon) {
+            const origHtml = btn.dataset.origHtml || btn.innerHTML;
+            btn.dataset.origHtml = origHtml;
+            btn.innerHTML = COPIED_CHECK_SVG;
+          } else {
+            const orig = btn.dataset.origLabel || btn.textContent || '';
+            btn.dataset.origLabel = orig;
+            btn.textContent = cdpT('已复制', 'Copied');
+          }
           btn.classList.add('is-copied');
           const nextTimer = window.setTimeout(() => {
             copiedBtnTimers.delete(btn);
             if (!btn.isConnected) return;
-            btn.textContent = orig;
+            if (isIcon) {
+              btn.innerHTML = btn.dataset.origHtml || btn.innerHTML;
+            } else {
+              btn.textContent = btn.dataset.origLabel || btn.textContent;
+            }
             btn.classList.remove('is-copied');
           }, 1400);
           copiedBtnTimers.set(btn, nextTimer);
@@ -5839,11 +5852,11 @@ function bootstrapLayer2(): void {
             if (branchMatchMetaEl && data) {
               const totalAll = data.totalLocal + data.totalRemote;
               branchMatchMetaEl.textContent = branchViewState.query.trim()
-                ? cdpT('匹配 {m} / {t} 个分支', '{m} / {t} matched', {
+                ? cdpT('匹配 {m} / {t}', '{m} / {t}', {
                     m: rendered.matchedCount,
                     t: rendered.totalInScope
                   })
-                : cdpT('共 {t} 个分支 · 按最近提交排序', '{t} branches · sorted by recent commit', { t: totalAll });
+                : cdpT('共 {t} 个分支', '{t} branches', { t: totalAll });
             }
           };
 
@@ -5854,7 +5867,11 @@ function bootstrapLayer2(): void {
             const cur = Math.max(0, Math.min(rows.length - 1, branchViewState.selectedIndex));
             const next = (cur + delta + rows.length) % rows.length;
             branchViewState.selectedIndex = next;
-            rows.forEach((el, idx) => el.classList.toggle('is-selected', idx === next));
+            rows.forEach((el, idx) => {
+              const active = idx === next;
+              el.classList.toggle('is-selected', active);
+              el.querySelector<HTMLElement>('.cv-br-hover-acts')?.classList.toggle('is-pinned', active);
+            });
             rows[next]?.scrollIntoView({ block: 'nearest' });
           };
 
