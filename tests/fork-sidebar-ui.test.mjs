@@ -39,10 +39,7 @@ async function loadModules() {
       join(repoRoot, 'src/core/session-taxonomy.ts'),
       join(repoRoot, 'src/cdp-layer/sidecar.ts'),
       join(repoRoot, 'src/cdp-layer/sidebar-switcher.ts'),
-      join(repoRoot, 'src/cdp-layer/prism-fx.ts'),
-      join(repoRoot, 'src/i18n/host-registry.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-CN.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-TW.ts')
+      join(repoRoot, 'src/cdp-layer/prism-fx.ts')
     ],
     outdir: outDir,
     bundle: true,
@@ -57,14 +54,11 @@ async function loadModules() {
     sidecar: await import(pathToFileURL(join(outDir, 'cdp-layer/sidecar.mjs')).href),
     switcher: await import(pathToFileURL(join(outDir, 'cdp-layer/sidebar-switcher.mjs')).href),
     prismFx: await import(pathToFileURL(join(outDir, 'cdp-layer/prism-fx.mjs')).href),
-    hostReg: await import(pathToFileURL(join(outDir, 'i18n/host-registry.mjs')).href),
-    zhCN: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-CN.mjs')).href),
-    zhTW: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-TW.mjs')).href),
     cleanup: () => rmSync(outDir, { recursive: true, force: true })
   };
 }
 
-test('F4 Fork 自动继承父分区与标签、极速筛选、29px 溢出修复与简繁词条翻译', async () => {
+test('F4 Fork 自动继承父分区与标签、极速筛选与 29px 溢出修复', async () => {
   const mods = await loadModules();
   const sandbox = mkdtempSync(join(tmpdir(), 'agy-f4-box-'));
   const agyDir = join(sandbox, 'antigravity');
@@ -169,12 +163,6 @@ test('F4 Fork 自动继承父分区与标签、极速筛选、29px 溢出修复�
     assert.match(cssObsidian, /\[data-testid="conversation-view"\]\s*>\s*div\.self-stretch\.min-h-0/);
     assert.match(cssObsidian, /flex-direction:\s*column/);
     assert.match(cssHost, /\[data-testid="conversation-view"\]\s*>\s*div\.self-stretch\.min-h-0/);
-
-    // 4. 验证 v2.39 Fork 简/繁词条与动态模板
-    assert.equal(mods.hostReg.translateHostText('Fork from here', mods.zhCN.HOST_LOCALE_ZH_CN), '从此轮创建分支');
-    assert.equal(mods.hostReg.translateHostText('Forked from Auth Refactor', mods.zhCN.HOST_LOCALE_ZH_CN), '分支自 Auth Refactor');
-    assert.equal(mods.hostReg.translateHostText('Fork in Git worktree', mods.zhTW.HOST_LOCALE_ZH_TW), '在 Git Worktree 建立分支');
-    assert.equal(mods.hostReg.translateHostText('Forked from Auth Refactor', mods.zhTW.HOST_LOCALE_ZH_TW), '分支自 Auth Refactor');
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
     mods.cleanup();

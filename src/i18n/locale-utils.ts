@@ -1,16 +1,24 @@
-// 插件三语归一化、解析与轻量文案选择工具（零外部依赖，App UI / CDP / Core 共用）
+// 插件三语归一化、宿主原生语言探测与轻量文案选择工具（零外部依赖，App UI / CDP / Core 共用）
 
 export type BuiltinPluginLocale = 'zh-CN' | 'zh-TW' | 'en';
 
-export interface LocalizationToggleLike {
-  enabled?: boolean;
-  translatePluginUi?: boolean;
-  locale?: string;
+let runtimeHostLocale: BuiltinPluginLocale | null = null;
+
+function cleanRawLocaleToken(raw?: string | null): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .split(/[.@]/)[0]
+    .replace(/_/g, '-')
+    .trim();
+  if (!cleaned) return '';
+  const lower = cleaned.toLowerCase();
+  if (lower === 'c' || lower === 'posix') return '';
+  return cleaned;
 }
 
 /** 将任意 BCP-47 语言代码归一化为内置三语之一（zh-CN / zh-TW / en） */
 export function normalizePluginLocale(code?: string | null): BuiltinPluginLocale {
-  const lower = (code || '').trim().toLowerCase();
+  const lower = cleanRawLocaleToken(code).toLowerCase();
   if (!lower) return 'zh-CN';
   if (lower.startsWith('zh-tw') || lower.startsWith('zh-hk') || lower.startsWith('zh-mo') || lower.includes('hant')) {
     return 'zh-TW';
@@ -21,17 +29,50 @@ export function normalizePluginLocale(code?: string | null): BuiltinPluginLocale
   return 'en';
 }
 
+/** 更新运行期记录的宿主原生语言（来自 MCP App hostContext.locale 或 Layer 2 document.documentElement.lang） */
+export function setRuntimeHostLocale(code?: string | null): BuiltinPluginLocale {
+  const clean = cleanRawLocaleToken(code);
+  if (!clean) {
+    runtimeHostLocale = null;
+    return detectNativeHostLocale();
+  }
+  runtimeHostLocale = normalizePluginLocale(clean);
+  return runtimeHostLocale;
+}
+
+/** 自动探测 Antigravity 宿主当前原生语言（优先显式参数 -> DOM lang -> 运行期同步值 -> 浏览器语言 -> ANTIGRAVITY_LOCALE -> zh-CN） */
+export function detectNativeHostLocale(explicitLocale?: string | null): BuiltinPluginLocale {
+  const explicit = cleanRawLocaleToken(explicitLocale);
+  if (explicit) return normalizePluginLocale(explicit);
+  if (typeof document !== 'undefined') {
+    const domLang = cleanRawLocaleToken(
+      document.documentElement?.getAttribute?.('lang') ||
+      document.documentElement?.lang ||
+      document.body?.getAttribute?.('lang') ||
+      document.body?.lang
+    );
+    if (domLang) return normalizePluginLocale(domLang);
+  }
+  if (runtimeHostLocale) return runtimeHostLocale;
+  if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+    const navLang = cleanRawLocaleToken(navigator.language || navigator.languages?.[0]);
+    if (navLang) return normalizePluginLocale(navLang);
+  }
+  if (typeof process !== 'undefined' && process?.env) {
+    const envLang = cleanRawLocaleToken(process.env.ANTIGRAVITY_LOCALE);
+    if (envLang) return normalizePluginLocale(envLang);
+  }
+  return 'zh-CN';
+}
+
 /** 判断语言是否为英文系 */
 export function isEnglishLocale(code?: string | null): boolean {
   return normalizePluginLocale(code) === 'en';
 }
 
-/** 根据插件设置计算当前插件自身界面的生效语言（总开关与插件面板开关均开启时生效） */
-export function resolvePluginUiLocale(loc?: LocalizationToggleLike | null): string {
-  if (loc && loc.enabled && loc.translatePluginUi) {
-    return (loc.locale || 'zh-CN').trim() || 'zh-CN';
-  }
-  return 'zh-CN';
+/** 解析当前插件自身界面的生效语言（直接跟随 Antigravity 宿主原生语言） */
+export function resolvePluginUiLocale(hostLocale?: string | null): BuiltinPluginLocale {
+  return detectNativeHostLocale(typeof hostLocale === 'string' ? hostLocale : undefined);
 }
 
 /** 插值替换 {key} 占位符 */

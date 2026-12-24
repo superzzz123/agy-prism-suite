@@ -50,10 +50,6 @@ test('静态回归门禁：侧栏拖放与输入法复位、Fork 遮罩嵌套 fi
   }
   assert.ok(clientSrc.includes("removeAttribute?.('data-agy-prism-fork-probing')"), 'purgeAllLegacyNodes 必须兜底清理 fork probing 属性');
 
-  const i18nSrc = readSrc('src/cdp-layer/dom-i18n.ts');
-  assert.ok(i18nSrc.includes('[data-testid="user-message"]'), 'dom-i18n 必须保护用户消息容器不被原地覆写清空选区');
-  assert.ok(i18nSrc.includes('inEditableOrProse'), 'dom-i18n 点击补扫必须跳过对话正文与编辑区非按钮点击');
-
   const mascotSrc = readSrc('src/cdp-layer/prism-mascot.ts');
   assert.match(mascotSrc, /private initActors\(\): void \{\s*if \(this\.draggingActor\) \{\s*this\.finishDrag\(true\);/,
     'initActors 重建热区前必须先结束进行中的拖拽防状态泄漏');

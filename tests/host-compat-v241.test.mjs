@@ -330,49 +330,16 @@ test('P1-3 v2.41.1 内联交互组件保护、插件卡片链接放行与低开�
   }
 });
 
-test('P1-2 v2.41.1 及 v2.38–v2.40 简繁宿主汉化词条完整对齐', async () => {
-  const { mod: regMod, cleanup } = await importTsModule('src/i18n/registry.ts');
-  try {
-    const zhCN = regMod.getLocalePack('zh-CN');
-    const zhTW = regMod.getLocalePack('zh-TW');
-    const pairs = [
-      ['Refresh plan and quota', '刷新套餐与配额', '重新整理方案與配額'],
-      ['Plan updated', '套餐已更新', '方案已更新'],
-      ['Reveal', '在文件管理器中显示', '在檔案管理員中顯示'],
-      ['Continue with Google Drive', '使用 Google 云端硬盘继续', '使用 Google 雲端硬碟繼續'],
-      ['MCP Store', 'MCP 商店', 'MCP 商店'],
-      ['Allowed by organization', '组织已允许', '組織已允許'],
-      ['Blocked by organization', '已被组织禁用', '已被組織停用'],
-      ['Context window indicator', '上下文窗口指示器', '上下文視窗指示器'],
-      ['Open Browser', '打开内置浏览器', '開啟內建瀏覽器'],
-      ['Hide name and email', '隐藏姓名和邮箱', '隱藏姓名與電子郵件'],
-      ['Hide snow', '隐藏雪花', '隱藏雪花'],
-      ['Theme overlay', '主题覆盖层', '主題覆蓋層'],
-      ['Add to Chat', '添加到对话', '加入對話'],
-      ['Refresh quota and credits data', '刷新配额与积分数据', '重新整理配額與點數資料']
-    ];
-    for (const [enText, expectCn, expectTw] of pairs) {
-      assert.equal(regMod.translateHostText(enText, zhCN), expectCn, `zh-CN 缺失或不一致: ${enText}`);
-      assert.equal(regMod.translateHostText(enText, zhTW), expectTw, `zh-TW 缺失或不一致: ${enText}`);
-    }
-  } finally {
-    cleanup();
-  }
-});
-
 test('Layer 2 批次 5 回归：Fork 简繁全覆盖、CSS Color 4 与双模主题探测、DomTurbo 单击展开、焦点守卫热路径与 Toast/滚动提示加固', async () => {
   const { mod: forkMod, cleanup: cFork } = await importTsModule('src/cdp-layer/native-fork-menu.ts');
   const { mod: fxMod, cleanup: cFx } = await importTsModule('src/cdp-layer/prism-fx.ts');
-  const { mod: regMod, cleanup: cReg } = await importTsModule('src/i18n/registry.ts');
   const { mod: scrollMod, cleanup: cScroll } = await importTsModule('src/cdp-layer/scroll-affordance.ts');
   const { mod: focusMod, cleanup: cFocus } = await importTsModule('src/cdp-layer/model-focus-guard.ts');
   const { mod: statsMod, cleanup: cStats } = await importTsModule('src/cdp-layer/turn-stats-badge.ts');
   const { mod: turboMod, cleanup: cTurbo } = await importTsModule('src/cdp-layer/dom-turbo.ts');
   try {
-    // 1. native-fork-menu 必须覆盖简繁词表中全部 Fork 操作文案
-    const zhCN = regMod.getLocalePack('zh-CN');
-    const zhTW = regMod.getLocalePack('zh-TW');
-    const forkKeys = [
+    // 1. native-fork-menu 必须覆盖常见中英文 Fork 操作文案
+    const forkLabels = [
       'Fork',
       'Fork conversation',
       'Fork from here',
@@ -381,14 +348,16 @@ test('Layer 2 批次 5 回归：Fork 简繁全覆盖、CSS Color 4 与双模主�
       'Fork in new worktree',
       'Fork into worktree',
       'Fork in Current Folder',
-      'Fork in New Git Worktree'
+      'Fork in New Git Worktree',
+      '创建分支',
+      '从此轮创建分支',
+      '在当前目录创建分支',
+      '在 Git Worktree 创建分支',
+      '在目前資料夾建立分支',
+      '在新的 Git Worktree 建立分支'
     ];
-    for (const k of forkKeys) {
-      assert.equal(forkMod.isNativeForkMenuLabel(k), true, `英文 Fork 文案漏匹配: ${k}`);
-      const cn = regMod.translateHostText(k, zhCN);
-      const tw = regMod.translateHostText(k, zhTW);
-      assert.equal(forkMod.isNativeForkMenuLabel(cn), true, `简体 Fork 文案漏匹配: ${cn}`);
-      assert.equal(forkMod.isNativeForkMenuLabel(tw), true, `繁体 Fork 文案漏匹配: ${tw}`);
+    for (const label of forkLabels) {
+      assert.equal(forkMod.isNativeForkMenuLabel(label), true, `Fork 文案漏匹配: ${label}`);
     }
 
     // 2. prism-fx：CSS Color 4 空格语法、双模样式不误判 light、跳过插件自身壁纸命中真宿主壁纸、static z-index 忽略与定位脉冲不被 box-shadow:none 压死
@@ -685,7 +654,6 @@ test('Layer 2 批次 5 回归：Fork 简繁全覆盖、CSS Color 4 与双模主�
   } finally {
     cFork();
     cFx();
-    cReg();
     cScroll();
     cFocus();
     cStats();

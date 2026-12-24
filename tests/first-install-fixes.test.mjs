@@ -45,7 +45,7 @@ await build({
       server: 'src/mcp/server.ts',
       settingsView: 'src/app-ui/settings-view.ts',
       settings: 'src/shared/settings.ts',
-      i18n: 'src/i18n/registry.ts'
+      i18n: 'src/i18n/app-registry.ts'
     }).map(([name, path]) => [name, join(ROOT, path)])
   ),
   bundle: true,

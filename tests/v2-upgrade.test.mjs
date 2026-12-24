@@ -115,31 +115,7 @@ test('5 套动效主题、强调色、宠物角色与增强开关持久化校验
   }
 });
 
-test('全量系统设置及下拉选择项翻译覆盖与自适应 SVG 品牌图标校验', async () => {
-  const { getLocalePack, translateHostText } = await importTs('src/i18n/registry.ts');
-  const zhCN = getLocalePack('zh-CN');
-  const zhTW = getLocalePack('zh-TW');
-
-  // 系统设置常见项与下拉选择项
-  assert.equal(translateHostText('Always Proceed', zhCN), '始终自动执行');
-  assert.equal(translateHostText('Request Review', zhCN), '每次请求审核');
-  assert.equal(translateHostText('Proceed in Sandbox', zhCN), '仅在沙盒内自动执行');
-  assert.equal(translateHostText('Send Immediately', zhCN), '立即打断并发送');
-  assert.equal(translateHostText('Bottom Panel', zhCN), '底部面板');
-  assert.equal(translateHostText('Side Panel', zhCN), '侧边面板');
-  assert.equal(translateHostText('Outside of folders file access policy', zhCN), '工作区外文件访问策略');
-  assert.equal(translateHostText('Browser JavaScript execution policy', zhCN), '浏览器 JavaScript 执行策略');
-  assert.equal(
-    translateHostText('Controls whether terminal commands require your approval before running.', zhCN),
-    '控制终端命令在执行前是否需要你的手动确认。'
-  );
-  assert.equal(translateHostText('Always Proceed', zhTW), '始終自動執行');
-  assert.equal(translateHostText('Started 3 subagents', zhCN), '已启动 3 个子代理');
-  assert.equal(translateHostText('Ask anything, @ to mention, / for actions', zhCN), '随便问点什么，@ 提及文件，/ 触发快捷指令');
-
-  // 词典规模校验（确保全量系统设置词典真正载入）
-  assert.ok(Object.keys(zhCN.exact).length >= 520, `zh-CN 词条数应 >= 520，当前 ${Object.keys(zhCN.exact).length}`);
-
+test('自适应 SVG 品牌图标校验', async () => {
   // 全新自适应 SVG 图标检查：无深黑实底框、支持 prefers-color-scheme: dark、含棱镜多面体与折射光谱
   const svg = readFileSync(join(ROOT, 'assets', 'logo.svg'), 'utf8');
   assert.match(svg, /prefers-color-scheme:\s*dark/);
@@ -2965,7 +2941,6 @@ test('模型按钮悬停长按提示：无缝融合原生「选择模型 ⌘/」
     isModelTooltipText,
     resolveHoldHintText
   } = await importTs('src/cdp-layer/model-hold-hint.ts');
-  const domI18nSrc = readFileSync(join(ROOT, 'src/cdp-layer/dom-i18n.ts'), 'utf8');
   const distClient = readFileSync(join(ROOT, 'dist/cdp-client.js'), 'utf8');
 
   // 1. 文本识别与多语种紧凑提示校验
@@ -3301,9 +3276,7 @@ test('模型按钮悬停长按提示：无缝融合原生「选择模型 ⌘/」
     else globalThis.Node = prevNode;
   }
 
-  // 3. dom-i18n 白名单保护与构建产物校验
-  assert.ok(domI18nSrc.includes('[data-agy-prism-hold-hint]'), 'dom-i18n 必须跳过长按提示徽标防止循环重写');
-  assert.ok(domI18nSrc.includes('#agy-prism-l2-hold-hint-host'), 'dom-i18n 必须跳过长按兜底浮层');
+  // 3. 构建产物校验
   assert.ok(distClient.includes('data-agy-prism-hold-hint'), '构建产物应包含悬停长按提示融合逻辑');
 });
 

@@ -2707,82 +2707,15 @@ test('分区层级拖拽与右键「调整分区层级」二级子菜单：桥�
   h.cleanup();
 });
 
-test('语言热更新：保留侧栏分区树与全部控制器实例零销毁，仅改插件面板翻译时零 DOM 重扫', async (t) => {
+test('原生语言自动跟随：Layer 2 不启动宿主 DOM 翻译器，并按 html[lang] 自动切换插件自身文案', async (t) => {
   const h = await clientHarness(t, {
-    localization: { enabled: true, locale: 'zh-CN', translateHostUi: true, translatePluginUi: true },
     flags: { contextMenuBtw: true, effortSlider: true, modelHoldHint: true }
   });
-  const run = h.win.__agyPrismLayer2RunAction;
   const sidebar = h.instances.get('SidebarSwitcherController');
-  const translator = h.instances.get('HostDomTranslator');
   const holdHint = h.instances.get('ModelHoldHintController');
-  const originalHosts = [...h.doc.body.children];
-
-  assert.equal(translator.appliedPacks.length, 1);
-  assert.equal(translator.appliedPacks[0]?.code, 'zh-CN');
-  assert.equal(holdHint.options.getLocale(), 'zh-CN');
-
-  // 过期 docGen 必须忽略
-  await run({
-    type: 'localization_updated',
-    docGen: 'stale',
-    localization: { enabled: true, locale: 'en', translateHostUi: true, translatePluginUi: true },
-    customLocalePack: null
-  });
-  assert.equal(translator.appliedPacks.length, 1);
-
-  // 切到英文：同步还原宿主 DOM，侧栏分区树实例与宿主节点原地不动
-  const resEn = await run({
-    type: 'localization_updated',
-    docGen: 'doc-new',
-    localization: { enabled: true, locale: 'en', translateHostUi: true, translatePluginUi: true },
-    customLocalePack: null
-  });
-  assert.deepEqual(resEn, { ok: true, message: 'localization_updated' });
-  assert.equal(translator.appliedPacks.length, 2);
-  assert.equal(translator.appliedPacks.at(-1), null);
-  assert.equal(holdHint.options.getLocale(), 'en');
-  assert.equal(h.instances.get('SidebarSwitcherController'), sidebar);
+  assert.equal(h.instances.get('HostDomTranslator'), undefined);
   assert.equal(sidebar.disposed, false);
-  assert.deepEqual(h.doc.body.children, originalHosts);
-
-  // 切到繁体中文：同步切换语言包
-  await run({
-    type: 'localization_updated',
-    docGen: 'doc-new',
-    localization: { enabled: true, locale: 'zh-TW', translateHostUi: true, translatePluginUi: true },
-    customLocalePack: null
-  });
-  assert.equal(translator.appliedPacks.length, 3);
-  assert.equal(translator.appliedPacks.at(-1)?.code, 'zh-TW');
-  assert.equal(holdHint.options.getLocale(), 'zh-TW');
-
-  // 仅开关 translatePluginUi（宿主语言包未变）：必须短路跳过 DOM 重扫
-  await run({
-    type: 'localization_updated',
-    docGen: 'doc-new',
-    localization: { enabled: true, locale: 'zh-TW', translateHostUi: true, translatePluginUi: false },
-    customLocalePack: null
-  });
-  assert.equal(translator.appliedPacks.length, 3);
-
-  // 外挂自定义语言包生效与移除回退
-  const jaPack = { code: 'ja', name: 'Japanese', nativeName: '日本語', builtin: false, exact: { Projects: 'プロジェクト' }, patterns: [], pluginUi: {} };
-  await run({
-    type: 'localization_updated',
-    docGen: 'doc-new',
-    localization: { enabled: true, locale: 'ja', translateHostUi: true, translatePluginUi: true },
-    customLocalePack: jaPack
-  });
-  assert.equal(translator.appliedPacks.at(-1), jaPack);
-  await run({
-    type: 'localization_updated',
-    docGen: 'doc-new',
-    localization: { enabled: true, locale: 'zh-CN', translateHostUi: true, translatePluginUi: true },
-    customLocalePack: null
-  });
-  assert.equal(translator.appliedPacks.at(-1)?.code, 'zh-CN');
-  assert.equal(sidebar.disposed, false);
+  assert.ok(['zh-CN', 'zh-TW', 'en'].includes(holdHint.options.getLocale()));
   h.cleanup();
 });
 

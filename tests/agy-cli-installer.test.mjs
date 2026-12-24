@@ -494,12 +494,12 @@ test('缺失 agy 引导弹窗与设置页安装入口：功能影响清单、推
   const enOverview = {
     ...missingOverview,
     settings: mergeSettings({
-      ...missingOverview.settings,
-      localization: { enabled: true, locale: 'en', translateHostUi: true, translatePluginUi: true }
+      ...missingOverview.settings
     })
   };
   const dialogEn = renderAgyCliMissingDialog({
     data: enOverview,
+    locale: 'en',
     esc,
     uiText: uiTextFor('en')
   });
@@ -512,6 +512,7 @@ test('缺失 agy 引导弹窗与设置页安装入口：功能影响清单、推
       data: enOverview,
       sectionFilter: page,
       titlePromptDraft: null,
+      locale: 'en',
       esc,
       fmtTime: String,
       uiText: uiTextFor('en')

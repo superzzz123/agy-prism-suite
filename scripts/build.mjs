@@ -11,33 +11,6 @@ const distDir = resolve(rootDir, 'dist');
 
 mkdirSync(distDir, { recursive: true });
 
-/** 将内置多语言词典单独产物化为 JSON（避免 mcp-server 与 cdp-sidecar 各自内联 ~148KB 重复前端词典） */
-async function buildBuiltinLocaleAssets() {
-  const regResult = await build({
-    entryPoints: [resolve(rootDir, 'src/i18n/registry.ts')],
-    bundle: true,
-    write: false,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    charset: 'utf8',
-    sourcemap: false
-  });
-  const b64 = Buffer.from(regResult.outputFiles[0].text, 'utf8').toString('base64');
-  const mod = await import(`data:text/javascript;base64,${b64}`);
-  const packs = Array.isArray(mod.BUILTIN_LOCALE_PACKS) ? mod.BUILTIN_LOCALE_PACKS : [];
-  const meta = packs.map((p) => ({
-    code: p.code,
-    name: p.name,
-    nativeName: p.nativeName,
-    direction: p.direction,
-    exactCount: Object.keys(p.exact || {}).length,
-    patternCount: Array.isArray(p.patterns) ? p.patterns.length : 0
-  }));
-  writeFileSync(resolve(distDir, 'builtin-locale-meta.json'), `${JSON.stringify(meta)}\n`, 'utf8');
-  writeFileSync(resolve(distDir, 'builtin-locales.json'), `${JSON.stringify(packs)}\n`, 'utf8');
-}
-
 async function main() {
   // 1. 并发构建全部 Node 产物（MCP Server、代理桥接、CLI、Hooks 与 Sidecar）
   const nodeTargets = [
@@ -96,7 +69,6 @@ async function main() {
     sourcemap: false
   });
 
-  const localeAssetsPromise = buildBuiltinLocaleAssets();
   const cssRaw = readFileSync(resolve(rootDir, 'src/app-ui/styles.css'), 'utf8');
   const hasViolations = auditTopLevelHasSelectors(cssRaw);
   if (hasViolations.length > 0) {
@@ -106,9 +78,8 @@ async function main() {
     );
   }
   const { css: cssFlattened, flattenedRules } = flattenTopLevelIsSelectors(cssRaw);
-  const [, , cssResult] = await Promise.all([
+  const [, cssResult] = await Promise.all([
     nodeBuildPromise,
-    localeAssetsPromise,
     transform(cssFlattened, { loader: 'css', minify: true })
   ]);
   if (flattenedRules > 0) {
@@ -169,8 +140,6 @@ async function main() {
     ...nodeTargets.map((t) => t.out),
     'cdp-client.js',
     'app.html',
-    'builtin-locale-meta.json',
-    'builtin-locales.json',
     'build-meta.json'
   ]) {
     const size = (statSync(resolve(distDir, file)).size / 1024).toFixed(1);

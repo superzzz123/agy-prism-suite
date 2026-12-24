@@ -206,7 +206,6 @@ before(async () => {
     selfUpdate: join(ROOT, 'src/core/self-update.ts'),
     fileActions: join(ROOT, 'src/core/file-actions.ts'),
     configBackup: join(ROOT, 'src/core/config-backup.ts'),
-    localeLoader: join(ROOT, 'src/core/locale-loader.ts'),
     quota: join(ROOT, 'src/core/quota-service.ts'),
     contextXray: join(ROOT, 'src/core/context-xray.ts'),
     taskProgress: join(ROOT, 'src/core/task-progress.ts'),
@@ -782,11 +781,10 @@ test('PBT-06 安全工具与外链：Webhook SSRF 全拦截且不误杀 fcm/fd �
 /* =========================================================================
  * 7. 设置规范化幂等、TTL 键防污染、备份脱敏与语言包 ReDoS 防护
  * ========================================================================= */
-test('PBT-07 配置与语言包：mergeSettings 幂等、TTL 拒危险键、脱敏清本机路径、语言包防 ReDoS 与超长 code', (t) => {
+test('PBT-07 配置与脱敏：mergeSettings 幂等、TTL 拒危险键、脱敏清本机路径', (t) => {
   const { mergeSettings, normalizeMascotRoster, ALL_MASCOT_SPECIES, saveSettings } = M.settings;
   const { exportConfigBackup } = M.configBackup;
   const { createFolder, saveTaxonomyStore, loadTaxonomyStore } = M.taxonomy;
-  const { sanitizeCustomLocalePack } = M.localeLoader;
 
   // mergeSettings 幂等性 + 官方仓库锁定 + TTL 防原型键
   forAll(
@@ -824,19 +822,6 @@ test('PBT-07 配置与语言包：mergeSettings 幂等、TTL 拒危险键、脱�
   const exp = exportConfigBackup(dir, { mode: 'sanitized', saveToFile: false });
   assert.ok(!exp.json.includes('/Users/wangrong/secret-corp'), '脱敏导出不得泄露本机绝对路径');
   assert.ok(!exp.json.includes('secret999'), '脱敏导出不得泄露 Webhook 密钥');
-
-  // sanitizeCustomLocalePack：拦截 ReDoS、超长 code 与 Windows 保留文件名
-  assert.equal(sanitizeCustomLocalePack({ code: 'aa-'.repeat(100) + 'aa', exact: {} }), null, '超长 locale code 必须拒绝');
-  assert.equal(sanitizeCustomLocalePack({ code: 'con', exact: {} }), null, 'Windows 保留名 con 必须拒绝');
-  const pack = sanitizeCustomLocalePack({
-    code: 'ja',
-    patterns: [
-      { pattern: '(a+){020}b', replace: 'x' },
-      { pattern: '^Turn (\\d+)$', replace: '第 $1 ターン' }
-    ]
-  });
-  assert.ok(pack);
-  assert.equal(pack.patterns.length, 1, '语言包 ReDoS 正则条目必须被过滤，安全条目保留');
 });
 
 /* =========================================================================

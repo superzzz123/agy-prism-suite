@@ -42,12 +42,7 @@ import {
   syncAgyFastUpstream,
   syncMcpToolLoadingConfig
 } from '../core/agy-fast-sync.js';
-import {
-  buildLocalizationOverviewInfo,
-  exportCustomLocaleTemplate,
-  loadActiveCustomLocalePack
-} from '../core/locale-loader.js';
-import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
+import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
 import { readRecentHookAudits } from '../shared/audit.js';
 import { expandHomePrefix } from '../shared/path-key.js';
 import { isPrismInternalWorkerEnv, isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
@@ -261,7 +256,8 @@ const TOOLS: McpToolDefinition[] = [
         forceRefresh: { type: 'boolean' },
         conversationId: { type: 'string' },
         activeTab: { type: 'string' },
-        includeDiagnostics: { type: 'boolean' }
+        includeDiagnostics: { type: 'boolean' },
+        hostLocale: { type: 'string' }
       },
       additionalProperties: false
     },
@@ -376,20 +372,6 @@ const TOOLS: McpToolDefinition[] = [
     _meta: { ui: { visibility: ['app'] } }
   },
   {
-    name: 'app_locale_control',
-    title: 'Localization Pack Control',
-    description: '内部视图工具：扫描 PLUGIN_DATA/locales 外挂自定义语言包列表，或导出标准 JSON 语言包模板以扩展未来新语言。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['list', 'export_template'] }
-      },
-      required: ['action'],
-      additionalProperties: false
-    },
-    _meta: { ui: { visibility: ['app'] } }
-  },
-  {
     name: 'app_test_notification',
     title: 'Test Notification Channels',
     description: '内部视图工具：测试本地提示音、OS 系统通知或用户配置的单向出站 Webhook。',
@@ -407,7 +389,7 @@ const TOOLS: McpToolDefinition[] = [
   {
     name: 'app_settings_backup',
     title: 'Settings Backup & Scene Presets',
-    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置、分区标签规则与自定义语言包）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复、应用场景预设，或一键导出官方原生 /theme 主题插件。',
+    description: '内部视图工具：导出完整/脱敏配置备份（涵盖设置与分区标签规则）、列举本机备份、复制备份 JSON 到系统剪贴板、在文件管理器中打开备份所在目录、导入恢复、应用场景预设，或一键导出官方原生 /theme 主题插件。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -623,7 +605,7 @@ function getQuotaForSettings(settings: PluginSettings, forceRefresh = false): Pr
   return quotaService.getQuota({
     forceRefresh,
     lowThresholdPercent: settings.quota.lowThresholdPercent,
-    locale: resolvePluginUiLocale(settings.localization)
+    locale: resolvePluginUiLocale()
   }).then((snap) => applyQuotaAccountPrivacy(snap, hideIdentity));
 }
 
@@ -663,7 +645,7 @@ async function buildOverviewFresh(
   options?: OverviewOptions
 ): Promise<OverviewPayload> {
   const settings = loadSettings(dataDir);
-  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const uiLocale = resolvePluginUiLocale();
   // 与 quota 和 SQLite 查询并发执行 agy CLI 探测并兜底异常，避免未装 CLI 时串行拉长首屏或拖垮整个概览接口。
   const agyCliStatusPromise = mode === 'dashboard'
     ? probeAgyCliStatusAsync({ forceRefresh: options?.forceRefresh }).catch(() =>
@@ -715,10 +697,6 @@ async function buildOverviewFresh(
       const pluginUpdateCachedCheck = readCachedPluginUpdateCheck(dataDir, pluginUpdateState);
       return { pluginUpdateState, pluginUpdateCachedCheck };
     })(),
-    localizationInfo: buildLocalizationOverviewInfo(dataDir),
-    activeCustomLocalePack: settings.localization.enabled
-      ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-      : null,
     complianceChecks: buildComplianceSummary(analyticsService.isSqliteAvailable(), quota, uiLocale)
   };
 }
@@ -726,7 +704,7 @@ async function buildOverviewFresh(
 /** 协议层不代替业务参数校验，写操作进入核心模块前逐项校验。 */
 async function handleStageTools(name: string, args: Record<string, unknown>) {
   try {
-    const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     let result: { ok?: boolean; [key: string]: unknown } | object;
     switch (name) {
       case 'app_storage_audit': {
@@ -837,9 +815,6 @@ export function boundDashboardStructuredContent(
   }
   if (measure(slim) <= maxBytes) return slim;
 
-  if (slim.activeCustomLocalePack) {
-    slim.activeCustomLocalePack = null;
-  }
   if (slim.pluginUpdateCachedCheck) {
     slim.pluginUpdateCachedCheck = {
       ...slim.pluginUpdateCachedCheck,
@@ -918,13 +893,16 @@ startStdioMcpServer({
       case 'open_prism_dashboard': {
         const tab = typeof args.tab === 'string' ? args.tab : 'overview';
         const overview = boundDashboardStructuredContent(await buildOverview('dashboard', { activeTab: tab }));
-        const uiLocale = resolvePluginUiLocale(overview.settings.localization);
+        const uiLocale = resolvePluginUiLocale();
         return {
           content: [{ type: 'text', text: formatQuotaSummaryText(overview.quota, uiLocale) }],
           structuredContent: overview
         };
       }
       case 'app_get_overview': {
+        if (typeof args.hostLocale === 'string' && args.hostLocale.trim()) {
+          setRuntimeHostLocale(args.hostLocale);
+        }
         const mode: 'monitor' | 'dashboard' = args.mode === 'monitor' ? 'monitor' : 'dashboard';
         const cid = typeof args.conversationId === 'string' && isSafeConversationId(args.conversationId) ? args.conversationId.trim() : undefined;
         const overview = await buildOverview(mode, {
@@ -990,7 +968,7 @@ startStdioMcpServer({
       }
       case 'app_trigger_compact': {
         const settings = loadSettings(dataDir);
-        const uiLocale = resolvePluginUiLocale(settings.localization);
+        const uiLocale = resolvePluginUiLocale();
         const l2Status = readLayer2Status(settings.layer2Cdp.enabled, uiLocale);
         if (!settings.layer2Cdp.enabled || l2Status.state !== 'connected') {
           return {
@@ -1053,7 +1031,7 @@ startStdioMcpServer({
         }
       }
       case 'app_relaunch_host_cdp': {
-        const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const res = await triggerHostRelaunchForCdp({
           dataDir,
           reason: 'manual',
@@ -1086,12 +1064,7 @@ startStdioMcpServer({
             dataDir,
             ...(mcpConfigSynced !== undefined ? { mcpConfigSynced } : {}),
             ...(action === 'get' || (patchObj && 'fastSuite' in patchObj)
-              ? { agyFastUpstream: readAgyFastUpstreamState(pluginRoot) } : {}),
-            ...(action === 'get' || (patchObj && 'localization' in patchObj) ? {
-              localizationInfo: buildLocalizationOverviewInfo(dataDir),
-              activeCustomLocalePack: settings.localization.enabled
-                ? loadActiveCustomLocalePack(dataDir, settings.localization.locale) : null
-            } : {})
+              ? { agyFastUpstream: readAgyFastUpstreamState(pluginRoot) } : {})
           }
         };
       }
@@ -1147,36 +1120,6 @@ startStdioMcpServer({
           };
         }
         return { content: [{ type: 'text', text: `Unknown action: ${action}` }], structuredContent: { ok: false, error: `Unknown action: ${action}` }, isError: true };
-      }
-      case 'app_locale_control': {
-        const action = typeof args.action === 'string' ? args.action : 'list';
-        if (action !== 'list' && action !== 'export_template') {
-          const error = `Unknown locale action: ${action}`;
-          return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
-        }
-        if (action === 'export_template') {
-          const res = exportCustomLocaleTemplate(dataDir);
-          return {
-            content: [{ type: 'text', text: res.ok ? res.filePath : (res.error || 'export_failed') }],
-            structuredContent: {
-              ...res,
-              localizationInfo: buildLocalizationOverviewInfo(dataDir)
-            },
-            isError: !res.ok
-          };
-        }
-        const info = buildLocalizationOverviewInfo(dataDir);
-        const settings = loadSettings(dataDir);
-        return {
-          content: [{ type: 'text', text: `${info.available.length} locales` }],
-          structuredContent: {
-            ok: true,
-            localizationInfo: info,
-            activeCustomLocalePack: settings.localization.enabled
-              ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-              : null
-          }
-        };
       }
       case 'app_title_control': {
         const action = typeof args.action === 'string' ? args.action : '';
@@ -1234,7 +1177,7 @@ startStdioMcpServer({
       }
       case 'app_test_notification': {
         const settings = loadSettings(dataDir);
-        const uiLocale = resolvePluginUiLocale(settings.localization);
+        const uiLocale = resolvePluginUiLocale();
         const res = await dispatchNotification(
           dataDir,
           settings.notifications,
@@ -1262,7 +1205,7 @@ startStdioMcpServer({
       }
       case 'app_settings_backup': {
         const action = typeof args.action === 'string' ? args.action : 'export';
-        const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         if (action === 'export_native_theme') {
           const curSettings = loadSettings(dataDir);
           const themeId = typeof args.themeId === 'string' && args.themeId.trim() && args.themeId !== 'all'
@@ -1347,7 +1290,7 @@ startStdioMcpServer({
       case 'app_plugin_update': {
         const action = typeof args.action === 'string' ? args.action : 'status';
         const settings = loadSettings(dataDir);
-        const uiLocale = resolvePluginUiLocale(settings.localization);
+        const uiLocale = resolvePluginUiLocale();
         const requestedChannel: PluginUpdateChannel =
           args.channel === 'main' ? 'main' : args.channel === 'release' ? 'release' : settings.updates.channel;
         if (action === 'status') {
@@ -1483,7 +1426,7 @@ startStdioMcpServer({
       case 'app_agy_cli_control': {
         const action = typeof args.action === 'string' ? args.action : 'status';
         const currentSettings = loadSettings(dataDir);
-        const uiLocale = resolvePluginUiLocale(currentSettings.localization);
+        const uiLocale = resolvePluginUiLocale();
         if (action === 'status' || action === 'recheck') {
           if (action === 'recheck') clearAgyCliCache();
           const agyCliStatus = await probeAgyCliStatusAsync({ forceRefresh: action === 'recheck' }).catch(() =>
@@ -1536,7 +1479,7 @@ startStdioMcpServer({
         return { content: [{ type: 'text', text: error }], structuredContent: { ok: false, error }, isError: true };
       }
       case 'app_conflict_doctor': {
-        const uiLocale = resolvePluginUiLocale(loadSettings(dataDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         let workspaceDir: string | undefined;
         if (typeof args.workspaceDir === 'string' && args.workspaceDir.trim()) {
           const rawCandidate = resolve(expandHomePrefix(args.workspaceDir.trim(), homedir()));

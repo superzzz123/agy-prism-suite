@@ -92,12 +92,6 @@ export const DEFAULT_SETTINGS: PluginSettings = {
       runChecks: true
     }
   },
-  localization: {
-    enabled: true,
-    locale: 'zh-CN',
-    translateHostUi: true,
-    translatePluginUi: true
-  },
   defaultModel: {
     enabled: false,
     modelLabel: '',
@@ -342,14 +336,6 @@ function normalizeAutoTitleRuleMode(val: unknown, customPrompt: string): AutoTit
   return customPrompt.trim().length > 0 ? 'custom' : 'preset';
 }
 
-function normalizeLocaleCode(val: unknown): string {
-  if (typeof val === 'string') {
-    const cleaned = val.trim().slice(0, 24);
-    if (/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/.test(cleaned)) return cleaned;
-  }
-  return DEFAULT_SETTINGS.localization.locale;
-}
-
 function normalizeWebhookUrl(val: unknown): string {
   if (typeof val !== 'string') return '';
   const trimmed = val.trim();
@@ -386,7 +372,6 @@ export function mergeSettings(raw: unknown): PluginSettings {
   const atRaw = asRecord(obj.autoTitle);
   const fsRaw = asRecord(obj.fastSuite);
   const fsToolsRaw = asRecord(fsRaw.tools);
-  const locRaw = asRecord(obj.localization);
   const dmRaw = asRecord(obj.defaultModel);
   const q = asRecord(obj.quota);
   const telRaw = asRecord(obj.telemetry);
@@ -468,12 +453,6 @@ export function mergeSettings(raw: unknown): PluginSettings {
         readSlices: bool(fsToolsRaw, 'readSlices', d.fastSuite.tools.readSlices),
         runChecks: bool(fsToolsRaw, 'runChecks', d.fastSuite.tools.runChecks)
       }
-    },
-    localization: {
-      enabled: bool(locRaw, 'enabled', d.localization.enabled),
-      locale: normalizeLocaleCode(locRaw.locale),
-      translateHostUi: bool(locRaw, 'translateHostUi', d.localization.translateHostUi),
-      translatePluginUi: bool(locRaw, 'translatePluginUi', d.localization.translatePluginUi)
     },
     defaultModel: {
       enabled: bool(dmRaw, 'enabled', d.defaultModel.enabled),
@@ -692,7 +671,6 @@ export function saveSettings(
       enabled: resolvedFastEnabled,
       tools: { ...current.fastSuite.tools, ...patchFastTools }
     },
-    localization: mergeSec(current.localization, patchObj.localization),
     defaultModel: mergeSec(current.defaultModel, patchObj.defaultModel),
     quota: mergeSec(current.quota, patchObj.quota),
     telemetry: {
@@ -734,7 +712,7 @@ export function saveSettings(
 export const SETTINGS_BUNDLE_SCHEMA = 'agy-prism-suite-settings-v1';
 const MAX_IMPORT_BYTES = 256 * 1024;
 export const KNOWN_SETTING_SECTIONS = [
-  'appearance', 'modules', 'autoTitle', 'fastSuite', 'localization', 'defaultModel',
+  'appearance', 'modules', 'autoTitle', 'fastSuite', 'defaultModel',
   'quota', 'telemetry', 'notifications', 'updates', 'agyCli', 'layer2Cdp',
   'performance', 'workspaceUx'
 ] as const;

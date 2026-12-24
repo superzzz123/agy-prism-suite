@@ -417,19 +417,15 @@ test('v2.40 DomTurbo 事件驱动运行时：MutationObserver 自动避让原生
   }
 });
 
-test('v2.40 运行时组件门禁：prism-fx 全屏 dialog 退让、surface-polish 繁体按钮、compact-trigger 排除浮框/弹窗、dom-i18n 跳过 diff-view', async () => {
+test('v2.40 运行时组件门禁：prism-fx 全屏 dialog 退让、surface-polish 繁体按钮与 compact-trigger 排除浮框/弹窗', async () => {
   const [
     { mod: fxMod, cleanup: c1 },
     { mod: surfaceMod, cleanup: c2 },
-    { mod: compactMod, cleanup: c3 },
-    { mod: i18nMod, cleanup: c4 },
-    { mod: cnMod, cleanup: c5 }
+    { mod: compactMod, cleanup: c3 }
   ] = await Promise.all([
     importTsModule('src/cdp-layer/prism-fx.ts'),
     importTsModule('src/cdp-layer/host-surface-polish.ts'),
-    importTsModule('src/cdp-layer/compact-trigger.ts'),
-    importTsModule('src/cdp-layer/dom-i18n.ts'),
-    importTsModule('src/i18n/locales/host-zh-CN.ts')
+    importTsModule('src/cdp-layer/compact-trigger.ts')
   ]);
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
@@ -492,42 +488,10 @@ test('v2.40 运行时组件门禁：prism-fx 全屏 dialog 退让、surface-poli
     };
     const found = compactMod.findMainComposerAndEditor(null);
     assert.equal(found.editor?.id, 'main-editor', '必须跳过悬浮框与 dialog[open] 并精准选中主对话编辑器');
-
-    // 4. HostDomTranslator 跳过 diff-view 内属性翻译，同时正确翻译带千分位的 remaining 文本
-    const diffContainer = createFakeEl({ testid: 'code-diff-view-pane' });
-    const diffBtn = createFakeEl({ tag: 'BUTTON', attrs: { 'aria-label': 'Mute Tab', title: 'Save Image' } });
-    diffContainer.appendChild(diffBtn);
-    const normalBtn = createFakeEl({ tag: 'BUTTON', attrs: { 'aria-label': 'Mute Tab', title: '1,200 remaining' } });
-    const pageBody = createFakeEl({ tag: 'BODY' });
-    pageBody.appendChild(diffContainer);
-    pageBody.appendChild(normalBtn);
-    const prevNode = globalThis.Node;
-    globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
-    globalThis.document = {
-      body: pageBody,
-      addEventListener() {},
-      removeEventListener() {}
-    };
-    globalThis.window = {
-      setTimeout: globalThis.setTimeout,
-      clearTimeout: globalThis.clearTimeout
-    };
-    try {
-      const translator = new i18nMod.HostDomTranslator();
-      translator.apply(cnMod.HOST_LOCALE_ZH_CN);
-      await new Promise((r) => setTimeout(r, 40));
-      assert.equal(diffBtn.getAttribute('aria-label'), 'Mute Tab', 'diff-view 内元素属性必须跳过不被翻译');
-      assert.equal(diffBtn.getAttribute('title'), 'Save Image');
-      assert.equal(normalBtn.getAttribute('aria-label'), '静音标签页');
-      assert.equal(normalBtn.getAttribute('title'), '剩余 1,200');
-      translator.apply(null);
-    } finally {
-      globalThis.Node = prevNode;
-    }
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
-    c1(); c2(); c3(); c4(); c5();
+    c1(); c2(); c3();
   }
 });
 
@@ -629,43 +593,13 @@ test('v2.40 PrismContextMenuController 运行时右键放行：dialog[open]、br
   }
 });
 
-test('v2.40 简繁中文新增词条与中文 Fork 探测执行全链路匹配', async () => {
-  const [
-    { mod: cnMod, cleanup: c1 },
-    { mod: twMod, cleanup: c2 },
-    { mod: forkMod, cleanup: c3 }
-  ] = await Promise.all([
-    importTsModule('src/i18n/locales/host-zh-CN.ts'),
-    importTsModule('src/i18n/locales/host-zh-TW.ts'),
-    importTsModule('src/cdp-layer/native-fork-menu.ts')
-  ]);
+test('v2.40 中英文 Fork 探测执行全链路匹配与图标识别', async () => {
+  const { mod: forkMod, cleanup: c3 } = await importTsModule('src/cdp-layer/native-fork-menu.ts');
   try {
-    const requiredKeys = [
-      'Mute Tab',
-      'Unmute Tab',
-      'Scroll to top',
-      'Scroll to bottom',
-      'Collapse Plugins',
-      'Expand Plugins',
-      'Settings Search',
-      'Fork in Current Folder',
-      'Fork in New Git Worktree',
-      'Save Image',
-      'Move to Project',
-      'Run now',
-      'Starting',
-      'Quota info unavailable'
-    ];
-    for (const key of requiredKeys) {
-      assert.ok(cnMod.HOST_LOCALE_ZH_CN.exact[key], `简体中文词典缺失 v2.40 词条: ${key}`);
-      assert.ok(twMod.HOST_LOCALE_ZH_TW.exact[key], `繁体中文词典缺失 v2.40 词条: ${key}`);
-    }
-
-    // 关键回归：简繁新增 Fork 译文必须同时通过 FORK_LABEL_RE 探测匹配与图标识别！
-    const cnFolder = cnMod.HOST_LOCALE_ZH_CN.exact['Fork in Current Folder'];
-    const cnWorktree = cnMod.HOST_LOCALE_ZH_CN.exact['Fork in New Git Worktree'];
-    const twFolder = twMod.HOST_LOCALE_ZH_TW.exact['Fork in Current Folder'];
-    const twWorktree = twMod.HOST_LOCALE_ZH_TW.exact['Fork in New Git Worktree'];
+    const cnFolder = '在当前目录创建分支';
+    const cnWorktree = '在新的 Git Worktree 创建分支';
+    const twFolder = '在目前資料夾建立分支';
+    const twWorktree = '在新的 Git Worktree 建立分支';
     for (const label of [cnFolder, cnWorktree, twFolder, twWorktree, 'Fork in Current Folder', 'Fork in New Git Worktree']) {
       assert.equal(forkMod.isNativeForkMenuLabel(label), true, `中文/英文 Fork 菜单文案必须命中探测正则: ${label}`);
     }
@@ -674,6 +608,6 @@ test('v2.40 简繁中文新增词条与中文 Fork 探测执行全链路匹配',
     assert.equal(forkMod.pickNativeForkIcon(cnWorktree), 'diff');
     assert.equal(forkMod.pickNativeForkIcon(twWorktree), 'diff');
   } finally {
-    c1(); c2(); c3();
+    c3();
   }
 });

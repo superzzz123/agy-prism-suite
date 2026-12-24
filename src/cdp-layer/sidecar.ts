@@ -11,7 +11,6 @@ import { loadThreadState, runAutoTitleWorker, saveThreadState } from '../core/au
 import { buildContextXrayReport } from '../core/context-xray.js';
 import { detectInstalledApps, executeLocalFileAction, normalizeLocalFilePath } from '../core/file-actions.js';
 import { buildSmartHandoff, exportSessionMarkdown } from '../core/handoff-export.js';
-import { loadActiveCustomLocalePack } from '../core/locale-loader.js';
 import { discoverLsEndpoints, fetchConversationRunState } from '../core/ls-client.js';
 import {
   disposeMascotWarmSession,
@@ -51,7 +50,7 @@ import {
 } from '../core/taxonomy-project-resolver.js';
 import { resolveGitWorktreeInfo } from '../core/git-worktree.js';
 import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
-import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
+import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
 import { checkPluginUpdateIfDue } from '../core/self-update.js';
@@ -363,7 +362,6 @@ const connectingTargets = new Set<string>();
 let lastSettingsFingerprint = '';
 let lastHotAppearanceFingerprint = '';
 let lastHotAuroraFingerprint = '';
-let lastHotLocalizationFingerprint = '';
 let stopSettingsWatcher: (() => void) | null = null;
 let stopTaxonomyWatcher: (() => void) | null = null;
 let lastPushedTaxonomyStamp = '';
@@ -568,19 +566,6 @@ export function computeHotAuroraFingerprint(settings: PluginSettings): string {
   });
 }
 
-export function computeHotLocalizationFingerprint(settings: PluginSettings): string {
-  const activeCustomPack = settings.localization.enabled
-    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-    : null;
-  const customPackTag = activeCustomPack
-    ? `${activeCustomPack.code}:${createHash('sha1').update(JSON.stringify(activeCustomPack)).digest('hex').slice(0, 12)}`
-    : '';
-  return JSON.stringify({
-    localization: settings.localization,
-    customPackTag
-  });
-}
-
 let clientBundleCache: { path: string; signature: string; source: string } | null = null;
 let installedAppsCache: { expiresAt: number; apps: Array<{ id: string; label: string; kind: string }> } | null = null;
 
@@ -594,9 +579,6 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
   if (!installedAppsCache || installedAppsCache.expiresAt <= Date.now()) {
     installedAppsCache = { expiresAt: Date.now() + 5 * 60_000, apps: detectInstalledApps().map(({ id, label, kind }) => ({ id, label, kind })) };
   }
-  const customLocalePack = settings.localization.enabled
-    ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-    : null;
   const bootConfig = JSON.stringify({
     docGen,
     customThemeEnabled: settings.appearance.customThemeEnabled,
@@ -614,12 +596,10 @@ export function buildInjectSource(settings: PluginSettings, docGen: string): str
     vialAnimation: settings.appearance.vialAnimation && settings.appearance.motionLevel !== 'off',
     lowThresholdPercent: settings.quota.lowThresholdPercent,
     flags: settings.layer2Cdp,
-    localization: settings.localization,
     defaultModel: settings.defaultModel,
     performance: settings.performance,
     workspaceUx: settings.workspaceUx,
-    installedApps: installedAppsCache.apps,
-    customLocalePack
+    installedApps: installedAppsCache.apps
   });
   const bundleCode = clientBundleCache.source;
   // 顶层 Frame 守卫：Page.addScriptToEvaluateOnNewDocument 默认注入所有子 iframe，必须第一时间拒绝对子 iframe 暴露 docGen 与挂接客户端
@@ -810,7 +790,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
     const reqCid = isNewChat ? '' : (conversationId?.trim() || '');
     const strict = isNewChat || Boolean(reqCid);
     const latestSettings = loadSettings(dataDir);
-    const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+    const uiLocale = resolvePluginUiLocale();
     const [quota, session, prefetchedRunState] = await Promise.all([
       quotaService.getQuota({ forceRefresh, lowThresholdPercent: latestSettings.quota.lowThresholdPercent, locale: uiLocale }),
       Promise.resolve(
@@ -998,7 +978,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       activeSessions.delete(target.id);
       if (activeSessions.size === 0 && !exiting) {
         const curSettings = loadSettings(dataDir);
-        const curLocale = resolvePluginUiLocale(curSettings.localization);
+        const curLocale = resolvePluginUiLocale();
         writeStatus(
           'waiting_cdp_port',
           pickLocaleText(curLocale, '与 Antigravity 主窗口连接已断开，正在尝试重新连接…', 'Disconnected from Antigravity window; reconnecting…'),
@@ -1060,7 +1040,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
       return;
     }
     resetRelaunchGuard(dataDir);
-    const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+    const uiLocale = resolvePluginUiLocale();
     writeStatus(
       'connected',
       pickLocaleText(uiLocale, '已连接 {n} 个 Antigravity 窗口', 'Connected to {n} Antigravity window(s)', undefined, { n: activeSessions.size }),
@@ -1489,7 +1469,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'generate_folder_prompt': {
         validateInput(body, { folderId: 'string', conversationIds: 'strings' }, ['folderId']);
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const summaries = analytics.readSummariesMap();
         const result = await generateFolderPromptFromSessions({
           folderId: (body.folderId as string).trim(),
@@ -1524,7 +1504,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         }
         // 为活跃/疑似运行中的子代理并发补查官方 GetConversation runState，杜绝主会话等子代理时误判为未读
         await enrichActiveSubagentRunStates(summaries, runStateByCid, { maxCandidates: 12 });
-        const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+        const uiLocale = resolvePluginUiLocale();
         const radar = scanRadarSnapshot(analytics, {
           dataDir: storageDir,
           stalledThresholdSec: latestSettings.notifications.stalledThresholdSec,
@@ -1739,7 +1719,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'add_antigravity_ignore': {
         validateInput(body, { entry: 'string' });
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const { rootDir, relPath } = resolveBridgeFile(body, ctx);
         const entry = typeof body.entry === 'string' ? body.entry : relPath;
         const result = appendAntigravityIgnoreEntry(rootDir, entry);
@@ -1748,7 +1728,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'quote_session_summary': {
         validateInput(body, { conversationId: 'string', title: 'string', maxChars: 'number' }, ['conversationId']);
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const cid = body.conversationId as string;
         if (!isSafeConversationId(cid)) throw new Error('conversationId 无效');
         const workspaceDir = analytics.resolveSessionWorkspaceDir(cid) || analytics.listRecentWorkspaces(1)[0]?.path || process.cwd();
@@ -1762,7 +1742,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'session_action': {
         validateInput(body, { conversationId: 'string', title: 'string', pinned: 'boolean', starred: 'boolean', archived: 'boolean', tags: 'strings', conversationGroupId: 'string' }, ['conversationId']);
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const res = await sessionsService.updateSessionAnnotations(body.conversationId as string, {
           title: body.title as string | undefined, pinned: body.pinned as boolean | undefined, starred: body.starred as boolean | undefined,
           archived: body.archived as boolean | undefined, tags: body.tags as string[] | undefined, conversationGroupId: body.conversationGroupId as string | undefined
@@ -1778,7 +1758,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'delete_conversations': {
         validateInput(body, { conversationIds: 'strings' }, ['conversationIds']);
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const rawIds = Array.isArray(body.conversationIds) ? (body.conversationIds as string[]) : [];
         const validIds = [...new Set(rawIds.map((id) => id.trim()).filter((id) => isSafeConversationId(id)))];
         if (!validIds.length) {
@@ -1861,7 +1841,7 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       }
       case 'create_conversation': {
         validateInput(body, { projectId: 'string', projectKey: 'string', folderId: 'nullableString', title: 'string', initialPrompt: 'string', workspaceUri: 'string', activeConversationId: 'string' });
-        const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+        const uiLocale = resolvePluginUiLocale();
         const rawProjectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
         const rawProjectKey = typeof body.projectKey === 'string' ? body.projectKey.trim() : '';
         const rawFolderId = typeof body.folderId === 'string' ? body.folderId.trim() : '';
@@ -2144,9 +2124,14 @@ interface LegacyBridgeBody {
   question?: string;
   model?: string;
   effort?: AutoTitleEffort;
+  locale?: string;
 }
 
 async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2BridgeDispatchContext): Promise<void> {
+  if (body.type === 'host_locale' && typeof body.locale === 'string') {
+    setRuntimeHostLocale(body.locale);
+    return;
+  }
   const storageDir = ctx.dataDir ?? dataDir;
   const docGen = ctx.docGen;
   const ctxId = ctx.mainContextId;
@@ -2163,7 +2148,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     await ctx.pushTelemetry?.(Boolean(body.forceRefresh), body.conversationId, Boolean(body.isNewChat));
   } else if (body.type === 'summarize_thought' && typeof body.text === 'string') {
     const requestDocGen = docGen;
-    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     void summarizeThoughtText(body.text, { dataDir: storageDir, mode: 'auto', locale: uiLocale })
       .then((summary) => {
         if (ctx.getCurrentDocument()?.docGen !== requestDocGen) return;
@@ -2208,7 +2193,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     void (async () => {
       mascotQueriesInFlight++;
       const latestSettings = loadSettings(storageDir);
-      const uiLocale = resolvePluginUiLocale(latestSettings.localization);
+      const uiLocale = resolvePluginUiLocale();
       try {
         if (!latestSettings.layer2Cdp.mascot || !latestSettings.layer2Cdp.mascotQuickChat) {
           send('Runtime.evaluate', {
@@ -2302,7 +2287,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
       }
     })();
   } else if (body.type === 'auto_title_action' && body.conversationId && isSafeConversationId(body.conversationId)) {
-    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     if (body.action === 'toggle_lock') {
       const prev = loadThreadState(storageDir, body.conversationId);
       const nextLocked = !prev?.locked;
@@ -2338,7 +2323,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
     }
   } else if (body.type === 'copy_handoff' && body.conversationId && isSafeConversationId(body.conversationId)) {
     const requestDocGen = docGen;
-    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     void buildSmartHandoff(body.conversationId, { title: body.title, locale: uiLocale })
       .then((res) => {
         if (ctx.getCurrentDocument()?.docGen !== requestDocGen) return;
@@ -2357,7 +2342,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
       })
       .catch(() => notifyToast(pickLocaleText(uiLocale, '生成 Smart Handoff 交接包失败', 'Failed to build Smart Handoff')));
   } else if (body.type === 'export_markdown' && body.conversationId && isSafeConversationId(body.conversationId)) {
-    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     const rawTurn = (body as Record<string, unknown>).upToTurn;
     const upToTurn = typeof rawTurn === 'number' && Number.isFinite(rawTurn) && rawTurn > 0 ? Math.floor(rawTurn) : undefined;
     const res = exportSessionMarkdown(body.conversationId, { title: body.title, upToTurn, locale: uiLocale });
@@ -2376,7 +2361,7 @@ async function dispatchLegacyBridgeMessage(body: LegacyBridgeBody, ctx: Layer2Br
       silent: true
     });
   } else if (body.type === 'open_local_file' && typeof body.filePath === 'string' && body.filePath.trim()) {
-    const uiLocale = resolvePluginUiLocale(loadSettings(storageDir).localization);
+    const uiLocale = resolvePluginUiLocale();
     const parsedFile = resolveAuthorizedOpenLocalFile(body.filePath);
     if (!parsedFile) {
       notifyToast(pickLocaleText(uiLocale, '无效的本地文件路径', 'Invalid local file path'));
@@ -2458,7 +2443,7 @@ export function readManagedAdminPolicy(
 
 async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort: number | null): Promise<void> {
   if (activeSessions.size > 0) return;
-  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const uiLocale = resolvePluginUiLocale();
   const runtime = detectPlatformRuntime({ locale: uiLocale });
   // 无头远端和 WSL 不拥有本地桌面进程，必须在进入重启逻辑前返回，且只做纯内存文案构造避免 3s 热路径重复磁盘扫描。
   if (runtime.runtimeKind === 'remote-ssh' || runtime.isWsl2) {
@@ -2538,7 +2523,7 @@ async function handleMissingCdpTargets(settings: PluginSettings, discoveredPort:
 
 function syncSettings(): { settings: PluginSettings; structuralChanged: boolean } {
   const settings = loadSettings(dataDir);
-  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const uiLocale = resolvePluginUiLocale();
   if (
     latestPluginUpdateNotice &&
     (settings.updates?.autoCheck === false ||
@@ -2554,11 +2539,9 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
   const fp = computeSettingsFingerprint(settings);
   const hotFp = computeHotAppearanceFingerprint(settings);
   const hotAuroraFp = computeHotAuroraFingerprint(settings);
-  const hotLocaleFp = computeHotLocalizationFingerprint(settings);
   const structuralChanged = !!lastSettingsFingerprint && lastSettingsFingerprint !== fp;
   const hotThemeChanged = !!lastHotAppearanceFingerprint && lastHotAppearanceFingerprint !== hotFp;
   const hotAuroraChanged = !!lastHotAuroraFingerprint && lastHotAuroraFingerprint !== hotAuroraFp;
-  const hotLocaleChanged = !!lastHotLocalizationFingerprint && lastHotLocalizationFingerprint !== hotLocaleFp;
   if (!settings.layer2Cdp.enabled) {
     if (activeSessions.size > 0) detachAll();
     // 无文件名的平台事件也可能来自状态文件，配置未变时不回写，避免监听器自激循环。
@@ -2572,19 +2555,7 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
     }
   } else if (structuralChanged) {
     if (activeSessions.size > 0) detachAll();
-  } else if (hotThemeChanged || hotAuroraChanged || hotLocaleChanged) {
-    const hotCustomLocalePack =
-      hotLocaleChanged && settings.localization.enabled
-        ? loadActiveCustomLocalePack(dataDir, settings.localization.locale)
-        : null;
-    if (hotLocaleChanged && activeSessions.size > 0) {
-      writeStatus(
-        'connected',
-        pickLocaleText(uiLocale, '已连接 {n} 个 Antigravity 窗口', 'Connected to {n} Antigravity window(s)', undefined, { n: activeSessions.size }),
-        true,
-        uiLocale
-      );
-    }
+  } else if (hotThemeChanged || hotAuroraChanged) {
     for (const [targetId, session] of activeSessions.entries()) {
       const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
       try {
@@ -2622,19 +2593,6 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
             silent: true
           });
         }
-        if (hotLocaleChanged) {
-          session.send('Runtime.evaluate', {
-            expression: `window.__agyPrismLayer2RunAction?.(${JSON.stringify({
-              type: 'localization_updated',
-              docGen: session.docGen,
-              localization: settings.localization,
-              customLocalePack: hotCustomLocalePack
-            })})`,
-            ...ctxArg,
-            silent: true
-          });
-          void session.pushTelemetry(false, session.lastConversationId || undefined, session.lastIsNewChat).catch(() => {});
-        }
       } catch {
         // 单窗口 WebSocket 异常不得中断其余健康窗口的热更新广播
       }
@@ -2645,7 +2603,6 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
           lastSettingsFingerprint !== fp ||
           lastHotAppearanceFingerprint !== hotFp ||
           lastHotAuroraFingerprint !== hotAuroraFp ||
-          lastHotLocalizationFingerprint !== hotLocaleFp ||
           activeSessions.get(targetId) !== session
         ) return;
         try { session.refreshInjectSource(settings); }
@@ -2656,7 +2613,6 @@ function syncSettings(): { settings: PluginSettings; structuralChanged: boolean 
   lastSettingsFingerprint = fp;
   lastHotAppearanceFingerprint = hotFp;
   lastHotAuroraFingerprint = hotAuroraFp;
-  lastHotLocalizationFingerprint = hotLocaleFp;
   return { settings, structuralChanged };
 }
 
@@ -2993,7 +2949,7 @@ async function pollRadarAndQuotaAlerts(): Promise<void> {
     const summaries = analyticsService.readSummariesMap();
     const runStateByCid = new Map<string, ConversationRunState>();
     await enrichActiveSubagentRunStates(summaries, runStateByCid, { maxCandidates: 12 });
-    const uiLocale = resolvePluginUiLocale(settings.localization);
+    const uiLocale = resolvePluginUiLocale();
     const snapshot = scanRadarSnapshot(analyticsService, {
       dataDir,
       stalledThresholdSec: notif.stalledThresholdSec,

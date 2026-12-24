@@ -464,19 +464,13 @@ const serverMocks = {
   'conflict-doctor.js': 'export function runConflictDoctor() { globalThis.__observed.doctor++; return { conflicts: [], skillFootprint: { totalSkills: 0 } }; }',
   'agy-fast-sync.js': `export function readAgyFastUpstreamState() { globalThis.__observed.upstream++; return {}; }
     export function syncMcpToolLoadingConfig() {} export function checkAgyFastUpstreamUpdate() {}
-    export function runAgyFastBenchmark() {} export function syncAgyFastUpstream() {}`,
-  'locale-loader.js': `export function buildLocalizationOverviewInfo() { globalThis.__observed.locale++; return {}; }
-    export function loadActiveCustomLocalePack() { globalThis.__observed.pack++; return null; }
-    export function exportCustomLocaleTemplate() {}
-    export function saveCustomLocalePack(_dir, pack) { return pack; }
-    export function sanitizeCustomLocalePack(pack) { return pack; }
-    export function scanCustomLocalePacks() { return []; }`
+    export function runAgyFastBenchmark() {} export function syncAgyFastUpstream() {}`
 };
 const serverBundle = await build({ stdin: { contents: `${read('src/mcp/server.ts')}\nexport const testApi = { buildOverview };`,
   loader: 'ts', resolveDir: join(ROOT, 'src/mcp') }, bundle: true, write: false, platform: 'node', format: 'cjs', target: 'node22', external: ['node:sqlite'],
   define: { 'import.meta.url': JSON.stringify(pathToFileURL(join(ROOT, 'src/mcp/server.ts')).href) },
   plugins: [{ name: 'mock-services', setup(b) {
-    b.onResolve({ filter: /(?:protocol|quota-service|sqlite-analytics|task-progress|conflict-doctor|agy-fast-sync|locale-loader)\.js$/ }, (args) => {
+    b.onResolve({ filter: /(?:protocol|quota-service|sqlite-analytics|task-progress|conflict-doctor|agy-fast-sync)\.js$/ }, (args) => {
       const key = args.path.split('/').at(-1); return key in serverMocks ? { path: key, namespace: 'mock' } : undefined;
     });
     b.onLoad({ filter: /.*/, namespace: 'mock' }, (args) => ({ contents: serverMocks[args.path] }));
@@ -527,11 +521,9 @@ test('MCP：首屏单飞并保留必要字段，按需诊断/明细，settings �
   const before = { ...h.observed };
   const settings = (await h.protocol.callTool('app_settings', { action: 'update', patch: { appearance: { theme: 'pine' } } })).structuredContent;
   assert.deepEqual(Object.keys(settings).sort(), ['dataDir', 'settings']);
-  for (const key of ['upstream', 'locale', 'pack']) assert.equal(h.observed[key], before[key]);
-  await h.protocol.callTool('app_settings', { action: 'update', patch: { localization: { locale: 'en' } } });
-  assert.equal(h.observed.locale, before.locale + 1); assert.equal(h.observed.upstream, before.upstream);
+  assert.equal(h.observed.upstream, before.upstream);
   await h.protocol.callTool('app_settings', { action: 'update', patch: { fastSuite: { enabled: true } } });
-  assert.equal(h.observed.upstream, before.upstream + 1); assert.equal(h.observed.locale, before.locale + 1);
+  assert.equal(h.observed.upstream, before.upstream + 1);
   const uri = 'ui://agy-prism-suite/app.html';
   const html = await h.protocol.readResource(uri); await h.protocol.readResource(uri);
   assert.equal(h.observed.htmlReads, 1); assert.equal(html.text, '<html>first</html>');

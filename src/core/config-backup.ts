@@ -1,9 +1,8 @@
-// 插件全量配置导出、脱敏迁移与导入恢复模块（纯 Node 标准库，覆盖 settings、会话分区规则与自定义语言包）
+// 插件全量配置导出、脱敏迁移与导入恢复模块（纯 Node 标准库，覆盖 settings 与会话分区规则）
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { LocalePack } from '../i18n/types.js';
 import { extractPathBasename, isPathLikeProjectKey } from '../shared/path-key.js';
 import { redactSecrets } from '../shared/security-utils.js';
 import {
@@ -22,7 +21,6 @@ import type {
   PluginSettings,
   SessionTaxonomyStore
 } from '../shared/types.js';
-import { saveCustomLocalePack, sanitizeCustomLocalePack, scanCustomLocalePacks } from './locale-loader.js';
 import { loadTaxonomyStore, normalizeTaxonomyStore, saveTaxonomyStore } from './session-taxonomy.js';
 
 export type { ConfigBackupImportDetail, ConfigBackupMode, ConfigBackupSummary, LocalBackupFileEntry };
@@ -30,7 +28,6 @@ export type { ConfigBackupImportDetail, ConfigBackupMode, ConfigBackupSummary, L
 export const CONFIG_BACKUP_SCHEMA_V2 = 'agy-prism-suite-backup-v2';
 export const MAX_BACKUP_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_LOCAL_BACKUPS = 20;
-const MAX_CUSTOM_LOCALES = 32;
 const SAFE_BACKUP_FILENAME_RE = /^[A-Za-z0-9._-]+\.json$/;
 const AUTO_BACKUP_FILE_RE = /^agy-prism-backup-(full|sanitized)-\d{8}-\d{6}(?:-[0-9a-f]{4,8})?\.json$/;
 
@@ -217,7 +214,6 @@ export function exportConfigBackup(
   const exportedAtIso = now.toISOString();
   const rawSettings = loadSettings(dataDir);
   const rawTaxonomy = loadTaxonomyStore(dataDir);
-  const customLocales = scanCustomLocalePacks(dataDir);
 
   const strippedFields: string[] = [];
   let exportedSettings: PluginSettings;
@@ -239,31 +235,7 @@ export function exportConfigBackup(
     exportedAtIso,
     strippedFields,
     settings: exportedSettings,
-    sessionTaxonomy: exportedTaxonomy,
-    customLocales: customLocales.map((pack) => {
-      if (mode === 'full') {
-        return {
-          code: pack.code,
-          name: pack.name,
-          nativeName: pack.nativeName,
-          direction: pack.direction,
-          exact: pack.exact,
-          patterns: pack.patterns,
-          pluginUi: pack.pluginUi
-        };
-      }
-      const redactMap = (rec: Record<string, string>) =>
-        Object.fromEntries(Object.entries(rec).map(([k, v]) => [redactSecrets(k), redactSecrets(v)]));
-      return {
-        code: pack.code,
-        name: redactSecrets(pack.name),
-        nativeName: redactSecrets(pack.nativeName),
-        direction: pack.direction,
-        exact: redactMap(pack.exact),
-        patterns: pack.patterns.map((p) => ({ ...p, pattern: redactSecrets(p.pattern), replace: redactSecrets(p.replace) })),
-        pluginUi: redactMap(pack.pluginUi)
-      };
-    })
+    sessionTaxonomy: exportedTaxonomy
   };
 
   const json = `${JSON.stringify(bundle, null, 2)}\n`;
@@ -290,7 +262,6 @@ export function exportConfigBackup(
       tagsCount: exportedTaxonomy.tags.length,
       autoRulesCount: exportedTaxonomy.autoRules.length,
       sessionsCount: Object.keys(exportedTaxonomy.sessions).length,
-      customLocalesCount: customLocales.length,
       includesSecrets: mode === 'full'
     }
   };
@@ -383,9 +354,8 @@ export function importConfigBackup(
     );
     const hasTaxonomyPayload =
       Boolean(parsed.sessionTaxonomy) && typeof parsed.sessionTaxonomy === 'object' && !Array.isArray(parsed.sessionTaxonomy);
-    const hasLocalesPayload = Array.isArray(parsed.customLocales);
 
-    if (!hasKnownSettingSection && !(isV2 && (hasTaxonomyPayload || hasLocalesPayload))) {
+    if (!hasKnownSettingSection && !(isV2 && hasTaxonomyPayload)) {
       return { ok: false, error: '未识别到有效的 Agy Prism Suite 配置节，已中止导入避免覆盖本机设置' };
     }
 
@@ -431,16 +401,6 @@ export function importConfigBackup(
       sessionsCount = Object.keys(normalized.sessions).length;
     }
 
-    let customLocalesCount = 0;
-    if (hasLocalesPayload) {
-      for (const rawPack of (parsed.customLocales as unknown[]).slice(0, MAX_CUSTOM_LOCALES)) {
-        const safePack = sanitizeCustomLocalePack(rawPack);
-        if (!safePack) continue;
-        saveCustomLocalePack(dataDir, safePack);
-        customLocalesCount += 1;
-      }
-    }
-
     return {
       ok: true,
       settings: savedSettings,
@@ -452,7 +412,6 @@ export function importConfigBackup(
         tagsCount,
         autoRulesCount,
         sessionsCount,
-        customLocalesCount,
         restoredSecrets
       }
     };

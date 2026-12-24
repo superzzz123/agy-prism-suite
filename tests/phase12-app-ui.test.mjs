@@ -12,14 +12,14 @@ async function importTs(path) {
   const result = await build({ entryPoints: [join(ROOT, path)], bundle: true, write: false, platform: 'node', format: 'esm', target: 'node22' });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 }
-const [settingsModule, registry, cn, tw, en, settingsModuleData] = await Promise.all([
+const [settingsModule, registry, settingsModuleData] = await Promise.all([
   importTs('src/app-ui/settings-view.ts'),
-  importTs('src/i18n/registry.ts'), importTs('src/i18n/locales/zh-CN.ts'), importTs('src/i18n/locales/zh-TW.ts'), importTs('src/i18n/locales/en.ts'),
+  importTs('src/i18n/app-registry.ts'),
   importTs('src/shared/settings.ts')
 ]);
 const { renderSettingsView, buildSettingsSearchIndex, searchSettingsItems, renderSettingsSearchResults } = settingsModule;
 const { mergeSettings } = settingsModuleData;
-const packs = [cn.LOCALE_ZH_CN, tw.LOCALE_ZH_TW, en.LOCALE_EN];
+const packs = [...registry.BUILTIN_APP_LOCALE_PACKS];
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const uiText = (key, params, fallback) => registry.tPlugin('zh-CN', key, params, fallback);
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -149,7 +149,7 @@ test('设置搜索：六分类完整索引、全部开关和高频别名、动�
       assert.ok(items.some((item) => item.section === section && item.toggleKey === key), `${section}:${key}`);
     }
   }
-  const aliases = '分区 文件夹 树 标签 快览 预览 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 脱敏 webhook 通知 主题 语言 汉化 自动命名 默认模型 极光 粒子 思考条 链接 预热 悬停 关于 github 升级'.split(' ');
+  const aliases = '分区 文件夹 树 标签 快览 预览 毛玻璃 模糊 低配 瘦身 清理 磁盘 缓存 宠物 伴侣 快捷键 唤起 右键 菜单 脱敏 webhook 通知 主题 语音 自动命名 默认模型 极光 粒子 思考条 链接 预热 悬停 关于 github 升级'.split(' ');
   for (const alias of aliases) assert.ok(searchSettingsItems(data, alias).length, alias);
   assert.doesNotMatch(JSON.stringify(items), /SECRET_WEBHOOK|SECRET_PROMPT/);
   assert.equal(JSON.stringify(data), before);
@@ -158,7 +158,7 @@ test('设置搜索：六分类完整索引、全部开关和高频别名、动�
   for (const item of disabled.filter((item) => item.toggleKey?.startsWith('layer2Cdp.') && item.toggleKey !== 'layer2Cdp.enabled')) {
     assert.equal(item.disabled, true, item.id); assert.ok(item.disabledReason);
   }
-  assert.equal(disabled.find((item) => item.id === 'localization.translateHostUi').disabled, true);
+  assert.equal(disabled.find((item) => item.id === 'layer2Cdp.hideVoiceButton').disabled, true);
   assert.equal(disabled.find((item) => item.id === 'workspaceUx.taxonomyEnabled').disabled, false);
   assert.equal(disabled.find((item) => item.id === 'fastSuite.tools.batchSearch').disabled, true);
   const changed = overview({ settings: mergeSettings({ workspaceUx: { taxonomyEnabled: false } }) });
@@ -190,7 +190,7 @@ test('设置搜索：搜索栏、分类标签、直接开关、禁用原因、�
   assert.match(html, /data-toggle-key="workspaceUx.taxonomyEnabled"/);
   const data = overview({ settings: mergeSettings({ layer2Cdp: { enabled: false } }) });
   const results = (query, extra = {}) => renderSettingsSearchResults({ data, sectionFilter: 'desktop', settingsSearchQuery: query, titlePromptDraft: null, esc, fmtTime: String, uiText, ...extra });
-  assert.match(results('翻译主界面'), /data-toggle-key="localization.translateHostUi"[^>]*disabled/);
+  assert.match(results('语音'), /data-toggle-key="layer2Cdp.hideVoiceButton"[^>]*disabled/);
   assert.match(results('宠物'), /data-toggle-key="layer2Cdp.mascot"[^>]*disabled/);
   assert.match(results('右键'), /data-toggle-key="layer2Cdp.contextMenuBtw"[^>]*disabled/);
   assert.match(results('宠物'), /需开启桌面增强/);
@@ -674,126 +674,23 @@ test('CSS：完整单源语义 Token、设计源双主题值、几何与响应�
   const parsed = await build({ stdin: { contents: css, loader: 'css' }, write: false, logLevel: 'silent' }); assert.equal(parsed.errors.length, 0);
 });
 
-// 两套注册表在同一次内存打包中加载，以验证文案和预留语言列表确实共享单一真源。
-const localeRegistriesResult = await build({
-  stdin: {
-    contents: `export * as appRegistry from './src/i18n/app-registry.js';
-export * as hostRegistry from './src/i18n/registry.js';`,
-    resolveDir: ROOT,
-    loader: 'ts'
-  },
-  bundle: true,
-  write: false,
-  platform: 'node',
-  format: 'esm',
-  target: 'node22'
-});
-const { appRegistry, hostRegistry } = await import(`data:text/javascript;base64,${Buffer.from(localeRegistriesResult.outputFiles[0].text).toString('base64')}`);
-
-test('B1：轻量注册表复用三语文案与预留语言，全部词条、插值及语言兜底兼容', () => {
-  assert.deepEqual(appRegistry.BUILTIN_APP_LOCALE_PACKS.map((pack) => pack.code), ['zh-CN', 'zh-TW', 'en']);
-  assert.equal(appRegistry.RESERVED_FUTURE_LOCALES, hostRegistry.RESERVED_FUTURE_LOCALES);
-  assert.deepEqual(appRegistry.RESERVED_FUTURE_LOCALES.map((slot) => slot.code), ['ja', 'ko', 'de', 'fr', 'es']);
-  for (const host of hostRegistry.BUILTIN_LOCALE_PACKS) {
-    const app = appRegistry.getAppLocalePack(host.code);
-    assert.equal(app.pluginUi, host.pluginUi, `${host.code} 必须复用同一个文案对象`);
-    assert.deepEqual(app, {
-      code: host.code, name: host.name, nativeName: host.nativeName,
-      direction: host.direction, builtin: host.builtin, pluginUi: host.pluginUi
-    });
+test('B1：轻量注册表内置三语文案、插值与 BCP-47 兜底校验', () => {
+  assert.deepEqual(registry.BUILTIN_APP_LOCALE_PACKS.map((pack) => pack.code), ['zh-CN', 'zh-TW', 'en']);
+  const locales = [
+    ['zh-CN', 'zh-CN'], ['zh-TW', 'zh-TW'], ['en', 'en'],
+    [' zh-CN ', 'zh-CN'], ['ZH-TW', 'zh-TW'], ['zh-HK', 'zh-TW'],
+    ['zh-Hant-TW', 'zh-TW'], ['zh', 'zh-CN'], ['zh-SG', 'zh-CN'],
+    ['en-US', 'en'], ['ja', 'en'], ['', 'zh-CN']
+  ];
+  for (const [code, expected] of locales) {
+    assert.equal(registry.getAppLocalePack(code).code, expected, code);
   }
-  const locales = ['zh-CN', 'zh-TW', 'en', ' zh-CN ', 'ZH-TW', 'zh-tw-x', 'zh-HK', 'ZH-MO', 'zh-Hant-TW', 'x-hant', 'zh', 'zh-SG', 'zh-Hans-CN', 'en-US', 'ja', 'unknown', '', '   '];
-  for (const code of locales) {
-    assert.equal(appRegistry.getAppLocalePack(code).code, hostRegistry.getLocalePack(code).code, code);
-    for (const [key, text] of Object.entries(hostRegistry.getLocalePack(code).pluginUi)) {
-      const params = Object.fromEntries([...text.matchAll(/\{(\w+)\}/g)].map((match, index) => [match[1], index % 2 ? '测试值' : 0]));
-      assert.equal(appRegistry.tPlugin(code, key), hostRegistry.tPlugin(code, key), `${code}:${key}`);
-      assert.equal(appRegistry.tPlugin(code, key, params), hostRegistry.tPlugin(code, key, params), `${code}:${key}:params`);
-    }
-  }
+  assert.equal(registry.tPlugin('en', 'tab.overview'), 'Global Overview');
+  assert.equal(registry.tPlugin('zh-TW', 'tab.overview'), '全域總覽');
+  assert.equal(registry.tPlugin('zh-CN', 'unknown.key', { n: 2 }, '兜底 {n}'), '兜底 2');
 });
 
-test('B1：自定义完整包与轻量包注册、覆盖、清理和缺失文案回退兼容，丢弃宿主词典引用', () => {
-  const fullPack = {
-    code: '  x-b1-custom  ', name: 'Custom', nativeName: '自定义', direction: 'rtl', builtin: false,
-    exact: { Settings: '宿主设置' }, patterns: [{ pattern: '^Host (.+)$', replace: '宿主 $1' }],
-    pluginUi: { 'b1.custom': '{name}: {count}/{count}; {missing}', 'b1.empty': '', 'stage.failed': null },
-    exactCount: 1, patternCount: 1, extraHostData: { mustNotRetain: true }
-  };
-  const lightPack = {
-    code: 'x-b1-light', name: 'Light', nativeName: '轻量', direction: 'ltr',
-    pluginUi: { 'b1.custom': '轻量 {count}' }
-  };
-  const englishKey = '__b1.englishFallback';
-  const englishDictionary = hostRegistry.getLocalePack('en').pluginUi;
-  englishDictionary[englishKey] = 'English fallback {count}';
-  try {
-    for (const api of [appRegistry, hostRegistry]) {
-      for (const invalid of [null, undefined, {}, { code: 42 }, { code: '' }, { code: '  ' }]) {
-        assert.doesNotThrow(() => api.registerLocalePack(invalid));
-      }
-      api.registerLocalePack(fullPack);
-    }
-    appRegistry.registerLocalePack(lightPack);
-    hostRegistry.registerLocalePack({ ...lightPack, exact: {}, patterns: [] });
-    assert.equal(fullPack.code, '  x-b1-custom  ');
-    const stored = appRegistry.getAppLocalePack('x-b1-custom');
-    assert.notEqual(stored, fullPack);
-    assert.deepEqual(Object.keys(stored).sort(), ['code', 'name', 'nativeName', 'direction', 'builtin', 'pluginUi', 'exactCount', 'patternCount'].sort());
-    assert.equal(stored.pluginUi, fullPack.pluginUi);
-    assert.equal(stored.exactCount, 1);
-    assert.equal(stored.patternCount, 1);
-    for (const value of [fullPack.exact, fullPack.patterns, fullPack.extraHostData]) assert.ok(!Object.values(stored).includes(value));
-    const cases = [
-      ['b1.custom', { name: '测试', count: 0 }, undefined, '测试: 0/0; {missing}'],
-      ['b1.empty', undefined, 'fallback', ''],
-      ['stage.failed', undefined, 'fallback', cn.LOCALE_ZH_CN.pluginUi['stage.failed']],
-      ['stage.saved', undefined, 'fallback', cn.LOCALE_ZH_CN.pluginUi['stage.saved']],
-      [englishKey, { count: 2 }, 'fallback', 'English fallback 2'],
-      ['b1.unknown', { count: 3 }, 'Fallback {count}/{count}', 'Fallback 3/3'],
-      ['b1.unknown', undefined, '', ''],
-      ['b1.unknown', undefined, undefined, 'b1.unknown']
-    ];
-    for (const [key, params, fallback, expected] of cases) {
-      assert.equal(appRegistry.tPlugin(' x-b1-custom ', key, params, fallback), expected, key);
-      assert.equal(appRegistry.tPlugin(' x-b1-custom ', key, params, fallback), hostRegistry.tPlugin(' x-b1-custom ', key, params, fallback), key);
-    }
-    assert.equal(appRegistry.tPlugin(lightPack.code, 'b1.custom', { count: 5 }), hostRegistry.tPlugin(lightPack.code, 'b1.custom', { count: 5 }));
-    for (const api of [appRegistry, hostRegistry]) api.registerLocalePack({ ...fullPack, pluginUi: { 'b1.custom': '覆盖 {count}' } });
-    assert.equal(appRegistry.tPlugin('x-b1-custom', 'b1.custom', { count: 4 }), '覆盖 4');
-    assert.equal(appRegistry.tPlugin('x-b1-custom', 'b1.custom', { count: 4 }), hostRegistry.tPlugin('x-b1-custom', 'b1.custom', { count: 4 }));
-    for (const api of [appRegistry, hostRegistry]) api.clearCustomLocalePacks();
-    for (const code of ['x-b1-custom', lightPack.code]) {
-      assert.equal(appRegistry.getAppLocalePack(code).code, 'en');
-      assert.equal(appRegistry.tPlugin(code, 'stage.saved'), hostRegistry.tPlugin(code, 'stage.saved'));
-    }
-  } finally {
-    delete englishDictionary[englishKey];
-    appRegistry.clearCustomLocalePacks();
-    hostRegistry.clearCustomLocalePacks();
-  }
-});
-
-test('B1：内置代码覆盖与清理遵循 builtin 标记，前缀兜底仍使用原内置包', () => {
-  const original = hostRegistry.BUILTIN_LOCALE_PACKS[0];
-  try {
-    for (const builtin of [true, false]) {
-      const override = { ...original, builtin, pluginUi: { 'stage.saved': '覆盖内置文案' } };
-      for (const api of [appRegistry, hostRegistry]) api.registerLocalePack(override);
-      assert.equal(appRegistry.tPlugin('zh-CN', 'stage.saved'), '覆盖内置文案');
-      assert.equal(appRegistry.tPlugin('zh-Hans-CN', 'stage.saved'), original.pluginUi['stage.saved']);
-      assert.equal(appRegistry.tPlugin('zh-Hans-CN', 'stage.saved'), hostRegistry.tPlugin('zh-Hans-CN', 'stage.saved'));
-      for (const api of [appRegistry, hostRegistry]) api.clearCustomLocalePacks();
-      assert.equal(appRegistry.tPlugin('zh-CN', 'stage.saved'), builtin ? '覆盖内置文案' : original.pluginUi['stage.saved']);
-      for (const code of ['zh-CN', 'zh-TW', 'en']) assert.equal(appRegistry.tPlugin(code, 'stage.saved'), hostRegistry.tPlugin(code, 'stage.saved'));
-    }
-  } finally {
-    appRegistry.registerLocalePack(original);
-    hostRegistry.registerLocalePack(original);
-  }
-});
-
-test('B1：生产参数内存打包隔离宿主词典，HTML 严格小于 990,000 B、1 MB 与 980 KiB', async (t) => {
+test('B1：生产参数内存打包不含宿主词典，HTML 严格小于 990,000 B、1 MB 与 980 KiB', async (t) => {
   // 与 scripts/build.mjs 的前端构建参数、标签转义和 HTML 模板保持一致，全程不写入 dist。
   const [uiResult, cssResult] = await Promise.all([
     build({

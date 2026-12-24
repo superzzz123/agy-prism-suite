@@ -41,14 +41,13 @@ import {
   getScenePresetShortLabel,
   getScenePresetSubtitle
 } from '../shared/presets.js';
-import { BUILTIN_APP_LOCALE_PACKS, RESERVED_FUTURE_LOCALES, tPlugin } from '../i18n/app-registry.js';
+import { tPlugin } from '../i18n/app-registry.js';
 import { pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
 import type {
   AgyCliInstallResult,
   ConfigBackupMode,
   ConfigBackupSummary,
   LocalBackupFileEntry,
-  LocalizationOverviewInfo,
   MascotSpecies,
   OverviewPayload,
   PlatformRuntimeDiagnostics,
@@ -154,6 +153,7 @@ export interface SettingsRenderCtx {
   agyCliCmdCopied?: boolean;
   agyCliInstallResult?: AgyCliInstallResult | null;
   agyCliTip?: string;
+  locale?: string;
   esc: (s: string) => string;
   fmtTime: (ms: number) => string;
   uiText: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
@@ -293,8 +293,8 @@ const MASCOT_TOGGLE_ITEMS = [
 
 export type SettingsExtraCtx = Partial<SettingsRenderCtx>;
 
-function resolveSettingsLocale(data?: OverviewPayload | null, ctx?: SettingsExtraCtx): string {
-  return resolvePluginUiLocale((data ?? ctx?.data)?.settings?.localization);
+function resolveSettingsLocale(_data?: OverviewPayload | null, ctx?: SettingsExtraCtx): string {
+  return resolvePluginUiLocale(ctx?.locale);
 }
 
 function settingsText(
@@ -399,15 +399,11 @@ export function buildSettingsSearchIndex(data: OverviewPayload, ctx?: SettingsEx
     ['appearance.vialAnimation', st('set.app.vial'), st('set.search.vialMeta'), 'vial animation ripple 水瓶流体特效 水瓶 涟漪'],
     ['appearance.compactDensity', st('set.app.compact'), st('set.app.compactDesc'), 'compact density 紧凑排版密度 紧凑'],
     ['appearance.hideAccountIdentity', st('set.app.hideAccountIdentity'), st('set.app.hideAccountIdentityDesc'), 'hide name email privacy 隐藏 邮箱 隐私 录屏'],
-    ['localization.enabled', st('set.search.locEnabled'), st('set.search.locEnabledMeta'), 'language translation 界面翻译 汉化'],
-    ['localization.translateHostUi', st('set.app.hostUi'), st('set.search.desktopRequired'), 'host language 翻译主界面 汉化'],
-    ['localization.translatePluginUi', st('set.app.pluginUi'), st('set.app.pluginUiDesc'), 'plugin language 翻译插件面板 汉化'],
-    ['layer2Cdp.hideVoiceButton', st('set.app.hideVoiceBtn'), st('set.app.hideVoiceBtnDesc'), 'voice button 隐藏 语音 输入 按钮'],
-    ['localization.locale', st('set.search.locLocale'), st('set.search.locLocaleMeta'), 'locale language export template rescan 界面语言 扩展语言包 导出模板 重新扫描 汉化']
+    ['layer2Cdp.hideVoiceButton', st('set.app.hideVoiceBtn'), st('set.app.hideVoiceBtnDesc'), 'voice button 隐藏 语音 输入 按钮']
   ];
   for (const [id, label, meta, keywords] of appearance) {
     const legacyDisabled = legacyThemeIds.has(id) && !customThemeOn;
-    const deskDisabled = (id === 'localization.translateHostUi' || id === 'layer2Cdp.hideVoiceButton') && !s.layer2Cdp.enabled;
+    const deskDisabled = id === 'layer2Cdp.hideVoiceButton' && !s.layer2Cdp.enabled;
     add(
       'appearance',
       id,
@@ -599,23 +595,6 @@ function resolveAccentName(id: string, ctx?: SettingsExtraCtx, data?: OverviewPa
 
 function resolveMascotName(id: MascotSpecies, ctx?: SettingsExtraCtx, data?: OverviewPayload): string {
   return settingsText(ctx, `set.mascot.${id}`, '', {}, data);
-}
-
-function resolveLocaleInfo(data: OverviewPayload): LocalizationOverviewInfo {
-  return (
-    data.localizationInfo ?? {
-      localesDir: `${data.dataDir || '~/.antigravity/plugins/agy-prism-suite'}/locales`,
-      available: BUILTIN_APP_LOCALE_PACKS.map((p) => ({
-        code: p.code,
-        name: p.name,
-        nativeName: p.nativeName,
-        source: 'builtin' as const,
-        exactCount: p.exactCount ?? 0,
-        patternCount: p.patternCount ?? 0
-      })),
-      reservedFuture: [...RESERVED_FUTURE_LOCALES]
-    }
-  );
 }
 
 function renderThemeSwatchCard(
@@ -888,8 +867,7 @@ export function renderSettingsBackupSection(ctx: SettingsRenderCtx): string {
   sec: lastExport.summary.settingsSections,
   fold: lastExport.summary.foldersCount,
   tag: lastExport.summary.tagsCount,
-  rule: lastExport.summary.autoRulesCount,
-  loc: lastExport.summary.customLocalesCount
+  rule: lastExport.summary.autoRulesCount
 }))}</span>
 ${lastExport.savedPath ? `<span class="ps-backup-receipt-path ps-mono">${esc(st('set.bak.archivedAt', { path: lastExport.savedPath }))}</span>` : ''}
 </div>
@@ -1015,16 +993,6 @@ export function renderSettingsQuickControls(
       ? `${leadPet} (${roster.length}/6)`
       : st('set.common.off');
 
-  const localeCtrl = renderPsSegmented(
-    [
-      { id: 'zh-CN', label: '简体中文', btnClass: 'i18n-locale-btn', dataAttr: 'data-locale="zh-CN"' },
-      { id: 'zh-TW', label: '繁體中文', btnClass: 'i18n-locale-btn', dataAttr: 'data-locale="zh-TW"' },
-      { id: 'en', label: 'English', btnClass: 'i18n-locale-btn', dataAttr: 'data-locale="en"' }
-    ],
-    s.localization.locale || 'zh-CN',
-    esc
-  );
-
   const motionCtrl = renderPsSegmented(
     MOTION_SPECS.map((m) => ({
       id: m.id,
@@ -1053,13 +1021,11 @@ export function renderSettingsQuickControls(
 ${renderPsSectionLabel(st('set.home.quickTitle'), undefined, esc)}
 ${renderPsPanelCard(
         [
-          renderPsSettingRow({ label: st('set.home.uiLanguage'), actionHtml: localeCtrl, esc }),
           renderPsSettingRow({
             label: st('set.app.customTheme'),
             meta: customThemeOn
               ? `${st(d.enabled ? 'set.home.scopeGlobal' : 'set.home.scopePanel')} · ${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)}`
               : st('set.app.customThemeDesc'),
-            borderTop: true,
             actionHtml: `
 <div class="ps-row-inline-act">
 <button type="button" class="ps-inline-jump settings-sec-jump-btn" data-settings-sec="appearance">${renderPsChevronHint(st('set.search.appearance'), esc)}</button>
@@ -1227,20 +1193,8 @@ export function renderSettingsAppearanceSection(
   ctx?: SettingsExtraCtx
 ): string {
   const s = data.settings;
-  const loc = s.localization;
   const d = s.layer2Cdp;
   const st = (key: string, params: Record<string, string | number> = {}) => settingsText(ctx, key, '', params, data);
-  const locInfo = resolveLocaleInfo(data);
-  const activeLocItem = locInfo.available.find((i) => i.code.toLowerCase() === loc.locale.toLowerCase());
-  const activeLocLabel = activeLocItem ? activeLocItem.nativeName : loc.locale;
-
-  const localeOptions = locInfo.available.map((item) => ({
-    id: item.code,
-    label: item.nativeName,
-    btnClass: 'i18n-locale-btn',
-    dataAttr: `data-locale="${esc(item.code)}"`,
-    title: st('set.app.localeTitle', { name: item.name, code: item.code, count: item.exactCount })
-  }));
 
   const motionCtrl = renderPsSegmented(
     MOTION_SPECS.map((m) => ({
@@ -1316,7 +1270,6 @@ export function renderSettingsAppearanceSection(
 <span id="aurora-stroke-val" class="ps-range-val">${auroraStrokeWidth.toFixed(1)}px</span>
 </div>`;
 
-  const reservedCodes = locInfo.reservedFuture.map((r) => r.code).join(' / ');
   const legacyBodyHtml = `
 <div class="ps-stack-12${customThemeOn ? '' : ' is-disabled'}">
 <div class="ps-theme-groups">
@@ -1420,8 +1373,8 @@ ${ACCENT_SPECS.map((a) => {
 ${renderPsPageHeader(
         st('set.search.appearance'),
         customThemeOn
-          ? `${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)} · ${activeLocLabel}`
-          : `${st('set.app.scopeHost')} · ${activeLocLabel}`,
+          ? `${resolveThemeName(s.appearance.theme, ctx, data)} · ${resolveAccentName(s.appearance.accentPreset, ctx, data)}`
+          : st('set.app.scopeHost'),
         renderPsStatusBadge(
           st(!customThemeOn ? 'set.app.scopeHost' : d.enabled ? 'set.app.scopeGlobal' : 'set.app.scopePanel'),
           customThemeOn && d.enabled ? 'ok' : 'muted',
@@ -1522,6 +1475,20 @@ ${renderPsSettingGridCell({
                 esc
               }),
               esc
+            }),
+            renderPsSettingRow({
+              label: st('set.app.hideVoiceBtn'),
+              meta: d.enabled ? st('set.app.hideVoiceBtnDesc') : st('set.search.desktopRequired'),
+              borderTop: true,
+              disabled: !d.enabled,
+              actionHtml: renderPsSwitch({
+                key: 'layer2Cdp.hideVoiceButton',
+                label: st('set.app.hideVoiceBtn'),
+                checked: Boolean(d.hideVoiceButton),
+                disabled: !d.enabled,
+                esc
+              }),
+              esc
             })
           ].join('')
         )}
@@ -1538,85 +1505,6 @@ ${renderSettingsDrawer({
     bodyHtml: legacyBodyHtml,
     esc
   })}
-
-<div class="ps-stack-8">
-${renderPsSectionLabel(st('set.app.langSection'), undefined, esc)}
-${renderPsPanelCard(
-          [
-            renderPsSettingRow({
-              label: st('set.home.uiLanguage'),
-              actionHtml: renderPsSegmented(localeOptions, loc.locale, esc),
-              esc
-            }),
-            `<div class="ps-grid-3-flush has-top">
-${renderPsSettingGridCell({
-                label: st('set.app.i18nToggle'),
-                meta: st('set.app.i18nToggleDesc'),
-                actionHtml: renderPsSwitch({
-                  key: 'localization.enabled',
-                  label: st('set.app.i18nToggleAria'),
-                  checked: loc.enabled,
-                  esc
-                }),
-                esc
-              })}
-${renderPsSettingGridCell({
-                label: st('set.app.hostUi'),
-                meta: d.enabled ? st('set.app.hostUiDesc') : st('set.search.desktopRequired'),
-                borderLeft: true,
-                disabled: !d.enabled,
-                actionHtml: renderPsSwitch({
-                  key: 'localization.translateHostUi',
-                  label: st('set.app.hostUi'),
-                  checked: loc.translateHostUi,
-                  disabled: !d.enabled,
-                  esc
-                }),
-                esc
-              })}
-${renderPsSettingGridCell({
-                label: st('set.app.pluginUi'),
-                meta: st('set.app.pluginUiDesc'),
-                borderLeft: true,
-                actionHtml: renderPsSwitch({
-                  key: 'localization.translatePluginUi',
-                  label: st('set.app.pluginUi'),
-                  checked: loc.translatePluginUi,
-                  esc
-                }),
-                esc
-              })}
-</div>`,
-            renderPsSettingRow({
-              label: st('set.app.hideVoiceBtn'),
-              meta: d.enabled ? st('set.app.hideVoiceBtnDesc') : st('set.search.desktopRequired'),
-              borderTop: true,
-              disabled: !d.enabled,
-              actionHtml: renderPsSwitch({
-                key: 'layer2Cdp.hideVoiceButton',
-                label: st('set.app.hideVoiceBtn'),
-                checked: Boolean(d.hideVoiceButton),
-                disabled: !d.enabled,
-                esc
-              }),
-              esc
-            }),
-            renderPsSettingRow({
-              label: st('set.app.extPacks'),
-              meta: st('set.app.extPacksDesc', { codes: reservedCodes }),
-              borderTop: true,
-              actionHtml: `
-<div class="ps-btn-row">
-${renderPsActionButton({ id: 'i18n-export-template-btn', label: st('set.app.exportTpl'), esc })}
-${renderPsActionButton({ id: 'i18n-rescan-btn', label: st('set.app.rescan'), esc })}
-</div>
-`,
-              esc
-            }),
-            '<div id="i18n-action-out" class="ps-inline-feedback ps-mono"></div>'
-          ].join('')
-        )}
-</div>
 </div>
 `;
 }
@@ -3430,11 +3318,12 @@ export function renderAgyCliMissingDialog(opts: {
   cmdCopied?: boolean;
   installResult?: AgyCliInstallResult | null;
   tip?: string;
+  locale?: string;
   esc: (s: string) => string;
   uiText: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
 }): string {
-  const { data, installing = false, checking = false, cmdCopied = false, installResult = null, tip = '', esc, uiText } = opts;
-  const ctx: SettingsExtraCtx = { data, uiText };
+  const { data, installing = false, checking = false, cmdCopied = false, installResult = null, tip = '', locale, esc, uiText } = opts;
+  const ctx: SettingsExtraCtx = { data, locale, uiText };
   const st = (key: string, params: Record<string, string | number> = {}, fallback = '') =>
     settingsText(ctx, key, fallback, params, data);
 
@@ -3732,7 +3621,7 @@ ${showForceInError && !pluginUpdateForceConfirmOpen ? `<div class="ps-update-err
       if (!check.ok) {
         panelBlocks.push(`
 <div class="ps-update-result is-error">
-<div class="ps-update-result-head">${esc(check.error || pickLocaleText(resolvePluginUiLocale(data.settings.localization), '检查更新失败', 'Failed to check for updates'))}</div>
+<div class="ps-update-result-head">${esc(check.error || pickLocaleText(resolveSettingsLocale(data, ctx), '检查更新失败', 'Failed to check for updates'))}</div>
 </div>`);
       } else {
         const headText = check.hasUpdate

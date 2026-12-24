@@ -263,12 +263,6 @@ function buildOverviewPayload(name) {
           runChecks: true,
         },
       },
-      localization: {
-        enabled: true,
-        locale: 'zh-CN',
-        translateHostUi: true,
-        translatePluginUi: true,
-      },
       defaultModel: {
         enabled: false,
         modelLabel: '',
@@ -447,21 +441,6 @@ function buildOverviewPayload(name) {
       gitBranch: 'main',
       canOneClickUpdate: true,
       localChangelogPreview: [],
-    },
-    localizationInfo: {
-      localesDir: '/Users/wanghao/.gemini/antigravity/agy-prism-suite/locales',
-      available: [
-        { code: 'zh-CN', name: '简体中文', nativeName: '简体中文', source: 'builtin', exactCount: 320, patternCount: 18 },
-        { code: 'zh-TW', name: '繁體中文', nativeName: '繁體中文', source: 'builtin', exactCount: 320, patternCount: 18 },
-        { code: 'en', name: 'English', nativeName: 'English', source: 'builtin', exactCount: 320, patternCount: 18 },
-      ],
-      reservedFuture: [
-        { code: 'ja', label: '日本語' },
-        { code: 'ko', label: '한국어' },
-        { code: 'de', label: 'Deutsch' },
-        { code: 'fr', label: 'Français' },
-        { code: 'es', label: 'Español' },
-      ],
     },
     conflictDoctor: {
       scannedAtMs: NOW_MS,

@@ -47,11 +47,7 @@ async function loadModules() {
     entryPoints: [
       join(repoRoot, 'src/core/auto-title-service.ts'),
       join(repoRoot, 'src/hooks/compact-rehydrate.ts'),
-      join(repoRoot, 'src/cdp-layer/dom-i18n.ts'),
-      join(repoRoot, 'src/shared/settings.ts'),
-      join(repoRoot, 'src/i18n/host-registry.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-CN.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-TW.ts')
+      join(repoRoot, 'src/shared/settings.ts')
     ],
     outdir: outDir,
     bundle: true,
@@ -63,16 +59,12 @@ async function loadModules() {
   return {
     autoTitle: await import(pathToFileURL(join(outDir, 'core/auto-title-service.mjs')).href),
     rehydrate: await import(pathToFileURL(join(outDir, 'hooks/compact-rehydrate.mjs')).href),
-    domI18n: await import(pathToFileURL(join(outDir, 'cdp-layer/dom-i18n.mjs')).href),
     settings: await import(pathToFileURL(join(outDir, 'shared/settings.mjs')).href),
-    hostReg: await import(pathToFileURL(join(outDir, 'i18n/host-registry.mjs')).href),
-    zhCN: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-CN.mjs')).href),
-    zhTW: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-TW.mjs')).href),
     cleanup: () => rmSync(outDir, { recursive: true, force: true })
   };
 }
 
-test('F5 Fork 自动命名增量 Prompt、压缩恢复分叉边界与 Worktree 路径重映射、宿主汉化断开零开销', async () => {
+test('F5 Fork 自动命名增量 Prompt、压缩恢复分叉边界与 Worktree 路径重映射', async () => {
   const mods = await loadModules();
   const cacheParent = join(repoRoot, 'node_modules', '.cache');
   mkdirSync(cacheParent, { recursive: true });
@@ -170,51 +162,11 @@ test('F5 Fork 自动命名增量 Prompt、压缩恢复分叉边界与 Worktree �
     assert.ok(resPost.payload?.includes(join(wtRepo, 'auth.ts')), '恢复清单中应指向当前 Worktree 的 auth.ts');
     assert.ok(resPost.userMarkdown && resPost.userMarkdown.includes('Prism Suite'), '应生成官方 user_markdown 提示');
 
-    // 3. 验证 hideVoiceButton 设置默认值与持久化 + v2.38/v2.39 简繁词条
+    // 3. 验证 hideVoiceButton 设置默认值与持久化
     const defaults = mods.settings.mergeSettings({});
     assert.equal(defaults.layer2Cdp.hideVoiceButton, false);
     const updated = mods.settings.mergeSettings({ layer2Cdp: { hideVoiceButton: true } });
     assert.equal(updated.layer2Cdp.hideVoiceButton, true);
-    assert.equal(mods.hostReg.translateHostText('Voice mode', mods.zhCN.HOST_LOCALE_ZH_CN), '语音模式');
-    assert.equal(mods.hostReg.translateHostText('Bring your own key', mods.zhTW.HOST_LOCALE_ZH_TW), '自帶 API 金鑰 (BYOK)');
-
-    // 4. 验证 HostDomTranslator 关闭宿主汉化（apply(null)）后彻底断开 MutationObserver（零流式 CPU 开销）
-    let disconnected = false;
-    const prevDoc = globalThis.document;
-    const prevMO = globalThis.MutationObserver;
-    try {
-      globalThis.MutationObserver = class {
-        observe() {}
-        disconnect() { disconnected = true; }
-        takeRecords() { return []; }
-      };
-      globalThis.document = {
-        body: {
-          nodeType: 1,
-          tagName: 'BODY',
-          childNodes: [],
-          attributes: [],
-          isConnected: true,
-          hasAttribute() { return false; },
-          getAttribute() { return null; },
-          setAttribute() {},
-          matches() { return false; },
-          closest() { return null; }
-        },
-        addEventListener() {},
-        removeEventListener() {}
-      };
-      const tr = new mods.domI18n.HostDomTranslator();
-      assert.equal(tr.isObserving(), false);
-      tr.apply(mods.zhCN.HOST_LOCALE_ZH_CN);
-      assert.equal(tr.isObserving(), true);
-      tr.apply(null);
-      assert.equal(tr.isObserving(), false, '关闭宿主汉化后 MutationObserver 必须立即断开');
-      assert.equal(disconnected, true);
-    } finally {
-      globalThis.document = prevDoc;
-      globalThis.MutationObserver = prevMO;
-    }
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
     mods.cleanup();

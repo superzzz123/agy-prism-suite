@@ -58,9 +58,7 @@ import {
   buildCompactLayoutCss, ImeCompositionGuard, LongContentFoldController, LONG_CONTENT_FOLD_CSS,
   resolveBarDensity, ThoughtSummaryOverlay, THOUGHT_SUMMARY_HOST_ID
 } from './ux-polish.js';
-import { cdpT, getCdpLocale, resolvePluginUiLocale, setCdpLocale } from '../i18n/cdp-i18n.js';
-import { clearCustomLocalePacks, getLocalePack, registerLocalePack } from '../i18n/host-registry.js';
-import type { LocalePack } from '../i18n/types.js';
+import { cdpT, detectNativeHostLocale, getCdpLocale, setCdpLocale, setRuntimeHostLocale } from '../i18n/cdp-i18n.js';
 import {
   findMainComposerAndEditor,
   insertTextIntoLexicalEditor,
@@ -76,7 +74,6 @@ import { PathHoverPreviewController } from './path-hover-preview.js';
 import { QuickLookPreviewController, escapeHtml, type QuickLookOpenRequest } from './quick-preview.js';
 import { SidebarSwitcherController, SIDEBAR_TREE_HOST_ID, matchQuickSwitcherShortcut, type SidebarSwitcherDataPayload, type SidebarDropAction } from './sidebar-switcher.js';
 import { MODEL_MENU_EFFORT_ATTR, ModelMenuEffortIntegrator } from './codex-effort-bar.js';
-import { HostDomTranslator, type DomI18nStats } from './dom-i18n.js';
 import { buildHostSurfacePolishCss } from './host-surface-polish.js';
 import {
   detectHostComposerRunState,
@@ -185,10 +182,8 @@ export interface Layer2BootConfig {
   vialAnimation: boolean;
   lowThresholdPercent?: number;
   flags: PluginSettings['layer2Cdp'];
-  localization?: PluginSettings['localization'];
   defaultModel?: PluginSettings['defaultModel'];
   installedApps?: InstalledAppSummary[];
-  customLocalePack?: LocalePack | null;
   performance?: Partial<PerformanceSettings>;
   workspaceUx?: Partial<WorkspaceUxSettings>;
 }
@@ -251,7 +246,6 @@ type Layer2Action = Record<string, unknown> & {
   auroraStrokeWidth?: number;
 }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
-  | { type: 'localization_updated'; localization?: PluginSettings['localization']; customLocalePack?: LocalePack | null }
   | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
   | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
@@ -301,7 +295,6 @@ declare global {
       | { ok: boolean; message: string }
       | void;
     __agyPrismLayer2Cleanup?: (expectedDocGen?: string) => void;
-    __agyPrismLayer2GetI18nStats?: () => DomI18nStats;
   }
 }
 
@@ -2978,18 +2971,10 @@ function bootstrapLayer2(): void {
     isCustomThemeOn() && !hostOverlayYielded ? activeThemeMode : 'host';
   const resolveEffectiveDark = (): boolean => resolveIsDark(resolveEffectiveThemeMode());
   const syncCdpPluginLocale = (): string => {
-    const loc = CFG.localization;
-    const code = (loc?.locale || '').trim();
-    const effectiveLocale = resolvePluginUiLocale(loc);
-    const customPluginUi =
-      loc?.enabled &&
-      loc.translatePluginUi &&
-      CFG.customLocalePack &&
-      CFG.customLocalePack.code.toLowerCase() === code.toLowerCase()
-        ? CFG.customLocalePack.pluginUi
-        : null;
-    setCdpLocale(effectiveLocale, customPluginUi);
-    return `${effectiveLocale}:${customPluginUi ? Object.keys(customPluginUi).length : 0}`;
+    const effectiveLocale = detectNativeHostLocale();
+    setRuntimeHostLocale(effectiveLocale);
+    setCdpLocale(effectiveLocale);
+    return effectiveLocale;
   };
   let lastAppliedPluginLocaleSig = syncCdpPluginLocale();
   // 与共享设置默认值保持一致；不引入包含桌面文件操作的设置运行模块。
@@ -4262,47 +4247,24 @@ function bootstrapLayer2(): void {
     syncWindowUnreadTitle();
   });
 
-  // 1.5 全局非侵入可逆宿主 UI 国际化引擎（支持简/繁/英及外挂 JSON 语言包，热切换零闪屏且关闭即 100% 还原）
-  const domTranslator = new HostDomTranslator();
-  let lastAppliedDomLocaleSig = '';
-  let hasRegisteredCustomLocale = false;
-  const computeDomLocaleSig = (pack: LocalePack | null, code: string): string => {
-    if (!pack) return '';
-    if (pack.builtin !== false) return `builtin:${(pack.code || code).toLowerCase()}`;
-    return `custom:${(pack.code || code).toLowerCase()}:${Object.keys(pack.exact || {}).length}:${(pack.patterns || []).length}`;
-  };
-  const syncLayer2LocalizationState = (
-    nextLocalization?: PluginSettings['localization'],
-    nextCustomPack?: LocalePack | null,
-    initial = false
-  ) => {
+  // 1.5 自动跟随 Antigravity 宿主原生语言（Settings > Appearance > Language），不再改写宿主 DOM
+  let lastReportedHostLocale = '';
+  const syncNativeHostLocale = (initial = false) => {
     if (disposed) return;
-    if (nextLocalization !== undefined) {
-      CFG.localization = {
-        ...(CFG.localization ?? { enabled: true, locale: 'zh-CN', translateHostUi: true, translatePluginUi: true }),
-        ...nextLocalization
-      };
-    }
-    let customPackReplaced = false;
-    if (nextCustomPack !== undefined) {
-      CFG.customLocalePack = nextCustomPack;
-      if (nextCustomPack) {
-        registerLocalePack(nextCustomPack);
-        hasRegisteredCustomLocale = true;
-        customPackReplaced = true;
-      } else if (hasRegisteredCustomLocale) {
-        clearCustomLocalePacks();
-        hasRegisteredCustomLocale = false;
-        customPackReplaced = true;
+    const nextLocale = syncCdpPluginLocale();
+    const changed = !initial && nextLocale !== lastAppliedPluginLocaleSig;
+    lastAppliedPluginLocaleSig = nextLocale;
+    if (nextLocale !== lastReportedHostLocale && typeof window.__agyPrismLayer2Bridge === 'function') {
+      lastReportedHostLocale = nextLocale;
+      try {
+        window.__agyPrismLayer2Bridge(
+          JSON.stringify({ docGen: CFG.docGen, type: 'host_locale', locale: nextLocale })
+        );
+      } catch {
+        // 忽略桥接初始化前异常
       }
-    } else if (initial && CFG.customLocalePack) {
-      registerLocalePack(CFG.customLocalePack);
-      hasRegisteredCustomLocale = true;
     }
-    const nextPluginLocaleSig = syncCdpPluginLocale();
-    const pluginLocaleChanged = !initial && nextPluginLocaleSig !== lastAppliedPluginLocaleSig;
-    lastAppliedPluginLocaleSig = nextPluginLocaleSig;
-    if (pluginLocaleChanged) {
+    if (changed) {
       sidebarSwitcherCtrl?.refreshLocale();
       mascotStage?.refreshLocale();
       turnStatsCtrl.refreshLocale();
@@ -4314,29 +4276,8 @@ function bootstrapLayer2(): void {
       }
       syncLongCodeBlocks();
     }
-    const loc = CFG.localization;
-    const code = (loc?.locale || '').trim();
-    let activePack: LocalePack | null = null;
-    if (loc?.enabled && loc.translateHostUi && code) {
-      if (CFG.customLocalePack && CFG.customLocalePack.code.toLowerCase() === code.toLowerCase()) {
-        activePack = CFG.customLocalePack;
-      } else if (code.toLowerCase() !== 'en') {
-        const resolved = getLocalePack(code);
-        activePack = resolved || null;
-      }
-    }
-    const nextSig = computeDomLocaleSig(activePack, code);
-    if (!initial && !customPackReplaced && nextSig === lastAppliedDomLocaleSig) return;
-    lastAppliedDomLocaleSig = nextSig;
-    if (initial && !activePack) return;
-    domTranslator.apply(activePack);
   };
-  syncLayer2LocalizationState(undefined, undefined, true);
-  window.__agyPrismLayer2GetI18nStats = () => domTranslator.getStats();
-  disposers.push(() => {
-    domTranslator.destroy();
-    delete window.__agyPrismLayer2GetI18nStats;
-  });
+  syncNativeHostLocale(true);
 
   const detectCurrentConversationState = (): {
     conversationId?: string;
@@ -7514,6 +7455,7 @@ function bootstrapLayer2(): void {
   // 监听器全程保留：关闭自定义主题或宿主模式下即时同步宿主原生 /theme 深浅与主色变化，非宿主模式遇到官方覆盖层时自动礼让。
   const syncHostDarkTheme = () => {
     if (disposed || applyingPrismTheme) return;
+    syncNativeHostLocale(false);
     const overlayNow = detectHostPluginThemeOverlay(document);
     if (!isCustomThemeOn() || activeThemeMode === 'host' || hostOverlayYielded || overlayNow.active || hostWallpaperYielded || overlayNow.hasWallpaper) {
       syncLayer2ThemeState();
@@ -7532,7 +7474,7 @@ function bootstrapLayer2(): void {
     }
   };
   const themeObs = new MutationObserver(syncHostDarkTheme);
-  const rootThemeAttrs = ['class', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview', 'data-wallpaper'];
+  const rootThemeAttrs = ['class', 'lang', 'data-theme', 'data-plugin-theme', 'data-theme-overlay', 'data-theme-preview', 'data-wallpaper', 'data-contrast', 'data-strong-contrast'];
   if (document.body) themeObs.observe(document.body, { attributes: true, attributeFilter: rootThemeAttrs });
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: [...rootThemeAttrs, 'style'] });
   const headThemeObs = new MutationObserver((records) => {
@@ -7750,10 +7692,6 @@ function bootstrapLayer2(): void {
         auroraCustomColors: CFG.flags.auroraCustomColors
       });
       return { ok: true, message: 'aurora_updated' };
-    }
-    if (action.type === 'localization_updated') {
-      syncLayer2LocalizationState(action.localization, action.customLocalePack);
-      return { ok: true, message: 'localization_updated' };
     }
     if (action.type === 'plugin_update_available') {
       const nextNotice = (action.notice as PluginUpdateNotice | null | undefined) ?? null;

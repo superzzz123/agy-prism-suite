@@ -15,7 +15,6 @@ import type {
   ConfigBackupSummary,
   DetailedUsageBundle,
   LocalBackupFileEntry,
-  LocalizationOverviewInfo,
   MascotSpecies,
   OverviewPayload,
   PluginSettings,
@@ -58,9 +57,14 @@ import {
   isLightPrismTheme
 } from '../shared/theme-catalog.js';
 import { FEATURED_BY_SYMBOL } from '../shared/elements-catalog.js';
-import { registerLocalePack, tPlugin } from '../i18n/app-registry.js';
-import { normalizePluginLocale, pickLocaleText, resolvePluginUiLocale } from '../i18n/locale-utils.js';
-import type { LocalePack } from '../i18n/types.js';
+import { tPlugin } from '../i18n/app-registry.js';
+import {
+  detectNativeHostLocale,
+  normalizePluginLocale,
+  pickLocaleText,
+  setRuntimeHostLocale,
+  type BuiltinPluginLocale
+} from '../i18n/locale-utils.js';
 import { ModelLabWidget } from './model-lab.js';
 import { resolveAmbientWallpaperBackground } from '../cdp-layer/ambient-wallpaper.js';
 import {
@@ -159,7 +163,7 @@ let agyCliReqSeq = 0;
 let agyCliDialogDismissedThisSession = false;
 let agyCliDialogKeepOpenAfterInstall = false;
 let agyCliDialogAutoFocused = false;
-let i18nActionReqSeq = 0;
+let hostUiLocale: BuiltinPluginLocale = detectNativeHostLocale();
 let titleTestReqSeq = 0;
 let defaultModelTip = '';
 let taxonomyStore: SessionTaxonomyStore | null = null;
@@ -344,8 +348,8 @@ function closeFastActionPanel(restoreFocus: boolean): void {
   }
 }
 
-function resolveUiLocale(data?: OverviewPayload | null): string {
-  return resolvePluginUiLocale(data?.settings?.localization);
+function resolveUiLocale(_data?: OverviewPayload | null): BuiltinPluginLocale {
+  return hostUiLocale;
 }
 
 function appText(zhCn: string, en: string): string {
@@ -353,9 +357,6 @@ function appText(zhCn: string, en: string): string {
 }
 
 function uiText(key: string, params?: Record<string, string | number>, fallback?: string): string {
-  if (overview?.activeCustomLocalePack) {
-    registerLocalePack(overview.activeCustomLocalePack);
-  }
   return tPlugin(resolveUiLocale(overview), key, params, fallback);
 }
 
@@ -402,7 +403,7 @@ function applyAppearanceAttributes(settings: PluginSettings): void {
   rootEl.setAttribute('data-prism-motion', settings.appearance.motionLevel || 'full');
   rootEl.setAttribute('data-prism-corner', customOn ? settings.appearance.cornerStyle || 'balanced' : 'balanced');
   rootEl.setAttribute('data-prism-ambient', customOn ? String(settings.appearance.ambientIntensity ?? 70) : '0');
-  const uiLocale = resolvePluginUiLocale(settings.localization);
+  const uiLocale = resolveUiLocale(overview);
   rootEl.lang = uiLocale;
   rootEl.setAttribute('data-prism-locale', normalizePluginLocale(uiLocale));
   const isLight = resolveEffectiveLight(effectiveTheme);
@@ -738,16 +739,14 @@ async function refreshOverview(
       mode: 'dashboard',
       forceRefresh,
       conversationId,
-      activeTab: activeTab === 'settings' && settingsSection === 'diagnostics' ? 'diagnostics' : activeTab
+      activeTab: activeTab === 'settings' && settingsSection === 'diagnostics' ? 'diagnostics' : activeTab,
+      hostLocale: hostUiLocale
     });
     if (data?.settings && gateVersion === moduleGateVersion) {
       overview = { ...data, settings: preserveOptimisticAppearance(data.settings, appearanceVersion) };
       syncModuleGates();
       hydrateOverviewAnalytics(overview);
       hydrateOverviewPluginUpdate(overview);
-      if (data.activeCustomLocalePack) {
-        registerLocalePack(data.activeCustomLocalePack);
-      }
       applyAppearanceAttributes(overview.settings);
       if (activeTab === 'overview' && !data.richUsage) {
         void ensureAnalyticsLoaded(false);
@@ -819,8 +818,6 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<Plugi
   const res = await callAppTool<{
     settings: PluginSettings;
     dataDir: string;
-    localizationInfo?: LocalizationOverviewInfo;
-    activeCustomLocalePack?: LocalePack | null;
   }>('app_settings', {
     action: 'update',
     patch
@@ -828,15 +825,9 @@ async function updateSettingPatch(patch: Record<string, unknown>): Promise<Plugi
   if (seq !== settingsReqSeq) return res?.settings ?? null;
   const resMeta = res as { ok?: boolean; error?: unknown } | null;
   if (res?.settings && resMeta?.ok !== false && overview) {
-    if (res.activeCustomLocalePack) {
-      registerLocalePack(res.activeCustomLocalePack);
-    }
     overview = {
       ...overview,
-      settings: preserveOptimisticAppearance(res.settings, appearanceVersion),
-      localizationInfo: res.localizationInfo ?? overview.localizationInfo,
-      activeCustomLocalePack:
-        res.activeCustomLocalePack !== undefined ? res.activeCustomLocalePack : overview.activeCustomLocalePack
+      settings: preserveOptimisticAppearance(res.settings, appearanceVersion)
     };
     syncModuleGates();
     applyAppearanceAttributes(overview.settings);
@@ -1767,6 +1758,7 @@ function render(): void {
       agyCliCmdCopied,
       agyCliInstallResult,
       agyCliTip,
+      locale: hostUiLocale,
       esc,
       fmtTime,
       uiText
@@ -1782,6 +1774,7 @@ function render(): void {
         cmdCopied: agyCliCmdCopied,
         installResult: agyCliInstallResult,
         tip: agyCliTip,
+        locale: hostUiLocale,
         esc,
         uiText
       })
@@ -1993,7 +1986,7 @@ function syncSettingsSearchDom(): void {
   if (!overview || !results) return;
   const hasQuery = Boolean(settingsSearchQuery.trim());
   results.innerHTML = hasQuery ? renderSettingsSearchResults({ data: overview, sectionFilter: settingsSection,
-    settingsSearchQuery, titlePromptDraft, esc, fmtTime, uiText }) : '';
+    settingsSearchQuery, titlePromptDraft, locale: hostUiLocale, esc, fmtTime, uiText }) : '';
   results.hidden = !hasQuery;
   const content = document.getElementById('settings-section-content');
   if (content) content.hidden = hasQuery;
@@ -2386,7 +2379,6 @@ function bindEvents(data: OverviewPayload): void {
         tagsCount: 0,
         autoRulesCount: 0,
         sessionsCount: 0,
-        customLocalesCount: 0,
         includesSecrets: mode === 'full'
       };
       lastExportedBackup = {
@@ -2399,8 +2391,8 @@ function bindEvents(data: OverviewPayload): void {
       };
       if (mode === 'full') {
         settingsBackupTip = appText(
-          `已导出全部配置（设置 ${summary.settingsSections} 节 · 分区 ${summary.foldersCount} / 标签 ${summary.tagsCount} / 规则 ${summary.autoRulesCount} · 自定义语言包 ${summary.customLocalesCount} 个）。`,
-          `Exported full backup (${summary.settingsSections} sections · ${summary.foldersCount} folders / ${summary.tagsCount} tags / ${summary.autoRulesCount} rules · ${summary.customLocalesCount} custom locales).`
+          `已导出全部配置（设置 ${summary.settingsSections} 节 · 分区 ${summary.foldersCount} / 标签 ${summary.tagsCount} / 规则 ${summary.autoRulesCount}）。`,
+          `Exported full backup (${summary.settingsSections} sections · ${summary.foldersCount} folders / ${summary.tagsCount} tags / ${summary.autoRulesCount} rules).`
         );
       } else {
         settingsBackupTip =
@@ -2463,9 +2455,6 @@ function bindEvents(data: OverviewPayload): void {
           `分区 ${detail.foldersCount} / 标签 ${detail.tagsCount} / 规则 ${detail.autoRulesCount}`,
           `${detail.foldersCount} folders / ${detail.tagsCount} tags / ${detail.autoRulesCount} rules`
         ));
-      }
-      if (detail && detail.customLocalesCount > 0) {
-        parts.push(appText(`自定义语言包 ${detail.customLocalesCount} 个`, `${detail.customLocalesCount} custom locales`));
       }
       const secretHint = detail?.restoredSecrets
         ? appText('已同步恢复 Webhook 配置', 'Webhook URL restored')
@@ -2719,7 +2708,6 @@ function bindEvents(data: OverviewPayload): void {
   };
 
   const singlePatchBindings: ReadonlyArray<[string, (btn: HTMLButtonElement) => Record<string, unknown> | null]> = [
-    ['.i18n-locale-btn', (btn) => (btn.dataset.locale ? { localization: { locale: btn.dataset.locale } } : null)],
     ['.theme-pick-btn', (btn) => (btn.dataset.theme ? { appearance: { theme: btn.dataset.theme as PrismThemeMode } } : null)],
     ['.accent-pick-btn', (btn) => (btn.dataset.accent ? { appearance: { accentPreset: btn.dataset.accent as PrismAccentPreset } } : null)],
     ['.motion-pick-btn', (btn) => (btn.dataset.motion ? { appearance: { motionLevel: btn.dataset.motion as PrismMotionLevel } } : null)],
@@ -2797,64 +2785,6 @@ function bindEvents(data: OverviewPayload): void {
   }
 
   bindSettingsJumps(document);
-
-  // 多语言导出模板 / 重扫（带 reqSeq 防并发乱序与 DOM 重查）
-  const setI18nOutText = (text: string) => {
-    const el = document.getElementById('i18n-action-out');
-    if (el) el.textContent = text;
-  };
-  document.getElementById('i18n-export-template-btn')?.addEventListener('click', async () => {
-    const reqId = ++i18nActionReqSeq;
-    setI18nOutText(appText('正在导出模板…', 'Exporting template...'));
-    try {
-      const res = await callAppTool<{ ok: boolean; filePath?: string; localizationInfo?: LocalizationOverviewInfo; error?: string }>(
-        'app_locale_control',
-        { action: 'export_template' }
-      );
-      if (reqId !== i18nActionReqSeq) return;
-      if (res?.ok) {
-        if (res.localizationInfo && overview) overview = { ...overview, localizationInfo: res.localizationInfo };
-        setI18nOutText(appText(`模板已导出：${res.filePath}`, `Template exported: ${res.filePath}`));
-      } else {
-        const errText = res?.error || appText('未知错误', 'Unknown error');
-        setI18nOutText(appText(`导出失败：${errText}`, `Export failed: ${errText}`));
-      }
-    } catch (err) {
-      if (reqId !== i18nActionReqSeq) return;
-      const errText = err instanceof Error ? err.message : String(err);
-      setI18nOutText(appText(`导出失败：${errText}`, `Export failed: ${errText}`));
-    }
-  });
-
-  document.getElementById('i18n-rescan-btn')?.addEventListener('click', async () => {
-    const reqId = ++i18nActionReqSeq;
-    setI18nOutText(appText('正在扫描语言包…', 'Scanning locale packs...'));
-    try {
-      const res = await callAppTool<{ ok: boolean; localizationInfo?: LocalizationOverviewInfo; activeCustomLocalePack?: LocalePack | null; error?: string }>(
-        'app_locale_control',
-        { action: 'list' }
-      );
-      if (reqId !== i18nActionReqSeq) return;
-      if (res?.ok && res.localizationInfo && overview) {
-        if (res.activeCustomLocalePack) registerLocalePack(res.activeCustomLocalePack);
-        overview = {
-          ...overview,
-          localizationInfo: res.localizationInfo,
-          activeCustomLocalePack: res.activeCustomLocalePack ?? null
-        };
-        render();
-        const total = res.localizationInfo.available.length;
-        setI18nOutText(appText(`已找到 ${total} 套语言包。`, `Found ${total} locale packs.`));
-      } else {
-        const errText = res?.error || appText('未知错误', 'Unknown error');
-        setI18nOutText(appText(`扫描失败：${errText}`, `Scan failed: ${errText}`));
-      }
-    } catch (err) {
-      if (reqId !== i18nActionReqSeq) return;
-      const errText = err instanceof Error ? err.message : String(err);
-      setI18nOutText(appText(`扫描失败：${errText}`, `Scan failed: ${errText}`));
-    }
-  });
 
   // 宠物阵容多选
   for (const btn of document.querySelectorAll<HTMLButtonElement>('.mascot-pick-btn')) {
@@ -3824,9 +3754,6 @@ app.ontoolresult = (result) => {
   toolInputReceived = true;
   const payload = result?.structuredContent as OverviewPayload | undefined;
   if (!payload || !payload.quota) return;
-  if (payload.activeCustomLocalePack) {
-    registerLocalePack(payload.activeCustomLocalePack);
-  }
   overview = { ...payload, settings: preserveOptimisticAppearance(payload.settings, null) };
   syncModuleGates();
   hydrateOverviewAnalytics(overview);
@@ -3856,6 +3783,15 @@ app.onhostcontextchanged = (ctx) => {
     }
   }
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (typeof ctx.locale === 'string' && ctx.locale.trim()) {
+    const nextLocale = setRuntimeHostLocale(ctx.locale);
+    if (nextLocale !== hostUiLocale) {
+      hostUiLocale = nextLocale;
+      document.documentElement.lang = nextLocale;
+      document.documentElement.setAttribute('data-prism-locale', nextLocale);
+      if (overview) render();
+    }
+  }
 };
 
 window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
@@ -3875,6 +3811,11 @@ async function bootstrap(): Promise<void> {
   try {
     await app.connect();
     const ctx = app.getHostContext();
+    if (typeof ctx?.locale === 'string' && ctx.locale.trim()) {
+      hostUiLocale = setRuntimeHostLocale(ctx.locale);
+      document.documentElement.lang = hostUiLocale;
+      document.documentElement.setAttribute('data-prism-locale', hostUiLocale);
+    }
     if (ctx?.theme) {
       lastHostTheme = ctx.theme === 'light' ? 'light' : 'dark';
       applyDocumentTheme(ctx.theme);

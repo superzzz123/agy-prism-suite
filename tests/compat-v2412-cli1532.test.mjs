@@ -271,10 +271,9 @@ test('MCP App hideFloatingComposer、1MiB 载荷裁剪与 agy-fast-bridge Conten
   }
 });
 
-test('Layer 2 v2.41.2：官方主题壁纸探测、配额刷新防误触发、DomTurbo 折叠解锁与简繁词条补齐', async () => {
+test('Layer 2 v2.41.2：官方主题壁纸探测、配额刷新防误触发与 DomTurbo 折叠解锁', async () => {
   const { mod: fxMod, cleanup: c1 } = await importTsModule('src/cdp-layer/prism-fx.ts');
   const { mod: selMod, cleanup: c2 } = await importTsModule('src/cdp-layer/host-selectors.ts');
-  const { mod: regMod, cleanup: c3 } = await importTsModule('src/i18n/registry.ts');
   const { mod: sidecarMod, cleanup: c4 } = await importTsModule('src/cdp-layer/sidecar.ts');
   try {
     // 1. 官方 Theme Plugin 样式变量（含 --home-glow 与 --background）及壁纸 DOM 探测
@@ -322,32 +321,9 @@ test('Layer 2 v2.41.2：官方主题壁纸探测、配额刷新防误触发、Do
     const clientSrc = readFileSync(join(rootDir, 'src/cdp-layer/injected-client.ts'), 'utf8');
     assert.match(clientSrc, /addListener\(document, 'click', onHostQuotaRefreshClick, \{ capture: true, passive: true \}\)/);
     assert.equal(typeof sidecarMod.readManagedAdminPolicy, 'function');
-
-    // 4. 新增简繁宿主汉化词条验证
-    const zhCN = regMod.getLocalePack('zh-CN');
-    const zhTW = regMod.getLocalePack('zh-TW');
-    const pairs = [
-      ['Preparing tool calls', '正在准备工具调用', '正在準備工具呼叫'],
-      ['Preparing 4 tool calls', '正在准备 4 个工具调用', '正在準備 4 個工具呼叫'],
-      ['Show tool arguments', '展开工具参数', '展開工具參數'],
-      ['Hide tool arguments', '收起工具参数', '收合工具參數'],
-      ['Decline', '拒绝', '拒絕'],
-      [
-        'Connection lost. Showing the last loaded version while reconnecting…',
-        '连接已断开，重连期间继续显示上次加载的内容…',
-        '連線已中斷，重新連線期間持續顯示上次載入的版本…'
-      ],
-      ['Strong contrast', '高对比度', '高對比度'],
-      ['Wallpaper', '壁纸', '桌布']
-    ];
-    for (const [enText, cn, tw] of pairs) {
-      assert.equal(regMod.translateHostText(enText, zhCN), cn, `zh-CN 缺失: ${enText}`);
-      assert.equal(regMod.translateHostText(enText, zhTW), tw, `zh-TW 缺失: ${enText}`);
-    }
   } finally {
     c1();
     c2();
-    c3();
     c4();
   }
 });

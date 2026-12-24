@@ -19,9 +19,7 @@ async function loadModules() {
       join(repoRoot, 'src/core/sqlite-analytics.ts'),
       join(repoRoot, 'src/core/context-xray.ts'),
       join(repoRoot, 'src/core/mascot-assistant.ts'),
-      join(repoRoot, 'src/mcp/fast-tools.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-CN.ts'),
-      join(repoRoot, 'src/i18n/locales/host-zh-TW.ts')
+      join(repoRoot, 'src/mcp/fast-tools.ts')
     ],
     outdir: outDir,
     bundle: true,
@@ -38,8 +36,6 @@ async function loadModules() {
     xray: await import(pathToFileURL(join(outDir, 'core/context-xray.mjs')).href),
     mascot: await import(pathToFileURL(join(outDir, 'core/mascot-assistant.mjs')).href),
     fastTools: await import(pathToFileURL(join(outDir, 'mcp/fast-tools.mjs')).href),
-    zhCn: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-CN.mjs')).href),
-    zhTw: await import(pathToFileURL(join(outDir, 'i18n/locales/host-zh-TW.mjs')).href),
     cleanup: () => rmSync(outDir, { recursive: true, force: true })
   };
 }
@@ -117,13 +113,6 @@ test('v2.43 / CLI 1.6.0 MCP 工具只读注解与 SQLite PRAGMA temp_store=MEMOR
       const pragmas = [...src.matchAll(/PRAGMA temp_store=MEMORY/g)].length;
       assert.ok(opens > 0, `${rel} 应包含 DatabaseSyncClass 连接`);
       assert.equal(pragmas, opens, `${rel} 的每个 SQLite 只读连接（${opens} 处）都必须启用 PRAGMA temp_store=MEMORY`);
-    }
-
-    // 4. v2.42 / v2.43 高频宿主词条中繁完整覆盖
-    const v243Keys = ['Restricted Mode', 'Stay restricted', 'Trust workspace', 'Needs review', 'Custom themes', 'Add to Chat', 'Click to load', 'Word wrap', 'Paired computers', 'Remote Control'];
-    for (const key of v243Keys) {
-      assert.ok(mods.zhCn.HOST_LOCALE_ZH_CN.exact[key], `host-zh-CN 缺少 v2.43 词条: ${key}`);
-      assert.ok(mods.zhTw.HOST_LOCALE_ZH_TW.exact[key], `host-zh-TW 缺少 v2.43 词条: ${key}`);
     }
   } finally {
     mods.cleanup();

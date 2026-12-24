@@ -1,5 +1,3 @@
-import type { LocalePack, LocaleSummaryItem, ReservedLocaleSlot } from '../i18n/types.js';
-
 export type PrismThemeMode =
   | 'obsidian'
   | 'pine'
@@ -178,19 +176,6 @@ export type AutoTitleRulePresetId =
   | 'issue-anchor'
   | 'legacy-emoji';
 export type QuickSwitcherShortcut = 'mod+shift+k' | 'mod+k' | 'alt+space';
-
-export interface LocalizationSettings {
-  enabled: boolean;
-  locale: string;
-  translateHostUi: boolean;
-  translatePluginUi: boolean;
-}
-
-export interface LocalizationOverviewInfo {
-  localesDir: string;
-  available: LocaleSummaryItem[];
-  reservedFuture: ReservedLocaleSlot[];
-}
 
 export interface AutoTitleSettings {
   enabled: boolean;
@@ -482,7 +467,6 @@ export interface PluginSettings {
   };
   autoTitle: AutoTitleSettings;
   fastSuite: FastSuiteSettings;
-  localization: LocalizationSettings;
   defaultModel: {
     enabled: boolean;
     modelLabel: string;
@@ -1518,8 +1502,6 @@ export interface OverviewPayload {
   agyFastUpstream?: AgyFastUpstreamState;
   pluginUpdateState?: PluginUpdateState;
   pluginUpdateCachedCheck?: PluginUpdateCheckResult | null;
-  localizationInfo?: LocalizationOverviewInfo;
-  activeCustomLocalePack?: LocalePack | null;
   complianceChecks: Array<{
     id: string;
     label: string;
@@ -1693,7 +1675,6 @@ export interface ConfigBackupSummary {
   tagsCount: number;
   autoRulesCount: number;
   sessionsCount: number;
-  customLocalesCount: number;
   includesSecrets: boolean;
 }
 
@@ -1714,6 +1695,5 @@ export interface ConfigBackupImportDetail {
   tagsCount: number;
   autoRulesCount: number;
   sessionsCount: number;
-  customLocalesCount: number;
   restoredSecrets: boolean;
 }

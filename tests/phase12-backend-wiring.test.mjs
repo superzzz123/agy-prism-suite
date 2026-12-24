@@ -146,54 +146,6 @@ test('Wave 2B 活页热切：多窗口立即收到小动作，不断线；异步
     assert.equal(registrations.length, 1); assert.match(registrations[0].params.source, /"themeMode":"aurora"/);
     socket.ack(registrations[0], `aurora-script-${index}`);
   }
-  // 切换语言与外挂语言包更新必须走零闪屏热更新：不关闭连接、不销毁分区树，仅下发 localization_updated 并异步刷新新文档脚本。
-  const beforeLocale = sockets.map((socket) => socket.messages.length);
-  settings(data, {
-    ...initial,
-    appearance: { theme: 'aurora', accentPreset: 'amber' },
-    localization: { enabled: true, locale: 'en', translateHostUi: true, translatePluginUi: true }
-  });
-  assert.equal(sidecar.syncSettings().structuralChanged, false);
-  for (const [index, socket] of sockets.entries()) {
-    const messages = socket.messages.slice(beforeLocale[index]);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].method, 'Runtime.evaluate');
-    assert.equal(messages[0].params.contextId, index + 10);
-    const payload = JSON.parse(messages[0].params.expression.match(/\?\.\((.*)\)$/)[1]);
-    assert.deepEqual(payload, {
-      type: 'localization_updated',
-      docGen: sessions[index].docGen,
-      localization: { enabled: true, locale: 'en', translateHostUi: true, translatePluginUi: true },
-      customLocalePack: null
-    });
-    assert.equal(socket.closed, false);
-    assert.equal(sidecar.activeSessions.get(index === 0 ? 'first' : 'second'), sessions[index]);
-  }
-  await Promise.resolve();
-  for (const socket of sockets) {
-    const add = socket.messages.at(-1);
-    assert.equal(add.method, 'Page.addScriptToEvaluateOnNewDocument');
-    assert.match(add.params.source, /"locale":"en"/);
-    socket.ack(add, 'locale-en-script');
-  }
-  // 外挂自定义语言包内容变化同样走热更新，携带最新 customLocalePack
-  const customPackPath = put(data, 'locales/ja.json', JSON.stringify({
-    code: 'ja', name: 'Japanese', nativeName: '日本語', exact: { Projects: 'プロジェクト' }, patterns: [], pluginUi: {}
-  }));
-  const beforeCustom = sockets.map((socket) => socket.messages.length);
-  settings(data, {
-    ...initial,
-    appearance: { theme: 'aurora', accentPreset: 'amber' },
-    localization: { enabled: true, locale: 'ja', translateHostUi: true, translatePluginUi: true }
-  });
-  assert.equal(sidecar.syncSettings().structuralChanged, false);
-  const customPayload = JSON.parse(sockets[0].messages.slice(beforeCustom[0])[0].params.expression.match(/\?\.\((.*)\)$/)[1]);
-  assert.equal(customPayload.type, 'localization_updated');
-  assert.equal(customPayload.customLocalePack?.code, 'ja');
-  assert.equal(customPayload.customLocalePack?.exact?.Projects, 'プロジェクト');
-  await Promise.resolve();
-  sockets.forEach((socket, idx) => socket.ack(socket.messages.at(-1), `locale-ja-${idx}`));
-  rmSync(customPackPath, { force: true });
 
   settings(data, { ...initial, performance: { domTurboEnabled: !baseline.performance.domTurboEnabled } });
   assert.equal(sidecar.syncSettings().structuralChanged, true); assert.equal(sidecar.activeSessions.size, 0);
@@ -444,17 +396,15 @@ test('Stage 2A Sidecar：配置热重载、九类桥接回执、跨文档失效�
   const config = JSON.parse(configSource.split('window.__AGY_PRISM_L2_CONFIG__ = ')[1].split(';\n')[0]);
   assert.deepEqual(config.performance, DEFAULT_SETTINGS.performance);
   assert.deepEqual(config.workspaceUx, DEFAULT_SETTINGS.workspaceUx);
-  for (const key of ['theme', 'accentPreset', 'localization', 'domTurboEnabled', 'workspaceUx']) {
+  for (const key of ['theme', 'accentPreset', 'domTurboEnabled', 'workspaceUx']) {
     const changed = structuredClone(DEFAULT_SETTINGS);
     if (key === 'domTurboEnabled') changed.performance[key] = !changed.performance[key];
     if (key === 'workspaceUx') changed.workspaceUx = { ...changed.workspaceUx, testSetting: true };
     if (key === 'theme') changed.appearance.theme = changed.appearance.theme === 'paper' ? 'obsidian' : 'paper';
     if (key === 'accentPreset') changed.appearance.accentPreset = changed.appearance.accentPreset === 'amber' ? 'cobalt' : 'amber';
-    if (key === 'localization') changed.localization.locale = changed.localization.locale === 'en' ? 'zh-TW' : 'en';
     const structural = ['domTurboEnabled', 'workspaceUx'].includes(key);
     assert.equal(sidecar.computeSettingsFingerprint(changed) !== sidecar.computeSettingsFingerprint(DEFAULT_SETTINGS), structural, key);
     assert.equal(sidecar.computeHotAppearanceFingerprint(changed) !== sidecar.computeHotAppearanceFingerprint(DEFAULT_SETTINGS), ['theme', 'accentPreset'].includes(key), key);
-    assert.equal(sidecar.computeHotLocalizationFingerprint(changed) !== sidecar.computeHotLocalizationFingerprint(DEFAULT_SETTINGS), key === 'localization', key);
   }
   const importOnly = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(pathToFileURL(join(bundleDir, 'sidecar.mjs')).href) + ')'], {
     env: process.env, encoding: 'utf8', timeout: 3000

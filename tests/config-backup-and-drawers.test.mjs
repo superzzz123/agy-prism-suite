@@ -25,7 +25,6 @@ async function importTs(relPath) {
 const backupMod = await importTs('src/core/config-backup.ts');
 const settingsMod = await importTs('src/shared/settings.ts');
 const taxonomyMod = await importTs('src/core/session-taxonomy.ts');
-const localeMod = await importTs('src/core/locale-loader.ts');
 const settingsViewMod = await importTs('src/app-ui/settings-view.ts');
 
 const esc = (s) =>
@@ -42,7 +41,7 @@ function createTempDir(t) {
   return dir;
 }
 
-test('全量配置备份：导出并完整还原 settings、分区标签归类规则与自定义语言包', (t) => {
+test('全量配置备份：导出并完整还原 settings 与分区标签归类规则', (t) => {
   const srcDir = createTempDir(t);
   const dstDir = createTempDir(t);
 
@@ -81,17 +80,6 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
   }).store;
   taxonomyMod.saveTaxonomyStore(srcDir, store);
 
-  localeMod.saveCustomLocalePack(srcDir, {
-    code: 'ja',
-    name: 'Japanese',
-    nativeName: '日本語',
-    direction: 'ltr',
-    builtin: false,
-    exact: { Settings: '設定' },
-    patterns: [{ pattern: '^Turn (\\d+)$', replace: '第 $1 ターン' }],
-    pluginUi: { 'tab.overview': '概要' }
-  });
-
   // 2) 全量导出并落地本机备份目录
   const exported = backupMod.exportConfigBackup(srcDir, { mode: 'full', saveToFile: true });
   assert.equal(exported.ok, true);
@@ -104,7 +92,6 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
   assert.equal(exported.summary.tagsCount, 1);
   assert.equal(exported.summary.autoRulesCount, 1);
   assert.equal(exported.summary.sessionsCount, 1);
-  assert.equal(exported.summary.customLocalesCount, 1);
   assert.equal(exported.summary.includesSecrets, true);
   assert.ok(exported.json.includes('full-backup-secret-123'));
 
@@ -124,7 +111,6 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
   assert.equal(imported.imported.tagsCount, 1);
   assert.equal(imported.imported.autoRulesCount, 1);
   assert.equal(imported.imported.sessionsCount, 1);
-  assert.equal(imported.imported.customLocalesCount, 1);
   assert.equal(imported.imported.restoredSecrets, true);
 
   const restoredSettings = settingsMod.loadSettings(dstDir);
@@ -140,11 +126,6 @@ test('全量配置备份：导出并完整还原 settings、分区标签归类�
   assert.equal(restoredTaxonomy.tags[0].name, 'P0紧急');
   assert.equal(restoredTaxonomy.autoRules[0].pattern, 'FixBug');
   assert.equal(restoredTaxonomy.sessions['conv-abc-123'].folderId, folderRes.folder.id);
-
-  const restoredLocales = localeMod.scanCustomLocalePacks(dstDir);
-  assert.equal(restoredLocales.length, 1);
-  assert.equal(restoredLocales[0].code, 'ja');
-  assert.equal(restoredLocales[0].exact.Settings, '設定');
 });
 
 test('配置备份安全边界：脱敏导出、默认不覆写 Webhook、路径穿越与符号链接防护、向后兼容 v1/裸 JSON', (t) => {
@@ -466,7 +447,6 @@ test('前端交互：桌面抽屉全部展开/收起同步、重绘保留展开�
               tagsCount: 3,
               autoRulesCount: 1,
               sessionsCount: 4,
-              customLocalesCount: 1,
               includesSecrets: true
             }
           }
@@ -485,7 +465,6 @@ test('前端交互：桌面抽屉全部展开/收起同步、重绘保留展开�
               tagsCount: 3,
               autoRulesCount: 1,
               sessionsCount: 4,
-              customLocalesCount: 1,
               restoredSecrets: Boolean(args.restoreSecrets)
             }
           }

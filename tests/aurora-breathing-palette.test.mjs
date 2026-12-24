@@ -27,7 +27,7 @@ const [presetsMod, settingsMod, fxMod, settingsViewMod, registryMod] = await Pro
   importTs('src/shared/settings.ts'),
   importTs('src/cdp-layer/prism-fx.ts'),
   importTs('src/app-ui/settings-view.ts'),
-  importTs('src/i18n/registry.ts')
+  importTs('src/i18n/app-registry.ts')
 ]);
 
 const {
