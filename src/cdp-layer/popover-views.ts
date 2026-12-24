@@ -15,6 +15,8 @@ import { getPrismThemeSpec } from '../shared/themes.js';
 import type {
   CacheTtlStatus,
   ContextXrayReport,
+  GitBranchItem,
+  GitBranchListResult,
   InlineBarItemsSettings,
   PrismThemeMode,
   ProjectWorkspaceRepoEntry,
@@ -34,6 +36,33 @@ export type SpeedChartMode = 'line' | 'bar';
 export type HeatmapMetric = 'tokens' | 'requests' | 'cost';
 export type UsageFilterScope = 'all' | 'high_cache' | 'low_cache';
 export type UsageDetailView = 'requests' | 'session';
+export type BranchScopeFilter = 'all' | 'local' | 'remote';
+
+export interface BranchSwitcherBannerState {
+  tone: 'ok' | 'warn' | 'danger';
+  message: string;
+  conflictRetry?: {
+    repoPath: string;
+    target: string;
+    kind: 'local' | 'remote' | 'create';
+    files: string[];
+  };
+  stashPopHint?: boolean;
+}
+
+export interface RepoBranchViewState {
+  activeRepoPath: string | null;
+  query: string;
+  scope: BranchScopeFilter;
+  loading: boolean;
+  fetching: boolean;
+  switchingRef: string | null;
+  selectedIndex: number;
+  renderLimit: number;
+  data: GitBranchListResult | null;
+  error: string;
+  banner: BranchSwitcherBannerState | null;
+}
 
 export interface PopoverRenderState {
   kind: PopKind;
@@ -42,6 +71,7 @@ export interface PopoverRenderState {
   session: SessionMetrics | null;
   taskProgress?: TaskProgressSnapshot | null;
   gitContext?: SessionGitContextPayload | null;
+  branchView?: RepoBranchViewState | null;
   inlineBarItems?: InlineBarItemsSettings;
   barConfigOpen?: boolean;
   contextXray?: ContextXrayReport | null;
@@ -2147,11 +2177,433 @@ export function buildFallbackWorkspaces(gc: SessionGitContextPayload | null | un
   ];
 }
 
+function fuzzySubsequenceScore(hayLower: string, needleLower: string): number {
+  if (!needleLower || needleLower.length > 48 || needleLower.length > hayLower.length) return -1;
+  let hi = 0;
+  let score = 0;
+  let prevHit = -2;
+  for (let ni = 0; ni < needleLower.length; ni += 1) {
+    const ch = needleLower[ni];
+    const found = hayLower.indexOf(ch, hi);
+    if (found < 0) return -1;
+    let bonus = 4;
+    if (found === 0) bonus += 10;
+    else {
+      const prevCh = hayLower[found - 1];
+      if (prevCh === '/' || prevCh === '-' || prevCh === '_' || prevCh === '.') bonus += 8;
+    }
+    if (found === prevHit + 1) bonus += 6;
+    score += bonus;
+    prevHit = found;
+    hi = found + 1;
+  }
+  return Math.min(90, Math.round(score / Math.max(1, needleLower.length)) * 4);
+}
+
+/** 分支名称、提交说明与 SHA 的多词/模糊检索引擎，返回按相关度排序后的分支列表。 */
+export function filterAndRankGitBranches(
+  branches: readonly GitBranchItem[],
+  query: string,
+  scope: BranchScopeFilter = 'all'
+): GitBranchItem[] {
+  const scoped = scope === 'all' ? [...branches] : branches.filter((b) => b.kind === scope);
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) {
+    return scoped.sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      if (a.kind !== b.kind) return a.kind === 'local' ? -1 : 1;
+      return b.committerDateSec - a.committerDateSec;
+    });
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const scored: Array<{ item: GitBranchItem; score: number }> = [];
+
+  for (const item of scoped) {
+    const nameLower = item.name.toLowerCase();
+    const localLower = (item.localBranchName || item.name).toLowerCase();
+    const commitLower = (item.commit || '').toLowerCase();
+    const subjLower = (item.subject || '').toLowerCase();
+    const upstreamLower = (item.upstream || '').toLowerCase();
+    const remoteLower = (item.remoteName || '').toLowerCase();
+
+    let allMatched = true;
+    let allInName = true;
+    let bestFuzzy = -1;
+
+    for (const tok of tokens) {
+      const inName = nameLower.includes(tok) || localLower.includes(tok);
+      const inMeta =
+        inName ||
+        commitLower.startsWith(tok) ||
+        subjLower.includes(tok) ||
+        upstreamLower.includes(tok) ||
+        remoteLower.includes(tok);
+      if (inMeta) {
+        if (!inName) allInName = false;
+        continue;
+      }
+      const fz = Math.max(fuzzySubsequenceScore(localLower, tok), fuzzySubsequenceScore(nameLower, tok));
+      if (fz >= 0) {
+        bestFuzzy = bestFuzzy < 0 ? fz : Math.round((bestFuzzy + fz) / 2);
+        continue;
+      }
+      allMatched = false;
+      break;
+    }
+
+    if (!allMatched) continue;
+
+    let score = 0;
+    if (localLower === trimmed || nameLower === trimmed) {
+      score += 1200;
+    } else if (localLower.startsWith(trimmed) || nameLower.startsWith(trimmed)) {
+      score += 650;
+    } else if (localLower.includes(trimmed) || nameLower.includes(trimmed)) {
+      score += 380;
+    } else if (allInName && bestFuzzy < 0) {
+      score += 260;
+    } else if (bestFuzzy >= 0) {
+      score += 150 + bestFuzzy;
+    } else if (commitLower && tokens.some((t) => commitLower.startsWith(t))) {
+      score += 200;
+    } else {
+      score += 90;
+    }
+
+    if (item.isCurrent) score += 50;
+    if (item.kind === 'local') score += 30;
+    scored.push({ item, score });
+  }
+
+  scored.sort((a, b) => {
+    if (a.score !== b.score) return b.score - a.score;
+    if (a.item.isCurrent !== b.item.isCurrent) return a.item.isCurrent ? -1 : 1;
+    if (a.item.kind !== b.item.kind) return a.item.kind === 'local' ? -1 : 1;
+    if (a.item.committerDateSec !== b.item.committerDateSec) return b.item.committerDateSec - a.item.committerDateSec;
+    return a.item.name.localeCompare(b.item.name);
+  });
+  return scored.map((entry) => entry.item);
+}
+
+/** 对命中的检索词做安全转义并包裹 `<mark>` 高亮。 */
+export function highlightBranchMatchHtml(text: string, query: string): string {
+  const raw = String(text || '');
+  const trimmed = query.trim();
+  if (!raw || !trimmed) return esc(raw);
+
+  const lower = raw.toLowerCase();
+  const tokens = [...new Set(trimmed.toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const ranges: Array<[number, number]> = [];
+
+  for (const tok of tokens) {
+    let from = 0;
+    while (from < lower.length) {
+      const idx = lower.indexOf(tok, from);
+      if (idx < 0) break;
+      ranges.push([idx, idx + tok.length]);
+      from = idx + tok.length;
+    }
+  }
+
+  if (ranges.length === 0 && tokens.length === 1 && tokens[0].length <= 48) {
+    const tok = tokens[0];
+    let hi = 0;
+    const hitIdx: number[] = [];
+    for (let i = 0; i < tok.length; i += 1) {
+      const found = lower.indexOf(tok[i], hi);
+      if (found < 0) {
+        hitIdx.length = 0;
+        break;
+      }
+      hitIdx.push(found);
+      hi = found + 1;
+    }
+    for (const pos of hitIdx) ranges.push([pos, pos + 1]);
+  }
+
+  if (ranges.length === 0) return esc(raw);
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of ranges) {
+    const prev = merged[merged.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else merged.push([s, e]);
+  }
+
+  let out = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) out += esc(raw.slice(cursor, s));
+    out += `<mark class="cv-br-hl">${esc(raw.slice(s, e))}</mark>`;
+    cursor = e;
+  }
+  if (cursor < raw.length) out += esc(raw.slice(cursor));
+  return out;
+}
+
+/** 将提交时间戳格式化为紧凑相对时间（用于分支行右侧）。 */
+export function formatBranchRelativeTime(unixSec: number, nowMs = Date.now()): string {
+  if (!Number.isFinite(unixSec) || unixSec <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - unixSec * 1000) / 1000));
+  if (diffSec < 60) return cdpT('刚刚', 'just now');
+  if (diffSec < 3600) return cdpT('{n}分钟前', '{n}m ago', { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return cdpT('{n}小时前', '{n}h ago', { n: Math.floor(diffSec / 3600) });
+  if (diffSec < 86400 * 30) return cdpT('{n}天前', '{n}d ago', { n: Math.floor(diffSec / 86400) });
+  const d = new Date(unixSec * 1000);
+  const now = new Date(nowMs);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return d.getFullYear() === now.getFullYear() ? `${mm}-${dd}` : `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+/** 前端侧快速判断检索词是否可作为候选新建分支名（最终仍由后端 `git check-ref-format --branch` 权威校验）。 */
+export function isLikelyValidNewBranchQuery(query: string): boolean {
+  const s = query.trim();
+  if (!s || s.length > 120) return false;
+  if (/[\s~^:?*[\\\0]/.test(s)) return false;
+  if (s.startsWith('-') || s.startsWith('/') || s.startsWith('.')) return false;
+  if (s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return false;
+  if (s.includes('..') || s.includes('//') || s.includes('@{')) return false;
+  if (s === '@' || s === 'HEAD') return false;
+  return true;
+}
+
+export interface RenderBranchListOptions {
+  data: GitBranchListResult | null;
+  query: string;
+  scope: BranchScopeFilter;
+  loading: boolean;
+  error: string;
+  switchingRef: string | null;
+  selectedIndex: number;
+  renderLimit: number;
+  currentBranchFallback: string;
+  nowMs?: number;
+}
+
+/** 渲染分支检索列表内部 HTML 与统计摘要（供完整渲染及输入时原地无闪刷复用）。 */
+export function renderBranchListContentHtml(opts: RenderBranchListOptions): {
+  listHtml: string;
+  matchedCount: number;
+  totalInScope: number;
+  visibleSwitchableCount: number;
+} {
+  const { data, query, scope, loading, error, switchingRef, renderLimit, currentBranchFallback, nowMs } = opts;
+  if (loading && !data) {
+    return {
+      listHtml: `<div class="cv-empty cv-br-loading">${esc(cdpT('正在读取本地与远端分支…', 'Loading local & remote branches…'))}</div>`,
+      matchedCount: 0,
+      totalInScope: 0,
+      visibleSwitchableCount: 0
+    };
+  }
+  if (!data && error) {
+    return {
+      listHtml: `<div class="cv-empty cv-br-err-empty"><div>${esc(error)}</div><button type="button" class="cv-repo-act-btn" data-branch-reload="1">${esc(cdpT('重新加载', 'Retry'))}</button></div>`,
+      matchedCount: 0,
+      totalInScope: 0,
+      visibleSwitchableCount: 0
+    };
+  }
+  const allBranches = data?.branches ?? [];
+  const totalInScope = scope === 'all' ? allBranches.length : allBranches.filter((b) => b.kind === scope).length;
+  const matched = filterAndRankGitBranches(allBranches, query, scope);
+  const visible = matched.slice(0, Math.max(20, renderLimit));
+  const inProgressOp = data?.status?.inProgressOp ?? null;
+  const trimmedQuery = query.trim();
+  const hasExactLocal =
+    Boolean(trimmedQuery) &&
+    allBranches.some((b) => b.kind === 'local' && b.name.toLowerCase() === trimmedQuery.toLowerCase());
+  const canCreateNew = Boolean(data?.ok && trimmedQuery && !hasExactLocal && isLikelyValidNewBranchQuery(trimmedQuery));
+  const currentBranch = data?.currentBranch || currentBranchFallback || 'HEAD';
+
+  let switchableCursor = 0;
+  const switchableIndices: number[] = [];
+  visible.forEach((item, idx) => {
+    const canSwitch = !item.isCurrent && !item.occupiedByWorktreePath && !inProgressOp;
+    if (canSwitch) switchableIndices.push(idx);
+  });
+  const clampedSelected =
+    switchableIndices.length > 0
+      ? switchableIndices[Math.max(0, Math.min(opts.selectedIndex, switchableIndices.length - 1))]
+      : -1;
+
+  const rowsHtml = visible
+    .map((item, idx) => {
+      const isOccupied = Boolean(item.occupiedByWorktreePath);
+      const canSwitch = !item.isCurrent && !isOccupied && !inProgressOp;
+      const isSelected = idx === clampedSelected;
+      const isSwitchingThis = Boolean(switchingRef && switchingRef === item.name);
+      const switchableOrd = canSwitch ? switchableCursor++ : -1;
+      const copyBranchVal = item.kind === 'remote' ? item.localBranchName || item.name : item.name;
+      const kindLabel = item.isCurrent
+        ? cdpT('当前', 'HEAD')
+        : item.kind === 'local'
+          ? cdpT('本地', 'Local')
+          : cdpT('远端', 'Remote');
+      const kindCls = item.isCurrent ? 'is-cur' : item.kind === 'local' ? 'is-local' : 'is-remote';
+      const trackBits: string[] = [];
+      if (item.ahead > 0) trackBits.push(`↑${item.ahead}`);
+      if (item.behind > 0) trackBits.push(`↓${item.behind}`);
+      const trackBadge = trackBits.length > 0
+        ? `<span class="cv-br-track" title="${esc(
+            cdpT('相对上游 {up}：领先 {a} / 落后 {b}', 'vs {up}: ahead {a} / behind {b}', {
+              up: item.upstream || 'upstream',
+              a: item.ahead,
+              b: item.behind
+            })
+          )}">${esc(trackBits.join(' '))}</span>`
+        : '';
+      const goneBadge = item.upstreamGone
+        ? `<span class="cv-br-tag is-warn" title="${esc(cdpT('远端上游分支已删除', 'Upstream remote branch is gone'))}">${esc(cdpT('上游已删', 'Gone'))}</span>`
+        : '';
+      const hasLocalBadge =
+        item.kind === 'remote' && item.hasLocalBranch
+          ? `<span class="cv-br-tag" title="${esc(cdpT('已存在同名本地分支 {name}，点击将直接切至本地分支', 'Local branch {name} exists; clicking switches to it', { name: item.localBranchName }))}">${esc(cdpT('已有本地', 'Local exists'))}</span>`
+          : '';
+      const wtBadge = isOccupied
+        ? `<span class="cv-br-tag is-warn" title="${esc(cdpT('已被另一处 Worktree 占用：{path}', 'Checked out in another worktree: {path}', { path: item.occupiedByWorktreePath || '' }))}">WT: ${esc(item.occupiedByWorktreeName || 'worktree')}</span>`
+        : '';
+      const actionLabel =
+        item.kind === 'local'
+          ? cdpT('切换', 'Switch')
+          : item.hasLocalBranch
+            ? cdpT('切本地', 'Switch')
+            : cdpT('检出', 'Checkout');
+      const actionTitle =
+        item.kind === 'local'
+          ? cdpT('切换到本地分支 {name}', 'Switch to local branch {name}', { name: item.name })
+          : item.hasLocalBranch
+            ? cdpT('切换到已存在的本地分支 {name}', 'Switch to existing local branch {name}', { name: item.localBranchName })
+            : cdpT('从 {remote} 创建并跟踪本地分支 {local}', 'Checkout {remote} as tracking branch {local}', {
+                remote: item.name,
+                local: item.localBranchName
+              });
+      const relTime = formatBranchRelativeTime(item.committerDateSec, nowMs);
+      const rightActionHtml = item.isCurrent
+        ? `<span class="cv-br-cur-pill">${esc(cdpT('当前分支', 'Current'))}</span>`
+        : isOccupied
+          ? `<button type="button" class="cv-repo-act-btn" data-repo-reveal="${esc(item.occupiedByWorktreePath || '')}" title="${esc(cdpT('打开占用该分支的 Worktree 目录', 'Open worktree holding this branch'))}">${esc(cdpT('打开 WT', 'Open WT'))}</button>`
+          : isSwitchingThis
+            ? `<span class="cv-br-busy-pill">${esc(cdpT('切换中…', 'Switching…'))}</span>`
+            : `<button type="button" class="cv-br-go-btn" data-branch-switch-kind="${item.kind}" data-branch-switch-target="${esc(item.name)}" title="${esc(actionTitle)}"${inProgressOp || Boolean(switchingRef) ? ' disabled' : ''}>${esc(actionLabel)}</button>`;
+
+      return `
+        <div class="cv-br-row${item.isCurrent ? ' is-current' : ''}${isSelected ? ' is-selected' : ''}${isOccupied ? ' is-occupied' : ''}${isSwitchingThis ? ' is-switching' : ''}" data-branch-row-idx="${idx}" data-branch-switchable="${canSwitch ? '1' : '0'}" data-branch-switch-ord="${switchableOrd}" data-branch-kind="${item.kind}" data-branch-target="${esc(item.name)}">
+          <div class="cv-br-row-top">
+            <span class="cv-br-kind ${kindCls}">${esc(kindLabel)}</span>
+            <span class="cv-br-name" title="${esc(item.name)}">${highlightBranchMatchHtml(item.name, query)}</span>
+            ${trackBadge}${goneBadge}${hasLocalBadge}${wtBadge}
+            <div class="cv-br-acts">
+              <button type="button" class="cv-repo-act-btn cv-br-copy-btn" data-branch-copy="${esc(copyBranchVal)}" title="${esc(cdpT('复制分支名：{name}', 'Copy branch: {name}', { name: copyBranchVal }))}">${esc(cdpT('复制', 'Copy'))}</button>
+              ${rightActionHtml}
+            </div>
+          </div>
+          <div class="cv-br-row-sub">
+            <span class="cv-br-sha">${esc(item.commit || '-------')}</span>
+            <span class="cv-br-subj" title="${esc(item.subject || '')}">${item.subject ? highlightBranchMatchHtml(item.subject, query) : esc(cdpT('无提交说明', 'No commit message'))}</span>
+            ${relTime ? `<span class="cv-br-time">${esc(relTime)}</span>` : ''}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const moreBtnHtml =
+    matched.length > visible.length
+      ? `<button type="button" class="cv-br-more-btn" data-branch-show-more="1">${esc(
+          cdpT('显示更多（剩余 {n} 个分支）', 'Show more ({n} remaining)', { n: matched.length - visible.length })
+        )}</button>`
+      : '';
+
+  const emptyHtml =
+    visible.length === 0
+      ? `<div class="cv-empty cv-br-empty">${
+          trimmedQuery || scope !== 'all'
+            ? `${esc(cdpT('未检索到匹配的分支', 'No matching branches found'))}${
+                trimmedQuery
+                  ? ` · <button type="button" class="cv-br-link-btn" data-branch-clear-search="1">${esc(cdpT('清空检索', 'Clear search'))}</button>`
+                  : ''
+              }`
+            : esc(cdpT('当前仓库暂无已提交的分支记录', 'No branches found in this repository yet'))
+        }</div>`
+      : '';
+
+  const createRowHtml =
+    canCreateNew && !inProgressOp
+      ? `<button type="button" class="cv-br-create-row" data-branch-create="${esc(trimmedQuery)}"${Boolean(switchingRef) ? ' disabled' : ''}>
+          <span class="cv-br-create-plus" aria-hidden="true">+</span>
+          <span class="cv-br-create-copy">${esc(
+            cdpT('基于 {base} 新建并切换分支', 'Create & switch from {base}', { base: currentBranch })
+          )}</span>
+          <code class="cv-br-create-name">${esc(trimmedQuery)}</code>
+        </button>`
+      : '';
+
+  return {
+    listHtml: `${rowsHtml}${moreBtnHtml}${emptyHtml}${createRowHtml}`,
+    matchedCount: matched.length,
+    totalInScope,
+    visibleSwitchableCount: switchableIndices.length
+  };
+}
+
+function renderBranchSwitcherBannerHtml(
+  banner: BranchSwitcherBannerState | null,
+  status: GitBranchListResult['status'] | undefined,
+  switchingRef: string | null
+): string {
+  const parts: string[] = [];
+  if (status?.inProgressOp) {
+    parts.push(`
+      <div class="cv-br-banner is-warn" role="alert">
+        <div class="cv-br-banner-main">
+          <strong>${esc(cdpT('当前正在进行 {op}', '{op} in progress', { op: status.inProgressOp }))}</strong>
+          <span>${esc(cdpT('请先完成或中止当前 Git 操作，再切换分支。', 'Complete or abort the current Git operation before switching branches.'))}</span>
+        </div>
+      </div>
+    `);
+  }
+  if (banner) {
+    const conflictFiles = banner.conflictRetry?.files ?? [];
+    const filePreview =
+      conflictFiles.length > 0
+        ? `<div class="cv-br-banner-files" title="${esc(conflictFiles.join('\n'))}">${esc(
+            conflictFiles.slice(0, 4).join('、')
+          )}${conflictFiles.length > 4 ? esc(cdpT(' 等 {n} 个文件', ' +{n} more', { n: conflictFiles.length })) : ''}</div>`
+        : '';
+    const conflictActs = banner.conflictRetry
+      ? `<div class="cv-br-banner-acts">
+          <button type="button" class="cv-br-go-btn is-stash" data-branch-autostash-switch="1" title="${esc(
+            cdpT('执行 git stash push -u 安全暂存未提交改动后再切换分支（不会丢弃改动）', 'Safely stash uncommitted changes (git stash push -u) before switching')
+          )}"${Boolean(switchingRef) ? ' disabled' : ''}>${esc(cdpT('暂存改动并切换', 'Stash & Switch'))}</button>
+          <button type="button" class="cv-repo-act-btn" data-branch-dismiss-banner="1">${esc(cdpT('取消', 'Cancel'))}</button>
+        </div>`
+      : banner.stashPopHint
+        ? `<div class="cv-br-banner-acts">
+            <button type="button" class="cv-repo-act-btn" data-branch-copy="git stash pop" title="${esc(cdpT('复制恢复暂存命令', 'Copy command to restore stashed changes'))}">${esc(cdpT('复制 git stash pop', 'Copy git stash pop'))}</button>
+            <button type="button" class="cv-repo-act-btn" data-branch-dismiss-banner="1">×</button>
+          </div>`
+        : `<button type="button" class="cv-repo-act-btn cv-br-banner-close" data-branch-dismiss-banner="1" aria-label="${esc(cdpT('关闭提示', 'Dismiss'))}">×</button>`;
+    parts.push(`
+      <div class="cv-br-banner is-${banner.tone}" role="${banner.tone === 'danger' ? 'alert' : 'status'}">
+        <div class="cv-br-banner-main">
+          <div>${esc(banner.message)}</div>
+          ${filePreview}
+        </div>
+        ${conflictActs}
+      </div>
+    `);
+  }
+  return parts.join('');
+}
+
 function renderReposPopHtml(st: PopoverRenderState): string {
   const gc = st.gitContext ?? null;
   const workspaces = buildFallbackWorkspaces(gc);
   const totalCount = workspaces.length;
-  const gitRepoCount = workspaces.filter((w) => w.isGitRepo).length;
+  const gitWorkspaces = workspaces.filter((w) => w.isGitRepo);
+  const gitRepoCount = gitWorkspaces.length;
   const worktreeCount = workspaces.filter((w) => w.isWorktree).length;
   const uniqueBranches = new Set(workspaces.map((w) => w.branch).filter(Boolean)).size;
   const scannedSubrepos = Boolean(gc?.scannedSubrepos);
@@ -2166,6 +2618,153 @@ function renderReposPopHtml(st: PopoverRenderState): string {
 
   const gitSvg = `<svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="6.5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 8.25c0 2-1.8 2.75-4.5 2.75H4.5"/></svg>`;
   const folderSvg = `<svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6h4.6A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/></svg>`;
+
+  const bv = st.branchView ?? null;
+  const explicitRepo =
+    bv?.activeRepoPath ? gitWorkspaces.find((w) => w.path === bv.activeRepoPath) ?? null : null;
+  const singleGitAutoRepo = totalCount === 1 && gitRepoCount === 1 ? gitWorkspaces[0] : null;
+  const activeBranchRepo = explicitRepo ?? (bv?.activeRepoPath === null && totalCount > 1 ? null : singleGitAutoRepo);
+
+  // 分支检索与切换视图（单 Git 仓库默认直达；多仓库项目点击任意仓库分支后展开，支持一键返回或下拉切仓）
+  if (activeBranchRepo) {
+    const data = bv?.data && bv.data.repoPath === activeBranchRepo.path ? bv.data : null;
+    const query = bv?.query ?? '';
+    const scope: BranchScopeFilter = bv?.scope ?? 'all';
+    const loading = Boolean(bv?.loading);
+    const fetching = Boolean(bv?.fetching);
+    const switchingRef = bv?.switchingRef ?? null;
+    const selectedIndex = bv?.selectedIndex ?? 0;
+    const renderLimit = bv?.renderLimit ?? 80;
+    const error = bv?.error ?? '';
+    const banner = bv?.banner ?? null;
+
+    const currentBranch = data?.currentBranch || activeBranchRepo.branch || cdpT('未知分支', 'Unknown');
+    const isDetached = data ? data.isDetached : currentBranch.startsWith('detached@');
+    const status = data?.status;
+    const dirtyTotal = status ? status.stagedCount + status.modifiedCount + status.untrackedCount : 0;
+    const hasRemotes = (data?.remotes?.length ?? 0) > 0;
+    const totalLocal = data?.totalLocal ?? 0;
+    const totalRemote = data?.totalRemote ?? 0;
+    const totalBranches = totalLocal + totalRemote;
+
+    const listRender = renderBranchListContentHtml({
+      data,
+      query,
+      scope,
+      loading,
+      error,
+      switchingRef,
+      selectedIndex,
+      renderLimit,
+      currentBranchFallback: currentBranch,
+      nowMs: st.nowMs
+    });
+
+    const summaryPill = data
+      ? `<span class="cv-pill is-ok">${esc(
+          cdpT('本地 {l} · 远端 {r}', '{l} local · {r} remote', { l: totalLocal, r: totalRemote })
+        )}</span>`
+      : `<span class="cv-pill">${esc(currentBranch)}</span>`;
+
+    const dirtyBadge = status
+      ? status.dirty
+        ? `<span class="cv-br-status is-dirty" title="${esc(
+            cdpT('暂存 {s} · 修改 {m} · 未跟踪 {u}', 'Staged {s} · Modified {m} · Untracked {u}', {
+              s: status.stagedCount,
+              m: status.modifiedCount,
+              u: status.untrackedCount
+            })
+          )}">${esc(cdpT('未提交 {n}', '{n} changes', { n: dirtyTotal }))}</span>`
+        : `<span class="cv-br-status is-clean">${esc(cdpT('工作区干净', 'Clean'))}</span>`
+      : '';
+
+    const repoSelectorHtml =
+      gitRepoCount > 1
+        ? `<button type="button" class="cv-repo-act-btn cv-br-back-btn" data-branch-back="1" title="${esc(cdpT('返回项目仓库列表', 'Back to repositories list'))}">← ${esc(cdpT('仓库', 'Repos'))}</button>
+           <select class="cv-br-repo-select" data-branch-repo-select="1" aria-label="${esc(cdpT('切换目标仓库', 'Select repository'))}">
+             ${gitWorkspaces
+               .map(
+                 (w) =>
+                   `<option value="${esc(w.path)}"${w.path === activeBranchRepo.path ? ' selected' : ''}>${esc(w.name)}</option>`
+               )
+               .join('')}
+           </select>`
+        : `<span class="cv-repo-ico is-git" aria-hidden="true">${gitSvg}</span>
+           <span class="cv-repo-hero-title" title="${esc(activeBranchRepo.name)}">${esc(activeBranchRepo.name)}</span>
+           ${activeBranchRepo.isWorktree ? `<span class="cv-repo-tag is-wt">WT</span>` : ''}`;
+
+    const matchMetaText = data
+      ? query.trim()
+        ? cdpT('匹配 {m} / {t} 个分支', '{m} / {t} matched', { m: listRender.matchedCount, t: listRender.totalInScope })
+        : data.truncated
+          ? cdpT('共 {t} 个分支（远端按最近提交展示前 {shown} 条）', '{t} branches (showing latest {shown} remotes)', {
+              t: totalBranches,
+              shown: data.branches.filter((b) => b.kind === 'remote').length
+            })
+          : cdpT('共 {t} 个分支 · 按最近提交排序', '{t} branches · sorted by recent commit', { t: totalBranches })
+      : loading
+        ? cdpT('正在读取分支…', 'Loading branches…')
+        : '';
+
+    return `
+      <div class="cv-top-strip">
+        <div class="cv-top-pills">
+          ${renderPopSwitchBar('repos')}
+          ${summaryPill}
+        </div>
+        <div class="cv-top-acts">
+          ${renderBarConfigTriggerBtn(st.barConfigOpen)}
+          <button type="button" class="cv-icon-btn" data-act="refresh" title="${esc(cdpT('刷新仓库状态与分支列表', 'Refresh repo status & branches'))}">↻</button>
+          <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
+        </div>
+      </div>
+      ${renderInlineBarConfigStrip(st.inlineBarItems, st.barConfigOpen)}
+
+      <div class="cv-card cv-br-head">
+        <div class="cv-br-head-top">
+          <div class="cv-br-head-id">
+            ${repoSelectorHtml}
+            <span class="cv-repo-branch-pill ${isDetached ? 'is-detached' : 'is-branch'}" title="${esc(currentBranch)}">${esc(currentBranch)}</span>
+          </div>
+          <div class="cv-br-head-acts">
+            ${
+              hasRemotes || !data
+                ? `<button type="button" class="cv-repo-act-btn cv-br-fetch-btn${fetching ? ' is-busy' : ''}" data-branch-fetch="1" title="${esc(cdpT('拉取并同步远端最新分支（git fetch --all --prune）', 'Fetch & prune remote branches (git fetch --all --prune)'))}"${fetching || Boolean(switchingRef) ? ' disabled' : ''}>${esc(fetching ? cdpT('拉取中…', 'Fetching…') : cdpT('拉取远端', 'Fetch'))}</button>`
+                : ''
+            }
+            <button type="button" class="cv-repo-act-btn" data-repo-copy-branch="${esc(currentBranch)}" title="${esc(cdpT('复制当前分支名：{branch}', 'Copy current branch: {branch}', { branch: currentBranch }))}">${esc(cdpT('复制分支', 'Branch'))}</button>
+            <button type="button" class="cv-repo-act-btn" data-repo-copy-path="${esc(activeBranchRepo.path)}" title="${esc(cdpT('复制路径：{path}', 'Copy path: {path}', { path: activeBranchRepo.path }))}">${esc(cdpT('路径', 'Path'))}</button>
+            <button type="button" class="cv-repo-act-btn" data-repo-reveal="${esc(activeBranchRepo.path)}" title="${esc(cdpT('在文件管理器中定位目录', 'Reveal folder in file manager'))}">${esc(cdpT('打开', 'Open'))}</button>
+          </div>
+        </div>
+        <div class="cv-br-head-foot">
+          <span class="cv-br-head-path" title="${esc(activeBranchRepo.path)}">${esc(shortenDisplayPath(activeBranchRepo.path))}</span>
+          ${dirtyBadge}
+        </div>
+      </div>
+
+      <div class="cv-card cv-card-grow cv-br-card">
+        <div class="cv-br-toolbar">
+          <div class="cv-br-search-wrap">
+            <svg class="cv-br-search-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7L14 14"/></svg>
+            <input type="search" class="cv-br-search" data-branch-search="1" value="${esc(query)}" placeholder="${esc(cdpT('检索本地/远端分支、提交说明或 SHA，输入新名可新建…', 'Search local/remote branches, commit, SHA, or type new name…'))}" aria-label="${esc(cdpT('检索 Git 分支', 'Search Git branches'))}" autocomplete="off" spellcheck="false" />
+            <button type="button" class="cv-br-clear-btn" data-branch-clear-search="1" aria-label="${esc(cdpT('清空检索词', 'Clear search'))}" style="${query ? '' : 'display:none'}">×</button>
+          </div>
+          <div class="cv-seg cv-br-scope" role="tablist" aria-label="${esc(cdpT('分支来源筛选', 'Branch scope'))}">
+            <button type="button" class="${scope === 'all' ? 'is-active' : ''}" data-branch-scope="all" role="tab" aria-selected="${scope === 'all' ? 'true' : 'false'}">${esc(cdpT('全部', 'All'))}${data ? ` ${totalBranches}` : ''}</button>
+            <button type="button" class="${scope === 'local' ? 'is-active' : ''}" data-branch-scope="local" role="tab" aria-selected="${scope === 'local' ? 'true' : 'false'}">${esc(cdpT('本地', 'Local'))}${data ? ` ${totalLocal}` : ''}</button>
+            <button type="button" class="${scope === 'remote' ? 'is-active' : ''}" data-branch-scope="remote" role="tab" aria-selected="${scope === 'remote' ? 'true' : 'false'}">${esc(cdpT('远端', 'Remote'))}${data ? ` ${totalRemote}` : ''}</button>
+          </div>
+        </div>
+        ${renderBranchSwitcherBannerHtml(banner, status, switchingRef)}
+        <div class="cv-br-list" data-branch-list="1">${listRender.listHtml}</div>
+        <div class="cv-br-foot">
+          <span class="cv-br-match-meta" data-branch-match-meta="1">${esc(matchMetaText)}</span>
+          <span class="cv-br-kbd-hint">${esc(cdpT('↑↓ 选择 · Enter 切换 · Esc 清空', '↑↓ Move · Enter Switch · Esc Clear'))}</span>
+        </div>
+      </div>
+    `;
+  }
 
   const summaryPill =
     totalCount > 0
@@ -2201,11 +2800,11 @@ function renderReposPopHtml(st: PopoverRenderState): string {
           </div>
           ${
             scannedSubrepos && gc?.rootDir
-              ? `<div class="cv-repo-hero-sub" title="${esc(gc.rootDir)}">${esc(cdpT('父目录：', 'Parent: '))}${esc(shortenDisplayPath(gc.rootDir))}</div>`
+              ? `<div class="cv-repo-hero-sub" title="${esc(gc.rootDir)}">${esc(cdpT('父目录：', 'Parent: '))}${esc(shortenDisplayPath(gc.rootDir))} · ${esc(cdpT('点击任意仓库分支即可检索和切换', 'Click any branch pill to search & switch'))}</div>`
               : `<div class="cv-repo-hero-sub">${esc(
                   cdpT(
-                    '只读读取 .git/HEAD（零子进程）· 点击刷新按钮立即同步最新切换的分支',
-                    'Read-only .git/HEAD scan (zero subprocesses) · Click refresh after branch switch'
+                    '点击任意仓库的分支标签或「切分支」即可检索并切换本地/远端分支',
+                    'Click any branch pill or Switch to search & switch local/remote branches'
                   )
                 )}</div>`
           }
@@ -2235,7 +2834,7 @@ function renderReposPopHtml(st: PopoverRenderState): string {
         <div class="cv-sec-title">
           <span>${esc(cdpT('项目文件夹（仓库）与分支', 'Project Folders & Branches'))}${gc?.subreposTruncated ? ` · ${esc(cdpT('已按名称截断显示前 {n} 项', 'Showing first {n} by name', { n: totalCount }))}` : ''}</span>
           ${
-            totalCount > 6
+            totalCount > 1
               ? `<input type="search" class="cv-repo-filter" data-repo-filter="1" placeholder="${esc(cdpT('筛选文件夹或分支…', 'Filter folder or branch…'))}" aria-label="${esc(cdpT('筛选文件夹或分支', 'Filter folders or branches'))}" />`
               : `<span>${esc(cdpT('共 {n} 项', '{n} total', { n: totalCount }))}</span>`
           }
@@ -2253,7 +2852,7 @@ function renderReposPopHtml(st: PopoverRenderState): string {
                 ? cdpT('非 Git 仓库', 'Not a Git repo')
                 : entry.branch || cdpT('未知分支', 'Unknown');
               const branchTitle = entry.isGitRepo
-                ? `${entry.branch}${entry.headCommit ? ` (${entry.headCommit})` : ''}`
+                ? `${entry.branch}${entry.headCommit ? ` (${entry.headCommit})` : ''} · ${cdpT('点击检索并切换分支', 'Click to search & switch branches')}`
                 : cdpT('该目录下未检测到 .git 仓库', 'No .git repository detected');
               const searchKey = `${entry.name} ${entry.repoName} ${entry.branch} ${entry.path}`.toLowerCase();
               return `
@@ -2264,11 +2863,20 @@ function renderReposPopHtml(st: PopoverRenderState): string {
                     ${entry.isWorktree ? `<span class="cv-repo-tag is-wt" title="${esc(cdpT('Git Worktree：{wt}', 'Git Worktree: {wt}', { wt: entry.worktreeName || entry.repoName }))}">WT</span>` : ''}
                     ${entry.kind === 'subrepo' ? `<span class="cv-repo-tag">${esc(cdpT('子仓库', 'Subrepo'))}</span>` : ''}
                     ${entry.isWorktree && entry.repoName && entry.repoName !== entry.name ? `<span class="cv-repo-origin" title="${esc(entry.repoName)}">← ${esc(entry.repoName)}</span>` : ''}
-                    <span class="cv-repo-branch-pill ${branchCls}" title="${esc(branchTitle)}">${esc(branchText)}</span>
+                    ${
+                      entry.isGitRepo
+                        ? `<button type="button" class="cv-repo-branch-pill ${branchCls} is-clickable" data-repo-open-branches="${esc(entry.path)}" title="${esc(branchTitle)}"><span class="cv-repo-branch-txt">${esc(branchText)}</span><span class="cv-br-caret" aria-hidden="true">▾</span></button>`
+                        : `<span class="cv-repo-branch-pill ${branchCls}" title="${esc(branchTitle)}">${esc(branchText)}</span>`
+                    }
                   </div>
                   <div class="cv-repo-foot">
                     <span class="cv-repo-path" title="${esc(entry.path)}">${esc(shortenDisplayPath(entry.path))}</span>
                     <div class="cv-repo-acts">
+                      ${
+                        entry.isGitRepo
+                          ? `<button type="button" class="cv-repo-act-btn is-primary" data-repo-open-branches="${esc(entry.path)}" title="${esc(cdpT('检索并切换 {name} 的分支', 'Search & switch branches in {name}', { name: entry.name }))}">${esc(cdpT('切分支', 'Switch'))}</button>`
+                          : ''
+                      }
                       ${
                         entry.isGitRepo && entry.branch
                           ? `<button type="button" class="cv-repo-act-btn" data-repo-copy-branch="${esc(entry.branch)}" title="${esc(cdpT('复制分支名：{branch}', 'Copy branch: {branch}', { branch: entry.branch }))}">${esc(cdpT('复制分支', 'Branch'))}</button>`
@@ -3226,9 +3834,11 @@ export function buildStandalonePopoverCss(
     }
     .cv-repo-copy-all {
       appearance: none; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
       height: 24px; padding: 0 9px; border-radius: 6px;
       border: 1px solid ${border}; background: ${subCardBg}; color: ${text};
-      font: 600 9.5px/1 inherit; cursor: pointer;
+      font-family: inherit; font-size: 10px; font-weight: 600; line-height: 1;
+      cursor: pointer; white-space: nowrap;
       transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
     }
     .cv-repo-copy-all:hover { background: ${hoverBg}; }
@@ -3237,10 +3847,11 @@ export function buildStandalonePopoverCss(
       color: ${isDark ? '#6ee7b7' : '#047857'};
     }
     .cv-repo-filter {
-      width: 158px; height: 21px; padding: 0 7px;
+      width: 168px; height: 22px; padding: 0 7px;
       border-radius: 5px; border: 1px solid ${border};
       background: ${subCardBg}; color: ${text};
-      font: 500 9.5px/1 inherit; outline: none;
+      font-family: inherit; font-size: 10px; font-weight: 500; line-height: 1.2;
+      outline: none;
     }
     .cv-repo-filter:focus { border-color: ${isDark ? 'rgba(56,189,248,0.55)' : 'rgba(2,132,199,0.5)'}; }
     .cv-repo-list {
@@ -3314,9 +3925,11 @@ export function buildStandalonePopoverCss(
     .cv-repo-acts { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
     .cv-repo-act-btn {
       appearance: none;
-      height: 19px; padding: 0 6px; border-radius: 4.5px;
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 21px; padding: 0 7px; border-radius: 5px;
       border: 1px solid ${borderSub}; background: transparent; color: ${muted};
-      font: 500 9px/1 inherit; cursor: pointer;
+      font-family: inherit; font-size: 9.5px; font-weight: 500; line-height: 1;
+      cursor: pointer; white-space: nowrap;
       transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
     }
     .cv-repo-act-btn:hover { background: ${hoverBg}; border-color: ${border}; color: ${text}; }
@@ -3324,6 +3937,311 @@ export function buildStandalonePopoverCss(
       border-color: ${isDark ? 'rgba(52,211,153,0.48)' : 'rgba(16,185,129,0.42)'};
       color: ${isDark ? '#6ee7b7' : '#047857'};
     }
+    .cv-repo-act-btn.is-primary {
+      border-color: ${isDark ? 'rgba(56,189,248,0.34)' : 'rgba(2,132,199,0.28)'};
+      background: ${isDark ? 'rgba(56,189,248,0.12)' : 'rgba(2,132,199,0.08)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      font-weight: 600;
+    }
+    .cv-repo-act-btn.is-primary:hover {
+      background: ${isDark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.15)'};
+      border-color: ${isDark ? 'rgba(56,189,248,0.52)' : 'rgba(2,132,199,0.45)'};
+    }
+    .cv-repo-branch-pill.is-clickable {
+      appearance: none;
+      display: inline-flex; align-items: center; gap: 4px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+    }
+    .cv-repo-branch-pill.is-clickable:hover {
+      border-color: ${isDark ? 'rgba(56,189,248,0.58)' : 'rgba(2,132,199,0.50)'};
+      background: ${isDark ? 'rgba(56,189,248,0.22)' : 'rgba(2,132,199,0.16)'};
+    }
+    .cv-repo-branch-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cv-br-caret { font-size: 8.5px; opacity: 0.78; flex-shrink: 0; }
+
+    /* 分支检索与切换视图 */
+    .cv-br-head {
+      padding: 8px 10px !important;
+      margin-bottom: 7px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .cv-br-head-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+    }
+    .cv-br-head-id {
+      display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden;
+    }
+    .cv-br-head-id .cv-repo-branch-pill {
+      margin-left: 0; flex: 0 1 auto; min-width: 0; max-width: 168px;
+    }
+    .cv-br-head-acts {
+      display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+    }
+    .cv-br-head-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+    }
+    .cv-br-head-path {
+      flex: 1 1 auto; min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 9px; color: ${muted};
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-br-back-btn { flex-shrink: 0; font-weight: 600; color: ${text}; }
+    .cv-br-repo-select {
+      flex: 0 1 auto; min-width: 72px; max-width: 148px;
+      height: 22px; padding: 0 6px; border-radius: 5px;
+      border: 1px solid ${border}; background: ${subCardBg}; color: ${text};
+      font-family: inherit; font-size: 10.5px; font-weight: 600; line-height: 1.2;
+      outline: none; cursor: pointer;
+    }
+    .cv-br-repo-select:focus { border-color: ${isDark ? 'rgba(56,189,248,0.6)' : 'rgba(2,132,199,0.55)'}; }
+    .cv-br-status {
+      flex-shrink: 0; font-size: 9px; font-weight: 600;
+      padding: 1.5px 6px; border-radius: 99px;
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .cv-br-status.is-clean {
+      background: ${isDark ? 'rgba(52,211,153,0.14)' : 'rgba(16,185,129,0.11)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-br-status.is-dirty {
+      background: ${isDark ? 'rgba(245,158,11,0.16)' : 'rgba(217,119,6,0.12)'};
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+    }
+    .cv-br-fetch-btn:disabled, .cv-br-go-btn:disabled, .cv-br-create-row:disabled {
+      opacity: 0.55; cursor: not-allowed;
+    }
+    .cv-br-card { display: flex; flex-direction: column; gap: 6px; }
+    .cv-br-toolbar {
+      display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+    }
+    .cv-br-search-wrap {
+      position: relative; flex: 1 1 auto; min-width: 0;
+      display: flex; align-items: center;
+    }
+    .cv-br-search-ico {
+      position: absolute; left: 8px; color: ${muted}; pointer-events: none;
+    }
+    .cv-br-search {
+      width: 100%; height: 28px; padding: 0 24px 0 26px;
+      border-radius: 6.5px; border: 1px solid ${border};
+      background: ${subCardBg}; color: ${text};
+      font-family: inherit; font-size: 11px; font-weight: 500; line-height: 1.2;
+      outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .cv-br-search:focus {
+      border-color: ${isDark ? 'rgba(56,189,248,0.65)' : 'rgba(2,132,199,0.58)'};
+      box-shadow: 0 0 0 2px ${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.12)'};
+    }
+    .cv-br-search::-webkit-search-cancel-button { -webkit-appearance: none; }
+    .cv-br-clear-btn {
+      position: absolute; right: 5px;
+      appearance: none; width: 18px; height: 18px; border-radius: 99px;
+      border: 0; background: transparent; color: ${muted};
+      font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1;
+      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .cv-br-clear-btn:hover { background: ${hoverBg}; color: ${text}; }
+    .cv-br-scope { flex-shrink: 0; }
+    .cv-br-scope button { font-variant-numeric: tabular-nums; }
+    .cv-br-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6.5px 8.5px; border-radius: 7px; font-size: 10px; line-height: 1.4;
+      flex-shrink: 0;
+    }
+    .cv-br-banner.is-ok {
+      background: ${isDark ? 'rgba(52,211,153,0.12)' : 'rgba(16,185,129,0.10)'};
+      border: 1px solid ${isDark ? 'rgba(52,211,153,0.34)' : 'rgba(16,185,129,0.28)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-br-banner.is-warn {
+      background: ${isDark ? 'rgba(245,158,11,0.14)' : 'rgba(217,119,6,0.10)'};
+      border: 1px solid ${isDark ? 'rgba(245,158,11,0.34)' : 'rgba(217,119,6,0.28)'};
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+    }
+    .cv-br-banner.is-danger {
+      background: ${isDark ? 'rgba(248,113,113,0.14)' : 'rgba(239,68,68,0.10)'};
+      border: 1px solid ${isDark ? 'rgba(248,113,113,0.34)' : 'rgba(239,68,68,0.28)'};
+      color: ${isDark ? '#fca5a5' : '#b91c1c'};
+    }
+    .cv-br-banner-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .cv-br-banner-files {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 9px; opacity: 0.9;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-br-banner-acts { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .cv-br-banner-close { flex-shrink: 0; padding: 0 6px; }
+    .cv-br-list {
+      flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+      display: flex; flex-direction: column; gap: 4px; padding-right: 2px;
+    }
+    .cv-br-list::-webkit-scrollbar { width: 4px; }
+    .cv-br-list::-webkit-scrollbar-thumb { background: ${border}; border-radius: 99px; }
+    .cv-br-row {
+      display: flex; flex-direction: column; gap: 3px;
+      padding: 6px 8.5px; border-radius: 7px;
+      background: ${subCardBg}; border: 1px solid ${borderSub};
+      cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .cv-br-row:hover { border-color: ${border}; background: ${hoverBg}; }
+    .cv-br-row.is-selected {
+      border-color: ${isDark ? 'rgba(56,189,248,0.58)' : 'rgba(2,132,199,0.52)'};
+      background: ${isDark ? 'rgba(56,189,248,0.10)' : 'rgba(2,132,199,0.07)'};
+    }
+    .cv-br-row.is-current {
+      border-color: ${isDark ? 'rgba(52,211,153,0.42)' : 'rgba(16,185,129,0.36)'};
+      cursor: default;
+    }
+    .cv-br-row.is-occupied { opacity: 0.86; cursor: default; }
+    .cv-br-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .cv-br-kind {
+      flex-shrink: 0; font-size: 8.5px; font-weight: 700;
+      padding: 1.5px 5px; border-radius: 4px; line-height: 1.1;
+    }
+    .cv-br-kind.is-cur {
+      background: ${isDark ? 'rgba(52,211,153,0.18)' : 'rgba(16,185,129,0.14)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-br-kind.is-local {
+      background: ${isDark ? 'rgba(56,189,248,0.14)' : 'rgba(2,132,199,0.10)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-br-kind.is-remote {
+      background: ${isDark ? 'rgba(167,139,250,0.16)' : 'rgba(124,58,237,0.10)'};
+      color: ${isDark ? '#c4b5fd' : '#6d28d9'};
+    }
+    .cv-br-name {
+      flex: 1 1 auto; min-width: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10.5px; font-weight: 600; color: ${text};
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-br-hl {
+      background: ${isDark ? 'rgba(56,189,248,0.34)' : 'rgba(2,132,199,0.22)'};
+      color: ${isDark ? '#e0f2fe' : '#0369a1'};
+      border-radius: 2.5px; padding: 0 1.5px;
+    }
+    .cv-br-track {
+      flex-shrink: 0; font-size: 9px; font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-br-tag {
+      flex-shrink: 0; font-size: 8.5px; font-weight: 600;
+      padding: 1.5px 5px; border-radius: 4px; line-height: 1.1;
+      background: ${isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.06)'};
+      color: ${muted};
+    }
+    .cv-br-tag.is-warn {
+      background: ${isDark ? 'rgba(245,158,11,0.16)' : 'rgba(217,119,6,0.12)'};
+      color: ${isDark ? '#fcd34d' : '#b45309'};
+    }
+    .cv-br-acts {
+      display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto;
+    }
+    .cv-br-copy-btn { opacity: 0.78; }
+    .cv-br-row:hover .cv-br-copy-btn, .cv-br-row.is-selected .cv-br-copy-btn { opacity: 1; }
+    .cv-br-go-btn {
+      appearance: none;
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 21px; padding: 0 8px; border-radius: 5px;
+      border: 1px solid ${isDark ? 'rgba(56,189,248,0.42)' : 'rgba(2,132,199,0.36)'};
+      background: ${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(2,132,199,0.10)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      font-family: inherit; font-size: 9.5px; font-weight: 600; line-height: 1;
+      cursor: pointer; white-space: nowrap;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .cv-br-go-btn:hover:not(:disabled) {
+      background: ${isDark ? 'rgba(56,189,248,0.28)' : 'rgba(2,132,199,0.18)'};
+      border-color: ${isDark ? 'rgba(56,189,248,0.65)' : 'rgba(2,132,199,0.55)'};
+    }
+    .cv-br-go-btn.is-stash {
+      border-color: ${isDark ? 'rgba(245,158,11,0.5)' : 'rgba(217,119,6,0.45)'};
+      background: ${isDark ? 'rgba(245,158,11,0.18)' : 'rgba(217,119,6,0.14)'};
+      color: ${isDark ? '#fde68a' : '#92400e'};
+    }
+    .cv-br-cur-pill, .cv-br-busy-pill {
+      display: inline-flex; align-items: center; height: 21px;
+      font-size: 9.5px; font-weight: 600; padding: 0 7px; border-radius: 5px;
+      white-space: nowrap;
+    }
+    .cv-br-cur-pill {
+      background: ${isDark ? 'rgba(52,211,153,0.14)' : 'rgba(16,185,129,0.11)'};
+      color: ${isDark ? '#6ee7b7' : '#047857'};
+    }
+    .cv-br-busy-pill {
+      background: ${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(2,132,199,0.12)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+    }
+    .cv-br-row-sub {
+      display: flex; align-items: center; gap: 6px; min-width: 0;
+      font-size: 9px; color: ${muted};
+    }
+    .cv-br-sha {
+      flex-shrink: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      opacity: 0.85;
+    }
+    .cv-br-subj {
+      flex: 1 1 auto; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .cv-br-time {
+      flex-shrink: 0; font-variant-numeric: tabular-nums; opacity: 0.86;
+    }
+    .cv-br-create-row {
+      appearance: none; width: 100%;
+      display: flex; align-items: center; gap: 6px;
+      padding: 7px 9px; border-radius: 7px;
+      border: 1px dashed ${isDark ? 'rgba(56,189,248,0.42)' : 'rgba(2,132,199,0.38)'};
+      background: ${isDark ? 'rgba(56,189,248,0.08)' : 'rgba(2,132,199,0.05)'};
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      font-family: inherit; font-size: 10.5px; font-weight: 600; line-height: 1.2;
+      cursor: pointer; text-align: left;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .cv-br-create-row:hover:not(:disabled) {
+      background: ${isDark ? 'rgba(56,189,248,0.16)' : 'rgba(2,132,199,0.11)'};
+      border-color: ${isDark ? 'rgba(56,189,248,0.65)' : 'rgba(2,132,199,0.58)'};
+    }
+    .cv-br-create-plus { font-size: 13px; line-height: 1; flex-shrink: 0; }
+    .cv-br-create-copy { flex-shrink: 0; }
+    .cv-br-create-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      padding: 1.5px 5.5px; border-radius: 4px;
+      background: ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.07)'};
+      color: ${text};
+    }
+    .cv-br-more-btn {
+      appearance: none; width: 100%; padding: 6px; border-radius: 6px;
+      border: 1px dashed ${border}; background: transparent; color: ${muted};
+      font-family: inherit; font-size: 10px; font-weight: 500; line-height: 1;
+      cursor: pointer;
+    }
+    .cv-br-more-btn:hover { background: ${hoverBg}; color: ${text}; }
+    .cv-br-link-btn {
+      appearance: none; border: 0; background: transparent; padding: 0;
+      color: ${isDark ? '#7dd3fc' : '#0369a1'};
+      font-family: inherit; font-size: inherit; font-weight: 600;
+      cursor: pointer; text-decoration: underline;
+    }
+    .cv-br-err-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .cv-br-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-top: 4px; border-top: 1px solid ${borderSub};
+      font-size: 9px; color: ${muted}; flex-shrink: 0;
+    }
+    .cv-br-match-meta { font-variant-numeric: tabular-nums; }
+    .cv-br-kbd-hint { opacity: 0.85; white-space: nowrap; }
 
     ${buildContextVisualsCss(isDark)}
   `;

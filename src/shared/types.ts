@@ -430,6 +430,93 @@ export interface SessionGitContextPayload {
   subreposTruncated?: boolean;
 }
 
+export type GitBranchKind = 'local' | 'remote';
+export type GitInProgressOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+
+/** 单个本地或远端 Git 分支元数据（供分支检索与切换弹框使用）。 */
+export interface GitBranchItem {
+  fullRef: string;
+  name: string;
+  kind: GitBranchKind;
+  remoteName: string;
+  localBranchName: string;
+  commit: string;
+  committerDateSec: number;
+  subject: string;
+  isCurrent: boolean;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  upstreamGone: boolean;
+  hasLocalBranch: boolean;
+  occupiedByWorktreePath?: string;
+  occupiedByWorktreeName?: string;
+}
+
+/** 仓库当前工作区改动与进行中 Git 操作摘要。 */
+export interface GitRepoWorkingTreeStatus {
+  dirty: boolean;
+  stagedCount: number;
+  modifiedCount: number;
+  untrackedCount: number;
+  inProgressOp?: GitInProgressOperation | null;
+}
+
+/** 仓库全部分支检索结果。 */
+export interface GitBranchListResult {
+  ok: boolean;
+  repoPath: string;
+  repoName: string;
+  currentBranch: string;
+  isDetached: boolean;
+  headCommit: string;
+  remotes: string[];
+  status: GitRepoWorkingTreeStatus;
+  branches: GitBranchItem[];
+  totalLocal: number;
+  totalRemote: number;
+  truncated?: boolean;
+  fetchedAtMs: number;
+  error?: string;
+}
+
+export type GitBranchSwitchErrorCode =
+  | 'already_current'
+  | 'invalid_branch_name'
+  | 'branch_exists'
+  | 'dirty_conflict'
+  | 'worktree_occupied'
+  | 'operation_in_progress'
+  | 'not_git_repo'
+  | 'unauthorized'
+  | 'git_error';
+
+/** 分支切换/新建结果。 */
+export interface GitBranchSwitchResult {
+  ok: boolean;
+  repoPath: string;
+  previousBranch: string;
+  branch: string;
+  created?: boolean;
+  trackedRemote?: string;
+  stashed?: boolean;
+  stashMessage?: string;
+  code?: GitBranchSwitchErrorCode;
+  conflictFiles?: string[];
+  worktreePath?: string;
+  message: string;
+  error?: string;
+}
+
+/** 远端分支拉取（git fetch --all --prune）结果。 */
+export interface GitBranchFetchResult {
+  ok: boolean;
+  repoPath: string;
+  remotes: string[];
+  message: string;
+  error?: string;
+}
+
 /** 桌面增强开关契约；新增细项在旧配置中默认开启。 */
 export interface Layer2CdpSettings {
   enabled: boolean;

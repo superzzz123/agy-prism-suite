@@ -54,7 +54,14 @@ import {
   readOfficialProjectsStamp,
   resolveOfficialProjectsDir
 } from '../core/local-projects.js';
-import { clearGitWorktreeCache, resolveGitWorktreeInfo, scanProjectWorkspaceRepos } from '../core/git-worktree.js';
+import {
+  clearGitWorktreeCache,
+  fetchGitRemotes,
+  listGitBranches,
+  resolveGitWorktreeInfo,
+  scanProjectWorkspaceRepos,
+  switchGitBranch
+} from '../core/git-worktree.js';
 import { UUID_PROJECT_KEY_RE, isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
@@ -1443,6 +1450,33 @@ function resolveBridgeFile(body: Record<string, unknown>, ctx: Layer2BridgeDispa
   return { rootDir, relPath: typeof body.relPath === 'string' ? body.relPath : '' };
 }
 
+function resolveAuthorizedGitRepoRoot(
+  body: Record<string, unknown>,
+  ctx: Layer2BridgeDispatchContext
+): { repoRoot: string; conversationId?: string } {
+  validateInput(body, { repoPath: 'string', conversationId: 'string' });
+  const rawRepoPath = typeof body.repoPath === 'string' ? body.repoPath.trim() : '';
+  if (!rawRepoPath || rawRepoPath.includes('\0') || !isAbsolute(rawRepoPath)) {
+    throw new Error('repoPath 必须为有效的绝对路径');
+  }
+  const cid =
+    typeof body.conversationId === 'string' && isSafeConversationId(body.conversationId.trim())
+      ? body.conversationId.trim()
+      : undefined;
+  const allowedRoots = bridgeWorkspaceRoots(ctx, cid);
+  if (!findMatchingAllowedRoot(rawRepoPath, allowedRoots, true)) {
+    throw new Error('安全拦截：目标仓库超出已授权工作区范围');
+  }
+  const info = resolveGitWorktreeInfo(rawRepoPath);
+  if (!info || !info.isGitRepo) {
+    throw new Error('目标目录不是有效的 Git 仓库');
+  }
+  if (!findMatchingAllowedRoot(info.worktreePath, allowedRoots, true)) {
+    throw new Error('安全拦截：所属 Git 仓库根目录超出已授权工作区范围');
+  }
+  return { repoRoot: info.worktreePath, conversationId: cid };
+}
+
 /** 解析并校验 open_local_file 路径：先剥离 #L 行号锚点并解析 file:// URI，校验为合法本机绝对路径（不限制工作区范围） */
 export function resolveAuthorizedOpenLocalFile(
   rawFilePath: string,
@@ -2155,6 +2189,63 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         }
         return;
       }
+      case 'git_list_branches': {
+        const { repoRoot } = resolveAuthorizedGitRepoRoot(body, ctx);
+        const result = await listGitBranches(repoRoot);
+        reply({ type: 'git_list_branches_result', ...result });
+        return;
+      }
+      case 'git_switch_branch': {
+        validateInput(body, {
+          repoPath: 'string',
+          target: 'string',
+          kind: 'string',
+          newBranchName: 'string',
+          startPoint: 'string',
+          autoStash: 'boolean',
+          conversationId: 'string'
+        });
+        const { repoRoot, conversationId } = resolveAuthorizedGitRepoRoot(body, ctx);
+        const rawKind = body.kind;
+        const kind: 'local' | 'remote' | 'create' =
+          rawKind === 'remote' || rawKind === 'create' ? rawKind : 'local';
+        const target = typeof body.target === 'string' ? body.target.trim() : '';
+        const newBranchName = typeof body.newBranchName === 'string' ? body.newBranchName.trim() : '';
+        const startPoint = typeof body.startPoint === 'string' ? body.startPoint.trim() : '';
+        const result = await switchGitBranch({
+          repoPath: repoRoot,
+          target,
+          kind,
+          ...(newBranchName ? { newBranchName } : {}),
+          ...(startPoint ? { startPoint } : {}),
+          autoStash: body.autoStash === true
+        });
+        if (result.ok) {
+          clearGitWorktreeCache();
+          const branchList = await listGitBranches(repoRoot);
+          if (ctx.pushTelemetry) {
+            void ctx.pushTelemetry(true, conversationId, false).catch(() => {});
+          }
+          reply({ type: 'git_switch_branch_result', ...result, branchList });
+        } else {
+          reply({ type: 'git_switch_branch_result', ...result });
+        }
+        return;
+      }
+      case 'git_fetch_branches': {
+        const { repoRoot, conversationId } = resolveAuthorizedGitRepoRoot(body, ctx);
+        const result = await fetchGitRemotes(repoRoot);
+        if (result.ok) {
+          const branchList = await listGitBranches(repoRoot);
+          if (ctx.pushTelemetry) {
+            void ctx.pushTelemetry(true, conversationId, false).catch(() => {});
+          }
+          reply({ type: 'git_fetch_branches_result', ...result, branchList });
+        } else {
+          reply({ type: 'git_fetch_branches_result', ...result });
+        }
+        return;
+      }
       case 'dismiss_plugin_update': {
         const verId = typeof body.versionId === 'string' ? body.versionId.trim().slice(0, 64) : '';
         if (verId) {
@@ -2228,6 +2319,43 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'session_action': toast(error); if (body.requestId !== undefined) reply({ type: 'session_action_result', ...failed }); break;
       case 'create_conversation': toast(error); reply({ type: 'create_conversation_result', ...failed }); break;
       case 'update_inline_bar_items': toast(error); reply({ type: 'inline_bar_items_result', ...failed }); break;
+      case 'git_list_branches':
+        reply({
+          type: 'git_list_branches_result',
+          ...failed,
+          repoPath: typeof body.repoPath === 'string' ? body.repoPath : '',
+          repoName: '',
+          currentBranch: '',
+          isDetached: false,
+          headCommit: '',
+          remotes: [],
+          status: { dirty: false, stagedCount: 0, modifiedCount: 0, untrackedCount: 0, inProgressOp: null },
+          branches: [],
+          totalLocal: 0,
+          totalRemote: 0,
+          fetchedAtMs: Date.now()
+        });
+        break;
+      case 'git_switch_branch':
+        reply({
+          type: 'git_switch_branch_result',
+          ...failed,
+          repoPath: typeof body.repoPath === 'string' ? body.repoPath : '',
+          previousBranch: '',
+          branch: '',
+          code: error.includes('安全拦截') ? 'unauthorized' : 'git_error',
+          message: error
+        });
+        break;
+      case 'git_fetch_branches':
+        reply({
+          type: 'git_fetch_branches_result',
+          ...failed,
+          repoPath: typeof body.repoPath === 'string' ? body.repoPath : '',
+          remotes: [],
+          message: error
+        });
+        break;
       case 'home_studio_stats': reply({ type: 'home_studio_stats_result', data: failed }); break;
       default: toast(error);
     }
