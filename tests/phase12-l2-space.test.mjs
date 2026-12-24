@@ -5306,3 +5306,33 @@ test('窄栏防按钮重叠回归：项目行弹性展开操作钮、分级容�
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('全部项目模式层级区分：项目容器头与内缩分区树（缩进、左侧归属竖线、胶囊计数与去分区通栏线）', (t) => {
+  const h = domHarness(t);
+  const { controller, root } = treeFixture(h);
+  controller.setProjectScope('all');
+  const css = root.querySelector('style').textContent;
+
+  // 1. 项目头高于内嵌分区、带边框与胶囊计数，且展开态带强调色提示
+  const projSummary = cssDeclarations(root, '.tree-scroll .project-group>summary');
+  const nestedFolderHeading = cssDeclarations(root, '.tree-scroll .project-group>.pt-section>summary.pt-heading');
+  assert.equal(projSummary.height, '36px');
+  assert.equal(nestedFolderHeading.height, '30px');
+  assert.match(projSummary.border, /^1px solid /);
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary>.project-name')['font-weight'], '700');
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>.pt-section>summary.pt-heading .folder-name')['font-weight'], '500');
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>summary>.count')['border-radius'], '999px');
+  assert.match(css, /\.tree-scroll details\.project-group\[open\]>summary\{[^}]*--pt-accent/);
+
+  // 2. 项目内分区向右缩进（--pg-indent），左侧通过项目图标正下方竖线串联，并移除分区间通栏横线
+  assert.match(css, /\.tree-scroll \.project-group>\.pt-section\{[^}]*--axis:calc\(var\(--edge\) \+ 8px \+ var\(--pg-indent\)\)/);
+  assert.match(css, /\.tree-scroll \.project-group>\.pt-section::after\{[^}]*left:var\(--pg-spine-x\)[^}]*width:1\.5px/);
+  assert.equal(cssDeclarations(root, '.tree-scroll .project-group>.pt-section+.pt-section::before').display, 'none');
+
+  // 3. 单项目视图顶层分区仍维持 34px 高度不受影响
+  assert.equal(cssDeclarations(root, '.tree-scroll .pt-section>summary.pt-heading').height, '34px');
+
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
+});
