@@ -3066,7 +3066,7 @@ test('项目行快速状态筛选：纯函数计数、单选与多选并集匹�
   assert.equal(JSON.stringify(tree), before, '项目状态筛选不能原地修改原目录树');
 });
 
-test('项目行快速状态筛选：未读/运行中置顶多选叠加、柔和浅底勾选样式、一键清空与自动展开恢复', (t) => {
+test('项目行移除悬停快捷筛选防误触，项目折叠与顶栏全局状态筛选仍正常工作', (t) => {
   const h = domHarness(t);
   const { controller, root, data } = treeFixture(h, { onNewSession: () => {}, onCreateFolder: () => {} });
   controller.setProjectScope('all');
@@ -3074,11 +3074,10 @@ test('项目行快速状态筛选：未读/运行中置顶多选叠加、柔和�
     activeConversationId: '',
     sessions: [
       session('u1', { title: '未读一', state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
-      session('u2', { title: '未读二', state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo' }),
       session('r1', { title: '运行一', state: 'running', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
       session('w1', { title: '待批准', state: 'waiting_approval', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
       session('i1', { title: '已读一', state: 'idle', projectKey: 'uuid-home', workspace: 'home-repo' }),
-      session('o1', { title: '他项未读', state: 'unread_done', projectKey: 'other', workspace: '其他项目' }),
+      session('o1', { title: '他项运行', state: 'running', projectKey: 'other', workspace: '其他项目' }),
       session('o2', { title: '他项已读', state: 'idle', projectKey: 'other', workspace: '其他项目' }),
     ],
     taxonomy: data.taxonomy
@@ -3086,194 +3085,34 @@ test('项目行快速状态筛选：未读/运行中置顶多选叠加、柔和�
 
   const homeGroup = () => root.querySelector('[data-project-group="uuid-home"]');
   const otherGroup = () => root.querySelector('[data-project-group="other"]');
-  const homeFilters = () => homeGroup().querySelector('.project-status-filters');
+  const css = root.querySelector('style').textContent;
 
-  // 1. 排布顺序：未读第 1、运行中第 2、更多状态第 3，未选中为素净透明底+圆点，预留右侧 52px 防遮挡
-  const chips = homeFilters().querySelectorAll('button');
-  assert.equal(chips.length, 3);
-  assert.equal(chips[0].dataset.projectStatusBtn, 'unread_done');
-  assert.equal(chips[0].querySelector('.psf-label').textContent, '未读');
-  assert.equal(chips[0].querySelector('.psf-num').textContent, '2');
-  assert.ok(chips[0].querySelector('.psf-dot'));
-  assert.equal(chips[0].querySelector('.psf-check-badge'), null);
-  assert.equal(chips[1].dataset.projectStatusBtn, 'running');
-  assert.equal(chips[1].querySelector('.psf-label').textContent, '运行中');
-  assert.equal(chips[1].querySelector('.psf-num').textContent, '1');
-  assert.equal(chips[2].dataset.projectStatusMore, 'uuid-home');
-  assert.equal(chips[2].dataset.alertKind, 'waiting');
-  assert.equal(chips[2].querySelector('.psf-num').textContent, '1');
-  assert.match(root.querySelector('style').textContent, /@container sidebar-tree \(max-width: 245px\)/);
+  // 1. 项目行不渲染行内状态快捷筛选胶囊或下拉菜单，样式中也无遗留 .project-status-filters / .psf-chip
+  assert.equal(homeGroup().querySelector('.project-status-filters'), null);
+  assert.equal(homeGroup().querySelector('[data-project-status-btn]'), null);
+  assert.equal(homeGroup().querySelector('[data-project-status-more]'), null);
+  assert.equal(root.querySelector('.project-status-menu'), null);
+  assert.equal(css.includes('.project-status-filters'), false);
+  assert.equal(css.includes('.psf-chip'), false);
+  // 项目行右侧新建会话/新建分区操作按钮保留完整
+  assert.ok(homeGroup().querySelector('[data-tree-action="new-session"]'));
+  assert.ok(homeGroup().querySelector('[data-tree-action="create"]'));
 
-  // 2. 点击「未读」勾选：仅筛 uuid-home，不影响 other；左侧圆点切换为 11px 实心小勾框，胶囊采用柔和浅底实边（不突兀）
-  h.emit(root, 'click', { target: chips[0] });
-  assert.deepEqual(controller.getProjectStatusFilters('home-repo'), ['unread_done']);
-  assert.equal(homeFilters().dataset.hasActive, 'true');
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
-  assert.ok(homeGroup().querySelector('[data-project-status-btn="unread_done"]').querySelector('.psf-check-badge'));
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').querySelector('.psf-check-badge'), null);
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').querySelector('.psf-num').textContent, '1');
-  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['u1', 'u2']);
-  assert.equal(homeGroup().querySelector('.count').textContent, '2');
-  assert.match(homeGroup().querySelector('.count').getAttribute('title'), /已筛选（未读）：2 \/ 共 5 条/);
-  assert.equal(otherGroup().querySelector('.count').textContent, '2');
-  // 样式克制高辨识契约：未选中透明素底，选中柔和 color-mix 浅底 + 语义边框 + 实心小勾框
-  assert.equal(cssDeclarations(root, '.psf-chip').background, 'transparent');
-  assert.match(cssDeclarations(root, '.psf-chip[aria-pressed=true]').background, /^color-mix\(in srgb,var\(--status-color,var\(--pt-accent\)\)/);
-  assert.equal(cssDeclarations(root, '.psf-chip[aria-pressed=true]').color, 'var(--pill-text,var(--pt-accent))');
-  assert.equal(cssDeclarations(root, '.psf-check-badge').width, '11px');
+  // 2. 点击项目行 summary 正常折叠/展开
+  assert.equal(homeGroup().open, true);
+  h.emit(root, 'click', { target: homeGroup().querySelector('summary').querySelector('.project-name') });
+  assert.equal(homeGroup().open, false);
+  h.emit(root, 'click', { target: homeGroup().querySelector('summary').querySelector('.project-name') });
+  assert.equal(homeGroup().open, true);
 
-  // 3. 再点「运行中」多选叠加：同时显示未读 + 运行中（u1, u2, r1），两个胶囊都亮起勾选框并出现一键清空 × 按钮
-  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['unread_done', 'running']);
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['r1', 'u1', 'u2']);
-  assert.equal(homeGroup().querySelector('.count').textContent, '3');
-  assert.ok(homeGroup().querySelector('.psf-clear-btn'));
-
-  // 4. 取消勾选「未读」：仅剩「运行中」生效，空「未分组」自动隐藏；再点「运行中」恢复全部 5 条
-  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="unread_done"]') });
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['running']);
+  // 3. 顶栏全局状态筛选依然可用（点顶栏运行中入口后仅展示运行中会话）
+  const runningPill = root.querySelector('.pt-state');
+  assert.ok(runningPill);
+  h.emit(root, 'click', { target: runningPill });
   assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session), ['r1']);
-  assert.equal(homeGroup().querySelector('[data-ungrouped]'), null);
-  assert.equal(homeGroup().querySelector('.psf-clear-btn'), null);
-  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
-  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
-
-  // 5. 多选叠加后点一键清空 × 直接归零
-  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="unread_done"]') });
-  h.emit(root, 'click', { target: homeGroup().querySelector('[data-project-status-btn="running"]') });
-  h.emit(root, 'click', { target: homeGroup().querySelector('.psf-clear-btn') });
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
-  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
-
-  // 6. 在原本折叠的项目 other 上点击「未读」：自动展开展示未读，点开最后一条未读后保留项目行并展示空态，点「显示全部」恢复折叠态
-  assert.equal(otherGroup().open, false);
-  h.emit(root, 'click', { target: otherGroup().querySelector('[data-project-status-btn="unread_done"]') });
-  assert.equal(otherGroup().open, true);
   assert.deepEqual(otherGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session), ['o1']);
-  h.emit(root, 'click', { target: otherGroup().querySelector('[data-session="o1"]') });
-  assert.ok(otherGroup());
-  assert.equal(otherGroup().querySelectorAll('[data-session]').length, 0);
-  const emptyBox = otherGroup().querySelector('.project-filter-empty');
-  assert.ok(emptyBox);
-  assert.match(emptyBox.textContent, /暂无「未读」会话/);
-  h.emit(root, 'click', { target: emptyBox.querySelector('[data-project-status-clear]') });
-  assert.deepEqual(controller.getProjectStatusFilters('other'), []);
-  assert.equal(otherGroup().open, false);
-});
 
-test('项目行其他状态多选菜单：连续勾选保活、需关注快捷组、智能预警、键盘/Esc 与定位联动', (t) => {
-  const h = domHarness(t);
-  const { controller, root, data } = treeFixture(h);
-  controller.setProjectScope('all');
-  controller.setData({
-    activeConversationId: 'id1',
-    sessions: [
-      session('u1', { state: 'unread_done', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
-      session('wi', { state: 'waiting_input', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
-      session('wa', { state: 'waiting_approval', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
-      session('er', { state: 'error', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'root' }),
-      session('st', { state: 'stalled', projectKey: 'uuid-home', workspace: 'home-repo' }),
-      session('id1', { state: 'idle', projectKey: 'uuid-home', workspace: 'home-repo', folderId: 'sub' }),
-    ],
-    taxonomy: data.taxonomy
-  });
-
-  const homeGroup = () => root.querySelector('[data-project-group="uuid-home"]');
-  const moreBtn = () => homeGroup().querySelector('[data-project-status-more="uuid-home"]');
-
-  // 存在 error/stalled 时，更多状态按钮优先以 error 红色预警并显示 waiting+issue 总数 4
-  assert.equal(moreBtn().dataset.alertKind, 'error');
-  assert.equal(moreBtn().querySelector('.psf-num').textContent, '4');
-
-  // 打开浮动下拉菜单（位于 Shadow DOM 根内，不被 .tree-scroll 裁剪），带多选说明标头与复选框项
-  h.emit(root, 'click', { target: moreBtn() });
-  const menu = () => root.querySelector('.project-status-menu');
-  assert.ok(menu());
-  assert.match(menu().querySelector('.psf-menu-header').textContent, /多选状态（可叠加）/);
-  assert.equal(moreBtn().getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(
-    menu().querySelectorAll('.psf-menu-item').map((el) => [el.dataset.projectStatusPreset || el.dataset.projectStatusToggle, el.querySelector('.psf-menu-count').textContent]),
-    [['attention', '5'], ['waiting', '2'], ['issue', '2'], ['idle', '1']]
-  );
-
-  // 后台 setData 推送新快照时，不关闭已打开的菜单并原地刷新计数
-  controller.setData({});
-  assert.ok(menu());
-
-  // 连续多选勾选「待输入 / 待批准」+「异常 / 停滞」：点击后保持菜单打开以便连续勾选，行内按钮汇总为 +2 并显示 4 条结果
-  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="waiting"]') });
-  assert.ok(menu(), '多选勾选单个其他状态时应保持菜单打开方便继续勾选');
-  assert.equal(moreBtn().dataset.otherActive, 'true');
-  assert.match(moreBtn().textContent, /待处理/);
-  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="issue"]') });
-  assert.ok(menu());
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['waiting', 'issue']);
-  assert.match(moreBtn().textContent, /\+2/);
-  assert.deepEqual(homeGroup().querySelectorAll('[data-session]').map((el) => el.dataset.session).sort(), ['er', 'st', 'wa', 'wi']);
-
-  // 菜单内点击右上角「清空筛选」立即清空并关闭菜单
-  h.emit(root, 'click', { target: menu().querySelector('.psf-menu-clear-link') });
-  assert.equal(menu(), null);
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
-
-  // 重新打开菜单，键盘导航按 Enter 触发「仅看需关注（非已读）」：同步勾上 4 个活跃态，隐藏已读 id1
-  h.emit(root, 'click', { target: moreBtn() });
-  treeKey(h, root, 'ArrowDown', moreBtn());
-  assert.equal(root.activeElement.dataset.projectStatusPreset, 'attention');
-  treeKey(h, root, 'Enter', root.activeElement);
-  assert.ok(menu());
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), ['unread_done', 'running', 'waiting', 'issue']);
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="unread_done"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(homeGroup().querySelector('[data-project-status-btn="running"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(homeGroup().querySelectorAll('[data-session]').length, 5);
-  assert.equal(homeGroup().querySelector('[data-session="id1"]'), null);
-
-  // 按 Escape 关闭菜单并归还焦点至触发按钮
-  treeKey(h, root, 'Escape', menu());
-  assert.equal(menu(), null);
-  assert.equal(root.activeElement, moreBtn());
-
-  // 「定位到当前会话」遇到被项目行筛选隐藏的活跃会话 id1 时，自动清除该项目筛选并定位高亮
-  assert.equal(controller.locateCurrentSession(), true);
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
-  assert.ok(homeGroup().querySelector('[data-session="id1"]'));
-
-  // 打开菜单选择「异常 / 停滞」后点行内独立清空按钮 × 直接取消
-  h.emit(root, 'click', { target: moreBtn() });
-  h.emit(root, 'click', { target: menu().querySelector('[data-project-status-toggle="issue"]') });
-  h.emit(root, 'click', { target: homeGroup().querySelector('.psf-clear-btn') });
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
-  assert.equal(menu(), null);
-
-  // 点击外部关闭、滚动关闭
-  h.emit(root, 'click', { target: moreBtn() });
-  assert.ok(menu());
-  h.emit(h.doc, 'pointerdown', { target: h.doc.body, path: [h.doc.body] });
-  assert.equal(menu(), null);
-  h.emit(root, 'click', { target: moreBtn() });
-  assert.ok(menu());
-  h.emit(root.querySelector('.tree-scroll'), 'scroll');
-  assert.equal(menu(), null);
-
-  // 双层叠加折叠快照：先项目快筛 -> 再全局搜索 -> 先清项目快筛 -> 再清全局搜索，原始折叠态不丢失
-  const sub = root.querySelector('[data-folder-node="sub"]');
-  h.emit(root, 'click', { target: sub.querySelector('summary') });
-  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
-  controller.setProjectStatusFilter('uuid-home', ['waiting', 'issue']);
-  assert.equal(root.querySelector('[data-folder-node="sub"]').open, true);
-  const searchInput = root.querySelector('[data-tree-search]');
-  searchInput.value = 'wi'; h.emit(root, 'input', { target: searchInput });
-  controller.setProjectStatusFilter('uuid-home', '');
-  searchInput.value = ''; h.emit(root, 'input', { target: searchInput });
-  assert.equal(root.querySelector('[data-folder-node="sub"]').open, false);
-
-  // 卸载归零
-  controller.setProjectStatusFilter('uuid-home', ['unread_done', 'running']);
   controller.dispose();
-  assert.deepEqual(controller.getProjectStatusFilters('uuid-home'), []);
   assert.equal(h.listenerCount(), 0);
   assert.equal(h.timers.size, 0);
 });
@@ -5270,7 +5109,7 @@ test('窄栏防按钮重叠回归：项目行弹性展开操作钮、分级容�
   controller.setProjectScope('all');
   const css = root.querySelector('style').textContent;
 
-  // 1. 项目行 .tree-actions 覆写为弹性流内零宽展开，与 .project-status-filters 物理隔离不重叠
+  // 1. 项目行 .tree-actions 覆写为弹性流内零宽展开，与项目名和计数物理隔离不重叠
   const projActions = cssDeclarations(root, '.tree-scroll .project-group>summary>.tree-actions');
   assert.equal(projActions.position, 'static');
   assert.equal(projActions['margin-left'], 'auto');
@@ -5283,24 +5122,12 @@ test('窄栏防按钮重叠回归：项目行弹性展开操作钮、分级容�
   assert.match(css, /\.tree-scroll \.pt-sub-node>summary\.pt-sub:hover>\.count/);
   assert.match(css, /\.tree-scroll \.pt-sub-node\[data-empty=true\]>summary\.pt-sub:hover/);
 
-  // 3. 响应式容器查询按 395px -> 355px -> 300px -> 245px -> 219px 严格降序层叠，确保窄栏规则生效
-  const idx395 = css.indexOf('@container sidebar-tree (max-width: 395px)');
-  const idx355 = css.indexOf('@container sidebar-tree (max-width: 355px)', idx395);
+  // 3. 响应式容器查询按 355px -> 300px -> 219px 严格降序层叠，确保窄栏规则生效
+  const idx355 = css.indexOf('@container sidebar-tree (max-width: 355px)');
   const idx300 = css.indexOf('@container sidebar-tree (max-width: 300px)', idx355);
-  const idx245 = css.indexOf('@container sidebar-tree (max-width: 245px)', idx300);
-  const idx219 = css.indexOf('@container sidebar-tree (max-width: 219px)', idx245);
-  assert.ok(idx395 > 0 && idx355 > idx395 && idx300 > idx355 && idx245 > idx300 && idx219 > idx245,
-    `容器查询应按宽度降序排列以便窄栏覆盖宽栏，实际位置: ${[idx395, idx355, idx300, idx245, idx219].join(',')}`);
-
-  // 4. 项目行更多状态下拉打开/关闭时同步维护 data-menu-open 属性，无需 :has() 即可保活触发区
-  const homeGroup = root.querySelector('[data-project-group="uuid-home"]');
-  const filters = () => root.querySelector('[data-project-group="uuid-home"]').querySelector('.project-status-filters');
-  const moreBtn = () => homeGroup.querySelector('[data-project-status-more="uuid-home"]');
-  assert.equal(filters().dataset.menuOpen, 'false');
-  h.emit(root, 'click', { target: moreBtn() });
-  assert.equal(filters().dataset.menuOpen, 'true');
-  h.emit(h.doc, 'pointerdown', { target: h.doc.body, path: [h.doc.body] });
-  assert.equal(filters().dataset.menuOpen, 'false');
+  const idx219 = css.indexOf('@container sidebar-tree (max-width: 219px)', idx300);
+  assert.ok(idx355 > 0 && idx300 > idx355 && idx219 > idx300,
+    `容器查询应按宽度降序排列以便窄栏覆盖宽栏，实际位置: ${[idx355, idx300, idx219].join(',')}`);
 
   controller.dispose();
   assert.equal(h.timers.size, 0);

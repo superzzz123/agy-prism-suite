@@ -823,7 +823,6 @@ export function buildSidebarProjectGroups(folders: readonly ProjectFolderNode[],
 
 const PROJECT_STATUS_ORDER: readonly ProjectQuickStatusKey[] = ['unread_done', 'running', 'waiting', 'issue', 'idle'];
 const PROJECT_ATTENTION_KEYS: readonly ProjectQuickStatusKey[] = ['unread_done', 'running', 'waiting', 'issue'];
-const PROJECT_OTHER_KEYS: readonly ProjectQuickStatusKey[] = ['waiting', 'issue', 'idle'];
 
 function normalizeProjectStatusFilterSet(filter: ProjectQuickStatusFilter | null | undefined): Set<ProjectQuickStatusKey> {
   const result = new Set<ProjectQuickStatusKey>();
@@ -2076,7 +2075,7 @@ function sidebarCss(
     [data-drop-active=true]{outline:2px solid var(--accent);outline-offset:-2px}`;
   const statusCss = `.session-row{width:100%;display:block;text-align:left;margin:2px 0;padding:9px 10px;border:1px solid transparent;border-radius:8px;background:var(--panel);transition:background 120ms cubic-bezier(0.22,1,0.36,1),border-color 120ms ease,box-shadow 120ms ease,color 120ms ease}.session-row:hover{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '17%' : '11%'},var(--raised));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '42%' : '32%'},transparent);color:var(--text)}.session-row[aria-selected=true]{background:color-mix(in srgb,var(--accent) ${theme.isDark ? '24%' : '15%'},var(--selected));border-color:color-mix(in srgb,var(--accent) ${theme.isDark ? '54%' : '42%'},transparent);color:var(--text)}
     .row-title{display:flex;gap:7px;align-items:center;min-width:0}.title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}.dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:none}.row-meta{display:flex;gap:5px;align-items:center;color:var(--muted);font-size:10px;margin-top:3px;overflow:hidden}.folder-path{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}.tag{display:inline-block;font-size:10px;line-height:14px;border:1px solid var(--border);border-radius:6px;padding:0 4px;white-space:nowrap;background:var(--raised)}
-    ${Object.keys(STATE_PRIORITY).map((state) => ['.session-row', '.preview-status', '.psf-chip', '.psf-dot', '.psf-menu-item'].map((selector) => `${selector}[data-state=${state}]{${statusVariables(resolveSessionStatusVisual(state as RadarSessionState, theme))}}`).join('')).join('')}
+    ${Object.keys(STATE_PRIORITY).map((state) => ['.session-row', '.preview-status'].map((selector) => `${selector}[data-state=${state}]{${statusVariables(resolveSessionStatusVisual(state as RadarSessionState, theme))}}`).join('')).join('')}
     .status-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--status-color);box-shadow:0 0 0 2px var(--status-halo)}
     .status-dot[data-hollow=true]{background:transparent!important;border:1.5px solid var(--status-color);box-shadow:none}
     .status-dot[data-pulse=true]{animation:status-pulse 2s ease-in-out infinite}
@@ -2090,7 +2089,7 @@ function sidebarCss(
     summary[data-drop-position=before]::before,summary[data-drop-position=after]::after{content:'';position:absolute;left:4px;right:6px;height:2px;border-radius:999px;background:var(--pt-accent,var(--accent));box-shadow:0 0 0 1px color-mix(in srgb,var(--pt-accent,var(--accent)) 22%,transparent);pointer-events:none;z-index:3}summary[data-drop-position=before]::before{top:-1px}summary[data-drop-position=after]::after{bottom:-1px}
     summary[data-drop-position=inside],.pt-project[data-drop-position=inside],.folder-header[data-drop-position=inside]{outline:none!important;background:color-mix(in srgb,var(--pt-accent,var(--accent)) 14%,transparent)!important;box-shadow:inset 0 0 0 1.5px var(--pt-accent,var(--accent));border-radius:7px}
     :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]{position:relative}
-    :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.count,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-chevron,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-actions,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.project-status-filters{opacity:0!important;pointer-events:none!important}
+    :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.count,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-chevron,:is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]>.tree-actions{opacity:0!important;pointer-events:none!important}
     :is(summary,.pt-project,.folder-header)[data-drop-position=inside][data-drop-hint]::after{content:attr(data-drop-hint);position:absolute;inset-inline:auto;left:auto;right:8px;top:50%;bottom:auto;transform:translateY(-50%);height:auto;padding:1px 7px;border-radius:999px;background:var(--pt-accent,var(--accent));color:var(--accent-fg,#ffffff);font-size:10px;font-weight:600;line-height:16px;white-space:nowrap;pointer-events:none;z-index:5;box-shadow:0 1px 4px rgba(0,0,0,0.18)}
     .folder[data-dragging=true]{opacity:.45}.folder[data-dragging=true]>summary{opacity:1}`;
   const switcherCss = `.switcher-backdrop{position:absolute;inset:0;display:grid;place-items:center;background:var(--scrim);padding:12px}
@@ -2422,7 +2421,6 @@ function sidebarCss(
     .tree-scroll .project-group>summary>.project-name{font-size:13.5px;font-weight:700;letter-spacing:-.15px;color:var(--pt-ink);flex:0 1 auto;min-width:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tree-scroll .project-group>summary>.count{position:static;right:auto;top:auto;transform:none;min-width:auto;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--pt-text) ${theme.isDark ? '11%' : '7%'},transparent);text-align:center;flex:none;margin-left:7px;font-size:11px;font-weight:600;line-height:1;color:var(--pt-group-count);opacity:1}
     .tree-scroll details.project-group[open]>summary>.count{background:color-mix(in srgb,var(--pt-accent) ${theme.isDark ? '22%' : '12%'},transparent);color:var(--pt-accent)}
-    .tree-scroll .project-group[data-project-status-filter]:not([data-project-status-filter=""])>summary>.count{color:var(--pt-accent);font-weight:600}
     .project-group .project-icon-trigger{width:20px;height:20px;margin-right:calc(var(--title-x) - var(--axis) - 10px)}
     /* 项目内挂载的一级分区：向右缩进至项目标题起点下方、左侧以项目图标正下方细竖线串联，去通栏横线、降轻字重与行高 */
     .tree-scroll .project-group>.pt-section{--pg-spine-x:calc(var(--edge) + 8px);--pg-row-left:calc(var(--pg-spine-x) + 8px);--axis:calc(var(--edge) + 8px + var(--pg-indent));--title-x:calc(var(--base-title-x) + var(--pg-indent));--session-x:calc(var(--title-x) + var(--step));--folder-x:calc(var(--title-x) + 2 * var(--step));--child-x:calc(var(--title-x) + 3 * var(--step));--folder-axis:calc(var(--axis) + 2 * var(--step))}
@@ -2441,32 +2439,9 @@ function sidebarCss(
     .tree-scroll .project-group>.pt-section .pt-sub-node>summary.pt-sub>.tree-actions{right:calc(var(--edge) - var(--inset) + 22px)}
     .tree-scroll .project-group>.pt-section[data-focused=true]::after{display:none}
     .tree-scroll .project-group>.pt-section[data-focused=true]>summary.pt-focused-heading{margin:0;padding:0 var(--edge) 0 calc(var(--axis) - 9px);height:34px;min-height:34px;border-radius:0}
-    .tree-scroll .project-group>.project-filter-empty{margin-left:calc(var(--edge) + 16px)}
-    /* 项目行操作按钮参与弹性流并在悬停/聚焦时从零宽展开，避免与左侧状态快筛胶囊重叠 */
+    /* 项目行操作按钮参与弹性流并在悬停/聚焦时从零宽展开，避免窄栏下与项目名和计数重叠 */
     .tree-scroll .project-group>summary>.tree-actions{position:static;right:auto;top:auto;transform:none;margin-left:auto;padding-left:0;margin-right:0;flex:none;max-width:0;overflow:hidden;transition:max-width 160ms var(--pt-ease),padding-left 160ms var(--pt-ease),margin-right 160ms var(--pt-ease)}
     .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:60px;padding-left:6px;margin-right:4px;overflow:visible}
-    .project-group .project-status-filters{display:inline-flex;align-items:center;gap:3px;flex:none;margin-left:0;transition:opacity 140ms ease,max-width 160ms var(--pt-ease),margin-left 160ms var(--pt-ease)}
-    .project-status-filters[data-has-active=false]{max-width:0;overflow:hidden;opacity:0;pointer-events:none}
-    .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{max-width:220px;margin-left:6px;overflow:visible;opacity:1;pointer-events:auto}
-    .psf-chip{display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 5px;border-radius:6px;border:1px solid color-mix(in srgb,var(--border) ${theme.isDark ? '80%' : '88%'},transparent);background:transparent;font-size:10px;line-height:1;font-weight:500;color:var(--muted);white-space:nowrap}
-    .psf-chip[data-has-count=false][aria-pressed=false]{opacity:.62;border-color:color-mix(in srgb,var(--border) 58%,transparent)}
-    .psf-chip[data-has-count=true][aria-pressed=false]{opacity:1;color:color-mix(in srgb,var(--text) 84%,var(--muted))}
-    .psf-chip[aria-pressed=false]:hover{opacity:1;color:var(--text);border-color:var(--border-strong);background:var(--pt-hover)}
-    .psf-chip[aria-pressed=true]{opacity:1;font-weight:600;color:var(--pill-text,var(--pt-accent));background:color-mix(in srgb,var(--status-color,var(--pt-accent)) ${theme.isDark ? '19%' : '11%'},var(--pt-paper));border-color:color-mix(in srgb,var(--status-color,var(--pt-accent)) ${theme.isDark ? '58%' : '50%'},transparent)}
-    .psf-chip[data-state=idle][aria-pressed=true]{color:var(--text);background:color-mix(in srgb,var(--muted) ${theme.isDark ? '22%' : '13%'},var(--pt-paper));border-color:color-mix(in srgb,var(--muted) ${theme.isDark ? '62%' : '54%'},transparent)}
-    .psf-check-badge{display:inline-flex;align-items:center;justify-content:center;width:11px;height:11px;border-radius:3px;flex:none;background:var(--status-color,var(--pt-accent));color:${theme.isDark ? '#0f172a' : '#ffffff'}}
-    .psf-clear-btn{width:18px;padding:0;justify-content:center;border-color:transparent;color:var(--muted)}
-    .psf-clear-btn:hover{color:var(--pt-danger);background:color-mix(in srgb,var(--pt-danger) 10%,transparent)}
-    .psf-dot{width:5.5px;height:5.5px;border-radius:50%;flex:none;background:var(--status-color,var(--muted))}
-    .psf-dot[data-hollow=true]{background:transparent!important;border:1.4px solid var(--status-color,var(--muted));box-shadow:none}
-    .psf-dot-attention{background:linear-gradient(135deg,var(--pt-accent),var(--pt-success))}
-    .psf-num{font-size:10px;line-height:1;opacity:.88}
-    .psf-more-btn{min-width:19px;padding:0 3px;justify-content:center;gap:2px}
-    .psf-more-btn .psf-caret{opacity:.76;transition:transform 120ms ease}
-    .psf-more-btn[aria-expanded=true] .psf-caret{transform:rotate(180deg);opacity:1}
-    .project-filter-empty{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:4px var(--edge);padding:6px 10px;border-radius:8px;background:var(--pt-hover);color:var(--pt-muted);font-size:12px}
-    .project-filter-empty button{flex:none;padding:3px 8px;font-size:11.5px;border-radius:6px;color:var(--pt-accent);font-weight:550}
-    .project-filter-empty button:hover{background:var(--pt-active-bg)}
     /* 会话行：选中背景与文字对齐分离计算，统一右时间列 */
     .tree-session{--row-left:var(--inset);--text-x:var(--session-x);position:relative;display:flex;align-items:center;justify-content:space-between;height:var(--rh);min-height:var(--rh);width:calc(100% - var(--row-left) - var(--inset));margin:0 var(--inset) 0 var(--row-left);padding:0 calc(var(--edge) - var(--inset)) 0 calc(var(--text-x) - var(--row-left));border:0;border-radius:7px;background:transparent;color:var(--pt-text);font-size:13px;line-height:1.4;text-align:left;gap:9px;box-shadow:none;transition:background .14s ease,color .14s ease,box-shadow .14s ease}
     .tree-session:hover{background:var(--pt-hover);border-color:transparent;color:var(--pt-ink)}
@@ -2617,21 +2592,7 @@ function sidebarCss(
     .tree-panel>.status{min-height:0;padding:0 10px;font-size:10.5px;position:absolute;left:0;right:0;bottom:8px;pointer-events:none;text-align:center;color:var(--pt-muted)}
     .sidebar-tree[data-multi-select=true] .tree-panel>.status{bottom:calc(var(--selection-bar-h,76px) + 14px)}
     .tree-panel>.status:empty{display:none}
-    /* Finder 7 色菜单、项目状态菜单、图标选择器与 Quick Move 弹层 */
-    .project-status-menu{position:fixed;z-index:30;min-width:196px;max-width:240px;padding:5px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);border-radius:11px;box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:1px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
-    .psf-menu-header{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:2px 6px 4px 8px;font-size:10.5px;color:var(--pt-muted);user-select:none}
-    .psf-menu-clear-link{padding:2px 6px;border:0;border-radius:4px;background:transparent;color:var(--pt-accent);font-size:10.5px;line-height:1.2}
-    .psf-menu-clear-link:hover{background:var(--pt-active-bg);color:var(--pt-accent)}
-    .psf-menu-item{display:flex;align-items:center;gap:6px;width:100%;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--pt-ink);font-size:12px;text-align:left;justify-content:flex-start}
-    .psf-menu-item:hover,.psf-menu-item:focus-visible{background:var(--pt-hover);color:var(--pt-ink)}
-    .psf-menu-item[aria-checked=true]{background:var(--pt-active-bg);color:var(--pt-active-fg);font-weight:550}
-    .psf-menu-item[data-empty=true]:not([aria-checked=true]){color:var(--pt-muted);opacity:.72}
-    .psf-menu-box{width:13px;height:13px;border-radius:3.5px;border:1.3px solid color-mix(in srgb,var(--border-strong) 92%,transparent);display:inline-flex;align-items:center;justify-content:center;flex:none;background:transparent;color:transparent}
-    .psf-menu-item[aria-checked=true] .psf-menu-box{border-color:var(--status-color,var(--pt-accent));background:var(--status-color,var(--pt-accent));color:#ffffff}
-    .psf-menu-item[data-project-status-preset][aria-checked=true] .psf-menu-box{border-color:var(--pt-accent);background:var(--pt-accent);color:#ffffff}
-    .psf-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .psf-menu-count{flex:none;font-size:11px;color:var(--pt-muted);min-width:14px;text-align:right}
-    .psf-menu-sep{height:1px;margin:3px 6px;background:var(--pt-line)}
+    /* Finder 7 色菜单、图标选择器与 Quick Move 弹层 */
     .folder-action-menu{position:fixed;z-index:35;width:204px;padding:6px;border-radius:11px;background:var(--pt-pop-bg);border:1px solid var(--pt-pop-bd);box-shadow:var(--pt-pop-shadow);display:flex;flex-direction:column;gap:1px;animation:pt-appear 140ms var(--pt-ease);pointer-events:auto}
     .folder-color-strip{display:flex;align-items:center;justify-content:space-between;padding:4px 5px 6px}
     .folder-menu-sep{height:1px;margin:3px 6px;background:var(--pt-line)}
@@ -2698,11 +2659,7 @@ function sidebarCss(
     .qm-item-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .qm-item-tag{font-size:10px;color:var(--pt-light);flex:none;margin-left:auto}
     .qm-empty{padding:10px 8px;font-size:11.5px;color:var(--pt-muted);text-align:center}
-    /* 响应式：按容器宽度逐级收紧间距与状态胶囊文字，确保窄栏项目行/分区行按钮零重叠 */
-    @container sidebar-tree (max-width: 395px){
-      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip:not([data-other-multi=true]) .psf-label{display:none}
-      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip:not([data-other-multi=true]):not(.psf-clear-btn){min-width:18px;padding:0 4px;justify-content:center}
-    }
+    /* 响应式：按容器宽度逐级收紧间距与操作区尺寸，确保窄栏项目行/分区行按钮零重叠 */
     @container sidebar-tree (max-width: 355px){
       .tree-panel{--edge:14px;--inset:8px;--title-x:38px;--base-title-x:38px;--pg-indent:14px;--step:8px;--deep-step:10px}
       .pt-view{gap:11px}
@@ -2710,10 +2667,6 @@ function sidebarCss(
       .pt-divider{margin-inline:3px}
       .pt-state{padding:0 4px}
       .tree-scroll .pt-section>summary .folder-name{font-size:13px}
-      .project-group .project-status-filters{gap:2px}
-      .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{margin-left:5px}
-      .psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}
-      .psf-chip[data-project-status-btn][aria-pressed=false]{min-width:18px;padding:0 4px;justify-content:center}
       .tree-scroll .project-group>summary>.tree-actions{gap:1px}
       .tree-scroll .project-group>summary>.tree-actions button{width:22px;height:22px;min-width:22px}
       .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:54px;padding-left:5px;margin-right:3px}
@@ -2734,36 +2687,19 @@ function sidebarCss(
       .tree-scroll .project-group>summary:hover>.count,.tree-scroll .project-group>summary:focus-within>.count{display:none}
       .tree-scroll .project-group>summary>.tree-actions button{width:20px;height:20px;min-width:20px}
       .tree-scroll .project-group>summary:hover>.tree-actions,.tree-scroll .project-group>summary:focus-within>.tree-actions{max-width:48px;padding-left:4px;margin-right:2px}
-      .psf-chip:not([data-other-multi=true]) .psf-label{display:none}
-      .psf-chip:not([data-other-multi=true]):not(.psf-clear-btn){min-width:17px;padding:0 3px;justify-content:center;gap:2px}
-      .psf-more-btn{min-width:17px;padding:0 3px;gap:1.5px}
-      .psf-clear-btn{width:17px}
     }
     .sidebar-tree[data-width-tier=xs] .tree-panel{--edge:10px;--inset:6px;--title-x:32px;--base-title-x:32px;--pg-indent:10px;--step:6px;--deep-step:6px}
-    .sidebar-tree[data-width-tier=xs] .tree-session .pt-right:not(.running):not(.pt-status-live),.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip,.sidebar-tree[data-width-tier=xs] .psf-chip .psf-label{display:none}
+    .sidebar-tree[data-width-tier=xs] .tree-session .pt-right:not(.running):not(.pt-status-live),.sidebar-tree[data-width-tier=xs] .tree-session .session-mark,.sidebar-tree[data-width-tier=xs] .tree-session .tag,.sidebar-tree[data-width-tier=xs] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=sm] .tree-session .session-mark,.sidebar-tree[data-width-tier=sm] .tree-session .tag,.sidebar-tree[data-width-tier=sm] .tree-session .fork-wt-chip{display:none}
     .sidebar-tree[data-width-tier=md] .tree-session .session-mark,.sidebar-tree[data-width-tier=md] .tree-session .tag{display:none}
     @container sidebar-tree (min-width: 300px) and (max-width: 379px){.tree-session .session-mark,.tree-session .tag{display:none}}
     @container sidebar-tree (min-width: 220px) and (max-width: 299px){.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip{display:none}}
-    @container sidebar-tree (max-width: 245px){
-      .psf-chip[data-project-status-btn][aria-pressed=false] .psf-label{display:none}
-      .psf-chip[data-project-status-btn][aria-pressed=false]{padding:0 3px}
-      .project-status-filters:not([data-selected-count="0"]):not([data-selected-count="1"]) .psf-chip .psf-num{display:none}
-      .tree-scroll .project-group>summary:hover .project-status-filters,.tree-scroll .project-group>summary:focus-within .project-status-filters,.project-status-filters[data-has-active=true],.project-status-filters[data-menu-open=true]{margin-left:4px}
-    }
     @container sidebar-tree (max-width: 219px){
-      .tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.psf-chip .psf-label,.psf-chip .psf-num,.pt-actions [data-tree-action="add-project"]{display:none}
+      .tree-session .pt-right:not(.running):not(.pt-status-live),.tree-session .session-mark,.tree-session .tag,.tree-session .fork-wt-chip,.pt-actions [data-tree-action="add-project"]{display:none}
       .pt-view{gap:8px}
       .pt-state{padding:0 5px;gap:3px}
       .pt-state>span:not(.pt-sdot):not(.n){display:none}
       .pt-state .n{display:inline}
-      .project-group .project-status-filters{gap:1.5px}
-      .psf-chip{height:16px;padding:0 2.5px;font-size:9.5px}
-      .psf-chip:not(.psf-clear-btn){min-width:15px}
-      .psf-check-badge{width:10px;height:10px}
-      .psf-more-btn{min-width:16px;padding:0 2.5px;gap:1px}
-      .psf-more-btn .psf-caret{width:8px;height:8px}
-      .psf-clear-btn{width:15px}
       .project-group .project-icon-trigger{width:18px;height:18px;margin-right:calc(var(--title-x) - var(--axis) - 9px)}
       .tree-scroll .project-group>summary>.project-name{min-width:14px}
       .tree-scroll .project-group>summary>.tree-actions button{width:19px;height:19px;min-width:19px}
@@ -3104,11 +3040,6 @@ export class SidebarSwitcherController {
   private headerMenuAnchor: HTMLElement | null = null;
   private hostFooterHasSettings = false;
   private lastHeaderSig = '';
-  private projectStatusFilters = new Map<string, Set<ProjectQuickStatusKey>>();
-  private projectStatusOpenStates = new Map<string, { projectOpen: boolean | undefined; closedFolders: Set<string>; ungroupedClosed: boolean }>();
-  private projectStatusMenuProjectKey: string | null = null;
-  private projectStatusMenuAnchorRect: { left: number; right: number; top: number; bottom: number } | null = null;
-  private lastProjectStatusMenuHtml = '';
   private lastSmartTilesHtml = '';
   private folderActionMenuState: { folderId: string; anchorRect: { left: number; right: number; top: number; bottom: number } | null } | null = null;
   private lastFolderActionMenuHtml = '';
@@ -3170,7 +3101,6 @@ export class SidebarSwitcherController {
       if (this.resizeThrottleTimer === null) {
         this.hideNativeRowTooltip();
         this.closeHeaderMenu(false);
-        this.closeProjectStatusMenu(false);
         this.closeFolderActionMenu(false);
         this.closeIconPicker(false);
         this.syncSidebarTreeGeometry();
@@ -3180,7 +3110,6 @@ export class SidebarSwitcherController {
             this.resizeThrottlePending = false;
             this.hideNativeRowTooltip();
             this.closeHeaderMenu(false);
-            this.closeProjectStatusMenu(false);
             this.closeFolderActionMenu(false);
             this.closeIconPicker(false);
             this.syncSidebarTreeGeometry();
@@ -3243,7 +3172,6 @@ export class SidebarSwitcherController {
         this.listen(scrollBox, 'scroll', () => {
           this.hideReadout();
           if (this.headerMenuKind) this.closeHeaderMenu(false);
-          if (this.projectStatusMenuProjectKey) this.closeProjectStatusMenu(false);
           if (this.folderActionMenuState) this.closeFolderActionMenu(false);
           if (this.iconPickerState) this.closeIconPicker(false);
         }, { passive: true }, id);
@@ -3274,7 +3202,6 @@ export class SidebarSwitcherController {
     if (id === SIDEBAR_TREE_HOST_ID) {
       if (this.treePointerReleaseTimer !== null) clearTimeout(this.treePointerReleaseTimer);
       this.treePointerReleaseTimer = null; this.treePointerActive = false; this.treeRenderPending = false; this.lastTreeHtml = '';
-      this.projectStatusMenuProjectKey = null; this.projectStatusMenuAnchorRect = null; this.lastProjectStatusMenuHtml = '';
       this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.lastSmartTilesHtml = '';
       this.headerMenuKind = null; this.optionsSubmenu = null; this.headerMenuAnchor = null; this.lastHeaderSig = '';
       this.quickMoveState = null; this.iconPickerState = null;
@@ -3666,32 +3593,6 @@ export class SidebarSwitcherController {
       }
       this.projectOpen = nextProjectOpen;
       this.ungroupedClosed = nextUngroupedClosed;
-      const nextStatusFilters = new Map<string, Set<ProjectQuickStatusKey>>();
-      for (const [key, filterSet] of this.projectStatusFilters) {
-        const targetKey = canonical(key);
-        const merged = nextStatusFilters.get(targetKey) ?? new Set<ProjectQuickStatusKey>();
-        for (const item of filterSet) merged.add(item);
-        if (merged.size) nextStatusFilters.set(targetKey, merged);
-      }
-      this.projectStatusFilters = nextStatusFilters;
-      const nextStatusOpenStates = new Map<string, { projectOpen: boolean | undefined; closedFolders: Set<string>; ungroupedClosed: boolean }>();
-      for (const [key, state] of this.projectStatusOpenStates) {
-        const targetKey = canonical(key);
-        const existing = nextStatusOpenStates.get(targetKey);
-        if (!existing) {
-          nextStatusOpenStates.set(targetKey, {
-            projectOpen: state.projectOpen,
-            closedFolders: new Set(state.closedFolders),
-            ungroupedClosed: state.ungroupedClosed
-          });
-        } else {
-          // 合并多条旧别名恢复态，不因遍历顺序覆盖已保存的折叠集合
-          for (const fid of state.closedFolders) existing.closedFolders.add(fid);
-          if (existing.projectOpen === undefined) existing.projectOpen = state.projectOpen;
-        }
-      }
-      this.projectStatusOpenStates = nextStatusOpenStates;
-      if (this.projectStatusMenuProjectKey) this.projectStatusMenuProjectKey = canonical(this.projectStatusMenuProjectKey);
       if (this.projectScope && this.projectScope !== 'all') this.projectScope = canonical(this.projectScope);
       if (this.focusedFolder) this.focusedFolder = { ...this.focusedFolder, projectKey: canonical(this.focusedFolder.projectKey) };
       if (this.focusOrigin?.projectScope && this.focusOrigin.projectScope !== 'all') {
@@ -3723,14 +3624,11 @@ export class SidebarSwitcherController {
     }
     let foldStateHydrated = false;
     const baseClosedFolders = this.treeFilterOpenState?.closedFolders ?? this.closedFolders;
-    const canonicalProjectKey = this.canonicalProject();
     for (const folder of this.data.taxonomy?.folders ?? []) {
       if (!this.knownFolders.has(folder.id)) {
         this.knownFolders.add(folder.id);
         if (folder.collapsed) {
           baseClosedFolders.add(folder.id);
-          const statusSnap = this.projectStatusOpenStates.get(canonicalProjectKey(folder.projectKey));
-          if (statusSnap) statusSnap.closedFolders.add(folder.id);
           foldStateHydrated = true;
         }
       }
@@ -3902,7 +3800,6 @@ export class SidebarSwitcherController {
     this.focusedFolder = null;
     this.focusOrigin = null;
     this.closeHeaderMenu(false);
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeIconPicker(false);
     this.hideReadout();
@@ -3918,7 +3815,6 @@ export class SidebarSwitcherController {
     const prevMode = this.sidebarViewMode;
     this.sidebarViewMode = mode; this.viewModeExplicit = true;
     this.closeHeaderMenu(false);
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeQuickMove(false);
     this.closeIconPicker(false);
@@ -4345,7 +4241,6 @@ export class SidebarSwitcherController {
   triggerAddProject(): boolean {
     if (this.disposed) return false;
     this.closeHeaderMenu(false);
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeQuickMove(false);
     this.closeIconPicker(false);
@@ -4516,21 +4411,6 @@ export class SidebarSwitcherController {
     const closedFolders = new Set(base.closedFolders);
     const ungroupedClosed = new Set(base.ungroupedClosed);
     const projectOpen = new Map(base.projectOpen);
-    if (this.projectStatusOpenStates.size > 0) {
-      const canonical = this.canonicalProject();
-      const folders = this.taxonomy()?.folders ?? [];
-      for (const [projectKey, snap] of this.projectStatusOpenStates) {
-        if (snap.projectOpen === undefined) projectOpen.delete(projectKey);
-        else projectOpen.set(projectKey, snap.projectOpen);
-        if (snap.ungroupedClosed) ungroupedClosed.add(projectKey);
-        else ungroupedClosed.delete(projectKey);
-        for (const folder of folders) {
-          if (canonical(folder.projectKey) !== projectKey) continue;
-          if (snap.closedFolders.has(folder.id)) closedFolders.add(folder.id);
-          else closedFolders.delete(folder.id);
-        }
-      }
-    }
     return { closedFolders, ungroupedClosed, projectOpen };
   }
 
@@ -4564,13 +4444,8 @@ export class SidebarSwitcherController {
     } catch { /* 忽略本地存储写入异常 */ }
   }
 
-  private isTemporaryFilterFoldContext(projectKey?: string): boolean {
-    if (this.treeFilterOpenState !== null) return true;
-    if (projectKey) {
-      const canonicalKey = this.canonicalProject()(projectKey);
-      if (this.projectStatusOpenStates.has(canonicalKey)) return true;
-    }
-    return false;
+  private isTemporaryFilterFoldContext(): boolean {
+    return this.treeFilterOpenState !== null;
   }
 
   private schedulePersistFoldersCollapsed(updates: Record<string, boolean>, immediate = false): void {
@@ -4639,7 +4514,7 @@ export class SidebarSwitcherController {
     const panel = root?.querySelector<HTMLElement>('.tree-panel');
     const readout = root?.querySelector<HTMLElement>('.pt-readout');
     if (!root || !panel || !readout) return;
-    if (this.headerMenuKind || this.folderActionMenuState || this.projectStatusMenuProjectKey || this.iconPickerState || this.quickMoveState) {
+    if (this.headerMenuKind || this.folderActionMenuState || this.iconPickerState || this.quickMoveState) {
       readout.hidden = true;
       return;
     }
@@ -4722,6 +4597,10 @@ export class SidebarSwitcherController {
       else if (PROJECT_STATUS_ORDER.includes(raw as ProjectQuickStatusKey)) out.add(raw as ProjectQuickStatusKey);
     }
     return out;
+  }
+
+  private isAttentionPresetActive(selected: ReadonlySet<ProjectQuickStatusKey>): boolean {
+    return selected.size === PROJECT_ATTENTION_KEYS.length && PROJECT_ATTENTION_KEYS.every((key) => selected.has(key));
   }
 
   private hasActiveTreeFilter(): boolean {
@@ -4845,8 +4724,6 @@ export class SidebarSwitcherController {
     this.treeTimeFilter = '';
     this.treeFilterOpen = false;
     this.treeFilterOpenState = null;
-    this.projectStatusFilters.clear();
-    this.projectStatusOpenStates.clear();
     this.closedFolders = authoritative.closedFolders;
     this.ungroupedClosed = authoritative.ungroupedClosed;
     this.projectOpen = authoritative.projectOpen;
@@ -4857,255 +4734,6 @@ export class SidebarSwitcherController {
     this.applyTreePanelAttributes();
     this.lastTreeHtml = '';
     this.renderSidebarTree();
-  }
-
-  /** 读取指定项目的已选快速状态筛选列表（按固定规范顺序返回，支持项目别名归一化）。 */
-  getProjectStatusFilters(projectKey: string): ProjectQuickStatusKey[] {
-    const canonical = this.canonicalProject();
-    const selected = this.projectStatusFilters.get(canonical(projectKey));
-    return selected?.size ? PROJECT_STATUS_ORDER.filter((key) => selected.has(key)) : [];
-  }
-
-  /** 读取指定项目当前快速状态筛选摘要（空返回 ''，单项返回该键，多项返回逗号拼接）。 */
-  getProjectStatusFilter(projectKey: string): string {
-    return this.getProjectStatusFilters(projectKey).join(',');
-  }
-
-  /** 在多选集合中切换单个状态的勾选/取消；首次激活时自动展开该项目，全部清空时还原折叠偏好。 */
-  toggleProjectStatusFilter(projectKey: string, statusKey: ProjectQuickStatusKey): void {
-    if (this.disposed) return;
-    const canonical = this.canonicalProject();
-    const key = canonical(projectKey);
-    const next = new Set(this.projectStatusFilters.get(key));
-    if (next.has(statusKey)) next.delete(statusKey);
-    else next.add(statusKey);
-    this.setProjectStatusFilter(key, next);
-  }
-
-  /** 设置或清除单个项目的快速状态筛选集合（支持单键、多选数组/集合、attention 预设或空值清除）。 */
-  setProjectStatusFilter(projectKey: string, filter: ProjectQuickStatusFilter): void {
-    if (this.disposed) return;
-    const canonical = this.canonicalProject();
-    const key = canonical(projectKey);
-    const previous = this.projectStatusFilters.get(key);
-    const next = normalizeProjectStatusFilterSet(filter);
-    const same = (previous?.size ?? 0) === next.size && [...next].every((item) => previous?.has(item));
-    if (same) return;
-    if (next.size) {
-      if (!previous?.size) this.captureProjectOpenState(key);
-      this.projectStatusFilters.set(key, next);
-      this.expandProjectForStatusFilter(key, canonical);
-    } else {
-      this.projectStatusFilters.delete(key);
-      this.restoreProjectOpenState(key);
-    }
-    this.lastTreeHtml = '';
-    this.renderSidebarTree();
-  }
-
-  private captureProjectOpenState(projectKey: string): void {
-    if (this.treeFilterOpenState || this.projectStatusOpenStates.has(projectKey)) return;
-    const canonical = this.canonicalProject();
-    const closedFolders = new Set<string>();
-    for (const folder of this.taxonomy()?.folders ?? []) {
-      if (canonical(folder.projectKey) === projectKey && this.closedFolders.has(folder.id)) closedFolders.add(folder.id);
-    }
-    this.projectStatusOpenStates.set(projectKey, {
-      projectOpen: this.projectOpen.has(projectKey) ? this.projectOpen.get(projectKey) : undefined,
-      closedFolders,
-      ungroupedClosed: this.ungroupedClosed.has(projectKey),
-    });
-  }
-
-  private expandProjectForStatusFilter(projectKey: string, canonical: (key: string) => string): void {
-    this.projectOpen.set(projectKey, true);
-    this.ungroupedClosed.delete(projectKey);
-    for (const folder of this.taxonomy()?.folders ?? []) {
-      if (canonical(folder.projectKey) === projectKey) this.closedFolders.delete(folder.id);
-    }
-  }
-
-  private restoreProjectOpenState(projectKey: string): void {
-    const snapshot = this.projectStatusOpenStates.get(projectKey);
-    if (!snapshot) return;
-    this.projectStatusOpenStates.delete(projectKey);
-    const targetProjectOpen = this.treeFilterOpenState?.projectOpen ?? this.projectOpen;
-    const targetUngroupedClosed = this.treeFilterOpenState?.ungroupedClosed ?? this.ungroupedClosed;
-    const targetClosedFolders = this.treeFilterOpenState?.closedFolders ?? this.closedFolders;
-    if (snapshot.projectOpen === undefined) targetProjectOpen.delete(projectKey);
-    else targetProjectOpen.set(projectKey, snapshot.projectOpen);
-    if (snapshot.ungroupedClosed) targetUngroupedClosed.add(projectKey);
-    else targetUngroupedClosed.delete(projectKey);
-    const canonical = this.canonicalProject();
-    for (const folder of this.taxonomy()?.folders ?? []) {
-      if (canonical(folder.projectKey) !== projectKey) continue;
-      if (snapshot.closedFolders.has(folder.id)) targetClosedFolders.add(folder.id);
-      else targetClosedFolders.delete(folder.id);
-    }
-  }
-
-  private projectStatusFilterLabel(filter: ProjectQuickStatusKey): string {
-    const labels: Record<ProjectQuickStatusKey, string> = {
-      unread_done: cdpT('未读', 'Unread'),
-      running: cdpT('运行中', 'Running'),
-      waiting: cdpT('待处理', 'Waiting'),
-      issue: cdpT('异常', 'Issue'),
-      idle: cdpT('已读', 'Read'),
-    };
-    return labels[filter];
-  }
-
-  private projectStatusFiltersSummary(selected: ReadonlySet<ProjectQuickStatusKey>): string {
-    return PROJECT_STATUS_ORDER.filter((key) => selected.has(key)).map((key) => this.projectStatusFilterLabel(key)).join(' / ');
-  }
-
-  private isAttentionPresetActive(selected: ReadonlySet<ProjectQuickStatusKey>): boolean {
-    return selected.size === PROJECT_ATTENTION_KEYS.length && PROJECT_ATTENTION_KEYS.every((key) => selected.has(key));
-  }
-
-  private projectStatusFiltersHtml(group: SidebarProjectGroup, counts: ProjectStatusCounts, selected: ReadonlySet<ProjectQuickStatusKey>): string {
-    const key = escapeHtml(group.projectKey);
-    const unreadLabel = cdpT('未读', 'Unread');
-    const runningLabel = cdpT('运行中', 'Running');
-    const unreadActive = selected.has('unread_done');
-    const runningActive = selected.has('running');
-    const checkBadge = `<span class="psf-check-badge" aria-hidden="true">${spaceIcon('check', 8)}</span>`;
-    const unreadTip = unreadActive
-      ? cdpT(`已勾选：未读（${counts.unread_done}）· 点击取消（支持多选叠加）`, `Selected: Unread (${counts.unread_done}) · Click to uncheck (multi-select)`)
-      : cdpT(`勾选筛选：未读（${counts.unread_done}）· 支持与运行中及其他状态多选`, `Check to filter Unread (${counts.unread_done}) · Multi-select supported`);
-    const runningTip = runningActive
-      ? cdpT(`已勾选：运行中（${counts.running}）· 点击取消（支持多选叠加）`, `Selected: Running (${counts.running}) · Click to uncheck (multi-select)`)
-      : cdpT(`勾选筛选：运行中（${counts.running}）· 支持与未读及其他状态多选`, `Check to filter Running (${counts.running}) · Multi-select supported`);
-    const selectedOthers = PROJECT_OTHER_KEYS.filter((item) => selected.has(item));
-    const isOtherActive = selectedOthers.length > 0;
-    const singleOther = selectedOthers.length === 1 ? selectedOthers[0] : null;
-    const otherUrgentCount = counts.waiting + counts.issue;
-    const alertKind = !isOtherActive && counts.issue > 0 ? 'error' : !isOtherActive && counts.waiting > 0 ? 'waiting' : '';
-    const isMenuOpen = this.projectStatusMenuProjectKey === group.projectKey;
-    const activeOtherState = singleOther === 'waiting' ? 'waiting_input' : singleOther === 'issue' ? 'error' : singleOther === 'idle' ? 'idle' : '';
-    const activeOtherCount = singleOther === 'waiting' ? counts.waiting
-      : singleOther === 'issue' ? counts.issue
-      : singleOther === 'idle' ? counts.idle : 0;
-    const moreInner = isOtherActive
-      ? singleOther
-        ? `${checkBadge}<span class="psf-label">${escapeHtml(this.projectStatusFilterLabel(singleOther))}</span>${activeOtherCount > 0 ? `<span class="psf-num">${formatCompactCount(activeOtherCount)}</span>` : ''}${spaceIcon('arrowDown', 10, 'psf-caret')}`
-        : `${checkBadge}<span class="psf-label">+${selectedOthers.length}</span>${spaceIcon('arrowDown', 10, 'psf-caret')}`
-      : alertKind
-        ? `<span class="psf-dot" data-state="${alertKind === 'error' ? 'error' : 'waiting_input'}"></span><span class="psf-num">${formatCompactCount(otherUrgentCount)}</span>${spaceIcon('arrowDown', 10, 'psf-caret')}`
-        : spaceIcon('arrowDown', 10, 'psf-caret');
-    const selectedOtherNames = selectedOthers.map((item) => this.projectStatusFilterLabel(item)).join('、');
-    const moreTip = isOtherActive
-      ? cdpT(`已多选其他状态：${selectedOtherNames} · 点击继续勾选或取消`, `Selected other states: ${selectedOtherNames} · Click to adjust`)
-      : otherUrgentCount > 0
-        ? cdpT(`更多状态多选（待处理 ${counts.waiting} · 异常/停滞 ${counts.issue} · 已读 ${counts.idle}）`, `More states (multi-select · Waiting ${counts.waiting} · Issue ${counts.issue} · Read ${counts.idle})`)
-        : cdpT(`更多状态多选（需关注 ${counts.attention} · 已读 ${counts.idle}）`, `More status filters (multi-select · Attention ${counts.attention} · Read ${counts.idle})`);
-    const showQuickClear = selected.size >= 2 || isOtherActive;
-    const clearTip = escapeHtml(cdpT(`清空已选状态（${this.projectStatusFiltersSummary(selected)}）`, `Clear selected filters (${this.projectStatusFiltersSummary(selected)})`));
-    return `<span class="project-status-filters" role="group" data-has-active="${selected.size > 0}" data-selected-count="${selected.size}" data-menu-open="${isMenuOpen}" aria-label="${escapeHtml(cdpT(`${group.label} 多选状态快筛`, `${group.label} multi-select status filters`))}">`
-      + `<button type="button" class="psf-chip" data-project-status-btn="unread_done" data-project="${key}" data-state="unread_done" data-has-count="${counts.unread_done > 0}" aria-pressed="${unreadActive}" aria-label="${escapeHtml(unreadTip)}" title="${escapeHtml(unreadTip)}">${unreadActive ? checkBadge : '<span class="psf-dot" data-state="unread_done"></span>'}<span class="psf-label">${escapeHtml(unreadLabel)}</span>${counts.unread_done > 0 ? `<span class="psf-num">${formatCompactCount(counts.unread_done)}</span>` : ''}</button>`
-      + `<button type="button" class="psf-chip" data-project-status-btn="running" data-project="${key}" data-state="running" data-has-count="${counts.running > 0}" aria-pressed="${runningActive}" aria-label="${escapeHtml(runningTip)}" title="${escapeHtml(runningTip)}">${runningActive ? checkBadge : `<span class="psf-dot" data-state="running" data-pulse="${counts.running > 0}"></span>`}<span class="psf-label">${escapeHtml(runningLabel)}</span>${counts.running > 0 ? `<span class="psf-num">${formatCompactCount(counts.running)}</span>` : ''}</button>`
-      + `<button type="button" class="psf-chip psf-more-btn" data-project-status-more="${key}" data-project="${key}"${activeOtherState ? ` data-state="${activeOtherState}"` : ''}${selectedOthers.length >= 2 ? ' data-other-multi="true"' : ''} data-other-active="${isOtherActive}" data-alert-kind="${alertKind}" aria-haspopup="menu" aria-expanded="${isMenuOpen}" aria-pressed="${isOtherActive}" aria-label="${escapeHtml(moreTip)}" title="${escapeHtml(moreTip)}">${moreInner}</button>`
-      + (showQuickClear ? `<button type="button" class="psf-chip psf-clear-btn" data-project-status-clear="${key}" aria-label="${clearTip}" title="${clearTip}">${spaceIcon('close', 9)}</button>` : '')
-      + `</span>`;
-  }
-
-  private renderProjectStatusMenu(groups: readonly SidebarProjectGroup[], countsByProject: Map<string, ProjectStatusCounts>): void {
-    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
-    const section = root?.querySelector<HTMLElement>('.sidebar-tree');
-    if (!root || !section) return;
-    const openKey = this.projectStatusMenuProjectKey;
-    if (!openKey || this.sidebarViewMode !== 'tree') {
-      root.querySelector('.project-status-menu')?.remove();
-      this.projectStatusMenuProjectKey = null;
-      this.projectStatusMenuAnchorRect = null;
-      this.lastProjectStatusMenuHtml = '';
-      return;
-    }
-    const group = groups.find((item) => item.projectKey === openKey);
-    const counts = countsByProject.get(openKey);
-    if (!group || !counts) { this.closeProjectStatusMenu(false); return; }
-    const selected = this.projectStatusFilters.get(openKey) ?? new Set<ProjectQuickStatusKey>();
-    const attentionActive = this.isAttentionPresetActive(selected);
-    const key = escapeHtml(openKey);
-    const checkSvg = spaceIcon('check', 9);
-    const item = (value: ProjectQuickStatusKey, label: string, count: number, dotHtml: string, stateAttr: string) => {
-      const checked = selected.has(value);
-      const countTip = count > 999 ? ` title="${escapeHtml(cdpT(`共 ${count} 条`, `${count} total`))}"` : '';
-      return `<button type="button" class="psf-menu-item" role="menuitemcheckbox" aria-checked="${checked}" data-project-status-toggle="${value}" data-project="${key}" data-state="${stateAttr}" data-empty="${count === 0}"><span class="psf-menu-box" aria-hidden="true">${checked ? checkSvg : ''}</span>${dotHtml}<span class="psf-menu-label">${escapeHtml(label)}</span><span class="psf-menu-count"${countTip}>${formatCompactCount(count)}</span></button>`;
-    };
-    const headerRight = selected.size > 0
-      ? `<button type="button" class="psf-menu-clear-link" data-project-status-clear="${key}">${escapeHtml(cdpT('清空筛选', 'Clear all'))}</button>`
-      : `<span${counts.total > 999 ? ` title="${escapeHtml(cdpT(`共 ${counts.total} 条`, `${counts.total} total`))}"` : ''}>${escapeHtml(cdpT(`全部 ${formatCompactCount(counts.total)}`, `All ${formatCompactCount(counts.total)}`))}</span>`;
-    const attentionTip = counts.attention > 999 ? ` title="${escapeHtml(cdpT(`共 ${counts.attention} 条`, `${counts.attention} total`))}"` : '';
-    const menuHtml = `<div class="psf-menu-header" role="presentation"><span>${escapeHtml(cdpT('多选状态（可叠加）', 'Multi-select states'))}</span>${headerRight}</div>`
-      + `<button type="button" class="psf-menu-item" role="menuitemcheckbox" aria-checked="${attentionActive}" data-project-status-preset="attention" data-project="${key}" data-empty="${counts.attention === 0}"><span class="psf-menu-box" aria-hidden="true">${attentionActive ? checkSvg : ''}</span><span class="psf-dot psf-dot-attention"></span><span class="psf-menu-label">${escapeHtml(cdpT('仅看需关注（非已读）', 'Needs Attention (All Active)'))}</span><span class="psf-menu-count"${attentionTip}>${formatCompactCount(counts.attention)}</span></button>`
-      + '<div class="psf-menu-sep" role="separator"></div>'
-      + item('waiting', cdpT('待输入 / 待批准', 'Waiting Input / Approval'), counts.waiting, '<span class="psf-dot" data-state="waiting_input"></span>', 'waiting_input')
-      + item('issue', cdpT('异常 / 停滞', 'Error / Stalled'), counts.issue, '<span class="psf-dot" data-state="error"></span>', 'error')
-      + item('idle', cdpT('已读', 'Read'), counts.idle, '<span class="psf-dot" data-state="idle" data-hollow="true"></span>', 'idle');
-    const activeEl = root.activeElement as HTMLElement | null;
-    const focusedToggle = activeEl?.dataset.projectStatusToggle ?? '';
-    const focusedPreset = activeEl?.dataset.projectStatusPreset ?? '';
-    let menu = root.querySelector<HTMLElement>('.project-status-menu');
-    if (!menu) {
-      menu = document.createElement('div');
-      menu.className = 'project-status-menu';
-      menu.setAttribute('role', 'menu');
-      section.appendChild(menu);
-      this.lastProjectStatusMenuHtml = '';
-    }
-    menu.dataset.project = openKey;
-    menu.setAttribute('aria-label', cdpT(`${group.label} 多选状态筛选`, `${group.label} multi-select status filter`));
-    if (menuHtml !== this.lastProjectStatusMenuHtml) {
-      menu.innerHTML = menuHtml;
-      this.lastProjectStatusMenuHtml = menuHtml;
-      if (focusedToggle) menu.querySelector<HTMLElement>(`[data-project-status-toggle="${focusedToggle}"]`)?.focus();
-      else if (focusedPreset) menu.querySelector<HTMLElement>(`[data-project-status-preset="${focusedPreset}"]`)?.focus();
-    }
-    const liveTrigger = [...root.querySelectorAll<HTMLElement>('[data-project-status-more]')].find((el) => el.dataset.projectStatusMore === openKey);
-    const rect = liveTrigger?.getBoundingClientRect?.() ?? this.projectStatusMenuAnchorRect;
-    if (rect) {
-      this.projectStatusMenuAnchorRect = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
-      const menuW = 204;
-      const menuH = 166;
-      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1200;
-      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
-      const left = Math.max(8, Math.min(rect.right - menuW, vw - menuW - 8));
-      const openAbove = rect.bottom + 4 + menuH > vh - 8 && rect.top - 4 - menuH >= 8;
-      const top = openAbove ? Math.max(8, rect.top - menuH - 4) : Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 4));
-      menu.style.left = `${Math.round(left)}px`;
-      menu.style.top = `${Math.round(top)}px`;
-    }
-  }
-
-  private toggleProjectStatusMenu(projectKey: string, trigger: HTMLElement): void {
-    const canonical = this.canonicalProject();
-    const key = canonical(projectKey);
-    if (this.projectStatusMenuProjectKey === key) {
-      this.closeProjectStatusMenu(false);
-      return;
-    }
-    const rect = trigger.getBoundingClientRect?.();
-    this.projectStatusMenuProjectKey = key;
-    this.projectStatusMenuAnchorRect = rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : null;
-    this.lastTreeHtml = '';
-    this.lastProjectStatusMenuHtml = '';
-    this.renderSidebarTree();
-  }
-
-  private closeProjectStatusMenu(restoreFocus = false): void {
-    const openKey = this.projectStatusMenuProjectKey;
-    if (!openKey) return;
-    this.projectStatusMenuProjectKey = null;
-    this.projectStatusMenuAnchorRect = null;
-    this.lastProjectStatusMenuHtml = '';
-    const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
-    root?.querySelector('.project-status-menu')?.remove();
-    const trigger = [...(root?.querySelectorAll<HTMLElement>('[data-project-status-more]') ?? [])]
-      .find((el) => el.dataset.projectStatusMore === openKey);
-    trigger?.setAttribute('aria-expanded', 'false');
-    trigger?.closest<HTMLElement>('.project-status-filters')?.setAttribute('data-menu-open', 'false');
-    if (restoreFocus) trigger?.focus();
   }
 
   private resolveProjectStyle(projectKey: string): { icon: string; rawColor: string; color: string } {
@@ -5185,29 +4813,19 @@ export class SidebarSwitcherController {
       ? baseGroups.filter((g) => g.projectKey === this.focusedFolder!.projectKey)
       : (isSingleProject ? baseGroups.filter((g) => g.projectKey === effectiveScope) : baseGroups);
 
-    const countsByProject = new Map<string, ProjectStatusCounts>();
     let matchedTotalSessions = 0;
     const groupChunks: string[] = [];
     const useFlatList = this.treeLayoutMode === 'list' && !this.focusedFolder;
     const flatSessions: RankedSwitcherSession[] = [];
     const flatSeenIds = new Set<string>();
-    let flatProjEmptyFallback: { projectKey: string; summary: string } | null = null;
+    const hasStatusFilter = activeStatusSet.size > 0;
 
     for (const group of scopedGroups) {
       const rawGroup = rawGroups.find((g) => g.projectKey === group.projectKey) ?? group;
-      const counts = countProjectSessionsByStatus(group.tree);
-      countsByProject.set(group.projectKey, counts);
-      const projSelected = this.projectStatusFilters.get(group.projectKey) ?? new Set<ProjectQuickStatusKey>();
-      const effectiveProjectFilter = new Set<ProjectQuickStatusKey>([...activeStatusSet, ...projSelected]);
-      const hasProjFilter = projSelected.size > 0;
-      const hasAnyStatusFilter = effectiveProjectFilter.size > 0;
-      let displayTree = hasAnyStatusFilter ? filterProjectTreeByStatus(group.tree, effectiveProjectFilter) : group.tree;
+      let displayTree = hasStatusFilter ? filterProjectTreeByStatus(group.tree, activeStatusSet) : group.tree;
 
       if (useFlatList) {
-        if (activeStatusSet.size > 0 && !hasProjFilter && displayTree.totalSessionCount === 0) continue;
-        if (isSingleProject && hasProjFilter && displayTree.totalSessionCount === 0) {
-          flatProjEmptyFallback = { projectKey: group.projectKey, summary: this.projectStatusFiltersSummary(projSelected) };
-        }
+        if (hasStatusFilter && displayTree.totalSessionCount === 0) continue;
         for (const session of this.collectTreeSessions(displayTree)) {
           if (flatSeenIds.has(session.conversationId)) continue;
           flatSeenIds.add(session.conversationId);
@@ -5230,19 +4848,17 @@ export class SidebarSwitcherController {
         }
       }
 
-      if (activeStatusSet.size > 0 && !hasProjFilter && displayTree.totalSessionCount === 0) continue;
+      if (hasStatusFilter && displayTree.totalSessionCount === 0) continue;
       matchedTotalSessions += displayTree.totalSessionCount;
       const filteredGroup: SidebarProjectGroup = { ...group, tree: displayTree, totalSessionCount: displayTree.totalSessionCount };
 
       if (isSingleProject || this.focusedFolder) {
-        const html = hasProjFilter && displayTree.totalSessionCount === 0
-          ? `<div class="project-filter-empty"><span>${escapeHtml(cdpT(`暂无「${this.projectStatusFiltersSummary(projSelected)}」会话`, `No "${this.projectStatusFiltersSummary(projSelected)}" chats`))}</span><button type="button" data-project-status-clear="${escapeHtml(group.projectKey)}">${escapeHtml(cdpT('显示全部', 'Show all'))}</button></div>`
-          : this.sidebarFolderHtml(filteredGroup, hasAnyStatusFilter || Boolean(queryFilterText), keywords, rawGroup);
+        const html = this.sidebarFolderHtml(filteredGroup, hasStatusFilter || Boolean(queryFilterText), keywords, rawGroup);
         if (html) groupChunks.push(html);
         if (
           isSingleProject
           && !this.focusedFolder
-          && !hasAnyStatusFilter
+          && !hasStatusFilter
           && !queryFilterText
           && displayTree.roots.length === 0
           && displayTree.ungrouped.length === 0
@@ -5263,24 +4879,17 @@ export class SidebarSwitcherController {
         }
       } else {
         const key = escapeHtml(group.projectKey);
-        const filterAttr = PROJECT_STATUS_ORDER.filter((item) => projSelected.has(item)).join(',');
-        const open = this.projectOpen.get(group.projectKey) ?? (!!this.treeFilterOpenState || hasAnyStatusFilter || group.isActive);
+        const open = this.projectOpen.get(group.projectKey) ?? (!!this.treeFilterOpenState || hasStatusFilter || group.isActive);
         const newChatAria = escapeHtml(cdpT(`在 ${group.label} 新建会话`, `New chat in ${group.label}`));
         const newFolderAria = escapeHtml(cdpT(`在 ${group.label} 下新建分区`, `New folder in ${group.label}`));
-        const statusFilters = this.projectStatusFiltersHtml(group, counts, projSelected);
-        const filterSummary = hasProjFilter ? this.projectStatusFiltersSummary(projSelected) : '';
-        const bodyHtml = hasProjFilter && displayTree.totalSessionCount === 0
-          ? `<div class="project-filter-empty"><span>${escapeHtml(cdpT(`暂无「${filterSummary}」会话`, `No "${filterSummary}" chats`))}</span><button type="button" data-project-status-clear="${key}">${escapeHtml(cdpT('显示全部', 'Show all'))}</button></div>`
-          : this.sidebarFolderHtml(filteredGroup, hasAnyStatusFilter || Boolean(queryFilterText), keywords, rawGroup);
-        const countTip = hasProjFilter
-          ? ` title="${escapeHtml(cdpT(`已筛选（${filterSummary}）：${displayTree.totalSessionCount} / 共 ${counts.total} 条`, `Filtered (${filterSummary}): ${displayTree.totalSessionCount} / ${counts.total}`))}"`
-          : displayTree.totalSessionCount > 999
-            ? ` title="${escapeHtml(cdpT(`共 ${displayTree.totalSessionCount} 条会话`, `${displayTree.totalSessionCount} chats`))}"`
-            : '';
+        const bodyHtml = this.sidebarFolderHtml(filteredGroup, hasStatusFilter || Boolean(queryFilterText), keywords, rawGroup);
+        const countTip = displayTree.totalSessionCount > 999
+          ? ` title="${escapeHtml(cdpT(`共 ${displayTree.totalSessionCount} 条会话`, `${displayTree.totalSessionCount} chats`))}"`
+          : '';
         const projStyle = this.resolveProjectStyle(group.projectKey);
         groupChunks.push(
-          `<details class="project-group" data-project-group="${key}" data-project-status-filter="${filterAttr}" data-rendered-open="${open}" ${open ? 'open' : ''}>`
-            + `<summary tabindex="0" data-has-actions="true" data-drop-kind="project-root" data-project="${key}">${this.projectIconHtml(group, projStyle)}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span><span class="count"${countTip}>${formatCompactCount(displayTree.totalSessionCount)}</span>${statusFilters}<span class="tree-actions"><button type="button" data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button type="button" data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span>${ptIcon('ptDown', 14, 'tree-chevron')}</summary>${bodyHtml}</details>`
+          `<details class="project-group" data-project-group="${key}" data-rendered-open="${open}" ${open ? 'open' : ''}>`
+            + `<summary tabindex="0" data-has-actions="true" data-drop-kind="project-root" data-project="${key}">${this.projectIconHtml(group, projStyle)}<span class="project-name" title="${escapeHtml(group.label)}">${escapeHtml(group.label)}</span><span class="count"${countTip}>${formatCompactCount(displayTree.totalSessionCount)}</span><span class="tree-actions"><button type="button" data-tree-action="new-session" data-project="${key}" aria-label="${newChatAria}" title="${escapeHtml(cdpT('新建会话', 'New chat'))}" ${this.options.onNewSession ? '' : 'disabled'}>${spaceIcon('chatPlus', 13)}</button><button type="button" data-tree-action="create" data-new-parent="" data-project="${key}" aria-label="${newFolderAria}" title="${escapeHtml(cdpT('新建分区', 'New folder'))}" ${this.options.onCreateFolder ? '' : 'disabled'}>${spaceIcon('plus', 13)}</button></span>${ptIcon('ptDown', 14, 'tree-chevron')}</summary>${bodyHtml}</details>`
         );
       }
     }
@@ -5289,10 +4898,6 @@ export class SidebarSwitcherController {
       matchedTotalSessions = flatSessions.length;
       if (flatSessions.length > 0) {
         groupChunks.push(this.renderFlatListHtml(flatSessions, keywords));
-      } else if (flatProjEmptyFallback && !hasGlobalFilter) {
-        groupChunks.push(
-          `<div class="project-filter-empty"><span>${escapeHtml(cdpT(`暂无「${flatProjEmptyFallback.summary}」会话`, `No "${flatProjEmptyFallback.summary}" chats`))}</span><button type="button" data-project-status-clear="${escapeHtml(flatProjEmptyFallback.projectKey)}">${escapeHtml(cdpT('显示全部', 'Show all'))}</button></div>`
-        );
       }
     }
 
@@ -5318,7 +4923,6 @@ export class SidebarSwitcherController {
     this.hideReadout();
     this.renderTreeHeader(rawGroups, effectiveScope, scopeCounts);
     this.renderHeaderMenu(rawGroups, effectiveScope, scopeCounts);
-    this.renderProjectStatusMenu(scopedGroups, countsByProject);
     this.renderFolderActionMenu();
     this.renderQuickMovePopover();
     this.renderIconPicker(false);
@@ -5466,7 +5070,6 @@ export class SidebarSwitcherController {
       this.closeHeaderMenu(true);
       return;
     }
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeQuickMove(false);
     this.closeIconPicker(false);
@@ -5827,7 +5430,6 @@ export class SidebarSwitcherController {
       this.closeFolderActionMenu(false);
       return;
     }
-    this.closeProjectStatusMenu(false);
     this.closeQuickMove(false);
     this.closeIconPicker(false);
     this.closeFolderActionMenu(false);
@@ -5851,7 +5453,6 @@ export class SidebarSwitcherController {
     const trigger = [...(root?.querySelectorAll<HTMLElement>('[data-tree-action="folder-menu"]') ?? [])]
       .find((el) => el.dataset.folderId === openId);
     trigger?.setAttribute('aria-expanded', 'false');
-    trigger?.closest<HTMLElement>('.project-status-filters')?.setAttribute('data-menu-open', 'false');
     if (restoreFocus) trigger?.focus();
   }
 
@@ -6038,7 +5639,6 @@ export class SidebarSwitcherController {
     if (this.disposed) return;
     if (this.sidebarViewMode !== 'tree') this.setSidebarViewMode('tree');
     this.closeHeaderMenu(false);
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeQuickMove(false);
     this.closeIconPicker(false);
@@ -6270,7 +5870,6 @@ export class SidebarSwitcherController {
       ? cdpT(`移动「${picked[0].title}」至分区`, `Move "${picked[0].title}" to folder`)
       : cdpT(`移动 ${picked.length} 条对话至分区`, `Move ${picked.length} chats to folder`);
     this.closeHeaderMenu(false);
-    this.closeProjectStatusMenu(false);
     this.closeFolderActionMenu(false);
     this.closeIconPicker(false);
     this.quickMoveState = {
@@ -6461,14 +6060,6 @@ export class SidebarSwitcherController {
         }
         if (!inFocusedFolder) this.focusedFolder = null;
       }
-      // 退出全局筛选后，仍激活项目行状态快筛的项目继续保持展开，并先补存原折叠态以防后续清除时丢失。
-      if (this.projectStatusFilters.size) {
-        const canonical = this.canonicalProject();
-        for (const projectKey of this.projectStatusFilters.keys()) {
-          this.captureProjectOpenState(projectKey);
-          this.expandProjectForStatusFilter(projectKey, canonical);
-        }
-      }
       return activeChanged ? null : saved.scrollTop;
     }
     return null;
@@ -6483,7 +6074,7 @@ export class SidebarSwitcherController {
     const output: string[] = [];
     const canReorder = Boolean(this.options.onMoveFolder || this.options.onReorderFolders || this.options.onDropAction);
     const draggableFolder = this.options.dragDropEnabled !== false && canReorder;
-    const isFiltering = this.hasActiveTreeFilter() || Boolean(this.projectStatusFilters.get(group.projectKey)?.size);
+    const isFiltering = this.hasActiveTreeFilter();
     const focusedFolderId = this.focusedFolder && this.focusedFolder.projectKey === group.projectKey
       ? this.focusedFolder.folderId
       : undefined;
@@ -6957,7 +6548,7 @@ export class SidebarSwitcherController {
     const target = event.target as Element | null;
     if (!target || typeof target.closest !== 'function') return;
     if (target.closest('input,textarea')) return;
-    if (target.closest('.pt-pop,.project-status-menu,.folder-action-menu,.quick-move-pop,.icon-picker-pop')) { event.preventDefault(); event.stopPropagation(); return; }
+    if (target.closest('.pt-pop,.folder-action-menu,.quick-move-pop,.icon-picker-pop')) { event.preventDefault(); event.stopPropagation(); return; }
     const projHeaderBtn = target.closest<HTMLElement>('.pt-project');
     if (projHeaderBtn) {
       const scope = this.getProjectScope();
@@ -7086,7 +6677,7 @@ export class SidebarSwitcherController {
     if (this.disposed) return;
     const canonical = this.canonicalProject();
     const key = canonical(projectKey);
-    const shouldPersist = !this.isTemporaryFilterFoldContext(key);
+    const shouldPersist = !this.isTemporaryFilterFoldContext();
     const collapsedUpdates: Record<string, boolean> = {};
     this.projectOpen.set(key, open);
     if (open) this.ungroupedClosed.delete(key); else this.ungroupedClosed.add(key);
@@ -7122,7 +6713,7 @@ export class SidebarSwitcherController {
       if (key) projectKeys.add(key);
       if (open) this.closedFolders.delete(folder.id);
       else this.closedFolders.add(folder.id);
-      if (allowGlobalPersist && !this.projectStatusOpenStates.has(key)) {
+      if (allowGlobalPersist) {
         this.knownFolders.add(folder.id);
         collapsedUpdates[folder.id] = !open;
       }
@@ -7470,8 +7061,7 @@ export class SidebarSwitcherController {
         this.springOpenedNodes.delete(node);
       }
     }
-    const targetFolder = byId.get(parentId);
-    if (Object.keys(collapsedUpdates).length > 0 && !this.isTemporaryFilterFoldContext(targetFolder?.projectKey)) {
+    if (Object.keys(collapsedUpdates).length > 0 && !this.isTemporaryFilterFoldContext()) {
       this.saveSidebarFoldState();
       this.schedulePersistFoldersCollapsed(collapsedUpdates, false);
     }
@@ -7861,17 +7451,11 @@ export class SidebarSwitcherController {
         this.focusOrigin = null;
       }
     }
-    if ((this.hasActiveTreeFilter() || this.treeFilterOpen || this.projectStatusFilters.has(matchedGroupKey)) && !findTreeRow()) {
-      if (this.hasActiveTreeFilter() || this.treeFilterOpen) {
-        this.treeQuery = ''; this.treeStatusFilter = ''; this.treeStatusFilters.clear(); this.treeTimeFilter = ''; this.treeFilterOpen = false;
-        this.paintTreeFilter();
-        this.syncTreeFilterOpenState();
-        this.focusedFolder = null;
-      }
-      if (this.projectStatusFilters.has(matchedGroupKey)) {
-        this.projectStatusFilters.delete(matchedGroupKey);
-        this.restoreProjectOpenState(matchedGroupKey);
-      }
+    if ((this.hasActiveTreeFilter() || this.treeFilterOpen) && !findTreeRow()) {
+      this.treeQuery = ''; this.treeStatusFilter = ''; this.treeStatusFilters.clear(); this.treeTimeFilter = ''; this.treeFilterOpen = false;
+      this.paintTreeFilter();
+      this.syncTreeFilterOpenState();
+      this.focusedFolder = null;
     }
     const locateOpenedFolders: Record<string, boolean> = {};
     this.projectOpen.set(matchedGroupKey, true);
@@ -7890,7 +7474,7 @@ export class SidebarSwitcherController {
     } else {
       this.ungroupedClosed.delete(matchedGroupKey);
     }
-    if (!this.isTemporaryFilterFoldContext(matchedGroupKey)) {
+    if (!this.isTemporaryFilterFoldContext()) {
       this.saveSidebarFoldState();
       if (Object.keys(locateOpenedFolders).length > 0) {
         this.schedulePersistFoldersCollapsed(locateOpenedFolders);
@@ -8915,35 +8499,6 @@ export class SidebarSwitcherController {
         return;
       }
     }
-    if (hostId === SIDEBAR_TREE_HOST_ID && data.projectStatusBtn && data.project !== undefined) {
-      event.preventDefault(); event.stopPropagation();
-      this.closeProjectStatusMenu(false);
-      this.toggleProjectStatusFilter(data.project, data.projectStatusBtn as ProjectQuickStatusKey);
-      return;
-    }
-    if (hostId === SIDEBAR_TREE_HOST_ID && 'projectStatusMore' in data) {
-      event.preventDefault(); event.stopPropagation();
-      this.toggleProjectStatusMenu(data.projectStatusMore ?? '', target);
-      return;
-    }
-    if (hostId === SIDEBAR_TREE_HOST_ID && data.projectStatusToggle && data.project !== undefined) {
-      event.preventDefault(); event.stopPropagation();
-      // 菜单内多选勾选保持打开，便于连续勾选多个其他状态。
-      this.toggleProjectStatusFilter(data.project, data.projectStatusToggle as ProjectQuickStatusKey);
-      return;
-    }
-    if (hostId === SIDEBAR_TREE_HOST_ID && data.projectStatusPreset === 'attention' && data.project !== undefined) {
-      event.preventDefault(); event.stopPropagation();
-      const current = new Set(this.getProjectStatusFilters(data.project));
-      this.setProjectStatusFilter(data.project, this.isAttentionPresetActive(current) ? '' : 'attention');
-      return;
-    }
-    if (hostId === SIDEBAR_TREE_HOST_ID && 'projectStatusClear' in data) {
-      event.preventDefault(); event.stopPropagation();
-      this.closeProjectStatusMenu(false);
-      this.setProjectStatusFilter(data.projectStatusClear ?? '', '');
-      return;
-    }
     if (hostId === SIDEBAR_TREE_HOST_ID && (data.treeStatusFilter || data.treeTimeFilter)) {
       event.preventDefault(); event.stopPropagation();
       if (data.treeStatusFilter) this.treeStatusFilter = this.treeStatusFilter === data.treeStatusFilter ? '' : data.treeStatusFilter;
@@ -9118,19 +8673,17 @@ export class SidebarSwitcherController {
     if ('projectGroup' in details.dataset) {
       const projectKey = details.dataset.projectGroup!;
       this.projectOpen.set(projectKey, details.open);
-      if (!this.isTemporaryFilterFoldContext(projectKey)) shouldSaveStorage = true;
+      if (!this.isTemporaryFilterFoldContext()) shouldSaveStorage = true;
     }
     if ('ungrouped' in details.dataset) {
       const projectKey = details.dataset.ungrouped!;
       if (details.open) this.ungroupedClosed.delete(projectKey); else this.ungroupedClosed.add(projectKey);
-      if (!this.isTemporaryFilterFoldContext(projectKey)) shouldSaveStorage = true;
+      if (!this.isTemporaryFilterFoldContext()) shouldSaveStorage = true;
     }
     if (details.dataset.folderNode) {
       const folderId = details.dataset.folderNode;
       if (details.open) this.closedFolders.delete(folderId); else this.closedFolders.add(folderId);
-      const folderProject = details.querySelector<HTMLElement>(':scope > summary')?.dataset.project
-        ?? this.taxonomy()?.folders.find((item) => item.id === folderId)?.projectKey;
-      if (!this.isTemporaryFilterFoldContext(folderProject)) {
+      if (!this.isTemporaryFilterFoldContext()) {
         this.knownFolders.add(folderId);
         shouldSaveStorage = true;
         this.schedulePersistFoldersCollapsed({ [folderId]: !details.open });
@@ -9249,7 +8802,6 @@ export class SidebarSwitcherController {
         else this.closeHeaderMenu(true);
       }
       else if (treeEditor) { ev.preventDefault(); ev.stopPropagation(); treeEditor.remove(); this.renderSidebarTree(); }
-      else if (this.projectStatusMenuProjectKey) { ev.preventDefault(); ev.stopPropagation(); this.closeProjectStatusMenu(true); }
       else if ((this.treeFilterOpen || this.hasActiveTreeFilter()) && tree && ev.composedPath().includes(tree)) {
         ev.preventDefault(); ev.stopPropagation();
         if (this.treeFilterOpen || this.treeQuery.trim()) this.setTreeFilterOpen(false);
@@ -9343,32 +8895,6 @@ export class SidebarSwitcherController {
         return;
       }
     }
-    if (this.projectStatusMenuProjectKey) {
-      const menu = root.querySelector<HTMLElement>('.project-status-menu');
-      const items = [...(menu?.querySelectorAll<HTMLElement>('.psf-menu-item') ?? [])];
-      if (event.key === 'Tab') { this.closeProjectStatusMenu(false); return; }
-      if (items.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {
-        event.preventDefault(); event.stopPropagation();
-        const curIndex = focused ? items.indexOf(focused) : -1;
-        const nextIndex = event.key === 'Home' ? 0
-          : event.key === 'End' ? items.length - 1
-          : event.key === 'ArrowDown' ? (curIndex < 0 ? 0 : (curIndex + 1) % items.length)
-          : (curIndex <= 0 ? items.length - 1 : curIndex - 1);
-        items[nextIndex]?.focus();
-        return;
-      }
-      if ((event.key === 'Enter' || event.key === ' ') && focused?.classList.contains('psf-menu-item')) {
-        event.preventDefault(); event.stopPropagation();
-        const project = focused.dataset.project ?? '';
-        if (focused.dataset.projectStatusToggle) {
-          this.toggleProjectStatusFilter(project, focused.dataset.projectStatusToggle as ProjectQuickStatusKey);
-        } else if (focused.dataset.projectStatusPreset === 'attention') {
-          const current = new Set(this.getProjectStatusFilters(project));
-          this.setProjectStatusFilter(project, this.isAttentionPresetActive(current) ? '' : 'attention');
-        }
-        return;
-      }
-    }
     if (event.altKey) {
       const folderDetails = target?.closest<HTMLElement>('summary')?.parentElement as HTMLDetailsElement | null;
       const folderId = folderDetails?.dataset.folderNode;
@@ -9419,11 +8945,6 @@ export class SidebarSwitcherController {
       const insideHeaderMenu = path.some((node) => node instanceof HTMLElement
         && (node.classList.contains('pt-pop') || node === this.headerMenuAnchor));
       if (!insideHeaderMenu) this.closeHeaderMenu(false);
-    }
-    if (this.projectStatusMenuProjectKey) {
-      const insideMenuOrTrigger = path.some((node) => node instanceof HTMLElement
-        && (node.classList.contains('project-status-menu') || node.hasAttribute('data-project-status-more')));
-      if (!insideMenuOrTrigger) this.closeProjectStatusMenu(false);
     }
     if (this.folderActionMenuState) {
       const insideFolderMenu = path.some((node) => node instanceof HTMLElement
@@ -9857,8 +9378,6 @@ export class SidebarSwitcherController {
     this.treeLayoutMode = 'tree';
     this.projectScope = null; this.projectScopeExplicit = false; this.focusedFolder = null; this.focusOrigin = null;
     this.headerMenuKind = null; this.optionsSubmenu = null; this.headerMenuAnchor = null; this.hostFooterHasSettings = false; this.lastHeaderSig = '';
-    this.projectStatusFilters.clear(); this.projectStatusOpenStates.clear();
-    this.projectStatusMenuProjectKey = null; this.projectStatusMenuAnchorRect = null; this.lastProjectStatusMenuHtml = '';
     this.folderActionMenuState = null; this.lastFolderActionMenuHtml = ''; this.quickMoveState = null;
     this.iconPickerScrollCleanup?.(); this.iconPickerScrollCleanup = null;
     this.iconPickerState = null; this.lastSmartTilesHtml = '';
