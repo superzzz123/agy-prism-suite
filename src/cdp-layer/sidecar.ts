@@ -48,6 +48,11 @@ import {
   normalizeTaxonomyProjectArgs,
   normalizeWorkspacePathKey
 } from '../core/taxonomy-project-resolver.js';
+import {
+  readOfficialLocalProjects,
+  readOfficialProjectsStamp,
+  resolveOfficialProjectsDir
+} from '../core/local-projects.js';
 import { clearGitWorktreeCache, resolveGitWorktreeInfo, scanProjectWorkspaceRepos } from '../core/git-worktree.js';
 import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
@@ -365,7 +370,9 @@ let lastHotAuroraFingerprint = '';
 let lastHotInlineBarFingerprint = '';
 let stopSettingsWatcher: (() => void) | null = null;
 let stopTaxonomyWatcher: (() => void) | null = null;
+let stopProjectsWatcher: (() => void) | null = null;
 let lastPushedTaxonomyStamp = '';
+let lastPushedProjectsStamp = '';
 let exiting = false;
 let pollInFlight = false;
 let radarAlertInFlight = false;
@@ -940,7 +947,7 @@ function attachTarget(target: CdpTarget, settings: PluginSettings): void {
 
   const dispatchVerifiedBridge = (ctxId: number, body: Record<string, unknown>) => {
     void dispatchLayer2BridgeMessage(body, {
-      docGen, mainContextId: ctxId, dataDir, send,
+      docGen, mainContextId: ctxId, dataDir, projectsDir: resolveOfficialProjectsDir(), send,
       getCurrentDocument: () => activeSessions.get(target.id),
       pushTelemetry: pushTelemetryToPage,
       onMetricsRequest: (cid, isNewChat) => {
@@ -1266,6 +1273,7 @@ export interface Layer2BridgeDispatchContext {
   getCurrentDocument: () => { docGen: string; mainContextId: number | null } | undefined;
   send: (method: string, params?: Record<string, unknown>) => number;
   dataDir?: string;
+  projectsDir?: string | null;
   searchService?: Pick<SessionSearchService, 'listSessions' | 'updateSessionAnnotations' | 'createConversation'> & {
     listAllSessions?: SessionSearchService['listAllSessions'];
     deleteConversation?: SessionSearchService['deleteConversation'];
@@ -1273,6 +1281,15 @@ export interface Layer2BridgeDispatchContext {
   analyticsService?: SqliteAnalyticsService;
   pushTelemetry?: (forceRefresh?: boolean, conversationId?: string, isNewChat?: boolean) => Promise<void>;
   onMetricsRequest?: (conversationId: string, isNewChat: boolean) => void;
+}
+
+function resolveBridgeProjectsDir(ctx: Layer2BridgeDispatchContext): string | null {
+  if (ctx.projectsDir !== undefined) {
+    return typeof ctx.projectsDir === 'string' && ctx.projectsDir.trim() ? ctx.projectsDir.trim() : null;
+  }
+  if (ctx.analyticsService && ctx.analyticsService !== analyticsService) return null;
+  if (ctx.dataDir && ctx.dataDir !== dataDir) return null;
+  return resolveOfficialProjectsDir();
 }
 
 /** 基于会话工作区目录构建轻量 Git 分支 / Worktree 遥测胶囊数据（纯只读文件解析，5s 缓存，零子进程） */
@@ -1485,7 +1502,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
       case 'session_taxonomy': {
         const summaries = analytics.readSummariesMap();
         const taxonomy = loadTaxonomyStore(storageDir);
-        const beforeIndex = collectProjectIdentityIndex(summaries, [], taxonomy);
+        const projectsDir = resolveBridgeProjectsDir(ctx);
+        const localProjectScan = projectsDir ? readOfficialLocalProjects(projectsDir) : { available: false, projects: [] };
+        const beforeIndex = collectProjectIdentityIndex(summaries, [], taxonomy, localProjectScan.projects);
         taxonomyProjectLabels = beforeIndex.projectLabels;
         const normalizedArgs = normalizeTaxonomyProjectArgs(body, taxonomy, beforeIndex, summaries);
         const equivalentProjectKeys = collectEquivalentProjectKeysForAction(normalizedArgs, taxonomy, beforeIndex);
@@ -1499,11 +1518,12 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           const realUpdatedAtMs = item.lastModifiedMs || summaries.get(item.conversationId)?.lastModifiedMs || 0;
           if (realUpdatedAtMs > 0) item.updatedAtMs = realUpdatedAtMs;
         }
-        const afterIndex = collectProjectIdentityIndex(summaries, sessions, store);
+        const afterIndex = collectProjectIdentityIndex(summaries, sessions, store, localProjectScan.projects);
         taxonomyProjectLabels = afterIndex.projectLabels;
         if (data.action === 'get') data.sessions = sessions;
         data.projectLabels = afterIndex.projectLabels;
         data.projectAliases = afterIndex.projectAliases;
+        if (localProjectScan.available) data.hostProjects = localProjectScan.projects.map((p) => p.id);
         reply({ type: 'session_taxonomy_result', data }); return;
       }
       case 'generate_folder_prompt': {
@@ -1704,9 +1724,12 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
           if (childForks?.length) item.childForkIds = childForks;
         }
         const allSessions = [...byId.values()];
-        const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, workingTaxonomy);
+        const projectsDir = resolveBridgeProjectsDir(ctx);
+        const localProjectScan = projectsDir ? readOfficialLocalProjects(projectsDir) : { available: false, projects: [] };
+        const projectIdentity = collectProjectIdentityIndex(summaries, allSessions, workingTaxonomy, localProjectScan.projects);
         const projectLabels = projectIdentity.projectLabels;
         const projectAliases = projectIdentity.projectAliases;
+        const hostProjects = localProjectScan.available ? localProjectScan.projects.map((p) => p.id) : undefined;
         const allowedRoots = bridgeWorkspaceRoots(ctx, activeCid);
         const rawExplicitRoot = typeof body.rootDir === 'string' && body.rootDir.trim() ? body.rootDir.trim() : '';
         const rootDir = rawExplicitRoot || allowedRoots[0] || process.cwd();
@@ -1723,11 +1746,21 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             )
           )
           .sort((a, b) => Number(byId.has(b.conversationId)) - Number(byId.has(a.conversationId)) || b.lastModifiedMs - a.lastModifiedMs)[0];
+        const rootLocalProjects = localProjectScan.projects.filter((proj) =>
+          proj.workspacePaths.some((path) =>
+            normalizedRootDir
+              ? normalizeWorkspacePathKey(path) === normalizedRootDir
+              : resolve(path) === resolvedRootDir
+          )
+        );
+        const uniqueRootLocalProject = rootLocalProjects.length === 1 ? rootLocalProjects[0] : undefined;
         const projectKeys = [...new Set(allSessions.map((item) => String(item.projectKey || '')).filter(Boolean))];
         const latestActive = allSessions.filter((item) => !item.isSubagent && !item.archived && item.projectKey)
           .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0];
         const activeProject = (rootSummary && (byId.get(rootSummary.conversationId)?.projectKey || rootSummary.projectId?.trim() || rootSummary.projectLabel))
-          || (projectKeys.length === 1 ? projectKeys[0] : latestActive?.projectKey) || rootDir;
+          || uniqueRootLocalProject?.id
+          || (projectKeys.length === 1 ? projectKeys[0] : latestActive?.projectKey)
+          || (hostProjects?.length === 1 ? hostProjects[0] : rootDir);
         // 纯会话刷新跳过同步磁盘遍历；未在已授权工作区范围内的外部 rootDir 禁止枚举文件系统。
         const hasRelDir = typeof body.relDir === 'string' && body.relDir.trim().length > 0;
         const hasFilter = typeof body.filter === 'string' && body.filter.trim().length > 0;
@@ -1739,7 +1772,9 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
               maxEntries: body.maxFiles as number | undefined
             });
         reply({ type: 'switcher_sessions_result', data: { ok: true, sessions: allSessions.filter((item) => !item.isSubagent && (body.includeArchived === true || !item.archived)),
-          taxonomy: workingTaxonomy, activeProject, projectLabels, projectAliases, rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
+          taxonomy: workingTaxonomy, activeProject, projectLabels, projectAliases,
+          ...(hostProjects !== undefined ? { hostProjects } : {}),
+          rootDir, ...(fileTree ? { files: fileTree.entries, fileTree } : {}),
           radarCounts: radar.counts, generatedAtMs: Date.now() } }); return;
       }
       case 'ack_radar_session': {
@@ -1891,9 +1926,13 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         const targetFolder = rawFolderId ? store.folders.find((item) => item.id === rawFolderId) : undefined;
         const summariesMap = analytics.readSummariesMap();
         const summaries = [...summariesMap.values()];
+        const projectsDir = resolveBridgeProjectsDir(ctx);
+        const localProjects = projectsDir ? readOfficialLocalProjects(projectsDir).projects : [];
         const lookupOfficialProjectId = (candidate: string): string => {
           const clean = normalizeUuidProjectKey(candidate);
           if (!clean || clean === '__unassigned__') return '';
+          const byLocalId = localProjects.find((item) => item.id === clean);
+          if (byLocalId) return byLocalId.id;
           const byId = summaries.find((item) => normalizeUuidProjectKey(item.projectId || '') === clean);
           if (byId?.projectId) return normalizeUuidProjectKey(byId.projectId);
           const normClean = normalizeWorkspacePathKey(clean);
@@ -1903,10 +1942,16 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
                 .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]
             : undefined;
           if (byPath?.projectId) return normalizeUuidProjectKey(byPath.projectId);
+          if (normClean) {
+            const localByPath = localProjects.filter((item) => item.workspacePaths.some((p) => normalizeWorkspacePathKey(p) === normClean));
+            if (localByPath.length === 1) return localByPath[0].id;
+          }
           const byLabel = summaries
             .filter((item) => item.projectId?.trim() && item.projectLabel?.trim().toLocaleLowerCase() === clean.toLocaleLowerCase())
             .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0];
           if (byLabel?.projectId) return normalizeUuidProjectKey(byLabel.projectId);
+          const localByName = localProjects.filter((item) => item.name.trim().toLocaleLowerCase() === clean.toLocaleLowerCase());
+          if (localByName.length === 1) return localByName[0].id;
           return !/[\\/]/.test(clean) ? clean : '';
         };
         const explicitOfficialProjectId = lookupOfficialProjectId(rawProjectId) || lookupOfficialProjectId(rawProjectKey);
@@ -2002,12 +2047,17 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
             }
           }
         }
-        // 为目标项目解析精确工作区路径，避免跨项目新建会话沿用旧项目 workspaceUri
+        // 为目标项目解析精确工作区路径（涵盖 0 会话新建项目的官方目录），避免跨项目新建会话沿用旧项目 workspaceUri
+        const matchedLocalProject = resolvedProjectId
+          ? localProjects.find((item) => item.id === resolvedProjectId)
+          : undefined;
+        const summaryWorkspaceUri = summaries
+          .filter((item) => resolvedProjectId && normalizeUuidProjectKey(item.projectId || '') === resolvedProjectId && item.workspacePaths?.[0])
+          .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]?.workspacePaths?.[0];
         const targetWorkspaceUri =
-          summaries
-            .filter((item) => resolvedProjectId && normalizeUuidProjectKey(item.projectId || '') === resolvedProjectId && item.workspacePaths?.[0])
-            .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]?.workspacePaths?.[0]
-          || (body.workspaceUri as string | undefined);
+          summaryWorkspaceUri
+          || matchedLocalProject?.workspacePaths?.[0]
+          || (matchedLocalProject ? undefined : (body.workspaceUri as string | undefined));
         const result = await sessionsService.createConversation({
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
           title: body.title as string | undefined,
@@ -2754,9 +2804,16 @@ function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
   if (!force && nextStamp === lastPushedTaxonomyStamp) return false;
   const taxonomy = loadTaxonomyStore(dataDir);
   const summaries = analyticsService.readSummariesMap();
-  const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy);
+  const localProjectScan = readOfficialLocalProjects(resolveOfficialProjectsDir());
+  const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy, localProjectScan.projects);
+  const hostProjects = localProjectScan.available ? localProjectScan.projects.map((p) => p.id) : undefined;
   // 循环外仅序列化一次共享分区数据，避免多窗口重复 stringify；单窗口发送失败不得中断其余健康窗口。
-  const sharedTail = JSON.stringify({ taxonomy, projectLabels, projectAliases }).slice(1);
+  const sharedTail = JSON.stringify({
+    taxonomy,
+    projectLabels,
+    projectAliases,
+    ...(hostProjects !== undefined ? { hostProjects } : {})
+  }).slice(1);
   let deliveredCount = 0;
   let failedCount = 0;
   for (const session of activeSessions.values()) {
@@ -2784,6 +2841,85 @@ function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
     return true;
   }
   return false;
+}
+
+/** 实时向全部活跃窗口推送官方项目清单变更，确保新建 0 会话项目无需先建对话即可立即出现在侧栏。 */
+function pushProjectsUpdateToActiveSessions(force = false): boolean {
+  if (activeSessions.size === 0 || exiting) return false;
+  const projectsDir = resolveOfficialProjectsDir();
+  const nextStamp = readOfficialProjectsStamp(projectsDir);
+  if (!force && nextStamp === lastPushedProjectsStamp) return false;
+  const localProjectScan = readOfficialLocalProjects(projectsDir);
+  if (!localProjectScan.available) {
+    lastPushedProjectsStamp = nextStamp;
+    return false;
+  }
+  const taxonomy = loadTaxonomyStore(dataDir);
+  const summaries = analyticsService.readSummariesMap();
+  const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy, localProjectScan.projects);
+  const hostProjects = localProjectScan.projects.map((p) => p.id);
+  const sharedTail = JSON.stringify({ hostProjects, projectLabels, projectAliases }).slice(1);
+  let deliveredCount = 0;
+  let failedCount = 0;
+  for (const session of activeSessions.values()) {
+    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+    const payloadJson = `{"type":"projects_updated","docGen":${JSON.stringify(session.docGen)},${sharedTail}`;
+    try {
+      const sentId = session.send('Runtime.evaluate', {
+        expression: `window.__agyPrismLayer2RunAction?.(${payloadJson})`,
+        ...ctxArg,
+        silent: true
+      });
+      if (typeof sentId !== 'number' || sentId >= 0) {
+        deliveredCount++;
+      } else {
+        failedCount++;
+      }
+    } catch {
+      failedCount++;
+    }
+  }
+  if (deliveredCount > 0) {
+    if (failedCount === 0) lastPushedProjectsStamp = nextStamp;
+    return true;
+  }
+  return false;
+}
+
+function watchOfficialProjectsChanges(projectsDir: string, onChange: () => void): (() => void) | null {
+  if (!projectsDir || !existsSync(projectsDir)) return null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let watcher: ReturnType<typeof watch> | null = null;
+  let closed = false;
+  const stop = () => {
+    closed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    try { watcher?.close(); } catch { /* 忽略关闭 watcher 异常 */ }
+    watcher = null;
+    if (stopProjectsWatcher === stop) stopProjectsWatcher = null;
+  };
+  try {
+    const st = lstatSync(projectsDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    watcher = watch(projectsDir, (_event, filename) => {
+      if (closed) return;
+      if (filename != null) {
+        const name = String(filename);
+        if (name.startsWith('.') || name.endsWith('.tmp')) return;
+      }
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!closed) onChange();
+      }, 80);
+    });
+    watcher.on('error', stop);
+    return stop;
+  } catch {
+    stop();
+    return null;
+  }
 }
 
 function watchTaxonomyChanges(onChange: () => void): () => void {
@@ -2848,8 +2984,16 @@ async function pollLoop(): Promise<void> {
     for (const t of targets) {
       attachTarget(t, latest.settings);
     }
-    // 轮询兜底：若文件监听因异常或目录重建失效，仍按文件指纹自动补推最新分区配置。
+    // 轮询兜底：若文件监听因异常或目录重建失效，仍按文件指纹自动补推最新分区配置与官方项目清单。
     pushTaxonomyUpdateToActiveSessions(false);
+    if (!stopProjectsWatcher) {
+      stopProjectsWatcher = watchOfficialProjectsChanges(resolveOfficialProjectsDir(), () => {
+        try {
+          pushProjectsUpdateToActiveSessions(false);
+        } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
+      });
+    }
+    pushProjectsUpdateToActiveSessions(false);
   } finally {
     pollInFlight = false;
   }
@@ -2967,6 +3111,7 @@ function gracefulExit(reason = 'signal'): void {
   for (const timer of bgIntervals.splice(0, bgIntervals.length)) clearInterval(timer);
   stopSettingsWatcher?.(); stopSettingsWatcher = null;
   stopTaxonomyWatcher?.(); stopTaxonomyWatcher = null;
+  stopProjectsWatcher?.(); stopProjectsWatcher = null;
   if (quickRetryTimer) clearTimeout(quickRetryTimer);
   quickRetryTimer = null;
   if (initialUpdateCheckTimer) clearTimeout(initialUpdateCheckTimer);
@@ -3129,6 +3274,13 @@ if (process.env.AGY_PRISM_SIDECAR_NO_AUTOSTART !== '1') {
   stopTaxonomyWatcher = watchTaxonomyChanges(() => {
     try {
       pushTaxonomyUpdateToActiveSessions(false);
+    } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
+  });
+  const initialProjectsDir = resolveOfficialProjectsDir();
+  lastPushedProjectsStamp = readOfficialProjectsStamp(initialProjectsDir);
+  stopProjectsWatcher = watchOfficialProjectsChanges(initialProjectsDir, () => {
+    try {
+      pushProjectsUpdateToActiveSessions(false);
     } catch { /* 瞬时文件异常由常规轮询兜底。 */ }
   });
   void pollLoop();

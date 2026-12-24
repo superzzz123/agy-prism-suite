@@ -5163,3 +5163,71 @@ test('全部项目模式层级区分：项目容器头与内缩分区树（缩�
   assert.equal(h.timers.size, 0);
   assert.equal(h.listenerCount(), 0);
 });
+
+test('新建 0 会话项目实时加载且不被残缺原生 DOM 列表覆写，删除项目后同步移除', async (t) => {
+  const h = domHarness(t);
+  const anchor = nativeSidebar(h);
+  const clock = sessionClock(t);
+
+  const uuidA = 'aaaaaaaa-1111-4222-8333-444444444441';
+  const uuidNew = 'bbbbbbbb-1111-4222-8333-444444444442';
+  // 原生侧栏虚拟列表仅含旧项目 uuidA，不含新建 0 会话项目 uuidNew
+  anchor.__reactFiber$test = {
+    memoizedProps: { items: [{ id: `header-${uuidA}`, projectId: uuidA, label: 'alpha-space' }] },
+    return: null
+  };
+
+  let refreshCalls = 0;
+  const controller = new sidebar.SidebarSwitcherController({
+    sidebarBadgesEnabled: false,
+    defaultSidebarViewMode: 'tree',
+    initialData: {
+      activeProject: uuidA,
+      activeConversationId: 's1',
+      projectLabels: { [uuidA]: 'alpha-space' },
+      hostProjects: [uuidA],
+      taxonomy: taxonomy({ folders: [folder('f1', null, { projectKey: uuidA, name: '分区一' })] }),
+      sessions: [session('s1', { title: '已有会话', projectKey: uuidA, folderId: 'f1', updatedAtMs: clock.recent })]
+    },
+    onRequestRefresh: () => { refreshCalls += 1; }
+  });
+  h.cleanup.push(() => controller.dispose());
+  const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
+  controller.setProjectScope('all');
+
+  // 1. 服务端经 projects_updated 推送新建 0 会话项目 uuidNew 后，无需建对话即刻出现在全部项目与下拉菜单中
+  controller.setData({
+    hostProjects: [uuidA, uuidNew],
+    projectLabels: { [uuidA]: 'alpha-space', [uuidNew]: 'fresh-project' }
+  });
+  const newGroup = () => root.querySelector(`[data-project-group="${uuidNew}"]`);
+  assert.ok(newGroup(), '全部项目视图应立即显示新建 0 会话项目');
+  assert.equal(newGroup().querySelector('.project-name').textContent, 'fresh-project');
+  assert.equal(newGroup().querySelector('.count').textContent, '0');
+
+  // 2. 原生 DOM 变动触发 syncHostProjectsFromDom（仅见 uuidA）绝不能覆写抹掉服务端推送的 uuidNew
+  anchor.appendChild(h.doc.createElement('div'));
+  await flush();
+  assert.ok(newGroup(), '残缺 DOM 列表刷新不得抹除已加载的 0 会话项目');
+
+  // 3. 当用户触发添加项目但原生 DOM 无变化时，窗口恢复焦点仍会补发 onRequestRefresh 拉取最新磁盘清单
+  const header = h.doc.createElement('div');
+  const addBtn = h.doc.createElement('button');
+  addBtn.setAttribute('data-testid', 'sidebar-add-project-button');
+  addBtn.click = () => {};
+  header.appendChild(addBtn);
+  anchor.prepend(header);
+  const beforeRefresh = refreshCalls;
+  controller.triggerAddProject();
+  h.emit(h.win, 'focus', {});
+  await flush();
+  assert.ok(refreshCalls > beforeRefresh, '原生 DOM 未出现新项目时窗口获焦仍应触发服务端刷新兜底');
+
+  // 4. 服务端下发已删除 uuidNew 的权威 hostProjects 后，空项目应干净移除
+  controller.setData({ hostProjects: [uuidA] });
+  assert.equal(newGroup(), null, '服务端确认项目已删除后应立即移除');
+
+  controller.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listenerCount(), 0);
+});

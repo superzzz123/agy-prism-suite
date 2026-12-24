@@ -196,7 +196,7 @@ export interface Layer2BootConfig {
 interface BridgeStatus { ok: boolean; error?: string }
 interface TaxonomyBridgeData extends BridgeStatus {
   action?: string; store?: SessionTaxonomyStore; folder?: ProjectFolderNode; tag?: SessionTagDef;
-  projectLabels?: Record<string, string>; projectAliases?: Record<string, string>;
+  projectLabels?: Record<string, string>; projectAliases?: Record<string, string>; hostProjects?: string[];
 }
 interface Layer2BridgeResponses {
   file_quicklook_result: { payload: FileQuickLookPayload };
@@ -253,7 +253,8 @@ type Layer2Action = Record<string, unknown> & {
 }
   | { type: 'aurora_updated'; auroraBreathing?: boolean; auroraColorPreset?: PrismAuroraColorPreset; auroraCustomColors?: string[] }
   | { type: 'inline_bar_updated'; taskProgress?: boolean; inlineBarItems?: InlineBarItemsSettings }
-  | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
+  | { type: 'taxonomy_updated'; taxonomy?: SessionTaxonomyStore; projectLabels?: Record<string, string>; projectAliases?: Record<string, string>; hostProjects?: string[] }
+  | { type: 'projects_updated'; hostProjects?: string[]; projectLabels?: Record<string, string>; projectAliases?: Record<string, string> }
   | { type: 'plugin_update_available'; notice?: PluginUpdateNotice | null; notifyToast?: boolean }
   | { type: 'thought_summary' | 'compact' | 'copy_clipboard_text' | 'mascot_stream' | 'mascot_reply' | 'mascot_model_updated' | 'toast' });
 
@@ -6934,11 +6935,13 @@ function bootstrapLayer2(): void {
         ? undefined
         : (convState.conversationId || telemetry?.session?.conversationId || snapshot.activeConversationId || undefined);
       const hostSidebar = extractHostSidebarProjects();
-      const hostProjects = hostSidebar.projectKeys.length > 0 ? hostSidebar.projectKeys : snapshot.hostProjects;
+      const hostProjects = Array.from(
+        new Set([...(snapshot.hostProjects ?? []), ...hostSidebar.projectKeys])
+      );
       return {
         ...snapshot,
         projectLabels: { ...hostSidebar.labels, ...snapshot.projectLabels },
-        ...(hostProjects?.length ? { hostProjects } : {}),
+        ...(hostProjects.length ? { hostProjects } : {}),
         activeConversationId
       };
     } catch {
@@ -7045,12 +7048,15 @@ function bootstrapLayer2(): void {
     // 服务端下发的 projectAliases 为全量权威映射：收到新映射时整体替换而非浅合并，避免撤回的共享目录别名永久滞留。
     const nextProjectAliases = data.projectAliases !== undefined ? { ...data.projectAliases } : cachedSwitcherData?.projectAliases;
     const hostSidebar = extractHostSidebarProjects();
+    // 服务端下发的 hostProjects 来自官方磁盘项目清单，具有权威性；局部更新未携带 hostProjects 时必须保留已缓存清单，避免被不完整的原生 DOM 列表覆写抹除 0 会话项目。
     const nextHostProjects =
       data.hostProjects !== undefined
         ? [...data.hostProjects]
-        : hostSidebar.projectKeys.length > 0
-          ? hostSidebar.projectKeys
-          : cachedSwitcherData?.hostProjects;
+        : cachedSwitcherData?.hostProjects !== undefined
+          ? cachedSwitcherData.hostProjects
+          : hostSidebar.projectKeys.length > 0
+            ? hostSidebar.projectKeys
+            : undefined;
     const rawNextLabels: Record<string, string> = {
       ...cachedSwitcherData?.projectLabels,
       ...hostSidebar.labels,
@@ -7228,7 +7234,8 @@ function bootstrapLayer2(): void {
       applySwitcherData({
         taxonomy: result.data.store,
         ...(result.data.projectLabels ? { projectLabels: result.data.projectLabels } : {}),
-        ...(result.data.projectAliases ? { projectAliases: result.data.projectAliases } : {})
+        ...(result.data.projectAliases ? { projectAliases: result.data.projectAliases } : {}),
+        ...(Array.isArray(result.data.hostProjects) ? { hostProjects: result.data.hostProjects } : {})
       });
     }
     return result.data;
@@ -7458,7 +7465,9 @@ function bootstrapLayer2(): void {
         : undefined;
       const candidateProjectId = matchedSession?.projectId?.trim()
         || (canonicalProjectKey && canonicalProjectKey !== '__unassigned__' && !/[\\/]/.test(canonicalProjectKey) ? canonicalProjectKey : '');
-      const targetWorkspace = matchedSession?.workspace?.trim() || cachedSwitcherData?.rootDir;
+      const cachedActiveKey = resolveCanonicalAliasFromMap(cachedSwitcherData?.activeProject ?? '', cachedSwitcherData?.projectAliases);
+      const isSameAsActiveProject = !candidateProjectId || !cachedActiveKey || candidateProjectId === cachedActiveKey;
+      const targetWorkspace = matchedSession?.workspace?.trim() || (isSameAsActiveProject ? cachedSwitcherData?.rootDir : undefined);
       const activeCid = currentConversation() || cachedSwitcherData?.activeConversationId || '';
       const result = await requestBridge<Layer2BridgeResponses['create_conversation_result']>('create_conversation', {
         ...(candidateProjectId ? { projectId: candidateProjectId } : {}),
@@ -8177,12 +8186,21 @@ function bootstrapLayer2(): void {
       }
       return { ok: true, message: 'plugin_update_notified' };
     }
+    if (action.type === 'projects_updated') {
+      applySwitcherData({
+        ...(Array.isArray(action.hostProjects) ? { hostProjects: action.hostProjects } : {}),
+        ...(action.projectLabels ? { projectLabels: action.projectLabels } : {}),
+        ...(action.projectAliases ? { projectAliases: action.projectAliases } : {})
+      });
+      return { ok: true, message: 'projects_updated' };
+    }
     if (action.type === 'taxonomy_updated') {
       if (action.taxonomy) {
         applySwitcherData({
           taxonomy: action.taxonomy,
           ...(action.projectLabels ? { projectLabels: action.projectLabels } : {}),
-          ...(action.projectAliases ? { projectAliases: action.projectAliases } : {})
+          ...(action.projectAliases ? { projectAliases: action.projectAliases } : {}),
+          ...(Array.isArray(action.hostProjects) ? { hostProjects: action.hostProjects } : {})
         });
       }
       if (!cachedSwitcherData?.sessions?.length) void refreshSwitcher();

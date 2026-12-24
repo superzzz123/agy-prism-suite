@@ -3008,7 +3008,8 @@ export class SidebarSwitcherController {
   private addProjectInlineCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private addProjectFocusResyncTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingAddProject: { beforeKeys: Set<string>; expiresAtMs: number } | null = null;
-  private lastHostProjectsSig = '';
+  private domHostProjects: string[] = [];
+  private lastDomHostProjectsSig = '';
   private locatePulseRow: HTMLElement | null = null;
   private treeFilterOpenState: {
     closedFolders: Set<string>;
@@ -3571,7 +3572,7 @@ export class SidebarSwitcherController {
     if (rootDir !== this.data.rootDir) { this.fileEntries.clear(); this.openFiles.clear(); }
     this.data = { ...this.data, ...payload, rootDir };
     if (Array.isArray(payload.hostProjects)) {
-      this.lastHostProjectsSig = this.buildHostProjectsSignature(payload.hostProjects, this.data.projectLabels ?? {});
+      this.domHostProjects = [];
     }
     const nextActiveId = (this.data.activeConversationId ?? '').trim();
     const activeChanged = Object.hasOwn(payload, 'activeConversationId') && nextActiveId !== prevActiveId;
@@ -4089,6 +4090,18 @@ export class SidebarSwitcherController {
     return projectKeys.map((k) => `${k}=${labels[k] ?? ''}`).join('\0');
   }
 
+  private mergedHostProjects(): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const k of [...(this.data.hostProjects ?? []), ...this.domHostProjects]) {
+      const clean = typeof k === 'string' ? k.trim() : '';
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  }
+
   private collectKnownProjectKeysForAddDiff(): Set<string> {
     const canonical = this.canonicalProject();
     const known = new Set<string>();
@@ -4100,7 +4113,7 @@ export class SidebarSwitcherController {
       const ck = canonical(k);
       if (ck) known.add(ck);
     }
-    for (const k of this.data.hostProjects ?? []) {
+    for (const k of this.mergedHostProjects()) {
       const ck = canonical(k);
       if (ck) known.add(ck);
     }
@@ -4167,6 +4180,10 @@ export class SidebarSwitcherController {
         this.projectOpen.set(addedKey, true);
         this.lastTreeHtml = '';
         this.renderSidebarTree();
+        const root = this.hosts.get(SIDEBAR_TREE_HOST_ID)?.shadowRoot;
+        const groupEl = [...(root?.querySelectorAll<HTMLElement>('[data-project-group]') ?? [])]
+          .find((el) => el.dataset.projectGroup === addedKey);
+        groupEl?.scrollIntoView?.({ block: 'nearest' });
       }
     }
     this.notifyLocateMessage(cdpT(`已添加项目「${addedLabel}」`, `Added project "${addedLabel}"`));
@@ -4182,7 +4199,11 @@ export class SidebarSwitcherController {
     if (this.addProjectFocusResyncTimer !== null) clearTimeout(this.addProjectFocusResyncTimer);
     this.addProjectFocusResyncTimer = setTimeout(() => {
       this.addProjectFocusResyncTimer = null;
-      if (!this.disposed) this.syncHostProjectsFromDom();
+      if (this.disposed) return;
+      const refreshed = this.syncHostProjectsFromDom();
+      if (!refreshed && this.pendingAddProject && this.options.onRequestRefresh) {
+        this.run(() => this.options.onRequestRefresh!());
+      }
     }, delayMs);
   }
 
@@ -4192,20 +4213,23 @@ export class SidebarSwitcherController {
       this.pendingAddProject = null;
       return;
     }
-    this.syncHostProjectsFromDom();
+    const refreshed = this.syncHostProjectsFromDom();
+    if (!refreshed && this.pendingAddProject && this.options.onRequestRefresh) {
+      this.run(() => this.options.onRequestRefresh!());
+    }
     this.schedulePendingAddProjectResync(350);
   }
 
-  private syncHostProjectsFromDom(): void {
-    if (this.disposed) return;
+  private syncHostProjectsFromDom(): boolean {
+    if (this.disposed) return false;
     if (this.pendingAddProject && Date.now() > this.pendingAddProject.expiresAtMs) {
       this.pendingAddProject = null;
     }
     const live = extractHostSidebarProjects();
-    if (!live.projectKeys.length) return;
+    if (!live.projectKeys.length) return false;
     const sig = this.buildHostProjectsSignature(live.projectKeys, live.labels);
-    const sigChanged = sig !== this.lastHostProjectsSig;
-    if (!sigChanged && !this.pendingAddProject) return;
+    const sigChanged = sig !== this.lastDomHostProjectsSig;
+    if (!sigChanged && !this.pendingAddProject) return false;
 
     const mergedLabels: Record<string, string> = { ...(this.data.projectLabels ?? {}) };
     const aliases = this.data.projectAliases;
@@ -4221,10 +4245,11 @@ export class SidebarSwitcherController {
     }
 
     if (sigChanged) {
-      this.lastHostProjectsSig = sig;
+      this.lastDomHostProjectsSig = sig;
+      // 仅更新 DOM 补充列表，绝不覆写服务端来自 ~/.gemini/config/projects 的权威 hostProjects。
+      this.domHostProjects = [...live.projectKeys];
       this.data = {
         ...this.data,
-        hostProjects: live.projectKeys,
         projectLabels: mergedLabels
       };
       this.lastTreeHtml = '';
@@ -4234,7 +4259,9 @@ export class SidebarSwitcherController {
     const resolvedPending = this.resolvePendingAddProject(live.projectKeys, mergedLabels);
     if ((sigChanged || resolvedPending) && this.options.onRequestRefresh) {
       this.run(() => this.options.onRequestRefresh!());
+      return true;
     }
+    return false;
   }
 
   /** 在插件分区树视图中直接触发宿主「添加项目」流程，并在新项目落地后自动透出并切换。 */
@@ -4541,7 +4568,7 @@ export class SidebarSwitcherController {
       activeProject: this.data.activeProject,
       projectLabels: this.projectLabels(),
       projectAliases: this.data.projectAliases,
-      hostProjects: this.data.hostProjects,
+      hostProjects: this.mergedHostProjects(),
       filterQuery
     });
   }
@@ -9350,7 +9377,8 @@ export class SidebarSwitcherController {
     if (this.addProjectInlineCheckTimer !== null) { clearTimeout(this.addProjectInlineCheckTimer); this.addProjectInlineCheckTimer = null; }
     if (this.addProjectFocusResyncTimer !== null) { clearTimeout(this.addProjectFocusResyncTimer); this.addProjectFocusResyncTimer = null; }
     this.pendingAddProject = null;
-    this.lastHostProjectsSig = '';
+    this.domHostProjects = [];
+    this.lastDomHostProjectsSig = '';
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }
     if (this.siblingTransitionTimer !== null) { clearTimeout(this.siblingTransitionTimer); this.siblingTransitionTimer = null; }
     this.resizeThrottlePending = false;

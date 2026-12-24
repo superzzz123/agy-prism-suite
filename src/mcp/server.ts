@@ -20,6 +20,7 @@ import {
   collectProjectIdentityIndex,
   normalizeTaxonomyProjectArgs
 } from '../core/taxonomy-project-resolver.js';
+import { readOfficialLocalProjects, resolveOfficialProjectsDir } from '../core/local-projects.js';
 import { SessionSearchService } from '../core/session-search.js';
 import { SqliteAnalyticsService } from '../core/sqlite-analytics.js';
 import { TaskProgressService } from '../core/task-progress.js';
@@ -728,12 +729,13 @@ async function handleStageTools(name: string, args: Record<string, unknown>) {
         validateInput(args, { action: 'string' }, ['action']);
         const summaries = analyticsService.readSummariesMap();
         const currentStore = loadTaxonomyStore(dataDir);
-        const beforeIndex = collectProjectIdentityIndex(summaries, [], currentStore);
+        const localProjects = readOfficialLocalProjects(resolveOfficialProjectsDir()).projects;
+        const beforeIndex = collectProjectIdentityIndex(summaries, [], currentStore, localProjects);
         const normalizedArgs = normalizeTaxonomyProjectArgs(args, currentStore, beforeIndex, summaries);
         const equivalentProjectKeys = collectEquivalentProjectKeysForAction(normalizedArgs, currentStore, beforeIndex);
         const taxonomyRes = await controlTaxonomy(dataDir, normalizedArgs, searchService, { equivalentProjectKeys });
         const nextStore = (taxonomyRes.store as SessionTaxonomyStore | undefined) ?? currentStore;
-        const afterIndex = collectProjectIdentityIndex(summaries, [], nextStore);
+        const afterIndex = collectProjectIdentityIndex(summaries, [], nextStore, localProjects);
         // 附加项目友好名称与路径别名映射，供设置页分区列表、下拉项与归类规则展示可读项目名并对齐官方 UUID。
         result = {
           ...taxonomyRes,

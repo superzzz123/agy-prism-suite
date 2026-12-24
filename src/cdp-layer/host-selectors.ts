@@ -689,10 +689,19 @@ export function extractHostSidebarProjects(
             continue;
           }
           const rawId = typeof rec.id === 'string' ? rec.id.trim() : '';
-          // 排除带普通 id（非 header- 前缀）的行项，避免把会话标题误写入项目名映射。
-          if (rawId && !rawId.startsWith('header-')) continue;
+          const isExplicitProjectType =
+            itemType === 'project'
+            || itemType === 'project-header'
+            || itemType === 'project_header'
+            || itemType === 'workspace';
+          const hasConversationMarker = Boolean(rec.conversationId || rec.cascadeId);
+          // 排除带普通 id（非 header- 前缀）的行项，避免把会话标题误写入项目名映射；
+          // 仅在显式声明为项目类型且不含会话标识时放行裸项目 ID。
+          if (rawId && !rawId.startsWith('header-') && (!isExplicitProjectType || hasConversationMarker)) continue;
           const explicitProjectId = typeof rec.projectId === 'string' ? rec.projectId.trim() : '';
-          const rawKey = explicitProjectId || (rawId.startsWith('header-') ? rawId.slice(7).trim() : '');
+          const rawKey =
+            explicitProjectId
+            || (rawId.startsWith('header-') ? rawId.slice(7).trim() : (isExplicitProjectType ? rawId : ''));
           if (!rawKey || FORBIDDEN_HOST_PROJECT_KEYS.has(rawKey)) continue;
           const id = normalizeUuidProjectKey(rawKey);
           if (!id || FORBIDDEN_HOST_PROJECT_KEYS.has(id)) continue;
@@ -709,11 +718,6 @@ export function extractHostSidebarProjects(
             labels[rawKey] = label;
             if (id !== rawKey) labels[id] = label;
           }
-          const isExplicitProjectType =
-            itemType === 'project'
-            || itemType === 'project-header'
-            || itemType === 'project_header'
-            || itemType === 'workspace';
           const isRealProject =
             !NON_PROJECT_HEADER_ID_RE.test(id)
             && (UUID_PROJECT_KEY_RE.test(id) || Boolean(explicitProjectId) || isExplicitProjectType || isPathLikeProjectKey(id));

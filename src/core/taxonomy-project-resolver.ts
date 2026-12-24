@@ -32,6 +32,13 @@ export interface BridgeSessionIdentityLike {
   folderId?: string | null;
 }
 
+export interface OfficialLocalProjectLike {
+  id: string;
+  name?: string;
+  workspacePaths?: readonly string[];
+  updatedAtMs?: number;
+}
+
 export interface ProjectIdentityIndex {
   projectLabels: Record<string, string>;
   /** 无歧义的工作区路径（含原路径与规范化路径）-> 官方项目 UUID 映射。 */
@@ -118,7 +125,8 @@ function buildUniqueIdsByLabel(projectLabels: Record<string, string>): Map<strin
 export function collectProjectIdentityIndex(
   summaries: Map<string, ProjectSummaryLike>,
   sessions: BridgeSessionIdentityLike[] = [],
-  taxonomy?: SessionTaxonomyStore | null
+  taxonomy?: SessionTaxonomyStore | null,
+  localProjects?: readonly OfficialLocalProjectLike[]
 ): ProjectIdentityIndex {
   const projectLabels: Record<string, string> = {};
   const labelMeta = new Map<string, { rank: number; modifiedMs: number }>();
@@ -127,22 +135,66 @@ export function collectProjectIdentityIndex(
 
   // 优先收集主仓路径 -> 官方 UUID 映射，便于把同主仓的 Git Worktree Fork 会话自动归并到主仓逻辑项目
   const mainRepoPathToPids = new Map<string, Set<string>>();
+  const registerMainRepoPath = (pid: string, mp: string) => {
+    const norm = normalizeWorkspacePathKey(mp);
+    if (!norm) return;
+    let ids = mainRepoPathToPids.get(norm);
+    if (!ids) {
+      ids = new Set<string>();
+      mainRepoPathToPids.set(norm, ids);
+    }
+    ids.add(pid);
+  };
+  const registerProjectPath = (pid: string, wsPath: string) => {
+    const norm = normalizeWorkspacePathKey(wsPath);
+    if (!norm) return;
+    let ids = pathToProjectIds.get(norm);
+    if (!ids) {
+      ids = new Set<string>();
+      pathToProjectIds.set(norm, ids);
+    }
+    ids.add(pid);
+    let rawForms = rawFormsByNormPath.get(norm);
+    if (!rawForms) {
+      rawForms = new Set<string>();
+      rawFormsByNormPath.set(norm, rawForms);
+    }
+    rawForms.add(wsPath);
+    const trimmedSlash = stripTrailingSeparators(wsPath);
+    if (trimmedSlash) rawForms.add(trimmedSlash);
+  };
+
+  for (const proj of localProjects ?? []) {
+    const pid = normalizeUuidProjectKey(proj.id || '');
+    if (!UUID_RE.test(pid)) continue;
+    const wsPaths = (proj.workspacePaths ?? [])
+      .map((v) => v.trim())
+      .filter((v) => Boolean(v) && !isInternalAutomationWorkspacePath(v));
+    if (isInternalAutomationProject({ projectId: pid, projectLabel: proj.name, workspacePaths: wsPaths })) continue;
+    for (const mp of wsPaths) registerMainRepoPath(pid, mp);
+    const rawName = (proj.name || '').trim();
+    const dirName = wsPaths[0] ? extractPathBasename(wsPaths[0]) : '';
+    const displayName = rawName && !UUID_RE.test(rawName) ? rawName : dirName;
+    const rank = rawName && !UUID_RE.test(rawName) ? 3 : dirName ? 1 : 0;
+    const modifiedMs = typeof proj.updatedAtMs === 'number' && Number.isFinite(proj.updatedAtMs) ? proj.updatedAtMs : 0;
+    const prevMeta = labelMeta.get(pid);
+    if (
+      displayName &&
+      (!prevMeta || rank > prevMeta.rank || (rank === prevMeta.rank && modifiedMs > prevMeta.modifiedMs))
+    ) {
+      projectLabels[pid] = displayName;
+      labelMeta.set(pid, { rank, modifiedMs });
+    }
+    for (const wsPath of wsPaths) registerProjectPath(pid, wsPath);
+  }
+
   for (const row of summaries.values()) {
     const pid = normalizeUuidProjectKey(row.projectId || '');
     if (!UUID_RE.test(pid)) continue;
     const candidatePaths = row.mainRepoPath
       ? [row.mainRepoPath]
       : (row.workspacePaths ?? []).map((v) => v.trim()).filter(Boolean);
-    for (const mp of candidatePaths) {
-      const norm = normalizeWorkspacePathKey(mp);
-      if (!norm) continue;
-      let ids = mainRepoPathToPids.get(norm);
-      if (!ids) {
-        ids = new Set<string>();
-        mainRepoPathToPids.set(norm, ids);
-      }
-      ids.add(pid);
-    }
+    for (const mp of candidatePaths) registerMainRepoPath(pid, mp);
   }
 
   for (const row of summaries.values()) {
@@ -178,24 +230,7 @@ export function collectProjectIdentityIndex(
       labelMeta.set(pid, { rank, modifiedMs });
     }
     if (UUID_RE.test(pid)) {
-      for (const wsPath of paths) {
-        const norm = normalizeWorkspacePathKey(wsPath);
-        if (!norm) continue;
-        let ids = pathToProjectIds.get(norm);
-        if (!ids) {
-          ids = new Set<string>();
-          pathToProjectIds.set(norm, ids);
-        }
-        ids.add(pid);
-        let rawForms = rawFormsByNormPath.get(norm);
-        if (!rawForms) {
-          rawForms = new Set<string>();
-          rawFormsByNormPath.set(norm, rawForms);
-        }
-        rawForms.add(wsPath);
-        const trimmedSlash = stripTrailingSeparators(wsPath);
-        if (trimmedSlash) rawForms.add(trimmedSlash);
-      }
+      for (const wsPath of paths) registerProjectPath(pid, wsPath);
     }
   }
 
