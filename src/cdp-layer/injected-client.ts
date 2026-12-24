@@ -1263,6 +1263,8 @@ function buildInlineBarShadowCss(isDark: boolean): string {
     .bar[data-density="minimal"] .unit-git,
     .bar[data-density="icons"] .unit-git { display: none; }
     .unit-git { gap: 3px; max-width: 178px; }
+    .unit-git.is-placeholder { opacity: 0.72; }
+    .unit-git.is-placeholder:hover { opacity: 1; }
     .git-ico { color: ${isDark ? '#38bdf8' : '#0284c7'}; opacity: 0.92; }
     .folder-ico { color: ${isDark ? '#94a3b8' : '#475569'}; opacity: 0.92; }
     .git-branch {
@@ -4956,9 +4958,10 @@ function bootstrapLayer2(): void {
     const menuW = 224;
     const estH = 262;
     const left = Math.max(10, Math.min(window.innerWidth - menuW - 10, clientX - 16));
-    const top = clientY - estH - 8 >= 10
+    let resolvedTop = clientY - estH - 8 >= 10
       ? clientY - estH - 8
       : Math.max(10, Math.min(window.innerHeight - estH - 10, clientY + 8));
+    let calibratedTop = false;
 
     const renderMenu = () => {
       const items = resolveInlineBarItems();
@@ -4968,7 +4971,7 @@ function bootstrapLayer2(): void {
           .bm-panel {
             position: fixed;
             left: ${Math.round(left)}px;
-            top: ${Math.round(top)}px;
+            top: ${Math.round(resolvedTop)}px;
             width: ${menuW}px;
             pointer-events: auto;
             background: ${menuBg};
@@ -5051,6 +5054,17 @@ function bootstrapLayer2(): void {
           barHostEl;
         toggleStandalonePopover(anchorBtn, barHostEl, triggerEl, 'repos');
       });
+      if (!calibratedTop) {
+        calibratedTop = true;
+        const panelEl = shadow.querySelector<HTMLElement>('.bm-panel');
+        const realH = panelEl?.getBoundingClientRect().height || 0;
+        if (panelEl && realH > 0) {
+          resolvedTop = clientY - realH - 8 >= 10
+            ? clientY - realH - 8
+            : Math.max(10, Math.min(window.innerHeight - realH - 10, clientY + 8));
+          panelEl.style.top = `${Math.round(resolvedTop)}px`;
+        }
+      }
     };
 
     refreshOpenBarMenu = renderMenu;
@@ -5393,14 +5407,19 @@ function bootstrapLayer2(): void {
         });
         const filterInput = shadow.querySelector<HTMLInputElement>('[data-repo-filter]');
         const repoListEl = shadow.querySelector<HTMLElement>('.cv-repo-list');
+        const filterEmptyEl = shadow.querySelector<HTMLElement>('[data-repo-filter-empty]');
         if (filterInput) {
           const rows = [...shadow.querySelectorAll<HTMLElement>('.cv-repo-row')];
           const applyRepoFilter = () => {
             const q = filterInput.value.trim().toLowerCase();
+            let visibleRows = 0;
             for (const row of rows) {
               const hay = row.dataset.repoSearch || '';
-              row.style.display = !q || hay.includes(q) ? '' : 'none';
+              const matched = !q || hay.includes(q);
+              row.style.display = matched ? '' : 'none';
+              if (matched) visibleRows += 1;
             }
+            if (filterEmptyEl) filterEmptyEl.style.display = q && visibleRows === 0 ? '' : 'none';
           };
           if (prevRepoFilterVal) {
             filterInput.value = prevRepoFilterVal;
@@ -6083,7 +6102,10 @@ function bootstrapLayer2(): void {
       const totalCount = gc?.totalCount ?? workspaces.length;
       const gitRepoCount = gc?.gitRepoCount ?? (gc?.branch ? 1 : 0);
       const hasWorkspaceInfo = Boolean(gc && (gc.branch || totalCount > 0));
+      const onlyReposEnabled =
+        barItems.repos && !barItems.context && !barItems.speed && !barItems.tokens && !barItems.task;
       if (barItems.repos && hasWorkspaceInfo && gc) {
+        gitBtn.classList.remove('is-placeholder');
         gitBtn.style.display = '';
         const primaryLabel = gc.branch || workspaces[0]?.name || gc.repoName || '';
         if (gitIcoEl) gitIcoEl.style.display = gitRepoCount > 0 ? 'inline-flex' : 'none';
@@ -6126,7 +6148,22 @@ function bootstrapLayer2(): void {
                 wt: wtLabel
               }
             );
+      } else if (onlyReposEnabled) {
+        // 用户仅保留“项目仓库与分支”一项且当前会话尚无工作区数据时，保留轻量占位胶囊防止整条底栏隐形并保住右键/刷新入口
+        gitBtn.classList.add('is-placeholder');
+        gitBtn.style.display = '';
+        if (gitIcoEl) gitIcoEl.style.display = 'none';
+        if (folderIcoEl) folderIcoEl.style.display = 'inline-flex';
+        if (gitBranchEl) gitBranchEl.textContent = cdpT('项目', 'Repos');
+        if (gitWtBadge) gitWtBadge.style.display = 'none';
+        if (gitCountBadge) gitCountBadge.style.display = 'none';
+        gitBtn.setAttribute('aria-label', cdpT('查看当前项目文件夹与分支', 'View current project folders and branches'));
+        gitBtn.title = cdpT(
+          '当前会话尚未关联本地项目目录 · 点击打开仓库面板或刷新 · 右键配置底栏项',
+          'No local project folders linked yet · Click to open repos popover or refresh · Right-click to customize bar'
+        );
       } else {
+        gitBtn.classList.remove('is-placeholder');
         gitBtn.style.display = 'none';
       }
     }

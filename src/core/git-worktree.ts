@@ -55,7 +55,7 @@ interface CacheEntry {
 }
 
 const INFO_CACHE = new Map<string, CacheEntry>();
-const SUBREPO_CACHE = new Map<string, { expiresAtMs: number; entries: ProjectWorkspaceRepoEntry[] }>();
+const SUBREPO_CACHE = new Map<string, { expiresAtMs: number; entries: ProjectWorkspaceRepoEntry[]; truncated: boolean }>();
 const INFO_CACHE_TTL_MS = 5000;
 const INFO_CACHE_MAX = 256;
 const SUBREPO_SCAN_MAX_CHILDREN = 128;
@@ -261,26 +261,37 @@ function resolveDirectGitRepoInfo(dirPath: string): GitWorktreeInfo | null {
 /**
  * 扫描单个非 Git 汇总父目录的一级直接子目录，识别其中的 Git 仓库/Worktree（只读、零子进程、5s 缓存）。
  */
-function scanDirectChildGitRepos(parentDir: string): ProjectWorkspaceRepoEntry[] {
+function scanDirectChildGitRepos(parentDir: string): { entries: ProjectWorkspaceRepoEntry[]; truncated: boolean } {
   const realParent = normalizePathSafe(parentDir);
   const now = Date.now();
   const cached = SUBREPO_CACHE.get(realParent);
   if (cached && cached.expiresAtMs > now) {
-    return cached.entries;
+    return { entries: cached.entries, truncated: cached.truncated };
   }
   const entries: ProjectWorkspaceRepoEntry[] = [];
+  let truncated = false;
   try {
-    const dirents = readdirSync(realParent, { withFileTypes: true });
-    let scanned = 0;
-    for (const dirent of dirents) {
-      if (scanned >= SUBREPO_SCAN_MAX_CHILDREN || entries.length >= SUBREPO_SCAN_MAX_REPOS) break;
-      const name = dirent.name;
-      if (!name || name.startsWith('.') || SUBREPO_SKIP_NAMES.has(name.toLowerCase())) continue;
-      if (!dirent.isDirectory() || dirent.isSymbolicLink()) continue;
-      scanned += 1;
+    // 先过滤有效直接子目录并按名称排序再截断，确保超上限时结果确定可复现
+    const candidateNames = readdirSync(realParent, { withFileTypes: true })
+      .filter((dirent) => {
+        const name = dirent.name;
+        if (!name || name.startsWith('.') || SUBREPO_SKIP_NAMES.has(name.toLowerCase())) return false;
+        return dirent.isDirectory() && !dirent.isSymbolicLink();
+      })
+      .map((dirent) => dirent.name)
+      .sort((a, b) => a.localeCompare(b));
+    if (candidateNames.length > SUBREPO_SCAN_MAX_CHILDREN) {
+      truncated = true;
+    }
+    const boundedNames = candidateNames.slice(0, SUBREPO_SCAN_MAX_CHILDREN);
+    for (const name of boundedNames) {
       const childPath = join(realParent, name);
       const info = resolveDirectGitRepoInfo(childPath);
       if (!info || !info.isGitRepo) continue;
+      if (entries.length >= SUBREPO_SCAN_MAX_REPOS) {
+        truncated = true;
+        break;
+      }
       entries.push({
         name,
         path: info.worktreePath,
@@ -293,7 +304,6 @@ function scanDirectChildGitRepos(parentDir: string): ProjectWorkspaceRepoEntry[]
         kind: 'subrepo'
       });
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
   } catch {
     // 目录不可读时静默返回空列表
   }
@@ -301,8 +311,8 @@ function scanDirectChildGitRepos(parentDir: string): ProjectWorkspaceRepoEntry[]
     const oldest = SUBREPO_CACHE.keys().next().value;
     if (oldest) SUBREPO_CACHE.delete(oldest);
   }
-  SUBREPO_CACHE.set(realParent, { expiresAtMs: now + INFO_CACHE_TTL_MS, entries });
-  return entries;
+  SUBREPO_CACHE.set(realParent, { expiresAtMs: now + INFO_CACHE_TTL_MS, entries, truncated });
+  return { entries, truncated };
 }
 
 /**
@@ -333,8 +343,8 @@ export function scanProjectWorkspaceRepos(
   }
   if (validDirs.length === 0) return null;
 
-  const toWorkspaceEntry = (dir: string): ProjectWorkspaceRepoEntry => {
-    const info = resolveGitWorktreeInfo(dir);
+  const toWorkspaceEntry = (dir: string, precomputed?: GitWorktreeInfo | null): ProjectWorkspaceRepoEntry => {
+    const info = precomputed !== undefined ? precomputed : resolveGitWorktreeInfo(dir);
     const folderName = basename(dir) || dir;
     if (info && info.isGitRepo) {
       return {
@@ -363,22 +373,24 @@ export function scanProjectWorkspaceRepos(
 
   let workspaces: ProjectWorkspaceRepoEntry[];
   let scannedSubrepos = false;
+  let subreposTruncated = false;
   if (validDirs.length === 1) {
-    // 单目录先判目录本身是否为仓库根；若本身非仓库根且一级子目录存在独立子仓库，优先列出子仓库（避免被上层总仓吞掉）
+    // 单目录先判目录本身是否为仓库根；命中时直接复用解析结果免二次读盘，未命中时优先探测一级子仓库
     const directRootInfo = resolveDirectGitRepoInfo(validDirs[0]);
     if (directRootInfo?.isGitRepo) {
-      workspaces = [toWorkspaceEntry(validDirs[0])];
+      workspaces = [toWorkspaceEntry(validDirs[0], directRootInfo)];
     } else {
-      const subrepos = scanDirectChildGitRepos(validDirs[0]);
-      if (subrepos.length > 0) {
-        workspaces = subrepos;
+      const sub = scanDirectChildGitRepos(validDirs[0]);
+      if (sub.entries.length > 0) {
+        workspaces = sub.entries;
         scannedSubrepos = true;
+        subreposTruncated = sub.truncated;
       } else {
         workspaces = [toWorkspaceEntry(validDirs[0])];
       }
     }
   } else {
-    workspaces = validDirs.map(toWorkspaceEntry);
+    workspaces = validDirs.map((dir) => toWorkspaceEntry(dir));
   }
 
   const primaryGit = workspaces.find((item) => item.isGitRepo && item.branch) ?? workspaces.find((item) => item.isGitRepo) ?? null;
@@ -398,7 +410,8 @@ export function scanProjectWorkspaceRepos(
     workspaces,
     totalCount: workspaces.length,
     gitRepoCount,
-    scannedSubrepos
+    scannedSubrepos,
+    ...(subreposTruncated ? { subreposTruncated: true } : {})
   };
 }
 

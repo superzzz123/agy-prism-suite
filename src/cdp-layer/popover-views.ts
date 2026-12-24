@@ -2233,7 +2233,7 @@ function renderReposPopHtml(st: PopoverRenderState): string {
 
       <div class="cv-card cv-card-grow">
         <div class="cv-sec-title">
-          <span>${esc(cdpT('项目文件夹（仓库）与分支', 'Project Folders & Branches'))}</span>
+          <span>${esc(cdpT('项目文件夹（仓库）与分支', 'Project Folders & Branches'))}${gc?.subreposTruncated ? ` · ${esc(cdpT('已按名称截断显示前 {n} 项', 'Showing first {n} by name', { n: totalCount }))}` : ''}</span>
           ${
             totalCount > 6
               ? `<input type="search" class="cv-repo-filter" data-repo-filter="1" placeholder="${esc(cdpT('筛选文件夹或分支…', 'Filter folder or branch…'))}" aria-label="${esc(cdpT('筛选文件夹或分支', 'Filter folders or branches'))}" />`
@@ -2282,6 +2282,7 @@ function renderReposPopHtml(st: PopoverRenderState): string {
               `;
             })
             .join('')}
+          <div class="cv-empty" data-repo-filter-empty="1" style="display:none">${esc(cdpT('未找到匹配的文件夹或分支', 'No matching folders or branches'))}</div>
         </div>
       </div>
     `

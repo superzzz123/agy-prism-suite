@@ -231,6 +231,22 @@ test('多目录项目与单汇总父目录一级子仓库探测（含 Worktree�
     assert.ok(monoSubCtx);
     assert.equal(monoSubCtx.scannedSubrepos, false);
     assert.equal(monoSubCtx.branch, 'mono-main', '不含子仓库的 monorepo 子目录应向上回溯所属仓库分支');
+
+    // 7. 汇总目录子仓库超过 32 个上限时按名称确定性截断并标记 subreposTruncated
+    const hugeHub = join(base, 'huge-hub');
+    mkdirSync(hugeHub, { recursive: true });
+    for (let i = 34; i >= 1; i -= 1) {
+      const repoDir = join(hugeHub, `repo-${String(i).padStart(2, '0')}`);
+      mkdirSync(join(repoDir, '.git'), { recursive: true });
+      writeFileSync(join(repoDir, '.git', 'HEAD'), `ref: refs/heads/b-${i}\n`);
+    }
+    const hugeCtx = mods.gitWorktree.scanProjectWorkspaceRepos([hugeHub]);
+    assert.ok(hugeCtx);
+    assert.equal(hugeCtx.scannedSubrepos, true);
+    assert.equal(hugeCtx.subreposTruncated, true);
+    assert.equal(hugeCtx.totalCount, 32);
+    assert.equal(hugeCtx.workspaces[0].name, 'repo-01');
+    assert.equal(hugeCtx.workspaces[31].name, 'repo-32');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -401,7 +417,49 @@ test('弹框视图与窄宽响应：repos 弹框、5 弹框快捷勾选条与精
   assert.match(html, /data-repo-copy-path="\/Users\/dev\/work\/design-docs"/);
   assert.match(html, /data-repo-reveal="\/Users\/dev\/work\/acx-charge"/);
   assert.match(html, /data-repo-copy-all="1"/);
+  assert.match(html, /data-repo-filter-empty="1"/);
   assert.match(html, /data-bar-item-toggle="repos"/);
+
+  // 截断态应显示按名称截断提示
+  const truncHtml = mods.popoverViews.renderPopoverBodyHtml({
+    kind: 'repos',
+    isDark: true,
+    session: null,
+    gitContext: {
+      branch: 'main',
+      isWorktree: false,
+      repoName: 'repo-01',
+      worktreePath: '/work/repo-01',
+      projectName: 'huge-hub',
+      totalCount: 32,
+      gitRepoCount: 32,
+      scannedSubrepos: true,
+      subreposTruncated: true,
+      workspaces: Array.from({ length: 7 }, (_, i) => ({
+        name: `repo-0${i + 1}`,
+        path: `/work/repo-0${i + 1}`,
+        isGitRepo: true,
+        branch: 'main',
+        headCommit: '',
+        isWorktree: false,
+        repoName: `repo-0${i + 1}`,
+        kind: 'subrepo'
+      }))
+    },
+    quotaGroups: [],
+    quotaState: 'available',
+    modelLabel: 'Gemini',
+    vizStyle: 'vial',
+    subTrack: 'comp',
+    trendMode: 'total',
+    speedChart: 'line',
+    heatmapMetric: 'tokens',
+    usageFilter: 'all',
+    usageView: 'requests',
+    compactNotice: ''
+  });
+  assert.match(truncHtml, /data-repo-filter="1"/);
+  assert.match(truncHtml, /截断|Showing first/);
   assert.match(html, /data-bar-item-toggle="speed" aria-pressed="false"/);
   assert.match(html, /data-pop-switch="repos"/);
 
@@ -461,4 +519,10 @@ test('设置页渲染、搜索索引与构建产物接线', () => {
   assert.match(clientSrc, /subagentAttribution:\s*null,\s*gitContext:\s*null/);
   assert.match(clientSrc, /\.unit-git:not\(\.is-user-hidden\)/);
   assert.match(clientSrc, /if \(res && typeof res === 'object' && 'ok' in res && res\.ok\)\s*\{\s*flashCopiedBtn\(btn\);/);
+  assert.match(clientSrc, /const onlyReposEnabled =/);
+  assert.match(clientSrc, /gitBtn\.classList\.add\('is-placeholder'\)/);
+  assert.match(clientSrc, /data-repo-filter-empty/);
+  assert.match(clientSrc, /panelEl\?\.getBoundingClientRect\(\)\.height/);
+  const appSrc = readFileSync(join(repoRoot, 'src/app-ui/app.ts'), 'utf8');
+  assert.match(appSrc, /data-inline-bar-guard-hint/);
 });

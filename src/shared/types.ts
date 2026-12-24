@@ -427,6 +427,7 @@ export interface SessionGitContextPayload {
   totalCount?: number;
   gitRepoCount?: number;
   scannedSubrepos?: boolean;
+  subreposTruncated?: boolean;
 }
 
 /** 桌面增强开关契约；新增细项在旧配置中默认开启。 */

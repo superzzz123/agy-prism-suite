@@ -1948,12 +1948,28 @@ function bindSettingToggles(container: ParentNode): void {
         const curBar = overview?.settings.layer2Cdp.inlineBarItems;
         if (curBar && !curBar.context && !curBar.speed && !curBar.tokens && !curBar.repos) {
           input.checked = true;
+          const guardMsg = appText(
+            '至少保留 1 项显示；如需隐藏整条底栏请关闭上方「对话统计胶囊」总开关。',
+            'Keep at least 1 item visible; turn off "Chat telemetry pills" above to hide the bar.'
+          );
           const hintEl = document.getElementById('inline-bar-items-hint');
-          if (hintEl) {
-            hintEl.textContent = appText(
-              '至少保留 1 项显示；如需隐藏整条底栏请关闭上方「对话统计胶囊」总开关。',
-              'Keep at least 1 item visible; turn off "Chat telemetry pills" above to hide the bar.'
-            );
+          const hintVisible = Boolean(hintEl && !hintEl.closest('[hidden]'));
+          if (hintVisible && hintEl) {
+            hintEl.textContent = guardMsg;
+          } else {
+            const searchCopy = input.closest('.ps-search-item')?.querySelector<HTMLElement>('.ps-search-copy');
+            if (searchCopy) {
+              let inlineNote = searchCopy.querySelector<HTMLElement>('[data-inline-bar-guard-hint]');
+              if (!inlineNote) {
+                inlineNote = document.createElement('p');
+                inlineNote.className = 'ps-foot-hint';
+                inlineNote.setAttribute('data-inline-bar-guard-hint', '1');
+                inlineNote.setAttribute('role', 'status');
+                inlineNote.style.marginTop = '4px';
+                searchCopy.appendChild(inlineNote);
+              }
+              inlineNote.textContent = guardMsg;
+            }
           }
           return;
         }
