@@ -46,7 +46,8 @@ import {
   collectEquivalentProjectKeysForAction,
   collectProjectIdentityIndex,
   normalizeTaxonomyProjectArgs,
-  normalizeWorkspacePathKey
+  normalizeWorkspacePathKey,
+  resolveUniqueProjectUuidForPath
 } from '../core/taxonomy-project-resolver.js';
 import {
   readOfficialLocalProjects,
@@ -54,7 +55,7 @@ import {
   resolveOfficialProjectsDir
 } from '../core/local-projects.js';
 import { clearGitWorktreeCache, resolveGitWorktreeInfo, scanProjectWorkspaceRepos } from '../core/git-worktree.js';
-import { isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
+import { UUID_PROJECT_KEY_RE, isPathLikeProjectKey, normalizeUuidProjectKey } from '../shared/path-key.js';
 import { pickLocaleText, resolvePluginUiLocale, setRuntimeHostLocale } from '../i18n/locale-utils.js';
 import { isSafeConversationId, redactSecrets } from '../shared/security-utils.js';
 import { loadSettings, resolveDataDir, saveSettings } from '../shared/settings.js';
@@ -1333,9 +1334,14 @@ function bridgeWorkspaceRoots(ctx: Layer2BridgeDispatchContext, conversationId?:
     const wtInfo = resolveGitWorktreeInfo(dir);
     if (wtInfo?.isWorktree && wtInfo.mainRepoPath) mainRepoDirs.push(wtInfo.mainRepoPath);
   }
+  const projectsDir = resolveBridgeProjectsDir(ctx);
+  const localProjectDirs = projectsDir
+    ? readOfficialLocalProjects(projectsDir).projects.flatMap((proj) => proj.workspacePaths)
+    : [];
   const raw = [
     ...sessionDirs,
     ...mainRepoDirs,
+    ...localProjectDirs,
     ...analytics.listRecentWorkspaces(12).map((item) => item.path),
     process.cwd()
   ].filter((p): p is string => Boolean(p));
@@ -1928,30 +1934,27 @@ export async function dispatchLayer2BridgeMessage(body: Record<string, unknown>,
         const summaries = [...summariesMap.values()];
         const projectsDir = resolveBridgeProjectsDir(ctx);
         const localProjects = projectsDir ? readOfficialLocalProjects(projectsDir).projects : [];
+        const projectIndex = collectProjectIdentityIndex(summariesMap, [], store, localProjects);
+        const uniqueIdByLabel = new Map<string, string | null>();
+        for (const [pid, label] of Object.entries(projectIndex.projectLabels)) {
+          const normPid = normalizeUuidProjectKey(pid);
+          if (!UUID_PROJECT_KEY_RE.test(normPid)) continue;
+          const labelKey = label.trim().toLocaleLowerCase();
+          if (!labelKey) continue;
+          const prev = uniqueIdByLabel.get(labelKey);
+          if (prev === undefined) uniqueIdByLabel.set(labelKey, normPid);
+          else if (prev !== normPid) uniqueIdByLabel.set(labelKey, null);
+        }
         const lookupOfficialProjectId = (candidate: string): string => {
           const clean = normalizeUuidProjectKey(candidate);
           if (!clean || clean === '__unassigned__') return '';
-          const byLocalId = localProjects.find((item) => item.id === clean);
-          if (byLocalId) return byLocalId.id;
-          const byId = summaries.find((item) => normalizeUuidProjectKey(item.projectId || '') === clean);
-          if (byId?.projectId) return normalizeUuidProjectKey(byId.projectId);
-          const normClean = normalizeWorkspacePathKey(clean);
-          const byPath = normClean
-            ? summaries
-                .filter((item) => item.projectId?.trim() && item.workspacePaths?.some((p) => normalizeWorkspacePathKey(p) === normClean))
-                .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0]
-            : undefined;
-          if (byPath?.projectId) return normalizeUuidProjectKey(byPath.projectId);
-          if (normClean) {
-            const localByPath = localProjects.filter((item) => item.workspacePaths.some((p) => normalizeWorkspacePathKey(p) === normClean));
-            if (localByPath.length === 1) return localByPath[0].id;
-          }
-          const byLabel = summaries
-            .filter((item) => item.projectId?.trim() && item.projectLabel?.trim().toLocaleLowerCase() === clean.toLocaleLowerCase())
-            .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs)[0];
-          if (byLabel?.projectId) return normalizeUuidProjectKey(byLabel.projectId);
-          const localByName = localProjects.filter((item) => item.name.trim().toLocaleLowerCase() === clean.toLocaleLowerCase());
-          if (localByName.length === 1) return localByName[0].id;
+          if (UUID_PROJECT_KEY_RE.test(clean)) return clean;
+          const byExactSummaryId = summaries.find((item) => normalizeUuidProjectKey(item.projectId || '') === clean);
+          if (byExactSummaryId?.projectId) return normalizeUuidProjectKey(byExactSummaryId.projectId);
+          const byPath = resolveUniqueProjectUuidForPath(clean, projectIndex);
+          if (byPath) return byPath;
+          const byUniqueLabel = uniqueIdByLabel.get(clean.toLocaleLowerCase());
+          if (byUniqueLabel) return byUniqueLabel;
           return !/[\\/]/.test(clean) ? clean : '';
         };
         const explicitOfficialProjectId = lookupOfficialProjectId(rawProjectId) || lookupOfficialProjectId(rawProjectKey);
@@ -2797,6 +2800,33 @@ function readTaxonomyFileStamp(dir = dataDir): string {
   }
 }
 
+/** 将轻量增量动作广播到指定窗口会话，循环外仅序列化一次共享载荷；单窗口半断开不影响其余窗口。 */
+function broadcastActionToSessions(
+  sessions: Iterable<{ docGen: string; mainContextId: number | null; send: (method: string, params?: Record<string, unknown>) => number }>,
+  type: string,
+  sharedPayload: Record<string, unknown>
+): { deliveredCount: number; failedCount: number } {
+  const sharedTail = JSON.stringify(sharedPayload).slice(1);
+  let deliveredCount = 0;
+  let failedCount = 0;
+  for (const session of sessions) {
+    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
+    const payloadJson = `{"type":${JSON.stringify(type)},"docGen":${JSON.stringify(session.docGen)},${sharedTail}`;
+    try {
+      const sentId = session.send('Runtime.evaluate', {
+        expression: `window.__agyPrismLayer2RunAction?.(${payloadJson})`,
+        ...ctxArg,
+        silent: true
+      });
+      if (typeof sentId !== 'number' || sentId >= 0) deliveredCount++;
+      else failedCount++;
+    } catch {
+      failedCount++;
+    }
+  }
+  return { deliveredCount, failedCount };
+}
+
 /** 实时向全部活跃窗口推送最新分区配置，消除设置页建/改/删分区后的 15 秒轮询延迟。 */
 function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
   if (activeSessions.size === 0 || exiting) return false;
@@ -2807,34 +2837,12 @@ function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
   const localProjectScan = readOfficialLocalProjects(resolveOfficialProjectsDir());
   const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy, localProjectScan.projects);
   const hostProjects = localProjectScan.available ? localProjectScan.projects.map((p) => p.id) : undefined;
-  // 循环外仅序列化一次共享分区数据，避免多窗口重复 stringify；单窗口发送失败不得中断其余健康窗口。
-  const sharedTail = JSON.stringify({
+  const { deliveredCount, failedCount } = broadcastActionToSessions(activeSessions.values(), 'taxonomy_updated', {
     taxonomy,
     projectLabels,
     projectAliases,
     ...(hostProjects !== undefined ? { hostProjects } : {})
-  }).slice(1);
-  let deliveredCount = 0;
-  let failedCount = 0;
-  for (const session of activeSessions.values()) {
-    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
-    const payloadJson = `{"type":"taxonomy_updated","docGen":${JSON.stringify(session.docGen)},${sharedTail}`;
-    try {
-      const sentId = session.send('Runtime.evaluate', {
-        expression: `window.__agyPrismLayer2RunAction?.(${payloadJson})`,
-        ...ctxArg,
-        silent: true
-      });
-      if (typeof sentId !== 'number' || sentId >= 0) {
-        deliveredCount++;
-      } else {
-        failedCount++;
-      }
-    } catch {
-      // 单窗口 WebSocket 半断开时跳过并继续通知其余健康窗口，不提前锁死指纹。
-      failedCount++;
-    }
-  }
+  });
   if (deliveredCount > 0) {
     // 仅全部窗口送达才推进全局指纹；部分失败时返回 true 表示健康窗口已收到，且下轮巡检仍会补推失败窗口
     if (failedCount === 0) lastPushedTaxonomyStamp = nextStamp;
@@ -2843,41 +2851,43 @@ function pushTaxonomyUpdateToActiveSessions(force = false): boolean {
   return false;
 }
 
+/** 构造项目清单变更推送载荷并广播至给定窗口（供实时监听与隔离单测共用）。 */
+export function broadcastOfficialProjectsUpdate(options: {
+  projectsDir: string;
+  dataDir: string;
+  summaries: Map<string, SummaryRow>;
+  sessions: Iterable<{ docGen: string; mainContextId: number | null; send: (method: string, params?: Record<string, unknown>) => number }>;
+}): { available: boolean; deliveredCount: number; failedCount: number; hostProjects: string[] } {
+  const localProjectScan = readOfficialLocalProjects(options.projectsDir);
+  if (!localProjectScan.available) {
+    return { available: false, deliveredCount: 0, failedCount: 0, hostProjects: [] };
+  }
+  const taxonomy = loadTaxonomyStore(options.dataDir);
+  const { projectLabels, projectAliases } = collectProjectIdentityIndex(options.summaries, [], taxonomy, localProjectScan.projects);
+  const hostProjects = localProjectScan.projects.map((p) => p.id);
+  const { deliveredCount, failedCount } = broadcastActionToSessions(options.sessions, 'projects_updated', {
+    hostProjects,
+    projectLabels,
+    projectAliases
+  });
+  return { available: true, deliveredCount, failedCount, hostProjects };
+}
+
 /** 实时向全部活跃窗口推送官方项目清单变更，确保新建 0 会话项目无需先建对话即可立即出现在侧栏。 */
 function pushProjectsUpdateToActiveSessions(force = false): boolean {
   if (activeSessions.size === 0 || exiting) return false;
   const projectsDir = resolveOfficialProjectsDir();
   const nextStamp = readOfficialProjectsStamp(projectsDir);
   if (!force && nextStamp === lastPushedProjectsStamp) return false;
-  const localProjectScan = readOfficialLocalProjects(projectsDir);
-  if (!localProjectScan.available) {
+  const { available, deliveredCount, failedCount } = broadcastOfficialProjectsUpdate({
+    projectsDir,
+    dataDir,
+    summaries: analyticsService.readSummariesMap(),
+    sessions: activeSessions.values()
+  });
+  if (!available) {
     lastPushedProjectsStamp = nextStamp;
     return false;
-  }
-  const taxonomy = loadTaxonomyStore(dataDir);
-  const summaries = analyticsService.readSummariesMap();
-  const { projectLabels, projectAliases } = collectProjectIdentityIndex(summaries, [], taxonomy, localProjectScan.projects);
-  const hostProjects = localProjectScan.projects.map((p) => p.id);
-  const sharedTail = JSON.stringify({ hostProjects, projectLabels, projectAliases }).slice(1);
-  let deliveredCount = 0;
-  let failedCount = 0;
-  for (const session of activeSessions.values()) {
-    const ctxArg = session.mainContextId !== null ? { contextId: session.mainContextId } : {};
-    const payloadJson = `{"type":"projects_updated","docGen":${JSON.stringify(session.docGen)},${sharedTail}`;
-    try {
-      const sentId = session.send('Runtime.evaluate', {
-        expression: `window.__agyPrismLayer2RunAction?.(${payloadJson})`,
-        ...ctxArg,
-        silent: true
-      });
-      if (typeof sentId !== 'number' || sentId >= 0) {
-        deliveredCount++;
-      } else {
-        failedCount++;
-      }
-    } catch {
-      failedCount++;
-    }
   }
   if (deliveredCount > 0) {
     if (failedCount === 0) lastPushedProjectsStamp = nextStamp;
@@ -2886,7 +2896,7 @@ function pushProjectsUpdateToActiveSessions(force = false): boolean {
   return false;
 }
 
-function watchOfficialProjectsChanges(projectsDir: string, onChange: () => void): (() => void) | null {
+export function watchOfficialProjectsChanges(projectsDir: string, onChange: () => void): (() => void) | null {
   if (!projectsDir || !existsSync(projectsDir)) return null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watcher: ReturnType<typeof watch> | null = null;

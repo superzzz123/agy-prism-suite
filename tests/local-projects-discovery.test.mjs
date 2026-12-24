@@ -88,6 +88,7 @@ test('readOfficialLocalProjects：精准解析新建 0 会话用户项目并过�
     id: uuidEmpty,
     name: '空白项目',
     projectResources: {},
+    sidecar: {},
     isWorkspaceOnly: false
   }));
   // 应过滤：插件 sidecar 项目
@@ -125,7 +126,9 @@ test('readOfficialLocalProjects：精准解析新建 0 会话用户项目并过�
   assert.equal(byId.get(uuidPlain).name, '中文项目');
   assert.deepEqual(byId.get(uuidPlain).workspacePaths, [wsCn]);
   assert.equal(byId.get(uuidEmpty).name, '空白项目');
+  assert.equal(byId.get(uuidEmpty).hasExplicitName, true);
   assert.deepEqual(byId.get(uuidEmpty).workspacePaths, []);
+  assert.equal('workspaceUris' in byId.get(uuidGit), false, '不应保留未使用的 workspaceUris 字段');
 
   // 新增项目 JSON 后指纹立即变更并被扫描到
   const stampBefore = readOfficialProjectsStamp(projectsDir);
@@ -287,7 +290,38 @@ test('sidecar 桥接：新建 0 会话项目无需建对话即可通过 list_swi
   assert.equal(createdCalls[1].projectId, uuidNewEmpty);
   assert.equal(createdCalls[1].workspaceUri, undefined);
 
-  // 5. 删除空白项目 JSON 后，下一次 list_switcher_sessions 立即不再包含它
+  // 5. 0 会话新建项目的目录自动纳入 bridgeWorkspaceRoots 白名单，允许直接拉取文件树
+  writeFileSync(join(newRepoDir, 'README.md'), '# hello');
+  const swWithFiles = await dispatch('list_switcher_sessions', { rootDir: newRepoDir, skipFiles: false });
+  assert.equal(swWithFiles.data.ok, true);
+  assert.equal(swWithFiles.data.fileTree?.ok, true);
+  assert.ok(swWithFiles.data.fileTree.entries.some((entry) => entry.name === 'README.md'));
+
+  // 6. 旧项目改名且新建 0 会话项目复用旧名时，按旧名建会话必须落入新项目而非旧项目
+  const uuidReusedName = 'dddddddd-1111-4222-8333-444444444444';
+  const reusedDir = join(root, 'reused-name-repo');
+  mkdirSync(reusedDir, { recursive: true });
+  writeFileSync(join(projectsDir, `${uuidOld}.json`), JSON.stringify({
+    id: uuidOld,
+    name: '已改名旧项目',
+    projectResources: { resources: [{ folderUri: pathToFileURL(oldRepoDir).href }] },
+    isWorkspaceOnly: false
+  }));
+  writeFileSync(join(projectsDir, `${uuidReusedName}.json`), JSON.stringify({
+    id: uuidReusedName,
+    name: '旧项目',
+    projectResources: { resources: [{ folderUri: pathToFileURL(reusedDir).href }] },
+    isWorkspaceOnly: false
+  }));
+  const cReused = await dispatch('create_conversation', {
+    projectKey: '旧项目',
+    initialPrompt: 'route to new project'
+  });
+  assert.equal(cReused.ok, true);
+  assert.equal(createdCalls.at(-1).projectId, uuidReusedName, '官方项目改名后按被复用名称建会话必须指向新项目');
+  assert.equal(createdCalls.at(-1).workspaceUri, reusedDir);
+
+  // 7. 删除空白项目 JSON 后，下一次 list_switcher_sessions 立即不再包含它
   unlinkSync(join(projectsDir, `${uuidNewEmpty}.json`));
   const swAfterDelete = await dispatch('list_switcher_sessions', { skipFiles: true });
   assert.equal(swAfterDelete.data.hostProjects.includes(uuidNewEmpty), false);
@@ -323,28 +357,94 @@ test('extractHostSidebarProjects：支持无 header- 前缀的显式 project 类
   assert.equal(extracted.labels[uuidB], '头部项目项');
 });
 
-test('collectProjectIdentityIndex：官方项目名优先于旧摘要目录名，且多项目共享路径仍禁止误建别名', () => {
+test('collectProjectIdentityIndex：官方显式名优先于旧摘要，无名项目目录兜底不得覆盖已有显示名，共享路径禁止误建别名', () => {
   const { collectProjectIdentityIndex } = resolverMod;
   const uuid1 = 'aaaaaaaa-1111-4222-8333-444444444441';
   const uuid2 = 'bbbbbbbb-1111-4222-8333-444444444442';
+  const uuid3 = 'cccccccc-1111-4222-8333-444444444443';
   const sharedPath = '/Users/dev/work/shared-repo';
+  const unnamedPath = '/Users/dev/work/raw-dir';
   const summaries = new Map([
-    ['c1', { conversationId: 'c1', projectId: uuid1, projectLabel: '旧名称', workspacePaths: [sharedPath], lastModifiedMs: 100 }]
+    ['c1', { conversationId: 'c1', projectId: uuid1, projectLabel: '旧名称', workspacePaths: [sharedPath], lastModifiedMs: 100 }],
+    ['c3', { conversationId: 'c3', projectId: uuid3, projectLabel: '已有官方展示名', workspacePaths: [unnamedPath], lastModifiedMs: 100 }]
   ]);
   const index = collectProjectIdentityIndex(summaries, [], null, [
-    { id: uuid1, name: '官方新名称', workspacePaths: [sharedPath], updatedAtMs: 50 },
-    { id: uuid2, name: '零会话共享项目', workspacePaths: [sharedPath], updatedAtMs: 200 }
+    { id: uuid1, name: '官方新名称', hasExplicitName: true, workspacePaths: [sharedPath], updatedAtMs: 50 },
+    { id: uuid2, name: '零会话共享项目', hasExplicitName: true, workspacePaths: [sharedPath], updatedAtMs: 200 },
+    { id: uuid3, name: 'raw-dir', hasExplicitName: false, workspacePaths: [unnamedPath], updatedAtMs: 300 }
   ]);
   assert.equal(index.projectLabels[uuid1], '官方新名称');
   assert.equal(index.projectLabels[uuid2], '零会话共享项目');
+  assert.equal(index.projectLabels[uuid3], '已有官方展示名', '无显式名称的项目用目录兜底时不得覆盖已有显示名');
   assert.equal(index.projectAliases[sharedPath], undefined, '两个项目共享同一目录时不得写入歧义路径别名');
 });
 
-test('源码接线校验：injected-client 处理 projects_updated 实时推送并保护缓存 hostProjects 不被残缺 DOM 覆写', () => {
+test('watchOfficialProjectsChanges 与 broadcastOfficialProjectsUpdate：目录新增项目文件实时触发并向健康窗口广播 projects_updated', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-watch-projects-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data');
+  const projectsDir = join(root, 'projects');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(projectsDir, { recursive: true });
+
+  const delivered = [];
+  const sessions = [
+    {
+      docGen: 'broken-doc',
+      mainContextId: 1,
+      send: () => { throw new Error('ws closed'); }
+    },
+    {
+      docGen: 'healthy-doc',
+      mainContextId: 2,
+      send: (_method, params) => {
+        const expr = String(params?.expression || '');
+        const idx = expr.indexOf('?.(');
+        if (idx >= 0) delivered.push(JSON.parse(expr.slice(idx + 3, -1)));
+        return delivered.length;
+      }
+    }
+  ];
+
+  let watchHits = 0;
+  let resolveWatch;
+  const watchTriggered = new Promise((resolvePromise) => { resolveWatch = resolvePromise; });
+  const stop = sidecarMod.watchOfficialProjectsChanges(projectsDir, () => {
+    watchHits += 1;
+    sidecarMod.broadcastOfficialProjectsUpdate({
+      projectsDir,
+      dataDir,
+      summaries: new Map(),
+      sessions
+    });
+    resolveWatch();
+  });
+  assert.ok(stop, '有效项目目录应成功挂载监听');
+  t.after(() => stop());
+
+  const uuidAdded = 'eeeeeeee-1111-4222-8333-444444444445';
+  writeFileSync(join(projectsDir, `${uuidAdded}.json`), JSON.stringify({
+    id: uuidAdded,
+    name: '实时监听新项目',
+    projectResources: {},
+    isWorkspaceOnly: false
+  }));
+
+  await Promise.race([
+    watchTriggered,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('watchOfficialProjectsChanges 未在超时内触发')), 3000))
+  ]);
+  assert.ok(watchHits >= 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].type, 'projects_updated');
+  assert.equal(delivered[0].docGen, 'healthy-doc');
+  assert.deepEqual(delivered[0].hostProjects, [uuidAdded]);
+  assert.equal(delivered[0].projectLabels[uuidAdded], '实时监听新项目');
+});
+
+test('源码接线校验：injected-client 处理 projects_updated、DOM 标签仅作兜底且保护缓存 hostProjects', () => {
   const clientSrc = readFileSync(join(REPO, 'src/cdp-layer/injected-client.ts'), 'utf8');
   assert.match(clientSrc, /action\.type === 'projects_updated'/);
   assert.match(clientSrc, /cachedSwitcherData\?\.hostProjects !== undefined/);
-  const sidecarSrc = readFileSync(join(REPO, 'src/cdp-layer/sidecar.ts'), 'utf8');
-  assert.match(sidecarSrc, /watchOfficialProjectsChanges/);
-  assert.match(sidecarSrc, /pushProjectsUpdateToActiveSessions/);
+  assert.match(clientSrc, /\.\.\.hostSidebar\.labels,\s*\.\.\.cachedSwitcherData\?\.projectLabels,\s*\.\.\.data\.projectLabels/);
 });

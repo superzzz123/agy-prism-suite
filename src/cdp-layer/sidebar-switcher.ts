@@ -3013,6 +3013,7 @@ export class SidebarSwitcherController {
   private addProjectInlineCheckTimer: ReturnType<typeof setTimeout> | null = null;
   private addProjectFocusResyncTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingAddProject: { beforeKeys: Set<string>; expiresAtMs: number } | null = null;
+  private hasAuthoritativeHostProjects = false;
   private domHostProjects: string[] = [];
   private lastDomHostProjectsSig = '';
   private locatePulseRow: HTMLElement | null = null;
@@ -3577,7 +3578,10 @@ export class SidebarSwitcherController {
     if (rootDir !== this.data.rootDir) { this.fileEntries.clear(); this.openFiles.clear(); }
     this.data = { ...this.data, ...payload, rootDir };
     if (Array.isArray(payload.hostProjects)) {
+      this.hasAuthoritativeHostProjects = true;
       this.domHostProjects = [];
+      const live = extractHostSidebarProjects();
+      this.lastDomHostProjectsSig = this.buildHostProjectsSignature(live.projectKeys, live.labels);
     }
     const nextActiveId = (this.data.activeConversationId ?? '').trim();
     const activeChanged = Object.hasOwn(payload, 'activeConversationId') && nextActiveId !== prevActiveId;
@@ -4241,28 +4245,51 @@ export class SidebarSwitcherController {
     const normalizedAliasPaths = aliases
       ? new Set(Object.keys(aliases).map((k) => normalizeWorkspacePathKey(k)).filter(Boolean))
       : null;
+    let labelsFilled = false;
     for (const [key, label] of Object.entries(live.labels)) {
       if (!label || FORBIDDEN_PROJECT_KEYS.has(key)) continue;
       if (aliases && Object.hasOwn(aliases, key)) continue;
       const norm = normalizedAliasPaths ? normalizeWorkspacePathKey(key) : '';
       if (norm && normalizedAliasPaths?.has(norm)) continue;
-      mergedLabels[key] = label;
+      // DOM 标签仅作缺省兜底，避免原生侧栏旧名称覆盖磁盘权威项目名
+      if (!mergedLabels[key]) {
+        mergedLabels[key] = label;
+        labelsFilled = true;
+      }
     }
+
+    const canonical = this.canonicalProject();
+    const serverKeySet = new Set((this.data.hostProjects ?? []).map((k) => canonical(k)).filter(Boolean));
+    const hasNewUnknownDomKey = live.projectKeys.some((k) => {
+      const ck = canonical(k);
+      return Boolean(ck) && !serverKeySet.has(ck);
+    });
+    const allowDomProjectMerge = !this.hasAuthoritativeHostProjects || this.pendingAddProject !== null;
+    let domChangedVisible = false;
 
     if (sigChanged) {
       this.lastDomHostProjectsSig = sig;
-      // 仅更新 DOM 补充列表，绝不覆写服务端来自 ~/.gemini/config/projects 的权威 hostProjects。
-      this.domHostProjects = [...live.projectKeys];
-      this.data = {
-        ...this.data,
-        projectLabels: mergedLabels
-      };
-      this.lastTreeHtml = '';
-      this.renderSidebarTree();
+      if (allowDomProjectMerge) {
+        // 仅在尚未收到服务端权威清单或正在等待添加新项目时并入 DOM 列表，避免已删项目滞留 DOM 复活。
+        this.domHostProjects = [...live.projectKeys];
+        domChangedVisible = true;
+      }
+      if (labelsFilled) {
+        this.data = {
+          ...this.data,
+          projectLabels: mergedLabels
+        };
+        domChangedVisible = true;
+      }
+      if (domChangedVisible) {
+        this.lastTreeHtml = '';
+        this.renderSidebarTree();
+      }
     }
 
     const resolvedPending = this.resolvePendingAddProject(live.projectKeys, mergedLabels);
-    if ((sigChanged || resolvedPending) && this.options.onRequestRefresh) {
+    const shouldRefresh = resolvedPending || (sigChanged && (allowDomProjectMerge || hasNewUnknownDomKey));
+    if (shouldRefresh && this.options.onRequestRefresh) {
       this.run(() => this.options.onRequestRefresh!());
       return true;
     }
@@ -9382,6 +9409,7 @@ export class SidebarSwitcherController {
     if (this.addProjectInlineCheckTimer !== null) { clearTimeout(this.addProjectInlineCheckTimer); this.addProjectInlineCheckTimer = null; }
     if (this.addProjectFocusResyncTimer !== null) { clearTimeout(this.addProjectFocusResyncTimer); this.addProjectFocusResyncTimer = null; }
     this.pendingAddProject = null;
+    this.hasAuthoritativeHostProjects = false;
     this.domHostProjects = [];
     this.lastDomHostProjectsSig = '';
     if (this.resizeThrottleTimer !== null) { clearTimeout(this.resizeThrottleTimer); this.resizeThrottleTimer = null; }

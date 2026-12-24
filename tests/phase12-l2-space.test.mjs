@@ -5198,20 +5198,30 @@ test('新建 0 会话项目实时加载且不被残缺原生 DOM 列表覆写，
   const root = h.root(sidebar.SIDEBAR_TREE_HOST_ID);
   controller.setProjectScope('all');
 
-  // 1. 服务端经 projects_updated 推送新建 0 会话项目 uuidNew 后，无需建对话即刻出现在全部项目与下拉菜单中
+  // 1. 服务端经 projects_updated 推送新建 0 会话项目 uuidNew 及改名后的 uuidA，无需建对话即刻显示
   controller.setData({
     hostProjects: [uuidA, uuidNew],
-    projectLabels: { [uuidA]: 'alpha-space', [uuidNew]: 'fresh-project' }
+    projectLabels: { [uuidA]: 'alpha-renamed', [uuidNew]: 'fresh-project' }
   });
   const newGroup = () => root.querySelector(`[data-project-group="${uuidNew}"]`);
+  const alphaGroup = () => root.querySelector(`[data-project-group="${uuidA}"]`);
   assert.ok(newGroup(), '全部项目视图应立即显示新建 0 会话项目');
   assert.equal(newGroup().querySelector('.project-name').textContent, 'fresh-project');
   assert.equal(newGroup().querySelector('.count').textContent, '0');
+  assert.equal(alphaGroup().querySelector('.project-name').textContent, 'alpha-renamed');
 
-  // 2. 原生 DOM 变动触发 syncHostProjectsFromDom（仅见 uuidA）绝不能覆写抹掉服务端推送的 uuidNew
+  // 2. 原生 DOM 变动触发 syncHostProjectsFromDom（含旧名称 alpha-space 及滞留的已删项目）绝不能覆盖改名后的权威名或复活已删项目
+  const uuidStaleDeleted = 'cccccccc-1111-4222-8333-444444444443';
+  const beforeMutRefresh = refreshCalls;
+  anchor.appendChild(h.doc.createElement('div'));
+  await flush();
+  assert.equal(refreshCalls, beforeMutRefresh, 'DOM 未新增未知项目时不应触发多余全量刷新');
+  anchor.__reactFiber$test.memoizedProps.items.push({ id: `header-${uuidStaleDeleted}`, projectId: uuidStaleDeleted, label: '已删滞留项目' });
   anchor.appendChild(h.doc.createElement('div'));
   await flush();
   assert.ok(newGroup(), '残缺 DOM 列表刷新不得抹除已加载的 0 会话项目');
+  assert.equal(alphaGroup().querySelector('.project-name').textContent, 'alpha-renamed', '原生 DOM 旧标签不得覆盖磁盘权威项目名');
+  assert.equal(root.querySelector(`[data-project-group="${uuidStaleDeleted}"]`), null, '已下发权威 hostProjects 后原生 DOM 滞留项不得直接复活进侧栏');
 
   // 3. 当用户触发添加项目但原生 DOM 无变化时，窗口恢复焦点仍会补发 onRequestRefresh 拉取最新磁盘清单
   const header = h.doc.createElement('div');

@@ -17,8 +17,8 @@ import {
 export interface OfficialLocalProject {
   id: string;
   name: string;
+  hasExplicitName: boolean;
   workspacePaths: string[];
-  workspaceUris: string[];
   isWorkspaceOnly: boolean;
   updatedAtMs: number;
 }
@@ -115,14 +115,12 @@ export function readOfficialProjectsStamp(projectsDir: string): string {
   return listProjectJsonFiles(projectsDir).stamp;
 }
 
-function extractResourcePathsAndUris(rawResources: unknown): { paths: string[]; rawPaths: string[]; uris: string[] } {
+function extractResourcePaths(rawResources: unknown): { paths: string[]; rawPaths: string[] } {
   const paths: string[] = [];
   const rawPaths: string[] = [];
-  const uris: string[] = [];
   const seenPaths = new Set<string>();
   const seenRawPaths = new Set<string>();
-  const seenUris = new Set<string>();
-  if (!Array.isArray(rawResources)) return { paths, rawPaths, uris };
+  if (!Array.isArray(rawResources)) return { paths, rawPaths };
 
   const addCandidate = (rawValue: unknown) => {
     if (typeof rawValue !== 'string') return;
@@ -130,10 +128,6 @@ function extractResourcePathsAndUris(rawResources: unknown): { paths: string[]; 
     if (!trimmed) return;
     let fsPath = '';
     if (/^file:\/\//i.test(trimmed)) {
-      if (!seenUris.has(trimmed)) {
-        seenUris.add(trimmed);
-        uris.push(trimmed);
-      }
       const parsed = parseFileUriToLocalPath(trimmed, { platform: process.platform });
       if (parsed && !parsed.isRemoteUnc && parsed.path) {
         fsPath = parsed.path;
@@ -163,7 +157,7 @@ function extractResourcePathsAndUris(rawResources: unknown): { paths: string[]; 
     addCandidate(rec.uri);
     addCandidate(rec.path);
   }
-  return { paths, rawPaths, uris };
+  return { paths, rawPaths };
 }
 
 function parseProjectJsonFile(entry: ProjectFileEntry): OfficialLocalProject | null {
@@ -176,8 +170,11 @@ function parseProjectJsonFile(entry: ProjectFileEntry): OfficialLocalProject | n
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const rec = parsed as Record<string, unknown>;
 
-  // 严格过滤插件/守护进程 sidecar 内部项目，防止 0 会话插件容器污染用户项目列表
-  if (rec.sidecar && typeof rec.sidecar === 'object' && !Array.isArray(rec.sidecar)) {
+  // 严格过滤插件/守护进程 sidecar 内部项目（忽略空对象 sidecar: {} 以防误杀普通项目）
+  const sidecarObj = rec.sidecar && typeof rec.sidecar === 'object' && !Array.isArray(rec.sidecar)
+    ? (rec.sidecar as Record<string, unknown>)
+    : null;
+  if (sidecarObj && Object.keys(sidecarObj).length > 0) {
     return null;
   }
   if (rec.deleted === true || rec.archived === true || rec.hidden === true) {
@@ -194,8 +191,9 @@ function parseProjectJsonFile(entry: ProjectFileEntry): OfficialLocalProject | n
     rec.projectResources && typeof rec.projectResources === 'object'
       ? (rec.projectResources as Record<string, unknown>)
       : null;
-  const { paths: workspacePaths, rawPaths, uris: workspaceUris } = extractResourcePathsAndUris(projectResources?.resources);
+  const { paths: workspacePaths, rawPaths } = extractResourcePaths(projectResources?.resources);
   const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
+  const hasExplicitName = Boolean(rawName && !UUID_PROJECT_KEY_RE.test(rawName));
   const fallbackName = workspacePaths[0] ? extractPathBasename(workspacePaths[0]) : '';
   const name = rawName || fallbackName || id;
 
@@ -206,8 +204,8 @@ function parseProjectJsonFile(entry: ProjectFileEntry): OfficialLocalProject | n
   return {
     id,
     name,
+    hasExplicitName,
     workspacePaths,
-    workspaceUris,
     isWorkspaceOnly: rec.isWorkspaceOnly === true,
     updatedAtMs: entry.mtimeMs
   };

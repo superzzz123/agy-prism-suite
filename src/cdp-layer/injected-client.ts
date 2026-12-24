@@ -7057,9 +7057,10 @@ function bootstrapLayer2(): void {
           : hostSidebar.projectKeys.length > 0
             ? hostSidebar.projectKeys
             : undefined;
+    // DOM 标签仅作缺省兜底，绝不覆盖已缓存或服务端下发的官方磁盘项目名。
     const rawNextLabels: Record<string, string> = {
-      ...cachedSwitcherData?.projectLabels,
       ...hostSidebar.labels,
+      ...cachedSwitcherData?.projectLabels,
       ...data.projectLabels
     };
     // 若历史路径已归并进最新 projectAliases，按精确键与归一化路径键一并清理，防止尾斜杠/大小写变体残留诱发误判。

@@ -35,6 +35,7 @@ export interface BridgeSessionIdentityLike {
 export interface OfficialLocalProjectLike {
   id: string;
   name?: string;
+  hasExplicitName?: boolean;
   workspacePaths?: readonly string[];
   updatedAtMs?: number;
 }
@@ -174,8 +175,9 @@ export function collectProjectIdentityIndex(
     for (const mp of wsPaths) registerMainRepoPath(pid, mp);
     const rawName = (proj.name || '').trim();
     const dirName = wsPaths[0] ? extractPathBasename(wsPaths[0]) : '';
-    const displayName = rawName && !UUID_RE.test(rawName) ? rawName : dirName;
-    const rank = rawName && !UUID_RE.test(rawName) ? 3 : dirName ? 1 : 0;
+    const isExplicitName = Boolean(rawName && !UUID_RE.test(rawName) && proj.hasExplicitName !== false);
+    const displayName = isExplicitName ? rawName : dirName;
+    const rank = isExplicitName ? 3 : dirName ? 1 : 0;
     const modifiedMs = typeof proj.updatedAtMs === 'number' && Number.isFinite(proj.updatedAtMs) ? proj.updatedAtMs : 0;
     const prevMeta = labelMeta.get(pid);
     if (
