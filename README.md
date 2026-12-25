@@ -5,7 +5,7 @@
   <p><em>A compliant, dual-layer all-in-one optical prism workbench, quota/burn/context telemetry suite, Phase 12 workspace &amp; input toolkit, workflow guardrails, and coding acceleration bridge for Google Antigravity.</em></p>
 
   <p>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.7.0-0ea5e9.svg?style=flat-square" alt="Version: v0.7.0" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v0.8.0-0ea5e9.svg?style=flat-square" alt="Version: v0.8.0" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2dd4bf.svg?style=flat-square" alt="License: MIT" /></a>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13.0-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.13.0" />
     <img src="https://img.shields.io/badge/Antigravity-Official%20Plugin%20Spec-38bdf8.svg?style=flat-square" alt="Antigravity Official Plugin" />
@@ -342,7 +342,7 @@ flowchart LR
 
 ```text
 agy-prism-suite/
-├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.7.0）
+├── plugin.json                    # Antigravity 官方插件清单（严格白名单字段，v0.8.0）
 ├── mcp_config.json                # MCP Servers 注册配置（prism + fast 急加载）
 ├── hooks.json                     # 四合一官方 Hooks 配置（SessionStart / PreInvocation / PreToolUse / Stop）
 ├── CHANGELOG.md                   # 版本更新日志单一事实源（供一键检查更新与 GitHub Releases 消费）
@@ -355,7 +355,7 @@ agy-prism-suite/
 │   └── VIDEO_STORYBOARD_FLOW.md   # Google Flow (Veo) 简介视频分镜脚本与 Prompt
 ├── rules/AGENTS.md                # 插件规则与上游 agy-fast 同步标记块
 ├── sidecars/prism-ui/sidecar.json # Layer 2 可选桌面体验增强 Sidecar 声明
-├── vendor/agy-fast/               # MIT 协议隔离托管的 INK-Q/agy-fast v0.3.5 上游产物与元数据
+├── vendor/agy-fast/               # MIT 协议隔离托管的 INK-Q/agy-fast v0.4.0 上游产物与元数据
 ├── scripts/
 │   ├── build.mjs                  # esbuild 零运行时依赖构建（Node ESM + 单文件 HTML + IIFE + build-meta）
 │   ├── install.mjs                # 跨平台统一安装脚本（软链/junction/原子复制 + 热刷新）
@@ -369,7 +369,7 @@ agy-prism-suite/
 │   ├── hooks/                     # 四合一官方 Hooks 入口实现（含 PreToolUse 确定性安全闸门）
 │   ├── i18n/                      # 可扩展多语言注册表与内置简/繁/英词典拆分构建
 │   ├── mcp/                       # MCP 协议服务端、agy-fast 开关代理桥接与工具定义
-│   ├── cdp-layer/                 # Layer 2 解耦 Sidecar、Shadow DOM 客户端、四大弹框、Codex 思考条、极光与特效、9 萌宠、Phase 12 空间/输入套件、双区右键、温和重启器
+│   ├── cdp-layer/                 # Layer 2 解耦 Sidecar、Shadow DOM 客户端、五大弹框（含多仓库与分支切换）、Codex 思考条、极光与特效、9 萌宠、Phase 12 空间/输入套件、双区右键、温和重启器
 │   ├── cli/                       # 上游 agy-fast 原子同步 CLI & <20ms 原生光学 StatusLine HUD
 │   └── shared/                    # 公共类型、设置校验、24 套主题目录、极光预设、场景预设、118 元素目录、安全与跨平台工具
 └── tests/                         # 949 项 Node 原生测试套件（合规红线门禁、Phase 6–12、自更新、发版、多语言与全链路回归）
