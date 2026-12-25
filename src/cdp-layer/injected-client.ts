@@ -147,7 +147,6 @@ import {
   resolveDraftRestorePreview
 } from './composer-enhancements.js';
 import {
-  COMPACT_REPOS_POPOVER_MAX_HEIGHT,
   UNIFIED_POPOVER_HEIGHT,
   buildFallbackWorkspaces,
   buildStandalonePopoverCss,
@@ -5400,26 +5399,12 @@ function bootstrapLayer2(): void {
       );
       const boxRect = composerBox ? composerBox.getBoundingClientRect() : anchorHostEl.getBoundingClientRect();
       const panelW = Math.min(getPopoverWidth(openPopoverKind), window.innerWidth - 24);
-
-      const isCompactReposPop = openPopoverKind === 'repos';
-      const gitPillEl = isCompactReposPop
-        ? anchorHostEl.shadowRoot?.querySelector<HTMLElement>('.unit-git:not(.is-user-hidden)') || null
-        : null;
-      const gitPillRect = gitPillEl ? gitPillEl.getBoundingClientRect() : null;
-      const useGitAnchor = Boolean(gitPillRect && gitPillRect.width > 0 && gitPillRect.height > 0);
-      // 仓库与分支浮层（408×416）右对齐紧贴底栏 ⑂ main 胶囊上方 8px 并按结果数量自顶向下收缩；其余 4 弹框保持 616×560 居中对齐
-      const desiredLeft = isCompactReposPop
-        ? (useGitAnchor ? gitPillRect!.right : boxRect.right - 14) - panelW
-        : boxRect.left + (boxRect.width - panelW) * 0.5;
-      const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, desiredLeft));
-      const anchorTop = isCompactReposPop && useGitAnchor ? gitPillRect!.top : boxRect.top;
-      const bottom = Math.max(12, window.innerHeight - anchorTop + (isCompactReposPop ? 8 : 10));
-      const maxAvailH = Math.max(240, Math.min(window.innerHeight - 24, anchorTop - 14));
-      const panelH = Math.min(
-        isCompactReposPop ? COMPACT_REPOS_POPOVER_MAX_HEIGHT : UNIFIED_POPOVER_HEIGHT,
-        maxAvailH
-      );
-      const panelHeightRule = isCompactReposPop ? `max-height:${panelH}px;` : `height:${panelH}px;`;
+      // 五大底栏弹框严格保持统一的 616×560 尺寸与居中锚定，切 Tab 零尺寸跳动
+      const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, boxRect.left + (boxRect.width - panelW) * 0.5));
+      const bottom = Math.max(12, window.innerHeight - boxRect.top + 10);
+      const maxAvailH = Math.max(260, Math.min(window.innerHeight - 24, boxRect.top - 14));
+      const panelH = Math.min(UNIFIED_POPOVER_HEIGHT, maxAvailH);
+      const panelHeightRule = `height:${panelH}px;`;
 
       const effectiveBranchRepoPath = openPopoverKind === 'repos' ? resolveEffectiveBranchRepoPath() : null;
       const bodyHtml = renderPopoverBodyHtml({

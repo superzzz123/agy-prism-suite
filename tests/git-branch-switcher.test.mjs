@@ -336,9 +336,8 @@ test('Sidecar 桥接路径授权边界、防上层仓库越权及切分支即时
 
 test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框视图渲染', () => {
   const {
-    COMPACT_REPOS_POPOVER_WIDTH,
-    COMPACT_REPOS_POPOVER_MAX_HEIGHT,
     UNIFIED_POPOVER_WIDTH,
+    UNIFIED_POPOVER_HEIGHT,
     getPopoverWidth,
     filterAndRankGitBranches,
     countMatchedBranchesByScope,
@@ -349,9 +348,9 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
     renderPopoverBodyHtml
   } = mods.popoverViews;
 
-  assert.equal(COMPACT_REPOS_POPOVER_WIDTH, 408);
-  assert.equal(COMPACT_REPOS_POPOVER_MAX_HEIGHT, 416);
-  assert.equal(getPopoverWidth('repos'), 408);
+  assert.equal(UNIFIED_POPOVER_WIDTH, 616);
+  assert.equal(UNIFIED_POPOVER_HEIGHT, 560);
+  assert.equal(getPopoverWidth('repos'), UNIFIED_POPOVER_WIDTH);
   assert.equal(getPopoverWidth('context'), UNIFIED_POPOVER_WIDTH);
 
   const sampleBranches = [
@@ -668,7 +667,8 @@ test('分支检索引擎排序、高亮防 XSS、候选分支名校验与弹框�
     compactNotice: ''
   });
   assert.match(multiDrillHtml, /data-branch-back="1"/);
-  assert.match(multiDrillHtml, /data-branch-menu="panels"/);
+  assert.match(multiDrillHtml, /data-pop-switch="repos"/);
+  assert.match(multiDrillHtml, /data-branch-menu="more"/);
   assert.match(multiDrillHtml, /data-branch-switch-target="feat\/billing-audit"/);
   assert.match(multiDrillHtml, /data-repo-reveal="\/work\/demo-wt"/);
 

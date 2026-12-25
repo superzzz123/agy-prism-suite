@@ -2763,8 +2763,15 @@ export function renderBranchListContentHtml(opts: RenderBranchListOptions): {
               ? esc(cdpT('已有本地', 'Local'))
               : esc(relTime);
 
-      const reservedChars = isOccupied ? (isSelected ? 13 : 10) : isSelected ? 9 : b.isCurrent ? 11 : isRemote && b.hasLocalBranch ? 9 : 7;
-      const maxRefChars = Math.max(20, 47 - reservedChars);
+      const hasDelta = !isRemote && (b.ahead > 0 || b.behind > 0) && !isSwitchingThis;
+      const deltaHtml = hasDelta
+        ? `<span class="cv-br-row-delta">${b.ahead > 0 ? `<span class="is-ahead">↑${b.ahead}</span>` : ''}${b.behind > 0 ? `<span class="is-behind">↓${b.behind}</span>` : ''}</span>`
+        : '';
+
+      const reservedChars =
+        (isOccupied ? (isSelected ? 13 : 10) : isSelected ? 9 : b.isCurrent ? 11 : isRemote && b.hasLocalBranch ? 9 : 7) +
+        (hasDelta ? 7 : 0);
+      const maxRefChars = Math.max(28, 72 - reservedChars);
       const rowTitle = `${b.name}\n${b.commit}  ${b.subject}\n${
         isOccupied
           ? cdpT('已被工作树占用 · {path}', 'Used by worktree · {path}', { path: shortenDisplayPath(b.occupiedByWorktreePath || '') })
@@ -2779,7 +2786,7 @@ export function renderBranchListContentHtml(opts: RenderBranchListOptions): {
         <span class="cv-br-row-ico">${glyph}</span>
         ${formatCompactBranchRefHtml(b.name, trimmedQuery, maxRefChars)}
         ${b.isCurrent ? `<span class="cv-br-here">${esc(cdpT('当前', 'HEAD'))}</span>` : ''}
-        <span class="cv-br-side">${sideHtml}</span>
+        <span class="cv-br-side">${deltaHtml}${sideHtml}</span>
       </div>`;
     })
     .join('');
@@ -2873,31 +2880,6 @@ function renderBranchSwitcherBannerHtml(
   </div>`;
 }
 
-function renderCompactPanelsMenuHtml(open: boolean, barConfigOpen?: boolean): string {
-  const tabs: Array<{ id: PopKind; label: string; icon: string }> = [
-    { id: 'context', label: cdpT('上下文', 'Context'), icon: BR_ICO.grid },
-    { id: 'speed', label: cdpT('速度', 'Speed'), icon: BR_ICO.clock },
-    { id: 'usage', label: cdpT('用量', 'Usage'), icon: BR_ICO.sort },
-    { id: 'task', label: cdpT('任务', 'Tasks'), icon: BR_ICO.check },
-    { id: 'repos', label: cdpT('仓库与分支', 'Repos & branches'), icon: BR_ICO.repo }
-  ];
-  return `
-    <div class="cv-br-popmenu" data-br-menu-panel="panels" role="menu"${open ? '' : ' hidden'}>
-      ${tabs
-        .map(
-          (t) => `<button type="button" class="cv-br-opt${t.id === 'repos' ? ' is-selected' : ''}" data-pop-switch="${t.id}">
-            ${t.icon}<span>${esc(t.label)}</span>${t.id === 'repos' ? `<span class="cv-br-opt-end">${BR_ICO.check}</span>` : ''}
-          </button>`
-        )
-        .join('')}
-      <hr />
-      <button type="button" class="cv-br-opt${barConfigOpen ? ' is-selected' : ''}" data-act="toggle-bar-config">
-        ${BR_ICO.sliders}<span>${esc(cdpT('自定义底栏展示项', 'Customize bar items'))}</span>
-      </button>
-    </div>
-  `;
-}
-
 function renderReposPopHtml(st: PopoverRenderState): string {
   const gc = st.gitContext ?? null;
   const workspaces = buildFallbackWorkspaces(gc);
@@ -2914,7 +2896,7 @@ function renderReposPopHtml(st: PopoverRenderState): string {
   const activeBranchRepo = explicitRepo ?? (bv?.activeRepoPath === null && totalCount > 1 ? null : singleGitAutoRepo);
   const openMenu: BranchSubMenuKind = bv?.openMenu ?? '';
 
-  // 1) 紧凑单行 408×416 分支检索与切换视图（单 Git 仓库默认直达；多仓库点击仓库进入）
+  // 1) 统一 616×560 尺寸 + 高密度 28px 单行分支检索与切换视图（首屏稳定呈现 15 条分支）
   if (activeBranchRepo) {
     const data = bv?.data && bv.data.repoPath === activeBranchRepo.path ? bv.data : null;
     const query = bv?.query ?? '';
@@ -2958,36 +2940,57 @@ function renderReposPopHtml(st: PopoverRenderState): string {
     const dirtyBadgeText = status
       ? status.dirty
         ? cdpT('{n} 项改动', '{n} changes', { n: dirtyTotal })
-        : cdpT('工作区干净', 'Clean')
+        : cdpT('干净', 'Clean')
       : '';
 
     const repoTitleHtml =
       gitRepoCount > 1
-        ? `<button type="button" class="cv-br-repo-btn" data-branch-back="1" title="${esc(cdpT('切换项目仓库', 'Switch project repository'))}"><span class="cv-br-ellipsis">${esc(activeBranchRepo.name)}</span>${BR_ICO.chevDown}</button>`
-        : `<span class="cv-br-ellipsis" title="${esc(activeBranchRepo.path)}">${esc(activeBranchRepo.name)}</span>`;
+        ? `<button type="button" class="cv-br-repo-btn" data-branch-back="1" title="${esc(cdpT('返回仓库列表', 'Back to repositories'))}">${BR_ICO.repo}<span class="cv-br-ellipsis">${esc(activeBranchRepo.name)}</span>${BR_ICO.chevDown}</button>`
+        : `<span class="cv-br-repo-chip" title="${esc(activeBranchRepo.path)}">${BR_ICO.repo}<span class="cv-br-ellipsis">${esc(activeBranchRepo.name)}</span></span>`;
 
     return `
       <div class="cv-br-popup${bv?.detailOpen ? ' has-detail' : ''}" data-br-mode="branches">
-        <div class="cv-br-head">
-          <div class="cv-br-repomain">
-            ${BR_ICO.repo}
-            ${repoTitleHtml}
-            ${activeBranchRepo.isWorktree ? `<span class="cv-br-wt-mini">WT</span>` : ''}
+        <div class="cv-top-strip cv-br-topbar">
+          <div class="cv-top-pills cv-br-top-pills">
+            ${renderPopSwitchBar('repos')}
+            <span class="cv-br-rule" aria-hidden="true"></span>
+            <div class="cv-br-repomain">
+              ${repoTitleHtml}
+              ${activeBranchRepo.isWorktree ? `<span class="cv-br-wt-mini">WT</span>` : ''}
+            </div>
+            ${
+              dirtyBadgeText
+                ? `<span class="cv-br-menu-anchor">
+                    <button type="button" class="cv-br-dirty${status?.dirty ? '' : ' is-clean'}${openMenu === 'changes' ? ' is-open' : ''}" data-branch-menu="changes" title="${esc(cdpT('查看工作区改动分布', 'Inspect working tree changes'))}">${esc(dirtyBadgeText)}</button>
+                    <div class="cv-br-popmenu is-changes" data-br-menu-panel="changes" role="group"${openMenu === 'changes' ? '' : ' hidden'}>
+                      <div class="cv-br-stat"><span>${esc(cdpT('已暂存', 'Staged'))}</span><span>${status?.stagedCount ?? 0}</span></div>
+                      <div class="cv-br-stat"><span>${esc(cdpT('已修改', 'Modified'))}</span><span>${status?.modifiedCount ?? 0}</span></div>
+                      <div class="cv-br-stat"><span>${esc(cdpT('未跟踪', 'Untracked'))}</span><span>${status?.untrackedCount ?? 0}</span></div>
+                    </div>
+                  </span>`
+                : ''
+            }
           </div>
-          ${
-            dirtyBadgeText
-              ? `<button type="button" class="cv-br-dirty${status?.dirty ? '' : ' is-clean'}${openMenu === 'changes' ? ' is-open' : ''}" data-branch-menu="changes" title="${esc(cdpT('查看工作区改动分布', 'Inspect working tree changes'))}">${esc(dirtyBadgeText)}</button>`
-              : ''
-          }
-          <div class="cv-br-actions cv-br-push">
+          <div class="cv-top-acts">
             ${
               hasRemotes || !data
-                ? `<button type="button" class="cv-br-ibtn${fetching ? ' is-busy' : ''}" data-branch-fetch="1" title="${esc(cdpT('拉取远端分支 · git fetch --all --prune', 'Fetch & prune remotes (git fetch --all --prune)'))}" aria-label="${esc(cdpT('拉取远端分支', 'Fetch remote branches'))}"${fetching || Boolean(switchingRef) ? ' disabled' : ''}>${BR_ICO.refresh}</button>`
-                : `<button type="button" class="cv-br-ibtn" data-act="refresh" title="${esc(cdpT('刷新本地分支列表', 'Refresh local branches'))}" aria-label="${esc(cdpT('刷新分支列表', 'Refresh branches'))}">${BR_ICO.refresh}</button>`
+                ? `<button type="button" class="cv-icon-btn cv-br-tbtn${fetching ? ' is-busy' : ''}" data-branch-fetch="1" title="${esc(cdpT('拉取远端分支 · git fetch --all --prune', 'Fetch & prune remotes (git fetch --all --prune)'))}" aria-label="${esc(cdpT('拉取远端分支', 'Fetch remote branches'))}"${fetching || Boolean(switchingRef) ? ' disabled' : ''}>${BR_ICO.refresh}</button>`
+                : `<button type="button" class="cv-icon-btn cv-br-tbtn" data-act="refresh" title="${esc(cdpT('刷新本地分支列表', 'Refresh local branches'))}" aria-label="${esc(cdpT('刷新分支列表', 'Refresh branches'))}">${BR_ICO.refresh}</button>`
             }
-            <button type="button" class="cv-br-ibtn${openMenu === 'more' ? ' is-open' : ''}" data-branch-menu="more" title="${esc(cdpT('复制分支、路径或打开目录', 'Copy branch, path or reveal folder'))}" aria-label="${esc(cdpT('更多操作', 'More actions'))}">${BR_ICO.more}</button>
-            <span class="cv-br-rule" aria-hidden="true"></span>
-            <button type="button" class="cv-br-ibtn${openMenu === 'panels' ? ' is-open' : ''}" data-branch-menu="panels" title="${esc(cdpT('切换底栏面板或自定义展示项', 'Switch popover tab or customize bar'))}" aria-label="${esc(cdpT('切换面板', 'Switch panel'))}">${BR_ICO.grid}</button>
+            <span class="cv-br-menu-anchor">
+              <button type="button" class="cv-icon-btn cv-br-tbtn${openMenu === 'more' ? ' is-open' : ''}" data-branch-menu="more" title="${esc(cdpT('复制分支、路径或打开目录', 'Copy branch, path or reveal folder'))}" aria-label="${esc(cdpT('更多操作', 'More actions'))}">${BR_ICO.more}</button>
+              <div class="cv-br-popmenu is-more" data-br-menu-panel="more" role="menu"${openMenu === 'more' ? '' : ' hidden'}>
+                <button type="button" class="cv-br-opt" data-branch-copy="${esc(activeBranchForCopy)}">${BR_ICO.branch}<span>${esc(cdpT('复制所选分支名', 'Copy selected branch'))}</span></button>
+                <button type="button" class="cv-br-opt" data-repo-copy-branch="${esc(currentBranch)}">${BR_ICO.copy}<span>${esc(cdpT('复制当前分支名', 'Copy current branch'))}</span></button>
+                <button type="button" class="cv-br-opt" data-repo-copy-path="${esc(activeBranchRepo.path)}">${BR_ICO.folder}<span>${esc(cdpT('复制仓库路径', 'Copy repo path'))}</span></button>
+                <button type="button" class="cv-br-opt" data-repo-reveal="${esc(activeBranchRepo.path)}">${BR_ICO.ext}<span>${esc(cdpT('在文件管理器中打开', 'Reveal in file manager'))}</span></button>
+                <hr />
+                <button type="button" class="cv-br-opt" data-act="refresh">${BR_ICO.refresh}<span>${esc(cdpT('刷新分支列表', 'Refresh branches'))}</span></button>
+                ${banner?.stashPopHint ? `<hr /><button type="button" class="cv-br-opt" data-branch-copy="git stash pop">${BR_ICO.terminal}<span>${esc(cdpT('复制 git stash pop', 'Copy git stash pop'))}</span></button>` : ''}
+              </div>
+            </span>
+            ${renderBarConfigTriggerBtn(st.barConfigOpen)}
+            <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
           </div>
         </div>
 
@@ -3004,61 +3007,48 @@ function renderReposPopHtml(st: PopoverRenderState): string {
           <button type="button" class="cv-br-scope" data-branch-scope="all" aria-pressed="${scope === 'all' ? 'true' : 'false'}">${esc(cdpT('全部', 'All'))}<small data-branch-count="all">${data ? listRender.scopeCounts.all : '—'}</small></button>
           <button type="button" class="cv-br-scope" data-branch-scope="local" aria-pressed="${scope === 'local' ? 'true' : 'false'}">${esc(cdpT('本地', 'Local'))}<small data-branch-count="local">${data ? listRender.scopeCounts.local : '—'}</small></button>
           <button type="button" class="cv-br-scope" data-branch-scope="remote" aria-pressed="${scope === 'remote' ? 'true' : 'false'}">${esc(cdpT('远端', 'Remote'))}<small data-branch-count="remote">${data ? listRender.scopeCounts.remote : '—'}</small></button>
-          <button type="button" class="cv-br-sort cv-br-push${openMenu === 'sort' ? ' is-open' : ''}" data-branch-menu="sort" title="${esc(cdpT('切换分支排序方式', 'Change branch sort order'))}">${BR_ICO.sort}<span>${esc(sortMode === 'name' ? cdpT('分支名称', 'Name') : cdpT('最近更新', 'Recent'))}</span></button>
+          <span class="cv-br-menu-anchor cv-br-push">
+            <button type="button" class="cv-br-sort${openMenu === 'sort' ? ' is-open' : ''}" data-branch-menu="sort" title="${esc(cdpT('切换分支排序方式', 'Change branch sort order'))}">${BR_ICO.sort}<span>${esc(sortMode === 'name' ? cdpT('分支名称', 'Name') : cdpT('最近更新', 'Recent'))}</span></button>
+            <div class="cv-br-popmenu is-sorter" data-br-menu-panel="sort" role="menu"${openMenu === 'sort' ? '' : ' hidden'}>
+              <button type="button" class="cv-br-opt${sortMode === 'recent' ? ' is-selected' : ''}" data-branch-sort="recent">${BR_ICO.clock}<span>${esc(cdpT('最近更新', 'Recently updated'))}</span>${sortMode === 'recent' ? `<span class="cv-br-opt-end">${BR_ICO.check}</span>` : ''}</button>
+              <button type="button" class="cv-br-opt${sortMode === 'name' ? ' is-selected' : ''}" data-branch-sort="name">${BR_ICO.sort}<span>${esc(cdpT('分支名称', 'Branch name'))}</span>${sortMode === 'name' ? `<span class="cv-br-opt-end">${BR_ICO.check}</span>` : ''}</button>
+            </div>
+          </span>
         </div>
 
         <div class="cv-br-results" role="listbox" aria-label="${esc(cdpT('分支列表', 'Branches'))}" data-branch-list="1">${listRender.listHtml}</div>
         <div class="cv-br-noteslot" aria-live="polite">${renderBranchSwitcherBannerHtml(banner, status, switchingRef)}</div>
         <div class="cv-br-details" data-branch-footer="1">${listRender.footerHtml}</div>
         <div class="cv-br-detail-slot" data-branch-detail-slot="1">${listRender.detailBoxHtml}</div>
-
-        <div class="cv-br-popmenu" data-br-menu-panel="more" role="menu"${openMenu === 'more' ? '' : ' hidden'}>
-          <button type="button" class="cv-br-opt" data-branch-copy="${esc(activeBranchForCopy)}">${BR_ICO.branch}<span>${esc(cdpT('复制所选分支名', 'Copy selected branch'))}</span></button>
-          <button type="button" class="cv-br-opt" data-repo-copy-branch="${esc(currentBranch)}">${BR_ICO.copy}<span>${esc(cdpT('复制当前分支名', 'Copy current branch'))}</span></button>
-          <button type="button" class="cv-br-opt" data-repo-copy-path="${esc(activeBranchRepo.path)}">${BR_ICO.folder}<span>${esc(cdpT('复制仓库路径', 'Copy repo path'))}</span></button>
-          <button type="button" class="cv-br-opt" data-repo-reveal="${esc(activeBranchRepo.path)}">${BR_ICO.ext}<span>${esc(cdpT('在文件管理器中打开', 'Reveal in file manager'))}</span></button>
-          <hr />
-          <button type="button" class="cv-br-opt" data-act="refresh">${BR_ICO.refresh}<span>${esc(cdpT('刷新分支列表', 'Refresh branches'))}</span></button>
-          ${banner?.stashPopHint ? `<hr /><button type="button" class="cv-br-opt" data-branch-copy="git stash pop">${BR_ICO.terminal}<span>${esc(cdpT('复制 git stash pop', 'Copy git stash pop'))}</span></button>` : ''}
-        </div>
-
-        <div class="cv-br-popmenu is-sorter" data-br-menu-panel="sort" role="menu"${openMenu === 'sort' ? '' : ' hidden'}>
-          <button type="button" class="cv-br-opt${sortMode === 'recent' ? ' is-selected' : ''}" data-branch-sort="recent">${BR_ICO.clock}<span>${esc(cdpT('最近更新', 'Recently updated'))}</span>${sortMode === 'recent' ? `<span class="cv-br-opt-end">${BR_ICO.check}</span>` : ''}</button>
-          <button type="button" class="cv-br-opt${sortMode === 'name' ? ' is-selected' : ''}" data-branch-sort="name">${BR_ICO.sort}<span>${esc(cdpT('分支名称', 'Branch name'))}</span>${sortMode === 'name' ? `<span class="cv-br-opt-end">${BR_ICO.check}</span>` : ''}</button>
-        </div>
-
-        <div class="cv-br-popmenu is-changes" data-br-menu-panel="changes" role="group"${openMenu === 'changes' ? '' : ' hidden'}>
-          <div class="cv-br-stat"><span>${esc(cdpT('已暂存', 'Staged'))}</span><span>${status?.stagedCount ?? 0}</span></div>
-          <div class="cv-br-stat"><span>${esc(cdpT('已修改', 'Modified'))}</span><span>${status?.modifiedCount ?? 0}</span></div>
-          <div class="cv-br-stat"><span>${esc(cdpT('未跟踪', 'Untracked'))}</span><span>${status?.untrackedCount ?? 0}</span></div>
-        </div>
-
-        ${renderCompactPanelsMenuHtml(openMenu === 'panels', st.barConfigOpen)}
       </div>
     `;
   }
 
-  // 2) 多仓库紧凑切换器（408×416，与 Codex 展板示例 03 严格一致）
+  // 2) 多仓库高密度切换器（616×560 统一弹框尺寸 + 32px 单行仓库列表）
   const activeRepoIdx = Math.max(0, Math.min(bv?.selectedIndex ?? 0, Math.max(0, totalCount - 1)));
   const activeRepoEntry = workspaces[activeRepoIdx] ?? workspaces[0] ?? null;
 
   return `
     <div class="cv-br-popup" data-br-mode="repos">
-      <div class="cv-br-head">
-        <div class="cv-br-repomain cv-br-repo-heading" title="${esc(projectName)}">
-          ${BR_ICO.repo}
-          <span class="cv-br-ellipsis">${esc(totalCount > 1 ? projectName : cdpT('工作区目录', 'Workspace'))}</span>
-          ${totalCount > 0 ? `<small>${totalCount}</small>` : ''}
+      <div class="cv-top-strip cv-br-topbar">
+        <div class="cv-top-pills cv-br-top-pills">
+          ${renderPopSwitchBar('repos')}
+          <span class="cv-br-rule" aria-hidden="true"></span>
+          <div class="cv-br-repomain cv-br-repo-heading" title="${esc(projectName)}">
+            ${BR_ICO.repo}
+            <span class="cv-br-ellipsis">${esc(totalCount > 1 ? projectName : cdpT('工作区目录', 'Workspace'))}</span>
+            ${totalCount > 0 ? `<small>${totalCount}</small>` : ''}
+          </div>
         </div>
-        <div class="cv-br-actions cv-br-push">
+        <div class="cv-top-acts">
           ${
             totalCount > 0
-              ? `<button type="button" class="cv-br-ibtn" data-icon-btn="1" data-repo-copy-all="1" title="${esc(cdpT('复制全部文件夹与分支清单', 'Copy all folders and branches'))}" aria-label="${esc(cdpT('复制全部清单', 'Copy all'))}">${BR_ICO.copy}</button>`
+              ? `<button type="button" class="cv-icon-btn cv-br-tbtn" data-icon-btn="1" data-repo-copy-all="1" title="${esc(cdpT('复制全部文件夹与分支清单', 'Copy all folders and branches'))}" aria-label="${esc(cdpT('复制全部清单', 'Copy all'))}">${BR_ICO.copy}</button>`
               : ''
           }
-          <button type="button" class="cv-br-ibtn" data-act="refresh" title="${esc(cdpT('重新检测本地仓库与分支', 'Refresh local folders & branches'))}" aria-label="${esc(cdpT('刷新', 'Refresh'))}">${BR_ICO.refresh}</button>
-          <span class="cv-br-rule" aria-hidden="true"></span>
-          <button type="button" class="cv-br-ibtn${openMenu === 'panels' ? ' is-open' : ''}" data-branch-menu="panels" title="${esc(cdpT('切换底栏面板或自定义展示项', 'Switch popover tab or customize bar'))}" aria-label="${esc(cdpT('切换面板', 'Switch panel'))}">${BR_ICO.grid}</button>
+          <button type="button" class="cv-icon-btn cv-br-tbtn" data-act="refresh" title="${esc(cdpT('重新检测本地仓库与分支', 'Refresh local folders & branches'))}" aria-label="${esc(cdpT('刷新', 'Refresh'))}">${BR_ICO.refresh}</button>
+          ${renderBarConfigTriggerBtn(st.barConfigOpen)}
+          <button type="button" class="cv-icon-btn" data-act="close" title="${esc(cdpT('收起', 'Close'))}">×</button>
         </div>
       </div>
 
@@ -3133,10 +3123,8 @@ function renderReposPopHtml(st: PopoverRenderState): string {
             : ''
         }
       `
-          : `<div class="cv-br-empty" style="padding:26px 14px">${BR_ICO.folder}<span>${esc(cdpT('当前会话尚未关联本地项目目录', 'No local project folders linked yet'))}</span><small>${esc(cdpT('在项目中发起对话或切换至已有会话后将自动列出仓库与分支', 'Send a message or switch chats to inspect repositories & branches'))}</small></div>`
+          : `<div class="cv-br-empty" style="flex:1 1 auto;padding:28px 14px">${BR_ICO.folder}<span>${esc(cdpT('当前会话尚未关联本地项目目录', 'No local project folders linked yet'))}</span><small>${esc(cdpT('在项目中发起对话或切换至已有会话后将自动列出仓库与分支', 'Send a message or switch chats to inspect repositories & branches'))}</small></div>`
       }
-
-      ${renderCompactPanelsMenuHtml(openMenu === 'panels', st.barConfigOpen)}
     </div>
   `;
 }
@@ -3151,11 +3139,9 @@ export function renderPopoverBodyHtml(st: PopoverRenderState): string {
 
 export const UNIFIED_POPOVER_WIDTH = 616;
 export const UNIFIED_POPOVER_HEIGHT = 560;
-export const COMPACT_REPOS_POPOVER_WIDTH = 408;
-export const COMPACT_REPOS_POPOVER_MAX_HEIGHT = 416;
 
-export function getPopoverWidth(kind: PopKind): number {
-  return kind === 'repos' ? COMPACT_REPOS_POPOVER_WIDTH : UNIFIED_POPOVER_WIDTH;
+export function getPopoverWidth(_kind: PopKind): number {
+  return UNIFIED_POPOVER_WIDTH;
 }
 
 // ---------------------------------------------------------------------------
@@ -4056,54 +4042,44 @@ export function buildStandalonePopoverCss(
       color: #ffffff;
     }
 
-    /* 紧凑原生菜单式分支检索切换器（408 × 416 px，单行 28 px，首屏 10 条） */
+    /* 统一 616×560 尺寸 + 高密度单行 28px 分支检索切换器（首屏约 15 条分支） */
     [hidden] { display: none !important; }
-    .cv-panel[data-pop-kind="repos"] {
-      width: ${COMPACT_REPOS_POPOVER_WIDTH}px;
-      border-radius: 13px;
-      background: ${isDark ? (themePop?.panelBg ?? '#23252b') : (themePop?.panelBg ?? '#ffffff')};
-      border: 1px solid ${isDark ? 'rgba(255,255,255,0.13)' : 'rgba(18,31,52,0.12)'};
-      box-shadow: ${isDark
-        ? '0 17px 38px -9px rgba(3,7,20,0.46), 0 4px 10px -2px rgba(5,9,18,0.23), 0 0 0 1px rgba(16,20,26,0.20)'
-        : '0 14px 38px -8px rgba(24,38,70,0.20), 0 4px 9px -4px rgba(20,31,47,0.11), 0 0 0 1px rgba(18,35,71,0.045)'};
-      overflow: visible;
-    }
-    .cv-panel[data-pop-kind="repos"]::before { display: none; }
     .cv-panel[data-pop-kind="repos"] > .cv-body {
       padding: 0;
-      overflow: visible;
+      overflow: hidden;
     }
     .cv-panel[data-pop-kind="repos"] > .cv-body > .cv-br-popup {
       flex: 1 1 auto;
       min-height: 0;
+      height: 100%;
     }
     .cv-br-popup {
-      --br-surface: ${isDark ? (themePop?.panelBg ?? '#23252b') : (themePop?.panelBg ?? '#ffffff')};
-      --br-base: ${isDark ? '#2a2d34' : '#f6f7f9'};
-      --br-fg: ${isDark ? '#eff1f6' : '#222733'};
-      --br-minor: ${isDark ? '#b0b7c5' : '#626a79'};
-      --br-soft: ${isDark ? '#9ca5b5' : '#6b7586'};
+      --br-surface: ${panelBg};
+      --br-base: ${cardBg};
+      --br-fg: ${text};
+      --br-minor: ${isDark ? '#b0b7c5' : '#586274'};
+      --br-soft: ${muted};
       --br-faint: ${isDark ? '#949eae' : '#858d9a'};
       --br-glyph: ${isDark ? '#969fb1' : '#788394'};
-      --br-border: ${isDark ? '#373a43' : '#e7e9ee'};
-      --br-stroke: ${isDark ? '#41454e' : '#dfe3ea'};
-      --br-shade: ${isDark ? '#363a43' : '#eef1f5'};
+      --br-border: ${borderSub};
+      --br-stroke: ${border};
+      --br-shade: ${hoverBg};
       --br-accent: ${isDark ? '#7cb5ff' : '#1765d8'};
       --br-blue-text: ${isDark ? '#b5d8ff' : '#124da5'};
-      --br-sel: ${isDark ? '#243f64' : '#e9f2ff'};
+      --br-sel: ${isDark ? 'rgba(56, 139, 253, 0.22)' : 'rgba(23, 101, 216, 0.095)'};
       --br-green: ${isDark ? '#60dba6' : '#168659'};
-      --br-mint: ${isDark ? '#1e4036' : '#e8f8f1'};
+      --br-mint: ${isDark ? 'rgba(16, 185, 129, 0.16)' : '#e8f8f1'};
       --br-amber: ${isDark ? '#ffc170' : '#9d5a0a'};
       --br-gold: ${isDark ? '#ffb44e' : '#e7931a'};
-      --br-cream: ${isDark ? '#453723' : '#fff5e3'};
+      --br-cream: ${isDark ? 'rgba(245, 158, 11, 0.15)' : '#fff5e3'};
       --br-mark: ${isDark ? '#73501b' : '#ffe3a1'};
       --br-mark-text: ${isDark ? '#fff0bd' : '#653900'};
-      --br-hair: ${isDark ? 'rgba(255,255,255,0.13)' : 'rgba(18,31,52,0.12)'};
+      --br-hair: ${border};
       --br-mono: "SFMono-Regular", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
       position: relative;
       width: 100%;
-      max-height: inherit;
+      height: 100%;
       display: flex; flex-direction: column;
       color: var(--br-fg);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", sans-serif;
@@ -4112,7 +4088,7 @@ export function buildStandalonePopoverCss(
       user-select: none; text-align: left;
     }
     .cv-br-popup > * { flex: none; min-width: 0; }
-    .cv-br-popup > .cv-bar-cfg { margin: 0 10px 8px; }
+    .cv-br-popup > .cv-bar-cfg { margin: 0 11px 8px; }
     .cv-br-svg {
       width: var(--bi, 15px); height: var(--bi, 15px);
       fill: none; stroke: currentColor; stroke-width: 1.65;
@@ -4123,28 +4099,45 @@ export function buildStandalonePopoverCss(
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
     }
     .cv-br-push { margin-left: auto; }
+    .cv-br-menu-anchor {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex: none;
+    }
 
-    /* 1. 顶部 34px 仓库与状态条 */
-    .cv-br-head {
-      height: 34px; padding: 0 8px 0 13px; gap: 6px;
-      display: flex; align-items: center;
+    /* 1. 顶部与其余 4 弹框零像素错位对齐的统一顶栏（padding: 9px 11px 7px） */
+    .cv-br-topbar {
+      padding: 9px 11px 7px;
+      margin-bottom: 0;
+      overflow: visible;
+    }
+    .cv-br-top-pills {
+      overflow: visible;
+      gap: 6px;
     }
     .cv-br-repomain {
-      display: flex; align-items: center; gap: 7px; min-width: 0;
-      font-weight: 600; font-size: 13px; line-height: 24px; letter-spacing: -0.15px;
-      --bi: 15px;
+      display: flex; align-items: center; gap: 5px;
+      flex: 0 1 auto; min-width: 0;
+      font-weight: 600; font-size: 12px; line-height: 20px; letter-spacing: -0.1px;
+      --bi: 13.5px;
     }
-    .cv-br-repomain > .cv-br-svg:first-child { color: var(--br-minor); }
+    .cv-br-repo-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      min-width: 0; max-width: 172px; color: var(--br-fg);
+    }
+    .cv-br-repo-chip > .cv-br-svg,
+    .cv-br-repo-heading > .cv-br-svg { color: var(--br-minor); }
     .cv-br-repo-btn {
       appearance: none; border: 0; background: transparent; color: inherit;
-      display: inline-flex; align-items: center; gap: 3px;
-      padding: 0 4px; margin-left: -4px; border-radius: 5px;
-      font-family: inherit; font-size: inherit; font-weight: inherit; line-height: 24px;
-      min-width: 0; max-width: 168px; cursor: pointer; --bi: 13px;
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 0 5px; margin-left: -3px; border-radius: 5px;
+      font-family: inherit; font-size: inherit; font-weight: inherit; line-height: 21px;
+      min-width: 0; max-width: 184px; cursor: pointer; --bi: 13px;
     }
     .cv-br-repo-btn:hover { color: var(--br-accent); background: var(--br-shade); }
     .cv-br-repo-heading small {
-      font-weight: 450; color: var(--br-soft); font-size: 12px;
+      font-weight: 500; color: var(--br-soft); font-size: 11px; flex: none;
     }
     .cv-br-wt-mini {
       flex: none; font-size: 9.5px; font-weight: 600; line-height: 1;
@@ -4153,9 +4146,9 @@ export function buildStandalonePopoverCss(
     }
     .cv-br-dirty {
       appearance: none; border: 0; background: transparent;
-      display: inline-flex; align-items: center; flex: none; gap: 5px;
-      color: var(--br-minor); font-family: inherit; font-size: 11px; font-weight: 430;
-      padding: 3px 5px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+      display: inline-flex; align-items: center; flex: none; gap: 4.5px;
+      color: var(--br-minor); font-family: inherit; font-size: 11px; font-weight: 450;
+      padding: 2px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap;
     }
     .cv-br-dirty::before {
       content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none;
@@ -4163,28 +4156,21 @@ export function buildStandalonePopoverCss(
     }
     .cv-br-dirty.is-clean::before { background: var(--br-green); }
     .cv-br-dirty:hover, .cv-br-dirty.is-open { background: var(--br-shade); color: var(--br-fg); }
-    .cv-br-actions { display: flex; align-items: center; gap: 2px; flex: none; }
-    .cv-br-ibtn {
-      appearance: none; border: 0; background: transparent;
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 25px; height: 24px; padding: 0; border-radius: 5px;
-      color: var(--br-minor); cursor: pointer; --bi: 15px;
-      transition: background-color 110ms ease, color 110ms ease;
-    }
-    .cv-br-ibtn:hover:not(:disabled), .cv-br-ibtn.is-open { background: var(--br-shade); color: var(--br-fg); }
-    .cv-br-ibtn:disabled { opacity: 0.48; cursor: default; }
-    .cv-br-ibtn.is-copied { color: var(--br-green); }
+    .cv-br-tbtn { --bi: 13.5px; }
+    .cv-br-tbtn.is-open { background: var(--br-shade); color: var(--br-fg); border-color: var(--br-border); }
+    .cv-br-tbtn:disabled { opacity: 0.48; cursor: default; }
+    .cv-br-tbtn.is-copied { color: var(--br-green); }
     @keyframes cvBrSpin { to { transform: rotate(360deg); } }
-    .cv-br-ibtn.is-busy .cv-br-svg { animation: cvBrSpin 0.9s linear infinite; }
-    .cv-br-rule { height: 13px; border-left: 1px solid var(--br-stroke); margin: 0 4px; }
+    .cv-br-tbtn.is-busy .cv-br-svg { animation: cvBrSpin 0.9s linear infinite; }
+    .cv-br-rule { height: 12px; border-left: 1px solid var(--br-stroke); margin: 0 2px; flex: none; }
 
-    /* 2. 顶部 32px 搜索框 */
+    /* 2. 顶部 34px 搜索框 */
     .cv-br-searchbox {
-      height: 32px; margin: 0 10px;
-      border: 1px solid var(--br-stroke); border-radius: 7px;
+      height: 34px; margin: 0 11px;
+      border: 1px solid var(--br-stroke); border-radius: 8px;
       background: var(--br-base); color: var(--br-soft);
       display: flex; align-items: center; gap: 8px;
-      padding: 0 8px 0 10px; --bi: 15px;
+      padding: 0 9px 0 11px; --bi: 15px;
       transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
     }
     .cv-br-searchbox:focus-within {
@@ -4203,7 +4189,7 @@ export function buildStandalonePopoverCss(
     .cv-br-searchbox.is-filled .cv-br-input { font-family: var(--br-mono); letter-spacing: 0; }
     .cv-br-esc {
       appearance: none;
-      height: 17px; line-height: 15px; border-radius: 4px; padding: 0 4px;
+      height: 18px; line-height: 16px; border-radius: 4px; padding: 0 5px;
       border: 1px solid var(--br-stroke); color: var(--br-soft); background: var(--br-surface);
       font-family: var(--br-mono); font-size: 10px; font-weight: 470; cursor: pointer;
     }
@@ -4211,21 +4197,21 @@ export function buildStandalonePopoverCss(
     .cv-br-clear {
       appearance: none; border: 0; background: transparent;
       display: inline-flex; align-items: center; justify-content: center;
-      color: var(--br-soft); --bi: 14px; width: 21px; height: 21px;
+      color: var(--br-soft); --bi: 14px; width: 22px; height: 22px;
       border-radius: 5px; margin-right: -4px; cursor: pointer;
     }
     .cv-br-clear:hover { background: var(--br-shade); color: var(--br-fg); }
 
-    /* 3. 32px 范围下划线标签栏 + 排序按钮 */
+    /* 3. 33px 范围下划线标签栏 + 排序按钮 */
     .cv-br-scopebar {
-      display: flex; align-items: center; height: 32px;
+      display: flex; align-items: center; height: 33px;
       border-bottom: 1px solid var(--br-border);
-      padding: 0 9px 0 14px; gap: 18px;
+      padding: 0 11px 0 14px; gap: 20px;
     }
     .cv-br-scope {
       appearance: none; border: 0; background: transparent;
       display: inline-flex; align-items: center; gap: 5px;
-      height: 32px; padding: 0; position: relative;
+      height: 33px; padding: 0; position: relative;
       color: var(--br-minor); cursor: pointer;
       font-family: inherit; font-size: 12px; font-weight: 470; letter-spacing: 0.1px;
       white-space: nowrap;
@@ -4242,24 +4228,24 @@ export function buildStandalonePopoverCss(
     .cv-br-sort {
       appearance: none; border: 0; background: transparent;
       display: inline-flex; align-items: center; gap: 4px;
-      color: var(--br-minor); padding: 3px 5px; border-radius: 5px;
+      color: var(--br-minor); padding: 3px 6px; border-radius: 5px;
       font-family: inherit; font-size: 11px; font-weight: 470; cursor: pointer;
       --bi: 13px; white-space: nowrap;
     }
     .cv-br-sort:hover, .cv-br-sort.is-open { background: var(--br-shade); color: var(--br-fg); }
 
-    /* 4. 28px 单行高密度分支列表（max-height 288px，首屏 10 条） */
+    /* 4. 28px 单行高密度分支列表（在 560px 高度中自然撑满，首屏展示约 15 条） */
     .cv-br-results {
       min-height: 0; flex: 1 1 auto;
       overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
-      padding: 4px 6px; max-height: 288px;
+      padding: 5px 8px;
       scroll-padding: 4px 0;
     }
     .cv-br-results::-webkit-scrollbar { width: 4px; }
     .cv-br-results::-webkit-scrollbar-thumb { background: var(--br-stroke); border-radius: 99px; }
     .cv-br-row {
       display: flex; align-items: center; width: 100%; position: relative;
-      height: 28px; padding: 0 9px 0 8px; gap: 9px;
+      height: 28px; padding: 0 10px 0 9px; gap: 9px;
       border-radius: 6px; cursor: pointer; font-size: 12px;
       --bi: 14px; outline: none;
     }
@@ -4297,9 +4283,16 @@ export function buildStandalonePopoverCss(
     .cv-br-side {
       color: var(--br-soft); font-size: 11px; margin-left: auto;
       white-space: nowrap; flex: none;
-      display: inline-flex; align-items: center; gap: 4px; line-height: 17px;
+      display: inline-flex; align-items: center; gap: 8px; line-height: 17px;
       --bi: 13px;
     }
+    .cv-br-row-delta {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-family: var(--br-mono); font-size: 10.5px; font-weight: 500;
+      opacity: 0.88;
+    }
+    .cv-br-row-delta .is-ahead { color: var(--br-green); }
+    .cv-br-row-delta .is-behind { color: var(--br-accent); }
     .cv-br-side .cv-br-svg { stroke-width: 1.8; }
     .cv-br-row.is-selected .cv-br-side { color: var(--br-accent); font-weight: 550; }
     .cv-br-row.is-taken:not(.is-selected) .cv-br-side { color: var(--br-amber); }
@@ -4362,11 +4355,11 @@ export function buildStandalonePopoverCss(
     .cv-br-note-x:hover { background: rgba(128,128,128,0.14); }
 
     .cv-br-foot {
-      appearance: none; border: 0; width: 100%; height: 28px;
-      display: flex; align-items: center; justify-content: flex-start; gap: 7px;
-      padding: 0 13px; background: var(--br-base);
-      border-top: 1px solid var(--br-border); border-radius: 0 0 12px 12px;
-      font-family: inherit; font-size: 11px; color: var(--br-minor);
+      appearance: none; border: 0; width: 100%; height: 30px;
+      display: flex; align-items: center; justify-content: flex-start; gap: 8px;
+      padding: 0 14px; background: var(--br-base);
+      border-top: 1px solid var(--br-border);
+      font-family: inherit; font-size: 11.5px; color: var(--br-minor);
       --bi: 14px; overflow: hidden; text-align: left;
     }
     button.cv-br-foot { cursor: pointer; }
@@ -4389,17 +4382,17 @@ export function buildStandalonePopoverCss(
       color: var(--br-accent); font-weight: 550; --bi: 13px;
     }
 
-    /* 6. 收纳二级菜单（··· / ⊞ / 排序 / 改动统计）与单条详情浮卡 */
+    /* 6. 就近锚定二级菜单（··· / 排序 / 改动统计）与单条详情浮卡 */
     .cv-br-popmenu {
-      position: absolute; top: 32px; right: 7px; min-width: 158px; z-index: 12;
+      position: absolute; top: calc(100% + 5px); right: 0; min-width: 162px; z-index: 15;
       background: var(--br-surface); border: 1px solid var(--br-hair);
       border-radius: 9px; padding: 4px;
       box-shadow: ${isDark
         ? '0 14px 32px rgba(0,0,0,0.52), 0 0 0 1px rgba(255,255,255,0.06)'
         : '0 12px 30px rgba(20,31,47,0.16), 0 2px 6px rgba(20,31,47,0.08)'};
     }
-    .cv-br-popmenu.is-sorter { top: 96px; min-width: 132px; }
-    .cv-br-popmenu.is-changes { right: auto; left: 72px; min-width: 154px; }
+    .cv-br-popmenu.is-sorter { top: calc(100% + 4px); right: 0; min-width: 136px; }
+    .cv-br-popmenu.is-changes { top: calc(100% + 5px); left: 0; right: auto; min-width: 154px; }
     .cv-br-popmenu hr { border: 0; height: 1px; background: var(--br-border); margin: 4px 5px; }
     .cv-br-opt {
       appearance: none; border: 0; background: transparent;
@@ -4455,9 +4448,9 @@ export function buildStandalonePopoverCss(
     .cv-repo-name {
       font-family: inherit; font-size: 12.5px; font-weight: 500; letter-spacing: 0;
     }
-    .cv-repo-side { max-width: 56%; gap: 6px; }
+    .cv-repo-side { max-width: 68%; gap: 8px; }
     .cv-repo-quick-acts {
-      display: none; align-items: center; gap: 1px;
+      display: none; align-items: center; gap: 2px;
     }
     .cv-repo-row:hover .cv-repo-quick-acts,
     .cv-repo-row:focus-within .cv-repo-quick-acts { display: inline-flex; }
@@ -4471,12 +4464,12 @@ export function buildStandalonePopoverCss(
     .cv-br-mini-ico.is-copied { color: var(--br-green); }
     .cv-repo-br-chip {
       display: inline-flex; align-items: center; gap: 4px;
-      font-family: var(--br-mono); font-size: 11px; color: var(--br-minor);
-      --bi: 12px; min-width: 0;
+      font-family: var(--br-mono); font-size: 11.5px; color: var(--br-minor);
+      --bi: 12.5px; min-width: 0;
     }
     .cv-repo-br-chip code {
-      max-width: 122px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      font-family: var(--br-mono); font-size: 11px;
+      max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-family: var(--br-mono); font-size: 11.5px;
     }
     .cv-repo-br-chip.is-detached { color: var(--br-amber); }
     .cv-repo-row.is-selected .cv-repo-br-chip { color: var(--br-accent); }
